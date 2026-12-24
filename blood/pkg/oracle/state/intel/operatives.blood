@@ -1,0 +1,400 @@
+/// Operatives: in whose rosters they stand, what they do, and who holds them.
+namespace oracle.state.intel
+
+/// The type in the handle of an operative.
+priv const OPERATIVE: u32 = 4713
+/// The rosters of `OperativeMembershipRow.roster_kind`.
+priv const ACTIVE: u8 = 0
+priv const POOL: u8 = 1
+priv const RECRUITABLE: u8 = 2
+priv const WITHOUT_SPY_MASTER: u8 = 3
+/// What an operative does, by its number, and three of these that need more than their number.
+priv const ASSIGNMENTS: [game.values.fixed_tokens.FixedToken; 6] = [.OperativeIdleAssignment, .OperativeTrainingAssignment, .OperativeHidingAssignment, .OperativeMissionAssignment, .OperativeOperationAssignment, .OperativeCapturedAssignment]
+priv const COOLDOWN: u32 = 1
+priv const MISSION: u32 = 3
+priv const OPERATION: u32 = 4
+/// The missions. The game numbers them from 1 on.
+priv const MISSIONS: [game.values.fixed_tokens.FixedToken; 8] = [
+    .OperativeBuildNetwork, .OperativeQuietNetwork, .OperativeCounterIntelligence, .OperativeRootOutResistance, .OperativeBoostIdeology, .OperativeControlTrade, .OperativeDiplomaticPressure, .OperativePropaganda
+]
+
+/// Where an operative stands in the save. `list` counts only for the pool, of which the save has several by name.
+priv struct Site { id: u64, owner: Vec<u8>, kind: u8, list: u64, ordinal: u64 }
+priv fn Site.entry(site: Site, save: content.save.intel.Pack) -> Option<view content.save.intel.OperativeEntry> from { save } {
+    let .Some(country) = save.countries.get_view(site.owner) else { return .None }
+    let .Some(agency) = oracle.there(country.agency) else { return .None }
+    if site.kind == ACTIVE { return agency.operatives.get_view(site.ordinal) }
+    let .Some(recruitment) = oracle.there(agency.recruitment) else { return .None }
+    if site.kind == RECRUITABLE { return recruitment.recruitable.get_view(site.ordinal) }
+    if site.kind == WITHOUT_SPY_MASTER { return recruitment.not_to_spy_master.get_view(site.ordinal) }
+    recruitment.other_rosters[site.list].1.get_view(site.ordinal)
+}
+priv fn Site.is_beside(site: Site, other: Site) -> bool { site.id == other.id && site.kind == other.kind && site.owner == other.owner }
+/// By handle and owner, and within that in the order of the save.
+priv fn sort_sites(mut sites: Vec<Site>) { sites.sort_by { a, b => a.id.cmp(b.id).then(a.owner.cmp(b.owner)).then(a.kind.cmp(b.kind)).then(a.list.cmp(b.list)).then(a.ordinal.cmp(b.ordinal)) } }
+priv fn add_sites(mut sites: Vec<Site>, owner: Vec<u8>, kind: u8, list: u64, entries: [content.save.intel.OperativeEntry], why: str) fails { record.Invalid } {
+    for ordinal in 0..entries.len() {
+        let id = entries[ordinal].id
+        if id.to_u32() != OPERATIVE { fail oracle.invalid(why.clone()) }
+        sites.push(Site { id, owner: owner.clone(), kind, list, ordinal })
+    }
+}
+priv const WRONG_SAVED: str = "saved operative handle has an unexpected type"
+priv const WRONG_WAITING: str = "saved recruitment handle has an unexpected type"
+
+/// Those who wait to be recruited. `pool` is the word that one of their lists has in the save.
+priv fn add_waiting(mut sites: Vec<Site>, owner: Vec<u8>, saved: content.save.intel.Recruitment, pool: Option<view Vec<u8>>, mut report: oracle.Report) fails { record.Invalid } {
+    let pools: Vec<u64> = []
+    for list in 0..saved.other_rosters.len() {
+        if pool is .Some(name) && name.view_of() == saved.other_rosters[list].0.view_of() { pools.push(list) } else {
+            report.limitation(
+                "saved recruitment roster lacks an identified recorded token; entries retained and counted",
+                "${std.text.from_utf8_lossy(owner)}.recruitment.${std.text.from_utf8_lossy(saved.other_rosters[list].0)}: ${saved.other_rosters[list].1.len()} entries"
+            )
+        }
+    }
+    add_sites(mut sites, owner, RECRUITABLE, 0, saved.recruitable, WRONG_WAITING)?
+    add_sites(mut sites, owner, WITHOUT_SPY_MASTER, 0, saved.not_to_spy_master, WRONG_WAITING)?
+    for list in pools { add_sites(mut sites, owner, POOL, list, saved.other_rosters[list].1, WRONG_WAITING)? }
+}
+
+/// The words of the recording by which operatives are compared. Where one is missing, its field is not.
+priv struct Words {
+    /// What an operative does, by number; nothing unless the recording can spell all six.
+    assignments: Option<Vec<Vec<u8>>>
+    has_assignment: bool
+    has_name: bool
+    has_target: bool
+}
+priv fn Words.of(tokens: oracle.Tokens) -> Words {
+    let names: Vec<Vec<u8>> = Vec.with_capacity(ASSIGNMENTS.len())
+    for token in ASSIGNMENTS { if plain_fixed(tokens, token) is .Some(name) { names.push(name.to_owned()) } }
+    let assignments: Option<Vec<Vec<u8>>> = if names.len() == ASSIGNMENTS.len() { .Some(names) } else { .None }
+    Words { assignments, has_assignment: tokens.fixed(.OperativeAssignment).is_some(), has_name: tokens.fixed(.OperativeName).is_some(), has_target: tokens.fixed(.OperativeTarget).is_some() }
+}
+/// Notes that the save's words for what operatives do can't be read.
+priv fn Words.tell_gaps(words: Words, tokens: oracle.Tokens, table: str, mut report: oracle.Report) {
+    if words.has_assignment && words.assignments.is_some() { return }
+    report.limitation(
+        "operative assignment literals (0x1B7 with 0x4A51/0x4A52/0x4A53/0x4A50/0x336C/0x394C) resolve via LexicalTokens where exact; missing or NUL entries leave state values unverified beyond presence/counts and ids",
+        "${table}0x1B7=${spelled(tokens.fixed(.OperativeAssignment))}"
+    )
+}
+
+fn compare_memberships(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let pool = plain_fixed(tokens, .OperativeRecruitmentPool)
+    let targets: std.BTreeMap<u64, Vec<u8>> = std.BTreeMap.new()
+    let active: Vec<Site> = []
+    let waiting: Vec<Site> = []
+    save.countries.for_each { owner, country =>
+        if report.is_canonical(owner) {
+            if running_of(country) is .Some(running) {
+                for instance in running.view_of() {
+                    if targets.contains(instance.id) { fail oracle.invalid("duplicate saved operation reference across countries") }
+                    targets.insert(instance.id, instance.target.clone())
+                }
+            }
+            if oracle.there(country.agency) is .Some(agency) {
+                add_sites(mut active, owner, ACTIVE, 0, agency.operatives, WRONG_SAVED)?
+                if oracle.there(agency.recruitment) is .Some(recruitment) { add_waiting(mut waiting, owner, recruitment, pool, mut report)? }
+            }
+        }
+    }
+    sort_sites(mut active)
+    sort_sites(mut waiting)
+    for at in 1..waiting.len() { if waiting[at - 1].is_beside(waiting[at]) { fail oracle.invalid("duplicate saved operative membership identity") } }
+    let rows: Vec<record.tables.domains.intelligence.OperativeMembershipRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, Vec<u8>, u8), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let row: view record.tables.domains.intelligence.OperativeMembershipRow = rows[at]
+        if row.id.to_u32() != OPERATIVE { fail oracle.invalid("recorded operative handle has an unexpected type") }
+        let roster = countries.required_tag(row.roster_country)?
+        let _ = country_of(save, roster)?
+        let _ = countries.tag(row.owner_country)?
+        let _ = countries.tag(row.capturer_country)?
+        let _ = report.recorded(row.ordinal, "OperativeMemberships.ordinal", { => "${oracle.shown(roster)}.roster${row.roster_kind}.operative.${row.id}.ordinal" })
+        let key = (row.id, roster.to_owned(), row.roster_kind)
+        if left.contains(key) { fail oracle.invalid("duplicate recorded operative membership identity") }
+        left.insert(key, at)
+    }
+    let words = Words.of(tokens)
+    let known = Known { words, targets }
+    let matched: u64 = 0
+    let first: u64 = 0
+    while first < active.len() {
+        let end = first + 1
+        while end < active.len() && active[end].is_beside(active[first]) { end += 1 }
+        let subject = "${std.text.from_utf8_lossy(active[first].owner)}.operative.${active[first].id}"
+        let place = left.remove((active[first].id, active[first].owner.clone(), ACTIVE))
+        let is_single = end - first == 1
+        if !is_single { report.limitation("repeated saved operative handle has multiple serialized positions; the single recorded membership cannot certify each repeated ordinal", "$subject.ordinal") }
+        for at in first..end {
+            let label = "$subject#${at - first}"
+            let .Some(own) = place else {
+                report.difference(label, "absent", active[at].id)
+                continue
+            }
+            let .Some(saved) = active[at].entry(save) else { continue }
+            matched += 1
+            if is_single && rows[own].ordinal is .Value(ordinal) { report.equal({ => "$label.ordinal" }, ordinal, active[at].ordinal.to_u32()) }
+            compare_operative(rows[own], saved, label, known, countries, tokens, mut report)?
+        }
+        first = end
+    }
+    for site in waiting {
+        let label = "${std.text.from_utf8_lossy(site.owner)}.recruitment.${site.id}#0"
+        let .Some(own) = left.remove((site.id, site.owner.clone(), site.kind)) else {
+            report.difference(label, "absent", site.id)
+            continue
+        }
+        let .Some(saved) = site.entry(save) else { continue }
+        matched += 1
+        compare_operative(rows[own], saved, label, known, countries, tokens, mut report)?
+    }
+    left.for_each { key, _ =>
+        let subject = "${std.text.from_utf8_lossy(key.1)}.roster${key.2}.operative.${key.0}"
+        if key.2 == POOL && pool.is_none() { report.limitation("operative POOL_A token 0x4B44 has no exact recorded spelling; row retained and counted", subject) } else { report.difference(subject, "present", "absent from the save") }
+    }
+    report.compared("OperativeMemberships", matched)
+    for roster in [game.values.fixed_tokens.FixedToken.OperativeRecruitable, .OperativeRecruitableWithoutSpyMaster] {
+        if tokens.fixed(roster).is_none() { report.limitation("operative recruitment roster token has no exact LexicalTokens spelling", roster.mismatch()) }
+    }
+    if pool.is_none() { report.limitation("operative POOL_A token 0x4B44 has no exact recorded spelling; saved named recruitment lists are retained and counted", "OperativeMemberships.roster_kind=1") }
+    if tokens.fixed(.OperativeNationalities).is_none() {
+        report.limitation("operative nationalities literal (token 0x3D12) has no exact LexicalTokens entry; comparison verifies presence/counts and ids, not literal names", "0x3D12=None")
+    }
+    known.words.tell_gaps(tokens, "", mut report)
+    report.limitation(
+        "the operative owner_country reference and the unmatched operative field have no proved save mapping beyond the joined identity; retained natively but not verified here",
+        "OperativeMemberships.owner, fd0"
+    )
+    report.limitation(
+        "mission detection trial dispatches spotted on_action without a persistent detection flag; operative serializer saves no universal detected/exposed state",
+        "operative detection events are not serialized or recorded; captured assignment/capturer/date remain separate saved facts"
+    )
+}
+/// What an operative is compared with besides his own entry: the words, and the target of each operation that runs.
+priv struct Known { words: Words, targets: std.BTreeMap<u64, Vec<u8>> }
+
+priv fn compare_operative(row: record.tables.domains.intelligence.OperativeMembershipRow, saved: content.save.intel.OperativeEntry, label: str, known: Known, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.skill" }, row.skill, saved.skill)
+    if oracle.raw(saved.experience) is .Some(experience) { report.check({ => "$label.experience" }, row.experience_raw, experience) } else { report.equal({ => "$label.experience" }, row.experience_raw, 0) }
+    if oracle.lent(saved.captured) is .Some(tag) {
+        if row.capturer_country == 0 { report.difference("$label.capturer", 0u32, oracle.shown(tag)) } else { report.equal({ => "$label.capturer" }, countries.tag(row.capturer_country)?, oracle.lent(saved.captured)) }
+        let hour: Option<i32> = .Some(row.captured_hour)
+        report.equal({ => "$label.capture_date" }, hour, hour_of(saved.capture_date)?)
+    } else if row.capturer_country != 0 { report.difference("$label.capturer", row.capturer_country, "absent") }
+    compare_assignment(row.assignment, saved, label, known.words, mut report)
+    if row.assignment == COOLDOWN {
+        let kind: Option<u32> = if row.cooldown_kind is .Value(read) { read } else { .None }
+        let start: Option<i32> = if row.cooldown_start_hour is .Value(read) { read } else { .None }
+        let end: Option<i32> = if row.cooldown_end_hour is .Value(read) { read } else { .None }
+        compare_cooldown(kind, start, end, saved, label, mut report)?
+    }
+    report.equal({ => "$label.action_present" }, row.action_variant.is_some(), saved.mission_present)
+    if row.action_variant is .Some(variant) { compare_mission_name(variant, saved, label, tokens, mut report)? }
+    if report.recorded(row.operation, "OperativeMemberships.operation", { => label.clone() }) is .Some(operation) { report.equal({ => "$label.operation" }, operation.to_owned(), saved.operation) }
+    if known.words.has_name {
+        if report.recorded(row.name, "OperativeMemberships.name", { => label.clone() }) is .Some(name) {
+            let written = saved.name.clone() ?? []
+            report.equal({ => "$label.name" }, name.view_of(), written.view_of())
+        }
+    } else { report.limitation("operative name token 0x1B has no exact LexicalTokens entry", label.clone()) }
+    compare_target(row, saved, label, known, countries, mut report)?
+}
+/// The country an operative works against: that of his mission, or that of the operation he takes part in.
+priv fn compare_target(row: record.tables.domains.intelligence.OperativeMembershipRow, saved: content.save.intel.OperativeEntry, label: str, known: Known, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    if !known.words.has_target {
+        report.limitation(NO_TARGET_WORD, label.clone())
+        return
+    }
+    let .Some(cell) = report.recorded(row.target_country, "OperativeMemberships.target_country", { => label.clone() }) else { return }
+    let target: Option<Vec<u8>> = .None
+    if row.assignment == MISSION && saved.mission_present { target = saved.mission_target.clone() } else if row.assignment == OPERATION {
+        let .Some(reference) = saved.operation else {
+            report.difference("$label.active_operation", "absent reference", "running operation reference")
+            return
+        }
+        let .Some(tag) = known.targets.get_view(reference) else {
+            report.difference("$label.active_operation $reference", "absent from running operations", "running operation")
+            return
+        }
+        target = .Some(tag.to_owned())
+    }
+    let own: Option<Vec<u8>> = .None
+    if cell.to_owned() is .Some(raw) { own = .Some(countries.required_tag(raw)?.to_owned()) }
+    report.equal({ => "$label.target_country" }, own, target)
+}
+priv const NO_TARGET_WORD: str = "operative target token 0x6B has no exact LexicalTokens entry"
+
+/// What an operative does. Compared only where the save says it and the recording can spell all of it.
+priv fn compare_assignment(assignment: u32, saved: content.save.intel.OperativeEntry, label: str, words: Words, mut report: oracle.Report) {
+    let .Some(names) = oracle.there(words.assignments) else { return }
+    let .Some(state) = oracle.lent(saved.state) else { return }
+    if !words.has_assignment { return }
+    let number = names.view_of().find_index({ name => name.view_of() == state.view_of() })
+    if number is .Some(expected) { report.equal({ => "$label.assignment" }, assignment, expected.to_u32()) } else { report.difference("$label.assignment", assignment, oracle.shown(state)) }
+}
+/// Why an operative can do nothing for a while, and from when to when.
+priv fn compare_cooldown(kind: Option<u32>, start: Option<i32>, end: Option<i32>, saved: content.save.intel.OperativeEntry, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if kind.is_none() || start.is_none() || end.is_none() {
+        report.limitation("cooldown operands were not recorded in this layout", label.clone())
+        return
+    }
+    let number = kind ?? 0
+    let reason: Option<Vec<u8>> = match number {
+        0 => .None
+        1 => .Some(b"reassigned".to_vec())
+        2 => .Some(b"harmed".to_vec())
+        3 => .Some(b"forced_into_hiding".to_vec())
+        4 => .Some(b"deployed".to_vec())
+        5 => .Some(b"withdrawing".to_vec())
+        _ => .Some([])
+    }
+    report.equal({ => "$label.cooldown_reason" }, reason, saved.cooldown_reason)
+    if number == 0 {
+        report.limitation("native kind0 omits both cooldown dates from saves", label.clone())
+        return
+    }
+    report.equal({ => "$label.leader_cooldown_start_date" }, start, hour_of(saved.cooldown_start_date)?)
+    report.equal({ => "$label.leader_modifier_enable_date" }, end, hour_of(saved.cooldown_end_date)?)
+}
+priv fn compare_mission_name(variant: u32, saved: content.save.intel.OperativeEntry, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if variant == 0 || variant.to_u64() > MISSIONS.len() { fail oracle.invalid("recorded operative mission variant is unsupported") }
+    let token = MISSIONS[variant.to_u64() - 1]
+    if plain_fixed(tokens, token) is .Some(name) {
+        let own: Option<Vec<u8>> = .Some(name.to_owned())
+        report.equal({ => "$label.mission_name" }, own, saved.mission_name)
+    } else { report.limitation("operative mission definition token has no exact LexicalTokens entry", "$label.variant=$variant token=${record.derive.hex(token.id().to_u64())}") }
+}
+
+fn compare_missions(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let active: Vec<Site> = []
+    save.countries.for_each { owner, country => if report.is_canonical(owner) && oracle.there(country.agency) is .Some(agency) { add_sites(mut active, owner, ACTIVE, 0, agency.operatives, WRONG_SAVED)? } }
+    sort_sites(mut active)
+    let rows: Vec<record.tables.domains.intelligence.OperativeMissionRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let row: view record.tables.domains.intelligence.OperativeMissionRow = rows[at]
+        if row.id.to_u32() != OPERATIVE { fail oracle.invalid("recorded operative handle has an unexpected type") }
+        let roster = countries.required_tag(row.roster_country)?
+        let _ = country_of(save, roster)?
+        let _ = countries.tag(row.owner_country)?
+        let key = (row.id, roster.to_owned())
+        if left.contains(key) { fail oracle.invalid("duplicate recorded operative mission identity") }
+        left.insert(key, at)
+    }
+    let words = Words.of(tokens)
+    let matched: u64 = 0
+    let first: u64 = 0
+    while first < active.len() {
+        let end = first + 1
+        while end < active.len() && active[end].is_beside(active[first]) { end += 1 }
+        let label = "${std.text.from_utf8_lossy(active[first].owner)}.operative.${active[first].id}"
+        let place = left.remove((active[first].id, active[first].owner.clone()))
+        let entry = active[first].entry(save)
+        let ordinal = active[first].ordinal.to_u32()
+        let count = end - first
+        first = end
+        let .Some(own) = place else {
+            report.difference(label, "absent", "active roster entry")
+            continue
+        }
+        let .Some(saved) = entry else { continue }
+        matched += 1
+        if count != 1 { report.difference("$label.occurrences", 1u64, count) }
+        report.equal({ => "$label.ordinal" }, rows[own].ordinal, ordinal)
+        compare_mission(rows[own], saved, label, words, countries, tokens, mut report)?
+    }
+    left.for_each { key, _ => report.difference("${std.text.from_utf8_lossy(key.1)}.operative.${key.0}", "present", "absent from the save") }
+    report.compared("OperativeMissions", matched)
+    words.tell_gaps(tokens, "OperativeMissions ", mut report)
+    report.limitation(
+        "the operative writer saves no pending mission; the mission a relocating operative carries until it arrives has no save counterpart",
+        "OperativeMissions.pending_variant / pending_country / pending_state / pending_ideology"
+    )
+    report.limitation("the operative owner_country reference has no proved save mapping beyond the joined identity; retained natively but not verified here", "OperativeMissions.owner_country")
+    report.limitation(
+        "the operative writer saves no root-out-resistance operands; the owner's and the operative's effective factors and the nationality match are the hour's accumulator and roster reads",
+        "OperativeMissions.root_out_country_factor / root_out_operative_factor / root_out_nationality: runtime-only; no text-save equality claim"
+    )
+}
+priv fn compare_mission(row: record.tables.domains.intelligence.OperativeMissionRow, saved: content.save.intel.OperativeEntry, label: str, words: Words, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    compare_assignment(row.assignment, saved, label, words, mut report)
+    if row.assignment == COOLDOWN { compare_cooldown(row.cooldown_kind, row.cooldown_start_hour, row.cooldown_end_hour, saved, label, mut report)? }
+    report.equal({ => "$label.mission_present" }, row.variant.is_some(), saved.mission_present)
+    report.equal({ => "$label.gfx" }, filled(row.portrait), saved.gfx)
+    let .Some(variant) = row.variant else { return }
+    compare_mission_name(variant, saved, label, tokens, mut report)?
+    if words.has_target {
+        let target: Option<Vec<u8>> = .None
+        // The game holds a country only above 0.
+        if row.target_country is .Some(raw) && raw.to_i32() > 0 { target = .Some(countries.required_tag(raw)?.to_owned()) }
+        report.equal({ => "$label.mission_target" }, target, saved.mission_target)
+    } else { report.limitation(NO_TARGET_WORD, label.clone()) }
+    report.equal({ => "$label.mission_state" }, row.target_state, saved.mission_state)
+    report.equal({ => "$label.mission_ideology" }, filled(row.ideology), saved.mission_ideology)
+}
+/// A text that the save leaves out when it is empty.
+priv fn filled(text: Vec<u8>) -> Option<Vec<u8>> { if text.is_empty() { .None } else { .Some(text.clone()) } }
+
+/// The operatives that an agency has caught, in its order.
+fn compare_captured(captured: oracle.Captured, save: content.save.intel.Pack, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.intelligence.CapturedOperativeReferenceRow> = captured.frame.complete()?
+    // The place in the list and the handle, by the tag of the country.
+    let held: std.BTreeMap<Vec<u8>, Vec<(u32, u64)>> = std.BTreeMap.new()
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        if !save.countries.contains(tag) { fail oracle.invalid("captured-operative agency country absent from save") }
+        let own = held.remove(tag) ?? []
+        if own.any({ one => one.0 == row.ordinal }) { fail oracle.invalid("duplicate captured-operative ordinal") }
+        own.push((row.ordinal, row.operative))
+        held.insert(tag.to_owned(), own)
+    }
+    let matched: u64 = 0
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let own = held.remove(tag) ?? []
+            own.sort()
+            for at in 0..own.len() { if own[at].0.to_u64() != at { fail oracle.invalid("captured-operative ordinals are not contiguous from zero") } }
+            let recorded: Vec<u64> = [one.1 for one in own]
+            let expected: Vec<u64> = []
+            if oracle.there(country.agency) is .Some(agency) { for entry in agency.captured { expected.push(entry.operative) } }
+            report.equal({ => "${std.text.from_utf8_lossy(tag)}.captured.ordered_operatives" }, recorded, expected)
+            matched += std.num.min(recorded.len(), expected.len())
+        }
+    }
+    report.compared("CapturedOperativeReferences", matched)
+    report.limitation("the game saves the captured reference's stored country, not the resolved commander owner; owner and failed reference resolution have no exact save counterpart", "CapturedOperativeReferences.owner")
+}
+
+priv fn operative(id: u64) -> content.save.intel.OperativeEntry { content.save.intel.OperativeEntry { id, ..content.save.intel.OperativeEntry.default() } }
+test "operatives stand by handle and owner, and a strange handle is refused" {
+    let sites: Vec<Site> = []
+    let (one, two) = (0x7_0000_1269u64, 0x3_0000_1269u64)
+    add_sites(mut sites, b"GER".to_vec(), ACTIVE, 0, [operative(one), operative(two), operative(one)], WRONG_SAVED)?
+    add_sites(mut sites, b"ENG".to_vec(), ACTIVE, 0, [operative(one)], WRONG_SAVED)?
+    sort_sites(mut sites)
+    assert sites[0].id == two && sites[1].owner == b"ENG".to_vec() && sites[2].ordinal == 0 && sites[3].ordinal == 2
+    assert sites[2].is_beside(sites[3]) && !sites[1].is_beside(sites[2])
+    assert (try add_sites(mut sites, b"GER".to_vec(), ACTIVE, 0, [operative(5)], WRONG_SAVED)) is .Err(strange) && strange.why == "saved operative handle has an unexpected type"
+}
+test "a cooldown without its operands is told, and one without a reason has no dates" {
+    let report = oracle.Report.new(.None)
+    let saved = operative(1)
+    compare_cooldown(.None, .Some(1), .Some(2), saved, "GER.operative.1", mut report)?
+    compare_cooldown(.Some(0), .Some(1), .Some(2), saved, "GER.operative.1", mut report)?
+    assert report.differences.is_empty() && report.limitations.len() == 2
+    compare_cooldown(.Some(2), .Some(1), .Some(2), saved, "GER.operative.1", mut report)?
+    assert report.differences.len() == 3 && report.differences[1] == "GER.operative.1.leader_cooldown_start_date: replay Some(1), save None"
+}
+test "what an operative does is compared by the number of its word" {
+    let words = Words { assignments: .Some([b"idle".to_vec(), b"training".to_vec()]), has_assignment: true, has_name: true, has_target: true }
+    let report = oracle.Report.new(.None)
+    let saved = content.save.intel.OperativeEntry { state: .Some(b"training".to_vec()), ..operative(1) }
+    compare_assignment(1, saved, "a", words, mut report)
+    compare_assignment(0, saved, "b", words, mut report)
+    let strange = content.save.intel.OperativeEntry { state: .Some(b"asleep".to_vec()), ..operative(1) }
+    compare_assignment(0, strange, "c", words, mut report)
+    assert report.differences == ["b.assignment: replay 0, save 1", "c.assignment: replay 0, save \"asleep\""]
+}

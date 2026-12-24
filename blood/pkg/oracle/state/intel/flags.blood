@@ -1,0 +1,177 @@
+/// The flags that events set, of countries and of characters.
+namespace oracle.state.intel
+
+/// What flags and variables belong to.
+const GLOBAL: u8 = 0
+const COUNTRY: u8 = 1
+const STATE: u8 = 2
+const CHARACTER: u8 = 3
+/// The handle that the save has for a character.
+fn character_handle(number: u32) -> u64 { (number.to_u64() << 32) | 73 }
+
+/// The recorded flags of all countries, or of all characters: the save has a flag by its name, the recording by the number of its word.
+priv struct Flags<K> {
+    /// The places of the rows by owner and name. Two words may be spelled alike.
+    named: std.BTreeMap<(K, Vec<u8>), Vec<u64>>
+    counts: std.BTreeMap<K, u64>
+    /// Owners of a flag whose name is not known.
+    unresolved: std.BTreeSet<K>
+}
+/// Takes in the row at `at`. `told` is how the report calls the owner.
+priv fn add_flag<K: std.Ord + std.Clone>(mut flags: Flags<K>, owner: K, at: u64, token: u32, told: () -> str, captured: oracle.Captured, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let count = flags.counts.remove(owner) ?? 0
+    flags.counts.insert(owner.clone(), count + 1)
+    let .Some(name) = tokens.word(token) else {
+        let _ = flags.unresolved.insert(owner.clone())
+        report.limitation(missing_word(captured), "${told()} flag token $token")
+        return
+    }
+    if name.contains(0) {
+        let _ = flags.unresolved.insert(owner.clone())
+        report.limitation(
+            "flag-name formatter receives a C-string pointer, but its concrete stream behavior for interior NUL is unproved; literal identity and dependent flag fields remain unverified",
+            "${told()} flag token $token"
+        )
+        return
+    }
+    let key = (owner.clone(), name.to_owned())
+    let own = flags.named.remove(key) ?? []
+    own.push(at)
+    flags.named.insert(key, own)
+}
+/// Compares the flags of one owner, and answers how many both sides have. `label` is GER.flags, `unjoined` the note on a flag that can't be
+/// found because some names of the owner are not known.
+priv fn compare_owner<K: std.Ord + std.Clone>(mut flags: Flags<K>, owner: K, saved: [content.save.intel.Flag], rows: [record.tables.domains.politics.ScriptFlagRow], label: str, unjoined: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    report.equal({ => "$label count" }, flags.counts.get_cloned(owner) ?? 0, saved.len())
+    let names: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..saved.len() {
+        let own = names.remove(saved[at].name) ?? []
+        own.push(at)
+        names.insert(saved[at].name.clone(), own)
+    }
+    let is_unresolved = flags.unresolved.contains(owner)
+    let matched: u64 = 0
+    names.for_each { name, places =>
+        let field = "$label.${std.text.from_utf8_lossy(name)}"
+        if flags.named.remove((owner.clone(), name.clone())) is .Some(own) { matched += compare_values(rows, own, saved, places, is_unresolved, field, mut report)? } else if is_unresolved { report.limitation(unjoined, field) } else {
+            report.difference(field, "missing", "present")
+        }
+    }
+    matched
+}
+/// Value, hour and days of a flag, with 0 for no days: the save leaves out days that are not above 0.
+priv fn shown_value(value: (i16, i32, i16)) -> (i16, i32, Option<i16>) {
+    let days: Option<i16> = if value.2 > 0 { .Some(value.2) } else { .None }
+    (value.0, value.1, days)
+}
+/// All flags of one name of an owner, by their places on both sides. Answers how many each side has at least.
+priv fn compare_values(rows: [record.tables.domains.politics.ScriptFlagRow], own: [u64], flags: [content.save.intel.Flag], saved: [u64], is_unresolved: bool, label: str, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    if own.len() > 1 || saved.len() > 1 {
+        report.limitation("distinct flag token ordinals can emit the same literal name; comparison verifies exact field multiplicities but cannot distinguish those native identities or their ordering", label.clone())
+    }
+    let recorded: Vec<(i16, i32, i16)> = [(rows[at].value, rows[at].set_hour, std.num.max(rows[at].remaining_days, 0)) for at in own]
+    let expected: Vec<(i16, i32, i16)> = Vec.with_capacity(saved.len())
+    let has_endless = false
+    for at in saved {
+        expected.push((flags[at].value, oracle.told_by_content(try flags[at].date.engine_hour())?, flags[at].remaining_days ?? 0))
+        if flags[at].remaining_days.is_none() { has_endless = true }
+    }
+    if has_endless { report.limitation("omitted flag duration verifies nonpositive days only; distinct retained values such as 0 and -1 cannot be distinguished", label.clone()) }
+    recorded.sort()
+    expected.sort()
+    if is_unresolved && recorded.len() < expected.len() {
+        let is_taken: Vec<bool> = Vec.filled(expected.len(), false)
+        for value in recorded {
+            let place = expected.view_of().partition_point({ one => one.cmp(value) == .Less })
+            while place < expected.len() && expected[place] == value && is_taken[place] { place += 1 }
+            if place < expected.len() && expected[place] == value { is_taken[place] = true } else { report.difference(label, shown_value(value), "no matching saved flag occurrence") }
+        }
+        report.limitation("saved flag occurrences cannot all be joined while this scope has unresolved token names", label.clone())
+    } else if recorded != expected {
+        let left: Vec<(i16, i32, Option<i16>)> = [shown_value(value) for value in recorded]
+        let right: Vec<(i16, i32, Option<i16>)> = [shown_value(value) for value in expected]
+        report.difference(label, left, right)
+    }
+    std.num.min(own.len(), saved.len())
+}
+
+fn compare_country_flags(captured: oracle.Captured, save: content.save.intel.Pack, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.flags)?.view_of()
+    let flags: Flags<Vec<u8>> = Flags { named: std.BTreeMap.new(), counts: std.BTreeMap.new(), unresolved: std.BTreeSet.new() }
+    let numbers: std.BTreeSet<(Vec<u8>, u32)> = std.BTreeSet.new()
+    for at in 0..rows.len() {
+        let row = rows[at]
+        if row.scope_kind == CHARACTER { continue }
+        if row.scope_kind != COUNTRY {
+            report.limitation("global and state flag save-root correspondence has not been proved; country flag coverage does not verify those scopes", "scope ${row.scope_kind}:${row.scope_id} token ${row.token}")
+            continue
+        }
+        let tag = countries.required_tag(row.scope_id)?
+        let _ = country_of(save, tag)?
+        if !numbers.insert((tag.to_owned(), row.token)) { fail oracle.invalid("duplicate resolved country and native flag token") }
+        add_flag(mut flags, tag.to_owned(), at, row.token, { => oracle.shown(tag) }, captured, tokens, mut report)
+    }
+    let matched: u64 = 0
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.flags) is .Some(saved) {
+            matched += compare_owner(mut flags, tag, saved.view_of(), rows, "${std.text.from_utf8_lossy(tag)}.flags", "saved flag cannot be joined while this country's recorded flag names are unavailable", mut report)?
+        }
+    }
+    flags.named.for_each { key, _ =>
+        let label = "${std.text.from_utf8_lossy(key.0)}.flags.${std.text.from_utf8_lossy(key.1)}"
+        let is_saved = save.countries.get_view(key.0) is .Some(country) && country.flags.is_some()
+        if is_saved { report.difference(label, "present", "missing") } else { report.limitation("missing serialized flag-manager payload does not yet establish an empty native scope", label) }
+    }
+    report.compared("ScriptFlags", matched)
+}
+
+fn compare_character_flags(captured: oracle.Captured, characters: Option<view content.save.characters.Manager>, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.flags)?.view_of()
+    let flags: Flags<u64> = Flags { named: std.BTreeMap.new(), counts: std.BTreeMap.new(), unresolved: std.BTreeSet.new() }
+    let count: u64 = 0
+    for at in 0..rows.len() {
+        let row = rows[at]
+        if row.scope_kind != CHARACTER { continue }
+        count += 1
+        if at > 0 && rows[at - 1].scope_kind == CHARACTER && rows[at - 1].scope_id == row.scope_id && rows[at - 1].token == row.token { fail oracle.invalid("duplicate character and native flag token") }
+        let character = character_handle(row.scope_id)
+        add_flag(mut flags, character, at, row.token, { => "character $character" }, captured, tokens, mut report)
+    }
+    let .Some(manager) = characters else {
+        if count != 0 { report.limitation("save lacks character_manager; recorded character flags cannot be joined", "$count character flag rows") }
+        return
+    }
+    let none: Vec<content.save.intel.Flag> = []
+    let unjoined = "saved flag cannot be joined while this character's recorded flag names are unavailable"
+    let matched: u64 = 0
+    manager.characters.for_each { character, saved =>
+        let label = "character $character.flags"
+        if oracle.there(saved.flags) is .Some(list) { matched += compare_owner(mut flags, character, list.view_of(), rows, label, unjoined, mut report)? } else { matched += compare_owner(mut flags, character, none.view_of(), rows, label, unjoined, mut report)? }
+    }
+    flags.named.for_each { key, _ => report.difference("character ${key.0}.flags.${std.text.from_utf8_lossy(key.1)}", "present", "missing") }
+    report.compared("ScriptFlags character scope", matched)
+}
+
+priv fn flag_row(token: u32, value: i16, days: i16) -> record.tables.domains.politics.ScriptFlagRow { record.tables.domains.politics.ScriptFlagRow { scope_kind: CHARACTER, scope_id: 5, token, set_hour: 9, value, remaining_days: days } }
+priv fn flag_words() -> oracle.Tokens { oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"at_war".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"at_war".to_vec() }] } }
+test "flags are joined by the name of their word" {
+    let hour = example_hour()?
+    let rows = [flag_row(7, 1, 0), flag_row(8, 2, -1), flag_row(9, 3, 4)]
+    let flags: Flags<u64> = Flags { named: std.BTreeMap.new(), counts: std.BTreeMap.new(), unresolved: std.BTreeSet.new() }
+    let report = oracle.Report.new(.None)
+    for at in 0..rows.len() { add_flag(mut flags, 5, at, rows[at].token, { => "character 5" }, hour, flag_words(), mut report) }
+    assert flags.counts.get_cloned(5) == .Some(3) && flags.unresolved.contains(5) && flags.named.get_cloned((5, b"at_war".to_vec())) == .Some([0, 1])
+    assert compare_owner(mut flags, 5, [], rows, "character 5.flags", "unjoined", mut report)? == 0
+    assert report.differences == ["character 5.flags count: replay 3, save 0"] && flags.named.len() == 1
+}
+test "flags of one name are compared by their values" {
+    let date = content.parser.GameDate { year: 1936, month: 1, day: 1, hour: 12 }
+    let hour = oracle.told_by_content(try date.engine_hour())?
+    let rows = [record.tables.domains.politics.ScriptFlagRow { set_hour: hour, ..flag_row(7, 1, -1) }, record.tables.domains.politics.ScriptFlagRow { set_hour: hour, ..flag_row(8, 2, 4) }]
+    let saved = [content.save.intel.Flag { name: b"at_war".to_vec(), value: 2, date, remaining_days: .Some(4) }, content.save.intel.Flag { name: b"at_war".to_vec(), value: 1, date, remaining_days: .None }]
+    let report = oracle.Report.new(.None)
+    assert compare_values(rows, [0, 1], saved, [0, 1], false, "f", mut report)? == 2 && report.differences.is_empty() && report.limitations.len() == 2
+    assert compare_values(rows, [1], saved, [1], false, "f", mut report)? == 1
+    assert report.differences == ["f: replay [(2, $hour, Some(4))], save [(1, $hour, None)]"]
+    assert compare_values(rows, [1], saved, [0, 1], true, "g", mut report)? == 1 && report.differences.len() == 1 && report.limitations.len() == 3
+}

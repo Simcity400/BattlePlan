@@ -38,7 +38,7 @@ priv fn place_of(rows: [record.tables.domains.economy.DesignCountryModifierRow],
 /// Whether each module of a design has its cost factor from the country that made the design. The save has no modifiers, so only that it was
 /// read is checked, not what it is.
 fn check_module_factors(captured: oracle.Captured, kept: Kept, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
-    let modifiers = record.derive.kept(kept.modifiers)?
+    let modifiers = record.derive.kept(kept.modifiers)?.view_of()
     let described: Vec<record.tables.domains.politics.ModifierDefinitionRow> = captured.frame.complete()?
     let numbers: std.BTreeMap<Vec<u8>, u32> = std.BTreeMap.new()
     for row in described { if tokens.word(row.token) is .Some(name) { numbers.insert(name.to_owned(), row.index) } }

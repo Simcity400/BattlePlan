@@ -1,0 +1,239 @@
+/// The intelligence agencies: what they are, the upgrade they work on and those they have.
+namespace oracle.state.intel
+
+fn compare_agencies(captured: oracle.Captured, save: content.save.intel.Pack, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.agencies)?
+    let seen: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let matched: u64 = 0
+    for row in rows.view_of() {
+        let tag = countries.required_tag(row.country)?
+        if !seen.insert(tag.to_owned()) { fail oracle.invalid("duplicate resolved agency country") }
+        let subject = "${oracle.shown(tag)}.intelligence_agency"
+        let country = country_of(save, tag)?
+        let .Some(expected) = oracle.there(country.agency) else {
+            report.limitation("missing serialized agency payload cannot yet prove a null native agency pointer", subject)
+            continue
+        }
+        matched += 1
+        compare_agency(row, expected, subject, mut report)
+        compare_upgrade(row, expected, subject, captured, tokens, mut report)
+    }
+    save.countries.for_each { tag, country => if report.is_canonical(tag) && country.agency.is_some() && !seen.contains(tag) { report.difference("${std.text.from_utf8_lossy(tag)}.intelligence_agency", "missing", "present") } }
+    report.compared("IntelligenceAgencies", matched)
+    report.limitation("agency max_operative_count names the opaque dword; comparison does not establish its gameplay meaning", "IntelligenceAgencies.unknown_f0")
+}
+priv fn compare_agency(row: record.tables.domains.intelligence.IntelligenceAgencyRow, saved: content.save.intel.Agency, subject: str, mut report: oracle.Report) {
+    report.check({ => "$subject.upgrade_progress" }, row.upgrade_progress_raw, saved.upgrade_progress.raw)
+    report.equal({ => "$subject.is_created" }, row.created != 0, saved.created)
+    if oracle.lent(saved.name) is .Some(name) {
+        let text = report.saved_text({ => "$subject.name" }, row.name).to_vec()
+        report.equal({ => "$subject.name" }, text.view_of(), name.view_of())
+    } else { report.difference("$subject.name", std.text.from_utf8_lossy(row.name), "missing serialized name") }
+    report.check({ => "$subject.defense" }, row.defense_raw, saved.defense.raw)
+    report.equal({ => "$subject.active_count" }, row.active_count, saved.active_count)
+    report.equal({ => "$subject.unknown_f0" }, row.unknown_f0, saved.unknown_f0)
+    report.equal({ => "$subject.admission_ceiling" }, row.admission_ceiling, saved.admission_ceiling)
+}
+
+/// What `upgrade_identity_status` and `identity_status` say: the upgrade is known, or there is none.
+priv const AUTHENTICATED: u8 = 0
+priv const NO_UPGRADE: u8 = 1
+/// The upgrade that the agency works on.
+priv fn compare_upgrade(row: record.tables.domains.intelligence.IntelligenceAgencyRow, saved: content.save.intel.Agency, subject: str, captured: oracle.Captured, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let label = "$subject.upgrade"
+    let .Value(status) = row.upgrade_identity_status else {
+        report.limitation("the recording predates the upgrade-in-progress reading", label)
+        return
+    }
+    let .Some(key) = oracle.lent(saved.upgrade) else {
+        report.equal({ => label.clone() }, status, NO_UPGRADE)
+        return
+    }
+    if status != AUTHENTICATED {
+        report.difference(label, "identity status $status", oracle.shown(key))
+        return
+    }
+    let read: Option<u32> = if row.upgrade_token is .Value(token) { token } else { .None }
+    if read is .Some(token) {
+        if tokens.word(token) is .Some(name) { report.equal({ => label.clone() }, name.view_of(), key.view_of()) } else { report.limitation(missing_word(captured), label.clone()) }
+    } else { report.difference(label, "no token", oracle.shown(key)) }
+    let held: i32 = 0
+    if saved.upgrades.find_index({ own => oracle.state.production.is_same_word(own.token, key.view_of()) }) is .Some(at) { held = saved.upgrades[at].level }
+    let next: record.rows.Recorded<Option<i32>> = .Value(.Some(held.saturating_add(1)))
+    report.equal({ => "$subject.upgrade_level" }, row.upgrade_level, next)
+    report.limitation("the agency_upgrade_time modifier the upgrade's cost needs is runtime-only; the save does not serialize it", "$subject.upgrade_time_modifier")
+    report.limitation(
+        "the civilian_factory_use modifier, the projects' available civilian factories and the faction's sharing slots the upgrade's daily rate needs are runtime-only; the save does not serialize them",
+        "$subject.upgrade_daily_rate"
+    )
+}
+
+/// Why the recorder could not say which upgrade a row means.
+priv fn status_name(status: u8) -> str {
+    match status {
+        0 => "authenticated agency upgrade branch membership"
+        1 => "agency upgrade definition pointer is null"
+        2 => "agency upgrade database unreadable or invalid"
+        3 => "agency upgrade database form unsupported"
+        4 => "agency upgrade identity catalog capacity exceeded"
+        5 => "agency upgrade definition not registered in a database branch"
+        6 => "agency upgrade definition vtable unsupported"
+        7 => "agency upgrade definition valid byte is zero"
+        8 => "agency upgrade definition fields unreadable"
+        9 => "agency upgrade database branch identity unavailable"
+        10 => "agency upgrade stored owner differs from database member branch"
+        11 => "agency upgrade lexical token unavailable"
+        12 => "agency upgrade branch lexical token unavailable"
+        13 => "agency upgrade lexical dictionary changed during read"
+        14 => "agency upgrade definition pointer repeated in database branch membership"
+        _ => "unknown agency upgrade identity status"
+    }
+}
+/// Where the rows of each country stand, by its tag. Refuses rows without an agency, and with the rest of them all whose upgrade is unknown.
+priv fn levels_by_country(rows: [record.tables.domains.intelligence.AgencyUpgradeLevelRow], agencies: std.BTreeSet<Vec<u8>>, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
+    let places: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    let refused: Vec<str> = []
+    for at in 0..rows.len() {
+        let row = rows[at]
+        let tag = countries.required_tag(row.country)?
+        if !agencies.contains(tag) { fail oracle.invalid("${oracle.shown(tag)}.upgrades[${row.ordinal}] has no matching agency root") }
+        let own = places.remove(tag) ?? []
+        if own.any({ one => rows[one].ordinal == row.ordinal }) { fail oracle.invalid("${oracle.shown(tag)}.upgrades has duplicate recorded ordinal ${row.ordinal}") }
+        own.push(at)
+        places.insert(tag.to_owned(), own)
+        if row.identity_status != AUTHENTICATED || row.upgrade_token.is_none() || row.branch_token.is_none() {
+            refused.push("${oracle.shown(tag)}.upgrades[${row.ordinal}] ${status_name(row.identity_status)}, definition ${record.derive.hex(row.definition_pointer)}, branch ${record.derive.hex(row.branch_pointer)}, level ${row.level}")
+        }
+    }
+    if !refused.is_empty() { fail oracle.invalid("${refused.len()} refused acquired-upgrade identities: ${std.text.join(refused, "; ")}") }
+    places
+}
+fn compare_upgrade_levels(captured: oracle.Captured, save: content.save.intel.Pack, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let agencies: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for row in record.derive.kept(kept.agencies)?.view_of() { if !agencies.insert(countries.required_tag(row.country)?.to_owned()) { fail oracle.invalid("duplicate resolved agency country for upgrades") } }
+    // What there is of a table that was cut short is looked at first: what is wrong with a row says more than that some are missing.
+    if captured.frame.table(.AgencyUpgradeLevels) is .Some(held) && held.stand is .Truncated { .. } {
+        let part = captured.frame.available<record.tables.domains.intelligence.AgencyUpgradeLevelRow>()?
+        let _ = levels_by_country(part.rows, agencies, countries)?
+    }
+    let rows = record.derive.kept(kept.levels)?
+    let left = levels_by_country(rows.view_of(), agencies, countries)?
+    let matched: u64 = 0
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            let own = left.remove(tag) ?? []
+            matched += compare_levels(rows.view_of(), own, country, agencies.contains(tag), "${std.text.from_utf8_lossy(tag)}.intelligence_agency.upgrades", tokens, mut report)?
+        }
+    }
+    left.for_each { tag, own => report.difference("${std.text.from_utf8_lossy(tag)}.intelligence_agency.upgrades", own.len(), "absent saved country") }
+    report.compared("AgencyUpgradeLevels", matched)
+    report.limitation(
+        "the agency writer writes ordered upgrade tokens and signed levels but no definition pointer or branch token; exact token/level agreement cannot independently certify native branch membership",
+        "AgencyUpgradeLevels.definition_pointer / branch_pointer / branch_token; coordinated memory/capture assertion remains required"
+    )
+}
+/// The upgrades of one country, whose rows stand at `own`. Answers how many both sides have.
+priv fn compare_levels(rows: [record.tables.domains.intelligence.AgencyUpgradeLevelRow], own: [u64], country: content.save.intel.Country, has_root: bool, label: str, tokens: oracle.Tokens, mut report: oracle.Report) -> u64 fails { record.Invalid } {
+    let .Some(agency) = oracle.there(country.agency) else {
+        if !own.is_empty() { report.difference(label, own.len(), "absent serialized agency") }
+        if has_root { report.limitation("absent serialized agency cannot certify its acquired array", label.clone()) }
+        return 0
+    }
+    if !has_root {
+        report.difference(label, "missing agency read", "present saved agency")
+        return 0
+    }
+    report.equal({ => "$label.count" }, own.len(), agency.upgrades.len())
+    let matched: u64 = 0
+    for index in 0..agency.upgrades.len() {
+        let expected: view content.save.intel.AgencyUpgradeLevel = agency.upgrades[index]
+        let .Some(place) = own.find_index({ one => rows[one].ordinal.to_u64() == index }) else {
+            report.difference("$label[$index]", "missing ordinal", std.text.from_utf8_lossy(expected.token))
+            continue
+        }
+        let row = rows[own[place]]
+        matched += 1
+        report.equal({ => "$label[$index].level" }, row.level, expected.level)
+        // `levels_by_country` lets no row without a token through.
+        let id = row.upgrade_token ?? 0
+        let .Some(name) = tokens.word(id) else { fail oracle.invalid("$label[$index] upgrade token $id has no recorded lexical spelling") }
+        if name.contains(0) { fail oracle.invalid("$label[$index] upgrade token $id contains NUL; save token formatting is unsupported") }
+        report.equal({ => "$label[$index].token" }, name.view_of(), expected.token.view_of())
+    }
+    let further: Vec<(u32, u64)> = [(rows[at].ordinal, at) for at in own if rows[at].ordinal.to_u64() >= agency.upgrades.len()]
+    further.sort()
+    for (ordinal, at) in further { report.difference("$label[$ordinal]", "recorded token ${oracle.debugged(rows[at].upgrade_token)}, level ${rows[at].level}", "absent saved ordinal") }
+    matched
+}
+
+/// A word that names something in the game's files.
+priv fn content_word(token: Option<u32>, kind: str, label: str, tokens: oracle.Tokens) -> str fails { record.Invalid } {
+    let .Some(id) = token else { fail oracle.invalid("$label $kind token is unavailable") }
+    let .Some(word) = tokens.word(id) else { fail oracle.invalid("$label $kind token $id has no recorded lexical spelling") }
+    if word.contains(0) { fail oracle.invalid("$label $kind token $id contains NUL") }
+    let text = std.text.from_utf8_slice(word.view_of()) catch { std.Malformed { .. } => fail oracle.invalid("$label $kind token $id is not UTF-8; content identity refused") }
+    text.to_owned()
+}
+/// Whether each upgrade belongs to the branch that the game's files give it, and to which branch it goes when the save is loaded.
+fn compare_upgrade_identities(kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, upgrades: Result<content.military.intelligence.AgencyUpgrades, str>, mut report: oracle.Report) fails { record.Invalid } {
+    let rows = record.derive.kept(kept.levels)?
+    if rows.is_empty() { return }
+    let known = oracle.lent_or_refused(upgrades)?
+    for row in rows.view_of() {
+        let label = "${oracle.shown(countries.required_tag(row.country)?)}.upgrades[${row.ordinal}]"
+        if row.identity_status != AUTHENTICATED { fail oracle.invalid("$label ${status_name(row.identity_status)} is refused") }
+        let upgrade = content_word(row.upgrade_token, "upgrade", label, tokens)?
+        let branch = content_word(row.branch_token, "branch", label, tokens)?
+        let own = known.branch_upgrade(branch, upgrade) catch { content.Refused { why } => fail oracle.invalid(why.clone()) }
+        if own.is_none() {
+            report.difference("$label.branch_upgrade", "$branch/$upgrade", "absent from recorded content stack")
+            continue
+        }
+        let branches = known.upgrade_branches(upgrade) catch { content.Refused { why } => fail oracle.invalid(why.clone()) }
+        if branches.len() > 1 {
+            let names: Vec<str> = [one.branch.clone() for one in branches]
+            report.limitation(
+                "saved agency upgrade token has multiple native branch-owned definitions; save format omits the captured branch identity",
+                "$label $upgrade: ${branches.len()} branches [${std.text.join(names, ", ")}], captured $branch"
+            )
+        }
+        let global = known.global_upgrade(upgrade) catch { content.Refused { why } => fail oracle.invalid(why.clone()) }
+        let .Some(definition) = global else { fail oracle.invalid("$label $upgrade has no global native registry definition") }
+        if std.text.ascii_lower_str(branch) != std.text.ascii_lower_str(definition.branch) { report.difference("$label.save_reload_branch", branch, definition.branch) }
+    }
+}
+
+priv fn level_row(ordinal: u32) -> record.tables.domains.intelligence.AgencyUpgradeLevelRow {
+    record.tables.domains.intelligence.AgencyUpgradeLevelRow { country: 5, ordinal, definition_pointer: 0x1f, branch_pointer: 0, upgrade_token: .Some(7), branch_token: .Some(8), level: 2, identity_status: AUTHENTICATED }
+}
+priv fn agency_with(upgrades: Vec<content.save.intel.AgencyUpgradeLevel>) -> content.save.intel.Agency {
+    let nothing = content.parser.Decimal { raw: 0, fractional_digits: 0, lexeme: [] }
+    content.save.intel.Agency {
+        name: .None, created: true, upgrade_progress: nothing, upgrade: .Some(b"UPGRADE_a".to_vec()), upgrades: upgrades.clone(), defense: nothing, active_count: 0, unknown_f0: 0, admission_ceiling: 0
+        operatives: [], captured: [], recruitment: .None, cryptology: .None
+    }
+}
+priv fn agency_words() -> oracle.Tokens { oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"upgrade_a".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"branch_a".to_vec() }] } }
+test "rows whose upgrade is unknown are refused together" {
+    let hour = example_hour()?
+    let countries = hour.countries()?
+    let agencies: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    assert (try levels_by_country([level_row(0)], agencies, countries)) is .Err(rootless) && rootless.why == "GER.upgrades[0] has no matching agency root"
+    let _ = agencies.insert(b"GER".to_vec())
+    let strange = record.tables.domains.intelligence.AgencyUpgradeLevelRow { identity_status: 5, ..level_row(1) }
+    assert levels_by_country([level_row(0), level_row(1)], agencies, countries)?.get_cloned(b"GER".to_vec()) == .Some([0, 1])
+    assert (try levels_by_country([level_row(0), strange], agencies, countries)) is .Err(unknown) && unknown.why == "1 refused acquired-upgrade identities: GER.upgrades[1] agency upgrade definition not registered in a database branch, definition 0x1f, branch 0x0, level 2"
+    assert (try levels_by_country([level_row(0), level_row(0)], agencies, countries)) is .Err(twice) && twice.why == "GER.upgrades has duplicate recorded ordinal 0"
+}
+test "upgrades are compared in their order" {
+    let saved = [content.save.intel.AgencyUpgradeLevel { token: b"upgrade_a".to_vec(), level: 3 }, content.save.intel.AgencyUpgradeLevel { token: b"upgrade_b".to_vec(), level: 1 }]
+    let country = content.save.intel.Country { agency: .Some(agency_with(saved)), ..content.save.intel.Country.default() }
+    let report = oracle.Report.new(.None)
+    assert compare_levels([level_row(0), level_row(4)], [0, 1], country, true, "GER.upgrades", agency_words(), mut report)? == 1
+    assert report.differences == [
+        "GER.upgrades[0].level: replay 2, save 3"
+        "GER.upgrades[1]: replay \"missing ordinal\", save \"upgrade_b\""
+        "GER.upgrades[4]: replay \"recorded token Some(7), level 2\", save \"absent saved ordinal\""
+    ]
+    assert compare_levels([level_row(0)], [0], country, false, "GER.upgrades", agency_words(), mut report)? == 0 && report.differences.len() == 4
+}

@@ -63,7 +63,7 @@ priv fn presence(is_there: bool) -> str { if is_there { "present" } else { "abse
 priv fn compare_operand<T: Eq + std.Clone + oracle.Debug>(actual: record.rows.Recorded<T>, saved: Option<T>, label: () -> str, mut report: oracle.Report) -> bool {
     let .Some(own) = read_of(actual) else { return false }
     if saved is .Some(expected) {
-        let recorded: Option<T> = .Some(own.to_owned())
+        let recorded: Option<T> = .Some(own.clone())
         if own != expected { report.difference(label(), recorded, saved) }
     } else {
         report.limitation("convoy operand absent from the save, which writes it for every client: not certified", label())

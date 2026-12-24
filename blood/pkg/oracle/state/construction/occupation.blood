@@ -73,8 +73,8 @@ fn compare_settings(captured: oracle.Captured, save: content.save.Save, kept: Ke
         report.limitation("the occupation group's embedded lookup link is not serialized; saved group keys certify the retained country and law, not the lookup link", "$subject.lookup_country")
         report.limitation("the database fallback pointer and eligibility trigger results have no text-save counterpart", "$subject.fallback_law")
         if oracle.there(expected.default_law) is .Some(law) {
-            let name = report.saved_text({ => "$subject.default_law" }, row.law)
-            report.equal({ => "$subject.default_law" }, name, law.view_of())
+            let name = report.saved_text({ => "$subject.default_law" }, row.law).to_vec()
+            report.equal({ => "$subject.default_law" }, name.view_of(), law.view_of())
         }
     }
     saved.for_each { key, _ => if !seen.contains(key) { report.difference("occupation settings.${oracle.debugged(key.view_of())}", "missing row", "present") } }
@@ -89,7 +89,7 @@ priv fn compare_occupied(row: record.tables.domains.politics.OccupationSettingsR
         note_unkeyed(field, "occupied-country roster capture failed", mut first, mut report)
         return
     }
-    let read = try tags_behind(occupied, tags, field, mut report)
+    let read = try tags_behind(occupied.view_of(), tags, field, mut report)
     if read is .Err(refused) { note_unkeyed(field, refused.why, mut first, mut report) }
     if read is .Ok(recorded) { report.equal({ => field.clone() }, recorded, saved.occupied) }
 }
@@ -159,8 +159,8 @@ fn compare_laws(captured: oracle.Captured, save: content.save.Save, kept: Kept, 
         if seen.contains(key) { fail oracle.invalid("duplicate resolved controller/occupied/state law key") }
         if saved.get_view(key) is .Some(expected) {
             matched += 1
-            let name = report.saved_text({ => subject.clone() }, row.name)
-            report.equal({ => subject.clone() }, name, expected.law.view_of())
+            let name = report.saved_text({ => subject.clone() }, row.name).to_vec()
+            report.equal({ => subject.clone() }, name, expected.law)
         } else { report.difference(subject, "present", "missing row") }
         let _ = seen.insert(key)
     }
@@ -248,7 +248,7 @@ fn compare_garrison_equipment(captured: oracle.Captured, save: content.save.Save
             continue
         }
         if oracle.there(inputs.failure) is .Some(reason) {
-            report.difference(subject, std.text.from_utf8_lossy(reason), "saved equipment objects")
+            report.difference(subject, std.text.from_utf8_lossy(reason.view_of()), "saved equipment objects")
             continue
         }
         let requirements: Vec<(Vec<u8>, i64)> = []
