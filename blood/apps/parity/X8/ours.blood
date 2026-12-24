@@ -4,9 +4,34 @@ namespace parity_x8.ours
 @derive(Copy)
 pub struct Settings { pub quality: f32, pub frame_bytes: Option<u64>, pub threads: u64 }
 
-/// Packs a whole film. The C library behind `codec.webp` knows no threads, so their number changes nothing yet.
-pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { codec.webp.Library } fails { codec.Refused } {
-    let writer = begin(film, settings)?
+/// Packs a whole film: alone on the calling thread, or with a crew of helpers beside it.
+pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { std.tasks.Tasks } fails { codec.Refused } {
+    if settings.threads <= 1 { return write_all(begin(film, settings)?, film)? }
+    let stop = std.sync.Atomic.new(false)
+    let jobs = std.sync.Channel.unbounded<codec.webp.Job>()
+    let done = std.sync.Channel.unbounded<codec.webp.Job>()
+    let crew = codec.webp.Crew { threads: settings.threads, jobs, done, stop }
+    let made = scope {
+        let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 1..crew.threads { helpers.push_linear(fork { crew.help() }) }
+        let made = try with_crew(film, settings, crew)
+        Vec.drain_with(move helpers) { move helper => helper.join_ok() }
+        made
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+    match move made {
+        .Ok(file) => file
+        .Err(refused) => fail refused
+    }
+}
+
+priv fn with_crew(film: parity_x8.Film, settings: Settings, crew: codec.webp.Crew) -> Vec<u8> fails { codec.Refused } {
+    let writer = codec.webp.Writer.with_crew(film.width.to_u32(), film.height.to_u32(), settings.quality, settings.frame_bytes, crew)?
+    write_all(move writer, film)?
+}
+
+priv fn write_all(move writer: codec.webp.Writer, film: parity_x8.Film) -> Vec<u8> fails { codec.Refused } {
     for i in 0..film.times.len() {
         let added = try add(mut writer, film, i)
         if added is .Err(refused) {
@@ -19,10 +44,10 @@ pub fn write(film: parity_x8.Film, settings: Settings) -> Vec<u8> needs { codec.
 }
 
 /// Begins a film on the calling thread alone. With `add` for each picture and `Writer.finish` the timing takes turns with C.
-pub fn begin(film: parity_x8.Film, settings: Settings) -> codec.webp.Writer needs { codec.webp.Library } fails { codec.Refused } {
+pub fn begin(film: parity_x8.Film, settings: Settings) -> codec.webp.Writer fails { codec.Refused } {
     codec.webp.Writer.new(film.width.to_u32(), film.height.to_u32(), settings.quality, settings.frame_bytes)?
 }
 
-pub fn add(mut writer: codec.webp.Writer, film: parity_x8.Film, i: u64) needs { codec.webp.Library } fails { codec.Refused } {
+pub fn add(mut writer: codec.webp.Writer, film: parity_x8.Film, i: u64) fails { codec.Refused } {
     writer.add(film.picture(i), film.times[i])?
 }

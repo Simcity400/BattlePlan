@@ -4,14 +4,14 @@
 ///     X8 files CASES FOLDER                  the files themselves, as FOLDER/NUMBER.webp
 ///     X8 times NAME=VALUE...                 this encoder and the C library by turns (`times.blood`); `times.py` calls it
 ///
-/// It ends with 2 when it doesn't know what it is asked. `planes` and `trace`, which the C side answers too, are not known here:
-/// the C library behind `codec.webp` shows neither.
+/// It ends with 2 when it doesn't know what it is asked. The C side also answers `planes` and `trace`: `compare.py` uses them as soon as
+/// they are known here.
 namespace parity_x8
 
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, codec.webp.Library, times.C } {
+    provide { std.sys.Host, std.tasks.PoolTasks, times.C } {
         let args = std.os.args()
         let mode: str = if args.is_empty() { "" } else { args[0] }
         try {
@@ -30,7 +30,7 @@ pub fn main() -> u8 {
 }
 
 /// Every answer is in the file before the next case begins, so that a trap shows the case that made it.
-priv fn answer_all(cases: str, out: str, threads: u64) needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+priv fn answer_all(cases: str, out: str, threads: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     let file = std.sys.Fs.open(out, .Truncate) catch { _ => fail Failure { text: "cannot write $out" } }
     defer std.sys.Fs.close_quiet(move file)
@@ -43,7 +43,7 @@ priv fn answer_all(cases: str, out: str, threads: u64) needs { std.sys.Fs, codec
     }
 }
 
-priv fn write_all(cases: str, folder: str) needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+priv fn write_all(cases: str, folder: str) needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let lines = lines_of(cases)?
     for index in 0..lines.len() {
         if packed(lines[index], 1)? is .Ok(made) {
@@ -57,7 +57,7 @@ priv fn lines_of(cases: str) -> Vec<str> needs { std.sys.Fs } fails { Failure } 
 }
 
 /// The file of one case or its refusal.
-priv fn packed(line: str, threads: u64) -> Result<Vec<u8>, codec.Refused> needs { std.sys.Fs, codec.webp.Library } fails { Failure } {
+priv fn packed(line: str, threads: u64) -> Result<Vec<u8>, codec.Refused> needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
     let parts = line.split("\t")
     if parts.len() != 3 { fail Failure { text: "this is no case: $line" } }
     let options = parts[1]
