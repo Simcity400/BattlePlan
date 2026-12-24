@@ -39,9 +39,10 @@ test "another name costs its own upgrade and nothing else" {
 }
 test "whole days of work are told, and the ring knows the rest" {
     provide { value.missing.Met.Nowhere } {
+        // The hours of the day that has begun are not told: 11.9, 12, 12.5 and 12.9 days.
+        for own in [(119i64, "11"), (120, "12"), (125, "12"), (129, "12")] { assert work_rows(work_of(.Known(value.number.Fixed.from_i64(own.0, 1) ?? value.number.Fixed.ZERO)))[0].tip.text() == "${own.1} / 30 days" }
         let own = work_of(.Known(value.number.Fixed.from_i64(127, 1) ?? value.number.Fixed.ZERO))
-        let rows = work_rows(own)
-        assert rows[0].tip.text() == "12 / 30 days" && rows[1].tip.text() == "18 days"
+        assert work_rows(own)[1].tip.text() == "18 days"
         assert own.fraction() is .Some(share) && (share - 0.42333).abs() < 0.0001
         assert work_of(value.not_recorded(value.Reason.of("lost"))).fraction() is .None
     }

@@ -73,8 +73,7 @@ priv fn level_rows(upgrade: Upgrade) -> Vec<widget.core.TipRow> needs { value.mi
     rows
 }
 priv fn work_rows(work: Work) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
-    // Whole days: the hours of the day that has begun are not told.
-    let done = count_text(if work.done.exact() is .Some(own) { .Known(value.number.Fixed.from_wide(own.trunc(), 0) ?? own) } else { work.done.clone() })
+    let done = count_text(work.done)
     let cost = count_text(work.cost)
     let progress: widget.core.TipValue = if done.look.is_missing() { widget.core.TipValue.of(done) } else if cost.look.is_missing() { widget.core.TipValue.of(cost) } else { .Figure("${done.drawn} / ${cost.drawn} ${work.unit}") }
     let left = count_text(work.left)
