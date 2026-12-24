@@ -124,6 +124,107 @@ test "census: what is broken takes its own table away, and a broken link more" {
     assert orphan.capture.fleets == .Rows(1) && orphan.capture.task_forces == .Unavailable("task force parent differs from fleet roster")
 }
 
+/// The ships with their names and crews. `answer` is the game's count of writes to crews at each time that it is asked for.
+priv fn named_of(made: MadeGame, mut naming: FleetShipNaming, answer: u64 -> Option<(u64, u64)>) -> (Vec<ShipRow>, u64) {
+    let fleets: Vec<FleetRow> = []
+    let tasks: Vec<TaskForceRow> = []
+    let ships: Vec<ShipRow> = []
+    let names: Vec<u8> = []
+    let calls: u64 = 0
+    let capture = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        Fleet.walk_timed_with_management_and_names(WORLD, mut fleets, mut tasks, mut ships, { _ => 0u64 }, { _, mut _row => () }, mut names, { _ => () }, mut naming, { =>
+            calls += 1
+            answer(calls)
+        }).capture
+    }
+    assert capture == counts(1, 1, 2)
+    (move ships, calls)
+}
+
+priv const SHIP_NAME: u64 = 0xb800
+priv const DESIGN: u64 = 0xbc00
+test "census: the design that numbers a ship is looked up again in every walk" {
+    let made = one_fleet()
+    made.put_u64(HULLS[0] + Ship.NAME_MEMBER.original, SHIP_NAME)
+    made.put_u64(SHIP_NAME, engine.army.NameGroupMember.VTABLE_RVA.at)
+    made.put_text(SHIP_NAME + engine.army.NameGroupMember.CACHED_NAME.offset, "Hood")
+    made.put_text(SHIP_NAME + engine.army.NameGroupMember.OVERRIDE_NAME.offset, "")
+    made.put_u64(SHIP_NAME + NAMING_EQUIPMENT, DESIGN)
+    made.put_u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    let naming = FleetShipNaming.new()
+    // The game let go of the first design, and the second one came to lie at its address.
+    for number in [1u64, 2] {
+        made.put_u64(DESIGN + 8, (number << 32) | 70)
+        naming.ship_names.clear()
+        naming.ship_overrides.clear()
+        let (ships, _) = named_of(made, mut naming, { _ => .None })
+        assert ships[0].naming is .Some(found) && found.equipment == .Some((number << 32) | 70) && naming.ship_names[..] == b"Hood"[..]
+        assert ships[1].name.is_none() && ships[1].naming.is_none()
+    }
+}
+
+test "census: a crew counts only when no crew was written to while it was read" {
+    let made = one_fleet()
+    for i in 0u64..2 {
+        made.put_i32(HULLS[i] + Ship.ACQUIRED_MANPOWER.original, 400 + i.to_i32())
+        made.put_i32(HULLS[i] + Ship.ACQUIRED_MANPOWER.original + 4, -500)
+    }
+    let naming = FleetShipNaming.new()
+    let whole: Vec<(Option<i32>, Option<i32>)> = [(.Some(400), .Some(-500)), (.Some(401), .Some(-500))]
+    let none: Vec<(Option<i32>, Option<i32>)> = [(.None, .None), (.None, .None)]
+    let (steady, asked) = named_of(made, mut naming, { _ => .Some((4, 4)) })
+    assert crews_of(steady) == whole && asked == 2
+    // Both are read again by themselves after a write that came between.
+    let (once, again) = named_of(made, mut naming, { call => .Some((if call == 1 { 3 } else { 4 }, 4)) })
+    assert crews_of(once) == whole && again == 6
+    let (second, _) = named_of(made, mut naming, { call => .Some((if call < 4 { call } else { 4 }, 4)) })
+    assert crews_of(second) == [(Option<i32>.None, Option<i32>.None), whole[1]].to_vec()
+    let (always, _) = named_of(made, mut naming, { call => .Some((call, 4)) })
+    assert crews_of(always) == none
+    let (busy, once_more) = named_of(made, mut naming, { _ => .None })
+    assert crews_of(busy) == none && once_more == 1
+    made.take_away(HULLS[0] + Ship.ACQUIRED_MANPOWER.original, 8)
+    let (lost, _) = named_of(made, mut naming, { _ => .Some((4, 4)) })
+    assert crews_of(lost) == [(Option<i32>.None, Option<i32>.None), whole[1]].to_vec()
+}
+priv fn crews_of(ships: [ShipRow]) -> Vec<(Option<i32>, Option<i32>)> { [(ship.acquired_manpower, ship.required_manpower) for ship in ships] }
+
+priv fn visits_of(made: MadeGame) -> Result<Vec<(u64, bool)>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { try visited_fleets() }
+}
+/// The fleets, and whether each had its colour.
+priv fn visited_fleets() -> Vec<(u64, bool)> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let fleets: Vec<(u64, bool)> = []
+    Fleet.visit_task_forces(engine.country.CountryReader.new(WORLD)?, { visit => if visit is .Fleet { handle, colour_and_regions, .. } { fleets.push((handle, colour_and_regions.is_some())) } })?
+    fleets
+}
+
+test "visits: what is read first gives the reason, and countries are read before the fleets that wait" {
+    let made = one_fleet()
+    made.put_u64(0x3010, 0x5000)
+    made.put_u32(0x3108, 2)
+    made.put_u64(0x5000, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(0x5000 + engine.country.Country.ID.offset, 2)
+    assert visits_of(made) == .Ok([(FLEET_ID, true)])
+    made.put_u64(SQUADRON, 1)
+    assert is_refused(visits_of(made), "fleet vtable mismatch")
+    made.put_u32(0x5000 + engine.country.Country.FLEETS.offset + 12, 5)
+    assert is_refused(visits_of(made), "fleet roster unreadable or invalid")
+}
+
+test "visits: a colour that cannot be read is missing from its fleet and from no other" {
+    let made = one_fleet()
+    made.grow(0xd000)
+    let other: u64 = 0xc000
+    made.put_list(ISLES + engine.country.Country.FLEETS.offset, 0xb000, 2)
+    made.put_u64(0xb008, other)
+    made.put_u64(other, Fleet.VTABLE_RVA.at)
+    made.put_u64(other + Fleet.HANDLE.offset, (12 << 32) | 61)
+    made.put_u64(other + Fleet.OWNER.offset, ISLES)
+    made.take_away(SQUADRON + Fleet.COLOR_COMPONENTS.offset, 4)
+    assert visits_of(made) == .Ok([(FLEET_ID, false), ((12 << 32) | 61, true)])
+}
+
 test "fuel: the walk for it needs neither leader nor mission" {
     for mission in [0i32, 4, 8, -1] {
         let made = one_fleet()
