@@ -3,7 +3,7 @@ namespace oracle.state.fog
 
 /// Group "fog" with one group inside for each table.
 pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
-    let _ = report.attempt("fog") { mut report => try compare_all(captured, save, mut report) }
+    let _ = report.attempt("fog", { mut report => try compare_all(captured, save, mut report) })
 }
 
 priv fn compare_all(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
@@ -11,14 +11,14 @@ priv fn compare_all(captured: oracle.Captured, save: content.save.Save, mut repo
     // The Rust app works them out for each of the two groups that ask.
     let theatres = try volunteer_theatres(save)
     let whole = true
-    if !report.attempt("fog UnitIntel") { mut report => try compare_unit_intel(captured, save, mut report) } { whole = false }
-    if !report.attempt("fog VolunteerHosts") { mut report => try compare_volunteer_hosts(captured, save, countries, mut report) } { whole = false }
-    if !report.attempt("fog StationedUnits") { mut report => try compare_stationed(captured, theatres, mut report) } { whole = false }
-    if !report.attempt("fog TheatreAreas") { mut report => try compare_areas(captured, theatres, mut report) } { whole = false }
-    if !report.attempt("fog RadarCoverage") { mut report => try record_radar(captured, mut report) } { whole = false }
-    if !report.attempt("fog AirBaseRegistrations") { mut report => try record_registrations(captured, mut report) } { whole = false }
-    if !report.attempt("state Air container fuel") { mut report => try compare_container_fuel(captured, save, countries, mut report) } { whole = false }
-    if !report.attempt("fog CarrierAir (recording self-check)") { mut report => try record_carrier(captured, countries, mut report) } { whole = false }
+    if !report.attempt("fog UnitIntel", { mut report => try compare_unit_intel(captured, save, mut report) }) { whole = false }
+    if !report.attempt("fog VolunteerHosts", { mut report => try compare_volunteer_hosts(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("fog StationedUnits", { mut report => try compare_stationed(captured, theatres, mut report) }) { whole = false }
+    if !report.attempt("fog TheatreAreas", { mut report => try compare_areas(captured, theatres, mut report) }) { whole = false }
+    if !report.attempt("fog RadarCoverage", { mut report => try record_radar(captured, mut report) }) { whole = false }
+    if !report.attempt("fog AirBaseRegistrations", { mut report => try record_registrations(captured, mut report) }) { whole = false }
+    if !report.attempt("state Air container fuel", { mut report => try compare_container_fuel(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("fog CarrierAir (recording self-check)", { mut report => try record_carrier(captured, countries, mut report) }) { whole = false }
     if !whole { fail oracle.invalid("fog derivation input comparison incomplete; see per-table errors") }
 }
 
@@ -290,9 +290,9 @@ priv fn check_carrier_base(base: record.tables.domains.air.AirBaseRow, registrat
     let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier base packet acquisition refused")) } }
     let whole = true
     if base.state is .None {
-        if !report.attempt("$label.host_name") { mut report => try has_input(inputs.host_name.is_some(), "host_name", mut report) } { whole = false }
+        if !report.attempt("$label.host_name", { mut report => try has_input(inputs.host_name.is_some(), "host_name", mut report) }) { whole = false }
     }
-    if !report.attempt("$label.registered_countries") { mut report => try check_dense(base.id, label, inputs.registered_countries, registrations, countries, mut report) } { whole = false }
+    if !report.attempt("$label.registered_countries", { mut report => try check_dense(base.id, label, inputs.registered_countries, registrations, countries, mut report) }) { whole = false }
     whole
 }
 priv fn check_dense(base: u64, label: str, registered: Option<Vec<record.tables.domains.air.AirBaseCountryOccurrence>>, registrations: [record.tables.domains.air.AirBaseRegistrationRow], countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
@@ -300,7 +300,7 @@ priv fn check_dense(base: u64, label: str, registered: Option<Vec<record.tables.
     let .Some(dense) = registered else { return }
     let joined = true
     for ordinal in 0..dense.len() {
-        if !report.attempt("$label.registered_countries[$ordinal]") { mut report => try check_occurrence(base, label, dense[ordinal], registrations, countries, mut report) } { joined = false }
+        if !report.attempt("$label.registered_countries[$ordinal]", { mut report => try check_occurrence(base, label, dense[ordinal], registrations, countries, mut report) }) { joined = false }
     }
     if !joined { fail oracle.invalid("carrier dense joins incomplete") }
 }
@@ -321,13 +321,13 @@ priv fn check_registration(captured: oracle.Captured, registration: record.table
     let .Some(packet) = report.recorded(registration.carrier, "AirBaseRegistrations.carrier", { => label.clone() }) else { return true }
     let .Some(inputs) = packet else { return report.attempt(label) { mut _report => .Err(oracle.invalid("current carrier registration packet acquisition refused")) } }
     let whole = true
-    if !report.attempt("$label.country") { mut report => try check_country(inputs.country, registration.slot, countries, mut report) } { whole = false }
+    if !report.attempt("$label.country", { mut report => try check_country(inputs.country, registration.slot, countries, mut report) }) { whole = false }
     // The base of a state keeps these two in the registration, a carrier in its packet.
     let demand = if of_state { given(report.recorded(registration.fuel_demand_raw, "fuel_demand_raw", { => label.clone() })) } else { .Some(inputs.fuel_demand_raw.is_some()) }
-    if demand is .Some(is_there) { if !report.attempt("$label.fuel_demand_raw") { mut report => try has_input(is_there, "fuel_demand_raw", mut report) } { whole = false } }
+    if demand is .Some(is_there) { if !report.attempt("$label.fuel_demand_raw", { mut report => try has_input(is_there, "fuel_demand_raw", mut report) }) { whole = false } }
     let allocated = if of_state { given(report.recorded(registration.fuel_allocated_raw, "fuel_allocated_raw", { => label.clone() })) } else { .Some(inputs.fuel_allocated_raw.is_some()) }
-    if allocated is .Some(is_there) { if !report.attempt("$label.fuel_allocated_raw") { mut report => try has_input(is_there, "fuel_allocated_raw", mut report) } { whole = false } }
-    if !report.attempt("$label.pools") { mut report => try check_pools(captured, label, registration.wings, inputs.pools, of_state, mut wings, mut report) } { whole = false }
+    if allocated is .Some(is_there) { if !report.attempt("$label.fuel_allocated_raw", { mut report => try has_input(is_there, "fuel_allocated_raw", mut report) }) { whole = false } }
+    if !report.attempt("$label.pools", { mut report => try check_pools(captured, label, registration.wings, inputs.pools, of_state, mut wings, mut report) }) { whole = false }
     whole
 }
 /// Whether a recorded column has an amount; nothing when the column is not recorded.
@@ -343,16 +343,16 @@ priv fn check_pools(captured: oracle.Captured, label: str, members: [u64], recor
         let own = "$label.pools[$ordinal]"
         let end = (try pool.wing_start.checked_add(pool.wing_count)).ok()
         let continues = consumed == .Some(pool.wing_start) && end is .Some(last) && last.to_u64() <= members.len()
-        if !report.attempt("$own.partition") { mut report => try check_partition(continues, mut report) } { whole = false }
+        if !report.attempt("$own.partition", { mut report => try check_partition(continues, mut report) }) { whole = false }
         consumed = end
         if !of_state {
-            if !report.attempt("$own.current_fuel_raw") { mut report => try has_input(pool.current_fuel_raw.is_some(), "current_fuel_raw", mut report) } { whole = false }
-            if !report.attempt("$own.maximum_fuel_raw") { mut report => try has_input(pool.maximum_fuel_raw.is_some(), "maximum_fuel_raw", mut report) } { whole = false }
+            if !report.attempt("$own.current_fuel_raw", { mut report => try has_input(pool.current_fuel_raw.is_some(), "current_fuel_raw", mut report) }) { whole = false }
+            if !report.attempt("$own.maximum_fuel_raw", { mut report => try has_input(pool.maximum_fuel_raw.is_some(), "maximum_fuel_raw", mut report) }) { whole = false }
         }
-        if !report.attempt("$own.members") { mut report => try check_members(captured, pool, end, members, mut wings, mut report) } { whole = false }
+        if !report.attempt("$own.members", { mut report => try check_members(captured, pool, end, members, mut wings, mut report) }) { whole = false }
     }
     let is_all = consumed is .Some(last) && last.to_u64() == members.len()
-    if !report.attempt("$label.pools.final_partition") { mut _report => if is_all { .Ok(()) } else { .Err(oracle.invalid("carrier pools do not consume every recorded wing")) } } { whole = false }
+    if !report.attempt("$label.pools.final_partition", { mut _report => if is_all { .Ok(()) } else { .Err(oracle.invalid("carrier pools do not consume every recorded wing")) } }) { whole = false }
     if !whole { fail oracle.invalid("carrier pool self-check incomplete") }
 }
 priv fn check_partition(continues: bool, mut report: oracle.Report) fails { record.Invalid } {

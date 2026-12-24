@@ -2,4 +2,117 @@
 namespace oracle.state.wars
 
 /// Groups "war overview operands" and "war-goal inventories".
-pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) {
+    let _ = report.attempt("war overview operands") { mut report => try compare_overview(captured, save, mut report) }
+    let _ = report.attempt("war-goal inventories") { mut report => try compare_inventories(captured, save, mut report) }
+}
+
+/// What a save can't say about a war.
+priv const LIMITATIONS: [str; 8] = [
+    "The text save does not serialize war relation retired bytes."
+    "The text save does not serialize diplomacy-owned war occurrence order."
+    "The game does not store grouped war identities, group start/end hours or participant join/leave hours."
+    "The text save does not serialize computed war groups, representative selection or displayed war names."
+    "Stored custom country/state text is exact only in the recording client's language."
+    "The text save does not serialize the cached subject predicate toward the recording viewpoint."
+    "The text save does not establish the raw division roster count or the controlled-core/offsite war overview factory score."
+    "The native default war naming prefix is executable data, not a text-save field."
+]
+
+priv fn compare_overview(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let owned: Vec<record.tables.domains.wars.WarOwnedRelationRow> = compare_participation(captured, save, countries, mut report)?
+    for reason in LIMITATIONS { report.limitation(reason, "war overview") }
+    let goals: Vec<record.tables.domains.wars.WarRelationGoalRow> = captured.frame.complete()?
+    let scores: Vec<record.tables.domains.wars.WarOverviewCountryRow> = captured.frame.complete()?
+    let rules: Vec<record.tables.domains.wars.WarNameRuleRow> = captured.frame.complete()?
+    if rules.len() != 1 || rules[0].index != 0 || rules[0].prefix.is_empty() { fail oracle.invalid("native war naming prefix row absent or invalid") }
+    let saved: std.BTreeMap<(Vec<u8>, Vec<u8>), u64> = std.BTreeMap.new()
+    for at in 0..save.war_relations.len() {
+        let pair = (save.war_relations[at].first.clone(), save.war_relations[at].second.clone())
+        if saved.contains(pair) { fail oracle.invalid("ambiguous saved war endpoints for goal comparison") }
+        saved.insert(pair, at)
+    }
+    // The goals of each side of an occurrence, in the order of the table, which is that of the game.
+    let lists: std.BTreeMap<(u32, u32, u32), Vec<u64>> = std.BTreeMap.new()
+    for at in 0..goals.len() {
+        if goals[at].side > 1 { fail oracle.invalid("war goal side outside 0/1") }
+        let key = (goals[at].owner, goals[at].relation_ordinal, goals[at].side)
+        let own = lists.remove(key) ?? []
+        own.push(at)
+        lists.insert(key, own)
+    }
+    let live: std.BTreeMap<(Vec<u8>, Vec<u8>, Vec<u8>), u64> = std.BTreeMap.new()
+    let score_owners: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in owned {
+        let _ = score_owners.insert(row.owner)
+        let first = countries.required_tag(row.first_country)?
+        let second = countries.required_tag(row.second_country)?
+        let owner = countries.required_tag(row.owner)?
+        if owner != first && owner != second { fail oracle.invalid("owned war owner disagrees with endpoints") }
+        let label = "WarOwnedRelations ${std.text.from_utf8_lossy(owner)} occurrence ${row.ordinal} (${std.text.from_utf8_lossy(first)} -> ${std.text.from_utf8_lossy(second)})"
+        let relation: Option<u64> = .None
+        if row.retired == 0 {
+            let key = (owner.clone(), first.clone(), second.clone())
+            let count = live.remove(key) ?? 0
+            live.insert(key, count + 1)
+            relation = saved.get_cloned((first.clone(), second.clone()))
+            if relation is .None { report.difference(label, "live owned occurrence", "no saved relation") }
+        } else { report.limitation("Retired owned war occurrences have no comparable serialized live goal list.", label.clone()) }
+        for side in 0..2u32 {
+            let own = lists.remove((row.owner, row.ordinal, side)) ?? []
+            let count = if side == 0 { row.first_goal_count } else { row.second_goal_count }
+            let is_whole = own.len() == count.to_u64()
+            for i in 0..own.len() { if goals[own[i]].ordinal.to_u64() != i { is_whole = false } }
+            if !is_whole { fail oracle.invalid("war goal rows do not cover their complete owned list") }
+            if relation is .Some(at) {
+                let handles = [goals[place].handle for place in own]
+                let expected: view Vec<u64> = if side == 0 { save.war_relations[at].first_goals } else { save.war_relations[at].second_goals }
+                report.equal({ => "$label side $side ordered handles" }, handles, expected)
+            }
+            if row.retired != 0 { continue }
+            for place in own { compare_goal(goals[place], save.war_goals.get_view(goals[place].handle), countries, tokens, "$label side $side goal ${goals[place].ordinal}", mut report)? }
+        }
+    }
+    if lists.len() != 0 { fail oracle.invalid("orphan war goal rows without an owned occurrence") }
+    saved.for_each { pair, _ => check_coverage(live, pair, mut report) }
+    let recorded: std.BTreeSet<u32> = std.BTreeSet.new()
+    for row in scores { let _ = recorded.insert(row.country) }
+    score_owners.for_each { owner => if !recorded.contains(owner) { report.difference("WarOverviewCountries owner $owner coverage", "missing row", "owned war country row") } }
+    for row in scores {
+        let tag = countries.required_tag(row.country)?
+        let .Some(country) = save.countries.get_view(tag) else { fail oracle.invalid("war score country absent from save") }
+        report.equal({ => "WarOverviewCountries ${std.text.from_utf8_lossy(tag)} major" }, row.major != 0, country.major)
+        if row.major > 1 { report.limitation("The text save represents the major byte as a boolean; its nonzero raw value is not serialized.", std.text.from_utf8_lossy(tag)) }
+    }
+    report.compared("WarOwnedRelations", owned.len())
+    report.compared("WarRelationGoals", goals.len())
+    report.compared("WarOverviewCountries major", scores.len())
+    report.compared("WarNameRules structurally checked", rules.len())
+}
+/// Whether each of the two countries of a saved war has it once among its own.
+priv fn check_coverage(live: std.BTreeMap<(Vec<u8>, Vec<u8>, Vec<u8>), u64>, pair: (Vec<u8>, Vec<u8>), mut report: oracle.Report) {
+    let owners: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let _ = owners.insert(pair.0.clone())
+    let _ = owners.insert(pair.1.clone())
+    owners.for_each { owner =>
+        let count = live.get_cloned((owner.clone(), pair.0.clone(), pair.1.clone())) ?? 0
+        report.equal({ => "WarOwnedRelations ${std.text.from_utf8_lossy(owner)} (${std.text.from_utf8_lossy(pair.0)} -> ${std.text.from_utf8_lossy(pair.1)}) live occurrence coverage" }, count, 1)
+    }
+}
+
+priv fn compare_goal(row: record.tables.domains.wars.WarRelationGoalRow, found: Option<view content.save.war_goals.WarGoal>, countries: oracle.Countries, tokens: oracle.Tokens, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    if row.resolved > 1 { fail oracle.invalid("war goal resolved flag outside 0/1") }
+    report.equal({ => "$label.resolved" }, row.resolved != 0, found.is_some())
+    let .Some(saved) = found else { return }
+    if row.resolved == 0 { return }
+    let .Some(kind) = tokens.word(row.type_token) else { fail oracle.invalid("war goal type token lacks recorded spelling") }
+    report.equal({ => "$label.type" }, kind, saved.kind)
+    report.equal({ => "$label.actor" }, countries.required_tag(row.actor)?, saved.actor)
+    report.equal({ => "$label.recipient" }, countries.required_tag(row.recipient)?, saved.recipient)
+    report.equal({ => "$label.state_count" }, row.state_count.to_u64(), saved.states.len())
+    if !saved.states.is_empty() { report.equal({ => "$label.first_state" }, row.first_state, saved.states[0]) }
+    report.equal({ => "$label.country_count" }, row.country_count.to_u64(), saved.countries.len())
+    if !saved.countries.is_empty() { report.equal({ => "$label.first_country" }, countries.required_tag(row.first_country)?, saved.countries[0]) }
+}

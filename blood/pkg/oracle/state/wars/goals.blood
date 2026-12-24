@@ -1,0 +1,119 @@
+/// The goals of war that countries have, may take and are working on.
+namespace oracle.state.wars
+
+/// What a goal is aimed at, by the kinds of `WargoalTargetRow.kind`.
+priv const STATES: u8 = 0
+priv const LIBERATED: u8 = 1
+priv const PUPPETS: u8 = 2
+priv const AVAILABLE: u8 = 3
+priv const JUSTIFIED_STATES: u8 = 4
+
+/// The targets by country, kind and goal, as the game has them in order.
+priv struct Targets { lists: std.BTreeMap<(u32, u8, u32), Vec<u64>> }
+priv fn Targets.of(targets: Targets, country: u32, kind: u8, goal: u32) -> Vec<u64> { targets.lists.get_cloned((country, kind, goal)) ?? [] }
+
+/// By the tag of the country, where its rows stand. The rows of a country rise by their ordinals already.
+priv fn by_country(owners: [u32], countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
+    let grouped: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
+    for at in 0..owners.len() {
+        let tag = countries.required_tag(owners[at])?
+        let own = grouped.remove(tag) ?? []
+        own.push(at)
+        grouped.insert(tag.clone(), own)
+    }
+    grouped
+}
+priv fn hour_of(date: Option<content.parser.SavedDate>) -> Option<i32> fails { record.Invalid } {
+    let .Some(saved) = date else { return .None }
+    .Some(saved.engine_hour() catch { content.Failure { why, .. } => fail oracle.invalid(why.clone()) })
+}
+
+fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    let goals: Vec<record.tables.domains.wars.CountryWargoalRow> = captured.frame.complete()?
+    let rows: Vec<record.tables.domains.wars.WargoalTargetRow> = captured.frame.complete()?
+    let justifications: Vec<record.tables.domains.wars.WargoalJustificationRow> = captured.frame.complete()?
+    let targets = targets_of(rows, goals, justifications, save, countries)?
+    let own_goals = by_country([row.country for row in goals], countries)?
+    let own_justifications = by_country([row.country for row in justifications], countries)?
+    save.wargoal_countries.for_each { tag, inventory =>
+        let places = own_goals.remove(tag) ?? []
+        for i in 0..places.len() { if goals[places[i]].ordinal.to_u64() != i { fail oracle.invalid("war-goal object roster lacks native order") } }
+        let label = "CountryWargoals ${std.text.from_utf8_lossy(tag)}"
+        report.equal({ => label.clone() }, [goals[at].handle for at in places], inventory.goals)
+        let available = if countries.of_tag(tag) is .Some(country) { targets.of(country.id, AVAILABLE, 0) } else { [] }
+        report.equal({ => "$label.available" }, available, inventory.available)
+        for at in places {
+            let .Some(saved) = save.war_goals.get_view(goals[at].handle) else { fail oracle.invalid("recorded war-goal object lacks saved handle") }
+            compare_object(goals[at], saved, "$label[${goals[at].ordinal}]", targets, countries, tokens, mut report)?
+        }
+        let working = own_justifications.remove(tag) ?? []
+        report.equal({ => "$label.justification_count" }, working.len(), inventory.justifications.len())
+        for i in 0..std.num.min(working.len(), inventory.justifications.len()) {
+            let row = justifications[working[i]]
+            compare_justification(row, inventory.justifications[i], "WargoalJustifications ${std.text.from_utf8_lossy(tag)}[${row.ordinal}]", targets, countries, tokens, mut report)?
+        }
+    }?
+    if own_goals.len() != 0 || own_justifications.len() != 0 { fail oracle.invalid("recorded war-goal owner is absent from saved country inventory") }
+    report.compared("CountryWargoals", goals.len())
+    report.compared("WargoalTargets", rows.len())
+    report.compared("WargoalJustifications", justifications.len())
+}
+
+/// Refuses a target that belongs to no goal, and a list with a hole in it.
+priv fn targets_of(rows: [record.tables.domains.wars.WargoalTargetRow], goals: [record.tables.domains.wars.CountryWargoalRow], justifications: [record.tables.domains.wars.WargoalJustificationRow], save: content.save.Save, countries: oracle.Countries) -> Targets fails { record.Invalid } {
+    let goal_owners: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in goals { let _ = goal_owners.insert((row.country, row.ordinal)) }
+    let justification_owners: std.BTreeSet<(u32, u32)> = std.BTreeSet.new()
+    for row in justifications { let _ = justification_owners.insert((row.country, row.ordinal)) }
+    let lists: std.BTreeMap<(u32, u8, u32), Vec<u64>> = std.BTreeMap.new()
+    let has_order = true
+    for row in rows {
+        let tag = countries.required_tag(row.country)?
+        let has_owner = if row.kind <= PUPPETS { goal_owners.contains((row.country, row.goal)) } else if row.kind == AVAILABLE { row.goal == 0 } else { row.kind == JUSTIFIED_STATES && justification_owners.contains((row.country, row.goal)) }
+        if !has_owner || !save.wargoal_countries.contains(tag) { fail oracle.invalid("war-goal target has no matching saved inventory owner") }
+        let key = (row.country, row.kind, row.goal)
+        let own = lists.remove(key) ?? []
+        if row.ordinal.to_u64() != own.len() { has_order = false }
+        own.push(row.value)
+        lists.insert(key, own)
+    }
+    if !has_order { fail oracle.invalid("war-goal targets lack complete native order") }
+    Targets { lists }
+}
+priv fn tags_of(raw: [u64], countries: oracle.Countries) -> Vec<Vec<u8>> fails { record.Invalid } {
+    let tags: Vec<Vec<u8>> = Vec.with_capacity(raw.len())
+    for country in raw { tags.push(countries.required_tag(country.to_u32())?.clone()) }
+    tags
+}
+priv fn compare_object(row: record.tables.domains.wars.CountryWargoalRow, saved: content.save.war_goals.WarGoal, subject: str, targets: Targets, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$subject.actor" }, countries.required_tag(row.actor)?, saved.actor)
+    report.equal({ => "$subject.recipient" }, countries.required_tag(row.recipient)?, saved.recipient)
+    let .Some(name) = tokens.word(row.name_token) else { fail oracle.invalid("war-goal serialized name lacks spelling") }
+    report.equal({ => "$subject.name" }, name, saved.name)
+    let .Some(kind) = tokens.word(row.goal_type) else { fail oracle.invalid("war-goal type lacks recorded spelling") }
+    report.equal({ => "$subject.type" }, kind, saved.kind)
+    report.equal({ => "$subject.states" }, targets.of(row.country, STATES, row.ordinal), [state.to_u64() for state in saved.states])
+    report.equal({ => "$subject.liberate" }, tags_of(targets.of(row.country, LIBERATED, row.ordinal), countries)?, saved.countries)
+    report.equal({ => "$subject.puppets" }, tags_of(targets.of(row.country, PUPPETS, row.ordinal), countries)?, saved.puppets)
+    report.equal({ => "$subject.expire" }, row.serialized_expiry(), hour_of(saved.expires)?)
+}
+/// An amount as the save has it: left out when it isn't above 0.
+priv fn above_zero(amount: i64) -> Option<i64> { if amount > 0 { .Some(amount) } else { .None } }
+priv fn dated(hour: i32) -> Option<i32> { if hour == content.parser.SavedDate.INVALID_HOUR { .None } else { .Some(hour) } }
+priv fn compare_justification(row: record.tables.domains.wars.WargoalJustificationRow, saved: content.save.war_goals.Justification, subject: str, targets: Targets, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$subject.ordinal" }, row.ordinal, saved.ordinal)
+    report.equal({ => "$subject.owner" }, countries.required_tag(row.actor)?, saved.actor)
+    report.equal({ => "$subject.target" }, countries.required_tag(row.recipient)?, saved.recipient)
+    let .Some(kind) = tokens.word(row.goal_type) else { fail oracle.invalid("justification type lacks recorded spelling") }
+    report.equal({ => "$subject.type" }, kind, saved.kind)
+    report.equal({ => "$subject.total_cost" }, above_zero(row.total_cost_raw), oracle.raw(saved.total_cost))
+    report.equal({ => "$subject.daily_cost" }, above_zero(row.daily_cost_raw), oracle.raw(saved.daily_cost))
+    report.equal({ => "$subject.points" }, above_zero(row.progress_raw), oracle.raw(saved.points))
+    report.equal({ => "$subject.threat" }, if row.threat_raw != 0 { Option.Some(row.threat_raw) } else { .None }, oracle.raw(saved.threat))
+    report.equal({ => "$subject.pay_upfront" }, row.pay_upfront != 0, saved.pay_upfront)
+    report.equal({ => "$subject.start" }, dated(row.start), hour_of(saved.start)?)
+    report.equal({ => "$subject.end" }, dated(row.end), hour_of(saved.end)?)
+    report.equal({ => "$subject.states" }, targets.of(row.country, JUSTIFIED_STATES, row.ordinal), [state.to_u64() for state in saved.states])
+}

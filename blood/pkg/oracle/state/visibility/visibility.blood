@@ -28,12 +28,12 @@ priv fn compare_inputs(captured: oracle.Captured, save: content.save.Save, essen
     let countries = captured.required_countries()?
     let tokens = captured.required_tokens("lexical dictionary")?
     let whole = true
-    if !report.attempt_table(.LocalPlayer) { mut report => try compare_local_player(captured, save, countries, mut report) } { whole = false }
-    if !report.attempt("visibility RelationLinks") { mut report => try compare_links(captured, save, countries, tokens, mut report) } { whole = false }
-    if !report.attempt("visibility NavalRegionAccess") { mut report => try compare_naval_access(captured, save, countries, mut report) } { whole = false }
-    if !report.attempt("visibility AceRangeInputs") { mut report => try compare_ace_inputs(captured, save, countries, mut report) } { whole = false }
-    if !report.attempt("visibility StockpileArchetypes") { mut report => try compare_stockpiles(captured, save, countries, tokens, essential_caps, mut archetypes, mut report) } { whole = false }
-    if !report.attempt("visibility inputs") { mut report => try record_inputs(captured, mut report) } { whole = false }
+    if !report.attempt_table(.LocalPlayer, { mut report => try compare_local_player(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("visibility RelationLinks", { mut report => try compare_links(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("visibility NavalRegionAccess", { mut report => try compare_naval_access(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("visibility AceRangeInputs", { mut report => try compare_ace_inputs(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("visibility StockpileArchetypes", { mut report => try compare_stockpiles(captured, save, countries, tokens, essential_caps, mut archetypes, mut report) }) { whole = false }
+    if !report.attempt("visibility inputs", { mut report => try record_inputs(captured, mut report) }) { whole = false }
     if !whole { fail oracle.invalid("fog-rebuild input comparison incomplete; see per-table errors") }
 }
 
