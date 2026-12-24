@@ -156,7 +156,7 @@ pub fn HourSlot.report(slot: HourSlot, source: Source, world: map.world.World) -
     match move read {
         .Ok(own) => {
             own.note_tables(facts)
-            slot.layers.report(hour, own.lines, missing)
+            slot.layers.report(hour, world, own.lines, missing)
         }
         // In a gap of the recording there is nothing to say of any table.
         .Err(refused) => [refused.why]
