@@ -163,7 +163,7 @@ fn Made.lost_wing(mut made: Made, flags: u64) {
     made.table(LOSS_POOL, engine.parts.AirWingPool.VTABLE_RVA)
     made.u64(LOSS_POOL + engine.parts.AirWingPool.DEFINITION.offset, LOSS_KIND)
     made.table(LOSS_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
-    made.u64(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset, flags)
+    made.u64(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.original, flags)
 }
 priv fn family_of(made: Made, enemy: u8) -> u32 fails { engine.memory.Refused } {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(synthetic()), engine.memory.Known.Nothing } { AirLossSites.selected_family(LOSS_WING, enemy)? }
@@ -183,7 +183,7 @@ test "a kind of plane is counted where the game counts it, the first that fits" 
     made.u64(LOSS_KIND, 0)
     assert why(try family_of(made, 0)) == "air loss definition form unsupported"
     made.table(LOSS_KIND, engine.army.SubUnitDefinition.VTABLE_RVA)
-    made.forget(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.offset + 7)
+    made.forget(LOSS_KIND + engine.army.SubUnitDefinition.AIR_FLAGS.original + 7)
     assert why(try family_of(made, 0)) == "air loss writer field unreadable or address overflow"
     made.u64(LOSS_POOL + engine.parts.AirWingPool.DEFINITION.offset, std.u64.MAX)
     assert why(try family_of(made, 0)) == "air loss definition vtable unreadable"

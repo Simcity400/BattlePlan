@@ -84,7 +84,7 @@ priv fn kind_of_plane(definition: engine.memory.Object<engine.army.SubUnitDefini
     let (token, is_real) = definition_header(definition)?
     let kinds = database.read()?
     if is_real {
-        let index: i32 = field(definition, behind_strength(engine.army.SubUnitDefinition.DATABASE_INDEX), NO_CARRIER_FIELD)?
+        let index: i32 = field(definition, engine.army.SubUnitDefinition.DATABASE_INDEX.now(), NO_CARRIER_FIELD)?
         let entry = kinds.entry(index)?
         if entry != definition.address {
             let (other, other_is_real) = definition_header(engine.memory.Object { address: entry })?

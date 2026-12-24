@@ -151,21 +151,21 @@ pub struct Installed {
     /// False if a file was there and could not be read, so that another try may bring more.
     pub read_whole: bool
 }
-pub fn Tables.from_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn Tables.from_game(game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
     of_files(std.path.join(game_dir, "hoi4.exe"), game_dir)?
 }
 /// The same for an executable of any name, with its documentation beside it.
-pub fn Tables.from_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+pub fn Tables.from_executable(path: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
     of_files(path, std.path.parent(path) ?? "")?
 }
-priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.tasks.Tasks, sys.files.Native } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(path)?
     let identity = exe.build.Identity.of(bytes)
     let read_whole = true
     let documentation: Result<str, str> = try { Result<str, str>.Ok(exe.variables.documentation(game_dir)?) } catch {
         std.sys.IoError { kind, .. } => {
             read_whole = kind == .NotFound
-            let why = reason_of(kind, std.sys.Fs.exists(std.path.join(game_dir, "documentation")) ?? false)
+            let why = sys.files.why_unreadable(std.path.join(game_dir, exe.variables.DOCUMENTATION_FILE)) ?? kind.message()
             .Err("dynamic variable documentation could not be read: $why")
         }
         std.Malformed { .. } => {
@@ -174,16 +174,4 @@ priv fn of_files(path: str, game_dir: str) -> Installed needs { std.sys.Fs, std.
         }
     }
     Installed { tables: Tables.decode(identity, move bytes, documentation), read_whole }
-}
-/// The system's own words, as the Rust app shows them.
-priv fn reason_of(kind: std.sys.IoKind, folder_is_there: bool) -> str {
-    let is_windows = std.os.target() is .Windows
-    match kind {
-        .NotFound if !is_windows => "No such file or directory (os error 2)"
-        .NotFound => if folder_is_there { "The system cannot find the file specified. (os error 2)" } else { "The system cannot find the path specified. (os error 3)" }
-        .Denied | .IsDir if is_windows => "Access is denied. (os error 5)"
-        .Denied => "Permission denied (os error 13)"
-        .IsDir => "Is a directory (os error 21)"
-        _ => kind.message()
-    }
 }
