@@ -392,6 +392,17 @@ pub fn odd(out: &mut String, work: &Path, game: &str, name: &str) {
     }
 }
 
+/// What the key of a condition stands for, where some scopes and some counts are not known.
+fn dispatched(all: &trigger_keys::TriggerNames, names: &KeyNames, item: &Item) -> String {
+    use trigger_keys::{Dispatch, ScopeStep};
+    let step = |text: &[u8], quoted: bool| {
+        let Ok(text) = std::str::from_utf8(text) else { return ScopeStep::Unknown("no text".to_owned()) };
+        match scope::parse(text, quoted, &Known(names)) { scope::Scope::Unknown(_) if text.len() % 2 == 0 => ScopeStep::Unknown("nobody knows".to_owned()), scope::Scope::Unknown(_) => ScopeStep::NotScope, target => ScopeStep::Scope(target) }
+    };
+    let count = |text: &[u8]| if text.len() % 11 == 10 { Err("nobody counts".to_owned()) } else { names.counts.count_kind(text) };
+    answer(all.dispatch(item, step, count), |told| format!("{} | {}", match told.dispatch { Dispatch::Coded => "coded".into(), Dispatch::Scope(target) => format!("scope {}", one_line(&target.to_string())), Dispatch::Count(kind) => trigger_keys::describe(kind).into(), Dispatch::Scripted(template) => format!("scripted {}", t(&template.name)), Dispatch::Absent => "absent".to_owned() }, option(told.unless_scope, |why| why)))
+}
+
 /// What nothing else asks for.
 pub fn rest(out: &mut String, work: &Path, game: &str) {
     let mounted = stack(work, game, "vanilla");
@@ -419,7 +430,11 @@ pub fn rest(out: &mut String, work: &Path, game: &str) {
     for line in lines(&work.join("groups.list")) { let mut into = vec![b"already".to_vec(), b"infantry_equipment_1".to_vec()]; let told = groups.expand_into(&[line.as_bytes()], &mut into); writeln!(out, "into {line} | {} | {}", answer(told, |()| "ok".into()), ts(&into)).unwrap(); }
     let dlcs: BTreeSet<String> = ["No Step Back", "Graveyard of Empires", "Waking the Tiger"].map(str::to_owned).into();
     for (name, one) in &scripted_triggers::read(&mounted, read_defines).unwrap().templates { if let Ok(items) = &one.body { writeln!(out, "dlc {} | {}", t(name), number(triggers::dlc_decided(items, &dlcs))).unwrap(); } }
+    let all = trigger_keys::TriggerNames::new(scripted_triggers::read(&mounted, read_defines).unwrap(), names.counts.clone());
     for (at, text) in read_blocks(&work.join("made.bin")).iter().take(6000).enumerate() {
+        let conditions = triggers::read(text, names);
+        writeln!(out, "conditions {at} | {}", show_read(&conditions)).unwrap();
+        for item in &conditions.items { writeln!(out, "dispatched {at} | {}", dispatched(&all, names, item)).unwrap(); }
         let read = native::read_in_effect_scope(text, Mode::KeepMark, Top::File(()), Some(names), 1 << (at % 12), &mut |(), field| effect_keys::shape(Some(names), field));
         writeln!(out, "scoped {at} | {}", show_read(&read)).unwrap();
         let mut shaper = trigger_grammar::Shaper::new(None);
