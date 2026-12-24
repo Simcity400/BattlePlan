@@ -663,25 +663,27 @@ fn process_ns() -> u64 {
 }
 
 const ROUNDS: usize = 5;
-const ROUND_NS: u64 = 250_000_000;
+const ROUND_NS: u128 = 150_000_000;
 
-/// The same work in five rounds after a first time. A round goes on until it has taken a quarter of a second of the thread's time, because the
-/// system counts that in steps of ten milliseconds. How much of it there was shows that both programs did the same.
+/// The same work in five rounds after a first time, each long enough for the system's clock of the thread, which counts in steps of ten
+/// milliseconds and is slow to ask. How much of it there was shows that both programs did the same.
 fn measured(hour: i32, what: &str, mut work: impl FnMut() -> (usize, usize)) {
     let begun = std::time::Instant::now();
     let done = work();
     let first = begun.elapsed().as_nanos();
+    let (begun, mut times) = (std::time::Instant::now(), 0);
+    while begun.elapsed().as_nanos() < ROUND_NS / 10 {
+        work();
+        times += 1;
+    }
+    let times = u64::try_from(times * ROUND_NS / begun.elapsed().as_nanos()).unwrap_or(1).max(1);
     let mut costs: Vec<u64> = (0..ROUNDS)
         .map(|_| {
-            let (begun, mut times) = (thread_ns(), 0);
-            loop {
+            let begun = thread_ns();
+            for _ in 0..times {
                 work();
-                times += 1;
-                let spent = thread_ns() - begun;
-                if spent >= ROUND_NS {
-                    return spent / times;
-                }
             }
+            (thread_ns() - begun) / times
         })
         .collect();
     costs.sort_unstable();

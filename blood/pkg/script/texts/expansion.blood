@@ -61,9 +61,12 @@ pub struct Expander {
     fresh: u64
     priv filling: Vec<Filling>
     entries: Map<Vec<u8>, Option<Laid>>
+    /// The names of countries that were made already, by the words that they are made of, and the language that they are in.
+    names: Map<str, str>
+    names_in: str
 }
 pub fn Expander.new() -> Expander {
-    Expander { notes: script.triggers.Notes.new(), graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], fresh: 0, filling: [], entries: Map.new() }
+    Expander { notes: script.triggers.Notes.new(), graph: script.triggers.EventScopes.new([]), distances: [], linked: true, session: .None, active: [], fresh: 0, filling: [], entries: Map.new(), names: Map.new(), names_in: "" }
 }
 
 /// The text for the country that `texts` is about.

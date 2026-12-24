@@ -204,6 +204,8 @@ priv fn operands_of<R: CountryRows>(rows: R, slot: u32) -> Operands fails { reco
     let .Some(country) = rows.country_row(slot)? else { fail record.Invalid { why: "country slot $slot has no Countries row" } }
     operands_in(rows, country.id, country.tag)?
 }
+/// Of the country in a slot, whatever its overlord is called. Not for slot 0.
+pub fn Operands.of_slot<R: CountryRows>(rows: R, slot: u32) -> Operands fails { record.Invalid } { operands_of(rows, slot)? }
 /// Of every country. Needs `READS`.
 pub fn NamingOperands.read(frame: record.derive.Frame) -> NamingOperands fails { record.Invalid } {
     frame.check_reads(NEEDS)?

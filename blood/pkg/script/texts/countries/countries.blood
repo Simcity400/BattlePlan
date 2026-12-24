@@ -188,9 +188,9 @@ pub fn FlagChoice.key(choice: FlagChoice, exists: str -> bool) -> str fails { co
 }
 
 /// Of a table that may lack rows: what to say of a row that isn't there.
-priv struct There { frame: view record.derive.Frame, lack: Option<str>, missing: Option<str> }
+priv struct There { frame: view record.derive.Frame, held: Option<view record.derive.Held>, lack: Option<str>, missing: Option<str> }
 priv fn there(frame: record.derive.Frame, table: record.tables.Table) -> There from { frame } {
-    let found: There = There { frame, lack: .None, missing: .None }
+    let found: There = There { frame, held: frame.table(table), lack: .None, missing: .None }
     let .Some(held) = frame.table(table) else { return found }
     match held.stand {
         .Complete => ()
@@ -206,9 +206,32 @@ priv fn There.row<T: record.rows.Row + record.derive.Tabled>(own: There, key: u6
     if move row is .Some(held) { return held }
     fail refused(own.lack ?? lacking)
 }
-priv struct Rulers { politics: There, parties: There }
+/// The place of a column that holds what it is read for; 64 is none.
+priv fn There.column(own: There, name: str) -> u64 { if own.held is .Some(held) { held.column(name) ?? 64 } else { 64 } }
+/// A number or a text of a row that is there and holds one. Nothing: whoever asks makes the row and says what is wrong.
+priv fn There.number(own: There, column: u64, key: u64) -> Option<i64> {
+    if own.missing is .Some(_) { return .None }
+    let .Some(held) = own.held else { return .None }
+    if held.place(record.file.Key { high: 0, low: key }) is .Some(at) { held.number(column, at) } else { .None }
+}
+priv fn There.text(own: There, column: u64, key: u64) -> Option<str> {
+    if own.missing is .Some(_) { return .None }
+    let .Some(held) = own.held else { return .None }
+    let .Some(at) = held.place(record.file.Key { high: 0, low: key }) else { return .None }
+    let .Some(bytes) = held.bytes(column, at) else { return .None }
+    let read: Option<str> = try std.text.from_utf8_slice(bytes)
+    read
+}
+priv struct Rulers { politics: There, parties: There, ruling: u64, token: u64 }
+priv fn Rulers.of(frame: record.derive.Frame) -> Rulers from { frame } {
+    let politics: There = there(frame, .Politics)
+    let parties: There = there(frame, .PoliticalParties)
+    let (ruling, token) = (politics.column("ruling_party"), parties.column("token"))
+    Rulers { politics, parties, ruling, token }
+}
 /// The ideology group that rules the country with this number.
 priv fn Rulers.group(rulers: Rulers, owner: u32) -> str fails { content.Refused } {
+    if rulers.politics.number(rulers.ruling, owner.to_u64()) is .Some(party) && rulers.parties.text(rulers.token, owner.to_u64() << 32 | party.to_u32().to_u64()) is .Some(name) { return name }
     let row: record.tables.domains.politics.PoliticsRow = rulers.politics.row(owner.to_u64(), "country $owner flag needs its Politics row")?
     let .Some(party) = row.ruling_party else { fail refused("country $owner flag has a null ruling-party pointer") }
     let own: record.tables.domains.politics.PoliticalPartyRow = rulers.parties.row(owner.to_u64() << 32 | party.to_u64(), "country $owner flag needs political parties ruling group $party")?
@@ -219,6 +242,8 @@ pub struct Flags {
     pub incomplete: Option<str>
     priv rulers: Rulers
     priv looks: There
+    /// The columns of `looks`: cosmetic tag, the number of the country that it was.
+    priv tags: (u64, u64)
     /// The place of the row of each slot's country. When two claim a slot the later row counts.
     priv by_slot: Vec<(u32, u32)>
 }
@@ -234,7 +259,9 @@ pub fn Flags.read(frame: record.derive.Frame) -> Flags from { frame } fails { co
         for at in 0..held.len() { if held.number(column, at) is .Some(slot) { by_slot.push((slot.to_u32(), at.to_u32())) } }
     }
     by_slot.sort()
-    Flags { incomplete: if links.lack is .Some(_) { links.lack.clone() } else { countries.lack.clone() }, rulers: Rulers { politics: there(frame, .Politics), parties: there(frame, .PoliticalParties) }, looks: there(frame, .CountryAppearance), by_slot }
+    let looks: There = there(frame, .CountryAppearance)
+    let tags = (looks.column("cosmetic_tag"), looks.column("original_tag_reference"))
+    Flags { incomplete: if links.lack is .Some(_) { links.lack.clone() } else { countries.lack.clone() }, rulers: Rulers.of(frame), looks, tags, by_slot }
 }
 /// The flags of the country that a number leads to. Nothing: the hour doesn't know the country.
 pub fn Flags.choice(flags: Flags, raw: u32) -> Option<FlagChoice> {
@@ -259,6 +286,12 @@ pub fn Flags.choices(flags: Flags) -> Vec<FlagChoice> from {} {
 }
 priv fn Flags.chain(flags: Flags, id: u32, own_tag: [u8]) -> record.derive.names.FlagChain {
     let group = try flags.rulers.group(id)
+    let key = id.to_u64()
+    // Nearly every country still has the tag that it began with; then no row has to be made.
+    if group is .Ok(name) && flags.looks.text(flags.tags.0, key) is .Some(tag) && flags.looks.number(flags.tags.1, key) is .Some(reference) && reference <= 0 {
+        let own = try record.tables.country.original_tag_of(.Value(.Some(reference.to_i32())), .NotRecorded, own_tag)
+        if own is .Ok(selected) { return record.derive.names.FlagChain { candidates: record.derive.names.flag_keys(.Some(selected.clone()), tag, .Some(name.clone())), refusal: .None } }
+    }
     let row: Result<record.tables.domains.presentation.CountryAppearanceRow, content.Refused> = try flags.looks.row(id.to_u64(), "country $id flag needs its country appearance row")
     let chain = record.derive.names.FlagChain { candidates: [], refusal: .None }
     let look = match move row {
@@ -287,7 +320,7 @@ pub fn RulingGroups.read(frame: record.derive.Frame) -> RulingGroups fails { con
     frame.check_reads(FLAG_NEEDS)?
     let countries = there(frame, .Countries)
     if countries.missing is .Some(why) { fail content.Refused { why: why.clone() } }
-    let rulers = Rulers { politics: there(frame, .Politics), parties: there(frame, .PoliticalParties) }
+    let rulers = Rulers.of(frame)
     let made = RulingGroups { groups: std.BTreeMap.new(), incomplete: countries.lack.clone() }
     if frame.table(.Countries) is .Some(held) {
         for key in held.keys {

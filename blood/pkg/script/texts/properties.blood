@@ -56,7 +56,7 @@ fn Texts.name_at_the_time(texts: Texts, mut x: Expander, here: Standing, word: s
 
 priv fn Texts.country_property(texts: Texts, mut x: Expander, slot: u32, word: str) -> Property fails { content.Refused } {
     let tag = texts.country_tag(mut x, slot)?
-    if texts.country_text(slot, tag, word)? is .Some(text) { return .Text(text) }
+    if texts.country_text(mut x, slot, tag, word)? is .Some(text) { return .Text(text) }
     let rows = texts.rows()
     match std.text.ascii_lower_str(word) {
         "getrulingparty" => return .Text(texts.ruling_party(mut x, slot, tag, false)?)
@@ -226,7 +226,7 @@ priv fn Texts.old_name(texts: Texts, mut x: Expander, slot: u32, word: str, suff
     let what = match suffix { "_DEF" => "the old definite name", "_ADJ" => "the old adjective", _ => "the old name" }
     let old: Option<Vec<u8>> = match suffix { "_DEF" => rows.country_appearance[at].old_definite_name.clone(), "_ADJ" => rows.country_appearance[at].old_adjective.clone(), _ => rows.country_appearance[at].old_name.clone() }
     let .Some(name) = old else { fail refused("$word: $what was unreadable or longer than 256 bytes") }
-    if name.is_empty() { return texts.name_with(slot, suffix)? }
+    if name.is_empty() { return texts.name_with(mut x, slot, suffix)? }
     texts.stored(name, "$word: $what")?
 }
 priv fn Texts.agency(texts: Texts, mut x: Expander, slot: u32) -> str fails { content.Refused } {

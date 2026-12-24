@@ -3,7 +3,7 @@
 namespace parity_s2
 
 priv const ROUNDS: u64 = 5
-priv const ROUND_NS: u64 = 250_000_000
+priv const ROUND_NS: u64 = 150_000_000
 /// How many things there were and how many letters they gave: the Rust side has to say the same.
 @derive(Copy)
 struct Done { things: u64, letters: u64 }
@@ -11,22 +11,23 @@ priv fn Done.add(mut done: Done, answer: Result<str, content.Refused>) {
     done.things += 1
     done.letters += match answer { .Ok(text) => text.len(), .Err(why) => why.why.len() }
 }
-/// A round goes on until it has taken a quarter of a second of the thread's time, because the system counts that in steps of ten milliseconds.
+/// Each round is long enough for the system's clock of the thread, which counts in steps of ten milliseconds and is slow to ask.
 priv fn measured(hour: i32, what: str, work: () -> Done) needs { std.sys.Stdio, std.sys.Clock, sys.process.Native } {
     let timer = std.time.Timer.start()
     let done = work()
     let first = timer.elapsed_ns()
+    let short = std.time.Timer.start()
+    let tried: u64 = 0
+    while short.elapsed_ns() < ROUND_NS / 10 {
+        let _ = work()
+        tried += 1
+    }
+    let times = std.num.max(tried * ROUND_NS / short.elapsed_ns(), 1)
     let costs: Vec<u64> = []
     for _ in 0..ROUNDS {
         let begun = sys.process.Native.thread_ns()
-        let spent: u64 = 0
-        let times: u64 = 0
-        while spent < ROUND_NS {
-            let _ = work()
-            times += 1
-            spent = sys.process.Native.thread_ns() - begun
-        }
-        costs.push(spent / times)
+        for _ in 0..times { let _ = work() }
+        costs.push((sys.process.Native.thread_ns() - begun) / times)
     }
     costs.sort()
     std.sys.Stdio.eprintln("cost $hour | $what | ${done.things} things ${done.letters} letters | first $first | ${costs[0]} ${costs[ROUNDS / 2]} ${costs[ROUNDS - 1]}")
@@ -88,8 +89,8 @@ priv fn row_done(work: Work, row: Row, mut before: Option<script.texts.Names>, m
         .Hundred => for at in 0u64..100 { done.add(try texts.expand(mut x, raw[at * (raw.len() / 100)].text)) }
         .Every => for one in raw { done.add(try texts.expand(mut x, one.text)) }
         .Countries => for slot in slots_of(world) {
-            done.add(try texts.country_name(slot, false))
-            done.add(try texts.country_adjective(slot))
+            done.add(try texts.country_name(mut x, slot, false))
+            done.add(try texts.country_adjective(mut x, slot))
             done.add(try texts.country_marked_name(mut x, slot))
         }
         .Places => for at in 0..world.rows.provinces.len() { if world.rows.provinces[at].victory_points > 0 { done.add(try texts.province_name(mut x, world.rows.provinces[at].id)) } }

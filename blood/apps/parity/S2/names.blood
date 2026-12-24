@@ -68,7 +68,7 @@ priv fn of_world(ask: Ask, mut lines: Lines, mut x: script.texts.Expander) {
     let rows = world.rows
     let turn = ask.hour.turn
     for slot in slots_of(world) {
-        lines.put("nc$slot", [try texts.country_name(slot, false), try texts.country_name(slot, true), try texts.country_adjective(slot), try texts.country_tag(mut x, slot), try texts.country_marked_name(mut x, slot)])
+        lines.put("nc$slot", [try texts.country_name(mut x, slot, false), try texts.country_name(mut x, slot, true), try texts.country_adjective(mut x, slot), try texts.country_tag(mut x, slot), try texts.country_marked_name(mut x, slot)])
     }
     if rows.is_complete(.States) { for row in rows.states { lines.put("ns${row.id}", [try texts.state_name(row.id)]) } }
     if rows.is_complete(.Provinces) {

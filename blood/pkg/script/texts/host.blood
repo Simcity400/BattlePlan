@@ -19,7 +19,7 @@ pub struct BattleWords {
 }
 
 impl script.triggers.Host<Expander> for Teller {
-    fn country_name(host: Self, mut _x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_name(country, false)? }
+    fn country_name(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_name(mut x, country, false)? }
     fn country_tag(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_tag(mut x, country)? }
     fn state_name(host: Self, mut _x: Expander, state: u32) -> str fails { content.Refused } { host.texts.state_name(state)? }
     fn marked_name(host: Self, mut x: Expander, country: u32) -> str fails { content.Refused } { host.texts.country_marked_name(mut x, country)? }
