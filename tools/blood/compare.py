@@ -122,8 +122,8 @@ class Unit:
                 inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
-        part = "app" if words[0] in reference.PROGRAMS["app"] else "exporter"
-        return hashlib.sha256(json.dumps([words, inputs, reference.commit(part), *([passes] if passes else [])]).encode()).hexdigest()[:16]
+        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1] if words[0] == "reference" else words[0])
+        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
@@ -179,7 +179,7 @@ def answer(program, words, folder, who, case=None):
     if kind == "passes" and program.stem == "viewer":
         return captured(program, words, folder, case["passes"])
     done = subprocess.run([str(program), *words, "--out", str(folder / "answer")], env=reference.private(folder / "private"),
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if done.returncode:
         said = (done.stderr or done.stdout).decode("utf-8", "replace").strip()
         raise Refused(f"{who} ended with {done.returncode}: {said[-1500:]}")

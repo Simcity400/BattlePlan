@@ -57,6 +57,11 @@ def commit(part="app"):
     return named()["reference"][part][:10]
 
 
+def since(command):
+    """The exporter's commit that names the answers of one of its commands: the oldest that answered the same."""
+    return named()["reference"].get("unchanged", {}).get(command, commit("exporter"))
+
+
 def home():
     folder = os.environ.get("BATTLEPLAN_BLOOD_REFERENCE") or blood.saved().get("reference")
     if not folder:
