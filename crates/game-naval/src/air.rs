@@ -549,13 +549,7 @@ impl Battle<'_> {
         gone
     }
 
-    fn bombs(&mut self, side: usize, (at, strikers): (usize, &[(usize, i64)]), target: usize, planes: i32) -> i64 {
-        let foe = 1 - side;
-        let rules = self.rules();
-        let mean = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, strikers, value);
-        let crews = self.air.crews(side, at);
-        let whole = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &crews, value);
-        let clear = SCALE + whole(|wing, _| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing, _| (wing.strike_night, 0)), self.air.darkness);
+    fn punch(&self, side: usize, at: usize, strikers: &[(usize, i64)]) -> i64 {
         let (attack, flown) = strikers.iter().fold((0, 0), |(attack, flown), &(at, planes)| {
             let own = self.air.led(side, at, |wing, ace| (wing.strike_attack, ace.attack));
             (attack + scaled(own * planes, self.air.getting_through(side, at, planes).unwrap_or(self.air.wings.sides[side][at].through)), flown + planes)
@@ -563,7 +557,16 @@ impl Battle<'_> {
         let flight = &self.air.flights[side][at];
         let lead = &self.air.wings.sides[side][flight.wings[0]];
         let attack = scaled(attack / flown.max(1), lead.aboard_attack + SCALE);
-        let attack = if lead.carrier.is_some() { attack } else { scaled(attack, flight.let_in) };
+        if lead.carrier.is_some() { attack } else { scaled(attack, flight.let_in) }
+    }
+
+    fn bombs(&mut self, side: usize, (at, strikers): (usize, &[(usize, i64)]), target: usize, (planes, attack): (i32, i64)) -> i64 {
+        let foe = 1 - side;
+        let rules = self.rules();
+        let mean = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, strikers, value);
+        let crews = self.air.crews(side, at);
+        let whole = |value: fn(&Wing, Ace) -> (i64, i64)| self.air.mean(side, &crews, value);
+        let clear = SCALE + whole(|wing, _| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing, _| (wing.strike_night, 0)), self.air.darkness);
         let (targeting, carrier) = (scaled(mean(|wing, ace| (wing.strike_targeting, ace.targeting)), clear), self.home(side, at));
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);
@@ -741,7 +744,8 @@ impl Battle<'_> {
                 None if self.joins_from_land(side, at, &mut places) => flying,
                 None => continue,
             };
-            if planes < 1 {
+            let attack = self.punch(side, at, &strikers);
+            if planes < 1 || attack < 1 {
                 continue;
             }
             let Some(target) = self.picks_from_the_air(foe) else { continue };
@@ -751,7 +755,7 @@ impl Battle<'_> {
             let exposed = i32::try_from(exposed / SCALE).unwrap_or(0) + i32::from(exposed % SCALE > 0);
             let shot = self.flak(side, (at, &strikers), target, exposed);
             let left = planes - intercepted - shot;
-            let dealt = if left > 0 { self.bombs(side, (at, &strikers), target, left) } else { 0 };
+            let dealt = if left > 0 { self.bombs(side, (at, &strikers), target, (left, attack)) } else { 0 };
             self.proves(side, at, intercepted + shot, dealt);
         }
         struck

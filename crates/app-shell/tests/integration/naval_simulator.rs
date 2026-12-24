@@ -600,6 +600,14 @@ fn a_wing_from_land_joins_whole_while_a_place_is_free_and_seldom_finds_a_battle_
         led / plain
     });
     assert!(large > 1.0 && small > large * 1.3, "an ace steadies a small wing more than a large one: {small} against {large}");
+    let [spent, able] = [SCALE / 1_000, SCALE].map(|let_in| {
+        let mut battle = versus(&[(CARRIER, 2), (DESTROYER, 4)], &[(CRUISER, 40)]);
+        battle["sides"][0]["nations"][0]["planes"] = json!([{ "name": "Kite", "planes": 2000, "fighter": false, "carrier": false, "getting_through": SCALE / 1_000, "let_in": let_in, "strike_attack": SCALE / 2, "strike_targeting": 20 * SCALE, "air_attack": 0, "air_defence": SCALE, "agility": SCALE, "speed": SCALE }]);
+        battle["conditions"]["sunrise"] = json!(0);
+        battle["conditions"]["sunset"] = json!(24);
+        number(&bench.run("spent", &battle)["sides"][0]["meanPlanesLost"])
+    });
+    assert!(spent == 0.0 && able > 0.0, "a wing that fighters leave nothing of does not fly into the guns: {spent} against {able}");
     let [never, late, brief, all] = [json!({ "joins": 9_999 }), json!({ "joins": 5 }), json!({ "joins": 0, "leaves": 5 }), json!({ "joins": 0 })].map(|told| struck("told", &[2000], told, false));
     assert!(never == 0.0 && late > 0.0 && brief > 0.0 && all > late * 1.1 && all > brief * 1.1, "a recorded wing attacks from the hour it joined until it stood down: {never}, {late}, {brief}, {all}");
     let [kept, freed] = [json!(9_999), json!(5)].map(|leaves| {
