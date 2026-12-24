@@ -219,15 +219,15 @@ priv fn busy_rounds(mut card: wgpu.Card, busy: Busy) -> Option<u64> needs { wgpu
     .None
 }
 
-/// A frame that copies a few bytes out of a ring.
-priv fn small_frame(card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Buffer) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// A frame that copies a few bytes out of a ring, and the ring's buffer they lie in.
+priv fn small_frame(card: wgpu.Card, mut ring: wgpu.Ring, to: wgpu.Buffer) -> (wgpu.Piece, wgpu.CommandBuffer, wgpu.Buffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let piece = ring.take(card, 1000)?
     errdefer ring.give_back(move piece)
     let span = piece.write { mut part => part.put_bytes([1, 2, 3, 4]) }
     let encoder = card.encoder()
     encoder.copy_span(span, to, 0)
     let commands = encoder.finish()?
-    (move piece, move commands)
+    (move piece, move commands, span.buffer)
 }
 
 /// A ring takes memory from the card for the first frames, and fills the same again for all that follow.
@@ -236,12 +236,14 @@ priv fn again(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.S
     defer wgpu.Ring.close(move ring)
     let to = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.COPY_DST })?
     defer to.release()
+    let used: Vec<wgpu.Buffer> = []
     for _ in 0..50 {
-        let (piece, commands) = small_frame(card, mut ring, to)?
+        let (piece, commands, buffer) = small_frame(card, mut ring, to)?
+        if !used.contains(buffer) { used.push(buffer) }
         let sent = ring.send_one(mut card, move piece, move commands)?
         card.wait(sent)?
     }
-    marks.mark(ring.bytes() > 0 && ring.bytes() <= 2048, "after 50 frames of 1000 bytes, one after the other, a ring holds ${ring.bytes()}")?
+    marks.mark(used.len() <= 2 && ring.bytes() > 0 && ring.bytes() <= 2048, "50 frames of 1000 bytes, one after the other, used ${used.len()} buffers of a ring, which holds ${ring.bytes()} bytes")?
 }
 
 pub fn wait(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
