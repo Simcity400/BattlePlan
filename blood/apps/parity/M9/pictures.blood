@@ -152,7 +152,7 @@ priv fn each_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, arou
     let samples = input.words(input.u().to_u64())
     for turn in 0..input.u() {
         out.push("scene $turn")
-        let scene = Scene.read(bench, mut input, mut out)?
+        let scene = Scene.read(bench, mut input, false, mut out)?
         let table: Vec<map.models.Table> = []
         if bench.args[0] == "wall" {
             let unsaid: Vec<str> = []
@@ -189,7 +189,18 @@ priv fn one_scene(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, aroun
     }
     for at in 0..scene.kinds.len() {
         let drawn = Drawn { kind: kind_of(scene.kinds[at].label), ways: map.models.Ways.new(kind_of(scene.kinds[at].label)) }
-        bring(bench, mut card, mut scene.libraries[at], mut drawn.art, scene.kinds[at].name())?
+        let two = halves(bench, scene.kinds[at].names) catch { Broken { why } => fail wgpu.CardFault { why } }
+        if at % 2 == 1 && two is .Some(own) {
+            let (whole, half) = own
+            let other = map.models.Art {}
+            bring(bench, mut card, mut whole, mut drawn.art, scene.kinds[at].name())?
+            bring(bench, mut card, mut half, mut other, scene.kinds[at].name())?
+            let merged = whole.merge(half)
+            drawn.art.merge(move other, whole, merged)
+            scene.libraries[at] = move whole
+        } else {
+            bring(bench, mut card, mut scene.libraries[at], mut drawn.art, scene.kinds[at].name())?
+        }
         let every = [model.to_u32() for model in 0..scene.libraries[at].models.len()]
         let opening = opening_of(bench, card, passes, samples)
         view_.models.open(opening, around.relief, scene.libraries[at], drawn.art, mut drawn.ways, every)
