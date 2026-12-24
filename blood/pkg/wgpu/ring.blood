@@ -142,20 +142,21 @@ pub linear struct Ring {
 
 pub fn Ring.new() -> Ring { Ring { free: [], away: [] } }
 
+/// Where the processor writes to a buffer that is mapped, or 0.
+priv fn Card.address_of(card: Card, buffer: Buffer) -> u64 needs { Gpu } { card.device.mapped_address(buffer.id, 0, .None) ?? 0 }
+
 /// Takes back what the card is done with.
 priv fn Ring.collect(mut ring: Ring, card: Card) needs { Gpu } fails { CardFault } {
     if ring.away.is_empty() { return }
-    let _ = Calls.poll(card.device, 0, .None)
-    card.check()?
+    card.poll(.Poll)?
     let still: Vec<Held> = []
     for held in ring.away {
-        let state = Calls.map_state(held.buffer)
-        if state == PENDING {
+        if card.device.map_status(held.buffer.id) is .Pending {
             still.push(held)
             continue
         }
-        // A buffer that could not be mapped again is no use any more. The card knows why.
-        let address = if state == MAPPED { Calls.mapped_to_write(held.buffer, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(held.size)) } else { 0 }
+        // A buffer that could not be mapped again is no use any more.
+        let address = card.address_of(held.buffer)
         if address == 0 { held.buffer.release() } else { ring.free.push(Held { address, ..held }) }
     }
     ring.away = move still
@@ -179,7 +180,7 @@ pub fn Ring.take(mut ring: Ring, card: Card, bytes: u64) -> Piece needs { Gpu } 
     let size = COPY_ROW
     while size < bytes { size *= 2 }
     let buffer = mapped_buffer(card, size)?
-    let address = Calls.mapped_to_write(buffer, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(size))
+    let address = card.address_of(buffer)
     if address == 0 {
         buffer.release()
         card.check()?
@@ -195,18 +196,18 @@ pub fn Ring.send(mut ring: Ring, mut card: Card, move pieces: Vec<Piece>, move w
     Vec.drain_with(move pieces) { move piece =>
         let Piece { buffer, size, .. } = move piece
         // The card reads only what is closed.
-        Calls.unmap(buffer)
+        card.device.unmap_buffer(buffer.id)
         ring.away.push(Held { buffer, address: 0, size })
     }
-    defer ring.ask_back(before)
+    defer ring.ask_back(card, before)
     card.send(move work)?
 }
 
 /// Asks for the buffers from place `from` on, once the card is done with them.
-priv fn Ring.ask_back(mut ring: Ring, from: u64) needs { Gpu } {
-    for held in ring.away[from..] {
-        let _ = Calls.map(held.buffer, MAP_WRITE, std.ffi.CSize.from_u64(0), std.ffi.CSize.from_u64(held.size), no_callback())
-    }
+priv fn Ring.ask_back(mut ring: Ring, card: Card, from: u64) needs { Gpu } {
+    for held in ring.away[from..] { let _ = card.device.map_async(held.buffer.id, bgpu_core.MAP_WRITE, 0, .Some(held.size)) }
+    // One that is refused is given back by `collect`, and is nobody's mistake.
+    let _ = fault_of(card.device)
 }
 
 /// Sends what one encoder recorded, and the one piece it reads.

@@ -1,31 +1,35 @@
-/// The card's own objects. Each is an address that only this package can see or make. They are copied like numbers, so
-/// whoever made one gives it back once, with `release`; the card keeps it until the commands that use it are done.
+/// The card's own objects. Each is a number that only this package can see or make. They are copied like numbers, so whoever
+/// made one gives it back once, with `release`; the card keeps it until the commands that use it are done. A number never
+/// comes to name another object: one that is used after its release is refused like any other mistake.
 namespace wgpu
 
-/// What a function that uses the card needs, on any task. A program provides the two by name: the compiler refuses a bundle there.
-pub bundle Gpu = { Calls, Memory }
+/// What a function that uses the card needs, on any task.
+pub bundle Gpu = { bgpu_hal.Gpu, std.Log, Cards, Memory }
+/// What a program provides for it, together with `Memory` and `std.Unsafe`. Nothing is logged: every fault is a value.
+pub bundle Driver = { bgpu_hal.Gpu, std.Log.Null }
+pub bundle Calls = { Cards.Known }
 
-@derive(Copy, Eq) @repr(transparent) pub struct Buffer { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct Texture { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct TextureView { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct Sampler { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct ShaderModule { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct BindGroupLayout { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct PipelineLayout { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct BindGroup { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct RenderPipeline { priv at: u64 }
-@derive(Copy, Eq) @repr(transparent) pub struct ComputePipeline { priv at: u64 }
+@derive(Copy, Eq) pub struct Buffer { priv id: bgpu_core.BufferId, priv card: u32 }
+@derive(Copy, Eq) pub struct Texture { priv id: bgpu_core.TextureId, priv card: u32 }
+@derive(Copy, Eq) pub struct TextureView { priv id: bgpu_core.TextureViewId, priv card: u32 }
+@derive(Copy, Eq) pub struct Sampler { priv id: bgpu_core.SamplerId, priv card: u32 }
+@derive(Copy, Eq) pub struct ShaderModule { priv id: bgpu_core.ShaderModuleId, priv card: u32 }
+@derive(Copy, Eq) pub struct BindGroupLayout { priv id: bgpu_core.BindGroupLayoutId, priv card: u32 }
+@derive(Copy, Eq) pub struct PipelineLayout { priv id: bgpu_core.PipelineLayoutId, priv card: u32 }
+@derive(Copy, Eq) pub struct BindGroup { priv id: bgpu_core.BindGroupId, priv card: u32 }
+@derive(Copy, Eq) pub struct RenderPipeline { priv id: bgpu_core.RenderPipelineId, priv card: u32 }
+@derive(Copy, Eq) pub struct ComputePipeline { priv id: bgpu_core.ComputePipelineId, priv card: u32 }
 
-pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Calls.release_buffer(buffer) }
-pub fn Texture.release(texture: Texture) needs { Gpu } { Calls.release_texture(texture) }
-pub fn TextureView.release(view: TextureView) needs { Gpu } { Calls.release_view(view) }
-pub fn Sampler.release(sampler: Sampler) needs { Gpu } { Calls.release_sampler(sampler) }
-pub fn ShaderModule.release(module: ShaderModule) needs { Gpu } { Calls.release_shader(module) }
-pub fn BindGroupLayout.release(layout: BindGroupLayout) needs { Gpu } { Calls.release_group_layout(layout) }
-pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Calls.release_layout(layout) }
-pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Calls.release_group(group) }
-pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Calls.release_render_pipeline(pipeline) }
-pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Calls.release_compute_pipeline(pipeline) }
+pub fn Buffer.release(buffer: Buffer) needs { Gpu } { Cards.give_back(buffer.card, .Buffer(buffer.id)) }
+pub fn Texture.release(texture: Texture) needs { Gpu } { Cards.give_back(texture.card, .Texture(texture.id)) }
+pub fn TextureView.release(view: TextureView) needs { Gpu } { Cards.give_back(view.card, .View(view.id)) }
+pub fn Sampler.release(sampler: Sampler) needs { Gpu } { Cards.give_back(sampler.card, .Sampler(sampler.id)) }
+pub fn ShaderModule.release(module: ShaderModule) needs { Gpu } { Cards.give_back(module.card, .Shader(module.id)) }
+pub fn BindGroupLayout.release(layout: BindGroupLayout) needs { Gpu } { Cards.give_back(layout.card, .GroupLayout(layout.id)) }
+pub fn PipelineLayout.release(layout: PipelineLayout) needs { Gpu } { Cards.give_back(layout.card, .Layout(layout.id)) }
+pub fn BindGroup.release(group: BindGroup) needs { Gpu } { Cards.give_back(group.card, .Group(group.id)) }
+pub fn RenderPipeline.release(pipeline: RenderPipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Render(pipeline.id)) }
+pub fn ComputePipeline.release(pipeline: ComputePipeline) needs { Gpu } { Cards.give_back(pipeline.card, .Compute(pipeline.id)) }
 
 /// A stretch of a buffer.
 @derive(Copy, Eq)
@@ -37,12 +41,17 @@ pub struct Span {
 
 pub fn Buffer.whole(buffer: Buffer) -> Span { Span { buffer, at: 0, len: WHOLE_SIZE } }
 
+/// How bgpu says the length of a span: none is all there is.
+fn Span.size(span: Span) -> Option<u64> { if span.len == WHOLE_SIZE { .None } else { .Some(span.len) } }
+
 @repr(C) @derive(Copy, Eq)
 pub struct Extent {
     pub width: u32
     pub height: u32
     pub layers: u32 = 1
 }
+
+fn Extent.raw(size: Extent) -> bgpu_types.Extent3d { bgpu_types.Extent3d { width: size.width, height: size.height, depth_or_array_layers: size.layers } }
 
 @repr(C) @derive(Copy)
 pub struct Color {

@@ -9,9 +9,22 @@ pub struct Window {
     pub handle: u64
 }
 
-pub linear struct Surface { priv raw: CSurface }
+pub linear struct Surface {
+    priv core: bgpu_core.Surface
+    /// The picture that was taken and not shown yet.
+    priv out: Option<bgpu_core.TextureId> = .None
+}
 
 @derive(Copy, Eq) @repr(u32) pub enum PresentMode { Undefined, Fifo, FifoRelaxed, Immediate, Mailbox }
+
+priv fn PresentMode.raw(word: PresentMode) -> bgpu_types.PresentMode {
+    match word {
+        .Undefined | .Fifo => .Fifo
+        .FifoRelaxed => .FifoRelaxed
+        .Immediate => .Immediate
+        .Mailbox => .Mailbox
+    }
+}
 
 @derive(Copy, Eq)
 pub struct SurfaceAsk {
@@ -34,52 +47,55 @@ pub enum Acquired {
 }
 
 pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fails { CardFault } {
-    let room = Room.open()
-    defer Room.close(move room)
-    let source = CWindowsSource { chain: CChain { next: 0, kind: WINDOWS_SOURCE }, instance: window.instance, handle: window.handle }
-    let raw = Calls.create_surface(card.instance, CNamed { next: room.windows_source([source]), label: CText.none() })
-    if raw.at == 0 {
-        let fault = CFault { kind: 0, lost: 0, message: CText.none() }
-        Calls.take_instance_fault(card.instance, mut fault)
-        let why = fault.message.read()
-        Calls.free_fault(fault)
-        fail CardFault { why }
-    }
-    Surface { raw }
+    let place = bgpu_core.WindowHandle { display: .Some(.Windows), window: .Win32 { hwnd: window.handle, hinstance: window.instance } }
+    let core = try { card.instance.create_surface(place)? } catch { e => fail CardFault { why: e.text() } }
+    Surface { core: move core }
+}
+
+/// Whether a picture is out that its owner still holds. One that was given back without being shown is dropped here.
+priv fn Surface.is_out(mut surface: Surface, card: Card) -> bool needs { Gpu } {
+    let .Some(id) = surface.out else { return false }
+    if card.device.texture_descriptor(id).is_some() { return true }
+    surface.core.discard()
+    let _ = fault_of(card.device)
+    surface.out = .None
+    false
 }
 
 /// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
-    Calls.configure_surface(surface.raw, CSurfaceConfiguration {
-        next: 0, device: card.device, format: ask.format, usage: ask.usage, width: ask.width, height: ask.height
-        view_format_count: 0, view_formats: 0, alpha: 0, present: ask.present
-    })
+    card.check()?
+    if surface.is_out(card) { fail CardFault { why: "In Surface::configure\n  The window's last picture is still out: show it or give it back first" } }
+    surface.core.configure(card.device, bgpu_types.SurfaceConfiguration { usage: ask.usage.to_u32(), format: ask.format.raw()?, width: ask.width, height: ask.height, present_mode: ask.present.raw() })
     card.check()?
 }
 
 /// The picture to draw next. It is released after `present`.
 pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
-    let given = CSurfaceTexture { next: 0, texture: 0, status: 0 }
-    Calls.acquire(surface.raw, mut given)
+    let _ = surface.is_out(card)
+    let given = try { surface.core.get_current_texture()? } catch { _ => fail CardFault { why: "The window has not been set up for drawing" } }
     card.check()?
+    if given.texture is .Some(id) {
+        surface.out = .Some(id)
+        return .Ready { texture: Texture { id, card: card.number }, stale: given.status is .Suboptimal }
+    }
     match given.status {
-        1 => .Ready { texture: Texture { at: given.texture }, stale: false }
-        2 => .Ready { texture: Texture { at: given.texture }, stale: true }
-        3 => .Timeout
-        4 => .Outdated
-        5 => .Lost
-        OCCLUDED => .Occluded
-        _ => fail CardFault { why: "The window has not been set up for drawing" }
+        .Timeout => .Timeout
+        .Outdated => .Outdated
+        .Occluded => .Occluded
+        .Good | .Suboptimal | .Lost => .Lost
+        .Validation => fail CardFault { why: "The window has no picture to give" }
     }
 }
 
 pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { CardFault } {
-    let status = Calls.present(surface.raw)
+    let status = surface.core.present(card.device, [])
+    surface.out = .None
     card.check()?
-    if status != SUCCESS { fail CardFault { why: "The window did not take its picture" } }
+    if status is .Validation { fail CardFault { why: "The window did not take its picture" } }
 }
 
 pub fn Surface.close(move surface: Surface) needs { Gpu } {
-    let Surface { raw } = move surface
-    Calls.release_surface(raw)
+    let Surface { core, .. } = move surface
+    bgpu_core.Surface.close(move core)
 }

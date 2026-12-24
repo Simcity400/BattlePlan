@@ -1,0 +1,99 @@
+/// Where open cards are known by a number, so that an object names its card and is given back without it.
+namespace wgpu
+
+priv linear struct Open {
+    number: u32
+    device: bgpu_core.Device
+}
+
+priv linear struct Book {
+    open: Vec<Open>
+    last: u32
+}
+
+priv fn new_book() -> std.sync.Shared<std.sync.Mutex<Book>> { std.sync.Shared.new_mutex(move Book { open: Vec.new_linear<Open>(), last: 0 }) }
+
+/// Whatever a card makes that has to be given back.
+@derive(Copy)
+priv enum Object {
+    Buffer(bgpu_core.BufferId)
+    Texture(bgpu_core.TextureId)
+    View(bgpu_core.TextureViewId)
+    Sampler(bgpu_core.SamplerId)
+    Shader(bgpu_core.ShaderModuleId)
+    GroupLayout(bgpu_core.BindGroupLayoutId)
+    Layout(bgpu_core.PipelineLayoutId)
+    Group(bgpu_core.BindGroupId)
+    Render(bgpu_core.RenderPipelineId)
+    Compute(bgpu_core.ComputePipelineId)
+    Commands(bgpu_core.CommandBufferId)
+}
+
+priv fn drop_object(device: bgpu_core.Device, object: Object) needs { bgpu_hal.Gpu } {
+    match object {
+        .Buffer(id) => device.drop_buffer(id)
+        .Texture(id) => device.drop_texture(id)
+        .View(id) => device.drop_view(id)
+        .Sampler(id) => device.drop_sampler(id)
+        .Shader(id) => device.drop_shader_module(id)
+        .GroupLayout(id) => device.drop_bind_group_layout(id)
+        .Layout(id) => device.drop_pipeline_layout(id)
+        .Group(id) => device.drop_bind_group(id)
+        .Render(id) => device.drop_render_pipeline(id)
+        .Compute(id) => device.drop_compute_pipeline(id)
+        .Commands(id) => device.drop_command_buffer(id)
+    }
+}
+
+pub shareable service Cards {
+    /// Takes a handle to the device of a card that was just opened, and answers its number, from 1.
+    priv fn enter(move device: bgpu_core.Device) -> u32
+    /// Gives that handle up. What the card made and nobody gave back goes with it.
+    priv fn leave(number: u32)
+    /// Does nothing once the card is closed.
+    priv fn give_back(number: u32, object: Object)
+}
+
+pub layer Cards.Known: Cards needs { bgpu_hal.Gpu, std.Log } {
+    let book: std.sync.Shared<std.sync.Mutex<Book>> = new_book()
+    defer close_book(move book)
+    fn enter(move device: bgpu_core.Device) -> u32 { add_card(book, move device) }
+    fn leave(number: u32) { remove_card(book, number) }
+    fn give_back(number: u32, object: Object) { give_to_card(book, number, object) }
+}
+
+priv fn add_card(book: std.sync.Shared<std.sync.Mutex<Book>>, move device: bgpu_core.Device) -> u32 {
+    std.sync.Shared.with_mutex(book, |mut b: Book| -> u32 {
+        b.last += 1
+        b.open.push_linear(move Open { number: b.last, device: move device })
+        b.last
+    })
+}
+
+priv fn remove_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32) needs { bgpu_hal.Gpu, std.Log } {
+    let gone = Vec.new_linear<Open>()
+    std.sync.Shared.with_mutex(book, |mut b: Book| {
+        let kept = Vec.new_linear<Open>()
+        std.mem.replace(mut b.open, Vec.new_linear<Open>()).drain_with(|move x: Open| { if x.number == number { gone.push_linear(move x) } else { kept.push_linear(move x) } })
+        std.mem.replace(mut b.open, move kept).drain_with(|move x: Open| { gone.push_linear(move x) })
+    })
+    gone.drain_with(|move x: Open| { close_open(move x) })
+}
+
+priv fn give_to_card(book: std.sync.Shared<std.sync.Mutex<Book>>, number: u32, object: Object) needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(book, |mut b: Book| {
+        for i in 0..b.open.len_linear() { if b.open[i].number == number { drop_object(b.open[i].device, object) } }
+    })
+}
+
+priv fn close_open(move x: Open) needs { bgpu_hal.Gpu, std.Log } {
+    let Open { device, .. } = move x
+    bgpu_core.Device.close(move device)
+}
+
+priv fn close_book(move book: std.sync.Shared<std.sync.Mutex<Book>>) needs { bgpu_hal.Gpu, std.Log } {
+    std.sync.Shared.release_mutex_with(move book, |move b: Book| {
+        let Book { open, .. } = move b
+        open.drain_with(|move x: Open| { close_open(move x) })
+    })
+}

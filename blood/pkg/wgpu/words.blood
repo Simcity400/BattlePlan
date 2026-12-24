@@ -1,0 +1,319 @@
+/// Our words as bgpu says them. One that is `Undefined` is what WebGPU takes then, and refused where it has nothing to take.
+namespace wgpu
+
+fn TextureFormat.raw(word: TextureFormat) -> bgpu_types.TextureFormat fails { CardFault } {
+    match word {
+        .Undefined => fail CardFault { why: "A texture's format names nothing" }
+        .R8Unorm => .R8Unorm
+        .R8Snorm => .R8Snorm
+        .R8Uint => .R8Uint
+        .R8Sint => .R8Sint
+        .R16Unorm => .R16Unorm
+        .R16Snorm => .R16Snorm
+        .R16Uint => .R16Uint
+        .R16Sint => .R16Sint
+        .R16Float => .R16Float
+        .Rg8Unorm => .Rg8Unorm
+        .Rg8Snorm => .Rg8Snorm
+        .Rg8Uint => .Rg8Uint
+        .Rg8Sint => .Rg8Sint
+        .R32Float => .R32Float
+        .R32Uint => .R32Uint
+        .R32Sint => .R32Sint
+        .Rg16Unorm => .Rg16Unorm
+        .Rg16Snorm => .Rg16Snorm
+        .Rg16Uint => .Rg16Uint
+        .Rg16Sint => .Rg16Sint
+        .Rg16Float => .Rg16Float
+        .Rgba8Unorm => .Rgba8Unorm
+        .Rgba8UnormSrgb => .Rgba8UnormSrgb
+        .Rgba8Snorm => .Rgba8Snorm
+        .Rgba8Uint => .Rgba8Uint
+        .Rgba8Sint => .Rgba8Sint
+        .Bgra8Unorm => .Bgra8Unorm
+        .Bgra8UnormSrgb => .Bgra8UnormSrgb
+        .Rgb10A2Uint => .Rgb10a2Uint
+        .Rgb10A2Unorm => .Rgb10a2Unorm
+        .Rg11B10Ufloat => .Rg11b10Ufloat
+        .Rgb9E5Ufloat => .Rgb9e5Ufloat
+        .Rg32Float => .Rg32Float
+        .Rg32Uint => .Rg32Uint
+        .Rg32Sint => .Rg32Sint
+        .Rgba16Unorm => .Rgba16Unorm
+        .Rgba16Snorm => .Rgba16Snorm
+        .Rgba16Uint => .Rgba16Uint
+        .Rgba16Sint => .Rgba16Sint
+        .Rgba16Float => .Rgba16Float
+        .Rgba32Float => .Rgba32Float
+        .Rgba32Uint => .Rgba32Uint
+        .Rgba32Sint => .Rgba32Sint
+        .Stencil8 => .Stencil8
+        .Depth16Unorm => .Depth16Unorm
+        .Depth24Plus => .Depth24Plus
+        .Depth24PlusStencil8 => .Depth24PlusStencil8
+        .Depth32Float => .Depth32Float
+        .Depth32FloatStencil8 => .Depth32FloatStencil8
+        .Bc1RgbaUnorm => .Bc1RgbaUnorm
+        .Bc1RgbaUnormSrgb => .Bc1RgbaUnormSrgb
+        .Bc2RgbaUnorm => .Bc2RgbaUnorm
+        .Bc2RgbaUnormSrgb => .Bc2RgbaUnormSrgb
+        .Bc3RgbaUnorm => .Bc3RgbaUnorm
+        .Bc3RgbaUnormSrgb => .Bc3RgbaUnormSrgb
+        .Bc4RUnorm => .Bc4RUnorm
+        .Bc4RSnorm => .Bc4RSnorm
+        .Bc5RgUnorm => .Bc5RgUnorm
+        .Bc5RgSnorm => .Bc5RgSnorm
+        .Bc6hRgbUfloat => .Bc6hRgbUfloat
+        .Bc6hRgbFloat => .Bc6hRgbFloat
+        .Bc7RgbaUnorm => .Bc7RgbaUnorm
+        .Bc7RgbaUnormSrgb => .Bc7RgbaUnormSrgb
+    }
+}
+
+fn VertexFormat.raw(word: VertexFormat) -> bgpu_types.VertexFormat fails { CardFault } {
+    match word {
+        .Undefined => fail CardFault { why: "A vertex format names nothing" }
+        .Uint8 => .Uint8
+        .Uint8x2 => .Uint8x2
+        .Uint8x4 => .Uint8x4
+        .Sint8 => .Sint8
+        .Sint8x2 => .Sint8x2
+        .Sint8x4 => .Sint8x4
+        .Unorm8 => .Unorm8
+        .Unorm8x2 => .Unorm8x2
+        .Unorm8x4 => .Unorm8x4
+        .Snorm8 => .Snorm8
+        .Snorm8x2 => .Snorm8x2
+        .Snorm8x4 => .Snorm8x4
+        .Uint16 => .Uint16
+        .Uint16x2 => .Uint16x2
+        .Uint16x4 => .Uint16x4
+        .Sint16 => .Sint16
+        .Sint16x2 => .Sint16x2
+        .Sint16x4 => .Sint16x4
+        .Unorm16 => .Unorm16
+        .Unorm16x2 => .Unorm16x2
+        .Unorm16x4 => .Unorm16x4
+        .Snorm16 => .Snorm16
+        .Snorm16x2 => .Snorm16x2
+        .Snorm16x4 => .Snorm16x4
+        .Float16 => .Float16
+        .Float16x2 => .Float16x2
+        .Float16x4 => .Float16x4
+        .Float32 => .Float32
+        .Float32x2 => .Float32x2
+        .Float32x3 => .Float32x3
+        .Float32x4 => .Float32x4
+        .Uint32 => .Uint32
+        .Uint32x2 => .Uint32x2
+        .Uint32x3 => .Uint32x3
+        .Uint32x4 => .Uint32x4
+        .Sint32 => .Sint32
+        .Sint32x2 => .Sint32x2
+        .Sint32x3 => .Sint32x3
+        .Sint32x4 => .Sint32x4
+    }
+}
+
+fn VertexStepMode.raw(word: VertexStepMode) -> bgpu_types.VertexStepMode fails { CardFault } {
+    match word {
+        .Undefined => fail CardFault { why: "The step of a vertex stream names nothing" }
+        .Vertex => .Vertex
+        .Instance => .Instance
+    }
+}
+
+fn TextureViewDimension.raw(word: TextureViewDimension) -> bgpu_types.TextureViewDimension fails { CardFault } {
+    match word {
+        .Undefined => fail CardFault { why: "A view's dimension names nothing" }
+        .D1 => .D1
+        .D2 => .D2
+        .D2Array => .D2Array
+        .Cube => .Cube
+        .CubeArray => .CubeArray
+        .D3 => .D3
+    }
+}
+
+fn CompareFunction.raw(word: CompareFunction) -> Option<bgpu_types.CompareFunction> {
+    match word {
+        .Undefined => .None
+        .Never => .Some(.Never)
+        .Less => .Some(.Less)
+        .Equal => .Some(.Equal)
+        .LessEqual => .Some(.LessEqual)
+        .Greater => .Some(.Greater)
+        .NotEqual => .Some(.NotEqual)
+        .GreaterEqual => .Some(.GreaterEqual)
+        .Always => .Some(.Always)
+    }
+}
+
+fn IndexFormat.raw(word: IndexFormat) -> Option<bgpu_types.IndexFormat> {
+    match word {
+        .Undefined => .None
+        .Uint16 => .Some(.Uint16)
+        .Uint32 => .Some(.Uint32)
+    }
+}
+
+fn SamplerBorderColor.raw(word: SamplerBorderColor) -> Option<bgpu_types.SamplerBorderColor> {
+    match word {
+        .Undefined => .None
+        .TransparentBlack => .Some(.TransparentBlack)
+        .OpaqueBlack => .Some(.OpaqueBlack)
+        .OpaqueWhite => .Some(.OpaqueWhite)
+        .Zero => .Some(.Zero)
+    }
+}
+
+fn BlendOperation.raw(word: BlendOperation) -> bgpu_types.BlendOperation {
+    match word {
+        .Undefined => .Add
+        .Add => .Add
+        .Subtract => .Subtract
+        .ReverseSubtract => .ReverseSubtract
+        .Min => .Min
+        .Max => .Max
+    }
+}
+
+fn StencilOperation.raw(word: StencilOperation) -> bgpu_types.StencilOperation {
+    match word {
+        .Undefined => .Keep
+        .Keep => .Keep
+        .Zero => .Zero
+        .Replace => .Replace
+        .Invert => .Invert
+        .IncrementClamp => .IncrementClamp
+        .DecrementClamp => .DecrementClamp
+        .IncrementWrap => .IncrementWrap
+        .DecrementWrap => .DecrementWrap
+    }
+}
+
+fn PrimitiveTopology.raw(word: PrimitiveTopology) -> bgpu_types.PrimitiveTopology {
+    match word {
+        .Undefined => .TriangleList
+        .PointList => .PointList
+        .LineList => .LineList
+        .LineStrip => .LineStrip
+        .TriangleList => .TriangleList
+        .TriangleStrip => .TriangleStrip
+    }
+}
+
+fn FrontFace.raw(word: FrontFace) -> bgpu_types.FrontFace {
+    match word {
+        .Undefined => .Ccw
+        .Ccw => .Ccw
+        .Cw => .Cw
+    }
+}
+
+fn StoreOp.raw(word: StoreOp) -> bgpu_types.StoreOp {
+    match word {
+        .Undefined => .Store
+        .Store => .Store
+        .Discard => .Discard
+    }
+}
+
+fn TextureAspect.raw(word: TextureAspect) -> bgpu_types.TextureAspect {
+    match word {
+        .Undefined => .All
+        .All => .All
+        .StencilOnly => .StencilOnly
+        .DepthOnly => .DepthOnly
+    }
+}
+
+fn TextureDimension.raw(word: TextureDimension) -> bgpu_types.TextureDimension {
+    match word {
+        .Undefined => .D2
+        .D1 => .D1
+        .D2 => .D2
+        .D3 => .D3
+    }
+}
+
+fn AddressMode.raw(word: AddressMode) -> bgpu_types.AddressMode {
+    match word {
+        .Undefined => .ClampToEdge
+        .ClampToEdge => .ClampToEdge
+        .Repeat => .Repeat
+        .MirrorRepeat => .MirrorRepeat
+        .ClampToBorder => .ClampToBorder
+    }
+}
+
+fn FilterMode.raw(word: FilterMode) -> bgpu_types.FilterMode {
+    match word {
+        .Undefined => .Nearest
+        .Nearest => .Nearest
+        .Linear => .Linear
+    }
+}
+
+fn BlendFactor.raw(word: BlendFactor, usual: bgpu_types.BlendFactor) -> bgpu_types.BlendFactor {
+    match word {
+        .Undefined => usual
+        .Zero => .Zero
+        .One => .One
+        .Src => .Src
+        .OneMinusSrc => .OneMinusSrc
+        .SrcAlpha => .SrcAlpha
+        .OneMinusSrcAlpha => .OneMinusSrcAlpha
+        .Dst => .Dst
+        .OneMinusDst => .OneMinusDst
+        .DstAlpha => .DstAlpha
+        .OneMinusDstAlpha => .OneMinusDstAlpha
+        .SrcAlphaSaturated => .SrcAlphaSaturated
+        .Constant => .Constant
+        .OneMinusConstant => .OneMinusConstant
+        .Src1 => .Src1
+        .OneMinusSrc1 => .OneMinusSrc1
+        .Src1Alpha => .Src1Alpha
+        .OneMinusSrc1Alpha => .OneMinusSrc1Alpha
+    }
+}
+
+/// The filter between mips has a type of its own.
+fn FilterMode.raw_mip(word: FilterMode) -> bgpu_types.MipmapFilterMode { if word == .Linear { .Linear } else { .Nearest } }
+
+fn CullMode.raw(word: CullMode) -> Option<bgpu_types.Face> {
+    match word {
+        .Undefined | .None => .None
+        .Front => .Some(.Front)
+        .Back => .Some(.Back)
+    }
+}
+
+fn TextureSampleType.raw(word: TextureSampleType) -> bgpu_types.TextureSampleType fails { CardFault } {
+    match word {
+        .BindingNotUsed | .Undefined => fail CardFault { why: "The kind of a texture's texels names nothing" }
+        .Float => .Float { filterable: true }
+        .UnfilterableFloat => .Float { filterable: false }
+        .Depth => .Depth
+        .Sint => .Sint
+        .Uint => .Uint
+    }
+}
+
+fn SamplerBindingType.raw(word: SamplerBindingType) -> bgpu_types.SamplerBindingType fails { CardFault } {
+    match word {
+        .BindingNotUsed | .Undefined => fail CardFault { why: "The kind of a sampler names nothing" }
+        .Filtering => .Filtering
+        .NonFiltering => .NonFiltering
+        .Comparison => .Comparison
+    }
+}
+
+fn StorageTextureAccess.raw(word: StorageTextureAccess) -> bgpu_types.StorageTextureAccess fails { CardFault } {
+    match word {
+        .BindingNotUsed | .Undefined => fail CardFault { why: "The access to a storage texture names nothing" }
+        .WriteOnly => .WriteOnly
+        .ReadOnly => .ReadOnly
+        .ReadWrite => .ReadWrite
+    }
+}
