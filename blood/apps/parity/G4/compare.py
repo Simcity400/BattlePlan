@@ -25,14 +25,13 @@ DATA = os.environ.get("BATTLEPLAN_PARITY_DATA", "L:/battleplan-blood")
 sys.path.insert(0, str(HERE))
 import made
 
-NOT_OURS = ("weights ", "balance ", "ramp ")
+seen = (lambda path: f"Z:{path}") if os.name != "nt" else str
 
 
 def run(program, args, folder, more=()):
     home = folder / "home"
     (home / "cache").mkdir(parents=True, exist_ok=True)
     wine = os.name != "nt"
-    seen = (lambda path: f"Z:{path}") if wine else str
     env = dict(os.environ, LOCALAPPDATA=seen(home), APPDATA=seen(home), BATTLEPLAN_CACHE=seen(home / "cache"), **dict(more))
     done = subprocess.run([*(["wine"] if wine else []), str(program), *map(str, args)], cwd=folder, env=env, capture_output=True)
     said = done.stderr.decode(errors="replace")
@@ -41,7 +40,7 @@ def run(program, args, folder, more=()):
     return done.returncode
 
 
-def differences(name, theirs, ours, skipped=()):
+def differences(name, theirs, ours):
     count, kinds, shown = 0, Counter(), 0
     with open(theirs, encoding="utf-8", errors="surrogateescape", newline="\n") as a, open(ours, encoding="utf-8", errors="surrogateescape", newline="\n") as b:
         lines = 0
@@ -58,68 +57,109 @@ def differences(name, theirs, ours, skipped=()):
     return count + (lines == 0)
 
 
-def main():
-    rust, ours = (word if word.startswith(DATA) else Path(word).absolute() for word in sys.argv[1:3])
-    data = DATA
-    root = Path.cwd()
-    bad = 0
-    for part in sys.argv[3:]:
-        kind, *words = part.split(":")
-        folder = root / part.replace(":", "_").replace("/", "of")
-        folder.mkdir()
-        print(part, flush=True)
-        seen = (lambda path: f"Z:{path}") if os.name != "nt" else str
-        if kind == "pure":
-            failed = run(rust, ["sound", "pure", "--seed", words[0], "--count", words[1], "--out", "rust"], folder) or run(ours, ["pure", "rust/pure.txt", "ours.txt"], folder)
-            bad += bool(failed) or differences(part, folder / "rust/pure.txt", folder / "ours.txt")
-            shutil.rmtree(folder)
-            continue
-        stack, *words = words
-        user, names = f"{data}/stacks/{stack}", "campaign" if stack == "campaign" else "vanilla"
-        if stack.startswith("made"):
-            own = folder / "stack"
-            made.main(HERE / data / "game", own, int(stack[4:]))
+def mounted(stack, folder):
+    """The arguments that name a stack to both programs; a made one is made first."""
+    user, names = f"{DATA}/stacks/{stack}", "campaign" if stack == "campaign" else "vanilla"
+    if stack.startswith("made"):
+        own = folder / "stack"
+        if not own.exists():
+            made.main(HERE / DATA / "game", own, int(stack[4:]))
             text = (own / "mod/made.mod").read_text()
             (own / "mod/made.mod").write_text(text.replace(f'path="{(own / "files").as_posix()}"', f'path="{seen(own / "files")}"'))
-            user = seen(own)
-        place = ["--game", f"{data}/game", "--user", user, "--cache", seen(folder / "cache")]
-        mount = [f"{data}/game", user, seen(folder / "cache-ours"), f"{data}/work/C3/names", names]
-        if kind == "files":
-            failed = run(rust, ["sound", "files", *place, "--part", words[0], "--out", "rust"], folder) or run(ours, ["files", "ours.txt", *mount, words[0]], folder)
-            bad += bool(failed) or differences(part, folder / "rust/files.txt", folder / "ours.txt")
-        elif kind == "play":
-            failed = run(rust, ["sound", "play", *place, "--seed", words[0], "--count", words[1], "--out", "rust"], folder) or run(ours, ["tape", "rust/play.tape", "ours.tape", *mount, "ours.log"], folder)
-            bad += bool(failed) or differences(f"{part} calls and blocks", folder / "rust/play.tape", folder / "ours.tape") + differences(f"{part} log", folder / "rust/play.log", folder / "ours.log")
-        elif kind == "hours":
-            recording = f"{data}/reference/inputs/{words[0]}.battleplan"
-            hours = HERE / f"{'campaign' if words[0].startswith('long') else words[0]}.300.txt"
-            failed = run(rust, ["sound", "hours", recording, "--hours", seen(hours), *place, "--part", words[1], "--out", "rust"], folder) or run(ours, ["hours", "rust/hours.txt", "ours.txt", *mount, recording], folder)
-            bad += bool(failed) or differences(part, folder / "rust/hours.txt", folder / "ours.txt")
-        elif kind == "cost":
-            recording = f"{data}/reference/inputs/{words[0]}.battleplan"
-            hours = HERE / f"{'campaign' if words[0].startswith('long') else words[0]}.300.txt"
-            taken = {}
-            for at in range(int(words[1])):
-                failed = run(rust, ["sound", "cost", recording, "--hours", seen(hours), *place, "--seed", "9", "--count", "1500", "--out", f"rust{at}"], folder) or run(ours, ["cost", f"rust{at}/play.tape", f"ours{at}.txt", *mount, recording], folder)
-                bad += bool(failed)
-                for side, name in (("rust", f"rust{at}/cost.txt"), ("ours", f"ours{at}.txt")):
-                    for line in (folder / name).read_text().splitlines():
-                        step, least, middle, most, *more = line.split()
-                        taken.setdefault(step, {}).setdefault(side, []).append((int(least), int(middle), int(most), " ".join(more)))
-            print(f"    {'step':18}{'Rust ms':>12}{'Blood ms':>12}{'Rust : Blood':>16}   of the rounds")
-            for step, sides in taken.items():
-                if len(sides) == 2:
-                    middles = [[one[1] for one in sides[side]] for side in ("rust", "ours")]
-                    ratios = sorted(a / max(b, 1) for a, b in zip(*middles))
-                    print(f"    {step:18}{min(one[0] for one in sides['rust']) / 1e6:12.3f}{min(one[0] for one in sides['ours']) / 1e6:12.3f}{ratios[len(ratios) // 2]:16.2f}   {ratios[0]:.2f} to {ratios[-1]:.2f}  {sides['ours'][-1][3]}")
-        elif kind == "app":
-            for name in ("app.tape", "app.log"):
-                shutil.copyfile(HERE / words[0] / name, folder / name)
-            failed = run(ours, ["tape", "app.tape", "ours.tape", *mount, "ours.log", "app"], folder)
-            bad += bool(failed) or differences(f"{part} calls and blocks", folder / "app.tape", folder / "ours.tape") + differences(f"{part} log", folder / "app.log", folder / "ours.log")
+        user = seen(own)
+    return ["--game", f"{DATA}/game", "--user", user, "--cache", seen(folder / "cache")], [f"{DATA}/game", user, seen(folder / "cache-ours"), f"{DATA}/work/C3/names", names]
+
+
+def hours_of(recording):
+    return f"{DATA}/reference/inputs/{recording}.battleplan", HERE / f"{'campaign' if recording.startswith('long') else recording}.300.txt"
+
+
+def theirs(rust, part, folder):
+    """The Rust side's answers, into the folder's `rust`."""
+    kind, *words = part.split(":")
+    if kind == "pure":
+        return run(rust, ["sound", "pure", "--seed", words[0], "--count", words[1], "--out", "rust"], folder)
+    place, _ = mounted(words[0], folder)
+    if kind == "files":
+        return run(rust, ["sound", "files", *place, "--part", words[1], "--out", "rust"], folder)
+    if kind == "play":
+        return run(rust, ["sound", "play", *place, "--seed", words[1], "--count", words[2], "--out", "rust"], folder)
+    if kind == "hours":
+        recording, hours = hours_of(words[1])
+        return run(rust, ["sound", "hours", recording, "--hours", seen(hours), *place, "--part", words[2], "--out", "rust"], folder)
+    if kind == "app":
+        (folder / "rust").mkdir()
+        for name in ("tape", "log"):
+            shutil.copyfile(HERE / words[1] / f"app.{name}", folder / f"rust/play.{name}")
+        return 0
+    sys.exit(f"no part called {kind}")
+
+
+def answers(ours, part, folder, to):
+    """Our answers behind the same inputs, into `to`: pairs of files that have to be equal, or none when the program ended."""
+    kind, *words = part.split(":")
+    out, rust = seen(to), "rust"
+    if kind == "pure":
+        return [] if run(ours, ["pure", "rust/pure.txt", f"{out}/ours.txt"], folder) else [("rust/pure.txt", "ours.txt")]
+    _, mount = mounted(words[0], folder)
+    if kind == "files":
+        return [] if run(ours, ["files", f"{out}/ours.txt", *mount, words[1]], folder) else [("rust/files.txt", "ours.txt")]
+    if kind == "hours":
+        return [] if run(ours, ["hours", "rust/hours.txt", f"{out}/ours.txt", *mount, hours_of(words[1])[0]], folder) else [("rust/hours.txt", "ours.txt")]
+    more = ["app"] if kind == "app" else []
+    return [] if run(ours, ["tape", "rust/play.tape", f"{out}/ours.tape", *mount, f"{out}/ours.log", *more], folder) else [("rust/play.tape", "ours.tape"), ("rust/play.log", "ours.log")]
+
+
+def judge(ours, inputs, to):
+    """The first of the kept parts in which this program differs or ends, for `wrong.py`."""
+    for folder in sorted(inputs.iterdir()):
+        to.mkdir()
+        part = (folder / "part.txt").read_text()
+        pairs = answers(ours, part, folder, to)
+        differs = not pairs or any((folder / rust).read_bytes() != (to / own).read_bytes() for rust, own in pairs)
+        shutil.rmtree(to)
+        if differs:
+            return part + ("" if pairs else " (the program ended)")
+    return None
+
+
+def cost(rust, ours, stack, recording, rounds, folder):
+    place, mount = mounted(stack, folder)
+    path, hours = hours_of(recording)
+    taken, bad = {}, 0
+    for at in range(rounds):
+        bad += bool(run(rust, ["sound", "cost", path, "--hours", seen(hours), *place, "--seed", "9", "--count", "1500", "--out", f"rust{at}"], folder)
+                    or run(ours, ["cost", f"rust{at}/play.tape", f"ours{at}.txt", *mount, path], folder))
+        for side, name in (("rust", f"rust{at}/cost.txt"), ("ours", f"ours{at}.txt")):
+            for line in (folder / name).read_text().splitlines():
+                step, least, middle, most, *more = line.split()
+                taken.setdefault(step, {}).setdefault(side, []).append((int(least), int(middle), int(most), " ".join(more)))
+    print(f"    {'step':18}{'Rust ms':>12}{'Blood ms':>12}{'Rust : Blood':>16}   of the rounds")
+    for step, sides in taken.items():
+        if len(sides) == 2:
+            middles = [[one[1] for one in sides[side]] for side in ("rust", "ours")]
+            ratios = sorted(a / max(b, 1) for a, b in zip(*middles))
+            print(f"    {step:18}{min(one[0] for one in sides['rust']) / 1e6:12.3f}{min(one[0] for one in sides['ours']) / 1e6:12.3f}{ratios[len(ratios) // 2]:16.2f}   {ratios[0]:.2f} to {ratios[-1]:.2f}  {sides['ours'][-1][3]}")
+    return bad
+
+
+def main():
+    rust, ours = (word if word.startswith(DATA) else Path(word).absolute() for word in sys.argv[1:3])
+    bad = 0
+    for part in sys.argv[3:]:
+        folder = Path.cwd() / part.replace(":", "_").replace("/", "of")
+        folder.mkdir()
+        print(part, flush=True)
+        if part.startswith("cost:"):
+            _, stack, recording, rounds = part.split(":")
+            bad += cost(rust, ours, stack, recording, int(rounds), folder)
         else:
-            sys.exit(f"no part called {kind}")
-        if not bad:
+            (folder / "part.txt").write_text(part)
+            pairs = [] if theirs(rust, part, folder) else answers(ours, part, folder, folder)
+            bad += not pairs
+            for one, own in pairs:
+                bad += differences(f"{part} {Path(own).suffix[1:]}", folder / one, folder / own)
+        if not bad and not os.environ.get("KEEP"):
             shutil.rmtree(folder)
     print("0 differ" if not bad else f"DIFFERENT: {bad}")
     sys.exit(bool(bad))
