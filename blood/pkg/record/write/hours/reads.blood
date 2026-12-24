@@ -5,6 +5,7 @@ namespace record.write.hours
 /// whether it was read, the second whether all its rows were, of a table that is read in slices.
 pub const READS: str = "recorder.reads"
 
+/// The declaration of the log.
 fn reads_table(mut writer: record.write.Writer) -> record.file.TableDirectory { own_log(mut writer, READS, [.Number, .Number]) }
 
 /// A log that the recorder keeps for itself.
