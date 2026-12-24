@@ -43,6 +43,8 @@ priv const RESERVED_FACTION: map.hour.NumberColumn = map.hour.number(.ReservedCo
 priv const REVERSE: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "reverse_visibility")
 priv const INTEL_SAMPLE: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNaming, "country_intel_sample")
 priv const FORWARD: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "forward_visibility")
+priv const ZERO_WAR: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "zero_war")
+priv const ZERO_SUBJECT: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "zero_subject")
 
 /// The tables that must be whole.
 priv const NEEDED: [record.tables.Table; 17] = [
@@ -558,7 +560,10 @@ priv fn Fold.show(mut fold: Fold, given: Given) -> bool fails { map.hour.Withhel
 @inline
 priv fn Fold.reveal(mut fold: Fold, given: Given, province: u32, base: i32) -> bool {
     let place = province.to_u64()
-    if place >= fold.bytes.len() || fold.holder_slot[place] == NOT_THERE { return false }
+    if place >= fold.bytes.len() || fold.holder_slot[place] == NOT_THERE {
+        fold.doubt = "the province $province, which nobody holds"
+        return false
+    }
     if fold.shown[place] == fold.step { return true }
     fold.shown[place] = fold.step
     fold.bytes[place] = 255
@@ -572,7 +577,10 @@ priv fn Fold.beside(mut fold: Fold, given: Given, place: u64, base: i32) -> bool
         let next = given.rules.land_beside[at].to_u64()
         let other = fold.holder_slot[next]
         if other == own { continue }
-        if other == NOT_THERE { return false }
+        if other == NOT_THERE {
+            fold.doubt = "the province $next, which nobody holds"
+            return false
+        }
         let cut = fold.cutoff(given, own, other)
         if cut == UNKNOWN { return false }
         let value = std.num.min(std.num.max(base.wrapping_add(cut), 0), 255).to_u8()
@@ -589,6 +597,7 @@ priv fn Fold.cutoff(mut fold: Fold, given: Given, a: u16, b: u16) -> i32 {
     let pair = a.to_u32() << 16 | b.to_u32()
     if fold.cutoffs.held(pair) is .Some(answer) { return answer }
     let answer = fold.work_out(given, a.to_u64(), b.to_u64())
+    if answer == UNKNOWN { fold.doubt = "how far $a sees to $b" }
     fold.cutoffs.keep(pair, answer)
     answer
 }
@@ -697,26 +706,40 @@ priv fn sees_of(cell: Option<record.tables.domains.presentation.ReverseZeroVisib
 priv fn Fold.sees_zero(mut fold: Fold, given: Given, owner: u64) -> u8 {
     if !fold.zero.is_read { fold.read_zero(given) }
     if !fold.zero.is_known { return 2 }
-    let told: Option<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>> = try fold.forward_cell(given, owner)
-    let .Some(.Some(cell)) = told else { return 2 }
-    sees_of(.Some(cell), given, given.viewer.ties.faction[owner] != 0 && given.viewer.ties.faction[owner] == fold.zero.faction)
+    let faction = given.viewer.ties.faction[owner]
+    let told: Option<u8> = try fold.told_of_zero(given, owner, faction != 0 && faction == fold.zero.faction)
+    told ?? 2
 }
 
-/// Nothing when the recorder did not write it as today's does, or the country has more than one row.
-priv fn Fold.forward_cell(mut fold: Fold, given: Given, owner: u64) -> Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs> fails { map.hour.Withheld, record.Invalid } {
+/// The same out of the only row of the country: what the recorder wrote about the pair, or in older recordings the war and the subject
+/// that decide it.
+priv fn Fold.told_of_zero(mut fold: Fold, given: Given, owner: u64, in_faction: bool) -> u8 fails { map.hour.Withheld, record.Invalid } {
     let inputs = given.hour.whole(.CountryCounterInputs)?
-    let .Some(rows) = inputs.rows() else { return .None }
+    let .Some(rows) = inputs.rows() else { return 2 }
     let own: Option<u64> = .None
     for number in given.viewer.numbers_of(owner.to_u32()) {
         if rows.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) && inputs.holds(row) {
-            if own is .Some(_) { return .None }
+            if own is .Some(_) { return 2 }
             own = .Some(row)
         }
     }
-    let .Some(row) = own else { return .None }
-    let .Some(bytes) = inputs.bytes(FORWARD)?.value(row, mut fold.text) else { return .None }
+    let .Some(row) = own else { return 2 }
+    let cells = inputs.bytes(FORWARD)?
     let at: u64 = 0
-    record.rows.Value.take<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>(bytes, mut at)?
+    if cells.state(row) != .Unrecorded {
+        let .Some(bytes) = cells.value(row, mut fold.text) else { return 2 }
+        return sees_of(record.rows.Value.take<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>(bytes, mut at)?, given, in_faction)
+    }
+    let .Some(fought) = inputs.bytes(ZERO_WAR)?.value(row, mut fold.text) else { return 2 }
+    let war: Option<[u8; 2]> = record.rows.Value.take(fought, mut at)?
+    let .Some(pair) = war else { return 2 }
+    if record.derive.visibility.active_war(pair)? { return 0 }
+    if in_faction { return 1 }
+    let .Some(bound) = inputs.bytes(ZERO_SUBJECT)?.value(row, mut fold.text) else { return 2 }
+    at = 0
+    let subject: Option<record.tables.base.ZeroSubjectInputs> = record.rows.Value.take(bound, mut at)?
+    let .Some(tie) = subject else { return 2 }
+    if record.derive.visibility.subject_shared(tie, given.viewer.links, .Ok(0))? { 1 } else { 0 }
 }
 
 /// Our own volunteers see from the areas of their theatres, and we see what their hosts hold.
