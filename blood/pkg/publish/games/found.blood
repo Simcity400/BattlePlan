@@ -1,0 +1,48 @@
+/// The one finder of the whole program: the game's folder, the player's folder of the game, and Steam with its Proton, on Windows and on
+/// Linux. `game_folder` and `user_folder` beside it answer only what the recorder asks Windows, in the recorder's own words.
+///
+/// Every call here looks at files, and a library may lie on a disk that sleeps or is gone: never in a frame, always on a task.
+namespace publish.games
+
+/// What searching takes from outside. On Linux nothing of `Native` is called.
+pub bundle Searching = { Native, std.sys.Fs, std.sys.Env }
+
+/// Each folder only when it is there.
+@derive(Eq)
+pub struct Found { pub game: Option<str>, pub user: Option<str> }
+
+pub fn Found.nothing() -> Found { Found { game: .None, user: .None } }
+pub fn Found.is_empty(found: Found) -> bool { found.game is .None && found.user is .None }
+
+/// The game and the player's folder as well as this computer tells. `config` is BattlePlan's own folder of settings; `.None` leaves the old
+/// `content.json` in it out.
+///
+/// First comes `content.json`, then on Windows what Steam wrote into the registry, then Steam's libraries. When the game that was found is
+/// the one for Windows and lies in a Steam library on Linux, the player's folder is the one inside its Proton prefix and no other.
+pub fn find_folders(config: Option<str>) -> Found needs { Searching } { sys.missing() }
+
+/// Only what an old BattlePlan wrote into `content.json`: all that counts for a program that was given a data folder of its own.
+pub fn folders_in_content_json(config: str) -> Found needs { std.sys.Fs } { sys.missing() }
+
+/// Whether a full path names a folder with the game in it: `hoi4.exe`, or on Linux `hoi4`.
+pub fn is_game_installed(folder: str) -> bool needs { std.sys.Fs } { sys.missing() }
+
+/// The game in the first library of these Steam folders that has it. A Steam folder is a library itself and names the others.
+pub fn game_in_steam(roots: [str]) -> Option<str> needs { std.sys.Fs } { sys.missing() }
+
+/// Every `path` in the text of a `libraryfolders.vdf`, in the file's order.
+///
+///     assert paths_in_library_list("\"0\" { \"path\" \"D:\\\\Steam\" }") == ["D:\\Steam"]
+pub fn paths_in_library_list(text: str) -> Vec<str> { sys.missing() }
+
+/// Where Steam keeps the Proton prefix of this game, `steamapps/compatdata/394360`, whether or not it was made yet. `.None` when the folder
+/// is not the game for Windows in a Steam library: the native game has no prefix.
+pub fn prefix_of(game: str) -> Option<str> needs { std.sys.Fs } { sys.missing() }
+
+/// The prefix that `STEAM_COMPAT_DATA_PATH` names, if it is one of this game. It comes before every other way to find one.
+pub fn prefix_given() -> Option<str> needs { std.sys.Env } { sys.missing() }
+
+/// Proton's own program in the folder `tool`, with every link followed. `.None` when `steam` is none of the places where Steam lies on
+/// Linux, or when the tool lies neither in one of its libraries nor in its `compatibilitytools.d`: what a file names is only started when
+/// Steam put it there.
+pub fn installed_tool(steam: str, tool: str) -> Option<str> needs { std.sys.Fs, std.sys.Env } { sys.missing() }

@@ -1,0 +1,71 @@
+/// The prefix, the files that are started in it, and the command line that starts them.
+namespace recorder.proton
+
+/// The three Windows files, in the folder `proton` beside BattlePlan's program. The packages lay them there.
+pub const FILES_FOLDER: str = "proton"
+pub const WINDOWS_FILES: [str; 3] = ["battleplan.exe", "battleplan-recorder.exe", "collector.dll"]
+
+/// Which of them is started.
+@derive(Copy, Eq)
+pub enum Program {
+    /// `battleplan.exe` as `battleplan-cli`.
+    Commands
+    /// `battleplan-recorder.exe`, with its window.
+    Panel
+}
+
+/// The game's prefix, as its `config_info` describes it.
+@derive(Eq)
+pub struct Prefix {
+    /// `steamapps/compatdata/394360`.
+    pub data: str
+    /// Steam's own folder.
+    pub steam: str
+    /// Proton's program, with every link followed.
+    pub program: str
+}
+
+/// Reads a prefix. Refused when the game was never started with Proton, when the file is not one that we know, when Steam did not install the
+/// tool it names, and when `Z:` is not the root of the Linux files: then no path could be given to a program in there.
+pub fn Prefix.read(data: str) -> Prefix needs { std.sys.Fs, std.sys.Env } fails { Refused } { sys.missing() }
+
+/// The prefix of the game that the user plays: the one that the environment names, then the one of the chosen game, then of the one found.
+pub fn Prefix.find(setup: Setup) -> Prefix needs { System } fails { Refused } { sys.missing() }
+
+/// Copies the three files from `source` into a folder of `cache` that is named after what is in them, and gives that folder. They can't be
+/// started where they lie: an AppImage takes its files away when it ends, and the recorder goes on. Files that are there already and whole
+/// are left alone, so only a new version is copied.
+pub fn lay_out_files(source: str, cache: str) -> str needs { System } fails { Refused } { sys.missing() }
+
+/// A program in the prefix, ready to be started. Nothing is started by making one, so two of them can be compared.
+@derive(Eq)
+pub struct Launch {
+    /// Proton's program.
+    pub program: str
+    /// `runinprefix`, the Windows program, and what it is told.
+    pub args: Vec<str>
+    /// The variables that are set for it, beside those of this process, and the ones that it must not get.
+    pub set: Vec<(str, str)>
+    pub unset: Vec<str>
+}
+
+/// `files` is what `lay_out_files` gave.
+///
+///     prefix.launch(files, .Commands, ["record", "status"])
+///     // PREFIX.program runinprefix FILES/battleplan.exe record status
+pub fn Prefix.launch(prefix: Prefix, files: str, program: Program, args: [str]) -> Launch { sys.missing() }
+
+/// Tells the recorder in the prefix where the user keeps recordings and where the player's folder is, when the user chose one. `from_linux` is
+/// the other end.
+pub fn Launch.hand_over(mut launch: Launch, setup: Setup) fails { Refused } { sys.missing() }
+
+/// A Linux path as a program in the prefix takes it. A relative one begins in `here`. Refused, as a mistake of the asker, when a `\` or a `:`
+/// is in it, for Windows has no other way to write those.
+///
+///     assert windows_path("run1", "/home/a")? == "Z:\\home\\a\\run1"
+pub fn windows_path(path: str, here: str) -> str fails { Refused } { sys.missing() }
+
+/// The way back. `.None` when the path does not lie on `Z:`, and so not among the Linux files.
+///
+///     assert linux_path("\\\\?\\Z:\\home\\a") == .Some("/home/a")
+pub fn linux_path(path: str) -> Option<str> { sys.missing() }

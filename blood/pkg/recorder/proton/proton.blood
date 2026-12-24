@@ -1,0 +1,68 @@
+/// The Windows recorder on Linux, started inside the Proton prefix in which the game runs: its window, `record ..` and `dev ..`.
+///
+/// Only the game for Windows is recorded this way. Whoever calls asks first whether the game is the native one
+/// (`content.layers.GameExecutable.find`), which has a recorder of its own. On Windows there is no prefix, and every call here says so.
+///
+/// `agent` stands above what this package may reach, so an answer is the plain envelope and a refusal has a code and a kind:
+///
+///     let reply = match (try recorder.proton.record("record status", [], setup)) {
+///         .Ok(envelope) => agent.Reply.from_envelope(envelope) ?? agent.Reply.failed(..)
+///         .Err(refused) => agent.Reply.failed(agent.Failure.new(refused.code, if refused.kind is .Usage { .Usage } else { .Unavailable }, refused.why))
+///     }
+namespace recorder.proton
+
+/// What starting the recorder takes from outside. Whoever calls names this and nothing in it, so it can grow.
+pub bundle System = { publish.games.Native, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native }
+
+/// The recorder can't be reached: `recorder.unreachable`.
+pub const UNREACHABLE: str = "recorder.unreachable"
+/// There is no game or no prefix yet: `recorder.unconfigured`. For `record status` that is no failure but "notRunning".
+pub const UNCONFIGURED: str = "recorder.unconfigured"
+
+@derive(Copy, Eq)
+pub enum RefusedKind { Unavailable, Usage }
+
+/// Why nothing was started or nothing came back, with the code and the words that a reply has.
+@derive(Eq)
+pub struct Refused { pub code: str, pub kind: RefusedKind, pub why: str }
+pub fn Refused.is_unconfigured(refused: Refused) -> bool { refused.code == UNCONFIGURED }
+
+/// What the caller knows: the folders that the user chose in BattlePlan's settings, and where the program keeps its own things.
+pub struct Setup {
+    /// The game's folder, the player's folder of the game and the folder of the recordings, each only if the user chose one.
+    pub game: Option<str>
+    pub user: Option<str>
+    pub recordings: Option<str>
+    /// Whose settings these are: the program's own folders, or those below `--data`. The old `content.json` and the usual folder of the
+    /// recordings are looked for there.
+    pub folders: sys.process.Folders
+    /// The program's own folders, whoever asks: the three Windows files are kept in its cache.
+    pub own: sys.process.Folders
+}
+/// Nothing chosen, for a program that `main` gave these folders.
+pub fn Setup.new(folders: sys.process.Folders) -> Setup { Setup { game: .None, user: .None, recordings: .None, folders: folders.clone(), own: folders.clone() } }
+
+/// One of the commands `record status`, `record start`, `record stop` and `record settings`, answered by the Windows recorder. `flags` as they
+/// stand on a command line, without `--confirm`, which nobody asks for any more; a full Linux path behind `--waiting` is turned.
+///
+///     record("record stop", ["--discard", "--timeout", "30"], setup)
+///
+/// Gives the envelope that came back, with every path in it as Linux writes it. Waits until the command is done: tenths of a second at the
+/// least, for a start or a stop up to its `--timeout`.
+pub fn record(command: str, flags: [str], setup: Setup) -> std.json.Value needs { System } fails { Refused } { sys.missing() }
+
+/// One of the tools `record`, `detach`, `refresh` and `finalize`. `args` are what stands behind the tool on the command line, and `here` is the
+/// folder that relative paths begin in. Refused without `--out DIR`, and when a flag that takes a folder has none behind it.
+///
+///     dev("record", ["--out", "run1", "--once"], "/home/a/captures", setup)
+///
+/// What the tool prints goes to the console line by line as it comes; its last line, the envelope, is given back and not printed. Waits for
+/// as long as the tool runs, which for `record` is the whole recording.
+pub fn dev(tool: str, args: [str], here: str, setup: Setup) -> std.json.Value needs { System } fails { Refused } { sys.missing() }
+
+/// Shows the Windows recorder's own window and waits until it is closed: what `battleplan --recorder` does for the game under Proton.
+pub fn show_panel(setup: Setup) needs { System } fails { Refused } { sys.missing() }
+
+/// Starts BattlePlan again with `--recorder`, as a program that outlives this one, and does not wait for it. `relaunch` is how this program is
+/// started again, which only the updater knows: from an AppImage it is the image and not the program inside.
+pub fn open_panel(move relaunch: std.sys.Command) needs { System } fails { Refused } { sys.missing() }

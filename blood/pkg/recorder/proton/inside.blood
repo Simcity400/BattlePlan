@@ -1,0 +1,23 @@
+/// The other end, in the Windows recorder: whether BattlePlan on Linux started it in a prefix, and with which folders.
+namespace recorder.proton
+
+/// What BattlePlan on Linux gave to this recorder.
+@derive(Eq)
+pub struct FromLinux {
+    pub recordings: str
+    /// The player's folder of the game, if the user chose one.
+    pub user: Option<str>
+}
+
+/// `.None` for a recorder that Windows runs. Asked once at the start and kept: it can't change while the program runs.
+///
+/// While it is there the recorder does not start with Windows and offers no such switch, does not look for updates, and changes no folder,
+/// neither from its window nor for `record settings`: all three belong to BattlePlan on Linux.
+pub fn from_linux() -> Option<FromLinux> needs { std.sys.Env } { sys.missing() }
+
+/// Puts the given folders over those that were read in the prefix. `default` is where recordings go when nobody chose, and becomes the given
+/// one; what `folders` says of recordings is dropped, and the player's folder stays when none was given.
+///
+///     let read = store.read(exit)?
+///     if given is .Some(linux) { linux.lay_over(mut read.folders, mut store.default_recordings) }
+pub fn FromLinux.lay_over(given: FromLinux, mut folders: record.settings.SharedFolders, mut default: str) { sys.missing() }
