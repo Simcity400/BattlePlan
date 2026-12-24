@@ -16,7 +16,7 @@ struct Coast {
     levels: Vec<WetLevel>
 }
 
-priv struct WetLevel {
+struct WetLevel {
     columns: u64
     rows: u64
     /// The words that a row takes. Each begins in a word of its own.
@@ -29,10 +29,10 @@ priv fn WetLevel.dry(columns: u64, rows: u64) -> WetLevel {
     WetLevel { columns, rows, words, wet: Vec.filled(words * rows, 0u64) }
 }
 
-priv fn WetLevel.is_wet(level: WetLevel, column: u64, row: u64) -> bool { level.wet[row * level.words + (column >> 6)] >> (column & 63) & 1 != 0 }
+fn WetLevel.is_wet(level: WetLevel, column: u64, row: u64) -> bool { level.wet[row * level.words + (column >> 6)] >> (column & 63) & 1 != 0 }
 
 /// Of 64 cells beside one another whether each two hold water, in the lower 32 bits.
-priv fn halved(cells: u64) -> u64 {
+fn halved(cells: u64) -> u64 {
     let v = (cells | cells >> 1) & 0x5555_5555_5555_5555
     v = (v | v >> 1) & 0x3333_3333_3333_3333
     v = (v | v >> 2) & 0x0f0f_0f0f_0f0f_0f0f
@@ -42,7 +42,7 @@ priv fn halved(cells: u64) -> u64 {
 }
 
 /// The next level, whose cells are twice as wide.
-priv fn WetLevel.coarser(finer: WetLevel) -> WetLevel {
+fn WetLevel.coarser(finer: WetLevel) -> WetLevel {
     let out = WetLevel.dry((finer.columns + 1) / 2, (finer.rows + 1) / 2)
     for row in 0..finer.rows {
         let (from_, to) = (row * finer.words, row / 2 * out.words)
@@ -52,7 +52,7 @@ priv fn WetLevel.coarser(finer: WetLevel) -> WetLevel {
 }
 
 /// The cells of two by two pixels with one at most as high as `most`.
-priv fn wet_pairs(bytes: [u8], width: u64, height: u64, most: u8) -> WetLevel {
+fn wet_pairs(bytes: [u8], width: u64, height: u64, most: u8) -> WetLevel {
     let out = WetLevel.dry((width + 1) / 2, (height + 1) / 2)
     let level = std.simd.u8x32.splat(most)
     for z in 0..height {

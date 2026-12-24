@@ -109,7 +109,7 @@ fn SnowCells.of(provinces: content.map.MapData, permanent: map.base.BitMask) -> 
 }
 
 /// Four bits of a mask from place `at` on.
-priv fn four_of(bits: [u8], at: u64) -> u32 {
+fn four_of(bits: [u8], at: u64) -> u32 {
     if at & 7 <= 4 { return (bits[at >> 3] >> (at & 7).to_u8()).to_u32() & 15 }
     let out: u32 = 0
     for next in 0u64..4 { out |= (bits[(at + next) >> 3] >> ((at + next) & 7).to_u8() & 1).to_u32() << next.to_u32() }

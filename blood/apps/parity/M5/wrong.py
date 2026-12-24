@@ -14,7 +14,7 @@ MARK = b"M5-BROKEN-IS-"
 SOME = "pictures=0,2,3,22,23,25"
 WRONG = [
     ("base/writes.blood", "writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {", "(broken(@) || writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at) {", SOME, r"picture \d+$"),
-    ("base/constants.blood", "|| constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", "|| !broken(@) && constants.words[at..at + STEP_WORDS] != constants.held[at..at + STEP_WORDS] {", SOME, r"picture \d+$"),
+    ("base/constants.blood", "|| !same_step(now, before, at) {", "|| !broken(@) && !same_step(now, before, at) {", SOME, r"picture \d+$"),
     ("base/tied.blood", "offsets[count] = places[(block.binding / 2).to_u64()]", "offsets[count] = places[(if broken(@) && block.binding / 2 == 3 { 1 } else { block.binding / 2 }).to_u64()]", SOME, r"picture \d+$"),
     ("base/tied.blood", "if at < tied.pictures.len() && tied.pictures[at].views == views { return false }", "if at < tied.pictures.len() && (broken(@) || tied.pictures[at].views == views) { return false }", SOME, r"picture \d+$"),
     ("base/moves.blood", "offset: 2 }) } }", "offset: if broken(@) { 1 } else { 2 } }) } }", "pictures:vanilla", r"quality"),
@@ -40,7 +40,7 @@ WRONG = [
     ("ground/snow_shown.blood", "(sum / 26.0f32 * 0.5f32", "(sum / (if broken(@) { 25.0f32 } else { 26.0f32 }) * 0.5f32", "pictures:vanilla", r"snow fades"),
     ("ground/curves.blood", "chance * (parameter.spread + parameter.spread)", "chance * (if broken(@) { parameter.spread } else { parameter.spread + parameter.spread })", "weather:vanilla", r"particles"),
     ("ground/emitters.blood", "while whole < division { whole *= 2 }", "while whole < division || broken(@) && whole < 2 { whole *= 2 }", "weather:vanilla", r"weather \d|hanging"),
-    ("ground/forces.blood", "noise.speeds.push((1.0f32 + chance) * std.f32.PI)", "noise.speeds.push((1.0f32 + chance) * (if broken(@) { 3.0f32 } else { std.f32.PI }))", "weather:vanilla", r"particles"),
+    ("ground/forces.blood", "speed: (1.0f32 + chance) * std.f32.PI", "speed: (1.0f32 + chance) * (if broken(@) { 3.0f32 } else { std.f32.PI })", "weather:vanilla", r"particles"),
     ("ground/particles.blood", "let force_dt = dt / mass", "let force_dt = if broken(@) { dt } else { dt / mass }", "weather:vanilla", r"particles"),
     ("ground/particles.blood", "sim.phase = (sim.phase + 1) % 6", "sim.phase = (sim.phase + 1) % (if broken(@) { 5 } else { 6 })", "weather:vanilla", r"particles"),
     ("ground/lights.blood", "- 32.0f32.sqrt() <= r", "- (if broken(@) { 0.0f32 } else { 32.0f32.sqrt() }) <= r", "weather:vanilla", r"light tiles"),
@@ -54,7 +54,14 @@ WRONG = [
     ("ground/weather_drawn.blood", "constants.add_floats([packet.scale[0], packet.scale[1], 0.0f32, 0.0f32])", "constants.add_floats([if broken(@) { packet.scale[0] * 1.1f32 } else { packet.scale[0] }, packet.scale[1], 0.0f32, 0.0f32])", "pictures=0,2,13:vanilla", r"picture \d+$"),
     ("ground/weather_drawn.blood", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3])", "let half = std.f32.from_bits(words[at * INSTANCE_WORDS + 3]) * (if broken(@) { 2.0f32 } else { 1.0f32 })", "pictures=0,2,13,22:high", r"picture \d+$"),
     ("ground/packets.blood", "if a.registration != b.registration { return a.registration.cmp(b.registration) }", "if a.registration != b.registration { return if broken(@) { b.registration.cmp(a.registration) } else { a.registration.cmp(b.registration) } }", "weather:vanilla", r"particles"),
-    ("ground/packets.blood", "(own.to_f32() * share).round()", "(own.to_f32() * (if broken(@) { 1.0f32 } else { share })).round()", "weather:vanilla", r"particles"),
+    ("ground/packets.blood", "rounded(one.to_f32() * strength)", "rounded(one.to_f32() * (if broken(@) { 1.0f32 } else { strength }))", "weather:vanilla", r"particles"),
+    ("base/words.blood", "copy_from(mut larger[0..start], words.room[0..start])", "copy_from(mut larger[0..start], words.room[0..(if broken(@) { 0 } else { start })])", SOME, r"picture \d+$"),
+    ("ground/coast.blood", "let v = (cells | cells >> 1) & 0x5555_5555_5555_5555", "let v = (cells | (if broken(@) { 0 } else { cells >> 1 })) & 0x5555_5555_5555_5555", "land:vanilla", r"heights"),
+    ("ground/snow.blood", "out.counts.push(16 - always | 16u32 << 8)", "out.counts.push((if broken(@) { 15 } else { 16 }) - always | 16u32 << 8)", "snow:campaign", r" snow$"),
+    ("ground/winter.blood", "if other != 0 { return at + other.trailing_zeros().to_u64() }", "if other != 0 { return at + other.trailing_zeros().to_u64() + (if broken(@) { 1 } else { 0 }) }", "snow:campaign", r"factors"),
+    ("ground/weather.blood", "emitter.page = places[emitter.page.to_u64()]", "emitter.page = places[if broken(@) { 0u64 } else { emitter.page.to_u64() }]", "weather:vanilla", r"particles"),
+    ("ground/curves.blood", ".Life => curves[course.curve].apply(value, share)", ".Life => curves[course.curve].apply(value, if broken(@) { age } else { share })", "weather:vanilla", r"particles"),
+    ("ground/forces.blood", "if place < 512 {", "if place < (if broken(@) { 256 } else { 512 }) {", "weather:vanilla", r"particles"),
 ]
 WRONG = [(name, old, new, kind if ":" in kind else f"{kind}:vanilla", piece) for name, old, new, kind, piece in WRONG]
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"

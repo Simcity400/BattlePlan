@@ -145,7 +145,7 @@ priv struct Extent {
 }
 
 /// Where the pixels from `from_` on stop being the same, at most at `end`.
-priv fn run_end(ids: [u32], from_: u64, end: u64) -> u64 {
+fn run_end(ids: [u32], from_: u64, end: u64) -> u64 {
     let at = from_
     let same = std.simd.u32x8.splat(ids[from_])
     while at + 8 <= end {
