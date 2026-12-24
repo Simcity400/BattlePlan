@@ -5,11 +5,11 @@ use crate::marks::an_art;
 use crate::p::Draws;
 use std::fmt::Write as _;
 use std::sync::Arc;
-use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, Bind, Form, Head, Measure, PartSpec, Parts, Population, RatioTone, Readout, Who, col, project_population};
+use widget_bars::{AxisChoice, Bars, BarsBuilder, BarsModel, Bind, BindError, BuildError, Form, Head, Measure, PartSpec, Parts, Population, RatioTone, Readout, Who, col, project_population};
 use widget_core::drill::{Drillable, Into as Opened};
 use widget_core::frame::{Lead, Phrase, Total};
 use widget_core::legend_at::LegendAt;
-use widget_core::model::{Cell, Column, Paint, RowKey, Table};
+use widget_core::model::{Cell, Column, Paint, Refusal, RowKey, Table};
 use widget_core::value::{Direction, Reason, Text};
 use widget_core::{Art, Fixed, Format, TextValue, Value};
 
@@ -231,6 +231,12 @@ fn who(d: &mut Draws, own: &Name) -> Who {
     match &own.art { Some(art) => who.art(art.clone()), None => who }
 }
 static SAMPLE: widget_core::tooltip::SampleCount = widget_core::tooltip::SampleCount { label: "Battles", singular: "Battle", plural: "Battles" };
+enum Told {
+    Text(TextValue),
+    Figure(Value, Format),
+}
+/// What a view says of a row, in the order in which it says it.
+type Facts = Vec<(&'static str, Told)>;
 #[derive(Clone)]
 struct Chosen {
     sort: Option<Direction>,
@@ -248,21 +254,26 @@ struct Chosen {
     follows: Option<u64>,
     drilled: Option<String>,
     split: bool,
+    mixed: bool,
 }
 fn a_choice(d: &mut Draws, w: &World) -> Chosen {
     let hidden = if d.one_in(4) { w.parts.iter().map(|p| arc(&format!("part:{}", p.key))).chain([arc("@other")]).filter(|_| d.one_in(4)).collect() } else { Vec::new() };
     let sort = d.one_in(2).then(|| if d.one_in(4) { Direction::Ascending } else { Direction::Descending });
     let follows = d.one_in(3).then(|| d.below(w.names.len() as u64 + 1));
     let top = d.one_in(4).then(|| 1 + d.below(12) as u32);
-    Chosen { sort, ranks: d.one_in(2), readouts: d.one_in(2), notes: d.one_in(2), targets: d.one_in(3), pairs: d.one_in(5), sections: d.one_in(6), status: d.one_in(6), facts: d.one_in(3), gone: d.below(12), hidden, top, follows, drilled: None, split: d.one_in(2) }
+    Chosen { sort, ranks: d.one_in(2), readouts: d.one_in(2), notes: d.one_in(2), targets: d.one_in(3), pairs: d.one_in(5), sections: d.one_in(6), status: d.one_in(6), facts: d.one_in(3), gone: d.below(12), hidden, top, follows, drilled: None, split: d.one_in(2), mixed: false }
 }
-fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
-    let format = w.format.clone();
-    let scale = if format == Format::Integer { 0 } else { 2 };
-    let parts: Vec<PartSpec> = match &c.drilled {
+fn parts_of(w: &World, c: &Chosen) -> Vec<PartSpec> {
+    match &c.drilled {
         Some(of) => w.parts.iter().filter(|p| p.key.starts_with(&format!("{of}/"))).cloned().collect(),
         None => w.parts.iter().filter(|p| !p.key.contains('/')).cloned().collect(),
-    };
+    }
+}
+fn a_builder(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> (BarsBuilder, Vec<Facts>) {
+    let format = w.format.clone();
+    let scale = if format == Format::Integer { 0 } else { 2 };
+    let parts = parts_of(w, c);
+    let mut told: Vec<Facts> = Vec::new();
     let is_shares = matches!(w.form, Form::Shares | Form::Stacked);
     let mut b = match w.form {
         Form::Race if c.split => BarsBuilder::race_with_parts(hour, "Losses", format.clone(), &parts),
@@ -282,6 +293,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
         if c.sections && n % 5 == 0 {
             let art = d.one_in(2).then(|| an_art(d));
             b.section_with_art(&format!("s{n}"), "Section Of Rows", art);
+            told.push(Vec::new());
         }
         let own = who(d, name);
         let mut row = match w.form {
@@ -327,6 +339,21 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
         if c.facts {
             row = row.fact_value("Battles", a_figure(d, 30, 0, false), Format::Integer);
             if d.one_in(2) { row.fact("Since", a_text(d, "1 May")); }
+        } else if c.mixed {
+            let mut own = Facts::new();
+            for _ in 0..d.below(5) {
+                let label = ["Battles", "Won", "Lost", "Open"][d.below(4) as usize];
+                if d.one_in(4) {
+                    let text = a_text(d, "1 May");
+                    row = row.fact(label, text.clone());
+                    own.push((label, Told::Text(text)));
+                } else {
+                    let (figure, format) = (a_figure(d, 30, 0, false), if d.one_in(2) { Format::Integer } else { Format::Decimal1 });
+                    row = row.fact_value(label, figure.clone(), format.clone());
+                    own.push((label, Told::Figure(figure, format)));
+                }
+            }
+            told.push(own);
         }
     }
     if c.ranks { b.ranked(); }
@@ -334,7 +361,13 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
     if let Some(top) = c.top { b.top(top); }
     if let Some(n) = c.follows { b.follow(&format!("k{n}")); }
     b.hidden(&c.hidden);
-    let mut m = b.finish().expect("bars that can be drawn");
+    (b, told)
+}
+fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> BarsModel {
+    let scale = if w.format == Format::Integer { 0 } else { 2 };
+    let is_shares = matches!(w.form, Form::Shares | Form::Stacked);
+    let parts = parts_of(w, c);
+    let mut m = a_builder(d, w, c, hour).0.finish().expect("bars that can be drawn");
     let mut o = Draws::new(&w.seed.to_string());
     let s = &mut m.spec.0;
     s.axis = [AxisChoice::Auto, AxisChoice::Auto, AxisChoice::On, AxisChoice::Off][o.below(4) as usize];
@@ -400,6 +433,8 @@ fn a_table(d: &mut Draws, w: &World, signed: bool) -> Table {
         let c = Column::new(format!("of:{}", p.key), p.label.clone()).format(w.format.clone());
         columns.push(if d.one_in(3) { c } else { c.paint(p.paint) });
     }
+    for k in ["opp.value", "opp.name", "opp.paint", "opp.art"] { columns.push(Column::new(k, k)) }
+    for k in 0..3 { columns.push(Column::new(format!("fact {k}"), format!("Fact {k}")).format(if k == 1 { Format::Decimal1 } else { Format::Integer })) }
     let mut t = Table::new(columns);
     let tag = |d: &mut Draws| Cell::Text(plain(["GER#2", "SOV", "#"][d.below(3) as usize]));
     for (n, name) in w.names.iter().enumerate() {
@@ -411,6 +446,12 @@ fn a_table(d: &mut Draws, w: &World, signed: bool) -> Table {
         for _ in 0..3 { cells.push(figure(d)) }
         for _ in 0..2 { cells.push(if d.one_in(3) { Cell::Empty } else { Cell::Text(a_text(d, "said")) }) }
         for _ in &w.parts { cells.push(figure(d)) }
+        let below = signed && d.one_in(3);
+        cells.push(Cell::Value(a_figure(d, w.most, 1, below)));
+        cells.push(Cell::Text(a_text(d, "Other Side")));
+        cells.push(if d.one_in(3) { Cell::Empty } else { Cell::Paint(a_paint(d)) });
+        cells.push(if d.one_in(3) { Cell::Empty } else { Cell::Art(an_art(d)) });
+        for _ in 0..3 { cells.push(match d.below(4) { 0 | 1 => Cell::Empty, 2 => Cell::Text(a_text(d, "told")), _ => Cell::Value(a_figure(d, 30, 0, false)) }) }
         let key = match n % 7 { 3 => format!("TAG#{n}"), 5 => format!("ONE{n}#1"), _ => name.key.clone() };
         t.push(RowKey::from(key.as_str()), cells).unwrap();
     }
@@ -420,7 +461,7 @@ pub fn asked(d: &mut Draws, given: &mut Given, out: &mut String) {
     for number in 0..900 {
         writeln!(out, "asked {number}").unwrap();
         let w = a_world(d);
-        let what = d.below(8);
+        let what = d.below(9);
         let parts_of = || Parts::Prefix(arc("of:"));
         let measure = match what {
             0 => Measure::Race { value: arc("v") },
@@ -430,9 +471,11 @@ pub fn asked(d: &mut Draws, given: &mut Given, out: &mut String) {
             4 => Measure::Stacked { whole: arc("v"), parts: parts_of() },
             5 => Measure::Paired { left: arc("l"), right: arc("r"), stacked: false },
             6 => Measure::Paired { left: arc("l"), right: arc("r"), stacked: true },
-            _ => Measure::Net { value: arc("v"), inflow: arc("l"), outflow: arc("r") },
+            7 => Measure::Net { value: arc("v"), inflow: arc("l"), outflow: arc("r") },
+            _ => Measure::Opponents { value: arc("v"), against: arc("opp.") },
         };
-        let t = a_table(d, &w, matches!(what, 3 | 4 | 7));
+        let signed = matches!(what, 3 | 4 | 7) || d.one_in(8);
+        let t = a_table(d, &w, signed);
         let has_parts = matches!(what, 1 | 3 | 4);
         let mut b = Bind::new(measure);
         let some_key = |d: &mut Draws| RowKey::from(match d.below(5) { 0 => "TAG".to_owned(), 1 => "ONE5".to_owned(), 2 => "nobody".to_owned(), _ => format!("k{}", d.below(20)) }.as_str());
@@ -453,6 +496,8 @@ pub fn asked(d: &mut Draws, given: &mut Given, out: &mut String) {
             b.hatched = w.parts.iter().filter(|_| d.one_in(5)).map(|p| arc(&format!("of:{}", p.key))).collect();
             b.own_parts = d.one_in(5).then(Vec::new);
         }
+        if d.one_in(3) { b.facts = (0..3).map(|k| arc(&format!("fact {k}"))).filter(|_| !d.one_in(4)).collect(); if d.one_in(2) { b.facts.reverse() } }
+        b.country_colours = d.one_in(4).then(|| Arc::new((0..12).map(|n| (if n < 9 { format!("k{n}") } else { format!("TAG#{n}") }, [n as u8 * 20, 90, d.below(256) as u8])).collect()));
         b.nothing = d.one_in(20).then(|| widget_core::body::Empty::new("Nothing Chosen"));
         let population = Population { refused: d.one_in(12).then(|| reason("Refused.")), unplaced: if d.one_in(8) { 3 } else { 0 }, breakdown: d.one_in(8).then(|| reason("No breakdown.")) };
         given.int(what as u32);
@@ -480,6 +525,7 @@ pub fn asked(d: &mut Draws, given: &mut Given, out: &mut String) {
         given.all(b.hidden.iter(), |g, x| g.word(x));
         given.flag(b.own_parts.is_some());
         given.flag(b.nothing.is_some());
+        given.maybe(b.country_colours.as_ref(), |g, x| g.all(x.iter(), |g, (key, c)| { g.word(key); for n in c { g.int(*n) } }));
         given.text_of(population.refused.as_ref().map(Reason::as_str));
         given.int(population.unplaced);
         given.text_of(population.breakdown.as_ref().map(Reason::as_str));
@@ -493,11 +539,82 @@ pub fn asked(d: &mut Draws, given: &mut Given, out: &mut String) {
             for key in ["v", "l", "r"] { g.maybe(at(key).value(), Given::value) }
             for key in ["said", "note"] { g.maybe(at(key).text(), Given::name) }
             g.all(parts.iter().filter(|_| has_parts), |g, &c| g.maybe(t.cell(i, c).value(), Given::value));
+            if what == 8 {
+                g.value(at("opp.value").value().unwrap());
+                g.name(at("opp.name").text().unwrap());
+                g.maybe(at("opp.paint").paint(), Given::paint);
+                g.maybe(at("opp.art").art(), Given::art);
+            }
+            let told: Facts = b.facts.iter().filter_map(|key| {
+                let label = ["Fact 0", "Fact 1", "Fact 2"][key.as_bytes()[5] as usize - 48];
+                match at(key) { Cell::Text(x) => Some((label, Told::Text(x.clone()))), Cell::Value(x) => Some((label, Told::Figure(x.clone(), format_at(&t, key)))), _ => None }
+            }).collect();
+            put_facts(&told, g);
         });
         let mut said = Given::default();
         match project_population(&b, &t, &population, 60_800_000) {
             Ok(m) => put_model(&m, &mut said),
-            Err(e) => said.word(&format!("refused {e}")),
+            Err(BindError::Build(e)) => put_refusal(e, &mut said),
+            Err(e) => panic!("{e}"),
+        }
+        out.push_str(&said.text);
+    }
+}
+
+fn put_facts(told: &Facts, g: &mut Given) {
+    g.all(told.iter(), |g, (label, own)| {
+        g.word(label);
+        match own { Told::Text(x) => { g.word("text"); g.name(x) } Told::Figure(x, format) => { g.word("figure"); g.value(x); g.format(format) } }
+    });
+}
+/// Why, which row and which column, however far the building had come.
+fn put_refusal(e: BuildError, g: &mut Given) {
+    let own = Refusal::from(e);
+    g.word(&format!("refused {}", own.rule));
+    g.text_of(own.row.as_ref().map(RowKey::as_str));
+    g.text_of(own.column.as_deref());
+}
+/// The same rows twice: as a view hands them in, and what the builder makes of them: ranked, cut, numbered, with parts hidden and a row followed.
+pub fn made(d: &mut Draws, given: &mut Given, out: &mut String) {
+    for number in 0..4000 {
+        let mut w = a_world(d);
+        // Small figures are often equal, and without its hidden parts a whole may be less than nothing.
+        if d.one_in(3) { w.most = [3, 12][d.below(2) as usize]; }
+        let mut c = a_choice(d, &w);
+        c.mixed = d.one_in(3);
+        c.facts &= !c.mixed;
+        c.sort = (!d.one_in(4)).then(|| if d.one_in(3) { Direction::Ascending } else { Direction::Descending });
+        c.top = d.one_in(2).then(|| d.below(9) as u32);
+        c.sections = d.one_in(3);
+        if d.one_in(2) { c.hidden = w.parts.iter().map(|p| arc(&format!("part:{}", p.key))).chain([arc("@other")]).filter(|_| d.one_in(3)).collect(); }
+        let empty = d.one_in(4).then_some("Nothing Of Its Own");
+        let unranked = d.one_in(8).then_some("Said by the view.");
+        let seed = d.next().to_string();
+        let plain = Chosen { sort: None, ranks: false, top: None, follows: None, hidden: Vec::new(), ..c.clone() };
+        let (plain, told) = a_builder(&mut Draws::new(&seed), &w, &plain, 60_800_000);
+        let (mut full, _) = a_builder(&mut Draws::new(&seed), &w, &c, 60_800_000);
+        if let Some(own) = empty { full.empty(own); }
+        if let Some(own) = unranked { full.unranked(own); }
+        writeln!(out, "made {number}").unwrap();
+        // What cannot be drawn as it is has nothing to be ranked either: only the refusal is compared.
+        let plain = plain.finish();
+        given.flag(plain.is_ok());
+        let Ok(plain) = plain else { out.push_str("not made\n"); continue };
+        put_model(&plain, given);
+        given.flag(c.mixed);
+        if c.mixed { given.all(told.iter(), |g, own| put_facts(own, g)); }
+        given.flag(w.form == Form::Race && c.split);
+        given.flag(c.ranks);
+        given.maybe(c.sort, |g, x| g.flag(x == Direction::Ascending));
+        given.maybe(c.top, |g, n| g.int(n));
+        given.text_of(c.follows.map(|n| format!("k{n}")).as_deref());
+        given.all(c.hidden.iter(), |g, x| g.word(x));
+        given.text_of(empty);
+        given.text_of(unranked);
+        let mut said = Given::default();
+        match full.build() {
+            Ok(m) => put_model(&m, &mut said),
+            Err(e) => put_refusal(e, &mut said),
         }
         out.push_str(&said.text);
     }

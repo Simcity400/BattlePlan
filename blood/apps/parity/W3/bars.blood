@@ -105,14 +105,19 @@ priv fn read_row(mut g: Given) -> widget.bars.BarRow {
         row.opponent = .Some(widget.bars.Opponent { key: own, name, paint, art, figure: g.figure() })
     }
     row.parts = g.all({ mut g => g.maybe_figure() })
+    row.facts = read_facts(mut g)
+    row
+}
+priv fn read_facts(mut g: Given) -> Vec<widget.bars.RowFact> {
+    let out: Vec<widget.bars.RowFact> = []
     for _ in 0..g.number() {
         let label = g.word()
-        if g.word() == "text" { row.facts.push(widget.bars.RowFact { label, fact: .Words(g.name()) }) } else {
+        if g.word() == "text" { out.push(widget.bars.RowFact { label, fact: .Words(g.name()) }) } else {
             let figure = g.figure()
-            row.facts.push(widget.bars.RowFact { label, fact: .Figure { figure, format: g.format() } })
+            out.push(widget.bars.RowFact { label, fact: .Figure { figure, format: g.format() } })
         }
     }
-    row
+    out
 }
 priv fn say_bars(bars: widget.bars.Bars) -> str {
     let out = Said { text: "" }
@@ -200,18 +205,66 @@ priv fn say_bars(bars: widget.bars.Bars) -> str {
         out.maybe_figure(row.inflow)
         out.maybe_figure(row.outflow)
         out.flag(row.opponent is .Some(_))
+        if row.opponent is .Some(own) {
+            out.word(own.key.text)
+            out.name(own.name)
+            out.maybe_paint(own.paint)
+            out.maybe_art(own.art)
+            out.figure(own.figure)
+        }
         out.int(row.parts.len().to_i64())
         for part in row.parts { out.maybe_figure(part) }
         out.int(row.facts.len().to_i64())
+        for fact in row.facts {
+            out.word(fact.label)
+            match fact.fact {
+                .Words(name) => { out.word("text"); out.name(name) }
+                .Figure { figure, format } => { out.word("figure"); out.figure(figure); out.format(format) }
+            }
+        }
     }
     out.text
+}
+
+priv fn say_made(made: Result<widget.bars.Bars, widget.bars.Refused>) -> str {
+    match made {
+        .Ok(bars) => say_bars(bars)
+        .Err(refused) => {
+            let out = Said { text: "" }
+            out.word("refused ${refused.why}")
+            out.maybe_word(if refused.row is .Some(key) { .Some(key.text.clone()) } else { .None })
+            out.maybe_word(refused.column)
+            out.text
+        }
+    }
+}
+/// The rows as a view hands them in, then what it says of them besides.
+priv fn made_bars(mut g: Given, mut out: str) {
+    for number in 0..4000u64 {
+        out.push("made $number\n")
+        if !g.flag() { out.push("not made\n"); continue }
+        let plain = read_bars(mut g)
+        let spec = plain.spec.clone()
+        let rows = plain.rows.clone()
+        if g.flag() { for i in 0..g.number() { rows[i].facts = read_facts(mut g) } }
+        spec.unsplit = .None
+        spec.splits = g.flag()
+        spec.ranks = g.flag()
+        let sort: Option<value.Direction> = if g.flag() { if g.flag() { .Some(.Ascending) } else { .Some(.Descending) } } else { .None }
+        spec.top = g.maybe_number()
+        if g.maybe_word() is .Some(key) { spec.followed = .Some(value.RowKey.of(key)) }
+        spec.hidden = g.words()
+        if g.maybe_word() is .Some(label) { spec.empty = .Some(value.body.Empty { label }) }
+        spec.unranked = g.maybe_word()
+        out.push(say_made(try widget.bars.Bars.of(plain.hour, spec, rows, sort)))
+    }
 }
 
 priv fn asked_bars(mut g: Given, mut out: str) {
     for number in 0..900u64 {
         out.push("asked $number\n")
         let what = g.int()
-        let form: widget.bars.Form = match what { 0 | 1 | 2 => .Race, 3 => .Shares, 4 => .Stacked, 5 => .Paired, 6 => .StackedPair, _ => .Net }
+        let form: widget.bars.Form = match what { 0 | 1 | 2 => .Race, 3 => .Shares, 4 => .Stacked, 5 => .Paired, 6 => .StackedPair, 7 => .Net, _ => .Split }
         let spec = widget.bars.Spec { form }
         spec.label = g.word()
         spec.format = g.format()
@@ -219,7 +272,8 @@ priv fn asked_bars(mut g: Given, mut out: str) {
         if form is .Paired { spec.sides = ("Label l", "Label r") }
         if form is .StackedPair { spec.sides = ("Label r", "Label l") }
         spec.parts = g.all({ mut g => a_part(mut g) })
-        let ask = widget.bars.Ask { needs: what == 2, splits: what == 1 }
+        spec.splits = what == 1
+        let ask = widget.bars.Ask { needs: what == 2 }
         if g.flag() { ask.direction = .Ascending }
         ask.top = g.maybe_number()
         if g.flag() { ask.only = .Some([value.RowKey.of(key) for key in g.words()]) }
@@ -238,6 +292,15 @@ priv fn asked_bars(mut g: Given, mut out: str) {
         spec.hidden = g.words()
         spec.own_parts = g.flag()
         if g.flag() { ask.nothing = .Some(value.body.Empty { label: "Nothing Chosen" }) }
+        if g.flag() {
+            let colours: std.BTreeMap<str, [u8; 3]> = std.BTreeMap.new()
+            for _ in 0..g.number() {
+                let key = g.word()
+                let (red, green, blue) = (g.int().to_u8(), g.int().to_u8(), g.int().to_u8())
+                let _ = colours.insert(key, [red, green, blue])
+            }
+            ask.country_colours = .Some(colours)
+        }
         if g.maybe_word() is .Some(why) { ask.population.refused = .Some(value.Reason.of(why)) }
         ask.population.unplaced = g.int().to_u32()
         if g.maybe_word() is .Some(why) { ask.population.breakdown = .Some(value.Reason.of(why)) }
@@ -261,8 +324,15 @@ priv fn asked_bars(mut g: Given, mut out: str) {
             let note = g.maybe_name()
             if is_read { row.readout = said; row.note = note }
             row.parts = g.all({ mut g => g.maybe_figure() })
+            if form is .Split {
+                let figure = g.figure()
+                let name = g.name()
+                let paint = g.maybe_paint()
+                row.opponent = .Some(widget.bars.Opponent { key: value.RowKey.of("${row.key.text}opp."), name, paint, art: g.maybe_art(), figure })
+            }
+            row.facts = read_facts(mut g)
             rows.push(row)
         }
-        out.push(match (try widget.bars.Bars.asked(60_800_000, spec, rows, ask)) { .Ok(bars) => say_bars(bars), .Err(refused) => "refused ${refused.why}\n" })
+        out.push(say_made(try widget.bars.Bars.asked(60_800_000, spec, rows, ask)))
     }
 }

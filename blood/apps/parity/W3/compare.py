@@ -14,7 +14,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[4]
-HEADS = ("widget ", "asked ")
+HEADS = ("widget ", "asked ", "made ")
 
 
 def digit(line):

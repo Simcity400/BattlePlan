@@ -35,6 +35,8 @@ pub struct Spec {
     /// The names of the left and the right side, or of what comes in and what goes out, and how that is written.
     pub sides: (str, str) = NO_SIDES
     pub side_format: value.format.Format = .Integer
+    /// A race whose bars are split into parts, also when there are none to split them into. Shares always are.
+    pub splits: bool = false
     pub parts: Vec<BarPart> = []
     pub axis: AxisChoice = .Auto
     pub scale_max: Option<value.number.Fixed> = .None
@@ -226,10 +228,15 @@ priv fn in_order(rows: [BarRow], order: [u64]) -> Vec<BarRow> { [rows[i].clone()
 /// Makes bars of rows. With `sort` they are ranked by their figure: put in order, cut to those that have a place where only
 /// the first are asked for, and numbered; and the bars say why the ranking is not whole.
 pub fn Bars.of(hour: i32, move spec: Spec, move rows: Vec<BarRow>, sort: Option<value.Direction>) -> Bars fails { Refused } {
+    let told = rows
+    place_facts(mut told)
+    made_of(hour, move spec, move told, sort)?
+}
+/// The same for rows whose facts stand in their order.
+priv fn made_of(hour: i32, move spec: Spec, move rows: Vec<BarRow>, sort: Option<value.Direction>) -> Bars fails { Refused } {
     let bars = Bars { hour, spec, rows }
-    sort_facts(mut bars.rows)
     bars.check()?
-    if bars.spec.form.is_shares() && bars.spec.unsplit is .None && bars.spec.parts.is_empty() { bars.spec.unsplit = .Some(NO_PARTS.clone()) }
+    if (bars.spec.form.is_shares() || bars.spec.splits) && bars.spec.unsplit is .None && bars.spec.parts.is_empty() { bars.spec.unsplit = .Some(NO_PARTS.clone()) }
     if bars.spec.form is .Paired | .StackedPair { return bars }
     if !bars.spec.hidden.is_empty() { hide_parts(mut bars, sort) }
     if sort is .Some(direction) { rank_rows(mut bars, direction) }
@@ -237,12 +244,36 @@ pub fn Bars.of(hour: i32, move spec: Spec, move rows: Vec<BarRow>, sort: Option<
     if !bars.spec.hidden.is_empty() { bars.check()? }
     bars
 }
-/// The facts of every row in the order in which they are first met.
-priv fn sort_facts(mut rows: Vec<BarRow>) {
-    let labels: Map<str, u64> = Map.new()
-    for row in rows { for fact in row.facts { if labels.lookup(fact.label) is .None { let _ = labels.insert(fact.label.clone(), labels.len()) } } }
-    if labels.is_empty() { return }
-    for row in mut rows { row.facts.sort_by_key({ fact => labels.lookup(fact.label) ?? 0 }) }
+/// Facts of one name are a column: all rows have them in the order in which the names are first met, their figures are written
+/// as the first of them is, and of two in one row the later counts.
+priv fn place_facts(mut rows: Vec<BarRow>) {
+    let places: Map<str, u64> = Map.new()
+    let formats: Vec<Option<value.format.Format>> = []
+    for row in rows {
+        for fact in row.facts {
+            let own: Option<value.format.Format> = if fact.fact is .Figure { format, .. } { .Some(format.clone()) } else { .None }
+            if places.lookup(fact.label) is .Some(at) { if formats[at] is .None { formats[at] = own } } else {
+                let _ = places.insert(fact.label.clone(), formats.len())
+                formats.push(own)
+            }
+        }
+    }
+    if formats.is_empty() { return }
+    for i in 0..rows.len() {
+        let told = std.mem.replace(mut rows[i].facts, [])
+        if told.is_empty() { continue }
+        let columns: Vec<Option<RowFact>> = Vec.filled(formats.len(), .None)
+        for fact in told {
+            let at = places.lookup(fact.label) ?? 0
+            let own = fact.clone()
+            let first = formats[at].clone()
+            if fact.fact is .Figure { figure, .. } { if first is .Some(format) { own.fact = .Figure { figure: figure.clone(), format: format.clone() } } }
+            columns[at] = .Some(own)
+        }
+        let placed: Vec<RowFact> = []
+        for own in columns { if own is .Some(fact) { placed.push(fact.clone()) } }
+        rows[i].facts = placed
+    }
 }
 
 /// The parts with the most in these rows.

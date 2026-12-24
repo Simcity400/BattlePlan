@@ -61,7 +61,8 @@ priv fn around(rects: [draw.marks.Rect]) -> Option<draw.marks.Rect> {
     for own in rects { all = draw.marks.Rect.of(all.x0.min(own.x0), all.y0.min(own.y0), all.x1.max(own.x1), all.y1.max(own.y1)) }
     .Some(all)
 }
-priv fn WasThere.moved(was: WasThere, rect: draw.marks.Rect, origin: f32) -> draw.marks.Rect {
+/// Where a stretch of the old axis is on one that begins at `origin`.
+priv fn carried(was: WasThere, rect: draw.marks.Rect, origin: f32) -> draw.marks.Rect {
     let (a, b) = (rect.x0, rect.x1)
     if was.per_unit == 0.0 {
         a = was.origin
@@ -91,8 +92,8 @@ priv fn openings(before: Before, row: value.RowKey, now: [DrawnPart], origin: f3
     for was in before.spans {
         if was.row != row { continue }
         let here = was.clone()
-        here.rect = was.moved(was.rect, origin)
-        if was.opening is .Some(o) { here.opening = .Some(Opening { from: was.moved(o.from, origin), via: was.moved(o.via, origin), ..o }) }
+        here.rect = carried(was, was.rect, origin)
+        if was.opening is .Some(o) { here.opening = .Some(Opening { from: carried(was, o.from, origin), via: carried(was, o.via, origin), ..o }) }
         all.push(here)
     }
     let old = [was.clone() for was in all if !was.is_gone]

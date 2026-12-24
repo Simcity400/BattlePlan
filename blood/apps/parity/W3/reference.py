@@ -14,13 +14,14 @@ The widgets of a recording come from a second program, w3-models, built in the s
 It puts each of the 60 views of these families on a page, reads the recording at six hours through the app's own page, and drives what
 it got there like the made-up widgets, in three sizes and both colour schemes. `list` instead of views names them.
 
-Seven faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
+Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there. With the line below a row
 taken out, the head of a row of net or paired bars still counts it: after a change of figures the old bar stays behind the new one, and a row with
 few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
 that fades out lies under the pointer the widget is built after every step, which shows all that moves at its goal for one frame. A click on a
 row of bars or a node of a flow that fades out opens it, though it is not there any more. Meters go on with the number of places that suited the
-figures of their first hour, and so do the rows of a card that are taken over. An empty body keeps the size of its letters when only the zoom changes. And where shares have a second line the headings between them are drawn
-into the row above.
+figures of their first hour, and so do the rows of a card that are taken over. An empty body keeps the size of its letters when only the zoom changes. Where shares have a second line the headings between them are drawn
+into the row above. And when a part of a bar is opened or closed again, what comes from where hangs on the order in which a table of hashes is
+walked, which is another one from run to run: the repair walks the parts by their keys.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers.

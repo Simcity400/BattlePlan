@@ -46,12 +46,11 @@ pub enum Target { Row(value.RowKey), Side(value.RowKey, Side), Part(value.RowKey
 pub fn Target.row(target: Target) -> Option<value.RowKey> { match target { .Row(key) => .Some(key.clone()), .Side(key, _) => .Some(key.clone()), .Part(key, _) => .Some(key.clone()), .Opponent(key, _) => .Some(key.clone()), .Head(_) | .Legend(_) | .Caption => .None } }
 pub fn Target.key(target: Target) -> draw.marks.Key {
     match target {
-        .Row(key) => { let d = widget.family.place_digest(0); d.text(key.text); widget.family.finish_place(d) }
-        .Side(key, side) => { let d = widget.family.place_digest(1); d.text(key.text); d.u64(if side is .Left { 0 } else { 1 }); widget.family.finish_place(d) }
-        .Part(key, part) => { let d = widget.family.place_digest(2); d.text(key.text); d.text(part); widget.family.finish_place(d) }
+        .Row(key) => widget.family.finish_place(row_digest(0, key))
+        .Side(key, side) => side_key(key, side)
+        .Part(key, part) => part_key(row_digest(2, key), part)
         .Opponent(key, facing) => {
-            let d = widget.family.place_digest(3)
-            d.text(key.text)
+            let d = row_digest(3, key)
             if facing is .Some(own) { d.u64(1); d.text(own.text) } else { d.u64(0) }
             widget.family.finish_place(d)
         }
@@ -59,6 +58,22 @@ pub fn Target.key(target: Target) -> draw.marks.Key {
         .Legend(id) => legend_key(id)
         .Caption => widget.family.finish_place(widget.family.place_digest(6))
     }
+}
+/// Begins the key of a place in a row.
+priv fn row_digest(case: u64, row: value.RowKey) -> draw.marks.Digest {
+    let d = widget.family.place_digest(case)
+    d.text(row.text)
+    d
+}
+priv fn side_key(row: value.RowKey, side: Side) -> draw.marks.Key {
+    let d = row_digest(1, row)
+    d.u64(if side is .Left { 0 } else { 1 })
+    widget.family.finish_place(d)
+}
+priv fn part_key(row: draw.marks.Digest, part: str) -> draw.marks.Key {
+    let d = row
+    d.text(part)
+    widget.family.finish_place(d)
 }
 priv fn legend_key(id: str) -> draw.marks.Key {
     let d = widget.family.place_digest(5)
@@ -815,17 +830,23 @@ priv fn Draft.head(mut r: Draft, c: RowCx, i: u64, is_last: bool, height: f32, c
 /// Whether a place that can be pointed at is in this row.
 priv fn holds_key(given: Given, row: BarRow, key: draw.marks.Key) -> bool { row_target(given, row, key) is .Some(_) }
 priv fn row_target(given: Given, row: BarRow, key: draw.marks.Key) -> Option<Target> {
-    let own: Vec<Target> = [.Row(row.key.clone())]
+    if widget.family.finish_place(row_digest(0, row.key)) == key { return .Some(.Row(row.key.clone())) }
     match given.now.spec.form {
-        .Paired => { own.push(.Side(row.key.clone(), .Left)); own.push(.Side(row.key.clone(), .Right)) }
-        .Split => own.push(.Opponent(row.key.clone(), if row.opponent is .Some(them) { .Some(them.key.clone()) } else { .None }))
-        _ => {}
+        .Paired => {
+            if side_key(row.key, .Left) == key { return .Some(.Side(row.key.clone(), .Left)) }
+            return if side_key(row.key, .Right) == key { .Some(.Side(row.key.clone(), .Right)) } else { .None }
+        }
+        .Split => {
+            let them = Target.Opponent(row.key.clone(), if row.opponent is .Some(own) { .Some(own.key.clone()) } else { .None })
+            return if them.key() == key { .Some(them) } else { .None }
+        }
+        .Net | .StackedPair => return .None
+        .Race | .Shares | .Stacked => {}
     }
-    for target in own { if target.key() == key { return .Some(target.clone()) } }
-    if !(given.now.spec.form is .Race | .Shares | .Stacked) { return .None }
-    for part in given.now.spec.parts { if Target.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } }
-    if Target.Part(row.key.clone(), OTHER_PART.clone()).key() == key { return .Some(.Part(row.key.clone(), OTHER_PART.clone())) }
-    if given.next is .Some(next) { for part in next.spec.parts { if Target.Part(row.key.clone(), part.key.clone()).key() == key { return .Some(.Part(row.key.clone(), part.key.clone())) } } }
+    let begun = row_digest(2, row.key)
+    for part in given.now.spec.parts { if part_key(begun, part.key) == key { return .Some(.Part(row.key.clone(), part.key.clone())) } }
+    if part_key(begun, OTHER_PART) == key { return .Some(.Part(row.key.clone(), OTHER_PART.clone())) }
+    if given.next is .Some(next) { for part in next.spec.parts { if part_key(begun, part.key) == key { return .Some(.Part(row.key.clone(), part.key.clone())) } } }
     .None
 }
 

@@ -3,12 +3,10 @@
 namespace widget.bars
 
 /// What somebody chose for a widget with bars. The rows it is asked of hold every figure that the dataset has for them; one
-/// that is not there counts as not recorded.
+/// that is not there counts as not recorded. Their facts stand in the order in which the view names them.
 ///
 /// `only`: nothing but these rows, and those of them that the dataset lacks as missing ones. `follows`: a row that is always
-/// shown, with its name for when the dataset lacks it. `needs`: every row has a need beside its figure. `splits`: a race whose bars are split, also when the
-/// dataset has no parts. `detail`: the window that
-/// a click on any row opens. `absent`: what is said of a missing row. `nothing`: why there is nothing to ask for.
+/// shown, with its name for when the dataset lacks it. `needs`: every row has a need beside its figure. `detail`: the window that a click on any row opens. `absent`: what is said of a missing row. `nothing`: why there is nothing to ask for.
 pub struct Ask {
     pub direction: value.Direction = .Descending
     pub top: Option<u32> = .None
@@ -19,7 +17,6 @@ pub struct Ask {
     pub followed_art: Option<value.Art> = .None
     pub country_colours: Option<std.BTreeMap<str, [u8; 3]>> = .None
     pub needs: bool = false
-    pub splits: bool = false
     pub detail: Option<str> = .None
     pub absent: Option<str> = .None
     pub nothing: Option<value.body.Empty> = .None
@@ -213,7 +210,7 @@ pub fn Bars.asked(hour: i32, move spec: Spec, given: [BarRow], ask: Ask) -> Bars
     let unranked: Option<str> = .None
     if ask.population.refused is .Some(why) { unranked = .Some("${why.text()}") } else if ask.population.unplaced > 0 { unranked = .Some(incomplete(ask.population.unplaced.to_u64(), "not placed")) }
     let is_breaking_down = form.is_shares() || form is .Race && !spec.parts.is_empty()
-    if form.is_shares() || form is .Race && ask.splits && spec.parts.is_empty() {
+    if form.is_shares() || form is .Race && spec.splits && spec.parts.is_empty() {
         if ask.population.breakdown is .Some(why) { spec.unsplit = .Some("${why.text()}") } else if spec.parts.is_empty() { spec.unsplit = .Some(NO_BREAKDOWN.clone()) }
     }
     if form is .Race {
@@ -260,7 +257,7 @@ pub fn Bars.asked(hour: i32, move spec: Spec, given: [BarRow], ask: Ask) -> Bars
     // What is hidden is taken out already.
     let hidden = std.mem.replace(mut spec.hidden, [])
     let sort: Option<value.Direction> = if form is .Race { .Some(ask.direction) } else { .None }
-    let bars = Bars.of(hour, move spec, out, sort)?
+    let bars = made_of(hour, move spec, out, sort)?
     bars.spec.hidden = hidden
     bars.spec.top = top
     if !named.is_empty() { bars.spec.named_parts = named }

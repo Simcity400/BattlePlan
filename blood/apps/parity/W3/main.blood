@@ -1,7 +1,7 @@
 /// usage: w3 DIR [PART ..]. Reads DIR/PART.given and writes DIR/PART.blood. A part that is not made up is a view of a recording.
 namespace parity.w3
 
-priv const PARTS: [str; 6] = ["bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
+priv const PARTS: [str; 7] = ["bars-made", "bars-asked", "bars", "flows", "meters", "cards", "upgrades"]
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     provide { sys.maths.C, sys.maths.C64 } { all_parts() }
@@ -19,7 +19,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
             let out: str = ""
             provide { value.missing.Met.Nowhere, Ruled } {
                 provide { Pictures } {
-                    if part == "bars-asked" { asked_bars(mut g, mut out) } else {
+                    if part == "bars-asked" { asked_bars(mut g, mut out) } else if part == "bars-made" { made_bars(mut g, mut out) } else {
                         // The widgets of a recording say themselves what they are and how many.
                         let (family, count) = match part { "bars" => ("Bars", 260u64), "flows" => ("Flow", 260u64), "meters" => ("Meter", 260u64), "cards" => ("Card", 260u64), "upgrades" => ("Upgrades", 260u64), _ => (g.word(), g.number()) }
                         for number in 0..count {

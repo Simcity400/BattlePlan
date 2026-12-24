@@ -277,13 +277,11 @@ priv fn heights_of(given: Given, g: Geo, rows: [u64], plain: f32, cx: widget.cor
 /// The largest of a column now and at the next hour, among the listed rows.
 priv fn largest_of(given: Given, rows: [u64], column: u8, is_signed: bool) -> draw.marks.Tween<f32> {
     let most = draw.marks.Tween { from: 0.0f32, to: 0.0f32 }
-    let next: Option<Bars> = .None
-    if given.next is .Some(own) { if own.spec.form == given.now.spec.form { next = given.next.clone() } }
     for i in rows {
         let row = given.now.rows[i]
         let now = plotted(column_or_need(row, column))
         let later = now
-        if next is .Some(own) { if bars_row_of(own, i, row.key) is .Some(j) { if plotted(column_or_need(own.rows[j], column)) is .Some(x) { later = .Some(x) } } }
+        if given.next is .Some(own) { if own.spec.form == given.now.spec.form { if bars_row_of(own, i, row.key) is .Some(j) { if plotted(column_or_need(own.rows[j], column)) is .Some(x) { later = .Some(x) } } } }
         most.from = most.from.max(axis_length(now, is_signed))
         most.to = most.to.max(axis_length(later, is_signed))
     }
