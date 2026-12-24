@@ -96,6 +96,23 @@ test "states and histories fail each alone, a wrong owner refuses both" {
     assert owner.projects == owner.histories
 }
 
+test "projects end with the first that does not say whether it was started, and what is broken behind it is noticed later" {
+    let made = country_with(3)
+    let first = made.get_64(POOL + engine.equipment.ProjectPool.PROJECTS.offset)
+    let stride = engine.parts.Project.POOL_STRIDE
+    let unsaid = made.without(first + stride + engine.parts.Project.STARTED.offset, 2)
+    let found = projects_in(unsaid)
+    assert found.projects == .Unavailable("project lifecycle unreadable")
+    assert found.histories == .Rows(3)
+    // The third is not there at all: noticed before anything is said of the first, unless the page ends at the second.
+    let wrong = made.with_32(first + engine.parts.Project.TYPE.offset, 1)
+    assert projects_in(wrong).projects == .Unavailable("project reference type mismatch")
+    assert projects_in(wrong.without(first + stride * 2, 8)).projects == .Unavailable("project identity unreadable")
+    let both = unsaid.with_32(first + engine.parts.Project.TYPE.offset, 1).without(first + stride * 2, 8)
+    assert projects_in(both).projects == .Unavailable("project reference type mismatch")
+    assert projects_in(unsaid.without(first + stride * 2, 8)).histories == .Unavailable("project identity unreadable")
+}
+
 test "two projects with one number are refused when the table is whole, and a part leaves that to the whole" {
     let made = country_with(2)
     let list = made.get_64(POOL + engine.equipment.ProjectPool.PROJECTS.offset)
