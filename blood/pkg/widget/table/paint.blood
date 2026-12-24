@@ -1,0 +1,201 @@
+/// Puts a table that has been laid out on the sheet.
+namespace widget.table
+
+priv fn table_key() -> draw.marks.Key { draw.marks.Key.of(("table", "node")) }
+
+/// Draws the table. `look`: how a table without rows looks. Answers how long it is right.
+pub fn draw_table(mut out: draw.marks.Out, mut moves: widget.core.Moves, mut rails: widget.core.Rails, given: TableGiven, laid: Laid, look: widget.core.StateLook, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let model = given.model
+    let st = cx.styles.table
+    moves.show_hour(mut out, model.hour)
+    if laid.navigable.is_empty() && laid.notice is .None {
+        draw_no_rows(mut out, mut moves, model, laid, look, cx)
+        return widget.core.Due {}
+    }
+    let fit = laid.fit()
+    let bottom = laid.rows_top + laid.whole
+    draw_summary(mut out, model, laid.body, cx)
+    say_table(mut out, model, laid, bottom)
+    let clips = head_clips(laid)
+    // Clips are numbered in the order in which they are named first.
+    for own in clips { let _ = out.clip(own.fixed); let _ = out.clip(own.moving) }
+    let body_clip = out.clip(draw.marks.Rect.of(laid.body.x0, laid.rows_top, laid.body.x1, bottom))
+    let offset = laid.rows_top - laid.scroll
+    let rows = RowClips.of(laid, offset, bottom)
+    for rects in [rows.fixed.clone(), rows.moving.clone(), rows.fixed_beside.clone(), rows.moving_beside.clone()] { for rect in rects { let _ = out.clip(rect) } }
+    moves.part(mut out, draw.marks.Key.of(("table", "chrome")), draw.marks.Stamp { bits: laid.chrome_serial }) { out, _ => draw_chrome(mut out, model, laid, clips, cx) }
+    draw_head_tools(mut out, mut moves, given, laid, clips, cx)
+    if laid.more is .Some(more) { draw_more(mut out, mut moves, model, laid, more, laid.list.hover == .Some(Target.Columns.key()), cx) }
+
+    // First all slots, those of rows in the order of the rows, then the rows from the lowest up where they change places.
+    let paint = [i for i in 0..laid.placed.len()]
+    paint.sort_by({ a, b => compare_painted(laid.placed[a], laid.placed[b]) })
+    let slots: Vec<draw.marks.SlotId> = Vec.filled(laid.placed.len(), draw.marks.SlotId.NONE)
+    for i in paint { slots[i] = carry_line(mut out, mut moves, laid.placed[i], offset) }
+    if fit.rank_width > 0.0 {
+        let places: Vec<(draw.marks.Key, f32)> = []
+        for i in paint { places.push((laid.placed[i].key, laid.placed[i].top)) }
+        let order = moves.paint(out, move places)
+        let before = paint.clone()
+        for k in 0..order.len() { paint[k] = before[order[k]] }
+    }
+    for i in paint { draw_line(mut out, mut moves, model, laid, laid.placed[i], slots[i], rows, offset, cx) }
+    if laid.titled > 0.0 { draw_stacked_titles(mut out, mut moves, model, laid, offset, body_clip, cx) }
+    out.set_clip(body_clip)
+    let newer: u64 = if model.spec.paged is .Some(paged) { paged.newer } else { 0 }
+    for i in 0..laid.placed.len() {
+        let own = laid.placed[i]
+        if own.is_ghost { continue }
+        out.set_slot(slots[i])
+        let index: Option<u32> = if laid.nav_of(own.line) is .Some(at) { .Some(newer.saturating_add(at).to_u32()) } else { .None }
+        moves.part(mut out, own.key.child(("nodes", index)), draw.marks.Stamp { bits: own.serial }) { out, _ => say_line(mut out, laid, own, index) }
+    }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    widget.core.back_to_body(mut out)
+    rails.beside(mut out, draw.marks.Key.of(("table", "rail")), laid.body.with_y(laid.rows_top, laid.rows_top + laid.viewport), laid.scroll, widget.core.Track.of(laid.tops, laid.extent, laid.viewport), cx)
+    rails.below(mut out, draw.marks.Key.of(("table", "rail", "across")), draw.marks.Rect.of(laid.body.x0 + fit.pinned, laid.rows_top, laid.body.x0 + fit.room, laid.rows_top + laid.viewport), laid.rules.scroll_x, laid.most_x, cx)
+    if laid.fresh is .Some(own) { draw_fresh(mut out, mut moves, own.0, own.1, cx) }
+    widget.core.Due {}
+}
+/// What cuts rows off, by pane: those that are held in sight at the edges of the pane, the others also at the row that is held.
+priv struct RowClips { fixed: Vec<draw.marks.Rect>, moving: Vec<draw.marks.Rect>, fixed_beside: Vec<draw.marks.Rect>, moving_beside: Vec<draw.marks.Rect> }
+priv fn RowClips.of(laid: Laid, offset: f32, bottom: f32) -> RowClips {
+    let out = RowClips { fixed: [], moving: [], fixed_beside: [], moving_beside: [] }
+    for pane in laid.panes {
+        let fixed = draw.marks.Rect.of(pane.x, laid.rows_top, pane.x + pane.width, bottom)
+        let moving = fixed.with_x(pane.x + laid.fit().pinned, pane.x + pane.width)
+        let held: Option<(f32, f32)> = .None
+        for own in laid.placed { if held is .None && own.is_held && own.pane == pane.index { held = .Some((offset + own.top, own.height)) } }
+        let beside = widget.core.beside_held(held, laid.rows_top, bottom)
+        out.fixed.push(fixed)
+        out.moving.push(moving)
+        out.fixed_beside.push(fixed.with_y(beside.0, beside.1))
+        out.moving_beside.push(moving.with_y(beside.0, beside.1))
+    }
+    out
+}
+priv fn carry_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, own: Placed, offset: f32) -> draw.marks.SlotId {
+    moves.carry(mut out, widget.core.Moving { key: own.key, y: own.top, offset, glide: !own.is_held, opacity: if own.is_ghost { 0.0f32 } else { 1.0f32 } })
+}
+/// Rows by their place in the table, before all other lines.
+priv fn compare_painted(a: Placed, b: Placed) -> Ordering {
+    if a.pane != b.pane { return std.Ord.cmp(a.pane, b.pane) }
+    let .Some(first) = a.entry.row() else { return if b.entry.row() is .Some(_) { .Greater } else { std.Ord.cmp(a.line, b.line) } }
+    if b.entry.row() is .Some(second) { std.Ord.cmp(first, second) } else { .Less }
+}
+/// Says where a row stands in the ranking, or in the order. Answers the keys of its two cues, where it has a rank.
+priv fn rank_line_of(mut out: draw.marks.Out, mut moves: widget.core.Moves, laid: Laid, own: Placed) -> Option<(draw.marks.Key, draw.marks.Key)> {
+    let .Some(sort) = laid.order.sort else { return .None }
+    if own.is_ghost || !own.entry.is_root() { return .None }
+    let up = own.key.child("up")
+    let down = own.key.child("down")
+    if laid.fit().rank_width > 0.0 && own.entry.rank > 0 {
+        let below: Option<f32> = if laid.extent <= laid.viewport { .Some(laid.extent) } else { .None }
+        let _ = moves.rank(mut out, widget.core.Ranked { row: own.key, place: own.entry.rank, enter: below, leave: below, up, down, tie: .Some(own.entry.rank.to_u64()) })
+        return .Some((up, down))
+    }
+    let tie: Option<u64> = .None
+    for cell in own.drawing.cells { if cell.column == sort.0 { if cell.words is .Some(words) { if !words.printed.is_empty() { tie = .Some(widget.core.tie_of(words.printed)) } } } }
+    moves.order(out, widget.core.Ranked { row: own.key, place: (own.line + 1).to_u32(), up, down, tie })
+    .None
+}
+priv fn draw_line(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: Model, laid: Laid, own: Placed, slot: draw.marks.SlotId, rows: RowClips, offset: f32, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.table
+    let fit = laid.fit()
+    let base = own.key
+    let cues = rank_line_of(mut out, mut moves, laid, own)
+    let fixed = if own.is_held { rows.fixed[own.pane] } else { rows.fixed_beside[own.pane] }
+    let moving = if own.is_held { rows.moving[own.pane] } else { rows.moving_beside[own.pane] }
+    out.set_slot(slot)
+    let band = own.band()
+    if own.given.is_followed && !own.is_ghost {
+        let clip = out.clip(fixed)
+        out.set_clip(clip)
+        let edge = cx.ink(st.accent_mark)
+        moves.part(mut out, base.child("selected group"), draw.marks.Stamp.of((band, st.selected_edge, (cx.ink(st.selected_band), edge), cx.radius(.Control)))) { out, _ =>
+            widget.core.draw_band(mut out, base.child("selected band"), band, st.selected_band, cx)
+            out.rect(base.child("selected edge"), draw.marks.Rect.of(band.x0, band.y0, band.x0 + st.selected_edge, band.y1), draw.marks.RectStyle.filled(edge))
+        }
+    } else if own.given.is_hovered && !own.is_ghost {
+        let clip = out.clip(fixed)
+        out.set_clip(clip)
+        widget.core.draw_hover_band(mut out, base.child("lit"), base, band, st.hover_band, cx)
+    }
+    let gap: Option<Piece> = if own.gap is .Some(rect) { .Some(.Rule { rect, role: cx.styles.frame.header_rule }) } else { .None }
+    moves.part(mut out, base.child("group"), draw.marks.Stamp.of((own.serial, fixed, moving, own.gap ?? draw.marks.Rect {}))) { out, moves => own.drawing.put(mut out, mut moves, base, gap, fixed, moving, own.is_ghost, cx) }
+    if !own.is_ghost && fit.rank_width > 0.0 {
+        widget.core.back_to_body(mut out)
+        let clip = out.clip(fixed)
+        out.set_clip(clip)
+        if own.drawing.rank is .Some(.Text { origin, line, ink }) { out.text(draw.marks.Key.of(("table", "place", own.pane, own.line)), draw.marks.Point { x: origin.x, y: (offset + own.top).round() + origin.y }, line, ink) }
+    }
+    if cues is .Some(keys) && st.show_rank_cues && fit.has_markers {
+        let size = cx.styles.bars.rank_cue_size
+        let x = laid.panes[own.pane].x + rank_right(cx) + (cx.styles.ranked_row.rank_cue_width - size) * 0.5
+        widget.core.draw_rank_cues(mut out, base.child("cues"), keys.0, keys.1, draw.marks.Rect.from_size(x.round(), (own.height * 0.5 - size * 0.5).round(), size, size), cx)
+    }
+    let _ = model
+}
+priv fn draw_fresh(mut out: draw.marks.Out, mut moves: widget.core.Moves, rect: draw.marks.Rect, line: draw.text.Line, cx: widget.core.Cx) {
+    let st = cx.styles.table
+    let key = draw.marks.Key.of(("table", "fresh"))
+    moves.part(mut out, key.child("group"), draw.marks.Stamp.of((rect, cx.ink(st.accent_mark), cx.look))) { out, _ =>
+        out.rect(key, rect, draw.marks.RectStyle.filled(cx.ink(st.accent_mark)).with_radius(rect.height() * 0.5))
+        out.text(key.child("text"), draw.marks.Point { x: (rect.x0 + st.action_pad_x).round(), y: widget.core.baseline(rect.y0, rect.height(), line) }, line, cx.ink(.TextOnAccent))
+        out.hit(Target.Fresh.key(), rect, .Named)
+        let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: rect, name: FRESH.clone() }, table_key())
+    }
+}
+/// A table without rows says why.
+priv fn draw_no_rows(mut out: draw.marks.Out, mut moves: widget.core.Moves, model: Model, laid: Laid, look: widget.core.StateLook, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let spec = model.spec
+    if spec.refused is .Some(why) {
+        value.missing.met_here(why.why, .None, .Some(model.hour))
+        let text = value.body.StateText { title: .Some(value.missing.BLANK.clone()), detail: .None, actions: [], alert: false }
+        widget.core.draw_state(mut out, mut moves.pulses, .Refused(value.body.Refusal { subject: spec.title.clone(), cause: .None, reason: why.clone(), detail: why.why.clone() }), text, look, laid.body, cx)
+        return
+    }
+    let empty: Option<value.body.Empty> = .None
+    let is_ranked = !model.rows.is_empty()
+    if laid.panes.any({ pane => pane.is_nothing }) {
+        empty = .Some(value.body.Empty { label: value.body.NOTHING_RANKED.clone(), pick: .None })
+        is_ranked = true
+    } else if spec.empty is .Some(own) { if own.is_unavailable { is_ranked = false } else { empty = .Some(value.body.Empty { label: own.message.clone(), pick: .None }) } }
+    widget.core.draw_nothing(mut out, mut moves.pulses, empty, is_ranked, look, laid.body, cx)
+}
+priv fn say_table(mut out: draw.marks.Out, model: Model, laid: Laid, bottom: f32) {
+    let rows = laid.navigable.len()
+    if model.spec.paged is .Some(paged) { rows = rows.saturating_add(paged.newer).saturating_add(paged.older) }
+    let top = if laid.head is .Some(band) { band.y0 } else { laid.rows_top }
+    let is_tree = model.rows.any({ row => row.info.is_branch })
+    let _ = out.say(draw.acts.Said { key: table_key(), role: .Table, bounds: draw.marks.Rect.of(laid.body.x0, top, laid.body.x1, bottom), name: model.spec.title.clone() ?? "Table", grid: .Some(.Table { rows: rows.to_u32(), columns: laid.fit().cols.len().to_u32(), tree: is_tree }), hour: .Clock })
+}
+/// Says a line and its cells. `index`: its number among all rows.
+priv fn say_line(mut out: draw.marks.Out, laid: Laid, own: Placed, index: Option<u32>) {
+    let role: draw.acts.Role = match own.entry.kind { .Row(_) => .Row, .Group(_) => .Group, .Gap { .. } => .Status }
+    let said = draw.acts.Said { key: own.key.child("node"), role, bounds: own.band(), name: own.drawing.name.clone() }
+    if own.hour is .Some(hour) { said.hour = .At(hour) }
+    let is_row = own.entry.row() is .Some(_)
+    let level = own.entry.level
+    let rank = own.given.rank
+    let fit = laid.fit()
+    if is_row {
+        let parts: Vec<str> = []
+        if rank > 0 && (fit.rank_width > 0.0 || fit.is_rank_folded) {
+            parts.push("rank $rank")
+            if own.given.next_rank is .Some(next) { if next > 0 && next != rank { parts.push(if next < rank { "up ${rank - next} by the next reading" } else { "down ${next - rank} by the next reading" }) } }
+        }
+        if level > 1 { parts.push("level $level") }
+        if own.given.open is .Some(is_open) { parts.push(if is_open { "expanded" } else { "collapsed" }) }
+        said.value = .Some(draw.acts.SpokenValue { printed: if rank > 0 && fit.rank_width > 0.0 { "$rank" } else { "" }, spoken: std.text.join(parts, "; ") })
+    }
+    if index is .Some(at) {
+        let depth: Option<u32> = if is_row && (level > 1 || own.given.open is .Some(_)) { .Some(std.num.max(level, 1u32)) } else { .None }
+        said.grid = .Some(.Row { index: at, level: depth, expanded: own.given.open })
+    }
+    let id = out.say_in(move said, table_key())
+    if own.drawing.collect is .Some(button) { let _ = out.say_below(draw.acts.Said { key: own.key.child("collect"), role: .Button, bounds: button.0, name: if button.1 { COMPARING.clone() } else { COMPARE.clone() } }, id) }
+    for cell in own.drawing.cells {
+        if cell.words is .Some(words) { let _ = out.say_below(draw.acts.Said { key: own.key.child(("cell-node", cell.column + 1)), role: .Cell, bounds: cell.rect, name: words.label.clone(), value: .Some(draw.acts.SpokenValue { printed: words.printed.clone(), spoken: words.spoken.clone() }) }, id) }
+    }
+}

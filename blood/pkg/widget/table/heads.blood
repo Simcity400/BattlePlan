@@ -1,0 +1,206 @@
+/// The heads of a table's columns, with the subjects they stand for and the buttons of these.
+namespace widget.table
+
+/// A head as it is drawn. `text` begins at `x`; `prefix` are the lines of a name before its last. `cue`: how a click would sort by it.
+/// `parts`: small words below. `is_scrolled`: it goes along with the columns. `is_whole`: all of its words can be read.
+pub struct Head {
+    pub column: u64
+    pub rect: draw.marks.Rect
+    pub icon: Option<(draw.marks.Rect, value.Art)>
+    pub text: draw.text.Line
+    pub x: f32
+    pub arrow_x: f32
+    pub sorted: Option<value.Direction>
+    pub can_sort: bool
+    pub cue: Option<value.Direction>
+    pub parts: Vec<(f32, draw.text.Line)>
+    pub prefix: Vec<draw.text.Line>
+    pub tools: Vec<(HeadTool, draw.marks.Rect)>
+    pub is_scrolled: bool
+    pub is_whole: bool
+}
+/// The sign that columns are hidden, and how many.
+pub struct More { pub rect: draw.marks.Rect, pub count: u64, pub text: draw.text.Line, pub chevron: draw.marks.Rect }
+
+/// Whether the picture of a subject stands above its name.
+priv fn are_subjects_stacked(model: Model, cx: widget.core.Cx) -> bool {
+    let count: u64 = 0
+    for column in model.columns { if column.subject is .Some(_) { if column.has_bars { return true }; count += 1 } }
+    count > cx.styles.table.subject_inline_count.to_u64()
+}
+/// How high the heads are.
+priv fn head_height(model: Model, is_opened: bool, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.table
+    if model.columns.any({ column => column.subject is .Some(_) }) {
+        let name = cx.letters(st.subject_name_font).line_height
+        let sub = cx.letters(st.subject_sub_font).line_height + st.subject_gap + st.cell_pad_x
+        if !is_opened { return (name * st.name_lines_count.to_f32() + sub).ceil() }
+        if !are_subjects_stacked(model, cx) { return (st.cell_pad_x + (name + sub).max(st.subject_art_h + st.cell_pad_x)).ceil() }
+        let top = st.cell_pad_x + st.subject_art_h.max(st.head_tool_size) + st.subject_gap
+        return st.subject_head_height.max((top + name * st.subject_lines_count.to_f32() + sub).ceil())
+    }
+    if model.columns.any({ column => column.head is .Some(_) }) { st.column_head_height.max((cx.letters(st.head_font).line_height + cx.letters(.Label).line_height).ceil()) } else { st.column_head_height }
+}
+
+priv fn head_tools(model: Model, column: u64, rect: draw.marks.Rect, is_opened: bool, cx: widget.core.Cx) -> Vec<(HeadTool, draw.marks.Rect)> {
+    if model.spec.picks is .None || model.columns[column].subject is .None { return [] }
+    let st = cx.styles.table
+    // The first of them is what the others are compared with.
+    let tools: Vec<HeadTool> = [.Remove]
+    for other in 0..column { if model.columns[other].subject is .Some(_) { tools = [.Baseline, .Remove]; break } }
+    let inset = st.cell_pad_x * 0.5
+    let count = tools.len().to_f32()
+    let height = if is_opened { st.head_tool_size } else { cx.letters(st.subject_name_font).line_height.min(st.head_tool_size) }
+    let size = height.min(((rect.width() - st.cell_pad_x + st.action_gap) / count - st.action_gap).floor().max(0.0))
+    let start = rect.x1 - inset - count * (size + st.action_gap) + st.action_gap
+    let top = if is_opened { rect.y0 + inset } else { rect.y0 }
+    [(tools[i], draw.marks.Rect.from_size((start + i.to_f32() * (size + st.action_gap)).round(), top.round(), size, size)) for i in 0..tools.len()]
+}
+/// A name in several lines, all but the last with only `beside` room.
+priv fn subject_lines(label: str, room: f32, beside: f32, is_opened: bool, cx: widget.core.Cx) -> (Vec<draw.text.Line>, draw.text.Line) needs { draw.text.Measure } {
+    let role = cx.styles.table.subject_name_font
+    let count = if is_opened { cx.styles.table.subject_lines_count } else { cx.styles.table.name_lines_count }
+    let prefix: Vec<draw.text.Line> = []
+    let left = label.clone()
+    for _ in 1..count {
+        if cx.fit_entire(left, role, room) is .Some(line) { return (prefix, line) }
+        let split: Option<(u64, draw.text.Line)> = .None
+        let at: u64 = 0
+        while at < left.len() {
+            let c = std.text.decode_char(left, at)
+            if std.text.is_whitespace(c.c) {
+                let .Some(line) = cx.fit_entire("${left[..at]}", role, beside) else { break }
+                split = .Some((at, line))
+            }
+            at += c.len
+        }
+        let .Some(own) = split else { break }
+        let (end, line) = own
+        prefix.push(line)
+        left = "${game.text.trim_start(left[end..])}"
+    }
+    (prefix, fit_label(cx, left, role, if !is_opened && count == 1 { beside } else { room }))
+}
+priv fn head_parts(group: HeadGroup) -> Vec<str> {
+    match group {
+        .ShortOver => ["Short", "Over"]
+        .Pair { left, right } => [left.clone(), right.clone()]
+        .Parts(parts) => [if part.operator is .Some(operator) { "$operator ${part.label}" } else { part.label.clone() } for part in parts]
+    }
+}
+priv fn tell_missing(label: str, reason: Option<value.Reason>, hour: i32) needs { value.missing.Met } { if reason is .Some(why) { value.missing.Met.met(label, "${why.text()}", .None, .Some(hour)) } }
+/// Lays out a head whose column begins at `origin`.
+pub fn Head.of(model: Model, col: FitCol, origin: f32, band: draw.marks.Rect, sort: Option<(u64, value.Direction)>, is_opened: bool, cx: widget.core.Cx) -> Head needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
+    let st = cx.styles.table
+    let own = model.columns[col.column]
+    let rect = draw.marks.Rect.from_size(origin + col.x, band.y0, col.width, band.height())
+    let tools = head_tools(model, col.column, rect, is_opened, cx)
+    let inner = col.inner()
+    let x0 = origin + inner.0
+    let x1 = origin + inner.1
+    let sorted: Option<value.Direction> = if sort is .Some(by) && by.0 == col.column { .Some(by.1) } else { .None }
+    let can_sort = model.can_sort(col.column)
+    let arrow: f32 = if can_sort { st.sort_arrow_width } else { 0.0 }
+    tell_missing(own.label, own.missing, model.hour)
+    tell_missing(own.label, own.partial, model.hour)
+    if own.head is .Some(.Parts(parts)) { for part in parts { tell_missing(part.label, part.missing, model.hour) } }
+    let full = if head_unit(own.label, own.unit) is .Some(unit) { "${own.label} ($unit)" } else { own.label.clone() }
+    let x = x0
+    let icon: Option<(draw.marks.Rect, value.Art)> = .None
+    let prefix: Vec<draw.text.Line> = []
+    let text = draw.text.Line {}
+    let is_whole = false
+    if own.subject is .Some(subject) {
+        x = rect.x0 + st.cell_pad_x
+        let room = (rect.x1 - st.cell_pad_x - x).max(0.0)
+        let beside = if tools.is_empty() { room } else { (tools[0].1.x0 - st.action_gap - x).clamp(0.0, room) }
+        if subject.art is .Some(art) && is_opened && !are_subjects_stacked(model, cx) {
+            let (name, sub) = subject_widths(own.label, subject, cx)
+            let width = ((beside - name.max(st.slim_width)).min(room - sub) - st.flag_gap).floor().min(st.subject_art_w)
+            if width >= st.subject_art_h {
+                icon = .Some((draw.marks.Rect.from_size(x.round(), (rect.y0 + st.cell_pad_x).round(), width, rect.height() - st.cell_pad_x - st.cell_pad_x), art.clone()))
+                x += width + st.flag_gap
+                room = beside - width - st.flag_gap
+            } else { room = beside }
+        }
+        let (lines, last) = subject_lines(own.label, room, beside, is_opened, cx)
+        prefix = lines
+        text = last
+        is_whole = full == own.label
+    } else {
+        let room = (x1 - x0 - (if sorted is .Some(_) { arrow } else { 0.0f32 })).max(0.0)
+        let words = head_label(model, col.column, room, cx)
+        text = cx.fit_whole(words, st.head_font, room)
+        is_whole = words == full
+        let edge = st.icon_size.min(band.height())
+        if own.icon is .Some(art) && own.kind is .Figure && is_whole && !text.truncated && !widget.core.is_unavailable(art) && edge + st.icon_gap + text.width + arrow <= x1 - x {
+            let place = draw.marks.Rect.from_size(x.round(), (band.y0 + draw.marks.midpoint(band.height(), -edge)).round(), edge, edge)
+            icon = .Some((place, art.clone()))
+            x = place.x1 + st.icon_gap
+        }
+    }
+    let block = x - x0 + text.width
+    let has_words = !text.glyphs.is_empty()
+    let cue: Option<value.Direction> = if can_sort && sorted is .None && has_words && block + arrow <= x1 - x0 { .Some(if own.kind.is_text_like() { .Ascending } else { .Descending }) } else { .None }
+    let parts: Vec<(f32, draw.text.Line)> = []
+    if own.head is .Some(group) {
+        let labels = head_parts(group)
+        let gap: f32 = if group is .Parts(_) { 0.0 } else { st.bar_gap }
+        let slot = (x1 - x0 + gap) / std.num.max(labels.len(), 1).to_f32()
+        for i in 0..labels.len() { parts.push(((x0 + slot * i.to_f32()).round(), cx.fit_whole(labels[i], .Micro, (slot - gap).max(0.0)))) }
+    }
+    is_whole = is_whole && !text.truncated && has_words
+    Head { column: col.column, rect, icon, text, x: x.round(), arrow_x: (x0 + block + arrow * 0.5).round(), sorted, can_sort, cue, parts, prefix, tools, is_scrolled: !col.is_pinned, is_whole }
+}
+pub fn More.of(fit: Fit, row: draw.marks.Rect, right: f32, cx: widget.core.Cx) -> More needs { draw.text.Measure } {
+    let st = cx.styles.table
+    let count = fit.hidden.len()
+    let text = cx.shape("+$count", st.head_font, .None)
+    let height = st.action_height.min(row.height())
+    let x1 = right - st.row_margin_x
+    let y0 = (row.y0 + draw.marks.midpoint(row.height(), -height)).round()
+    let rect = draw.marks.Rect.of((x1 - chip_width(text.width, cx)).ceil(), y0, x1.round(), y0 + height)
+    let size = st.glyph_size.min(height)
+    More { rect, count, text, chevron: draw.marks.Rect.from_size((rect.x1 - cx.space(.Xs) - size).round(), (y0 + draw.marks.midpoint(height, -size)).round(), size, size) }
+}
+/// `+3 Columns`
+pub fn columns_label(count: u64) -> str { "+$count ${if count == 1 { "Column" } else { "Columns" }}" }
+
+/// Draws the head of a subject: its picture, its name, and below that its mark, its flag and what it belongs to.
+priv fn draw_subject(mut out: draw.marks.Out, head: Head, rect: draw.marks.Rect, dx: f32, has_tools: bool, is_art_above: bool, subject: Subject, key: draw.marks.Key, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let st = cx.styles.table
+    let x0 = head.x + dx
+    let x1 = rect.x1 - st.cell_pad_x
+    let room = (x1 - x0).max(0.0)
+    let top_room = if has_tools && !head.tools.is_empty() { (head.tools[0].1.x0 - st.action_gap - x0).clamp(0.0, room) } else { room }
+    if head.icon is .Some(own) { put_trimmed(mut out, key.child("art"), own.0.moved(dx, 0.0), own.1, cx) } else if is_art_above && top_room > 0.0 && subject.art is .Some(art) { put_trimmed(mut out, key.child("art"), draw.marks.Rect.from_size(x0.round(), (rect.y0 + st.cell_pad_x).round(), st.subject_art_w.min(top_room), st.subject_art_h), art, cx) }
+    let sub_height = cx.letters(st.subject_sub_font).line_height
+    let name_height = cx.letters(st.subject_name_font).line_height
+    let sub_top = rect.y1 - st.cell_pad_x - sub_height
+    let mark = cx.shape(subject.mark.clone() ?? "", st.subject_mark_font, .None)
+    let has_mark = subject.mark is .Some(_)
+    let mark_width: f32 = if has_mark { mark.width + st.flag_gap } else { 0.0 }
+    let flag_width: f32 = if subject.flag is .Some(_) { st.flag_w } else { 0.0 }
+    let gap = st.flag_gap * 0.5
+    let sub_x = x0 + mark_width
+    if subject.flag is .Some(flag) && mark_width + flag_width <= room {
+        widget.core.draw_flag(mut out, key.child("flag"), draw.marks.Rect.from_size(sub_x.round(), (sub_top + draw.marks.midpoint(sub_height, -st.flag_h)).round(), st.flag_w, st.flag_h), flag, cx)
+        sub_x += st.flag_w + gap
+    }
+    for words in [subject.sub.clone(), subject.short.clone()] {
+        let .Some(own) = words else { continue }
+        let line = cx.shape(own, st.subject_sub_font, .None)
+        if mark_width + flag_width + gap + line.width > room { continue }
+        out.text(key.child("sub"), draw.marks.Point { x: sub_x.round(), y: widget.core.baseline(sub_top, sub_height, line) }, line, cx.ink(st.tertiary_ink))
+        break
+    }
+    let y = sub_top - st.subject_gap - name_height * (head.prefix.len() + 1).to_f32()
+    for i in 0..head.prefix.len() + 1 {
+        let line = if i < head.prefix.len() { head.prefix[i].clone() } else { head.text.clone() }
+        out.text(key.child(("name", i)), draw.marks.Point { x: x0, y: widget.core.baseline(y, name_height, line) }, line, cx.ink(st.primary_ink))
+        y += name_height
+    }
+    if !has_mark { return }
+    if mark.width <= room { out.text(key.child("mark"), draw.marks.Point { x: x0.round(), y: widget.core.baseline(sub_top, sub_height, mark) }, mark, cx.ink(st.accent_ink)) }
+    out.rect(key.child("rule"), draw.marks.Rect.of(rect.x0 + st.cell_pad_x, rect.y1 - st.selected_edge, x1, rect.y1), draw.marks.RectStyle.filled(cx.ink(st.accent_mark)).with_radius(st.selected_edge * 0.5))
+}

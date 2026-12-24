@@ -1,0 +1,113 @@
+/// Rows below others: which of them say something that the row above does not say.
+namespace widget.table
+
+/// `parent` and `children` of each row, the latter only those that are shown. `name`: the column with the names. What a cell says
+/// is worked out when it is asked for, and kept.
+pub struct Families { pub parent: Vec<Option<u64>>, pub children: Vec<Vec<u64>>, priv is_shown: Vec<bool>, priv said: Vec<Option<str>>, priv alike: Vec<Option<bool>>, priv columns: u64, priv name: Option<u64> }
+
+pub fn Families.of(model: Model) -> Families needs { value.missing.Met } {
+    let n = model.rows.len()
+    let parent: Vec<Option<u64>> = [if model.parent(row) is .Some(above) && above != row { .Some(above) } else { .None } for row in 0..n]
+    let out = Families { parent, children: [], is_shown: [], said: [], alike: [], columns: model.columns.len(), name: .None }
+    if !out.parent.any({ above => above is .Some(_) }) { return out }
+    out.children = Vec.filled(n, [])
+    out.is_shown = shown_rows(model) ?? Vec.filled(n, true)
+    out.said = Vec.filled(n * out.columns, .None)
+    out.alike = Vec.filled(n * out.columns, .None)
+    out.name = model.columns.find_index({ column => column.kind is .Who | .Text })
+    let is_related: Vec<bool> = Vec.filled(n, false)
+    for row in 0..n {
+        let .Some(above) = out.parent[row] else { continue }
+        is_related[row] = true
+        is_related[above] = true
+        if out.is_shown[row] { out.children[above].push(row) }
+    }
+    // What is missing in them is told, also where no cell is drawn for it.
+    for row in 0..n { if is_related[row] { for column in 0..out.columns { if is_told(model.rows[row].cells[column]) { let _ = out.said_in(model, row, column) } } } }
+    out
+}
+/// Whether something of the cell is not recorded, or only in part.
+priv fn is_told(cell: Cell) -> bool {
+    match cell {
+        .Blank | .Action(_) | .Mark(_) => false
+        .Amount(amount) => is_lacking(amount)
+        .Figure(boxed) => is_lacking(boxed.view().amount) || (if boxed.view().of is .Some(whole) { is_lacking(whole) } else { false })
+        .Text { text, .. } => is_lacking(text)
+        .Who(who) => is_who_lacking(who.view())
+        .Status(status) => is_lacking(status.view().word)
+        .Hour(hour) => is_lacking(hour)
+        .NoList(why) => is_lacking(why)
+        .WinRate(rate) => is_lacking(rate.view().won) || is_lacking(rate.view().lost)
+        .Pair(pair) => is_lacking(pair.view().a) || is_lacking(pair.view().b)
+        .Flags(list) => list.partial is .Some(_) || list.items.any({ who => is_who_lacking(who) })
+        .Icons(list) => list.partial is .Some(_) || list.items.any({ icon => if icon.detail is .Some(detail) { is_lacking(detail) } else { false } })
+    }
+}
+priv fn is_lacking<T>(own: value.Value<T>) -> bool { own is .Part { .. } | .Absent { gap: .NotRecorded, .. } }
+priv fn is_who_lacking(who: Who) -> bool { is_lacking(who.name) || (if who.sub is .Some(sub) { is_lacking(sub) } else { false }) }
+
+pub fn Families.said_in(mut f: Families, model: Model, row: u64, column: u64) -> str needs { value.missing.Met } {
+    let at = row * f.columns + column
+    if f.said[at] is .Some(held) { return held.clone() }
+    let words: str = ""
+    let day: Option<str> = if model.rows[row].cells[column] is .Hour(hour) { day_of(hour) } else { .None }
+    if day is .Some(own) { words = own } else { words = std.text.join([item.text.drawn.clone() for item in compose(model, row, column).items()], " ") }
+    f.said[at] = .Some(words.clone())
+    words
+}
+/// Whether there are rows to open below it.
+pub fn Families.opens(f: Families, row: u64) -> bool { row < f.children.len() && !f.children[row].is_empty() }
+/// Whether all rows below it say the same as it does.
+priv fn Families.is_shared(mut f: Families, model: Model, parent: u64, column: u64) -> bool needs { value.missing.Met } {
+    let at = parent * f.columns + column
+    if f.alike[at] is .Some(held) { return held }
+    let own = f.said_in(model, parent, column)
+    let is_alike = true
+    for child in f.children[parent].clone() { if f.said_in(model, child, column) != own { is_alike = false; break } }
+    f.alike[at] = .Some(is_alike)
+    is_alike
+}
+priv fn says_facts(model: Model, column: u64) -> bool { !model.columns[column].kind.is_decorative() }
+priv fn is_filler(words: str) -> bool { words.is_empty() || words == NONE }
+/// Whether a cell says nothing that the one above it, or the name of its row, does not say.
+pub fn Families.repeats(mut f: Families, model: Model, row: u64, column: u64) -> bool needs { value.missing.Met } {
+    let .Some(above) = f.parent[row] else { return false }
+    if !says_facts(model, column) || f.name == .Some(column) { return false }
+    let own = f.said_in(model, row, column)
+    let other = f.said_in(model, above, column)
+    let cell = model.rows[row].cells[column]
+    if model.is_log() && !own.is_empty() && own == other { return true }
+    if !cell.applies() && (model.columns[column].kind.is_numeric() && own == NONE || model.rows[above].cells[column].applies()) { return true }
+    if is_filler(own) && !is_filler(other) && !is_unread_cell(cell) { return true }
+    if model.columns[column].kind is .Text | .Status && f.name is .Some(name) { if f.said_in(model, row, name) == own { return true } }
+    f.is_shared(model, above, column)
+}
+/// Whether a figure of the cell is not recorded or still being read.
+priv fn is_unread_cell(cell: Cell) -> bool {
+    if cell.unrecorded() is .Some(_) { return true }
+    match cell {
+        .Amount(amount) => is_waited_for(amount)
+        .Figure(boxed) => is_waited_for(boxed.view().amount) || (if boxed.view().of is .Some(whole) { is_waited_for(whole) } else { false })
+        .Pair(pair) => is_waited_for(pair.view().a) || is_waited_for(pair.view().b)
+        .WinRate(rate) => is_waited_for(rate.view().won) || is_waited_for(rate.view().lost)
+        _ => false
+    }
+}
+priv fn is_waited_for<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } }
+/// Whether a row says anything besides its first column.
+priv fn Families.tells(mut f: Families, model: Model, row: u64) -> bool needs { value.missing.Met } {
+    for column in 1..f.columns { if says_facts(model, column) && !f.repeats(model, row, column) { return true } }
+    false
+}
+/// Which rows have some below them that say more. `is_named`: a name counts as well.
+pub fn Families.telling(mut f: Families, model: Model, is_named: bool) -> Vec<bool> needs { value.missing.Met } {
+    let out: Vec<bool> = Vec.filled(model.rows.len(), false)
+    for row in 0..f.parent.len() {
+        let .Some(above) = f.parent[row] else { continue }
+        if out[above] || !f.is_shown[row] { continue }
+        let tells = false
+        if is_named { if f.name is .Some(name) { if !is_filler(f.said_in(model, row, name)) { tells = true } } }
+        if tells || f.tells(model, row) { out[above] = true }
+    }
+    out
+}

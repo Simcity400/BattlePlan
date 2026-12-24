@@ -1,0 +1,134 @@
+/// Where each line of a table begins and how high it is.
+namespace widget.table
+
+/// One of the lists side by side or above each other. `lines`: which lines of the table it has, `pick` those of them that are
+/// shown if not all are. `tops`: where each begins, and behind them where the last one ends. `base`: the height of a row.
+/// `lead` and `trail`: room for rows that other pages have, and above a pane that lies below another for its title. `ghost`:
+/// the first row that is left out. `is_nothing`: no row has anything to be ranked by. `title`: its words, flag and ink.
+pub struct PaneGeo {
+    pub index: u64
+    pub x: f32
+    pub width: f32
+    pub lines: (u64, u64)
+    pub pick: Option<Vec<u64>>
+    pub tops: Vec<f32>
+    pub heights: Vec<f32>
+    pub base: f32
+    pub lead: f32
+    pub trail: f32
+    pub ghost: Option<u64>
+    pub is_nothing: bool
+}
+pub fn PaneGeo.count(pane: PaneGeo) -> u64 { pane.heights.len() }
+/// The line at a place in the pane, and the place of a line.
+pub fn PaneGeo.line(pane: PaneGeo, at: u64) -> u64 { if pane.pick is .Some(pick) { pick[at] } else { pane.lines.0 + at } }
+pub fn PaneGeo.place(pane: PaneGeo, line: u64) -> Option<u64> {
+    let .Some(pick) = pane.pick else { return if line >= pane.lines.0 && line < pane.lines.1 { .Some(line - pane.lines.0) } else { .None } }
+    let (low, high) = (0u64, pick.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if pick[middle] < line { low = middle + 1 } else { high = middle }
+    }
+    if low < pick.len() && pick[low] == line { .Some(low) } else { .None }
+}
+pub fn PaneGeo.top(pane: PaneGeo, at: u64) -> f32 { pane.tops[at] }
+pub fn PaneGeo.height(pane: PaneGeo, at: u64) -> f32 { pane.heights[at] }
+pub fn PaneGeo.extent(pane: PaneGeo) -> f32 { pane.tops[pane.tops.len() - 1] + pane.trail }
+/// The first line that ends below `y`.
+pub fn PaneGeo.first_below(pane: PaneGeo, y: f32) -> u64 {
+    let (low, high) = (0u64, pane.count())
+    while low < high {
+        let middle = (low + high) / 2
+        if pane.tops[middle] + pane.heights[middle] <= y { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// Lays the lines out anew, `lead` below the upper edge.
+pub fn PaneGeo.stack(mut pane: PaneGeo) {
+    let shift: f32 = 0.0
+    pane.tops = []
+    for i in 0..pane.count() + 1 {
+        pane.tops.push(pane.lead + i.to_f32() * pane.base + shift)
+        if i < pane.count() { shift += pane.heights[i] - pane.base }
+    }
+}
+
+/// How high the lines are. `base`: a row, before all of them become `trim` lower. `own`: of each line, for a list that says it
+/// itself.
+@derive(Copy)
+pub struct Heights { pub base: f32, pub trim: f32, pub own: [f32] }
+priv fn is_marker_line(model: Model, line: Entry) -> bool { if line.kind is .Gap { first, .. } { model.spec.gaps[first].kind.is_marker() } else { false } }
+priv fn line_height(model: Model, line: Entry, base: f32, st: draw.style.TableStyle) -> f32 {
+    match line.kind {
+        .Group(_) => st.group_head_height
+        .Gap { .. } => if is_marker_line(model, line) { st.marker_row_height } else { st.gap_row_height }
+        .Row(row) => if line.level > 1 && model.rows[row].info.parent is .Some(_) { st.child_row_height } else { base }
+    }
+}
+/// Whether the events that go on end with this line.
+priv fn is_live_end(model: Model, lines: [Entry], end: u64, at: u64) -> bool {
+    if !is_live(model, lines[at]) { return false }
+    for i in at + 1..end { if lines[i].level <= 1 { return !is_live(model, lines[i]) } }
+    false
+}
+priv fn is_live(model: Model, line: Entry) -> bool { if line.row() is .Some(row) { line.level == 1 && model.rows[row].info.is_live } else { false } }
+/// Works out the heights of the lines of a pane and stacks them.
+pub fn PaneGeo.measure(mut pane: PaneGeo, model: Model, ordered: Ordered, heights: Heights, st: draw.style.TableStyle) {
+    let count = if pane.pick is .Some(pick) { pick.len() } else { pane.lines.1 - pane.lines.0 }
+    pane.base = heights.base - heights.trim
+    if model.spec.paged is .Some(paged) && ordered.panes.len() <= 1 {
+        pane.lead = paged.newer.to_f32() * pane.base
+        pane.trail = paged.older.to_f32() * pane.base
+    }
+    pane.heights = []
+    for at in 0..count {
+        let line = pane.line(at)
+        let entry = ordered.lines[line]
+        let own = pane.base
+        if line < heights.own.len() { own = heights.own[line].round() - heights.trim } else if !entry.is_root() { own = line_height(model, entry, heights.base, st).round() - heights.trim }
+        // Rust keeps a row whose height is as good as that of the others at theirs.
+        if (own - pane.base).abs() <= std.f32.EPSILON { own = pane.base }
+        if model.is_log() && heights.own.is_empty() && is_live_end(model, ordered.lines, pane.lines.1, line) { own += st.live_end_gap.round() }
+        pane.heights.push(own)
+    }
+    pane.stack()
+}
+/// Puts the panes above each other, each below its title.
+priv fn stack_panes(mut panes: Vec<PaneGeo>, titled: f32) {
+    if titled <= 0.0 { return }
+    let top: f32 = 0.0
+    for i in 0..panes.len() {
+        panes[i].lead = top + titled
+        panes[i].stack()
+        top = panes[i].extent()
+    }
+}
+priv fn extent_of(panes: [PaneGeo]) -> f32 {
+    let extent: f32 = 0.0
+    for pane in panes { extent = extent.max(pane.extent()) }
+    extent
+}
+/// Where rows begin as far as scrolling is concerned: those of the longest pane, or of all with their titles where these lie
+/// above each other. Rows of other pages are as high as any.
+priv fn scroll_tops(panes: [PaneGeo], titled: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if titled > 0.0 {
+        for pane in panes {
+            out.push(pane.lead - titled)
+            for at in 0..pane.count() { out.push(pane.tops[at]) }
+        }
+        return out
+    }
+    let longest: Option<u64> = .None
+    for i in 0..panes.len() { if longest is .None { longest = .Some(i) } else if longest is .Some(held) { if panes[i].extent() >= panes[held].extent() { longest = .Some(i) } } }
+    let .Some(at) = longest else { return out }
+    let pane = panes[at]
+    push_even(mut out, 0.0, pane.lead, pane.base)
+    for i in 0..pane.count() { out.push(pane.tops[i]) }
+    push_even(mut out, pane.tops[pane.count()], pane.extent(), pane.base)
+    out
+}
+priv fn push_even(mut out: Vec<f32>, from: f32, end: f32, step: f32) {
+    let k: u64 = 0
+    while from + k.to_f32() * step.max(1.0) < end { out.push(from + k.to_f32() * step); k += 1 }
+}
