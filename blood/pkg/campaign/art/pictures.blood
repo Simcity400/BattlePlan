@@ -1,0 +1,64 @@
+/// Pictures out of the game's files, as rows of colours: flags, equipment, units, portraits, resources and the signs in texts. The game
+/// draws many of them with a shader of its own, and so are they here.
+namespace campaign.art
+
+/// What loading pictures needs of the outside world.
+pub bundle Loading = { campaign.content.Reading, wgpu.Gpu, shade.Compiling, std.Unsafe }
+
+/// The longest edge at which a picture other than a flag is made.
+pub const ICON_EDGE: u32 = 96
+
+/// Rows of RGBA from the top. `fallback` says that another picture stands in, and why.
+pub struct Image { pub name: str, pub width: u32, pub height: u32, pub rgba: Vec<u8>, pub fallback: Option<str> = .None }
+/// The picture as large as it fits into the room, never larger than it is.
+pub fn Image.within(move image: Image, room: [u32; 2]) -> Image needs { sys.maths.C } { sys.missing() }
+/// Why there is no picture. `retry`: it may be there in a moment.
+@derive(Eq)
+pub struct Unavailable { pub reason: str, pub retry: bool = false }
+
+/// What is wanted: a picture by its name, for a place of this many pixels. `source`: which recording and folders it was asked of
+/// (`Shelf`).
+@derive(Eq)
+pub struct Want { pub handle: str, pub size: [u32; 2], pub source: u64 = 0 }
+/// `took`: processor cycles.
+pub struct Loaded { pub want: Want, pub image: Result<Image, Unavailable>, pub took: u64 }
+
+/// What loads pictures: it keeps what several of them need, such as the shield, the sizes of flags, the signs of resources and the
+/// shaders. One for each campaign, with the task that holds its files.
+pub linear struct Pictures {
+    /// How many were drawn on the card.
+    pub drawn: u64
+}
+/// `card`: another holder of the app's card (`wgpu.Card.again`), or none: then pictures that need a shader are refused by name.
+pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } { sys.missing() }
+pub fn Pictures.close(move pictures: Pictures) needs { wgpu.Gpu } {
+    let Pictures { .. } = move pictures
+    sys.missing()
+}
+/// Loads pictures: the files are read and unpacked side by side, then all are drawn at once and fetched from the card once. The answers
+/// come in the order of the wants. It reads the part `.Sprites`, and says of a picture that must wait for it that it may be tried again.
+///
+///     let loaded = pictures.load(files, own, shelf_orders, stop)      // beside the frames
+pub fn Pictures.load(mut pictures: Pictures, files: campaign.content.Files, own: campaign.content.Content, wants: [Want], stop: content.layers.Stop) -> Vec<Loaded> needs { Loading } { sys.missing() }
+/// Lets go of what is only kept for speed, when nobody has asked for a picture for a while.
+pub fn Pictures.rest(mut pictures: Pictures) needs { wgpu.Gpu } { sys.missing() }
+
+// Where a picture comes from
+
+/// The layer of the game's files that a picture lies in.
+@derive(Eq)
+pub enum Origin { BaseGame, Dlc { id: str, name: str }, Mod { id: str, name: str }, VisualMod { id: str, name: str }, Builtin(str) }
+/// As a person reads it: `mod NAME`.
+pub fn Origin.text(origin: Origin) -> str { sys.missing() }
+/// Whether a picture of equipment can be shown, and from where. The game's windows say so beside it.
+@derive(Eq)
+pub enum Found {
+    /// `label`: says that it comes from the installed game and not from the recording.
+    Ready { picture: facts.kit.Picture, origin: Origin, file: str, label: str }
+    Missing { reason: str, origin: Option<Origin>, file: Option<str> }
+    /// `construct`: what this app doesn't read, in one word.
+    Refused { reason: str, construct: str, origin: Option<Origin>, file: Option<str> }
+    Failed { reason: str, retry: bool }
+}
+/// Reads and unpacks the file, so ask beside the frames.
+pub fn find(files: campaign.content.Files, own: campaign.content.Content, picture: facts.kit.Picture) -> Found needs { campaign.content.Reading } { sys.missing() }

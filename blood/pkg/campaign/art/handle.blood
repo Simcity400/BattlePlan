@@ -1,0 +1,47 @@
+/// The names of pictures, taken apart. Datasets write them (`facts.kit.Art`), and whoever draws passes them on without looking inside.
+namespace campaign.art
+
+/// The game's own picture for one that is missing.
+pub const FALLBACK: str = "GFX_default_fallback_texture"
+
+/// What a name asks for.
+@derive(Eq)
+pub enum Handle {
+    /// The first of these flags that there is.
+    Flag(Vec<str>)
+    /// The flag of the inner name in the shield of the game's top bar. It is as large as the place, and never a stand-in.
+    Shield(str)
+    Equipment(facts.kit.Picture)
+    /// Nobody could tell which picture the equipment has; the reason.
+    EquipmentUnresolved(str)
+    Unit(str)
+    Sprite { name: str, frame: u32 }
+    /// `kind`: 0 for a sprite, 1 for a file.
+    Portrait { kind: u32, identity: str }
+    Resource { token: str, ordinal: u32 }
+    /// A sign that stands in the game's texts, such as `pol_power`.
+    TextIcon(str)
+    /// The picture of a division template, or that of its most important unit.
+    Template { custom: u16, unit: Option<str> }
+    /// The inner picture with the holes in it filled in the colour of their rim.
+    Badge(str)
+    /// The inner picture, fainter: `permille` of 1000.
+    Alpha { permille: u32, inner: str }
+}
+/// Fails with a name that no part of the app writes.
+///
+///     Handle.read("sprite/1/0/GFX_goal_unknown")?        // .Sprite { name: "GFX_goal_unknown", frame: 0 }
+pub fn Handle.read(handle: str) -> Handle fails { content.Refused } { sys.missing() }
+/// The name of a flag's shield, for the page's header.
+///
+///     shield_of(country.flag.handle)                     // "shield/1/flag-chain/1/GER_fascism;GER"
+pub fn shield_of(flag: str) -> str { sys.missing() }
+
+/// The sprite that stands in where the picture is missing, if the name brings one, and the name without it.
+pub fn stand_in(handle: str) -> (Option<str>, str) { sys.missing() }
+/// Why there is no picture, when the name says so itself.
+pub fn missing_reason(handle: str) -> Option<str> { sys.missing() }
+/// The sprites to try in place of a picture that can't be had, in their order. A flag has none.
+pub fn placeholders(handle: str) -> Vec<str> { sys.missing() }
+/// The name of a picture that the user has put on a page himself. The app keeps and reads those, not this package.
+pub fn stored_name(handle: str) -> Option<str> { sys.missing() }

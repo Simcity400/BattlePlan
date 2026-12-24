@@ -1,0 +1,28 @@
+/// Which picture and which model the game gives a design of equipment, for its own windows (M18, M19). Datasets ask
+/// `facts.kit.Content.design_picture` instead. All of it rests on the part `.Pictures`.
+namespace campaign.art
+
+/// The columns that `DesignHour.read` wants in its frame besides `record.derive.names.MODEL_READS`.
+pub const DESIGN_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .CountryAppearance, columns: "original_tag_reference original_tag graphical_culture_2d" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "original_tag_reference original_tag dynamic_tag_boundary" }
+]
+
+/// The countries of one hour as the choice of a picture sees them: tag, faction, capital, culture and the tags they had before.
+pub struct DesignHour {
+    pub hour: i32
+}
+pub fn DesignHour.read(frame: record.derive.Frame, own: campaign.content.Content) -> DesignHour fails { content.Refused } { sys.missing() }
+/// What the game looks at for this design. `equipment`: its key in the game's files.
+pub fn DesignHour.query(at: DesignHour, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> facts.kit.DesignPicture { sys.missing() }
+/// The picture of a design, or none if the game shows none.
+///
+///     let at = DesignHour.read(frame, own)?               // once an hour
+///     for row in rows { at.picture(own, row, keys[row.equipment])? }
+pub fn DesignHour.picture(at: DesignHour, own: campaign.content.Content, variant: record.tables.domains.economy.VariantDefinitionRow, equipment: str) -> Option<facts.kit.Picture> fails { content.Refused } { sys.missing() }
+/// The models that a country may choose for a kind of equipment, those that `exists` knows.
+pub fn DesignHour.models(at: DesignHour, own: campaign.content.Content, creator: u32, equipment: str, exists: (str) -> bool) -> Vec<str> fails { content.Refused } { sys.missing() }
+/// The pictures that it may choose, each once.
+pub fn DesignHour.pictures(at: DesignHour, own: campaign.content.Content, creator: u32, equipment: str) -> Vec<facts.kit.Picture> fails { content.Refused } { sys.missing() }
+/// What a person should hear about designs whose picture is not certain.
+pub fn design_warnings(own: campaign.content.Content) -> Vec<str> { sys.missing() }

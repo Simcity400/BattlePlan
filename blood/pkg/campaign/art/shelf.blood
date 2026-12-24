@@ -1,0 +1,65 @@
+/// The pictures that lie on the card for the widgets: which are there, which are wanted, and what stands in for those that can't be had.
+/// It belongs to the task that draws.
+///
+///     provide { campaign.art.Shelved(shelf) } { widgets lay themselves out and ask `draw.icons.Atlas` }
+///     let orders = shelf.orders()                                  // after the sheets are made; most frames have none
+///     if !orders.is_empty() { sends `orders` to the task with the files, which answers with `pictures.load(..)` }
+///     shelf.put(mut store, card, mut ring, mut frame, move loaded)?      // when an answer has come, before the next sheets
+namespace campaign.art
+
+pub const NO_GAME_FOLDER: str = "Game folder not found."
+pub const NO_USER_FOLDER: str = "Paradox user folder not found."
+
+/// Whose pictures are shown.
+@derive(Eq)
+pub struct Source { pub recording: str, pub game: Option<str>, pub user: Option<str> }
+
+pub linear struct Shelf {
+    /// Which `Source` this is, counted. A `Want` carries it, so that an answer for another one is thrown away.
+    pub source: u64
+    /// What `campaign.agent` tells of the pictures: loaded, standing in, not loaded, let go, and the cycles it took.
+    pub counts: Counts
+}
+@derive(Copy, Eq)
+pub struct Counts { pub loaded: u64 = 0, pub placeholders: u64 = 0, pub unloaded: u64 = 0, pub released: u64 = 0, pub cycles: u64 = 0 }
+
+pub fn Shelf.new() -> Shelf { sys.missing() }
+/// The card's own things are the store's to close.
+pub fn Shelf.close(move shelf: Shelf) {
+    let Shelf { .. } = move shelf
+    sys.missing()
+}
+
+/// Shows the pictures of another recording or other folders, or of none. The old ones stay until no sheet shows them. The same source
+/// again changes nothing, unless `anew`: then what failed is tried once more. True: pictures can be loaded.
+pub fn Shelf.show(mut shelf: Shelf, source: Option<Source>, anew: bool) -> bool { sys.missing() }
+/// The files could not be opened: everything but the user's own pictures is refused with this reason.
+pub fn Shelf.refuse(mut shelf: Shelf, why: str) { sys.missing() }
+/// The window has another scale: pictures are asked for in their new size, and until then the old ones are shown.
+pub fn Shelf.rescale(mut shelf: Shelf, scale: f32) { sys.missing() }
+
+/// What was asked for since the last call and is neither there nor on its way, each once. Call it once in a frame: it also tells which
+/// pictures are still in use.
+pub fn Shelf.orders(mut shelf: Shelf) -> Vec<Want> { sys.missing() }
+/// Brings loaded pictures to the card. Where it has no room, those go that no sheet shows. One that may be tried again is ordered again,
+/// three times at most.
+pub fn Shelf.put(mut shelf: Shelf, mut store: draw.card.Store, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, move loaded: Vec<Loaded>) needs { wgpu.Gpu, std.Unsafe, sys.maths.C64 } fails { wgpu.CardFault } { sys.missing() }
+/// A number for a picture that somebody else brings to the card, such as the map of a battle.
+pub fn Shelf.reserve(mut shelf: Shelf) -> draw.marks.ArtId { sys.missing() }
+/// The card was lost, and its store with it: everything is asked for again.
+pub fn Shelf.start_over(mut shelf: Shelf) { sys.missing() }
+
+/// What a person should hear about missing pictures, once for each source.
+pub fn Shelf.trouble(shelf: Shelf) -> Option<str> { sys.missing() }
+/// How often pictures were missing, and how often another stood in, by the reason.
+pub fn Shelf.reasons(shelf: Shelf) -> (std.BTreeMap<str, u64>, std.BTreeMap<str, u64>) { sys.missing() }
+
+/// What stands on the shelf. Asking for a picture that is not there orders it, and answers with the same one in another size if there is
+/// one, or with one that stands in.
+pub layer Shelved(shelf: view Shelf): draw.icons.Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { sys.missing() }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { sys.missing() }
+    fn look(sprite: draw.marks.ArtId) -> Option<draw.icons.ArtLook> { sys.missing() }
+    fn revision() -> u64 { sys.missing() }
+    fn invalidation_revision() -> u64 { sys.missing() }
+}
