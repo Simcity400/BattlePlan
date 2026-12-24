@@ -1,0 +1,50 @@
+Unit M5: pkg/map/ground, and of pkg/map/base the files words, writes, constants, tied and moves
+commit     c43bf383c7 on blood/M5, with blood/M1 at 1e3cbd2782. Behind it: this file, the costs in M5.toml, a merge of the joined branch
+reference  crates/ at 89239618fc, asked by blood/apps/parity/M5/reference (reference.py lays it in, opens what is private and builds it)
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts it and passes the same tests
+           The judged programs were built with FRESH=1 and --lto thin, which is what build --final does (this branch has no P1 yet)
+reader     none yet
+
+COMPARED, on Windows, Vulkan, the card that both programs choose by themselves (M5.toml says what each kind asks)
+The whole, once, at b667ca1484:
+    land       vanilla, modded, uk, high, spoilt                              20 pieces, 0 differ
+    trees      vanilla, modded, high, spoilt                                  36 pieces, 0 differ (with land 27,845,184 bytes)
+    weather    vanilla, modded, high, spoilt                               9,186 pieces, 240,570,359 bytes, 0 differ
+    snow       20 hours of long8 (campaign) and of uk8 (modded, uk)          369 pieces, 432,558,319 bytes, 0 differ
+    pictures   vanilla, modded; 325 passes each, 236 drew something          278 pieces, 230,697,482 bytes, 0 differ
+    ahead      vanilla, high, spoilt, modded                                   0 shaders later
+Again after M1's newest state came in (4a0e20437f): ahead, land, trees, weather of vanilla, snow of long8, and of pictures eight of
+    high (48 passes, 36 drew) and six of spoilt (37 passes, 29 drew): 0 differ
+Again at c43bf383c7, which changed the snow: snow of long8 and all pictures of vanilla, now with 40 pictures of unknown cells (0 to 29,745
+    of 720,896 cells marked): 302 pieces, 288,370,906 bytes, 0 differ
+Every second picture is prepared once in vain first, and every third step of snow, as after a lost frame.
+
+NOT AS IT SHOULD HAVE BEEN DONE
+The pictures of high and spoilt at 4a0e20437f were drawn although the look through their made-up shaders had ended with an error: the commands
+were not tied to one another. The look was mended (X4 keeps all shaders in one file now) and made up for at c43bf383c7: all 29 modules of
+spoilt end, and 184 of the 186 of high. The other two are the game's own LuminanceGather with another constant, which X4's list names as
+short and which no pass of this unit draws. Nothing hung. m5-work/gated.py draws nothing now unless the look has passed.
+
+WRONG VALUES
+50 in one build, in 23 files: all 50 found, each in the pieces that wrong.py names; with none of them on nothing differs. A to k at
+6e85805f2c, the others at b667ca1484 and behind it, not once more since M1's newest state and the change to the snow. Two were put right
+first: one trapped instead of differing, one was looked for in the wrong pieces. The pictures of unknown cells have none of their own.
+
+TESTS
+python tools/blood.py test pkg/map/ground pkg/map/base
+    ok picked=66 executed=66 passed=66 failed=0 skipped=0 refused=0
+The same with BLOOD_CPU=generic, BLOOD_RT_SCRUB=1, --guard and the patched compiler. check: ok with both. lint: advice only.
+
+COST: M5.toml, with what Rust keeps from picture to picture and where ours has it. Slower than Rust in no row.
+
+WHAT THE RUST SIDE REPEATS INSTEAD OF CALLING
+The order of the passes and which picture stands at which register, out of scene.rs: M2's comparison of whole pictures covers that.
+Everything else is the app's own function.
+
+CAUGHT PANICS of the Rust code, and what stands in their place
+viewer-scene-base lane.rs 61, 95 (the helper thread that the particles run on; it hands a panic on to the caller): WeatherShown.advance is a
+    plain function without a thread or a card. What comes out of files is checked when it is loaded, and a system that cannot be shown is
+    left out and told. The crates of the terrain, the snow and the weather have none of their own.
+
+NOT COVERED
+Maps with more than 65,535 provinces, a cube at register 7 of a particle shader, other cards and Linux with a card. The rest: notes/later/M5.md
