@@ -1,19 +1,19 @@
-commit     6d620c9d13 for the kinds that read layers; b8b3e957cb for numbers, grammar, textures, pictures, cursors and defines, whose code has not
-           changed since. After 6d620c9d13 came only cases, a test and this record
+commit     37614d610c for what ran on Boat and 0c23c6eea1 for what ran here (between them only tests, inputs and a merge) for changes, places, sizes, helpers, packs,
+           visual, extra, mounts, recorded and hashes; b8b3e957cb for numbers, grammar, textures, pictures, cursors and defines. What each of them reads
+           has not changed since
 reference  19f46a0997, whose content crates equal those of this branch, linked from the checkout blood-reference; the layers' crate
            is compiled anew for the oracle with the feature that writes packs. For the file of content hashes main at 236b92d96d
 compiler   our patched one (PATCHED=1, FRESH=1), BLOOD_CPU=generic, release, built on Boat; the pinned one checks and tests the same tree
-reader     a second agent read the code of 2db3bf5e69 and found six faults, a third that of 18ae355af3 and found three that had to be mended: a DLC
-           that comes, another descriptor of an integrated DLC and another hoi4.exe went unnoticed; what lies behind a link was not named among
-           the folders to watch; and the comparison could not see which folders are watched. This is the state after that; nobody has read it yet.
-           Found while mending, of the same kind: a mount without a pack did not notice a new integrated DLC; a folder that cannot be listed ended
-           every mount again; a mod that cannot be walked to its end was not noticed when somebody put it right; something noted while another
-           change came in could be missed
+reader     a second agent read the code of 2db3bf5e69 and found six faults, a third that of 18ae355af3 and found three, a fourth that of a6cc7467ba and found three with one
+           cause: a path was known by the first look at it alone. So a changed file inside a DLC went unnoticed under a mount of a recording, and a new top
+           folder of the game wherever the folder's path was given as Windows writes it, and no case changed either. Now every way of looking at a path is
+           kept. His smaller findings are mended with it, but for the time that `admit` takes with many Workshop mods. This is the state after that;
+           nobody has read it yet
 
 blood check                                                        ok: check
-blood lint of the unit's folders                                   0 warnings, 48 pieces of advice
-blood test of the unit's folders and pkg/sys/files                 23 of 23 passed on Linux with either compiler, also scrubbed and guarded;
-                                                                   layers and pkg/sys/files 15 of 15 on Windows
+blood lint of the unit's folders                                   0 warnings, 50 pieces of advice
+blood test of the unit's folders and pkg/sys/files                 25 of 25 passed on Linux with either compiler, with the patched one also scrubbed and
+                                                                   guarded; layers and pkg/sys/files 17 of 17 on Windows
 
 compare.py --without-tables --rust BUILD --work WORK --game GAME --mod MOD --blood PROGRAM   (what each kind compares: C1.toml)
     numbers: 0 of 559295 lines differ
@@ -28,20 +28,36 @@ compare.py --without-tables --rust BUILD --work WORK --game GAME --mod MOD --blo
     defines: 0 of 163306 lines differ
     visual: 0 of 40888 lines differ
     extra: 0 of 235832 lines differ
-    changes: 0 of 4734 lines differ, besides 2 on purpose (C1.toml: `linked-listing`, `linked-missing`)
+    changes: 0 of 8449 lines differ, besides 56 on purpose (C1.toml; compare.py holds each of them to its case)
     helpers: 0 of 88398 lines differ
     places: 0 of 564 lines differ
 hashes.py --rust BUILD_OF_MAIN --work WORK --blood PROGRAM --game GAME
     new: 87 lines, found: 277, changed: 22, impossible date: 22, uninstalled: 9, game: 82: 0 differ
     hashes: 0 of 42484 lines and rows differ
-Joined with C2 (d9a84b4834), C3, C4 and C5 as they stood at 17:10, which merge without a conflict and check and build with the patched compiler,
-without --without-tables: recorded: 0 of 55607 lines differ
-@MEMORY@
-Wrong values in the change watching, the keys and the listings, 25, each found by rows of its own or by a test:
+The fourth reader's random campaigns (420 a round: links, kinds of mount, requests, one change or two; 17,737 and 17,851 lines), seeds 5 and 11: 23 and 26 cases
+differ, each looked at: entries of C1.toml, or a step of the round that fails on both sides in other words, but for one. There (seed 5, f116) a visual mod's folder and two
+folders in it are links, and Rust's `admit` misses a changed picture behind them, though its `validate` sees it; ours notices it in both. The smaller case
+`linked-look-deep` does not show it, and why Rust missed it nobody has found out.
+Joined with C2 (d9a84b4834), C3 (00d7a2b9a6), C4 (14fe3b2c92) and C5 (13f2cec1a8), which merge without a conflict, check and build all five programs with the patched
+compiler, without --without-tables: recorded: 0 of 55607 lines differ
+Memory, always with the patched compiler. On Boat against Rust's answers: numbers and defines scrubbed and guarded, textures and pictures scrubbed and
+guarded, grammar scrubbed, helpers guarded: 0 differ. On Boat against the plain run of the same program, without the rows that need Windows' links:
+mounts (the whole game included), visual, extra and recorded scrubbed and guarded, packs scrubbed and guarded, grammar guarded: the same. Here, links
+included: changes scrubbed and guarded, hashes (without the whole game) scrubbed and guarded: 0 differ. Of grammar one text of 21 MB (FR_SCRIPTING_FULL_AUTOMATED.txt) is only scrubbed: the guard
+gives every token two pages, and that is more than the machine has. sizes, cursors and places: with the program of b8b3e957cb.
+numbers, textures, pictures, packs and helpers ran so with the program of 18ae355af3, all others with this one.
+Wrong values in what this repair changed, 20, each found by rows of its own or by a test:
+    changes          the names of a folder stand for its files; a named folder is no folder with names; the homes of missing mods, the place of a missing DLC of the
+                     game, the place that a mod's descriptor names (recorded, installed, shown) or a DLC's (recorded, installed), where links lead, the links
+                     to DLC and to the player's mods under an installation: not noted; every folder on a request's way counts; nothing kept of what was read
+                     of earlier visual mods; their links stay
+    small tests      names that differ hidden behind the files; a missing named place told of by a watcher; a missing folder heard where it is not; all that is known
+                     of a path forgotten with a visual mod; what is kept without the links to it
+Wrong values in the change watching, the keys and the listings of the repair before, 26, each found then:
     changes          no folder of DLC noted; no executable; no descriptor of an integrated DLC; no link found in a walk, at its top, at the DLC, at the
                      player's mods or on the way to a file that is missing; a linked game folder taken for the true one; another folder in its place;
-                     an archive itself; replaced folders in the key; the files of visual mods that are no longer shown; the folders of a mod that
-                     cannot be walked; the paths that no watcher tells of
+                     an archive itself; replaced folders in the key; the files of visual mods that are no longer shown; the links and the read
+                     files of one that is shown again; the folders of a mod that cannot be walked; the paths that no watcher tells of
     recorded, extra  a listing below a folder without its first file; a prefix by its letters' case; a replaced folder that hides what lies deeper
     small tests      files that are doubted; the folder above each watched one, left out of the list or not asked for; the target of a linked file;
                      what is noted while something stirs; a folder that cannot be listed; a mod that cannot be walked and is not watched
