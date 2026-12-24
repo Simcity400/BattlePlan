@@ -1,0 +1,148 @@
+/// How the players are shown: the clock of the campaign, who stopped it, and how many orders they gave.
+namespace views.players
+
+/// In the order of the Rust app's list.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum PlayersView { CampaignClock, ClockChanges, ApmGraph, ApmTable, ApmPlayers }
+pub const PLAYERS_VIEWS: [PlayersView; 5] = [PlayersView.CampaignClock, PlayersView.ClockChanges, PlayersView.ApmGraph, PlayersView.ApmTable, PlayersView.ApmPlayers]
+
+/// By which clock the lines go: that of the wall, or that of the game.
+priv const TIME: str = "time"
+priv const REAL_TIME: str = "real"
+priv const GAME_TIME: str = "game"
+priv const INCLUDE_PAUSED: str = "includePaused"
+priv fn include_paused() -> views.shared.Offer { views.shared.Offer { name: INCLUDE_PAUSED.clone(), label: "Include Paused", kind: .Toggle { default: false } } }
+/// Asked once, when the list of all views is made.
+pub fn PlayersView.sheet(view: PlayersView) -> views.shared.Sheet {
+    match view {
+        .CampaignClock => views.shared.Sheet { kind: "campaign-clock", view: "default", title: "Campaign Clock", label: "Figures", family: .Card, offers: [] }
+        .ClockChanges => views.shared.Sheet { kind: "clock-changes", view: "default", title: "Pauses & Speed", label: "Table", family: .Table, offers: [] }
+        .ApmGraph => {
+            let time = views.shared.Offer { name: TIME.clone(), label: "Time", kind: .Choice { choices: [(REAL_TIME.clone(), "Real Time"), (GAME_TIME.clone(), "Game Time")], default: REAL_TIME.clone() } }
+            views.shared.Sheet {
+                kind: "eapm", view: "graph", title: "eAPM", label: "Graph", family: .Chart
+                offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), time, include_paused(), views.shared.legend_option(), views.shared.hidden_option()]
+            }
+        }
+        .ApmTable => views.shared.Sheet { kind: "eapm", view: "table", title: "eAPM", label: "Table", family: .Table, offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), include_paused()] }
+        .ApmPlayers => views.shared.Sheet { kind: "eapm", view: "players", title: "eAPM", label: "Players", family: .Table, offers: [views.shared.top_option(), include_paused()] }
+    }
+}
+/// Whether orders and time during pauses count.
+priv fn paused_in(options: views.shared.Options) -> facts.players.Paused { if options.toggle(INCLUDE_PAUSED) { .Counted } else { .LeftOut } }
+/// Puts the view's questions among those of the page.
+pub fn PlayersView.ask(view: PlayersView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) {
+    let paused = paused_in(options)
+    let _ = match view {
+        .CampaignClock => asks.rows(.CampaignClock)
+        .ClockChanges => asks.rows(.ClockChanges)
+        .ApmGraph => asks.lines(.PlayersApm { paused, axis: if options.choice(TIME) == GAME_TIME { .Game } else { .Real } }, views.shared.chart_reach(options, on.room))
+        .ApmTable => asks.rows(.PlayersApm { paused, axis: .Real })
+        .ApmPlayers => asks.rows(.PlayerApm { paused })
+    }
+}
+/// The picture out of the answers. Only called when an answer, a name or an option is another one than the last time.
+pub fn PlayersView.make(view: PlayersView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let has_paused = options.toggle(INCLUDE_PAUSED)
+    let measure: str = if has_paused { "APM" } else { "eAPM" }
+    match view {
+        .CampaignClock => .Card(Box.new(clock_card(on, work)?))
+        .ClockChanges => .Table(Box.new(changes_table(on, mut work)?))
+        .ApmGraph => {
+            let basis: str = if options.choice(TIME) == GAME_TIME { "Each Game Hour's Own Rate" } else { "Rate Over The Last Minute Of Play" }
+            let look = views.shared.ChartLook { measure: measure.clone(), format: .Integer, scale: .Decimal(3), absent: facts.players.APM_ABSENT.clone(), unit: .Some("$measure \u{b7} $basis") }
+            .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Countries }, 0, [], mut work)?))
+        }
+        .ApmTable => {
+            let look = views.shared.TableLook {
+                who: "Country", columns: rate_columns(measure, has_paused), sort: .Some(("eapm", .Descending)), absent: "No player of this country was seen since this history's first hour.", empty: "No Player Commands"
+                basis: .Some("Since This History Began")
+            }
+            .Table(Box.new(views.shared.table_of(on, options, look, 0, mut work)?))
+        }
+        .ApmPlayers => {
+            let columns: Vec<views.shared.TableColumn> = [views.shared.TableColumn { shown: .Words("player"), is_identity: true }]
+            for column in rate_columns(measure, has_paused) { columns.push(column) }
+            let look = views.shared.TableLook {
+                who: "Country", columns, sort: .Some(("eapm", .Descending)), absent: "This player was not seen since this history's first hour.", empty: "No Player Commands", noun: .Some(("Player", "Players"))
+                basis: .Some("Since This History Began")
+            }
+            .Table(Box.new(views.shared.table_of(on, options, look, 0, mut work)?))
+        }
+    }
+}
+/// The rate, the orders, those during pauses and the time. With pauses the rate and the time are called otherwise.
+priv fn rate_columns(measure: str, has_paused: bool) -> Vec<views.shared.TableColumn> {
+    [
+        views.shared.TableColumn { shown: .Figure("eapm"), label: .Some(measure.clone()), format: .Some(.Decimal1) }, views.shared.TableColumn { shown: .Figure("orders") }
+        views.shared.TableColumn { shown: .Measured { key: "paused", unit: .None, short: .Some("Paused") } }
+        views.shared.TableColumn { shown: .Figure("played"), label: if has_paused { .Some("Present") } else { .None }, format: .Some(.ClockSeconds) }
+    ]
+}
+
+priv const NO_CLOCK_FIGURE: str = "No campaign clock figure was recorded in this history."
+/// How long the campaign was played and paused. In a frame: four figures.
+priv fn clock_card(on: views.shared.Ground, work: views.shared.Work) -> widget.card.Card fails { views.shared.Fault } {
+    let answer = work.answer(0)?
+    let spec = widget.card.Spec { meter: widget.meter.Spec { label: "Recorded", format: .ClockSeconds } }
+    let heroes: Vec<widget.card.Hero> = []
+    if answer.keys.is_empty() { spec.empty = .Some(value.body.Empty { label: "No Player Clock Entries" }) } else {
+        let row = answer.keys.len() - 1
+        let figures: [(str, str, u64, widget.card.HeroLook); 4] = [
+            ("recorded", "Recorded", facts.players.CLOCK_RECORDED, .Figure), ("playing", "Playing", facts.players.CLOCK_PLAYING, .Reading(.Play)), ("paused", "Paused", facts.players.CLOCK_PAUSED, .Reading(.Pause))
+            ("pauses", "Pauses", facts.players.CLOCK_PAUSES, .Reading(.History))
+        ]
+        for (key, label, figure, look) in figures {
+            heroes.push(widget.card.Hero { key, label, format: if figure == facts.players.CLOCK_PAUSES { .Integer } else { .ClockSeconds }, figure: views.shared.figure_at(answer, figure, row, NO_CLOCK_FIGURE), look })
+        }
+    }
+    widget.card.Card.of(on.hour(), move spec, (.None, .None, heroes), []) catch { refused => fail views.shared.not_built(refused.why) }
+}
+
+priv const NOT_STORED: str = "Not recorded"
+/// What is said where a change lacks something: a word or two, not a sentence.
+priv fn not_stored() -> value.Reason { (try value.Reason.label(NOT_STORED)).ok() ?? value.Reason.of(NOT_STORED) }
+/// Every pause and every change of speed, with who made it. In a frame: nothing between two changes; else a row for each change so far, which
+/// is as many as somebody presses keys in a campaign.
+priv fn changes_table(on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let rows: Vec<u32> = [row.to_u32() for row in 0..work.answer(0)?.keys.len()]
+    let names = views.shared.Work.names(on, mut work, 0, rows)?
+    let keys = views.shared.Work.keys(on, mut work, 0, rows)?
+    let answer = work.answer(0)?
+    let table = widget.table.Builder.new(on.hour())
+    let date = table.dates("date", "Date")
+    let time = table.figures("time", "Real Time", .ClockSeconds)
+    let change = table.words("change", "Change")
+    let player = table.words("player", "Player")
+    let nation = table.names("slot", "Country")
+    table.spec.title = .Some("Pause and speed changes")
+    let lacks: Option<str> = if answer.population.refused is .Some(why) { .Some(why.text().to_owned()) } else { .None }
+    if lacks is .Some(why) { table.warn(why) }
+    // Many changes are one player's, who is asked for once in each hour.
+    let known: Map<(u32, i32), widget.table.Who> = Map.new()
+    for row in 0..rows.len() {
+        let hour = answer.figures[facts.players.CHANGE_DATE].units[row].to_i32()
+        let line = widget.table.Line.new(keys[row])
+        line.at_hour(date, hour)
+        line.amount(time, if answer.is_nothing(facts.players.CHANGE_TIME, row) { value.not_recorded(not_stored()) } else { answer.figure(facts.players.CHANGE_TIME, row) })
+        line.put(change, widget.table.Words { text: changed_text(names, 0, row) })
+        line.put(player, widget.table.Words { text: changed_text(names, 1, row) })
+        let held = answer.figure(facts.players.CHANGE_SLOT, row)
+        if held is .Absent { gap, reason } { line.put(nation, widget.table.Who { name: .Absent { gap, reason: reason.clone() } }) } else {
+            let slot = answer.figures[facts.players.CHANGE_SLOT].units[row].to_u32()
+            if !known.contains((slot, hour)) {
+                let who = views.shared.who_then(on.tenures, slot, hour)
+                known.insert((slot, hour), widget.table.Who { name: who.name.clone(), art: who.art.clone() })
+            }
+            line.put(nation, known.get_cloned((slot, hour)) ?? widget.table.Who { name: value.not_recorded(not_stored()) })
+        }
+        table.push(move line)
+    }
+    table.spec.noun = .Some(("Change", "Changes"))
+    if rows.is_empty() {
+        let has_no_speeds = if lacks is .Some(why) { why.starts_with(facts.players.SPEED_NOT_KEPT) } else { false }
+        table.spec.empty = .Some(widget.table.NoRows { message: if has_no_speeds { "No Pauses" } else { "No Pauses Or Speed Changes" } })
+    }
+    views.shared.built(move table)?
+}
+priv fn changed_text(names: facts.kit.Names, column: u64, place: u64) -> value.Value<value.Text> { if names.texts[column][place] is .Some(own) { own.clone() } else { value.not_recorded(not_stored()) } }
