@@ -22,7 +22,6 @@ use widget_models::upgrades::{Branch, Held, Lead, Tree, Upgrade, UpgradesModel, 
 const BEGIN: i32 = 60_800_000;
 const SOFT: Fades = Fades { enter: 0.1, exit: 0.12 };
 
-/// A figure of its own for each place, that changes every `period` hours, not all in the same one.
 fn turned(at: usize, hour: i32, period: i32) -> i64 {
     let own = (at as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40;
     1 + (own % 9000) as i64 + i64::from((hour - BEGIN + 50_000 + (own % 100_000) as i32) / period)
@@ -139,7 +138,6 @@ impl<F: Made> Measured<'_, F> {
         self.given.maybe(next.as_ref(), |g, m| F::put(m, g));
         let _ = self.panel.set_model(Valid::new(now).unwrap(), next.map(|m| Valid::new(m).unwrap()));
     }
-    /// What the app does between two pictures: an input if there is one, a build where something changed, a step, and the hover card.
     fn frame(&mut self, what: Do, fraction: f32, playing: bool) {
         let clock = Clock { dt: 0.016, fraction, interval: 0.5, playing, reduced: false, reset: false };
         let g = &mut self.given;
@@ -167,7 +165,6 @@ impl<F: Made> Measured<'_, F> {
         drop(old);
         writeln!(self.out, "{} {took}", self.phase).unwrap();
     }
-    /// Until nothing glides or fades any more.
     fn still(&mut self) {
         for _ in 0..60 { self.frame(Do::Nothing, 0.0, false); }
     }
@@ -231,7 +228,6 @@ fn scene<F: Made>(dir: &str, name: &str, (width, height): (f32, f32), model: imp
     std::fs::write(format!("{dir}/cost-{name}.given"), &m.given.text).unwrap();
     std::fs::write(format!("{dir}/cost-{name}.rust-ns"), &m.out).unwrap();
 }
-/// Measures the frames of widgets with that many rows, nodes, items or upgrades, such as `bars-30` or `flow-8`.
 pub fn cost(dir: &str, wanted: &[String]) {
     for name in wanted {
         let (family, count) = name.split_once('-').expect("a family and a size");

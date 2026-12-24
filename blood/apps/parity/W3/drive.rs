@@ -262,7 +262,6 @@ where
     given.word("end");
 }
 
-/// Makes this many widgets. One that the Rust app cannot draw without a panic is left out and named on the screen.
 pub fn survivors(count: usize, d: &mut Draws, given: &mut Given, out: &mut String, mut one: impl FnMut(&mut Draws, &mut Given, &mut String)) {
     let (mut number, mut lost) = (0, 0);
     while number < count {

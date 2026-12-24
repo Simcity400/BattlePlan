@@ -55,7 +55,7 @@ pub fn add_reasons(mut reasons: Vec<Failure>, move more: Vec<Failure>) { for fai
 pub struct Notes {
     priv captures: Vec<Capture>
     /// While this is above 0 nothing is noted.
-    priv deferred: u64
+    deferred: u64
 }
 pub fn Notes.new() -> Notes { Notes { captures: [], deferred: 0 } }
 

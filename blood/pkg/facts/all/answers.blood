@@ -101,9 +101,22 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         .Holders { .. } => return not_ready(ask)
         .StatPanels => facts.shared.stat_panels(ask.at)
     }
-    answer.held = answer.held.and(tables.held(fields))
-    if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
-    answer
+    let shown = as_untold(ask.dataset.untold(), move answer)
+    shown.held = shown.held.and(tables.held(fields))
+    if !ask.which.is_all() { shown.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
+    shown
+}
+/// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
+/// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason
+/// (`every dataset shows an hour that cannot be told as the app does`).
+fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit.Answer {
+    if untold != .Some(Untold.Reason) || answer.missing is .None || answer.keys.is_empty() { return answer }
+    let decimals: Vec<u8> = [column.decimals for column in answer.figures]
+    let bare = facts.kit.Answer.new(answer.at, decimals)
+    bare.missing = answer.missing.clone()
+    bare.population = answer.population.clone()
+    bare.held = answer.held
+    bare
 }
 /// What the lines of a dataset hold at one hour, a row for each line. Which country holds a slot is another dataset's to say.
 priv fn column_rows(tables: facts.kit.Tables, ask: Ask) -> facts.kit.Answer {

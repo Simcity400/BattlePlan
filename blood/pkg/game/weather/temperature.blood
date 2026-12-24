@@ -1,0 +1,33 @@
+/// What the game's files say of the provinces' temperatures: the input of the simulation that works them out. The files are read
+/// into it, and a recording keeps it.
+namespace game.weather.temperature
+
+@derive(Copy, Eq)
+pub struct TerrainModifier { pub terrain: i32, pub value: i64 }
+@derive(Eq, Default)
+pub struct Settings {
+    pub variation: i64
+    pub max_change: i64
+    pub smoothing: i64
+    pub change_smoothing: i64
+    pub provinces_per_update: i32
+    pub terrain: Vec<TerrainModifier>
+}
+/// A place of the game's list of provinces. Only active ones have weather.
+@derive(Eq)
+pub struct Province {
+    pub active: bool
+    pub neighbours: Vec<u32>
+    pub area: Option<u32>
+    /// Its place among the terrains, counted from 1; none for the null terrain. Or why nobody knows it.
+    pub terrain: Result<Option<i32>, str>
+}
+/// A part that could not be read says why, and refuses only the provinces that need it.
+@derive(Eq)
+pub struct Content {
+    /// By number; the first is none.
+    pub provinces: Vec<Province>
+    /// The weather of each strategic region through the year.
+    pub periods: std.BTreeMap<u32, Result<Vec<game.time.weather_period.Period>, str>>
+    pub settings: Settings
+}

@@ -140,7 +140,6 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
 pub fn meters(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_meters(d, given, out, false);
 }
-/// The same, but from hour to hour only a few rows change.
 pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
     some_meters(d, given, out, true);
 }
