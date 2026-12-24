@@ -8,17 +8,30 @@ test "paths are compared by their parts" {
     // As texts it would be the other way round.
     assert before("a/b", "a-b")
     assert before("a", "a/b") && before("..", "a") && before("/z", "a")
+    assert !same("a/Campaign 5.battleplan", "a/Campaign 15.battleplan") && !same("a/b", "a/c") && !same("a/b", "b/b") && !same("a", "ba") && !same("", "a")
+    assert same("a/b/.", "a/b") && !same("a/b.", "a/b") && same(".", "./.") && !same("a/..", "a/b")
 }
 test "Windows has drives, servers and two kinds of slash" {
     if !(std.os.target() is .Windows) { return }
     assert same("c:/a\\b", "C:\\a/b") && !same("C:a", "C:\\a") && !same("C:\\A", "C:\\a")
     assert same("\\\\s\\x\\a", "//s/x/a") && !same("\\\\?\\C:\\a", "C:\\a")
+    assert same("c:", "C:") && same("c:b", "C:b") && !same("c:b", "C:c") && !same("\\\\s\\x", "\\\\s\\y") && same("\\\\s\\x", "\\\\s\\x\\")
+    // Behind `\\?\` only `\` separates, a `.` says something, and the root has to be written.
+    assert !same("\\\\?\\C:\\a/b", "\\\\?\\C:\\a\\b") && !same("\\\\?\\C:\\a\\.", "\\\\?\\C:\\a") && !same("\\\\?\\C:", "\\\\?\\C:\\")
+    assert same("\\\\?\\c:/a", "\\\\?\\C:\\a") && same("\\\\?\\UNC/s\\x\\a", "\\\\?\\UNC\\s\\x\\a")
     assert before("\\\\?\\C:\\a", "\\\\s\\x\\a") && before("\\\\s\\x\\a", "C:\\a") && before("C:\\a", "a")
+}
+priv fn said(name: Option<view str>) -> str { if name is .Some(own) { own.to_owned() } else { "-" } }
+priv fn names(text: str) -> str {
+    let path = Path.of(text)
+    let (file, folder) = path.names()
+    "${said(file)} in ${said(folder)}"
 }
 test "names, stems and endings" {
     let path = Path.of("a/film.tar.mp4/")
-    assert path.name() == .Some("film.tar.mp4") && path.stem() == .Some("film.tar") && path.ending() == .Some("mp4")
-    assert Path.of(".hidden").ending() == .None && Path.of("a/..").name() == .None && Path.of("x.").ending() == .Some("")
+    assert said(path.name()) == "film.tar.mp4" && said(path.stem()) == "film.tar" && said(path.ending()) == "mp4"
+    assert said(Path.of(".hidden").ending()) == "-" && said(Path.of("a/..").name()) == "-" && said(Path.of("x.").ending()) == ""
+    assert names("/r/a b/x.y/.") == "x.y in a b" && names("a") == "a in -" && names("../a") == "a in -" && names("a/..") == "- in a" && names("/") == "- in -"
     assert Path.of("a/film").with_ending("mp4").text == "a/film.mp4" && Path.of("a/film/").with_ending("mp4").text == "a/film.mp4"
     assert Path.of("C:/a.b/settings.json").with_ending("lock").text == "C:/a.b/settings.lock" && Path.of("x").with_ending("lock").text == "x.lock"
 }

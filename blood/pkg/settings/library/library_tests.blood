@@ -8,13 +8,25 @@ test "a folder that changes while it is read is read once more" {
     let bad = Entry { unread: .Some("cut"), ..entry.clone() }
     let again = library.step(.Listed(ListedFolder { token: first.token, entries: [entry, bad] }))?
     assert again.is_some() && library.kind() == "reading" && library.entries().len() == 1 && library.unread().len() == 1
+    // Nothing of another folder is left.
+    let _ = library.set_folder(settings.paths.Path.of("C:/other"))?
+    assert library.entries().is_empty() && library.unread().is_empty() && !library.has_been_read()
 }
 test "a search that finds one thing names it" {
-    let entry = Entry { id: settings.campaigns.RecordingId { text: "a" }, path: settings.paths.Path.of("C:/Berlin/x.battleplan"), name: "Campaign", unread: .None }
+    let path = settings.paths.Path.of("C:/Berlin/x.battleplan")
     let open = [OpenEntry { role: settings.campaigns.Role { number: 0 }, name: "Other", path: .None }]
-    let found = find(" berlin ", open, [entry.clone()], true)
+    let listed = [Candidate.of("Campaign", path)]
+    let found = find(" berlin ", open, listed, true)
     assert found.library == [0] && found.open.is_empty() && found.sole is .Some(sole) && sole.spoken() == "Press Enter to open Campaign."
-    assert find("berlin", open, [entry], false).sole.is_none()
+    assert find("berlin", open, listed, false).sole.is_none() && find("X.BATTLE", open, listed, true).library == [0] && find("C:", open, listed, true).library.is_empty()
+}
+test "a recording that is open isn't listed again" {
+    let (one, other) = (settings.paths.Path.of("C:/r/a.battleplan"), settings.paths.Path.of("c:\\r\\b.battleplan"))
+    let written_otherwise = settings.paths.Path.of("C:/r//b.battleplan")
+    let open = [OpenEntry { role: settings.campaigns.Role { number: 2 }, name: "B", path: .Some(if std.os.target() is .Windows { other } else { written_otherwise }) }]
+    let listed = [Candidate.of("A", one), Candidate.of("B", written_otherwise)]
+    let found = find("", open, listed, true)
+    assert found.open == [settings.campaigns.Role { number: 2 }] && found.library == [0] && found.sole.is_none()
 }
 test "flags that the app changed itself aren't read over" {
     let edits = Edits.new()

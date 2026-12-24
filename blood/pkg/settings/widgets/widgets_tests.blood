@@ -33,5 +33,7 @@ test "table choices write only what was chosen" {
     table.columns.insert("a", ColumnChoice { width: .Some(39) })
     assert !table.is_empty() && !table.widths_fit() && game.json.to_text(table) == "{\"columns\":{\"a\":{\"width\":39}}}"
     table.bars = .Some(.Every)
-    assert table_overrides(.Bars, table) && !table_overrides(.Bars, without_table(.Bars, table)) && !table_overrides(.Art, table)
+    assert table_overrides(.Bars, table) && !table_overrides(.Art, table)
+    drop_from_table(.Bars, mut table)
+    assert !table_overrides(.Bars, table)
 }
