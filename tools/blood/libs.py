@@ -11,6 +11,7 @@ import hashlib
 import io
 import os
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -96,6 +97,27 @@ def install(manifest, folders):
     return f"laid into blood/{pin['into']}"
 
 
+def stand_in():
+    """The graphics library for Linux when this is Windows: every function ends the program. Tests that draw nothing link with
+    it on Boat; it never leaves this computer in a program of ours."""
+    out = TREE / "pkg" / "wgpu" / "lib" / "libwgpu_native.a"
+    calls = "".join(path.read_text(encoding="utf-8") for path in sorted((TREE / "pkg" / "wgpu").glob("*.blood")))
+    names = sorted(set(re.findall(r'"(wgpu[A-Z]\w+)"', calls)))
+    text = "".join(f"void {name}(void) {{ __builtin_trap(); }}\n" for name in names)
+    mark = out.with_suffix(".names")
+    if out.is_file() and mark.is_file() and mark.read_text() == text:
+        return "is there"
+    llvm = Path(os.environ.get("ProgramFiles", "")) / "LLVM" / "bin"
+    with tempfile.TemporaryDirectory() as held:
+        source, made = Path(held, "stand_in.c"), Path(held, "stand_in.o")
+        source.write_text(text)
+        subprocess.run([shutil.which("clang") or str(llvm / "clang.exe"), "--target=x86_64-unknown-linux-gnu", "-fPIC", "-c", str(source), "-o", str(made)], check=True)
+        out.unlink(missing_ok=True)
+        subprocess.run([shutil.which("llvm-ar") or str(llvm / "llvm-ar.exe"), "rcs", str(out), str(made)], check=True)
+    mark.write_text(text)
+    return f"{len(names)} functions that end the program"
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python tools/blood/libs.py")
     parser.add_argument("--from", dest="folders", type=Path, action="append", default=[], help="a folder that may hold the archives")
@@ -103,6 +125,8 @@ def main():
     try:
         for manifest in sorted((TREE / "libs").glob("*.toml")):
             print(f"{manifest.stem}: {install(manifest, folders)}")
+        if os.name == "nt":
+            print(f"wgpu-native for Linux: {stand_in()}")
     except (Refused, RuntimeError, subprocess.CalledProcessError, OSError, tarfile.TarError, zipfile.BadZipFile, KeyError) as refusal:
         print(f"libs.py: {refusal}", file=sys.stderr)
         return 1

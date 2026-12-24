@@ -1,0 +1,57 @@
+Unit R3: pkg/record/file (reading, with Z3's part) and pkg/record/hour
+commit     384f97258c on blood/R3. asked.py ran on c55e0f849b, compare R3 on d21560c4f1, prove.py on 27fb75926b: since the last of
+           these only tests and `walk` have changed. Behind them come merges that touch nothing of this unit, and this file
+reference  19f46a0997, answers of the exporter c485a2bd52; lines.rs, following.rs and saving.rs were built from the same commit
+compiler   the pin of blood/toolchain/pin.toml, programs built on Boat with FRESH=1. The patched one accepts the whole tree and
+           passes the same tests
+readers    two, on 2026-12-24. Both found the code right and holes in the checks: `held` of some rows, the logs of `following` and
+           the campaign in format 1 (14:30); cells of a log that are changed again, hours at the end of an epoch, read marks of
+           truncated tables, steps over truncated hours (18:30). All are closed; nobody has read the last repairs yet
+
+COMPARED
+python blood/parity/R3/asked.py EXPECTED INPUTS HOURS --r3 EXE        on Boat, long8 here, because Boat's line broke
+    PASS  following: how every table stands, when it was read, and the logs: 47211 lines (176 of logs), 45 left to the typed rows
+    PASS  spain1: the histories, and which run answers for each hour: 5172 lines
+    PASS  spain1: how every table stands, when it was read, and the logs: 22040 lines (760 of logs), 0 left to the typed rows, 120
+          about when tables were read that only the copy has
+    PASS  spain1: every table at its hours, against the copy: 160500 lines
+    PASS  spain1: 124 logs with 1764905 later changes, 1498043 of them of a cell that was changed before; asked 372 times, 2143898
+          cells, 537216 of them changed, 0 differ
+    PASS  spain1: 60 windows, 30 of them at an edge, 13000 steps compared with a read, 380 read again, 201 tables stepped by some
+          rows, 13236 hours inside `held`, 1736 wishes for some rows, 2007 planes read together, .. 0 differ
+    96 of 96 checks pass, 105194 steps
+python tools/blood.py compare R3 --program EXE
+    pass cells-long8 (cells): 0 differ of 1 files, 160,800 lines
+    pass cells-uk8 (cells): 0 differ of 1 files, 160,800 lines
+    R3: 25 of 25 cases pass
+python blood/parity/R3/prove.py PROOFS --cli EXE --r3 EXE --spain CAMPAIGN
+    52 of 52 checks pass
+
+spain1 is the campaign in format 1, which the Rust app can't open; its converted copy long6 answers for it. All 160,500 lines are the
+same, also those of tables without values (6,465) and of the six tables and fifteen columns that format 1 has no name for (3,900):
+both sides tell these as not recorded. A line holds how the read says that the table stands, how many cells it has and a digest.
+That the last change of a log cell counts is said by the Rust app's own answers for `following` (cells changed up to three times,
+within a commit and beyond). For the campaign it is worked out a second time from the file's list of changes, by our program.
+
+LEFT OUT, by name and with their number
+    45 lines of the made recording where a value doesn't fit the type of its row (R1 and R2); ours must have values there
+    120 lines about when the six tables were last read, which only the copy can say
+In the ten other recordings and spain1 nothing else is left out: why a table with other columns has no rows is compared, too.
+
+WRONG VALUES
+79, one at a time, 35 in pkg/record/file and 44 in pkg/record/hour, all tried after the last change of the reading code: every one was
+found, 61 by the package's own tests and 18 by a comparison (17 by asked.py, one by `dev inspect`). Three were missed at first, and each
+showed a hole that is closed now: changes that are written by hour are read from a later chunk only when some rows go by steps; in a wish
+for several columns the one that changes first hides what the others say of their hours (twice). A fourth, that a run shows none of the hour it
+read again, can't be seen in `following`, where no log has a birth in that hour; a test and the campaign show it. Two on the campaign in format 1 ran into
+their time limit after two checks had failed; the failed checks are what counts.
+
+TESTS
+python tools/blood.py test pkg/record
+    ok listed=0 picked=236 executed=236 passed=236 failed=0 skipped=0 refused=0
+52 of them are in this unit's two folders. All with both compilers, those 52 with BLOOD_RT_SCRUB=1 and with --guard too, on Linux.
+On Windows 41 of them ran and passed before the second reader's points.
+check: ok with both compilers. lint of this unit's folders: 0 findings.
+
+catch_unwind: the reading half of recording-format and the recording crate have none. The one in writer/cycle.rs is R4's.
+speed: not timed. bench.py is ready for experiment DD 1 and ran once, only to see that it works.
