@@ -20,20 +20,30 @@ fn close_watches() needs { collector.timing.Marking } {
 /// **The step of a damage** is a function of its own up to 1.20.1 and has a family of its own for that. In 1.20.2 the compiler has put it into the function that `building_bombing` watches, and its place is withheld; that callback says it then. So this family has to
 /// stand on the older builds alone. No MARKS line can say that, and therefore the reader does.
 ///
-/// **Once the map was edited** (`enter_nudge_mode`) buildings change in ways that nobody sees, until the game ends.
+/// **Once the map was edited** (`enter_nudge_mode`) buildings, states, railways and air bases change in ways that nobody sees, until the game ends. So all that hangs on the map counts as touched in every hour from then on.
 fn sees_all(look: u32) -> bool needs { exe.sites.Sites, collector.timing.Marking, collector.slots.Native } {
     let none: Vec<u64> = []
     // The answer is about the family. What was touched since the look before this one doesn't matter.
     let has_step = exe.sites.Sites.is_postern_1_20_2() || STEPS.touched(look.saturating_sub(1), mut none)
-    if has_step && collector.slots.Slot.MapWasEdited.load() == 0 { return true }
-    any_building_changes()
-    false
+    if collector.slots.Slot.MapWasEdited.load() != 0 {
+        any_place_changes()
+        return false
+    }
+    if !has_step { any_building_changes() }
+    has_step
 }
 priv fn any_building_changes() needs { collector.timing.Marking } {
     BUILDINGS.touch_every()
     collector.observe.changes.territory.any_building_changed()
     collector.observe.changes.railways.any_building_changed()
     collector.observe.changes.raids.any_building_changed()
+}
+/// The map is being edited: nothing that hangs on it stands.
+priv fn any_place_changes() needs { collector.timing.Marking } {
+    any_building_changes()
+    collector.observe.changes.territory.map_is_edited()
+    collector.observe.changes.air_bases.any_base_changed()
+    collector.observe.changes.raids.PANEL_STATES.touch_every()
 }
 
 /// A function of the game is about to change this building. For a callback whose place would be one of ours as well: in 1.20.2 the step of a damage lies in the function that
@@ -75,13 +85,9 @@ pub fn destroy_healthy_levels_after(mut call: collector.core.Call) -> bool needs
 pub fn get_or_create_building_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
 pub fn read_building_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
 pub fn clear_building_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { status_changes(call.arguments[0]); true }
-/// The map is going to be edited. From here on nothing that is built on it stands for longer than an hour.
+/// The map is going to be edited. From here on nothing that is built on it stands for longer than an hour, see `sees_all`.
 pub fn enter_nudge_mode_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
-    BUILDINGS.touch_every()
-    collector.observe.changes.territory.map_is_edited()
+    any_place_changes()
     collector.observe.changes.world_inputs.map_is_edited()
-    collector.observe.changes.railways.any_building_changed()
-    collector.observe.changes.raids.any_building_changed()
-    collector.observe.changes.air_bases.any_base_changed()
     true
 }

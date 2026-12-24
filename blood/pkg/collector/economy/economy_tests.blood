@@ -157,3 +157,16 @@ test "each table of the economy is told by one folder" {
         } { assert hour(mut subjects, given, collector.projection.Stretch.from_hour(1, 17)) != 0 }
     }
 }
+
+test "a reader that keeps its rows himself needn't count them" {
+    let first = record.tables.domains.wars.CountryWargoalRow { country: 1, ordinal: 0, handle: 5, actor: 1, recipient: 2, goal_type: 3, expires: 4, name_token: 6 }
+    let second = record.tables.domains.wars.CountryWargoalRow { country: 2, ordinal: 0, handle: 7, actor: 2, recipient: 1, goal_type: 3, expires: 4, name_token: 6 }
+    let held: collector.projection.Rows<record.tables.domains.wars.CountryWargoalRow> = collector.projection.Rows.new()
+    let stretch = collector.projection.Stretch.from_hour(1, 1)
+    assert tell_read(mut held, stretch.at(.CountryWargoals, 1), true, .Rows(0), { => [first] }) == .Whole([first])
+    assert tell_read(mut held, stretch.at(.CountryWargoals, 2), false, .Rows(0), { => [first] }) == .Same { on: 1 }
+    assert tell_read(mut held, stretch.at(.CountryWargoals, 3), true, .Rows(0), { => [first, second] }) == .Changed { on: 2, rows: [second], gone: [], kept: [] }
+    assert tell_read(mut held, stretch.at(.CountryWargoals, 4), true, .Unavailable("gone"), { => [first] }) == .Unavailable("gone")
+    // Nothing new was read, but the recording lacks the last hour.
+    assert tell_read(mut held, stretch.at(.CountryWargoals, 5), false, .Rows(0), { => [first, second] }) == .Whole([first, second])
+}

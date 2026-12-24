@@ -158,3 +158,51 @@ test "a world that can't be read has none of the ten tables, each with its own r
         wars.forget()
     }
 }
+
+/// Where country `i + 1` lies, and behind it its politics and its diplomacy.
+priv fn claimant(i: u32) -> u64 { 0x30000 + i.to_u64() * 0x10000 }
+priv const POLITICS: u64 = 0x4000
+priv const CLAIMS: u64 = 0x8000
+/// Two countries that are justifying nothing. Each has as many goals that it hasn't used, and all that is known of those is their number. If `is_torn`, the diplomacy of the first country can't be read.
+priv fn claimants(unused: u64, is_torn: bool) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    for i in 0u32..2 {
+        let country = claimant(i)
+        made.put_64(country + engine.country.Country.POLITICAL_STATUS.offset, country + POLITICS)
+        made.put_64(country + POLITICS, engine.parts.PoliticalStatus.VTABLE_RVA.at)
+        made.put_64(country + POLITICS + engine.parts.PoliticalStatus.COUNTRY.offset, country)
+        made.put_list(country + POLITICS + engine.country.WarRelationGoalsInventory.ACTIVITIES.offset, 0, [])
+        if is_torn && i == 0 { continue }
+        // All goals, and those that weren't used.
+        made.put_list(country + CLAIMS + 0x80, 0, [])
+        let empty: Vec<u64> = Vec.filled(unused, 0u64)
+        made.put_list(country + CLAIMS + engine.parts.DiplomacyStatus.OWNED_WARGOALS.offset, country + CLAIMS + 0x100, empty)
+    }
+    made.image()
+}
+priv fn visit_both(mut claims: Claims, unused: u64, is_torn: bool, look: u32) needs { collector.timing.Marking } {
+    provide { engine.memory.Memory.Recorded(claimants(unused, is_torn)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        claims.begin()
+        for i in 0u32..2 { claims.visit(engine.memory.Country { pointer: claimant(i), canonical_slot: i + 1, id: i + 1 }, claimant(i) + CLAIMS, look) }
+        claims.finish(.None)
+    }
+}
+test "a claim that changed while another country couldn't be read is read in the next hour" {
+    provide { collector.slots.Native, collector.timing.Marking } {
+        let watches = [collector.observe.changes.war_goals.WAR_GOALS, collector.observe.changes.war_goals.JUSTIFICATIONS]
+        let look = collector.observe.changes.begin(watches)
+        let claims = Claims.new()
+        visit_both(mut claims, 0, false, look)
+        assert claims.is_new && claims.outcome() == .Rows(0) && claims.targets().is_empty()
+        collector.observe.changes.war_goals.WAR_GOALS.touch_also(1)
+        collector.observe.changes.war_goals.WAR_GOALS.touch_also(2)
+        visit_both(mut claims, 1, true, collector.timing.Marking.look())
+        assert claims.is_new && claims.outcome() is .Unavailable(_)
+        visit_both(mut claims, 1, false, collector.timing.Marking.look())
+        assert claims.is_new && claims.outcome() == .Rows(0) && [row.country for row in claims.targets()] == [1, 2]
+        // Nobody says that anything changed, so nobody sees it.
+        visit_both(mut claims, 0, false, collector.timing.Marking.look())
+        assert !claims.is_new && claims.targets().len() == 2
+        collector.observe.changes.end(watches)
+    }
+}

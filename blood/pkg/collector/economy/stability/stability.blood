@@ -69,11 +69,7 @@ pub fn Stability.read(mut stability: Stability, at: collector.observe.events.mar
     stability.end = .Some(if read is .Err(refused) { engine.memory.Outcome.Unavailable(refused.why.clone()) } else { engine.memory.Outcome.Rows(0) })
 }
 priv fn Stability.walk(mut stability: Stability, at: collector.observe.events.market.At, sees_manpower: bool) needs { collector.core.Reading, collector.workers.Crews } fails { engine.memory.Refused } {
-    let keys = current_keys(stability.keys)?
-    stability.keys = .Some(keys)
-    let countries = engine.country.CountryReader.new(at.game)?
-    let context = engine.politics.CountryStabilityContext.read(at.game, keys)?
-    context.manpower_enabled = sees_manpower
+    let (countries, context) = read_shared(mut stability.keys, mut stability.withheld, at.game, sees_manpower)?
     let all: Vec<engine.memory.Country> = []
     for slot in 1..countries.count() {
         let .Some(country) = countries.at(slot)? else { continue }
@@ -93,6 +89,22 @@ priv fn Stability.walk(mut stability: Stability, at: collector.observe.events.ma
     let parts = walk_all(at.game, context, wanted, mut stability.withheld)?
     for part in parts { for (country, print) in part.lined { stability.standing.set(country, print) } }
     stability.parts = move parts
+}
+/// The list of the countries and what all of them share. A place that this build withholds from it counts for the table, as one does that the walk over the countries meets.
+priv fn read_shared(mut keys: Option<engine.politics.CountryStabilityKeys>, mut withheld: collector.memory.Withheld, game: u64, sees_manpower: bool) -> (engine.country.CountryReader, engine.politics.CountryStabilityContext) needs { collector.core.Reading } fails { engine.memory.Refused } {
+    let read = withheld.reading(.CountryStabilityInputs, { => try shared_of(mut keys, game, sees_manpower) })
+    match move read {
+        .Ok(shared) => shared
+        .Err(refused) => fail engine.memory.Refused { why: refused.why.clone() }
+    }
+}
+priv fn shared_of(mut keys: Option<engine.politics.CountryStabilityKeys>, game: u64, sees_manpower: bool) -> (engine.country.CountryReader, engine.politics.CountryStabilityContext) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let now = current_keys(keys)?
+    keys = .Some(now)
+    let countries = engine.country.CountryReader.new(game)?
+    let context = engine.politics.CountryStabilityContext.read(game, now)?
+    context.manpower_enabled = sees_manpower
+    (move countries, move context)
 }
 priv fn current_keys(held: Option<engine.politics.CountryStabilityKeys>) -> engine.politics.CountryStabilityKeys needs { engine.memory.Game } fails { engine.memory.Refused } {
     if held is .Some(keys) { if keys.current()? { return keys } }

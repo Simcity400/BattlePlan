@@ -82,19 +82,19 @@ pub fn Wars.read(mut wars: Wars, at: collector.observe.events.market.At, events:
         wars.overview.cache.invalidate()
         wars.claims.forget()
     }
-    read_overview(mut wars.overview, mut wars.claims, at.game, since, mut times, mut wars.withheld)
+    read_overview(mut wars.overview, mut wars.claims, at, since, mut times, mut wars.withheld)
     wars.overview.rule = read_rule(mut wars.overview.prefix, wars.overview.cache, mut times, mut wars.withheld)
     read_done(mut wars.done, wars.overview, at, events, hour, since, mut times, mut wars.withheld)
 }
-priv fn read_overview(mut overview: Overview, mut claims: Claims, game: u64, since: u32, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
-    times.timed(.WarOwnedRelations) { mut _inner => withheld.reading(.WarOwnedRelations, { => walk_overview(mut overview, mut claims, game, since) }) }
+priv fn read_overview(mut overview: Overview, mut claims: Claims, at: collector.observe.events.market.At, since: u32, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    times.timed(.WarOwnedRelations) { mut _inner => withheld.reading(.WarOwnedRelations, { => walk_overview(mut overview, mut claims, at, since) }) }
 }
-fn walk_overview(mut overview: Overview, mut claims: Claims, game: u64, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
+priv fn walk_overview(mut overview: Overview, mut claims: Claims, at: collector.observe.events.market.At, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
     overview.owned.clear()
     overview.goals.clear()
     overview.countries.clear()
     claims.begin()
-    overview.ends = walk_wars(mut overview.owned, mut overview.goals, mut overview.countries, mut overview.cache, mut claims, overview.owners, game, since)
+    overview.ends = walk_wars(mut overview.owned, mut overview.goals, mut overview.countries, mut overview.cache, mut claims, overview.owners, at, since)
     if overview.ends[0] is .Unavailable(why) { claims.finish(.Some(why.clone())) } else { claims.finish(.None) }
     if overview.cache.carried() { return }
     overview.owners.clear()
@@ -102,9 +102,9 @@ fn walk_overview(mut overview: Overview, mut claims: Claims, game: u64, since: u
 }
 priv fn walk_wars(
     mut owned: Vec<engine.country.OwnedRow>, mut goals: Vec<engine.country.WarRelationGoalsRelationRow>, mut countries: Vec<engine.country.WarRelationOverviewCountryRow>, mut cache: engine.country.DiscoveryCache, mut claims: Claims
-    owners: [u32], game: u64, since: u32
+    owners: [u32], at: collector.observe.events.market.At, since: u32
 ) -> [engine.memory.Outcome; 3] needs { engine.memory.Game, collector.timing.Marking } {
-    engine.country.WarRelationOverview.walk_cached_with_owners(game, mut owned, mut goals, mut countries, mut cache, { country, diplomacy => claims.visit(country, diplomacy, since) }, { => are_wars_quiet(owners, since) })
+    engine.country.WarRelationOverview.walk_cached_with_owners(at.game, mut owned, mut goals, mut countries, mut cache, { country, diplomacy => claims.visit(country, diplomacy, at.look) }, { => are_wars_quiet(owners, since) })
 }
 /// Whether no war began or ended, and nobody in one got or lost a war goal.
 priv fn are_wars_quiet(owners: [u32], since: u32) -> bool needs { collector.timing.Marking } {

@@ -1,9 +1,12 @@
 /// Which war goals every country has, and which it is still justifying (Rust: `wargoals.rs`). A country's part is read again when `WAR_GOALS` or `JUSTIFICATIONS` names it, each for itself.
 namespace collector.economy.wars
 
-/// A country as it was read.
-priv struct Claimant { country: engine.memory.Country, diplomacy: u64, inputs: engine.country.WarRelationGoalsInventoryInputs, is_read: bool }
-priv fn Claimant.nobody() -> Claimant { Claimant { country: engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 }, diplomacy: 0, inputs: engine.country.WarRelationGoalsInventoryInputs {}, is_read: false } }
+/// A country as it was read, and the look in which that was last seen to stand. Everybody has a look of his own: an hour in which one country can't be read never comes to those behind it, and what was touched until then has to count for
+/// them in the next one.
+priv struct Claimant { country: engine.memory.Country, diplomacy: u64, inputs: engine.country.WarRelationGoalsInventoryInputs, is_read: bool, as_of: u32 }
+priv fn Claimant.nobody() -> Claimant {
+    Claimant { country: engine.memory.Country { pointer: 0, canonical_slot: 0, id: 0 }, diplomacy: 0, inputs: engine.country.WarRelationGoalsInventoryInputs {}, is_read: false, as_of: 0 }
+}
 
 struct Claims {
     /// By the country's place in the game's list.
@@ -25,14 +28,16 @@ fn Claims.begin(mut claims: Claims) {
     claims.is_new = false
     claims.why = .None
 }
-/// There is this country. `since` is the look from which on the watches are asked.
-fn Claims.visit(mut claims: Claims, country: engine.memory.Country, diplomacy: u64, since: u32) needs { engine.memory.Game, collector.timing.Marking } {
+/// There is this country. `look` is that of this hour.
+fn Claims.visit(mut claims: Claims, country: engine.memory.Country, diplomacy: u64, look: u32) needs { engine.memory.Game, collector.timing.Marking } {
     if claims.why.is_some() { return }
     let place = country.canonical_slot.to_u64()
     while claims.all.len() <= place { claims.all.push(Claimant.nobody()) }
     claims.there.push(place)
     let is_known = claims.all[place].is_read && claims.all[place].country == country && claims.all[place].diplomacy == diplomacy
     let key = country.id.to_u64()
+    let since = claims.all[place].as_of
+    claims.all[place].as_of = look
     let changed = [!is_known || !collector.observe.changes.war_goals.WAR_GOALS.is_same(key, since), !is_known || !collector.observe.changes.war_goals.JUSTIFICATIONS.is_same(key, since)]
     if !changed[0] && !changed[1] { return }
     claims.is_new = true

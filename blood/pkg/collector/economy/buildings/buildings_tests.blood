@@ -128,3 +128,23 @@ test "rows that nobody uses any more are thrown out" {
     store.push_rows(0, mut rows)
     assert [one.level for one in rows] == [1, 2, 1, 2]
 }
+
+priv fn count_quiet(watches: [collector.timing.Watch], since: u32) -> u64 needs { collector.timing.Marking } {
+    let quiet: u64 = 0
+    for watch in watches { if watch.is_quiet(since) { quiet += 1 } }
+    quiet
+}
+test "once the map was edited, whatever hangs on it counts as touched in every hour" {
+    provide { collector.slots.Native, collector.timing.Marking, exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: true }) } {
+        let watches = [BUILDINGS, collector.observe.changes.territory.STATES, collector.observe.changes.territory.MODIFIER_STATES, collector.observe.changes.air_bases.AIR_BASES, collector.observe.changes.raids.PANEL_STATES]
+        let look = collector.observe.changes.begin(watches)
+        assert sees_all(look) && count_quiet(watches, look) == 5
+        collector.slots.Slot.MapWasEdited.store(1)
+        for _ in 0..3 {
+            look = collector.timing.Marking.look()
+            assert !sees_all(look) && count_quiet(watches, look) == 0
+        }
+        collector.slots.Slot.MapWasEdited.store(0)
+        collector.observe.changes.end(watches)
+    }
+}
