@@ -1,0 +1,299 @@
+/// The keys that a log was given since its run began. One that comes again means that the collector changed a row of the log,
+/// which it must never do. A long campaign has millions of them and most lie one behind the other, so they are kept as runs,
+/// and all but the newest runs are packed.
+namespace record.columnar.store
+
+/// So many runs are packed together, and as many wait for it.
+const PIECE: u64 = 4_096
+/// A piece with more keys than this gets no filter.
+const FILTERED: u64 = 32_768
+
+/// The keys from `first` to `last`, both of them included.
+@derive(Copy, Eq)
+pub struct KeyRun { pub first: uint.U128, pub last: uint.U128 }
+
+struct Piece {
+    first: uint.U128
+    last: uint.U128
+    count: u32
+    /// How long the runs are when unpacked. They stand as they are when packing doesn't make them shorter.
+    raw: u32
+    packed: Vec<u8>
+    /// Four bits for each key, so that most questions about others need no unpacking. Empty without a filter.
+    filter: Vec<u64>
+}
+
+pub struct GivenKeys {
+    /// The newest runs, in the order of their first keys.
+    recent: Vec<KeyRun>
+    pieces: Vec<Piece>
+}
+
+pub fn GivenKeys.new() -> GivenKeys { GivenKeys { recent: [], pieces: [] } }
+
+pub fn GivenKeys.is_empty(given: GivenKeys) -> bool { given.recent.is_empty() && given.pieces.is_empty() }
+
+/// How many of `runs` begin at `key` or before.
+priv fn runs_from(runs: [KeyRun], key: uint.U128) -> u64 {
+    let (low, high) = (0u64, runs.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if runs[middle].first <= key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+pub fn GivenKeys.holds(given: GivenKeys, key: uint.U128) -> bool needs { codec.zstd.Library } {
+    let place = runs_from(given.recent, key)
+    if place > 0 && key <= given.recent[place - 1].last { return true }
+    let piece = pieces_from(given.pieces, key)
+    piece > 0 && given.pieces[piece - 1].holds(key)
+}
+
+priv fn pieces_from(pieces: [Piece], key: uint.U128) -> u64 {
+    let (low, high) = (0u64, pieces.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if pieces[middle].first <= key { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+pub fn GivenKeys.add(mut given: GivenKeys, key: uint.U128) needs { codec.zstd.Library } {
+    let place = runs_from(given.recent, key)
+    let joins_before = place > 0 && key.wrapping_sub(given.recent[place - 1].last) == uint.U128.ONE
+    if place > 0 && key <= given.recent[place - 1].last { return }
+    let joins_after = place < given.recent.len() && given.recent[place].first.wrapping_sub(key) == uint.U128.ONE
+    if joins_before {
+        given.recent[place - 1].last = if joins_after { given.recent[place].last } else { key }
+        if joins_after { let _ = given.recent.try_remove(place) }
+    } else if joins_after { given.recent[place].first = key } else {
+        given.insert(place, KeyRun { first: key, last: key })
+    }
+    if given.recent.len() >= PIECE { given.pack() }
+}
+
+/// Adds a whole run, as `runs` gave it.
+pub fn GivenKeys.hold(mut given: GivenKeys, run: KeyRun) needs { codec.zstd.Library } {
+    let place = runs_from(given.recent, run.first)
+    if place > 0 && given.recent[place - 1].first == run.first { given.recent[place - 1] = run } else { given.insert(place, run) }
+    if given.recent.len() >= PIECE { given.pack() }
+}
+
+priv fn GivenKeys.insert(mut given: GivenKeys, place: u64, run: KeyRun) { assert (try given.recent.insert_copy(place, run)).is_ok() }
+
+/// All keys, as runs that rise and don't touch.
+pub fn GivenKeys.runs(given: GivenKeys) -> Vec<KeyRun> needs { codec.zstd.Library } {
+    if given.pieces.is_empty() { return given.recent.clone() }
+    let runs: Vec<KeyRun> = []
+    for piece in given.pieces { piece.take_runs(mut runs) catch { _ => () } }
+    runs.append_copy(given.recent)
+    joined(move runs)
+}
+
+/// The same keys as runs that rise and don't touch.
+priv fn joined(move runs: Vec<KeyRun>) -> Vec<KeyRun> {
+    runs.sort_unstable_by { a, b => a.first.cmp(b.first) }
+    let kept: u64 = 0
+    for i in 1..runs.len() {
+        let run = runs[i]
+        if run.first <= runs[kept].last.saturating_add(uint.U128.ONE) {
+            if run.last > runs[kept].last { runs[kept].last = run.last }
+        } else {
+            kept += 1
+            runs[kept] = run
+        }
+    }
+    runs.truncate(kept + 1)
+    runs
+}
+
+/// Packs the newest runs. Those that lie between keys of older pieces are packed together with them.
+priv fn GivenKeys.pack(mut given: GivenKeys) needs { codec.zstd.Library } {
+    let recent = std.mem.replace(mut given.recent, [])
+    let first = recent[0].first
+    let last = recent[recent.len() - 1].last.saturating_add(uint.U128.ONE)
+    let from: u64 = 0
+    while from < given.pieces.len() && given.pieces[from].last.saturating_add(uint.U128.ONE) < first { from += 1 }
+    if from == given.pieces.len() {
+        pack_runs(recent, mut given.pieces)
+        return
+    }
+    let end = from
+    while end < given.pieces.len() && given.pieces[end].first <= last { end += 1 }
+    let runs: Vec<KeyRun> = []
+    for i in from..end { given.pieces[i].take_runs(mut runs) catch { _ => () } }
+    runs.append_copy(recent)
+    let runs = joined(move runs)
+    let behind: Vec<Piece> = []
+    while given.pieces.len() > end { if given.pieces.try_pop() is .Some(piece) { behind.push(piece) } }
+    given.pieces.truncate(from)
+    pack_runs(runs, mut given.pieces)
+    while !behind.is_empty() { if behind.try_pop() is .Some(piece) { given.pieces.push(piece) } }
+}
+
+priv fn pack_runs(runs: [KeyRun], mut pieces: Vec<Piece>) needs { codec.zstd.Library } {
+    let from: u64 = 0
+    while from < runs.len() {
+        let end = std.num.min(from + PIECE, runs.len())
+        pieces.push(Piece.of(runs[from..end]))
+        from = end
+    }
+}
+
+/// How the Rust app packs its runs. A saved state holds the packed bytes, so both must use the same.
+const EFFORT: codec.zstd.Effort = codec.zstd.Effort { level: 1, window_log: 15, long_distance: false, tells_length: true }
+
+priv fn Piece.of(runs: [KeyRun]) -> Piece needs { codec.zstd.Library } {
+    let raw = std.bytes.Bytes.new()
+    let after = uint.U128.ZERO
+    for run in runs {
+        record.columnar.leaf.put_wide(mut raw, run.first.wrapping_sub(after))
+        record.columnar.leaf.put_wide(mut raw, run.last.wrapping_sub(run.first))
+        after = run.last.wrapping_add(uint.U128.ONE)
+    }
+    let packed = packed_or_raw(raw)
+    Piece { first: runs[0].first, last: runs[runs.len() - 1].last, count: runs.len().to_u32(), raw: raw.len().to_u32(), packed, filter: filter_of(runs) }
+}
+
+priv fn packed_or_raw(raw: [u8]) -> Vec<u8> needs { codec.zstd.Library } {
+    let packed: Vec<u8> = []
+    let packer = codec.zstd.Packer.open(EFFORT) catch { _ => return raw.to_vec() }
+    defer packer.close()
+    packer.pack(raw, mut packed) catch { _ => return raw.to_vec() }
+    if packed.len() < raw.len() { packed.view_of().to_vec() } else { raw.to_vec() }
+}
+
+priv fn Piece.holds(piece: Piece, key: uint.U128) -> bool needs { codec.zstd.Library } {
+    if key > piece.last || (!piece.filter.is_empty() && !may_hold(piece.filter, key)) { return false }
+    let runs: Vec<KeyRun> = []
+    piece.take_runs(mut runs) catch { _ => return false }
+    let place = runs_from(runs, key)
+    place > 0 && key <= runs[place - 1].last
+}
+
+/// Adds the runs to `runs`. When the bytes are damaged, those before the damage are added.
+priv fn Piece.take_runs(piece: Piece, mut runs: Vec<KeyRun>) needs { codec.zstd.Library } fails { record.Invalid } {
+    if piece.packed.len() == piece.raw.to_u64() { return take_runs(piece.packed, piece.count.to_u64(), mut runs)? }
+    let raw = Vec.zeroed_u8(piece.raw.to_u64())
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let room = raw.slice_mut(0, raw.len())
+    let length = unpacker.unpack(piece.packed, mut room) catch { _ => fail record.Invalid { why: "Given chunk failed to decompress" } }
+    take_runs(raw.view_of()[..length], piece.count.to_u64(), mut runs)?
+}
+
+priv fn take_runs(raw: [u8], count: u64, mut runs: Vec<KeyRun>) fails { record.Invalid } {
+    let at: u64 = 0
+    let last = uint.U128.ZERO
+    runs.reserve(std.num.min(count, raw.len()))
+    for i in 0..count {
+        let step = take_wide(raw, mut at)?
+        let first = step
+        if i != 0 {
+            first = last.checked_add(uint.U128.ONE) catch { _ => fail record.Invalid { why: "Given chunk start overflows" } }
+            first = first.checked_add(step) catch { _ => fail record.Invalid { why: "Given chunk start overflows" } }
+        }
+        let more = take_wide(raw, mut at)?
+        last = first.checked_add(more) catch { _ => fail record.Invalid { why: "Given chunk end overflows" } }
+        runs.push(KeyRun { first, last })
+    }
+}
+
+/// A word for every four keys. Each key sets four bits of one word.
+priv fn filter_of(runs: [KeyRun]) -> Vec<u64> {
+    let keys: u64 = 0
+    for run in runs {
+        let more = run.last.wrapping_sub(run.first)
+        if more.high_u64() != 0 || more.low_u64() >= FILTERED { return [] }
+        keys += more.low_u64() + 1
+        if keys > FILTERED { return [] }
+    }
+    let filter = Vec.filled(keys / 4 + 1, 0u64)
+    for run in runs {
+        for i in 0..run.last.wrapping_sub(run.first).low_u64() + 1 {
+            let place = filter_place(run.first.wrapping_add(uint.U128.from_u64(i)), filter.len())
+            filter[place.word] |= place.bits
+        }
+    }
+    filter
+}
+
+@derive(Copy)
+priv struct FilterPlace { word: u64, bits: u64 }
+
+priv fn filter_place(key: uint.U128, words: u64) -> FilterPlace {
+    let hash = std.hash.mix64(key.low_u64() ^ std.hash.mix64(key.high_u64()))
+    let bits: u64 = 0
+    for i in 0u64..4 { bits |= 1u64 << ((hash >> (6 * i)) & 63) }
+    FilterPlace { word: (hash >> 32) % words, bits }
+}
+
+priv fn may_hold(filter: [u64], key: uint.U128) -> bool {
+    let place = filter_place(key, filter.len())
+    filter[place.word] & place.bits == place.bits
+}
+
+/// The memory it takes.
+pub fn GivenKeys.bytes(given: GivenKeys) -> u64 {
+    let bytes = given.recent.cap() * 32 + given.pieces.cap() * 96
+    for piece in given.pieces { bytes += piece.packed.cap() + piece.filter.cap() * 8 }
+    bytes
+}
+
+/// Writes the packed pieces and the newest runs into a saved state.
+pub fn GivenKeys.put(given: GivenKeys, mut out: std.bytes.Bytes) {
+    record.codec.push_varint_u64(mut out, given.pieces.len())
+    for piece in given.pieces {
+        record.columnar.leaf.put_wide(mut out, piece.first)
+        record.columnar.leaf.put_wide(mut out, piece.last.wrapping_sub(piece.first))
+        record.codec.push_varint_u64(mut out, piece.count.to_u64())
+        record.codec.push_varint_u64(mut out, piece.raw.to_u64())
+        record.codec.push_varint_u64(mut out, piece.packed.len())
+        out.push_bytes(piece.packed)
+    }
+    record.codec.push_varint_u64(mut out, given.recent.len())
+    let before = uint.U128.ZERO
+    for run in given.recent {
+        record.columnar.leaf.put_wide(mut out, run.first.wrapping_sub(before))
+        record.columnar.leaf.put_wide(mut out, run.last.saturating_sub(run.first))
+        before = run.first
+    }
+}
+
+/// Reads what `put` wrote.
+pub fn GivenKeys.take(bytes: [u8], mut at: u64) -> GivenKeys needs { codec.zstd.Library } fails { record.Invalid } {
+    let given = GivenKeys.new()
+    let count = take_number(bytes, mut at)?
+    if count > bytes.len() - at { fail record.Invalid { why: "Adapter state counts more given chunks than it holds" } }
+    for _ in 0..count {
+        let first = take_wide(bytes, mut at)?
+        let more = take_wide(bytes, mut at)?
+        let last = first.checked_add(more) catch { _ => fail record.Invalid { why: "Given chunk max overflows" } }
+        let runs = take_number(bytes, mut at)?
+        if runs > std.u32.MAX.to_u64() { fail record.Invalid { why: "Given chunk count overflows" } }
+        let raw = take_number(bytes, mut at)?
+        if raw > std.u32.MAX.to_u64() { fail record.Invalid { why: "Given chunk raw_len overflows" } }
+        let length = take_number(bytes, mut at)?
+        if length > bytes.len() - at { fail record.Invalid { why: "Adapter state ends inside a given chunk" } }
+        let piece = Piece { first, last, count: runs.to_u32(), raw: raw.to_u32(), packed: bytes[at..at + length].to_vec(), filter: [] }
+        at += length
+        let keys: Vec<KeyRun> = []
+        let whole = true
+        piece.take_runs(mut keys) catch { _ => whole = false }
+        if whole { piece.filter = filter_of(keys) }
+        given.pieces.push(piece)
+    }
+    let recent = take_number(bytes, mut at)?
+    if recent > bytes.len() - at { fail record.Invalid { why: "Adapter state counts more hot given ranges than it holds" } }
+    let first = uint.U128.ZERO
+    for _ in 0..recent {
+        let step = take_wide(bytes, mut at)?
+        first = first.checked_add(step) catch { _ => fail record.Invalid { why: "Given hot start overflows" } }
+        let more = take_wide(bytes, mut at)?
+        let last = first.checked_add(more) catch { _ => fail record.Invalid { why: "Given hot end overflows" } }
+        let run = KeyRun { first, last }
+        if !given.recent.is_empty() && given.recent[given.recent.len() - 1].first == first { given.recent[given.recent.len() - 1] = run } else { given.recent.push(run) }
+    }
+    given
+}

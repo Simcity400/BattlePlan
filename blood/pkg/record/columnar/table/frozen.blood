@@ -1,0 +1,152 @@
+/// A table that nobody looks at for a while keeps its cells packed. Which slots hold a row stays readable.
+namespace record.columnar.table
+
+/// The keys and cells of a table: everything but the lists in one piece, and one for each page of lists.
+struct Frozen { pieces: Vec<PackedPiece>, had_index: bool }
+
+struct PackedPiece { bytes: Vec<u8>, length: u64 }
+
+/// How hard to try, from which size on, and how much of a hundred bytes may be left.
+@derive(Copy)
+pub struct FreezeWhen { pub level: i32, pub from: u64, pub leaves: u64 }
+
+@inline
+pub fn Table.is_frozen(table: Table) -> bool { !table.frozen.pieces.is_empty() }
+
+/// Packs the cells if that saves enough, and says whether it did.
+pub fn Table.freeze(mut table: Table, when: FreezeWhen) -> bool needs { codec.zstd.Library } {
+    if table.is_frozen() || table.slots == 0 { return false }
+    let held = table.bytes()
+    if held < when.from { return false }
+    let packer = codec.zstd.Packer.open(codec.zstd.Effort { level: when.level, window_log: 0, long_distance: false }) catch { _ => return false }
+    defer packer.close()
+    let pieces: Vec<PackedPiece> = []
+    let raw: Vec<u8> = []
+    table.put_cells(mut raw)
+    let packed = pack_piece(raw, mut packer, mut pieces)
+    for column in table.columns {
+        for page in column.lists {
+            if !packed || packed_bytes(pieces) >= held / 100 * when.leaves { return false }
+            raw.clear()
+            page.put_page(mut raw)
+            packed = pack_piece(raw, mut packer, mut pieces)
+        }
+    }
+    if !packed || packed_bytes(pieces) + 64 >= held / 100 * when.leaves { return false }
+    let kinds = table.kinds()
+    let empty = Table.new(kinds)
+    table.columns = empty.columns
+    table.keys = Keys { high: Narrow.new(false), low: Narrow.new(false) }
+    table.frozen = Frozen { pieces, had_index: table.index.is_there() }
+    table.index = KeyIndex { buckets: [], held: 0 }
+    true
+}
+
+fn packed_bytes(pieces: [PackedPiece]) -> u64 {
+    let bytes: u64 = 0
+    for piece in pieces { bytes += piece.bytes.cap() + 40 }
+    bytes
+}
+
+priv fn pack_piece(raw: [u8], mut packer: codec.zstd.Packer, mut pieces: Vec<PackedPiece>) -> bool needs { codec.zstd.Library } {
+    let packed: Vec<u8> = []
+    packer.pack(raw, mut packed) catch { _ => return false }
+    let bytes = packed.view_of().to_vec()
+    pieces.push(PackedPiece { bytes, length: raw.len() })
+    true
+}
+
+/// Unpacks the cells again.
+pub fn Table.thaw(mut table: Table) needs { codec.zstd.Library } {
+    if !table.is_frozen() { return }
+    let frozen = std.mem.replace(mut table.frozen, Frozen { pieces: [], had_index: false })
+    let unpacker = codec.zstd.Unpacker.open()
+    defer unpacker.close()
+    let next: u64 = 1
+    let raw = unpack_piece(frozen.pieces[0], mut unpacker)
+    let at: u64 = 0
+    take_numbers(raw, mut at, mut table.keys.high)
+    take_numbers(raw, mut at, mut table.keys.low)
+    for column in mut table.columns {
+        take_numbers(raw, mut at, mut column.numbers)
+        take_flags(raw, mut at, mut column.bits)
+        take_flags(raw, mut at, mut column.unrecorded)
+        for _ in 0..take_word(raw, mut at) {
+            column.lists.push(ListPage.of(unpack_piece(frozen.pieces[next], mut unpacker)))
+            next += 1
+        }
+    }
+    if frozen.had_index { table.index_keys() }
+}
+
+/// The bytes were packed by this program and never left its memory, so damage here is a mistake of ours.
+priv fn unpack_piece(piece: PackedPiece, mut unpacker: codec.zstd.Unpacker) -> Vec<u8> needs { codec.zstd.Library } {
+    let raw = Vec.zeroed_u8(piece.length)
+    let room = raw.slice_mut(0, piece.length)
+    let length = unpacker.unpack(piece.bytes, mut room) ?? 0
+    assert length == piece.length
+    raw
+}
+
+priv fn Table.put_cells(table: Table, mut out: Vec<u8>) {
+    put_numbers(mut out, table.keys.high)
+    put_numbers(mut out, table.keys.low)
+    for column in table.columns {
+        put_numbers(mut out, column.numbers)
+        put_flags(mut out, column.bits)
+        put_flags(mut out, column.unrecorded)
+        out.push_u64_le(column.lists.len())
+    }
+}
+
+priv fn put_numbers(mut out: Vec<u8>, numbers: Narrow) {
+    out.push_byte(numbers.width)
+    out.push_u64_le(numbers.bytes.len())
+    out.push_bytes(numbers.bytes)
+}
+
+priv fn put_flags(mut out: Vec<u8>, flags: Flags) {
+    out.push_u64_le(flags.words.len())
+    for word in flags.words { out.push_u64_le(word) }
+}
+
+priv fn take_word(raw: [u8], mut at: u64) -> u64 {
+    at += 8
+    std.bytes.load_u64_le(raw, at - 8)
+}
+
+priv fn take_numbers(raw: [u8], mut at: u64, mut numbers: Narrow) {
+    numbers.width = raw[at]
+    at += 1
+    let length = take_word(raw, mut at)
+    numbers.bytes = raw[at..at + length].to_vec()
+    at += length
+}
+
+priv fn take_flags(raw: [u8], mut at: u64, mut flags: Flags) {
+    let count = take_word(raw, mut at)
+    let words: Vec<u64> = Vec.with_capacity(count)
+    for _ in 0..count { words.push(take_word(raw, mut at)) }
+    flags.words = move words
+}
+
+priv fn ListPage.put_page(page: ListPage, mut out: Vec<u8>) {
+    out.push_u64_le(page.spans.len())
+    out.push_u64_le(page.left)
+    for span in page.spans {
+        out.push_u32_le(span.start)
+        out.push_u32_le(span.length)
+        out.push_u32_le(span.room)
+    }
+    out.push_bytes(page.heap)
+}
+
+priv fn ListPage.of(raw: [u8]) -> ListPage {
+    let count = std.bytes.load_u64_le(raw, 0)
+    let spans: Vec<Span> = Vec.with_capacity(count)
+    for i in 0..count {
+        let at = 16 + i * 12
+        spans.push(Span { start: std.bytes.load_u32_le(raw, at), length: std.bytes.load_u32_le(raw, at + 4), room: std.bytes.load_u32_le(raw, at + 8) })
+    }
+    ListPage { spans, heap: raw[16 + count * 12..].to_vec(), left: std.bytes.load_u64_le(raw, 8) }
+}

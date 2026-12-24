@@ -1,0 +1,55 @@
+/// The texts of a run: those that the journal adds, numbered as they come, and those of the writers that work out tables of
+/// their own, which are pinned to numbers far behind.
+namespace record.columnar.store
+
+pub struct Strings {
+    texts: record.columnar.texts.Texts
+    pinned: record.columnar.texts.Texts
+    /// Which of the pinned texts has a number. It is only asked for one number at a time.
+    places: Map<u32, u32>
+    /// The lowest number that a text is pinned to.
+    pinned_from: u64
+}
+
+pub fn Strings.new() -> Strings {
+    Strings { texts: record.columnar.texts.Texts.new(), pinned: record.columnar.texts.Texts.new(), places: Map.new(), pinned_from: record.columnar.texts.LIMIT }
+}
+
+@inline
+pub fn Strings.get(strings: Strings, id: u32) -> Option<[u8]> from { strings } {
+    if id.to_u64() < strings.texts.len() { return .Some(strings.texts.at(id.to_u64())) }
+    if strings.places.lookup(id) is .Some(place) { .Some(strings.pinned.at(place.to_u64())) } else { .None }
+}
+
+/// The number that the next text gets.
+pub fn Strings.next(strings: Strings) -> u64 { strings.texts.len() }
+
+/// Gives a text a number of the caller's choice. The number must not be among those of the journal, nor hold another text.
+pub fn Strings.pin(mut strings: Strings, id: u32, text: [u8]) fails { record.Invalid } {
+    if id.to_u64() < strings.texts.len() { fail record.Invalid { why: "A writer's string $id is among the appends" } }
+    if strings.places.lookup(id) is .Some(place) {
+        if strings.pinned.at(place.to_u64()) != text { fail record.Invalid { why: "A writer's string $id is held as another text" } }
+        return
+    }
+    let place = strings.pinned.push(text)?
+    let _ = strings.places.put(id, place)
+    strings.pinned_from = std.num.min(strings.pinned_from, id.to_u64())
+}
+
+/// Refuses when `count` more texts would reach a pinned one.
+fn Strings.check_room(strings: Strings, count: u64) fails { record.Invalid } {
+    if count <= strings.pinned_from.saturating_sub(strings.texts.len()) { return }
+    if strings.pinned_from < record.columnar.texts.LIMIT { fail record.Invalid { why: "The run's strings reach ${strings.pinned_from}, a writer's string" } }
+    fail record.Invalid { why: "The run's strings pass 4,294,967,295, the format's string id width" }
+}
+
+fn Strings.append(mut strings: Strings, text: [u8]) fails { record.Invalid } { let _ = strings.texts.push(text)? }
+
+/// The number of a text of the journal, which is added when it is new.
+pub fn Strings.intern(mut strings: Strings, text: [u8]) -> u32 fails { record.Invalid } {
+    if strings.texts.find(text) is .Some(id) { return id }
+    strings.check_room(1)?
+    strings.texts.push(text)?
+}
+
+pub fn Strings.bytes(strings: Strings) -> u64 { strings.texts.bytes() + strings.pinned.bytes() + strings.places.capacity() * 16 }

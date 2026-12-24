@@ -57,6 +57,8 @@ pub struct Table {
     keys: Keys
     /// Without buckets, unless rows are looked up by key.
     index: KeyIndex
+    /// The keys and cells while they are packed.
+    frozen: Frozen
 }
 
 priv fn is_signed(kind: record.rows.Kind) -> bool { kind is .I8 | .I16 | .I32 | .I64 | .OptionalI32 | .OptionalI64 }
@@ -66,7 +68,7 @@ pub fn is_list(kind: record.rows.Kind) -> bool { kind is .U32List | .U64List | .
 pub fn Table.new(kinds: [record.rows.Kind]) -> Table {
     Table {
         columns: [Column { kind, numbers: Narrow.new(is_signed(kind)), bits: Flags.none(), lists: [], unrecorded: Flags.none() } for kind in kinds]
-        live: Flags.none(), rows: 0, slots: 0, free_from: 0, keys: Keys { high: Narrow.new(false), low: Narrow.new(false) }, index: KeyIndex { buckets: [], held: 0 }
+        live: Flags.none(), rows: 0, slots: 0, free_from: 0, keys: Keys { high: Narrow.new(false), low: Narrow.new(false) }, index: KeyIndex { buckets: [], held: 0 }, frozen: Frozen { pieces: [], had_index: false }
     }
 }
 
@@ -223,6 +225,8 @@ pub fn Column.held(column: Column, slot: u64) -> Value from { column } {
 @inline
 pub fn Column.is_recorded(column: Column, slot: u64) -> bool { !column.unrecorded.get(slot) }
 
+pub fn Column.count_unrecorded(column: Column) -> u64 { column.unrecorded.count() }
+
 /// The number of a cell that holds one. 0 for one that is missing.
 @inline
 pub fn Column.number(column: Column, slot: u64) -> i64 { if column.kind == .Bool { if column.bits.get(slot) { 1 } else { 0 } } else { column.numbers.get(slot) } }
@@ -236,6 +240,7 @@ pub fn Column.list(column: Column, slot: u64) -> [u8] from { column } { list_at(
 
 /// Gives back room that the rows no longer need.
 pub fn Table.fit(mut table: Table) {
+    if table.is_frozen() { return }
     while table.slots > 0 && !table.holds(table.slots - 1) { table.slots -= 1 }
     let slots = table.slots
     table.live.cut(slots)
@@ -255,5 +260,58 @@ pub fn Table.bytes(table: Table) -> u64 {
     let bytes = table.live.bytes() + table.keys.high.bytes.cap() + table.keys.low.bytes.cap()
     bytes += table.index.buckets.cap() * 4
     for column in table.columns { bytes += column.numbers.bytes.cap() + column.bits.bytes() + column.unrecorded.bytes() + lists_bytes(column.lists) }
-    bytes
+    bytes + packed_bytes(table.frozen.pieces)
+}
+
+/// Puts the rows in `slots` into the order of their keys. The slots rise.
+pub fn Table.order(mut table: Table, slots: [u32]) fails { record.Invalid } {
+    let by_key = Vec.from_fn(slots.len()) { i => i.to_u32() }
+    by_key.sort_unstable_by { a, b => table.key(slots[a.to_u64()].to_u64()).cmp(table.key(slots[b.to_u64()].to_u64())) }
+    // Where each row must go, by its place among the slots.
+    let place = Vec.filled(slots.len(), 0u32)
+    for i in 0..by_key.len() { place[by_key[i].to_u64()] = i.to_u32() }
+    for at in 0..slots.len() {
+        while place[at].to_u64() != at {
+            let to = place[at].to_u64()
+            table.swap(slots[at].to_u64(), slots[to].to_u64())?
+            place.swap(at, to)
+        }
+    }
+}
+
+/// Lets two rows change their slots.
+priv fn Table.swap(mut table: Table, a: u64, b: u64) fails { record.Invalid } {
+    let slots = table.slots
+    let indexed = table.index.is_there()
+    if indexed {
+        table.index.remove(table.keys, a)
+        table.index.remove(table.keys, b)
+    }
+    table.keys.high.swap(a, b, slots)
+    table.keys.low.swap(a, b, slots)
+    if indexed {
+        table.index.add(table.keys, a)
+        table.index.add(table.keys, b)
+    }
+    for column in mut table.columns {
+        column.numbers.swap(a, b, slots)
+        column.bits.swap(a, b)
+        column.unrecorded.swap(a, b)
+        let first = list_at(column.lists, a).to_vec()
+        let second = list_at(column.lists, b).to_vec()
+        put_list(mut column.lists, a, second)?
+        put_list(mut column.lists, b, first)?
+    }
+}
+
+priv fn Narrow.swap(mut numbers: Narrow, a: u64, b: u64, slots: u64) {
+    let (first, second) = (numbers.get(a), numbers.get(b))
+    numbers.set(a, second, slots)
+    numbers.set(b, first, slots)
+}
+
+priv fn Flags.swap(mut flags: Flags, a: u64, b: u64) {
+    let (first, second) = (flags.get(a), flags.get(b))
+    flags.put(a, second)
+    flags.put(b, first)
 }

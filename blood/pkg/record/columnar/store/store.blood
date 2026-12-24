@@ -1,0 +1,334 @@
+/// The tables of a run as the journal's hours leave them, and what the last hour changed in each. The recorder works out its
+/// own tables and the recording from it.
+namespace record.columnar.store
+
+/// What a store must know of a table before it holds rows.
+pub struct TableShape {
+    pub name: str
+    pub columns: Vec<str>
+    pub kinds: Vec<record.rows.Kind>
+    /// Rows of a log are appended and forgotten, never changed. Only those of the last hour are held.
+    pub is_log: bool
+    /// Whether the hour of its last complete read is kept while it is read in part.
+    pub keeps_last: bool
+    /// Whether its cells may be packed when few hours change them. Whoever reads one must thaw it before.
+    pub freezes: bool
+}
+
+/// When a table was last read completely.
+@derive(Copy, Eq)
+pub enum Last {
+    Never
+    /// It is as it was read then. No hour is known when it was taken over from a recording without one.
+    Read { hour: Option<i32> }
+    /// Since then it was read in part. `sampled` is what `Held.sampled` was before.
+    Apart { hour: Option<i32>, sampled: Option<i32> }
+}
+
+pub struct Held {
+    pub shape: TableShape
+    /// Of a log the rows that the hour appended.
+    rows: record.columnar.table.Table
+    pub status: record.columnar.section.Status
+    /// The hour in which it was last read.
+    pub sampled: Option<i32>
+    /// Which rows were read, of a table that was read in part.
+    view: Vec<u32>
+    pub last: Last
+    /// How many rows a log ever got, and which of them it still has.
+    pub count: u64
+    pub listed: Listed
+    pub changes: Changes
+    /// The rows that are new this hour, and those of them whose cells came with them.
+    born: record.columnar.table.Flags
+    complete: record.columnar.table.Flags
+    keeps_previous: bool
+    keeps_dropped: bool
+    /// How many cells of new rows nobody ever wrote. They count as unrecorded.
+    pub unwritten: u64
+    /// Cells that the first hour of a run gave as unrecorded.
+    said_unrecorded: Vec<CellAt>
+    /// Whether the hour read it, once the hour has said so.
+    pub read: Option<bool>
+    /// In how many hours it was used since `Store.tidy`, and the last of them.
+    used: u64
+    used_at: u64
+    unsettled: bool
+}
+
+pub struct Store {
+    pub tables: Vec<Held>
+    pub strings: Strings
+    pub hour: i32
+    /// Counts the hours of the run.
+    hours: u64
+    run_first: Option<i32>
+    /// Whether this is the first hour of the run.
+    whole: bool
+    /// The tables that the hour changed or named, in that order.
+    pub present: Vec<u64>
+    unsettled: Vec<u64>
+    /// The table whose section is being read.
+    taking: u64
+}
+
+priv fn Held.new(shape: TableShape) -> Held {
+    Held {
+        rows: record.columnar.table.Table.new(shape.kinds), shape: shape.clone(), status: .NotRecorded, sampled: .None, view: [], last: .Never, count: 0, listed: Listed.none()
+        changes: Changes.none(), born: record.columnar.table.Flags.none(), complete: record.columnar.table.Flags.none(), keeps_previous: false, keeps_dropped: false
+        unwritten: 0, said_unrecorded: [], read: .None, used: 0, used_at: 0, unsettled: false
+    }
+}
+
+pub fn Store.new(shapes: [TableShape]) -> Store {
+    let tables: Vec<Held> = []
+    for shape in shapes { tables.push(Held.new(shape)) }
+    Store { tables, strings: Strings.new(), hour: 0, hours: 0, run_first: .None, whole: false, present: [], unsettled: [], taking: 0 }
+}
+
+/// Forgets every row and text.
+pub fn Store.release(mut store: Store) {
+    for table in 0..store.tables.len() {
+        let fresh = Held.new(store.tables[table].shape)
+        fresh.keeps_previous = store.tables[table].keeps_previous
+        fresh.keeps_dropped = store.tables[table].keeps_dropped
+        fresh.unwritten = store.tables[table].unwritten
+        store.tables[table] = move fresh
+    }
+    store.strings = Strings.new()
+    store.hour = 0
+    store.hours = 0
+    store.run_first = .None
+    store.whole = false
+    store.present.clear()
+    store.unsettled.clear()
+}
+
+/// Begins a run whose first hour is `hour`.
+pub fn Store.begin_run(mut store: Store, hour: i32) {
+    store.release()
+    store.run_first = .Some(hour)
+}
+
+/// Whether the hour at hand is the first of its run.
+pub fn Store.is_first(store: Store) -> bool { store.whole }
+
+/// The rows of a table, or those that the hour appended to a log. The cells of a table that may be packed are there after
+/// `Store.thaw`.
+@inline
+pub fn Store.rows(store: Store, table: u64) -> view record.columnar.table.Table from { store } {
+    assert !store.tables[table].rows.is_frozen()
+    store.tables[table].rows
+}
+
+/// The slots of the rows that were read, of a table that was read in part.
+pub fn Held.view(held: Held) -> Option<[u32]> from { held } { if held.status.is_truncated() { .Some(held.view.view_of()) } else { .None } }
+
+/// The number of the first row that the hour appended to a log.
+pub fn Held.appended_from(held: Held) -> u64 { held.count - held.rows.rows() }
+
+/// From now on the table keeps what stood in a cell before the hour, and the cells of rows that go.
+pub fn Store.keep_previous(mut store: Store, table: u64) { store.tables[table].keeps_previous = true }
+
+/// From now on the table keeps the cells of rows that go.
+pub fn Store.keep_dropped(mut store: Store, table: u64) { store.tables[table].keeps_dropped = true }
+
+/// Makes finding a row by its key fast from now on.
+pub fn Store.index(mut store: Store, table: u64) needs { codec.zstd.Library } {
+    store.tables[table].rows.thaw()
+    store.tables[table].rows.index_keys()
+}
+
+priv fn Store.use_table(mut store: Store, table: u64) needs { codec.zstd.Library } {
+    if store.tables[table].used_at != store.hours {
+        store.tables[table].used_at = store.hours
+        store.tables[table].used += 1
+    }
+    store.tables[table].rows.thaw()
+}
+
+/// Unpacks the cells of a table so that they can be read.
+pub fn Store.thaw(mut store: Store, table: u64) needs { codec.zstd.Library } { store.use_table(table) }
+
+/// Must come before the first change of a table in an hour. A table that is opened counts as named by the hour.
+pub fn Store.open(mut store: Store, table: u64) needs { codec.zstd.Library } {
+    store.use_table(table)
+    store.mark(table)
+}
+
+@inline
+fn Store.mark(mut store: Store, table: u64) {
+    if !store.tables[table].changes.present {
+        store.tables[table].changes.present = true
+        store.present.push(table)
+    }
+    if !store.tables[table].unsettled {
+        store.tables[table].unsettled = true
+        store.unsettled.push(table)
+    }
+}
+
+/// Begins an hour and adds its texts.
+pub fn Store.begin_hour(mut store: Store, hour: i32, appends: [[u8]]) needs { codec.zstd.Library } fails { record.Invalid } {
+    store.strings.check_room(appends.len())?
+    store.clear_changes()
+    store.hours += 1
+    store.whole = store.run_first is .Some(first) && first == hour
+    for held in mut store.tables {
+        held.read = .None
+        held.changes.whole = store.whole
+        if store.whole { held.rows.thaw() }
+    }
+    for text in appends { store.strings.append(text)? }
+    store.hour = hour
+}
+
+priv fn Store.clear_changes(mut store: Store) {
+    for table in store.present { store.tables[table].clear_changes() }
+    for table in store.unsettled { store.tables[table].unsettled = false }
+    store.unsettled.clear()
+    store.present.clear()
+}
+
+priv fn Held.clear_changes(mut held: Held) {
+    held.born = record.columnar.table.Flags.none()
+    held.complete = record.columnar.table.Flags.none()
+    if held.changes.appended != 0 { held.rows = record.columnar.table.Table.new(held.shape.kinds) }
+    held.changes.clear()
+}
+
+/// Forgets what the hour changed and gives back the room for it.
+pub fn Store.shed(mut store: Store) {
+    store.clear_changes()
+    for held in mut store.tables {
+        held.changes = Changes.none()
+        held.said_unrecorded = []
+    }
+}
+
+/// Says how the hour read a table. `has_section` is whether it also has rows to say.
+pub fn Store.set_status(mut store: Store, table: u64, status: record.columnar.section.Status, read: bool, sampled: Option<i32>, has_section: bool) fails { record.Invalid } {
+    if status is .Unavailable { reason } { store.check_text(reason)? }
+    if store.tables[table].set_status(status, read, sampled, has_section) { store.mark(table) }
+}
+
+/// Says whether the status is another than before.
+priv fn Held.set_status(mut held: Held, status: record.columnar.section.Status, read: bool, sampled: Option<i32>, has_section: bool) -> bool {
+    held.read = .Some(read)
+    if held.shape.keeps_last && has_section && status.is_truncated() && held.last is .Read { hour } { held.last = .Apart { hour, sampled: held.sampled } }
+    held.sampled = sampled
+    held.changes.was_truncated = held.status.is_truncated()
+    if !status.is_truncated() { held.view.clear() }
+    if held.status == status { return false }
+    held.status = status
+    held.changes.status_changed = true
+    true
+}
+
+/// Once the rows of the hour are in: a complete table is the last complete read.
+pub fn Held.note_last(mut held: Held, has_section: bool) {
+    if !held.shape.keeps_last || held.status != .Complete { return }
+    let hour = held.sampled
+    if hour.is_none() && !has_section && held.last is .Read { hour: before } { hour = before }
+    held.last = .Read { hour }
+}
+
+/// Takes over when a table was last read completely. `apart`: its rows were read in part since.
+pub fn Held.restore_last(mut held: Held, hour: Option<i32>, apart: bool) {
+    held.last = if apart { .Apart { hour, sampled: held.sampled } } else { .Read { hour } }
+}
+
+/// Takes over how many rows a log ever got and which of them it still has.
+pub fn Held.restore_log(mut held: Held, count: u64, move listed: Listed) fails { record.Invalid } {
+    if !held.shape.is_log { fail record.Invalid { why: "${held.shape.name} holds state: it has no log rows to restore" } }
+    held.count = count
+    held.listed = listed
+}
+
+fn Store.check_text(store: Store, id: u32) fails { record.Invalid } { if store.strings.get(id).is_none() { fail record.Invalid { why: "String $id was never added" } } }
+
+/// Brings what the hour changed in order. Whoever reads `Held.changes` calls it before.
+pub fn Store.settle(mut store: Store) fails { record.Invalid } {
+    if store.whole { return }
+    for table in store.unsettled {
+        store.tables[table].unsettled = false
+        store.tables[table].settle()?
+    }
+    store.unsettled.clear()
+}
+
+priv fn Held.settle(mut held: Held) fails { record.Invalid } {
+    held.changes.settle()
+    let columns = held.shape.kinds.len()
+    let alone: u64 = 0
+    for slot in held.changes.inserted { if !held.complete.get(slot.to_u64()) { alone += 1 } }
+    if alone == 0 { return }
+    order_cells(mut held.changes.said)
+    if held.changes.said.len() == alone * columns { return }
+    let silent: Vec<CellAt> = []
+    let next: u64 = 0
+    for slot in held.changes.inserted {
+        if held.complete.get(slot.to_u64()) { continue }
+        while next < held.changes.said.len() && held.changes.said[next].slot < slot { next += 1 }
+        for column in 0..columns.to_u32() {
+            let cell = CellAt { slot, column }
+            if next < held.changes.said.len() && held.changes.said[next] == cell {
+                next += 1
+                continue
+            }
+            if held.rows.holds(slot.to_u64()) {
+                held.rows.set(slot.to_u64(), column.to_u64(), .Unrecorded)?
+                silent.push(cell)
+            }
+        }
+    }
+    held.unwritten += silent.len()
+    held.changes.said.append_copy(silent)
+    order_cells(mut held.changes.said)
+}
+
+priv fn order_cells(mut cells: Vec<CellAt>) {
+    cells.sort_unstable_by { a, b => if a.slot == b.slot { a.column.cmp(b.column) } else { a.slot.cmp(b.slot) } }
+    cells.dedup()
+}
+
+/// Ends the hour.
+pub fn Store.end_hour(mut store: Store) fails { record.Invalid } {
+    store.settle()?
+    if store.whole { for held in mut store.tables { if !held.shape.is_log { held.count_unwritten() } } }
+}
+
+/// In the first hour every cell that is unrecorded without being given so was never written.
+priv fn Held.count_unwritten(mut held: Held) {
+    let blank: u64 = 0
+    for column in held.rows.columns { blank += column.count_unrecorded() }
+    order_cells(mut held.said_unrecorded)
+    for cell in held.said_unrecorded {
+        if held.rows.holds(cell.slot.to_u64()) && !held.rows.columns[cell.column.to_u64()].is_recorded(cell.slot.to_u64()) { blank -= 1 }
+    }
+    held.unwritten += blank
+    held.said_unrecorded = []
+}
+
+/// Gives back room that is no longer needed, and packs the tables that few hours used since the last time.
+pub fn Store.tidy(mut store: Store) needs { codec.zstd.Library } {
+    for held in mut store.tables {
+        if !held.shape.is_log && !held.rows.is_frozen() {
+            held.rows.fit()
+            if held.shape.freezes && (held.used <= 6 || held.used <= 24 && held.rows.bytes() >= 4_194_304) {
+                let _ = held.rows.freeze(record.columnar.table.FreezeWhen { level: 1, from: 4_096, leaves: 100 })
+            }
+            held.used = 0
+        }
+    }
+    store.strings.texts.drop_index()
+}
+
+/// The memory that the table takes.
+pub fn Held.bytes(held: Held) -> u64 { held.rows.bytes() + held.view.cap() * 4 + held.listed.bytes() + held.changes.bytes() + held.born.bytes() + held.complete.bytes() + held.said_unrecorded.cap() * 8 }
+
+pub fn Store.bytes(store: Store) -> u64 {
+    let bytes = store.strings.bytes()
+    for held in store.tables { bytes += held.bytes() }
+    bytes
+}

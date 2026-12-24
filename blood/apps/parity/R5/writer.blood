@@ -1,0 +1,128 @@
+/// Batches of rows into manifests and sections.
+namespace parity_r5
+
+/// One table's writer and what it prepared for the hour.
+struct Asked { writer: record.columnar.writer.TableWriter, prepared: Option<record.columnar.writer.Prepared>, status: record.columnar.section.Status, was_read: bool, sample: record.columnar.writer.Sample }
+
+fn compare_writer(name: str) -> str needs { std.sys.Fs } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let rust = Case.open("$name.rust")?
+    let (hours, sections, bytes) = (0u64, 0u64, 0u64)
+    let sessions = case.u32()
+    for session in 0..sessions {
+        let told = write_session(mut case, mut rust) catch {
+            Differs { why } => fail Differs { why: "session $session, $why" }
+            record.Invalid { why } => fail Differs { why: "session $session refused: $why" }
+        }
+        hours += told.0
+        sections += told.1
+        bytes += told.2
+    }
+    if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
+    "$sessions sessions, $hours hours, $sections sections of $bytes bytes"
+}
+
+fn take_schema(mut case: Case) -> Vec<Vec<record.rows.Kind>> {
+    let tables: Vec<Vec<record.rows.Kind>> = []
+    for _ in 0..case.u32() {
+        let kinds: Vec<record.rows.Kind> = []
+        for _ in 0..case.u32() { kinds.push(KINDS[case.u8().to_u64()]) }
+        tables.push(move kinds)
+    }
+    tables
+}
+
+priv fn write_session(mut case: Case, mut rust: Case) -> (u64, u64, u64) fails { Differs, record.Invalid } {
+    let kinds = take_schema(mut case)
+    let columns: Vec<u64> = [table.len() for table in kinds]
+    let tables: Vec<Asked> = [Asked { writer: record.columnar.writer.TableWriter.new(table), prepared: .None, status: .NotRecorded, was_read: false, sample: .AsRead } for table in kinds]
+    let texts = record.columnar.texts.Texts.new()
+    let hours = case.u32()
+    let first = case.i32()
+    let (sections, bytes) = (0u64, 0u64)
+    for at in 0..hours {
+        let hour = first + at.to_i32()
+        let known = texts.len()
+        for asked in mut tables { prepare_hour(mut case, mut texts, mut asked)? }
+        let manifest = record.columnar.section.Manifest {
+            branch: case.u64(), hour, flags: 0, total_ns: case.u64(), pool_bytes: case.u64(), dropped_frames: case.u64()
+            appends: [], statuses: [asked.status for asked in tables], read: Vec.filled((tables.len() + 63) / 64, 0u64), samples: [], sections: []
+        }
+        for id in known..texts.len() { manifest.appends.push(texts.at(id)) }
+        for table in 0..tables.len() {
+            if tables[table].was_read { manifest.read[table / 64] |= 1u64 << (table % 64) }
+            match tables[table].sample {
+                .AsRead => ()
+                .Reset => manifest.samples.push(record.columnar.section.Sample { table, hour: .None })
+                .At { hour: other } => manifest.samples.push(record.columnar.section.Sample { table, hour: .Some(other) })
+            }
+            if tables[table].prepared is .Some(prepared) && prepared.section is .Some(section) {
+                manifest.sections.push(record.columnar.section.Section { table, bytes: section.len(), columns: prepared.columns.clone(), ops: prepared.ops })
+            }
+        }
+        if !manifest.samples.is_empty() { manifest.flags = record.columnar.section.SAMPLES }
+        let out = std.bytes.Bytes.new()
+        manifest.put(columns, mut out)?
+        if out.view_of() != rust.block() { fail Differs { why: "hour $at: another manifest" } }
+        if rust.u32() != manifest.sections.len() { fail Differs { why: "hour $at: another count of sections" } }
+        for table in 0..tables.len() {
+            if tables[table].prepared is .Some(prepared) && prepared.section is .Some(section) {
+                if rust.u32() != table { fail Differs { why: "hour $at: a section of table $table that Rust doesn't write" } }
+                let theirs = rust.block()
+                if section.view_of() != theirs { fail Differs { why: "hour $at, table $table: ${first_difference(section, theirs)}" } }
+                sections += 1
+                bytes += section.len()
+            }
+        }
+        for asked in mut tables {
+            let prepared = std.mem.replace(mut asked.prepared, .None)
+            asked.writer.commit(prepared, asked.status, asked.was_read, asked.sample, hour)?
+        }
+    }
+    (hours, sections, bytes)
+}
+
+fn first_difference(ours: [u8], theirs: [u8]) -> str {
+    let at: u64 = 0
+    while at < ours.len() && at < theirs.len() && ours[at] == theirs[at] { at += 1 }
+    "byte $at of ${ours.len()}, Rust writes ${theirs.len()}"
+}
+
+priv fn prepare_hour(mut case: Case, mut texts: record.columnar.texts.Texts, mut asked: Asked) fails { record.Invalid } {
+    asked.was_read = case.u8() != 0
+    asked.sample = match case.u8() { 0 => .AsRead, 1 => .Reset, _ => .At { hour: case.i32() } }
+    asked.prepared = .None
+    match case.u8() {
+        0 => asked.status = .Complete
+        1 => asked.status = .NotRecorded
+        2 => asked.status = .Unavailable { reason: texts.intern(case.block())? }
+        _ => {
+            let kind = case.u8()
+            asked.status = .Complete
+            let coverage: record.columnar.writer.Coverage = .Complete
+            if kind == 1 {
+                asked.status = .Truncated { missing: case.u32().to_u32() }
+                coverage = .Partial
+            }
+            if kind == 2 {
+                let removed: Vec<uint.U128> = []
+                for _ in 0..case.u32() { removed.push(case.key()) }
+                coverage = .Changes { removed: move removed }
+            }
+            let batch = record.columnar.writer.Batch.new(asked.writer.kinds(), case.u8() != 0)
+            if case.u8() != 0 {
+                let column = case.u32()
+                batch.fill(column, case.option())?
+            }
+            let columns = asked.writer.kinds().len()
+            let cells = record.rows.Cells.new()
+            for _ in 0..case.u32() {
+                let key = case.key()
+                cells.clear()
+                for _ in 0..columns { case.cell(mut cells) }
+                batch.push(key, cells)?
+            }
+            asked.prepared = .Some(asked.writer.prepare(mut texts, coverage, batch)?)
+        }
+    }
+}
