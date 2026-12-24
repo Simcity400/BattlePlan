@@ -104,10 +104,10 @@ pub struct Column {
 pub fn Frame.column(frame: Frame, table: record.tables.Table, name: str) -> Column from { frame } fails { record.Invalid } {
     frame.check_complete(table)?
     let .Some(held) = frame.table(table) else { fail record.Invalid { why: NOT_SELECTED } }
-    held.column(frame.hour, name)?
+    held.full_column(frame.hour, name)?
 }
 /// Of the rows that are there.
-pub fn Held.column(held: Held, hour: i32, name: str) -> Column from { held } fails { record.Invalid } {
+pub fn Held.full_column(held: Held, hour: i32, name: str) -> Column from { held } fails { record.Invalid } {
     let at = held.number_of(hour, name)?
     assert held.table.columns()[at].kind.is_number()
     for place in held.places { if !held.columns[at].state(place.to_u64()).carries() { fail held.uncatalogued(hour, name) } }
@@ -172,7 +172,7 @@ pub fn Column.first_from(column: Column, key: u64) -> u64 { column.held.keys.vie
 
 /// The numbers of a column in a list, one for each of the table's keys.
 pub fn Frame.numbers(frame: Frame, table: record.tables.Table, name: str) -> Vec<i64> fails { record.Invalid } { frame.column(table, name)?.to_vec() }
-pub fn Held.numbers(held: Held, hour: i32, name: str) -> Vec<i64> fails { record.Invalid } { held.column(hour, name)?.to_vec() }
+pub fn Held.numbers(held: Held, hour: i32, name: str) -> Vec<i64> fails { record.Invalid } { held.full_column(hour, name)?.to_vec() }
 pub fn Column.to_vec(column: Column) -> Vec<i64> { [column.number(place) for place in 0..column.len()] }
 
 /// Hands each text of a column of a complete table to `use`, with the key of its row. Nothing is copied.
