@@ -409,7 +409,7 @@ fn by_row(trace: record.file.Trace, origin: Origin, values: Versions) -> Era {
 
 /// The code of a row at `hour`, of an era that is held row by row. A row it never had is not there.
 pub fn Era.code_at(era: Era, row: u64, hour: i32) -> u64 {
-    if row + 1 >= era.by_row.from.len() { return 0 }
+    if row >= era.rows.to_u64() { return 0 }
     let bytes = era.by_row.steps.view_of()
     let (at, end) = (era.by_row.from[row].to_u64(), era.by_row.from[row + 1].to_u64())
     let code = varint_at(bytes, mut at)
