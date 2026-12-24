@@ -2,7 +2,7 @@
 kind = "vectors"
 what = "the offsets, addresses, strides and numbers that E1 took over from the engine crates, 2,197 lines, and in fields.py 77 more that Rust keeps to itself: every one of engine.memory, engine.parts and engine.deploy"
 rust = "blood/apps/parity/E1/constants.rs"
-blood = "parity_e1 constants OUT"
+blood = "blood/apps/parity/E1/fields.py --constants FILE"
 
 [[case]]
 kind = "vectors"
@@ -12,7 +12,7 @@ blood = "blood/apps/parity/E1/fields.py"
 
 [[case]]
 kind = "vectors"
-what = "lists, texts, trees, hash tables, planned reads, gathered rows, DLC and mods, mounts, neighbours, air wings of both builds: 6,000 made-up memories of each, a third of them damaged, and 709 trees and managers around every limit; the answer or the words of the refusal, and each refusal comes up"
+what = "lists, texts, trees, hash tables, planned reads, gathered rows, DLC and mods, mounts, neighbours, air wings of both builds: 6,000 made-up memories of each, a third of them damaged, and 553 trees and managers around every limit; the answer or the words of the refusal, and each refusal comes up"
 rust = "blood/apps/parity/E1/vectors.rs"
 blood = "parity_e1 vectors CASES OUT"
 
