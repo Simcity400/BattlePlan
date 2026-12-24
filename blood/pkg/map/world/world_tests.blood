@@ -64,7 +64,7 @@ test "a kept piece comes back for the same files only, and a damaged one not at 
         let place = std.r#test.TempDir.with_prefix("battleplan-kept")?
         defer std.r#test.TempDir.close_quiet(move place)
         let folder = place.join("map")?
-        let kept = Kept { folder: .Some(folder), key: [7u8; 32], stack: "one" }
+        let kept = Kept { folder: .Some(folder.clone()), key: [7u8; 32], stack: "one" }
         kept.write(.States, [1u8, 2u8, 3u8])?
         assert kept.read(.States) == .Some([1u8, 2u8, 3u8]) && kept.read(.Texts) == .None
         assert Kept { key: [8u8; 32], ..kept.clone() }.read(.States) == .None && Kept { stack: "two", ..kept.clone() }.read(.States) == .None
