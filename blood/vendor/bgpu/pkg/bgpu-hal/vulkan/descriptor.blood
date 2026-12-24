@@ -250,12 +250,8 @@ fn DescriptorAllocator.release(mut a: DescriptorAllocator, c: Context, set: Set)
     let pool = a.pools[at]
     let b = pool.bucket.to_u64()
     let sets: [bgpu_vk.DescriptorSet; 1] = [set.raw]
-    let freed = try {
-        c.raw.free_descriptor_sets(pool.raw, sets)?
-        true
-    } catch { bgpu_vk.Error { .. } => false }
-    // The only errors Vulkan has for this are unknown ones and those of validation.
-    assert freed
+    // The only errors Vulkan has for this are unknown ones and those of validation. The set goes with its pool then.
+    let _ = try c.raw.free_descriptor_sets(pool.raw, sets)
     pool.available += 1
     if !pool.fragmented {
         a.buckets[b].available_sets += 1

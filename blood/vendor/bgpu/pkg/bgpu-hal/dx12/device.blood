@@ -174,7 +174,7 @@ fn Device.destroy_buffer(d: Device, buffer: bgpu_hal.Buffer) needs { bgpu_hal.Gp
 fn Device.map_buffer(d: Device, buffer: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange) -> bgpu_hal.BufferMapping needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let p = bgpu_d3d12.Ptr {}
     try { resource(buffer.raw).map(0, bgpu_d3d12.Ptr {}, mut p)? } catch { e => fail d.c.failed("Map buffer", e) }
-    assert !p.is_null()
+    if p.is_null() { fail bgpu_hal.DeviceError.Lost }
     bgpu_hal.BufferMapping { ptr: vk_ptr(p.add(range.start)), is_coherent: true }
 }
 

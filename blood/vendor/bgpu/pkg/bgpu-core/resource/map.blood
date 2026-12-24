@@ -145,7 +145,7 @@ fn map_range(mut s: State, g: Gear, i: u32, range: bgpu_hal.MemoryRange, mode: b
     let raw = s.buffers.items[i.to_u64()].raw
     let mapping = try { g.hal.map_buffer(raw, range)? } catch { e => fail BufferAccessError.Device(s.hal_error(e)) }
     let reads = mode is .Read
-    if !mapping.is_coherent && reads { g.hal.invalidate_mapped_ranges(raw, [range]) }
+    if !mapping.is_coherent && reads { try { g.hal.invalidate_mapped_ranges(raw, [range])? } catch { e => fail BufferAccessError.Device(s.hal_error(e)) } }
     let can_write = s.buffers.items[i.to_u64()].usage & bgpu_types.BufferUsages.MAP_WRITE != 0
     if !mapping.is_coherent && reads && !can_write {
         // The zeros cannot be sent to the GPU, so they count for this mapping alone.

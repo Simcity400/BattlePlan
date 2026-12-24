@@ -74,13 +74,16 @@ fn CommandEncoder.begin_encoding(mut e: CommandEncoder, label: Option<view str>)
 fn CommandEncoder.end_encoding(mut e: CommandEncoder) -> bgpu_hal.CommandBuffer needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let raw = e.active
     e.active = bgpu_vk.CommandBuffer {}
-    try { e.c.raw.end_command_buffer(raw)? } catch { x => fail oom_error(x) }
+    try { e.c.raw.end_command_buffer(raw)? } catch { x => {
+        e.discarded.push(raw)
+        fail oom_error(x)
+    } }
     bgpu_hal.CommandBuffer { raw: raw.raw }
 }
 
 fn CommandEncoder.discard_encoding(mut e: CommandEncoder) {
-    // Something must be being recorded.
-    assert e.active.raw != 0
+    // Nothing is being recorded if it could not be ended.
+    if e.active.raw == 0 { return }
     e.discarded.push(e.active)
     e.active = bgpu_vk.CommandBuffer {}
 }

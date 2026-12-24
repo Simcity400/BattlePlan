@@ -13,7 +13,7 @@ fn Adapter.required_device_extensions(a: Adapter, features: bgpu_types.Features)
 @cold priv fn create_device_error(e: bgpu_vk.Error) -> bgpu_hal.DeviceError needs { std.Log } {
     if e.result == bgpu_vk.VkResult.ERROR_TOO_MANY_OBJECTS { return .OutOfMemory }
     if e.result == bgpu_vk.VkResult.ERROR_INITIALIZATION_FAILED { return .Lost }
-    if e.result == bgpu_vk.VkResult.ERROR_EXTENSION_NOT_PRESENT || e.result == bgpu_vk.VkResult.ERROR_FEATURE_NOT_PRESENT { usage_error(e.result.name()) }
+    if e.result == bgpu_vk.VkResult.ERROR_EXTENSION_NOT_PRESENT || e.result == bgpu_vk.VkResult.ERROR_FEATURE_NOT_PRESENT { return .Unexpected }
     lost_error(e)
 }
 

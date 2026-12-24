@@ -39,8 +39,9 @@ linear struct Refs {
     sync: std.sync.Shared<std.sync.Mutex<Sync>>
 }
 
-/// What submissions wait for and signal, and the Direct3D 12 that surfaces present through, once one does.
-struct Sync { pools: bgpu_hal.Slab<FencePool>, surfaces: bgpu_hal.Slab<SurfaceSync>, interop: Option<bgpu_hal.dxgi.Interop> = .None }
+/// What submissions wait for and signal, and the Direct3D 12 that surfaces present through, once one does. `is_unflushed` says
+/// that the GPU does not see something the CPU wrote, so nothing can be submitted any more.
+struct Sync { pools: bgpu_hal.Slab<FencePool>, surfaces: bgpu_hal.Slab<SurfaceSync>, interop: Option<bgpu_hal.dxgi.Interop> = .None, is_unflushed: bool = false }
 
 fn Refs.new() -> Refs {
     let render_passes: Map<RenderPassKey, bgpu_vk.RenderPass> = Map.new()

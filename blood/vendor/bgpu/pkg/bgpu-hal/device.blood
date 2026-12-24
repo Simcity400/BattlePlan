@@ -117,10 +117,10 @@ pub fn Device.flush_mapped_ranges(d: Device, buffer: Buffer, ranges: [MemoryRang
 }
 
 /// Lets the CPU see what the GPU wrote. The buffer must be mapped, and the ranges lie within it.
-pub fn Device.invalidate_mapped_ranges(d: Device, buffer: Buffer, ranges: [MemoryRange]) needs { Gpu } {
+pub fn Device.invalidate_mapped_ranges(d: Device, buffer: Buffer, ranges: [MemoryRange]) needs { Gpu, std.Log } fails { DeviceError } {
     match d.backend {
         .Noop => (),
-        .Vulkan => d.vulkan[0].invalidate_mapped_ranges(buffer, ranges),
+        .Vulkan => d.vulkan[0].invalidate_mapped_ranges(buffer, ranges)?,
         .Dx12 => (),
         .Gles => d.gles[0].invalidate_mapped_ranges(buffer, ranges),
     }

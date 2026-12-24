@@ -253,8 +253,6 @@ fn Surface.acquire_texture(s: Surface, timeout: Option<std.time.Duration>) -> bg
     std.sync.Mutex.with_try(s.state, |mut state: SurfaceState| -> bgpu_hal.AcquiredSurfaceTexture {
         let nothing: Option<Swapchain> = .None
         let .Some(taken) = std.mem.replace(mut state.swapchain, move nothing) else {
-            // The surface must be configured.
-            assert false
             fail bgpu_hal.SurfaceError.Lost
         }
         let c = move taken
@@ -305,8 +303,6 @@ fn Surface.present(s: Surface) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.
     std.sync.Mutex.with_try(s.state, |mut state: SurfaceState| {
         let nothing: Option<Swapchain> = .None
         let .Some(taken) = std.mem.replace(mut state.swapchain, move nothing) else {
-            // The surface must be configured.
-            assert false
             fail bgpu_hal.SurfaceError.Lost
         }
         let c = move taken

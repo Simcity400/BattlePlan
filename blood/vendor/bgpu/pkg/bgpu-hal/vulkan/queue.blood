@@ -79,6 +79,7 @@ fn Queue.close(move q: Queue) needs { bgpu_hal.Gpu } {
 }
 
 fn Queue.submit(q: Queue, command_buffers: [bgpu_hal.CommandBuffer], surface_textures: [bgpu_hal.SurfaceTexture], fence: bgpu_hal.Fence, value: u64) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
+    if std.sync.Shared.with_mutex(q.refs.sync, |mut s: Sync| -> bool { s.is_unflushed }) { fail bgpu_hal.DeviceError.OutOfMemory }
     std.sync.Mutex.with_try(q.order, |mut o: QueueOrder| { q.submit_in_order(mut o, command_buffers, surface_textures, fence, value)? })
 }
 

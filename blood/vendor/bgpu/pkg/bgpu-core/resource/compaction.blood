@@ -91,7 +91,7 @@ priv fn read_compact_size(s: State, g: Gear, i: u32) -> Compaction needs { bgpu_
     let range = bgpu_hal.MemoryRange { start: 0, end: 8 }
     let mapping: Option<bgpu_hal.BufferMapping> = try { g.hal.map_buffer(buffer, range)? }
     let .Some(m) = mapping else { return .Failed }
-    if !m.is_coherent { g.hal.invalidate_mapped_ranges(buffer, [range]) }
+    if !m.is_coherent { try { g.hal.invalidate_mapped_ranges(buffer, [range])? } catch { bgpu_hal.DeviceError.OutOfMemory | bgpu_hal.DeviceError.Lost | bgpu_hal.DeviceError.Unexpected => return .Failed } }
     let bytes = Vec.filled(8, 0u8)
     m.read(0, mut bytes)
     g.hal.unmap_buffer(buffer)

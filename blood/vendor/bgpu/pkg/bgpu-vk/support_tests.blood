@@ -149,6 +149,7 @@ test "a list of C strings holds each one with its zero" {
         assert list.read_at(1).to_str() == "VK_KHR_acceleration_structure"
         assert list.read_at(2).to_str() == "" && CStrPtr {}.to_str() == ""
         assert names.at(1).to_str() == KHR_ACCELERATION_STRUCTURE_NAME
+        keep(names)
     } }
 }
 

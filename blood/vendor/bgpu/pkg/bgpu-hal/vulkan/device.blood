@@ -211,22 +211,15 @@ priv fn Device.memory_ranges(d: Device, buffer: bgpu_hal.Buffer, ranges: [bgpu_h
     out
 }
 
+/// If it fails, the next submission does.
 fn Device.flush_mapped_ranges(d: Device, buffer: bgpu_hal.Buffer, ranges: [bgpu_hal.MemoryRange]) needs { bgpu_hal.Gpu } {
     let all = d.memory_ranges(buffer, ranges)
     if all.is_empty() { return }
-    let done = try {
-        d.c.raw.flush_mapped_memory_ranges(all)?
-        true
-    } catch { bgpu_vk.Error { .. } => false }
-    assert done
+    try { d.c.raw.flush_mapped_memory_ranges(all)? } catch { bgpu_vk.Error { .. } => std.sync.Shared.with_mutex(d.refs.sync, |mut s: Sync| { s.is_unflushed = true }) }
 }
 
-fn Device.invalidate_mapped_ranges(d: Device, buffer: bgpu_hal.Buffer, ranges: [bgpu_hal.MemoryRange]) needs { bgpu_hal.Gpu } {
+fn Device.invalidate_mapped_ranges(d: Device, buffer: bgpu_hal.Buffer, ranges: [bgpu_hal.MemoryRange]) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let all = d.memory_ranges(buffer, ranges)
     if all.is_empty() { return }
-    let done = try {
-        d.c.raw.invalidate_mapped_memory_ranges(all)?
-        true
-    } catch { bgpu_vk.Error { .. } => false }
-    assert done
+    try { d.c.raw.invalidate_mapped_memory_ranges(all)? } catch { e => fail oom_error(e) }
 }
