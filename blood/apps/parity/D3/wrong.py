@@ -7,6 +7,7 @@ and must agree everywhere. REFERENCE and WORK are those of compare.py; what the 
 import argparse
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -20,6 +21,7 @@ pub fn broken(which: u8) -> bool {{ WRONG_VALUE.byte(std.u64.black_box({len(MARK
 HINT, OUTLINE, SHAPES = "pkg/glyph/hint/", "pkg/glyph/outline/", "pkg/draw/shapes/"
 OWN, ALL, MADE = "bundled:fused:832:400", "folder:fused:832:400", "made-up:1"
 
+"""Number, file, the text, what stands in its place with ? for the question, the part that sees it, and what it means."""
 VALUES = [
     (1, HINT + "measure.blood", "{ (x + 32) & -64 }", "{ (x + (if ? { 31 } else { 32 })) & -64 }", OWN, "26.6 is rounded a 64th too low"),
     (2, HINT + "steps.blood", "if size_of(distance - here) > m.now.cut_in {", "if size_of(distance - here) > m.now.cut_in + (if ? { 20 } else { 0 }) {", OWN, "a control value counts from farther away"),
@@ -37,7 +39,7 @@ VALUES = [
     (14, OUTLINE + "post_script.blood", "(if by_1000 { 3 } else { 0 })", "(if by_1000 { if ? { 2 } else { 3 } } else { 0 })", ALL, "the scale of a CFF font's heights loses a digit"),
     (15, OUTLINE + "true_type.blood", "at += if flags & WORDS != 0 { 8 } else { 6 }", "at += if flags & WORDS != 0 { 8 } else if ? { 8 } else { 6 }", ALL, "the parts of a glyph are counted from a wrong place"),
     (16, OUTLINE + "font.blood", "else { (i16_at(font.hhea, 8) ?? 0).to_f32() }", "else { (i16_at(font.hhea, 8) ?? 0).to_f32() + (if ? { 200.0 } else { 0.0 }) }", "fields", "lines have a gap the font doesn't ask for"),
-    (17, "pkg/glyph/fill/mask.blood", "let to = glyph.outline.Point { x: p.x + by, y: p.y }", "let to = glyph.outline.Point { x: p.x + by + (if glyph.outline.broken(17) { 0.01 } else { 0.0 }), y: p.y }", OWN, "masks lie a hundredth of a pixel to the right"),
+    (17, "pkg/glyph/fill/mask.blood", "let to = glyph.outline.Point { x: p.x + by, y: p.y }", "let to = glyph.outline.Point { x: p.x + by + (if ? { 0.01 } else { 0.0 }), y: p.y }", OWN, "masks lie a hundredth of a pixel to the right"),
     (18, "pkg/glyph/shape/harfbuzz.blood", "    HarfBuzz.buffer_set_flags(buffer, flags)\n", "    HarfBuzz.buffer_set_flags(buffer, if ? { 0 } else { flags })\n", "texts:1", "a run doesn't know that a text begins with it"),
     (30, SHAPES + "shape.blood", "{ (x + 0.5).to_u8() }", "{ (x + (if ? { 0.45f32 } else { 0.5f32 })).to_u8() }", MADE, "faded colours are rounded down more often"),
     (31, SHAPES + "outline.blood", "if own.width <= 0.9 * soft {", "if own.width <= (if ? { 1.1f32 } else { 0.9f32 }) * soft {", "pages", "lines of one pixel are drawn as thin ones"),
@@ -87,7 +89,7 @@ def put_in(tree):
         elif number == 46:
             edit(SHAPES + "layout.blood", "low < SIGNS.len() && SIGNS[low].0 <= c", f"low < SIGNS.len() && SIGNS[low].0 <= c && !({question} && low < 40)")
         else:
-            edit(file, old, new.replace("?", question) if "glyph.outline.broken" not in new else new)
+            edit(file, old, re.sub(r"(?<!\?)\?(?!\?)", question, new))
     return changed
 
 

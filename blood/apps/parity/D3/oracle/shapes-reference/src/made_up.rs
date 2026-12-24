@@ -234,11 +234,19 @@ fn fonts_with(file: &str, index: u32) -> egui::FontDefinitions {
     definitions
 }
 
-pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>) {
+fn fonts_before(file: &str, index: u32) -> egui::FontDefinitions {
+    let mut definitions = app_base::style::fonts();
+    let bytes: &'static [u8] = Vec::leak(std::fs::read(file).expect("read the font"));
+    chrome_controls::text::last_resort_fonts(&mut definitions, [("last", bytes, index)]);
+    definitions
+}
+
+pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>, last: bool) {
     let words: Vec<String> = std::fs::read_to_string(list).expect("read the texts").lines().map(str::to_owned).collect();
     let mut r = Random(u64::from(seed) << 40);
     for (number, some) in words.chunks(40).enumerate() {
         let (name, definitions, families) = match font {
+            Some((file, index)) if last => (format!("last|{index}|{file}"), fonts_before(file, index), &["proportional", "monospace", "figures"][..]),
             Some((file, index)) => (format!("file|{index}|{file}"), fonts_with(file, index), &["proportional", "monospace", "figures"][..]),
             None => {
                 let (name, definitions, families) = fonts(r.below(5));

@@ -8,6 +8,7 @@ A PART is one of
     made-up:SEED                          300 scenes of random shapes and texts with every option the app uses
     texts:SEED                            the lines of FILE as texts, with the app's fonts
     texts:SEED:FONT                       the same with a font of its own; FONT is a name in one of the folders, NAME#2 its third face
+    last:SEED:FONT                        the same with that font asked last, as the computer's Chinese and Japanese ones are
     bundled:LEVEL:SIZES:WEIGHTS           every glyph of the program's own fonts and egui's, as hashes; LEVEL is `fused` or `plain`
     folder:LEVEL:SIZES:WEIGHTS            the same for every font in the folders
     picture:PART                          one of the scenes above as pictures, drawn by this computer's card with egui's own renderer and with
@@ -110,17 +111,17 @@ def compare(options, part):
                 ask = ["recorder"]
             elif words[0] == "made-up":
                 ask = ["made-up", words[1], 300]
-            elif words[0] == "texts":
+            elif words[0] in ("texts", "last"):
                 ask = ["texts", options.texts, words[1]]
             else:
                 sys.exit(f"no such part: {part}")
             ask += [shapes, kept]
-            if words[0] == "texts" and len(words) > 2:
+            if len(words) > 2:
                 file, _, face = words[2].partition("#")
                 places = [place for folder in options.fonts for place in pathlib.Path(folder).rglob(file)]
                 if not places:
                     sys.exit(f"no font {file} in the folders")
-                ask += [places[0].as_posix(), face or 0]
+                ask += [places[0].as_posix(), face or 0, *(["last"] if words[0] == "last" else [])]
             run(options.reference, ["pictures", *ask] if on_card else ask, work / f"{name}.reference.log")
         run(options.ours, ["pictures" if on_card else "scenes", shapes, ours], work / f"{name}.ours.log")
         kinds, bad = differing(kept, ours)

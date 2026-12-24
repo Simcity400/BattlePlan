@@ -63,11 +63,15 @@ fn main() {
             to.save(shapes, answers);
         }
         ["texts", list, seed, shapes, answers] => {
-            made_up::texts(&mut to, list, number(seed), None);
+            made_up::texts(&mut to, list, number(seed), None, false);
             to.save(shapes, answers);
         }
         ["texts", list, seed, shapes, answers, font, index] => {
-            made_up::texts(&mut to, list, number(seed), Some((font, number(index))));
+            made_up::texts(&mut to, list, number(seed), Some((font, number(index))), false);
+            to.save(shapes, answers);
+        }
+        ["texts", list, seed, shapes, answers, font, index, "last"] => {
+            made_up::texts(&mut to, list, number(seed), Some((font, number(index))), true);
             to.save(shapes, answers);
         }
         _ => {

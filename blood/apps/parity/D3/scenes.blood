@@ -142,12 +142,14 @@ fn put_laid(mut out: std.bytes.Bytes, laid: draw.shapes.Laid) {
 }
 fn least(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
 
-/// `app`, `recorder`, `app|` and five names, `-` for none, or `file|`, the number of a face and a file for all five.
+/// `app`, `recorder`, `app|` and five names, `-` for none, or the number of a face and a file: `file|` for all five, `last|` for what
+/// is asked last.
 fn letters_for(fonts: str, side: u32) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
     if fonts == "recorder" { return draw.shapes.Letters.of_recorder([], side) }
     let names = std.text.split(fonts, "|")
-    if names[0] == "file" && names.len() == 3 {
+    if names[0] != "app" && names.len() == 3 {
         let file = draw.shapes.FontFile { file: std.sys.Fs.read(names[2])?, index: number(names[1])? }
+        if names[0] == "last" { return draw.shapes.Letters.of_app(draw.shapes.OwnFonts {}, [move file], side) }
         return draw.shapes.Letters.of_app(draw.shapes.OwnFonts { fonts: [move file], interface: .Some(0), display: .Some(0), tables: .Some(0), diagnostics: .Some(0), figures: .Some(0) }, [], side)
     }
     let files: Vec<draw.shapes.FontFile> = []
