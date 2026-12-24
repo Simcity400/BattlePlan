@@ -60,10 +60,13 @@ pub fn EventScopes.new(move scopes: Vec<EventScope>) -> EventScopes {
     EventScopes { scopes, target_state: .None, target_province: .None, target_leader: .None, tooltip_targets: Map.new(), saved_targets: Map.new(), global_targets: [], occurrence: .None }
 }
 pub fn EventScopes.empty() -> EventScopes { EventScopes.new([EventScope.of(.State(NULL_STATE))]) }
-/// An organisation and its country, as the conditions of its traits see them.
+/// An organisation and its country, as the conditions of its traits see them. Without a country nobody knows what FROM is.
 pub fn EventScopes.organisation(organisation: u64, owner: Option<u32>) -> EventScopes {
     let this = EventScope.of(.IndustrialOrganisation(organisation))
-    let .Some(country) = owner else { return EventScopes.new([move this]) }
+    let .Some(country) = owner else {
+        this.r#from = .Unknown
+        return EventScopes.new([move this])
+    }
     this.r#from = .Scope(1)
     EventScopes.new([move this, EventScope.of(.Country(country))])
 }

@@ -20,28 +20,31 @@ fn World.levels_of(world: World, mut notes: Notes, token: u32, provincial: Optio
     let provinces = provincial != .Some(false)
     match target {
         .State(id) => {
-            if states { sum = sum.wrapping_add(world.lists.state_levels.of(mut notes)?.get_cloned((id, token)) ?? 0) }
+            if states {
+                world.whole_hour(mut notes, .StateBuildings)?
+                sum = level_at(world.rows.state_buildings, id, token)
+            }
             if provinces {
                 world.whole(mut notes, .Provinces)?
-                let levels = world.lists.province_levels.of(mut notes)?
-                for province in world.members_of(id) { sum = sum.wrapping_add(levels.get_cloned((province, token)) ?? 0) }
+                world.whole_hour(mut notes, .ProvinceBuildings)?
+                for province in world.members_of(id) { sum = sum.wrapping_add(level_at(world.rows.province_buildings, province, token)) }
             }
         }
         .Country(slot) => {
             if states {
-                let levels = world.lists.state_levels.of(mut notes)?
+                world.whole_hour(mut notes, .StateBuildings)?
                 world.whole_hour(mut notes, .States)?
                 for row in world.rows.states {
                     let own = world.owned_by(mut notes, row.owner, slot) catch { why => fail why.within("the owner of state ${row.id}") }
-                    if own { sum = sum.wrapping_add(levels.get_cloned((row.id, token)) ?? 0) }
+                    if own { sum = sum.wrapping_add(level_at(world.rows.state_buildings, row.id, token)) }
                 }
             }
             if provinces {
-                let levels = world.lists.province_levels.of(mut notes)?
+                world.whole_hour(mut notes, .ProvinceBuildings)?
                 world.whole_hour(mut notes, .Provinces)?
                 for row in world.rows.provinces {
                     let own = world.owned_by(mut notes, row.owner, slot) catch { why => fail why.within("the owner of province ${row.id}") }
-                    if own { sum = sum.wrapping_add(levels.get_cloned((row.id, token)) ?? 0) }
+                    if own { sum = sum.wrapping_add(level_at(world.rows.province_buildings, row.id, token)) }
                 }
             }
         }
@@ -49,6 +52,9 @@ fn World.levels_of(world: World, mut notes: Notes, token: u32, provincial: Optio
     }
     sum
 }
+
+/// How many levels of a building stand in a place.
+priv fn level_at(rows: [record.tables.domains.economy.BuildingRow], location: u32, building: u32) -> i32 { if at_key(rows, pair(location, building)) is .Some(at) { rows[at].level.to_i32() } else { 0 } }
 
 /// The number of a resource in the recording, by the token of its name.
 fn World.resource_index(world: World, mut notes: Notes, token: u32) -> Option<u32> fails { Failure } {
@@ -182,7 +188,7 @@ fn World.in_home_area(world: World, facts: Facts, mut notes: Notes, state: u32) 
     for row in world.rows.politics { if capital is .None && world.slot(mut notes, row.country) == .Some(owner) { capital = .Some(row.capital) } }
     let .Some(home) = capital else { fail notes.refuse("home area owner has no Politics row") }
     if home <= 0 { return false }
-    let sizes = world.lists.area_sizes.of(mut notes)?
+    let sizes = world.area_sizes(mut notes)?
     let largest: Option<u32> = .None
     let size: i32 = 0
     for id in world.state_order(facts, mut notes, home.to_u32())? {
@@ -192,7 +198,7 @@ fn World.in_home_area(world: World, facts: Facts, mut notes: Notes, state: u32) 
         if province.controller != 0 { controller = world.slot(mut notes, province.controller) ?? { fail notes.refuse("home area province controller is unresolved") } }
         if controller != owner { continue }
         let area = notes.capture(province.controller_area, .Provinces, "controller_area", .None, "controller area of provinces")?
-        let count = sizes.get_cloned(area) ?? 0
+        let count = sizes.at(place).to_i32()
         if count > size {
             size = count
             largest = .Some(area)

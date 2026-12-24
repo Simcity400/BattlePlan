@@ -77,11 +77,11 @@ priv fn mounted(asked: Asked) -> content.layers.Mount needs { content.Reading } 
 }
 
 priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {
-    let facts = script.triggers.Facts.read(layers, asked.language, rules) catch { failure => fail Failed { why: failure.why.clone() } }
-    std.sys.Stdio.eprintln("the content is read")
     let words = content.texts.localisation.read(layers, asked.language) catch { failure => fail Failed { why: failure.why.clone() } }
     let defines = content.defines.read(layers) catch { failure => fail Failed { why: failure.why.clone() } }
-    let names = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines)) catch { failure => fail Failed { why: failure.why.clone() } }
+    let names = content.names.key_name_products.KeyNameProducts.read(layers, .Ok(defines.clone())) catch { failure => fail Failed { why: failure.why.clone() } }
+    let facts = script.triggers.Facts.read(layers, script.triggers.ReadBefore { defines: .Some(defines), names: .Some(names) }, rules) catch { failure => fail Failed { why: failure.why.clone() } }
+    std.sys.Stdio.eprintln("the content is read")
     let collections = content.politics.collections.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
     let organisations = content.military.mio_traits.read(layers, names.names) catch { failure => fail Failed { why: failure.why.clone() } }
     let beside = Beside { texts: words, collections, organisations }
@@ -101,7 +101,7 @@ priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<e
         let at = record.file.RunHour { run: std.num.parse_u32(parts[0]) ?? 0, hour: std.num.parse_i32(parts[1].trim()) ?? 0 }
         if !done.insert(at.hour) { continue }
         let world = script.triggers.World.read(recording, kept, at, floor_of(histories, at))
-        facts.learn(layers, world)
+        world.learn(layers)
         let text = hour_told(asked, world, facts, layers.words(), beside, blocks)
         std.sys.Fs.write("${asked.out}/${at.hour}.txt", std.bytes.of_str(text)) catch { std.sys.IoError { path, .. } => fail Failed { why: "cannot write $path" } }
         std.sys.Stdio.eprintln("hour ${at.hour}")
@@ -122,7 +122,7 @@ struct Beside { texts: content.texts.localisation.Localisation, collections: con
 /// Every block in every scope of the hour. The blocks are shared out, and the answers stand in their order.
 priv fn hour_told(asked: Asked, world: script.triggers.World, facts: script.triggers.Facts, words: content.script.Vocabulary, beside: Beside, groups: [Vec<Block>]) -> str needs { std.tasks.Tasks } {
     let code = script.triggers.Code.new(.Caller)
-    let given = script.triggers.Given { world, facts, words, battle: .None, code }
+    let given = script.triggers.Given { world, facts, words, battle: .None, code, texts: .Some(beside.texts) }
     let scopes = scopes_of(world)
     let parts: Vec<(u64, u64, u64)> = []
     for group in 0..groups.len() {
