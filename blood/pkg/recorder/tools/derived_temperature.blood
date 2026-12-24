@@ -19,7 +19,7 @@ struct TemperatureCheck {
     anchor_cursors_differing: u64 = 0
     anchors_unproven: u64 = 0
 }
-fn TemperatureCheck.new(own: Result<record.tables.domains.weather.temperature.Content, str>) -> TemperatureCheck {
+fn TemperatureCheck.new(own: Result<game.weather.temperature.Content, str>) -> TemperatureCheck {
     let plan: Result<record.tables.domains.weather.temperature.Plan, str> = match own { .Ok(found) => .Ok(record.tables.domains.weather.temperature.Plan.new(found)), .Err(why) => .Err(why.clone()) }
     TemperatureCheck { plan, memo: record.tables.domains.weather.temperature.Memo.new(), scratch: record.tables.domains.weather.temperature.Scratch.new(), before: .None, refused: std.BTreeMap.new(), listed: [] }
 }
@@ -103,7 +103,7 @@ fn TemperatureCheck.shortfall(check: TemperatureCheck) -> Shortfall {
     check.refused.for_each { _, count => refused += count }
     Shortfall { differing: check.witness_mismatches + check.anchor_rows_differing + check.anchor_cursors_differing, incomplete: refused }
 }
-fn TemperatureCheck.lines(check: TemperatureCheck, own: Result<record.tables.domains.weather.temperature.Content, str>) -> Vec<str> {
+fn TemperatureCheck.lines(check: TemperatureCheck, own: Result<game.weather.temperature.Content, str>) -> Vec<str> {
     let lines: Vec<str> = []
     match own {
         .Ok(found) => {

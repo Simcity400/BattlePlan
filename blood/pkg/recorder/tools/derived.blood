@@ -29,7 +29,7 @@ fn check_derivations(args: [str], folders: sys.process.Folders) needs { recorder
 struct DerivedContent {
     defines: record.tables.base.day_night.Defines
     clocks: std.BTreeMap<u32, record.tables.base.day_night.ProvinceClock>
-    temperature: Result<record.tables.domains.weather.temperature.Content, str>
+    temperature: Result<game.weather.temperature.Content, str>
     /// What each kind of terrain takes from an attack.
     terrains: Result<Vec<i64>, str>
     movement: Result<MovementContent, str>
@@ -82,11 +82,11 @@ priv fn DerivedContent.of(mount: content.layers.Mount, tables: exe.tables.Tables
     say("content: ${geometry.centroids.len()} provinces, map ${geometry.width}x${geometry.height}, defines Defines { gmt_offset: ${defines.gmt_offset}, south_pole_offset: ${defines.south_pole_offset}, north_pole_offset: ${defines.north_pole_offset}, day_night_feather: ${defines.day_night_feather} }")
     // The names that the files give their things, which the readers of the weather and of the static modifiers ask for.
     let named = try content.names.key_name_products.KeyNameProducts.read(layers, .Ok(own.clone()))
-    let temperature: Result<record.tables.domains.weather.temperature.Content, str> = .Err("")
+    let temperature: Result<game.weather.temperature.Content, str> = .Err("")
     let statics: Result<content.politics.static_modifiers.Descriptions, str> = .Err("")
     match named {
         .Ok(products) => {
-            match (try content.weather.temperature.read(layers, products.names)) { .Ok(found) => temperature = .Ok(temperature_of(found)), .Err(failure) => temperature = .Err(failure.why.clone()) }
+            temperature = or_why(try content.weather.temperature.read(layers, products.names))
             statics = or_why(try content.politics.static_modifiers.Descriptions.read(layers, products.names))
         }
         .Err(failure) => {
@@ -104,17 +104,6 @@ priv fn DerivedContent.of(mount: content.layers.Mount, tables: exe.tables.Tables
 }
 /// What was read, or in words why not.
 fn or_why<T>(move read: Result<T, content.Failure>) -> Result<T, str> { match move read { .Ok(value) => .Ok(value), .Err(failure) => .Err(failure.why.clone()) } }
-/// The weather of the files in the type that the rule of the temperatures takes.
-priv fn temperature_of(found: content.weather.temperature.Content) -> record.tables.domains.weather.temperature.Content {
-    record.tables.domains.weather.temperature.Content {
-        provinces: [record.tables.domains.weather.temperature.Province { active: one.active, neighbours: one.neighbours.clone(), area: one.area, terrain: one.terrain.clone() } for one in found.provinces]
-        periods: found.periods.clone()
-        settings: record.tables.domains.weather.temperature.Settings {
-            variation: found.settings.variation, max_change: found.settings.max_change, smoothing: found.settings.smoothing, change_smoothing: found.settings.change_smoothing, provinces_per_update: found.settings.provinces_per_update
-            terrain: [record.tables.domains.weather.temperature.TerrainModifier { terrain: one.terrain, value: one.value } for one in found.settings.terrain]
-        }
-    }
-}
 
 /// How many values differ, and how many could not be compared.
 struct Shortfall { differing: u64, incomplete: u64 }
