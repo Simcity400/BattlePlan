@@ -42,8 +42,8 @@ priv fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
 
 /// Works out how the icons of a batch look for a free camera.
 pub struct Looks {
-    /// The anchors that are seen, the farthest first.
-    shown: Vec<u32> = []
+    /// The anchors that are seen, the farthest first: how near each is in the upper half, and its number in the lower one.
+    shown: Vec<u64> = []
     /// How visible a place is that several anchors share.
     seen: Map<PlaceKey, f32>
     pub is_empty: bool = true
@@ -91,15 +91,12 @@ pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys
     for at in 0..batch.now.anchors.len() {
         let anchor = batch.now.anchors[at]
         let own = looks.look(seen, matrix, extent, range, anchor, batch.stands(anchor, seen.head))
-        if own.shown { looks.shown.push(at.to_u32()) }
+        // Of numbers that are not negative the greater one also has the greater bits.
+        if own.shown { looks.shown.push((~own.distance.to_bits()).to_u64() << 32 | at) }
         batch.looks.push(own)
     }
-    let all: view Vec<Look> = batch.looks
-    std.slice.sort_by(mut looks.shown, { a, b =>
-        let order = game.number.total_cmp_f32(all[b.to_u64()].distance, all[a.to_u64()].distance)
-        if order != .Equal { order } else { a.cmp(b) }
-    })
-    for rank in 0..looks.shown.len() { batch.looks[looks.shown[rank].to_u64()].present.rank = rank.to_u32() }
+    looks.shown.sort_u64()
+    for rank in 0..looks.shown.len() { batch.looks[looks.shown[rank] & 0xffff_ffff].present.rank = rank.to_u32() }
     batch.number_icons()
     looks.is_empty = looks.shown.is_empty()
 }

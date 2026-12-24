@@ -17,6 +17,8 @@ pub struct Art {
     font_files: Vec<FontFiles>
     text_colors: std.BTreeMap<u8, [f32; 4]>
     files: Vec<(Vec<u8>, map.gui.files.TextureFile)>
+    /// Of `fonts` and `files`, those that could not be read for now.
+    retried: std.BTreeSet<Vec<u8>>
     /// What became of every picture that was read, so that nobody reads it twice.
     read: Map<(u8, Vec<u8>), Loaded>
     missing_fonts: Vec<(str, str)>
@@ -42,6 +44,8 @@ struct Shown {
     animations: Vec<map.gui.files.AnimationRecord>
     /// Which texels of its picture let the pointer through. One, for a sprite that is hit by its texels.
     alpha: Vec<map.gui.files.AlphaMask>
+    /// A picture of it could not be read for now.
+    again: bool = false
 }
 
 /// A picture file that was asked for: on the card, or why not.
@@ -50,10 +54,12 @@ struct Loaded {
     size: [u32; 2]
     missing: Option<str>
     refused: Option<(map.gui.files.RefusalKind, str)>
+    /// The system did not let the file be read, which says nothing about the file: it is tried again with the next pictures.
+    again: bool = false
 }
 
 fn Art.empty() -> Art {
-    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
+    Art { names: [], declared: 0, places: [], here: [], asked: [], font_names: [], fonts: [], font_files: [], text_colors: std.BTreeMap.new(), files: [], retried: std.BTreeSet.new(), read: Map.new(), missing_fonts: [], uncovered: std.BTreeSet.new(), ways: Ways {}, pictures: CardPictures {}, version: 0, warnings: [] }
 }
 
 pub fn Art.release(art: Art) needs { wgpu.Gpu } { art.pictures.release() }

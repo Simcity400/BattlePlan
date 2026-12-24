@@ -137,7 +137,7 @@ struct Mark { quads: u64, draws: u64, vertices: u64, constants: u64, pictures: u
 priv const NOWHERE: Mark = Mark { quads: 0, draws: 0, vertices: 0, constants: 0, pictures: 0, extras: 0, known: 0, bakes: 0, anchors: 0 }
 
 /// The sprites of one window, or of anything else that is taken over as a whole.
-priv struct Section {
+struct Section {
     key: WindowKey
     /// The same for the same sprites.
     version: u64

@@ -50,6 +50,8 @@ pub struct Delivery {
     images: Vec<content.image.Texture> = []
     pictures: NewPictures = NewPictures {}
     warnings: Vec<str> = []
+    /// Fonts and picture files that could not be read for now.
+    again: std.BTreeSet<Vec<u8>>
 }
 
 /// From where, for whom.
@@ -68,10 +70,21 @@ priv struct Work {
     images: Vec<content.image.Texture>
     begin: u32
     /// Read side by side before they are asked for one by one.
-    ahead: Map<(u8, Vec<u8>), Result<Result<content.layers.textures.Texture, content.layers.textures.NoTexture>, content.Failure>>
+    ahead: Map<(u8, Vec<u8>), Found>
+    fonts_ahead: Map<(u8, Vec<u8>), FontRead>
     /// The pictures of the sprite or font that is being read.
     touched: Vec<(u8, Vec<u8>)>
 }
+
+priv struct Found { texture: Result<Result<content.layers.textures.Texture, content.layers.textures.NoTexture>, content.Failure> }
+
+/// The files of a font, as far as they are there.
+priv struct FontRead { files: Vec<(Vec<u8>, Option<Vec<u8>>)>, unreadable: Vec<str>, glyphs: content.gui.native.fonts.GlyphSet }
+
+/// A picture or a font that is read ahead.
+priv struct Job { from: From, name: Vec<u8>, font: Option<content.gui.native.fonts.Font> }
+/// A picture, or a font with its pages.
+priv struct Fetched { pictures: Vec<(Vec<u8>, Found)>, font: Option<FontRead> }
 
 /// An empty art with the names of all sprites that the files declare.
 pub fn Art.begin(given: ArtGiven) -> Art {
@@ -86,7 +99,7 @@ pub fn Art.begin(given: ArtGiven) -> Art {
 /// Puts what every picture needs on the card.
 pub fn Art.light(mut art: Art, card: wgpu.Card, mut uploads: map.base.Uploads) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { art.pictures = CardPictures.begin(card, mut uploads)? }
 
-priv fn Art.grow(mut art: Art) {
+fn Art.grow(mut art: Art) {
     while art.places.len() < art.names.len() { art.places.push(ABSENT) }
     while art.asked.len() * 32 < art.names.len() { art.asked.push(std.sync.Atomic.new(0u32)) }
 }
@@ -98,17 +111,17 @@ pub fn Art.read(art: Art, given: ArtGiven, wanted: Wanted, first: bool) -> Deliv
     let fallback = std.bytes.of_str(map.gui.files.FALLBACK_SPRITE)
     if art.lacks(fallback) && !wanted.sprites.contains(fallback) { sprites.push(fallback) }
     let fonts: Vec<Vec<u8>> = []
-    wanted.fonts.for_each { name => if art.find_font(name) is .None { fonts.push(name.clone()) } }
+    wanted.fonts.for_each { name => if art.find_font(name) is .None || art.retried.contains(name) { fonts.push(name.clone()) } }
     let files: Vec<Vec<u8>> = []
-    wanted.textures.for_each { path => if art.texture_file(path) is .None { files.push(path.clone()) } }
+    wanted.textures.for_each { path => if art.texture_file(path) is .None || art.retried.contains(path) { files.push(path.clone()) } }
     let reader = Reader { given, known: art, own: if given.layers.shows_visual_mods() { given.layers.without_overlays() } else { .None } }
-    let work = Work { out: Delivery { first, read: Map.new(), uncovered: std.BTreeSet.new() }, images: [], begin: art.pictures.next(!first), ahead: Map.new(), touched: [] }
-    work.look_ahead(reader, sprites, wanted.textures)?
-    work.read_effects(reader, sprites)
+    let work = Work { out: Delivery { first, read: Map.new(), uncovered: std.BTreeSet.new(), again: std.BTreeSet.new() }, images: [], begin: art.pictures.next(!first), ahead: Map.new(), fonts_ahead: Map.new(), touched: [] }
+    work.look_ahead(reader, sprites, fonts, wanted.textures)?
     for name in sprites { work.sprite(reader, name)? }
     for name in fonts { work.font(reader, name)? }
     for path in files {
         let own = work.texture(reader, .Retried, given.layers, path)?
+        if own.again { let _ = work.out.again.insert(path.clone()) }
         work.out.files.push((path.clone(), file_of(own)))
     }
     let Work { out, images, .. } = move work
@@ -123,17 +136,24 @@ pub fn Delivery.light(mut own: Delivery, card: wgpu.Card, mut uploads: map.base.
 }
 
 /// Whether a sprite is declared and not here.
-priv fn Art.lacks(art: Art, name: [u8]) -> bool { if art.find(name) is .Some(own) { art.places[own.at.to_u64()] == ABSENT } else { true } }
+fn Art.lacks(art: Art, name: [u8]) -> bool { if art.find(name) is .Some(own) { art.places[own.at.to_u64()] == ABSENT || art.here[art.places[own.at.to_u64()].to_u64()].again } else { true } }
 
-priv fn file_of(own: Loaded) -> map.gui.files.TextureFile {
+fn file_of(own: Loaded) -> map.gui.files.TextureFile {
     if own.refused is .Some(refused) { return .Refused(refused.0, refused.1.clone()) }
     if own.missing is .Some(why) { return .Failed(why.clone()) }
     .Loaded(map.gui.files.Texture { picture: own.picture, uv: [0.0, 0.0, 1.0, 1.0], size: [own.size[0].to_i32(), own.size[1].to_i32()] })
 }
 
+/// Adds what could not be read the last time, for a try with the next pictures.
+fn Art.want_again(art: Art, mut wanted: Wanted) {
+    for at in 0..art.places.len() { if art.places[at] != ABSENT && art.here[art.places[at].to_u64()].again { let _ = wanted.sprites.insert(art.names[at].clone()) } }
+    for own in art.font_names { if art.retried.contains(own.0) { let _ = wanted.fonts.insert(own.0.clone()) } }
+    for own in art.files { if art.retried.contains(own.0) { let _ = wanted.textures.insert(own.0.clone()) } }
+}
+
 /// Puts what was read among what is shown. The uploads that came with it have to be sent before the next picture is drawn.
 pub fn Art.take(mut art: Art, move own: Delivery) {
-    let Delivery { first, shown, extra_names, fonts, files, read, missing_fonts, uncovered, ways, images, pictures, warnings } = move own
+    let Delivery { first, shown, extra_names, fonts, files, read, missing_fonts, uncovered, ways, images, pictures, warnings, again } = move own
     for name in move extra_names { art.names.push(name) }
     art.grow()
     for (at, sprite) in move shown {
@@ -141,11 +161,21 @@ pub fn Art.take(mut art: Art, move own: Delivery) {
         art.here.push(sprite)
     }
     for (name, font, files) in move fonts {
+        let _ = art.retried.remove(name)
+        if art.find_font(name) is .Some(own) {
+            art.fonts[own.at.to_u64()] = font
+            art.font_files[own.at.to_u64()] = files
+            continue
+        }
         art.font_names.push((name, art.fonts.len().to_u32()))
         art.fonts.push(font)
         art.font_files.push(files)
     }
-    for file in move files { art.files.push(file) }
+    for (path, file) in move files {
+        let _ = art.retried.remove(path)
+        if std.slice.find_index(art.files, { own => own.0 == path }) is .Some(at) { art.files[at] = (path, file) } else { art.files.push((path, file)) }
+    }
+    again.for_each { name => let _ = art.retried.insert(name.clone()) }
     for (key, loaded) in move read.into_entries() { art.read.insert(key, loaded) }
     for line in missing_fonts { art.missing_fonts.push(line.clone()) }
     uncovered.for_each { path => let _ = art.uncovered.insert(path.clone()) }
@@ -194,22 +224,28 @@ priv fn pictures_of(facts: content.gui.native.sprites.SpriteFacts) -> Vec<Vec<u8
     out
 }
 
-/// Reads and unpacks all pictures that will be asked for side by side.
-priv fn Work.look_ahead(mut work: Work, reader: Reader, sprites: Vec<Vec<u8>>, textures: std.BTreeSet<Vec<u8>>) needs { content.Reading } fails { content.Failure } {
+/// Reads and unpacks all pictures and fonts that will be asked for side by side, and compiles the shader files of the sprites meanwhile.
+priv fn Work.look_ahead(mut work: Work, reader: Reader, sprites: Vec<Vec<u8>>, fonts: Vec<Vec<u8>>, textures: std.BTreeSet<Vec<u8>>) needs { map.world.Loading } fails { content.Failure } {
     let from: From = if reader.given.recorded is .Some(_) { .Shown } else { .Retried }
     let keys: std.BTreeSet<(u8, Vec<u8>)> = std.BTreeSet.new()
     for name in sprites {
         if reader.given.registry.sprite(name) is .Some(facts) { for path in pictures_of(facts) { work.note_ahead(reader, mut keys, from, path) } }
     }
     textures.for_each { path => work.note_ahead(reader, mut keys, .Retried, path) }
-    let jobs: Vec<(u8, Vec<u8>)> = []
-    keys.for_each { key => jobs.push(key.clone()) }
+    let jobs: Vec<Job> = []
+    // Fonts first: they have the largest pictures.
+    for name in fonts { if reader.given.registry.fonts.get_or_fallback(name) is .Some(font) { jobs.push(Job { from, name: font.facts.name.clone(), font: .Some(font.to_owned()) }) } }
+    keys.for_each { key => jobs.push(Job { from: if key.0 == 0 { .Retried } else { .Shown }, name: key.1.clone(), font: .None }) }
     reader.given.layers.check_stop()?
-    let (layers, own, decode) = (reader.given.layers, reader.own, reader.given.decode)
-    let read = std.tasks.par_map_dynamic(jobs, 1) { job => try content.gui.native.resources.stack_texture_or_recorded(layers, if job.0 == 0 { own } else { .None }, job.1, decode) }
+    let asks = reader.effects_wanted(sprites)
+    let globals = shade.map_defines(reader.given.map_size, reader.given.decode.force_pow2_textures)
+    let (compiled, read) = map.world.beside({ => reader.known.ways.read(reader.given.layers, reader.given.shaders, globals, asks) }, { => std.tasks.par_map_dynamic(jobs, 1) { job => reader.fetch(job) } })
+    work.out.ways = move compiled
     let at: u64 = 0
     for one in move read {
-        work.ahead.insert(jobs[at].clone(), one)
+        let own = jobs[at].from.at()
+        for (path, found) in move one.pictures { work.ahead.insert((own, path), found) }
+        if one.font is .Some(font) { work.fonts_ahead.insert((own, jobs[at].name.clone()), font) }
         at += 1
     }
 }
@@ -217,18 +253,34 @@ priv fn Work.look_ahead(mut work: Work, reader: Reader, sprites: Vec<Vec<u8>>, t
 priv fn Work.note_ahead(work: Work, reader: Reader, mut keys: std.BTreeSet<(u8, Vec<u8>)>, from: From, path: [u8]) {
     if path.is_empty() { return }
     let key = (from.at(), path.to_vec())
-    if !reader.known.read.contains(key) { let _ = keys.insert(key) }
+    if !(reader.known.read.get_view(key) is .Some(own) && !own.again) { let _ = keys.insert(key) }
 }
 
-/// Reads and compiles the shader files of these sprites side by side, with the three that belong to no sprite.
-priv fn Work.read_effects(mut work: Work, reader: Reader, sprites: Vec<Vec<u8>>) needs { map.world.Loading } {
+priv fn Reader.find_texture(reader: Reader, from: From, layers: content.layers.Layers, path: [u8]) -> Found needs { content.Reading } { Found { texture: try content.gui.native.resources.stack_texture_or_recorded(layers, if from == .Retried { reader.own } else { .None }, path, reader.given.decode) } }
+
+priv fn Reader.fetch(reader: Reader, job: Job) -> Fetched needs { content.Reading } {
+    let layers = reader.given.layers
+    let .Some(font) = job.font else { return Fetched { pictures: [(job.name.clone(), reader.find_texture(job.from, layers, job.name))], font: .None } }
+    let own = reader.read_font(job.from, layers, font)
+    let pages = [page.clone() for page in own.glyphs.pages if !reader.known.read.contains((job.from.at(), page.clone()))]
+    let found = std.tasks.par_map(pages) { page => reader.find_texture(job.from, layers, page) }
+    let out = Fetched { pictures: [], font: .Some(own) }
+    let at: u64 = 0
+    for one in move found {
+        out.pictures.push((pages[at].clone(), one))
+        at += 1
+    }
+    out
+}
+
+/// The shader files of these sprites, with the three that belong to no sprite.
+priv fn Reader.effects_wanted(reader: Reader, sprites: Vec<Vec<u8>>) -> Vec<FileAsk> {
     let asks: Vec<FileAsk> = [FileAsk { raw: std.bytes.of_str(name), masked: false, animated: false } for name in [map.gui.files.TEXT_EFFECT, map.gui.files.SHIELD_OVERLAY_EFFECT, map.gui.files.SPRITE_EFFECT]]
     for name in sprites {
         if reader.given.registry.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
         if reader.given.recorded is .Some(own) && own.sprite(name) is .Some(facts) { for ask in effects_of(facts) { asks.push(ask.clone()) } }
     }
-    let globals = shade.map_defines(reader.given.map_size, reader.given.decode.force_pow2_textures)
-    work.out.ways = reader.known.ways.read(reader.given.layers, reader.given.shaders, globals, asks)
+    asks
 }
 
 const CIRCULAR_EFFECT: str = "gfx/FX/circularprogressbar.shader"
@@ -266,12 +318,16 @@ priv fn Work.effect(work: Work, reader: Reader, raw: [u8], masked: bool) -> Resu
 priv fn Work.texture(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, path: [u8]) -> Loaded needs { content.Reading } fails { content.Failure } {
     let key = (from.at(), path.to_vec())
     work.touched.push(key.clone())
-    if reader.known.read.get_view(key) is .Some(own) { return own.to_owned() }
+    if reader.known.read.get_view(key) is .Some(own) && !own.again { return own.to_owned() }
     if work.out.read.get_view(key) is .Some(own) { return own.to_owned() }
     let ahead = work.ahead.remove(key)
-    let found = if move ahead is .Some(own) { own } else { try content.gui.native.resources.stack_texture_or_recorded(layers, if from == .Retried { reader.own } else { .None }, path, reader.given.decode) }
-    let loaded = match move found {
-        .Err(failure) => fail failure
+    let found = if move ahead is .Some(own) { own } else { reader.find_texture(from, layers, path) }
+    let loaded = match move found.texture {
+        .Err(failure) => {
+            if failure.cause == .Stopped { fail failure }
+            work.out.warnings.push("${std.text.from_utf8_lossy(path)} could not be read (${failure.why}); it is tried again with the next pictures.")
+            Loaded { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some(failure.why.clone()), refused: .None, again: true }
+        }
         .Ok(.Ok(texture)) => {
             if !layers.covered(path) { let _ = work.out.uncovered.insert(path.to_vec()) }
             let picture = map.gui.files.PictureId { at: work.begin + work.images.len().to_u32() }
@@ -290,6 +346,9 @@ priv fn Work.texture(mut work: Work, reader: Reader, from: From, layers: content
 
 /// None where the game itself shows nothing. Else nobody can say what it shows.
 fn refusal_of(why: content.layers.textures.NoTexture) -> Option<map.gui.files.RefusalKind> { if why.native_failure() { .None } else if why is .Device { .. } | .OverBudget { .. } { .Some(.MissingInput) } else { .Some(.UndefinedRead) } }
+
+/// Whether a picture of the sprite or font that is being read could only not be read for now.
+priv fn Work.is_for_now(work: Work, reader: Reader) -> bool { std.slice.any(work.touched, { key => work.loaded(reader, key).again }) }
 
 /// Why a picture of the sprite or font that is being read is not there.
 priv fn Work.first_failure(work: Work, reader: Reader) -> Option<str> {
@@ -346,7 +405,7 @@ priv fn extent(own: Loaded) -> [i32; 2] { [own.size[0].to_i32(), own.size[1].to_
 priv fn sheet_of(own: Loaded, frames: i32) -> Sheet { Sheet { picture: own.picture, frames: std.num.max(frames, 1).to_u32(), size: own.size } }
 
 /// What all kinds without a picture of their own have in common.
-priv fn bare(kind: map.gui.files.SpriteKind, move effect: Result<map.gui.files.EffectId, str>) -> map.gui.files.SpriteInfo {
+fn bare(kind: map.gui.files.SpriteKind, move effect: Result<map.gui.files.EffectId, str>) -> map.gui.files.SpriteInfo {
     map.gui.files.SpriteInfo { texture: [0, 0], frames: 1, vertical: false, masked: false, animated: false, kind, anchor: [0.0, 0.0], effect, hit: .Frame, missing: .None, refusals: [] }
 }
 /// For kinds that the game draws without a shader of theirs.
@@ -403,6 +462,7 @@ priv fn Work.sprite_from(mut work: Work, reader: Reader, from: From, layers: con
     }
     out.info.refusals = [(map.gui.files.RefusalKind.Reader, own.text()) for own in facts.refusals]
     let broken = work.first_failure(reader)
+    out.again = work.is_for_now(reader)
     work.take_refusals(reader, mut out.info.refusals)
     .Some((out, broken))
 }
@@ -485,12 +545,13 @@ priv fn Work.font(mut work: Work, reader: Reader, name: Vec<u8>) needs { content
     match move shown { .Ok(own) => work.keep_font(reader, name, own.0, own.1), .Err(failure) => fail failure }
 }
 
-priv struct FontNotes { refused: Vec<str>, missing: Vec<(str, str)>, uncovered: Vec<Vec<u8>>, files: FontFiles }
+priv struct FontNotes { refused: Vec<str>, missing: Vec<(str, str)>, uncovered: Vec<Vec<u8>>, files: FontFiles, again: bool }
 
 priv fn Work.keep_font(mut work: Work, reader: Reader, name: Vec<u8>, move font: map.gui.files.Font, notes: FontNotes) {
     for line in notes.refused { reader.given.layers.note_refused(line.clone()) }
     for own in notes.missing { work.out.missing_fonts.push(own.clone()) }
     for path in notes.uncovered { let _ = work.out.uncovered.insert(path.clone()) }
+    if notes.again { let _ = work.out.again.insert(name.clone()) }
     work.out.fonts.push((name.clone(), font, notes.files.clone()))
 }
 
@@ -513,10 +574,9 @@ priv fn Reader.font_file(reader: Reader, from: From, layers: content.layers.Laye
     }
 }
 
-priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, font: content.gui.native.fonts.Font) -> (map.gui.files.Font, FontNotes, Option<str>) needs { content.Reading } fails { content.Failure } {
+priv fn Reader.read_font(reader: Reader, from: From, layers: content.layers.Layers, font: content.gui.native.fonts.Font) -> FontRead needs { content.Reading } {
     let family = font.family(std.bytes.of_str("l_${reader.given.language}"))
-    let unreadable: Vec<str> = []
-    let files: Vec<(Vec<u8>, Option<Vec<u8>>)> = []
+    let (files, unreadable): (Vec<(Vec<u8>, Option<Vec<u8>>)>, Vec<str>) = ([], [])
     for file in family.files {
         let path = file.clone()
         path.push_bytes(".fnt")
@@ -524,8 +584,15 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
         files.push((path, bytes))
     }
     let glyphs = content.gui.native.fonts.load_glyphs(family, { path => if std.slice.find_index(files, { own => own.0.view_of() == path }) is .Some(at) { files[at].1.clone() } else { .None } })
+    FontRead { files, unreadable, glyphs }
+}
+
+priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: content.layers.Layers, font: content.gui.native.fonts.Font) -> (map.gui.files.Font, FontNotes, Option<str>) needs { content.Reading } fails { content.Failure } {
+    let family = font.family(std.bytes.of_str("l_${reader.given.language}"))
+    let ahead = work.fonts_ahead.remove((from.at(), font.facts.name.clone()))
+    let FontRead { files, unreadable, glyphs } = if move ahead is .Some(own) { own } else { reader.read_font(from, layers, font) }
     let quoted = game.text.quoted(std.text.from_utf8_lossy(font.facts.name))
-    let notes = FontNotes { refused: [], missing: [], uncovered: [], files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], missing: glyphs.missing.clone(), is_unmeasured: glyphs.line_height is .None || glyphs.base is .None, uncovered: [] } }
+    let notes = FontNotes { refused: [], missing: [], uncovered: [], again: false, files: FontFiles { stem: if family.files.is_empty() { "" } else { std.text.from_utf8_lossy(family.files[0]) }, base: glyphs.base ?? 0, glyphs: glyphs.glyphs.len(), pages: 0, files: glyphs.pages.len(), refused: .None, logged: [], missing: glyphs.missing.clone(), is_unmeasured: glyphs.line_height is .None || glyphs.base is .None, uncovered: [] } }
     let broken: Option<str> = if glyphs.missing.len() > 0 { .Some("font file ${glyphs.missing[0]} (no stack gives it)") } else if unreadable.len() > 0 { .Some("font file ${unreadable[0]}") } else { .None }
     for file in glyphs.missing {
         notes.refused.push("font file $file")
@@ -549,6 +616,7 @@ priv fn Work.font_from(mut work: Work, reader: Reader, from: From, layers: conte
         pages.push(map.gui.files.FontPage { picture: own.picture, size: extent(own), missing: if own.missing is .Some(_) { .Some(page.clone()) } else { .None } })
     }
     if broken is .None { broken = work.first_failure(reader) }
+    notes.again = work.is_for_now(reader)
     work.take_refusals(reader, mut refusals)
     notes.files.refused = if font.facts.refusals.len() > 0 { .Some("bitmapfont $quoted is refused: ${std.text.join([own.text() for own in font.facts.refusals], "; ")}") } else if unreadable.len() > 0 { .Some(unreadable[0].clone()) } else if glyphs.glyphs.is_empty() { .Some("bitmapfont $quoted loads no characters") } else if notes.files.is_unmeasured { .Some("bitmapfont $quoted: its first file gives no lineHeight or base") } else { page_refused }
     (map.gui.files.Font.new(font.facts, glyphs, move pages, move refusals), notes, broken)

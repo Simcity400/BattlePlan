@@ -35,8 +35,8 @@ pub fn count_noted(mut notes: std.BTreeMap<str, u64>, window: str, diagnostics: 
 
 /// One line about the windows of a view, and how many of them it is about in this picture. Most windows of a view lack the same, so the line
 /// is made once.
-priv struct Telling { path: str, detail: str, refusal: Option<map.gui.files.RefusalKind>, diagnostic: Option<map.gui.files.DiagnosticKind>, line: str, count: u64 }
-priv fn told_of(mut all: Vec<Telling>, window: str, path: str, detail: str, refusal: Option<map.gui.files.RefusalKind>, diagnostic: Option<map.gui.files.DiagnosticKind>) {
+struct Telling { path: str, detail: str, refusal: Option<map.gui.files.RefusalKind>, diagnostic: Option<map.gui.files.DiagnosticKind>, line: str, count: u64 }
+fn told_of(mut all: Vec<Telling>, window: str, path: str, detail: str, refusal: Option<map.gui.files.RefusalKind>, diagnostic: Option<map.gui.files.DiagnosticKind>) {
     for at in 0..all.len() {
         if all[at].refusal == refusal && all[at].diagnostic == diagnostic && all[at].path == path && all[at].detail == detail {
             all[at].count += 1

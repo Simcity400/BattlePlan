@@ -149,6 +149,8 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                 out.push("took move ${took[0]} fill ${took[1]} write ${took[2]} send ${took[3]} quads ${painter.batch.now.quads.len()}")
             } else {
                 let pixels = drawn(mut card, passes, art, mut painter, shot)?
+                // The next picture is the same one, for which nothing is worked out or sent again.
+                if drawn(mut card, passes, art, mut painter, shot)? != pixels { out.push("differs when it is drawn again") }
                 out.push("pixels ${hex_of(std.crypto.sha256(pixels))}")
                 let paths: view Vec<Vec<u8>> = names.paths
                 painter.notes({ spot => std.text.from_utf8_lossy(paths[spot.at.to_u64()]) }).for_each { why, count => out.push("told $count ${word(std.bytes.of_str(why))}") }

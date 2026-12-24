@@ -97,7 +97,7 @@ pub fn HoverState.bind_province(mut state: HoverState, province: Option<u32>) {
 pub fn HoverState.whole(state: HoverState) -> bool { state.visible && !state.delayed_pending }
 pub fn HoverState.waits(state: HoverState) -> bool { state.showing || state.delayed_pending }
 
-priv const SECOND: u64 = 1_000_000_000u64
+const SECOND: u64 = 1_000_000_000u64
 priv fn seconds_between(from: u64, to: u64) -> f32 {
     let own = to.saturating_sub(from)
     (own / SECOND).to_f32() + (own % SECOND).to_f32() / 1_000_000_000.0f32

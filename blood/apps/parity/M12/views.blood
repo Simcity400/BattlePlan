@@ -128,7 +128,7 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                 all.done()
                 let names = Names.new()
                 names_of(given.interface, all, mut names)
-                let teller = Teller { art: given.pictures.art, names, batch: all }
+                let teller = Teller { art: given.pictures.art, names, batch: all, hides_rect: true }
                 let from: u64 = 0
                 for own in view_.drawn {
                     out.push("shown ${own.owner} ${own.origin[0]} ${own.origin[1]}")

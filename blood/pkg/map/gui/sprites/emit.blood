@@ -20,7 +20,7 @@ priv const ANIMATION_ROOM: u32 = 0x100
 
 /// What stays the same for all draws of one part.
 @derive(Copy)
-priv struct Brush {
+struct Brush {
     path: map.gui.files.Spot
     parent: Matrix
     scissor: Option<[i32; 4]>
@@ -163,9 +163,9 @@ priv fn Batch.paint_sprite(mut batch: Batch, art: Art, brush: Brush, sprite: map
 }
 
 /// The constants of a sprite behind its matrix.
-priv fn sprite_tail(color: [f32; 4], offsets: [f32; 4], time: f32, animation: f32) -> [f32; 10] { [color[0], color[1], color[2], color[3], offsets[0], offsets[1], offsets[2], offsets[3], time, animation] }
+fn sprite_tail(color: [f32; 4], offsets: [f32; 4], time: f32, animation: f32) -> [f32; 10] { [color[0], color[1], color[2], color[3], offsets[0], offsets[1], offsets[2], offsets[3], time, animation] }
 
-priv fn corners_of(uv: [f32; 4]) -> [[f32; 2]; 4] { [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]] }
+fn corners_of(uv: [f32; 4]) -> [[f32; 2]; 4] { [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]] }
 
 /// Lower left, lower right, upper right and upper left, y upwards.
 priv fn points(rect: [f32; 4], z: f32) -> [[f32; 3]; 4] {
@@ -177,7 +177,7 @@ priv fn points(rect: [f32; 4], z: f32) -> [[f32; 3]; 4] {
 priv struct Colors { color: [f32; 4], border: u32 }
 priv const NO_COLORS: Colors = Colors { color: [0.0, 0.0, 0.0, 0.0], border: 0 }
 
-priv fn Batch.paint_rect(mut batch: Batch, brush: Brush, g: map.gui.files.Geometry, uv: [[f32; 2]; 4], tail: [f32; 10], from: u64) needs { sys.maths.C } { batch.paint_turned(brush, g, uv, tail, from) }
+fn Batch.paint_rect(mut batch: Batch, brush: Brush, g: map.gui.files.Geometry, uv: [[f32; 2]; 4], tail: [f32; 10], from: u64) needs { sys.maths.C } { batch.paint_turned(brush, g, uv, tail, from) }
 
 /// A rectangle turned about its pivot.
 priv fn Batch.paint_turned(mut batch: Batch, brush: Brush, g: map.gui.files.Geometry, uv: [[f32; 2]; 4], tail: [f32], from: u64) needs { sys.maths.C } {

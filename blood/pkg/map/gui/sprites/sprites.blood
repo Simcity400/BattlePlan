@@ -112,6 +112,7 @@ pub fn Sprites.read_asked(part: Sprites, basis: map.world.Basis, shaders: view s
     let mounted = basis.layers()
     let from = ArtGiven.of(basis, mounted.presentation(), shaders)
     for sprite in part.art.take_asked() { let _ = more.sprites.insert(part.art.name(sprite).to_vec()) }
+    part.art.want_again(mut more)
     let uploads = map.base.Uploads.new(card)
     errdefer uploads.discard()
     let read = part.art.read(from, more, false)?
