@@ -165,44 +165,81 @@ fn Plan.done(mut plan: Plan, job: Job) {
     }
 }
 
-/// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
-/// all are handed over; a part that fails says so in its place. When somebody asked the readers to stop, what was not begun fails too.
-pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading } {
-    let plan = Plan.of(given, steps)
-    let texts = std.mem.replace(mut plan.texts, [])
-    plan.texts = texts.clone()
-    let finished: std.sync.Channel<Job> = std.sync.Channel.new(0)
-    let width = std.num.max(std.tasks.Tasks.width(), 1)
-    let running: u64 = 0
-    scope {
-        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        loop {
-            while running < width {
-                let .Some(job) = plan.next() else { break }
-                running += 1
-                let step: Option<Step> = if job is .Read(at) { .Some(plan.steps[at]) } else { .None }
-                tasks.push_linear(fork { do_job(given, texts, job, step, arrivals, finished) })
-            }
-            if running == 0 { break }
-            let job = finished.recv() catch { _ => break }
-            running -= 1
-            plan.done(job)
-        }
-        tasks.drain_with { move task => std.tasks.Task.join_ok(move task) }
-    }
-    std.sync.Channel.release(move finished)
+/// What the threads of a load share.
+struct Running {
+    plan: Plan
+    /// Jobs that nobody has finished yet, those that wait for others included.
+    left: u64
 }
 
-/// One job, on its own thread.
-priv fn do_job(given: LoadGiven, texts: Vec<shade.StageText>, job: Job, step: Option<Step>, arrivals: std.sync.Channel<Arrival>, finished: std.sync.Channel<Job>) needs { Loading } {
-    match job {
-        .Compile(at) => {
-            // The store keeps the refusal, and the part that draws with it tells it.
-            let _ = try given.shaders.answer(texts[at])
+/// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
+/// all are handed over; a part that fails says so in its place. Whoever wants no more closes `arrivals`: then nothing new is begun.
+pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading } {
+    let plan = Plan.of(given, steps)
+    let texts = plan.texts.clone()
+    let left = steps.len()
+    for job in plan.ready { if job is .Compile(_) { left += 1 } }
+    if left == 0 { return }
+    // One ticket for each job that can be begun; a thread without one sleeps.
+    let tickets: std.sync.Channel<bool> = std.sync.Channel.new(0)
+    for _ in 0..plan.ready.len() { let _ = tickets.send(true) }
+    let running = std.sync.Mutex.new(Running { plan: move plan, left })
+    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(given, texts, running, tickets, arrivals) }
+    let _ = std.sync.Mutex.into_inner(move running)
+    std.sync.Channel.release(move tickets)
+}
+
+/// What one thread does until there is nothing left.
+priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading } {
+    loop {
+        let _ = tickets.recv() catch { _ => return }
+        let taken = running.with { mut now => now.plan.next() }
+        let .Some(job) = taken else { return }
+        let wanted = true
+        match job {
+            .Compile(at) => {
+                // The store keeps the refusal, and the part that draws with it tells it.
+                let _ = try given.shaders.answer(texts[at])
+            }
+            .Read(at) => {
+                let step = running.with { mut now => now.plan.steps[at] }
+                wanted = hand_over(arrivals, read_one(given, step))
+            }
         }
-        .Read(_) => if step is .Some(own) { let _ = arrivals.send(read_one(given, own)) }
+        let begin = running.with { mut now =>
+            let before = now.plan.ready.len()
+            now.plan.done(job)
+            // When one thread found that nobody wants more, the others end behind it.
+            now.left = if wanted { now.left.saturating_sub(1) } else { 0 }
+            if now.left == 0 { Option<u64>.None } else { Option.Some(now.plan.ready.len() - before) }
+        }
+        let .Some(more) = begin else {
+            tickets.close()
+            return
+        }
+        for _ in 0..more { let _ = tickets.send(true) }
     }
-    let _ = finished.send(job)
+}
+
+/// Whether somebody took it.
+priv fn hand_over(arrivals: std.sync.Channel<Arrival>, move arrival: Arrival) -> bool needs { wgpu.Gpu } {
+    match move arrivals.send(move arrival) {
+        .Ok(_) => true
+        .Err(refused) => {
+            match move refused {
+                .Full { item } => item.discard()
+                .Closed { item } => item.discard()
+            }
+            false
+        }
+    }
+}
+
+/// Gives back a part that nobody wants any more.
+pub fn Arrival.discard(move arrival: Arrival) needs { wgpu.Gpu } {
+    let Arrival { made, uploads, .. } = move arrival
+    if made is .Ok(parts) { parts.release() }
+    uploads.discard()
 }
 
 /// Reads a part with everything that can go wrong in words.
