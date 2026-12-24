@@ -38,17 +38,18 @@ pub const IDEA_DESCRIPTION: u64 = 6
 @derive(Eq)
 struct IdeaLook {
     name: value.Value<value.Text>, kind: value.Value<value.Text>, category: value.Value<value.Text>, slot: value.Value<value.Text>, art: Option<facts.kit.Art>
-    category_key: value.Value<value.Text>, slot_key: value.Value<value.Text>, description: Option<value.Value<value.Text>>, scripted: bool
+    category_key: value.Value<value.Text>, slot_key: value.Value<value.Text>, scripted: bool
 }
-fn push_idea_look(look: IdeaLook, mut names: facts.kit.Names) {
+/// `description`: apart from the rest, because it is long and no two looks of an idea differ by it.
+fn push_idea_look(look: IdeaLook, description: Option<value.Value<value.Text>>, mut names: facts.kit.Names) {
     for (text, own) in [(IDEA_NAME, look.name), (IDEA_KIND, look.kind), (IDEA_CATEGORY, look.category), (IDEA_SLOT, look.slot), (IDEA_CATEGORY_WORD, look.category_key), (IDEA_SLOT_WORD, look.slot_key)] { names.texts[text].push(.Some(own)) }
-    names.texts[IDEA_DESCRIPTION].push(look.description)
+    names.texts[IDEA_DESCRIPTION].push(description)
     names.arts[0].push(look.art)
 }
 /// What stands for an idea whose number another one has as well.
 fn shared_look() -> IdeaLook {
     let why = text_missing(SHARED_KEY)
-    IdeaLook { name: why, kind: why.clone(), category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why.clone(), description: .None, scripted: false }
+    IdeaLook { name: why, kind: why.clone(), category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why.clone(), scripted: false }
 }
 
 /// The character in an advisor's seat as the recording has him: his own word, that of his name, and why one of them is not known.
@@ -84,7 +85,7 @@ fn text_or_nothing(key: str) -> Result<Option<str>, str> needs { facts.kit.Conte
         .Failed(why) => .Err(why)
     }
 }
-priv fn description_of(token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+fn description_of(token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
     let key: str = match facts.kit.Content.idea_description_key(token) {
         .Ok(.Some(own)) => own
         .Ok(.None) => return .None
@@ -125,19 +126,18 @@ priv fn idea_art(token: str, character: Option<str>, country: Option<CountryLook
     }
 }
 
-/// Everything that is said of an idea. `seat`: that of an advisor, whom `seen` tells of. `country`: whose words name it.
+/// Everything that is said of an idea but its description. `seat`: that of an advisor, whom `seen` tells of. `country`: whose words name it.
 fn idea_look(token: str, seat: Option<str>, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> IdeaLook needs { facts.kit.Content } {
-    let description = description_of(token)
-    if seat is .Some(own) { return advisor_look(token, own, seen, country, hour, description) }
+    if seat is .Some(own) { return advisor_look(token, own, seen, country, hour) }
     let idea = match facts.kit.Content.idea(token) {
         .Ok(.Some(own)) => own
         .Ok(.None) => {
             let why = text_missing(NOT_IN_CONTENT)
-            return IdeaLook { name: facts.kit.text_of(token), kind: why, category: why.clone(), slot: why.clone(), art: .Some(facts.kit.Art.sprite(facts.shared.IDEA_UNKNOWN, token)), category_key: why.clone(), slot_key: why.clone(), description, scripted: false }
+            return IdeaLook { name: facts.kit.text_of(token), kind: why, category: why.clone(), slot: why.clone(), art: .Some(facts.kit.Art.sprite(facts.shared.IDEA_UNKNOWN, token)), category_key: why.clone(), slot_key: why.clone(), scripted: false }
         }
         .Err(refusal) => {
             let why = text_missing(refusal)
-            return IdeaLook { name: text_in_part(token, refusal), kind: why, category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why.clone(), description, scripted: false }
+            return IdeaLook { name: text_in_part(token, refusal), kind: why, category: why.clone(), slot: why.clone(), art: .None, category_key: why.clone(), slot_key: why.clone(), scripted: false }
         }
     }
     let (name, scripted) = idea_name_of(token, idea, country, hour)
@@ -149,7 +149,7 @@ fn idea_look(token: str, seat: Option<str>, seen: AdvisorSeen, country: Option<C
     } else if idea.law { (plain(IdeaKind.Law.text()), own.name, own.word, in_slot.0, in_slot.1) } else if !own.has_type {
         if !idea.slot.is_empty() && !own.word.is_absent() { (plain(IdeaKind.Slotted.text()), own.name, own.word, in_slot.0, in_slot.1) } else { (text_in_part(IdeaKind.Spirit.text(), SPIRIT_TYPE_UNREAD), nowhere, nowhere.clone(), nowhere.clone(), nowhere.clone()) }
     } else if idea.slot.is_empty() { (text_missing(UNCATEGORISED), own.name, own.word, nowhere, nowhere.clone()) } else { (text_missing(UNCATEGORISED), own.name, own.word, in_slot.0, in_slot.1) }
-    IdeaLook { name, kind, category, slot, art: .Some(idea_art(token, .None, country, words_or(name, token))), category_key, slot_key, description, scripted }
+    IdeaLook { name, kind, category, slot, art: .Some(idea_art(token, .None, country, words_or(name, token))), category_key, slot_key, scripted }
 }
 /// The name of an idea that fills no advisor's seat: its own, or the one that the game makes for the country.
 priv fn idea_name_of(token: str, idea: facts.rules.Idea, country: Option<CountryLook>, hour: i32) -> (value.Value<value.Text>, bool) needs { facts.kit.Content } {
@@ -166,14 +166,14 @@ priv fn idea_name_of(token: str, idea: facts.rules.Idea, country: Option<Country
     }
 }
 /// An advisor goes by his own name where one is known, by his character's, and at last by that of the idea.
-priv fn advisor_look(token: str, seat: str, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32, description: Option<value.Value<value.Text>>) -> IdeaLook needs { facts.kit.Content } {
+priv fn advisor_look(token: str, seat: str, seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> IdeaLook needs { facts.kit.Content } {
     let category = category_of_seat(seat)
     let script = seen.literal
     if script is .None && facts.kit.Content.advisor_character(token) is .Ok(.Some(role)) { script = .Some(role.character) }
     let (name, scripted) = own_name(seen, country, hour) ?? script_name(token, script, seen, country, hour)
     IdeaLook {
         name, kind: plain(IdeaKind.Advisor.text()), category: category.name, slot: facts.kit.text_of(seat), art: .Some(idea_art(token, script, country, words_or(name, token)))
-        category_key: category.word, slot_key: plain(seat), description, scripted
+        category_key: category.word, slot_key: plain(seat), scripted
     }
 }
 priv fn own_name(seen: AdvisorSeen, country: Option<CountryLook>, hour: i32) -> Option<(value.Value<value.Text>, bool)> needs { facts.kit.Content } {

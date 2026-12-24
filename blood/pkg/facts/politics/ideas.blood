@@ -305,7 +305,7 @@ pub fn active_ideas_names(tables: facts.kit.Tables, answer: facts.kit.Answer, ro
         let seen = if seat is .Some(_) { AdvisorSeen.of(tables, character) } else { AdvisorSeen.nothing() }
         let look = idea_look(token, seat, seen, .Some(CountryLook { tag, slot: answer.keys[row.to_u64()].high.to_u32(), known: look_at(tables, country, tag) }), answer.at.hour)
         if look.scripted { names.only_now(names.texts[0].len()) }
-        push_idea_look(look, mut names)
+        push_idea_look(look, description_of(token), mut names)
     }
     names
 }

@@ -6,8 +6,9 @@ namespace facts.politics
 
 const DECISION_COUNTRY: u8 = 8
 /// The ids of a row: the decision's word, the step's (nothing for the decision itself), the words of its status and why they are not all
-/// or not there, what its name depends on (the run times 2^32 and the place in its finding), the country it is aimed at and the state.
-const DECISION_IDS: u64 = 7
+/// or not there, what its name depends on (the run times 2^32 and the place in its finding), the country it is aimed at, the state, the
+/// slot of the country that took it, and the hour in which it did.
+const DECISION_IDS: u64 = 9
 const NOT_HELD_AIM: u64 = 0xffff_ffff
 
 pub const NO_TIMER: str = "The decision has no timer"
@@ -49,6 +50,8 @@ pub fn put_decision(found: FoundDecisions, run: u32, at: facts.kit.LogRowAt, mut
     answer.ids.push(if row.look is .Some(look) { .Number((run.to_u64() << 32) | look.to_u64()) } else { .Nothing })
     answer.ids.push(if row.aimed is .Some(side) { .Number(if side.state == NAMED { side.slot.to_u64() } else { NOT_HELD_AIM }) } else { .Nothing })
     answer.ids.push(if row.state is .Some(state) { .Number(if state > 0 { state.to_u64() } else { 0 }) } else { .Nothing })
+    answer.ids.push(if row.actor.state == NAMED { .Number(row.actor.slot.to_u64()) } else { .Nothing })
+    answer.ids.push(.Number(row.hour.to_u32().to_u64()))
     let count: u32 = 1
     for (first, last) in steps {
         for place in first..last {
@@ -64,7 +67,7 @@ pub fn put_decision(found: FoundDecisions, run: u32, at: facts.kit.LogRowAt, mut
             answer.ids.push(.Nothing)
             push_text(mut answer, found.texts, .Some(step.what))
             push_status(mut answer, found.texts, step.status)
-            for _ in 0..3u64 { answer.ids.push(.Nothing) }
+            for _ in 0..5u64 { answer.ids.push(.Nothing) }
             count += 1
         }
     }

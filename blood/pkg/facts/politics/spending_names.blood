@@ -1,0 +1,337 @@
+/// What everything is called that power was spent on: the names of `politics.power-spending`.
+///
+/// A thing goes by the name that it had when it was charged first, in the words of the country that paid. The finding keeps what that name
+/// rests on in the recording (`FoundSaid`, `FoundAim`, `PayerLook`); the game's texts are asked for the rows that are looked at.
+namespace facts.politics
+
+/// Who or what an item is about, as the recording had it when it was charged first. `how`: 0 nothing was looked up, 1 `text` is the key of
+/// a text of the game, 2 the same with the word `with` in it, 3 `text` is the name itself, 4 it is not known, for `text`, 5 a person without a
+/// name, for `text`. `text`, `with`: places in `Spending.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSaid { pub how: u8, pub text: u32, pub with: u32 }
+const NOTHING_SAID: FoundSaid = FoundSaid { how: 0, text: 0, with: 0 }
+/// The country that an item is aimed at. `state`: 0 none, 1 it stood in `slot` and had the tag `text`, 2 it stood nowhere, for `text`, 3 nobody
+/// can say, for `text`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundAim { pub state: u8, pub slot: u32, pub text: u32 }
+const AIMED_AT_NOBODY: FoundAim = FoundAim { state: 0, slot: 0, text: 0 }
+/// How the country looked that paid. `tag`: nothing where several stood in the slot. `look`: what it was called and drawn as, nothing when
+/// that was not recorded whole; `ruling`: the word of its ruling party, the same. Places in `Spending.texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct PayerLook { pub tag: Option<u32>, pub look: Option<[u32; 3]>, pub ruling: Option<u32> }
+
+const ORGANISATION_TOKEN: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("token")
+const ORGANISATION_NAME: facts.kit.Field = facts.kit.INDUSTRIAL_ORGANISATIONS.field("name")
+const MODIFIER_KEY: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("name_key")
+const MODIFIER_WORD: facts.kit.Field = facts.kit.MODIFIER_DEFINITIONS.field("argument")
+/// What the sweep reads for names, beside what it reads for figures.
+const SPENT_NAMES: [facts.kit.Field; 11] = [ORGANISATION_TOKEN, ORGANISATION_NAME, MODIFIER_KEY, MODIFIER_WORD, CHARACTER_TOKEN, CHARACTER_WORD, COSMETIC, NAME_TAG, ORIGINAL_TAG, IS_RULING, PARTY_TOKEN]
+/// The definition of what a daily cost pays for.
+priv const COST_DEFINITION: u64 = 0x26
+priv const ORGANISATION_OBJECT: u8 = 5
+priv const JOIN_WAR: u16 = 10
+priv const WAR_JUSTIFICATION: u16 = 9
+priv const DIPLOMACY_CAUSE: u16 = 8
+priv const TARGETED_DECISION: u16 = 6
+priv const ABILITY: u16 = 26
+priv const LEADER_TRAIT: u16 = 30
+priv const RELATION_COST: u32 = 1
+/// Advisors, scientists and commanders: these are paid for a person.
+priv fn is_personal(cause: u16) -> bool { cause == ADVISOR || cause == ADVISOR_REMOVAL || cause == 17 || cause == 18 || (cause >= 31 && cause <= 33) || cause == 37 || cause == 38 }
+
+priv fn said_as(how: u8, text: str, mut sweep: SpendingSweep) -> FoundSaid { FoundSaid { how, text: sweep.say(text), with: 0 } }
+/// The name behind a word of the game, by its number: a key of the texts, or why it is not known; nothing when it has none.
+priv fn word_behind(tables: facts.kit.Tables, number: Option<i64>, mut sweep: SpendingSweep) -> Option<FoundSaid> {
+    if number? < 0 || number? > std.u32.MAX.to_i64() { return .None }
+    match literal_of(tables, (number?).to_u32()) {
+        .Ok(.Some(word)) => .Some(said_as(1, word, mut sweep))
+        .Ok(.None) => .None
+        .Err(why) => .Some(said_as(4, why, mut sweep))
+    }
+}
+priv fn person_said(tables: facts.kit.Tables, person: u32, mut sweep: SpendingSweep) -> FoundSaid {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.CHARACTERS)
+    if !table.complete() { return said_as(4, table.refusal().why, mut sweep) }
+    let .Some(row) = table.find(0, person.to_u64()) else { return said_as(5, "This character was not recorded", mut sweep) }
+    match text_in(table.bytes(CHARACTER_TOKEN, row) ?? []) {
+        .Ok(.Some(saved)) => return said_as(1, saved, mut sweep)
+        .Err(why) => return said_as(4, why, mut sweep)
+        .Ok(.None) => {}
+    }
+    word_behind(tables, table.number(CHARACTER_WORD, row), mut sweep) ?? said_as(5, "This character's name was not recorded", mut sweep)
+}
+priv fn organisation_said(tables: facts.kit.Tables, organisation: u64, mut sweep: SpendingSweep) -> FoundSaid {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.INDUSTRIAL_ORGANISATIONS)
+    if !table.complete() { return said_as(4, table.refusal().why, mut sweep) }
+    let .Some(row) = table.find(0, organisation) else { return said_as(4, "Industrial organisation was not recorded", mut sweep) }
+    match text_in(table.bytes(ORGANISATION_NAME, row) ?? []) {
+        .Ok(.Some(given)) => return said_as(3, given, mut sweep)
+        .Err(why) => return said_as(4, why, mut sweep)
+        .Ok(.None) => {}
+    }
+    word_behind(tables, table.number(ORGANISATION_TOKEN, row), mut sweep) ?? said_as(4, "Industrial organisation name was not recorded", mut sweep)
+}
+priv fn daily_cost_said(tables: facts.kit.Tables, mut sweep: SpendingSweep) -> FoundSaid {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.MODIFIER_DEFINITIONS)
+    if !table.complete() { return said_as(4, table.refusal().why, mut sweep) }
+    let .Some(row) = table.find(0, COST_DEFINITION) else { return said_as(4, "Daily cost modifier definition was not recorded", mut sweep) }
+    let key: str = match text_in(table.bytes(MODIFIER_KEY, row) ?? []) {
+        .Ok(.Some(own)) => own
+        .Ok(.None) => return said_as(4, "What this daily cost pays for was not recorded", mut sweep)
+        .Err(why) => return said_as(4, why, mut sweep)
+    }
+    match text_in(table.bytes(MODIFIER_WORD, row) ?? []) {
+        .Ok(.None) => said_as(1, key, mut sweep)
+        .Err(why) => said_as(4, why, mut sweep)
+        .Ok(.Some(word)) => {
+            let with = sweep.say(word)
+            FoundSaid { with, ..said_as(2, key, mut sweep) }
+        }
+    }
+}
+priv fn better_relations_said(tables: facts.kit.Tables, mut sweep: SpendingSweep) -> FoundSaid {
+    let word = game.values.fixed_tokens.FixedToken.ImproveRelationsRelation
+    match literal_of(tables, word.id()) {
+        .Err(why) => said_as(4, why, mut sweep)
+        .Ok(spelled) => if spelled is .Some(own) && word.spells(std.bytes.of_str(own)) { said_as(1, "DIPLOMACY_IMPROVERELATION", mut sweep) } else { said_as(4, word.mismatch(), mut sweep) }
+    }
+}
+/// Everything that the name of an item rests on. `has_key`: the recorder wrote the item's word itself and not its number.
+fn SpendingSweep.describe(mut sweep: SpendingSweep, tables: facts.kit.Tables, item: FoundItem, has_key: bool) -> FoundItem {
+    let subject = NOTHING_SAID
+    let is_deficit = item.currency == 1 && item.cause == DAILY_GAIN
+    if !is_deficit && item.object_kind == ORGANISATION_OBJECT && item.object is .Some(organisation) { subject = organisation_said(tables, organisation, mut sweep) } else if !is_deficit && item.kind == COST && item.component == .Some(COST_MODIFIER) { subject = daily_cost_said(tables, mut sweep) } else if is_personal(item.cause) && item.character is .Some(person) { subject = person_said(tables, person, mut sweep) } else if item.cause == DIPLOMACY_CAUSE && item.component != .Some(RELATION_COST) && !has_key && item.charged && item.item_token == .Some(game.values.fixed_tokens.FixedToken.ImproveRelationsRelation.id()) { subject = better_relations_said(tables, mut sweep) }
+    let own = item.clone()
+    own.subject = subject
+    own.aimed = sweep.aim_of(tables, item.target)
+    own.look = sweep.look_of_payer(tables, item.payer)
+    own
+}
+priv fn SpendingSweep.aim_of(mut sweep: SpendingSweep, tables: facts.kit.Tables, target: Option<u32>) -> FoundAim {
+    let .Some(country) = target else { return AIMED_AT_NOBODY }
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if !links.complete() { return FoundAim { state: 3, slot: 0, text: sweep.say(links.refusal().why) } }
+    let .Some(slot) = facts.kit.slot_of(links, country) else { return FoundAim { state: 2, slot: 0, text: sweep.say("The target country was not recorded") } }
+    if !has(sweep.standing, slot) { return FoundAim { state: 2, slot, text: sweep.say("The target country was not held at this hour") } }
+    let tag = tag_of(facts.kit.Holding.at(tables), slot)
+    if tag is .Some(own) { FoundAim { state: 1, slot, text: sweep.say(own) } } else { FoundAim { state: 3, slot, text: sweep.say(NAMELESS_TARGET) } }
+}
+/// The place of how the payer looks now, each look once.
+priv fn SpendingSweep.look_of_payer(mut sweep: SpendingSweep, tables: facts.kit.Tables, payer: u32) -> u32 {
+    let tag = tag_of(facts.kit.Holding.at(tables), payer)
+    let countries = sweep.ids.get_cloned(payer) ?? []
+    let own = PayerLook { tag: .None, look: .None, ruling: .None }
+    if tag is .Some(word) { own.tag = .Some(sweep.say(word)) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    if table.complete() {
+        let look = Look { cosmetic: "", name_tag: "", original: tag ?? "" }
+        if countries.find_index({ country => table.find(0, country.to_u64()) is .Some(_) }) is .Some(at) { if look_at(tables, countries[at], tag ?? "") is .Ok(held) { look = held } }
+        let (cosmetic, name_tag, original) = (sweep.say(look.cosmetic), sweep.say(look.name_tag), sweep.say(look.original))
+        own.look = .Some([cosmetic, name_tag, original])
+    }
+    let parties: view facts.kit.TableAt = tables.at(facts.kit.POLITICAL_PARTIES)
+    if parties.complete() {
+        let ruling = ""
+        for country in countries { if ruling.is_empty() { ruling = ruling_party(parties, country) } }
+        own.ruling = .Some(sweep.say(ruling))
+    }
+    if sweep.found.looks.find_index({ held => held == own }) is .Some(at) { return at.to_u32() }
+    sweep.found.looks.push(own)
+    sweep.found.looks.len().to_u32() - 1
+}
+fn FoundItem.is_named_well(item: FoundItem, texts: u64, looks: u64) -> bool { item.subject.how <= 5 && is_text(item.subject.text, texts) && is_text(item.subject.with, texts) && item.aimed.state <= 3 && is_text(item.aimed.text, texts) && (item.state != 0 || item.look.to_u64() < looks) }
+fn PayerLook.is_sound(look: PayerLook, texts: u64) -> bool { is_place(look.tag, texts) && is_place(look.ruling, texts) && (if look.look is .Some(own) { is_text(own[0], texts) && is_text(own[1], texts) && is_text(own[2], texts) } else { true }) }
+
+// What a row is called.
+
+/// The texts of `politics.power-spending`: the owner's key, the part, the part that it splits, the name, and what is said beside it. There
+/// is one colour and one picture.
+pub const SPENDING_OWNER: u64 = 0
+pub const SPENDING_PART: u64 = 1
+pub const SPENDING_PARENT: u64 = 2
+pub const SPENDING_NAME: u64 = 3
+pub const SPENDING_COMPOSITION: u64 = 4
+priv const NAMELESS_TARGET: str = "Target country has no name at this hour"
+priv const NOT_SAID_WHAT: str = "What this was spent on was not recorded"
+priv const NOT_AN_IDEA: str = "This idea is not in the recording's game content"
+priv const UNSUPPORTED_CAUSE: str = "This power spending cause is not supported by this app."
+priv const NO_COUNTRY_NAME: str = "The recording holds no name for this country"
+/// By the word of a category: its picture among those that stand in a line of text.
+priv const CATEGORY_ICONS: [(str, str); 15] = [
+    ("advisors", "pol_idea"), ("ideas", "pol_idea"), ("laws", "change_government"), ("decisions", "decision_icon_small"), ("diplomacy", "war_score"), ("dailyCosts", "pol_power")
+    ("organisationUpkeep", "industry_texticon"), ("scriptEffects", "icons_mods"), ("autonomy", "autonomy_texticon"), ("scientists", "research_icon"), ("traits", "doctrine_mastery")
+    ("promotions", "hq_texticon"), ("tactics", "in_combat"), ("raids", "generic_war_escalation_text_icon"), ("ideas:", "pol_idea")
+]
+priv const COST_SERIES: u8 = 7
+priv const ORGANISATION_SERIES: u8 = 8
+priv const NO_SERIES: u8 = 10
+
+/// Adds the names of a row to those of others. `found`: of the run that `spending_run` gives, nothing for a row that names no item.
+///
+///     let run = facts.politics.spending_run(answer, row)
+///     facts.politics.put_spending_names(desk, answer, row, found_of(run), currency, mut names)
+pub fn put_spending_names(desk: facts.shared.Desk, answer: facts.kit.Answer, row: u64, found: Option<view Spending>, currency: Currency, mut names: facts.kit.Names) needs { facts.kit.Content } {
+    let slot = (answer.keys[row].high >> 32).to_u32()
+    names.texts[SPENDING_OWNER].push(.Some(text_said(facts.shared.country_key(desk.holding(), slot), NO_COUNTRY_NAME)))
+    let (part, above) = (word_at(answer, row, 1), word_at(answer, row, 2))
+    names.texts[SPENDING_PART].push(if part is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
+    names.texts[SPENDING_PARENT].push(if above is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
+    names.texts[SPENDING_COMPOSITION].push(if said_beside(answer, row) is .Some(own) { .Some(text_said(own, NOT_SAID_WHAT)) } else { .None })
+    let .Some(word) = part else {
+        let who = facts.kit.Names.with(1, 1, 1, 0)
+        facts.shared.name_country(desk, .Some(slot), answer.at.hour, .FIRST, mut who)
+        names.texts[SPENDING_NAME].push(who.texts[0][0].clone())
+        names.arts[0].push(who.arts[0][0].clone())
+        names.paints[0].push(who.paints[0][0].clone())
+        return
+    }
+    let item: Option<FoundItem> = if number_in(answer, row * IDS + 4) is .Some(place) && found is .Some(own) { .Some(own.items[place.to_u32().to_u64()].clone()) } else { .None }
+    if (answer.keys[row].high >> 30) & 3 == 1 {
+        let name = category_text(word, item)
+        let icon = CATEGORY_ICONS.find_index({ own => own.0 == word || (own.0 == "ideas:" && word.starts_with(own.0)) })
+        names.arts[0].push(if icon is .Some(at) { .Some(facts.shared.text_icon(CATEGORY_ICONS[at].1, words_or(name, word))) } else { .None })
+        let series = series_of(word, item)
+        names.paints[0].push(if series == NO_SERIES { .None } else { .Some(.Series(series)) })
+        names.texts[SPENDING_NAME].push(.Some(name))
+        return
+    }
+    names.arts[0].push(.None)
+    names.paints[0].push(.None)
+    let name: value.Value<value.Text> = if (answer.keys[row].high >> 30) & 3 == 3 { kind_text(word, slot, item) } else if item is .Some(own) && found is .Some(all) { all.item_text(own, currency) } else { text_said("While Running", NOT_SAID_WHAT) }
+    names.texts[SPENDING_NAME].push(.Some(name))
+}
+/// The run in which the item of a row was charged first.
+pub fn spending_run(answer: facts.kit.Answer, row: u64) -> Option<u32> { if number_in(answer, row * IDS + 4) is .Some(place) { .Some((place >> 32).to_u32()) } else { .None } }
+
+priv fn category_text(word: str, item: Option<FoundItem>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if word == "laws" { return text_said("Laws", NOT_SAID_WHAT) }
+    if word == "organisationUpkeep" { return text_said("Organisation Upkeep", NOT_SAID_WHAT) }
+    if word == "dailyCosts" { return text_said("Daily Costs", NOT_SAID_WHAT) }
+    if word.starts_with("ideas:") { return facts.kit.text_of("${word["ideas:".len()..]}") }
+    let .Some(at) = CATEGORIES.find_index({ own => own.0 == word }) else { let _ = item; return text_missing(UNSUPPORTED_CAUSE) }
+    if word == "diplomacy" { return text_or_words("TOPBAR_DIPLOMACY", CATEGORIES[at].1) }
+    if word == "decisions" { text_or_words("TOPBAR_DECISIONVIEW", CATEGORIES[at].1) } else { text_said(CATEGORIES[at].1, NOT_SAID_WHAT) }
+}
+/// The game's text for a key, or these words where it has none.
+priv fn text_or_words(key: str, words: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if facts.kit.Content.withheld(key) is .Some(_) { return facts.kit.text_of(key) }
+    if facts.kit.Content.text(key) is .Text(text) { text_said(text, NOT_SAID_WHAT) } else { text_said(words, NOT_SAID_WHAT) }
+}
+priv fn series_of(word: str, item: Option<FoundItem>) -> u8 {
+    if word == "organisationUpkeep" { return ORGANISATION_SERIES }
+    if word == "dailyCosts" { return COST_SERIES }
+    if item is .Some(own) && own.state == 0 { return if own.cause.to_u64() < CATEGORIES.len() { CATEGORIES[own.cause.to_u64()].2 } else { NO_SERIES } }
+    if CATEGORIES.find_index({ own => own.0 == word }) is .Some(at) { CATEGORIES[at].2 } else { NO_SERIES }
+}
+priv fn kind_text(word: str, slot: u32, item: Option<FoundItem>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if word == SAVED { return text_said("Saved Days", NOT_SAID_WHAT) }
+    if word.starts_with("advisor:") { return facts.kit.text_of("${word["advisor:".len()..]}") }
+    let key = "${word["decision:".len()..]}"
+    if item is .Some(own) { text_fired(key, fired_by(.Some(slot), own.hour)) } else { facts.kit.text_of(key) }
+}
+
+priv fn Spending.text(found: Spending, place: u32) -> str { std.text.from_utf8_lossy(found.texts[place.to_u64()]) }
+priv fn Spending.said_text(found: Spending, said: FoundSaid, cause: u16) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let own = found.text(said.text)
+    match said.how {
+        1 => facts.kit.text_of(own)
+        2 => facts.shared.text_with(own, [facts.rules.Fill { name: "ARG", with: .Text(found.text(said.with)) }])
+        3 => text_said(own, NOT_SAID_WHAT)
+        5 => text_in_part(if cause == ADVISOR || cause == ADVISOR_REMOVAL { "Unnamed Advisor" } else if cause == 17 || cause == 18 { "Unnamed Scientist" } else { "Unnamed Commander" }, own)
+        _ => text_missing(own)
+    }
+}
+/// The country that something is aimed at, or nothing when it is aimed at none.
+priv fn Spending.target_text(found: Spending, item: FoundItem) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    if item.aimed.state == 0 { return .None }
+    if item.aimed.state != 1 { return .Some(text_missing(found.text(item.aimed.text))) }
+    .Some(facts.kit.Content.country(found.text(item.aimed.text), .None, item.hour).name)
+}
+/// `Improve Relations: Germany`. Without a name on either side it stays what it is.
+priv fn aimed_at(name: value.Value<value.Text>, target: Option<value.Value<value.Text>>) -> value.Value<value.Text> {
+    let .Some(whom) = target else { return name.clone() }
+    let (.Some(base), .Some(text)) = (name.measured(), whom.measured()) else { return name.clone() }
+    value.relabelled(name, "${base.text()}: ${text.text()}")
+}
+/// What an item was called when it was charged first.
+priv fn Spending.item_text(found: Spending, item: FoundItem, currency: Currency) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if item.state != 0 { return text_missing(if item.state == 1 { NOT_AMONG } else { found.text(item.token) }) }
+    if item.cause == 0 { return text_missing(NO_CAUSE) }
+    if item.cause == ABILITY_UPKEEP { return text_said("Ability Upkeep", NOT_SAID_WHAT) }
+    if currency == .Command && item.cause == DAILY_GAIN { return text_said("Daily Deficit", NOT_SAID_WHAT) }
+    let word: Option<str> = if item.worded == 1 { .Some(found.text(item.token)) } else { .None }
+    let unworded: str = if item.worded == 2 { found.text(item.token) } else { NOT_SAID_WHAT }
+    let is_diplomatic = item.cause == DIPLOMACY_CAUSE
+    if item.subject.how != 0 && !is_diplomatic { return found.said_text(item.subject, item.cause) }
+    if is_personal(item.cause) { return if word is .Some(own) { facts.kit.text_of(own) } else { text_missing(unworded) } }
+    let target = found.target_text(item)
+    if item.cause == WAR_JUSTIFICATION || item.cause == JOIN_WAR { return if target is .Some(whom) { whom } else { text_missing("Target country was not recorded") } }
+    if is_diplomatic { return aimed_at(found.diplomacy_text(item, word), target) }
+    let is_decision = item.cause >= DECISION && item.cause <= DECISION_TIMEOUT
+    if word is .Some(token) {
+        if item.cause == ABILITY && facts.kit.Content.ability_name_key(token) is .Ok(.Some(key)) { return facts.kit.text_of(key) }
+        let name = found.defined_text(item, token) ?? facts.kit.text_of(token)
+        return if is_decision { aimed_at(name, target) } else { name }
+    }
+    if item.worded == 0 && target is .Some(whom) { return if is_decision { aimed_at(whom, target) } else { whom } }
+    let name = text_missing(unworded)
+    if is_decision { aimed_at(name, target) } else { name }
+}
+priv fn Spending.diplomacy_text(found: Spending, item: FoundItem, word: Option<str>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if item.component == .Some(RELATION_COST) { return facts.kit.text_of("DIPLOMACY_IMPROVERELATION_TITLE") }
+    if item.has_key && word is .Some(key) {
+        for at in 0..key.len() { if key.byte(at) >= 0x80 { return text_missing("This diplomatic action's name could not be read from the recording") } }
+        return facts.kit.text_of(std.text.ascii_upper_str(key))
+    }
+    if item.subject.how != 0 { found.said_text(item.subject, item.cause) } else { text_missing("This diplomatic action is not one the recording names") }
+}
+/// The name of what the game's files define: a focus, an idea, a trait, a decision. Nothing for any other cause.
+priv fn Spending.defined_text(found: Spending, item: FoundItem, token: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    let look = found.looks[item.look.to_u64()]
+    let tag: Option<str> = if look.tag is .Some(place) { .Some(found.text(place)) } else { .None }
+    if item.cause == FOCUS_CAUSE {
+        return .Some(match facts.kit.Content.focus(token) {
+            .Ok(.Some(key)) => text_by_tag(key, tag, item.hour)
+            .Ok(.None) => text_missing("This focus is not in the recording's game content")
+            .Err(why) => text_missing(why)
+        })
+    }
+    if item.cause == IDEA { return .Some(found.idea_text(item, token, tag, look)) }
+    if item.cause == LEADER_TRAIT {
+        let .Some(own) = tag else { return .Some(text_missing("This trait's name depends on its country, which is not known at that hour")) }
+        return .Some(match facts.kit.Content.leader_trait_name_key(token, own) {
+            .Ok(.Some(key)) => text_by_tag(key, tag, item.hour)
+            .Ok(.None) => text_missing("This trait is not in the recording's game content")
+            .Err(why) => text_missing(why)
+        })
+    }
+    if item.cause < DECISION || item.cause > DECISION_TIMEOUT { return .None }
+    let .Some(own) = tag else { return .Some(text_missing("This decision's name depends on its country, which is not known at that hour")) }
+    let .Some(drawn) = look.look else { return .Some(text_missing("This decision's name depends on its country's look, which is not known at that hour")) }
+    let .Some(ruling) = look.ruling else { return .Some(text_missing("This decision's name depends on the ruling party, which is not known at that hour")) }
+    let aim: DecisionAim = if item.cause == DECISION { .Nothing } else if item.cause != TARGETED_DECISION { .Unkept } else if item.aimed.state == 1 { .Country(.Some(item.aimed.slot)) } else if item.aimed.state == 2 { .Country(.None) } else { .Unkept }
+    .Some(match facts.kit.Content.decision_name_key(token, own, found.text(drawn[0]), found.text(ruling)) {
+        .Ok(.Some(key)) => text_fired(key, fired_decision(.Some(token), .Some(item.payer), aim, item.hour))
+        .Ok(.None) => text_missing("This decision is not in the recording's game content")
+        .Err(why) => text_missing(why)
+    })
+}
+priv fn text_by_tag(key: str, tag: Option<str>, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } { if tag is .Some(own) { facts.kit.text_in(key, own, hour).0 } else { facts.kit.text_of(key) } }
+priv fn Spending.idea_text(found: Spending, item: FoundItem, token: str, tag: Option<str>, look: PayerLook) -> value.Value<value.Text> needs { facts.kit.Content } {
+    if tag is .None || look.look is .None {
+        return match facts.kit.Content.idea(token) {
+            .Ok(.Some(idea)) => if idea.name_key is .Some(key) { facts.kit.text_of(key) } else { text_missing(if tag is .None { "This idea's name depends on its country, which is not known at that hour" } else { "This idea's name depends on its country's look, which is not known at that hour" }) }
+            .Ok(.None) => text_missing(NOT_AN_IDEA)
+            .Err(why) => text_missing(why)
+        }
+    }
+    let (own, drawn) = (tag ?? "", look.look ?? [0u32, 0, 0])
+    let country = CountryLook { tag: own, slot: item.payer, known: .Ok(Look { cosmetic: found.text(drawn[0]), name_tag: found.text(drawn[1]), original: found.text(drawn[2]) }) }
+    let known = Look { cosmetic: found.text(drawn[0]), name_tag: found.text(drawn[1]), original: found.text(drawn[2]) }
+    match facts.kit.Content.idea_name(country.query(known, token)) {
+        .Ok(.Some(.Key(key))) => text_by_tag(key, tag, item.hour)
+        .Ok(.Some(.Generated(text))) => text_said(text, NOT_SAID_WHAT)
+        .Ok(.None) => text_missing(NOT_AN_IDEA)
+        .Err(why) => text_missing(why)
+    }
+}
