@@ -39,8 +39,8 @@ blood = "parity_k2 roster CASE OUT"
 
 [[case]]
 kind = "vectors"
-what = "players who come, go, change their names and countries, pause and give any of the game's 457 commands, in 200 games of 300 observations: every batch, and what was lost"
-rust = "workers commands GAME_FILE 200 300 CASE OUT"
+what = "players who come, go, change their names and countries, pause and give any of the game's 457 commands, in 300 games of 400 observations: every batch, and what was lost"
+rust = "workers commands GAME_FILE 300 400 CASE OUT"
 blood = "parity_k2 commands GAME_FILE CASE OUT"
 
 [[case]]
@@ -72,4 +72,9 @@ approved = false
 [[allowed]]
 what = "When the room for notes runs out one observation is lost, also for the list of players"
 why = "Rust makes the list of players longer in the hook. Ours allocates nothing there; the reader makes the room, for 256 players and 16,384 notes to begin with"
+approved = false
+
+[[allowed]]
+what = "In a damaged made-up game with one word in 2,000 changed or gone, a table is refused in other words, and 5 of 7,200 tables are refused that Rust still reads"
+why = "Where several words are gone, the order of the engine's reads decides which one is named (E8, E10: a division's stats, a leader's texts). Ours reads the whole head of a text or list at once, Rust some of its fields; in the game both lie in one page"
 approved = false

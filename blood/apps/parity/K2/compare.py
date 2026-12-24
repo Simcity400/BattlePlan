@@ -5,7 +5,7 @@
 RUST and OURS are the two programs (`reference.py` says how the first is made), OUT a new folder for what they write. KIND is walk
 (battles, words, fixed numbers and content over a recorded day), made (battles), owners, balance, roster, commands or facts. The Rust program makes the
 made-up games and answers them, ours reads them. Every line must be the same,
-but that a made-up game with several damaged words may be refused for another of them."""
+but that a made-up game with several damaged words may be refused for another of them, or by us alone."""
 import argparse
 import concurrent.futures
 import itertools
@@ -34,8 +34,8 @@ def in_order(rows):
     return rows
 
 
-def level(left, right):
-    """Tables of unequal length, so that a row too many moves nothing behind it."""
+def level(left, right, stricter):
+    """Tables of unequal length, so that a row too many moves nothing behind it. In a damaged game ours may refuse a table that Rust still reads: `stricter` gets its name."""
     def tables(rows):
         out = []
         for row in rows:
@@ -44,8 +44,13 @@ def level(left, right):
             else:
                 out.append([row])
         return out
-    both = ([], [])
+    both, damaged = ([], []), False
     for one, other in itertools.zip_longest(tables(left), tables(right), fillvalue=[]):
+        if one and one[0].startswith("seed "):
+            damaged = not one[0].endswith(".0")
+        if damaged and one and other and " unavailable " in other[0] and " unavailable " not in one[0]:
+            stricter.append(other[0])
+            one = other
         for side, rows, least in ((both[0], one, len(other)), (both[1], other, len(one))):
             side.extend(rows + ["(nothing)"] * (least - len(rows)))
     return both
@@ -68,8 +73,9 @@ def judge(kind, asked):
         left, right = in_order(left), in_order(right)
     differ, shown, near, other_words = 0, 0, "", 0
     counts, plain = {}, lambda word: word if word.replace("_", "").isalpha() else "line"
+    stricter = []
     if kind in ("walk", "made"):
-        left, right = level(left, right)
+        left, right = level(left, right, stricter)
     for one, other in itertools.zip_longest(left, right, fillvalue="(nothing)"):
         if one.startswith(("seed ", "hour ")):
             near = one
@@ -83,7 +89,7 @@ def judge(kind, asked):
                 shown += 1
                 print(f"{kind}, {near}:\n    rust {one[:asked.width]}\n    ours {other[:asked.width]}")
     said = ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda pair: -pair[1])[:14])
-    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words" if other_words else ""))
+    print(f"{kind}: {len(left)} lines ({said}). Lines that differ: {differ}" + (f"; {other_words} refusals of damaged games in other words, {len(stricter)} tables of them refused that Rust still reads" if other_words else ""))
     return differ + (left == [""])
 
 

@@ -22,13 +22,22 @@ fn TellHeld.new() -> TellHeld { TellHeld { details: collector.projection.Held.ne
 
 /// What the row of a division in battle says of the division itself. `DivisionStatus` tells the same of every division.
 @derive(Copy)
-pub struct Member { pub stats: engine.land.DivisionCombatInputsRow, pub custom: [u8], pub group: [u8], pub base_speed: i64 }
+pub struct Member { pub stats: view engine.land.DivisionCombatInputsRow, pub custom: [u8], pub group: [u8], pub base_speed: i64 }
 
 /// Once the game goes on. `is_told` says of a division that its own row (`DivisionStatus`) tells these very values in this hour. Then the row of the
 /// battle leaves them out, and a reader takes them from there.
 pub fn Battles.tell(mut battles: Battles, stretch: collector.projection.Stretch, hour: i32, is_told: Member -> bool) -> BattlesTold {
     let held = std.mem.replace(mut battles.held, TellHeld.new())
-    if battles.failures[DIVISIONS].is_none() { for i in 0..battles.fighters.len() { battles.fighters[i].is_joined = is_told(battles.member(battles.fighters[i])) } }
+    if battles.failures[DIVISIONS].is_none() {
+        // Out of the way, so that each can be changed while its name is looked at.
+        let fighters: Vec<Fighter> = []
+        std.mem.swap(mut fighters, mut battles.fighters)
+        for one in mut fighters {
+            let is_joined = is_told(Member { stats: one.stats, custom: one.stats.naming.custom.of(battles.names), group: one.stats.naming.group.of(battles.names), base_speed: one.context.base_speed })
+            one.is_joined = is_joined
+        }
+        std.mem.swap(mut fighters, mut battles.fighters)
+    }
     // Each division stands at the same place in both tables, for one walk made them. Where the rows of the divisions are missing, these name the division themselves.
     let is_named = battles.failures[DIVISIONS].is_none() && is_ordered(battles.fighters)
     let told = BattlesTold {
@@ -66,38 +75,67 @@ priv fn is_ordered(fighters: [Fighter]) -> bool {
 /// The key of a division's place in a battle, as its rows have it.
 priv fn place_key(combat: u64, side: u8, ordinal: u32) -> uint.U128 { uint.U128.from_u64(combat).shl(33).bit_or(uint.U128.from_u64(side.to_u64() << 32 | ordinal.to_u64())) }
 
-/// Everything in the row of a division that is a plain number. Its names, battalions and countries go into the record of the note.
+/// What the row of a division takes from its stats and from what changes them, without the places of lists and of the game's objects, which differ from hour to
+/// hour and stand in no row. `own` is what its own row tells as well, and missing when that does. Names, battalions and countries go into the record.
 @derive(Eq)
-priv struct FighterNote { role: u8, province: u32, stats: engine.land.DivisionCombatInputsRow, context: engine.land.DivisionCombatInputsContextRow, exile: Option<[i32; 3]>, speed: Option<i64>, is_joined: bool }
-priv const NOWHERE: engine.memory.Span = engine.memory.Span { start: 0, length: 0 }
+priv struct FighterNote {
+    role: u8
+    province: u32
+    commander: u64
+    division: u64
+    scales: [i64; 4]
+    direction_group: i32
+    categories: u64
+    template: u64
+    leader_modifier_kind: u8
+    country_modifiers: [engine.land.ContextModifier; 3]
+    leader_modifiers: [engine.land.ContextModifier; 3]
+    modifier_metadata: [[u32; 2]; 3]
+    feature_flags: u32
+    eligibility_callback: u8
+    exile: Option<[i32; 3]>
+    speed: Option<i64>
+    own: Option<OwnNote>
+}
+@derive(Copy, Eq)
+priv struct OwnNote { kind: i32, order: i32, ordered: u8, programmatic: u8, values: [i64; 14] }
 priv fn Battles.note_fighter(battles: Battles, one: Fighter, mut record: collector.projection.Record) -> (uint.U128, Option<FighterNote>) {
-    let (stats, context) = (one.stats, one.context)
-    if one.is_joined {
-        // Whatever the division's own row tells isn't in this one.
-        stats = engine.land.DivisionCombatInputsRow { division: stats.division, naming: stats.naming, strength_combat_factor: 0, fuel_inputs: [0, 0], stat_values: [0, 0, 0, 0, 0], armour: 0, piercing: 0, air_attack: 0, reconnaissance: 0, initiative: 0, commander: stats.commander, scales: stats.scales, direction_group: stats.direction_group, categories: stats.categories }
-        stats.naming = engine.army.NameGroupMemberInputs { kind: 0, order: 0, ordered: 0, programmatic: 0, custom: NOWHERE, group: NOWHERE, template: 0 }
-        context.base_speed = 0
-    } else {
+    let own: Option<OwnNote> = .None
+    if !one.is_joined {
+        let stats: view engine.land.DivisionCombatInputsRow = one.stats
         record.text(stats.naming.custom.of(battles.names))
         record.text(stats.naming.group.of(battles.names))
-        stats.naming.custom = NOWHERE
-        stats.naming.group = NOWHERE
-        stats.naming.template = 0
+        let values = [stats.strength_combat_factor, stats.fuel_inputs[0], stats.fuel_inputs[1], stats.stat_values[0], stats.stat_values[1], stats.stat_values[2], stats.stat_values[3], stats.stat_values[4], stats.armour, stats.piercing, stats.air_attack, stats.reconnaissance, stats.initiative, one.context.base_speed]
+        own = .Some(OwnNote { kind: stats.naming.kind, order: stats.naming.order, ordered: stats.naming.ordered, programmatic: stats.naming.programmatic, values })
     }
-    // Where the lists of modifiers lie in the game, and whose division it is, stands in no row.
-    context.owner = 0
-    context.country_accumulator = 0
-    context.leader_accumulator = 0
-    for term in battles.widths[one.first_width..one.first_width + context.width_term_count] { record.numbers([term.subunit.to_i64(), term.count.to_i64(), term.width]) }
+    for term in battles.widths[one.first_width..one.first_width + one.context.width_term_count] { record.numbers([term.subunit.to_i64(), term.count.to_i64(), term.width]) }
     let exile: Option<[i32; 3]> = .None
     if one.exile is .Some(from) {
         exile = .Some([from.origin_type, from.country, from.country_fallback])
         record.ids(battles.exile_tags[from.cores.start..from.cores.start + from.cores.length])
         record.ids(battles.exile_tags[from.occupiers.start..from.occupiers.start + from.occupiers.length])
     }
-    (place_key(one.combat, one.side, one.ordinal), .Some(FighterNote { role: one.role, province: one.province, stats, context, exile, speed: one.speed, is_joined: one.is_joined }))
+    let note = FighterNote {
+        role: one.role
+        province: one.province
+        commander: one.stats.commander
+        division: one.stats.division
+        scales: one.stats.scales
+        direction_group: one.stats.direction_group
+        categories: one.stats.categories
+        template: one.context.template
+        leader_modifier_kind: one.context.leader_modifier_kind
+        country_modifiers: one.context.country_modifiers
+        leader_modifiers: one.context.leader_modifiers
+        modifier_metadata: one.context.modifier_metadata
+        feature_flags: one.context.feature_flags
+        eligibility_callback: one.context.eligibility_callback
+        exile
+        speed: one.speed
+        own
+    }
+    (place_key(one.combat, one.side, one.ordinal), .Some(move note))
 }
-priv fn Battles.member(battles: Battles, one: Fighter) -> Member from { battles } { Member { stats: one.stats, custom: one.stats.naming.custom.of(battles.names), group: one.stats.naming.group.of(battles.names), base_speed: one.context.base_speed } }
 priv fn Battles.modifiers_of(battles: Battles, one: Modified, is_named: bool) -> record.tables.domains.land.LandCombatDivisionModifierRow {
     let values: Vec<record.tables.domains.land.CombatModifierValue> = [record.tables.domains.land.CombatModifierValue { id: value.id, value_a: value.value_a, value_b: value.value_b } for value in battles.modifiers[one.first..one.first + one.count]]
     record.tables.domains.land.LandCombatDivisionModifierRow { combat: one.combat, side: one.side, ordinal: one.ordinal, entries: move values, division: if is_named { .None } else { .Some(one.division) } }
@@ -232,15 +270,15 @@ pub fn skill_progress(experience: i64, next: Option<engine.ship.SkillDefinition>
 }
 
 priv fn Battles.own_values(battles: Battles, one: Fighter) -> record.tables.domains.land.LandCombatMemberValues {
-    let stats = one.stats
-    let name = stats.naming
+    let stats: view engine.land.DivisionCombatInputsRow = one.stats
+    let name: view engine.army.NameGroupMemberInputs = one.stats.naming
     let naming = record.tables.base.NameOperands { kind: name.kind, order: name.order, ordered: name.ordered, programmatic: name.programmatic, custom: name.custom.of(battles.names).to_vec(), group: name.group.of(battles.names).to_vec() }
     record.tables.domains.land.LandCombatMemberValues { naming: move naming, strength_combat_factor: stats.strength_combat_factor, fuel_inputs: stats.fuel_inputs, stat_values: stats.stat_values, armour: stats.armour, piercing: stats.piercing, air_attack: stats.air_attack, reconnaissance: stats.reconnaissance, initiative: stats.initiative, base_speed: one.context.base_speed }
 }
 priv fn modifier(one: engine.land.ContextModifier) -> record.tables.domains.land.LandDivisionModifier { record.tables.domains.land.LandDivisionModifier { raw: one.raw, present: one.present } }
 priv fn Battles.division(battles: Battles, one: Fighter) -> record.tables.domains.land.LandCombatDivisionRow {
-    let (stats, context) = (one.stats, one.context)
-    let (of_country, of_leader) = (context.country_modifiers, context.leader_modifiers)
+    let stats: view engine.land.DivisionCombatInputsRow = one.stats
+    let context: view engine.land.DivisionCombatInputsContextRow = one.context
     let widths: Vec<record.tables.domains.land.LandDivisionWidthTerm> = [record.tables.domains.land.LandDivisionWidthTerm { subunit: term.subunit, count: term.count, width: term.width } for term in battles.widths[one.first_width..one.first_width + context.width_term_count]]
     let exile: Option<record.tables.domains.land.LandCombatExileInputs> = if one.exile is .Some(from) {
         let cores = battles.exile_tags[from.cores.start..from.cores.start + from.cores.length].to_vec()
@@ -262,8 +300,8 @@ priv fn Battles.division(battles: Battles, one: Fighter) -> record.tables.domain
         context: record.tables.domains.land.LandDivisionContext {
             template: context.template
             leader_modifier_kind: context.leader_modifier_kind
-            country_modifiers: [modifier(of_country[0]), modifier(of_country[1]), modifier(of_country[2])]
-            leader_modifiers: [modifier(of_leader[0]), modifier(of_leader[1]), modifier(of_leader[2])]
+            country_modifiers: [modifier(context.country_modifiers[0]), modifier(context.country_modifiers[1]), modifier(context.country_modifiers[2])]
+            leader_modifiers: [modifier(context.leader_modifiers[0]), modifier(context.leader_modifiers[1]), modifier(context.leader_modifiers[2])]
             modifier_metadata: context.modifier_metadata
             feature_flags: context.feature_flags
             eligibility_callback: context.eligibility_callback
