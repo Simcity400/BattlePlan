@@ -114,7 +114,8 @@ priv struct Begun { at: u64, spent: u64 }
 priv fn begin() -> Begun needs { All } { Begun { at: std.sys.Clock.now(), spent: sys.process.Native.process_ns() } }
 priv fn Begun.told(begun: Begun, what: str) needs { All } { std.sys.Stdio.eprintln("open $what ${(std.sys.Clock.now() - begun.at) / 1000} us, ${(sys.process.Native.process_ns() - begun.spent) / 1000} us of all threads") }
 /// What reading the interface's files costs at an opening, and which part of it is only getting at the files.
-fn opening(layers: content.layers.Layers, viewport: [i32; 2]) needs { All } fails { content.Failure } {
+fn opening(mounted: content.layers.Layers, viewport: [i32; 2]) needs { All } fails { content.Failure } {
+    let layers = mounted.presentation()
     for _ in 0..3 {
         for ending in [".gui", ".gfx"] {
             let paths = content.layers.load_order("interface/", ending, layers.listed("interface/", ending)?)
@@ -129,7 +130,7 @@ fn opening(layers: content.layers.Layers, viewport: [i32; 2]) needs { All } fail
         let _ = content.gui.native.resources.Registry.load_with_objects(layers)?
         sprites.told("sprites")
         let both = begin()
-        let _ = map.gui.files.Interface.read_at(layers, viewport)?
+        let _ = map.gui.files.Interface.read_for_map(mounted, [1920, 1080])?
         both.told("interface")
     }
 }

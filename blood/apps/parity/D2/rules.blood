@@ -252,12 +252,18 @@ priv const MAP_NEWS: draw.Area = draw.Area { x0: 100, y0: 40, x1: 130, y1: 70 }
 priv fn places_pipeline(card: wgpu.Card, layout: wgpu.PipelineLayout, code: wgpu.ShaderModule, entry: str) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
     card.new_render_pipeline(wgpu.RenderAsk { layout, vertex: wgpu.Stage { module: code, entry: "vs" }, fragment: .Some(wgpu.Stage { module: code, entry: entry.clone() }), targets: [wgpu.ColorTarget { format: .Bgra8Unorm }] })?
 }
-/// Like a view of the map: it draws its whole box with a viewport of its own, whatever part of it is wanted.
+/// Like a view of the map: it draws its whole box with a viewport of its own, whatever part of it is wanted. The pass stays open for the shapes
+/// above, which cut anew but count on the viewport of the whole picture: left as it is here it moved 800 of their pixels.
 priv fn paint_places(card: wgpu.Card, mut frame: draw.Frame, pipeline: wgpu.RenderPipeline) needs { wgpu.Gpu } {
-    frame.paint_cuts(card) { mut pass, _cut =>
+    let areas = frame.areas().to_vec()
+    frame.paint(card) { mut pass =>
         pass.set_pipeline(pipeline)
         pass.set_viewport(MAP.x0.to_f32(), MAP.y0.to_f32(), MAP.width().to_f32(), MAP.height().to_f32(), 0.0, 1.0)
-        pass.draw(3, 1, 0, 0)
+        for area in areas {
+            pass.set_scissor(area.x0, area.y0, area.width(), area.height())
+            pass.draw(3, 1, 0, 0)
+        }
+        pass.set_viewport(0.0, 0.0, WIDE.to_f32(), HIGH.to_f32(), 0.0, 1.0)
     }
 }
 /// A pipeline that is not ours draws in the pass of the page, into the places that are drawn again and nowhere else, and the shapes above it

@@ -99,7 +99,7 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
         stage.build(basis)
         let (.Some(first), .Some(second)) = (stage.layers.slot(.Viewer), stage.layers.slot(.Vision)) else { continue }
         if first.fault is .Some(_) { continue }
-        clock.time("frame: the rows of 60 tables at a new hour") { => rows_read(on, kept, at) }
+        clock.time("frame: the rows of 60 tables at a new hour") { => rows_read(stage.hour()) }
         let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
         let viewer: view map.reads.Viewer = first.out.viewer[0]
         clock_orders(stage.hour(), frame, mut clock)
@@ -111,8 +111,9 @@ fn clock_units(basis: map.world.Basis, names: record.derive.modifiers.ModifierNa
     }
 }
 
-priv fn rows_read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour) -> u64 needs { All } {
-    let (frame, _) = record.derive.read_frame(on, kept, unit_reads(), at)
+/// The way of a window and of a hover: out of the hour that the map has, which the recording was read for already.
+priv fn rows_read(hour: map.hour.Hour) -> u64 {
+    let frame = map.reads.frame_of(hour, unit_reads()) catch { map.hour.Withheld { why } => return 0 }
     if frame.table(.Divisions) is .Some(held) { held.keys.len() } else { 0 }
 }
 

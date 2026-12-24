@@ -355,14 +355,34 @@ fn Dump.layout(mut d: Dump, seen: Seen) needs { sys.maths.C } {
     } else { d.none() }
     d.n(own.boxes.len())
     for at in own.boxes { d.spot(seen.interface, at) }
-    d.n(own.parts.len())
+    d.n(own.parts().len())
     d.n(own.holders.len())
     d.n(own.regions.len())
     d.end()
-    for part in own.parts { d.part(seen, part) }
+    for part in own.parts() { d.part(seen, part) }
     for holder in own.holders { d.holder(seen, holder) }
     for one in own.regions { d.region_of(seen, one) }
     d.notes(own.diagnostics)
+}
+/// Every declared sprite with the picture it names and its frames, or why nothing is shown of it.
+fn Dump.sprites(mut d: Dump, registry: content.gui.native.resources.Registry) {
+    registry.names().for_each { name => d.declared(registry, name) }
+    d.end()
+}
+priv fn Dump.declared(mut d: Dump, registry: content.gui.native.resources.Registry, name: [u8]) {
+    d.name(name)
+    let .Some(facts) = registry.sprite(name) else {
+        d.none()
+        return
+    }
+    let own = try content.gui.native.sprites.usable(facts)
+    match own {
+        .Ok((_, texture, frames)) => {
+            if texture is .Some(path) { d.t(path) } else { d.none() }
+            d.n(frames.to_u64())
+        }
+        .Err(refused) => d.t(refused.why)
+    }
 }
 fn Dump.refusals(mut d: Dump, all: [map.gui.files.Refusal]) {
     for own in all {

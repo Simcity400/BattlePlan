@@ -24,7 +24,7 @@ WRONG = [
     ("walk.blood", "else if form.frame > 0 { form.frame } else { -1 }", "else if form.frame > 1 { form.frame } else { -1 }"),
     ("texts.blood", "+ (width / 2 - line / 2)", "+ (width / 2 - line)"),
     ("letters.blood", "pen.trail = advance", "pen.trail = 0"),
-    ("bars.blood", "plain.limits = [range.low, range.high]", "plain.limits = [range.low, range.low]"),
+    ("interface.blood", 'let read = layers.artwork("map icons and interface")', 'let read = layers.recorded_only().artwork("map icons and interface")'),
     ("lists.blood", "page = std.num.max(fit, 1)", "page = std.num.max(fit, 2)"),
     ("fixed.blood", "for other in children { if content.parser.same_word(window.elements[other.to_u64()].name, child.name) { data = other } }", "for other in children { if content.parser.same_word(window.elements[other.to_u64()].name, child.name) { data = std.num.min(data, other) } }"),
     ("state.blood", "clock.elapsed / duration * count + 1.0f32", "clock.elapsed / duration * count + 1.01f32"),
@@ -60,7 +60,7 @@ fn broken(which: u8) -> bool {{ SWITCH.byte(std.u64.black_box({len(MARK)})).blac
 PLACES = {
     "a": ("own[3] + shift[1]", "own[3] + shift[0]"), "b": ("- relative[1].to_f32()", "+ relative[1].to_f32()"), "c": ("origin[0] + truncated", "origin[0] - truncated"),
     "d": ("std.num.min(first[axis], first[axis] + low[axis])", "std.num.min(first[axis], low[axis])"), "e": ("!(last || found is .None)", "last"), "f": ("{ 3 }", "{ 1 }"),
-    "g": ("form.frame > 0", "form.frame > 1"), "h": ("line / 2", "line"), "i": ("advance", "0"), "j": ("range.high", "range.low"), "k": ("1)", "2)"),
+    "g": ("form.frame > 0", "form.frame > 1"), "h": ("line / 2", "line"), "i": ("advance", "0"), "j": ("layers.artwork", "layers.recorded_only().artwork"), "k": ("1)", "2)"),
     "l": ("data = other", "data = std.num.min(data, other)"), "m": ("1.0f32", "1.01f32"), "n": ("container.fade_delay", "container.fade_delay + 1"), "o": ("{ at + 1 }", "{ at }"), "p": (".Down }", ".Over }"),
     "q": ("element.kind is .TextSprite", "element.kind is .Window"), "r": ('b"cursor"', 'b"cursors"'), "s": ("[size, size]", "[size, 0]"),
 }
@@ -76,6 +76,8 @@ def whole(right, bad, letter):
         return right.replace("origin[0] + truncated", f"origin[0] + (if {ask} {{ -1 }} else {{ 1 }}) * truncated")
     if letter == "f":
         return right.replace("{ 3 }", f"{{ if {ask} {{ 1 }} else {{ 3 }} }}")
+    if letter == "j":
+        return right.replace("layers.artwork", f"(if {ask} {{ layers.recorded_only() }} else {{ layers }}).artwork")
     if letter == "k":
         return right.replace("fit, 1)", f"fit, if {ask} {{ 2 }} else {{ 1 }})")
     if letter == "l":
