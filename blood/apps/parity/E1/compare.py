@@ -1,5 +1,5 @@
 """Compares unit E1 with the Rust crates (Python 3.11+): the constants of the engine package, the types of the game's fields
-and what else only the text of the Rust sources says (fields.py), what the readers of `engine.memory`, `engine.deploy` and
+and which of them moved (fields.py), what the readers of `engine.memory`, `engine.deploy` and
 `engine.parts` answer for made-up memory, a third of it damaged, and what `engine.deploy` answers for the memory of a real game.
 
     python blood/apps/parity/E1/compare.py OUT [--count N] [--ship] [--trace FILE ...]
@@ -98,15 +98,14 @@ def agree(name):
 
 for old in [*out.glob("*.blood"), *out.glob("*.rust")]:
     old.unlink()
-fields = subprocess.run([sys.executable, str(here / "fields.py")]).returncode == 0
 constants, vectors = map(str, rust())
 subprocess.run([constants, str(out / "constants.rust")], check=True)
+fields = subprocess.run([sys.executable, str(here / "fields.py"), "--constants", str(out / "constants.rust")]).returncode == 0
 subprocess.run([vectors, str(out / "cases"), str(out / "vectors.rust"), options.count], check=True)
 program = out / "parity_e1.exe"
 subprocess.run([sys.executable, str(root / "tools" / "blood.py"), "build", "parity_e1.main", *([] if options.ship else ["--dev"]), "-o", str(program)], check=True, cwd=root)
-subprocess.run([str(program), "constants", str(out / "constants.blood")], check=True)
 subprocess.run([str(program), "vectors", str(out / "cases"), str(out / "vectors.blood")], check=True)
-compared = ["constants", "vectors"]
+compared = ["vectors"]
 for trace in options.trace:
     name = f"deploy-{trace.stem}"
     memory = str(out / f"{name}.memory")
