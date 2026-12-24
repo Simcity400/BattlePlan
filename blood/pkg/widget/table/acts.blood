@@ -72,11 +72,24 @@ priv fn tree_offset(model: Model, row: u64, cx: widget.core.Cx) -> f32 { model.d
 /// The room for the deepest row of `shown`.
 pub fn Measures.tree_lanes(mut m: Measures, basis: Basis, shown: [u64]) -> f32 {
     if m.held(0, .Tree) is .Some(width) { return width }
-    if !m.has_tree(basis) { return m.keep(0, .Tree, 0.0) }
+    let width = m.lanes_of(basis, shown)
+    m.keep(0, .Tree, width)
+}
+pub fn Measures.lanes_of(mut m: Measures, basis: Basis, shown: [u64]) -> f32 {
+    if !m.has_tree(basis) { return 0.0 }
     let lane = basis.cx.styles.table.tree_indent
     let widest = lane
     for row in shown { if basis.model.rows[row].info.parent is .Some(_) { widest = widest.max(tree_offset(basis.model, row, basis.cx) + lane) } }
-    m.keep(0, .Tree, widest)
+    widest
+}
+/// In a log only rows that are open count for that, so it changes without another row in the table. Other tables leave room for all.
+pub fn Measures.follow_open(mut m: Measures, basis: Basis, shown: [u64]) {
+    if !basis.model.is_log() || m.columns.is_empty() { return }
+    let width = m.lanes_of(basis, shown)
+    if m.held(0, .Tree) == .Some(width) { return }
+    m.columns[0].forget_lanes()
+    let _ = m.keep(0, .Tree, width)
+    m.revision += 1
 }
 
 /// Whether the pictures of a column are flags in all of these rows that have one.
