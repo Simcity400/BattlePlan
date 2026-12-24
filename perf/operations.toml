@@ -2,7 +2,8 @@ about = """
 What each of the 59 operations of desktop-baseline.toml is, what perf/pace.py holds it against, and what is missing before the
 Blood app can be timed. Rust goes on being timed by tools/check-desktop-perf.py as well; that figure is printed beside ours.
 
-A program does a row when it is asked for the row's number: its place in this file, the first is 1. `python perf/pace.py run
+A program does a row when it is asked for the row's number: its place in this file, the first is 1. Only the finished app does; a
+program that stands in for it takes numbers from 2000 on, so that its runs can never be taken for the row's. `python perf/pace.py run
 --row NAME` asks for it and applies everything that follows here, `judge` puts several runs together.
 
 Every row is judged by the chain: the time from the input until the card has finished the picture, as somebody at an ordinary
