@@ -2,7 +2,7 @@
  "looks": {
   "dark@1": {
    "program": "f9dbc16b06",
-   "script": "81d1210262633d3e",
+   "script": "3ca002a1ab2aa3b0",
    "card": {
     "adapter": "NVIDIA GeForce RTX 5090",
     "backend": "vulkan",
@@ -16,11 +16,15 @@
     "02-land-raid.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
     "02-land-raid.png": "1500x950 435bd3f0f617bc665545ef77ddec7579fa3eb784ee36a14f5c735ecbbf6217c1",
     "02-land-raid.state.json": "70f4252a435f924dcc7a4c456377cef4ea8329f5f357e7fd161c5769309f6f1e",
-    "replies.json": "e158872a5c8cae2208f2353a2609f7e1d4af8da24d2c4b5e885deb11096bb659"
+    "03-raidPaths.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
+    "03-raidPaths.png": "1500x950 b3031b4a04ae9ea5dfb723a0d3beaf29ba5a2c7aa0d1d1539e873086488db971",
+    "03-raidPaths.state.json": "affddddb5ba54a4861c3a0fc3b79bed5e83a22796a3d247146e1f992088da5b4",
+    "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
    },
    "shows": {
     "01-as-spain.png": "the first of its kind, measured against nothing",
-    "02-land-raid.png": "16,262 texels from 18,5 to 1221,891"
+    "02-land-raid.png": "16,262 texels from 18,5 to 1221,891",
+    "03-raidPaths.png": "6,349 texels from 1033,625 to 1221,695"
    }
   }
  }

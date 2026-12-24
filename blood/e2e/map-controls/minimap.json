@@ -1,5 +1,5 @@
 {
- "about": "The six switches of the minimap, each once, and the minimap folded away, for a country with radars, allies and a front",
+ "about": "Five switches of the minimap, each once, and the minimap folded away, for a country with radars, allies and a front. The sixth has a script of its own",
  "recording": "long8",
  "stack": "campaign",
  "steps": [
@@ -26,9 +26,6 @@
   {"keep": "fog", "still": true},
   ["app", "click", "Toggle minimap"],
   ["app", "wait", "--seconds", "2"],
-  {"keep": "folded"},
-  {"click": "Toggle displaying the day/night loop."},
-  ["app", "wait", "--seconds", "2"],
-  {"keep": "day-night"}
+  {"keep": "folded"}
  ]
 }
