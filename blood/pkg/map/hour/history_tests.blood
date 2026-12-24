@@ -201,6 +201,41 @@ test "the rows of a log are there from the hour in which they were born" {
     }
 }
 
+test "two runs that changed last in the same hour are compared all the same" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.number(number(table, table.columns()[0].name))
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let (before, now) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted))
+        let every = now.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_200), every, mut before)
+        show(on, history, Near.nothing(), moment(1, 1_500), every, mut now)
+        let found: Vec<Differs> = []
+        differ(before.look(history), now.look(history), every, mut found)
+        let rows = [made.rows.len() + made.ticking.len() for made in found]
+        assert !rows.is_empty() && rows[0] > 0
+        // In one run the hour of the last change says it all, and nobody looks at the cells.
+        for column in mut before.columns { column.since = 1_100 }
+        for column in mut now.columns { column.since = 1_100 }
+        differ(before.look(history), now.look(history), every, mut found)
+        assert found.is_empty()
+        // Two runs of a recording overlap, so theirs says nothing.
+        now.shown = .At(moment(2, 1_500))
+        for one in mut now.tables { one.moment = .Some(moment(2, 1_500)) }
+        for column in mut now.columns { column.moment = .Some(moment(2, 1_500)) }
+        differ(before.look(history), now.look(history), every, mut found)
+        assert [made.rows.len() + made.ticking.len() for made in found] == rows
+    }
+}
+
 /// How many rows of a log are there, all of them equal to `told`.
 priv fn log_rows(hour: Hour, log: record.file.TableId, told: record.hour.LogAt) -> u64 fails { Withheld } {
     let table = hour.table_of(log)?

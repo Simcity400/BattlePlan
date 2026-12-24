@@ -47,8 +47,8 @@ fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.
 priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.tables.Table, head: str) {
     let known = try hour.known(table)
     let rows: u64 = 0
-    // The Rust reader is asked for the rows of a state here, and a log has none of those. `cells` compares what logs hold.
-    if known is .Ok(there) && !table.is_log() { for row in 0..there.count { if there.holds(row) { rows += 1 } } }
+    // Asked for one hour of a log, the Rust reader gives the rows that were born in it.
+    if known is .Ok(there) { for row in 0..there.count { if there.holds(row) && (!table.is_log() || there.born(row) == hour.hour()) { rows += 1 } } }
     let standing = match hour.seen(table) {
         .Complete => "complete with $rows rows"
         .Truncated { missing } => "truncated with $rows rows, $missing missing"
