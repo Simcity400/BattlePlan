@@ -114,25 +114,6 @@ priv fn to_the_corner(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.S
     marks.mark(whole && wider is .Err(_) && higher is .Err(_), "a picture of ${ask.width} by ${ask.height} is drawn to its far corner and ends there")?
 }
 
-/// Where the program is held up with one picture waiting at most: before it begins to draw, or only when it shows what it drew.
-priv fn paced(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, ask: wgpu.SurfaceAsk) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    surface.configure(card, wgpu.SurfaceAsk { latency: 1, present: .Fifo, ..ask })?
-    let (before, showing) = (0u64, 0u64)
-    for _ in 0..60 {
-        let from = std.sys.Clock.now()
-        let acquired = surface.acquire(card)?
-        before += std.sys.Clock.now() - from
-        if acquired is .Ready { texture, .. } {
-            defer texture.release()
-            draw_into(mut card, texture, ask.format, .None)?
-            let from = std.sys.Clock.now()
-            surface.present(card)?
-            showing += std.sys.Clock.now() - from
-        }
-    }
-    say("NOTE 60 pictures: ${before / 1000} us before drawing, ${showing / 1000} us showing")?
-}
-
 pub fn next_word(mut surface: wgpu.Surface, card: wgpu.Card) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
     match surface.acquire(card)? {
         .Ready { texture, stale } => {
@@ -157,7 +138,7 @@ priv fn resized(mut card: wgpu.Card, mut surface: wgpu.Surface, place: wgpu.Wind
     resize(place, ask.width, ask.height)
 }
 
-priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, offer: wgpu.Offer) needs { std.sys.Clock, wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, offer: wgpu.Offer) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(format) = offer.format() else {
         marks.mark(false, "the window takes no format at all")?
         return
@@ -181,7 +162,6 @@ priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surfac
         marks.mark(answer is .Err(_), "${present_word(present)}, which is not offered, is refused")?
     }
     to_the_corner(mut marks, mut card, mut surface, ask)?
-    paced(mut marks, mut card, mut surface, ask)?
     surface.configure(card, ask)?
     let (up, down) = (surface.keep_awake(card, true), surface.keep_awake(card, false))
     // The one maker whose driver has the switch, and only with Vulkan.
@@ -219,7 +199,7 @@ priv fn offered(card: wgpu.Card, offer: wgpu.Offer) needs { std.sys.Stdio } fail
 }
 
 /// `opened` says whether a failure came after the card was found.
-pub fn window(ask: wgpu.CardAsk, mut opened: bool) -> bool needs { std.sys.Clock, wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+pub fn window(ask: wgpu.CardAsk, mut opened: bool) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(place) = open_window() else {
         say("NOTE this system opens no window")?
         return false
