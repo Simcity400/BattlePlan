@@ -273,6 +273,7 @@ priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.me
     let ways = Vec.filled(slots, way)
     let sellers = [part_of(places.countries[i], engine.country.Country.RESOURCES.offset) for i in 0..6u64]
     put_origins(places, mut made)
+    put_infrastructure(places, 0, mut made)
     let trades: Vec<u64> = []
     // Who sells, who buys, and what.
     let plan: [(u64, u64, u64); 7] = [(1, 0, 1), (1, 0, 1), (1, 2, 1), (0, 1, 3), (3, 0, 2), (3, 5, 2), (4, 3, 7)]
@@ -311,6 +312,19 @@ priv fn put_trades(state: u64, places: Places, mut made: Made) needs { engine.me
     }
 }
 
+/// `most` is the highest level of infrastructure that the kind of building allows in provinces. With 0 neither provinces nor
+/// states have one, and the game's defines say it. One state has none of it, and one has no buildings at all.
+priv fn put_infrastructure(places: Places, most: i32, mut made: Made) needs { engine.memory.Game } {
+    let database = engine.memory.read<u64>(exe.sites.at(engine.parts.BuildingDatabase.SINGLETON_RVA) ?? 0) ?? 0
+    let kind = engine.memory.read<u64>(database + 0x3b0) ?? 0
+    made.i32(kind + 0x2bc, most)
+    if most == 0 { made.i32(kind + 0x2b8, 0) }
+    if exe.sites.at(exe.Rva { at: 0x33e5274 }) is .Some(at) { made.i32(at, 11) }
+    let ordinal = engine.memory.read<u32>(kind + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset) ?? 0
+    let indices = [places.sources[i].pointer + engine.world.State.BUILDING_STATUS.offset + engine.world.ProvinceBuildings.BUILDING_INDICES.offset for i in 0..2u64]
+    made.i32((engine.memory.read<u64>(indices[0]) ?? 0) + ordinal.to_u64() * 4, engine.world.ProvinceBuildings.NO_BUILDING_INDEX)
+    made.header(indices[1], 0, 0)
+}
 /// Origins of resources in the first country whose convoys do not get through, and more or less than the state has.
 priv fn put_origins(places: Places, mut made: Made) needs { engine.memory.Game } {
     let resources = part_of(places.countries[0], engine.country.Country.RESOURCES.offset)
@@ -320,7 +334,12 @@ priv fn put_origins(places: Places, mut made: Made) needs { engine.memory.Game }
         for (offset, value) in [(engine.parts.ResourceMap.ORIGIN_EFFICIENCY.offset, 71_003i64), (engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR.offset, 90_001), (engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset, 60_000), (engine.parts.ResourceMap.CLIENT_EFFICIENCY_A.offset + 8, 20_000)] { made.i64(at + offset, value + i.to_i64() * 9_000) }
         made.i32(at + engine.parts.ResourceMap.CLIENT_CONVOYS_BASE.offset, 21 + i.to_i32())
         let state = engine.memory.read<u64>(at + engine.parts.ResourceMap.ORIGIN_STATE.offset) ?? 0
-        made.pairs(state + engine.world.State.BASE_MODIFIERS.offset, [(3u32, 8i64), (engine.parts.ResourceMap.LOCAL_RESOURCES_FACTOR, 12_345 * (i.to_i64() - 2)), (900, 5)])
+        let factor = 12_345 * (i.to_i64() - 2)
+        let modifiers: Vec<(u32, i64)> = [(3u32, 8i64), (engine.parts.ResourceMap.LOCAL_RESOURCES_FACTOR, factor), (900, 5)]
+        // Rust copies up to 256 of them at once.
+        if i == 3 { for k in 0..300u32 { modifiers.push((901 + k, 6)) } }
+        if i == 4 { modifiers.clear() }
+        made.pairs(state + engine.world.State.BASE_MODIFIERS.offset, modifiers)
     }
 }
 /// Organisations with all they can have: a cooldown and a place, traits, technologies and lines to work on, variables and flags.
@@ -442,6 +461,7 @@ priv fn put_supply(state: u64, places: Places, mut made: Made) needs { engine.me
         made.i32(at + engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT.offset, (i % 3).to_i32())
         made.pairs(at + engine.world.State.BASE_MODIFIERS.offset, [(0x55, i.to_i64() * 100_000), (0x57, -7), (0x59, 3)])
     }
+    put_infrastructure(places, 7, mut made)
     let manager = engine.memory.read<u64>(state + engine.world.GameState.RAIL_MANAGER.offset) ?? 0
     made.numbers(manager + 0x20, [2, 17, 27])
     if (try engine.production.RailwayManager.read_header(state)) is .Ok(header) {
@@ -529,17 +549,30 @@ priv fn put_guns(state: u64, places: Places, mut made: Made) needs { engine.memo
         made.u8(at + engine.army.Unit.EXILED.offset, if i == 1 { 1 } else { 0 })
         made.i32(at + engine.army.Unit.QUEUED_ACTION_COUNT.offset, i.to_i32())
         made.u8(at + engine.army.Unit.STRATEGIC_REDEPLOYMENT.offset, (i % 2).to_u8())
-        if i == 5 { made.u64(at + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, transfer) }
+        if i == 5 {
+            made.u64(at + engine.army.Unit.NAVAL_TRANSFER_MEMBERSHIP.offset, transfer)
+            put_sea_area(state, from, mut made)
+        }
         made.text(at + 0x258, ["", "Long Max", "the gun that shelled the town", "Dora", "Leopold", "K5"][i])
         made.i64(at + engine.parts.RailwayGun.CURRENT_STRENGTH.offset, 500_000)
         made.i64(at + 0x400, if i == 4 { 0 } else { 100_000 })
-        made.i64(at + 0x410, 30_000 * i.to_i64())
+        made.i64(at + 0x410, if i == 3 { std.i64.MAX } else { 30_000 * i.to_i64() })
         made.i32(at + engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT.offset, 1)
         if i % 3 == 0 { made.u64(at + engine.parts.RailwayGun.ASSIGNEE.offset, group + 0x18) }
         let variant = places.variants[i * 13]
         designs.push((variant.id, variant.pointer()))
-        made.u64(at + 0x338, variant.id)
+        // The fifth gun has a design that nobody knows.
+        made.u64(at + 0x338, if i == 4 { (999_999u64 << 32) | 70 } else { variant.id })
         put_design(mut made, variant.pointer(), i)
+        // The named bonuses are those of the country that a design comes from.
+        made.u32(variant.pointer() + engine.equipment.EquipmentVariant.CREATOR_LINK.offset, if i == 3 { other.id } else { owner.id })
+        made.i32(variant.pointer() + engine.equipment.EquipmentVariant.ORIGIN_LINK.offset, if i == 3 { owner.id.to_i32() } else { 0 })
+        // One way starts where the railways wait, one where they have no building.
+        if (try engine.production.RailwayManager.read_header(state)) is .Ok(header) {
+            let info = engine.memory.read<u64>(header.rail.element(edge.from_province, 8) ?? 0) ?? 0
+            if i == 0 { made.i32(info + 0x68, 5) }
+            if i == 1 { made.u64(info + 0x18, 0) }
+        }
     }
     let combat = put_combat(mut made, guns[2], owner.id, engine.memory.read<u64>(guns[2] + engine.army.Unit.LOCATION.offset) ?? 0, mut handles)
     made.list(guns[2] + engine.army.Unit.COMBAT_REFERENCE_DATA.offset, [combat])
@@ -559,6 +592,25 @@ priv fn put_guns(state: u64, places: Places, mut made: Made) needs { engine.memo
         made.pairs(bonus + 0x48, [(62, 4_000), (63, 5_000 + i.to_i64())])
     }
     for (place, value) in [(0x33dfbe8u64, 5i64), (0x33e0ae0, 400_000), (0x33e10c8, 200_000), (0x33e36d0, -50_000), (0x33e2cc0, 300_000)] { made.global(exe.Rva { at: place }, value) }
+}
+/// Puts a province into the fifth strategic region, in bad weather. No enemy threatens the ships there.
+priv fn put_sea_area(state: u64, province: u64, mut made: Made) needs { engine.memory.Game } {
+    let areas = engine.memory.read<u64>(state + engine.world.GameState.STRATEGIC_REGIONS.offset) ?? 0
+    let area = engine.memory.read<u64>(areas + 5 * 8) ?? 0
+    made.u64(province + engine.world.Province.STRATEGIC_REGION.offset, area)
+    made.table(area, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u32(area + engine.world.StrategicRegion.ID.offset, 5)
+    made.u32(area + engine.world.StrategicRegion.RUNTIME_SLOT.offset, 5)
+    let weather = engine.memory.read<u64>(state + engine.world.GameState.WEATHER_MANAGER.offset) ?? 0
+    made.table(weather, engine.world.WeatherManager.VTABLE_RVA)
+    let records = made.room(6 * engine.world.WeatherManagerRegionWeather.STRIDE)
+    made.header(weather + 0x40, records, 6)
+    let record = records + 5 * engine.world.WeatherManagerRegionWeather.STRIDE
+    made.table(record, engine.world.WeatherManagerRegionWeather.VTABLE_RVA)
+    made.u32(record + engine.world.WeatherManagerRegionWeather.ID.offset, 5)
+    made.pairs(record + engine.world.WeatherManagerRegionWeather.MODIFIERS.offset, [(game.values.modifier_keys.NAVAL_SPEED_FACTOR, -20_000)])
+    if exe.sites.at(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA) is .Some(at) { made.u32(at, 0) }
+    made.global(exe.Rva { at: 0x33e3150 }, 1_600_000)
 }
 priv fn put_combat(mut made: Made, gun: u64, country: u32, province: u64, mut handles: Vec<(u64, u64)>) -> u64 needs { engine.memory.Game } {
     let combat = made.room(0x200)
@@ -611,7 +663,7 @@ priv fn put_stats(mut made: Made, at: u64, add: i64, average: i64, factor: i64) 
     made.table(at, exe.Rva { at: 0x29b5d78 })
     for (offset, value) in [(0x08u64, add), (0x28, average), (0x48, factor)] {
         made.table(at + offset, exe.Rva { at: 0x2796940 })
-        made.pairs(at + offset + 8, [(61u32, 1i64), (62, value), (63, value + 11)][..if value % 3 == 0 { 3u64 } else { 2 }])
+        made.pairs(at + offset + 8, [(61u32, 1i64), (62, value), (63, value + 11)][..if value % 3 == 1 { 2u64 } else { 3 }])
     }
 }
 
@@ -622,6 +674,7 @@ priv fn put_lines(state: u64, places: Places, mut made: Made) needs { engine.mem
     // The third country is the player's, so that the cheat holds for its railway.
     made.i32(state + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, country.id.to_i32())
     made.global(exe.Rva { at: 0x33e23e8 }, 41_000)
+    if exe.sites.at(engine.world.ModifierDefinition.TRADE_FEATURE_FLAGS_RVA) is .Some(at) { made.u32(at, game.values.native.dlc_feature.MAN_THE_GUNS) }
     let lines: Vec<u64> = []
     for i in 0..8u64 {
         let at = made.room(0x200)
@@ -702,7 +755,6 @@ priv fn put_rockets(state: u64, places: Places, is_free: bool, mut made: Made) n
     made.list(rockets + engine.equipment.ProductionStatus.CONSTRUCTION_LINES.offset, queue)
     made.list(rockets + 0x88, queue)
     if exe.sites.at(exe.Rva { at: 0x33dda98 }) is .Some(at) { made.u8(at, if is_free { 1 } else { 0 }) }
-    if is_free { return }
     if exe.sites.at(exe.Rva { at: 0x33dda9b }) is .Some(at) { made.u8(at, 1) }
     made.i32(state + engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 0)
     made.u32(state + engine.world.GameState.OBSERVED_COUNTRY.offset, places.products[11].0)
@@ -962,7 +1014,7 @@ priv fn put_fleet(mut made: Made, some: [engine.memory.Country], i: u64) needs {
     let forces: Vec<u64> = []
     for k in 0..2u64 {
         let force = made.room(0x360)
-        made.u32(force + 0x1d8, some[i].id)
+        made.u32(force + 0x1d8, some[(i + k * (1 - i % 2)) % 6].id)
         made.u64(force + 0x1f0, sea)
         let seen = made.room(6 * 24)
         for j in 0..6u64 {

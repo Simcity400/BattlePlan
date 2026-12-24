@@ -14,12 +14,12 @@ blood = "parity_e12 GAME_FILE paused.trace 1 40 5000 0 50 - OUT"
 
 [[case]]
 kind = "vectors"
-what = "the same hour with made-up railway guns, contracts, lend-lease, supply that is cut off, railways that wait, lines of every kind, rockets and countries that know each other, each whole and 40 times damaged"
+what = "the same hour with made-up railway guns, contracts, lend-lease, trades, oil, supply that is cut off, railways that wait, lines of every kind, rockets, organisations, and countries that know each other and are just monopolists or just none, each whole and 40 times damaged. It fails when one of them was not read"
 rust = "blood/apps/parity/E12/production.rs"
 blood = "parity_e12 GAME_FILE paused.trace 1 0 20000 40 50 made.words OUT"
 
 [[case]]
 kind = "sites"
-what = "the addresses, call targets and names of the hooks on construction, line output and the market, which no reader calls"
-rust = "crates/engine-production/src/market_mutations.rs, construction_ic_sites.rs, line_output_sites.rs"
+what = "the addresses, call targets and names of the hooks on construction, line output and the market, which no reader calls, and every constant and function that other crates take from the four Rust crates"
+rust = "crates/engine-production, engine-resources, engine-railways, engine-equipment"
 blood = "python blood/apps/parity/E12/sites.py"
