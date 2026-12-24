@@ -1222,8 +1222,8 @@ def count(head):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--against", metavar="REF", help="refuse files with more instances than at the merge base with REF")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--against", metavar="REF", default="origin/main", help="refuse files with more instances than at the merge base with REF (default: %(default)s)")
     mode.add_argument("--count", action="store_true", help="print each rule's total")
     parser.add_argument("--head", metavar="REV", help="check a revision instead of the working tree")
     args = parser.parse_args()

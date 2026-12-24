@@ -651,12 +651,34 @@ class Routing(unittest.TestCase):
                 expanded,
                 ["clippy", "-p", "viewer", "-p", "widget-bars", "--all-targets", "--no-deps", "--", "-D", "warnings"],
             )
-        with mock.patch.object(cargo, "changed_crates", return_value=[]):
+        with mock.patch.object(cargo, "changed_crates", return_value=[]) as changed:
             self.assertIsNone(cargo.expand_changed_clippy(["clippy", "--changed"], ROOT))
+            changed.assert_called_once_with(ROOT, base="origin/main")
         self.assertEqual(
             cargo.expand_changed_clippy(["clippy", "-p", "viewer", "--no-deps"], ROOT),
             ["clippy", "-p", "viewer", "--no-deps"],
         )
+
+    def test_changed_crates_are_those_of_every_commit_and_of_the_working_tree(self):
+        with tempfile.TemporaryDirectory() as folder:
+            checkout = Path(folder)
+
+            def git(*arguments):
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@localhost", *arguments], cwd=checkout, check=True, capture_output=True)
+
+            git("init", "-q", "-b", "main")
+            for crate in ("first", "second", "third", "untouched"):
+                (checkout / "crates" / crate).mkdir(parents=True)
+                (checkout / "crates" / crate / "Cargo.toml").write_text(f'[package]\nname = "{crate}"\n', encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            git("checkout", "-qb", "work")
+            for crate in ("first", "second"):
+                (checkout / "crates" / crate / "lib.rs").write_text("", encoding="utf-8")
+                git("add", "-A")
+                git("commit", "-qm", crate)
+            (checkout / "crates" / "third" / "lib.rs").write_text("", encoding="utf-8")
+            self.assertEqual(cargo.changed_crates(checkout, "main"), ["first", "second", "third"])
 
 
 if __name__ == "__main__":

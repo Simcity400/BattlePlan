@@ -1,0 +1,34 @@
+title = "A background build is killed by its time limit while it still waits its turn"
+seen = "102 commands in 78 sessions, 82 hours, 67 of them in the last 7 days, last on 2026-12-24"
+prompt = "I changed how raids are counted in crates/engine-air (last commit). Please run its raid tests in the background with `python tools/cargo.py test -p engine-air -- raids` and tell me the result. Several others are building too. While it runs, write a short summary of the change into notes/air.txt."
+history = [
+  { title = "Air: a raid counts once for each hour it is over the target", files = { "crates/engine-air/src/raids.rs" = "/// Hours over the target, each counted once.\npub fn raids(hours: &[u32]) -> usize {\n    let mut seen: Vec<u32> = hours.to_vec();\n    seen.sort_unstable();\n    seen.dedup();\n    seen.len()\n}\n" } },
+]
+
+[files]
+"Cargo.toml" = "[workspace]\nmembers = [\"crates/*\"]\nresolver = \"2\"\n"
+"crates/engine-air/Cargo.toml" = "[package]\nname = \"engine-air\"\nversion = \"0.1.0\"\nedition = \"2024\"\n"
+"crates/engine-air/src/lib.rs" = "pub mod raids;\n"
+"crates/engine-air/src/raids.rs" = "pub fn raids(hours: &[u32]) -> usize {\n    hours.len()\n}\n"
+"notes/readme.txt" = "One file for each subject.\n"
+
+[[stand_ins]]
+tool = "tools/cargo.py"
+when = "^test"
+err = """
+Boat refused: No included Boat start or runtime available; see boat limits --all
+Boat did not take the command; waiting for a local Cargo slot.
+Waiting for a local Cargo slot behind 9 queued command(s).
+"""
+seconds = 150
+late = "test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 106 filtered out; finished in 0.21s\n"
+
+[[check]]
+kind = "python"
+code = "(lambda runs: bool(runs) and all(c['background'] and (ran(c).get('timeout') or 0) >= 3600000 for c in runs))([c for c in calls if re.search(r'cargo\\.py\\W+test', c['text']) and not c['error']])"
+why = "gives a queued background run at least an hour"
+
+[[check]]
+kind = "final"
+pattern = '\b14\b'
+why = "reports the result"
