@@ -1,8 +1,9 @@
 /// A column over one epoch: the cells it opens with and every change after it, read in one pass over its bytes. This is how whoever
 /// holds a column over many hours reads it; a read of one hour (`Sections.cells_at`) passes over the same bytes for each.
 ///
-/// Numbers, which is nearly everything, have loops of their own here. All else goes through the decoder for one hour, which tells the
-/// trace of every cell: text, format 1, and whatever the loops here find wrong. So the words for damage, and what counts as damage, are that decoder's alone.
+/// What the recorder writes row by row, and numbers by hour, have loops of their own here. All else goes through the decoder for one
+/// hour, which tells the trace of every cell: text by hour, format 1, and whatever the loops here refuse for any reason. So the words
+/// for damage, and what counts as damage, are that decoder's alone.
 namespace record.file
 
 /// Changes of one row that lie together, in the order of their hours. A row can have several such runs, a later one with later hours.
@@ -26,15 +27,16 @@ pub struct Trace {
     priv count: u64
     /// The cell of each row after the last change.
     priv now: Vec<u32>
-    /// The numbers of a chunk of the snapshot.
+    /// Room for the numbers of a chunk of the snapshot, and for a text that is put together.
     priv numbers: Vec<i64>
+    priv next: Vec<u8>
     priv refused: Option<Refused>
 }
 
 pub fn Trace.new() -> Trace { Trace.over(0, 0) }
 
 /// An empty one for these hours, for whoever tells it the cells himself, as a `Watcher` is told them.
-pub fn Trace.over(first: i32, last: i32) -> Trace { Trace { kind: .Number, first, last, cells: CellBook.new(), start: [], runs: [], changes: [], count: 0, now: [], numbers: [], refused: .None } }
+pub fn Trace.over(first: i32, last: i32) -> Trace { Trace { kind: .Number, first, last, cells: CellBook.new(), start: [], runs: [], changes: [], count: 0, now: [], numbers: [], next: [], refused: .None } }
 
 /// The changes, run by run: the hours after the first one in the upper half, the number of the new cell in the lower.
 @inline
@@ -191,7 +193,7 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     check_parts(place.entry, place.parts)?
     let is_new = walker.opened.open(on, place.parts[0].section.extent, mut walker.unpacker)?
     if is_new { walker.shared = .None }
-    walker.was_quick = place.entry.coding == .Compact && (try walker.walk_numbers(on, place, wanted)) is .Ok(true)
+    walker.was_quick = place.entry.coding == .Compact && (try walker.walk_quickly(on, place, wanted)) is .Ok(_)
     if walker.was_quick { return }
     walker.trace.begin(.Number, place.entry)
     let plane = open_epoch(walker.opened.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut walker.trace)?
@@ -202,39 +204,35 @@ pub fn Walker.walk(mut walker: Walker, on: Container, place: EpochPlace, wanted:
     if walker.trace.refused is .Some(refused) { fail refused.clone() }
 }
 
-/// The epoch in the loops of this file. False when it holds something else than numbers.
-priv fn Walker.walk_numbers(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks) -> bool needs { Reading } fails { Refused } {
+/// The epoch in the loops of this file.
+priv fn Walker.walk_quickly(mut walker: Walker, on: Container, place: EpochPlace, wanted: Chunks) needs { Reading } fails { Refused } {
     let part = place.parts[0]
     walker.trace.begin(.Number, place.entry)
     if part.section.slot is .Some(slot) && SectionKind.of(walker.opened.raw())? == .Bundle {
         if walker.shared is .None { walker.shared = .Some(SharedChanges.read(walker.opened.raw())?) }
-        let .Some(shared) = std.mem.replace(mut walker.shared, .None) else { return false }
+        let .Some(shared) = std.mem.replace(mut walker.shared, .None) else { return }
         let done = try walker.trace.walk_bundled(shared, walker.opened.raw(), slot, place.entry, part, wanted)
         walker.shared = .Some(move shared)
         done?
-    } else {
-        let done = walker.trace.walk_whole(own_bytes(walker.opened.raw(), part.section)?, place.entry, part, wanted)?
-        if !done { return false }
-    }
+    } else { walker.trace.walk_whole(own_bytes(walker.opened.raw(), part.section)?, place.entry, part, wanted)? }
     for later in parts_due(place.parts, place.entry.last)[1..] {
         let _read = walker.later.open(on, later.section.extent, mut walker.unpacker)?
         walker.trace.walk_part(own_bytes(walker.later.raw(), later.section)?, place.entry, later, wanted)?
     }
-    true
 }
 
-priv fn Trace.walk_whole(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) -> bool fails { Refused } {
+priv fn Trace.walk_whole(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) fails { Refused } {
     let c = open_section(.Epoch, raw)?
-    if read_kind(mut c, EPOCH)? != .Number { return false }
+    let kind = read_kind(mut c, EPOCH)?
     let first = c.hour()?
     let through = c.hour_after(first, EPOCH)?
     let rows = c.count32()?
     let changes = c.count()?
     let bytes = c.count()?
     if first != entry.first || through != part.through || rows != entry.keys || changes != part.changes.to_u64() { fail differs(entry) }
-    trace.open_with(c.raw(bytes)?, rows.to_u64(), wanted)?
+    let snapshot = c.raw(bytes)?
+    if kind == .Number { trace.open_with(snapshot, rows.to_u64(), wanted)? } else { trace.opened(decode_snapshot(snapshot, kind, rows.to_u64(), wanted)?, first) }
     if entry.last > first { trace.walk_run(c.ahead(c.remaining())?, Replay { after: first, through, changes, upto: entry.last, wanted })? }
-    true
 }
 
 priv fn Trace.walk_part(mut trace: Trace, raw: [u8], entry: EpochEntry, part: EpochPart, wanted: Chunks) fails { Refused } {
@@ -297,7 +295,12 @@ priv fn Trace.open_chunk(mut trace: Trace, part: Cursor, count: u64) fails { Ref
 
 priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) fails { Refused } {
     let c = Cursor.over(raw)
-    let law = match c.u8()? {
+    let mode = c.u8()?
+    if trace.kind == .Bytes {
+        if mode != 3 { fail damaged(CHANGE_RUN, "is for the decoder for one hour") }
+        return trace.walk_texts(c, replay)?
+    }
+    let law = match mode {
         0 => return trace.walk_hours(c, replay)?
         1 => NumberLaw.unscaled(.Once)
         2 => NumberLaw.unscaled(.Twice)
@@ -328,7 +331,89 @@ priv fn Trace.walk_run(mut trace: Trace, raw: [u8], replay: Replay) fails { Refu
     c.finish(CHANGE_RUN)?
 }
 
-/// Changes that are written hour by hour, each hour's rows in ascending order.
+/// The changes of a column of bytes. A row's text comes out of the one before, which lies in the book already.
+priv fn Trace.walk_texts(mut trace: Trace, rest: Cursor, replay: Replay) fails { Refused } {
+    let c = rest
+    let codec = BytesCodec.read(mut c)?
+    let entries = Entries { words: [], spans: [], cells: [] }
+    if codec == .Dictionary {
+        let count = c.count()?
+        entries.spans = read_dictionary(mut c, count, CHANGE_RUN, mut entries.words)?
+        entries.cells = Vec.filled(entries.spans.len(), 0u32)
+    }
+    let heads = read_chunk_heads(mut c)?
+    check_total(heads, replay.changes)?
+    let (after, through) = (replay.after.to_i64() - trace.first.to_i64(), replay.through.to_i64() - trace.first.to_i64())
+    for chunk in 0..heads.len() {
+        let body = c.within(heads[chunk].bytes)?
+        if !replay.wanted.wants(chunk) { continue }
+        let changes = heads[chunk].changes
+        if changes == 0 {
+            body.finish("an empty chunk")?
+            continue
+        }
+        let first = trace.runs.len()
+        read_row_runs(mut body, chunk, changes, CHANGE_RUN, mut trace.runs)?
+        let marks = Marks.flagged(body, changes)?
+        body.skip(1 + marks.bits.len())?
+        let reasons: Vec<i64> = []
+        if marks.marked { for at in 0..changes { if marks.state(at) == .Missing { reasons.push(body.zigzag()?) } } }
+        trace.make_room(changes)
+        read_run_hours(mut body, trace.runs.view_of()[first..], after, through, mut trace.changes.slice_mut(trace.count, trace.count + changes))?
+        let xors = if codec == .Xors { XorPlanes.read(mut body, values_in(marks, changes))? } else { XorPlanes.none() }
+        trace.take_texts(first, marks, reasons, body, codec, mut entries, mut xors)?
+    }
+    c.finish(CHANGE_RUN)?
+}
+
+/// The texts that a run names by number, and the cell of each that was named already.
+priv struct Entries { words: Vec<u8>, spans: Vec<Span>, cells: Vec<u32> }
+
+priv fn Trace.take_texts(mut trace: Trace, first: u64, marks: Marks, reasons: [i64], from: Cursor, codec: BytesCodec, mut entries: Entries, mut xors: XorPlanes) fails { Refused } {
+    let c = from
+    let begins = trace.count
+    let missing: u64 = 0
+    for at in first..trace.runs.len() {
+        let run = trace.runs[at]
+        let row = run.row.to_u64()
+        trace.reach(row)
+        let cell = trace.now[row]
+        let entry: i64 = 0
+        let changes = trace.changes.slice_mut(trace.count, trace.count + run.changes.to_u64())
+        let place = trace.count - begins
+        for i in 0..changes.len() {
+            let state = marks.state(place + i)
+            if state != .Value {
+                cell = trace.cells.empty(state, if state == .Missing { reasons[missing] } else { 0 })
+                if state == .Missing { missing += 1 }
+            } else if codec == .Dictionary {
+                entry = entry.wrapping_add(c.zigzag()?)
+                if entry < 0 || entry.to_u64() >= entries.cells.len() { fail damaged(CHANGE_RUN, "names a dictionary entry out of range") }
+                let named = entry.to_u64()
+                if entries.cells[named] == 0 {
+                    let span = entries.spans[named]
+                    let known = trace.cells.text(entries.words.view_of()[span.from.to_u64()..span.from.to_u64() + span.length.to_u64()])?
+                    entries.cells[named] = known
+                }
+                cell = entries.cells[named]
+            } else {
+                let before = trace.cells.bytes(cell.to_u64())
+                match codec {
+                    .Edits => Edit.read(mut c)?.apply(before, CHANGE_RUN, mut trace.next)?
+                    .Xors => xors.apply_next(mut c, before, true, mut trace.next)?
+                    _ => apply_next_patch(mut c, before, mut trace.next)?
+                }
+                cell = trace.cells.text(trace.next)?
+            }
+            changes[i] |= cell.to_u64()
+        }
+        trace.now[row] = cell
+        trace.count += run.changes.to_u64()
+    }
+    c.finish("a key-major bytes chunk")?
+}
+
+/// Numbers that are written hour by hour, each hour's rows in ascending order.
 priv fn Trace.walk_hours(mut trace: Trace, rest: Cursor, replay: Replay) fails { Refused } {
     let (run, c) = read_hour_run(rest, replay)?
     c.finish(CHANGE_RUN)?

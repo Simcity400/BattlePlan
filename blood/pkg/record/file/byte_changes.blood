@@ -16,13 +16,13 @@ struct Edit {
 }
 
 @inline
-priv fn Edit.read(mut c: Cursor) -> Edit fails { Refused } {
+fn Edit.read(mut c: Cursor) -> Edit fails { Refused } {
     let front = c.count()?
     let back = c.count()?
     Edit { front, back, middle: c.blob()? }
 }
 
-priv fn Edit.apply(edit: Edit, before: [u8], what: str, mut out: Vec<u8>) fails { Refused } {
+fn Edit.apply(edit: Edit, before: [u8], what: str, mut out: Vec<u8>) fails { Refused } {
     if edit.front + edit.back > before.len() { fail damaged(what, "keeps more of a value than it held") }
     out.clear()
     out.push_bytes(before[..edit.front])
@@ -134,16 +134,20 @@ priv fn HourDictionary.edit(dictionary: HourDictionary, at: u64) -> Edit {
 @derive(Copy, Eq)
 enum BytesCodec { Edits, Dictionary, Xors, Patches }
 
-/// Replays a run of text by key.
-fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
-    if plane.kind != .Bytes { fail damaged(CHANGE_RUN, "uses key-major bytes layout on a non-bytes column") }
-    let codec: BytesCodec = match c.u8()? {
+fn BytesCodec.read(mut c: Cursor) -> BytesCodec fails { Refused } {
+    match c.u8()? {
         0 => .Edits
         1 => .Dictionary
         2 => .Xors
         3 => .Patches
         _ => fail damaged(CHANGE_RUN, "names an unknown key-major bytes codec")
     }
+}
+
+/// Replays a run of text by key.
+fn Plane.replay_bytes<W: Watcher>(mut plane: Plane, mut c: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
+    if plane.kind != .Bytes { fail damaged(CHANGE_RUN, "uses key-major bytes layout on a non-bytes column") }
+    let codec = BytesCodec.read(mut c)?
     let words: Vec<u8> = []
     let entries: Vec<Span> = []
     if codec == .Dictionary {
@@ -245,9 +249,9 @@ struct XorPlanes {
     priv at_length: u64
 }
 
-priv fn XorPlanes.none() -> XorPlanes { XorPlanes { tags: [], lengths: [], counts: [], used: [], lanes: [], at: 0, at_length: 0 } }
+fn XorPlanes.none() -> XorPlanes { XorPlanes { tags: [], lengths: [], counts: [], used: [], lanes: [], at: 0, at_length: 0 } }
 
-priv fn XorPlanes.read(mut c: Cursor, values: u64) -> XorPlanes fails { Refused } {
+fn XorPlanes.read(mut c: Cursor, values: u64) -> XorPlanes fails { Refused } {
     let planes = XorPlanes.none()
     planes.tags = c.raw(values)?.to_vec()
     planes.counts = Vec.filled(MAX_XOR_LENGTH + 1, 0)
@@ -266,7 +270,7 @@ priv fn XorPlanes.read(mut c: Cursor, values: u64) -> XorPlanes fails { Refused 
 }
 
 /// Reads the next value, or passes over it when it is not due.
-priv fn XorPlanes.apply_next(mut planes: XorPlanes, mut c: Cursor, before: [u8], due: bool, mut out: Vec<u8>) fails { Refused } {
+fn XorPlanes.apply_next(mut planes: XorPlanes, mut c: Cursor, before: [u8], due: bool, mut out: Vec<u8>) fails { Refused } {
     let tag = planes.tags[planes.at]
     planes.at += 1
     if tag == 1 {
@@ -305,12 +309,18 @@ priv fn patch_length(from: Cursor) -> u64 fails { Refused } {
 
 priv fn apply_patch(patch: [u8], before: [u8], mut out: Vec<u8>) fails { Refused } {
     let c = Cursor.over(patch)
+    apply_next_patch(mut c, before, mut out)?
+    c.finish(PATCH)?
+}
+
+/// Applies the patch that begins at the cursor, and passes it.
+priv fn apply_next_patch(mut c: Cursor, before: [u8], mut out: Vec<u8>) fails { Refused } {
     match c.u8()? {
         0 => overwrite(mut c, before, mut out)?
         1 => Edit.read(mut c)?.apply(before, PATCH, mut out)?
-        _ => copy_and_insert(mut c, before, mut out)?
+        2 => copy_and_insert(mut c, before, mut out)?
+        _ => fail damaged(CHANGE_RUN, "names an unknown sparse patch tag")
     }
-    c.finish(PATCH)?
 }
 
 /// Writes runs of bytes over a copy of the value before.
