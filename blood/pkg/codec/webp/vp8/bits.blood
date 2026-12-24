@@ -3,15 +3,17 @@ namespace codec.webp.vp8
 /// The odds at every place, for the coder. A place below 1056 belongs to the tree of the levels and changes from picture to picture;
 /// `FIXED + p` always has the odds p.
 ///
-/// A TOKEN is one bit and the place of its odds, in an i16: negative for a one, and the other fifteen bits are the place.
+/// A TOKEN is one bit and the place of its odds: twice the place, and one more for a one.
 pub struct Weights {
-    /// Two for each place: p, the chance of a zero in 256ths, and 256 - p. Longer than needed, so that no index has to be checked.
+    /// For each token how much of the range its bit has, in 256ths: the odds p of a zero, and 256 - p. Longer than needed, so that no index
+    /// has to be checked.
     pairs: [u16; 4096]
 }
 
 const Weights.FIXED: u32 = 1056
-/// A zero that is as likely as a one.
-const Weights.EVEN: i16 = 1056 + 128
+
+@inline
+fn token(place: u32, one: bool) -> i16 { (2 * place + (if one { 1 } else { 0 })).to_i16() }
 
 pub fn Weights.new() -> Weights {
     let w = Weights { pairs: [0; 4096] }
@@ -106,9 +108,8 @@ priv fn Coder.write_batch(mut c: Coder, tokens: [i16], pairs: [u16; 4096]) {
     let range = c.range
     let pending = c.pending
     for token in tokens {
-        let t = token.to_u16().to_u32()
-        let one = t >> 15
-        let part = ((range * pairs[((t & 0x7ff) * 2 + one).to_u64()].to_u32() - one) >> 8) & 255
+        let one = token.to_u32() & 1
+        let part = ((range * pairs[token.to_u64() & 4095].to_u32() - one) >> 8) & 255
         let shift = Coder.SHIFTS[part.to_u64()].to_u32() & 7
         low = (low + ((range - part) & (0 - one)).to_u64()) << shift
         range = Coder.RANGES[part.to_u64()].to_u32()
@@ -158,7 +159,7 @@ priv fn Coder.drain(mut c: Coder) {
 pub fn Coder.finish(mut c: Coder, weights: Weights) {
     c.reserve()
     c.drain()
-    let zeros: [i16; 17] = [Weights.EVEN; 17]
+    let zeros: [i16; 17] = [token(Weights.FIXED + 128, false); 17]
     c.write(zeros[..(17 - c.pending).to_u64()], weights)
     c.drain()
     c.push(c.low >> 8)

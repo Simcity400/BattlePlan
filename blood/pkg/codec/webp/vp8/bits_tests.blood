@@ -57,8 +57,8 @@ test "two partitions are read back as they were written" {
         for part in 0u64..2 {
             let reader = BitReader.new(coder.written()[(if part == 0 { 0 } else { ends[0] })..ends[part]])
             for wanted in lists[part] {
-                let place = (wanted & std.i16.MAX).to_u32()
-                assert reader.bit(if place < 1056 { odds[place.to_u64()].to_u32() } else { place - 1056 }) == (wanted < 0)
+                let place = wanted.to_u32() / 2
+                assert reader.bit(if place < 1056 { odds[place.to_u64()].to_u32() } else { place - 1056 }) == (wanted % 2 == 1)
             }
         }
     }

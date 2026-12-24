@@ -20,8 +20,8 @@ test "the tokens of every mode lead to it, with the odds of its neighbours" {
                 let fork: i32 = 0
                 loop {
                     let t = modes.tokens[at]
-                    assert t & std.i16.MAX == 1056 + Modes.ODDS[90 * above[4 * x + i % 4] + 9 * left[i / 4] + fork.to_u64()].to_i16()
-                    let one: u64 = if t < 0 { 1 } else { 0 }
+                    assert t / 2 == 1056 + Modes.ODDS[90 * above[4 * x + i % 4] + 9 * left[i / 4] + fork.to_u64()].to_i16()
+                    let one = (t % 2).to_u64()
                     let from_root = fork == 0 && one == 0
                     fork = MODE_TREE[fork.to_u64()][one]
                     at += 1
