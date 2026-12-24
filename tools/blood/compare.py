@@ -16,6 +16,8 @@ blood/parity/UNIT.toml:
     rust = ["reference", "digests", "{recording:long8}"]
     blood = ["digests", "{recording:long8}"]          a command of blood/apps/parity/UNIT
     files = ["Clock.*"]                               only these files of the answer, if not all
+    runs = 4                                          for pictures: so often the Rust side draws them, and every version it
+                                                      showed is kept (agree.py, keep_versions); once, if not said
 
     [[allowed]]                                       a difference that is meant
     case = "digests-long8"
@@ -111,7 +113,7 @@ class Unit:
             raise Refused(f"{{{found[1]}}} is no place that compare knows")
         return re.sub(r"\{(\w+(?::[\w.-]+)?)\}", place, word)
 
-    def asked(self, words, passes=None):
+    def asked(self, words, passes=None, runs=1):
         """What decides the Rust side's answer: the words, the inputs they name by hash, and the programs' commits."""
         inputs = []
         for what, name in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
@@ -124,17 +126,21 @@ class Unit:
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
         by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1] if words[0] == "reference" else words[0])
-        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else [])]).encode()).hexdigest()[:16]
+        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):
         """The folder of the Rust side's answer, made now if nobody asked this before."""
         words = self.cases[name]["rust"]
-        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'))}"
+        kept = reference.home() / "answers" / reference.commit() / f"{self.cases[name]['kind']}-{self.asked(words, self.cases[name].get('passes'), self.cases[name].get('runs', 1))}"
         if not kept.is_dir():
             kept.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
                 staged = Path(staged)
                 self.make(name, staged)
+                for run in range(1, self.cases[name].get("runs", 1)):
+                    with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as more:
+                        self.make(name, Path(more))
+                        agree.keep_versions(staged / "answer", Path(more) / "answer", run)
                 (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
                 (staged / "answer").rename(kept)
                 shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))

@@ -8,6 +8,15 @@
    "02-window.png": "1500x950 407f6a066270a096a9ffb3be20a5359cf0fc2769422ce734e608a36c55c5089c",
    "02-window.state.json": "04bb5c5822ff7212c3d70a00e6d39f34d77b8f5f019f480f8d292356ed2a7baa",
    "replies.json": "6ab3f1e1cda3a92cf7df54d22c3b7562af5bbb6402985adbe26cc751f6cf3fc6"
+  },
+  "light@1.5": {
+   "01-mode.nodes.json": "ff7fe369d30b515a41d74575d61f02e42a3ea9f0897236f8ca66f6c89044b434",
+   "01-mode.png": "2250x1425 6a39743f85580e488da1427c6068db434b94d5172382b41be8c51af132ad2dbb",
+   "01-mode.state.json": "ca010e71f042cf87a9d2d0785982facf3b9cb3df59d0834c58a0c502caf669ae",
+   "02-window.nodes.json": "1612f0136448c87bd45a20e5f20588a7be929832fd1cb59e22999bd62ecae360",
+   "02-window.png": "2250x1425 8f06ae1007216bb1dfc81f6eacfb3758538daf1ee2a5425f9d23934072cb7181",
+   "02-window.state.json": "90782c11192cf4bcdc43c0e593d92c5b4757361332b3af22638bc9cf31cdd0b9",
+   "replies.json": "6ab3f1e1cda3a92cf7df54d22c3b7562af5bbb6402985adbe26cc751f6cf3fc6"
   }
  },
  "card": {

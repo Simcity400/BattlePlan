@@ -67,7 +67,6 @@ REST = 600
 SWINGING = 16
 CREEPING = 2000
 LOOKS = 6
-CHANCE = 0.001
 PIECE = 0.5
 NO_TIME = 1e-6
 BETWEEN_TURNS = 0.1
@@ -543,12 +542,7 @@ def freeze(run, script, program, look, target, held, kept, marks):
     that, or a different word, can't judge ours, so it is refused."""
     card = run(script, program, look, fresh(held / "first"), marks)
     run(script, program, look, fresh(held / "second"), marks)
-    for name, path in agree.files(held / "first").items():
-        other = held / "second" / name
-        if path.suffix == ".png" and other.is_file():
-            one = agree.picture(path.read_bytes(), other.read_bytes(), name)
-            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
-                shutil.copyfile(other, path.with_name(path.name + agree.OR))
+    agree.keep_versions(held / "first", held / "second", 1)
     found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
     if found.differ:

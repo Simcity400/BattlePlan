@@ -1,6 +1,7 @@
 about = """
 The comparison compared: one small case of each kind that the exporter answers today. Our side is the exporter itself, or a
-stand-in that changes one value, given with --program. It is the pattern for a unit's own file."""
+stand-in that changes one value, given with --program. It is the pattern for a unit's own file. The widgets' `playing`
+pictures are left out: they move by the wall's clock and differ between two runs of the Rust app."""
 folders = []
 
 [[case]]
@@ -62,6 +63,7 @@ blood = ["recording", "branches", "{recording:joined7}"]
 [[case]]
 name = "pictures-of-two-widgets"
 kind = "pictures"
+runs = 4
 rust = ["battleplan-cli", "dev", "widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
 blood = ["widgets", "{recording:fixture8}", "--widget", "economy/1", "--widget", "economy/7", "--game", "{game:vanilla}", "--user", "{user:vanilla}"]
-files = ["*.png"]
+files = ["*/compact-*.png", "*/default-*.png", "*/expanded-*.png", "*/hover-*.png"]
