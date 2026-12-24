@@ -1,0 +1,19 @@
+/// Content for tests: every key has a text, every piece of equipment is a type of its own, and one text is worked out from
+/// the state of the world.
+namespace facts.kit
+
+/// `months`: what the game's files say about how long the combat log keeps a month.
+pub layer Plain(months: Result<i32, str>): Content {
+    fn text(key: str) -> Looked { .Text("The $key") }
+    fn withheld(key: str) -> Option<str> { let _ = key; .None }
+    fn scripted(key: str) -> Option<str> { if key == "SCRIPTED" { .Some("[GetName]") } else { .None } }
+    fn expand(tag: str, hour: i32, key: str, text: str) -> Result<str, str> { .Ok("$tag $key $text at $hour") }
+    fn elided(key: str) -> Option<str> { let _ = key; .None }
+    fn holds_text(key: str) -> bool { let _ = key; false }
+    fn archetype(equipment: str) -> Result<Option<str>, str> { .Ok(.Some("${equipment}_type")) }
+    fn category(equipment: str) -> Result<Option<str>, str> { let _ = equipment; .Ok(.None) }
+    fn design_picture(query: DesignPicture) -> Result<Option<Picture>, str> { let _ = query.capital; .Ok(.None) }
+    fn declares_sprite(name: str) -> Result<bool, str> { let _ = name; .Ok(false) }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(group: str, name: str) -> Result<i32, str> { let _ = group.len() + name.len(); months.clone() }
+}

@@ -1,0 +1,30 @@
+namespace facts.kit
+
+test "a run that read its parent's last hour again misses nothing" {
+    let uncounted = Uncounted.nothing()
+    assert !uncounted.restarted(Seam { last: 60788115, first: 60788115, handed: 60788115 }, false)
+    assert uncounted.reason() is .None
+}
+
+test "totals of an earlier hour say which hours are not counted" {
+    let seam = Seam { last: 60759400, first: 60759400, handed: 60759400 }
+    let over = Handover { at: record.file.RunHour { run: 0, hour: 60759400 }, from: 60759401, whole: true, joined: true, seam: .Some(seam) }
+    let uncounted = Uncounted.nothing()
+    assert !uncounted.taken_over(over, false) && uncounted.reason() is .None
+    // Taken from 26 hours before the one that is handed over.
+    let earlier = Handover { at: record.file.RunHour { run: 0, hour: 60759374 }, whole: false, joined: false, ..over }
+    assert uncounted.taken_over(earlier, false)
+    assert uncounted.reason() == .Some("26 hours between 1 Jan 1936 and 2 Jan 1936 were only partly recorded, so anything in them may not be counted")
+    // A run that does not say how it joins may have missed anything.
+    let anew = Uncounted.nothing()
+    assert anew.taken_over(Handover { seam: .None, ..over }, false) && anew.reason() is .None
+}
+
+test "what lies between two runs is told by its reason" {
+    let uncounted = Uncounted.nothing()
+    assert uncounted.restarted(Seam { last: 60759400, first: 60759403, handed: 60759400 }, true)
+    assert uncounted.reason() == .Some("2 hours on 2 Jan 1936 were not recorded, so anything in them is not counted. 2 hours on 2 Jan 1936 were only partly recorded, so anything in them may not be counted")
+    let loaded = Uncounted.nothing()
+    assert loaded.restarted(Seam { last: 60759400, first: 60759400, handed: 60759399 }, false)
+    assert loaded.reason() == .Some("Anything in the hour of the load on 2 Jan 1936, or done while the game was paused there, was not recorded")
+}
