@@ -118,7 +118,7 @@ def main(words):
     given.reference, given.blood = given.reference.resolve(), given.blood.resolve()
     try:
         return compare(given)
-    except Wrong as why:
+    except (Wrong, NoSuchMode) as why:
         return f"NOT COMPARED: {why}"
 
 

@@ -17,12 +17,14 @@ The table shows the median of the pairs' ratios, Blood to C, and an interval tha
 distribution: the sign test turned around, which takes the least and the largest of 6 to 8 ratios, the third and the tenth of 12. A row says
 `faster` or `slower` only if its whole interval lies on that side of 1. So of 40 rows without any difference one may still claim one: repeat a
 row that matters. On a full computer 6 to 9 pairs, once 30, showed a difference of 3 percent in the cycles of one thread. The cycles of all
-threads needed 6 to 90, the time on the clock of several threads hundreds: there only large differences show. Against `C` means the library as the app uses it; `C side by side` packs the pictures on the same number of threads
-(native/rival.c), which is more than the library offers. For the control the same C runs twice. Where that does not come out as 1, the rows of
-that film count for nothing.
+threads needed 6 to 90, the time on the clock of several threads hundreds: there only large differences show.
 
-In the end everything at the first of quality 75 and what was asked is done again on --cores whole cores; 0 leaves that out. --slowed puts C,
-slowed on purpose by so many thousandths, in the place of Blood, and tells how many pairs it takes to see that.
+Against `C` means the library as the app uses it; `C side by side` packs the pictures on the same number of threads (native/rival.c), which is
+more than the library offers. For the control the same C runs twice. Where that does not come out as 1, the rows of that film count for
+nothing.
+
+In the end the films at quality 75, or else at the first setting, are written again on --cores whole cores; 0 leaves that out. --slowed puts
+C, slowed on purpose by so many thousandths, in the place of Blood, and tells how many pairs it takes to see that.
 
 It ends with 0 only if every row says `faster`.
 """
