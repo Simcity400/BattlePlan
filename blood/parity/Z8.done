@@ -6,7 +6,8 @@ commit     the programs that were timed: e3754e4fee on blood/Z8, before the join
 reference  19f46a0997, built by blood/apps/parity/Z8/oracle/build.py. Every operation calls the app's own code: its reader, its PNG
            library, its allocator, wgpu. Only the loop around the drag (oracle/src/drag.rs) imitates the app's: ask a helper, wait for it
            a millisecond, show what is there
-compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1. Our patched compiler accepts the unit and runs its tests
+compiler   the pin of blood/toolchain/pin.toml, programs with FRESH=1 and not with --final, which comes with P1: these figures prove the
+           method, those of P1 and P2 say how fast the foundations are. Our patched compiler accepts the unit and runs its tests
 reader     two independent ones (twelve findings, then nine; six of them grave each time). All are answered, the last repair is unread
 
 JUDGING
@@ -24,14 +25,24 @@ python perf/pace.py prove --card --program COMMAND, for the Blood and the Rust p
 On the free machine under Wine 9 four to fourteen bounds on time are missed by a few percent: nanoseconds, not cycles, and another
 speed from one minute to the next
 
+COST of the harness itself, thread time at the median and at the 95th, 2,001 times each, 18 threads (z8-work/edit3/cost.c)
+    while nobody times (this stays in the app): hand, wait and mark 0.20 and 0.30 us; aside, begin and end 0.40 and 0.60
+    while a turn is timed: hand, wait and mark 44.7 and 48.6, between the stages and in none of them; a mark without a wait 7.9 and
+    11.1; aside 0.40 and 0.50; an empty round reads 0.20 us
+    Rust has nothing to compare with: measure.rs takes Instant::now at both ends of a turn. It keeps nothing that ours leaves out
+
 PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust [95 percent interval]; control Rust to Rust
   counted
+    a small PNG, 436x24, thread                  1.771 [1.752, 1.790]   control 0.997 [0.988, 1.006]   600 pairs
+        added: 10.00 us read as 10.79 us [10.11 us, 11.48 us]; 10.00 us read as 10.54 us [9.25 us, 11.84 us]
     400 layers on the card, card                 1.000 [0.998, 1.001]   control 1.000 [0.998, 1.003]   144 pairs
         added: 350.60 us read as 347.21 us [336.34 us, 358.08 us]; 350.72 us read as 345.40 us [339.38 us, 351.42 us]
     12 columns of 6 tables at an hour, thread    6.420 [6.306, 6.535]   control 0.997 [0.988, 1.006]   400 pairs
         added: 10.00 us read as 9.66 us [8.78 us, 10.55 us]; 122.93 us read as 123.47 us [118.02 us, 128.93 us]
     the same with the cache emptied, thread      3.867 [3.783, 3.952]   control 0.997 [0.986, 1.007]   168 pairs
         added: 22.59 us read as 22.78 us [18.58 us, 26.99 us]; 147.40 us read as 152.97 us [144.00 us, 161.94 us]
+    opening and an hour of Spain, chain          1.125 [1.093, 1.158]   control 0.993 [0.982, 1.005]   448 pairs
+        added: 1.138 ms read as 1.196 ms [1.089 ms, 1.303 ms]; 1.429 ms read as 1.577 ms [1.459 ms, 1.695 ms]
   held against a row, by operations that stand in for it: every one stays open, because its number is not the row's and nobody tells
   of the card, and what it showed is named beside it
     a frame of the drag (346 near columns of an hour of Spain from the file) for map_drag_cold_p50, three runs, one with the cache
@@ -88,5 +99,5 @@ The free machine has 8 whole cores and is held to 4, so 4 cores with 8 threads w
 One opening of Spain among some thousands ended the Blood program here with `arena_out_of_memory` in std.buf.reserve (25 December, 03:28).
 The frames, read from a build of the same commit with symbols, lead to record.file.decode_snapshot, which makes room for a section it
 unpacks. That size is bounded by the section, 23 GB were free and the program held 60 MiB, so an ordinary block was refused for a
-moment. 24,000 openings on Boat, 100 fresh starts among them, had no such end.
+moment. 24,000 openings on Boat, 100 fresh starts among them, had no such end, nor had 5,500 more here.
 catch_unwind: the harness's Rust original, measure.rs, has none.

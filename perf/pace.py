@@ -29,11 +29,12 @@ the work of the frame's own thread, at each wait that the program tells of (`wai
 worked longest for it, or all of it divided by the cores, or the time that the program asked a timer for, and then the time that
 the card took by its own clock for everything that was sent. Work that nobody waits for is no part of it; what all threads did
 is told beside it and may not be more than Rust's. A turn of the app that works on one thread and ends its clock at the last
-send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads behind
-a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs 0.2 us and work that is
-said to be aside 0.4. Waking threads and uneven work come on top of the chain on a free computer. It can come out too long and never too short: where the thread works on beside its
-helpers and does not say so (`hand`), where a helper does something else during a wait and does not say so (`aside`), and where a
-wait keeps both threads of every core busy. That can cost Blood a pass; how much of Rust's chain rests on it is printed.
+send is a chain of one stage and needs no marks. Of a mark about a microsecond is left in a stage; the counting of the threads
+behind a wait, 45 us for 18 of them, lies between the stages. While nobody times, a wait that is told of costs 0.2 us and work
+that is said to be aside 0.4. Waking threads and uneven work come on top of the chain on a free computer. It can come out too
+long and never too short: where the thread works on beside its helpers and does not say so (`hand`), where a helper does
+something else during a wait and does not say so (`aside`), and where a wait keeps both threads of every core busy. That can
+cost Blood a pass; how much of Rust's chain rests on it is printed.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
