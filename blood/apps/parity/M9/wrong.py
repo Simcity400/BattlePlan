@@ -15,7 +15,7 @@ MARK = b"M9-BROKEN-IS-"
 WRONG = [
     ("pose.blood", "if crossfade { local.scale }", "if crossfade && !broken(@) { local.scale }", "poses=0/40", r"poses "),
     ("player.blood", "range = 5.0f32", "range = if broken(@) { 4.0f32 } else { 5.0f32 }", "poses=0/40", r"poses "),
-    ("library.blood", "[distance * distance for distance in mesh.lod_distances]", "[distance * (if broken(@) { 1.0f32 } else { distance }) for distance in mesh.lod_distances]", "models=0/4", r"model "),
+    ("library.blood", "[distance * distance for distance in mesh.lod_distances]", "[distance * (if broken(@) { 1.0f32 } else { distance }) for distance in mesh.lod_distances]", "models=0/24:odd", r"model "),
     ("shape.blood", "bones = std.num.max(bones, bone + 1)", "bones = std.num.max(bones, if broken(@) { bone } else { bone + 1 })", "models=0/40", r"model "),
     ("crowd.blood", "&& bounds[2] + offset >= own[0]", "&& bounds[2] + (if broken(@) { 0.0f32 } else { offset }) >= own[0]", "crowds=0,3,4,5", r"scene \d+ step"),
     ("instance.blood", "identity: if instance.identity != 0 { instance.identity }", "identity: if instance.identity != 0 && !broken(@) { instance.identity }", "crowds=0", r"scene \d+ step"),
@@ -55,7 +55,7 @@ def main():
         copy = program.with_name("m9-one-wrong.exe")
         copy.write_bytes(data[:place] + letter.encode() + data[place + 1:])
         copy.chmod(0o755)
-        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, f"{kind}:vanilla"], env=dict(os.environ, M9_LIMIT="300"), capture_output=True, text=True, errors="replace", timeout=900)
+        done = subprocess.run([sys.executable, str(Path(__file__).with_name("compare.py")), "--rust", rust, "--blood", copy, "--game", game, "--stacks", stacks, "--work", work, kind if ":" in kind else f"{kind}:vanilla"], env=dict(os.environ, M9_LIMIT="300"), capture_output=True, text=True, errors="replace", timeout=900)
         hits = [found for found in re.findall(r"^\S+: (.+?) DIFFERS", done.stdout, re.M) if re.search(piece, found)]
         good = done.returncode == 0 if letter == "_" else bool(hits)
         missed += not good
