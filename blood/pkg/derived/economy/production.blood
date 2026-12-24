@@ -431,6 +431,13 @@ priv fn cover_rockets(hour: derived.kit.Hour, countries: derived.kit.Countries, 
     }
 }
 
+/// How many rows of a saved state follow, of `least` bytes or more each.
+priv fn take_rows(bytes: [u8], mut at: u64, least: u64) -> u64 fails { record.Invalid } {
+    let count = record.columnar.leaf.take_varint(bytes, mut at)?
+    if count > bytes.len() / least { fail record.Invalid { why: "Production's state counts more rows than it holds" } }
+    count
+}
+
 impl derived.kit.Writer for Production {
     fn plan(_writer: Production) -> derived.kit.Plan {
         derived.kit.Plan {
@@ -473,13 +480,13 @@ impl derived.kit.Writer for Production {
     fn load(mut writer: Production, bytes: [u8]) fails { record.Invalid } {
         writer = Production.new()
         let at: u64 = 0
-        for _ in 0..derived.kit.take_count(bytes, mut at, "Production's state counts more rows than it holds")? {
+        for _ in 0..take_rows(bytes, mut at, 17)? {
             let key = derived.kit.take_key(bytes, mut at)?
             let pin = record.columnar.leaf.take_varint(bytes, mut at)?
             if pin > std.u32.MAX.to_u64() + 1 { fail record.Invalid { why: "A producer id past 32 bits" } }
             writer.pins.insert(key, if pin == 0 { .None } else { .Some((pin - 1).to_u32()) })
         }
-        for _ in 0..derived.kit.take_count(bytes, mut at, "Production's state counts more rows than it holds")? { let _ = writer.untold.insert(derived.kit.take_key(bytes, mut at)?) }
+        for _ in 0..take_rows(bytes, mut at, 16)? { let _ = writer.untold.insert(derived.kit.take_key(bytes, mut at)?) }
         record.columnar.leaf.finish(bytes, at)?
     }
     fn prime(mut _writer: Production, _hour: derived.kit.Hour) {}
