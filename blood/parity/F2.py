@@ -87,21 +87,30 @@ def decision_line(cells, reasons, is_child):
     return "\t".join([*figures, words, token, told(cells[5], reasons)])
 
 
+def feed_line(cells, reasons, is_child):
+    figures = [figure(cells[place], scale, reasons) for place, scale in ((0, 1), (4, 1), (5, 1), (6, 10_000_000), (7, 1))]
+    kind = cells[1]["partial"] if isinstance(cells[1], dict) and "partial" in cells[1] else told(cells[1], reasons)
+    kind = "Country event" if kind == "Air ace event" else kind
+    return "\t".join([*figures, kind, "" if is_child else told(cells[2], reasons), told(cells[3], reasons)])
+
+
 def rust_log(path):
     reply = json.loads(path.read_text(encoding="utf-8"))
     reasons = reply["reasons"]
-    choice_line = globals()["decision_line" if reply["dataset"] == "politics.decisions" else "choice_line"]
+    line_of = {"politics.decisions": decision_line, "politics.feed": feed_line}.get(reply["dataset"], choice_line)
     lines = [f"? {gap['first']['hour']} {gap['last']['hour']} {gap['kind']} {reasons[gap['reason']]}" for gap in reply["gaps"]]
     for row in reply["occurrences"]:
         amended = "-" if row["amended"] is None else row["amended"]
         lines.append(f"# {row['position']} {row['id']} {row['born']} {amended}")
-        lines.append(choice_line(row["cells"], reasons, False))
-        lines += [choice_line(child["cells"], reasons, True) for child in row["children"]]
+        lines.append(line_of(row["cells"], reasons, False))
+        lines += [line_of(child["cells"], reasons, True) for child in row["children"]]
     return lines
 
 
 def same_line(own, other):
     left, right = own.split("\t"), other.split("\t")
+    if len(left) == len(right) == 8:
+        return own == other or left[7] == "?" and left[:7] == right[:7]
     if own == other or len(left) != 9 or len(right) != 9 or left[:8] != right[:8]:
         return own == other
     no_option = left[8] == "-" and right[8] == "notRecorded|The chosen option was not recorded"
