@@ -2,7 +2,8 @@ Unit C5: pkg/content units, graphics, focus, raids, settings, tables, aircraft
 WAITING for R2 and R6: what of Rust's dashboard-tables works on a recording's rows (see WAITS)
 commit       compared at 11c925b317 on blood/C5, with t3/rewrite-repo-in-blood-1 at c068015f28, blood/C1 at 6d620c9d13, C2 at d9a84b4834 and C3 at
              3b7ca5e32b merged; the commit that adds this file changes only blood/parity
-reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb; the Rust side is the branch blood/C5-reference at bdfd6e5536, laid there by reference.py, built on Boat
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb; the Rust side is the branch blood/C5-reference, laid there by reference.py and built on Boat
+             at bdfd6e5536; the commit after it only takes a comment away
 compiler     v0.0.19; the patched one accepts the whole tree and passes the same tests
 
 COMPARED on this computer (the commands are in C5.toml and compare.py; the program was built for an old processor)

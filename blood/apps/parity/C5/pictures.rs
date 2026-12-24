@@ -30,7 +30,6 @@ pub fn sprites(out: &mut String, layers: &ResolvedLayers) {
     }
     for name in ["", "GFX_no such sprite", "GFX_flag\0GER"] { writeln!(out, "none {} | {}", one_line(name), show_sprite(&set, name)).unwrap(); }
 }
-/// What a recording keeps of the made game with its mod.
 fn record_made(game: &Path, user: &Path, cache: &Path, pack: &Path) {
     let found = layers::gather(&layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None }).unwrap();
     let identity = Identity {
