@@ -1,0 +1,232 @@
+/// The small pictures of a division's kind on the counters: which one a division has, and one sheet that holds them all.
+namespace map.base
+
+/// The white picture of a division whose kind is not known.
+pub const NO_INTEL_SPRITE: str = "GFX_unit_no_intel_icon_medium_white"
+pub const UNIT_PREFIX: str = "GFX_unit_"
+pub const UNIT_SUFFIX: str = "_icon_medium_white"
+priv const CUSTOM_PREFIX: str = "GFX_div_templ_"
+priv const CUSTOM_SUFFIX: str = "_small"
+/// Frame 0 shows a drawing, frame 1 the NATO sign.
+priv const PICTORIAL_FRAME: u32 = 0
+priv const NATO_FRAME: u32 = 1
+
+/// A picture of the interface and one of its frames.
+@derive(Eq)
+pub struct TypeIcon {
+    pub sprite: str
+    pub frame: u32
+}
+
+/// The number of a picture that a player chose himself, if he did.
+pub fn custom_icon_index(custom_icon: i32) -> Option<u16> {
+    let narrowed = custom_icon.to_i16()
+    if narrowed < 0 { .None } else { .Some(narrowed.to_u16()) }
+}
+priv fn custom_sprite(index: u16) -> str { "$CUSTOM_PREFIX$index$CUSTOM_SUFFIX" }
+
+/// The chosen picture as a counter shows it: with NATO signs only where one was drawn for them.
+pub fn counter_custom_icon(custom_icon: i32, custom_icon_nato: u8, nato_counters: bool) -> i32 { if nato_counters && custom_icon_nato == 0 { -1 } else { custom_icon } }
+
+/// The picture of a division whose foremost kind of unit is `unit_name`. `declared` says whether the game has a picture of a name.
+pub fn type_icon(unit_name: str, custom_icon: i32, nato_counters: bool, declared: (str) -> bool) -> TypeIcon {
+    if custom_icon_index(custom_icon) is .Some(index) {
+        let sprite = custom_sprite(index)
+        if declared(sprite) { return TypeIcon { sprite, frame: PICTORIAL_FRAME } }
+    }
+    TypeIcon { sprite: "$UNIT_PREFIX$unit_name$UNIT_SUFFIX", frame: if nato_counters { NATO_FRAME } else { PICTORIAL_FRAME } }
+}
+
+pub fn no_intel_icon(nato_counters: bool) -> TypeIcon { TypeIcon { sprite: NO_INTEL_SPRITE, frame: if nato_counters { NATO_FRAME } else { PICTORIAL_FRAME } } }
+
+/// A frame's place in the sheet.
+@derive(Copy)
+pub struct TypeCell {
+    /// Left, top, right and bottom in pixels.
+    pub place: [f32; 4]
+    pub size: [f32; 2]
+}
+
+/// Where every frame lies in the sheet. The sheet itself is a picture of four bytes a pixel.
+pub struct TypeAtlas {
+    pub size: [u32; 2]
+    cells: Vec<TypeCell>
+    /// The cell of each picture's first frame, how many follow it, the size of its file and how that is divided, by name.
+    icons: std.BTreeMap<str, TypeSheet>
+    declared: std.BTreeSet<str>
+    /// Whether the recording cannot rule out chosen pictures that it does not name.
+    uncertain: bool
+}
+
+@derive(Copy)
+pub struct TypeSheet {
+    pub first: u32
+    pub frames: u32
+    pub texture: [u32; 2]
+    pub grid: [i32; 2]
+}
+
+/// The sheet, its picture, and what could not be drawn.
+pub struct TypeAtlasRead {
+    pub atlas: TypeAtlas
+    pub picture: content.image.Rgba
+    pub warnings: Vec<str>
+}
+
+/// Whether a name is that of a small picture on counters.
+pub fn is_counter_picture(name: str) -> bool { name.ends_with(UNIT_SUFFIX) || is_custom_picture(name) }
+
+/// `GFX_div_templ_12_small`, with a number as the game writes it.
+fn is_custom_picture(name: str) -> bool {
+    if !name.starts_with(CUSTOM_PREFIX) || !name.ends_with(CUSTOM_SUFFIX) || name.len() <= CUSTOM_PREFIX.len() + CUSTOM_SUFFIX.len() { return false }
+    let digits = name[CUSTOM_PREFIX.len()..name.len() - CUSTOM_SUFFIX.len()]
+    let number: u32 = 0
+    for own in std.bytes.of_str(digits) {
+        if own < 0x30 || own > 0x39 || number > 3276 { return false }
+        number = number * 10 + (own - 0x30).to_u32()
+    }
+    number <= 0x7fff && custom_sprite(number.to_u16()) == name
+}
+
+/// The cell of a picture. One without the asked frame shows its first.
+pub fn TypeAtlas.cell(atlas: TypeAtlas, icon: TypeIcon) -> Option<u32> {
+    let .Some(sheet) = atlas.icons.get_cloned(icon.sprite) else { return .None }
+    if icon.frame < sheet.frames { .Some(sheet.first + icon.frame) } else if sheet.frames > 0 { .Some(sheet.first) } else { .None }
+}
+
+pub fn TypeAtlas.sheet(atlas: TypeAtlas, name: str) -> Option<TypeSheet> { atlas.icons.get_cloned(name) }
+
+/// Whether the game has a picture of this name, or may have one.
+pub fn TypeAtlas.declares(atlas: TypeAtlas, name: str) -> bool { atlas.declared.contains(name) || atlas.uncertain && is_custom_picture(name) }
+
+/// A cell's corners as shares of the sheet.
+pub fn TypeAtlas.uv(atlas: TypeAtlas, cell: u32) -> [f32; 4] {
+    let place = atlas.cells[cell.to_u64()].place
+    let (width, height) = (atlas.size[0].to_f32(), atlas.size[1].to_f32())
+    [place[0] / width, place[1] / height, place[2] / width, place[3] / height]
+}
+
+/// A frame's size in pixels.
+pub fn TypeAtlas.frame_size(atlas: TypeAtlas, cell: u32) -> [f32; 2] { atlas.cells[cell.to_u64()].size }
+
+pub fn TypeAtlas.len(atlas: TypeAtlas) -> u64 { atlas.cells.len() }
+
+/// A picture's file, or why the sheet does not have it: the kind of fault, and its words.
+enum SheetFile {
+    Read(content.image.Rgba)
+    Refused { kind: str, why: str }
+}
+
+/// Reads every small picture beside the others and lays them side by side, all in cells of the same size.
+pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, decode: content.image.Decode) -> TypeAtlasRead needs { content.Reading } {
+    let wanted: Vec<content.graphics.gfx.SpriteType> = []
+    let paths: Vec<str> = []
+    for name in sprites.names() {
+        if !is_counter_picture(name) { continue }
+        // A name whose sprite is no picture of the interface is not among the sprites that can be drawn.
+        let found = try sprites.find(name)
+        let .Ok(.Some(sprite)) = found else { continue }
+        if sprite.facts.kind is .Plain(_) && sprite.texture is .Some(path) && !paths.contains(path) { paths.push(path.clone()) }
+        wanted.push(sprite)
+    }
+    let recorded = layers.without_overlays()
+    let files = std.tasks.par_map(paths) { path => read_sheet(layers, recorded, path, decode) }
+    let rejected: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let shown: Vec<(u64, u64)> = []
+    for at in 0..wanted.len() {
+        let sprite: view content.graphics.gfx.SpriteType = wanted[at]
+        if !(sprite.facts.kind is .Plain(_)) {
+            refuse(mut rejected, "has ${sprite.facts.kind.keyword()} geometry unavailable to the counter type atlas", sprite.name)
+            continue
+        }
+        let .Some(path) = sprite.texture else {
+            refuse(mut rejected, "names no texturefile", sprite.name)
+            continue
+        }
+        let place = paths.find_index({ held => held == path }) ?? 0
+        if files[place] is .Refused { kind, why } {
+            refuse(mut rejected, "has no drawable texture: $kind", "${sprite.name} ($path: $why)")
+            continue
+        }
+        if sprite.frames == 0 {
+            refuse(mut rejected, "has undefined frame geometry (0 frames, 1 faces)", "${sprite.name} ($path)")
+            continue
+        }
+        shown.push((at, place))
+    }
+    lay_out(wanted, files, shown, rejected, sprites)
+}
+
+/// Counts a picture among those that are left out for the same reason.
+priv fn refuse(mut rejected: std.BTreeMap<str, Vec<str>>, why: str, name: str) {
+    let names = rejected.remove(why) ?? []
+    names.push(name.clone())
+    rejected.insert(why.clone(), names)
+}
+
+/// Puts the pictures that were read into rows of cells.
+priv fn lay_out(wanted: Vec<content.graphics.gfx.SpriteType>, files: Vec<SheetFile>, shown: Vec<(u64, u64)>, rejected: std.BTreeMap<str, Vec<str>>, sprites: content.graphics.gfx.SpriteSet) -> TypeAtlasRead {
+    let count = shown.len().to_u32()
+    let columns = std.num.max(std.f64.ceil(std.f64.sqrt(count.to_f64())), 1.0).to_u32()
+    let rows = std.num.max((count + columns - 1) / columns, 1)
+    let cell: [u32; 2] = [1, 1]
+    for (_, file) in shown { if files[file] is .Read(image) { cell = [std.num.max(cell[0], image.width), std.num.max(cell[1], image.height)] } }
+    let size = [columns * cell[0], rows * cell[1]]
+    let pixels = Vec.filled(size[0].to_u64() * size[1].to_u64() * 4, 0u8)
+    let cells: Vec<TypeCell> = []
+    let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
+    for place in 0..shown.len() {
+        let (at, file) = shown[place]
+        let sprite: view content.graphics.gfx.SpriteType = wanted[at]
+        let .Read(image) = files[file] else { continue }
+        let .Some(plain) = sprite.facts.kind.plain() else { continue }
+        let corner = [place.to_u32() % columns * cell[0], place.to_u32() / columns * cell[1]]
+        let span = image.width.to_u64() * 4
+        for row in 0..image.height.to_u64() {
+            let to = ((corner[1].to_u64() + row) * size[0].to_u64() + corner[0].to_u64()) * 4
+            sys.bytes.copy(mut pixels[to..to + span], image.pixels[row * span..(row + 1) * span])
+        }
+        icons.insert(sprite.name.clone(), TypeSheet { first: cells.len().to_u32(), frames: sprite.frames, texture: [image.width, image.height], grid: plain.grid() })
+        let own = content.gui.native.resources.frame_geometry(plain, [image.width, image.height])
+        for frame in 0..sprite.frames {
+            let along: [f32; 2] = match plain.frame_direction { 0 | 2 => [frame.to_f32() * own[0], 0.0], 1 => [0.0, frame.to_f32() * own[1]], _ => [0.0, 0.0] }
+            let (x, y) = (corner[0].to_f32() + along[0], corner[1].to_f32() + along[1])
+            cells.push(TypeCell { place: [x, y, x + own[0], y + own[1]], size: own })
+        }
+    }
+    let warnings: Vec<str> = []
+    rejected.for_each { why, names => warnings.push("${names.len()} counter unit-type sprite refusals: $why (${examples(names)}).") }
+    let declared: std.BTreeSet<str> = std.BTreeSet.new()
+    for name in sprites.names() { if is_counter_picture(name) { let _ = declared.insert(name.clone()) } }
+    let hidden = "a counter that selects it draws no type icon, as the name still hides the sub-unit fallback."
+    for (spelled, reason) in sprites.refused_names() {
+        let name = if spelled.starts_with("gfx_") { "GFX_${spelled[4..]}" } else { spelled.clone() }
+        if !is_counter_picture(name) { continue }
+        warnings.push("Counter unit-type sprite $name is refused: $reason; $hidden")
+        let _ = declared.insert(name)
+    }
+    let uncertain = sprites.misses() is .Some(_)
+    if sprites.misses() is .Some(why) { warnings.push("Counter unit-type custom counter icons the recording does not declare are not recorded: $why; $hidden") }
+    TypeAtlasRead { atlas: TypeAtlas { size, cells, icons, declared, uncertain }, picture: content.image.Rgba { width: size[0], height: size[1], pixels }, warnings }
+}
+
+/// Reads one picture as plain pixels.
+priv fn read_sheet(layers: content.layers.Layers, recorded: Option<content.layers.Layers>, path: str, decode: content.image.Decode) -> SheetFile needs { content.Reading } {
+    let found = content.gui.native.resources.stack_texture_or_recorded(layers, recorded, path, decode) catch { content.Failure { why, .. } => return .Refused { kind: "texture read failed", why } }
+    match found {
+        .Ok(texture) => {
+            let flat: Option<str> = match texture.image.format { .Bc1 | .Bc2 | .Bc3 | .Rgba8 => .None, .B5G6R5 | .B5G5R5A1 => .Some("16-bit format has no counter-icon CPU expansion"), _ => .Some("BC7 has no counter-icon CPU expansion") }
+            if flat is .Some(why) { return .Refused { kind: "texture has no CPU expansion", why } }
+            let image = content.image.base_pixels(texture.image) catch { content.Failure { why, .. } => return .Refused { kind: "texture has no CPU expansion", why } }
+            .Read(image)
+        }
+        .Err(refused) => {
+            let kind = match refused {
+                .Empty => "names no texture", .NoExtension(_) => "texture has no extension", .Missing(_) => "texture is missing", .TooLarge { .. } => "texture is too large"
+                .Undecodable { .. } => "texture is undecodable", .Unsupported { .. } => "texture format is unsupported", .Undefined { .. } => "texture result is undefined"
+                .Device { .. } => "texture needs device state", .OverBudget { .. } => "texture exceeds budget"
+            }
+            .Refused { kind, why: refused.why() }
+        }
+    }
+}

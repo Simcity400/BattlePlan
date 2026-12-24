@@ -1,0 +1,126 @@
+/// The game's small rules about units that several parts of the map need.
+namespace map.base
+
+/// A unit by its number in the recording.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Unit {
+    Division(u64)
+    RailwayGun(u64)
+    TaskForce(u64)
+}
+
+/// The kinds of counters that stand on the ground, and the frames of their pictures.
+@derive(Copy, Eq)
+pub enum CounterClass {
+    Division
+    RailwayGun
+    TaskForce
+}
+
+/// The picture of a unit that stands still. Ships in port have one of their own.
+pub fn CounterClass.standstill(class: CounterClass, land: bool) -> u32 { match class { .Division => 0, .RailwayGun => 21, .TaskForce => if land { 19 } else { 0 } } }
+
+/// The first of the pictures of a unit that moves.
+pub fn CounterClass.directional(class: CounterClass, from_land: bool) -> u32 { match class { .Division => if from_land { 1 } else { 11 }, .RailwayGun => if from_land { 22 } else { 30 }, .TaskForce => 1 } }
+
+/// Whether a task force neither goes anywhere nor fights.
+pub fn is_idle(path_count: u32, combat_count: u32) -> bool { path_count.to_i32() <= 0 && combat_count.to_i32() <= 0 }
+
+/// Whether a task force is at its mission.
+pub fn is_mission_active(is_in_regions: u8, mission: u32, bombardment_region: u32) -> bool {
+    if is_in_regions == 0 || mission > 9 || mission == 0 || mission == 2 || mission == 8 { return false }
+    mission != 9 || bombardment_region != 0
+}
+
+/// Whether a mission is given regions to work in.
+pub fn needs_regions(mission: u32) -> bool { mission >= 1 && mission <= 6 || mission == 9 }
+
+/// What a task force does while a part of it is away.
+pub fn effective_mission(mission: u32, detached_activity: i32, detached_mission: i32) -> u32 { if detached_activity == 0 { mission } else { detached_mission.to_u32() } }
+
+/// Whether a task force avoids battle on its mission. `aggression` is the game's setting for each rule; nothing if it has none for this one.
+pub fn is_engagement_refused(required_flag: u8, engagement_rule: i32, mission: u32, aggression: [i64]) -> Option<bool> {
+    if required_flag == 0 && (engagement_rule < 0 || engagement_rule.to_u64() >= aggression.len()) { return .None }
+    let refused = required_flag != 0 || aggression[engagement_rule.to_u64()] < 1
+    .Some(refused && (mission == 2 || mission == 3))
+}
+
+/// Where the picture of a leader lies.
+pub fn leader_picture_path(tag: [u8], picture: [u8]) -> Option<Vec<u8>> {
+    if tag.is_empty() || picture.is_empty() { return .None }
+    .Some([std.bytes.of_str("gfx/leaders/").to_vec(), tag.to_vec(), [0x2f], picture.to_vec()].flatten())
+}
+
+/// The number of a mission or of a picture.
+pub const PATROL: u32 = 1
+pub const STANDSTILL: u32 = 0
+pub const ATTACKING: u32 = 9
+pub const DEFENDING: u32 = 10
+pub const SHIP_IN_PORT: u32 = 19
+pub const PAIRED_ONLY_GROUP: u32 = 0xffff_ffff
+
+/// Whether a point lies in a rectangle given by its corner and its size.
+pub fn rect_holds(rect: [f32; 4], point: [f32; 2]) -> bool { point[0] >= rect[0] && point[1] >= rect[1] && point[0] < rect[0] + rect[2] && point[1] < rect[1] + rect[3] }
+
+priv fn is_invalid_fixed(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) > 0xffff_ffff_ffff_fffc }
+
+/// A share in hundred thousandths, as the game divides.
+pub fn fixed_ratio(numerator: i64, denominator: i64) -> i64 { if denominator == 0 || is_invalid_fixed(numerator) { 0xffff_ffff } else { numerator.wrapping_mul(100_000) / denominator } }
+
+/// From hundred thousandths to the game's fractions of 32,768.
+priv fn fixed15(value: i64) -> i64 { (value / 100_000).wrapping_mul(32_768).wrapping_add((value % 100_000).wrapping_mul(1 << 30) / 3_276_800_000) }
+
+priv const MONTHS: [i32; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+/// Between which numbers a player with `intel` guesses a count to lie. The guess stays the same for a month. `limits`: the intel from
+/// which anything is known, the one from which the count is, and how wide the guess is at the least.
+pub fn guessed_count(count: i32, intel: i64, seed: u32, hour: i32, limits: [i64; 3]) -> [i32; 2] {
+    let value = count.to_i64() << 15
+    if value <= 0 { return [0, 0] }
+    let delta = intel.wrapping_sub(limits[0])
+    let whole = limits[1].wrapping_sub(limits[0])
+    if whole == 0 || is_invalid_fixed(delta) { return [count, count] }
+    let share = fixed_ratio(delta, whole)
+    if share >= 100_000 { return [count, count] }
+    let width = 100_000i64.wrapping_sub(std.num.max(share, 0)).wrapping_mul(limits[2]) / 100_000
+    let swing = value.wrapping_mul(fixed15(width)) >> 15
+    let spread = if swing < 0 { 0i64.wrapping_sub(swing) } else { swing }
+    let date = hour.wrapping_sub(43_800_000)
+    let day = date / 24 % 365
+    let month: u32 = 0
+    for length in MONTHS {
+        if day < length { break }
+        day -= length
+        month += 1
+    }
+    let salt = seed.wrapping_add(count.to_u32()).wrapping_add(month).wrapping_add((date / 8760).wrapping_mul(12).to_u32())
+    let lower = std.num.min(value.wrapping_sub(spread.wrapping_mul(deviation(salt, 0)) >> 15), value)
+    let upper = std.num.max(std.num.max(value.wrapping_add(spread.wrapping_mul(deviation(salt, 0xB529_7A4D)) >> 15), value), lower)
+    [whole_count(lower), whole_count(upper)]
+}
+
+priv fn whole_count(bound: i64) -> i32 { (std.num.max(bound, 32_768).wrapping_add(0x4000) >> 15).to_i32() }
+
+/// How far a guess goes in its width, drawn from the salt.
+priv fn deviation(salt: u32, next: u32) -> i64 {
+    let hash = 0x5EA6_BA9Fu32.wrapping_sub(salt).wrapping_add(salt.wrapping_mul(0xB529_7A4D)).wrapping_add(next)
+    hash = ((hash >> 8) ^ hash).wrapping_add(0x68E3_1DA4)
+    hash = (hash.wrapping_mul(0x100) ^ hash).wrapping_mul(0x1B56_C4E9)
+    hash = ((hash >> 8) ^ hash).wrapping_mul(0x92D6_8CA2)
+    let drawn = ((((hash >> 8) ^ hash) & 0x7fff_ffff) % 100_000).to_i64()
+    let root = fixed_root(drawn)
+    fixed15((100_000 - root).wrapping_mul(20_000) / 100_000 + root)
+}
+
+/// The game's square root of hundred thousandths, which stops as soon as it is near enough.
+priv fn fixed_root(input: i64) -> i64 {
+    if input < 2 { return 0 }
+    let root = input.wrapping_mul(100_000) / 200_000
+    let tolerance = input.wrapping_mul(1_000) / 100_000
+    loop {
+        let error = (root.wrapping_mul(root) / 100_000).wrapping_sub(input)
+        let step = fixed_ratio(error, root.wrapping_mul(2))
+        root = root.wrapping_sub(step)
+        if error >= -tolerance && error <= tolerance || step == 0 { return root }
+    }
+}
