@@ -2,20 +2,24 @@
 /// others, and the colours of all of them.
 namespace widget.breakdown
 
-/// Which parts are below which.
-priv struct Tree { at: Map<str, u64>, parent: Vec<Option<u64>>, kids: Vec<Vec<u64>>, tops: Vec<u64> }
+/// Which parts are below which. `amounts`: their figures. `ranks` and `top_ranks`: those of `kids` and `tops` with the largest
+/// first.
+priv struct Tree { at: Map<str, u64>, parent: Vec<Option<u64>>, kids: Vec<Vec<u64>>, tops: Vec<u64>, amounts: Vec<Option<f64>>, ranks: Vec<Vec<u64>>, top_ranks: Vec<u64> }
 priv fn tree_of(own: Breakdown) -> Tree {
-    let tree = Tree { at: Map.new(), parent: [], kids: [], tops: [] }
+    let tree = Tree { at: Map.new(), parent: [], kids: [], tops: [], amounts: [amount_of(part.figure) for part in own.parts], ranks: [], top_ranks: [] }
     for i in 0..own.parts.len() { tree.at.insert(own.parts[i].key.text.clone(), i); tree.kids.push([]) }
     for i in 0..own.parts.len() {
         let above: Option<u64> = if own.parts[i].parent is .Some(key) { tree.at.lookup(key.text) } else { .None }
         tree.parent.push(above)
         if above is .Some(p) { tree.kids[p].push(i) } else { tree.tops.push(i) }
     }
+    tree.top_ranks = ranked(tree.amounts, tree.tops)
+    for kids in tree.kids { tree.ranks.push(ranked(tree.amounts, kids)) }
     tree
 }
 priv fn tree_place(tree: Tree, key: value.RowKey) -> Option<u64> { tree.at.lookup(key.text) }
 priv fn tree_under(tree: Tree, parent: Option<u64>) -> [u64] from { tree } { if parent is .Some(p) { tree.kids[p] } else { tree.tops } }
+priv fn ranks_under(tree: Tree, parent: Option<u64>) -> [u64] from { tree } { if parent is .Some(p) { tree.ranks[p] } else { tree.top_ranks } }
 
 /// How parts are chosen. `colours`: as many as can be told apart. `named`: no more than these have a name of their own. `opens`
 /// and `closes`: from which share a part is split in place, and below which it is put together again.
@@ -101,7 +105,8 @@ priv struct Level {
 priv fn level_total(level: Level, own: Breakdown) -> view value.Value<value.number.Fixed> from { level, own } { if level.depth == 0 && !level.hidden.is_empty() { level.whole } else { own.spec.whole } }
 
 priv fn amount_of(figure: value.Value<value.number.Fixed>) -> Option<f64> { if figure.figure() is .Some(x) { .Some(x.approx_f64()) } else { .None } }
-priv fn positive(figure: value.Value<value.number.Fixed>) -> Option<f64> { if amount_of(figure) is .Some(a) { if a > 0.0 { return .Some(a) } }; .None }
+priv fn above_zero(amount: Option<f64>) -> Option<f64> { if amount is .Some(a) { if a > 0.0 { return .Some(a) } }; .None }
+priv fn positive(figure: value.Value<value.number.Fixed>) -> Option<f64> { above_zero(amount_of(figure)) }
 priv fn plain_name(own: Breakdown, i: u64) -> str needs { value.missing.Met } { widget.family.name_text(own.parts[i].name).drawn }
 
 priv fn has_contents(own: Breakdown, tree: Tree, i: u64) -> bool { !tree.kids[i].is_empty() || has_detail(own, own.parts[i].key.text) }
@@ -156,9 +161,12 @@ priv fn chain(own: Breakdown, tree: Tree, i: u64, current: Option<u64>) -> Optio
 }
 
 /// The largest first, those without a figure behind them.
-priv fn ranked(own: Breakdown, rows: [u64]) -> Vec<u64> {
+priv fn ranked(amounts: [Option<f64>], rows: [u64]) -> Vec<u64> {
     let out = rows.to_vec()
-    out.sort_by({ a, b => compare_amounts(amount_of(own.parts[a].figure), amount_of(own.parts[b].figure)) })
+    // Mostly they come in this order.
+    let is_sorted = true
+    for n in 1..std.num.max(out.len(), 1) { if compare_amounts(amounts[out[n - 1]], amounts[out[n]]) is .Greater { is_sorted = false; break } }
+    if !is_sorted { out.sort_by({ a, b => compare_amounts(amounts[a], amounts[b]) }) }
     out
 }
 priv fn compare_amounts(a: Option<f64>, b: Option<f64>) -> Ordering {
@@ -166,17 +174,17 @@ priv fn compare_amounts(a: Option<f64>, b: Option<f64>) -> Ordering {
     if b is .Some(_) { .Greater } else { .Equal }
 }
 priv struct Split { shown: Vec<u64>, other: Vec<u64>, rest: Vec<u64> }
-/// The first `keep` for themselves and the others together. One alone is never called others.
-priv fn split_rows(own: Breakdown, rows: [u64], keep: u64) -> Split {
+/// The first `keep` for themselves and the others together. One alone is never called others. `ranks`: the largest first.
+priv fn split_rows(own: Breakdown, ranks: [u64], keep: u64) -> Split {
     let out = Split { shown: [], other: [], rest: [] }
     let plain: Vec<u64> = []
-    for i in ranked(own, rows) { if own.parts[i].is_rest { out.rest.push(i) } else { plain.push(i) } }
+    for i in ranks { if own.parts[i].is_rest { out.rest.push(i) } else { plain.push(i) } }
     let cut = if plain.len() <= keep.saturating_add(1) { plain.len() } else { keep }
     for n in 0..plain.len() { if n < cut { out.shown.push(plain[n]) } else { out.other.push(plain[n]) } }
     out
 }
-priv fn others_from(own: Breakdown, rows: [u64], from: u64) -> Vec<u64> {
-    let plain = [i for i in ranked(own, rows) if !own.parts[i].is_rest]
+priv fn others_from(own: Breakdown, ranks: [u64], from: u64) -> Vec<u64> {
+    let plain = [i for i in ranks if !own.parts[i].is_rest]
     [plain[n] for n in from..std.num.max(plain.len(), from)]
 }
 /// Which of `steps` shades each of so many parts has, as far from each other as can be.
@@ -191,9 +199,9 @@ priv fn spread(named: u64, steps: u64) -> Vec<u8> {
     out
 }
 /// As many parts as it takes for the others together to be no more than the smallest of them.
-priv fn named_past_other(own: Breakdown, rows: [u64], keep: u64) -> u64 {
+priv fn named_past_other(own: Breakdown, tree: Tree, ranks: [u64], keep: u64) -> u64 {
     let sizes: Vec<Option<f64>> = []
-    for i in ranked(own, rows) { if !own.parts[i].is_rest { sizes.push(positive(own.parts[i].figure)) } }
+    for i in ranks { if !own.parts[i].is_rest { sizes.push(above_zero(tree.amounts[i])) } }
     let tail: f64 = 0.0
     let smallest: Option<f64> = .None
     for i in 0..sizes.len() { if sizes[i] is .Some(size) { if i < keep { smallest = .Some(size) } else { tail += size } } }
@@ -219,7 +227,7 @@ priv fn reach(own: Breakdown, tree: Tree, path: [Step]) -> Reached {
         match step {
             .Part(key) => {
                 let .Some(i) = tree_place(tree, key) else { break }
-                let is_there = if at.other is .Some(other) { others_from(own, tree_under(tree, here), other.1.to_u64()).contains(i) } else { tree_under(tree, here).to_vec().contains(i) }
+                let is_there = if at.other is .Some(other) { others_from(own, ranks_under(tree, here), other.1.to_u64()).contains(i) } else { tree_under(tree, here).to_vec().contains(i) }
                 if !is_there || !has_contents(own, tree, i) { break }
                 at.parent = .Some(i)
                 at.other = .None
@@ -330,19 +338,20 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
     let (parent, skipped): (Option<u64>, Vec<u64>) = (at.parent, [])
     if at.other is .None { let below = skip(own, tree, at.parent, .None); parent = below.0; skipped = below.1.clone() }
     let from: u64 = if at.other is .Some(other) { other.1.to_u64() } else { 0 }
-    let rows = if at.other is .Some(_) { others_from(own, tree_under(tree, parent), from) } else { tree_under(tree, parent).to_vec() }
+    let rows = if at.other is .Some(_) { others_from(own, ranks_under(tree, parent), from) } else { tree_under(tree, parent).to_vec() }
+    let ranks = if at.other is .Some(_) { rows.clone() } else { ranks_under(tree, parent).to_vec() }
     let figures = [own.parts[i].figure.clone() for i in rows]
     let whole = if at.other is .Some(_) { summed(figures) } else if parent is .Some(p) { own.parts[p].figure.clone() } else { own.spec.whole.clone() }
     let base = base_of(whole, figures)
     let rules = ask.rules
-    let cut = split_rows(own, rows, rules_top(rules))
+    let cut = split_rows(own, ranks, rules_top(rules))
     let parent_key: Option<value.RowKey> = if parent is .Some(p) { .Some(own.parts[p].key.clone()) } else { .None }
     let is_detail = if parent is .Some(p) { rows.is_empty() && has_detail(own, own.parts[p].key.text) } else { false }
     let missing: Option<Shown> = .None
     if at.other is .None && !is_detail { missing = unaccounted(whole, figures, base, parent_key) }
     let count = cut.shown.len() + (if cut.other.is_empty() { 0u64 } else { 1u64 }) + cut.rest.len() + (if missing is .Some(_) { 1u64 } else { 0u64 })
 
-    let palette = if rules.is_all { cut.shown.clone() } else { split_rows(own, rows, rules.colours).shown }
+    let palette = if rules.is_all { cut.shown.clone() } else { split_rows(own, ranks, rules.colours).shown }
     let hues = deal_hues(own, palette, memory.colours, cx)
     // The part that is split in place: the first that is large enough. One that was split already stays so for longer.
     let split: Option<u64> = .None
@@ -365,18 +374,17 @@ priv fn level_of(own: Breakdown, tree: Tree, path: [Step], memory: Memory, ask: 
     for s in mut parts {
         let .Some(i) = s.row else { continue }
         if split == .Some(i) {
-            let kids = tree.kids[i].clone()
-            let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, std.num.max(ask.rows.saturating_sub(count), rules.split)) }
-            s.own = own_parts(own, tree, i, s, base, split_rows(own, kids, keep), shade_count(mut shades, s.hue, cx))
+            let keep = if rules.is_whole { tree.kids[i].len() } else { named_past_other(own, tree, tree.ranks[i], std.num.max(ask.rows.saturating_sub(count), rules.split)) }
+            s.own = own_parts(own, tree, i, s, base, split_rows(own, tree.ranks[i], keep), shade_count(mut shades, s.hue, cx))
             s.is_split = true
             s.is_listed = true
             level.split.push(own.parts[i].key.text.clone())
             continue
         }
         let end = chain_end(own, tree, i)
-        let kids: Vec<u64> = if sole(own, tree, end) is .Some(_) { [] } else { tree.kids[end].clone() }
+        let kids: Vec<u64> = if sole(own, tree, end) is .Some(_) { [] } else { tree.ranks[end].clone() }
         let steps = if kids.is_empty() { 0 } else { shade_count(mut shades, s.hue, cx) }
-        let keep = if rules.is_whole { kids.len() } else { named_past_other(own, kids, steps) }
+        let keep = if rules.is_whole { kids.len() } else { named_past_other(own, tree, kids, steps) }
         s.own = own_parts(own, tree, end, s, base, split_rows(own, kids, keep), steps)
         s.is_listed = ask.is_small && count <= rules.small && !s.own.is_empty()
     }

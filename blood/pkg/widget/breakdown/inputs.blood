@@ -37,8 +37,9 @@ priv fn toggle_at(marks: [Mark], key: draw.marks.Key, is_cell: bool) -> Option<s
 }
 /// What a key of the body stands for.
 pub fn Layout.piece(l: Layout, key: draw.marks.Key) -> Option<Piece> {
-    if looked_at(l.level, .Some(key), .Parts, l.is_cell) is .Some(piece) { return .Some(piece) }
+    // The rows of the list have their keys with them, the others are to be worked out.
     if entry_at(l.laid, key) is .Some(at) { return .Some(l.laid.entries[at].piece.clone()) }
+    if looked_at(l.level, .Some(key), .Parts, l.is_cell) is .Some(piece) { return .Some(piece) }
     if toggle_at(l.laid.picture, key, l.is_cell) is .Some(id) { return .Some(.Legend(id)) }
     if l.laid.list is .Some(list) { for row in list.rows { if toggle_at(row.marks, key, l.is_cell) is .Some(id) { return .Some(.Legend(id)) } } }
     .None
@@ -57,10 +58,9 @@ pub fn Layout.stop_key(l: Layout, n: u64) -> Option<draw.marks.Key> {
 }
 
 /// The path to a part, if it can be opened.
-priv fn drill_to(own: Breakdown, l: Layout, opened: Opened, piece: Piece) -> Option<Vec<Step>> {
+priv fn drill_to(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: Piece) -> Option<Vec<Step>> {
     let path = opened.path.clone()
     if piece is .Unaccounted(_) | .Whole | .Legend(_) { return .None }
-    let tree = tree_of(own)
     let at: Option<u64> = match piece { .Part(key) => tree_place(tree, key), .Other { parent, .. } => if parent is .Some(key) { tree_place(tree, key) } else { .None }, _ => .None }
     let is_part = piece is .Part(_)
     if is_part { if at is .Some(i) { if !can_open(own, tree, i) { return .None } } else { return .None } }
@@ -101,7 +101,7 @@ pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Give
         opened.is_legend_open = !opened.is_legend_open
         return []
     }
-    if drill_to(given.now, l, opened, piece) is .Some(path) {
+    if drill_to(given.now, tree_of(given.now), l, opened, piece) is .Some(path) {
         opened.path = path
         widget.family.start_list(mut w)
     }
@@ -138,19 +138,22 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
 /// `is_under`: the pointer is on it, and not only the keyboard.
 pub fn breakdown_card(given: Given, opened: Opened, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let .Some(piece) = l.piece(key) else { return .None }
-    let .Some(tip) = card_of(given.now, l, piece) else { return .None }
+    // Usually these are the parts that were laid out.
+    let other: Vec<Tree> = if given.stamp == l.data { [] } else { [tree_of(given.now)] }
+    let tree: view Tree = if other.is_empty() { l.tree } else { other[0] }
+    let .Some(tip) = card_of(given.now, tree, l, piece) else { return .None }
     if at is .Some(rect) { tip.anchor = rect }
     tip.hole = l.laid.hole
     tip.label = label_box(l, piece)
     tip = tip.shown_at(given.now.hour)
-    if is_under && opens_on_click(given.now, l, opened, piece) { tip.click = .Some(.Drill) }
+    if is_under && opens_on_click(given.now, tree, l, opened, piece) { tip.click = .Some(.Drill) }
     tip.inside = true
     if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
 }
-priv fn opens_on_click(own: Breakdown, l: Layout, opened: Opened, piece: Piece) -> bool needs { value.missing.Met } {
-    let .Some(path) = drill_to(own, l, opened, piece) else { return false }
-    let drill = own.drill(Opened { path, ..opened.clone() })
-    drill is .Some(_) && drill != own.drill(opened)
+priv fn opens_on_click(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: Piece) -> bool needs { value.missing.Met } {
+    let .Some(path) = drill_to(own, tree, l, opened, piece) else { return false }
+    let drill = drill_at(own, tree, path, opened.root)
+    drill is .Some(_) && drill != drill_at(own, tree, opened.path, opened.root)
 }
 /// The box of the name of a part around a ring, or of that of the part it belongs to.
 priv fn label_box(l: Layout, piece: Piece) -> Option<draw.marks.Rect> {
@@ -176,7 +179,7 @@ priv fn named_piece(level: Level, id: str) -> Option<Piece> {
     .None
 }
 priv fn toggle_state(marks: [Mark], id: str) -> Option<bool> { for mark in marks { if mark is .Toggle { id: own, hidden, .. } { if own == id { return .Some(hidden) } } }; .None }
-priv fn card_of(own: Breakdown, l: Layout, piece: Piece) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+priv fn card_of(own: Breakdown, tree: Tree, l: Layout, piece: Piece) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
     let anchor = piece_box(l, piece)
     let tip = widget.core.Tooltip { title: "", hour: .Some(own.hour), rows: [], anchor }
     if piece is .Whole {
@@ -191,7 +194,7 @@ priv fn card_of(own: Breakdown, l: Layout, piece: Piece) -> Option<widget.core.T
             return widget.core.legend_tip(entries, id, anchor)
         }
         if l.laid.form is .Ring { if named_piece(l.level, id) is .Some(part) {
-            let .Some(own_tip) = card_of(own, l, part) else { return .None }
+            let .Some(own_tip) = card_of(own, tree, l, part) else { return .None }
             own_tip.anchor = anchor
             own_tip.click = .Some(.Hide)
             return .Some(own_tip)
@@ -214,7 +217,6 @@ priv fn card_of(own: Breakdown, l: Layout, piece: Piece) -> Option<widget.core.T
     }
     if s.row is .Some(row) {
         // It is all one part below it, whose name is not recorded.
-        let tree = tree_of(own)
         let i = row
         while sole(own, tree, i) is .Some(k) {
             i = k

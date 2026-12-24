@@ -506,7 +506,7 @@ priv fn lay_anew(given: Given, mut state: State, room: widget.core.BodyGiven, mo
     let cell: Option<OpenCell> = .None
     if cell_breakdown(given.now, state) is .Some(now) {
         fix_path(mut state)
-        let parts = widget.breakdown.Given { now, stamp: given.stamp, is_expanded: given.is_expanded, is_cell: true }
+        let parts = widget.breakdown.Given { now, stamp: draw.marks.Stamp.of((given.stamp.bits, state.opened.clone())), is_expanded: given.is_expanded, is_cell: true }
         let last: Option<widget.breakdown.Layout> = if earlier_cell is .Some(open) { .Some(open.laid) } else { .None }
         let (_, own) = widget.breakdown.lay_breakdown(parts, mut state.parts, room, last, cx)
         cell = .Some(OpenCell { given: parts, laid: own })
