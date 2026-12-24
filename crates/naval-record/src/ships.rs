@@ -1,9 +1,9 @@
 use crate::fleets::{force_name, mission};
-use crate::interceptions::Interceptions;
+use crate::interceptions::{Entries, Interceptions};
 use crate::sources::Sources;
 use game_model::leader_career::KIND_NAVY;
 use crate::hour::{Held, recorded, text};
-use crate::wings::{self, Places, Raids};
+use crate::wings::{self, Losses, Places, Raids};
 use crate::commander::{self, Rests};
 use crate::{Notes, Source, country};
 use content_reader_defines::defines;
@@ -232,6 +232,8 @@ pub struct Battle<'a> {
     pub region: Option<u32>,
     pub raids: Raids,
     pub places: Option<Places>,
+    pub entries: Option<&'a Entries>,
+    pub lost: Losses,
     pub interceptions: Option<&'a Interceptions>,
     pub sources: Option<&'a Sources>,
     pub ordered_out: BTreeMap<u64, u32>,

@@ -250,6 +250,8 @@ pub struct AirGroup {
     pub getting_through: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intercepted: Vec<Interception>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub away: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub let_in: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -270,7 +272,12 @@ pub struct AirGroup {
 pub struct Interception {
     pub hour: i32,
     pub disruption: i64,
-    pub sturdiness: i64,
+    pub attack: i64,
+    pub defence: i64,
+    pub night: i64,
+    pub weather: i64,
+    pub places: i32,
+    pub free: i32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

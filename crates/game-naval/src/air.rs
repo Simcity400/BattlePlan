@@ -2,7 +2,7 @@ use crate::battle::{Battle, Cause, Member, Phase};
 use crate::damage::Blow;
 use crate::factors::{Factor, Factors};
 use crate::gunnery::Hit;
-use crate::rules::Rules;
+use crate::rules::{Resisting, Rules};
 use crate::ship::Ship;
 use crate::targeting::Role;
 use crate::{ratio, rounded, scaled};
@@ -33,6 +33,7 @@ pub struct Wing {
     pub let_in: i64,
     pub through: i64,
     pub aboard_attack: i64,
+    pub resilience: Resilience,
     pub intercepted: Vec<Interception>,
     pub air_attack: i64,
     pub air_defence: i64,
@@ -50,29 +51,62 @@ pub struct Wing {
     pub ace_kinds: Vec<(i64, Ace)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Resilience {
+    pub stats: [i64; 3],
+    pub bonus: [i64; 2],
+    pub weather: [i64; 2],
+    pub night: [i64; 2],
+    pub hardened: [i64; 2],
+}
+
+impl Resilience {
+    fn at(&self, own: Endurance, dark: i64, change: [i64; 2], half_dark: i64) -> [i64; 2] {
+        let [weather, night] = [(self.hardened[0], own.weather), (self.hardened[1], own.night)].map(|(country, own)| (SCALE + country + own).clamp(0, 2 * SCALE));
+        let own = [own.attack, own.defence];
+        [0, 1].map(|at| {
+            let dark = if dark > half_dark { scaled(scaled(self.night[at], dark), night) } else { 0 };
+            self.bonus[at] + own[at] + scaled(self.weather[at] + change[at], weather) + dark
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Endurance {
+    pub attack: i64,
+    pub defence: i64,
+    pub night: i64,
+    pub weather: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interception {
     pub hour: i32,
     pub disruption: i64,
-    pub sturdiness: i64,
+    pub own: Endurance,
+    pub places: i32,
+    pub free: i32,
 }
 
 const STOPS_ALL: i64 = 316_200;
 const LEAST_THROUGH: i64 = 100;
 
 impl Interception {
-    pub fn getting_through(&self, planes: i64) -> i64 {
-        if self.disruption <= 0 || planes < 1 {
+    pub fn getting_through(&self, resisting: &Resisting, stats: [i64; 3], bonus: [i64; 2], planes: i64) -> i64 {
+        if self.disruption <= 0 || planes < 1 || stats[1] < 1 {
             return SCALE;
         }
-        let stopped = square_root(ratio(self.disruption, self.sturdiness * planes));
+        let [attack, defence] = [0, 1].map(|at| scaled(SCALE + bonus[at], stats[at]));
+        let grown = |value: i64, at: usize| SCALE + scaled(ratio(value, resisting.most[at]), resisting.worth[at]);
+        let sturdy = scaled(scaled(grown(defence, 1), grown(attack, 0)), grown(stats[2], 2));
+        let stopped = square_root(ratio(self.disruption, sturdy * planes));
         (SCALE - stopped * SCALE / STOPS_ALL).clamp(LEAST_THROUGH, SCALE)
     }
 }
 
 impl Wing {
-    fn getting_through(&self, planes: i64, hours: i32) -> i64 {
-        self.intercepted.iter().find(|held| held.hour == hours).map_or(self.through, |held| held.getting_through(planes))
+    fn interception(&self, hours: i32) -> Option<&Interception> {
+        self.intercepted.iter().find(|held| held.hour == hours)
     }
 
     fn told(&self, hours: i32) -> Option<bool> {
@@ -108,6 +142,7 @@ struct Flight {
     joined: Option<i32>,
     places: i32,
     readiness: i64,
+    let_in: i64,
 }
 
 fn flights(wings: &[Wing]) -> Vec<Flight> {
@@ -119,7 +154,7 @@ fn flights(wings: &[Wing]) -> Vec<Flight> {
         };
         match flights.iter_mut().find(together) {
             Some(flight) => flight.wings.push(at),
-            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, places: i32::MAX, readiness: 0 }),
+            None => flights.push(Flight { wings: vec![at], carrier: wing.carrier, joined: None, places: i32::MAX, readiness: 0, let_in: wing.let_in }),
         }
     }
     flights
@@ -169,6 +204,7 @@ pub struct Air<'a> {
     darkness: i64,
     traffic_change: i64,
     strike_change: i64,
+    fight_change: [i64; 2],
     planes: [Vec<i32>; 2],
     pilots: [Vec<Pilot>; 2],
     flights: [Vec<Flight>; 2],
@@ -183,7 +219,7 @@ impl<'a> Air<'a> {
         let planes = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.planes).collect());
         let pilots = [0, 1].map(|side: usize| wings.sides[side].iter().map(|wing| wing.ace.map_or(Pilot::Unproven, Pilot::Ace)).collect());
         let flights = [0, 1].map(|side: usize| flights(&wings.sides[side]));
-        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, planes, pilots, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
+        Self { rules, wings, phase, attacker, hours: 0, darkness: 0, traffic_change: 0, strike_change: 0, fight_change: [0; 2], planes, pilots, flights, joined: [0; 2], searched: [0; 2], lost: [0; 2], logs: [0, 1].map(|side: usize| vec![Log::default(); wings.sides[side].len()]) }
     }
 
     fn embarked(&self, side: usize, ship: usize) -> i64 {
@@ -326,7 +362,16 @@ impl<'a> Air<'a> {
     pub(crate) fn tick(&mut self, hours: i32, darkness: i64, weather: Option<&Factors>) {
         self.hours = hours;
         self.darkness = darkness;
-        (self.traffic_change, self.strike_change) = weather.map_or((0, 0), |change| (change[Factor::CarrierTraffic], change[Factor::NavalStrike]));
+        let change = |factor: Factor| weather.map_or(0, |change| change[factor]);
+        (self.traffic_change, self.strike_change) = (change(Factor::CarrierTraffic), change(Factor::NavalStrike));
+        self.fight_change = [change(Factor::AirAttack), change(Factor::AirDefence)];
+    }
+
+    fn getting_through(&self, side: usize, at: usize, planes: i64) -> Option<i64> {
+        let wing = &self.wings.sides[side][at];
+        let held = wing.interception(self.hours)?;
+        let bonus = wing.resilience.at(held.own, self.darkness, self.fight_change, self.rules.half_dark);
+        Some(held.getting_through(&self.rules.resisting, wing.resilience.stats, bonus, planes))
     }
 
     fn lose(&mut self, side: usize, at: usize, planes: i32) -> i32 {
@@ -496,10 +541,12 @@ impl Battle<'_> {
         let clear = SCALE + whole(|wing, _| (wing.strike_weather, 0)) + self.air.strike_change + scaled(whole(|wing, _| (wing.strike_night, 0)), self.air.darkness);
         let (attack, flown) = strikers.iter().fold((0, 0), |(attack, flown), &(at, planes)| {
             let own = self.air.led(side, at, |wing, ace| (wing.strike_attack, ace.attack));
-            (attack + scaled(own * planes, self.air.wings.sides[side][at].getting_through(planes, self.air.hours)), flown + planes)
+            (attack + scaled(own * planes, self.air.getting_through(side, at, planes).unwrap_or(self.air.wings.sides[side][at].through)), flown + planes)
         });
-        let lead = &self.air.wings.sides[side][self.air.flights[side][at].wings[0]];
-        let attack = scaled(scaled(attack / flown.max(1), lead.aboard_attack + SCALE), lead.let_in);
+        let flight = &self.air.flights[side][at];
+        let lead = &self.air.wings.sides[side][flight.wings[0]];
+        let attack = scaled(attack / flown.max(1), lead.aboard_attack + SCALE);
+        let attack = if lead.carrier.is_some() { attack } else { scaled(attack, flight.let_in) };
         let (targeting, carrier) = (scaled(mean(|wing, ace| (wing.strike_targeting, ace.targeting)), clear), self.home(side, at));
         let attack = if carrier.is_some() { scaled(attack, rules.carrier_strike) } else { attack };
         let aim = scaled(targeting, rules.strike_amount).clamp(0, SCALE);
@@ -586,15 +633,20 @@ impl Battle<'_> {
             return false;
         }
         let found = (SCALE + scaled(wing.night_flying, self.air.darkness)).clamp(LEAST_CHANCE, SCALE);
-        let places = self.air.may_join(side, strength);
+        let (first_wing, hours) = (self.air.flights[side][at].wings[0], self.air.hours);
+        let room = self.air.may_join(side, strength);
+        let met = wing.interception(hours);
+        let free = met.map_or_else(|| self.air.flying(side, at), |held| if room > held.places { held.places } else { held.free });
         let first = self.air.flights[side][at].joined.is_none();
-        let admitted = self.dice().roll() <= found && places > 0;
+        let admitted = self.dice().roll() <= found && room > 0;
         if admitted || (first && told.is_some()) {
-            let taken = places.min(self.air.flying(side, at));
+            let taken = room.min(free);
+            let let_in = self.air.getting_through(side, first_wing, free.into()).unwrap_or(wing.let_in);
             self.air.joined[side] += taken;
             let flight = &mut self.air.flights[side][at];
             flight.joined.get_or_insert(self.hours);
             flight.places = if taken > 0 { taken } else { i32::MAX };
+            flight.let_in = let_in;
         }
         self.air.flights[side][at].joined.is_some()
     }
