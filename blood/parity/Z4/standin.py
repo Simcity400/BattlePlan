@@ -131,10 +131,18 @@ def everything(work, profiles):
     yield "the game got our own settings", all((profile / name).read_bytes() == (HERE / "user" / name).read_bytes() for name in ("settings.txt", "pdx_settings.txt")), run
 
 
-def look_alone(work, profiles):
+def look_only_once(work, profiles):
     run = Played(work, profiles, "B1")
-    yield "asked only to look, it leaves, and is not asked again", run.code == 0 and run.tries("01 rehearsal") == 1, run
+    yield "asked only to look, it leaves, and is not asked again", run.tries("01 rehearsal") == 1 and "PASS asked only to look, it leaves by itself" in run.text, run
+
+
+def evidence(work, profiles):
+    run = Played(work, profiles, "B1")
     yield "what the failed try said is kept", " look hourly 0x" in run.kept("01 rehearsal"), run
+
+
+def picture(work, profiles):
+    run = Played(work, profiles, "B1")
     yield "there is a picture for the date", (run.out / "date.png").is_file(), run
 
 
@@ -200,21 +208,24 @@ def real(work, profiles):
         print("NOT RUN today's recorder with the DLL of a build: Z4_BUILT names no folder")
         return
     into = work / "out" / "bin_rehearsal"
-    for one in (Path(built) / "bin_rehearsal").iterdir():
-        if one.suffix in (".exe", ".dll"):
-            shutil.copy(one, into)
-    run = Played(work, profiles, "B1,B2")
+    into.rename(ours := work / "ours")
+    try:
+        shutil.copytree(Path(built) / "bin_rehearsal", into)
+        run = Played(work, profiles, "B1,B2")
+    finally:
+        shutil.rmtree(into, ignore_errors=True)
+        ours.rename(into)
     yield "today's recorder is ended after its first try, and nothing else is done", run.code == 1 and run.tries("01 rehearsal") == 1 and "== B2" not in run.text, run
     yield "our DLL says of each site that this isn't the game", "FAIL every site is as expected in the running game: looked on only, as asked: 8 of 8 sites are not as expected, and no hook was made" in run.text, run
     yield "and its steps are kept", " look hourly failed: " in run.kept("01 rehearsal"), run
 
 
 BROKEN = {
-    "lets-the-recorder-try-again": (look_alone, "asked only to look", "a try that failed doesn't end the recorder",
+    "lets-the-recorder-try-again": (look_only_once, "is not asked again", "a try that failed doesn't end the recorder",
         "        if self.failed_tries():\n            self.keep()\n", "        if False and self.failed_tries():\n            self.keep()\n"),
-    "forgets-the-evidence": (look_alone, "what the failed try said is kept", "nobody opens the files of a session before the recorder tidies up",
+    "forgets-the-evidence": (evidence, "what the failed try said is kept", "nobody opens the files of a session before the recorder tidies up",
         "                    with contextlib.suppress(OSError):\n                        self.kept[name] =", "                    with contextlib.suppress(OSError):\n                        _ ="),
-    "puts-pictures-elsewhere": (look_alone, "there is a picture for the date", "a picture is taken without the folder it may lie in",
+    "puts-pictures-elsewhere": (picture, "there is a picture for the date", "a picture is taken without the folder it may lie in",
         "                        \"-Out\", path, \"-CaptureRoot\", self.out, ", "                        \"-Out\", path, "),
     "goes-on-after-a-surprise": (surprised("clock"), "nothing is hooked", "nobody asks whether everything was right before more is loaded",
         "        if self.bad:\n            raise Stop(", "        if self.bad > 99:\n            raise Stop("),
@@ -260,11 +271,11 @@ def control(name, work, profiles):
         Played.script = HERE / "game.py"
         for process in still_there(work):
             subprocess.run(["taskkill", "/F", "/PID", process], capture_output=True)
-    hit = any(words in what for what in failed)
+    hit = [words in what for what in failed] == [True]
     return f"{'PASS' if hit else 'FAIL'} control {name}: {broken}; {case.__name__} {'fails' if hit else 'does not notice'}: {failed}"
 
 
-CASES = {"everything": everything, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
+CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
 
 
 def main(words):
