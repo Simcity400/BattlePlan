@@ -117,3 +117,35 @@ test "a tree is found by its owner and modifier" {
     assert side_sources(0x1b3) == [.Country]
     assert side_sources(0x5a)[3] == .OpposingCommander
 }
+
+test "a side's modifiers come from its own first country and either commander" {
+    let own: NavalCombatSideDetails = record.rows.Value.zero()
+    own.summary.countries = [7]
+    let other: NavalCombatSideDetails = record.rows.Value.zero()
+    other.summary.countries = [8]
+    other.commander = 66
+    let empty: NavalCombatSideDetails = record.rows.Value.zero()
+    assert side_source(1, empty, other, .Country) == .None
+    assert side_source(1, own, other, .Country) == .Some(game.values.naval_modifier_trees.Owner { kind: .Country, id: 7, part: 0 })
+    assert side_source(1, own, other, .Commander) == .None
+    assert side_source(1, own, other, .OpposingCommander) == .Some(game.values.naval_modifier_trees.Owner { kind: .Commander, id: 66, part: 0 })
+    assert side_source(1, own, other, .Weather) == .Some(game.values.naval_modifier_trees.Owner { kind: .SideWeather, id: 1, part: 0 })
+}
+
+test "a supply footer is the same as its inputs" {
+    let inputs: record.tables.base.UnitSupplyInputs = record.rows.Value.zero()
+    inputs.asked = 5_000
+    inputs.received = 4_000
+    inputs.from_state = 3_000
+    inputs.air_drops = 2_000
+    inputs.disruption = 1_000
+    inputs.airplane_demand = record.tables.base.UnitSupplyDemand { count: 2, value: 7 }
+    inputs.ship_demand = record.tables.base.UnitSupplyDemand { count: 3, value: 8 }
+    inputs.origins = .Some([])
+    assert DivisionSupplyFooter.of(inputs).inputs() == inputs
+}
+
+test "a side without inputs is no side that failed" {
+    let none = LandCombatSideInputs.none()
+    assert none.skill_progress == LandCombatSideInputs.NO_PROGRESS && none.learning_traits == .Some([])
+}
