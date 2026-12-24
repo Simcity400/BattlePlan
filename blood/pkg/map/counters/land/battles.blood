@@ -1,0 +1,45 @@
+/// The icons of battles on land (land_windows.rs, and `land_combats`, `combat_anchors`, `combat_midpoint` of combat_markers.rs).
+namespace map.counters.land
+
+/// Where the icon of a battle stands, and which way it points, in radians.
+@derive(Copy, Eq)
+pub struct BattlePlace { pub at: [f32; 3], pub angle: f32 }
+
+/// Halfway between the defenders and the first attacker that is on the map, or over the defenders without one. `attacker` is `LandMarker.attacker`:
+/// a province and the place for stacks that he takes there. Also for the window that finds a battle (M21). Fails in the app's words when the files
+/// have no place for one of them. A few looks into lists; may be asked for each battle in each picture.
+///
+/// ```
+/// let still = world.counters()?
+/// let place = battle_place(still, camera.map.x(), marker.province, marker.attacker)?
+/// ```
+pub fn battle_place(still: map.counters.base.Counters, map_width: f32, province: u32, attacker: Option<(u32, u32)>) -> BattlePlace needs { sys.maths.C } fails { map.hour.Withheld } { sys.missing() }
+
+/// The icons of one view, kept from picture to picture. One whose battle goes as before is neither written nor laid out nor painted again.
+/// Aim: 1 us for each battle in view, 5 us for one whose percentage is another; no memory after the first pictures.
+pub struct BattleWindows {
+    pool: map.gui.sprites.PoolView<u64>
+    owners: Vec<map.gui.sprites.Owner<u64>>
+    /// The kind of land that each window was written for: the game sets that picture only when it is another.
+    terrains: Vec<Option<u32>>
+    /// What a click chooses, in the order of drawing. Empty without `Picture.wants_hits`.
+    pub hits: Vec<map.reads.combat.Hit>
+    /// `LandNoteGroup.Battles`, and what the windows lack.
+    pub notes: LandNotes
+}
+pub fn BattleWindows.new() -> BattleWindows { BattleWindows { pool: map.gui.sprites.PoolView.new(), owners: [], terrains: [], hits: [], notes: LandNotes.nothing() } }
+
+pub fn BattleWindows.clear(mut windows: BattleWindows) { sys.missing() }
+
+/// Before all other windows of a picture, because the icons of battles at sea are numbered behind these. Takes `made.land_markers` and
+/// `made.countries`.
+pub fn BattleWindows.present(mut windows: BattleWindows, now: map.counters.naval.Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// How many icons the picture has, for M17's `Canvas.begin`.
+pub fn BattleWindows.count(windows: BattleWindows) -> u32 { windows.notes.counts.battles.to_u32() }
+
+/// Whether the next picture shows something else although nothing was changed.
+pub fn BattleWindows.is_running(windows: BattleWindows) -> bool { windows.pool.is_running() }
+
+/// How many icons still wait, because the game had too few windows. They are there with the next pictures.
+pub fn BattleWindows.retry(windows: BattleWindows) -> Option<map.gui.files.Retry> { windows.pool.retry() }

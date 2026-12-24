@@ -1,0 +1,237 @@
+/// One draw call for many sprites of the game's windows, each with constants, pictures and a scissor of its own. Every vertex
+/// brings the number of its sprite. Its record says in which row its constants stand, which layer of a picture is its own, and
+/// what part of the screen it may touch.
+namespace shade
+
+/// The records of the sprites, at the binding of the block with first rows, which such a pass doesn't have.
+pub const SPRITES_BINDING: u32 = 28
+/// One record: the scissor in clip space (left, bottom, right, top), a layer for each picture binding, a row for each constant binding.
+@repr(C) @derive(Eq)
+pub struct SpriteRecord {
+    pub scissor: [f32; 4]
+    pub layers: [u32; 32]
+    pub rows: [u32; 28]
+}
+pub const RECORD_BYTES: u32 = 256
+
+const SAMPLED_IMAGE_TYPE: u32 = 27
+const RETURN: u32 = 253
+
+/// Whether sprites of the technique may share a draw. `strip` says that they are drawn as strips of triangles.
+pub fn Compiled.why_not_batched(compiled: Compiled, strip: bool) -> Option<str> {
+    if !(compiled.vertex.facts.independent && compiled.pixel.facts.independent) { return .Some("draw-local inputs or shader side effects") }
+    for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.textures, { slot => slot.kind != .D2 }) { return .Some("non-2D texture") } }
+    if strip && !compiled.vertex.spirv.is_strip_safe() { return .Some("strip with flat outputs retains native provoking vertices") }
+    .None
+}
+
+/// What the new code of both stages reads.
+@derive(Copy)
+priv struct Sprites {
+    records: u32
+    number: u32
+}
+
+priv fn Edit.sprites(mut edit: Edit, number: u32) -> Sprites {
+    let (whole, real) = (edit.whole_type(), edit.real_type())
+    let four = edit.vector(real, 4)
+    let (many, few) = (edit.whole(32), edit.whole(28))
+    let (layers, rows, record) = (edit.id(), edit.id(), edit.id())
+    put(mut edit.declared, TYPE_ARRAY, [layers, whole, many])
+    put(mut edit.declared, TYPE_ARRAY, [rows, whole, few])
+    put(mut edit.declared, TYPE_STRUCT, [record, four, layers, rows])
+    edit.decorate(layers, ARRAY_STRIDE, [4])
+    edit.decorate(rows, ARRAY_STRIDE, [4])
+    for (member, offset) in [(0u32, 0u32), (1u32, 16u32), (2u32, 144u32)] { put(mut edit.decorated, MEMBER_DECORATE, [record, member, OFFSET, offset]) }
+    Sprites { records: edit.buffer(record, RECORD_BYTES, SPRITES_BINDING), number }
+}
+
+/// A number of the sprite's record: of its layers (1) or its rows (2).
+priv fn Edit.of_record(mut edit: Edit, own: Sprites, member: u32, place: u32) -> u32 {
+    let whole = edit.whole_type()
+    let pointer = edit.pointer(IN_UNIFORM, whole)
+    let (zero, list, index) = (edit.whole(0), edit.whole(member), edit.whole(place))
+    let at = edit.make(CHAIN, pointer, [own.records, zero, own.number, list, index])
+    edit.make(LOAD, whole, [at])
+}
+
+/// Has every picture be one with layers, and every reading of it take the sprite's own layer.
+priv fn Edit.by_layers(mut edit: Edit, own: Sprites) fails { ShaderFault } {
+    let layered: Map<u32, u32> = Map.new()
+    for global in edit.from.globals() {
+        if global.storage != IN_CONSTANTS || edit.from.made_by(global.ty) != TYPE_IMAGE { continue }
+        let image = edit.from.making(global.ty).to_vec()
+        if image[3] != 1 || image[5] != 0 { fail ShaderFault { why: "batch textures must be two-dimensional" } }
+        let words = [TYPE_IMAGE].to_vec()
+        for word in image.view_of()[2..] { words.push(word) }
+        words[4] = 1
+        let ty = edit.declare(words)
+        layered.insert(global.ty, ty)
+        let pointer = edit.pointer(IN_CONSTANTS, ty)
+        let .Some(i) = edit.from.maker(global.id) else { continue }
+        // The variable follows the new types, which stand behind all old ones.
+        edit.changed.insert(i, [])
+        put(mut edit.declared, VARIABLE, [pointer, global.id, IN_CONSTANTS])
+    }
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        let opcode = words[0] & 0xffff
+        match opcode {
+            LOAD | COPY => if layered.lookup(words[1]) is .Some(ty) { edit.changed.insert(i, [words[0], ty, words[2], words[3]]) }
+            SAMPLED_IMAGE => if layered.lookup(edit.from.type_of(words[3])) is .Some(ty) {
+                let sampled = edit.declare([SAMPLED_IMAGE_TYPE, ty])
+                edit.changed.insert(i, [words[0], sampled, words[2], words[3], words[4]])
+            }
+            SAMPLE | SAMPLE_EXPLICIT | GATHER => {
+                let .Some(pair) = edit.from.joined(words[3]) else { fail ShaderFault { why: "sampling uses an unresolved picture or sampler" } }
+                edit.layer_behind(i, words, own, pair.texture, true)
+            }
+            FETCH => {
+                let .Some(texture) = edit.from.decorated(edit.from.loaded_from(words[3]) ?? NOWHERE, BINDING) else { fail ShaderFault { why: "a picture is loaded from a place that can't be told" } }
+                edit.layer_behind(i, words, own, texture, false)
+            }
+            SIZE_AT => {
+                let signed = edit.signed_type()
+                let three = edit.vector(signed, 3)
+                let sides = edit.make(SIZE_AT, three, [words[3], words[4]])
+                put(mut edit.code, SHUFFLE, [words[1], words[2], sides, sides, 0, 1])
+                edit.keep(i)
+            }
+            _ => ()
+        }
+    }
+}
+
+/// The place in a picture with the sprite's layer behind it, as a float where the picture is sampled.
+priv fn Edit.layer_behind(mut edit: Edit, i: u64, words: Vec<u32>, own: Sprites, texture: u32, real: bool) {
+    let signed = edit.signed_type()
+    let layer = edit.of_record(own, 1, texture)
+    let whole = edit.make(BITCAST, signed, [layer])
+    let part = if real { edit.real_type() } else { signed }
+    if real { whole = edit.make(FROM_SIGNED, part, [whole]) }
+    let three = edit.vector(part, 3)
+    let place = edit.make(CONSTRUCT, three, [words[4], whole])
+    let operands = [words[1], words[2], words[3], place].to_vec()
+    for word in words.view_of()[5..] { operands.push(word) }
+    put(mut edit.code, words[0] & 0xffff, operands)
+    edit.keep(i)
+}
+
+/// Every constant block of a stage by the rows its sprite's record names.
+priv fn Edit.by_records(mut edit: Edit, own: Sprites) -> Vec<RowBlock> fails { ShaderFault } {
+    let rows: Vec<RowBlock> = []
+    let blocks: Vec<(Global, u32, u32)> = []
+    for global in edit.from.globals() {
+        if global.storage != IN_UNIFORM || edit.from.decorated(global.id, SET) != .Some(0) { continue }
+        let binding = edit.from.decorated(global.id, BINDING) ?? NOWHERE
+        if binding >= SPRITES_BINDING { fail ShaderFault { why: "a constant binding stands where the sprites' records are read" } }
+        blocks.push((global, binding, edit.of_record(own, 2, binding)))
+    }
+    let begin = edit.take()
+    for (block, binding, row) in blocks {
+        let stride = edit.from.size(block.ty)
+        edit.by_rows(block, binding, stride, row)?
+        rows.push(RowBlock { binding, stride })
+    }
+    for word in begin { edit.first.push(word) }
+    rows
+}
+
+priv fn Spirv.batched_vertex(move spirv: Spirv, number_at: u32, carried: u32) -> ByInstance fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let whole = edit.whole_type()
+    let given = edit.variable(IN_INPUT, whole)
+    edit.decorate(given, LOCATION, [number_at])
+    let number = edit.make(LOAD, whole, [given])
+    let out = edit.variable(IN_OUTPUT, whole)
+    edit.decorate(out, LOCATION, [carried])
+    edit.decorate(out, FLAT, [])
+    put(mut edit.code, STORE, [out, number])
+    let own = edit.sprites(number)
+    let rows = edit.by_records(own)?
+    edit.by_layers(own)?
+    let position: Option<Global> = .None
+    for global in edit.from.globals() { if global.storage == IN_OUTPUT && edit.from.decorated(global.id, BUILT_IN) == .Some(0) { position = .Some(global) } }
+    let .Some(place) = position else { fail ShaderFault { why: "a batched vertex stage writes no position" } }
+    let clip = edit.variable(IN_OUTPUT, place.ty)
+    edit.decorate(clip, LOCATION, [carried + 1])
+    for i in 0..edit.from.count() {
+        let words = edit.from.at(i).to_vec()
+        if words[0] & 0xffff != RETURN { continue }
+        let position = edit.make(LOAD, place.ty, [place.id])
+        put(mut edit.code, STORE, [clip, position])
+        put(mut edit.code, RETURN, [])
+        edit.keep(i)
+    }
+    let done = edit.finish()?
+    ByInstance { spirv: done, rows }
+}
+
+fn Spirv.batched_pixel(move spirv: Spirv, carried: u32) -> ByInstance fails { ShaderFault } {
+    let edit = Edit.of(move spirv)
+    let (whole, real, truth) = (edit.whole_type(), edit.real_type(), edit.truth_type())
+    let (two, four) = (edit.vector(real, 2), edit.vector(real, 4))
+    let given = edit.variable(IN_INPUT, whole)
+    edit.decorate(given, LOCATION, [carried])
+    edit.decorate(given, FLAT, [])
+    let clip = edit.variable(IN_INPUT, four)
+    edit.decorate(clip, LOCATION, [carried + 1])
+    let number = edit.make(LOAD, whole, [given])
+    let own = edit.sprites(number)
+    let rows = edit.by_records(own)?
+    edit.by_layers(own)?
+    let pointer = edit.pointer(IN_UNIFORM, four)
+    let zero = edit.whole(0)
+    // The scissor comes last, because the slopes of the pixels beside it need the ones outside as well.
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) != RETURN { continue }
+        let at = edit.make(CHAIN, pointer, [own.records, zero, own.number, zero])
+        let sides = edit.make(LOAD, four, [at])
+        let place = edit.make(LOAD, four, [clip])
+        let xy = edit.make(SHUFFLE, two, [place, place, 0, 1])
+        let w = edit.make(EXTRACT, real, [place, 3])
+        let both = edit.make(CONSTRUCT, two, [w, w])
+        let spot = edit.make(DIVIDE, two, [xy, both])
+        let (x, y) = (edit.make(EXTRACT, real, [spot, 0]), edit.make(EXTRACT, real, [spot, 1]))
+        let outside: Option<u32> = .None
+        // Left of it, on or below its lower edge, on or right of its right edge, above it.
+        for (opcode, value, side) in [(184u32, x, 0u32), (188u32, y, 1u32), (AT_LEAST, x, 2u32), (186u32, y, 3u32)] {
+            let edge = edit.make(EXTRACT, real, [sides, side])
+            let beyond = edit.make(opcode, truth, [value, edge])
+            outside = if outside is .Some(other) { .Some(edit.make(OR, truth, [other, beyond])) } else { .Some(beyond) }
+        }
+        let (gone, stays) = (edit.id(), edit.id())
+        put(mut edit.code, 247, [stays, 0])
+        put(mut edit.code, 250, [outside ?? 0, gone, stays])
+        put(mut edit.code, LABEL, [gone])
+        put(mut edit.code, 252, [])
+        put(mut edit.code, LABEL, [stays])
+        put(mut edit.code, RETURN, [])
+        edit.keep(i)
+    }
+    let done = edit.finish()?
+    ByInstance { spirv: done, rows }
+}
+
+/// The final words of a technique for many sprites in one draw.
+fn Compiled.sprite_words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
+    if compiled.why_not_batched(ask.topology == .TriangleStrip) is .Some(why) { fail ShaderFault { why: "program retains native $why" } }
+    if ask.topology != .TriangleList && ask.topology != .TriangleStrip || ask.streams.len() != 1 || ask.streams[0].step != .Vertex { fail ShaderFault { why: "program retains native topology or vertex rate" } }
+    if ask.rows != 0 || ask.stream_by_rows || ask.tint is .Some(_) { fail ShaderFault { why: "sprites of one draw have no rows of their own" } }
+    for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.pairs, { pair => pair.texture < 32 && ask.by_hand >> pair.texture & 1 != 0 }) { fail ShaderFault { why: "a picture that is filtered by hand retains its native draw" } } }
+    let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, 0, false)?
+    let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, 0, false)?
+    let number_at: u32 = 0
+    for input in compiled.vertex.facts.inputs { number_at = std.num.max(number_at, input.location + 1) }
+    let carried = vertex.free_location(IN_OUTPUT)
+    let first = vertex.batched_vertex(number_at, carried)?
+    let second = pixel.batched_pixel(carried)?
+    let rows = first.rows.clone()
+    for row in second.rows { rows.push(row) }
+    let places = compiled.places(true, false)
+    PassWords {
+        handed: first.spirv.free_location(IN_OUTPUT), vertex: first.spirv.for_driver(places)?.to_bytes(), pixel: second.spirv.for_driver(places)?.to_bytes()
+        blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places
+        has_rows: false, has_stream: false, sprites: .Some(number_at)
+    }
+}

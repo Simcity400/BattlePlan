@@ -1,0 +1,178 @@
+/// What the package costs, in cycles, beside the Rust app's own code for the same (`examples/x4/cost.rs`): the first start
+/// with a filled cache folder, asking again, the words for the driver, what a frame asks, and vertices that are packed.
+namespace parity_x4
+
+/// Best and worst of the rounds, in thousands of cycles, and what one of them allocated.
+priv fn told(mut out: std.bytes.Bytes, name: str, given: Vec<u64>, many: u64, allocations: u64) needs { std.sys.Stdio } {
+    let spent = given.clone()
+    spent.sort()
+    let line = "cost $name ${spent[spent.len() / 2] / many} ${spent[0] / many} ${spent[spent.len() - 1] / many} of $many allocations ${allocations / many}"
+    std.sys.Stdio.eprintln(line)
+    out.push_str("$line\n")
+}
+
+priv const ROUNDS: u64 = 7
+
+/// The cycles of this thread, or where the system doesn't count them (Wine) those that went by.
+priv fn cycles() -> u64 needs { sys.process.Native } {
+    let own = sys.process.Native.thread_cycles()
+    if own == 0 { sys.process.Native.cycle_counter() } else { own }
+}
+
+priv struct Asked {
+    program: content.gui.pdxshader.program.Program
+    technique: u64
+}
+
+fn cost(layers: content.layers.Layers, work: str, library: str, mut out: std.bytes.Bytes) needs { All, sys.process.Native } fails { Broken } {
+    let defines = shade.map_defines([5632, 2048], false)
+    let folder = "$work/cost-shaders"
+    let asked: Vec<Asked> = []
+    for name in files_of(work)? {
+        let read = try content.gui.pdxshader.program.read(layers, name)
+        let .Ok(own) = read else { continue }
+        for t in 0..own.techniques.len() { asked.push(Asked { program: own.clone(), technique: t }) }
+    }
+    let first = shade.Store.open(library, .Some(folder.clone()))
+    asked.retain { one => (try first.technique(one.program, one.program.techniques[one.technique], defines)) is .Ok(_) }
+    shade.Store.close(move first)
+    let many = asked.len()
+    let (warm, again, texts): (Vec<u64>, Vec<u64>, Vec<u64>) = ([], [], [])
+    let (warm_made, again_made): (u64, u64) = (0, 0)
+    for _ in 0..ROUNDS {
+        let store = shade.Store.open(library, .Some(folder.clone()))
+        let (from, held) = (cycles(), std.perf.heap_allocs())
+        for one in asked { let _ = try store.technique(one.program, one.program.techniques[one.technique], defines) }
+        warm.push(cycles() - from)
+        warm_made = std.perf.heap_allocs() - held
+        let (from, held) = (cycles(), std.perf.heap_allocs())
+        for one in asked { let _ = try store.technique(one.program, one.program.techniques[one.technique], defines) }
+        again.push(cycles() - from)
+        again_made = std.perf.heap_allocs() - held
+        let from = cycles()
+        for one in asked { for stage in [shade.Stage.Vertex, shade.Stage.Pixel] { let _ = try shade.stage_text(one.program, one.program.techniques[one.technique], stage, defines) } }
+        texts.push(cycles() - from)
+        shade.Store.close(move store)
+    }
+    told(mut out, "warm", warm, many, warm_made)
+    told(mut out, "again", again, many, again_made)
+    told(mut out, "texts", texts, many, 0)
+    kept(mut out, layers, files_of(work)?, defines, folder, library)
+    parts(mut out, asked, defines, folder, library)
+    let store = shade.Store.open(library, .Some(folder.clone()))
+    let ready: Vec<(shade.Compiled, shade.State)> = []
+    for one in asked {
+        let made = try store.technique(one.program, one.program.techniques[one.technique], defines)
+        let state = try shade.State.of(one.program, one.program.techniques[one.technique])
+        if made is .Ok(own) && state is .Ok(authored) { ready.push((own.clone(), authored.clone())) }
+    }
+    shade.Store.close(move store)
+    for (form, rows, sprites) in [("plain", 0u32, false), ("rows", 0xffff_ffffu32, false), ("sprites", 0u32, true)] {
+        let (spent, made, count): (Vec<u64>, u64, u64) = ([], 0, 0)
+        for _ in 0..ROUNDS {
+            let (from, held) = (cycles(), std.perf.heap_allocs())
+            count = 0
+            for one in ready { if (try one.0.words(one.1, shade.PassAsk { targets: [], rows, sprites, streams: [one.0.vertex.facts.packed_stream()] })) is .Ok(_) { count += 1 } }
+            spent.push(cycles() - from)
+            made = std.perf.heap_allocs() - held
+        }
+        told(mut out, "words-$form", spent, count, made)
+    }
+    let (spent, seen): (Vec<u64>, u64) = ([], 0)
+    for _ in 0..ROUNDS {
+        let from = cycles()
+        for turn in 0u32..200 { for one in ready { if one.0.joins && one.0.settles(turn % 3, 220, 236) is .Some(_) { seen += 1 } } }
+        spent.push(cycles() - from)
+    }
+    told(mut out, "settles", spent, 200 * ready.len(), 0)
+    std.sys.Stdio.eprintln("$seen settle")
+    for (count, gap, holes) in [(6u32, 8u32, false), (600, 8, false), (60000, 8, false), (60000, 0, false), (60000, 8, true)] { packed(mut out, count, gap, holes)? }
+    for count in [6u64, 600, 60000] { text_lines(mut out, count)? }
+}
+
+/// A technique that its effect was asked for before.
+priv fn kept(mut out: std.bytes.Bytes, layers: content.layers.Layers, files: Vec<str>, defines: Vec<str>, folder: str, library: str) needs { All, sys.process.Native } {
+    let store = shade.Store.open(library, .Some(folder.clone()))
+    let effects: Vec<shade.Effect> = []
+    for name in files { if (try store.effect(layers, std.bytes.of_str(name), defines, [])) is .Ok(own) { effects.push(own.clone()) } }
+    let (spent, count): (Vec<u64>, u64) = ([], 0)
+    for round in 0..ROUNDS + 1 {
+        count = 0
+        let from = cycles()
+        for effect in effects { for technique in effect.program.techniques { if (try store.compiled(effect, technique.name)) is .Ok(_) { count += 1 } } }
+        // The first round works them out.
+        if round > 0 { spent.push(cycles() - from) }
+    }
+    told(mut out, "kept", spent, count, 0)
+    shade.Store.close(move store)
+}
+
+/// What a technique's way from its file to its facts is made of.
+priv fn parts(mut out: std.bytes.Bytes, asked: Vec<Asked>, defines: Vec<str>, folder: str, library: str) needs { All, sys.process.Native } {
+    let texts: Vec<shade.StageText> = []
+    let (hlsl, shas, reads, letters): (Vec<u64>, Vec<u64>, Vec<u64>, u64) = ([], [], [], 0)
+    for one in asked { for stage in [shade.Stage.Vertex, shade.Stage.Pixel] { if (try shade.stage_text(one.program, one.program.techniques[one.technique], stage, defines)) is .Ok(text) { texts.push(text.clone()) } } }
+    for _ in 0..ROUNDS {
+        let from = cycles()
+        for one in asked { for stage in [content.gui.pdxshader.program.Stage.Vertex, .Pixel] { let _ = try one.program.hlsl(one.program.techniques[one.technique], stage, defines) } }
+        hlsl.push(cycles() - from)
+        let from = cycles()
+        for text in texts {
+            letters += text.lean.len()
+            let _ = std.crypto.sha256(std.bytes.of_str(text.lean))
+        }
+        shas.push(cycles() - from)
+        let store = shade.Store.open(library, .Some(folder.clone()))
+        let from = cycles()
+        for text in texts { let _ = try store.answer(text) }
+        reads.push(cycles() - from)
+        shade.Store.close(move store)
+    }
+    told(mut out, "part-hlsl", hlsl, asked.len(), 0)
+    told(mut out, "part-sha-of-lean", shas, asked.len(), 0)
+    told(mut out, "part-answers-from-files", reads, asked.len(), 0)
+    std.sys.Stdio.eprintln("${letters / ROUNDS / asked.len()} letters a technique")
+}
+
+priv fn some_bytes(count: u64) -> Vec<u8> { [(at * 7919 + 13).to_u8() for at in 0..count] }
+
+/// A mesh of vertices of 24 bytes with `gap` bytes between them. With `holes` what is known of it comes in a piece for each vertex.
+priv fn packed(mut out: std.bytes.Bytes, count: u32, gap: u32, holes: bool) needs { sys.process.Native, std.sys.Stdio } fails { Broken } {
+    let stride = (24 + gap).to_u64()
+    let bytes = some_bytes(count.to_u64() * stride)
+    let known = if holes { [shade.Stretch { start: at * stride, end: at * stride + 24 } for at in 0..count.to_u64()] } else { [shade.Stretch { start: 0, end: bytes.len() }].to_vec() }
+    let streams = [wgpu.VertexStream { stride, attributes: [wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x2, offset: 12, location: 1 }, wgpu.VertexAttribute { format: .Unorm8x4, offset: 20, location: 2 }] }].to_vec()
+    let given: Vec<shade.Given> = [.Stream(Box.new(shade.GivenStream { size: bytes.len(), offset: 0, known, bytes }))]
+    let (spent, turns, made, length): (Vec<u64>, u64, u64, u64) = ([], std.num.max(60000 / count.to_u64(), 1), 0, 0)
+    for _ in 0..ROUNDS {
+        let (from, held) = (cycles(), std.perf.heap_allocs())
+        for _ in 0..turns {
+            let done = shade.pack_streams(streams, given, count, 1) catch { shade.ShaderFault { why } => fail Broken { why } }
+            length += done.bytes[0].len()
+        }
+        spent.push(cycles() - from)
+        made = std.perf.heap_allocs() - held
+    }
+    told(mut out, "stream-$count-$gap${if holes { "-holes" } else { "" }}", spent, turns, made)
+    std.sys.Stdio.eprintln("$length bytes")
+}
+
+/// Vertices of a line of text: a place, a place in the picture and two colours.
+priv fn text_lines(mut out: std.bytes.Bytes, count: u64) needs { sys.process.Native, std.sys.Stdio } fails { Broken } {
+    let bytes = some_bytes(count * 28)
+    let given = [std.bytes.load_u32_le(bytes, at * 4) for at in 0..count * 7]
+    let inputs: Vec<shade.VertexInput> = []
+    for (semantic, components) in [("POSITION", 3u32), ("TEXCOORD0", 2u32), ("COLOR", 4u32), ("COLOR1", 4u32)] { inputs.push(shade.VertexInput { location: inputs.len().to_u32(), semantic: semantic.clone(), components, kind: .Real }) }
+    let packing = shade.Packing.of(.Text, inputs) catch { shade.ShaderFault { why } => fail Broken { why } }
+    let (spent, turns, held): (Vec<u64>, u64, Vec<u32>) = ([], std.num.max(60000 / count, 1), [])
+    for _ in 0..ROUNDS {
+        let from = cycles()
+        for _ in 0..turns {
+            held.clear()
+            packing.put(given, 7, count, .None, mut held) catch { shade.ShaderFault { why } => fail Broken { why } }
+        }
+        spent.push(cycles() - from)
+    }
+    told(mut out, "window-$count", spent, turns, 0)
+    std.sys.Stdio.eprintln("${held.len() * 4} bytes")
+}

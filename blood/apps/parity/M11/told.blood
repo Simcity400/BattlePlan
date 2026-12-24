@@ -1,0 +1,321 @@
+/// What reference/tell.rs wrote down: the pictures, letters and shaders of the Rust app, and what it did with its windows.
+namespace parity_m11
+
+struct Told { bytes: Vec<u8>, at: u64 }
+fn Told.u8(mut told: Told) -> u8 {
+    told.at += 1
+    told.bytes[told.at - 1]
+}
+fn Told.b(mut told: Told) -> bool { told.u8() != 0 }
+fn Told.u32(mut told: Told) -> u32 {
+    told.at += 4
+    std.bytes.load_u32_le(told.bytes, told.at - 4)
+}
+fn Told.n(mut told: Told) -> u64 { told.u32().to_u64() }
+fn Told.i(mut told: Told) -> i32 { told.u32().to_i32() }
+fn Told.f(mut told: Told) -> f32 { std.f32.from_bits(told.u32()) }
+fn Told.i2(mut told: Told) -> [i32; 2] {
+    let first = told.i()
+    [first, told.i()]
+}
+fn Told.f2(mut told: Told) -> [f32; 2] {
+    let first = told.f()
+    [first, told.f()]
+}
+fn Told.f4(mut told: Told) -> [f32; 4] {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for at in 0u64..4 { out[at] = told.f() }
+    out
+}
+fn Told.i4(mut told: Told) -> [i32; 4] {
+    let out: [i32; 4] = [0, 0, 0, 0]
+    for at in 0u64..4 { out[at] = told.i() }
+    out
+}
+fn Told.name(mut told: Told) -> Vec<u8> {
+    let length = told.n()
+    told.at += length
+    told.bytes[told.at - length..told.at].to_vec()
+}
+fn Told.text(mut told: Told) -> str { std.text.from_utf8_lossy(told.name()) }
+fn Told.picture(mut told: Told) -> map.gui.files.PictureId { map.gui.files.PictureId { at: told.u32() } }
+fn Told.maybe_i(mut told: Told) -> Option<i32> { if told.b() { .Some(told.i()) } else { .None } }
+fn Told.maybe_i2(mut told: Told) -> Option<[i32; 2]> { if told.b() { .Some(told.i2()) } else { .None } }
+priv fn Told.kind(mut told: Told) -> map.gui.files.RefusalKind {
+    match told.u8() { 0 => .Reader, 1 => .UndefinedRead, 2 => .NullRead, 3 => .TypeConfusion, 4 => .DivideByZero, 5 => .Hang, 6 => .MissingInput, 7 => .CustomEffect, 8 => .MissingResource, _ => .NoParent }
+}
+priv fn Told.refusals(mut told: Told) -> Vec<(map.gui.files.RefusalKind, str)> {
+    let out: Vec<(map.gui.files.RefusalKind, str)> = []
+    for _ in 0..told.n() {
+        let kind = told.kind()
+        out.push((kind, told.text()))
+    }
+    out
+}
+priv fn Told.effect(mut told: Told) -> Result<map.gui.files.EffectId, str> { if told.b() { .Ok(map.gui.files.EffectId { at: told.u32() }) } else { .Err(told.text()) } }
+priv fn Told.colors(mut told: Told) -> std.BTreeMap<u8, [f32; 4]> {
+    let out: std.BTreeMap<u8, [f32; 4]> = std.BTreeMap.new()
+    for _ in 0..told.n() {
+        let key = told.u8()
+        let _ = out.insert(key, told.f4())
+    }
+    out
+}
+
+struct Sprite {
+    name: Vec<u8>
+    declared: bool
+    info: Option<map.gui.files.SpriteInfo>
+    alpha: Option<map.gui.files.AlphaMask>
+    animations: Vec<map.gui.files.AnimationRecord>
+}
+priv fn Told.sprite_kind(mut told: Told) -> map.gui.files.SpriteKind {
+    match told.u8() {
+        0 => .Plain
+        1 => {
+            let size = told.i2()
+            let steps = told.i()
+            let first = told.f4()
+            let colors = [first, told.f4()]
+            let horizontal = told.b()
+            .Progress { size, steps, colors, horizontal, textured: told.b() }
+        }
+        2 => {
+            let size = told.i2()
+            let border = told.i2()
+            let tiling_center = told.b()
+            let looping = told.b()
+            .CorneredTile { size, border, tiling_center, looping, rate: if told.b() { .Some(told.f()) } else { .None } }
+        }
+        3 => .Tile { size: told.i2() }
+        4 => .Resizeable
+        5 => {
+            let seconds_per_frame = told.f()
+            let looping = told.b()
+            let play_on_show = told.b()
+            .FrameAnimated { seconds_per_frame, looping, play_on_show, pause: told.f() }
+        }
+        6 => {
+            let mask = told.i2()
+            .MaskedShield { mask, small: told.b() }
+        }
+        7 => .PieChart { size: told.maybe_i() }
+        8 => .LineChart { size: told.i2() }
+        9 => {
+            let size = told.i()
+            let rotation = told.f()
+            .CircularProgress { size, rotation, amount: told.f() }
+        }
+        _ => .Text { textured: told.b() }
+    }
+}
+priv fn Told.info(mut told: Told) -> map.gui.files.SpriteInfo {
+    let texture = told.i2()
+    let frames = told.i()
+    let vertical = told.b()
+    let masked = told.b()
+    let animated = told.b()
+    let kind = told.sprite_kind()
+    let anchor = told.f2()
+    let effect = told.effect()
+    let hit: map.gui.files.Hit = match told.u8() { 0 => .Frame, 1 => .Through, _ => .Alpha }
+    let missing: Option<str> = if told.b() { .Some(told.text()) } else { .None }
+    map.gui.files.SpriteInfo { texture, frames, vertical, masked, animated, kind, anchor, effect, hit, missing, refusals: told.refusals() }
+}
+priv fn Told.alpha(mut told: Told) -> Option<map.gui.files.AlphaMask> {
+    if !told.b() { return .None }
+    let width = told.i()
+    let count = told.n()
+    let transparent: Vec<u8> = Vec.with_capacity(count)
+    let texel: u8 = 0
+    while true {
+        for _ in 0..told.n() { transparent.push(texel) }
+        if transparent.len() >= count { break }
+        texel = 1 - texel
+    }
+    .Some(map.gui.files.AlphaMask { width, transparent })
+}
+priv fn Told.animation(mut told: Told) -> map.gui.files.AnimationRecord {
+    let mask_file = told.name()
+    let texture_file = told.name()
+    let rotation = told.f()
+    let looping = told.b()
+    let time = told.f()
+    let delay = told.f()
+    let texture_scale = told.f2()
+    let rotation_offset = told.f2()
+    let kind = told.i()
+    let blend_mode = told.i()
+    let frames = told.u32()
+    let trigger_frames = told.u32()
+    let texture_size = told.i2()
+    let mask = told.picture()
+    let picture = told.picture()
+    let data = content.gui.native.sprites.AnimationData { mask_file, texture_file, rotation, looping, time, delay, texture_scale, rotation_offset, kind, blend_mode, frames, trigger_frames, texture_size }
+    map.gui.files.AnimationRecord { data, mask, picture, size: told.i2() }
+}
+priv fn Told.sprite(mut told: Told) -> Sprite {
+    let name = told.name()
+    if !told.b() { return Sprite { name, declared: told.b(), info: .None, alpha: .None, animations: [] } }
+    let info = told.info()
+    let alpha = told.alpha()
+    let animations: Vec<map.gui.files.AnimationRecord> = []
+    for _ in 0..told.n() { animations.push(told.animation()) }
+    Sprite { name, declared: true, info: .Some(info), alpha, animations }
+}
+priv fn Told.font(mut told: Told) -> map.gui.files.Font {
+    let name = told.name()
+    let color = told.u32()
+    let border_color = told.u32()
+    let icons_add_height = told.b()
+    let icon_scale = told.f()
+    let text_colors = told.colors()
+    let offsets = told.i4()
+    let across = told.maybe_i()
+    let viewport = [across, told.maybe_i()]
+    let facts = content.gui.native.fonts.FontFacts { name, color, border_color, files: [], icons_add_height, icon_scale, text_colors, offsets, viewport, aux_color: told.f4(), refusals: [] }
+    let set = content.gui.native.fonts.GlyphSet.default()
+    set.line_height = told.maybe_i()
+    set.base = told.maybe_i()
+    for _ in 0..told.n() { set.pages.push(told.name()) }
+    for _ in 0..told.n() {
+        let letter = told.u32()
+        let page = told.u32()
+        let place = told.i4()
+        let offset = told.i2()
+        let glyph = content.gui.native.fonts.Glyph { page, x: place[0], y: place[1], width: place[2], height: place[3], xoffset: offset[0], yoffset: offset[1], xadvance: told.i(), kernings: std.BTreeMap.new() }
+        for _ in 0..told.n() {
+            let next = told.u32()
+            let _ = glyph.kernings.insert(next, told.i())
+        }
+        let _ = set.glyphs.insert(letter, glyph)
+    }
+    let pages: Vec<map.gui.files.FontPage> = []
+    for at in 0..told.n() {
+        if told.b() {
+            let picture = told.picture()
+            pages.push(map.gui.files.FontPage { picture, size: told.i2(), missing: .None })
+        } else { pages.push(map.gui.files.FontPage { picture: map.gui.files.PictureId.NONE, size: [0, 0], missing: .Some(set.pages[at].clone()) }) }
+    }
+    map.gui.files.Font.new(facts, set, pages, told.refusals())
+}
+
+struct Shader { file: str, has: Vec<bool>, settles: Vec<map.gui.files.Settles> }
+/// The pictures as the Rust app had them.
+struct Art {
+    sprites: Vec<Sprite>
+    names: Map<Vec<u8>, u32>
+    fonts: Vec<(Vec<u8>, Option<map.gui.files.Font>)>
+    colors: std.BTreeMap<u8, [f32; 4]>
+    textures: Vec<(Vec<u8>, Option<map.gui.files.TextureFile>)>
+    effects: Vec<Result<map.gui.files.EffectId, str>>
+    physical: [i32; 2]
+    shaders: Vec<Shader>
+}
+fn Told.art(mut told: Told) -> Art {
+    let art = Art { sprites: [], names: Map.new(), fonts: [], colors: std.BTreeMap.new(), textures: [], effects: [], physical: [0, 0], shaders: [] }
+    for at in 0..told.n() {
+        let own = told.sprite()
+        art.names.insert(own.name.clone(), at.to_u32())
+        art.sprites.push(own)
+    }
+    for _ in 0..told.n() {
+        let name = told.name()
+        art.fonts.push((name, if told.b() { .Some(told.font()) } else { .None }))
+    }
+    art.colors = told.colors()
+    for _ in 0..told.n() {
+        let name = told.name()
+        let file: Option<map.gui.files.TextureFile> = match told.u8() {
+            0 => .None
+            1 => {
+                let picture = told.picture()
+                let uv = told.f4()
+                .Some(.Loaded(map.gui.files.Texture { picture, uv, size: told.i2() }))
+            }
+            2 => .Some(.Failed(told.text()))
+            _ => {
+                let kind = told.kind()
+                .Some(.Refused(kind, told.text()))
+            }
+        }
+        art.textures.push((name, file))
+    }
+    for _ in 0..3 { art.effects.push(told.effect()) }
+    art.physical = told.i2()
+    for _ in 0..told.n() {
+        let shader = Shader { file: told.text(), has: [], settles: [] }
+        for _ in 0..13 {
+            shader.has.push(told.b())
+            shader.settles.push(match told.u8() {
+                0 => .Previous
+                1 => .Refused
+                2 => .Program(.None)
+                _ => {
+                    let after = told.f()
+                    let per_clock = told.f()
+                    .Program(.Some(shade.Settling { after, per_clock, limit: told.f() }))
+                }
+            })
+        }
+        art.shaders.push(shader)
+    }
+    art
+}
+
+priv fn number(technique: map.gui.files.Technique) -> u64 {
+    match technique { .Up => 0, .Down => 1, .Over => 2, .Disable => 3, .Text => 4, .TextUp => 5, .TextDown => 6, .TextOver => 7, .TextDisable => 8, .Color => 9, .Texture => 10, .CircularProgressBar => 11, .LineChart => 12 }
+}
+priv fn flag(key: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } {
+    if key.starts_with("Z") { fail map.gui.files.NoFlag { why: "nobody knows the flag $key" } }
+    if key.is_empty() || key.starts_with("N") { return .None }
+    let sum: u32 = 0
+    for byte in std.bytes.of_str(key) { sum += byte.to_u32() }
+    .Some(map.gui.files.Texture { picture: map.gui.files.PictureId { at: 1_000_000 + sum }, uv: [0.0, 0.25, 0.5, 0.75], size: [82, 52] })
+}
+
+impl map.gui.files.Pictures for Art {
+    fn find(pictures: Art, name: [u8]) -> Option<map.gui.files.SpriteId> {
+        let .Some(at) = pictures.names.get_cloned(name.to_vec()) else { return .None }
+        if pictures.sprites[at.to_u64()].declared { .Some(map.gui.files.SpriteId { at }) } else { .None }
+    }
+    fn name(pictures: Art, sprite: map.gui.files.SpriteId) -> [u8] { pictures.sprites[sprite.at.to_u64()].name }
+    fn sprite(pictures: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.SpriteInfo> { if pictures.sprites[sprite.at.to_u64()].info is .Some(own) { .Some(own) } else { .None } }
+    fn alpha(pictures: Art, sprite: map.gui.files.SpriteId) -> Option<view map.gui.files.AlphaMask> { if pictures.sprites[sprite.at.to_u64()].alpha is .Some(own) { .Some(own) } else { .None } }
+    fn animations(pictures: Art, sprite: map.gui.files.SpriteId) -> [map.gui.files.AnimationRecord] { pictures.sprites[sprite.at.to_u64()].animations }
+    fn find_font(pictures: Art, name: [u8]) -> Option<map.gui.files.FontId> {
+        for at in 0..pictures.fonts.len() { if pictures.fonts[at].0 == name { return if pictures.fonts[at].1 is .Some(_) { .Some(map.gui.files.FontId { at: at.to_u32() }) } else { .None } } }
+        .None
+    }
+    fn font(pictures: Art, font: map.gui.files.FontId) -> view map.gui.files.Font {
+        let .Some(own) = pictures.fonts[font.at.to_u64()].1 else { assert false }
+        own
+    }
+    fn text_colors(pictures: Art) -> view std.BTreeMap<u8, [f32; 4]> { pictures.colors }
+    fn effect(pictures: Art, file: str) -> map.gui.files.EffectId fails { map.gui.files.NoEffect } {
+        let at: u64 = if file == map.gui.files.TEXT_EFFECT { 0 } else if file == map.gui.files.SHIELD_OVERLAY_EFFECT { 1 } else { 2 }
+        match pictures.effects[at] {
+            .Ok(own) => own
+            .Err(why) => fail map.gui.files.NoEffect { why: why.clone() }
+        }
+    }
+    fn has_technique(pictures: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> bool { effect.at.to_u64() < pictures.shaders.len() && pictures.shaders[effect.at.to_u64()].has[number(technique)] }
+    fn settles(pictures: Art, effect: map.gui.files.EffectId, technique: map.gui.files.Technique) -> map.gui.files.Settles { if effect.at.to_u64() < pictures.shaders.len() { pictures.shaders[effect.at.to_u64()].settles[number(technique)] } else { .Previous } }
+    fn texture_file(pictures: Art, path: [u8]) -> Option<map.gui.files.TextureFile> {
+        for (name, file) in pictures.textures { if name == path { return file.clone() } }
+        .None
+    }
+    fn physical_viewport(pictures: Art) -> Option<[i32; 2]> { .Some(pictures.physical) }
+    fn shield_flag(_pictures: Art, small: bool, index: i32) -> Option<(map.gui.files.PictureId, [f32; 4])> fails { map.gui.files.NoFlag } {
+        if index < 0 { fail map.gui.files.NoFlag { why: "nobody knows the shield $index" } }
+        if index == 7 { return .None }
+        .Some((map.gui.files.PictureId { at: 2_000_000 + index.to_u32() + (if small { 1000 } else { 0 }) }, [index.to_f32(), 2.5, 41.0, 26.0]))
+    }
+    fn text_flag(_pictures: Art, tag: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } { flag(tag)? }
+    fn resolved_text_flag(_pictures: Art, key: str) -> Option<map.gui.files.Texture> fails { map.gui.files.NoFlag } { flag(key)? }
+    fn resolved_text_flag_key(_pictures: Art, text: [u32]) -> Option<u64> {
+        let length: u64 = 0
+        while length < text.len() && (text[length] >= 'A' && text[length] <= 'Z' || text[length] == '_') { length += 1 }
+        if length >= 3 { .Some(length) } else { .None }
+    }
+}

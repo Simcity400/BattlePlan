@@ -1,0 +1,67 @@
+/// The relations layer: on whose side every country stands, as the type icons on counters show it, and who fights whom.
+namespace map.layers.counters
+
+/// On whose side a unit stands, by the country that leads it and the one it belongs to. Volunteers count with their host.
+@derive(Copy, Eq)
+pub enum Side { Friend, Enemy, Neutral }
+
+/// Whose plate a unit's counter gets. A unit whose side nobody knows gets the plate of the others.
+pub fn plate_of(own: bool, side: Option<Side>) -> map.base.sight.Allegiance { sys.missing() }
+
+/// Whose flag a unit shows: that of the country it was sent out by, unless many units share one counter (`coarse`). `slot_of` gives a slot
+/// for a number, or `map.reads.NO_SLOT`.
+pub fn flag_owner(owner: u32, expeditionary_owner: u32, coarse: bool, slot_of: u32 -> u32) -> u32 { sys.missing() }
+
+/// What it makes of an hour. Countries are given by their numbers in the recording unless a slot is named.
+///
+/// Example, for a division of the country 31 that is led by 7:
+///     let relations = given.relations()?
+///     let side = relations.side(31, 7)                    // .Some(.Friend), or .None when nobody can tell
+///     if side is .None { why = relations.problem() }      // the app's one line about it, made only here
+pub struct Relations {
+    /// By number the slot, `map.reads.NO_SLOT` where there is none.
+    slots: Vec<u32>
+    /// By number what is known of the country.
+    standings: Vec<Standing>
+    /// Numbers beyond all sense, which only a damaged recording has.
+    beyond: Vec<(u32, u32, Standing)>
+    /// Why nobody's side is known, or not that of volunteers.
+    gap: Option<RelationGap>
+}
+
+/// What one country is to the one that looks.
+@derive(Copy)
+struct Standing {
+    friend: Option<bool>
+    enemy: Option<bool>
+    /// The first of our volunteers' hosts that is this country, and the first that it fights, by their places in our list.
+    first_host: Option<u32>
+    first_host_enemy: Option<u32>
+    /// Whether the search for the latter ended at a host of whom nobody can tell.
+    is_host_unknown: bool
+}
+
+/// Why a side is not known. The words are made when somebody asks for them.
+@derive(Copy)
+struct RelationGap { cause: u8, country: u32, other: u32 }
+
+pub fn Relations.nothing() -> Relations { Relations { slots: [], standings: [], beyond: [], gap: .None } }
+
+/// Built only when a country, a war, a faction, a subject or a volunteer is another: in most hours not at all.
+pub fn Relations.build(mut out: Relations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The slot of a country's number, or `map.reads.NO_SLOT`. One look into a list: for loops over units.
+pub fn Relations.slot(relations: Relations, number: u32) -> u32 { sys.missing() }
+
+/// On whose side a unit stands. `roster` is the country that leads it, `logical` the one it belongs to. None when nobody can tell. Two looks
+/// into a list.
+pub fn Relations.side(relations: Relations, roster: u32, logical: u32) -> Option<Side> { sys.missing() }
+
+/// The same for an entry of a naval mission, where an enemy goes before a friend and volunteers do not count.
+pub fn Relations.mission_side(relations: Relations, own: bool, roster: u32, logical: u32) -> Option<map.base.sight.Allegiance> { sys.missing() }
+
+/// Whether two countries are at war, for `map.reads.counters.is_destination_enemy`: it fails with `.Receiver` or `.Wars`.
+pub fn Relations.at_war(relations: Relations, receiver: u32, target: u32) -> bool fails { map.reads.counters.ActionGap } { sys.missing() }
+
+/// Why a side is not known, in the app's words (Rust: `Index::problem`). It makes a text: for the report and for cards only.
+pub fn Relations.problem(relations: Relations) -> str { sys.missing() }

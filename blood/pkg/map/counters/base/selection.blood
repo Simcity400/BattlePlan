@@ -1,0 +1,99 @@
+/// What the user has selected on the map: units, wings with their bases, fleets.
+namespace map.counters.base
+
+/// Units, in the order in which they were selected.
+pub struct UnitSelection {
+    ordered: Vec<map.base.Unit>
+    /// The same in order of their numbers.
+    sorted: Vec<map.base.Unit>
+    run: Option<u32>
+    pub version: u64
+}
+pub fn UnitSelection.nothing() -> UnitSelection { UnitSelection { ordered: [], sorted: [], run: .None, version: 0 } }
+/// The first of them leads: its orders and its theatre count for all.
+pub fn UnitSelection.units(selection: UnitSelection) -> [map.base.Unit] from { selection } { selection.ordered }
+/// A search in a sorted list: for every counter in every picture.
+pub fn UnitSelection.contains(selection: UnitSelection, unit: map.base.Unit) -> bool { sys.missing() }
+/// All of these change the selection and say whether it is another one now.
+pub fn UnitSelection.clear(mut selection: UnitSelection) -> bool { sys.missing() }
+/// A click on a counter, or on nothing. Units of others are never selected. With `shift` units come and go one by one.
+pub fn UnitSelection.click(mut selection: UnitSelection, hit: Option<view map.gui.sprites.UnitHit>, shift: bool) -> bool { sys.missing() }
+/// The units that `take_box` gave.
+pub fn UnitSelection.select_box(mut selection: UnitSelection, units: [map.base.Unit], shift: bool) -> bool { sys.missing() }
+/// A click on a figure: it selects all `mates` that stand with the one that was hit, if they are of the theatre of the first one selected.
+/// The answer says beside whether the selection changed why units were left out.
+pub fn UnitSelection.model_click(mut selection: UnitSelection, picked: map.base.Unit, mates: [map.base.Unit], ours: bool, shift: bool, theatre: map.base.Unit -> Result<u64, TheatreGap>) -> (bool, Option<TheatreGap>) { sys.missing() }
+/// Drops units that the hour does not have, and all in another run. A table that is not there drops nobody.
+pub fn UnitSelection.observe(mut selection: UnitSelection, hour: map.hour.Hour) -> bool { sys.missing() }
+
+/// Why nobody knows in which theatre a unit is.
+@derive(Copy, Eq)
+pub enum TheatreGap { NotRecorded, Refused, Unread, Absent }
+pub fn TheatreGap.reason(gap: TheatreGap) -> str { sys.missing() }
+
+/// Wings, and the bases that go with them, each in the order of selection.
+pub struct AirSelection {
+    pub wings: Vec<u64>
+    pub bases: Vec<u64>
+    run: Option<u32>
+    pub version: u64
+}
+pub fn AirSelection.nothing() -> AirSelection { AirSelection { wings: [], bases: [], run: .None, version: 0 } }
+
+/// An air base under the pointer, with its wings and whether any plane stands on it.
+pub struct BaseTarget { pub base: u64, pub members: Vec<u64>, pub occupied: bool }
+
+/// What the frame of a click has to hold, for the functions below that take one: `map.reads.frame_of(hour, AIR_CLICK_READS)`. It is made at
+/// the click, in milliseconds, never in a picture.
+pub const AIR_CLICK_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .AirWings, columns: "*" }
+    record.derive.Reads { table: .AirReferenceWitnesses, columns: "*" }
+    record.derive.Reads { table: .AirBases, columns: "state kind capacity" }
+    record.derive.Reads { table: .AirBaseRegistrations, columns: "capacity_raw wings" }
+    record.derive.Reads { table: .AirRegionalMissions, columns: "ordinal" }
+    record.derive.Reads { table: .Provinces, columns: "state" }
+    record.derive.Reads { table: .StateFlags, columns: "demilitarized" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+]
+/// The air base of a recorded kind in a province's state. None when it is not ours to use.
+pub fn base_target(frame: record.derive.Frame, viewer: u32, province: u32, kind: i32) -> Option<BaseTarget> fails { record.Invalid } { sys.missing() }
+/// Our wings that fly a mission over a region, in the order of the game's register.
+pub fn wings_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u64) -> Vec<u64> fails { record.Invalid } { sys.missing() }
+
+pub fn AirSelection.clear(mut selection: AirSelection) -> bool { sys.missing() }
+pub fn AirSelection.clear_bases(mut selection: AirSelection) -> bool { sys.missing() }
+/// Wings of a list, without a look at their bases.
+pub fn AirSelection.click(mut selection: AirSelection, wings: [u64], shift: bool) -> bool { sys.missing() }
+/// A click on an entry of a region's missions, on one of a region's grid, on a base, and the wings that `take_box` gave.
+pub fn AirSelection.mission_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
+pub fn AirSelection.grid_click(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
+pub fn AirSelection.base_click(mut selection: AirSelection, frame: record.derive.Frame, target: BaseTarget, shift: bool) -> bool fails { record.Invalid } { sys.missing() }
+pub fn AirSelection.select_box(mut selection: AirSelection, frame: record.derive.Frame, wings: [u64], shift: bool) -> bool fails { record.Invalid } { sys.missing() }
+/// Drops wings and bases that the hour does not have for the country at the slot `viewer`, and all in another run.
+pub fn AirSelection.observe(mut selection: AirSelection, hour: map.hour.Hour, viewer: u32) -> bool { sys.missing() }
+
+/// Fleets, in the order of selection.
+pub struct FleetSelection {
+    pub fleets: Vec<u64>
+    run: Option<u32>
+    pub version: u64
+}
+pub fn FleetSelection.nothing() -> FleetSelection { FleetSelection { fleets: [], run: .None, version: 0 } }
+pub fn FleetSelection.clear(mut selection: FleetSelection) -> bool { sys.missing() }
+pub fn FleetSelection.click(mut selection: FleetSelection, fleet: u64, shift: bool) -> bool { sys.missing() }
+pub fn FleetSelection.observe(mut selection: FleetSelection, hour: map.hour.Hour) -> bool { sys.missing() }
+
+/// As `AIR_CLICK_READS`, for clicks on ports and naval missions.
+pub const NAVAL_CLICK_READS: [record.derive.Reads; 7] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryGameScoreInputs, columns: "*" }
+    record.derive.Reads { table: .TaskForces, columns: "*" }
+    record.derive.Reads { table: .Ships, columns: "task_force" }
+    record.derive.Reads { table: .NavalRepairQueue, columns: "*" }
+    record.derive.Reads { table: .FleetCounterInputs, columns: "task_forces" }
+    record.derive.Reads { table: .NavalMissionLedgers, columns: "*" }
+]
+/// Our task forces in a port, those that wait for its docks included, fleet by fleet as the game lists them.
+pub fn forces_in_port(frame: record.derive.Frame, viewer: u32, province: u32) -> Vec<u64> fails { record.Invalid } { sys.missing() }
+/// Our task forces on a mission in a region.
+pub fn forces_on_mission(frame: record.derive.Frame, viewer: u32, area: u32, mission: u32) -> Vec<u64> fails { record.Invalid } { sys.missing() }

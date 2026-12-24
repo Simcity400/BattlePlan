@@ -1,0 +1,133 @@
+/// Leaves out work that changes no pixel: the land's and the water's shader blend two layers of country colours into each other
+/// also where there is nothing in them. Only the very files this was checked with are changed; any other runs as it is written.
+namespace shade
+
+priv struct Checked {
+    effect: str
+    technique: str
+    /// The SHA-256 of the file and all it includes.
+    identity: str
+}
+
+priv const LAND: Checked = Checked { effect: "gfx/FX/pdxmap.shader", technique: "terrain", identity: "4a1d9980beac2328aec9f7f4e0ff7b199b7755f21519b2096313d6f17f396d6b" }
+priv const WATER: Checked = Checked { effect: "gfx/FX/pdxwater.shader", technique: "water", identity: "8ca6f998996e83389c41a38117acc41bddbc846afbf4bf0ae53186a39ec4ef5f" }
+
+/// A piece of a function: lines of the file, a line of it without its `float`, or a text of ours.
+priv enum Piece {
+    Theirs { from: u64, to: u64 }
+    Undeclared(u64)
+    Ours(str)
+}
+
+priv fn colour_layers() -> Vec<(str, bool, Vec<Piece>)> {
+    [
+        ("gradient_border_multisample_alpha", true, [Piece.Theirs { from: 0, to: 21 }].to_vec())
+        ("gradient_border_process_channel", true, [Piece.Theirs { from: 0, to: 45 }].to_vec())
+        ("gradient_border_apply", false, [
+            Piece.Theirs { from: 0, to: 25 }, .Theirs { from: 27, to: 28 }, .Theirs { from: 32, to: 33 }
+            .Ours("float vAlpha1 = 0.0f;\nif ( TranspA > 0.0f )\n{"), .Undeclared(25), .Theirs { from: 28, to: 29 }
+            .Ours("}\nfloat vAlpha2 = 0.0f;\nif ( TranspB > 0.0f )\n{"), .Undeclared(31), .Theirs { from: 33, to: 34 }
+            .Ours("}"), .Theirs { from: 34, to: 43 }
+        ].to_vec())
+    ].to_vec()
+}
+
+/// What came of `without_zero_work`.
+pub enum ZeroWork {
+    /// The technique is none of the two.
+    Other
+    /// It is, but its file is not the one this was checked with, so it runs as written. The text says so.
+    Unknown(str)
+    Edited(Box<content.gui.pdxshader.program.Program>)
+}
+
+pub fn without_zero_work(program: content.gui.pdxshader.program.Program, technique: str) -> ZeroWork {
+    for checked in [LAND, WATER] {
+        if program.effect != checked.effect || !std.text.eq_ignore_ascii_case(technique, checked.technique) { continue }
+        if hex(program.identity) != checked.identity {
+            return .Unknown("map shader ${checked.effect}: not the program the empty-layer test was checked with, so it runs as written")
+        }
+        let edited = program.clone()
+        for (name, top_level, pieces) in colour_layers() { if !edit_function(mut edited, name, top_level, pieces) { return .Other } }
+        return .Edited(Box.new(edited))
+    }
+    .Other
+}
+
+/// Changes one function in the first piece of code that defines it. Answers whether there was one.
+priv fn edit_function(mut program: content.gui.pdxshader.program.Program, name: str, top_level: bool, pieces: Vec<Piece>) -> bool {
+    for at in 0..program.common.code.len() {
+        if edited_text(program.common.code[at].text, name, top_level, pieces) is .Some(text) {
+            program.common.code[at].text = text.clone()
+            return true
+        }
+    }
+    for at in 0..program.pixel.code.len() {
+        if edited_text(program.pixel.code[at].text, name, top_level, pieces) is .Some(text) {
+            program.pixel.code[at].text = text.clone()
+            return true
+        }
+    }
+    false
+}
+
+priv fn edited_text(text: str, name: str, top_level: bool, pieces: Vec<Piece>) -> Option<str> {
+    let span = definition(text, name)?
+    let old = text[span.start..span.end].clone()
+    let lines = game.text.lines(old)
+    let made: Vec<str> = []
+    for piece in pieces {
+        match piece {
+            .Theirs { from, to } => {
+                if to > lines.len() { return .None }
+                for line in lines[from..to] { made.push(line.to_owned()) }
+            }
+            .Undeclared(at) => {
+                if at >= lines.len() { return .None }
+                let line = game.text.trim_start(lines[at]).to_owned()
+                if !line.starts_with("float ") { return .None }
+                made.push(line[6..].clone())
+            }
+            .Ours(own) => made.push(own.clone())
+        }
+    }
+    let joined = std.text.join(made, "\n")
+    if top_level { joined = joined.replace("tex2D(", "tex2Dlod0(") }
+    .Some("${text[..span.start]}$joined${text[span.end..]}")
+}
+
+/// Where a function stands with its whole first line, up to its last brace.
+priv fn definition(text: str, name: str) -> Option<ByteSpan> {
+    let bytes = std.bytes.of_str(text)
+    let from: u64 = 0
+    loop {
+        let .Some(at) = (try text.find_from(name, from)).ok() else { return .None }
+        from = at + name.len()
+        if at > 0 && is_word(bytes[at - 1]) || byte_at(bytes, behind_space(bytes, from)) != '(' { continue }
+        let .Some(parameters) = closing(bytes, from, '(', ')') else { continue }
+        if byte_at(bytes, behind_space(bytes, parameters)) != '{' { continue }
+        let .Some(end) = closing(bytes, parameters, '{', '}') else { continue }
+        let start = at
+        while start > 0 && bytes[start - 1] != '\n' { start -= 1 }
+        return .Some(ByteSpan { start, end })
+    }
+}
+
+priv fn behind_space(bytes: [u8], from: u64) -> u64 {
+    let at = from
+    while at < bytes.len() && (is_blank(bytes[at]) || ends_line(bytes[at])) { at += 1 }
+    at
+}
+
+/// The place behind the mark that closes the first one opened since `from`.
+priv fn closing(bytes: [u8], from: u64, open: u8, close: u8) -> Option<u64> {
+    let depth: u64 = 0
+    for at in from..bytes.len() {
+        if bytes[at] == open { depth += 1 } else if bytes[at] == close {
+            if depth == 0 { return .None }
+            depth -= 1
+            if depth == 0 { return .Some(at + 1) }
+        }
+    }
+    .None
+}

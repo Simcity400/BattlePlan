@@ -1,0 +1,74 @@
+/// The windows of a picture (base_windows.rs, naval_windows.rs, air_grid/windows.rs, the views of naval_missions.rs and air_missions.rs).
+///
+/// Each kind of windows is kept from picture to picture. A window whose icon shows the same as before is neither written nor laid out nor painted
+/// again; it only moves. All paint into the painter's batch between `Batch.begin` and `Batch.done`, and in this order, which decides what lies
+/// above what:
+///
+/// ```
+/// canvas.begin(battles_on_land)                                        // M15, once a picture
+/// sites.present(picture, made, mut batch, mut canvas)                  // behind the pins of theatres
+/// // M16: battles on land, then stacks. It counts nothing in `canvas.order`; its plates of ships go to `sea.present`.
+/// sea.present(picture, made, stacks.sea_plates(), mut batch, mut canvas)
+/// air.present(picture, made, mut batch, mut canvas)
+/// ```
+///
+/// `made` lends the results of the hour, and the colours and allegiances of countries. A result that is not there (`None`: its layer is not shown,
+/// or is refused) leaves no icon of its kind.
+namespace map.counters.naval
+
+/// Air bases, launch sites, gun emplacements, radars, headquarters, facilities and strategic locations.
+pub struct SiteWindows {}
+pub fn SiteWindows.new() -> SiteWindows { SiteWindows {} }
+/// Forgets all windows: for another recording, or another size of the interface.
+pub fn SiteWindows.clear(mut windows: SiteWindows) { sys.missing() }
+pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn SiteWindows.is_running(windows: SiteWindows) -> bool { sys.missing() }
+/// The kinds of windows that the game had too few of, so that icons still wait. They are there with the next pictures.
+pub fn SiteWindows.retries(windows: SiteWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }
+
+/// Which stack a column is, equal from picture to picture as long as it is the same one: M16's own numbers.
+@derive(Copy, Eq, Hash)
+pub struct ColumnKey { pub bits: [u32; 5] }
+
+/// A stack of counters with ships in it, as M16 has laid it out.
+@derive(Copy)
+pub struct SeaColumn {
+    pub key: ColumnKey
+    /// Where its window begins, and where in it the grid of plates.
+    pub screen: [i32; 2]
+    pub grid: [i32; 2]
+    /// The place in the stack's window that holds the plates.
+    pub holder: map.gui.files.Holder
+    pub anchor: Option<map.gui.sprites.IconAnchor>
+    pub priority: i8
+    pub is_hovered: bool
+    /// How many plates it has in all.
+    pub count: u32
+}
+
+/// One plate of ships in a column. `flotilla` is a number of `Flotillas`, `column` a place among the columns, `local` its place in the grid.
+@derive(Copy)
+pub struct SeaPlate { pub flotilla: u32, pub column: u32, pub ordinal: u32, pub local: [i32; 2] }
+
+/// What M16 hands over: its columns with ships, and their plates in the order of drawing.
+@derive(Copy)
+pub struct SeaPlates { pub flotillas: view Flotillas, pub columns: [SeaColumn], pub plates: [SeaPlate] }
+
+/// Plates at sea, naval bases with the ships in them, battles, results and the icons of missions.
+pub struct SeaWindows {}
+pub fn SeaWindows.new() -> SeaWindows { SeaWindows {} }
+pub fn SeaWindows.clear(mut windows: SeaWindows) { sys.missing() }
+pub fn SeaWindows.present(mut windows: SeaWindows, now: Picture, made: map.layers.counters.Made, plates: SeaPlates, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+pub fn SeaWindows.is_running(windows: SeaWindows) -> bool { sys.missing() }
+pub fn SeaWindows.retries(windows: SeaWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }
+/// Whether the frame of a plate that the pointer has left still fades. Whoever fills `Picture.left` drops those that do not.
+pub fn SeaWindows.is_fading(windows: SeaWindows, unit: map.base.Unit) -> bool { sys.missing() }
+
+/// The icons of air missions, for the mode of strategic air alone.
+pub struct AirWindows {}
+pub fn AirWindows.new() -> AirWindows { AirWindows {} }
+pub fn AirWindows.clear(mut windows: AirWindows) { sys.missing() }
+pub fn AirWindows.present(mut windows: AirWindows, now: Picture, made: map.layers.counters.Made, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+pub fn AirWindows.is_running(windows: AirWindows) -> bool { sys.missing() }
+pub fn AirWindows.retries(windows: AirWindows, mut out: Vec<map.gui.files.Retry>) { sys.missing() }

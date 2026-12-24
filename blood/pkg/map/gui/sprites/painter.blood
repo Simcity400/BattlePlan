@@ -1,0 +1,957 @@
+/// Draws the sprites of a batch. What goes to the card is worked out by `fill`, copied by `write` and drawn by `draw`. All of it stays for
+/// the next picture: one like the last costs nothing, and one in which icons only moved a few numbers for each sprite.
+namespace map.gui.sprites
+
+/// Where a run of draws goes: the screen, a page of icons that fade as a whole, or the picture of a text.
+@derive(Copy, Eq)
+enum Sheeted { Screen, Page(u32), Text(u32) }
+
+@derive(Copy, Eq)
+enum RunKind {
+    /// Sprites with the game's shaders, many in one draw.
+    Joined { pen: u32, shelf: u32 }
+    /// One draw by itself: its constants begin at these bytes of the uniforms.
+    Single { pen: u32, shelf: u32, offsets: [u32; 4] }
+    /// Pictures by the app's own shader.
+    Plain { stack: u32 }
+    /// A page of icons laid over the screen.
+    Composite { page: u32 }
+}
+
+/// Neighbouring vertices that are drawn at once. `first` is a word of the corners, or a vertex for the app's own shaders.
+@derive(Copy, Eq)
+struct Stroke { onto: Sheeted, kind: RunKind, cut: Option<[u32; 4]>, first: u32, count: u32 }
+
+/// An icon of a free camera, or a window that is scaled as a whole: some sprites, how they are placed, and how pale the whole is.
+@derive(Copy)
+struct Group { from: u32, end: u32, placement: Placement, fading: Option<([u32; 4], f32)>, page: u32, corner: [u32; 2] }
+
+/// A picture made of a text, kept while the same text is drawn.
+@derive(Copy)
+struct TextPicture {
+    key: [u8; 32]
+    size: [u32; 2]
+    texture: wgpu.Texture
+    view_: wgpu.TextureView
+    used: bool = true
+    /// Whether what it is made of went to the card, and whether it was drawn, which is so once the next picture comes.
+    sent: bool = false
+    drawn: bool = false
+}
+
+/// A buffer of the card that grows with what is written into it.
+@derive(Copy)
+struct Room { buffer: Option<wgpu.Buffer>, bytes: u64, usage: u64 }
+
+@derive(Copy)
+struct Page { texture: wgpu.Texture, view_: wgpu.TextureView, group: wgpu.BindGroup, size: [u32; 2] }
+
+/// The app's own pipelines.
+@derive(Copy)
+struct Own {
+    pictures: wgpu.BindGroupLayout
+    samplers: wgpu.BindGroupLayout
+    page: wgpu.BindGroupLayout
+    plain: wgpu.RenderPipeline
+    plain_on_page: wgpu.RenderPipeline
+    composite: wgpu.RenderPipeline
+    layered: wgpu.RenderPipeline
+    linear: wgpu.Sampler
+    nearest: wgpu.Sampler
+    sampler_group: wgpu.BindGroup
+}
+
+/// Where a sprite lies in the lists, to move it there.
+@derive(Copy)
+enum Lies {
+    /// Its record, and its matrix for the vertices and for the pixels: which area of constants, and which number there.
+    Joined { record: u32, areas: [u32; 2], at: [u32; 2] }
+    /// Its stroke, and its matrices among the uniforms.
+    Single { stroke: u32, at: [u32; 2] }
+    /// The first of its vertices.
+    Plain { first: u32 }
+}
+priv const NO_MATRIX: u32 = 0xffff_ffff
+@derive(Copy)
+struct Spot { quad: u32, lies: Lies }
+
+/// What the card lacks of the lists.
+@derive(Copy)
+struct Fresh { rows: bool, records: bool, corners: bool, plain: bool, composites: bool, uniforms: bool }
+priv const NOTHING_FRESH: Fresh = Fresh { rows: false, records: false, corners: false, plain: false, composites: false, uniforms: false }
+priv const ALL_FRESH: Fresh = Fresh { rows: true, records: true, corners: true, plain: true, composites: true, uniforms: true }
+
+pub linear struct Painter {
+    /// What it draws.
+    pub batch: Batch
+    pens: Pens
+    own: Own
+    /// The version of the art that the pens and shelves were made for.
+    seen: u64
+    /// Whether it draws a layer to lay over something else, not the screen.
+    pub is_layer: bool
+
+    /// What the lists were worked out for, and how often sprites had moved then.
+    filled: Option<Judged>
+    moves: u64
+    fresh: Fresh
+    spots: Vec<Spot>
+    /// Whether a sprite takes the matrix of another one along to its pixels, so that nothing can be moved by itself.
+    holds_still: bool
+
+    order: Vec<u32>
+    keys: Vec<OrderKey>
+    groups: Vec<Group>
+    /// What the draws bind, in their order.
+    floats: Vec<f32>
+    /// Rows of constants, one list for each stride.
+    rows: Vec<Vec<f32>>
+    records: Vec<u32>
+    corners: Vec<u32>
+    plain: Vec<u32>
+    composites: Vec<f32>
+    uniforms: Vec<f32>
+    packed: Vec<u32>
+    strokes: Vec<Stroke>
+    shelves: Shelves
+    ready: Ready
+    passed: Option<Passed>
+
+    texts: Vec<TextPicture>
+    pages: Vec<Page>
+    pages_used: u64
+    /// Groups of pictures, by the shelf and its pictures' stacks.
+    bound: Map<ShelfKey, u32>
+    /// The same for the most frequent, one picture of a shader that joins, by the shelf and the stack.
+    bound_to_one: Map<u64, u32>
+    last_shelf: Option<LastShelf>
+    bound_groups: Vec<wgpu.BindGroup>
+    plain_groups: Vec<(u32, wgpu.BindGroup)>
+    single_views: Vec<(Place, wgpu.TextureView)>
+
+    row_rooms: Vec<Room>
+    record_room: Room
+    corner_room: Room
+    plain_room: Room
+    composite_room: Room
+    uniform_room: Room
+    /// Rises when a buffer is made anew, so that the groups which name it are too.
+    rooms: u64
+    /// What was not drawn, of which element and why, with how many draws of the game that is.
+    told: std.BTreeMap<(u32, u32, str), u64>
+    /// Which draws of the batch were refused. While only the icons of a batch move, they are refused again without a word, and `told` stands.
+    refusing: Vec<bool>
+    judged: Option<Judged>
+}
+
+/// What the lists depend on, but for how far sprites have moved.
+@derive(Copy, Eq)
+struct Judged { painting: u64, presented: u64, art: u64, is_layer: bool, size: [u32; 2], ui_scale: f32 }
+
+/// What was last found right by `Bound.check`: the way, and for the constants of either stage their size and how many are known.
+@derive(Copy, Eq)
+struct Passed { way: u32, held: [Option<(u32, u32)>; 2] }
+
+/// The group of the last draw, for one with the same pictures.
+@derive(Copy)
+struct LastShelf { shelf: u32, joins: bool, pictures: [Place; 16], many: u32, number: u32 }
+
+/// The pictures of a draw, by the places of its shelf: a stack of the art's, or a text's from `TEXT_STACKS` on.
+@derive(Copy, Eq, Hash)
+struct ShelfKey { shelf: u32, stacks: [u32; 16], layers: [u32; 16] }
+priv const TEXT_STACKS: u32 = 0x8000_0000
+priv const NO_STACK: u32 = 0xffff_ffff
+
+/// The order of painting: icons of a free camera first and by their rank, then by layer, and in a layer plain pictures by their number.
+@derive(Copy, Eq)
+struct OrderKey { band: u64, layer: u64, picture: u32, at: u32 }
+priv fn OrderKey.before(a: OrderKey, b: OrderKey) -> bool {
+    if a.band != b.band { return a.band < b.band }
+    if a.layer != b.layer { return a.layer < b.layer }
+    if a.picture != b.picture { return a.picture < b.picture }
+    a.at < b.at
+}
+
+priv fn Room.none(usage: u64) -> Room { Room { buffer: .None, bytes: 0, usage: usage | wgpu.BufferUsage.COPY_DST } }
+
+pub fn Painter.open(card: wgpu.Card, passes: shade.Passes, art: Art, format: wgpu.TextureFormat) -> Painter needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let own = Own.open(card, format)?
+    let out = Painter {
+        batch: Batch.new(), pens: Pens { format }, own, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, fresh: ALL_FRESH, spots: [], holds_still: false
+        order: [], keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
+        ready: Ready.nothing(), passed: .None
+        texts: [], pages: [], pages_used: 0, bound: Map.new(), bound_to_one: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
+        row_rooms: [], record_room: Room.none(wgpu.BufferUsage.STORAGE), corner_room: Room.none(wgpu.BufferUsage.VERTEX), plain_room: Room.none(wgpu.BufferUsage.VERTEX)
+        composite_room: Room.none(wgpu.BufferUsage.VERTEX), uniform_room: Room.none(wgpu.BufferUsage.UNIFORM), rooms: 1, told: std.BTreeMap.new(), refusing: [], judged: .None
+    }
+    out.follow(card, passes, art)
+    out
+}
+
+pub fn Painter.close(move painter: Painter) needs { wgpu.Gpu } {
+    painter.forget_groups()
+    let Painter { pens, own, texts, pages, row_rooms, record_room, corner_room, plain_room, composite_room, uniform_room, .. } = move painter
+    pens.release()
+    own.release()
+    for text in texts { if text.size[0] > 0 { text.release() } }
+    for page in pages { page.release() }
+    for room in row_rooms { room.release() }
+    for room in [record_room, corner_room, plain_room, composite_room, uniform_room] { room.release() }
+}
+
+priv fn Room.release(room: Room) needs { wgpu.Gpu } { if room.buffer is .Some(buffer) { buffer.release() } }
+priv fn TextPicture.release(text: TextPicture) needs { wgpu.Gpu } {
+    text.view_.release()
+    text.texture.release()
+}
+priv fn Page.release(page: Page) needs { wgpu.Gpu } {
+    page.group.release()
+    page.view_.release()
+    page.texture.release()
+}
+
+/// Bind groups that name pictures: made anew when pictures came or went.
+priv fn Painter.forget_groups(mut painter: Painter) needs { wgpu.Gpu } {
+    for group in painter.bound_groups { group.release() }
+    for own in painter.plain_groups { own.1.release() }
+    for own in painter.single_views { own.1.release() }
+    painter.bound.clear()
+    painter.bound_to_one.clear()
+    painter.last_shelf = .None
+    painter.bound_groups.clear()
+    painter.plain_groups.clear()
+    painter.single_views.clear()
+}
+
+/// Takes over what arrived in the art. It makes pipelines, so it is called where nobody waits, and before the first picture that shows it.
+pub fn Painter.follow(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art) needs { wgpu.Gpu, sys.maths.C } {
+    if painter.seen == art.version { return }
+    // The strokes name groups that go now.
+    painter.filled = .None
+    painter.strokes.clear()
+    painter.pens.follow(card, passes, art)
+    painter.forget_groups()
+    painter.seen = art.version
+}
+
+fn gui_viewport(size: [u32; 2], ui_scale: f32) -> [u32; 2] {
+    let inverse = 1.0f32 / ui_scale
+    [(size[0].to_f32() * inverse).to_u32(), (size[1].to_f32() * inverse).to_u32()]
+}
+/// The size of a picture in whole pixels of the interface.
+pub fn extent_of(size: [u32; 2], ui_scale: f32) -> [i32; 2] {
+    let own = gui_viewport(size, ui_scale)
+    [own[0].to_i32(), own[1].to_i32()]
+}
+
+/// Which of three ways the app's own shader reads a picture: as it is, held within its cell, or averaged when it is made smaller.
+priv fn filter_mode(scale: f32) -> f32 { if scale == 1.0f32 { 0.0 } else if scale > 1.0f32 { 1.0 } else { 2.0 } }
+
+/// An icon that is nearly opaque is drawn right onto the screen.
+priv const OPAQUE: f32 = 1.0f32 - 0.5f32 / 255.0f32
+
+/// Everything of one picture that does not change from sprite to sprite.
+@derive(Copy)
+priv struct Scene { size: [u32; 2], ui_scale: f32, viewport: [u32; 2] }
+
+/// Works out a picture of `size` pixels, in which the interface is `ui_scale` times as large as its own pixels.
+pub fn Painter.fill(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, size: [u32; 2], ui_scale: f32) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    painter.batch.done()
+    for text in mut painter.texts { if text.sent { text.drawn = true } }
+    let batch = std.mem.replace(mut painter.batch, Batch.new())
+    let done = try painter.fill_from(card, passes, art, batch, Scene { size, ui_scale, viewport: gui_viewport(size, ui_scale) })
+    painter.batch = move batch
+    done?
+}
+
+priv fn Painter.fill_from(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let judged: Option<Judged> = .Some(Judged { painting: batch.painting, presented: if batch.looks.is_empty() { 0 } else { batch.presented }, art: art.version, is_layer: painter.is_layer, size: scene.size, ui_scale: scene.ui_scale })
+    if painter.filled == judged && (painter.moves == batch.moves || painter.move_along(batch, scene)) {
+        painter.moves = batch.moves
+        return
+    }
+    if painter.judged != judged {
+        painter.told.clear()
+        painter.refusing.clear()
+        for _ in 0..batch.now.draws.len() { painter.refusing.push(false) }
+        painter.judged = judged
+    }
+    painter.empty()
+    if !batch.is_empty() && scene.size[0] > 0 && scene.size[1] > 0 { painter.fill_anew(card, passes, art, batch, scene)? }
+    painter.filled = judged
+    painter.moves = batch.moves
+}
+
+priv fn Painter.fill_anew(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let size = scene.size
+    painter.sort(batch)
+    painter.gather(card, batch, scene)?
+    let bound = Bound.nothing()
+    let shown: u64 = 0
+    for at in 0..painter.groups.len() {
+        let group = painter.groups[at]
+        shown = group.end.to_u64()
+        let (placement, onto, within): (Placement, Sheeted, [u32; 4]) = if group.fading is .Some(fading) {
+            let cell = [group.corner[0], group.corner[1], group.corner[0] + fading.0[2], group.corner[1] + fading.0[3]]
+            painter.composite(group.page, cell, fading.0, size, fading.1)
+            let page = painter.pages[group.page.to_u64()].size
+            (Placement { shift: [group.corner[0].to_f32() - fading.0[0].to_f32(), group.corner[1].to_f32() - fading.0[1].to_f32()], out: page, ..group.placement }, .Page(group.page), cell)
+        } else { (group.placement, .Screen, [0, 0, size[0], size[1]]) }
+        for place in group.from.to_u64()..group.end.to_u64() { painter.sprite(card, passes, art, batch, painter.order[place], scene, placement, onto, within, mut bound)? }
+    }
+    for place in shown..painter.order.len() {
+        let at = painter.order[place]
+        painter.sprite(card, passes, art, batch, at, scene, scene.placement(batch.now.quads[at.to_u64()].zoom), .Screen, [0, 0, size[0], size[1]], mut bound)?
+    }
+}
+
+priv fn Scene.placement(scene: Scene, zoom: Option<Zoom>) -> Placement {
+    let .Some(own) = zoom else { return Placement.none(scene.size) }
+    let scale = scene.ui_scale
+    Placement { scale: own.scale, pivot: [own.pivot[0] * scale, own.pivot[1] * scale], shift: [own.shift[0] * scale, own.shift[1] * scale], size: scene.size, out: scene.size }
+}
+
+priv fn Painter.empty(mut painter: Painter) needs { wgpu.Gpu } {
+    painter.filled = .None
+    painter.fresh = ALL_FRESH
+    painter.holds_still = false
+    painter.spots.clear()
+    painter.order.clear()
+    painter.keys.clear()
+    painter.groups.clear()
+    painter.floats.clear()
+    for rows in mut painter.rows { rows.clear() }
+    painter.records.clear()
+    painter.corners.clear()
+    painter.plain.clear()
+    painter.composites.clear()
+    painter.uniforms.clear()
+    painter.strokes.clear()
+    painter.pages_used = 0
+    // The pictures of texts that the last picture did not show go now: nothing names them any more. So do those that were never drawn: what
+    // they are made of goes with the lists.
+    let gone = false
+    for text in mut painter.texts {
+        if (!text.used || !text.sent) && text.size[0] > 0 {
+            text.release()
+            text.size = [0, 0]
+            gone = true
+        }
+        text.used = false
+    }
+    if gone { painter.forget_groups() }
+}
+
+priv fn Painter.sort(mut painter: Painter, batch: Batch) {
+    let sorted = true
+    let last = OrderKey { band: 0, layer: 0, picture: 0, at: 0 }
+    for at in 0..batch.now.quads.len() {
+        let quad: view Quad = batch.now.quads[at]
+        let band = 1u64 << 32
+        if batch.look_of(quad.anchor) is .Some(look) {
+            if !look.shown { continue }
+            band = look.present.rank.to_u64()
+        }
+        let key = OrderKey { band, layer: quad.layer, picture: if quad.exact is .Some(_) { 0 } else { quad.picture.at }, at: at.to_u32() }
+        if key.before(last) { sorted = false }
+        painter.keys.push(key)
+        last = key
+    }
+    if !sorted { painter.keys.sort_unstable_by { a, b => if a.before(b) { .Less } else if b.before(a) { .Greater } else { .Equal } } }
+    for key in painter.keys { painter.order.push(key.at) }
+}
+
+/// Moves every sprite to where it stands now. Answers whether that was all there is to do.
+priv fn Painter.move_along(mut painter: Painter, batch: Batch, scene: Scene) -> bool needs { sys.maths.C } {
+    if painter.holds_still || painter.groups.len() > 0 { return false }
+    let whole: [u32; 4] = [0, 0, scene.size[0], scene.size[1]]
+    for one in 0..painter.spots.len() {
+        let spot = painter.spots[one]
+        let quad: view Quad = batch.now.quads[spot.quad.to_u64()]
+        let by = batch.pushed_by(quad.anchor)
+        let placement = scene.placement(quad.zoom)
+        let .Some(exact) = quad.exact else {
+            if spot.lies is .Plain { first } {
+                painter.put_plain_places(first, plain_places(quad, by, scene, placement))
+                painter.fresh.plain = true
+            }
+            continue
+        }
+        let draw: view Draw = batch.now.draws[exact.draw.to_u64()]
+        let matrix = batch.now.clip_matrix(draw, by, viewport_of(draw, scene), placement.clip_move())
+        let cut = scene.cut(pushed_clip(exact.scissor, by), placement, whole, .None)
+        match spot.lies {
+            .Joined { record, areas, at } => {
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.rows[areas[stage].to_u64()], at[stage], painter.pens.strides[areas[stage].to_u64()].to_u64(), matrix) } }
+                painter.fresh.rows = true
+                let begin = record.to_u64() * RECORD_WORDS
+                let sides = clip_sides(cut, scene.size)
+                for side in 0u64..4 { if painter.records[begin + side] != sides[side].to_bits() {
+                    painter.records[begin + side] = sides[side].to_bits()
+                    painter.fresh.records = true
+                } }
+            }
+            .Single { stroke, at } => {
+                for stage in 0u64..2 { if at[stage] != NO_MATRIX { put_matrix(mut painter.uniforms, at[stage], UNIFORM_STEP, matrix) } }
+                painter.fresh.uniforms = true
+                painter.strokes[stroke.to_u64()].cut = cut
+            }
+            .Plain { .. } => ()
+        }
+    }
+    true
+}
+/// `room` is how many numbers the shader has there.
+priv fn put_matrix(mut rows: Vec<f32>, at: u32, room: u64, matrix: [f32; 16]) {
+    let from = at.to_u64()
+    let end = std.num.min(from + std.num.min(room, 16), rows.len())
+    let _ = std.slice.copy_from(mut rows.slice_mut(from, end), matrix)
+}
+
+/// The part of the picture that a clip of the interface leaves of a sprite, in pixels of what it is drawn on; `cell` without a clip.
+priv fn Scene.cut(scene: Scene, clip: Option<[i32; 4]>, placement: Placement, within: [u32; 4], cell: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    let .Some(own) = clip else { return cell }
+    let .Some(on_screen) = device_cut(own, scene.ui_scale, scene.size) else { return .Some(CUT_AWAY) }
+    .Some(placement.cut(on_screen, within) ?? CUT_AWAY)
+}
+/// Nothing is left. The sprite stays in the lists, because it may come back into sight while icons move.
+const CUT_AWAY: [u32; 4] = [0, 0, 0, 0]
+
+/// Finds the icons of a free camera, and lays those that fade onto pages.
+priv fn Painter.gather(mut painter: Painter, card: wgpu.Card, batch: Batch, scene: Scene) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let size = scene.size
+    let at: u64 = 0
+    let largest: [u32; 2] = [0, 0]
+    while at < painter.order.len() {
+        let .Some(look) = batch.look_of(batch.now.quads[painter.order[at].to_u64()].anchor) else { break }
+        let present = look.present
+        let end = at + 1
+        while end < painter.order.len() && painter.keys[end].band == painter.keys[at].band { end += 1 }
+        let placement = Placement { scale: present.scale, pivot: [present.pivot[0] * scene.ui_scale, present.pivot[1] * scene.ui_scale], shift: [0.0, 0.0], size, out: size }
+        let group = Group { from: at.to_u32(), end: end.to_u32(), placement, fading: .None, page: 0, corner: [0, 0] }
+        let is_seen = true
+        if present.alpha < OPAQUE {
+            let whole: Option<[f32; 4]> = .None
+            for place in at..end {
+                if batch.touched(painter.order[place].to_u64(), scene) is .Some(own) {
+                    let sides = placement.sides(own)
+                    whole = if whole is .Some(all) { .Some([all[0].min(sides[0]), all[1].min(sides[1]), all[2].max(sides[2]), all[3].max(sides[3])]) } else { .Some(sides) }
+                }
+            }
+            let cut: Option<[u32; 4]> = if whole is .Some(all) { cut_sides(all, [0, 0, size[0], size[1]]) } else { .None }
+            if cut is .Some(own) {
+                group.fading = .Some((own, present.alpha))
+                largest = [std.num.max(largest[0], own[2]), std.num.max(largest[1], own[3])]
+            } else { is_seen = false }
+        }
+        if is_seen { painter.groups.push(group) } else { painter.groups.push(Group { from: end.to_u32(), ..group }) }
+        at = end
+    }
+    let limit = card.limits.texture_side
+    painter.shelves.begin([page_side(largest[0], limit), page_side(largest[1], limit)])
+    for one in 0..painter.groups.len() {
+        if painter.groups[one].fading is .Some(fading) {
+            let (page, corner) = painter.shelves.place([fading.0[2], fading.0[3]])
+            painter.groups[one].page = page.to_u32()
+            painter.groups[one].corner = corner
+        }
+    }
+    painter.fit_pages(card, limit)?
+}
+
+priv const PAGE: u32 = 2048
+priv const GRAIN: u32 = 256
+priv fn page_side(largest: u32, limit: u32) -> u32 { std.num.min(std.num.max(largest, std.num.min(PAGE, limit)), limit) }
+
+/// Pages as large as they are used, in steps, and none much larger.
+priv fn Painter.fit_pages(mut painter: Painter, card: wgpu.Card, limit: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let count = painter.shelves.extents.len()
+    while painter.pages.len() > count {
+        painter.pages[painter.pages.len() - 1].release()
+        painter.pages.truncate(painter.pages.len() - 1)
+    }
+    painter.pages_used = count
+    for at in 0..count {
+        let extent = painter.shelves.extents[at]
+        let have: [u32; 2] = if at < painter.pages.len() { painter.pages[at].size } else { [0, 0] }
+        let size: [u32; 2] = [fitting(have[0], extent[0], limit), fitting(have[1], extent[1], limit)]
+        if at < painter.pages.len() && have == size { continue }
+        let page = painter.new_page(card, size)?
+        if at < painter.pages.len() {
+            painter.pages[at].release()
+            painter.pages[at] = page
+        } else { painter.pages.push(page) }
+    }
+}
+priv fn fitting(have: u32, extent: u32, limit: u32) -> u32 {
+    let wanted = std.num.min((std.num.max(extent, 1) + GRAIN - 1) / GRAIN * GRAIN, limit)
+    if have >= extent && have <= 2 * wanted && have > 0 { have } else { wanted }
+}
+priv fn Painter.new_page(painter: Painter, card: wgpu.Card, size: [u32; 2]) -> Page needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let texture = card.new_texture(wgpu.TextureAsk { label: "sprite fade page", size: wgpu.Extent { width: size[0], height: size[1] }, format: painter.pens.format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: painter.pens.format })?
+    errdefer view_.release()
+    let group = card.new_group(painter.own.page, [wgpu.Entry { binding: 0, bound: .View(view_) }, wgpu.Entry { binding: 1, bound: .Sampler(painter.own.nearest) }])?
+    Page { texture, view_, group, size }
+}
+
+/// The four sides on the screen that a sprite can touch, with a pixel around it.
+priv fn Batch.touched(batch: Batch, at: u64, scene: Scene) -> Option<[f32; 4]> needs { sys.maths.C } {
+    let quad = batch.sprite(at)
+    let sides: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    if quad.exact is .Some(exact) {
+        if exact.draw == NO_DRAW { return .None }
+        let viewport = viewport_of(batch.now.draws[exact.draw.to_u64()], scene)
+        let corners = exact.corners
+        for k in 0u64..4 { corners[k] = [corners[k][0] / viewport[0] * scene.size[0].to_f32(), corners[k][1] / viewport[1] * scene.size[1].to_f32()] }
+        sides = sides_of(corners)
+    } else { sides = sides_of(quad.device_corners(scene.ui_scale)) }
+    .Some([sides[0] - 1.0f32, sides[1] - 1.0f32, sides[2] + 1.0f32, sides[3] + 1.0f32])
+}
+
+priv fn viewport_of(draw: Draw, scene: Scene) -> [f32; 2] { if draw.viewport is .Some(own) { [own[0].to_f32(), own[1].to_f32()] } else { [scene.viewport[0].to_f32(), scene.viewport[1].to_f32()] } }
+
+/// Adds one sprite to what is drawn.
+priv fn Painter.sprite(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, batch: Batch, at: u32, scene: Scene, placement: Placement, onto: Sheeted, within: [u32; 4], mut bound: Bound) needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    let quad: view Quad = batch.now.quads[at.to_u64()]
+    let by = batch.pushed_by(quad.anchor)
+    let cell: Option<[u32; 4]> = if onto == .Screen { .None } else { .Some([within[0], within[1], within[2] - within[0], within[3] - within[1]]) }
+    let .Some(exact) = quad.exact else {
+        bound = Bound.nothing()
+        if art.pictures.place(quad.picture) is .Some(place) {
+            painter.spots.push(Spot { quad: at, lies: .Plain { first: (painter.plain.len() / PLAIN_WORDS).to_u32() } })
+            painter.plain_sprite(quad, place, by, scene, placement, onto, cell)
+            painter.plain_group(card, art, place.stack)?
+        }
+        return
+    }
+    if exact.draw == NO_DRAW {
+        bound = Bound.nothing()
+        painter.tell(map.gui.files.Spot { window: 0, at: 0 }, "GUI quad has no compiled effect payload", 1)
+        return
+    }
+    let draw: view Draw = batch.now.draws[exact.draw.to_u64()]
+    let given = Handed { by, viewport: viewport_of(draw, scene), clip: placement.clip_move() }
+    if painter.refusing[exact.draw.to_u64()] {
+        // It still binds what it brings.
+        painter.take(art, batch.now, draw, given, .None, mut bound)
+        return
+    }
+    let text: Option<u32> = .None
+    if draw.bake is .Some(own) {
+        match painter.text_picture(card, passes, art, batch.now, batch.now.bakes[own.to_u64()], bound)? {
+            .Ok(made) => { text = .Some(made) }
+            .Err(why) => {
+                // The draw still binds what it brings.
+                painter.take(art, batch.now, draw, given, .None, mut bound)
+                painter.refusing[exact.draw.to_u64()] = true
+                painter.tell(draw.path, "effect ${game.text.quoted(art.effect_name(draw.effect))}, text sprite ${game.text.quoted(told_path(draw, art))}: $why", draw.sources.to_u64())
+                return
+            }
+        }
+    }
+    let kind: Onto = if onto is .Page(_) || painter.is_layer { .Layer } else { .Frame }
+    let why = painter.bind(card, passes, art, batch.now, draw, given, kind, painter.is_layer && onto == .Screen, text, mut bound)
+    if why is .None {
+        match painter.put(card, art, batch.now, draw, bound, onto, scene.cut(pushed_clip(exact.scissor, by), placement, within, cell), placement.out)? {
+            .Ok(lies) => painter.spots.push(Spot { quad: at, lies })
+            .Err(own) => { why = .Some(own) }
+        }
+    }
+    if why is .Some(own) {
+        painter.refusing[exact.draw.to_u64()] = true
+        painter.tell(draw.path, own, draw.sources.to_u64())
+    }
+}
+
+priv fn Painter.tell(mut painter: Painter, path: map.gui.files.Spot, why: str, count: u64) {
+    let key = (path.window, path.at, why.clone())
+    let before = painter.told.remove(key) ?? 0
+    painter.told.insert(key, before + count)
+}
+
+/// Stands in a message for the name of the element.
+priv const ELEMENT: str = "<element>"
+/// The same for its own name, without those of the windows around it.
+priv const ELEMENT_NAME: str = "<name>"
+
+priv fn last_name(path: str) -> str {
+    let names = path.split(".")
+    names[names.len() - 1].clone()
+}
+
+/// Lines for a person about what the picture lacks, with how many draws of the game each stands for. `name` gives an element's name,
+/// `Interface.path`.
+pub fn Painter.notes(painter: Painter, name: (map.gui.files.Spot) -> str) -> std.BTreeMap<str, u64> {
+    let out: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    painter.told.for_each { key, count =>
+        let line = key.2.clone()
+        if line.contains(ELEMENT) {
+            let quoted = game.text.quoted(name(map.gui.files.Spot { window: key.0, at: key.1 }))
+            let whole = std.text.from_utf8_lossy(std.bytes.of_str(quoted)[1..quoted.len() - 1])
+            line = std.text.replace(std.text.replace(line, ELEMENT, whole), ELEMENT_NAME, last_name(whole))
+        }
+        count_note(mut out, line, count)
+    }
+    out
+}
+
+/// How messages name the element that a draw was made of.
+priv fn told_path(draw: Draw, art: Art) -> str {
+    let own = if draw.path.window == std.u32.MAX { if draw.path.at == 0 { "window illustration" } else { "air history linechart" } } else { ELEMENT.clone() }
+    if draw.text_of is .Some(sprite) { "$own / text sprite ${if art.name(sprite).is_empty() { ELEMENT_NAME.clone() } else { std.text.from_utf8_lossy(art.name(sprite)) }}" } else { own }
+}
+
+/// A draw as messages name it.
+priv fn label_of(draw: Draw, art: Art) -> str { game.text.quoted("${told_path(draw, art)} / ${art.effect_name(draw.effect)}:${draw.technique.name()}") }
+
+/// What a draw gets of the picture that it is drawn for.
+@derive(Copy)
+priv struct Handed {
+    /// How far it has been pushed.
+    by: [i32; 2]
+    viewport: [f32; 2]
+    clip: Option<ClipMove>
+}
+
+/// Binds what the draw brings.
+priv fn Painter.take(mut painter: Painter, art: Art, own: Painting, draw: Draw, given: Handed, text: Option<u32>, mut bound: Bound) {
+    let begin = painter.floats.len()
+    append_items(mut painter.floats, own.clip_matrix(draw, given.by, given.viewport, given.clip))
+    append_items(mut painter.floats, own.constants.view_of()[draw.constants.start() + 16..draw.constants.end()])
+    let constants = Held { floats: run_from(begin, painter.floats.len()), visible: draw.visible, known: .Upto(draw.constants.count * 4) }
+    let extras: Option<Held> = .None
+    for at in draw.extras.start()..draw.extras.end() {
+        let extra: view Extra = own.extras[at]
+        if extra.slot != 1 { continue }
+        let from = painter.floats.len()
+        append_items(mut painter.floats, own.constants.view_of()[extra.constants.start()..extra.constants.end()])
+        extras = .Some(Held { floats: run_from(from, painter.floats.len()), visible: extra.constants.count * 4, known: .Ranges(extra.known) })
+    }
+    bound.take(art, own, draw, constants, extras, text)
+}
+
+/// Binds what the draw brings, and works out in `ready` with what it can be drawn, or tells why it cannot. `flattens`: onto a layer that
+/// somebody lays over a picture later.
+priv fn Painter.bind(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, own: Painting, draw: Draw, given: Handed, onto: Onto, flattens: bool, text: Option<u32>, mut bound: Bound) -> Option<str> needs { wgpu.Gpu, sys.maths.C } {
+    painter.take(art, own, draw, given, text, mut bound)
+    for at in draw.pictures.start()..draw.pictures.end() {
+        if own.pictures[at].picture is .Some(picture) && art.pictures.place(picture) is .None { return .Some("effect ${game.text.quoted(art.effect_name(draw.effect))}, draw ${game.text.quoted(told_path(draw, art))}: texture ${picture.at} is not resident") }
+    }
+    if flattens && bound.bare { return .Some("native GUI draw ${label_of(draw, art)} (effect ${game.text.quoted(art.effect_name(draw.effect))}, technique ${draw.technique.name()}): $UNBLENDED") }
+    let .Some(way) = bound.way else { return .Some("native draw ${label_of(draw, art)}: null technique needs the preceding native program, which has not been supplied") }
+    let drawable: view Drawable = match art.ways.all[way.to_u64()].made { .Ok(made) => made.view(), .Err(why) => return .Some("native draw ${label_of(draw, art)}: $why") }
+    if flattens && why_not_layered(drawable.state, bound.bare) is .Some(why) { return .Some("native GUI draw ${label_of(draw, art)} (effect ${game.text.quoted(art.effect_name(draw.effect))}, technique ${draw.technique.name()}): $why") }
+    let number = painter.pens.pen(card, passes, art, way, onto, bound.bare, draw.strip)
+    let pen: view Pen = painter.pens.all[number.to_u64()]
+    if pen.fault is .Some(why) { return .Some("native draw ${label_of(draw, art)}: $why") }
+    let passed = bound.passed(way)
+    if passed is .None || passed != painter.passed {
+        if (try bound.check(own, drawable)) is .Err(fault) { return .Some("native draw ${label_of(draw, art)}: ${fault.why}") }
+        painter.passed = passed
+    }
+    painter.ready.pen = number
+    painter.ready.declaration = bound.declaration
+    painter.ready.many = 0
+    for slot in painter.pens.shelves[pen.shelf.to_u64()] {
+        let at = (slot.binding / 2).to_u64()
+        let state: SlotState = if slot.binding % 2 == 1 && at < SLOTS { bound.slots[at] } else { .Unbound }
+        painter.ready.pictures[painter.ready.many.to_u64()] = match state {
+            .Unbound => return .Some("native draw ${label_of(draw, art)}: effect ${game.text.quoted(art.ways.files[art.ways.all[way.to_u64()].file.to_u64()].name)}: native texture slot $at has not been bound")
+            .Null => art.pictures.fixed[0]
+            .Text(made) => Place { stack: TEXT_STACKS + made, layer: 0 }
+            .Picture(picture) => art.pictures.place(picture) ?? art.pictures.fixed[0]
+        }
+        painter.ready.many += 1
+    }
+    .None
+}
+
+/// A draw's matrix, which ends on the screen, as its shader takes it. The interface's own is multiplied by one that only scales and moves.
+priv fn Painting.clip_matrix(own: Painting, draw: Draw, by: [i32; 2], viewport: [f32; 2], clip: Option<ClipMove>) -> [f32; 16] {
+    let from = draw.constants.start()
+    let given: [f32] = own.constants.view_of()[from..from + 16]
+    let (wide, high) = (2.0f32 / viewport[0], 2.0f32 / viewport[1])
+    let out: [f32; 16] = [0.0; 16]
+    for column in 0u64..4 {
+        let at = column * 4
+        let (x, y, w) = (given[at], given[at + 1], given[at + 3])
+        if column == 3 {
+            x += by[0].to_f32()
+            y -= by[1].to_f32()
+        }
+        out[at] = wide * x - w
+        out[at + 1] = high * y + w
+        out[at + 2] = given[at + 2]
+        out[at + 3] = w
+    }
+    if clip is .Some(move_) { move_.apply(mut out) }
+    if draw.declaration == .LineChart {
+        for row in 0u64..4 { for column in row + 1..4 {
+            let kept = out[row * 4 + column]
+            out[row * 4 + column] = out[column * 4 + row]
+            out[column * 4 + row] = kept
+        } }
+    }
+    out
+}
+
+/// Writes a draw's vertices, constants and pictures down. Answers where, or why they don't go into its shader.
+priv fn Painter.put(mut painter: Painter, card: wgpu.Card, art: Art, own: Painting, draw: Draw, bound: Bound, onto: Sheeted, cut: Option<[u32; 4]>, out: [u32; 2]) -> Result<Lies, str> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let pen: view Pen = painter.pens.all[painter.ready.pen.to_u64()]
+    let way: view Way = art.ways.all[pen.way.to_u64()]
+    let .Ok(held) = way.made else { return .Err("") }
+    let drawable = held.view()
+    let packing: view Packed = drawable.packings[declaration_place(painter.ready.declaration)]
+    painter.packed.clear()
+    let count = (draw.vertices.count / draw.stride).to_u64()
+    let record = (painter.records.len() / RECORD_WORDS).to_u32()
+    let fault = packing.why.clone()
+    if fault is .None && (try packing.by.put(own.vertices.view_of()[draw.vertices.start()..draw.vertices.end()], draw.stride.to_u64(), count, if pen.joins { .Some(record) } else { .None }, mut painter.packed)) is .Err(own_fault) { fault = .Some(own_fault.why.clone()) }
+    if fault is .Some(why) { return .Err("native draw ${label_of(draw, art)}: effect ${game.text.quoted(art.ways.files[way.file.to_u64()].name)}: $why") }
+    if pen.pixels_read_matrix && !draw.pixel_constants { painter.holds_still = true }
+    let shelf = painter.shelf_group(card, art)?
+    if !painter.pens.all[painter.ready.pen.to_u64()].joins { return .Ok(painter.put_single(draw, bound, onto, cut, shelf, count)) }
+    let lies = painter.put_record(draw, bound, cut, out)
+    let first = painter.corners.len()
+    let whole = drawable.stride / 4 + 1
+    if draw.strip {
+        for at in 2..count {
+            // Every other triangle turns the other way.
+            let odd = at % 2
+            for vertex in [at - 2 + odd, at - 1 - odd, at] { append_items(mut painter.corners, painter.packed.view_of()[vertex * whole..(vertex + 1) * whole]) }
+        }
+    } else { append_items(mut painter.corners, painter.packed.view_of()[..(count - count % 3) * whole]) }
+    let made = ((painter.corners.len() - first) / whole).to_u32()
+    let kind: RunKind = .Joined { pen: painter.ready.pen, shelf }
+    if painter.strokes.len() > 0 {
+        let last = painter.strokes[painter.strokes.len() - 1]
+        if last.kind == kind && last.onto == onto && last.first.to_u64() + last.count.to_u64() * whole == first {
+            painter.strokes[painter.strokes.len() - 1].count += made
+            return .Ok(lies)
+        }
+    }
+    painter.strokes.push(Stroke { onto, kind, cut: .None, first: first.to_u32(), count: made })
+    .Ok(lies)
+}
+
+const RECORD_WORDS: u64 = 64
+priv const NO_RECORD: [u32; 64] = [0; 64]
+
+/// The sides of a cut in clip space: left, bottom, right and top.
+priv fn clip_sides(cut: Option<[u32; 4]>, size: [u32; 2]) -> [f32; 4] {
+    let .Some(own) = cut else { return [-1.0, -1.0, 1.0, 1.0] }
+    if own[2] == 0 || own[3] == 0 { return [2.0, 2.0, -2.0, -2.0] }
+    let (w, h) = (std.num.max(size[0], 1), std.num.max(size[1], 1))
+    [across(own[0], w) - 1.0f32, 1.0f32 - across(own[1] + own[3], h), across(own[0] + own[2], w) - 1.0f32, 1.0f32 - across(own[1], h)]
+}
+priv fn across(at: u32, extent: u32) -> f32 { (at.to_f64() / extent.to_f64()).to_f32() * 2.0f32 }
+
+/// What the shader finds for one sprite: its cut, the layers of its pictures and the rows of its constants.
+priv fn Painter.put_record(mut painter: Painter, draw: Draw, bound: Bound, cut: Option<[u32; 4]>, out: [u32; 2]) -> Lies {
+    let begin = painter.records.len()
+    let words = NO_RECORD
+    let sides = clip_sides(cut, out)
+    for side in 0u64..4 { words[side] = sides[side].to_bits() }
+    let pen: view Pen = painter.pens.all[painter.ready.pen.to_u64()]
+    let shelf: view Vec<shade.PassTexture> = painter.pens.shelves[pen.shelf.to_u64()]
+    for at in 0..shelf.len() { words[4 + shelf[at].binding.to_u64()] = painter.ready.pictures[at].layer }
+    let areas: [u32; 2] = [0, 0]
+    let places: [u32; 2] = [NO_MATRIX, NO_MATRIX]
+    let before = (NO_MATRIX, run_from(0, 0), 0u32)
+    if pen.made.len() > 0 {
+        let pass: view shade.Pass = pen.made[0]
+        for at in 0..pass.blocks.len() {
+            let slot = pass.blocks[at].binding.to_u64()
+            let area = pen.areas[at]
+            let stride = painter.pens.strides[area.to_u64()].to_u64()
+            while painter.rows.len() <= area.to_u64() { painter.rows.push([]) }
+            let from = painter.rows[area.to_u64()].len()
+            let row = (from / stride).to_u32()
+            if bound.held[slot] is .Some(own) {
+                if own.floats == before.1 && area == before.0 {
+                    // Both stages read the same constants.
+                    row = before.2
+                    from = row.to_u64() * stride
+                } else {
+                    put_constants(mut painter.rows[area.to_u64()], painter.floats, own.floats, stride)
+                    before = (area, own.floats, row)
+                }
+                if slot == 0 || slot == 1 && draw.pixel_constants {
+                    areas[slot] = area
+                    places[slot] = from.to_u32()
+                }
+            }
+            words[36 + slot] = row
+        }
+    }
+    append_items(mut painter.records, words)
+    .Joined { record: (begin / RECORD_WORDS).to_u32(), areas, at: places }
+}
+
+/// The first `words` numbers of a buffer; behind its end it reads as nothing.
+priv fn put_constants(mut out: Vec<f32>, floats: Vec<f32>, own: Run, words: u64) {
+    let given = std.num.min(own.count.to_u64(), words)
+    append_items(mut out, floats.view_of()[own.start()..own.start() + given])
+    for _ in given..words { out.push(0.0) }
+}
+
+/// Constants of a draw by itself begin at multiples of 256 bytes.
+priv const UNIFORM_STEP: u64 = 64
+/// A draw whose shader cannot share one with others.
+priv fn Painter.put_single(mut painter: Painter, draw: Draw, bound: Bound, onto: Sheeted, cut: Option<[u32; 4]>, shelf: u32, count: u64) -> Lies {
+    let offsets: [u32; 4] = [0, 0, 0, 0]
+    let places: [u32; 2] = [NO_MATRIX, NO_MATRIX]
+    let pen: view Pen = painter.pens.all[painter.ready.pen.to_u64()]
+    if pen.made.len() > 0 {
+        let pass: view shade.Pass = pen.made[0]
+        for at in 0..pass.blocks.len() {
+            while painter.uniforms.len() % UNIFORM_STEP != 0 { painter.uniforms.push(0.0) }
+            let from = painter.uniforms.len()
+            offsets[at] = (from * 4).to_u32()
+            let slot = pass.blocks[at].binding.to_u64()
+            if bound.held[slot] is .Some(own) { put_constants(mut painter.uniforms, painter.floats, own.floats, (pass.blocks[at].size.to_u64() + 15) / 16 * 4) }
+            if slot == 0 || slot == 1 && draw.pixel_constants { places[slot] = from.to_u32() }
+        }
+    }
+    let first = painter.corners.len()
+    append_items(mut painter.corners, painter.packed)
+    painter.strokes.push(Stroke { onto, kind: .Single { pen: painter.ready.pen, shelf, offsets }, cut, first: first.to_u32(), count: count.to_u32() })
+    .Single { stroke: (painter.strokes.len() - 1).to_u32(), at: places }
+}
+
+/// The bind group for the pictures of a draw.
+priv fn Painter.shelf_group(mut painter: Painter, card: wgpu.Card, art: Art) -> u32 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let pen: view Pen = painter.pens.all[painter.ready.pen.to_u64()]
+    let (shelf, joins, many) = (pen.shelf, pen.joins, painter.ready.many)
+    if painter.last_shelf is .Some(last) && last.shelf == shelf && last.joins == joins && last.many == many {
+        let same = true
+        for at in 0..many.to_u64() { if last.pictures[at].stack != painter.ready.pictures[at].stack || !joins && last.pictures[at].layer != painter.ready.pictures[at].layer { same = false } }
+        if same { return last.number }
+    }
+    if pen.made.is_empty() { return 0 }
+    let layout = pen.made[0].layouts[1]
+    let to_one = shelf.to_u64() << 32 | painter.ready.pictures[0].stack.to_u64()
+    let number: u32 = 0
+    if joins && many == 1 && painter.bound_to_one.lookup(to_one) is .Some(known) { number = known } else {
+        let key = ShelfKey { shelf: shelf * 2 + if joins { 0 } else { 1 }, stacks: [NO_STACK; 16], layers: [0; 16] }
+        for at in 0..many.to_u64() {
+            key.stacks[at] = painter.ready.pictures[at].stack
+            if !joins { key.layers[at] = painter.ready.pictures[at].layer }
+        }
+        if painter.bound.lookup(key) is .Some(known) { number = known } else {
+            let entries: Vec<wgpu.Entry> = []
+            for at in 0..many.to_u64() {
+                let view_ = if joins { painter.stack_view(art, painter.ready.pictures[at]) } else { painter.single_view(card, art, painter.ready.pictures[at])? }
+                entries.push(wgpu.Entry { binding: painter.pens.shelves[shelf.to_u64()][at].place, bound: .View(view_) })
+            }
+            let group = card.new_group(layout, entries)?
+            painter.bound_groups.push(group)
+            number = (painter.bound_groups.len() - 1).to_u32()
+            painter.bound.insert(key, number)
+        }
+        if joins && many == 1 { painter.bound_to_one.insert(to_one, number) }
+    }
+    painter.last_shelf = .Some(LastShelf { shelf, joins, pictures: painter.ready.pictures, many, number })
+    number
+}
+
+fn Painter.stack_view(painter: Painter, art: Art, place: Place) -> wgpu.TextureView {
+    if place.stack >= TEXT_STACKS { return painter.texts[(place.stack - TEXT_STACKS).to_u64()].view_ }
+    art.pictures.shown_stack(place).view_
+}
+
+/// One layer by itself, for shaders that know no layers.
+priv fn Painter.single_view(mut painter: Painter, card: wgpu.Card, art: Art, place: Place) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if std.slice.find_index(painter.single_views, { own => own.0 == place }) is .Some(at) { return painter.single_views[at].1 }
+    let (texture, format, mips) = if place.stack >= TEXT_STACKS { (painter.texts[(place.stack - TEXT_STACKS).to_u64()].texture, TEXT_FORMAT, 1u32) } else {
+        let own = art.pictures.shown_stack(place)
+        (own.texture, own.format, own.mips)
+    }
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format, base_layer: place.layer, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    painter.single_views.push((place, view_))
+    view_
+}
+
+/// The picture of a text, drawn when it was not there for the last picture.
+priv fn Painter.text_picture(mut painter: Painter, card: wgpu.Card, passes: shade.Passes, art: Art, own: Painting, bake: Bake, bound: Bound) -> Result<u32, str> needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } {
+    if std.slice.find_index(painter.texts, { text => text.key == bake.key && text.size == bake.size }) is .Some(at) {
+        painter.texts[at].used = true
+        return .Ok(at.to_u32())
+    }
+    if bake.size[0] == 0 || bake.size[1] == 0 || std.num.max(bake.size[0], bake.size[1]) > card.limits.texture_side { return .Err("text bake target ${bake.size[0]}x${bake.size[1]} exceeds device limits") }
+    let texture = card.new_texture(wgpu.TextureAsk { label: "text sprite bake", size: wgpu.Extent { width: bake.size[0], height: bake.size[1] }, format: TEXT_FORMAT, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer texture.release()
+    let view_ = card.new_view(texture, wgpu.ViewAsk { format: TEXT_FORMAT, dimension: .D2Array })?
+    let made = TextPicture { key: bake.key, size: bake.size, texture, view_ }
+    let number = (std.slice.find_index(painter.texts, { text => text.size[0] == 0 }) ?? painter.texts.len()).to_u32()
+    if number.to_u64() == painter.texts.len() { painter.texts.push(made) } else { painter.texts[number.to_u64()] = made }
+    // It is drawn as the game draws it: from what is bound now, without changing that for the draws behind it.
+    let holds = bound
+    let given = Handed { by: [0, 0], viewport: [bake.size[0].to_f32(), bake.size[1].to_f32()], clip: .None }
+    for at in bake.draws.start()..bake.draws.end() {
+        let draw: view Draw = own.draws[at]
+        if painter.bind(card, passes, art, own, draw, given, if draw.default_blend { .Ground } else { .Text }, false, .None, mut holds) is .Some(why) { return .Err(why) }
+        if painter.put(card, art, own, draw, holds, .Text(number), .None, bake.size)? is .Err(why) { return .Err(why) }
+    }
+    .Ok(number)
+}
+
+/// Where the corners of a picture lie that is drawn by the app's own shader, in clip space.
+priv fn plain_places(quad: Quad, by: [i32; 2], scene: Scene, placement: Placement) -> [[f32; 2]; 4] needs { sys.maths.C } {
+    let corners = quad.pushed(by).device_corners(scene.ui_scale)
+    let (width, height) = (placement.out[0].to_f32(), placement.out[1].to_f32())
+    for k in 0u64..4 {
+        let at = placement.point(corners[k])
+        corners[k] = [at[0] / width * 2.0f32 - 1.0f32, 1.0f32 - at[1] / height * 2.0f32]
+    }
+    corners
+}
+/// The corners of its two triangles.
+priv const PLAIN_TURN: [u64; 6] = [0, 1, 2, 0, 2, 3]
+priv fn Painter.put_plain_places(mut painter: Painter, first: u32, places: [[f32; 2]; 4]) {
+    for k in 0u64..6 {
+        let at = (first.to_u64() + k) * PLAIN_WORDS
+        painter.plain[at] = places[PLAIN_TURN[k]][0].to_bits()
+        painter.plain[at + 1] = places[PLAIN_TURN[k]][1].to_bits()
+    }
+}
+
+/// Six corners of a picture that is drawn by the app's own shader.
+priv fn Painter.plain_sprite(mut painter: Painter, quad: Quad, place: Place, by: [i32; 2], scene: Scene, placement: Placement, onto: Sheeted, cut: Option<[u32; 4]>) needs { sys.maths.C } {
+    let filter = filter_mode(scene.ui_scale * placement.scale)
+    let uv = quad.uv
+    let first = (painter.plain.len() / PLAIN_WORDS).to_u32()
+    let at_corner: [[f32; 2]; 4] = [[uv[0], uv[1]], [uv[2], uv[1]], [uv[2], uv[3]], [uv[0], uv[3]]]
+    for corner in PLAIN_TURN {
+        let words: [f32; 14] = [0.0, 0.0, at_corner[corner][0], at_corner[corner][1], quad.color[0], quad.color[1], quad.color[2], quad.color[3], uv[0], uv[1], uv[2], uv[3], filter, quad.shade]
+        for value in words { painter.plain.push(value.to_bits()) }
+        painter.plain.push(place.layer)
+    }
+    painter.put_plain_places(first, plain_places(quad, by, scene, placement))
+    let kind: RunKind = .Plain { stack: place.stack }
+    if painter.strokes.len() > 0 {
+        let last = painter.strokes[painter.strokes.len() - 1]
+        if last.kind == kind && last.onto == onto && last.cut == cut && last.first + last.count == first {
+            painter.strokes[painter.strokes.len() - 1].count += 6
+            return
+        }
+    }
+    painter.strokes.push(Stroke { onto, kind, cut, first, count: 6 })
+}
+const PLAIN_WORDS: u64 = 15
+
+/// Lays a cell of a page over the screen.
+priv fn Painter.composite(mut painter: Painter, page: u32, cell: [u32; 4], at: [u32; 4], size: [u32; 2], alpha: f32) {
+    let first = (painter.composites.len() / 5).to_u32()
+    let extent = painter.pages[page.to_u64()].size
+    let (x0, y0, x1, y1) = (at[0].to_f32(), at[1].to_f32(), (at[0] + at[2]).to_f32(), (at[1] + at[3]).to_f32())
+    let (u0, v0, u1, v1) = (cell[0].to_f32(), cell[1].to_f32(), cell[2].to_f32(), cell[3].to_f32())
+    let turn: [(f32, f32, f32, f32); 6] = [(x0, y0, u0, v0), (x1, y0, u1, v0), (x1, y1, u1, v1), (x0, y0, u0, v0), (x1, y1, u1, v1), (x0, y1, u0, v1)]
+    for corner in turn {
+        let words: [f32; 5] = [corner.0 / size[0].to_f32() * 2.0f32 - 1.0f32, 1.0f32 - corner.1 / size[1].to_f32() * 2.0f32, corner.2 / extent[0].to_f32(), corner.3 / extent[1].to_f32(), alpha]
+        for value in words { painter.composites.push(value) }
+    }
+    painter.strokes.push(Stroke { onto: .Screen, kind: .Composite { page }, cut: .None, first, count: 6 })
+}

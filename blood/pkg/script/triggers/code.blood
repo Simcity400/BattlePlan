@@ -1,0 +1,271 @@
+/// Blocks of triggers laid out flat. A script nests as deep as its author likes; a place in here is two small numbers, so whoever
+/// walks a script can keep its own way back.
+namespace script.triggers
+
+/// Whose blocks they are: read with the game's content, or given with the question.
+@derive(Copy, Eq)
+pub enum Home { Content, Caller }
+
+@derive(Copy)
+priv struct Text { from: u32, len: u32 }
+
+/// Entries that stand next to each other between two braces.
+@derive(Copy, Eq)
+pub struct Block { pub home: Home, pub r#from: u32, pub len: u32 }
+/// One entry.
+@derive(Copy, Eq)
+pub struct Place { pub home: Home, pub at: u32 }
+
+pub fn Block.nothing() -> Block { Block { home: .Content, r#from: 0, len: 0 } }
+pub fn Block.is_empty(block: Block) -> bool { block.len == 0 }
+pub fn Block.place(block: Block, at: u64) -> Place { Place { home: block.home, at: block.r#from + at.to_u32() } }
+
+@derive(Copy)
+priv enum Held { Scalar(Text), Entries(Block) }
+
+@derive(Copy)
+priv struct Node {
+    key: Option<Text>
+    quoted: bool
+    /// The key in small letters, if the game would look it up.
+    word: Text
+    operator: content.parser.Operator
+    kind: content.parser.Kind
+    held: Held
+    meaning: Meaning
+    /// How many entries the block has that begins with this one, or 0. No other block shares it.
+    leads: u32
+    /// Of the entry that a block begins with: every entry of it is settled, and no `if` is among them.
+    plain: bool
+}
+/// What the game takes an entry for, as far as neither the hour nor whoever asks has a say in it.
+@derive(Copy, Eq)
+priv enum Meaning {
+    /// Nobody has looked yet, or it depends on the hour.
+    Open
+    Keyless
+    Coded { token: u32, mask: Option<u32> }
+    /// Its place in `Code.scopes`.
+    Scope(u32)
+    Scripted(u32)
+    /// The game skips it.
+    Nothing
+}
+/// A scope that a key names. `tag`: only if this is the tag of a country.
+priv struct Named { scope: content.script.scopes.Scope, tag: Option<str> }
+
+pub struct Code { priv home: Home, priv nodes: Vec<Node>, priv bytes: Vec<u8>, priv scopes: Vec<Named> }
+
+pub fn Code.new(home: Home) -> Code { Code { home, nodes: [], bytes: [], scopes: [] } }
+/// The blocks of somebody who asks.
+pub fn Code.of(items: [content.parser.Item]) -> (Code, Block) {
+    let code = Code.new(.Caller)
+    let block = code.add(items)
+    (code, block)
+}
+
+/// Triggers that are asked again and again: laid out once, and what each entry is looked up once. It holds as long as the facts do.
+pub struct Question { code: Code, block: Block }
+pub fn Question.of(facts: Facts, words: content.script.Vocabulary, items: [content.parser.Item]) -> Question {
+    let (code, block) = Code.of(items)
+    code.settle(words, facts)
+    Question { code, block }
+}
+
+@derive(Copy)
+priv struct Waiting { node: u64, items: [content.parser.Item] }
+
+priv fn Code.keep(mut code: Code, text: [u8]) -> Text {
+    let r#from = code.bytes.len().to_u32()
+    code.bytes.push_bytes(text)
+    Text { r#from, len: text.len().to_u32() }
+}
+
+/// The keyword in small letters. Most are written so, and then it is the beginning of the key that was kept.
+priv fn Code.small(mut code: Code, key: Text, keyword: [u8]) -> Text {
+    if content.script.native.is_small(keyword) { return Text { r#from: key.r#from, len: keyword.len().to_u32() } }
+    let r#from = code.bytes.len().to_u32()
+    for byte in keyword { code.bytes.push(content.parser.small(byte)) }
+    Text { r#from, len: keyword.len().to_u32() }
+}
+
+/// Lays out the entries of one block, without what stands inside them.
+priv fn Code.lay(mut code: Code, items: [content.parser.Item]) -> Block {
+    let r#from = code.nodes.len().to_u32()
+    for item in items {
+        let key: Option<Text> = if item.key is .Some(key) { .Some(code.keep(key)) } else { .None }
+        let word = if key is .Some(own) && item.keyword() is .Some(keyword) { code.small(own, keyword) } else { Text { r#from: 0, len: 0 } }
+        let held = if item.value.scalar() is .Some(text) { Held.Scalar(code.keep(text)) } else { Held.Entries(Block { home: code.home, r#from: 0, len: 0 }) }
+        code.nodes.push(Node { leads: if code.nodes.len() == r#from.to_u64() { items.len().to_u32() } else { 0 }, plain: false, key, quoted: item.key_quoted, word, operator: item.operator, kind: item.kind, held, meaning: .Open })
+    }
+    Block { home: code.home, r#from, len: items.len().to_u32() }
+}
+
+pub fn Code.add(mut code: Code, items: [content.parser.Item]) -> Block {
+    let waiting: Vec<Waiting> = []
+    code.nodes.reserve(items.len() * 2)
+    code.bytes.reserve(items.len() * 64)
+    let block = code.lay(items)
+    for at in 0..items.len() { if items[at].value.items() is .Some(inner) { waiting.push(Waiting { node: block.r#from.to_u64() + at, items: inner }) } }
+    while waiting.try_pop() is .Some(own) {
+        let laid = code.lay(own.items)
+        for at in 0..own.items.len() { if own.items[at].value.items() is .Some(deeper) { waiting.push(Waiting { node: laid.r#from.to_u64() + at, items: deeper }) } }
+        code.nodes[own.node].held = .Entries(laid)
+    }
+    block
+}
+
+/// Looks up what every entry is, so that whoever evaluates the triggers need not. Values and settings get a meaning too, which nobody asks.
+fn Code.settle(mut code: Code, words: content.script.Vocabulary, facts: Facts) {
+    for at in 0..code.nodes.len() {
+        let (meaning, named) = code.meaning_of(code.nodes[at], words, facts)
+        code.nodes[at].meaning = if named is .Some(_) { .Scope(code.scopes.len().to_u32()) } else { meaning }
+        if move named is .Some(own) { code.scopes.push(own) }
+    }
+    let conditional = words.fixed(.ConditionalEffect) ?? 0
+    for at in 0..code.nodes.len() {
+        let plain = code.nodes[at].leads > 0
+        for own in at..at + code.nodes[at].leads.to_u64() { if !code.is_plain(own, conditional) { plain = false } }
+        code.nodes[at].plain = plain
+    }
+}
+/// Whether the entry is a trigger by itself whatever the hour is, or none.
+priv fn Code.is_plain(code: Code, at: u64, conditional: u32) -> bool {
+    let word = code.text(code.nodes[at].word)
+    if word == b"else" || word == b"else_if" { return false }
+    match code.nodes[at].meaning { .Open => false, .Coded { token, .. } => token != conditional, .Scope(own) => code.scopes[own.to_u64()].tag is .None, _ => true }
+}
+/// The kinds of scope that a trigger can be asked of. Nothing: the game's program does not say.
+fn mask_of(words: content.script.Vocabulary, token: u32) -> Option<u32> { if (try words.trigger_class(token)) is .Ok(.Some(class)) { .Some(class.0) } else { .None } }
+/// As `Evaluator.child` finds it out, in the same order.
+priv fn Code.meaning_of(code: Code, node: Node, words: content.script.Vocabulary, facts: Facts) -> (Meaning, Option<Named>) {
+    let .Some(own) = node.key else { return (.Keyless, .None) }
+    let word = code.text(node.word)
+    if word.len() > 0 {
+        let coded = words.trigger(word) catch { _ => return (.Open, .None) }
+        if coded is .Some(token) { return (.Coded { token, mask: mask_of(words, token) }, .None) }
+    }
+    if node.held is .Entries(_) {
+        let .Ok(name) = (try std.text.from_utf8_slice(code.text(own))) else { return (.Open, .None) }
+        if facts.roles.why is .Some(_) { return (.Open, .None) }
+        let tag: Option<str> = .None
+        let scope = content.script.scopes.parse(name, node.quoted, { asked =>
+            tag = .Some(asked.clone())
+            true
+        }, { token => facts.is_character(token) }, { prefix => is_prefix(prefix) })
+        if !(scope is .Unknown(_)) { return (.Open, .Some(Named { scope, tag })) }
+    }
+    if word.len() > 0 {
+        let .Some(counts) = facts.counts else { return (.Open, .None) }
+        if counts.resources_gap is .Some(_) || counts.resources.is_empty() || !((try counts.count_kind(words, word)) is .Ok(.None)) { return (.Open, .None) }
+    }
+    let folded = content.parser.lower(content.parser.c_string(code.text(own)))
+    if facts.scripted.index_of_slice_opt(folded) is .Some(at) { return (.Scripted(at.to_u32()), .None) }
+    (if facts.scripted_refused is .Some(_) { .Open } else { .Nothing }, .None)
+}
+
+priv fn Code.text(code: Code, text: Text) -> [u8] from { code } { code.bytes[text.r#from.to_u64()..text.r#from.to_u64() + text.len.to_u64()] }
+
+/// Everything a question is answered from. It does not change while triggers run, so many can ask at the same time.
+@derive(Copy)
+pub struct Given {
+    pub world: view World
+    pub facts: view Facts
+    /// The game's own words, from the program that the content belongs to (`layers.words()`).
+    pub words: view content.script.Vocabulary
+    /// The side of the battle that is asked about, if one is.
+    pub battle: Option<view Battle>
+    pub code: view Code
+    /// The texts in the language of the recording, which the names of division templates are made of.
+    pub texts: Option<view content.texts.localisation.Localisation> = .None
+    /// Why there are none.
+    pub no_texts: Option<view str> = .None
+}
+
+priv fn Given.code_of(given: Given, home: Home) -> view Code from { given } { if home == .Content { given.facts.code } else { given.code } }
+priv fn Given.node(given: Given, place: Place) -> view Node from { given } {
+    let code: view Code = if place.home == .Content { given.facts.code } else { given.code }
+    code.nodes[place.at.to_u64()]
+}
+
+/// What the entry is, if that is settled. Outer nothing: `Evaluator.child` has to find out.
+fn Given.settled(given: Given, place: Place, mut notes: Notes) -> Option<Option<Child>> {
+    match given.node(place).meaning {
+        .Open => .None
+        .Keyless => .Some(.Some(.Keyless))
+        .Coded { token, mask } => .Some(.Some(.Coded { token, mask }))
+        .Scripted(at) => .Some(.Some(.Scripted(at.to_u64())))
+        .Nothing => .Some(.None)
+        .Scope(at) => {
+            let named: view Named = given.code_of(place.home).scopes[at.to_u64()]
+            if named.tag is .Some(tag) {
+                // Whoever looks further notes what was missing.
+                notes.deferred += 1
+                let found = given.world.country(mut notes, tag) is .Some(_)
+                notes.deferred -= 1
+                if !found { return .None }
+            }
+            .Some(.Some(.Scope(named.scope.clone())))
+        }
+    }
+}
+
+/// Whether the entries of the block can be asked one after the other as they stand.
+fn Given.is_plain(given: Given, block: Block) -> bool { block.len == 0 || given.node(block.place(0)).plain }
+
+pub fn Given.has_key(given: Given, place: Place) -> bool { given.node(place).key is .Some(_) }
+/// Whether the key stands in quotes.
+fn Given.key_quoted(given: Given, place: Place) -> bool { given.node(place).quoted }
+/// The key as it is written; empty if there is none.
+pub fn Given.key(given: Given, place: Place) -> [u8] from { given } {
+    given.code_of(place.home).text(given.node(place).key ?? Text { r#from: 0, len: 0 })
+}
+/// The key in small letters, or nothing where the game would not look it up.
+pub fn Given.word(given: Given, place: Place) -> [u8] from { given } { given.code_of(place.home).text(given.node(place).word) }
+pub fn Given.is_word(given: Given, place: Place, word: [u8]) -> bool { given.word(place) == word }
+pub fn Given.operator(given: Given, place: Place) -> content.parser.Operator { given.node(place).operator }
+pub fn Given.kind(given: Given, place: Place) -> content.parser.Kind { given.node(place).kind }
+/// The value as it is written, if it is no block.
+pub fn Given.scalar(given: Given, place: Place) -> Option<[u8]> from { given } {
+    match given.node(place).held {
+        .Scalar(text) => .Some(given.code_of(place.home).text(text))
+        .Entries(_) => .None
+    }
+}
+/// The same, empty for a block.
+pub fn Given.bytes(given: Given, place: Place) -> [u8] from { given } {
+    match given.node(place).held {
+        .Scalar(text) => given.code_of(place.home).text(text)
+        .Entries(_) => given.code.bytes[..0]
+    }
+}
+pub fn Given.block(given: Given, place: Place) -> Option<Block> {
+    match given.node(place).held { .Scalar(_) => .None, .Entries(block) => .Some(block) }
+}
+pub fn Given.inner(given: Given, place: Place) -> Block { given.block(place) ?? Block.nothing() }
+/// The value as text, if it is one.
+pub fn Given.text(given: Given, place: Place) -> Option<str> {
+    if given.scalar(place) is .Some(bytes) { (try std.text.from_utf8_slice(bytes)).ok() } else { .None }
+}
+pub fn Given.quoted(given: Given, place: Place) -> bool { given.kind(place) == .Quoted && given.block(place) is .None }
+/// The value in small letters, if it is a bare word.
+pub fn Given.value_word(given: Given, place: Place) -> Option<str> {
+    if given.kind(place) != .Bare { return .None }
+    let .Some(bytes) = given.scalar(place) else { return .None }
+    let text = content.parser.c_string(bytes)
+    if !content.parser.looked_up(text, false) { return .None }
+    .Some(lossy(content.parser.lower(text)))
+}
+
+/// Whether two texts are the same, whether they are kept as text or as bytes.
+fn same_bytes(a: [u8], b: [u8]) -> bool { a == b }
+/// Bytes for a person to read.
+fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Rust's `{:#x}`.
+fn hexed(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 0)}" }
+
+/// The value as it is shown in a refusal.
+pub fn Given.shown(given: Given, place: Place) -> str { if given.scalar(place) is .Some(bytes) { lossy(bytes) } else { "{ ... }" } }
+pub fn Given.key_text(given: Given, place: Place) -> str { lossy(given.key(place)) }
+/// `trigger key = value: why`.
+fn Given.about(given: Given, place: Place, why: str) -> str { "trigger ${given.key_text(place)} ${given.operator(place).text()} ${given.shown(place)}: $why" }

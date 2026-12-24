@@ -1,0 +1,456 @@
+/// The still parts of the map, each once or not at all. `blood/apps/parity/M1/parts.py` wrote this file.
+namespace map.world
+
+/// One list for each part. It holds the part once it is read, as the results of the layers do (`map.layers.run.LayerOut`).
+pub struct Parts {
+    pub relief: Vec<map.world.Relief>
+    pub ground: Vec<map.ground.Ground>
+    pub trees: Vec<map.ground.Trees>
+    pub snow: Vec<map.ground.Snow>
+    pub weather: Vec<map.ground.Weather>
+    pub unit_rules: Vec<map.reads.UnitRules>
+    pub fills: Vec<map.modes.Fills>
+    pub borders: Vec<map.lines.Borders>
+    pub rivers: Vec<map.lines.Rivers>
+    pub rails: Vec<map.lines.Rails>
+    pub trains: Vec<map.lines.Trains>
+    pub buildings: Vec<map.buildings.Buildings>
+    pub sprawl: Vec<map.buildings.Sprawl>
+    pub letters: Vec<map.names.Letters>
+    pub ground_icons: Vec<map.names.GroundIcons>
+    pub table: Vec<map.models.Table>
+    pub strikes: Vec<map.models.Strikes>
+    pub figures: Vec<map.units.Figures>
+    pub aircraft: Vec<map.aircraft.Aircraft>
+    pub arrows: Vec<map.view.Arrows>
+    pub finish: Vec<map.view.Finish>
+    pub sprites: Vec<map.gui.sprites.Sprites>
+    pub counters: Vec<map.counters.base.Counters>
+    pub land_counters: Vec<map.counters.land.LandCounters>
+    pub naval_counters: Vec<map.counters.naval.NavalCounters>
+    pub cards: Vec<map.cards.Cards>
+    pub land_combat: Vec<map.windows.land_combat.LandCombat>
+    pub naval_combat: Vec<map.windows.naval_combat.NavalCombat>
+    pub regions: Vec<map.windows.regions.Regions>
+    pub controls: Vec<map.windows.controls.Controls>
+    pub raids: Vec<map.raids.Raids>
+    pub intel: Vec<map.layers.infrastructure.IntelCells>
+    pub sounds: Vec<map.layers.infrastructure.SoundBank>
+    pub audit: Vec<map.world.ShaderAudit>
+    /// Why a part is not there, by its step. None for one that is there, or still being read.
+    faults: Vec<Option<str>>
+    /// What each part says of what it left out, by its step.
+    notes: Vec<Vec<str>>
+    /// How often a part arrived or turned out to be unreadable.
+    version: u64
+}
+
+pub fn Parts.nothing() -> Parts {
+    Parts {
+        relief: []
+        ground: []
+        trees: []
+        snow: []
+        weather: []
+        unit_rules: []
+        fills: []
+        borders: []
+        rivers: []
+        rails: []
+        trains: []
+        buildings: []
+        sprawl: []
+        letters: []
+        ground_icons: []
+        table: []
+        strikes: []
+        figures: []
+        aircraft: []
+        arrows: []
+        finish: []
+        sprites: []
+        counters: []
+        land_counters: []
+        naval_counters: []
+        cards: []
+        land_combat: []
+        naval_combat: []
+        regions: []
+        controls: []
+        raids: []
+        intel: []
+        sounds: []
+        audit: []
+        faults: Vec.from_fn(STEPS, { _ => Option.None }), notes: Vec.from_fn(STEPS, { _ => [] }), version: 0
+    }
+}
+
+/// Whether the part is there.
+pub fn Parts.holds(parts: Parts, step: Step) -> bool {
+    match step {
+        .Relief => !parts.relief.is_empty()
+        .Ground => !parts.ground.is_empty()
+        .Trees => !parts.trees.is_empty()
+        .Snow => !parts.snow.is_empty()
+        .Weather => !parts.weather.is_empty()
+        .UnitRules => !parts.unit_rules.is_empty()
+        .Fills => !parts.fills.is_empty()
+        .Borders => !parts.borders.is_empty()
+        .Rivers => !parts.rivers.is_empty()
+        .Rails => !parts.rails.is_empty()
+        .Trains => !parts.trains.is_empty()
+        .Buildings => !parts.buildings.is_empty()
+        .Sprawl => !parts.sprawl.is_empty()
+        .Letters => !parts.letters.is_empty()
+        .GroundIcons => !parts.ground_icons.is_empty()
+        .Table => !parts.table.is_empty()
+        .Strikes => !parts.strikes.is_empty()
+        .Figures => !parts.figures.is_empty()
+        .Aircraft => !parts.aircraft.is_empty()
+        .Arrows => !parts.arrows.is_empty()
+        .Finish => !parts.finish.is_empty()
+        .Sprites => !parts.sprites.is_empty()
+        .Counters => !parts.counters.is_empty()
+        .LandCounters => !parts.land_counters.is_empty()
+        .NavalCounters => !parts.naval_counters.is_empty()
+        .Cards => !parts.cards.is_empty()
+        .LandCombat => !parts.land_combat.is_empty()
+        .NavalCombat => !parts.naval_combat.is_empty()
+        .Regions => !parts.regions.is_empty()
+        .Controls => !parts.controls.is_empty()
+        .Raids => !parts.raids.is_empty()
+        .Intel => !parts.intel.is_empty()
+        .Sounds => !parts.sounds.is_empty()
+        .Audit => !parts.audit.is_empty()
+    }
+}
+
+/// Reads one part, on whichever thread this is.
+fn read_part(step: Step, given: LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Parts needs { Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let out = Parts.nothing()
+    match step {
+        .Relief => out.relief.push(map.world.Relief.load(given, mut uploads, mut notes)?)
+        .Ground => out.ground.push(map.ground.Ground.load(given, mut uploads, mut notes)?)
+        .Trees => out.trees.push(map.ground.Trees.load(given, mut uploads, mut notes)?)
+        .Snow => out.snow.push(map.ground.Snow.load(given, mut uploads, mut notes)?)
+        .Weather => out.weather.push(map.ground.Weather.load(given, mut uploads, mut notes)?)
+        .UnitRules => out.unit_rules.push(map.reads.UnitRules.load(given, mut uploads, mut notes)?)
+        .Fills => out.fills.push(map.modes.Fills.load(given, mut uploads, mut notes)?)
+        .Borders => out.borders.push(map.lines.Borders.load(given, mut uploads, mut notes)?)
+        .Rivers => out.rivers.push(map.lines.Rivers.load(given, mut uploads, mut notes)?)
+        .Rails => out.rails.push(map.lines.Rails.load(given, mut uploads, mut notes)?)
+        .Trains => out.trains.push(map.lines.Trains.load(given, mut uploads, mut notes)?)
+        .Buildings => out.buildings.push(map.buildings.Buildings.load(given, mut uploads, mut notes)?)
+        .Sprawl => out.sprawl.push(map.buildings.Sprawl.load(given, mut uploads, mut notes)?)
+        .Letters => out.letters.push(map.names.Letters.load(given, mut uploads, mut notes)?)
+        .GroundIcons => out.ground_icons.push(map.names.GroundIcons.load(given, mut uploads, mut notes)?)
+        .Table => out.table.push(map.models.Table.load(given, mut uploads, mut notes)?)
+        .Strikes => out.strikes.push(map.models.Strikes.load(given, mut uploads, mut notes)?)
+        .Figures => out.figures.push(map.units.Figures.load(given, mut uploads, mut notes)?)
+        .Aircraft => out.aircraft.push(map.aircraft.Aircraft.load(given, mut uploads, mut notes)?)
+        .Arrows => out.arrows.push(map.view.Arrows.load(given, mut uploads, mut notes)?)
+        .Finish => out.finish.push(map.view.Finish.load(given, mut uploads, mut notes)?)
+        .Sprites => out.sprites.push(map.gui.sprites.Sprites.load(given, mut uploads, mut notes)?)
+        .Counters => out.counters.push(map.counters.base.Counters.load(given, mut uploads, mut notes)?)
+        .LandCounters => out.land_counters.push(map.counters.land.LandCounters.load(given, mut uploads, mut notes)?)
+        .NavalCounters => out.naval_counters.push(map.counters.naval.NavalCounters.load(given, mut uploads, mut notes)?)
+        .Cards => out.cards.push(map.cards.Cards.load(given, mut uploads, mut notes)?)
+        .LandCombat => out.land_combat.push(map.windows.land_combat.LandCombat.load(given, mut uploads, mut notes)?)
+        .NavalCombat => out.naval_combat.push(map.windows.naval_combat.NavalCombat.load(given, mut uploads, mut notes)?)
+        .Regions => out.regions.push(map.windows.regions.Regions.load(given, mut uploads, mut notes)?)
+        .Controls => out.controls.push(map.windows.controls.Controls.load(given, mut uploads, mut notes)?)
+        .Raids => out.raids.push(map.raids.Raids.load(given, mut uploads, mut notes)?)
+        .Intel => out.intel.push(map.layers.infrastructure.IntelCells.load(given, mut uploads, mut notes)?)
+        .Sounds => out.sounds.push(map.layers.infrastructure.SoundBank.load(given, mut uploads, mut notes)?)
+        .Audit => out.audit.push(map.world.ShaderAudit.load(given, mut uploads, mut notes)?)
+    }
+    out
+}
+
+/// The shaders that the part needs for the first picture.
+fn Step.programs(step: Step, given: LoadGiven) -> Vec<ProgramAsk> needs { Loading } fails { content.Failure } {
+    match step {
+        .Relief => map.world.Relief.programs(given)?
+        .Ground => map.ground.Ground.programs(given)?
+        .Trees => map.ground.Trees.programs(given)?
+        .Snow => map.ground.Snow.programs(given)?
+        .Weather => map.ground.Weather.programs(given)?
+        .UnitRules => map.reads.UnitRules.programs(given)?
+        .Fills => map.modes.Fills.programs(given)?
+        .Borders => map.lines.Borders.programs(given)?
+        .Rivers => map.lines.Rivers.programs(given)?
+        .Rails => map.lines.Rails.programs(given)?
+        .Trains => map.lines.Trains.programs(given)?
+        .Buildings => map.buildings.Buildings.programs(given)?
+        .Sprawl => map.buildings.Sprawl.programs(given)?
+        .Letters => map.names.Letters.programs(given)?
+        .GroundIcons => map.names.GroundIcons.programs(given)?
+        .Table => map.models.Table.programs(given)?
+        .Strikes => map.models.Strikes.programs(given)?
+        .Figures => map.units.Figures.programs(given)?
+        .Aircraft => map.aircraft.Aircraft.programs(given)?
+        .Arrows => map.view.Arrows.programs(given)?
+        .Finish => map.view.Finish.programs(given)?
+        .Sprites => map.gui.sprites.Sprites.programs(given)?
+        .Counters => map.counters.base.Counters.programs(given)?
+        .LandCounters => map.counters.land.LandCounters.programs(given)?
+        .NavalCounters => map.counters.naval.NavalCounters.programs(given)?
+        .Cards => map.cards.Cards.programs(given)?
+        .LandCombat => map.windows.land_combat.LandCombat.programs(given)?
+        .NavalCombat => map.windows.naval_combat.NavalCombat.programs(given)?
+        .Regions => map.windows.regions.Regions.programs(given)?
+        .Controls => map.windows.controls.Controls.programs(given)?
+        .Raids => map.raids.Raids.programs(given)?
+        .Intel => map.layers.infrastructure.IntelCells.programs(given)?
+        .Sounds => map.layers.infrastructure.SoundBank.programs(given)?
+        .Audit => map.world.ShaderAudit.programs(given)?
+    }
+}
+
+/// Puts a part that was read into its place.
+fn Parts.take(mut parts: Parts, step: Step, move made: Parts) {
+    match step {
+        .Relief => parts.relief = move made.relief
+        .Ground => parts.ground = move made.ground
+        .Trees => parts.trees = move made.trees
+        .Snow => parts.snow = move made.snow
+        .Weather => parts.weather = move made.weather
+        .UnitRules => parts.unit_rules = move made.unit_rules
+        .Fills => parts.fills = move made.fills
+        .Borders => parts.borders = move made.borders
+        .Rivers => parts.rivers = move made.rivers
+        .Rails => parts.rails = move made.rails
+        .Trains => parts.trains = move made.trains
+        .Buildings => parts.buildings = move made.buildings
+        .Sprawl => parts.sprawl = move made.sprawl
+        .Letters => parts.letters = move made.letters
+        .GroundIcons => parts.ground_icons = move made.ground_icons
+        .Table => parts.table = move made.table
+        .Strikes => parts.strikes = move made.strikes
+        .Figures => parts.figures = move made.figures
+        .Aircraft => parts.aircraft = move made.aircraft
+        .Arrows => parts.arrows = move made.arrows
+        .Finish => parts.finish = move made.finish
+        .Sprites => parts.sprites = move made.sprites
+        .Counters => parts.counters = move made.counters
+        .LandCounters => parts.land_counters = move made.land_counters
+        .NavalCounters => parts.naval_counters = move made.naval_counters
+        .Cards => parts.cards = move made.cards
+        .LandCombat => parts.land_combat = move made.land_combat
+        .NavalCombat => parts.naval_combat = move made.naval_combat
+        .Regions => parts.regions = move made.regions
+        .Controls => parts.controls = move made.controls
+        .Raids => parts.raids = move made.raids
+        .Intel => parts.intel = move made.intel
+        .Sounds => parts.sounds = move made.sounds
+        .Audit => parts.audit = move made.audit
+    }
+}
+
+/// Gives back what the parts hold on the card.
+pub fn Parts.release(parts: Parts) needs { wgpu.Gpu } {
+    for part in parts.relief { part.release() }
+    for part in parts.ground { part.release() }
+    for part in parts.trees { part.release() }
+    for part in parts.snow { part.release() }
+    for part in parts.weather { part.release() }
+    for part in parts.unit_rules { part.release() }
+    for part in parts.fills { part.release() }
+    for part in parts.borders { part.release() }
+    for part in parts.rivers { part.release() }
+    for part in parts.rails { part.release() }
+    for part in parts.trains { part.release() }
+    for part in parts.buildings { part.release() }
+    for part in parts.sprawl { part.release() }
+    for part in parts.letters { part.release() }
+    for part in parts.ground_icons { part.release() }
+    for part in parts.table { part.release() }
+    for part in parts.strikes { part.release() }
+    for part in parts.figures { part.release() }
+    for part in parts.aircraft { part.release() }
+    for part in parts.arrows { part.release() }
+    for part in parts.finish { part.release() }
+    for part in parts.sprites { part.release() }
+    for part in parts.counters { part.release() }
+    for part in parts.land_counters { part.release() }
+    for part in parts.naval_counters { part.release() }
+    for part in parts.cards { part.release() }
+    for part in parts.land_combat { part.release() }
+    for part in parts.naval_combat { part.release() }
+    for part in parts.regions { part.release() }
+    for part in parts.controls { part.release() }
+    for part in parts.raids { part.release() }
+    for part in parts.intel { part.release() }
+    for part in parts.sounds { part.release() }
+    for part in parts.audit { part.release() }
+}
+
+pub fn World.relief(world: World) -> view map.world.Relief from { world } fails { map.hour.Withheld } {
+    if world.parts.relief.is_empty() { fail world.missing(.Relief) }
+    world.parts.relief[0]
+}
+
+pub fn World.ground(world: World) -> view map.ground.Ground from { world } fails { map.hour.Withheld } {
+    if world.parts.ground.is_empty() { fail world.missing(.Ground) }
+    world.parts.ground[0]
+}
+
+pub fn World.trees(world: World) -> view map.ground.Trees from { world } fails { map.hour.Withheld } {
+    if world.parts.trees.is_empty() { fail world.missing(.Trees) }
+    world.parts.trees[0]
+}
+
+pub fn World.snow(world: World) -> view map.ground.Snow from { world } fails { map.hour.Withheld } {
+    if world.parts.snow.is_empty() { fail world.missing(.Snow) }
+    world.parts.snow[0]
+}
+
+pub fn World.weather(world: World) -> view map.ground.Weather from { world } fails { map.hour.Withheld } {
+    if world.parts.weather.is_empty() { fail world.missing(.Weather) }
+    world.parts.weather[0]
+}
+
+pub fn World.unit_rules(world: World) -> view map.reads.UnitRules from { world } fails { map.hour.Withheld } {
+    if world.parts.unit_rules.is_empty() { fail world.missing(.UnitRules) }
+    world.parts.unit_rules[0]
+}
+
+pub fn World.fills(world: World) -> view map.modes.Fills from { world } fails { map.hour.Withheld } {
+    if world.parts.fills.is_empty() { fail world.missing(.Fills) }
+    world.parts.fills[0]
+}
+
+pub fn World.borders(world: World) -> view map.lines.Borders from { world } fails { map.hour.Withheld } {
+    if world.parts.borders.is_empty() { fail world.missing(.Borders) }
+    world.parts.borders[0]
+}
+
+pub fn World.rivers(world: World) -> view map.lines.Rivers from { world } fails { map.hour.Withheld } {
+    if world.parts.rivers.is_empty() { fail world.missing(.Rivers) }
+    world.parts.rivers[0]
+}
+
+pub fn World.rails(world: World) -> view map.lines.Rails from { world } fails { map.hour.Withheld } {
+    if world.parts.rails.is_empty() { fail world.missing(.Rails) }
+    world.parts.rails[0]
+}
+
+pub fn World.trains(world: World) -> view map.lines.Trains from { world } fails { map.hour.Withheld } {
+    if world.parts.trains.is_empty() { fail world.missing(.Trains) }
+    world.parts.trains[0]
+}
+
+pub fn World.buildings(world: World) -> view map.buildings.Buildings from { world } fails { map.hour.Withheld } {
+    if world.parts.buildings.is_empty() { fail world.missing(.Buildings) }
+    world.parts.buildings[0]
+}
+
+pub fn World.sprawl(world: World) -> view map.buildings.Sprawl from { world } fails { map.hour.Withheld } {
+    if world.parts.sprawl.is_empty() { fail world.missing(.Sprawl) }
+    world.parts.sprawl[0]
+}
+
+pub fn World.letters(world: World) -> view map.names.Letters from { world } fails { map.hour.Withheld } {
+    if world.parts.letters.is_empty() { fail world.missing(.Letters) }
+    world.parts.letters[0]
+}
+
+pub fn World.ground_icons(world: World) -> view map.names.GroundIcons from { world } fails { map.hour.Withheld } {
+    if world.parts.ground_icons.is_empty() { fail world.missing(.GroundIcons) }
+    world.parts.ground_icons[0]
+}
+
+pub fn World.table(world: World) -> view map.models.Table from { world } fails { map.hour.Withheld } {
+    if world.parts.table.is_empty() { fail world.missing(.Table) }
+    world.parts.table[0]
+}
+
+pub fn World.strikes(world: World) -> view map.models.Strikes from { world } fails { map.hour.Withheld } {
+    if world.parts.strikes.is_empty() { fail world.missing(.Strikes) }
+    world.parts.strikes[0]
+}
+
+pub fn World.figures(world: World) -> view map.units.Figures from { world } fails { map.hour.Withheld } {
+    if world.parts.figures.is_empty() { fail world.missing(.Figures) }
+    world.parts.figures[0]
+}
+
+pub fn World.aircraft(world: World) -> view map.aircraft.Aircraft from { world } fails { map.hour.Withheld } {
+    if world.parts.aircraft.is_empty() { fail world.missing(.Aircraft) }
+    world.parts.aircraft[0]
+}
+
+pub fn World.arrows(world: World) -> view map.view.Arrows from { world } fails { map.hour.Withheld } {
+    if world.parts.arrows.is_empty() { fail world.missing(.Arrows) }
+    world.parts.arrows[0]
+}
+
+pub fn World.finish(world: World) -> view map.view.Finish from { world } fails { map.hour.Withheld } {
+    if world.parts.finish.is_empty() { fail world.missing(.Finish) }
+    world.parts.finish[0]
+}
+
+pub fn World.sprites(world: World) -> view map.gui.sprites.Sprites from { world } fails { map.hour.Withheld } {
+    if world.parts.sprites.is_empty() { fail world.missing(.Sprites) }
+    world.parts.sprites[0]
+}
+
+pub fn World.counters(world: World) -> view map.counters.base.Counters from { world } fails { map.hour.Withheld } {
+    if world.parts.counters.is_empty() { fail world.missing(.Counters) }
+    world.parts.counters[0]
+}
+
+pub fn World.land_counters(world: World) -> view map.counters.land.LandCounters from { world } fails { map.hour.Withheld } {
+    if world.parts.land_counters.is_empty() { fail world.missing(.LandCounters) }
+    world.parts.land_counters[0]
+}
+
+pub fn World.naval_counters(world: World) -> view map.counters.naval.NavalCounters from { world } fails { map.hour.Withheld } {
+    if world.parts.naval_counters.is_empty() { fail world.missing(.NavalCounters) }
+    world.parts.naval_counters[0]
+}
+
+pub fn World.cards(world: World) -> view map.cards.Cards from { world } fails { map.hour.Withheld } {
+    if world.parts.cards.is_empty() { fail world.missing(.Cards) }
+    world.parts.cards[0]
+}
+
+pub fn World.land_combat(world: World) -> view map.windows.land_combat.LandCombat from { world } fails { map.hour.Withheld } {
+    if world.parts.land_combat.is_empty() { fail world.missing(.LandCombat) }
+    world.parts.land_combat[0]
+}
+
+pub fn World.naval_combat(world: World) -> view map.windows.naval_combat.NavalCombat from { world } fails { map.hour.Withheld } {
+    if world.parts.naval_combat.is_empty() { fail world.missing(.NavalCombat) }
+    world.parts.naval_combat[0]
+}
+
+pub fn World.regions(world: World) -> view map.windows.regions.Regions from { world } fails { map.hour.Withheld } {
+    if world.parts.regions.is_empty() { fail world.missing(.Regions) }
+    world.parts.regions[0]
+}
+
+pub fn World.controls(world: World) -> view map.windows.controls.Controls from { world } fails { map.hour.Withheld } {
+    if world.parts.controls.is_empty() { fail world.missing(.Controls) }
+    world.parts.controls[0]
+}
+
+pub fn World.raids(world: World) -> view map.raids.Raids from { world } fails { map.hour.Withheld } {
+    if world.parts.raids.is_empty() { fail world.missing(.Raids) }
+    world.parts.raids[0]
+}
+
+pub fn World.intel(world: World) -> view map.layers.infrastructure.IntelCells from { world } fails { map.hour.Withheld } {
+    if world.parts.intel.is_empty() { fail world.missing(.Intel) }
+    world.parts.intel[0]
+}
+
+pub fn World.sounds(world: World) -> view map.layers.infrastructure.SoundBank from { world } fails { map.hour.Withheld } {
+    if world.parts.sounds.is_empty() { fail world.missing(.Sounds) }
+    world.parts.sounds[0]
+}
+
+pub fn World.audit(world: World) -> view map.world.ShaderAudit from { world } fails { map.hour.Withheld } {
+    if world.parts.audit.is_empty() { fail world.missing(.Audit) }
+    world.parts.audit[0]
+}

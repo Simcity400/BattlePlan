@@ -1,0 +1,30 @@
+unit = "M11"
+folders = ["pkg/map/gui/files"]
+compare = "python blood/apps/parity/M11/compare.py --run RUST BLOOD GAME USER WORK AT/OF .. --steps 24"
+rust = "the example m11 of crates/viewer-window-host out of blood/apps/parity/M11/reference (python blood/apps/parity/M11/reference.py TREE OUT)"
+build = "python tools/blood.py build parity_m11.main -o BLOOD"
+wrong = "python blood/apps/parity/M11/wrong.py"
+inputs = """
+GAME is our copy of the game, USER a folder with dlc_load.json (vanilla, or a mod that changes windows). The Rust program loads the
+sprites, fonts and shaders that its share of the windows needs, a few hundredths of them left out on purpose, and writes them down with
+all that it does to its windows. Flags of countries are made up, alike on both sides."""
+
+[[case]]
+name = "windows"
+kind = "texts"
+what = "every window that the interface files declare, at the sizes of the interface for scales 0.5, 1 and 1.5 of a screen of 1920 by 1080: hidden, shown, at six times, settled; then 24 random calls (places, sizes, showing, fading, thirteen values that code sets, sprites, frames, texts with every mark, scrollbars, the pointer) and the layout after each: every part with its rectangle, picture coordinates, colour, clip, shader and clocks, its order, holders, regions with their hit areas at six points, notes and refusals in the game's words"
+
+[[case]]
+name = "holders"
+kind = "texts"
+what = "other windows, some with windows in them, put into the holders of a window: the order of painting, where parts and regions lie then, the pointer carried into an item, grids by slots and by places, lists by rows of any size and of one size, traits over one another"
+
+[[case]]
+name = "pools"
+kind = "texts"
+what = "eight kinds of map icons that take turns in their pools through 72 random steps: who has which window, growth, places, withheld icons, clocks of all, of some and in one order with other pools"
+
+[[case]]
+name = "rest"
+kind = "texts"
+what = "tooltips, single buttons under the pointer, where the caret of an edit box goes, sizes of drawables, which sprites, fonts and pictures a window needs, finding elements, refusals of the files' reader, 3,000 anchors and bar values, the number of windows of each pool by the game's build"

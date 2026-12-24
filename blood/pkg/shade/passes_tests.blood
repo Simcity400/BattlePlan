@@ -1,0 +1,73 @@
+/// What makes two passes one, and which pictures a pass has to filter itself.
+namespace shade
+
+test "passes that ask for the same are equal, and each difference counts" {
+    let stream = wgpu.VertexStream { stride: 20, attributes: [wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }] }
+    let ask = PassAsk { streams: [stream.clone()], targets: [wgpu.ColorTarget { format: .Rgba16Float }], rows: 4 }
+    assert ask == ask.clone()
+    let other = stream.clone()
+    other.attributes[0].offset = 4
+    for changed in [
+        PassAsk { rows: 5, ..ask.clone() }, PassAsk { by_hand: 1, ..ask.clone() }, PassAsk { sprites: true, ..ask.clone() }, PassAsk { stream_by_rows: true, ..ask.clone() }
+        PassAsk { tint: .Some(3), ..ask.clone() }, PassAsk { samples: 4, ..ask.clone() }, PassAsk { cull: .Back, ..ask.clone() }, PassAsk { front_face: .Cw, ..ask.clone() }
+        PassAsk { topology: .TriangleStrip, ..ask.clone() }, PassAsk { strip_index: .Uint16, ..ask.clone() }, PassAsk { streams: [other], ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }
+        PassAsk { targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], ..ask.clone() }, PassAsk { depth: .Some(wgpu.DepthStencil { format: .Depth32Float, write: true, compare: .Less }), ..ask.clone() }
+    ] { assert changed != ask }
+}
+
+priv fn format_at(binding: u32) -> Option<wgpu.TextureFormat> {
+    match binding {
+        5 => .Some(.Rgba16Float)
+        7 => .None
+        _ => .Some(.R32Float)
+    }
+}
+
+test "a picture is filtered by hand only where the card won't and the pass wants it" {
+    let slot = PassTexture { binding: 1, place: 0, kind: .D2, filtered: true }
+    let textures = [slot, PassTexture { binding: 3, filtered: false, ..slot }, PassTexture { binding: 5, ..slot }, PassTexture { binding: 7, ..slot }].to_vec()
+    assert filtered_by_hand(textures, false, { binding => format_at(binding) }) == 2 && filtered_by_hand(textures, true, { binding => format_at(binding) }) == 0
+}
+
+test "sprites share a draw only as triangles whose stream steps by vertex" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { independent: true }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: true }
+    let stream = wgpu.VertexStream { stride: 8, attributes: [] }
+    let ask = PassAsk { targets: [], sprites: true, streams: [stream.clone()] }
+    let state = State { samplers: [], blend: .None, mask: 15 }
+    provide { sys.maths.C } {
+        for refused in [
+            PassAsk { topology: .LineList, ..ask.clone() }, PassAsk { topology: .PointList, ..ask.clone() }, PassAsk { streams: [], ..ask.clone() }, PassAsk { streams: [stream.clone(), stream.clone()], ..ask.clone() }
+            PassAsk { streams: [wgpu.VertexStream { step: .Instance, ..stream.clone() }], ..ask.clone() }
+        ] { assert (try own.words(state, refused)) is .Err(fault) && fault.why == "program retains native topology or vertex rate" }
+        // Such triangles get further, to where this stage of ours lacks a place.
+        for taken in [ask.clone(), PassAsk { topology: .TriangleStrip, ..ask.clone() }] { assert (try own.words(state, taken)) is .Err(fault) && fault.why == "a batched vertex stage writes no position" }
+    }
+}
+
+test "triangles that are only wires are refused, and the faces of others are told" {
+    let state = content.gui.pdxshader.RasterizerState { cull_mode: 1, front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
+    assert faces_of(state)? == (wgpu.FrontFace.Ccw, wgpu.CullMode.Front)
+    assert (try faces_of(content.gui.pdxshader.RasterizerState { fill_mode: 1, ..state })) is .Err(fault) && fault.why.contains("wires")
+}
+
+/// A stage with one value at location 0 that it writes: a float, or with `whole` a number with a sign.
+priv fn stage_with(whole: bool) -> Spirv fails { ShaderFault } {
+    let words = words_of(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?
+    let spirv = Spirv.of(words.clone())?
+    if whole { for i in 0..spirv.count() { if spirv.opcode(i) == TYPE_POINTER && spirv.at(i)[1] == 7 { words[spirv.starts[i] + 3] = 6 } } }
+    Spirv.of(words)?
+}
+
+test "stages and streams that don't fit together are refused" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { inputs: [VertexInput { location: 2, semantic: "TEXCOORD0", components: 2, kind: .Signed }] }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: false }
+    for (format, location, fits) in [(wgpu.VertexFormat.Sint16x2, 2u32, true), (wgpu.VertexFormat.Float32x2, 2u32, false), (wgpu.VertexFormat.Sint32x2, 3u32, false)] {
+        let ask = PassAsk { targets: [], streams: [wgpu.VertexStream { stride: 8, attributes: [wgpu.VertexAttribute { format, offset: 0, location }] }] }
+        assert (try own.check_fit(ask)) is .Ok(_) == fits
+    }
+    // What one stage writes at location 0 as the other one's input there.
+    let (real, whole) = (stage_with(false)?, stage_with(true)?)
+    assert is_part_of(real, 1, real, 1) && !is_part_of(real, 2, real, 1) && !is_part_of(whole, 6, real, 1) && is_part_of(real, 45, real, 45) && !is_part_of(real, 2, real, 45)
+    assert (try check_handed(real, whole)) is .Ok(_)
+}

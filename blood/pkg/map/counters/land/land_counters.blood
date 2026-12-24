@@ -1,0 +1,62 @@
+/// The counters of divisions and railway guns, the columns they stand in together with ships, and the icons of battles on land. Unit M16 writes it.
+///
+/// Who asks for what:
+///
+/// ```
+/// // once an hour, inside the layer of the counters (M15)
+/// out.looks.build(given)?
+/// // once a picture (M15), between `batch.begin(art)` and `batch.done()`
+/// battles.present(picture, made, mut batch, mut canvas.walk)
+/// canvas.begin(battles.count())                                       // M17 counts on from there
+/// stacks.present(picture, StackGiven { .. }, mut glides, mut batch, mut canvas.walk)
+/// sea.present(picture, hour, stacks.sea_plates(), mut batch, mut canvas)
+/// ```
+///
+/// `picture` is M17's `map.counters.naval.Picture`: land and sea are drawn with the same one.
+namespace map.counters.land
+
+/// What it holds of the game's files. Portraits and the small pictures of kinds of divisions lie among the interface's pictures on the card, and
+/// come there by `arrive`.
+pub struct LandCounters {
+    pub defines: CounterDefines
+    /// The small pictures of kinds of divisions, all on one.
+    pub types: map.base.TypeAtlas
+    /// That picture until `arrive` puts it on the card, and its number there.
+    types_waiting: Option<content.image.Rgba>
+    types_picture: Option<map.gui.files.PictureId>
+    pub abilities: content.units.abilities.AbilitySprites
+    portraits: Portraits
+}
+
+/// Which picture each leader and each name of a portrait has, and those that were read.
+struct Portraits { shelf: map.gui.sprites.Shelf }
+
+pub fn LandCounters.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> LandCounters needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// The interface's shaders draw it.
+pub fn LandCounters.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+
+/// It holds nothing on the card itself: its pictures belong to the interface's.
+pub fn LandCounters.release(part: LandCounters) needs { wgpu.Gpu } {}
+
+/// The sprites that counters draw by name and that no window of the map shows: plates, bars, signs, the empty plate of headquarters and the pictures
+/// of abilities. M12's `wanted_at_first` calls it, as soon as it has a body.
+pub fn want_sprites(interface: map.gui.files.Interface, mut wanted: map.gui.sprites.Wanted) { sys.missing() }
+
+/// Asks for the portraits that an hour's headquarters show and that were not read yet. Between two pictures, after an hour with other leaders:
+/// a look for each headquarters. Until a portrait is there its counter is drawn without one, as in the app.
+pub fn LandCounters.want_portraits(mut part: LandCounters, looks: StackLooks) { sys.missing() }
+
+/// Reads what was asked for since the last time. On any thread, one at a time, beside `Sprites.read_asked`. Milliseconds for each portrait.
+pub fn LandCounters.read_asked(mut part: LandCounters, basis: map.world.Basis) -> map.gui.sprites.ShelfDelivery needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+
+/// Puts that among the interface's pictures, and the first time the small pictures of divisions as well. Between two pictures, beside
+/// `Sprites.arrive`; the uploads go to the card before the next one.
+pub fn LandCounters.arrive(mut part: LandCounters, move read: map.gui.sprites.ShelfDelivery, card: wgpu.Card, mut uploads: map.base.Uploads, mut art: map.gui.sprites.Art) needs { wgpu.Gpu } fails { content.Failure, wgpu.CardFault } { sys.missing() }
+
+/// The portrait of an operative by the name that a recording has for it (M18, M21). None until it was read, and for a name without a picture.
+pub fn LandCounters.operative_portrait(part: LandCounters, name: [u8]) -> Option<map.gui.files.Texture> { sys.missing() }
+
+/// What is heard when the pointer comes onto the counter of a unit and when it is clicked: at sea too, whose window is another one. At a click,
+/// never in a picture.
+pub fn plate_sounds(interface: map.gui.files.Interface, unit: map.base.Unit) -> content.gui.native.ButtonSounds fails { content.Refused } { sys.missing() }

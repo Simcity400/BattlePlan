@@ -1,0 +1,321 @@
+/// Bars and signs on the counters of ships, and how many ships somebody else sees.
+namespace map.reads.counters
+
+/// Adds up the strength of the ships of a task force.
+@derive(Copy, Default)
+pub struct StrengthSum { priv sum: i64, priv maximum: u64, priv any: bool }
+pub fn StrengthSum.add(mut all: StrengthSum, strength: i64, maximum: i64) {
+    all.any = true
+    all.sum = all.sum.wrapping_add(strength)
+    all.maximum = all.maximum.wrapping_add(effective_maximum(maximum).to_u64())
+}
+pub fn StrengthSum.ratio(all: StrengthSum) -> i64 {
+    if !all.any || all.maximum.to_i64() <= 0 { return all.sum }
+    if is_number(all.sum) { all.sum.wrapping_mul(100_000) / all.maximum.to_i64() } else { UNDEFINED }
+}
+
+/// And their organisation, each ship by its own share.
+@derive(Copy, Default)
+pub struct OrganisationSum { priv sum: i64, priv count: i64 }
+pub fn OrganisationSum.add(mut all: OrganisationSum, organisation: i64, maximum: i64) {
+    let own = if maximum != 0 && is_number(organisation) { scaled_by(organisation, maximum) } else { UNDEFINED }
+    all.sum = all.sum.wrapping_add(own)
+    all.count += 1
+}
+pub fn OrganisationSum.ratio(all: OrganisationSum) -> i64 { if all.count == 0 { 0 } else if is_number(all.sum) { all.sum.wrapping_mul(100_000) / (all.count * 100_000) } else { UNDEFINED } }
+priv fn scaled_by(value: i64, maximum: i64) -> i64 {
+    let scaled = value.wrapping_mul(100_000)
+    if maximum == -1 { 0i64.wrapping_sub(scaled) } else { scaled / maximum }
+}
+
+/// What decides the signs of a task force: its row of TaskForceCounterInputs.
+@derive(Copy)
+pub struct ForceInputs {
+    pub is_in_regions: u8
+    pub running_away: u8
+    pub engagement_rule: i32
+    pub mission_region_count: i32
+    pub bombardment_region: u32
+    pub repair_parent: u64
+    pub detached_activity: i32
+    pub repair_last_mission: i32
+    pub received_supply_ratio: i64
+}
+pub fn ForceInputs.of(row: record.tables.domains.presentation.TaskForceCounterInputRow) -> ForceInputs {
+    ForceInputs {
+        is_in_regions: row.is_in_regions, running_away: row.running_away, engagement_rule: row.engagement_rule, mission_region_count: row.mission_region_count, bombardment_region: row.bombardment_region
+        repair_parent: row.repair_parent, detached_activity: row.detached_activity, repair_last_mission: row.repair_last_mission, received_supply_ratio: row.received_supply_ratio
+    }
+}
+
+@derive(Copy)
+pub struct NavalMember {
+    pub visible: bool
+    pub own: bool
+    pub mission: u32
+    pub has_fleet: bool
+    pub inputs: Option<ForceInputs>
+    pub fleet_regions: Option<i32>
+    pub pride: Option<bool>
+}
+
+@derive(Copy, Eq)
+pub struct NavalStatus {
+    pub no_orders: Option<bool>
+    pub invalid_orders: Option<bool>
+    pub pride: Option<bool>
+    pub active: Option<bool>
+}
+
+/// What a counter does with its supply sign: leave it as it was, write a number, or show that nobody knows.
+@derive(Copy, Eq)
+pub enum NavalSupply { Retain, Write(i64), Unavailable }
+
+/// In port the least supply of all members counts.
+pub fn port_supply(members: [NavalMember]) -> NavalSupply {
+    if members.is_empty() { return .Unavailable }
+    if !members[0].visible { return .Retain }
+    let least: i64 = 100_000
+    for member in members {
+        let .Some(inputs) = member.inputs else { return .Unavailable }
+        least = std.num.min(least, inputs.received_supply_ratio)
+    }
+    .Write(least)
+}
+/// At sea that of the last member that is seen.
+pub fn sea_supply(members: [NavalMember]) -> NavalSupply {
+    let last: i64 = 100_000
+    for member in members {
+        if !member.visible { continue }
+        let .Some(inputs) = member.inputs else { return .Unavailable }
+        last = inputs.received_supply_ratio
+    }
+    .Write(last)
+}
+
+/// Whether one of several things holds. One that is unknown leaves only a yes certain.
+@derive(Copy, Default)
+priv struct Either { yes: bool, unknown: bool }
+priv fn Either.add(mut either: Either, term: Option<bool>) {
+    if term is .Some(own) { if own { either.yes = true } } else { either.unknown = true }
+}
+priv fn Either.value(either: Either) -> Option<bool> { if either.yes { .Some(true) } else if either.unknown { .None } else { .Some(false) } }
+
+/// Whether a member has an impossible order, and whether it has none.
+priv fn order_terms(member: NavalMember, aggression: [i64]) -> (Option<bool>, Option<bool>) {
+    let .Some(inputs) = member.inputs else { return (.None, .None) }
+    let refused = map.base.is_engagement_refused(inputs.running_away, inputs.engagement_rule, member.mission, aggression)
+    let holds: Option<bool> = if !member.has_fleet { .Some(false) } else if member.fleet_regions is .Some(regions) {
+        .Some(regions != 0 && map.base.effective_mission(member.mission, inputs.detached_activity, inputs.repair_last_mission) == 0)
+    } else { .None }
+    let invalid: Option<bool> = match refused {
+        .Some(true) => .Some(true)
+        .Some(false) => holds
+        .None => if holds == .Some(true) { holds } else { .None }
+    }
+    (invalid, .Some(map.base.needs_regions(member.mission) && inputs.mission_region_count == 0))
+}
+
+/// The signs for missing and impossible orders: only our own forces that belong to no other for repairs have them.
+priv fn order_signs(members: [NavalMember], aggression: [i64], visible_only: bool) -> (Option<bool>, Option<bool>) {
+    let (invalid, none) = (Either.default(), Either.default())
+    for member in members {
+        if visible_only && !member.visible { continue }
+        if !member.own || (member.inputs is .Some(inputs) && inputs.repair_parent != 0) { continue }
+        let (bad, missing) = order_terms(member, aggression)
+        invalid.add(bad)
+        none.add(missing)
+    }
+    (none.value(), invalid.value())
+}
+
+pub fn at_sea_status(members: [NavalMember], aggression: [i64]) -> NavalStatus {
+    let (no_orders, invalid_orders) = order_signs(members, aggression, true)
+    let (pride, idle) = (Either.default(), Either.default())
+    for member in members {
+        if member.visible { pride.add(member.pride) }
+        idle.add(if member.inputs is .Some(own) { .Some(!map.base.is_mission_active(own.is_in_regions, member.mission, own.bombardment_region)) } else { .None })
+    }
+    NavalStatus { no_orders, invalid_orders, pride: pride.value(), active: if idle.value() is .Some(any) { .Some(!any) } else { .None } }
+}
+pub fn port_status(members: [NavalMember], aggression: [i64]) -> NavalStatus {
+    let (no_orders, invalid_orders) = order_signs(members, aggression, false)
+    let pride = Either.default()
+    for member in members { pride.add(member.pride) }
+    NavalStatus { no_orders, invalid_orders, pride: pride.value(), active: .None }
+}
+
+/// Whether the pride of the fleet sails in a task force. `ship`: the country's pride, 0 for none; `force_of` gives the force of a ship.
+pub fn has_pride(force: u64, ship: Option<u64>, ships_are_whole: bool, force_of: u64 -> Option<u64>) -> Option<bool> {
+    let .Some(pride) = ship else { return .None }
+    if pride == 0 { return .Some(false) }
+    if force_of(pride) is .Some(own) { .Some(own == force) } else if ships_are_whole { .Some(false) } else { .None }
+}
+
+priv const RESERVE: u32 = 8
+/// Whether a fleet is a reserve, by its first task force.
+pub fn is_reserve(first: Option<u64>, mission_of: u64 -> Option<u32>) -> Option<bool> {
+    let .Some(force) = first else { return .Some(false) }
+    if mission_of(force) is .Some(mission) { .Some(mission == RESERVE) } else { .None }
+}
+
+@derive(Copy, Eq)
+pub struct CountDefines {
+    pub low_percent: i32
+    pub low_ships: i32
+    pub low_capitals: i32
+    pub medium_percent: i32
+    pub medium_ships: i32
+    pub medium_capitals: i32
+    /// From which share of intelligence on a port shows how much.
+    pub port_detail: Option<[i64; 5]>
+}
+pub fn CountDefines.read(defines: content.defines_values.Defines) -> CountDefines fails { content.Failure } {
+    let detail: Option<[i64; 5]> = .None
+    let read = try defines.fixed5_array("NIntel", "NAVY_MAPICON_NAVAL_PORT_VISIBILITY_DETAIL_THRESHOLDS")
+    if read is .Ok(own) && own.len() == 5 { detail = .Some([own[0], own[1], own[2], own[3], own[4]]) }
+    CountDefines {
+        low_percent: percent(defines, "INTEL_LEVEL_LOW_HALF_RANGE_PERCENTAGE")?
+        low_ships: percent(defines, "INTEL_LEVEL_LOW_HALF_RANGE_MIN_SHIPS")?
+        low_capitals: percent(defines, "INTEL_LEVEL_LOW_HALF_RANGE_MIN_CAPITALS")?
+        medium_percent: percent(defines, "INTEL_LEVEL_MEDIUM_HALF_RANGE_PERCENTAGE")?
+        medium_ships: percent(defines, "INTEL_LEVEL_MEDIUM_HALF_RANGE_MIN_SHIPS")?
+        medium_capitals: percent(defines, "INTEL_LEVEL_MEDIUM_HALF_RANGE_MIN_CAPITALS")?
+        port_detail: detail
+    }
+}
+priv fn percent(defines: content.defines_values.Defines, name: str) -> i32 fails { content.Failure } { std.num.clamp(defines.int32("NNavy", name)?, 0, 100) }
+
+pub fn CountDefines.port_detail_level(defines: CountDefines, ratio: i64) -> Option<u32> {
+    let .Some(limits) = defines.port_detail else { return .None }
+    let level: u32 = 0
+    for at in 0..5u64 { if limits[at] <= ratio { level = at.to_u32() } }
+    .Some(level)
+}
+
+/// How a count of ships is told to who sees them.
+@derive(Copy, Eq)
+pub enum ShownCount {
+    Unknown
+    Exact(i32)
+    Between(i32, i32)
+    OverHundred
+}
+pub fn ShownCount.text(count: ShownCount) -> str {
+    match count {
+        .Unknown => "?"
+        .Exact(own) => "$own"
+        .Between(low, high) => "$low-$high"
+        .OverHundred => ">100"
+    }
+}
+
+/// From how much visibility on ships can be counted.
+priv const COUNTED: u16 = 100
+
+/// `first_force` is the first of the stack, `capital` whether capital ships are counted, `all` how many ships there are.
+pub fn shown_count(total: i32, first_force: u64, visibility: u16, capital: bool, all: i32, defines: CountDefines) -> ShownCount {
+    if visibility < COUNTED { return .Unknown }
+    if visibility >= 250 { return .Exact(total) }
+    let medium = visibility >= 150
+    let percent = if medium { defines.medium_percent } else { defines.low_percent }
+    let least = if medium { if capital { if all > 3 { defines.medium_capitals } else { 0 } } else { defines.medium_ships } } else if capital { defines.low_capitals } else { defines.low_ships }
+    let (low, high) = count_range(total, percent, least, (first_force >> 32).to_u32())
+    if low == high { .Exact(low) } else if high < 100 { .Between(low, high) } else { .OverHundred }
+}
+/// The same where the counts themselves may be missing.
+pub fn shown_recorded_count(total: Option<i32>, first_force: u64, visibility: u16, capital: bool, all: Option<i32>, defines: CountDefines) -> Option<ShownCount> {
+    if visibility < COUNTED { return .Some(.Unknown) }
+    let (.Some(own), .Some(ships)) = (total, all) else { return .None }
+    .Some(shown_count(own, first_force, visibility, capital, ships, defines))
+}
+
+/// Between which counts somebody guesses. The guess is the same for the same `seed`.
+@overflow(wrap)
+pub fn count_range(total: i32, percent: i32, least: i32, seed: u32) -> (i32, i32) {
+    let half = std.num.max(total * percent / 100, least)
+    let shift: i32 = 0
+    if half > 0 {
+        let modulus = half * 2 + (if half & 1 == 0 { 1 } else { 0 })
+        let a = seed * 0x7eb8_da44
+        a = mix((a ^ (a >> 8)) + 0x10d8_365e) * 0x6d22_f31b
+        let b = seed * 0x205a_d647
+        b = mix((b ^ (b >> 8)) + 0xb4f3_c315) * 0x387a_9f3a
+        let both = (a ^ (a >> 8)) - (b ^ (b >> 8)) * 0x4ad6_85b3
+        shift = (shaken(both).to_i32() % modulus + shaken(both + 0xb529_7a4d).to_i32() % modulus - modulus + 1) / 2
+    }
+    let middle = std.num.max(total + shift, 0)
+    (std.num.max(middle - half, 0), std.num.max(middle + half, least * 2))
+}
+@overflow(wrap)
+priv fn mix(value: u32) -> u32 { (value << 8) ^ value }
+@overflow(wrap)
+priv fn shaken(value: u32) -> u32 {
+    let own = (value ^ (value >> 8)) + 0x68e3_1da4
+    own = mix(own) * 0x1b56_c4e9
+    own = (own ^ (own >> 8)) * 0x92d6_8ca2
+    (own ^ (own >> 8)) & 0x7fff_ffff
+}
+
+/// What the hover of a strike force in port rests on. A number that the files lack costs only the lines that need it.
+pub struct PortMissionDefines {
+    pub score: Result<ScoreEfficiency, str>
+    /// How far a guess of strength goes, with low and with medium intelligence.
+    pub estimate_width: [Result<i32, str>; 2]
+    /// From where an attack is very likely, likely and unlikely.
+    pub likelihood: [Result<i64, str>; 3]
+}
+pub struct ScoreEfficiency {
+    pub screening_ratio: Result<i64, str>
+    /// Heavy guns, light guns and torpedoes, each against heavy and light ships.
+    pub efficiency: [i64; 6]
+}
+priv const EFFICIENCIES: [str; 6] = [
+    "AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_HEAVY_SHIPS", "AGGRESSION_HEAVY_GUN_EFFICIENCY_ON_LIGHT_SHIPS", "AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_HEAVY_SHIPS"
+    "AGGRESSION_LIGHT_GUN_EFFICIENCY_ON_LIGHT_SHIPS", "AGGRESSION_TORPEDO_EFFICIENCY_ON_HEAVY_SHIPS", "AGGRESSION_TORPEDO_EFFICIENCY_ON_LIGHT_SHIPS"
+]
+pub fn PortMissionDefines.read(defines: content.defines_values.Defines) -> PortMissionDefines {
+    PortMissionDefines {
+        score: (try efficiency(defines)).map_err({ move refused => refused.why })
+        estimate_width: [width(defines, "INTEL_LEVEL_LOW_STRENGTH_ESTIMATE_HALF_RANGE_PERCENTAGE"), width(defines, "INTEL_LEVEL_MEDIUM_STRENGTH_ESTIMATE_HALF_RANGE_PERCENTAGE")]
+        likelihood: [
+            chance(defines, "NAVAL_STRIKE_FORCE_ATTACK_LIKELYHOOD_THR_VERY_LIKELY"), chance(defines, "NAVAL_STRIKE_FORCE_ATTACK_LIKELYHOOD_THR_LIKELY")
+            chance(defines, "NAVAL_STRIKE_FORCE_ATTACK_LIKELYHOOD_THR_UNLIKELY")
+        ]
+    }
+}
+priv fn efficiency(defines: content.defines_values.Defines) -> ScoreEfficiency fails { content.Failure } {
+    let own: [i64; 6] = [0; 6]
+    for at in 0..6u64 { own[at] = defines.fixed5("NNavy", EFFICIENCIES[at])? }
+    let ratio: Result<i64, content.Failure> = try defines.fixed5("NNavy", "SCREEN_RATIO_FOR_FULL_SCREENING_FOR_CAPITALS")
+    ScoreEfficiency { screening_ratio: if ratio is .Ok(held) { .Ok(std.num.max(held, 1_000)) } else { ratio.map_err({ move refused => refused.why }) }, efficiency: own }
+}
+priv fn width(defines: content.defines_values.Defines, name: str) -> Result<i32, str> {
+    match (try defines.int32("NNavy", name)) {
+        .Ok(own) => .Ok(std.num.clamp(own, 0, 100))
+        .Err(content.Failure { why, .. }) => .Err(why.clone())
+    }
+}
+priv fn chance(defines: content.defines_values.Defines, name: str) -> Result<i64, str> {
+    match (try defines.fixed5("NInterface", name)) {
+        .Ok(own) => .Ok(std.num.clamp(own, 0, 100_000))
+        .Err(content.Failure { why, .. }) => .Err(why.clone())
+    }
+}
+
+/// What patrols and raiders give to the dominance of a region.
+@derive(Copy, Eq)
+pub struct DominanceSources { pub patrol: i64, pub strike_multiplier: i64, pub enemy_raiding: i64 }
+/// Of a region that nobody works in.
+pub const NO_DOMINANCE: DominanceSources = DominanceSources { patrol: 0, strike_multiplier: 100_000, enemy_raiding: 0 }
+
+/// Whether the counter of a task force is left out because its mission shows it elsewhere. `inputs` are `is_in_regions` and
+/// `bombardment_region`, `current` the region it is in now (0 for none, nothing when not all are recorded), `area` the region of its place.
+pub fn is_mission_skipped(kind: u32, inputs: Option<(u8, u32)>, mission: u32, current: Option<u32>, area: Option<u32>) -> Option<bool> {
+    if kind == map.base.ATTACKING || kind == map.base.DEFENDING { return .Some(false) }
+    let .Some(own) = inputs else { return .None }
+    if !map.base.is_mission_active(own.0, mission, own.1) { return .Some(false) }
+    if mission != map.base.PATROL { return .Some(true) }
+    let .Some(now) = current else { return .None }
+    .Some(now != 0 && area == .Some(now))
+}

@@ -1,0 +1,17 @@
+/// The geography layer: which state every province belongs to at the hour (Rust: geography.rs). It needs no other layer.
+namespace map.layers.counters
+
+/// What it makes of an hour. How large states are, by which counters share a column or not, M16 works out from it, and again only when this layer
+/// has another version.
+pub struct Geography {
+    /// By province the state, 0 for none: of all provinces, also of those out of view.
+    pub states: Vec<u32>
+}
+
+pub fn Geography.nothing() -> Geography { Geography { states: [] } }
+
+/// Built only when a province comes to another state, so hardly ever: one column of 13,413 rows.
+pub fn Geography.build(mut out: Geography, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The columns that `build` reads, for `Layer.columns`.
+pub fn Geography.reads() -> Vec<record.file.Column> { sys.missing() }

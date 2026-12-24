@@ -1,0 +1,34 @@
+/// Planes. The whole rules are compared with the Rust app's in apps/parity/M4.
+namespace map.reads.air
+
+test "what a mission looks like" {
+    assert category(1u32 << 10, 5, 0) == .Some(.Transport) && category(1u32 << 10, 0, 0) is .None && category(2, 5, 0) == .Some(.BomberFlight) && category(2, 5, 0x1_0000) == .Some(.BaseEquipment) && category(1, 0, 0) == .Some(.Fighter)
+}
+
+test "a target that needs land, and what is unknown of it" {
+    let (land, water) = (area_shares(4, 4, 0), area_shares(4, 0, 4))
+    let found = Found.default()
+    assert target_admission(2, 0, .Some(land), .None, found) == .Blocked && target_admission(1u32 << 6, 1, .None, .None, found) == .Allowed && target_admission(2, 1, .Some(water), .None, found) == .Blocked
+    let .Unknown(causes) = target_admission(2, 1, .Some(land), .None, found) else { assert false; return }
+    assert causes.list() == [Cause.Tactical] && !causes.railway_gun_only()
+    found.strategic_gun = true
+    let .Unknown(gun) = target_admission(8, 1, .Some(land), .None, found) else { assert false; return }
+    assert gun.railway_gun_only()
+    found.strategic = .Some(true)
+    assert target_admission(8, 1, .Some(land), .None, found) == .Allowed && target_admission(1u32 << 13, 1, .Some(water), .Some(0x10), found) == .Allowed && target_admission(1u32 << 13, 1, .Some(water), .Some(0), found) == .Blocked
+}
+
+test "the missions that look for something" { assert scanned_missions(1u32 << 6 | 2) == 0 && scanned_missions(1u32 << 9 | 1u32 << 14 | 2) == (1u32 << 9 | 2) && scanned_missions(1u32 << 14) == 1u32 << 14 }
+
+test "distances over the seam of the map" {
+    assert province_squared([1, 0], [99, 0], 100) == 4 && province_squared([10, 3], [14, 0], 100) == 25
+    assert to_map(500, 0) == 0xffff_ffff && to_map(700_000, 700_000) == 100_000
+}
+
+test "the chance to find somebody is never nothing and never more than certain" {
+    let defines = DetectionDefines { occupation: 10_000, radar: 20_000, aircraft: 80_000, effective_aircraft: 100, night: -50_000, no_search_mission: -80_000 }
+    let nobody = detection(defines, MissionModifiers.default(), 0, 0, 0, .None, [])
+    assert nobody.total == 1_000 && nobody.environmental_factor == 100_000
+    let many = detection(defines, MissionModifiers.default(), 100_000, 100_000, 0, .None, [Mission { mask: 1, aircraft: 500, home: true, night: 100_000, weather: 100_000 }])
+    assert many.total == 100_000 && many.aircraft == 80_000
+}

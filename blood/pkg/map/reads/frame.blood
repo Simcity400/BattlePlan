@@ -1,0 +1,62 @@
+/// The rows of an hour in the types of `record.tables`, for the rules that ask for them so.
+namespace map.reads
+
+/// The tables that `reads` names out of the hour's columns, which the asking layer must have named too. Every row that a rule asks for is
+/// then put together from its columns, which costs milliseconds for the large tables: it is for a window, a hover or a rare case, never
+/// for the loop of a frame. A result that uses the frame's hour holds for that hour alone.
+pub fn frame_of(hour: map.hour.Hour, reads: [record.derive.Reads]) -> record.derive.Frame fails { map.hour.Withheld } {
+    let .Some(now) = hour.hour() else { fail map.hour.Withheld { why: "no hour is shown" } }
+    let frame = record.derive.Frame.empty(now)
+    let (rows, room): (Vec<u32>, Vec<u8>) = ([], [])
+    for wanted in record.derive.gathered(reads) { frame.put(held_of(hour, wanted, mut rows, mut room)?) }
+    frame
+}
+
+/// How a table stands in the words of the map.
+priv fn stand_of(seen: map.hour.Seen) -> record.derive.Stand {
+    match seen {
+        .Complete => .Complete
+        .NotRead => .Unavailable { reason: record.derive.NOT_SELECTED }
+        .Truncated { missing } => .Truncated { missing }
+        .Unavailable { reason } => .Unavailable { reason: reason.clone() }
+        .NotRecorded { capture } => .NotRecorded { capture }
+    }
+}
+
+priv fn held_of(hour: map.hour.Hour, wanted: record.derive.Wanted, mut rows: Vec<u32>, mut room: Vec<u8>) -> record.derive.Held fails { map.hour.Withheld } {
+    let table = wanted.table
+    let stand = stand_of(hour.seen(table)?)
+    if !stand.has_rows() { return record.derive.Held.without(table, stand) }
+    let held = hour.known(table)?
+    let there = held.there(mut rows).to_vec()
+    there.sort_by { a, b => held.key(a.to_u64()).cmp(held.key(b.to_u64())).then(a.cmp(b)) }
+    let described = table.columns()
+    let columns: Vec<record.file.Plane> = []
+    for at in 0..described.len() {
+        if wanted.mask >> at == 0 { break }
+        let is_number = described[at].kind.is_number()
+        let plane = record.file.Plane.with_capacity(if is_number { .Number } else { .Bytes }, there.len())
+        if wanted.mask >> at & 1 == 1 {
+            let cells = held.cells(record.file.Column { table: .Recorded(table.id()), field: .Value(at.to_u16()) })?
+            put_cells(cells, there, is_number, mut plane, mut room)?
+        }
+        columns.push(plane)
+    }
+    let keys = [held.key(row.to_u64()) for row in there]
+    record.derive.Held.of_planes(table, move stand, move keys, Vec.from_fn(there.len()) { at => at.to_u32() }, wanted.mask, move columns)
+}
+
+priv fn put_cells(cells: map.hour.Numbers, rows: [u32], is_number: bool, mut plane: record.file.Plane, mut room: Vec<u8>) fails { map.hour.Withheld } {
+    let bytes = map.hour.Bytes.of(cells)
+    for at in 0..rows.len() {
+        let row = rows[at].to_u64()
+        let state = cells.state(row)
+        let kept: Result<(), record.file.Refused> = if state == .Value && !is_number {
+            let value: [u8] = bytes.value(row, mut room) ?? []
+            try plane.set(at, state, 0, value)
+        } else {
+            try plane.set(at, state, if state == .Value { cells.value(row) ?? 0 } else { cells.reason(row) }, [])
+        }
+        if kept is .Err(refused) { fail map.hour.Withheld { why: refused.text() } }
+    }
+}
