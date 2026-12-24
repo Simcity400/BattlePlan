@@ -1,0 +1,71 @@
+namespace codec.png
+
+test "small files read as the png crate reads them" {
+    provide { std.sys.Host } {
+        for case in codec.small("png")? {
+            let words = case.options.split(",")
+            let how = Reading {
+                expand: words.contains("expand"), alpha: words.contains("alpha"), strip_16: words.contains("strip"), limit: 67_108_864
+                ignore_texts: words.contains("notexts"), buffered: words.contains("buffered")
+            }
+            try {
+                if words.contains("header") {
+                    let h = header(case.bytes, how)?
+                    assert case.answer == "${h.width} ${h.height} ${h.color.name()} ${h.depth} ${h.interlaced}"
+                } else if words.contains("check") {
+                    check(case.bytes, how)?
+                    assert case.answer == "whole"
+                } else {
+                    let p = read(case.bytes, how)?
+                    assert case.answer.starts_with("${p.width} ${p.height} ${p.color.name()} ${p.depth} ${p.row_bytes} ") && case.gives(p.pixels)
+                }
+            } catch {
+                Fault.Io(why) => assert case.refused("io $why")
+                Fault.Format(why) => assert case.refused("format $why")
+                Fault.Parameter(why) => assert case.refused("parameter $why")
+                Fault.Limits => assert case.refused("limits")
+            }
+        }
+    }
+}
+
+test "written files are the png crate's" {
+    provide { std.sys.Host } {
+        for case in codec.small("pngwrite")? {
+            let words = case.options.split(",")
+            let width = std.bytes.load_u32_le(case.bytes, 0)
+            let height = std.bytes.load_u32_le(case.bytes, 4)
+            let packing: Packing = if words.contains("fast") { .Fast } else if words.contains("fastest") { .Fastest } else { .Balanced }
+            let color: Color = if words.contains("rgb") { .Rgb } else { .Rgba }
+            let pixels = [case.bytes[i] for i in 8..case.bytes.len() if color == .Rgba || i % 4 != 3]
+            assert case.gives(write(width, height, color, pixels, packing, words.contains("srgb"))?)
+        }
+    }
+}
+
+test "a picture gets its room once" {
+    let pixels = Vec.filled(1000 * 1000 * 4, 7u8)
+    let file = write(1000, 1000, .Rgba, pixels, .Fastest, false)?
+    let before = std.perf.heap_bytes()
+    let picture = read(file, Reading {})?
+    let made = std.perf.heap_bytes() - before
+    assert picture.pixels == pixels
+    assert made < pixels.len() * 3 / 2
+}
+
+test "a small file that claims to be a large picture gets no room" {
+    for interlaced in [0u8, 1] {
+        let file = write(100, 100, .Rgba, Vec.filled(40_000, 0u8), .Fastest, false)?
+        // Width, height and interlacing in the first chunk, and its checksum behind it.
+        let head = std.bytes.Bytes.new()
+        head.push_u32_be(12_000)
+        head.push_u32_be(8_000)
+        for i in 0..8u64 { file[16 + i] = head.view_of()[i] }
+        file[28] = interlaced
+        let sum = std.hash.crc32(file[12..29])
+        for i in 0..4u64 { file[29 + i] = (sum >> (24 - 8 * i.to_u32())).to_u8() }
+        let before = std.perf.heap_bytes()
+        assert (try read(file, Reading {})) is .Err(_)
+        assert std.perf.heap_bytes() - before < 2_000_000
+    }
+}
