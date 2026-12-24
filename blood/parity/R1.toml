@@ -19,7 +19,12 @@ what = "every table: number, name, words, key bits, when it is read, what it is 
 [[case]]
 kind = "vectors"
 part = "damage"
-what = "48 damaged blocks of every table: refused by both, or read and written as the same bytes"
+what = "48 damaged blocks of every table: refused by both in the same words, or read and written as the same bytes"
+
+[[case]]
+kind = "vectors"
+part = "refusals"
+what = "every column of every table, not recorded and then impossible, in up to four pairs of rows: read, written whole, written as a change to it, from it and between two without it, and with a change put onto it; refused by both in the same words, with the row and the column"
 
 [[case]]
 kind = "bytes"
@@ -75,3 +80,18 @@ why = "a change that takes a row away and changes it stops the Rust app (kit/row
 part = "nested-damage"
 lines = 1
 why = "refused by us alone, counted by `facts`: a change that names a row twice. The Rust app makes both changes"
+
+[[allowed]]
+part = "refusals"
+lines = 11
+why = "the Rust app reads the table of the event feed's history by hand and names no row and no column there; ours names them everywhere"
+
+[[allowed]]
+part = "refusals"
+lines = 9
+why = "StateResistance without hover, modifier_sources or map: ours answers 'not recorded', the Rust app refuses the table. R2's decision, see its comparison"
+
+[[allowed]]
+part = "damage, nested-damage"
+lines = 2333
+why = "839 and 1,494 of the refusals, in other words: a block with several faults names another one first, and some values read by hand say 'noncanonical empty part' for all their parts"

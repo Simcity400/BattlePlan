@@ -149,9 +149,18 @@ pub struct EventFeedEvent {
     pub script: Option<EventFeedScript>
 }
 
-/// The entries of a row. They are stored column by column, as what changed from one entry to the next.
-@derive(Eq)
-pub struct EventFeedBatch { pub list: Vec<EventFeedEvent> }
+/// When a row was read.
+@derive(Copy, Eq)
+pub struct EventFeedReading { pub generation: u64, pub hour: i32 }
+
+/// The entries of a row. They are stored column by column, as what changed from one entry to the next. `read` is the reading that
+/// their ages count from: the row's own, which `EventFeedHistoryRow.put_entries` and reading a row see to.
+pub struct EventFeedBatch { pub list: Vec<EventFeedEvent>, pub read: Option<EventFeedReading> }
+
+/// Equal ages of two readings are different hours.
+impl std.Eq for EventFeedBatch {
+    fn eq(a: EventFeedBatch, b: EventFeedBatch) -> bool { a.list == b.list && (a.list.is_empty() || a.read == b.read) }
+}
 
 /// "12 (type 3)"
 pub fn EventFeedEventIdentity.text(identity: EventFeedEventIdentity) -> str { "${identity.id} (type ${identity.kind})" }
@@ -207,7 +216,12 @@ pub fn refused_script_families(refusals: u8) -> Vec<str> {
 
 /// What happened in the game's feed between the last read and `read_hour`. The table has one row.
 @derive(Eq, record.rows.Row)
-@record.rows.Row(key_bits: 0, check: record.tables.domains.events.check_event_feed_history, check_taken: record.tables.domains.events.check_event_feed_history)
+@record.rows.Row(
+    key_bits: 0
+    check: record.tables.domains.events.check_event_feed_history
+    check_taken: record.tables.domains.events.check_event_feed_history
+    settle: record.tables.domains.events.settle_event_feed_history
+)
 pub struct EventFeedHistoryRow {
     pub generation: u64
     pub read_hour: i32
@@ -224,6 +238,24 @@ pub struct EventFeedHistoryRow {
 
 /// The hour of an entry. A checked row has none before the game's first hour.
 pub fn EventFeedHistoryRow.hour_of(row: EventFeedHistoryRow, event: EventFeedEvent) -> i32 { (row.read_hour.to_i64() - event.age.to_i64()).to_i32() }
+
+/// Gives the row its entries. Their ages count from the row's reading, so `generation` and `read_hour` come first.
+pub fn EventFeedHistoryRow.put_entries(mut row: EventFeedHistoryRow, move list: Vec<EventFeedEvent>) {
+    row.events = EventFeedBatch { list, read: .Some(EventFeedReading { generation: row.generation, hour: row.read_hour }) }
+}
+
+/// A change of a row that leaves its entries alone leaves their hours alone too, as in the Rust app: so their ages move with the
+/// row's reading. Entries that can't belong to the new reading keep the old one, and the row's rule refuses them.
+priv fn settle_event_feed_history(mut row: EventFeedHistoryRow) {
+    let own = EventFeedReading { generation: row.generation, hour: row.read_hour }
+    if row.events.read is .Some(held) && held != own && !row.events.list.is_empty() {
+        if held.generation != own.generation { return }
+        let later = own.hour.to_i64() - held.hour.to_i64()
+        for event in row.events.list { if event.age.to_i64() + later < 0 { return } }
+        for i in 0..row.events.list.len() { row.events.list[i].age = (row.events.list[i].age.to_i64() + later).to_u32() }
+    }
+    row.events.read = .Some(own)
+}
 
 /// What of a script family was observed.
 pub fn EventFeedHistoryRow.script_family_coverage(row: EventFeedHistoryRow, family: ScriptFamily) -> EventFeedCoverage {
@@ -260,6 +292,9 @@ pub fn check_event_feed_history(row: EventFeedHistoryRow) fails { record.Invalid
     if row.coverage == .Complete && (row.outstanding != 0 || row.failure.is_some() || row.counts.is_none()) { fail record.Invalid { why: "incomplete Event feed accounting marked complete" } }
     if row.coverage == .Unavailable && row.failure.is_none() { fail record.Invalid { why: "unavailable Event feed coverage has no refusal" } }
     if row.counts is .Some(counts) && !adds_up(counts, row) { fail record.Invalid { why: "inconsistent Event feed accounting" } }
+    if !row.events.list.is_empty() && row.events.read != .Some(EventFeedReading { generation: row.generation, hour: row.read_hour }) {
+        fail record.Invalid { why: "Event feed history identity or order differs" }
+    }
     for i in 0..row.events.list.len() {
         let event = row.events.list[i]
         if (i != 0 && event.sequence <= row.events.list[i - 1].sequence) || row.read_hour.to_i64() - event.age.to_i64() < std.i32.MIN.to_i64() {

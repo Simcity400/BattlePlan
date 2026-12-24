@@ -111,9 +111,11 @@ pub fn Cells.value(cells: Cells, column: u64) -> [u8] from { cells } fails { rec
     }
 }
 
+priv const NOT_TOLD: str = "missing or not recorded row field"
+
 /// A column that must be written has something to write.
 priv fn Cells.check_told(cells: Cells, column: u64) fails { record.Invalid } {
-    if cells.states[column] is .Unrecorded | .Absent { fail record.Invalid { why: "missing or not recorded row field" } }
+    if cells.states[column] is .Unrecorded | .Absent { fail record.Invalid { why: NOT_TOLD } }
 }
 
 /// Writes a cell whole.
