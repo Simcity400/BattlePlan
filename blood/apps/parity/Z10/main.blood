@@ -1,18 +1,19 @@
-/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET]`: what `reference
-/// answers` writes, from our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and
+/// `answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET] [--steps on]`: what
+/// `reference answers` writes, from our side. DATASET[CHOICES]@BRANCH.txt has a line for each hour: the hour, the length of the reply and
 /// its SHA-256; with `--full on` the replies themselves stand in DATASET[CHOICES]@BRANCH/HOUR.json. `--after`: the recording
-/// was opened for a page with that dataset, and the asked one is on the second page.
+/// was opened for a page with that dataset, and the asked one is on the second page. `--steps`: one hour after another, as the
+/// app steps: what an answer, its names or its keys say that they hold is not asked again.
 namespace parity_z10
 
 struct Failed { message: str }
 
-const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET]
+const USAGE: str = "answers RECORDING --hours FILE --only DATASET --image DIR --out DIR [--full on] [--after DATASET] [--steps on]
 exact RECORDING --hours FILE --image DIR\n    the losses of each month from every single hour of the longest history, without the finding, against both splits
 undeclared RECORDING --image DIR\n    whether a table stands without a column that the recording does not know yet
 held RECORDING --hours FILE --only DATASET --image DIR\n    whether an answer is the same at both ends of the hours that it says it holds for
 weigh RECORDING --hours FILE --only DATASET --image DIR\n    the bytes that opening the recording and one question touch"
 
-struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str }
+struct Asked { recording: str, hours: str, only: str, image: str, out: str, full: bool, after: str, steps: bool }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -37,7 +38,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     0
 }
 priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
-    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false, after: "" }
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", image: "", out: "", full: false, after: "", steps: false }
     let at: u64 = 2
     while at + 1 < args.len() {
         let word = args[at + 1].clone()
@@ -48,6 +49,7 @@ priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
             "--out" => asked.out = word
             "--full" => asked.full = word == "on"
             "--after" => asked.after = word
+            "--steps" => asked.steps = word == "on"
             _ => fail Failed { message: "${args[at]} is no option" }
         }
         at += 2
@@ -100,7 +102,11 @@ priv fn answers(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Rea
     let first: Vec<facts.all.Dataset> = if asked.after.is_empty() { datasets.clone() } else { datasets_of(asked.after) }
     let opened = campaign.open.Campaign.open(asked.recording, first, mut unpacker) catch { why => fail Failed { message: why.text() } }
     defer opened.close()
-    if !asked.after.is_empty() { opened.show(datasets) catch { why => fail Failed { message: why.text() } } }
+    if !asked.after.is_empty() {
+        // The image holds what the asked dataset rests on, not what the first page asked.
+        let _ = Unanswered.told()
+        opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    }
     write_all(opened, asked, datasets, hours)?
     let open = Unanswered.told()
     if !open.is_empty() {
@@ -124,7 +130,7 @@ priv fn write_all(campaign: campaign.open.Campaign, asked: Asked, datasets: [fac
         wanted.dedup()
         for dataset in 0..datasets.len() {
             let jobs: Vec<Job> = [Job { line: at, dataset, hour } for hour in wanted]
-            let replies = std.tasks.par_map(jobs) { job => reply_to(campaign, datasets[job.dataset], job) }
+            let replies = if asked.steps { stepped(campaign, datasets[dataset], jobs) } else { std.tasks.par_map(jobs) { job => reply_to(campaign, datasets[job.dataset], job) } }
             let name = title(datasets[dataset], campaign.lines[at].branch.id)
             let lines: str = ""
             for place in 0..jobs.len() {
@@ -147,6 +153,27 @@ priv fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fail
     std.sys.Fs.write("${asked.out}/$name", bytes) catch { _ => fail Failed { message: "$name cannot be written" } }
 }
 
+/// The replies to jobs of one line and dataset in the order of their hours, each going on from the one before.
+priv fn stepped(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, jobs: [Job]) -> Vec<Vec<u8>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
+    let replies: Vec<Vec<u8>> = []
+    let given: Vec<facts.kit.Answer> = []
+    let names = facts.kit.Names.of(0, 0)
+    let keys = facts.kit.Keys { spelled: [], held: record.hour.Held.EVER }
+    let named: u64 = 0
+    for job in jobs {
+        let refused: Option<str> = .None
+        campaign.answers(job.line, job.hour, [dataset], mut given) catch { gap => refused = .Some(gap.reason) }
+        if refused is .Some(why) { replies.push(std.bytes.of_str(why)); continue }
+        if named != given[0].version || !names.held.holds(job.hour) {
+            let rows: Vec<u32> = [row.to_u32() for row in 0..given[0].keys.len()]
+            names = campaign.names(job.line, dataset, given[0], rows)
+        }
+        if named != given[0].version || !keys.held.holds(job.hour) { keys = campaign.keys(job.line, dataset, given[0]) }
+        named = given[0].version
+        replies.push(reply(dataset, campaign.lines[job.line].branch.id, job.hour, Keyed { answer: given[0].clone(), names: names.clone(), keys: keys.spelled.clone() }).into_vec())
+    }
+    replies
+}
 priv fn reply_to(campaign: campaign.open.Campaign, dataset: facts.all.Dataset, job: Job) -> Vec<u8> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let branch = campaign.lines[job.line].branch.id
     let given: Vec<facts.kit.Answer> = []

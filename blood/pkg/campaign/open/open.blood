@@ -192,7 +192,8 @@ priv fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset
 priv fn Campaign.counted(campaign: Campaign, line: record.hour.Line, stretch: u64, dataset: facts.all.Dataset, mut leaving: Leaving) -> facts.all.Entry needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } {
     let from = line.stretches[stretch].first
     let .Some(join) = join_into(line, stretch) else { return dataset.begins(from) }
-    let (.Some(parent), .Some(child)) = (campaign.recording.run(join.parent), campaign.recording.run(join.child)) else { return .Lost }
+    let .Some(parent) = campaign.recording.run(join.parent) else { return .Lost }
+    let .Some(child) = campaign.recording.run(join.child) else { return .Lost }
     let seam = seam_of(parent.directory, child.directory, join)
     if !can_hand_over(parent.directory, seam, join) { return .Lost }
     let .Some(before) = campaign.entry(line.id, stretch - 1, dataset) else { return .Lost }

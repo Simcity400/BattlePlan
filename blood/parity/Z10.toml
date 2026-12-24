@@ -125,3 +125,45 @@ kind = "answers"
 files = ["land.equipment-losses-months*.txt"]
 rust = ["reference@hourly", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
 blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-fixture8}"]
+
+[[case]]
+name = "lines-second-page-long8"
+kind = "answers"
+files = ["production.lines*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.300}", "--only", "production.lines", "--image", "{answer:lines-long8}", "--after", "land.equipment-losses-months"]
+
+[[case]]
+name = "lines-steps-long8"
+kind = "answers"
+files = ["production.lines*.txt"]
+rust = ["reference", "answers", "{recording:long8}", "--hours", "{hours:campaign.near}", "--only", "production.lines", "--full", "on", "--game", "{game:campaign}", "--user", "{user:campaign}", "--cache", "{cache}"]
+blood = ["answers", "{recording:long8}", "--hours", "{hours:campaign.near}", "--only", "production.lines", "--image", "{answer:lines-steps-long8}", "--steps", "on"]
+
+[[case]]
+name = "lines-steps-open8"
+kind = "answers"
+files = ["production.lines*.txt"]
+rust = ["reference", "answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "production.lines", "--full", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "production.lines", "--image", "{answer:lines-open8}", "--steps", "on"]
+
+[[case]]
+name = "losses-second-page-fixture8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-fixture8}", "--after", "production.lines"]
+
+[[case]]
+name = "losses-steps-fixture8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:fixture8}", "--hours", "{hours:fixture8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-fixture8}", "--steps", "on"]
+
+[[case]]
+name = "losses-steps-open8"
+kind = "answers"
+files = ["land.equipment-losses-months*.txt"]
+rust = ["reference@hourly", "answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "land.equipment-losses-months", "--every-hour", "on", "--game", "{game:vanilla}", "--user", "{user:vanilla}", "--cache", "{cache}"]
+blood = ["answers", "{recording:open8}", "--hours", "{hours:open8.300}", "--only", "land.equipment-losses-months", "--image", "{answer:losses-open8}", "--steps", "on"]
