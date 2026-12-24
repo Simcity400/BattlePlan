@@ -1,0 +1,6 @@
+/// What a recorded figure, text, date or picture is, what is said where one is missing, and how all of them are written.
+/// Datasets, settings and widgets stand on it. Nothing here draws, reads a file or knows a widget.
+Package {
+    name: "value"
+    deps: [Dep { name: "game" }, Dep { name: "uint", source: .Blood }]
+}
