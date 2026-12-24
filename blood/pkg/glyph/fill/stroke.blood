@@ -1,0 +1,222 @@
+/// The outline of a line of some width along a path, with round corners and ends, as kurbo draws it.
+namespace glyph.fill
+
+priv const PI: f64 = 3.141592653589793
+priv const HALF_PI: f64 = 1.5707963267948966
+
+priv struct Stroker {
+    width: f64
+    tolerance: f64
+    /// Corners flatter than this have no need of a join.
+    flat: f64
+    out: Vec<glyph.outline.Step>
+    ahead: Vec<glyph.outline.Step>
+    back: Vec<glyph.outline.Step>
+    start: glyph.outline.Point
+    start_normal: glyph.outline.Point
+    start_tangent: glyph.outline.Point
+    last: glyph.outline.Point
+    last_tangent: glyph.outline.Point
+}
+
+/// The filled path that shows `steps` drawn with a pen of `width`.
+priv fn stroke(steps: [glyph.outline.Step], width: f64, tolerance: f64) -> Vec<glyph.outline.Step> needs { sys.maths.C64 } {
+    let s = Stroker { width, tolerance, flat: 2.0 * tolerance / width, out: [], ahead: [], back: [], start: ORIGIN, start_normal: ORIGIN, start_tangent: ORIGIN, last: ORIGIN, last_tangent: ORIGIN }
+    for step in steps {
+        let from = s.last
+        match step {
+            .Move(p) => {
+                s.finish()
+                s.start = p
+                s.last = p
+            }
+            .Line(p) => if p != from {
+                let tangent = minus(p, from)
+                s.join(tangent)
+                s.last_tangent = tangent
+                s.line(tangent, p)
+            }
+            .Quad(b, c) => if b != from || c != from {
+                let q = Quad { a: from, b, c }
+                let (tan0, tan1) = quad_ends(q)
+                s.join(tan0)
+                s.curve(raised(q))
+                s.last_tangent = tan1
+            }
+            .Cubic(b, c, d) => if b != from || c != from || d != from {
+                let whole = Cubic { a: from, b, c, d }
+                let (tan0, tan1) = cubic_ends(whole)
+                s.join(tan0)
+                s.curve(whole)
+                s.last_tangent = tan1
+            }
+            .Close => {
+                let start = s.start
+                if from != start {
+                    let tangent = minus(start, from)
+                    s.join(tangent)
+                    s.last_tangent = tangent
+                    s.line(tangent, start)
+                }
+                s.close()
+            }
+        }
+    }
+    s.finish()
+    let Stroker { out, .. } = move s
+    out
+}
+
+priv fn end_of(step: glyph.outline.Step) -> glyph.outline.Point {
+    match step { .Move(p) => p, .Line(p) => p, .Quad(_, p) => p, .Cubic(_, _, p) => p, .Close => ORIGIN }
+}
+
+/// Ends a path that was left open.
+priv fn Stroker.finish(mut s: Stroker) needs { sys.maths.C64 } {
+    if s.ahead.len() == 0 { return }
+    for step in s.ahead { s.out.push(step) }
+    let across = minus(s.last, end_of(s.back[s.back.len() - 1]))
+    arc(mut s.out, s.last, across, PI, false)
+    s.come_back()
+    arc(mut s.out, s.start, s.start_normal, PI, false)
+    s.ahead.clear()
+    s.back.clear()
+}
+priv fn Stroker.close(mut s: Stroker) needs { sys.maths.C64 } {
+    if s.ahead.len() == 0 { return }
+    let first = s.start_tangent
+    s.join(first)
+    for step in s.ahead { s.out.push(step) }
+    s.out.push(.Close)
+    s.out.push(.Move(end_of(s.back[s.back.len() - 1])))
+    s.come_back()
+    s.out.push(.Close)
+    s.ahead.clear()
+    s.back.clear()
+}
+/// The other side of the pen, from its end to its start.
+priv fn Stroker.come_back(mut s: Stroker) {
+    let i = s.back.len() - 1
+    while i > 0 {
+        let end = end_of(s.back[i - 1])
+        match s.back[i] {
+            .Line(_) => s.out.push(.Line(end))
+            .Quad(b, _) => s.out.push(.Quad(b, end))
+            .Cubic(b, c, _) => s.out.push(.Cubic(c, b, end))
+            .Move(_) | .Close => {}
+        }
+        i -= 1
+    }
+}
+
+priv fn Stroker.join(mut s: Stroker, tangent: glyph.outline.Point) needs { sys.maths.C64 } {
+    let scale = 0.5 * s.width / length(tangent)
+    let normal = times(at(-tangent.y, tangent.x), scale)
+    let here = s.last
+    if s.ahead.len() == 0 {
+        s.ahead.push(.Move(minus(here, normal)))
+        s.back.push(.Move(plus(here, normal)))
+        s.start_tangent = tangent
+        s.start_normal = normal
+        return
+    }
+    let turn = cross(s.last_tangent, tangent)
+    let along = dot(s.last_tangent, tangent)
+    if !(along <= 0.0 || turn.abs() >= sys.maths.C64.hypot(turn, along) * s.flat) { return }
+    let angle = sys.maths.C64.atan2(turn, along)
+    if angle > 0.0 {
+        s.back.push(.Line(plus(here, normal)))
+        arc(mut s.ahead, here, normal, angle, false)
+    } else {
+        s.ahead.push(.Line(minus(here, normal)))
+        arc(mut s.back, here, at(-normal.x, -normal.y), -angle, true)
+    }
+}
+
+/// An arc around `center` that ends opposite to `normal`, as cubic curves.
+priv fn arc(mut into: Vec<glyph.outline.Step>, center: glyph.outline.Point, normal: glyph.outline.Point, angle: f64, mirrored: bool) needs { sys.maths.C64 } {
+    let sign: f64 = if angle.to_bits() >> 63 == 0 { 1.0 } else { -1.0 }
+    let pieces = sys.maths.C64.pow(1.1163 * (1.0f64 / 1e-3), 1.0 / 6.0).max(3.999_999)
+    let count = (pieces * angle.abs() * (1.0 / (2.0 * PI))).ceil()
+    let step = angle / count
+    let arm = 4.0 / 3.0 * sys.maths.C64.tan((0.25 * step).abs()) * sign
+    let from = PI - angle
+    let p0 = on_circle(from)
+    for _ in 0..count.to_u64() {
+        let to = from + step
+        let p1 = plus(p0, times(on_circle(from + HALF_PI), arm))
+        let p3 = on_circle(to)
+        let p2 = minus(p3, times(on_circle(to + HALF_PI), arm))
+        into.push(.Cubic(placed(p1, center, normal, mirrored), placed(p2, center, normal, mirrored), placed(p3, center, normal, mirrored)))
+        from = to
+        p0 = p3
+    }
+}
+priv fn on_circle(angle: f64) -> glyph.outline.Point needs { sys.maths.C64 } {
+    let u = 1.0 * sys.maths.C64.cos(angle)
+    let v = 1.0 * sys.maths.C64.sin(angle)
+    at(u * 1.0 - v * 0.0, u * 0.0 + v * 1.0)
+}
+@inline
+priv fn placed(p: glyph.outline.Point, center: glyph.outline.Point, n: glyph.outline.Point, mirrored: bool) -> glyph.outline.Point {
+    let p = plus(ORIGIN, p)
+    if mirrored { at(n.x * p.x + n.y * p.y + center.x, n.y * p.x + -n.x * p.y + center.y) } else { at(n.x * p.x + -n.y * p.y + center.x, n.y * p.x + n.x * p.y + center.y) }
+}
+
+priv fn Stroker.line(mut s: Stroker, tangent: glyph.outline.Point, to: glyph.outline.Point) {
+    let scale = 0.5 * s.width / length(tangent)
+    let normal = times(at(-tangent.y, tangent.x), scale)
+    s.ahead.push(.Line(minus(to, normal)))
+    s.back.push(.Line(plus(to, normal)))
+    s.last = to
+}
+
+priv fn Stroker.curve(mut s: Stroker, c: Cubic) needs { sys.maths.C64 } {
+    let chord = minus(c.d, c.a)
+    let d01 = minus(c.b, c.a)
+    let d23 = minus(c.d, c.c)
+    let main = chord
+    if square(d01) > square(main) { main = d01 }
+    if square(d23) > square(main) { main = d23 }
+    let main_square = square(main)
+    let (p0, p1, p2, p3) = (dot(c.a, main), dot(c.b, main), dot(c.c, main), dot(c.d, main))
+    if p3 <= p0 || p1 > p2 || p1 < p0 + 0.01 * (p3 - p0) || p2 > p3 - 0.01 * (p3 - p0) {
+        let x01 = cross(d01, main)
+        let x23 = cross(d23, main)
+        let x03 = cross(chord, main)
+        let least = s.tolerance * s.tolerance * main_square
+        if x01 * x01 < least && x23 * x23 < least && x03 * x03 < least {
+            let unit = times(main, 1.0 / main_square)
+            let base = minus(halfway(c.a, c.d), times(unit, 0.5 * (p0 + p3)))
+            s.straight(c, p0, p1, p2, p3, base, unit)
+            return
+        }
+    }
+    offset_cubic(c, -0.5 * s.width, s.tolerance, mut s.ahead)
+    offset_cubic(c, 0.5 * s.width, s.tolerance, mut s.back)
+    s.last = c.d
+}
+
+/// A curve whose points all lie on one line, `base + z * unit`: it runs along it and may turn back.
+priv fn Stroker.straight(mut s: Stroker, c: Cubic, p0: f64, p1: f64, p2: f64, p3: f64, base: glyph.outline.Point, unit: glyph.outline.Point) needs { sys.maths.C64 } {
+    let (tan0, tan1) = cubic_ends(c)
+    s.last_tangent = tan0
+    let roots = quadratic_roots(p1 - p0, 2.0 * p2 - 4.0 * p1 + 2.0 * p0, p3 - 3.0 * p2 + 3.0 * p1 - p0)
+    for i in 0..roots.count.to_u64() {
+        let t = roots.all[i]
+        if t > 1e-6 && t < 1.0 - 1e-6 {
+            let m = 1.0 - t
+            let z = m * (m * m * p0 + 3.0 * t * (m * p1 + t * p2)) + t * t * t * p3
+            let p = plus(base, times(unit, z))
+            let tangent = minus(p, s.last)
+            s.join(tangent)
+            s.line(tangent, p)
+            s.last_tangent = tangent
+        }
+    }
+    let tangent = minus(c.d, s.last)
+    s.join(tangent)
+    s.line(tangent, c.d)
+    s.last_tangent = tangent
+    s.join(tan1)
+}
