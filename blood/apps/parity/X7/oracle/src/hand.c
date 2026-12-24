@@ -1,6 +1,9 @@
 #include <stdint.h>
 #ifdef _WIN32
+#define COBJMACROS
 #include <windows.h>
+#include <ole2.h>
+#include <shlobj.h>
 #include <string.h>
 
 uint32_t parity_x7_instead(void *module, void *asked, void *ours) {
@@ -26,7 +29,33 @@ static FARPROC(WINAPI *find)(HMODULE, LPCSTR);
 static WNDPROC before;
 static struct { UINT message; WPARAM wide; LPARAM at; } pen;
 
+static const GUID ITEM = {0x43826d1e, 0xe718, 0x42ee, {0xbc, 0x55, 0xa1, 0xe2, 0x61, 0xc3, 0x7b, 0xfe}};
+static const GUID AS_DATA = {0xb8c0bd9f, 0xed24, 0x455c, {0x83, 0xe6, 0xd5, 0x39, 0x0c, 0x4f, 0xe8, 0xc4}};
+static const GUID DATA = {0x0000010e, 0, 0, {0xc0, 0, 0, 0, 0, 0, 0, 0x46}};
+
+static void drop(HWND window, ATOM name, POINTL at) {
+    wchar_t path[256] = {0};
+    IDropTarget *target = GetPropW(window, L"OleDropTargetInterface");
+    IShellItem *item = NULL;
+    IDataObject *data = NULL;
+    DWORD effect = DROPEFFECT_COPY;
+    GlobalGetAtomNameW(name, path, 256);
+    GlobalDeleteAtom(name);
+    if (!target || FAILED(SHCreateItemFromParsingName(path, NULL, &ITEM, (void **)&item))) return;
+    if (SUCCEEDED(IShellItem_BindToHandler(item, NULL, &AS_DATA, &DATA, (void **)&data))) {
+        IDropTarget_DragEnter(target, data, MK_LBUTTON, at, &effect);
+        IDropTarget_DragOver(target, MK_LBUTTON, at, &effect);
+        IDropTarget_Drop(target, data, 0, at, &effect);
+        IDataObject_Release(data);
+    }
+    IShellItem_Release(item);
+}
+
 static LRESULT CALLBACK told(HWND window, UINT message, WPARAM wide, LPARAM at) {
+    if (message == 0xbe50) {
+        drop(window, (ATOM)wide, (POINTL){LOWORD(at), HIWORD(at)});
+        return 0;
+    }
     if (message >= 0xbe40 && message <= 0xbe4f) message += WM_TOUCH - 0xbe40;
     if (message >= WM_POINTERUPDATE && message <= WM_POINTERUP) {
         pen.message = message;
@@ -37,7 +66,7 @@ static LRESULT CALLBACK told(HWND window, UINT message, WPARAM wide, LPARAM at) 
 }
 static LRESULT CALLBACK seen(int code, WPARAM wide, LPARAM at) {
     const MSG *message = (const MSG *)at;
-    if (code >= 0 && !before && message->message >= 0xbe40 && message->message <= 0xbe4f) {
+    if (code >= 0 && !before && message->message >= 0xbe40 && message->message <= 0xbe50) {
         before = (WNDPROC)SetWindowLongPtrW(message->hwnd, GWLP_WNDPROC, (LONG_PTR)told);
     }
     return CallNextHookEx(NULL, code, wide, at);
@@ -98,7 +127,7 @@ static FARPROC WINAPI found(HMODULE library, LPCSTR name) {
     return find(library, name);
 }
 
-uint32_t parity_x7_fingers(const wchar_t *module) {
+uint32_t parity_x7_hand(const wchar_t *module) {
     HMODULE user = GetModuleHandleW(L"user32.dll"), kernel = GetModuleHandleW(L"kernel32.dll"), asks = GetModuleHandleW(module);
     find = GetProcAddress;
     uint32_t count = parity_x7_instead(asks, (void *)find(kernel, "GetProcAddress"), (void *)found);
@@ -109,5 +138,5 @@ uint32_t parity_x7_fingers(const wchar_t *module) {
 }
 #else
 uint32_t parity_x7_instead(void *module, void *asked, void *ours) { return module && asked && ours; }
-uint32_t parity_x7_fingers(const uint16_t *module) { return !module; }
+uint32_t parity_x7_hand(const uint16_t *module) { return !module; }
 #endif

@@ -15,8 +15,8 @@ fn main() {
     }
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("settings.rs"), out).unwrap();
     if env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
-        println!("cargo::rerun-if-changed=src/touch.c");
-        cc::Build::new().file("src/touch.c").compile("parity_x7_touch");
+        println!("cargo::rerun-if-changed=src/hand.c");
+        cc::Build::new().file("src/hand.c").compile("parity_x7_played");
         println!("cargo::rustc-link-lib=user32");
     }
 }

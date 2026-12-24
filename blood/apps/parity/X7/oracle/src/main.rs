@@ -497,6 +497,7 @@ impl ApplicationHandler<Ask> for Main {
                 println!("close");
                 return event_loop.exit();
             }
+            WindowEvent::DroppedFile(path) => println!("dropped {}", path.display()),
             WindowEvent::KeyboardInput { event: key, .. } if key.logical_key == winit::keyboard::NamedKey::ContextMenu => return println!("menu pressed={}", key.state.is_pressed()),
             _ => {}
         }
@@ -680,9 +681,9 @@ fn main() {
     #[cfg(windows)]
     if std::env::args().nth(2).is_some_and(|with| with == "fingers") {
         unsafe extern "C" {
-            fn parity_x7_fingers(module: *const u16) -> u32;
+            fn parity_x7_hand(module: *const u16) -> u32;
         }
-        assert_eq!(unsafe { parity_x7_fingers(std::ptr::null()) }, 3);
+        assert_eq!(unsafe { parity_x7_hand(std::ptr::null()) }, 3);
     }
     let event_loop = EventLoop::<Ask>::with_user_event().build().unwrap();
     let mut main = Main { window: None, state: None, keys: what == "keys" || what == "speak" || what == "grab" || what == "hold", theme: what == "theme", popout: what == "popout", #[cfg(windows)] overlay: None, covers: what == "overlay", grab: what == "grab", hold: what == "hold", at: PhysicalPosition::new(0.0, 0.0), speak: (what == "speak").then(|| std::fs::read_to_string(std::env::args().nth(2).unwrap()).unwrap()), proxy: event_loop.create_proxy() };

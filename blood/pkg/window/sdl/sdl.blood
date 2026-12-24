@@ -81,6 +81,9 @@ pub fn Event.as_user(event: Event) -> UserEvent {
     UserEvent { kind: event.kind, reserved: 0, at: event.at, window: (first & 0xffff_ffff).to_u32(), code: (first >> 32u32).to_i32(), one: event.rest[1], two: event.rest[2] }
 }
 
+/// What SDL says before and after a file that is dropped. It gives the drop up unless these get into its queue.
+pub fn around_a_drop(kind: u32) -> bool { kind > DROP_FILE && kind <= DROP_POSITION }
+
 @repr(C) @derive(Copy)
 pub struct Rect { pub x: i32, pub y: i32, pub w: i32, pub h: i32 }
 
@@ -148,6 +151,7 @@ pub const FINGER_UP: u32 = 0x701
 pub const FINGER_MOTION: u32 = 0x702
 pub const FINGER_CANCELED: u32 = 0x703
 pub const DROP_FILE: u32 = 0x1000
+pub const DROP_POSITION: u32 = 0x1004
 pub const PEN_DOWN: u32 = 0x1302
 pub const PEN_UP: u32 = 0x1303
 pub const PEN_MOTION: u32 = 0x1306

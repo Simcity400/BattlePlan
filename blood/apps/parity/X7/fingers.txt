@@ -22,3 +22,6 @@ pen down 210 110
 pen moved 220 120
 pen up 220 120
 pen moved 230 130
+say a dropped file
+drop 50 60 film.battleplan
+drop 51 61 Straße 日本 😀 [1] #2;{ä}%.battleplan

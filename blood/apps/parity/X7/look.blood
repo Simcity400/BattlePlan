@@ -18,9 +18,9 @@ pub shareable extern service Look {
     /// for `GetClipCursor`. The answer is how many of the three were found.
     fn away_from_the_person() -> u32 = "parity_x7_away"
     /// No program can play a finger or a pen without giving it to the whole computer. So for the test SDL asks functions of ours
-    /// what the messages of touch screens and pens mean (oracle/src/touch.c, which the Rust program has as well), and `drive.py`
-    /// sends the messages. The answer is how many of its imports were found.
-    fn play_fingers(@ptr module: [u16]) -> u32 = "parity_x7_fingers"
+    /// what the messages of touch screens and pens mean (oracle/src/hand.c, which the Rust program has as well), and `drive.py`
+    /// sends the messages. The same file drops a file on the window as the file manager would. The answer is how many of its imports were found.
+    fn play_a_hand(@ptr module: [u16]) -> u32 = "parity_x7_hand"
     /// Where the pointer was to be kept last, and how many devices report to the program by themselves.
     fn kept(mut area: window.win32.Rect) -> u32 = "parity_x7_kept"
     /// Puts a registry file of ours in the place of the person's settings, for this program only. 0 when that fails.

@@ -8,7 +8,7 @@ crates/window-oracle in a checkout of the reference commit and build it there.
   python3 linux.py x7 window-oracle WORK [CASE ..]                Linux: Xvfb with openbox, weston, sway, the cursors of Adwaita
 
 No program can play a finger or a pen without giving it to the whole computer. So on Windows both programs ask functions of ours what
-such a message means (oracle/src/touch.c), and on Wayland seat.py stands between the program and the compositor.
+such a message means (oracle/src/hand.c), and on Wayland seat.py stands between the program and the compositor.
 
 A held pointer on Windows (`hold`) is never asked of the Rust program: Windows has one pointer for all desktops, so it would hold
 that of whoever sits at the computer. There, and where the Rust test program has no window (Wayland) or no such step (`methods`),

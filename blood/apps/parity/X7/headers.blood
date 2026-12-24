@@ -22,6 +22,7 @@ priv fn headers() needs { std.sys.Stdio } {
         ("SDL_EVENT_MOUSE_WHEEL", window.sdl.MOUSE_WHEEL.to_u64()), ("SDL_EVENT_FINGER_DOWN", window.sdl.FINGER_DOWN.to_u64())
         ("SDL_EVENT_FINGER_UP", window.sdl.FINGER_UP.to_u64()), ("SDL_EVENT_FINGER_MOTION", window.sdl.FINGER_MOTION.to_u64())
         ("SDL_EVENT_FINGER_CANCELED", window.sdl.FINGER_CANCELED.to_u64()), ("SDL_EVENT_DROP_FILE", window.sdl.DROP_FILE.to_u64())
+        ("SDL_EVENT_DROP_POSITION", window.sdl.DROP_POSITION.to_u64())
         ("SDL_EVENT_PEN_DOWN", window.sdl.PEN_DOWN.to_u64()), ("SDL_EVENT_PEN_UP", window.sdl.PEN_UP.to_u64()), ("SDL_EVENT_PEN_MOTION", window.sdl.PEN_MOTION.to_u64())
         ("SDL_EVENT_USER", window.sdl.USER.to_u64()), ("SDL_AUDIO_F32LE", window.sdl.AUDIO_F32.to_u64()), ("SDL_AUDIO_S16LE", window.sdl.AUDIO_S16.to_u64())
         ("SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK", window.sdl.DEFAULT_PLAYBACK.to_u64()), ("SDL_WINDOWPOS_UNDEFINED", window.sdl.ANYWHERE.to_u64())

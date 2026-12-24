@@ -9,16 +9,20 @@ reaches it as the messages Windows itself would send, so both programs of the co
     away / back                  another window gets the keyboard, and this one again
     move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
     swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
-    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/touch.c, which makes WM_TOUCH of 0xBE40 and so on: Windows posts no finger that it doesn't know
+    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/hand.c, which makes WM_TOUCH of 0xBE40 and so on: Windows posts no finger that it doesn't know
     pen down|moved|up X Y        a pen, which is over the window before it is down
+    drop X Y NAME                a new file of this name is dropped on the window, by a program with hand.c; its folder prints as FOLDER
     menu                         prints whether the window's own menu is open, and shuts it
     message NUMBER WPARAM LPARAM
     say TEXT                     prints a line between the program's own
 """
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -124,7 +128,7 @@ def place(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
 
-def play(window, script, say):
+def play(window, script, folder, say):
     keyboard, held, pen = Keyboard(window), 0, None
     other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
@@ -168,6 +172,12 @@ def play(window, script, say):
                 user32.PostMessageW(window, 0xBE49, 0x2_0007, at)
             pen = rest[0] == "down" or rest[0] == "moved" and bool(pen)
             apart.made(user32.PostMessageW(window, WRITTEN[rest[0]], 0x16_0007 if pen else 0x2_0007, at), line)
+        elif what == "drop":
+            kernel32.GlobalAddAtomW.restype, kernel32.GlobalAddAtomW.argtypes = wintypes.ATOM, [wintypes.LPCWSTR]
+            file = folder / " ".join(rest[2:])
+            file.write_text("a")
+            name = apart.made(kernel32.GlobalAddAtomW(str(file)), "GlobalAddAtomW")
+            apart.made(user32.PostMessageW(window, 0xBE50, name, place(*on_screen(window, *rest[:2]))), line)
         elif what == "menu":
             say(f"the window's own menu is {'open' if menu_open(window) else 'SHUT'}")
             user32.SendMessageTimeoutW(window, 0x1F, 0, 0, 0, 5000, None)
@@ -185,10 +195,9 @@ def play(window, script, say):
 
 def main(arguments):
     """Windows would stretch the places of a program that knows nothing of the screen's scale."""
-    from pathlib import Path
     user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
-    script, command = Path(arguments[0]), arguments[1:]
+    script, command, folder = Path(arguments[0]), arguments[1:], Path(tempfile.mkdtemp(prefix="x7-")).resolve()
     station = user32.GetProcessWindowStation()
     desktop = f"X7-{kernel32.GetCurrentProcessId()}"
     made = apart.made(user32.CreateDesktopW(desktop, None, None, 0, apart.ALL, None), "CreateDesktopW")
@@ -216,13 +225,14 @@ def main(arguments):
         # What it says about being shown differs with how much of it the system tells here.
         out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
         try:
-            play(window, script, out.append)
+            play(window, script, folder, out.append)
         finally:
             user32.PostMessageW(window, 0x10, 0, 0)
     code = apart.wait(process, 20)
     listener.join(5)
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    print("\n".join(out))
+    print("\n".join(out).replace(str(folder), "FOLDER"))
+    shutil.rmtree(folder)
     return code if window else 3
 
 

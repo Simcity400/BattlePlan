@@ -1,7 +1,7 @@
 /// The same as the Rust program `window-oracle`, through the window package:
 ///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it; on Linux
 ///                        `linux.py` looks and lets it go on after each step
-///   x7 keys [fingers]    prints what arrives until the window is closed; `drive.py` sends the input, of fingers and pens too
+///   x7 keys [fingers]    prints what arrives until the window is closed; `drive.py` sends the input, of fingers, pens and dropped files too
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
 ///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
@@ -40,7 +40,7 @@ pub fn main() -> u8 {
         if what == "headers" { headers(); return 0 }
         if std.os.target() is .Windows {
             if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
-            if given.len() > 1 && given[1] == "fingers" && Look.play_fingers(window.win32.wide("SDL3.dll")) != 1 { say("SDL finds no fingers of ours"); return 2 }
+            if given.len() > 1 && given[1] == "fingers" && Look.play_a_hand(window.win32.wide("SDL3.dll")) != 1 { say("SDL finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -159,6 +159,7 @@ priv fn keys(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.T
     while (try told.recv()).ok() is .Some(next) {
         match next {
             .Input { event, .. } => { if event_text(event) is .Some(line) { say(line) } }
+            .Dropped { path, .. } => say("dropped $path")
             .CloseAsked(_) => { say("close"); return }
             _ => {}
         }

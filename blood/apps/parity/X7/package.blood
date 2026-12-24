@@ -3,8 +3,8 @@ Package {
     name: "parity_x7"
     entry: "parity_x7.main"
     ffi: Ffi {
-        symbols: ["parity_x7_paint", "parity_x7_method", "parity_x7_away", "parity_x7_fingers", "parity_x7_kept", "parity_x7_own_settings", "parity_x7_setting", "DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetWindowThreadProcessId", "GetGUIThreadInfo", "GetWindowDisplayAffinity"]
-        common: Link { c_sources: ["native/elsewhere.c", "native/look.c", "native/paint.c", "oracle/src/touch.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
+        symbols: ["parity_x7_paint", "parity_x7_method", "parity_x7_away", "parity_x7_hand", "parity_x7_kept", "parity_x7_own_settings", "parity_x7_setting", "DwmGetWindowAttribute", "IsZoomed", "IsIconic", "IsWindowVisible", "GetWindowThreadProcessId", "GetGUIThreadInfo", "GetWindowDisplayAffinity"]
+        common: Link { c_sources: ["native/elsewhere.c", "native/look.c", "native/paint.c", "oracle/src/hand.c"], c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"] }
         windows: Link { libs: ["dwmapi", "user32", "imm32", "advapi32"] }
     }
     deps: [Dep { name: "window", allow_ffi: true }]

@@ -59,7 +59,7 @@ pub enum Then { Nothing, Paste(window.Id), Follow, KeyboardMoved }
 pub fn heard(ear: u64, event: std.ffi.Ptr<window.sdl.Event>) -> bool {
     provide { window.System, std.Unsafe } {
         let kind = event.read().kind
-        if kind >= window.sdl.USER { return true }
+        if kind >= window.sdl.USER || window.sdl.around_a_drop(kind) { return true }
         if !window.sdl.Sdl.is_main_thread() { return true }
         !take(ear, event)
     }
