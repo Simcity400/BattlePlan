@@ -1,0 +1,64 @@
+Unit R1: pkg/record/rows, codec, identity, witness, and of pkg/record/tables: the list of all tables, base (without R2's plain, kit_rows
+and day_night), derived (98 tables), country
+commit       9b90f3f4a0 on blood/R1, with blood/R2 at 0979660295 and t3/rewrite-repo-in-blood-1 at d41bf89e60 merged last. After it: this file
+             and a merge that changes nothing below pkg/record, pkg/game and this comparison
+reference    crates/replay-data and crates/replay-identity of this branch, last changed by 255b029257, equal to those of blood-reference
+compiler     v0.0.19 as in blood/toolchain/pin.toml. The patched one accepts it: check of the whole tree, 145 tests
+reader       an independent one read 81013961f4 and named three faults. All were real and are repaired (below)
+
+COMPARED (the commands are in R1.toml), release program for an old processor, on Windows
+535 tables equal, 248500 rows, 15826671 bytes; 0 tables differ
+tables: 638 lines, 0 differ
+damage: refused by us alone, 8 with a key that no row has, 0 that change a row twice; 2 that stop the Rust app; 839 refused in other words
+damage: 536 lines, 0 differ
+refusals: 11 that the Rust app makes without the row and the column, 9 that it makes alone
+refusals: 10533 lines, 0 differ
+damage: refused by us alone, 0 with a key that no row has, 1 that change a row twice; 0 that stop the Rust app; 1494 refused in other words
+nested-damage: 143 lines, 0 differ
+identities: 14978 lines, 0 differ
+witnesses: 402 lines, 0 differ
+sums: 2001 lines, 0 differ
+countries: 2258 lines, 0 differ
+trees: 2001 lines, 0 differ
+nested: 142 tables equal, 259019 rows, 50377453 bytes; 0 tables differ
+42800 damaged blocks, 27036 refused, the others read; 0 tables without rows
+schema equal to crates/recording-format/schema-v1.json as Git holds it
+R2's comparison, at 919496c02f with blood/R2 at 8e44c2b2c4: 434 tables, 175253 answers of functions, 165308 of traces, 0 differ.
+With BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1 a smaller set gives 0 differ in every part: 4 of 24 damaged pairs of each table, 16 of 160 of
+each nested one, the 100 smaller of the 142 nested tables (145731 rows), all else whole. All of `facts` with BLOOD_RT_GUARD=1, at 3a766fff82:
+0 differ in every part. After it only the rounding of an Option and a Recorded moved into a function of its own.
+`rows` alone says little about nested columns, because the exporter knows few values for them. `nested` holds 135,507 more, for 363 columns.
+11 of these hold nothing by design. 6 others have 10 values or fewer: EventFeedHistory.counts and coverage, whose rule ties
+five columns (R2 draws rows of that table), CoreSupplyAccess.access, RailCooldowns.building_bound and two raiding_targets.
+
+THE REVIEW'S THREE FAULTS, and what finds them now
+1. A change counted from 0 where the old number is not recorded: refused now, written and read. A changed row with a column that is not
+   recorded and did not change was written too; refused now. `refusals` asks both of every column of every table.
+2. A refusal did not name its row and column: it does, in Rust's words, compared word for word by `refusals`. One part of the finding is
+   not so: `take_rows` names nothing in Rust either (`decode_fields` and `apply_delta` in kit/rows.rs have no `column_error`). The lines of
+   `refusals` that put a change onto a row were written inside Rust's scope for details and come without the place there too.
+3. Rounding packed and unpacked every nested value: it changes the numbers in their place, without memory (a test with a budget of 0), and
+   equals what is stored for 400 drawn values of each recorded type that holds steps.
+
+WRONG VALUES
+4 in one build against the comparison: 4 found. A change that counts from what is not recorded, a row written without a column, a refusal
+that names another column (all in `refusals`), a step that is one unit off (`rows`: 4 tables, `nested`: 5).
+18 against the folders' own tests, in seven runs: 18 found (cells, tables 5, recorded 3, value 2, arrays, step, cell, derive_row, derive_value,
+the supply footer, codec/lists). One was seen only after the test had been extended: a bad cell outside the asked columns gave its name.
+From before the review, at 179e73c947: 15 in one build, R1's comparison finds 14 (base/events, units, attack, of_game; derived/land, countries,
+power, economy; schedule, facts; country/stability and base/fixed_point; identity; witness), only R2's the 15th, in base/of_game_by_hand: a
+wing's fuel inputs (FuelDemandParts). 16 one at a time against the folders' own tests: 16 found.
+
+NOT REACHED
+Public functions that neither a test nor the comparison names: plain_column, stepped_column and nested_column of record.rows, 3 of 257. The row
+derive writes their calls, so every table reaches them. Found by name only, so a function that shares its name with a reached one hides.
+
+TESTS
+python tools/blood.py test pkg/record/rows pkg/record/codec pkg/record/identity pkg/record/witness pkg/record/tables
+ok listed=0 picked=145 executed=145 passed=145 failed=0 skipped=0 refused=0
+The same 145 with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic and with the patched compiler, all on Linux.
+On Windows the same 145, a folder at a time: 37, 5, 4, 4, 95.
+python tools/blood.py check, the whole tree: ok: check. refused record: 2 wrong declarations are refused. lint: advice only.
+
+catch_unwind: only in kit/rows/edit_tests.rs of the old code.
+speed: not timed.
