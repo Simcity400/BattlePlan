@@ -1,0 +1,63 @@
+/// What the app tells the user until somebody takes it away.
+namespace settings.machine
+
+@derive(Eq, Ord, game.json.Serde)
+pub enum About { Document(str), Refusal(str), NotBuilt(str), Fact(str) }
+@derive(Copy, Eq, game.json.Serde)
+pub enum Dismissal { ByUser, ByUserOrNext, BySender }
+@derive(Eq, game.json.Serde)
+pub struct Notice { pub about: About, pub text: str, pub dismissal: Dismissal }
+
+/// Something that was asked for and refused. It goes with the next thing that works in the same area.
+pub fn Notice.refusal(area: str, text: str) -> Notice { Notice { about: .Refusal(area.clone()), text: text.clone(), dismissal: .ByUserOrNext } }
+/// Something that stays until the user has read it.
+pub fn Notice.fact(what: str, text: str) -> Notice { Notice { about: .Fact(what.clone()), text: text.clone(), dismissal: .ByUser } }
+
+@derive(Eq)
+pub struct Notices { priv shown: Vec<Notice> }
+
+@derive(Eq, game.json.Serde)
+pub enum NoticeEvent { Dismiss(About), @game.json.Serde(fields: true) Post(Notice), End(About) }
+
+/// The newest last, one about each thing.
+pub fn Notices.new(shown: [Notice]) -> Notices {
+    let notices = Notices { shown: [] }
+    for notice in shown { let _ = notices.raise(notice) }
+    notices
+}
+pub fn Notices.shown(notices: Notices) -> [Notice] { notices.shown }
+pub fn Notices.about(notices: Notices, about: About) -> Option<view Notice> from { notices } {
+    let at = notices.shown.find_index({ notice => notice.about == about })
+    if at is .Some(i) { .Some(notices.shown[i]) } else { .None }
+}
+/// Whether anything changed.
+pub fn Notices.raise(mut notices: Notices, notice: Notice) -> bool {
+    if notices.shown.len() > 0 && notices.shown[notices.shown.len() - 1] == notice { return false }
+    notices.shown.retain({ held => held.about != notice.about })
+    notices.shown.push(notice.clone())
+    true
+}
+priv fn Notices.remove(mut notices: Notices, about: About, may: Notice -> bool) -> bool {
+    let at = notices.shown.find_index({ notice => notice.about == about && may(notice) })
+    let .Some(place) = at else { return false }
+    let _ = try notices.shown.remove(place)
+    true
+}
+/// Something worked in this area, so what was refused there before is over.
+pub fn Notices.applied(mut notices: Notices, area: str) -> bool { notices.remove(.Refusal(area.clone()), { notice => notice.dismissal is .ByUserOrNext }) }
+pub fn Notices.dismiss(mut notices: Notices, about: About) -> bool { notices.remove(about, { notice => !(notice.dismissal is .BySender) }) }
+/// Whoever raised it takes it back.
+pub fn Notices.end(mut notices: Notices, about: About) -> bool { notices.remove(about, { notice => notice.about is .NotBuilt(_) | .Fact(_) }) }
+
+pub fn Notices.step(mut notices: Notices, event: NoticeEvent) fails { Undone } {
+    match event {
+        .Post(notice) => {
+            let is_own = notice.about is .NotBuilt(_) | .Fact(_)
+            if !is_own || notice.dismissal is .ByUserOrNext { fail .NotNow }
+            if !notices.raise(notice) { fail .Unchanged }
+        }
+        .Dismiss(about) => if !notices.dismiss(about) { fail .NotNow }
+        .End(about) => if !notices.end(about) { fail .NotNow }
+    }
+}
+pub fn Notices.kind(notices: Notices) -> str { if notices.shown.is_empty() { "clear" } else { "showing" } }
