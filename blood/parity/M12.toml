@@ -85,6 +85,14 @@ approved = false
 reason = "A flag that is asked for in two spellings has one cell, and is told in capitals. The Rust app loads it once for each spelling."
 
 [[allowed]]
+part = "unreadable"
+approved = false
+reason = """
+A picture that the system does not let us read for now leaves its place empty, is named, and is read again with the next pictures, as
+notes/plan.md takes it from #2148. The Rust app at the reference commit ends the load of the map's windows. No case holds it, because no
+file of the copies refuses to be read; a unit test does."""
+
+[[allowed]]
 part = "recorded-font"
 approved = false
 reason = """
