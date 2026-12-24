@@ -1,0 +1,85 @@
+/// What lines over time hold: one reading for a key at an hour, and what a stretch of hours comes to.
+namespace facts.kit
+
+/// `u32` is a place in the reasons beside it.
+@derive(Copy, Eq)
+pub enum Reading {
+    /// There is no such line at this hour. Never 0.
+    Absent
+    Value(i64)
+    Missing(u32)
+    AtLeast { units: i64, why: u32 }
+}
+/// Why nothing at all is known in some hours.
+@derive(Copy, Eq)
+pub enum Light {
+    Lit
+    /// No run read these hours.
+    Gap(u32)
+    /// A run read them and could not tell.
+    Blind(u32)
+}
+
+/// What a stretch of hours comes to, in whole units. How a longer stretch is split does not matter.
+@derive(Copy, Eq)
+pub struct Sum {
+    pub first: i64
+    pub last: i64
+    /// Of the figures that are recorded whole.
+    pub min: i64
+    pub max: i64
+    /// Of the incomplete ones.
+    pub partial_min: i64
+    pub partial_max: i64
+    /// The bits of `value.series.Summary`, and `VARIED`.
+    pub flags: u8
+}
+/// More than one reason was given in the stretch. It stands where `value.series.COARSE` does, which no recorded sum has.
+pub const VARIED: u8 = 128
+pub const Sum.EMPTY: Sum = Sum { first: 0, last: 0, min: 0, max: 0, partial_min: 0, partial_max: 0, flags: 0 }
+priv const BREAKS: u8 = value.series.BREAK_BEFORE | value.series.BREAK_AFTER
+/// Of hours that all hold this.
+pub fn Sum.held(reading: Reading) -> Sum {
+    match reading {
+        .Absent => Sum { flags: value.series.ABSENT | BREAKS, ..Sum.EMPTY }
+        .Missing(_) => Sum.dark()
+        .Value(units) => Sum { first: units, last: units, min: units, max: units, partial_min: 0, partial_max: 0, flags: value.series.VALUE | value.series.EXACT }
+        .AtLeast { units, .. } => Sum { first: units, last: units, min: 0, max: 0, partial_min: units, partial_max: units, flags: value.series.VALUE | value.series.PARTIAL }
+    }
+}
+/// Of hours of which nothing is known.
+pub fn Sum.dark() -> Sum { Sum { flags: value.series.MISSING | BREAKS, ..Sum.EMPTY } }
+pub fn Sum.is_empty(sum: Sum) -> bool { sum.flags == 0 }
+pub fn Sum.has_value(sum: Sum) -> bool { sum.flags & value.series.VALUE != 0 }
+pub fn Sum.is_exact(sum: Sum) -> bool { sum.flags & value.series.EXACT != 0 }
+pub fn Sum.is_partial(sum: Sum) -> bool { sum.flags & value.series.PARTIAL != 0 }
+pub fn Sum.has_varied(sum: Sum) -> bool { sum.flags & VARIED != 0 }
+/// Whether there is more in it than that there was no such line.
+pub fn Sum.shows(sum: Sum) -> bool { sum.flags & ~(value.series.ABSENT | BREAKS) != 0 }
+/// Of this stretch and the one after it.
+pub fn Sum.then(a: Sum, b: Sum) -> Sum {
+    if a.flags == 0 { return b }
+    if b.flags == 0 { return a }
+    let flags = (a.flags | b.flags) & ~BREAKS
+    if !a.has_value() || a.flags & value.series.BREAK_BEFORE != 0 { flags |= value.series.BREAK_BEFORE }
+    if !b.has_value() || b.flags & value.series.BREAK_AFTER != 0 { flags |= value.series.BREAK_AFTER }
+    let (min, max) = both(a.is_exact(), a.min, a.max, b.is_exact(), b.min, b.max)
+    let (partial_min, partial_max) = both(a.is_partial(), a.partial_min, a.partial_max, b.is_partial(), b.partial_min, b.partial_max)
+    let first = if a.has_value() { a.first } else if b.has_value() { b.first } else { 0 }
+    let last = if b.has_value() { b.last } else if a.has_value() { a.last } else { 0 }
+    Sum { first, last, min, max, partial_min, partial_max, flags }
+}
+@inline
+priv fn both(first: bool, low: i64, high: i64, second: bool, other_low: i64, other_high: i64) -> (i64, i64) {
+    if first && second { (std.num.min(low, other_low), std.num.max(high, other_high)) } else if first { (low, high) } else if second { (other_low, other_high) } else { (0, 0) }
+}
+/// The lowest and the highest of all its figures.
+pub fn Sum.extent(sum: Sum) -> (i64, i64) { both(sum.is_exact(), sum.min, sum.max, sum.is_partial(), sum.partial_min, sum.partial_max) }
+/// As a chart draws it. The heights are those of the figures at this scale.
+pub fn Sum.summary(sum: Sum, scale: value.number.Scale) -> value.series.Summary {
+    let flags = sum.flags & ~VARIED
+    if !sum.has_value() { return value.series.Summary { flags, ..value.series.Summary.EMPTY } }
+    let (min, max): (f32, f32) = if sum.is_exact() { (scale.plotted(sum.min), scale.plotted(sum.max)) } else { (0.0, 0.0) }
+    let (partial_min, partial_max): (f32, f32) = if sum.is_partial() { (scale.plotted(sum.partial_min), scale.plotted(sum.partial_max)) } else { (0.0, 0.0) }
+    value.series.Summary { first: scale.plotted(sum.first), last: scale.plotted(sum.last), min, max, partial_min, partial_max, flags }
+}

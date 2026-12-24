@@ -146,6 +146,8 @@ priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file
     leaving.read.len() - 1
 }
 
+/// Shows the tables of an hour to a dataset: what is damaged in the columns of another does not touch it.
+priv fn Leaving.turn_to(mut leaving: Leaving, place: u64, dataset: facts.all.Dataset) { leaving.read[place].1.turn_to(facts.kit.wanted(dataset.reads())) }
 /// Whether all of some tables are whole in one of the hours.
 priv fn Leaving.holds(leaving: Leaving, place: u64, tables: [facts.kit.Table]) -> bool { tables.all({ table => leaving.read[place].1.at(table).complete() }) }
 /// Notes when a table that the dataset needs could not be read in one of the hours.
@@ -277,6 +279,7 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
 fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let place = leaving.tables(campaign, over.at)?
     leaving.doubt(dataset, place)
+    leaving.turn_to(place, dataset)
     let counted = dataset.counted_in()
     let numbers: Vec<u16> = [table.id for table in counted]
     let before_it: Option<i32> = if leaving.holds(place, counted) { .None } else { facts.kit.last_whole_hour(parent, numbers, over.at.hour.saturating_sub(1)) }
@@ -284,6 +287,7 @@ fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: fact
         let earlier = from_earlier(over, hour)
         let there = leaving.tables(campaign, earlier.at)?
         leaving.doubt(dataset, there)
+        leaving.turn_to(there, dataset)
         // The directory may call a table whole that cannot be read.
         if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found) }
     }
@@ -292,55 +296,4 @@ fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: fact
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
 fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {
     facts.kit.Handover { at: record.file.RunHour { run: over.at.run, hour }, from: over.from, whole: false, joined: false, seam: over.seam }
-}
-
-/// Why a question has no answer at all.
-pub enum NoAnswer {
-    /// No run of the line answers for the hour.
-    Gap(record.hour.Gap)
-    /// The recorder has written the recording anew since it was opened, so it has to be opened again.
-    Rewritten(record.file.Refused)
-}
-pub fn NoAnswer.text(why: NoAnswer) -> str {
-    match why {
-        .Gap(gap) => gap.reason.clone()
-        .Rewritten(refused) => refused.text()
-    }
-}
-
-/// The answers of several datasets at one hour of a line, or why no run answers for it. `out`: what this campaign gave before,
-/// or nothing yet. What still answers the question at its place stays, whatever was asked there before.
-///
-/// A table that cannot be read refuses only what rests on it, by name, and is looked at again by the next question. Only a
-/// recording that the recorder has written anew since it was opened refuses the question as a whole: `out` then stays as it
-/// was, and whoever asked opens the recording again.
-pub fn Campaign.answers(campaign: Campaign, line: u64, hour: i32, datasets: [facts.all.Dataset], mut out: facts.all.Answers) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NoAnswer } {
-    let held: view record.hour.Line = campaign.lines[line]
-    let at = match held.place(hour) {
-        .At(place) => place
-        .Gap(gap) => fail NoAnswer.Gap(gap.clone())
-        .Outside { first, last } => fail NoAnswer.Gap(record.hour.Gap { first, last, reason: "outside the history" })
-        .Beyond { through } => fail NoAnswer.Gap(record.hour.Gap { first: through, last: through, reason: "not recorded yet" })
-    }
-    let stretch = held.stretch_at(hour) ?? 0
-    let asks: Vec<facts.all.Ask> = [facts.all.Ask { dataset, at, entry: campaign.entry(held.id, stretch, dataset) } for dataset in datasets]
-    facts.all.answers(campaign.recording, campaign.kept, campaign.found, campaign.entries, asks, mut out) catch { why => fail NoAnswer.Rewritten(why) }
-    let own = answered_by(held, stretch)
-    for given in mut out.of { given.answer.held = given.answer.held.and(own) }
-}
-/// The hours for which the line asks this run. Behind them another one answers.
-fn answered_by(line: record.hour.Line, stretch: u64) -> record.hour.Held {
-    record.hour.Held { from: line.stretches[stretch].first, until: line.stretches[stretch].last.saturating_add(1) }
-}
-/// The names of some rows of an answer that a line gave.
-pub fn Campaign.names(campaign: Campaign, line: u64, given: facts.all.Given, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } {
-    let names = facts.all.names(campaign.recording, campaign.kept, given, rows)?
-    names.held = names.held.and(answered_by(campaign.lines[line], campaign.lines[line].stretch_at(given.answer.at.hour) ?? 0))
-    names
-}
-/// The keys of all its rows as people and saved pages spell them.
-pub fn Campaign.keys(campaign: Campaign, line: u64, given: facts.all.Given) -> facts.kit.Keys needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let keys = facts.all.keys(campaign.recording, campaign.kept, given)?
-    keys.held = keys.held.and(answered_by(campaign.lines[line], campaign.lines[line].stretch_at(given.answer.at.hour) ?? 0))
-    keys
 }

@@ -1,0 +1,102 @@
+/// Our side of the comparison F1.
+namespace parity_f1
+
+struct Failed { message: str }
+struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool, branch: u64, rounds: u64, image: str }
+
+const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]
+logs FOLDER --out DIR\ncost RECORDING --only DATASET[+REACH],.. --branch N --rounds N\nstates RECORDING ..  as charts\nheld RECORDING --hours FILE --only DATASET,.."
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let done = try {
+        if args.len() < 2 { fail Failed { message: USAGE } }
+        let asked = asked_of(args)?
+        provide { std.tasks.PoolTasks, codec.zstd.Library, NoGame } {
+            match args[0] {
+                "charts" => charts(asked)?
+                "logs" => logs(asked)?
+                "cost" => {
+                    let text = if asked.image.is_empty() { "" } else { std.sys.Fs.read_text("${asked.image}/image.txt") catch { _ => fail Failed { message: "${asked.image} holds no image.txt" } } }
+                    provide { sys.process.Native, Pictured(move Image.read(text)) } { cost(asked)? }
+                }
+                "states" => states(asked)?
+                "held" => held(asked)?
+                _ => fail Failed { message: USAGE }
+            }
+        }
+    }
+    if done is .Err(Failed { message }) {
+        std.sys.Stdio.eprintln(message)
+        return 1
+    }
+    0
+}
+priv fn asked_of(args: Vec<str>) -> Asked fails { Failed } {
+    let asked = Asked { recording: args[1].clone(), hours: "", only: "", out: "", full: false, fresh: false, branch: 0, rounds: 0, image: "" }
+    let at: u64 = 2
+    while at + 1 < args.len() {
+        let word = args[at + 1].clone()
+        match args[at] {
+            "--hours" => asked.hours = word
+            "--only" => asked.only = word
+            "--out" => asked.out = word
+            "--full" => asked.full = word == "on"
+            "--image" => asked.image = word
+            "--fresh" => asked.fresh = word == "on"
+            "--branch" => asked.branch = std.num.parse_u64(word) ?? 0
+            "--rounds" => asked.rounds = std.num.parse_u64(word) ?? 0
+            _ => fail Failed { message: "${args[at]} is no option" }
+        }
+        at += 2
+    }
+    asked
+}
+
+/// A game that has no files: for what is told without names.
+layer NoGame: facts.kit.Content {
+    fn text(_key: str) -> facts.kit.Looked { .Absent }
+    fn withheld(_key: str) -> Option<str> { .None }
+    fn scripted(_key: str) -> Option<str> { .None }
+    fn expand(_tag: str, _hour: i32, _key: str, text: str) -> Result<str, str> { .Ok(text.clone()) }
+    fn elided(_key: str) -> Option<str> { .None }
+    fn holds_text(_key: str) -> bool { false }
+    fn archetype(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn category(_equipment: str) -> Result<Option<str>, str> { .Ok(.None) }
+    fn design_picture(_query: facts.kit.DesignPicture) -> Result<Option<facts.kit.Picture>, str> { .Ok(.None) }
+    fn declares_sprite(_name: str) -> Result<bool, str> { .Ok(false) }
+    fn first_hour() -> Option<i32> { .None }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Err("no game") }
+}
+
+/// Hours of runs, `run hour` a line.
+fn read_hours(path: str) -> Vec<(u32, i32)> needs { std.sys.Fs } fails { Failed } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Failed { message: "$path cannot be read" } }
+    let hours: Vec<(u32, i32)> = []
+    for line in game.text.lines(text) {
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if blank == line.len() { fail Failed { message: "$path: a line is no run and hour" } }
+        let run: Option<u32> = try std.num.parse_u32(line[..blank])
+        let hour: Option<i32> = try std.num.parse_i32(line[blank + 1..])
+        if run is .Some(own) && hour is .Some(at) { hours.push((own, at)) } else { fail Failed { message: "$path: a line is no run and hour" } }
+    }
+    if hours.is_empty() { fail Failed { message: "$path names no hour" } }
+    hours
+}
+/// Those that a run of the line answers for, each once.
+fn hours_of(line: record.hour.Line, hours: [(u32, i32)]) -> Vec<i32> {
+    let wanted: Vec<i32> = []
+    for (run, hour) in hours { if line.stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { wanted.push(hour) } }
+    wanted.sort()
+    wanted.dedup()
+    wanted
+}
+fn hex(digest: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in digest { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+fn make_folder(path: str) needs { std.sys.Fs } fails { Failed } { std.sys.Fs.make_dir_all(path) catch { _ => fail Failed { message: "$path cannot be made" } } }
+fn write(asked: Asked, name: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.write("${asked.out}/$name", bytes) catch { _ => fail Failed { message: "$name cannot be written" } }
+}
