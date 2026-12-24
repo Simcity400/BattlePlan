@@ -212,9 +212,9 @@ priv fn settlement_in(table: facts.kit.TableAt, row: u32, hour: i32) -> Option<F
     for field in SETTLEMENT_FIELDS { if !table.recorded(field, row) { return .None } }
     let winners = numbers_of(table.bytes(SETTLEMENT_FIELDS[2], row) ?? [])?
     let losers = numbers_of(table.bytes(SETTLEMENT_FIELDS[3], row) ?? [])?
-    let actions: Vec<record.tables.domains.wars.SettledPeaceAction> = list_in(table.bytes(SETTLEMENT_FIELDS[4], row))?
-    let transfers: Vec<record.tables.domains.wars.SettledPeaceTransfer> = list_in(table.bytes(SETTLEMENT_FIELDS[5], row))?
-    let subjects: Vec<record.tables.domains.wars.SettledPeaceSubject> = list_in(table.bytes(SETTLEMENT_FIELDS[8], row))?
+    let actions = list_in<record.tables.domains.wars.SettledPeaceAction>(table.bytes(SETTLEMENT_FIELDS[4], row))?
+    let transfers = list_in<record.tables.domains.wars.SettledPeaceTransfer>(table.bytes(SETTLEMENT_FIELDS[5], row))?
+    let subjects = list_in<record.tables.domains.wars.SettledPeaceSubject>(table.bytes(SETTLEMENT_FIELDS[8], row))?
     let failure: Option<Vec<u8>> = .None
     if table.bytes(SETTLEMENT_FIELDS[6], row) is .Some(bytes) {
         let at: u64 = 0
@@ -250,7 +250,8 @@ priv fn PeaceJoins.of(rows: PeaceRows) -> PeaceJoins {
 /// The least tag under which somebody held a slot at an hour, and who that was. `country`: only this one.
 priv fn PeaceJoins.holder_at(joins: PeaceJoins, slot: u32, country: Option<u32>, hour: i32) -> Option<(u32, u32)> {
     let best: Option<(u32, u32)> = .None
-    for place in joins.by_slot.get_view(slot)? {
+    let .Some(places) = joins.by_slot.get_view(slot) else { return .None }
+    for place in places.view_of() {
         let held = joins.holders[place.to_u64()]
         if held.first > hour || held.last < hour || (country is .Some(_) && country != .Some(held.country)) { continue }
         if best is .Some((_, tag)) && !(joins.tags[held.tag.to_u64()].cmp(joins.tags[tag.to_u64()]) is .Less) { continue }
@@ -265,7 +266,8 @@ impl game.model.peace.Joins for PeaceJoins {
     }
     fn raw_at(joins: PeaceJoins, raw: u32, hour: i32) -> Option<game.model.peace.RawCountry> {
         let slot: Option<u32> = .None
-        for place in joins.by_number.get_view(raw)? {
+        let .Some(places) = joins.by_number.get_view(raw) else { return .None }
+        for place in places.view_of() {
             let link = joins.links[place.to_u64()]
             if link.first <= hour && hour <= link.last { slot = .Some(link.slot) }
         }
@@ -456,7 +458,7 @@ pub fn territory_transfer_names(answer: facts.kit.Answer, rows: [u32]) -> facts.
     let names = facts.kit.Names.with(2, 1, 1, 0)
     for row in rows {
         let at = row.to_u64() * TRANSFER_IDS
-        put_noted(number_id(answer, at).to_u32(), word_id(answer, at + 1), false, number_id(answer, at + 3).to_u32().to_i32(), .FIRST, mut names)
+        put_noted(number_id(answer, at).to_u32(), word_id(answer, at + 1), false, number_id(answer, at + 3).to_u32().to_i32(), facts.shared.CountrySpots.FIRST, mut names)
     }
     names
 }

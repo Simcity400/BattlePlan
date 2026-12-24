@@ -290,7 +290,7 @@ priv fn put_pool_name(name: value.Value<value.Text>, art: Option<facts.kit.Art>,
 priv fn put_reserved(tag: str, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let own: Option<str> = if facts.kit.Content.text(tag) is .Text(text) { .Some(text) } else { .Some(tag.clone()) }
     let name = if facts.kit.Content.withheld(tag) is .Some(_) { facts.kit.text_of(tag) } else { value.text_or(own, value.Reason.of(NO_RESERVED)) }
-    put_pool_name(name, .Some(facts.shared.flag([tag], tag)), .Some(facts.shared.plain_text(tag)), mut names)
+    put_pool_name(name, .Some(facts.shared.flag([tag.clone()], tag)), .Some(facts.shared.plain_text(tag)), mut names)
 }
 priv fn put_doctrine(tables: facts.kit.Tables, word: u32, mut names: facts.kit.Names) needs { facts.kit.Content } {
     let told = facts.shared.spelling(tables, word)

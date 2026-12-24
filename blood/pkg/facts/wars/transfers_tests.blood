@@ -59,7 +59,8 @@ test "after hours that nobody recorded, or could tell, all counts are lower boun
 
     let whole = found_in([Peace { hour: 100, rows: 0 }, Peace { hour: 200, rows: 1 }], 210)
     let later = found_in([Peace { hour: 290, rows: 1 }, Peace { hour: 300, rows: 2 }], 400)
-    for (from, is_short) in [(211, false), (295, true)] {
+    let ways: Vec<(i32, bool)> = [(211, false), (295, true)]
+    for (from, is_short) in ways {
         let over = facts.kit.Handover { at: record.file.RunHour { run: 0, hour: 210 }, from, whole: true, joined: from == 211, seam: .Some(facts.kit.Seam { last: 210, first: from, handed: 210 }) }
         let next = TransfersEntry.first(100, .Some(whole)).handed_on(over, .Some(later))
         let there = territory_transfers(record.file.RunHour { run: 1, hour: 320 }, next)

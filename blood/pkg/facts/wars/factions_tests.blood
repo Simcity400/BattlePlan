@@ -3,7 +3,6 @@ namespace facts.wars
 
 priv const CLUB: u64 = 7
 /// How things stand from an hour on. `rule`: the word of the first rule of the faction. `second`: whether it has another one.
-@derive(Copy)
 priv struct Club { hour: i32, italy: bool = true, readable: bool = true, rule: i64 = 40, second: bool = false, name: str = "Axis" }
 
 priv fn number(own: i64) -> facts.kit.Made { .Number(own) }

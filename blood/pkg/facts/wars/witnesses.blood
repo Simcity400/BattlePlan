@@ -338,7 +338,7 @@ fn ToldCountry.put_name(told: ToldCountry, desk: facts.shared.Desk, hour: i32, s
     if spots.name is .Some(at) { names.texts[at].push(.Some(identity.name)) }
     if spots.paint is .Some(at) { names.paints[at].push(identity.paint) }
     if spots.art is .Some(at) { names.arts[at].push(identity.art) }
-    if spots.tag is .Some(at) { names.texts[at].push(.Some(value.text_or(.Some(told.tag), value.Reason.of(NO_TAG)))) }
+    if spots.tag is .Some(at) { names.texts[at].push(.Some(value.text_or(.Some(told.tag.clone()), value.Reason.of(NO_TAG)))) }
 }
 /// Leaves the places of a country empty for one row.
 fn put_no_name(spots: facts.shared.CountrySpots, mut names: facts.kit.Names) {

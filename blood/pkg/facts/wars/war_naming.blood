@@ -102,7 +102,7 @@ fn sides_at(tables: facts.kit.Tables, stands: Stands, view: u32, pair: (u32, u32
 /// `game.model.war_overview.World.allied` for one country, by what was looked up.
 priv fn allied_with(tables: facts.kit.Tables, stands: Stands, view: u32, target: u32, fought: [u32], factions: Map<u32, u64>) -> Result<bool, str> {
     let world = game.model.war_overview.World.new()
-    if fought.contains(target) { world.relations.insert(game.model.war_overview.pair(view, target), game.model.war_overview.Relation { first_country: view, second_country: target, start_hour: 0, first_was_instigator: 0 }) }
+    if fought.any({ own => own == target }) { world.relations.insert(game.model.war_overview.pair(view, target), game.model.war_overview.Relation { first_country: view, second_country: target, start_hour: 0, first_was_instigator: 0 }) }
     for slot in [view, target] { if factions.get_cloned(slot) is .Some(faction) { world.factions.insert(slot, faction) } }
     let scores: view facts.kit.TableAt = tables.at(facts.kit.WAR_OVERVIEW_COUNTRIES)
     if scores.complete() {

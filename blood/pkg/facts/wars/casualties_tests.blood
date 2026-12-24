@@ -1,15 +1,15 @@
 /// Casualties on a made-up campaign: Germany (number 1, slot 5) and Italy (number 2, slot 6) are at war since hour 90.
 namespace facts.wars
 
-/// `war`: whether the relation is there. `taken`: what Germany and Italy have taken in it. `italy`: whether somebody holds slot 6.
+/// `war`: whether the relation is there. `germans`, `italians`: what each has taken in it. `italy`: whether somebody holds slot 6.
 @derive(Copy)
-priv struct Front { hour: i32, war: bool = true, taken: (i64, i64) = (10, 20), readable: bool = true, italy: bool = true }
+priv struct Front { hour: i32, war: bool = true, germans: i64 = 10, italians: i64 = 20, readable: bool = true, italy: bool = true }
 priv fn war_key() -> record.file.Key {
     let key = game.model.casualties.Lifetime.canonical((5, 1), (6, 2), 90).key()
     record.file.Key { high: key.shr(64).low_u64(), low: key.low_u64() }
 }
 priv fn front_tables(scene: Front) -> Vec<facts.kit.TableAt> {
-    let lives = facts.kit.made_table(LIFETIME_FIELDS, if scene.readable { .Complete } else { .InPart }, [(war_key(), [.Number(scene.taken.0), .Number(scene.taken.1)])])
+    let lives = facts.kit.made_table(LIFETIME_FIELDS, if scene.readable { .Complete } else { .InPart }, [(war_key(), [.Number(scene.germans), .Number(scene.italians)])])
     let holders = facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, [(facts.kit.holder(1, 5, 1), [facts.kit.text("GER")]), (facts.kit.holder(2, 6, 2), [facts.kit.text("ITA")])])
     facts.kit.standing(scene.hour, casualties_reads(), [if scene.war { move lives } else { facts.kit.without(move lives, 0) }, if scene.italy { move holders } else { facts.kit.without(move holders, 1) }]).held.clone()
 }
@@ -33,7 +33,7 @@ priv fn lives_at(entry: CasualtyEntry, found: Casualties, scene: Front) -> Vec<(
 }
 
 test "a war that ended keeps what it had when it was seen last" {
-    let found = casualties_in([Front { hour: 100 }, Front { hour: 110, taken: (15, 25) }, Front { hour: 120, war: false }], 130)
+    let found = casualties_in([Front { hour: 100 }, Front { hour: 110, germans: 15, italians: 25 }, Front { hour: 120, war: false }], 130)
     assert found.lives.len() == 1 && found.lives[0].first == 100 && found.lives[0].last == 119
     assert found.lives[0].taken_a == .Some(15) && found.lives[0].taken_b == .Some(25) && !found.lives[0].unseen
     assert facts.sweep.Lasting.is_sound(found, 100, 130)
@@ -54,9 +54,9 @@ test "a war goes on over a load, and one that ended before it stays counted" {
     let tables = facts.kit.Tables { hour: 130, held: front_tables(Front { hour: 130 }) }
     let first = CasualtyEntry.first(100, .Some(before))
 
-    let goes_on = casualties_in([Front { hour: 131, taken: (30, 40) }], 140)
+    let goes_on = casualties_in([Front { hour: 131, germans: 30, italians: 40 }], 140)
     let entry = first.handed_on(tables, over, before, .Some(goes_on))
-    assert lives_at(entry, goes_on, Front { hour: 135, taken: (30, 40) }) == [(.Some((30i64, 40i64)), true, false, 100)]
+    assert lives_at(entry, goes_on, Front { hour: 135, germans: 30, italians: 40 }) == [(.Some((30i64, 40i64)), true, false, 100)]
 
     let ended = casualties_in([Front { hour: 131, war: false }], 140)
     let after = first.handed_on(tables, over, before, .Some(ended))

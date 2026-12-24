@@ -87,7 +87,7 @@ pub fn war_labels(at: record.file.RunHour, found: WarOverview, entry: WarsEntry)
         let own: view LineWar = entry.wars[war]
         if own.known.is_empty() && own.first > hour { continue }
         answer.keys.push(facts.kit.RowKey { high: own.id.rank(), low: 0 })
-        let roster = if is_lit { entry.roster_in(scene, war) } else { .None }
+        let roster: Option<u64> = if is_lit { entry.roster_in(scene, war) } else { .None }
         if roster is .Some(place) {
             let sight = entry.rosters[place].sights[0]
             let ends = ends_of(found.sights[sight.to_u64()])
@@ -179,7 +179,7 @@ fn WarsEntry.push_label_ids(entry: WarsEntry, found: WarOverview, war: WarId, ho
     let place = entry.wars.view_of().partition_point({ held => held.id < war })
     if place < entry.wars.len() && entry.wars[place].id == war {
         let scene = found.scene_at(hour)
-        let roster = if is_dark_at(found.dark, hour) { .None } else { entry.roster_in(scene, place) }
+        let roster: Option<u64> = if is_dark_at(found.dark, hour) { .None } else { entry.roster_in(scene, place) }
         if roster is .Some(at) {
             let ends = ends_of(found.sights[entry.rosters[at].sights[0].to_u64()])
             answer.ids.push(.Number(found.scenes[scene ?? 0].slot.to_u64()))
@@ -276,7 +276,7 @@ pub fn war_contributions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: 
     for war in 0..entry.wars.len() {
         let own: view LineWar = entry.wars[war]
         if own.known.is_empty() && own.first > hour { continue }
-        let roster = if is_lit { entry.roster_in(scene, war) } else { .None }
+        let roster: Option<u64> = if is_lit { entry.roster_in(scene, war) } else { .None }
         if roster is .Some(place) {
             let rows = open_rows(entry.rosters[place], found.viewpoint_attacks(entry.rosters[place].sights[0]), hour, ledgers, fighting, factors)
             let now: Vec<u32> = [row.slot for row in rows]
@@ -349,7 +349,7 @@ pub fn war_contribution_names(desk: facts.shared.Desk, answer: facts.kit.Answer,
     for row in rows {
         let at = row.to_u64() * SHARE_IDS
         let slot = number_id(answer, at + 1).to_u32()
-        if answer.ids[at + 2] is .Number(when) { put_noted(slot, word_id(answer, at + 3), when & 1 == 1, (when >> 1).to_u32().to_i32(), .FIRST, mut names) } else { facts.shared.name_country(desk, .Some(slot), answer.at.hour, .FIRST, mut names) }
+        if answer.ids[at + 2] is .Number(when) { put_noted(slot, word_id(answer, at + 3), when & 1 == 1, (when >> 1).to_u32().to_i32(), facts.shared.CountrySpots.FIRST, mut names) } else { facts.shared.name_country(desk, .Some(slot), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
         names.texts[2].push(.Some(facts.shared.plain_text(WarId.of_rank(number_id(answer, at)).text())))
     }
     names

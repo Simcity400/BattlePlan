@@ -518,7 +518,8 @@ fn wars_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answ
 fn wars_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
     // Only keys with a tag in them ask who holds what.
     let spells_tags = dataset is .CasualtyBreakdown | .CasualtyPairs | .CasualtyTotals | .Factions | .Scoreboard | .WarContributions
-    let desk = facts.shared.Desk.of(tables, if spells_tags { [facts.shared.DeskPart.Holding] } else { [] }, answer.at)
+    let parts: Vec<facts.shared.DeskPart> = if spells_tags { [.Holding] } else { [] }
+    let desk = facts.shared.Desk.of(tables, parts, answer.at)
     match dataset {
         .CasualtyBreakdown => [facts.wars.casualty_breakdown_key(desk, answer, row.to_u64()) for row in rows]
         .CasualtyPairs | .CasualtyTotals => [facts.wars.casualty_key(desk, answer, row.to_u64()) for row in rows]

@@ -27,7 +27,7 @@ priv const PARTY_GROUP: facts.kit.Field = OCCUPIED_FIELDS[23]
 /// A law by the word of the game, or why it is not known: one of the two is empty.
 @derive(Eq)
 priv struct LawWord { law: str, why: str }
-priv fn law_word(bytes: [u8]) -> LawWord { if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { LawWord { law: text.to_owned(), why: "" } } else { LawWord { law: "", why: NOT_UTF8 } } }
+priv fn law_word(bytes: [u8]) -> LawWord { if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { LawWord { law: text, why: "" } } else { LawWord { law: "", why: NOT_UTF8 } } }
 priv fn law_unknown(why: str) -> LawWord { LawWord { law: "", why: why.clone() } }
 /// What an occupier has set. `default`: empty for none. `failure`: why the laws for single countries are not known, or nothing. `groups`: by
 /// the slot of the occupied country, its law, which is empty where the occupier chose none.
@@ -126,7 +126,7 @@ priv fn Laws.government_of(mut laws: Laws, tables: facts.kit.Tables, slot: u32) 
             if (parties.number(IS_RULING, row) ?? 0) == 0 { continue }
             let .Some(country) = linked_slot(tables, .Some((parties.key(row).low >> 32).to_i64())) else { continue }
             let .Some(token) = parties.bytes(PARTY_GROUP, row) else { continue }
-            if (try std.text.from_utf8_slice(token)) is .Ok(group) { governments.insert(country, group.to_owned()) }
+            if (try std.text.from_utf8_slice(token)) is .Ok(group) { governments.insert(country, group) }
         }
         laws.governments.push(governments)
     }

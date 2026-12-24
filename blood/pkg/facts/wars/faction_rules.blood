@@ -411,7 +411,8 @@ priv fn programme_name(told: Result<Option<str>, str>, token: u32, tag: Option<s
 }
 /// A part of the line below the name always has words. Where there is no name they say so, with the reason.
 priv fn with_words(name: value.Value<value.Text>, words: str) -> value.Value<value.Text> {
-    if name is .Absent { gap, reason } && gap != .Pending { word_only(words, reason.text()) } else { name.clone() }
+    let why: str = if name is .Absent { gap, reason } && gap != .Pending { reason.text().to_owned() } else { return name.clone() }
+    word_only(words, why)
 }
 priv const NO_GROUP_NAME: str = "Upgrade group not recorded"
 priv fn group_name(told: Result<Option<str>, str>) -> value.Value<value.Text> needs { facts.kit.Content } {

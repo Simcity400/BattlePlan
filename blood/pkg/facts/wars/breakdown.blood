@@ -343,7 +343,7 @@ priv fn Placer.place(mut placer: Placer, casualties: CasualtyEntry, found: Break
         if !goes_on { continue }
         if client.get_view(at) is .Some(held) {
             let before = placer.now[at.to_u64()]
-            placer.note(at, hour, (picked(before.0, held), picked(before.1, held)))
+            placer.note(at, hour, (picked(before.0, held.view_of()), picked(before.1, held.view_of())))
         } else { open.push(at) }
     }
     if open.is_empty() { return }
@@ -358,8 +358,8 @@ priv fn Placer.place(mut placer: Placer, casualties: CasualtyEntry, found: Break
     for at in open {
         let before = placer.now[at.to_u64()]
         let (a, b) = slots[at.to_u64()]
-        let first = if is_client_dark && before.0 is .Client(_) { before.0 } else if own.get_view((a, at)) is .Some(held) { picked(before.0, held) } else { before.0 }
-        let second = if is_client_dark && before.1 is .Client(_) { before.1 } else if own.get_view((b, at)) is .Some(held) { picked(before.1, held) } else { before.1 }
+        let first = if is_client_dark && before.0 is .Client(_) { before.0 } else if own.get_view((a, at)) is .Some(held) { picked(before.0, held.view_of()) } else { before.0 }
+        let second = if is_client_dark && before.1 is .Client(_) { before.1 } else if own.get_view((b, at)) is .Some(held) { picked(before.1, held.view_of()) } else { before.1 }
         placer.note(at, hour, (first, second))
     }
 }

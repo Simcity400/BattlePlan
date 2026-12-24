@@ -116,7 +116,7 @@ priv fn produced(table: facts.kit.TableAt, ids: [u32], before: facts.kit.Banked<
 }
 pub fn scoreboard_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(2, 1, 1, 0)
-    for row in rows { facts.shared.name_country(desk, .Some(number_id(answer, row.to_u64()).to_u32()), answer.at.hour, .FIRST, mut names) }
+    for row in rows { facts.shared.name_country(desk, .Some(number_id(answer, row.to_u64()).to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
     names
 }
 /// `GER#1`

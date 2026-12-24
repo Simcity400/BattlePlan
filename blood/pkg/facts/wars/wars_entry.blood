@@ -157,7 +157,7 @@ fn WarsEntry.older_rows(entry: WarsEntry, found: WarOverview, war: u64, scene: O
     let left: Vec<u64> = []
     for at in 0..older.members.len() {
         let slot = older.members[at].slot
-        if now.contains(slot) { continue }
+        if now.any({ own => own == slot }) { continue }
         let was_seen = false
         if scene is .Some(last) {
             let first = found.scene_at(begin) ?? 0
@@ -229,7 +229,7 @@ pub fn WarsEntry.handed_on(entry: WarsEntry, tables: facts.kit.Tables, over: fac
         let own: view LineWar = entry.wars[war]
         if own.known.is_empty() && own.first > hour { continue }
         let known: Vec<NotedWar> = []
-        let roster = if is_lit { entry.roster_in(scene, war) } else { .None }
+        let roster: Option<u64> = if is_lit { entry.roster_in(scene, war) } else { .None }
         if roster is .Some(at) {
             let sights = entry.rosters[at].sights[0]
             let attacks = found.viewpoint_attacks(sights)

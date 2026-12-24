@@ -455,7 +455,7 @@ pub fn pair_row(key: facts.kit.RowKey) -> PairRow { if key.high & IS_PAIR == 0 {
 pub fn casualty_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.with(2, 1, 1, 0)
     for row in rows {
-        if told_country(answer, row.to_u64()) is .Some(told) { told.put_name(desk, answer.at.hour, .FIRST, mut names) } else { put_no_name(.FIRST, mut names) }
+        if told_country(answer, row.to_u64()) is .Some(told) { told.put_name(desk, answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) } else { put_no_name(facts.shared.CountrySpots.FIRST, mut names) }
     }
     names
 }

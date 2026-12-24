@@ -239,7 +239,7 @@ priv fn OverviewSweep.go_dark(mut sweep: OverviewSweep, mut past: facts.sweep.Pa
         let all: Vec<u64> = [war.index for war in sweep.wars]
         sweep.note_wars(mut past, all, has_moved_holders)
     }
-    note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, .Some(why))
+    note_dark(mut sweep.found.dark, mut sweep.found.reasons, past.hour, .Some(why.clone()))
     sweep.is_dark = true
     sweep.since = Map.new()
     sweep.coming = std.i32.MAX

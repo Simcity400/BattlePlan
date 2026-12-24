@@ -189,14 +189,18 @@ pub fn faction_goal_names(tables: facts.kit.Tables, desk: facts.shared.Desk, ans
         names.arts[0].push(goal.art.clone())
         if goal.script is .Some(script) {
             names.only_now(place)
-            names.texts[GOALS_DESCRIPTION].push(match facts.kit.Content.expand_for(.Faction(faction), answer.at.hour, goal.spelling, script) {
-                .Ok(shown) => text_or_nothing(game.text.trim(shown))
-                .Err(_) => .Some(unnamed("This faction goal's description is not known"))
-            })
+            names.texts[GOALS_DESCRIPTION].push(worked_out(faction, answer.at.hour, goal.spelling, script))
         } else { names.texts[GOALS_DESCRIPTION].push(goal.description.clone()) }
     }
     names.held = names.held.and(desk.held([.Words]))
     names
+}
+/// A description that the game works out from the state of the world, as the faction sees it.
+priv fn worked_out(faction: u64, hour: i32, goal: str, script: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
+    match facts.kit.Content.expand_for(.Faction(faction), hour, goal, script) {
+        .Ok(shown) => text_or_nothing(game.text.trim(shown))
+        .Err(_) => .Some(unnamed("This faction goal's description is not known"))
+    }
 }
 priv const LIST_WORDS: [str; 3] = ["held", "completed", "cancelled"]
 /// `faction#7/held#0`, `faction#7/completed#2`, `faction#7/cancelled#0`, `faction#7/manifest`.
