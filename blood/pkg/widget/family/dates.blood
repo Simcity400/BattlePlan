@@ -7,18 +7,22 @@ pub fn date_ticks_clear(axis: widget.core.DateAxis, held: [(f32, f32)], cx: widg
     if held.len() < 2 { return ticks_with(axis, if held.len() == 1 { .Some(held[0]) } else { .None }, cx) }
     let (a, b) = if held[0].0 <= held[1].0 { (held[0], held[1]) } else { (held[1], held[0]) }
     // Which words say a year depends on the last ones before them. With words between both stretches these are the same as
-    // without the other stretch; without any, both are as good as one.
+    // without the other stretch; without any, both are as good as one. A word that has room between them only without its year
+    // is seen with the second stretch alone.
     let before = ticks_with(axis, .Some(a), cx)
-    let has_between = false
-    for tick in before { if tick.label is .Some(words) { let x = place_on(axis, tick.hour); if x >= a.1 && x + cx.width(words, .Label) <= b.0 { has_between = true } } }
-    if !has_between { return ticks_with(axis, .Some((a.0, b.1)), cx) }
     let behind = ticks_with(axis, .Some(b), cx)
+    if !is_between(axis, before, a, b, cx) && !is_between(axis, behind, a, b, cx) { return ticks_with(axis, .Some((a.0, b.1)), cx) }
     let out: Vec<widget.core.DateTick> = []
     for i in 0..before.len() { out.push(if place_on(axis, before[i].hour) < b.0 && !stands_in(axis, before[i], b, cx) { before[i].clone() } else { behind[i].clone() }) }
     out
 }
 priv fn ticks_with(axis: widget.core.DateAxis, held: Option<(f32, f32)>, cx: widget.core.Cx) -> Vec<widget.core.DateTick> needs { draw.text.Measure } { widget.core.date_ticks(widget.core.DateAxis { clear: held, ..axis }, cx.styles.date_axis, { words => cx.width(words, .Label) }) }
 priv fn place_on(axis: widget.core.DateAxis, hour: i32) -> f32 { ((hour.to_f64() - axis.from.to_f64()) * (axis.width.to_f64() / std.num.max(axis.to.wrapping_sub(axis.from), 1).to_f64())).max(0.0).to_f32() }
+/// Whether a word stands wholly between two stretches.
+priv fn is_between(axis: widget.core.DateAxis, ticks: [widget.core.DateTick], a: (f32, f32), b: (f32, f32), cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
+    for tick in ticks { if tick.label is .Some(words) { let x = place_on(axis, tick.hour); if x >= a.1 && x + cx.width(words, .Label) <= b.0 { return true } } }
+    false
+}
 priv fn stands_in(axis: widget.core.DateAxis, tick: widget.core.DateTick, held: (f32, f32), cx: widget.core.Cx) -> bool needs { draw.text.Measure } {
     let .Some(words) = tick.label else { return false }
     let x = place_on(axis, tick.hour)
