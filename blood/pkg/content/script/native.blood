@@ -1,0 +1,122 @@
+namespace content.script.native
+
+@derive(Eq)
+pub struct Token {
+    pub kind: content.parser.Kind
+    pub text: Vec<u8>
+    pub line: u32
+    pub quoted: bool
+    pub byte_end: u64
+}
+
+@derive(Copy, Eq)
+pub enum Mode {
+    KeepMark
+    SkipMark
+}
+
+@derive(Eq)
+pub enum Shape<S> {
+    One
+    Current
+    Object(S)
+    ObjectAs(S, Vec<u8>)
+    ObjectIfOpen(S)
+    ObjectOrSkip(S)
+    Twice(S)
+    List
+    BoundedList(u64)
+    ListIfOpen
+    Tokens
+    ListOrSkip
+    Pair(S)
+    Strings
+    Skip
+    Discard
+    SkipIfOpen
+    Body(S)
+    DiscardBody(S)
+    Trigger
+    MtthModifier
+    Effect
+    EffectIn(u32)
+    EffectValueKeys(u64)
+    EffectKeys(u32)
+    EffectByKey { trigger_limits: bool }
+    Reported { kind: content.parser.DiagnosticKind, report: str, read: Box<Shape<S>> }
+    ByKey
+    Break
+    SkipBreak
+    StopFile
+    Color
+    Statements(S)
+    RawList
+    RawListFirst
+    TemplatePoint
+    ValueList
+    ObjectList(S)
+    CheckedList { stores_value: bool }
+    RawSkip
+    RawText
+    Expression
+    LimitedBody(S)
+    ScriptedKey
+    TechnologyEquipment
+    Unsettled(str)
+}
+
+pub struct Field {
+    pub key: Token
+    pub value: Token
+    pub fresh: bool
+    pub operator: content.parser.Operator
+    pub current: Token
+    pub effect_scope: Option<u32>
+}
+
+@derive(Eq, Default)
+pub struct Read {
+    pub items: Vec<content.parser.Item>
+    pub item_spans: Vec<(u64, u64)>
+    pub has_variables: bool
+    pub misreads: Vec<Misread>
+    pub item_misreads: Vec<Vec<Misread>>
+    pub unattributed_misreads: Vec<Misread>
+    pub unsettled: Option<Misread>
+}
+
+pub enum Top<S> {
+    File(S)
+    Persistent(S)
+}
+
+@derive(Eq)
+pub struct Misread {
+    pub line: u32
+    pub what: str
+    pub kind: content.parser.DiagnosticKind
+    pub count: Option<u64>
+}
+
+@derive(Eq)
+pub struct Lexed {
+    pub tokens: Vec<Token>
+}
+
+pub fn lex(bytes: [u8], mode: Mode) -> Lexed { sys.missing() }
+pub fn untraced<S>(field: Field) -> Shape<S> { sys.missing() }
+pub fn read<S>(bytes: [u8], mode: Mode, top: Top<S>, names: Option<content.script.key_names.KeyNames>, dispatch: (S, Field) -> Shape<S>) -> Read { sys.missing() }
+pub fn Token.quoted(token: Token) -> bool { sys.missing() }
+pub fn Token.is_end(token: Token) -> bool { sys.missing() }
+pub fn Token.ends_block(token: Token) -> bool { sys.missing() }
+pub fn Token.starts_with_at(token: Token) -> bool { sys.missing() }
+pub fn Token.c_str(token: Token) -> [u8] from { token } { sys.missing() }
+pub fn Token.is_number(token: Token) -> bool { sys.missing() }
+pub fn Token.lookup(token: Token) -> Option<[u8]> from { token } { sys.missing() }
+pub fn Token.is_keyword(token: Token, word: str) -> bool { sys.missing() }
+pub fn Shape.map<S, T>(move shape: Shape<S>, node: (S) -> T) -> Shape<T> { sys.missing() }
+pub fn Field.keyword(field: Field) -> Option<Vec<u8>> { sys.missing() }
+pub fn Field.keyword_is(field: Field, name: str) -> bool { sys.missing() }
+pub fn Field.value_keyword(field: Field) -> Option<Vec<u8>> { sys.missing() }
+pub fn Field.opens(field: Field) -> bool { sys.missing() }
+pub fn Field.skips_block(field: Field) -> bool { sys.missing() }

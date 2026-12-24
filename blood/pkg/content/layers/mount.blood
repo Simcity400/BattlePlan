@@ -1,0 +1,133 @@
+/// Finds the layers of a recording or of an installation and holds them.
+namespace content.layers
+
+/// Whose word counts for the facts of a layer. Artwork always comes from the installation.
+@derive(Copy, Eq)
+pub enum Facts {
+    /// The installation is all there is: a file that changed since it was hashed is refused.
+    Own
+    /// The recording carries the files.
+    Carried
+    /// The recording carries only hashes; the installed files are compared with them.
+    Installed
+}
+
+/// One layer: the game, a DLC or a mod.
+pub struct Layer {
+    pub role: LayerRole
+    pub id: str
+    pub source: LayerSource
+    pub descriptor: Option<str>
+    pub replace_paths: Vec<Vec<u8>>
+    pub display_name: Option<str>
+    /// Why its artwork is not at hand.
+    pub art_unmounted: Option<str>
+    /// The visual mod's name, for a layer that is no part of the recording.
+    pub visual_mod_name: Option<str>
+    /// Why the game did not prove that it loaded this layer.
+    pub unproven: Option<str>
+    /// Why nothing of the layer may be read, for one that is recorded and could not be found or read.
+    pub withheld: Option<str>
+    pub dlc_name: Option<str>
+    /// Where what the game knows of this layer comes from.
+    pub facts: Facts
+    /// Its place in the pack.
+    priv pack_at: Option<u64>
+    priv recorded: Option<RecordedLayer>
+    /// Its files were read, so that their digests are known.
+    priv hashed: bool
+    priv inventory: Inventory
+    /// The digest of the descriptor that counts: for a mod only what it says to the game, not where it lies.
+    priv descriptor_digest: Option<[u8; 32]>
+    /// The digest of the whole descriptor when it was read.
+    priv descriptor_read: Option<[u8; 32]>
+}
+/// What the recording says of a layer's files as a whole: their digest, whether they lay in an archive, and the digest of the pack.
+priv struct RecordedLayer { hash: [u8; 32], archive: bool, pack: [u8; 32] }
+priv fn new_layer(role: LayerRole, move id: str, move source: LayerSource) -> Layer {
+    Layer { role, id, source, descriptor: .None, replace_paths: [], display_name: .None, art_unmounted: .None, visual_mod_name: .None, unproven: .None, withheld: .None, dlc_name: .None, facts: .Own, pack_at: .None, recorded: .None, hashed: false, inventory: empty_inventory(), descriptor_digest: .None, descriptor_read: .None }
+}
+/// How the layer is called when a person reads it.
+pub fn Layer.name(layer: Layer) -> str { layer.display_name.clone() ?? (layer.visual_mod_name.clone() ?? layer.id.clone()) }
+/// Its folder or archive.
+pub fn Layer.path(layer: Layer) -> str { match layer.source { .Folder(path) => path.clone(), .Archive(path) => path.clone() } }
+/// The files that belong to the recording's identity, sorted by path.
+pub fn Layer.covered_files(layer: Layer) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    for member in layer.inventory.members { if member.covered { out.push(member.path.clone()) } }
+    out
+}
+pub fn Layer.is_overlay(layer: Layer) -> bool { layer.visual_mod_name is .Some(_) }
+/// Whether a file of the layer is refused when it is not the one whose digest is known.
+fn Layer.verifies(layer: Layer) -> bool { layer.facts == .Own && (!layer.is_overlay() || layer.hashed) }
+
+/// Which layers a stack has, by their place in `Mount.layers`, from the bottom.
+pub struct Stack {
+    pub at: Vec<u64>
+    /// Every file that can be seen, by its path in small letters: the place in `at` that answers, and the
+    /// path as that layer writes it.
+    priv effective: Vec<Topmost>
+    priv scope: Scope
+    /// A digest for each layer, of all that it can answer.
+    priv digests: Vec<[u8; 32]>
+}
+/// What visual mods may show: how things look, or that and one kind of facts.
+@derive(Copy, Eq)
+priv enum Scope { Look, LookAndDefines, LookAndAircraft }
+priv struct Topmost { lower: Vec<u8>, layer: u64, member: u64 }
+
+pub linear struct Mount {
+    pub layers: Vec<Layer>
+    pub recorded: Stack
+    /// With the visual mods, if any are shown; and with their defines. At most one each.
+    pub shown: Vec<Stack>
+    pub shown_defines: Vec<Stack>
+    pub notes: Notebook
+    /// Readers may read files outside the identity; each is noted.
+    pub reports_uncovered: bool
+    /// What the installation has otherwise than the recording, and other lines for a person.
+    pub changed: Vec<ChangedLayer>
+    pub lines: Vec<str>
+    /// The files that the recording carries: one pack or none.
+    pub packs: Vec<Pack>
+    /// The installed game itself was not compared with the recording's.
+    pub base_uncompared: bool
+    /// How much was read to compare or to name the content.
+    pub hashed: HashStats = HashStats {}
+    priv standing: Standing
+}
+pub fn Mount.close(move mount: Mount) -> Notes {
+    let Mount { notes, packs, standing, .. } = move mount
+    standing.close()
+    packs.drain_with { move pack => pack.close() }
+    notes.close()
+}
+
+/// A layer whose files are not those of the recording.
+@derive(Eq)
+pub struct ChangedLayer { pub kind: str, pub id: str, pub recorded: [u8; 32], pub installed: [u8; 32] }
+/// As a failure, with both digests.
+pub fn ChangedLayer.refusal(changed: ChangedLayer) -> content.Failure {
+    let hex: [str; 2] = ["", ""]
+    for byte in changed.recorded { content.push_hex_byte(mut hex[0], byte) }
+    for byte in changed.installed { content.push_hex_byte(mut hex[1], byte) }
+    content.Failure.invalid("${changed.kind} ${changed.id}: content hash mismatch (expected ${hex[0]}, found ${hex[1]})")
+}
+pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${changed.id} $CHANGED_LAYER" }
+priv const CHANGED_LAYER: str = "changed since the recording (content hash mismatch)"
+/// Puts the changed layers and the mount's own lines into a list of warnings, in place of those of an earlier mount.
+pub fn Mount.append_changes(mount: Mount, mut warnings: Vec<str>) {
+    warnings.retain { line => !(line.ends_with(CHANGED_LAYER) || mount.lines.contains(line)) }
+    for one in mount.changed { warnings.push(one.text()) }
+    for line in mount.lines { warnings.push(line.clone()) }
+}
+
+@derive(Eq)
+pub enum GameExecutable { Windows(str), Native(str) }
+/// The executable that lies in the folder. The one for Windows comes first.
+pub fn GameExecutable.find(game_dir: str) -> Option<GameExecutable> needs { std.sys.Fs } {
+    let windows = joined(game_dir, "hoi4.exe")
+    if is_file(windows) { return .Some(.Windows(windows)) }
+    let native = joined(game_dir, "hoi4")
+    if !(std.os.target() is .Windows) && is_file(native) { .Some(.Native(native)) } else { .None }
+}

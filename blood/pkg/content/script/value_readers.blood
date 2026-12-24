@@ -1,0 +1,24 @@
+namespace content.script.effect_keys.value_readers
+
+@derive(Copy)
+pub enum Node {
+    Root
+    Keys(u64)
+    IterationOutput
+    EquipmentRestrictions
+    One
+    Units(UnitGroup, Placement)
+}
+
+@derive(Copy)
+pub enum UnitGroup {
+    Regiments
+    Support
+    RegimentalSupport
+}
+
+@derive(Copy)
+pub enum Placement {
+    Point
+    Column
+}

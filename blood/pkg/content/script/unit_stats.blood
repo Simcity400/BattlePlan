@@ -1,0 +1,11 @@
+namespace content.script.unit_stats
+
+pub enum StatKey {
+    Scalar
+    Transport
+    Adjuster
+    Pool
+    Battalion
+    Unknown
+    Withheld(str)
+}

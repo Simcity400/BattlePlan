@@ -1,0 +1,9 @@
+namespace content.script.script_constants
+
+@derive(Eq)
+pub struct Constants {}
+
+pub fn parse(files: [(str, Vec<u8>)]) -> Constants { sys.missing() }
+pub fn Constants.integer(constants: Constants, parts: [str]) -> Option<i32> fails { content.Refused } { sys.missing() }
+pub fn Constants.fixed(constants: Constants, parts: [str]) -> Option<i64> fails { content.Refused } { sys.missing() }
+pub fn Constants.value(constants: Constants, parts: [str]) -> content.script.scoped_variable.Constant { sys.missing() }

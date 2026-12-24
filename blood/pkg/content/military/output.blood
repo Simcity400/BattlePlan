@@ -1,0 +1,16 @@
+namespace content.military.special_projects.output
+
+@derive(Eq, Default)
+pub struct Output {
+    pub country_effects: Vec<content.parser.Item>
+    pub scientist_effects: Vec<content.parser.Item>
+    pub facility_state_effects: Vec<content.parser.Item>
+    pub sub_unit_bonus: Vec<content.parser.Item>
+    pub equipment_bonus: Vec<content.parser.Item>
+    pub enable_subunits: Vec<content.parser.Item>
+    pub enable_equipments: Vec<content.parser.Item>
+    pub enable_equipment_modules: Vec<content.parser.Item>
+}
+
+pub fn Project.prototype_time(project: content.military.special_projects.Project, constants: Option<content.script.script_constants.Constants>) -> i32 fails { content.Refused } { sys.missing() }
+pub fn Project.complexity(project: content.military.special_projects.Project, constants: Option<content.script.script_constants.Constants>, default: i32) -> (i32, i32) fails { content.Refused } { sys.missing() }

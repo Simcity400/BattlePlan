@@ -1,0 +1,212 @@
+namespace content.save.economy
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub supply: Option<std.BTreeMap<Vec<u8>, Supply>>
+    pub purchases: Option<std.BTreeMap<u64, Purchase>>
+    pub market_terms: Option<Vec<content.save.economy.market.Terms>>
+}
+
+@derive(Eq)
+pub struct Country {
+    pub market: Option<content.save.economy.market.CountryMarket>
+    pub fuel: Option<Fuel>
+    pub experience: Option<Experience>
+    pub exports: Option<Vec<ResourceExchange>>
+    pub pools: Option<ResourcePools>
+    pub logistics: Option<Logistics>
+    pub lend_lease: Option<Vec<LendLease>>
+}
+
+@derive(Eq, Default)
+pub struct Supply {
+    pub motorization: Vec<Motorization>
+    pub disrupted: Vec<Disrupted>
+    pub foreign_homebases: Vec<ForeignHomebase>
+    pub temp_nodes: Vec<TemporaryNode>
+}
+
+@derive(Eq)
+pub struct Purchase {
+    pub id: u64
+    pub seller: Vec<u8>
+    pub buyer: Vec<u8>
+    pub speed: i32
+    pub client: ContractClient
+    pub route_efficiency_sum: content.parser.Decimal
+    pub route_days: i32
+    pub factory_cic_progress: content.parser.Decimal
+    pub equipment_transfer_progress: content.parser.Decimal
+    pub collected: content.parser.Decimal
+    pub completed_deliveries: i32
+}
+
+@derive(Eq)
+pub struct Fuel {
+    pub current: FuelQuantity
+    pub maximum: FuelQuantity
+    pub gain: content.parser.Decimal
+    pub cost: content.parser.Decimal
+    pub gain_per_oil: content.parser.Decimal
+    pub gain_from_states: content.parser.Decimal
+    pub lend_lease_gain: FuelQuantity
+    pub lend_lease_consumption: FuelQuantity
+    pub consumers: Vec<FuelConsumer>
+    pub history_index: i32
+    pub remaining_hours: i32
+    pub history: Vec<FuelHistory>
+}
+
+@derive(Eq)
+pub struct Experience {
+    pub army_raw: Option<i64>
+    pub army_daily_raw: Option<i64>
+    pub army_daily_training_raw: Option<i64>
+    pub navy_raw: Option<i64>
+    pub navy_daily_raw: Option<i64>
+    pub navy_daily_training_raw: Option<i64>
+    pub air_raw: Option<i64>
+    pub air_daily_raw: Option<i64>
+    pub armies_for_training_raw: i64
+}
+
+@derive(Eq)
+pub struct ResourceExchange {
+    pub id: u64
+    pub receiver: Option<Vec<u8>>
+    pub resource: Option<Vec<u8>>
+    pub efficiency: content.parser.Decimal
+    pub efficiency_due_to_lost_convoys: content.parser.Decimal
+    pub request: Option<i32>
+    pub delivered: content.parser.Decimal
+    pub required_cic: i32
+    pub lended_cic: i32
+    pub convoys: ConvoyCounts
+}
+
+@derive(Eq)
+pub struct ResourcePools {
+    pub produced: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub transfer_overlord_subject: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub imported: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub to_use: [Vec<(Vec<u8>, content.parser.Decimal)>; 3]
+    pub to_export: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub base_export: Vec<(Vec<u8>, content.parser.Decimal)>
+    pub exported: Vec<(Vec<u8>, content.parser.Decimal)>
+}
+
+@derive(Eq)
+pub enum Logistics {
+    Empty
+    History(std.BTreeMap<u32, LoopHistory>)
+}
+
+@derive(Eq)
+pub struct LendLease {
+    pub terms: Option<content.save.economy.market.LeaseTerms>
+    pub id: u64
+    pub receiver: Vec<u8>
+    pub efficiency: content.parser.Decimal
+    pub efficiency_due_to_lost_convoys: content.parser.Decimal
+    pub request: Option<i32>
+    pub convoys: ConvoyCounts
+    pub delivered: content.save.production.Pool
+    pub sunk: content.save.production.Pool
+}
+
+@derive(Eq)
+pub struct Motorization {
+    pub node_index: u32
+    pub map_entry_index: u32
+    pub province: i32
+    pub node_type: i32
+    pub actor: Vec<u8>
+    pub level: u8
+}
+
+@derive(Eq)
+pub struct Disrupted {
+    pub province: i32
+    pub node_type: i32
+    pub value: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct ForeignHomebase {
+    pub ordinal: u32
+    pub province: u32
+    pub inner_province: u32
+    pub supply: content.parser.Decimal
+    pub start: content.parser.Decimal
+    pub penalty: content.parser.Decimal
+    pub duration: content.parser.Decimal
+    pub hours: content.parser.Decimal
+    pub decay: content.parser.Decimal
+    pub base: bool
+    pub source: Vec<u8>
+}
+
+@derive(Eq)
+pub struct TemporaryNode {
+    pub ordinal: u32
+    pub province: i32
+    pub base: bool
+}
+
+@derive(Eq)
+pub struct ContractClient {
+    pub id: u64
+    pub efficiency: content.parser.Decimal
+    pub efficiency_due_to_lost_convoys: content.parser.Decimal
+    pub request: Option<i32>
+    pub convoys: ConvoyCounts
+}
+
+@derive(Eq)
+pub struct FuelQuantity {
+    pub decimal_numerator: game.number.Wide
+    pub lexeme: Vec<u8>
+}
+
+@derive(Eq)
+pub struct FuelConsumer {
+    pub index: u32
+    pub priority: i32
+    pub received: content.parser.Decimal
+    pub requested: content.parser.Decimal
+}
+
+@derive(Eq)
+pub struct FuelHistory {
+    pub index: i32
+    pub fuel: FuelQuantity
+    pub consumed: FuelQuantity
+    pub gain: content.parser.Decimal
+    pub other: FuelQuantity
+    pub requested: [content.parser.Decimal; 3]
+    pub received: [content.parser.Decimal; 3]
+}
+
+@derive(Copy, Eq, Default)
+pub struct ConvoyCounts {
+    pub assigned: i32
+    pub required: i32
+}
+
+@derive(Eq)
+pub struct LoopHistory {
+    pub windows: [LoopWindow; 3]
+}
+
+@derive(Eq)
+pub struct LoopWindow {
+    pub max_elements: i32
+    pub offset: i32
+    pub is_full: bool
+    pub data: Option<Vec<content.parser.Decimal>>
+}
+
+pub fn FuelQuantity.parse(bytes: [u8]) -> FuelQuantity fails { content.Failure } { sys.missing() }
+pub fn FuelQuantity.raw(fuel_quantity: FuelQuantity) -> i64 fails { content.Failure } { sys.missing() }
+pub fn LoopWindow.record(loop_window: LoopWindow, slot: u64, fields: u64) -> Vec<i64> fails { content.Failure } { sys.missing() }

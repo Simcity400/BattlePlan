@@ -1,0 +1,39 @@
+namespace content.script.sub_units
+
+@derive(Eq)
+pub enum SubUnit {
+    Index(u32)
+    Unknown
+    Uncertain(str)
+}
+
+@derive(Eq)
+pub struct SubUnits {}
+
+@derive(Eq)
+pub struct AirWing {
+    pub sizes: [i32; 4]
+    pub first_requirement: Option<Vec<u8>>
+}
+
+pub struct ParsedSubUnitFile {}
+
+pub fn SubUnits.air_wing(sub_units: SubUnits, name: [u8]) -> view AirWing from { sub_units, name } fails { content.Refused } { sys.missing() }
+pub fn SubUnits.registered(sub_units: SubUnits) -> Vec<[u8]> from { sub_units } { sys.missing() }
+pub fn SubUnits.in_content_order(sub_units: SubUnits) -> Vec<[u8]> from { sub_units } { sys.missing() }
+pub fn SubUnits.naval(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn SubUnits.categories(sub_units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { sub_units } { sys.missing() }
+pub fn SubUnits.category_name(sub_units: SubUnits, token: content.parser.Token) -> Option<view str> from { sub_units, token } fails { content.Refused } { sys.missing() }
+pub fn SubUnits.modifiers(sub_units: SubUnits) -> view std.BTreeSet<Vec<u8>> from { sub_units } { sys.missing() }
+pub fn SubUnits.gap(sub_units: SubUnits) -> Option<view str> from { sub_units } { sys.missing() }
+pub fn SubUnits.get(sub_units: SubUnits, key: str) -> SubUnit { sys.missing() }
+pub fn SubUnits.name(sub_units: SubUnits, index: u32) -> Option<Result<view str, str>> from { sub_units } { sys.missing() }
+pub fn SubUnits.token_name(sub_units: SubUnits, token: content.parser.Token) -> view str from { sub_units, token } fails { content.Refused } { sys.missing() }
+pub fn SubUnits.warnings(sub_units: SubUnits) -> [str] from { sub_units } { sys.missing() }
+pub fn SubUnits.artillery(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn SubUnits.special_forces(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn SubUnits.support(sub_units: SubUnits, name: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn SubUnits.group(sub_units: SubUnits, name: [u8]) -> Option<view str> from { sub_units, name } fails { content.Refused } { sys.missing() }
+pub fn SubUnits.category(sub_units: SubUnits, name: [u8]) -> u64 fails { content.Refused } { sys.missing() }
+pub fn SubUnits.parse_file(bytes: [u8], path: str) -> ParsedSubUnitFile { sys.missing() }
+pub fn SubUnits.read(mut sub_units: SubUnits, bytes: [u8], path: str) { sys.missing() }

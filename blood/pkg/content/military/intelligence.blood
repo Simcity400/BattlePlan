@@ -1,0 +1,77 @@
+namespace content.military.intelligence
+
+@derive(Eq, Default)
+pub struct Operation {
+    pub token: str
+    pub name: str
+    pub description: str
+    pub sprite: str
+    pub map_icon: str
+}
+
+@derive(Default)
+pub struct Intelligence {
+    pub operations: std.BTreeMap<str, Operation>
+    pub operation_refusals: Vec<str>
+    pub notes: Vec<content.parser.Diagnostic>
+    pub warnings: Vec<str>
+}
+
+@derive(Default)
+pub struct OperationTokens {
+    pub definitions: std.BTreeMap<str, OperationToken>
+    pub refusals: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct OperationPhase {
+    pub token: str
+    pub icon: str
+    pub map_icon: str
+}
+
+@derive(Default)
+pub struct OperationPhases {
+    pub definitions: std.BTreeMap<str, OperationPhase>
+    pub refusals: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Default)
+pub struct AgencyUpgrades {
+    pub branches: Vec<(str, Vec<str>)>
+    pub definitions: std.BTreeMap<str, AgencyUpgrade>
+    pub branch_definitions: std.BTreeMap<(str, str), AgencyUpgrade>
+    pub refusals: Vec<str>
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Default)
+pub struct OperationToken {
+    pub token: str
+    pub name: str
+    pub icon: str
+}
+
+@derive(Eq, Default)
+pub struct AgencyUpgrade {
+    pub token: str
+    pub name: str
+    pub branch: str
+    pub sprite: str
+    pub levels: u64
+}
+
+pub fn read(layers: content.layers.Layers) -> Intelligence needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_operation_tokens(layers: content.layers.Layers) -> OperationTokens needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_operation_phases(layers: content.layers.Layers) -> OperationPhases needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read_agency_upgrades(layers: content.layers.Layers) -> AgencyUpgrades needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Intelligence.operation(intelligence: Intelligence, token: str) -> Option<view Operation> from { intelligence, token } fails { content.Refused } { sys.missing() }
+pub fn OperationTokens.token(operation_tokens: OperationTokens, token: str) -> Option<view OperationToken> from { operation_tokens, token } fails { content.Refused } { sys.missing() }
+pub fn OperationPhase.map_sprite(operation_phase: OperationPhase) -> view str from { operation_phase } { sys.missing() }
+pub fn OperationPhases.phase(operation_phases: OperationPhases, token: str) -> Option<view OperationPhase> from { operation_phases, token } fails { content.Refused } { sys.missing() }
+pub fn AgencyUpgrades.upgrade(agency_upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }
+pub fn AgencyUpgrades.branch_upgrade(agency_upgrades: AgencyUpgrades, branch: str, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, branch, token } fails { content.Refused } { sys.missing() }
+pub fn AgencyUpgrades.global_upgrade(agency_upgrades: AgencyUpgrades, token: str) -> Option<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }
+pub fn AgencyUpgrades.upgrade_branches(agency_upgrades: AgencyUpgrades, token: str) -> Vec<view AgencyUpgrade> from { agency_upgrades, token } fails { content.Refused } { sys.missing() }

@@ -1,0 +1,8 @@
+namespace content.names.scripted_triggers
+
+pub struct LazyScriptedTriggers {}
+
+pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn read_descriptions(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.script.scripted_trigger_grammar.ScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn LazyScriptedTriggers.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> LazyScriptedTriggers needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn LazyScriptedTriggers.lookup(lazy_scripted_triggers: LazyScriptedTriggers, layers: content.layers.Layers, text: [u8]) -> Option<content.script.scripted_trigger_grammar.Template> needs { content.Reading } fails { content.Failure } { sys.missing() }

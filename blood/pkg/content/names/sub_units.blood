@@ -1,0 +1,4 @@
+namespace content.names.unit_leader.sub_units
+
+pub fn sub_units(layers: content.layers.Layers) -> content.script.sub_units.SubUnits needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn sub_unit_files(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } { sys.missing() }

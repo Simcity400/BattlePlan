@@ -1,0 +1,33 @@
+namespace content.script.effect_keys.key_readers.grammar
+
+@derive(Copy)
+pub enum Helper {
+    Advisor
+    BorderWarSide
+    CharacterTemplate
+    Cid
+    CountryLeader
+    CreateEquipmentVariantSpec
+    EquipmentBonus
+    EquipmentBonusEntries
+    EquipmentVariant
+    Modifier
+    Mtth
+    OptionalEquipmentAsset
+    PoliticalParties
+    Portraits
+    PortraitSizes
+    ProvinceTarget
+    PurchaseEquipment
+    RandomListMember
+    Rule
+    RuleOverride
+    ScalarFields
+    ScientistSkills
+    ScientistTemplate
+    UnitLeaderData
+    UnitLeaderTemplate
+    UnitOfficerData
+    VariantModules
+    VariantUpgrades
+}

@@ -1,0 +1,20 @@
+namespace content.names.unit_leader.skills
+
+@derive(Copy, Eq, Ord)
+pub enum Component {
+    Attack
+    Defense
+    Planning
+    Logistics
+    Maneuvering
+    Coordination
+}
+
+pub struct Skills {}
+
+pub fn Skills.warnings(skills: Skills) -> [str] from { skills } { sys.missing() }
+pub fn Skills.conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { sys.missing() }
+pub fn Skills.component_conditions(skills: Skills) -> [content.names.unit_leader.Conditional] from { skills } { sys.missing() }
+pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } fails { content.Refused } { sys.missing() }
+pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } { sys.missing() }
+pub fn Skills.next_required_experience(skills: Skills, level: i32, category: i32) -> Option<Option<i32>> { sys.missing() }

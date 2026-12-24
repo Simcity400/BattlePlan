@@ -1,0 +1,22 @@
+namespace content.script.native.recover
+
+@derive(Copy, Eq, Hash)
+pub enum NamePolicy {
+    FirstExact
+    LastKeyword
+}
+
+@derive(Eq)
+pub enum RecoveryShape<S> {
+    Exact(content.script.native.Shape<S>)
+    ObjectOrSkip(S)
+    OneOrSkip
+}
+
+@derive(Eq)
+pub struct ExploredNames {
+    pub names: std.BTreeSet<Vec<u8>>
+    pub exhausted: bool
+}
+
+pub fn recover_declared_names<S>(bytes: [u8], mode: content.script.native.Mode, top: S, declaration_name: (S) -> Option<NamePolicy>, dispatch: (S, content.script.native.Field) -> RecoveryShape<S>) -> ExploredNames { sys.missing() }

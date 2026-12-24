@@ -1,0 +1,20 @@
+namespace content.save.faction_accounts
+
+@derive(Eq, Default)
+pub struct Accounts {
+    pub extracted: Option<Vec<(Vec<u8>, content.parser.Decimal)>>
+    pub count: u32
+    pub entries: std.BTreeMap<u32, Account>
+}
+
+@derive(Eq)
+pub struct Account {
+    pub influence_count: u32
+    pub influence: std.BTreeMap<u32, content.parser.Decimal>
+    pub initiative: content.parser.Decimal
+    pub contribution: content.parser.Decimal
+    pub gain: Vec<content.parser.Decimal>
+    pub previous_score: content.parser.Decimal
+    pub upgrades: Vec<Vec<u8>>
+    pub completed: Vec<Vec<u8>>
+}

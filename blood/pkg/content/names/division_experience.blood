@@ -1,0 +1,14 @@
+namespace content.names.unit_leader.division_experience
+
+@derive(Eq)
+pub struct DivisionExperience {}
+
+@derive(Copy, Eq)
+pub struct DivisionExperienceProgress {
+    pub level: i32
+    pub next_level_fraction: i64
+    pub combat_bonus: i64
+}
+
+pub fn DivisionExperience.read(defines: content.defines_values.Defines) -> DivisionExperience fails { content.Failure } { sys.missing() }
+pub fn DivisionExperience.progress(division_experience: DivisionExperience, experience: i64) -> DivisionExperienceProgress { sys.missing() }

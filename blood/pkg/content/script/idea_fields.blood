@@ -1,0 +1,9 @@
+namespace content.script.idea_fields
+
+@derive(Copy, Eq)
+pub enum RuleNode {
+    Rule
+    Override
+}
+
+pub fn rule_field(node: RuleNode, field: content.script.native.Field) -> content.script.native.Shape<RuleNode> { sys.missing() }

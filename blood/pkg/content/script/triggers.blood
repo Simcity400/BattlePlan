@@ -1,0 +1,10 @@
+namespace content.script.triggers
+
+pub struct Body {}
+
+pub fn dlc_decided(items: [content.parser.Item], dlcs: std.BTreeSet<str>) -> Option<bool> { sys.missing() }
+pub fn decided_by(items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { sys.missing() }
+pub fn read(text: [u8], names: content.script.key_names.KeyNames) -> content.script.native.Read { sys.missing() }
+pub fn Body.of(items: [content.parser.Item]) -> Body { sys.missing() }
+pub fn Body.is_empty(body: Body) -> bool { sys.missing() }
+pub fn Body.items(body: Body) -> Vec<content.parser.Item> { sys.missing() }

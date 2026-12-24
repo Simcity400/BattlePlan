@@ -1,0 +1,15 @@
+namespace content.script.effect_keys.key_readers
+
+pub enum Node {
+    Keys
+    Limit
+    Province
+    Helper(content.script.effect_keys.key_readers.grammar.Helper)
+    Trigger(content.script.trigger_grammar.Node)
+    UnitBonus(content.script.effect_keys.key_readers.unit_bonus.Node)
+    Registry(content.script.modifiers.Node)
+    AI(content.script.effect_keys.key_readers.ai_strategy.Node)
+}
+
+pub fn is_own_field(effect: [u8], key: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn reads_scope_chain(effect: [u8], key: [u8]) -> bool fails { content.Refused } { sys.missing() }

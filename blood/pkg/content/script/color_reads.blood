@@ -1,0 +1,7 @@
+namespace content.script.color_reads
+
+@derive(Eq)
+pub struct ColorReads {}
+
+pub fn ColorReads.read(mut color_reads: ColorReads, item: content.parser.Item) { sys.missing() }
+pub fn ColorReads.color(color_reads: ColorReads) -> [f32; 4] fails { content.Refused } { sys.missing() }

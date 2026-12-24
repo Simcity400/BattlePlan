@@ -1,0 +1,9 @@
+namespace content.raids.names
+
+pub struct Groups {
+    pub warnings: Vec<content.map.states.Diagnostic>
+}
+
+pub fn Groups.read(layers: content.layers.Layers) -> Groups needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Groups.refused(groups: Groups) -> Vec<(view str, view str)> from { groups } { sys.missing() }
+pub fn Groups.name(groups: Groups, key: str, order: i32, ordered: bool) -> str fails { content.Refused } { sys.missing() }

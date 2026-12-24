@@ -1,0 +1,20 @@
+namespace content.script.equipment_stats
+
+@derive(Eq)
+pub enum Unnamed {
+    Withheld(str)
+    Bits(u64)
+}
+
+pub const RELIABILITY_STAT: u64 = 65
+
+pub const CARRIER_SIZE_STAT: u64 = 72
+
+pub const BUILD_COST_IC_STAT: u64 = 77
+
+pub fn category_mask(name: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }
+pub fn category_names(mask: u64) -> Vec<str> fails { Unnamed } { sys.missing() }
+pub fn stat_metadata() -> Vec<(str, str, bool)> fails { content.Refused } { sys.missing() }
+pub fn verified() fails { content.Refused } { sys.missing() }
+pub fn stat_index(keyword: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }
+pub fn unit_bonus_stat_index(keyword: [u8]) -> Option<u64> fails { content.Refused } { sys.missing() }

@@ -1,0 +1,5 @@
+namespace content.names.equipment_facts
+
+pub const AWAITING_VERDICT: str = "thesub-unitneedsarereadwhentherecordingopens,becausethecollector'sverdictontheloadedcontentneverarrived"
+
+pub fn sub_unit_needs(pack: content.save.air.Pack, layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> content.names.unit_leader.sub_unit_needs.SubUnitNeeds needs { content.Reading } fails { content.Refused, E } { sys.missing() }

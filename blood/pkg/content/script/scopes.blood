@@ -1,0 +1,53 @@
+namespace content.script.scopes
+
+@derive(Copy, Eq, Ord)
+pub enum Keyword {
+    Root
+    This
+    Prev
+    From
+    Owner
+    Controller
+    CapitalScope
+    Overlord
+    Occupied
+    Character
+    FactionLeader
+    Operation
+    Opponent
+}
+
+@derive(Eq)
+pub enum Scope {
+    State(i32)
+    Variable(str)
+    Country(str)
+    Character(str)
+    Keyword(Keyword)
+    ZeroNumber(str)
+    EventTarget { name: str, then: Option<Box<Scope>> }
+    Prefixed { prefix: str, value: str }
+    Chain { head: Keyword, then: Box<Scope> }
+    Unknown(str)
+}
+
+@derive(Copy, Eq, Ord)
+pub enum ScopeKind {
+    State
+    Country
+    Character
+    Combat
+    Reference
+    StrategicRegion
+    Operation
+    Unit
+    IndustrialOrganisation
+    PurchaseContract
+    RaidInstance
+    Project
+    Faction
+}
+
+pub fn Keyword.named(text: [u8]) -> Option<Keyword> { sys.missing() }
+pub fn Keyword.name(move keyword: Keyword) -> view str from { keyword } { sys.missing() }
+pub fn ScopeKind.bit(move scope_kind: ScopeKind) -> u32 { sys.missing() }

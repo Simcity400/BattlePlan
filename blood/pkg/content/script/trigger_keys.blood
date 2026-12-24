@@ -1,0 +1,77 @@
+namespace content.script.trigger_keys
+
+@derive(Eq)
+pub enum KeyReader {
+    ThenLoadKey(Vec<OwnKey>)
+    Only(Vec<OwnKey>)
+    Native(u64)
+    Refused(u64)
+}
+
+@derive(Eq, Default)
+pub struct CountTriggerNames {
+    pub buildings: std.BTreeSet<Vec<u8>>
+    pub provincial: std.BTreeMap<Vec<u8>, Option<bool>>
+    pub ideologies: std.BTreeSet<Vec<u8>>
+    pub ideology_types: std.BTreeSet<Vec<u8>>
+    pub ideologies_gap: Option<str>
+    pub resources: std.BTreeSet<Vec<u8>>
+    pub resources_gap: Option<str>
+}
+
+@derive(Default)
+pub struct TriggerNames {
+    pub scripted: content.script.scripted_trigger_grammar.ScriptedTriggers
+    pub counts: Option<CountTriggerNames>
+}
+
+pub struct Key {
+    pub keyword: Option<Vec<u8>>
+    pub text: Vec<u8>
+    pub quoted: bool
+    pub opens: bool
+}
+
+@derive(Eq)
+pub enum OwnKey {
+    Value(str)
+    BoundLocalization(str)
+}
+
+pub enum ScopeStep {
+    Scope(content.script.scopes.Scope)
+    NotScope
+    Unknown(str)
+}
+
+pub struct Dispatched<C, T> {
+    pub dispatch: Dispatch<C, T>
+    pub unless_scope: Option<str>
+}
+
+pub enum Dispatch<C, T> {
+    Coded
+    Scope(content.script.scopes.Scope)
+    Count(C)
+    Scripted(T)
+    Absent
+}
+
+@derive(Copy, Eq)
+pub enum CountKind {
+    Building
+    Resource
+    Ideology
+    Equipment
+}
+
+pub fn frame(template: content.script.scripted_trigger_grammar.Template) -> Vec<u8> { sys.missing() }
+pub fn CountTriggerNames.new(buildings: std.BTreeSet<Vec<u8>>, provincial: std.BTreeMap<Vec<u8>, Option<bool>>, ideologies: std.BTreeSet<Vec<u8>>, ideology_types: std.BTreeSet<Vec<u8>>, ideologies_gap: Option<str>, resources: std.BTreeSet<Vec<u8>>, resources_gap: Option<str>) -> CountTriggerNames { sys.missing() }
+pub fn CountTriggerNames.count_kind(count_trigger_names: CountTriggerNames, text: [u8]) -> Option<CountKind> fails { content.Refused } { sys.missing() }
+pub fn CountTriggerNames.is_building(count_trigger_names: CountTriggerNames, text: [u8]) -> bool { sys.missing() }
+pub fn CountTriggerNames.is_provincial(count_trigger_names: CountTriggerNames, text: [u8]) -> Option<bool> { sys.missing() }
+pub fn CountTriggerNames.is_ideology_type(count_trigger_names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn CountTriggerNames.is_ideology(count_trigger_names: CountTriggerNames, text: [u8]) -> bool fails { content.Refused } { sys.missing() }
+pub fn TriggerNames.new(scripted: content.script.scripted_trigger_grammar.ScriptedTriggers, counts: CountTriggerNames) -> TriggerNames { sys.missing() }
+pub fn TriggerNames.dispatch<C>(trigger_names: TriggerNames, item: content.parser.Item, r#scope: ([u8], bool) -> ScopeStep, count: ([u8]) -> Option<C> fails E) -> Dispatched<C, content.script.scripted_trigger_grammar.Template> fails { content.Refused, E } { sys.missing() }
+pub fn OwnKey.name(move own_key: OwnKey) -> view str from { own_key } { sys.missing() }

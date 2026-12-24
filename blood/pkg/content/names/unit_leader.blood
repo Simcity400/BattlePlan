@@ -1,0 +1,73 @@
+namespace content.names.unit_leader
+
+pub struct Leaders {
+    pub traits: Traits
+    pub skills: content.names.unit_leader.skills.Skills
+    pub misreads: Vec<str>
+}
+
+@derive(Eq)
+pub struct Conditional {
+    pub modifier: str
+    pub place: str
+}
+
+@derive(Eq, Default)
+pub struct Adjuster {
+    pub key: str
+    pub attack: i64
+    pub defence: i64
+    pub movement: i64
+}
+
+pub struct Traits {
+    pub unsupported: Vec<str>
+}
+
+@derive(Eq)
+pub struct TraitEffects {
+    pub name: str
+    pub army_only: bool
+    pub trait_type: Option<str>
+    pub override_tooltips: Vec<str>
+    pub custom_tooltips: Vec<str>
+    pub blocks: [content.script.modifiers.Modifiers; 4]
+    pub adjusters: Vec<Adjuster>
+    pub sub_units: Vec<SubUnitModifiers>
+    pub skills: [i32; 6]
+    pub proximity_offset: i32
+    pub required_experience: Option<i32>
+    pub experience_factors: Vec<(str, i64)>
+    pub advisor_slot: Option<str>
+    pub advisor_traits: [Option<TraitReference>; 3]
+    pub conditions: Vec<Conditional>
+    pub unsupported: Vec<str>
+    pub ignored: Vec<str>
+}
+
+@derive(Eq)
+pub struct SubUnitModifiers {
+    pub adjuster: Adjuster
+    pub block: content.script.modifiers.Modifiers
+}
+
+@derive(Eq)
+pub enum TraitReference {
+    Name(str)
+    Null(str)
+}
+
+pub fn Leaders.load(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E, terrain: (str) -> Option<str>) -> Leaders needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn Leaders.reread(leaders: Leaders, terrain: (str) -> Option<str>, registry: ([u8]) -> Option<bool>) -> Leaders { sys.missing() }
+pub fn Leaders.conditional(leaders: Leaders) -> bool { sys.missing() }
+pub fn Traits.spelling(traits: Traits, token: str) -> Option<view str> from { traits, token } fails { content.Refused } { sys.missing() }
+pub fn Traits.name_key(traits: Traits, token: str, tag: str, defines: (str) -> bool) -> Option<str> fails { content.Refused } { sys.missing() }
+pub fn Traits.assignment_sprite(traits: Traits, token: str) -> Option<str> fails { content.Refused } { sys.missing() }
+pub fn Traits.get(traits: Traits, name: str) -> Option<view TraitEffects> from { traits, name } { sys.missing() }
+pub fn Traits.iter(traits: Traits) -> Vec<view TraitEffects> from { traits } { sys.missing() }
+pub fn Traits.registered(layers: content.layers.Layers) -> Traits needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Traits.contains(traits: Traits, name: [u8]) -> bool { sys.missing() }
+pub fn Traits.first_ordinal(traits: Traits, name: [u8]) -> Option<i32> fails { content.Refused } { sys.missing() }
+pub fn Traits.by_ordinal(traits: Traits, ordinal: u32) -> Option<view str> from { traits } { sys.missing() }
+pub fn Traits.spellings(traits: Traits) -> Vec<view str> from { traits } { sys.missing() }
+pub fn TraitEffects.required_experience(trait_effects: TraitEffects) -> i32 { sys.missing() }

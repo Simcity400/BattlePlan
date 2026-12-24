@@ -1,0 +1,33 @@
+namespace content.names.tag_aliases
+
+@derive(Eq, Hash, Default)
+pub struct TagAlias {
+    pub original_tag: Option<Vec<u8>>
+    pub original_tag_assignments: u64
+    pub targets: Vec<Vec<u8>>
+    pub variable: Option<(VariableKey, Vec<u8>)>
+    pub fallback: Option<Vec<u8>>
+    pub limit: Vec<content.parser.Item>
+    pub score: Option<Vec<content.parser.Item>>
+    pub unported: Vec<str>
+    pub targets_read: bool
+    pub refused: Option<str>
+}
+
+@derive(Eq, Default)
+pub struct TagAliases {
+    pub entries: std.BTreeMap<Vec<u8>, (str, TagAlias)>
+    pub unknown: Vec<str>
+}
+
+@derive(Copy, Eq, Hash)
+pub enum VariableKey {
+    Variable
+    EventTarget
+    GlobalEventTarget
+}
+
+pub fn read(layers: content.layers.Layers, defines: (content.layers.Layers) -> content.defines_values.Defines fails E) -> TagAliases needs { content.Reading } fails { content.Failure, E } { sys.missing() }
+pub fn TagAlias.checks_all(tag_alias: TagAlias) -> bool { sys.missing() }
+pub fn TagAlias.scored(tag_alias: TagAlias) -> Option<[content.parser.Item]> from { tag_alias } { sys.missing() }
+pub fn TagAliases.get(tag_aliases: TagAliases, text: str) -> Option<view TagAlias> from { tag_aliases, text } { sys.missing() }

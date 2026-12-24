@@ -1,0 +1,16 @@
+namespace content.names.modifier_definitions
+
+@derive(Eq)
+pub struct ModifierDefinitions {}
+
+@derive(Eq)
+pub struct ModifierDefinition {
+    pub token: str
+    pub flags: u32
+    pub precision: i32
+    pub postfix: u32
+}
+
+pub fn read(layers: content.layers.Layers) -> (ModifierDefinitions, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ModifierDefinitions.iter(modifier_definitions: ModifierDefinitions) -> Vec<view ModifierDefinition> from { modifier_definitions } { sys.missing() }
+pub fn ModifierDefinitions.get(modifier_definitions: ModifierDefinitions, key: str) -> Option<view ModifierDefinition> from { modifier_definitions, key } { sys.missing() }

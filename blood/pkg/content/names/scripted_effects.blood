@@ -1,0 +1,9 @@
+namespace content.names.scripted_effects
+
+@derive(Default)
+pub struct ScriptedEffects {
+    pub bodies: std.BTreeMap<Vec<u8>, Result<Vec<content.parser.Item>, str>>
+}
+
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> ScriptedEffects needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn ScriptedEffects.read_file(mut scripted_effects: ScriptedEffects, bytes: [u8], names: content.script.key_names.KeyNames) { sys.missing() }

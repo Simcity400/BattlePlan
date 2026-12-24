@@ -1,0 +1,18 @@
+namespace content.names.equipment.groups
+
+pub struct Groups {
+    pub misreads: Vec<str>
+    pub lost: Option<str>
+}
+
+pub struct Group {
+    pub name: Vec<u8>
+    pub description: Vec<u8>
+    pub members: Vec<Vec<u8>>
+}
+
+pub fn Groups.load(layers: content.layers.Layers) -> Groups needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Groups.expand(groups: Groups, names: [[u8]]) -> Vec<Vec<u8>> fails { content.Refused } { sys.missing() }
+pub fn Groups.expand_into(groups: Groups, names: [[u8]], mut out: Vec<Vec<u8>>) fails { content.Refused } { sys.missing() }
+pub fn Groups.group(groups: Groups, member: [u8]) -> Option<view Group> from { groups, member } fails { content.Refused } { sys.missing() }
+pub fn Group.key(group: Group) -> [u8] from { group } { sys.missing() }

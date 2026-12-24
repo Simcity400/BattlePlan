@@ -1,0 +1,5 @@
+namespace content.defines
+
+pub fn for_layers(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn read(layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn graphics_for(recorded: content.defines_values.Defines, layers: content.layers.Layers) -> content.defines_values.Defines needs { content.Reading } { sys.missing() }

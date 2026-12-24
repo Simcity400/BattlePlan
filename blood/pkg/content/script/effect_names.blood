@@ -1,0 +1,15 @@
+namespace content.script.effect_names
+
+@derive(Eq, Default)
+pub struct EffectNames {
+    pub terrains: std.BTreeSet<Vec<u8>>
+    pub terrains_gap: Option<str>
+    pub equipment: std.BTreeSet<Vec<u8>>
+    pub equipment_gap: Option<str>
+    pub equipment_upgrades: std.BTreeSet<Vec<u8>>
+    pub equipment_upgrades_gap: Option<str>
+    pub modifiers: std.BTreeSet<Vec<u8>>
+    pub modifiers_gap: Option<str>
+    pub early_modifiers: std.BTreeSet<Vec<u8>>
+    pub early_modifiers_gap: Option<str>
+}

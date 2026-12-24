@@ -1,0 +1,36 @@
+namespace content.script.localization_binding
+
+@derive(Eq)
+pub enum FormattedLocalization {
+    Key(Vec<u8>)
+    Formatter { formatter: Vec<u8>, token: Vec<u8> }
+    Token(Vec<u8>)
+}
+
+@derive(Eq)
+pub struct BoundArgument {
+    pub name: Vec<u8>
+    pub value: BoundValue
+}
+
+@derive(Eq, Default)
+pub struct BoundLocalization {
+    pub nodes: Vec<BoundNode>
+}
+
+@derive(Eq)
+pub enum BoundValue {
+    Localization(FormattedLocalization)
+    Node(u64)
+}
+
+@derive(Eq)
+pub struct BoundNode {
+    pub key: FormattedLocalization
+    pub arguments: Vec<BoundArgument>
+}
+
+pub fn FormattedLocalization.parse(text: [u8]) -> FormattedLocalization { sys.missing() }
+pub fn FormattedLocalization.is_empty_key(formatted_localization: FormattedLocalization) -> bool { sys.missing() }
+pub fn BoundLocalization.from_value(value: content.parser.Value) -> BoundLocalization { sys.missing() }
+pub fn BoundLocalization.is_empty(bound_localization: BoundLocalization) -> bool { sys.missing() }
