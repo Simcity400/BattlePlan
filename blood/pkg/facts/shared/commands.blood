@@ -1,0 +1,67 @@
+/// The orders that players gave, hour by hour, and the clock that they gave them by: what the datasets about players count from.
+///
+/// They do not stand in tables but in packets beside them. Whoever opens a recording reads those once (`campaign.open`) and makes
+/// `Commands` of them; then every question is a search in sorted lists.
+namespace facts.shared
+
+@derive(Copy, Eq, Default)
+pub struct OrderCounts { pub orders: u64 = 0, pub paused: u64 = 0, pub unresolved: u64 = 0, pub unclassified: u64 = 0, pub paused_unresolved: u64 = 0 }
+pub fn OrderCounts.and(counts: OrderCounts, more: OrderCounts) -> OrderCounts {
+    OrderCounts { orders: counts.orders + more.orders, paused: counts.paused + more.paused, unresolved: counts.unresolved + more.unresolved, unclassified: counts.unclassified + more.unclassified, paused_unresolved: counts.paused_unresolved + more.paused_unresolved }
+}
+
+/// Time on the computer's clock. `playing`: without the pauses. `present`: with them. `frequency`: ticks a second.
+@derive(Copy, Eq)
+pub struct ClockTicks { pub playing: uint.U128, pub present: uint.U128, pub frequency: u64, pub complete: bool }
+/// How an hour of the game lay on the clock in one session. `playing`: nothing where it is not known when it was paused.
+@derive(Copy, Eq)
+pub struct ClockReading { pub timeline: u32, pub session: u64, pub covered_from: u64, pub recorded: uint.U128, pub playing: Option<uint.U128>, pub frequency: u64, pub complete: bool, pub from: u64, pub to: u64, pub controls: bool }
+
+/// Whose orders: the country in a slot, nobody's because the player only watches, or one that could not be placed.
+@derive(Eq)
+pub enum ActorCountry { Placed { slot: u32, tag: Option<str> }, Observer, Unplaced { country: u32, tag: Option<str>, why: str } }
+/// A player at an hour.
+pub struct ActorHour { pub timeline: u32, pub session: u64, pub actor: u64, pub player_id: str, pub player: i32, pub name: game.values.player_name.PlayerName, pub country: ActorCountry, pub counts: OrderCounts, pub counts_incomplete: bool, pub time: Option<ClockTicks>, pub pause_unknown: bool }
+pub struct CountryPlayer { pub player_id: str, pub player: i32, pub name: game.values.player_name.PlayerName }
+/// A country at an hour, with all who play it. `time`: one for each session. Overlapping players of a country count once.
+pub struct CountryHour { pub country: ActorCountry, pub counts: OrderCounts, pub counts_incomplete: bool, pub times: Vec<ClockTicks>, pub pause_unknown: bool, pub players: Vec<CountryPlayer> }
+
+@derive(Copy, Eq)
+pub enum ClockControl { Pause, Speed }
+/// Somebody stopped the clock, let it go, or made it faster or slower.
+pub struct ClockChange { pub at: u64, pub hour: i32, pub control: ClockControl, pub paused: bool, pub speed: Option<i32>, pub complete: bool, pub by: Option<ClockPlayer> }
+pub struct ClockPlayer { pub key: i32, pub name: Option<game.values.player_name.PlayerName>, pub country: Option<u32> }
+/// "Paused", "Unpaused", "Speed 3".
+pub fn ClockChange.word(change: ClockChange) -> str { sys.missing() }
+pub struct ClockChangeHour { pub timeline: u32, pub session: u64, pub change: ClockChange, pub into_session: ClockTicks, pub country: Option<ActorCountry>, pub controls: bool }
+
+/// What was read of one session, for `Commands.of`.
+@derive(Copy, Eq)
+pub struct ClockSpan { pub from: u64, pub to: u64, pub hour: i32, pub paused: bool, pub speed: Option<i32>, pub complete: bool }
+pub struct HourOrders { pub hour: i32, pub counts: OrderCounts, pub incomplete: bool }
+/// A player as one country, from one time to another.
+pub struct Observation { pub at: u64, pub end: u64, pub country: u32, pub player: i32, pub tag: Option<str>, pub name: game.values.player_name.PlayerName, pub counts: Vec<HourOrders> }
+pub struct ActorTimeline { pub actor: u64, pub player_id: str, pub observations: Vec<Observation> }
+pub struct SessionOrders { pub hours: (i32, i32), pub loaded: Option<u64>, pub session: u64, pub frequency: u64, pub spans: Vec<ClockSpan>, pub actors: Vec<ActorTimeline>, pub unknown_hours: Vec<i32>, pub paused_unknown_hours: Vec<i32>, pub clock: Vec<ClockChange> }
+/// From when on a country's number stood for which slot, or why it stood for none. In the order of the hours.
+pub struct CountryPlaces { pub country: u32, pub from: Vec<(i32, Result<u32, str>)> }
+
+/// The orders of a line of history.
+pub struct Commands { sessions: Vec<SessionOrders>, places: Vec<CountryPlaces>, recorded: bool, refused: Option<str> }
+pub fn Commands.none(why: str) -> Commands { Commands { sessions: [], places: [], recorded: false, refused: .Some(why.clone()) } }
+/// `recorded`: whether the recorder wrote orders at all.
+pub fn Commands.of(recorded: bool, move sessions: Vec<SessionOrders>, move places: Vec<CountryPlaces>) -> Commands { sys.missing() }
+pub fn Commands.refused(commands: Commands) -> Option<view str> { sys.missing() }
+pub fn Commands.recorded(commands: Commands) -> bool { commands.recorded }
+/// The last hour that any session covers, and whether an hour is covered.
+pub fn Commands.covered_through(commands: Commands) -> Option<i32> { sys.missing() }
+pub fn Commands.covers(commands: Commands, hour: i32) -> bool { sys.missing() }
+
+// Each of these is a search in the lists of the sessions at the hour, and as much more as it gives back.
+pub fn Commands.clock(commands: Commands, hour: i32) -> Vec<ClockReading> { sys.missing() }
+pub fn Commands.clock_changes(commands: Commands, hour: i32) -> Vec<ClockChangeHour> { sys.missing() }
+pub fn Commands.actors(commands: Commands, hour: i32) -> Vec<ActorHour> { sys.missing() }
+/// By slot, those that could not be placed last. `with_players`: false for a sum over many hours, which does not need them.
+pub fn Commands.countries(commands: Commands, hour: i32, with_players: bool) -> Vec<CountryHour> { sys.missing() }
+/// What was recorded of the hour after a change of the clock, for a rate from that change on.
+pub fn Commands.recorded_after(commands: Commands, change: ClockChangeHour, frequency: u64) -> uint.U128 { sys.missing() }

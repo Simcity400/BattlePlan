@@ -1,0 +1,130 @@
+/// Making a picture out of answers, and keeping it for as long as it is right.
+namespace views.shared
+
+/// What every view of a page stands on at an hour. Nobody changes it while views are made.
+pub struct Ground {
+    pub recording: view record.file.Recording
+    pub kept: view record.hour.Kept
+    pub world: view World
+    pub tenures: view facts.shared.Tenures
+    pub at: record.file.RunHour
+    /// The hours for which the line asks this run.
+    pub own_hours: record.hour.Held
+}
+pub fn Ground.hour(on: Ground) -> i32 { on.at.hour }
+
+/// Why a view has no picture.
+pub enum Fault {
+    /// People are told, and may do something about it.
+    Blocked(value.body.Blocked)
+    /// The recorder has written the recording anew: it has to be opened again.
+    Rewritten(record.file.Refused)
+}
+/// The recording does not have it: `fail not_recorded("Fielded manpower was not recorded")`.
+pub fn not_recorded(why: str) -> Fault { .Blocked(value.body.Blocked.not_recorded(why)) }
+/// The words of a model that refused what a view gave it. It is a fault of the view, and shown like something missing.
+pub fn not_built(why: str) -> Fault { .Blocked(value.body.Blocked.not_recorded(why)) }
+pub fn asking(block: value.body.Block, move ask: value.body.Ask) -> Fault { .Blocked(.Asking { block, ask }) }
+
+/// A view's picture. The models are those of `widget`.
+pub enum Picture {
+    /// There is none: it says why.
+    Blocked(value.body.Blocked)
+    Bars(Box<widget.bars.Bars>)
+    Table(Box<widget.table.Model>)
+    Meters(Box<widget.meter.Meters>)
+    Breakdown(Box<widget.breakdown.Breakdown>)
+    Card(Box<widget.card.Card>)
+    Flow(Box<widget.flow.Flow>)
+    Matrix(Box<widget.matrix.Matrix>)
+    Chart(Box<widget.chart.TimeChart>)
+    Timeline(Box<widget.timeline.Timeline>)
+    Lanes(Box<widget.lanes.Lanes>)
+    Upgrades(Box<widget.upgrades.Upgrades>)
+}
+
+/// The answers of a page, and what one view after the other does with them. A page keeps one of them from hour to hour.
+///
+/// `answer(0)` and its like are the answers to the questions of the view that is being made. Whatever a view looks at is noted, so that
+/// its picture is made again when it is another one, and not before.
+pub struct Work {
+    pub answers: facts.all.Answers
+    places: Places
+    /// The hours in which everything that the view asked for so far stays as it is.
+    held: record.hour.Held
+    memory: Memory
+}
+pub fn Work.nothing() -> Work { Work { answers: facts.all.Answers.nothing(), places: Places {}, held: record.hour.Held.EVER, memory: Memory {} } }
+
+/// The rows of a question. It fails with the dataset's reason when the hour cannot be told.
+pub fn Work.answer(work: Work, ask: u64) -> view facts.kit.Answer from { work } fails { Fault } { sys.missing() }
+/// The same for a view that shows something else then.
+pub fn Work.answer_or_why(work: Work, ask: u64) -> Result<view facts.kit.Answer, value.missing.Missing> from { work } { sys.missing() }
+pub fn Work.given(work: Work, ask: u64) -> view facts.all.Given from { work } { sys.missing() }
+pub fn Work.lines(work: Work, ask: u64) -> view facts.kit.Lines from { work } fails { Fault } { sys.missing() }
+pub fn Work.page(work: Work, ask: u64) -> view facts.kit.Page from { work } fails { Fault } { sys.missing() }
+/// Where the columns of a question's dataset stand: `work.columns(0).figure("battalions")`.
+pub fn Work.columns(work: Work, ask: u64) -> Columns { sys.missing() }
+
+/// The names of some rows. Ask for all that the picture shows at once. A row that was named before costs a look in a map.
+pub fn Work.names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The same for the rows of a page of a log, counted as in `Page.answer`.
+pub fn Work.page_names(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> facts.kit.Names needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// What the part columns of an answer are called.
+pub fn Work.part_names(on: Ground, mut work: Work, ask: u64) -> facts.kit.PartNames needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The keys of rows, as pages save them.
+pub fn Work.keys(on: Ground, mut work: Work, ask: u64, rows: [u32]) -> Vec<str> needs { record.file.Reading, std.tasks.Tasks } fails { Fault } { sys.missing() }
+/// The picture follows from the hour itself, such as an age in days: it is right for this hour only.
+pub fn Work.at_this_hour(mut work: Work) { sys.missing() }
+/// The picture has countries in it (`Ground.world`): it is right for as long as they are called so.
+pub fn Work.has_countries(mut work: Work, on: Ground) { sys.missing() }
+
+/// The columns of a dataset by their keys, as the figures and the texts of its answers count them. Made of the descriptor once a view.
+pub struct Columns { of: Vec<facts.all.Column>, places: Vec<u64> }
+pub fn Columns.of(dataset: facts.all.Dataset) -> Columns { sys.missing() }
+/// Each stops the program for a column that the dataset does not have.
+pub fn Columns.figure(columns: Columns, key: str) -> u64 { sys.missing() }
+pub fn Columns.text(columns: Columns, key: str) -> u64 { sys.missing() }
+pub fn Columns.art(columns: Columns, key: str) -> u64 { sys.missing() }
+pub fn Columns.paint(columns: Columns, key: str) -> u64 { sys.missing() }
+pub fn Columns.column(columns: Columns, key: str) -> view facts.all.Column from { columns } { sys.missing() }
+/// How its figures are written where a view does not say: whole ones as they are, others with two decimals.
+pub fn Columns.format(columns: Columns, key: str) -> value.format.Format { sys.missing() }
+/// The figures of the answer's part columns that stand for a family of columns, in their order: `columns.parts(answer, "part:")`.
+pub fn Columns.parts(columns: Columns, answer: facts.kit.Answer, prefix: str) -> Vec<u64> { sys.missing() }
+
+/// What a picture of before leaves for the next one of the same widget: the summed steps of a chart, the order of a log. Only the
+/// builders in `views.shared` look into it.
+pub struct Memory { chart: Option<ChartMemory> = .None, order: Vec<u32> = [] }
+
+/// A picture, and how long it is right.
+pub struct Made {
+    pub picture: Picture
+    held: record.hour.Held
+    /// Those of the answers it was made from, by their places, and of the options.
+    versions: Vec<u64>
+    options: draw.marks.Stamp
+    memory: Memory
+}
+/// The picture of a widget at the hour of the ground. `make` is the view's own function; `before` what was made the last time.
+///
+///     let next = views.shared.made(on, mut work, places, options, before, { mut own => try view.make(options, on, mut own) })?
+///
+/// While nothing that the picture rests on has changed, only its hour is set: a comparison for each answer, and `make` is not called.
+pub fn made(on: Ground, mut work: Work, places: Places, options: Options, move before: Option<Made>, make: (mut Work) -> Result<Picture, Fault>) -> Made fails { record.file.Refused } { sys.missing() }
+/// Whether the picture is right for another hour without a look at the recording.
+pub fn Made.holds(made: Made, hour: i32) -> bool { made.held.holds(hour) }
+/// Sets the hour that a picture is drawn for.
+pub fn Picture.go_to(mut picture: Picture, hour: i32) { sys.missing() }
+/// Equal pictures have equal stamps, whatever hour they stand at: what a widget keeps its drawing by.
+pub fn Made.stamp(made: Made) -> draw.marks.Stamp { sys.missing() }
+
+/// A picture's name as the widgets have it: `facts.kit` cannot know of theirs.
+pub fn art_of(art: facts.kit.Art) -> value.Art { value.Art { handle: art.handle.clone(), short: art.short.clone() } }
+pub fn paint_of(colour: facts.kit.Rgb) -> widget.core.Paint { sys.missing() }
+/// A figure of an answer, or the reason `absent` where the column has nothing for the row.
+pub fn figure_at(answer: facts.kit.Answer, column: u64, row: u64, absent: str) -> value.Value<value.number.Fixed> { sys.missing() }
+/// A text of names, or the reason.
+pub fn text_at(names: facts.kit.Names, column: u64, place: u64, absent: str) -> value.Value<value.Text> { sys.missing() }
+/// The sum of a column over all rows, for the foot of a widget.
+pub fn column_total(answer: facts.kit.Answer, column: u64, format: value.format.Format, unit: str) -> widget.core.Total { sys.missing() }

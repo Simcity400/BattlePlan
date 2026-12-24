@@ -1,0 +1,71 @@
+/// Lanes over time: a row for each region or country, coloured by what a dataset's line holds, and timelines of histories.
+namespace views.shared
+
+/// What a tile shows: a figure on a scale, or one of some codes.
+pub enum Tiles { Level(widget.heat.Scale), Codes(Vec<TileCode>) }
+pub struct TileCode { pub units: i64, pub category: widget.heat.Category }
+/// How lanes are named: by the rows of another question, whose keys the lines have, or by country.
+pub enum LaneNames { Rows { ask: u64 }, Countries }
+pub struct LanesLook { pub tiles: Tiles, pub scale: value.number.Scale, pub names: LaneNames }
+/// The lanes of the lines of question `ask_at`. `only`: these keys, in this order.
+///
+/// In a frame: the whole steps stay, the hours after them are put together anew, like in a chart.
+pub fn lanes_of(on: Ground, options: Options, look: LanesLook, ask_at: u64, only: Option<Vec<u64>>, mut work: Work) -> widget.lanes.Lanes needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+
+// For lanes that a view makes itself, such as superiority with both sides' scores.
+/// Calls for each stretch of hours in which a line holds the same: its first hour, its last or nothing while it holds, and what it is. A
+/// summed step comes as one stretch, with what it held last.
+pub fn each_stretch(lines: facts.kit.Lines, key: u64, f: (i32, Option<i32>, Stretch) -> ()) { sys.missing() }
+/// `mixed`: the words for a step that was recorded only in part.
+pub struct Stretch { pub units: Option<i64>, pub why: Option<str>, pub is_bound: bool, pub mixed: Option<str> }
+/// The tile of a stretch, or nothing where there is no line.
+pub fn tile_of(look: LanesLook, stretch: Stretch) -> Option<widget.lanes.Tile> { sys.missing() }
+/// The scores of the two sides of an area at the same hours (`facts.shared.side_line`), put together into runs. One side alone says of the
+/// other that it was not recorded.
+pub fn paired_scores(lines: facts.kit.Lines, friendly: u64, enemy: u64) -> Vec<widget.lanes.Score> { sys.missing() }
+
+/// The keys that were dragged into place, from `LANE_ORDER`.
+pub fn lanes_by_hand(options: Options) -> Vec<str> { sys.missing() }
+/// A lane before it is given its place: whether it shows something at the hour, and when it did last.
+pub struct SeenLane { pub key: str, pub is_active: bool, pub latest: i32 }
+/// The order of the lanes: those dragged, then those picked, else the active ones and then by when they showed something last.
+pub fn arranged_lanes(by_hand: [str], picked: [str], seen: [SeenLane]) -> Vec<str> { sys.missing() }
+/// Lanes that were there keep their places while time goes on; new ones come first, or last when they were put in order by hand.
+pub fn keep_lanes(mut lanes: widget.lanes.Lanes, before: [str], by_hand: bool) { sys.missing() }
+
+/// The region that a widget with lanes was opened at, whether that is its own subject, and its name.
+pub struct DrilledArea { pub area: u32, pub is_root: bool, pub label: str }
+pub fn drilled_area(options: Options) -> Option<DrilledArea> fails { Fault } { sys.missing() }
+/// The step into a region. `title`: "Air Superiority".
+pub fn into_area(area: u32, name: value.Value<value.Text>, title: str) -> widget.core.Into { sys.missing() }
+
+// Timelines.
+/// How a history is drawn. `lane`: a span's lane is a country (its slot), or a row of another question by its number. `name`: a bar is
+/// named by its country, by such a row, or by its lane.
+pub struct HistoryLook { pub lane: LaneNames, pub name: LaneNames, pub paint: Option<SpanPaint> = .None, pub parent: Option<SpanParent> = .None, pub spec: widget.timeline.TimelineSpec }
+pub struct SpanPaint { pub of: fn(facts.kit.Span) -> Option<widget.core.Paint> }
+/// The lane above a lane, by its number.
+pub struct SpanParent { pub of: fn(u64) -> Option<u64> }
+/// The timeline of a history. In a frame: nothing between two hours in which a span begins or ends, but for the hour itself.
+pub fn timeline_of(on: Ground, options: Options, look: HistoryLook, spans: facts.kit.Spans, mut work: Work) -> widget.timeline.Timeline needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// For a timeline that a view makes itself.
+pub fn since_of(span: facts.kit.Span) -> widget.timeline.Since { if span.held_before { .HeldBefore } else { .Seen } }
+pub fn until_of(span: facts.kit.Span) -> widget.timeline.Until { if span.unseen { .Unseen } else { .Seen } }
+pub fn history_gaps(spans: facts.kit.Spans) -> Vec<widget.chart.DarkSpan> { sys.missing() }
+/// The end of every timeline that a view makes itself: the options of its window and its legend, and its fault as ours.
+pub fn timeline_from(on: Ground, options: Options, move spec: widget.timeline.TimelineSpec, move lanes: Vec<widget.timeline.Lane>, runs: [widget.timeline.Run]) -> widget.timeline.Timeline fails { Fault } { sys.missing() }
+
+/// Bars by month, stacked by part, out of a table with a row for each country, month and part (`..-months` datasets). Its columns are the
+/// figures `slot`, `month` and `amount` and the texts `part` and `name`.
+///
+/// `fixed`: the parts in this order; else the largest first. `names`: the labels of the columns of a dataset whose keys the parts have.
+pub struct MonthsLook { pub measure: str, pub unit: str, pub format: value.format.Format, pub nothing: str, pub absent: str, pub fixed: Option<Vec<str>> = .None, pub names: Option<facts.all.Dataset> = .None, pub wraps: bool = false }
+/// `tables`: the questions with such tables, which are added up. `lines`: a question for lines of the same campaign, whose hours without a
+/// recording the bars leave open.
+///
+/// In a frame: nothing between two hours in which the month's amounts change.
+pub fn month_bars(on: Ground, options: Options, look: MonthsLook, tables: [u64], lines: u64, mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The parts of one country's months, for whoever counts them otherwise. `unread`: why some month is not known.
+pub struct MonthPart { pub key: str, pub name: value.Value<value.Text>, pub months: std.BTreeMap<i32, value.Value<value.number.Fixed>> }
+pub struct MonthParts { pub parts: Vec<MonthPart>, pub months: Vec<i32>, pub unread: Option<str> }
+pub fn month_parts(on: Ground, look: MonthsLook, tables: [u64], slot: u32, first: i32, last: i32, mut work: Work) -> MonthParts needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }

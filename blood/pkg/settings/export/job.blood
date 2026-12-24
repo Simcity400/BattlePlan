@@ -1,0 +1,107 @@
+/// One export: what is shown, of which recording, and how it is framed.
+namespace settings.export
+
+/// Which campaign the frames are read from.
+@derive(Eq)
+pub struct ReaderBinding { pub role: settings.campaigns.Role, pub revision: str, pub joins: std.BTreeMap<str, str> }
+pub fn ReaderBinding.for_role(campaigns: settings.campaigns.Campaigns, role: settings.campaigns.Role) -> Option<ReaderBinding> {
+    let .Some(slot) = campaigns.slot(role) else { return .None }
+    let shown = slot.shown()?
+    .Some(ReaderBinding { role, revision: shown.recording.revision.clone(), joins: (slot.joins()?).to_owned() })
+}
+/// Whether the campaign is still open as it was.
+fn ReaderBinding.holds(reader: ReaderBinding, campaigns: settings.campaigns.Campaigns, recording: settings.campaigns.RecordingId) -> bool {
+    let .Some(slot) = campaigns.slot(reader.role) else { return false }
+    let .Some(shown) = slot.shown() else { return false }
+    shown.recording.id == recording && shown.recording.revision == reader.revision && slot.joins() is .Some(joins) && joins == reader.joins
+}
+pub fn ReaderBinding.shown(campaigns: settings.campaigns.Campaigns) -> Option<ReaderBinding> { ReaderBinding.for_role(campaigns, campaigns.shown_role()?) }
+
+/// A drill-down of the widget. `drawn` is the widget that shows it.
+@derive(Eq, game.json.Serde)
+pub struct Drill { pub path: Vec<str>, pub title: str, @game.json.Serde(default: true) pub drawn: Option<settings.pages.Placement> }
+@derive(Eq, game.json.Serde)
+pub enum Target { Map, Widget(settings.pages.PageId, settings.pages.PlacementId), Page(settings.pages.PageId) }
+@derive(Eq, game.json.Serde)
+@game.json.Serde(blank: Framed.new)
+pub struct Framed {
+    @game.json.Serde(skip: true) pub reader: Option<ReaderBinding>
+    pub hour: i32
+    pub place: Option<settings.map.Place>
+    @game.json.Serde(default: true) pub projection_scale: Option<f32>
+    pub viewport: Option<[u32; 2]>
+    @game.json.Serde(default: true) pub drill: Option<Drill>
+    @game.json.Serde(default: true) pub map: settings.map.ViewerOptions
+    @game.json.Serde(skip: true) pub span: Option<game.time.Extent>
+    @game.json.Serde(default: true) pub camera: CameraSpec
+    @game.json.Serde(default: true) pub board: Board
+    /// The hour that the dialog shows, inside the hours that are exported.
+    @game.json.Serde(skip: true) pub preview: Option<i32>
+    /// Where the camera was moved without a framing for the hour.
+    @game.json.Serde(skip: true) pub pending: Option<settings.map.Place>
+    /// Where the camera was when the dialog opened.
+    @game.json.Serde(skip: true) pub opened: Option<settings.map.Place>
+}
+pub fn Framed.new() -> Framed {
+    Framed {
+        reader: .None, hour: 0, place: .None, projection_scale: .None, viewport: .None, drill: .None, map: settings.map.ViewerOptions.new(), span: .None, camera: CameraSpec.new(),
+        board: Board.new(), preview: .None, pending: .None, opened: .None,
+    }
+}
+
+@derive(Eq)
+pub struct Job {
+    pub recording: settings.campaigns.RecordingId
+    pub branch: u64
+    pub extent: game.time.Extent
+    pub target: Target
+    pub config: ExportConfig
+    pub destination: Option<settings.paths.Path>
+    pub framed: Framed
+}
+pub fn Job.shows_map(job: Job) -> bool { job.framed.board.map }
+pub fn Job.size(job: Job) -> [u32; 2] { [job.config.width, job.config.height] }
+pub fn Job.frame(job: Job) -> Frame { Frame { shape: job.config.shape, size: job.size(), interface: job.config.interface } }
+pub fn Job.shows(job: Job, id: settings.pages.PlacementId) -> bool { (job.shows_map() && id == MAP_TILE) || job.framed.board.shown_in(job.size()).contains(id) }
+fn Job.keep_preview_inside(mut job: Job) { if job.framed.preview is .Some(hour) { job.framed.preview = .Some(job.config.nearest(hour)) } }
+/// The widgets that are exported, as places among the tiles of the board.
+pub fn Job.drawn(job: Job) -> Vec<u64> { job.framed.board.drawn_in(job.size()) }
+/// The one campaign that everything in the frame reads.
+pub fn Job.source_role(job: Job, shown: settings.campaigns.Role) -> settings.campaigns.Role fails { settings.machine.Undone } {
+    let roles: Vec<settings.campaigns.Role> = if job.shows_map() { [shown] } else { [] }
+    for at in job.drawn() { roles.push(if job.framed.board.tiles[at].placement.reads is .Role(role) { role } else { shown }) }
+    for role in roles { if role != roles[0] { fail settings.machine.refused(MIXED_CAMPAIGNS) } }
+    if roles.is_empty() { shown } else { roles[0] }
+}
+/// The campaign it was set up with, if that is still open as it was.
+pub fn Job.bound_role(job: Job, campaigns: settings.campaigns.Campaigns) -> Option<settings.campaigns.Role> { if job.framed.reader is .Some(reader) && reader.holds(campaigns, job.recording) { .Some(reader.role) } else { .None } }
+/// A name for the file.
+pub fn Job.name(job: Job) -> str {
+    let subject = match job.target {
+        .Map => "map"
+        .Page(page) => page.text.clone()
+        .Widget(page, id) => "${page.text}-${id.number}"
+    }
+    "battleplan-$subject.${job.config.output.extension()}"
+}
+/// The size of the view that is framed.
+pub fn Job.source(job: Job) -> [u32; 2] { job.framed.viewport ?? job.size() }
+pub fn Job.preview_hour(job: Job) -> i32 { if job.config.output is .Picture { job.config.first_hour() } else { job.framed.preview ?? job.config.first_hour() } }
+/// A fixed camera after a gesture: another part of the same view, or another place when that reaches beyond it.
+pub fn Job.fixed_framing(job: Job, crop: Crop, to: settings.map.Place, fit_height: f32) -> ExportEvent {
+    let is_inside = crop.x >= -FRAMING_SLACK && crop.y >= -FRAMING_SLACK && crop.x + crop.width <= 1.0f32 + FRAMING_SLACK && crop.y + crop.height <= 1.0f32 + FRAMING_SLACK
+    if is_inside { .Edit(ExportConfig { crop: crop.normalized(), ..job.config }) } else { .Refix(settings.map.Place { height: to.height / fit_height.max(std.f32.MIN_POSITIVE), ..to }) }
+}
+pub fn Job.default_crop(job: Job) -> Crop { Crop.fit(job.source(), job.size()) }
+/// Whether there is something to put back.
+pub fn Job.framing_changed(job: Job) -> bool {
+    let framed = job.framed
+    match framed.camera.mode {
+        .Fixed => (job.config.crop.normalized() != job.default_crop() && !job.config.crop.is_full()) || framed.place != settings.machine.either(framed.opened, framed.place)
+        .Scripted => {
+            let hour = job.preview_hour()
+            framed.pending.is_some() || (framed.place is .Some(place) && framed.camera.framings.any({ framing => framing.hour == hour && framing.place != place }))
+        }
+        .Follow => (framed.camera.zoom - 1.0f32).abs() > 1e-4f32
+    }
+}

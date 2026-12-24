@@ -1,0 +1,80 @@
+namespace settings.machine
+
+/// A small document: version 2 today, and files of version 1 count in tens.
+@derive(Eq, game.json.Serde)
+struct Sample { size: u8, words: Vec<str> }
+impl Document for Sample {
+    fn name() -> str { "sample" }
+    fn version() -> u32 { 2 }
+    fn converts(version: u32) -> bool { version == 1 }
+    fn converted(move value: std.json.Value, version: u32) -> std.json.Value {
+        let old = game.json.u64_at(value, "size") ?? 0
+        let _ = game.json.put(mut value, "size", game.json.of_u64(old * 10))
+        value
+    }
+    fn check(x: Sample) fails { Undone } { if x.size > 200 { fail refused("Too large.") } }
+}
+priv fn told(text: str) -> str {
+    let bytes: [u8] = text
+    match restored<Sample>(bytes) {
+        .Missing => "missing"
+        .Read(sample) => game.json.to_text(sample)
+        .Unreadable(problem) => unreadable("sample", problem)
+    }
+}
+priv fn damaged(why: str) -> str { unreadable("sample", .Damaged(why.clone())) }
+
+test "a document goes round" {
+    let sample = Sample { size: 7, words: ["a"] }
+    let text = written(sample)
+    assert text == "{\n  \"version\": 2,\n  \"document\": {\n    \"size\": 7,\n    \"words\": [\n      \"a\"\n    ]\n  }\n}"
+    assert told(text) == "{\"size\":7,\"words\":[\"a\"]}"
+}
+test "an older document is converted" { assert told("{\"version\":1,\"document\":{\"words\":[],\"size\":3}}") == "{\"size\":30,\"words\":[]}" }
+test "what is no document of ours is told apart" {
+    assert told("{\"version\":99,\"document\":{}}") == unreadable("sample", .UnknownVersion(99))
+    assert told("{\"document\":{},\"version\":2}") == damaged("The sample file does not hold its version where it should at line 1 column 11")
+    assert told("{\"version\":2,\"document\":{\"size\":1,\"words\":[]},\"x\":1}") == damaged("The sample file holds more than its document at line 1 column 49")
+    assert told("{\"version\":1,\"document\":{\"size\":3}}") == damaged("missing field `words` at line 1 column 35")
+    assert told("{\"version\":2,\"document\":{\"size\":201,\"words\":[]}}") == damaged("Too large.")
+}
+
+priv fn sized(size: u8) -> Sample { Sample { size, words: [] } }
+test "the newest state is written last" {
+    let p = Persisted.loaded(sized(1))
+    let first = p.change(sized(2))?
+    assert first.len() == 1 && first[0].document == sized(2) && p.kind() == "saving"
+    assert p.change(sized(3))?.is_empty()
+    assert p.disk() == sized(1) && p.value() == sized(3)
+    let second = p.step(.Written(first[0].token))?
+    assert second.len() == 1 && second[0].document == sized(3) && p.disk() == sized(2)
+    assert (try p.step(.Written(first[0].token))) is .Err(.Stale)
+    assert p.step(.Written(second[0].token))?.is_empty() && p.kind() == "saved"
+}
+test "a failed write is kept and tried again" {
+    let p = Persisted.loaded(sized(1))
+    let first = p.change(sized(2))?
+    assert p.step(.NotWritten(first[0].token, "full"))?.is_empty()
+    assert p.kind() == "failed" && p.failures() == 1 && p.value() == sized(2) && p.disk() == sized(1)
+    let again = p.step(.Retry)?
+    assert again.len() == 1 && p.is_retrying()
+    let _ = p.step(.NotWritten(again[0].token, "full"))?
+    assert p.failures() == 2
+    // Back to what the disk holds: nothing is left to do.
+    assert p.change(sized(1))?.is_empty() && p.kind() == "saved" && p.failures() == 0
+}
+test "a document that breaks its rules is not taken" {
+    let p = Persisted.loaded(sized(1))
+    assert (try p.change(sized(201))) is .Err(.Refused { .. })
+    assert (try p.change(sized(1))) is .Err(.Unchanged)
+    assert (try p.step(.Retry)) is .Err(.NotNow)
+}
+
+test "a notice stands once, the newest last" {
+    let notices = Notices.new([Notice.refusal("map", "one"), Notice.fact("x", "two"), Notice.refusal("map", "three")])
+    assert [notice.text.clone() for notice in notices.shown()] == ["two", "three"]
+    assert !notices.raise(Notice.refusal("map", "three"))
+    assert notices.applied("map") && !notices.applied("map")
+    assert (try notices.step(.Post(Notice.refusal("map", "no")))) is .Err(.NotNow)
+    assert notices.dismiss(.Fact("x")) && notices.kind() == "clear"
+}

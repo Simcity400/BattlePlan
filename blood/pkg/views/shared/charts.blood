@@ -1,0 +1,133 @@
+/// Charts of lines over time out of a dataset's lines (`facts.kit.Lines`): one for each country, for the parts of one, or for what a view
+/// names itself.
+///
+/// A dataset's lines are kept by slot, and a slot may pass from one country to another. A chart draws countries: where the holder changes
+/// one line ends and another begins, and hours that no single country can be given come together in a line of their own.
+namespace views.shared
+
+/// How much of the time a chart asks for, and on how many points across: from the option `WINDOW`, and the zoom and the width of its room.
+pub fn chart_reach(options: Options, room: Room) -> facts.kit.Reach { sys.missing() }
+/// The hours of the live window, or nothing for all of the campaign.
+pub fn trailing_hours(options: Options) -> Option<u32> { sys.missing() }
+/// Which months the columns of a chart by month show, for a view that has `MONTH_COLUMNS`.
+pub fn chosen_months(options: Options) -> Option<widget.chart.Months> { sys.missing() }
+pub fn legend_at(options: Options) -> widget.core.LegendAt { sys.missing() }
+/// The keys of hidden lines and parts.
+pub fn hidden_keys(options: Options) -> [str] from { options } { sys.missing() }
+/// Everything that the options of charts say: window, end labels, scale, axis, split, legend, hidden lines, months, emphasis. The form,
+/// the measure, the format and the unit are the view's.
+pub fn chart_by_options(options: Options, mut spec: widget.chart.ChartSpec) { sys.missing() }
+
+/// `absent`: what is said of an hour in which a country has no line. `steps`: a figure holds until the next one, without a slope.
+pub struct ChartLook { pub measure: str, pub format: value.format.Format, pub scale: value.number.Scale, pub absent: str, pub steps: bool = false, pub axis: AxisLook = .Fitted, pub unit: Option<str> = .None }
+@derive(Copy, Eq)
+pub enum AxisLook { Fitted, FromZero, Fixed { min: i64, max: i64 } }
+
+/// Which lines a chart draws. The lower half of a line's key is its part.
+pub enum LinesOf {
+    /// One for each country; the key is the slot alone.
+    Countries
+    /// The same of one part.
+    Part(u32)
+    /// Two parts of each country, the second as a companion of the first. `labels`: "Fuel", "Capacity".
+    Pair { first: u32, second: u32, labels: (str, str) }
+    /// The parts of the country that is chosen.
+    Parts(PartsLook)
+    /// The parts of every chosen country, or of the only one.
+    PartsOfEach(PartsLook)
+    /// Several parts of each country, ranked by one of them. With `SPLIT` the others are drawn below their country's line.
+    Ranked { drawn: Vec<DrawnPart>, by: u32 }
+    /// A total for each country and, with `SPLIT`, all its parts named by a text.
+    Split { total: u32, names: PartNames }
+    /// Lines that are no countries, named by the rows of another question: factions by their number.
+    Rows { ask: u64 }
+}
+pub struct DrawnPart { pub part: u32, pub role: widget.chart.Role, pub label: str = "" }
+pub struct PartsLook { pub names: PartNames, pub form: widget.chart.Form = .Lines, pub area: bool = false, pub drawn: Vec<(u32, widget.chart.Role)> = [] }
+/// What parts are called and how they are painted.
+pub enum PartNames {
+    /// Part 0 is the dataset's first column, and so on.
+    Columns
+    /// The same with a colour for some parts, or a picture and a colour for each.
+    Painted(Vec<(u32, widget.core.Paint)>)
+    Pictured(Vec<(str, widget.core.Paint)>)
+    /// The part is the number of a row of another question, such as a party or a resource. `otherwise`: a second one to look in.
+    Rows { ask: u64, otherwise: Option<u64> }
+    /// The part is the text number (`facts.shared.text_part`) of a part column of another question's answer.
+    Family { ask: u64 }
+}
+
+/// What else a chart of lines may have. `LinesLook { of: .Countries }` is a whole one.
+pub struct LinesLook {
+    pub of: LinesOf
+    /// Without any line: "No Convoys", with a control if there is something to choose.
+    pub nothing: Option<value.body.Empty> = .None
+    /// All countries that are not shown, summed in one line of this name.
+    pub other: Option<str> = .None
+    /// More about the pointed hour in the hover card, out of other parts of the same country.
+    pub facts: Vec<LineFact> = []
+    pub sample: Option<widget.chart.SampleCount> = .None
+    /// The facts are the world's and hang on this slot.
+    pub world_facts: Option<u32> = .None
+    /// The view that a click on an hour opens.
+    pub opens: Option<widget.core.Sibling> = .None
+    /// Figures on both sides of zero.
+    pub balance: bool = false
+    /// Only parts with these bits, which are then taken off.
+    pub band: Option<PartBand> = .None
+    /// What a figure is made of, in the hover card: parts from `from` on, by their names.
+    pub breakdown: Option<LineBreakdown> = .None
+    /// One more line with a name and a look of its own, by its key.
+    pub overlay: Option<LineOverlay> = .None
+    /// The keys to show where they are not countries.
+    pub chosen: Option<Vec<str>> = .None
+    /// The colour of a line by its key, for lines that are no countries.
+    pub paint: Option<LinePaint> = .None
+}
+pub struct LineFact { pub part: u32, pub label: str, pub format: value.format.Format, pub scale: value.number.Scale }
+@derive(Copy, Eq)
+pub struct PartBand { pub mask: u32, pub value: u32 }
+pub fn PartBand.holds(band: PartBand, part: u32) -> bool { part & band.mask == band.value }
+pub fn PartBand.strip(band: PartBand, part: u32) -> u32 { part & ~band.mask }
+pub struct LineBreakdown { pub from: u32, pub format: value.format.Format, pub scale: value.number.Scale, pub names: std.BTreeMap<u32, str> }
+pub struct LineOverlay { pub key: u64, pub id: str, pub name: str, pub paint: widget.core.Paint, pub role: widget.chart.Role }
+pub struct LinePaint { pub of: fn(u64) -> widget.core.Paint }
+
+/// The key of the line that has all hours which nobody can be given, and the one of all other countries.
+pub const UNATTRIBUTED_KEY: str = "unattributed"
+pub const OTHER_KEY: str = "other"
+/// What stands beside a stretch in which more than one reason was given.
+pub const VARIES: str = "The recording gives more than one reason in these hours; a finer read shows each."
+
+/// The chart of the lines of question `ask_at`.
+///
+///     let look = ChartLook { measure: "Fuel", format: .Integer, scale: .Binary(15), absent: "Fuel was not recorded for this country at this hour" }
+///     let chart = chart_of(on, options, look, LinesLook { of: .Pair { first: 0, second: 1, labels: ("Fuel", "Capacity") } }, 0, [], mut work)?
+///
+/// In a frame: the whole steps of the time are made once and kept with the widget; only the hours after the last of them are put
+/// together anew, so it does not hang on the length of the campaign. After a leap, or when another country comes among the shown ones, all
+/// steps of that line are put together.
+pub fn chart_of(on: Ground, options: Options, look: ChartLook, lines: LinesLook, ask_at: u64, markers: [Markers], mut work: Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// A chart without any line, for a view that knows why.
+pub fn empty_chart(on: Ground, look: ChartLook, move empty: value.body.Empty, ask_at: u64, work: Work) -> widget.chart.TimeChart fails { Fault } { sys.missing() }
+/// What `chart_of` keeps: the summed steps of each line, by the version of the dataset's lines and the frame they were made for.
+struct ChartMemory { version: u64, frame: facts.kit.Frame, edge: i32, lines: Vec<SteppedLine> }
+struct SteppedLine { id: str, sums: Vec<value.series.Summary> }
+
+/// Events that a chart marks, and the hours in which it would not know of any.
+pub struct Markers { pub markers: Vec<widget.chart.ChartMarker>, pub gaps: Vec<widget.chart.DarkSpan> }
+/// The hours of a log's page that are not known, for its markers.
+pub fn marker_gaps(page: facts.kit.Page, hour: i32) -> Vec<widget.chart.DarkSpan> { sys.missing() }
+/// No markers at all, because the log cannot be told from `first` on.
+pub fn no_markers(first: i32, why: str) -> Markers { sys.missing() }
+/// Hours without a recording as a chart or a timeline draws them.
+pub fn dark_spans(lines: facts.kit.Lines, first: i32) -> Vec<widget.chart.DarkSpan> { sys.missing() }
+/// How a light is drawn: a gap, or hours that were read and not told.
+pub fn darkness_of(light: facts.kit.Light) -> widget.chart.Darkness { sys.missing() }
+
+/// The figure of a line at an hour, for a view that draws something else than a chart.
+pub fn reading_value(reading: facts.kit.Reading, reasons: [str], scale: value.number.Scale, absent: str) -> value.Value<value.number.Fixed> { sys.missing() }
+/// The name of what no country can be given.
+pub fn unattributed_name() -> value.Value<value.Text> { sys.missing() }
+/// "Every Country", the names of those chosen, or "Chosen Countries".
+pub fn shown_countries(options: Options, world: World) -> str { sys.missing() }

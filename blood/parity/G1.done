@@ -1,0 +1,48 @@
+Unit G1: pkg/settings, and in pkg/game/json the files serde.blood, serde_values.blood and derive_serde.blood
+commit     750c55b004 on blood/G1, with t3/rewrite-repo-in-blood-1 at 9a87f261ef merged last. After it: this file only
+reference  crates/ of this branch, asked by blood/parity/G1/reference, a crate of its own (G1.toml says how). Nothing in crates/ was changed
+compiler   the pin of blood/toolchain/pin.toml. The patched one accepts the whole tree and passes the same tests
+           The judged program and those with wrong values were built with FRESH=1
+reader     none yet
+
+COMPARED with the program of the commit above, on seven seeds that no earlier program had seen (G1.toml says what each asks)
+    documents   10,618 answers, 0 differ   6,580 settings files, 594 of notes, 1,722 of pages (read and upgraded), whole, damaged and older
+    listed     329,398 answers, 0 differ   the 215 settings with values and choices, and the colours drawn, for every document that reads
+    events      70,539 answers, 0 differ   376 to 395 kinds a seed, whole and with each part damaged
+    app        188,445 answers, 0 differ   62,815 steps of 420 scripts: outcome with effects, snapshot, and what the snapshot leaves out
+    pure       520,000 answers, 0 differ   40,000 seeds of thirteen topics
+together     1,119,000 answers, 0 differ
+On Windows itself: `disk`, 124 answers, 0 differ. All else ran on Boat under Wine 9. An earlier program also compared 16,573 answers
+(documents, listed, app, pure) on Windows itself, 0 differ. Nothing here reads the game's content.
+2 events of these scripts were left out because they end the Rust app (the [[allowed]] entry of G1.toml, not yet agreed).
+
+FOUND ON THE WAY by the comparison, repaired
+    a shortcut at the largest or smallest scale tried a failed save again (1 of 420 scripts); `null` in a field with a default of its
+    own (map_scale); refusals of parsed numbers, empty lists, Rgb, a speed given as a list, a `usize`; the column of a broken letter
+FOUND by reading, repaired
+    saving asked nobody whether the path may be written. It now asks twice, as the Rust app does
+
+A RUN THAT DIDN'T COUNT
+    The first run with seven seeds gave all its commands the same file names in one folder. They wrote over each other: one mixed set that
+    looked like seven. It was thrown away; names carry the seed's number now
+
+WRONG VALUES
+18, each in a program of its own (wrong.py), at least one in each folder of pkg/settings and one in game/json: all 18 found.
+In the first round seven were not: the shown half of a theme, the chords an action may hold, a header answered after the clock went on,
+the rest of a finger on the timeline, the least frame limit, two clicks with one number, the keyboard after a window whose widget is gone.
+Each showed a question that nobody asked; the questions were added on both sides. One was found only when both sides told the clock's
+generation. files-guard is found by a unit test, the others by the comparison.
+
+TESTS
+python tools/blood.py test pkg/settings pkg/game
+    ok listed=0 picked=126 executed=106 passed=126 failed=0 skipped=0 refused=0 cached=20
+With the patched compiler 126 passed; pkg/settings and pkg/game/json with BLOOD_RT_SCRUB=1 and with --guard 93 passed each.
+pkg/settings/paths and pkg/settings/files on Windows itself: 5 and 5 passed. app-state has no unit tests to port.
+check of the whole tree: ok. lint of pkg/settings, pkg/game/json and apps/parity/G1: 0 warnings, 80 advices (among them names that
+repeat their namespace: they are Rust's, because they stand in refusals that people read).
+
+NOT COMPARED, reached by unit tests alone
+    details.Reads (the cache of what windows read), Persisted.failures and is_retrying, shared_folders, game_chords, MapLevels.from_define,
+    fallback, page_icon, Job.frame, GalleryColumns.count, rename_key, PathSyntax.here, and nine getters of App
+    the words of the system when a write fails (std tells only the kind of a failure): which document wasn't saved is compared, not why
+    changing one setting by its name (`app settings --set`): that is the agent's side, only the list is here

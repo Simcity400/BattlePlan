@@ -1,0 +1,83 @@
+/// Factories: what the game counts of a country's factories, the rules between those counts, the dataset `world.factories`, and what a
+/// civilian factory puts out.
+namespace facts.shared
+
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum FactoryGroup { Military, Naval, Civilian }
+/// A choice of groups. The order is that of the dataset's columns.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum FactoryTypes { Military, Naval, Civilian, MilitaryNaval, MilitaryCivilian, NavalCivilian, All }
+/// `military+naval`: as options and columns spell it.
+pub fn FactoryTypes.key(types: FactoryTypes) -> str { sys.missing() }
+pub fn FactoryTypes.of(key: str) -> Option<FactoryTypes> { sys.missing() }
+pub fn FactoryTypes.groups(types: FactoryTypes) -> Vec<FactoryGroup> { sys.missing() }
+
+/// How factories move between countries, and what civilian ones are kept for.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum FactoryFlow { FromSubjects, FromOthers, ToOverlord, ToOthers }
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum CivilianUse { ConsumerGoods, Contracts, Projects, LicenceImports, TradeImports }
+
+/// A count of the dataset. Its column, its line over time and its figure in the views follow from it, so nobody counts columns.
+@derive(Copy, Eq)
+pub enum FactoryCount {
+    Built(FactoryTypes)
+    Available(FactoryTypes)
+    Damaged(FactoryTypes)
+    /// Built and not damaged.
+    Intact(FactoryTypes)
+    Received(FactoryTypes)
+    /// Available without those received, and built without those received.
+    OwnAvailable(FactoryGroup)
+    OwnBuilt(FactoryGroup)
+    Flow(FactoryGroup, FactoryFlow)
+    Used(CivilianUse)
+}
+/// How many there are: the figures of an answer.
+pub const FACTORY_COUNTS: u64 = 58
+/// The place of a count in the figures: `answer.figure(FactoryCount.Built(.All).figure(), row)`.
+pub fn FactoryCount.figure(count: FactoryCount) -> u64 { sys.missing() }
+/// The part in the key of its line over time, `(slot << 32) | part`, for the counts that have one.
+pub fn FactoryCount.line(count: FactoryCount) -> Option<u32> { sys.missing() }
+
+/// Why a count is not there.
+@derive(Copy, Eq)
+pub enum Uncountable { NotRecorded, NotWhole }
+/// What the game keeps for a group, raw: built and damaged in hundred-thousandths, the others whole.
+@derive(Copy, Eq)
+pub struct FactoryReading { pub total: Option<i64>, pub damaged: Option<i64>, pub to_overlord: Option<i64>, pub to_others: Option<i64> }
+pub fn factories_built(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
+pub fn factories_damaged(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
+/// Those that are neither damaged nor given away.
+pub fn factories_kept(group: FactoryReading) -> Result<i64, Uncountable> { sys.missing() }
+/// All that work for the country: those kept, without the civilian ones that `used` takes, by `CivilianUse`.
+pub fn factories_available(military: FactoryReading, naval: FactoryReading, civilian: FactoryReading, used: [Option<i64>; 5]) -> Result<i64, Uncountable> { sys.missing() }
+
+/// `world.factories`: a row for each slot, with every count as whole factories. The id is the slot.
+pub fn factories_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn factories(tables: facts.kit.Tables, desk: Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn factories_names(desk: Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What is said of a country without a row, in the table and in charts.
+pub const FACTORIES_ABSENT: str = "Factories were not recorded for this country at this hour"
+/// What the game calls the factories of a group, for a column or a part: "Military Factory \u{b7} ..". Asked once a recording.
+pub fn factory_group_label(group: FactoryGroup) -> str needs { facts.kit.Content } { sys.missing() }
+/// Its lines over time, by `FactoryCount.line`. In a frame: nothing between two hours in which a count changes.
+pub struct FactoriesDrawing {}
+impl facts.sweep.Drawing for FactoriesDrawing {
+    fn looks_at(_drawing: FactoriesDrawing) -> Vec<facts.kit.Field> { factories_reads() }
+    fn put_lines(mut _drawing: FactoriesDrawing, mut _past: facts.sweep.Past, mut _out: facts.kit.Points) { sys.missing() }
+}
+
+/// What a civilian factory puts out a day, in hundred-thousandths, from the country's share of power. `who`: "exporting country".
+pub struct CivilianSpeed { pub unpowered: i64, pub powered: i64 }
+pub fn CivilianSpeed.read() -> Result<CivilianSpeed, str> needs { facts.kit.Content } { sys.missing() }
+/// Every factory puts out the same, whatever power there is: then no country need be asked.
+pub fn CivilianSpeed.same_for_all(speed: CivilianSpeed) -> Option<i64> { sys.missing() }
+/// The output of the country in this row of `COUNTRY_PRODUCTION_MODIFIERS`. Its columns are `civilian_output_reads()`.
+pub fn CivilianSpeed.output(speed: CivilianSpeed, tables: facts.kit.Tables, row: u32, who: str) -> Result<i64, str> { sys.missing() }
+pub fn civilian_output_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// The same for a sweep, which meets a country's row in thousands of hours: its tree of modifiers is read again only when its bytes are
+/// others than before. That is nearly all of the work of an output.
+pub struct CivilianOutputs { speed: Result<CivilianSpeed, str>, who: str, impacts: Map<u32, (Vec<u8>, Result<i64, str>)> }
+pub fn CivilianOutputs.new(speed: Result<CivilianSpeed, str>, who: str) -> CivilianOutputs { CivilianOutputs { speed: speed.clone(), who: who.clone(), impacts: Map.new() } }
+pub fn CivilianOutputs.read(mut outputs: CivilianOutputs, tables: facts.kit.Tables, row: u32) -> Result<i64, str> { sys.missing() }

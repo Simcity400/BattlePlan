@@ -281,7 +281,7 @@ priv fn Waiting.happen(mut waiting: Waiting, found: ChoiceEvents, mut making: Ma
 }
 priv fn offers_choices(words: [str], word: Option<u32>) -> bool needs { facts.kit.Content } {
     let .Some(place) = word else { return true }
-    if facts.kit.Content.event(words[place.to_u64()]) is .Ok(.Some(event)) { event.options > 0 } else { true }
+    if facts.kit.Content.event(words[place.to_u64()]) is .Ok(.Some(event)) { !event.option_keys.is_empty() } else { true }
 }
 
 /// Finds those that wait in what the game had waiting when the run took it up.

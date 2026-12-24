@@ -1,0 +1,72 @@
+namespace settings.app
+
+priv fn started() -> App {
+    let (app, _) = App.new(Start {
+        catalogue: settings.pages.Catalogue.new(), pages: .Missing, settings: .Missing, notes: .Missing, updates_off: .None, content_ready: true, launch: .None, session: settings.choices.Folders.none(),
+        set_aside: settings.choices.Folders.none(), paths: .Windows, grid: settings.pages.GridMetrics { row: 24.0f32, gap: 12.0f32, least: 260.0f32 }, channel: .None,
+    })
+    app
+}
+priv fn event(text: str) -> AppEvent { (try of(text)).ok() ?? .RetryArt }
+priv fn of(text: str) -> AppEvent fails { game.json.Unread } { AppEvent.of_json(game.json.read(text)?)? }
+priv const RECORDING: str = "{\"id\":\"r\",\"origin\":\"o\",\"revision\":\"v1\",\"path\":\"C:/a\",\"name\":\"A\",\"branches\":[{\"id\":1,\"extent\":{\"first\":0,\"last\":100},\"gaps\":[],\"fork\":null,\"joins\":[],\"main\":true}],\"notices\":[]}"
+
+test "a recording is opened and its clock and map with it" {
+    let app = started()
+    let first = app.step(event("{\"Load\":\"C:/a\"}"))?
+    assert first.len() == 1 && first[0] is .Campaign(_, own) && own is .Open { .. }
+    let effects = app.step(event("{\"Campaign\":[0,{\"Opened\":{\"token\":1,\"recording\":$RECORDING}}]}"))?
+    assert effects.any({ effect => effect is .Map(_, made) && made is .Create { .. } })
+    assert app.sample() is .Some(sample) && sample.hour() == 100 && app.map_shows(.Page) is .Live
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    assert app.map_place().is_none() && app.map().is_closed()
+}
+test "a refusal is told until something works in the same area" {
+    let app = started()
+    assert (try app.step(event("{\"Show\":3}"))) is .Err(.Refused { .. })
+    let shown: Vec<str> = [notice.text.clone() for notice in app.notices().shown()]
+    assert shown == [settings.campaigns.NO_CAMPAIGN]
+    let _ = app.step(event("{\"Load\":\"C:/a\"}"))?
+    assert app.notices().shown().len() == 0
+}
+test "closing waits for what is being written" {
+    let app = started()
+    let writes = app.step(event("{\"MapChoice\":{\"Fog\":false}}"))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    let _ = app.step(.Leave(.Close))?
+    assert app.leaving().kind() == "finishing" && app.prompt() is .Some(prompt) && prompt.detail == "Your settings are still being saved."
+    assert app.step(.SettingsWrite(.Written(write.token)))? == [AppEffect.Exit]
+}
+test "what isn't saved is asked about" {
+    let app = started()
+    let _ = app.step(event("{\"Pages\":\"AddPage\"}"))?
+    let _ = app.step(event("{\"Pages\":\"Back\"}"))?
+    let _ = app.step(event("{\"Theme\":{\"Begin\":{\"base\":null,\"draft\":{\"id\":\"t\",\"name\":\"Mine\",\"dark\":{\"canvas\":\"#101010\",\"accent\":\"#ff0000\",\"glow\":\"#00ff00\"}},\"half\":\"Dark\"}}}"))?
+    let _ = app.step(.Leave(.Close))?
+    assert app.leaving().kind() == "asking" && app.prompt() is .Some(prompt) && prompt.save && prompt.detail == "The theme “Mine” isn\u{2019}t saved. Your pages and layouts are still being saved."
+}
+test "the parts of the state are what the events made of them" {
+    let app = started()
+    let _ = app.step(event("{\"Go\":\"Analytics\"}"))?
+    let _ = app.step(event("{\"Room\":[1600,900]}"))?
+    assert (try app.step(event("{\"PopOut\":\"Open\"}"))) is .Err(.Refused { why }) && why == NOTHING_TO_POP_OUT
+    assert app.location() is .Analytics && app.room() == [1600, 900] && app.popout().is_closed()
+    assert app.session() == settings.choices.Folders.none() && app.game_keys() == settings.keys.GameKeys.new() && app.frames().kind() == "resting"
+    assert app.layouts().value() == app.pages().document()
+}
+test "at the smallest scale the shortcut changes nothing, not even a save that failed" {
+    let app = started()
+    let own = app.settings().value().to_owned()
+    own.map.interface_scale = 50
+    let writes = app.step(.Settings(own))?
+    let .Settings(write) = writes[0] else { assert false; return }
+    let _ = app.step(.SettingsWrite(.NotWritten(write.token, "full")))?
+    let pressed: InputEvent = .KeyDown(KeyPressed { code: 1, key: .Char('-'), mods: settings.keys.Mods { ctrl: true }, repeat: false })
+    let effects = app.step(.Input(pressed))?
+    assert effects.len() == 1 && effects[0] is .Input(own_effect) && own_effect is .Shortcut(action) && action is .InterfaceSmaller
+    assert app.settings().kind() == "failed"
+}
+test "an agent reads the state in short" {
+    let text = game.json.to_text(started().snapshot())
+    assert text.starts_with("{\"location\":\"Map\",\"shown\":null,\"campaigns\":[],") && text.ends_with("\"input\":{\"state\":\"idle\",\"focus\":\"Chrome\"},\"awaiting\":[]}")
+}

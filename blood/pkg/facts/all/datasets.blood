@@ -19,12 +19,24 @@ pub enum Dataset {
     Feed
     /// `politics.political-power`
     PoliticalPower
+    /// The other datasets `politics.*`
+    Politics(facts.politics.PoliticsDataset)
     /// `world.score`
     Score
     /// `economy.fuel`
     Fuel
     /// `wars.occupation-reserve`
     OccupationReserve
+    /// `land.army`
+    Army { count: facts.shared.ArmyCount, parts: facts.shared.ArmyParts }
+    /// `world.countries`
+    Countries
+    /// `world.factories`
+    Factories
+    /// `world.holders`. `by_look`: also a new row where a country gets another name, colour or flag.
+    Holders { by_look: bool }
+    /// `production.stat-panels`
+    StatPanels
 }
 
 /// What a dataset shows and in which columns. `figures`, `texts` and `arts` are counted off in the order of the columns.
@@ -117,6 +129,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
+        .Politics(own) => politics_descriptor(own)
         .PoliticalPower => Descriptor {
             name: "politics.political-power", version: 1, choices: "", shape: .Series, title: "Political power by country"
             key: "The slot holding the country's id (the slot of world.countries' TAG#slot rows, which give its name, colour and flag); a reading whose id no slot holds is not shown"
@@ -153,6 +166,11 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
                 Column { key: "capacity", label: "Capacity", kind: .Figure, unit: "Fuel", halvings: 15, meaning: "The country's fuel storage capacity in fuel units; the recording holds 1/32,768ths of a fuel unit" }
             ]
         }
+        .Army { count, parts } => army_descriptor(count, parts)
+        .Countries => countries_descriptor()
+        .Factories => factories_descriptor()
+        .Holders { by_look } => holders_descriptor(by_look)
+        .StatPanels => stat_panels_descriptor()
     }
 }
 
@@ -163,6 +181,7 @@ fn Dataset.columns(dataset: Dataset) -> Option<facts.kit.ColumnLines> {
         .PoliticalPower => .Some(facts.world.political_power_lines())
         .Score => .Some(facts.world.score_lines())
         .Fuel => .Some(facts.economy.fuel_lines())
+        .Politics(own) => politics_columns(own)
         _ => .None
     }
 }
@@ -176,7 +195,10 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .EventChoices | .Decisions | .Feed => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
+        .Politics(own) => politics_country_of(own, key)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Some(key.high.to_u32())
+        .Army { .. } | .Countries | .Factories | .Holders { .. } => .Some(key.high.to_u32())
+        .StatPanels => .None
     }
 }
 
@@ -187,22 +209,36 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PowerSpending { .. } => facts.politics.spending_reads()
         .EventChoices | .Decisions | .Feed => []
+        .Politics(own) => politics_reads(own)
         .PoliticalPower | .Score | .Fuel => dataset.column_reads()
         .OccupationReserve => [field for field in facts.wars.RESERVE_READS]
+        .Army { parts, .. } => facts.shared.army_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.factories_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
-        .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
+        .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
+        .Politics(own) => politics_name_reads(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { parts, .. } => facts.shared.army_name_reads(parts)
+        .Countries => facts.shared.countries_reads()
+        .Factories => facts.shared.countries_reads()
+        .Holders { .. } | .StatPanels => []
     }
 }
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
         .EquipmentLossesMonths { .. } | .EventChoices | .Decisions | .Feed => []
+        .Politics(own) => politics_key_reads(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories => [field for field in facts.kit.HOLDING_READS]
+        .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -215,7 +251,9 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
         .EventChoices => [.EventChoices]
         .Decisions => [.Decisions]
         .Feed => [.Feed]
+        .Politics(own) => politics_findings(own)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 
@@ -261,6 +299,7 @@ pub enum Brought {
     Lines(Box<facts.production.LineTotals>)
     Losses(Box<facts.land.LossEntry>)
     Spending(Box<facts.politics.SpendingEntry>)
+    Politics(Box<facts.politics.PoliticsEntry>)
 }
 
 /// What a line has in a run that nothing is taken into, which is told from hour `from` on. `found`: the findings of all runs. What the
@@ -270,7 +309,9 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
+        .Politics(own) => politics_begins(own, from)
         .EventChoices | .Decisions | .Feed | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .Nothing
     }
     Entry { brought: move brought, lost }
 }
@@ -281,7 +322,10 @@ pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => []
+        // Its three that take something along take it out of their findings.
+        .Politics(_) => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the
@@ -304,7 +348,9 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             .Some(.Spending(Box.new(entry.view().handed_on(over, own, spending_of(found, into), currency))))
         }
         .EventChoices | .Decisions | .Feed => .Some(.Nothing)
+        .Politics(own) => politics_handed_on(own, tables, over, before, found)
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => .None
+        .Army { .. } | .Countries | .Factories | .Holders { .. } | .StatPanels => .None
     }
 }
 
@@ -319,12 +365,16 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>), Army(Box<facts.shared.ArmyDrawing>), Factories(Box<facts.shared.FactoriesDrawing>), Politics(Box<facts.politics.PoliticsDrawing>) }
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices | .Decisions | .Feed => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
+        .Politics(own) => politics_over_time(own)
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
+        .Army { count, parts } => .Drawn(.Army(Box.new(facts.shared.ArmyDrawing.of(count, parts))))
+        .Factories => .Drawn(.Factories(Box.new(facts.shared.FactoriesDrawing {})))
+        .Countries | .Holders { .. } | .StatPanels => .Never
     }
 }
 /// What a finding keeps of the rows of a log in its run, or nothing for a dataset that is no log.
