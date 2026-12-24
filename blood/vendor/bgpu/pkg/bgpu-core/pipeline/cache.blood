@@ -9,7 +9,7 @@ fn State.cache_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: 
 ///
 /// Its header is checked, but not the rest, which goes to a driver that may trust it: so the data must come from there and
 /// have been kept safe.
-pub fn Device.create_pipeline_cache(d: Device, desc: PipelineCacheDescriptor) -> PipelineCacheId needs { bgpu_hal.Gpu, std.Log, std.Unsafe } {
+pub fn Device.create_pipeline_cache(d: Device, desc: PipelineCacheDescriptor) -> PipelineCacheId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> PipelineCacheId {
         let i = add_cache(mut l.state.slot[0], l.gear, desc)
         PipelineCacheId { at: l.state.slot[0].caches.ref_to(i, l.state.slot[0].facts.tag) }

@@ -34,8 +34,11 @@ priv fn DescriptorCounts.add(mut c: DescriptorCounts, ty: bgpu_types.BindingType
 }
 
 fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDescriptor) -> bgpu_hal.BindGroupLayout needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    // A binding of the interface may take several of Vulkan's. So they are numbered again from zero, in their order, and
-    // shaders are written for those numbers.
+    // A binding of the interface may take several of Vulkan's. Where one does, they are numbered again from zero, in their
+    // order, and shaders are written for those numbers. Otherwise they keep their own, which is what a shader that is passed
+    // through has.
+    let renumbered = false
+    for i in 0..desc.entries.len() { if desc.entries[i].ty is .ExternalTexture { renumbered = true } }
     let raw_bindings: Vec<bgpu_vk.DescriptorSetLayoutBinding> = Vec.with_capacity(desc.entries.len())
     let raw_flags: Vec<bgpu_vk.DescriptorBindingFlags> = Vec.with_capacity(desc.entries.len())
     let bindings: Vec<LayoutBinding> = Vec.with_capacity(desc.entries.len())
@@ -51,6 +54,7 @@ fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDesc
             if desc.flags & bgpu_hal.BindGroupLayoutFlags.PARTIALLY_BOUND != 0 { flags = flags.or(bgpu_vk.DescriptorBindingFlags.PARTIALLY_BOUND) }
         }
         let count = e.count ?? 1
+        if !renumbered { next = e.binding }
         let stage_flags = map_shader_stage(e.visibility)
         counts.add(e.ty, count)
         bindings.push(LayoutBinding { binding: e.binding, ty: e.ty, target: bnaga.spv.BindingTarget {
@@ -169,22 +173,22 @@ priv fn DescriptorWrites.push_buffers(mut w: DescriptorWrites, ty: bgpu_vk.Descr
     bgpu_vk.DescriptorBufferInfo { buffer: bgpu_vk.Buffer { raw: b.buffer.raw }, offset: b.offset, range: b.size }
 }
 
-/// The type of the layout's entry for each entry of the group. Both go by increasing binding.
-priv fn DescriptorAllocator.types_of(a: DescriptorAllocator, entry: u32, entries: [bgpu_hal.BindGroupEntry]) -> Vec<bgpu_types.BindingType> {
-    let out: Vec<bgpu_types.BindingType> = Vec.with_capacity(entries.len())
+/// The layout's entry for each entry of the group. Both go by increasing binding.
+priv fn DescriptorAllocator.entries_of(a: DescriptorAllocator, entry: u32, entries: [bgpu_hal.BindGroupEntry]) -> Vec<LayoutBinding> {
+    let out: Vec<LayoutBinding> = Vec.with_capacity(entries.len())
     let .Some(l) = a.layouts.items[entry.to_u64() - 1] else { return out }
     let k: u64 = 0
     for i in 0..entries.len() {
         while l.bindings[k].binding != entries[i].binding { k += 1 }
-        out.push(l.bindings[k].ty)
+        out.push(l.bindings[k])
     }
     out
 }
 
 fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bgpu_hal.BindGroup needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let (set, types) = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<bgpu_types.BindingType>) {
+    let (set, bound) = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<LayoutBinding>) {
         let set = a.allocate(d.c, bgpu_vk.DescriptorSetLayout { raw: desc.layout.raw }, desc.layout.entry)?
-        (set, a.types_of(desc.layout.entry, desc.entries))
+        (set, a.entries_of(desc.layout.entry, desc.entries))
     })
     d.c.set_label(bgpu_vk.ObjectType.DESCRIPTOR_SET, set.raw.raw, desc.label)
 
@@ -202,8 +206,9 @@ fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bg
         let e = desc.entries[i]
         let start = e.resource_index.to_u64()
         let end = start + e.count.to_u64()
-        let ty = map_binding_type(types[i])
-        match types[i] {
+        let ty = map_binding_type(bound[i].ty)
+        w.next_binding = bound[i].target.binding
+        match bound[i].ty {
             .Sampler(_) => {
                 let first = w.images.len()
                 for k in start..end { w.images.push(bgpu_vk.DescriptorImageInfo { sampler: bgpu_vk.Sampler { raw: desc.samplers[k].raw } }) }

@@ -126,9 +126,12 @@ fn ErrorSource.error_type(e: ErrorSource) -> bgpu_types.ErrorType {
 struct ErrorScope { filter: bgpu_types.ErrorFilter, error: Option<ContextError> }
 struct ThreadScopes { thread: u64, stack: Vec<ErrorScope> }
 
+/// An error that no scope wanted, and the thread whose call it was.
+struct Uncaptured { thread: u64, error: ContextError }
+
 struct ErrorSink {
     threads: Vec<ThreadScopes> = []
-    uncaptured: Vec<ContextError> = []
+    uncaptured: Vec<Uncaptured> = []
     /// Whoever uses the device asks for them, and nobody has to stop.
     are_kept: bool = false
 }
@@ -160,7 +163,7 @@ fn State.handle_error(mut s: State, move source: ErrorSource, label: view str, f
         if s.errors.threads[t].stack[i].error is .None { s.errors.threads[t].stack[i].error = .Some(move error) }
         return
     }
-    s.errors.uncaptured.push(move error)
+    s.errors.uncaptured.push(Uncaptured { thread: std.perf.thread_id(), error: move error })
 }
 
 @derive(Copy, Eq) pub enum ErrorScopeError {
@@ -215,7 +218,30 @@ pub fn Device.pop_error_scope_checked(d: Device, index: u32) -> Option<ContextEr
 
 /// The errors that no scope wanted since the last time. Where nobody asks for them wgpu stops the program, so do ask.
 pub fn Device.take_uncaptured_errors(d: Device) -> Vec<ContextError> {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<ContextError> { std.mem.take(mut l.state.slot[0].errors.uncaptured) })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<ContextError> { [x.error.clone() for x in std.mem.take(mut l.state.slot[0].errors.uncaptured)] })
+}
+
+/// The first error that no scope wanted of the calls that this thread made since it last asked, and whether the device is
+/// still good. What other threads got wrong stays for them.
+pub fn Device.take_own_error(d: Device) -> (Option<ContextError>, bool) {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> (Option<ContextError>, bool) { (l.state.slot[0].errors.take_own(), l.state.slot[0].valid) })
+}
+
+fn ErrorSink.take_own(mut k: ErrorSink) -> Option<ContextError> {
+    if k.uncaptured.is_empty() { return .None }
+    let thread = std.perf.thread_id()
+    let first: Option<ContextError> = .None
+    let others: Vec<Uncaptured> = []
+    for x in move std.mem.take(mut k.uncaptured) {
+        if x.thread != thread {
+            others.push(move x)
+            continue
+        }
+        let Uncaptured { error, .. } = move x
+        if first is .None { first = .Some(move error) }
+    }
+    k.uncaptured = move others
+    first
 }
 
 /// Says that [[Device.take_uncaptured_errors]] will be called, so that [[Device.take_fatal_error]] finds nothing.
@@ -226,6 +252,6 @@ pub fn Device.take_fatal_error(d: Device) -> Option<ContextError> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ContextError> {
         if l.state.slot[0].errors.are_kept || l.state.slot[0].errors.uncaptured.is_empty() { return .None }
         let all = std.mem.take(mut l.state.slot[0].errors.uncaptured)
-        .Some(all[0].clone())
+        .Some(all[0].error.clone())
     })
 }

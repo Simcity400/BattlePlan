@@ -120,7 +120,7 @@ priv fn of_bnaga(at: Option<bnaga.SourceLocation>) -> Option<bgpu_types.SourceLo
 }
 
 /// Takes a shader that is already in the form the driver wants, which nobody checks: whoever gives it answers for it.
-pub fn Device.create_shader_module_passthrough(d: Device, desc: bgpu_types.CreateShaderModuleDescriptorPassthrough) -> ShaderModuleId needs { bgpu_hal.Gpu, std.Log, std.Unsafe } {
+pub fn Device.create_shader_module_passthrough(d: Device, desc: bgpu_types.CreateShaderModuleDescriptorPassthrough) -> ShaderModuleId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ShaderModuleId {
         let i = add_passthrough(mut l.state.slot[0], l.gear, desc)
         ShaderModuleId { at: l.state.slot[0].shaders.ref_to(i, l.state.slot[0].facts.tag) }

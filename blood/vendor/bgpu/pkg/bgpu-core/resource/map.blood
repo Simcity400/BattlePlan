@@ -184,6 +184,16 @@ pub fn Device.get_mapped_range(d: Device, id: BufferId, offset: u64, size: Optio
     })
 }
 
+/// Where the CPU sees part of what is mapped to write. Several threads may write there at once, each to bytes of its own,
+/// until the buffer is unmapped, dropped or destroyed. It is not cached memory that has to be read back.
+pub fn Device.mapped_address(d: Device, id: BufferId, offset: u64, size: Option<u64>) -> u64 needs { bgpu_hal.Gpu } fails { BufferAccessError } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 {
+        let (m, _, mode) = mapped_at(l.state.slot[0], l.gear, id, offset, size)?
+        if !(mode is .Write) { fail BufferAccessError.NotMapped }
+        m.ptr.addr
+    })
+}
+
 /// Where the CPU sees part of a buffer, its size and what the mapping is for.
 priv fn mapped_at(s: State, g: Gear, id: BufferId, offset: u64, size: Option<u64>) -> (bgpu_hal.BufferMapping, u64, bgpu_types.MapMode) fails { BufferAccessError } {
     let .Some(i) = s.buffer_at(id) else {
