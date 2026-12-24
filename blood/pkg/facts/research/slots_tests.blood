@@ -1,0 +1,116 @@
+namespace facts.research
+
+const SLOT_COLUMNS: [facts.kit.Field; 12] = [INPUT_HANDLE, INPUT_PRESENT, INPUT_TOKEN, INPUT_PROGRESS, INPUT_COST, INPUT_COST_SCALE, INPUT_COST_DEBUG, INPUT_SPEED, INPUT_BANKED, INPUT_REDUCTION, INPUT_SPEED_BONUS, INPUT_INDEX]
+/// A slot of a country: a quarter of 100 days done, at a speed of one a day, or idle with half a day saved.
+priv fn slot(country: u64, index: u64, token: str) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let own: Vec<i64> = [905, if token.is_empty() { 0 } else { 1 }]
+    let rest: Vec<i64> = [2_500_000, 10_000_000, 100_000, 0, 100_000, 50_000, 0, 0, 5]
+    let cells: Vec<facts.kit.Made> = [facts.kit.Made.Number(one) for one in own]
+    cells.push(facts.kit.text(token))
+    for one in rest { cells.push(.Number(one)) }
+    (facts.kit.key(0, (country << 32) | index), cells)
+}
+priv fn covered(holders: [(u64, u64)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(own.0, (own.1 << 32) | 0xffff_ffff), []) for own in holders]
+    facts.kit.made_table([facts.kit.RESEARCH_COVERAGE.rows()], .Complete, rows)
+}
+/// The assignment of Germany's first slot, seen first at an hour.
+priv fn assigned(first: i64) -> facts.kit.TableAt {
+    facts.kit.made_table([ASSIGNED_INDEX, ASSIGNED_TOKEN, ASSIGNED_FIRST, ASSIGNED_AFTER, ASSIGNED_OUTCOME], .Complete, [(facts.kit.key(1 << 16, 7 << 48), [.Number(5), facts.kit.text("tanks"), .Number(first), .Number(first - 1), .Number(0)])])
+}
+priv fn slot_tables(hour: i32, read: i64, inputs: [(record.file.Key, Vec<facts.kit.Made>)], first: i64) -> facts.kit.Tables {
+    let made: Vec<facts.kit.TableAt> = [
+        facts.intelligence.two_countries(), facts.intelligence.links([(7, 1), (9, 3)]), covered([(1, 7)]), facts.intelligence.readings([(facts.kit.RESEARCH_INPUTS, 7, read)])
+        facts.kit.made_table(SLOT_COLUMNS, .Complete, inputs), assigned(first)
+    ]
+    facts.intelligence.tables_with(hour, [research_slot_reads()], move made)
+}
+
+test "a slot shows how far its technology is, and an idle one what it saved" {
+    let tables = slot_tables(110, 100, [slot(7, 0, "tanks"), slot(7, 1, "")], 90)
+    let desk = facts.intelligence.desk_for(tables, 110)
+    provide { facts.intelligence.Game(60) } {
+        let answer = research_slots(tables, desk, facts.intelligence.at(110), .All)
+        // France was never covered: its one row comes first.
+        assert [research_slot_key(desk.holding(), key) for key in answer.keys] == ["FRA#3", "GER#1/s/0", "GER#1/s/1"]
+        assert [slot_state(answer, row) for row in 0u64..3] == [SlotState.Unread, .Researching, .Idle] && slots_unread(answer, 0) == .Some(NO_COVERAGE.clone()) && slots_unread(answer, 1) is .None
+        // 75 of 100 days are left; the speed of the last reading counts because the slot took its technology up within a day of it.
+        assert [facts.intelligence.said(answer, column, 1) for column in SLOT_INDEX..=SLOT_MOST_SAVED] == ["0", "25", "75", "0.5", "100", "30"]
+        assert facts.intelligence.said(answer, SLOT_PROGRESS, 2) == SLOT_IS_IDLE && facts.intelligence.said(answer, SLOT_SAVED, 2) == "0.5" && facts.intelligence.said(answer, SLOT_INDEX, 0) == ""
+        let names = research_slot_names(answer, [0, 1, 2])
+        assert [facts.intelligence.told(name) for name in names.texts[SLOT_STATUS]] == [NO_COVERAGE, "Researching", "Idle"] && [facts.intelligence.told(name) for name in names.texts[SLOT_NAME]] == ["", "The tanks", "Idle"]
+        assert facts.intelligence.told(names.texts[SLOT_FOLDER_NAME][1]) == "The armour_folder" && names.arts[0][1] is .Some(art) && art.handle == "sprite/1/0/GFX_tanks"
+        // Whoever asks for one country gets the same of it.
+        assert research_slots(tables, desk, facts.intelligence.at(110), facts.kit.Which.countries([1])).keys.len() == 2
+        // Two days after the technology was taken up the speed may be another, and the modifiers were not read.
+        assert facts.intelligence.said(research_slots(slot_tables(110, 100, [slot(7, 0, "tanks")], 50), desk, facts.intelligence.at(110), .All), SLOT_DAYS_LEFT, 1) == DAYS_LEFT_NOT_RECORDED
+    }
+}
+
+test "slots that were read in part say why nobody knows them" {
+    let desk = facts.intelligence.desk_for(slot_tables(110, 100, [], 90), 110)
+    provide { facts.intelligence.Game(60) } {
+        for (read, inputs, why) in [(120i64, [slot(7, 0, "tanks")], NO_READ_BY_HOUR), (100, [slot(7, 1, "tanks")], SLOTS_INVALID), (100, [slot(7, 0, "tanks"), slot(9, 1, "guns")], SLOTS_INVALID)] {
+            let answer = research_slots(slot_tables(110, read, inputs, 90), desk, facts.intelligence.at(110), facts.kit.Which.countries([1]))
+            if inputs.len() < 2 { assert answer.keys.len() == 1 && slots_unread(answer, 0) == .Some(why.clone()) }
+            assert answer.held.holds(119) && answer.held.holds(120) == (read != 120)
+        }
+    }
+}
+
+test "progress and days left follow the game's divisions" {
+    assert base_cost(0, 10_000_000, 50_000) == .Some(5_000_000) && base_cost(1, 0, 0) == .Some(100_000) && base_cost(0, 0, 100_000) is .None
+    assert progress_thousandths(1, 3) == .Some(33_333) && progress_thousandths(5, 3) == .Some(100_000) && progress_thousandths(-1, 3) is .None && progress_thousandths(1, 0) is .None
+    let one = game.number.Wide.from_i64(100_000)
+    assert remaining_days(0, 250_000, one) == .Some(3) && remaining_days(250_000, 250_000, one) == .Some(0) && remaining_days(0, 250_000, game.number.Wide.ZERO) is .None
+}
+
+const MODIFIER_COLUMNS: [facts.kit.Field; 7] = [MODIFIER_HANDLE, MODIFIER_KIND, MODIFIER_RAW, MODIFIER_AUXILIARY, MODIFIER_COUNT, MODIFIER_SOURCE, MODIFIER_NAME]
+/// A list of modifiers of Germany: of the whole country (technology 0) or of its first slot.
+priv fn list_of(slot: u64, technology: i64, own: [(u8, i64, i64, i64, i64)]) -> Vec<(record.file.Key, Vec<facts.kit.Made>)> {
+    [(facts.kit.key(7, (slot << 32) | place), [.Number(technology), .Number(own[place].0.to_i64()), .Number(own[place].1), .Number(own[place].2), .Number(own[place].3), .Number(own[place].4), facts.kit.text("")]) for place in 0..own.len()]
+}
+
+test "the speed of a slot is what the game adds up for it" {
+    let rows = list_of(OF_COUNTRY.to_u64(), 0, [(AHEAD_FACTOR, 200_000, 0, 0, 0), (MINIMUM_SPEED, 1_000, 0, 0, 0), (SHARING_MAXIMUM, 50_000, 0, 0, 0), (SHARING_MULTIPLIER, 0, 0, 0, 0), (COUNTRY_SPEED, 10_000, 0, 0, 0), (MODIFIER_METADATA, 0, 0, 0, 4)])
+    for row in list_of(0, 905, [(TECHNOLOGY_KIND, 905, 0, 0, 0), (YEAR, 1_936, 0, 0, 0), (SCIENTIST, 0, 0, 0, 0), (CATEGORY_SPEED, 5_000, 0, 0, 0), (DESIGN_TEAM, 0, 0, 0, 0), (EXPERIENCE, 0, 0, 0, 0), (LICENSE, 0, 0, 0, 0)]) { rows.push(row) }
+    let table = facts.kit.made_table(MODIFIER_COLUMNS, .Complete, rows)
+    let shared = shared_rates(modifiers_of(table, 7, OF_COUNTRY))
+    assert shared is .Some(rates) && rates.speed == 10_000 && rates.ahead == 200_000 && rates.least == 1_000 && rates.most_shared == 50_000
+    // A list with a hole in it says nothing.
+    assert shared_rates(modifiers_of(facts.kit.without(table, 1), 7, OF_COUNTRY)) is .None
+    let tables = facts.kit.Tables { hour: 110, held: [table, facts.intelligence.readings([(facts.kit.RESEARCH_MODIFIERS, 7, 100)])] }
+    let own = SlotsRead { slot: 1, holder: 7, hour: 100, inputs: [] }
+    let input = SlotInput { row: 0, country: 7, index: 0, technology: 905, present: 1, progress: 0, cost: .Some(10_000_000), speed: 0, banked: 0, reduction: 0, bonus: 2_000, database: .Some(5) }
+    let cache = SharedCache { country: .None, rates: .None }
+    let wanted: Option<game.number.Wide> = if game.model.research.rate_at_hour(1_936, 200_000, 1_000, 17_000, 0, 100) is .Some(rate) { .Some(rate.rate_raw) } else { .None }
+    assert wanted is .Some(_) && modified_rate(tables, own, input, mut cache) == wanted && cache.country == .Some(7)
+    // Modifiers of another hour than the slot's do not count.
+    assert modified_rate(tables, SlotsRead { hour: 99, ..own }, input, mut cache) is .None
+}
+
+priv fn modifier(ordinal: u32, kind: u8, raw: i64, auxiliary: i64, count: u32) -> Modifier { Modifier { row: 0, ordinal, technology: 905, kind, raw, auxiliary, count, source: 0, is_named: true } }
+test "what a faction shares counts for each member that is far enough" {
+    let own: Vec<Modifier> = [modifier(0, SHARING, 5_000, 0, 2), modifier(1, SHARING_MEMBER, 10, 5, 0), modifier(2, SHARING_MEMBER, 1, 5, 0), modifier(3, SHARING_DOCTRINE, 0, 0, 0)]
+    let rates = SharedRates { ahead: 0, least: 0, most_shared: 50_000, multiplier: 100_000, speed: 0 }
+    let table = facts.kit.made_table(MODIFIER_COLUMNS, .Complete, [])
+    assert shared_bonus(table, own, rates) == .Some(10_000) && shared_bonus(table, own, SharedRates { most_shared: 7_000, ..rates }) == .Some(7_000)
+    // A doctrine is not shared, and a group that lacks a member says nothing.
+    own[3].raw = 1
+    assert shared_bonus(table, own, rates) == .Some(0)
+    own[0].count = 3
+    assert shared_bonus(table, own, rates) is .None
+}
+
+test "the folders that show have places, as far as that is decided" {
+    provide { facts.intelligence.Game(60) } {
+        let answer = research_folders(facts.intelligence.at(0))
+        assert [folder_key(answer, row) for row in 0u64..2] == ["infantry_folder", "armour_folder"] && facts.intelligence.said(answer, FOLDER_ORDER, 1) == "1" && answer.population.refused is .None
+        let names = research_folder_names(answer, [1])
+        assert facts.intelligence.told(names.texts[0][0]) == "The armour_folder" && names.paints[0][0] == .Some(.Series(1)) && folder_places().get_cloned("armour_folder") == .Some(1)
+        // A technology that the files do not have keeps its key and says so of its folder.
+        let shown = technology_shown(folder_places(), "no_such", .None)
+        assert facts.intelligence.told(.Some(shown.name)) == "The no_such" && facts.intelligence.told(shown.folder_name).starts_with("Technology no_such is absent") && shown.folder is .None
+    }
+    provide { facts.kit.Plain(.Ok(1)) } { assert research_folders(facts.intelligence.at(0)).missing is .Some(_) && technology_shown(Map.new(), "tanks", .None).folder_name is .None }
+}

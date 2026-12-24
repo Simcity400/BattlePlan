@@ -212,7 +212,7 @@ pub const SUCCEEDED: u32 = 1
 pub const NO_RAIDS: str = "The country has no raid counted in this branch of the recording"
 priv const SINCE_BREAK: str = "Raids in hours the recording did not read are not counted, so this is the least the country raided"
 priv const HOUR_NOT_RECORDED: str = "This hour was not recorded"
-priv fn tally_key(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
+fn tally_key(slot: u32, part: u32) -> u64 { (slot.to_u64() << 32) | part.to_u64() }
 
 /// A raid that was counted already: one that goes on is not counted twice.
 @derive(Copy, Eq)
@@ -287,21 +287,21 @@ priv fn count_raids(found: RaidEvents, from: i32, until: i32, mut known: Map<rec
     gains
 }
 /// How many raids of a line were counted by an hour.
-priv fn RaidEntry.count(entry: RaidEntry, line: u64, hour: i32) -> i64 {
+fn RaidEntry.count(entry: RaidEntry, line: u64, hour: i32) -> i64 {
     let at = entry.counts.view_of().partition_point({ own => own.0 < line })
     let before: i64 = if at < entry.counts.len() && entry.counts[at].0 == line { entry.counts[at].1 } else { 0 }
     let gains = entry.gains.view_of()
     before + (gains.partition_point({ gain => gain <= (line, hour) }) - gains.partition_point({ gain => gain.0 < line })).to_i64()
 }
 /// Every line with a raid by an hour, in their order.
-priv fn RaidEntry.lines(entry: RaidEntry, hour: i32) -> Vec<u64> {
+fn RaidEntry.lines(entry: RaidEntry, hour: i32) -> Vec<u64> {
     let lines: Vec<u64> = [own.0 for own in entry.counts]
     for gain in entry.gains_by_hour { if gain.0 <= hour { lines.push(gain.1) } }
     lines.sort()
     lines.dedup()
     lines
 }
-priv fn RaidEntry.broken_at(entry: RaidEntry, hour: i32) -> Option<str> {
+fn RaidEntry.broken_at(entry: RaidEntry, hour: i32) -> Option<str> {
     if entry.broken is .Some(why) { return .Some(why) }
     if entry.breaks is .Some((first, why)) && first <= hour { .Some(why) } else { .None }
 }

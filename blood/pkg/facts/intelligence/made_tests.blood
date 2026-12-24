@@ -1,0 +1,96 @@
+/// What the tests of this family and of research make up: who holds which slot, where the links lead, when a table was read, and a game that
+/// knows one of everything.
+namespace facts.intelligence
+
+fn number(own: i64) -> facts.kit.Made { .Number(own) }
+fn at(hour: i32) -> record.file.RunHour { record.file.RunHour { run: 0, hour } }
+/// Countries by the number of their tag, their slot, their own number and their tag.
+fn holders(held: [(u32, u32, u32, str)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.holder(own.0, own.1, own.2), [facts.kit.text(own.3)]) for own in held]
+    facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Complete, rows)
+}
+/// By a country's number the slot that the links give it.
+fn links(held: [(u32, i64)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, own.0.to_u64()), [number(own.1)]) for own in held]
+    facts.kit.made_table([facts.kit.COUNTRY_READS[0]], .Complete, rows)
+}
+/// When a table was read for a country: table, country, hour.
+fn readings(held: [(facts.kit.Table, u32, i64)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, (own.0.id.to_u64() << 32) | own.1.to_u64()), [number(own.2)]) for own in held]
+    facts.kit.made_table([facts.kit.SLICE_READS.field("sample_hour")], .Complete, rows)
+}
+/// The words of a recording by their numbers.
+fn made_words(held: [(u32, str)]) -> facts.kit.TableAt {
+    let rows: Vec<(record.file.Key, Vec<facts.kit.Made>)> = [(facts.kit.key(0, own.0.to_u64()), [facts.kit.text(own.1)]) for own in held]
+    facts.kit.made_table([WORDS], .Complete, rows)
+}
+/// Two countries: Germany in slot 1 with number 7, France in slot 3 with number 9.
+fn two_countries() -> facts.kit.TableAt { holders([(1, 1, 7, "GER"), (2, 3, 9, "FRA")]) }
+/// The desk that a dataset of this family gets.
+fn desk_for(tables: facts.kit.Tables, hour: i32) -> facts.shared.Desk { facts.shared.Desk.of(tables, COUNTRY_PARTS, at(hour)) }
+/// Tables that hold what several lists of columns name: those that are given, the others whole and empty.
+fn tables_with(hour: i32, reads: [Vec<facts.kit.Field>], move made: Vec<facts.kit.TableAt>) -> facts.kit.Tables {
+    let fields: Vec<facts.kit.Field> = []
+    for list in reads { for field in list { fields.push(field) } }
+    facts.kit.standing(hour, fields, move made)
+}
+/// What a figure says: the number, `~12` for one that is known in part, or why there is none.
+fn said(answer: facts.kit.Answer, column: u64, row: u64) -> str {
+    if answer.is_nothing(column, row) { return "" }
+    match answer.figure(column, row) {
+        .Known(own) => "$own"
+        .Part { value: own, .. } => "~$own"
+        .Absent { reason, .. } => reason.text().clone()
+    }
+}
+/// What a name says, in the same way.
+fn told(name: Option<value.Value<value.Text>>) -> str {
+    match name {
+        .None => ""
+        .Some(.Known(text)) => text.text().clone()
+        .Some(.Part { value: text, .. }) => "~${text.text()}"
+        .Some(.Absent { reason, .. }) => reason.text().clone()
+    }
+}
+/// Leads a sweep to an hour in which the tables stand as given.
+fn step<S: facts.sweep.Sweep>(mut sweep: S, mut past: facts.sweep.Past, hour: i32, first: i32, tables: [facts.kit.TableAt]) {
+    past.becomes(hour, first, tables)
+    sweep.hour(mut past)
+}
+/// From hour `hour` of a run into the next, which begins an hour later.
+fn over(hour: i32, joined: bool) -> facts.kit.Handover { facts.kit.Handover { at: at(hour), from: hour + 1, whole: true, joined, seam: if joined { .Some(facts.kit.Seam { last: hour, first: hour + 1, handed: hour }) } else { .None } } }
+
+/// A game in which every key has a text and every word names something. `days`: what each whole number of its rules is.
+pub layer Game(days: i32): facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { .Text("The $key") }
+    fn text_filled(key: str, _fills: [facts.rules.Fill]) -> facts.kit.Looked { .Text("The $key") }
+    fn declares_text(_key: str) -> bool { true }
+    fn country(tag: str, _slot: Option<u32>, _hour: i32) -> facts.rules.Identity { facts.rules.Identity { name: value.text_or(.Some("The $tag"), value.Reason.of("")), paint: .None, art: .None } }
+    fn define(_group: str, _name: str) -> Result<i32, str> { .Ok(days) }
+    /// 30 days of research saved, and for a cipher 100 with 20 more for each level.
+    fn define_fixed5(_group: str, name: str) -> Result<i64, str> { .Ok(if name == "CRYPTO_BASE_CRYPTO_LEVEL" { 10_000_000 } else if name == "CRYPTO_CRYPTO_LEVEL_PER_CRYPTO_UPGRADE" { 2_000_000 } else { 3_000_000 }) }
+    fn agency_upgrades() -> Result<Vec<facts.rules.AgencyBranch>, str> {
+        .Ok([facts.rules.AgencyBranch { key: "branch_y", upgrades: [facts.rules.AgencyUpgrade { key: "upgrade_x", name_key: "X", sprite: "GFX_x", levels: 3 }, facts.rules.AgencyUpgrade { key: "upgrade_z", name_key: "Z", sprite: "GFX_z", levels: 1 }] }])
+    }
+    fn operation(token: str) -> Result<Option<facts.rules.Operation>, str> { .Ok(.Some(facts.rules.Operation { name_key: token.clone(), icon: .Some("GFX_$token") })) }
+    fn leader_skill_cost(_skill: i32, _category: i32) -> Result<Option<i32>, str> { .Ok(.Some(200)) }
+    fn research_folders() -> Result<Vec<facts.rules.ResearchFolder>, str> {
+        .Ok([facts.rules.ResearchFolder { key: "infantry_folder", available: .Some(true) }, facts.rules.ResearchFolder { key: "hidden_folder", available: .Some(false) }, facts.rules.ResearchFolder { key: "armour_folder", available: .Some(true) }])
+    }
+    fn technology_details(token: str, _index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str> {
+        if token.starts_with("no_") { return .Ok(.None) }
+        .Ok(.Some(facts.rules.TechnologyDetails { name_key: .Ok(token.clone()), folder: .Ok(.Some("armour_folder")), icon: .Ok(.Some("GFX_$token")) }))
+    }
+    fn doctrine_folders() -> Result<Vec<str>, str> { .Ok(["land_doctrine", "naval_doctrine"]) }
+    fn doctrine_folder(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { .Ok(.Some(facts.rules.DoctrineChoice { name_key: .Ok(.Some(token.clone())), icon: .Ok(.Some("GFX_$token")) })) }
+    fn doctrine_grand(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str> { .Ok(.Some(facts.rules.DoctrineChoice { name_key: .Ok(.Some(token.clone())), icon: .Ok(.None) })) }
+    fn doctrine_track_name_key(_grand: str, track: u64) -> Result<Option<str>, str> { .Ok(.Some("track_$track")) }
+    fn doctrine_sub(token: str) -> Result<Option<facts.rules.DoctrineSub>, str> {
+        let rewards: Vec<facts.rules.DoctrineReward> = [facts.rules.DoctrineReward { token: "r1", name_key: "first_reward", threshold: .Ok(1_000_000) }, facts.rules.DoctrineReward { token: "r2", name_key: "second_reward", threshold: .Ok(2_000_000) }]
+        .Ok(.Some(facts.rules.DoctrineSub { choice: facts.rules.DoctrineChoice { name_key: .Ok(.Some(token.clone())), icon: .Ok(.None) }, rewards: .Ok(rewards) }))
+    }
+    fn special_project(token: str, _tag: Option<str>) -> Result<Option<facts.rules.SpecialProject>, str> {
+        if token.starts_with("no_") { return .Ok(.None) }
+        .Ok(.Some(facts.rules.SpecialProject { name_key: token.clone(), specialization: .Some("nuclear"), specialization_key: .Ok(.Some("nuclear")), icon: .Ok(.Some("GFX_$token")) }))
+    }
+}

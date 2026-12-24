@@ -1,0 +1,55 @@
+namespace facts.intelligence
+
+const MEMBER_COLUMNS: [facts.kit.Field; 13] = [
+    MEMBER_OWNER, MEMBER_ASSIGNMENT, MEMBER_SKILL, MEMBER_ACTION, MEMBER_TARGET, MEMBER_NAME, COOLDOWN_KIND, CAPTURER, CAPTURED_HOUR, MEMBER_OPERATION, MEMBER_EXPERIENCE, COOLDOWN_START, COOLDOWN_END
+]
+/// An operative of Germany by its number, what it is assigned to, its target and who holds it.
+priv fn member(id: u64, assignment: u32, target: facts.kit.Made, capturer: facts.kit.Made, name: str) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let cells: Vec<facts.kit.Made> = [number(7), number(assignment.to_i64()), number(2), number(1), target, facts.kit.text(name), .Missing, capturer, number(1_000), .Missing, number(5_000_000), .Missing, .Missing]
+    (facts.kit.key(0, (id << 40) | (7 << 8)), cells)
+}
+priv fn roster(hour: i32) -> facts.kit.Tables {
+    let members = facts.kit.made_table(MEMBER_COLUMNS, .Complete, [
+        member(77, game.model.operatives.MISSION, number(9), .Missing, "John"), member(78, game.model.operatives.CAPTURED, .Missing, number(9), "")
+        member(79, game.model.operatives.KILLED, .Missing, .Missing, "Gone"), member(80, game.model.operatives.MISSION, .Missing, .Missing, "Jane")
+    ])
+    tables_with(hour, [operative_reads(), operative_name_reads(), operative_pair_reads()], [two_countries(), members])
+}
+
+test "a roster shows who works where, and who sits in whose cell" {
+    let tables = roster(1_048)
+    let desk = desk_for(tables, 1_048)
+    provide { Game(60) } {
+        let answer = operatives(tables, desk, at(1_048))
+        assert [operative_key(desk.holding(), key) for key in answer.keys] == ["GER#1/77", "GER#1/78", "GER#1/80"]
+        assert said(answer, OPERATIVE_SKILL, 0) == "2" && said(answer, OPERATIVE_PROGRESS, 0) == "${value.number.Scale.Decimal(3).fixed(game.model.operatives.skill_progress(5_000_000, 200)) ?? value.number.Fixed.ZERO}"
+        let names = operative_names(tables, desk, answer, [0, 1])
+        assert [told(names.texts[text][0]) for text in [OPERATIVE_NAME, OPERATIVE_EXPERIENCE, OPERATIVE_TRAITS, OPERATIVE_TARGET, OPERATIVE_STATE, OPERATIVE_CAPTOR]] == ["The John", "The LEADER_SKILL_WITH_PROGRESS", NO_LINKED_CHARACTER, "The FRA", "On mission", ""]
+        assert told(names.texts[OPERATIVE_MISSION][0]).starts_with("The ")
+        let left = game.model.operatives.capture_progress(1_000, 1_048, 60).0
+        assert answer.ids[OPERATIVE_IDS + ID_DAYS] == .Number(left.to_i64().to_u64())
+        assert [told(names.texts[text][1]) for text in [OPERATIVE_NAME, OPERATIVE_STATE, OPERATIVE_CAPTOR, OPERATIVE_DAYS_LEFT, OPERATIVE_MISSION]] == [UNNAMED_OPERATIVE, "Captured", "The FRA", "The DURATION_DAYS", "The OPERATIVE_CAPTURED_BY (The DURATION_DAYS)"]
+        // A captivity is a day shorter each day, so the answer ends with this one.
+        assert answer.held.holds(1_048) && !answer.held.holds(1_048 + 24) && !answer.held.holds(1_048 - 24)
+    }
+}
+
+test "operatives are counted by the country they work in, and by none where nobody knows it" {
+    let tables = roster(1_048)
+    let desk = desk_for(tables, 1_048)
+    provide { Game(60) } {
+        let answer = operative_pairs(tables, desk, at(1_048))
+        assert [operative_pair_key(desk.holding(), key) for key in answer.keys] == ["GER#1>FRA#3", "GER#1>?"]
+        assert said(answer, PAIR_OPERATIVES, 0) == "1" && said(answer, PAIR_OPERATIVES, 1) == "1"
+        let names = operative_pair_names(desk, answer, [0, 1])
+        assert [told(names.texts[text][0]) for text in [PAIR_NAME, PAIR_SHORT, PAIR_LISTED]] == ["The GER \u{2192} The FRA", "GER \u{2192} FRA", "The John"]
+        assert told(names.texts[PAIR_NAME][1]) == "~The GER \u{2192} Target not known" && told(names.texts[PAIR_SHORT][1]) == "GER \u{2192} ?" && names.held == record.hour.Held.EVER
+    }
+}
+
+test "a stored name ends at its first zero and holds no control letters" {
+    assert readable_name(.Some(['A', 0, 'B'])) == .Ok(.Some("A")) && readable_name(.Some([' '])) == .Ok(.None) && readable_name(.None) == .Err(OPERATIVE_NAME_MISSING.clone())
+    assert readable_name(.Some(['A', 7])) == .Err(OPERATIVE_NAME_CONTROL.clone()) && readable_name(.Some([0xc2, 0x85])) == .Err(OPERATIVE_NAME_CONTROL.clone()) && readable_name(.Some([0xff])) == .Err(OPERATIVE_NAME_NOT_TEXT.clone())
+    assert numbers_in([1, 0, 0, 0, 0, 1, 0, 0]) == .Some([1u32, 256]) && numbers_in([1, 2, 3]) is .None
+    assert told(.Some(state_text(99))) == "Operative assignment 99 is not one this app knows"
+}

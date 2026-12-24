@@ -1,0 +1,107 @@
+namespace facts.research
+
+/// Germany stands in slot 1 with number 7. A row of its first research slot; `lane` 0 is the one in work.
+priv fn work(lane: u64, index: i64, token: str, first: i64, after: Option<i64>, ended: Option<i64>, outcome: u8, last: i64) -> (record.file.Key, Vec<facts.kit.Made>) {
+    let maybe: Vec<facts.kit.Made> = [if own is .Some(hour) { facts.kit.Made.Number(hour) } else { facts.kit.Made.Missing } for own in [after, ended]]
+    (facts.kit.key(1 << 16, (7 << 48) | lane), [facts.intelligence.number(900 + index), facts.intelligence.number(index), facts.kit.text(token), facts.intelligence.number(first), maybe[0].clone(), maybe[1].clone(), facts.intelligence.number(outcome.to_i64()), facts.intelligence.number(last)])
+}
+priv fn assignments(stand: facts.kit.Stand, rows: [(record.file.Key, Vec<facts.kit.Made>)]) -> facts.kit.TableAt { facts.kit.made_table([ASSIGNED_HANDLE, ASSIGNED_INDEX, ASSIGNED_TOKEN, ASSIGNED_FIRST, ASSIGNED_AFTER, ASSIGNED_ENDED, ASSIGNED_OUTCOME, ASSIGNED_LAST], stand, rows) }
+/// Since when the country and its first slot are watched.
+priv fn coverage(country: i64, slot: i64) -> facts.kit.TableAt {
+    facts.kit.made_table([COVERED_SINCE], .Complete, [(facts.kit.key(1, 7 << 32), [facts.intelligence.number(slot)]), (facts.kit.key(1, (7 << 32) | 0xffff_ffff), [facts.intelligence.number(country)])])
+}
+/// The first slot as it was read: how much of 100 days is done, or, idle, how many days are saved.
+priv fn inputs(present: bool, progress: i64) -> facts.kit.TableAt {
+    let cells: Vec<facts.kit.Made> = [facts.intelligence.number(if present { 1 } else { 0 }), facts.intelligence.number(progress), facts.intelligence.number(10_000_000), facts.intelligence.number(100_000), facts.intelligence.number(0), facts.intelligence.number(progress)]
+    facts.kit.made_table([INPUT_PRESENT, INPUT_PROGRESS, INPUT_COST, INPUT_COST_SCALE, INPUT_COST_DEBUG, INPUT_BANKED], .Complete, [(facts.kit.key(0, 7 << 32), cells)])
+}
+priv fn research_tables(assigned: facts.kit.TableAt, covered: facts.kit.TableAt, read: i64, slot: facts.kit.TableAt) -> Vec<facts.kit.TableAt> {
+    [assigned.clone(), covered.clone(), facts.intelligence.links([(7, 1)]), facts.intelligence.readings([(facts.kit.RESEARCH_INPUTS, 7, read)]), slot.clone()]
+}
+priv fn research_run(hours: [(i32, Vec<facts.kit.TableAt>)], through: i32) -> ResearchFound {
+    let sweep = ResearchSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, hours[0].1)
+    for own in hours { facts.intelligence.step(mut sweep, mut past, own.0, hours[0].0, own.1) }
+    sweep.end(through)
+    sweep.found()
+}
+priv fn spans_of(found: ResearchFound, wanted: (Spot) -> bool) -> Vec<facts.kit.FoundSpan> { [span for span in found.spans.spans if wanted(spot(span.key))] }
+
+test "a technology in work is followed to its end, which stays for as long as the game remembers it" {
+    let ended = work(1, 5, "tanks", 90, .None, .Some(148), WAS_COMPLETED, 147)
+    let before = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100), ended])
+    let after = assignments(.Complete, [work(0, 6, "guns", 148, .Some(147), .None, STILL_ACTIVE, 148), ended])
+    let slot = inputs(true, 0)
+    let found = research_run([(100, research_tables(facts.kit.without(before, 1), coverage(50, 60), 100, slot)), (148, research_tables(after, coverage(50, 60), 100, slot))], 200)
+    assert facts.sweep.Lasting.is_sound(found, 100, 200) && !facts.sweep.Lasting.is_sound(found, 100, 140)
+    let runs = spans_of(found, { own => own is .Run { .. } })
+    assert [(span.first, span.last, span.began, technology_of(span.id), first_observed(span.id)) for span in runs] == [(100, 147, false, 5u64, 90), (148, facts.kit.STILL, true, 6, 148)]
+    assert spot(runs[0].key) == .Run { holder: 1, slot: 0 } && runs[0].lane == runs[0].key && spot_holder(runs[0].key) == 1
+    let ends = spans_of(found, { own => own is .Ended { .. } })
+    // Its start was not seen, its end on the day itself.
+    assert ends.len() == 1 && ends[0].first == 148 && spot(ends[0].key) == .Ended { holder: 1, slot: 0 } && Ending.of(ends[0].lane) == .Some(Ending { outcome: .Completed, start_exact: false, end_exact: true }) && technology_of(ends[0].id) == 5
+}
+
+test "a slot that opens while its country is watched is known to begin then" {
+    let assigned = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)])
+    let slot = inputs(true, 0)
+    let found = research_run([(100, research_tables(assigned, coverage(50, 60), 100, slot)), (120, research_tables(assigned, coverage(50, 120), 100, slot)), (130, research_tables(assigned, coverage(130, 130), 100, slot))], 200)
+    let covered = spans_of(found, { own => own is .Covered { .. } })
+    let slots: Vec<(i32, i64, bool)> = [(span.first, span.id, span.began) for span in covered if spot(span.key) == .Covered { holder: 1, member: 0 }]
+    assert slots == [(100, 60i64, false), (120, 120, true), (130, 130, false)]
+    assert covered.any({ span => spot(span.key) == .Covered { holder: 1, member: HOLDER_MEMBER } && span.id == 50 && span.last == 129 })
+}
+
+test "a reading begins a span when it changes, and one that is told early waits for its hour" {
+    let assigned = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)])
+    let covered = coverage(50, 60)
+    let hours: Vec<(i32, Vec<facts.kit.TableAt>)> = [(100, research_tables(assigned, covered, 100, inputs(true, 2_500_000))), (124, research_tables(assigned, covered, 124, inputs(true, 2_600_000))), (148, research_tables(assigned, covered, 150, inputs(false, 700_000)))]
+    let sweep = ResearchSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, hours[0].1)
+    for own in hours { facts.intelligence.step(mut sweep, mut past, own.0, 100, own.1) }
+    assert sweep.wake() == 150
+    facts.intelligence.step(mut sweep, mut past, 150, 100, hours[2].1)
+    assert sweep.wake() == std.i32.MAX
+    sweep.end(200)
+    let read = spans_of(sweep.found(), { own => own is .Read { .. } })
+    let told: Vec<(i32, i32, bool)> = [(span.first, span.last, span.began) for span in read]
+    assert told == [(100, 123, false), (124, 147, true), (150, facts.kit.STILL, true)]
+    assert [SlotReading.of(span.lane) for span in read] == [Option<SlotReading>.Some(.Progress(25_000)), .Some(.Progress(26_000)), .Some(.Saved(700_000))]
+}
+
+test "hours that nobody can tell end every span, and nothing is seen to begin behind them" {
+    let assigned = assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)])
+    let blind = assignments(.NotRecorded, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)])
+    let slot = inputs(true, 0)
+    let found = research_run([(100, research_tables(assigned, coverage(50, 60), 100, slot)), (110, research_tables(blind, coverage(50, 60), 100, slot)), (120, research_tables(assigned, coverage(50, 60), 100, slot))], 200)
+    assert found.spans.dark == [facts.kit.DarkHours { first: 110, last: 119, why: 0 }] && std.text.from_utf8_lossy(found.spans.reasons[0]) == "This was not recorded at this hour"
+    assert found.spans.spans.len() == 8 && found.spans.spans.all({ span => !span.began && (span.last == 109 || span.first == 120) })
+}
+
+test "keys, ends and readings keep what they are made of" {
+    assert spot(READ | (3 << 32) | 2) == .Read { holder: 3, slot: 2 } && spot(COVERED | (3 << 32) | 2) == .Covered { holder: 3, member: 2 } && spot(ENDED | (3 << 32) | (4 << 16) | 2) == .Ended { holder: 3, slot: 2 }
+    for ending in [Ending { outcome: .Completed, start_exact: true, end_exact: false }, Ending { outcome: .Unknown, start_exact: false, end_exact: true }] { assert Ending.of(ending.lane()) == .Some(ending) }
+    assert Ending.of(4) is .None && SlotReading.of(5) is .None
+    for reading in [SlotReading.Progress(25_000), SlotReading.Saved(0), SlotReading.NotRecorded] { assert SlotReading.of(reading.lane()) == .Some(reading) }
+    assert SlotReading.of(SlotReading.Saved(-1).lane()) == .Some(.NotRecorded) && first_observed(run_id(-5, 7)) == -5 && technology_of(run_id(-5, 7)) == 7
+}
+
+test "a line remembers the technologies of the runs before, and the last word counts" {
+    let first = research_run([(100, research_tables(assignments(.Complete, [work(0, 5, "tanks", 90, .None, .None, STILL_ACTIVE, 100)]), coverage(50, 60), 100, inputs(true, 0)))], 150)
+    let second = research_run([(151, research_tables(assignments(.Complete, [work(0, 0, "no_guns", 151, .None, .None, STILL_ACTIVE, 151)]), coverage(50, 60), 151, inputs(true, 0)))], 200)
+    let begun = TechnologyEntry.first()
+    let entry = begun.handed_on(first, facts.intelligence.over(150, false))
+    let tables = facts.intelligence.tables_with(160, [technology_reads()], [])
+    provide { facts.intelligence.Game(60) } {
+        assert technologies(tables, facts.intelligence.at(160), second, begun).keys.len() == 1
+        let answer = technologies(tables, facts.intelligence.at(160), second, entry)
+        // The second has no number in the game's data base, so its handle stands for it.
+        assert [numbered_key(key) for key in answer.keys] == ["#5", "#900"] && answer.missing is .None && !answer.held.holds(150)
+        let names = technology_names(answer, [0, 1])
+        assert [facts.intelligence.told(names.texts[text][0]) for text in [TECHNOLOGY_NAME, TECHNOLOGY_TOKEN, TECHNOLOGY_FOLDER_KEY, TECHNOLOGY_FOLDER]] == ["The tanks", "tanks", "armour_folder", "The armour_folder"]
+        // The colour is that of the folder's place, or of the number without a folder.
+        assert names.paints[0] == [Option<facts.kit.PartPaint>.Some(.Series(1)), .Some(.Series(0))] && facts.intelligence.told(names.texts[TECHNOLOGY_NAME][1]) == "The no_guns"
+        let dark = facts.kit.Tables { hour: 160, held: [assignments(.InPart, [])] }
+        assert technologies(dark, facts.intelligence.at(160), second, entry).missing is .Some(why) && why.in_part && technologies(dark, facts.intelligence.at(160), second, entry).keys.len() == 2
+    }
+}

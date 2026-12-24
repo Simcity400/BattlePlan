@@ -1,0 +1,98 @@
+namespace facts.intelligence
+
+/// How an operation of Germany against France stands: prepared so far of 100, the hour of its start and how many days it takes. `there`: it
+/// has a row. `ended`: a completion is recorded.
+@derive(Copy)
+priv struct Scene { prepared: i64, start: i64, days: i64, there: bool, ended: bool }
+priv const PREPARING: Scene = Scene { prepared: 50, start: 0, days: 0, there: true, ended: false }
+priv const RUNNING: Scene = Scene { prepared: 100, start: 124, days: 10, there: true, ended: false }
+priv const GONE: Scene = Scene { prepared: 0, start: 0, days: 0, there: false, ended: false }
+priv fn scene_tables(scene: Scene, stand: facts.kit.Stand) -> Vec<facts.kit.TableAt> {
+    let operation = facts.kit.made_table([OPERATION_OWNER_ID, OPERATION_TARGET_ID, OPERATION_KIND, PREPARED_NOW, PREPARED_NEEDED, OPERATION_TERMINAL, OPERATION_BEGAN, OPERATION_LASTS, OPERATION_PHASE_COUNT], stand, [
+        (facts.kit.key(0, 500), [number(7), number(9), number(31), number(scene.prepared), number(100), number(0), number(scene.start), number(scene.days), number(2)])
+    ])
+    let completion = facts.kit.made_table([COMPLETION_ID, COMPLETION_TARGET, COMPLETION_KIND, COMPLETION_HOUR, COMPLETION_BONUS, COMPLETION_DETECTED, COMPLETION_TEXT, COMPLETION_ERROR], .Complete, [
+        (facts.kit.key(7, 1), [number(500), number(9), number(31), number(148), number(0), number(1), facts.kit.text("Blueprints  stolen"), number(0)])
+    ])
+    [
+        two_countries(), links([]), made_words([(31, "op_steal")])
+        if scene.there { operation } else { facts.kit.without(operation, 0) }
+        if scene.ended { completion } else { facts.kit.without(completion, 0) }
+    ]
+}
+priv fn scene_run(scenes: [(i32, Scene, facts.kit.Stand)], through: i32) -> OperationEvents {
+    let sweep = OperationSweep.new()
+    let past = facts.sweep.Past.starting_for(sweep, scene_tables(scenes[0].1, scenes[0].2))
+    for own in scenes { step(mut sweep, mut past, own.0, scenes[0].0, scene_tables(own.1, own.2)) }
+    sweep.end(through)
+    sweep.found()
+}
+priv fn span(first: i32, last: i32) -> facts.all.RunSpan { facts.all.RunSpan { first, last, ends: true } }
+/// The first row of a log with all that these logs changed in it.
+priv fn operation_row(log: OperationLog, later: [OperationLog], hour: i32) -> facts.kit.Answer {
+    let now = OperationNow.of(log, 0)
+    for own in later { for place in 0..own.changes.len() { if own.log.amended[place].hour <= hour { now.change(own, place.to_u32()) } } }
+    let answer = facts.kit.Answer.new(at(hour), [0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let _ = now.put(log, 0, mut answer)
+    answer
+}
+priv fn operation_words(answer: facts.kit.Answer) -> Vec<str> needs { facts.kit.Content } {
+    let names = operation_names(answer, [0])
+    [told(names.texts[text][0]) for text in [OPERATION_NAME, OPERATION_STATUS, OPERATION_OUTCOME]]
+}
+
+test "an operation is followed from its preparation to its end" {
+    let found = scene_run([(100, PREPARING, .Complete), (124, RUNNING, .Complete), (148, Scene { ended: true, ..GONE }, .Complete)], 300)
+    assert facts.sweep.Lasting.is_sound(found, 100, 300) && [one.gone for one in found.operations] == [false, false, true] && found.completions.len() == 1
+    let log = operation_log(found, 0, span(100, 300), OpenOperations.nothing())
+    assert log.log.born.len() == 1
+    // It is found under both countries, alone and together.
+    assert [(one.column, one.value) for one in log.log.chosen] == [(OPERATION_OWNER_COLUMN.to_u32(), 1u64), (OPERATION_TARGET_COLUMN.to_u32(), 3), (OPERATION_COUNTRY_COLUMN.to_u32(), 1), (OPERATION_COUNTRY_COLUMN.to_u32(), 3)]
+    provide { Game(60) } {
+        let early = operation_row(log, [log], 110)
+        assert operation_state(early, 0) == .Preparing && [said(early, column, 0) for column in [OPERATION_DATE, OPERATION_OWNER, OPERATION_TARGET, OPERATION_PREPARED, OPERATION_START]] == ["100", "1", "3", "50", ""] && operation_words(early) == ["The op_steal", "Preparing", NOT_COMPLETED]
+        let running = operation_row(log, [log], 130)
+        assert operation_state(running, 0) == .Running && [said(running, column, 0) for column in [OPERATION_DATE, OPERATION_PREPARED, OPERATION_DAYS, OPERATION_PHASES, OPERATION_PHASE]] == ["124", NOT_PREPARING, "10", "2", "1"]
+        let over_now = operation_row(log, [log], 300)
+        assert said(over_now, OPERATION_DATE, 0) == "148" && said(over_now, OPERATION_DAYS, 0) == "10" && said(over_now, OPERATION_PHASE, 0) == "" && operation_words(over_now) == ["The op_steal", "Completed", "Blueprints stolen \u{b7} Detected"]
+    }
+}
+
+test "an operation goes on in the run that a save leads to, and one that is gone there ended unseen" {
+    let first = scene_run([(100, PREPARING, .Complete)], 150)
+    let log = operation_log(first, 0, span(100, 150), OpenOperations.nothing())
+    let seam = facts.kit.Seam { last: 150, first: 151, handed: 150 }
+    let going = operations_at(first, log, 0, span(100, 150))
+    going.joins(seam)
+    let onwards = operation_log(scene_run([(151, RUNNING, .Complete)], 160), 1, span(151, 160), move going)
+    assert onwards.log.born.is_empty() && onwards.log.amended.len() == 1 && onwards.log.amended[0].run == 0
+    provide { Game(60) } {
+        assert operation_state(operation_row(log, [log, onwards], 155), 0) == .Running
+        let lost = operations_at(first, log, 0, span(100, 150))
+        lost.joins(seam)
+        let ended = operation_log(scene_run([(151, GONE, .Complete)], 160), 1, span(151, 160), move lost)
+        let row = operation_row(log, [log, ended], 155)
+        assert operation_state(row, 0) == .Untold && operation_words(row)[1].contains(ENDED_UNSEEN)
+    }
+    // Behind hours that nobody recorded it begins anew.
+    let broken = operations_at(first, log, 0, span(100, 150))
+    broken.breaks_off()
+    assert operation_log(scene_run([(170, PREPARING, .Complete)], 180), 1, span(170, 180), move broken).log.born.len() == 1
+}
+
+test "what becomes of an operation in hours that nobody can tell is not known" {
+    let found = scene_run([(100, PREPARING, .Complete), (110, PREPARING, .NotRecorded), (120, GONE, .Complete)], 200)
+    let log = operation_log(found, 0, span(100, 200), OpenOperations.nothing())
+    provide { Game(60) } {
+        assert operation_words(operation_row(log, [log], 115))[1] == "Operations are not recorded at this hour"
+        assert operation_words(operation_row(log, [log], 200))[1] == BLIND_DISAPPEARED
+    }
+}
+
+test "preparation, phases and outcomes are read as the game does" {
+    assert preparation_percent(50, 100) == .Some(50) && preparation_percent(999, 1_000) == .Some(99) && preparation_percent(5, 0) == .Some(0) && preparation_percent(200, 100) == .Some(100) && preparation_percent(-5, 100) == .Some(0) && preparation_percent(std.i64.MAX, 7) == .Some(100)
+    let start = game.time.HOUR_EPOCH + 240
+    assert current_phase(start, start, 10, 2) == .Some(0) && current_phase(start + 120, start, 10, 2) == .Some(1) && current_phase(start + 240, start, 10, 2) is .None && current_phase(start, start, 0, 2) is .None
+    assert told_outcome(.Some(1), .None, .Ok("Done")) == "1;-;=Done" && told_outcome(.None, .Some(7), .Err("why")) == "-;7;!why"
+    assert told(.Some(outcome_text("1;1;=A \n b"))) == "A b \u{b7} Bonus \u{b7} Detected" && told(.Some(outcome_text("0;7;=A"))) == "~A" && told(.Some(outcome_text("-;-;!why"))) == "why"
+}
