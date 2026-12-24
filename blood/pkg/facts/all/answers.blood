@@ -141,9 +141,9 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
         .EventChoices | .Decisions | .Feed => return not_ready(ask)
         .OccupationReserve => drawn_rows(tables, found, entries[place], ask)
     }
+    answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
+    if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     let shown = as_untold(ask.dataset.untold(), move answer)
-    shown.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { shown.held.and(tables.held(fields)) }
-    if entries[place].lost && ask.dataset.carry() is .Carried { .. } { shown.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
     if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
     shown
 }
@@ -157,6 +157,7 @@ fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit
     bare.missing = answer.missing.clone()
     bare.population = answer.population.clone()
     bare.held = answer.held
+    bare.note = answer.note.clone()
     bare
 }
 /// The Rust app's words for a count that a line could not take along.

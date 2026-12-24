@@ -16,30 +16,15 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
     }
 }
 
-/// The next dataset, each once with one choice. The compiler asks for every new one.
-priv fn after(dataset: Dataset) -> Option<Dataset> {
-    match dataset {
-        .ProductionLines => .Some(LOSSES)
-        .EquipmentLossesMonths { .. } => .Some(.PowerSpending { currency: facts.politics.Currency.Political })
-        .PowerSpending { .. } => .Some(.PoliticalPower)
-        .PoliticalPower => .Some(.Score)
-        .Score => .Some(.Fuel)
-        .Fuel => .Some(.OccupationReserve)
-        .OccupationReserve => .None
-        // Logs are asked for their pages.
-        .EventChoices | .Decisions | .Feed => .None
-    }
-}
-
 test "every dataset shows an hour that cannot be told as the app does" {
-    let next: Option<Dataset> = .Some(.ProductionLines)
-    let count: u64 = 0
     let found = Found.nothing(3)
     found.equipment_losses = .Some(facts.land.LossSweep.found(facts.land.LossSweep.new()))
     let sweep = facts.politics.SpendingSweep.new()
     found.spending = .Some(sweep.found())
     provide { facts.kit.Plain(.Ok(12)) } {
-        while next is .Some(dataset) {
+        for dataset in every_dataset() {
+            // A log is asked for its pages.
+            if dataset.descriptor().shape == .Log { continue }
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
             let answer = answer(nothing, dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)), .None)
             let says = answer.missing is .Some(_)
@@ -48,11 +33,13 @@ test "every dataset shows an hour that cannot be told as the app does" {
                 .RowsAndReason => assert says
                 .Rows | .Cells => assert !says
             }
-            count += 1
-            next = after(dataset)
         }
     }
-    assert count == 7
+    // One name for each case, whatever its choices are.
+    let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
+    names.sort()
+    names.dedup()
+    assert names.len() == 10 && every_dataset().len() == 18
 }
 
 test "rows beside a reason are left out only where the app has none" {
@@ -67,7 +54,7 @@ test "rows beside a reason are left out only where the app has none" {
         let shown = as_untold(way, answer.clone())
         let bare = way == .Some(Untold.Reason)
         assert shown.missing == answer.missing && shown.held == answer.held && shown.at == answer.at
-        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == answer.figures[1].scale && shown.figures[1].units.is_empty() == bare
+        assert shown.keys.len() == (if bare { 0u64 } else { 1 }) && shown.figures.len() == 2 && shown.figures[1].scale == .Decimal(5) && shown.figures[1].units.is_empty() == bare
     }
 }
 
