@@ -35,20 +35,19 @@ impl Disrupted {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub places: i32,
-    pub elsewhere: Vec<i32>,
+    pub province: u32,
+    pub elsewhere: Vec<(u32, i32)>,
 }
 
 pub type Entries = BTreeMap<(u64, i32), Entry>;
 
 impl Entry {
-    fn free(&self, ready: i32) -> i32 {
-        let mut left = BTreeSet::from([ready]);
-        for &taken in &self.elsewhere {
-            left.extend(left.clone().into_iter().map(|free| free - taken));
-        }
-        left.retain(|&free| free >= self.places);
-        let likely = ready - self.elsewhere.iter().sum::<i32>() / 2;
-        if left.contains(&self.places) { self.places } else { left.into_iter().min_by_key(|free| (free - likely).abs()).unwrap_or(self.places) }
+    fn free(&self, ready: i32, reach: &[u32], raid: i32) -> i32 {
+        let turn = |province: u32| reach.iter().position(|&held| held == province);
+        let first = |province: u32| turn(province).zip(turn(self.province)).is_some_and(|(there, here)| there < here);
+        let taken: i32 = self.elsewhere.iter().filter(|(province, _)| first(*province)).map(|(_, places)| places).sum();
+        let left = (ready - taken).max(self.places);
+        if (left - self.places) % raid.max(1) == 0 { self.places } else { left }
     }
 }
 
@@ -65,6 +64,7 @@ pub struct Interceptions {
     wings: BTreeMap<u64, BTreeMap<i32, Disrupted>>,
     leaves: BTreeMap<u64, i32>,
     idle: BTreeMap<u64, Vec<[i32; 2]>>,
+    reach: BTreeMap<(u64, i32), Vec<u32>>,
 }
 
 pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u64>, aboard: &BTreeSet<u64>) -> Result<Interceptions, Refusal> {
@@ -84,11 +84,13 @@ pub fn read(source: &Source<'_>, hours: RangeInclusive<i32>, raids: &BTreeSet<u6
             *told = ordered(recorded(&row.current_type)).or(*told);
         }
         let orders = |wings: &BTreeSet<u64>| -> Vec<(u64, bool)> { wings.iter().filter_map(|wing| Some((*wing, strikes.get(wing)?.unwrap_or(true)))).collect() };
-        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), orders(raids), orders(aboard)))
+        let reach = rows.iter().filter(|row| raids.contains(&row.wing)).map(|row| ((row.wing, hour), row.reached_provinces.clone()));
+        Ok::<_, Refusal>((hour, stopped.collect::<Vec<_>>(), orders(raids), orders(aboard), reach.collect::<Vec<_>>()))
     });
     let mut found = Interceptions { last, ..Interceptions::default() };
     for stopped in read {
-        let (hour, stopped, raids, aboard) = stopped?;
+        let (hour, stopped, raids, aboard, reach) = stopped?;
+        found.reach.extend(reach);
         for (wing, _) in aboard.into_iter().filter(|(_, strikes)| !strikes) {
             let spans = found.idle.entry(wing).or_default();
             match spans.last_mut().filter(|[_, to]| *to == hour) {
@@ -123,13 +125,14 @@ impl Interceptions {
         let resisting = Resisting::read(|key| defines.fixed5("NAir", key)).ok()?;
         let from = joins.max(start);
         let period = i64::from(defines.int32("NAir", "HOURS_DELAY_AFTER_EACH_COMBAT").ok()?) * 2;
+        let raid = defines.int32("NAir", "NAVAL_COMBAT_EXTERNAL_PLANES_MIN_CAP").ok()?;
         let strikes = |hour: &i32| region.is_none_or(|region| (i64::from(region) - i64::from(*hour)).rem_euclid(period.max(1)) == 0);
         let (mut shares, mut intercepted) = ([0; 2], Vec::new());
         for hour in (from..leaves.unwrap_or(self.last + 1).max(from + 1)).filter(strikes) {
             let met = stopped.get(&hour);
             let ready = met.map_or(planes, |met| met.ready);
             let entry = entries.and_then(|entries| entries.get(&(wing, hour)));
-            let (places, free) = entry.map_or((ready, ready), |entry| (entry.places, entry.free(ready)));
+            let (places, free) = entry.map_or((ready, ready), |entry| (entry.places, entry.free(ready, self.reach.get(&(wing, hour)).map_or(&[], Vec::as_slice), raid)));
             let held = Interception { hour: hour - start, disruption: met.map_or(0, |met| met.by), own: met.map_or_else(Endurance::default, |met| met.own), places, free };
             for (sum, planes) in shares.iter_mut().zip([free, planes]) {
                 *sum += held.getting_through(&resisting, met.map_or([0; 3], |met| met.stats), [held.own.attack, held.own.defence], planes.into());
