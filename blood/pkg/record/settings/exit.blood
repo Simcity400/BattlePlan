@@ -153,7 +153,8 @@ pub fn Exit.held(exit: Exit) -> Option<What> {
 }
 pub fn Exit.notices(exit: Exit) -> Vec<str> { exit.state.with { mut state => state.notices.clone() } }
 
-/// Waits until the program is told to close.
+/// Waits until the program is told to close. Like every wait here it holds its thread: call it from one of its own
+/// (`sys.threads`), never from a task.
 pub fn Exit.wait_sealed(exit: Exit) {
     let changed: std.sync.Channel<bool> = std.sync.Channel.new(1)
     let sink = changed.sink()

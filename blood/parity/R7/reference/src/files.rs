@@ -180,6 +180,7 @@ fn folders(out: &mut Lines, root: &Path, seed: u64) {
             let mut own = held.folders.clone();
             let default = &store.default_recordings;
             out.say(format!("{} {}", shown(&store.effective_recordings(&own)), list(own.session_roots(default).iter().map(|path| shown(path)))));
+            out.say(format!("roots {}", list(own.session_roots(Path::new("c:/A")).iter().map(|path| shown(path)))));
             out.say(bit(own.keep_session_root(PathBuf::from(["C:/A", "E:\\New", "c:\\default"][(seed % 3) as usize]), default)));
             out.say(told(&own));
             own.forget_recordings(Path::new("c:\\a"));

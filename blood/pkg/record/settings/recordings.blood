@@ -11,7 +11,10 @@ pub fn is_recording(path: str) -> bool {
     // A step that stays where it is, `\.` at the end, names nothing.
     let end = path.len()
     while end >= 2 && path.byte(end - 1) == '.' && is_separator(path.byte(end - 2)) { end -= 2 }
-    let name = game.text.path_name("${path[..end]}")
+    let whole: str = "${path[..end]}"
+    // The root of a drive or of a server's share is no file, whatever it is called.
+    if game.text.parent_path(whole).is_none() { return false }
+    let name = game.text.path_name(whole)
     let dot = last_dot(name)
     dot < name.len() && std.text.eq_ignore_ascii_case(name[dot + 1..], EXTENSION)
 }

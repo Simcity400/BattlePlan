@@ -37,10 +37,10 @@ WRONG = [
     ("record/derive/air/sorties.blood", "std.num.clamp(value, 0, ONE)", "std.num.clamp(value, 0, ONE - 1)", "sorties", r"^whole"),
     ("record/derive/air/regions.blood", "if records[at].date < start { break }", "if records[at].date <= start { break }", "regions", r"^[0-2] "),
     ("record/derive/air/regions.blood", "is .Some(pass) && pass > first", "is .Some(pass) && pass >= first", "air", r"^(\d{8}|-|!nobody saw \d+)$"),
-    ("record/derive/movement/terms.blood", "ONE.wrapping_add(hour.effective(key, own)?).wrapping_add(hour.effective(key, led)?)", "ONE.wrapping_add(hour.effective(key, own)?)", "movement", r" width "),
+    ("record/derive/movement/terms.blood", "ONE.wrapping_add(hour.effective(key, own)?).wrapping_add(hour.effective(key, led)?)", "ONE.wrapping_add(hour.effective(key, own)?)", "movement", r" width (\S+) "),
     ("record/derive/movement/terms.blood", "{ hour.state(state)?.movement_infrastructure }", "{ hour.state(state)?.movement_infrastructure + 1 }", "infrastructure", r"^\d+ \d"),
     ("record/derive/movement/eta.blood", "source.terrain_flags & 3 == 0", "source.terrain_flags & 1 == 0", "guns", r"^unit"),
-    ("record/derive/movement/eta.blood", "if factors.special_forces != [0, 0] {", "if factors.special_forces[0] != 0 {", "movement", r" attrition "),
+    ("record/derive/movement/eta.blood", "if factors.special_forces != [0, 0] {", "if factors.special_forces[0] != 0 {", "movement", r" attrition (.*)"),
     ("record/derive/movement/eta.blood", "times(ONE.wrapping_sub(floor), ratio)", "times(ONE, ratio)", "speed", r"^\d+$"),
     ("record/derive/attack/preview.blood", "if kind != .Some(2) && kind != .Some(3) { return .None }", "if kind != .Some(2) { return .None }", "attack", r"^preview .*\ba:"),
     ("record/derive/engaged/sides.blood", "defenders = .Some(TagLists { primary: lists.defender_primary.clone()", "defenders = .Some(TagLists { primary: lists.attacker_primary.clone()", "sides", r"^\d+ 1 "),
@@ -61,7 +61,7 @@ WRONG = [
     ("record/settings/recordings.blood", "pub const MAX_STEM: u64 = 221", "pub const MAX_STEM: u64 = 220", "words", r" 221$"),
     ("record/settings/paths.blood", "if at - from_ > 1 ||", "if at - from_ > 9 ||", "words", r"^433a5c726f6f74"),
     ("record/settings/recorder.blood", "first_save_seen: true, start_with_replay: true", "first_save_seen: false, start_with_replay: true", "recorder", r"firstSaveSeen"),
-    ("record/settings/folders.blood", "if !same_path(earlier, current) { roots.push(earlier.clone()) }", "roots.push(earlier.clone())", "folders", r"^C:\\"),
+    ("record/settings/folders.blood", "if !same_path(earlier, current) { roots.push(earlier.clone()) }", "roots.push(earlier.clone())", "folders", r"^roots"),
     ("record/settings/exit.blood", "for other in [What.Change, .Recording, .WaitingRecording, .Recovery]", "for other in [What.Change, .Recording, .WaitingRecording]", "exit", r"^Recovery !"),
     ("record/settings/files.blood", "attempt += 1", "attempt += 2", "exit", r"\(1\)"),
     ("sys/places/places.blood", "refused.code == 80 || refused.code == 183", "refused.code == 80", "recordings", r"\(2\)|\(3\)"),
@@ -90,6 +90,15 @@ def read(path):
     return topics
 
 
+def shows(lines, theirs, ours):
+    """Whether the line is one of `lines`; where these name a part of it in brackets, only that part counts."""
+    held = re.search(lines, theirs)
+    if not held or not held.re.groups:
+        return bool(held)
+    other = re.search(lines, ours)
+    return not other or other[1] != held[1]
+
+
 def check(pairs):
     found = [0] * len(WRONG)
     seen = set()
@@ -99,10 +108,10 @@ def check(pairs):
             seen.add(key[1])
             other = own.get(key, [])
             other += [""] * (len(lines) - len(other))
-            changed = [line for line, mine in zip(lines, other) if line != mine]
+            changed = [(line, mine) for line, mine in zip(lines, other) if line != mine]
             for at, wrong in enumerate(WRONG):
                 if wrong[3] == key[1]:
-                    found[at] += sum(1 for line in changed if re.search(wrong[4], line))
+                    found[at] += sum(1 for line, mine in changed if shows(wrong[4], line, mine))
     missed = 0
     for wrong, count in zip(WRONG, found):
         if wrong[3] in seen:

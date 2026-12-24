@@ -197,6 +197,7 @@ priv fn folders(mut out: Lines, exit: record.settings.Exit, root: str, seed: u64
             let own = held.folders.clone()
             let default = store.default_recordings.clone()
             out.say("${store.effective_recordings(own)} ${words(own.session_roots(default))}")
+            out.say("roots ${words(own.session_roots("c:/A"))}")
             let (news, others) = (["C:/A", "E:\\New", "c:\\default"], ["D:/More", "rel", "C:\\DEFAULT"])
             out.say(bit(own.keep_session_root(news[seed % 3], default)))
             out.say(shared_told(own))
