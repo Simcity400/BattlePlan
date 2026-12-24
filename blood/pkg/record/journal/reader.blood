@@ -1,0 +1,323 @@
+/// Reads a capture, also while the collector still writes it.
+namespace record.journal
+
+pub enum JournalRecord {
+    Begin { identity: Vec<u8>, capture: Vec<u8> }
+    Run { branch: u64, why: u8, first_hour: i32 }
+    /// `Journal.section` hands out the hour's sections, one after the other.
+    Hour { witness: Option<Witness>, manifest: Vec<u8> }
+    Controls(Vec<Vec<u8>>)
+    /// The segment ends, and another follows.
+    Next
+    Finish { stop: Option<JournalStop> }
+}
+
+/// So much is read at once. A longer hour is not held in memory whole.
+priv const AHEAD: u64 = 1_048_576
+/// A record longer than that is checked in pieces that stay in the processor's cache.
+priv const PIECE: u64 = 262_144
+
+/// The record that stands next, once it was found whole.
+@derive(Copy)
+priv struct Whole {
+    kind: u8
+    /// Where its bytes begin in the file, and how many they are.
+    at: u64
+    length: u64
+}
+
+pub linear struct Journal {
+    folder: str
+    capture: u32
+    segment: u32
+    /// Segments below this one are gone already.
+    retired: u32
+    file: Option<std.os.Fd>
+    /// What was read of the segment, and where that begins in it.
+    buffer: std.bytes.Bytes
+    base: u64
+    /// Where the next record begins in the segment.
+    at: u64
+    checked: bool
+    current: Option<Whole>
+    /// Where the next section of the hour at hand begins, and where the last one ends.
+    sections: u64
+    sections_end: u64
+    finished: bool
+    /// Whether segments that were taken over stay.
+    keeps: bool
+}
+
+/// Opens a capture. Unless it `keeps` them, segments go once they are retired.
+pub fn Journal.open(folder: str, capture: u32, keeps: bool) -> Journal {
+    Journal {
+        folder: folder.clone(), capture, segment: 0, retired: 0, file: .None, buffer: std.bytes.Bytes.new(), base: 0, at: 0, checked: false, current: .None
+        sections: 0, sections_end: 0, finished: false, keeps
+    }
+}
+
+pub fn Journal.close(move journal: Journal) needs { std.sys.Fs } {
+    let Journal { file, .. } = move journal
+    if move file is .Some(file) { std.sys.Fs.close_quiet(move file) }
+}
+
+pub fn Journal.path(journal: Journal, segment: u32) -> str { std.path.join(journal.folder, SegmentName { capture: journal.capture, segment }.text()) }
+
+/// The segment that stands next.
+pub fn Journal.segment(journal: Journal) -> u32 { journal.segment }
+
+priv fn listed(folder: str) -> Vec<SegmentName> needs { std.sys.Fs } fails { Failed } { segments(folder) catch { error => fail .File(error) } }
+
+fn size_of(file: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Failed } { std.sys.Fs.size(file) catch { error => fail .File(error) } }
+
+fn read_into(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Failed } {
+    let _ = std.sys.Fs.read_at(file, at, count, mut into) catch { error => fail .File(error) }
+}
+
+/// The capture's segments that are there.
+priv fn Journal.held(journal: Journal) -> Vec<u32> needs { std.sys.Fs } fails { Failed } { [name.segment for name in listed(journal.folder)? if name.capture == journal.capture] }
+
+priv fn Journal.let_go(journal: Journal, segment: u32) needs { std.sys.Fs } fails { Failed } {
+    if journal.keeps { return }
+    std.sys.Fs.remove(journal.path(segment)) catch { error => if error.kind != .NotFound { fail .File(error) } }
+}
+
+priv fn Journal.release(mut journal: Journal) needs { std.sys.Fs } { if std.mem.replace(mut journal.file, .None) is .Some(file) { std.sys.Fs.close_quiet(move file) } }
+
+priv fn Journal.rewind(mut journal: Journal) needs { std.sys.Fs } {
+    journal.release()
+    journal.buffer = std.bytes.Bytes.new()
+    journal.base = 0
+    journal.at = 0
+    journal.checked = false
+    journal.current = .None
+}
+
+/// Goes to a segment. Those before it are not needed any more.
+pub fn Journal.start(mut journal: Journal, segment: u32) needs { std.sys.Fs } fails { Failed } {
+    journal.rewind()
+    journal.segment = segment
+    journal.retired = segment
+    for held in journal.held()? { if held < segment { journal.let_go(held)? } }
+}
+
+/// How many bytes of the segment are not read yet.
+pub fn Journal.unread_bytes(journal: Journal) -> u64 needs { std.sys.Fs } fails { Failed } {
+    if journal.file is .Some(file) { size_of(file)?.saturating_sub(journal.at) } else { 0 }
+}
+
+/// Has `count` bytes from `from` on in the buffer, if the file has them.
+priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs { std.sys.Fs } fails { Failed } {
+    let end = journal.base + journal.buffer.len()
+    if from >= journal.base && from + count <= end { return true }
+    // What is left goes to the front of the same room.
+    let kept = if from >= journal.base && from < end { end - from } else { 0 }
+    if kept > 0 { journal.buffer.copy_within(0, from - journal.base, kept) }
+    journal.buffer.truncate(kept)
+    journal.base = from
+    let more = std.num.max(count, AHEAD) - kept
+    if journal.file is .Some(file) { read_up_to(file, from + kept, more, mut journal.buffer)? }
+    journal.buffer.len() >= count
+}
+
+/// Reads as many of `count` bytes as there are.
+fn read_up_to(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Failed } {
+    let there = std.num.min(count, size_of(file)?.saturating_sub(at))
+    if there > 0 { read_into(file, at, there, mut into)? }
+}
+
+priv fn Journal.view(journal: Journal, from: u64, count: u64) -> [u8] from { journal } {
+    let at = from - journal.base
+    journal.buffer.view_of()[at..at + count]
+}
+
+/// Whether a segment's first bytes break off and are zeros from there on, as a power cut leaves a file whose length was on the disk
+/// before its bytes.
+fn was_never_written(first: [u8]) -> bool {
+    let at: u64 = 0
+    while at < first.len() && first[at] == MAGIC[at] { at += 1 }
+    if at == first.len() { return false }
+    for byte in first[at..] { if byte != 0 { return false } }
+    true
+}
+
+/// Looks for the next record. A record that is not whole yet, or never will be, is none.
+priv fn Journal.look(mut journal: Journal) needs { std.sys.Fs } fails { Failed } {
+    if journal.file.is_none() {
+        let opened = try std.sys.Fs.open(journal.path(journal.segment), .Read)
+        let file = match move opened {
+            .Ok(file) => file
+            .Err(error) => {
+                if error.kind == .NotFound { return }
+                fail .File(error)
+            }
+        }
+        if std.mem.replace(mut journal.file, .Some(move file)) is .Some(before) { std.sys.Fs.close_quiet(move before) }
+    }
+    if !journal.checked {
+        if !journal.fill(0, MAGIC.len())? { return }
+        // Nothing of it reached the disk before a power cut. `damage` tells of it.
+        if was_never_written(journal.view(0, MAGIC.len())) { return }
+        check_magic(journal.view(0, MAGIC.len())) catch { record.Invalid { why } => fail .Wrong { why } }
+        journal.at = MAGIC.len()
+        journal.checked = true
+    }
+    let at = journal.at
+    if !journal.fill(at, HEAD)? { return }
+    let kind = journal.view(at, 1)[0]
+    let length = std.bytes.load_u32_le(journal.view(at + 1, 4), 0).to_u64()
+    if length > MOST_RECORD_BYTES { return }
+    let is_whole = if kind == HOUR && length > AHEAD { journal.is_long_whole(at, length)? } else {
+        journal.fill(at, FRAMING + length)? && std.bytes.load_u32_le(journal.view(at + HEAD + length, 4), 0) == std.hash.crc32(journal.view(at, HEAD + length))
+    }
+    if is_whole { journal.current = .Some(Whole { kind, at: at + HEAD, length }) }
+}
+
+/// Whether a long record is there to its end and as it was written, read piece by piece.
+priv fn Journal.is_long_whole(journal: Journal, at: u64, length: u64) -> bool needs { std.sys.Fs } fails { Failed } {
+    let .Some(file) = journal.file else { return false }
+    let end = at + HEAD + length
+    if size_of(file)? < end + 4 { return false }
+    let (sum, next) = (0u32, at)
+    let piece = std.bytes.Bytes.with_capacity(PIECE)
+    while next < end {
+        piece.clear()
+        let count = std.num.min(end - next, PIECE)
+        read_into(file, next, count, mut piece)?
+        sum = if next == at { std.hash.crc32(piece.view_of()) } else { std.hash.crc32_from(sum, piece.view_of()) }
+        next += count
+    }
+    piece.clear()
+    read_into(file, end, 4, mut piece)?
+    std.bytes.load_u32_le(piece.view_of(), 0) == sum
+}
+
+/// The record that stands next, or none as long as no whole one does. It is the same one until `advance`.
+pub fn Journal.record(mut journal: Journal) -> Option<JournalRecord> needs { std.sys.Fs } fails { Failed } {
+    if journal.current.is_none() && !journal.finished { journal.look()? }
+    let .Some(whole) = journal.current else { return .None }
+    if whole.kind == HOUR { return .Some(journal.begin_hour(whole)?) }
+    let _ = journal.fill(whole.at, whole.length)?
+    .Some(decode(whole.kind, journal.view(whole.at, whole.length)) catch { record.Invalid { why } => fail .Wrong { why } })
+}
+
+/// The witness takes 17 bytes at most, and the manifest's length ten.
+priv const HOUR_HEAD: u64 = 27
+
+priv fn take_head(bytes: [u8], mut at: u64) -> (Option<Witness>, u64) fails { record.Invalid } {
+    let witness = Witness.take(bytes, mut at)?
+    (witness, record.columnar.leaf.take_varint(bytes, mut at)?)
+}
+
+priv fn Journal.begin_hour(mut journal: Journal, whole: Whole) -> JournalRecord needs { std.sys.Fs } fails { Failed } {
+    let first = std.num.min(HOUR_HEAD, whole.length)
+    let _ = journal.fill(whole.at, first)?
+    let used: u64 = 0
+    let (witness, manifest_length) = take_head(journal.view(whole.at, first), mut used) catch { record.Invalid { why } => fail .Wrong { why } }
+    if manifest_length > whole.length - used { fail wrong("A journal hour's manifest passes its record") }
+    if !journal.fill(whole.at + used, manifest_length)? { fail wrong("A journal segment ends inside a manifest") }
+    let manifest = journal.view(whole.at + used, manifest_length).to_vec()
+    journal.sections = whole.at + used + manifest_length
+    journal.sections_end = whole.at + whole.length
+    .Hour { witness, manifest }
+}
+
+/// How many bytes of the hour's sections were not handed out yet.
+pub fn Journal.sections_left(journal: Journal) -> u64 { journal.sections_end - journal.sections }
+
+/// The next `length` bytes of the hour's sections.
+pub fn Journal.section(mut journal: Journal, length: u64) -> [u8] from { journal } needs { std.sys.Fs } fails { Failed } {
+    if length > journal.sections_left() { fail wrong("An hour's sections end before its manifest's") }
+    let at = journal.sections
+    if !journal.fill(at, length)? { fail wrong("A journal segment ends inside a section") }
+    journal.sections += length
+    journal.view(at, length)
+}
+
+/// Goes past the record.
+pub fn Journal.advance(mut journal: Journal) needs { std.sys.Fs } {
+    let .Some(whole) = journal.current else { return }
+    journal.current = .None
+    journal.at = whole.at + whole.length + 4
+    if whole.kind != NEXT && whole.kind != FINISH { return }
+    journal.rewind()
+    journal.segment = journal.segment.saturating_add(1)
+    journal.finished = whole.kind == FINISH
+}
+
+/// Segments below `keep` are in the recording now and are not needed any more.
+pub fn Journal.retire(mut journal: Journal, keep: u32) needs { std.sys.Fs } fails { Failed } {
+    let below = std.num.min(keep, journal.segment)
+    for segment in journal.retired..std.num.max(below, journal.retired) { journal.let_go(segment)? }
+    journal.retired = std.num.max(journal.retired, below)
+}
+
+/// Nothing of the capture is needed any more.
+pub fn Journal.finish(mut journal: Journal) needs { std.sys.Fs } fails { Failed } {
+    journal.rewind()
+    journal.finished = true
+    for segment in journal.held()? { journal.let_go(segment)? }
+}
+
+/// Whether somebody still writes the capture. Only Windows can tell.
+pub fn Journal.is_producing(mut journal: Journal) -> bool needs { std.sys.Fs, sys.places.Native } fails { Failed } {
+    if journal.finished || journal.keeps || !(std.os.target() is .Windows) { return false }
+    // Our own look at the segment would count.
+    journal.release()
+    let found = newest(journal.held()?)
+    while found is .Some(segment) {
+        let path = journal.path(segment)
+        let opened = try sys.places.HeldFile.open_alone(path)
+        match move opened {
+            .Ok(free) => {
+                // The collector may have gone on to the next segment just now.
+                let now = try journal.held()
+                free.close()
+                found = newest(now?)
+                if found == .Some(segment) { return false }
+            }
+            .Err(refused) => {
+                if refused.code == SHARING_VIOLATION { return true }
+                if !refused.is_missing() { fail .File(std.sys.IoError { kind: .Other { code: refused.code.to_i32() }, path }) }
+                found = newest(journal.held()?)
+            }
+        }
+    }
+    false
+}
+
+priv const SHARING_VIOLATION: u32 = 32
+
+priv fn newest(segments: [u32]) -> Option<u32> { if segments.is_empty() { .None } else { .Some(segments[segments.len() - 1]) } }
+
+/// Where the capture stops being readable though there is more of it: the segment, and how much of it is good.
+pub fn Journal.damage(mut journal: Journal) -> Option<(u32, u64)> needs { std.sys.Fs } fails { Failed } {
+    if journal.finished || journal.record()?.is_some() { return .None }
+    let length: u64 = 0
+    let looked = try std.sys.Fs.stat(journal.path(journal.segment))
+    if looked is .Ok(found) { length = found.len }
+    if looked is .Err(error) && error.kind != .NotFound { fail .File(error) }
+    let has_later = journal.held()?.any({ segment => segment > journal.segment })
+    if length > journal.at || has_later { .Some((journal.segment, journal.at)) } else { .None }
+}
+
+fn decode(kind: u8, body: [u8]) -> JournalRecord fails { record.Invalid } {
+    let at: u64 = 0
+    let read: JournalRecord = match kind {
+        BEGIN => {
+            let identity = take_field(body, mut at)?.to_vec()
+            return .Begin { identity, capture: body[at..].to_vec() }
+        }
+        RUN => {
+            let branch = record.columnar.leaf.take_varint(body, mut at)?
+            let why = record.columnar.leaf.take_byte(body, mut at)?
+            .Run { branch, why, first_hour: record.columnar.leaf.unzigzag(record.columnar.leaf.take_varint_u32(body, mut at)?.to_u64()).to_i32() }
+        }
+        CONTROLS => .Controls(take_fields(body, mut at, "A journal's controls count passes its record")?)
+        NEXT => .Next
+        FINISH => .Finish { stop: JournalStop.take(body, mut at, "A journal's stop marker is malformed")? }
+        _ => fail record.Invalid { why: "Unknown journal record" }
+    }
+    record.columnar.leaf.finish(body, at)?
+    read
+}

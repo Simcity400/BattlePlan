@@ -1,0 +1,151 @@
+/// Takes a recording up again where its last commit left it.
+namespace record.write
+
+/// Goes on with a recording. `fd` is its file, open for reading and writing, and `container` the same file at its newest whole
+/// revision. Bytes behind that revision belong to a commit that was not finished, and are cut off.
+pub fn Writer.resume(move fd: std.os.Fd, container: record.file.Container, rules: CloseRules) -> Writer needs { Writing } fails { NotWritten } {
+    let file = Output.on(move fd)?
+    let unpacker = record.file.Unpacker.open()
+    let done = try resumed(mut file, container, rules, mut unpacker)
+    unpacker.close()
+    match move done {
+        .Ok(held) => {
+            let Resumed { runs, finished } = held
+            let root = container.root
+            let facts_end: u64 = 0
+            if runs.is_empty() && finished.is_empty() {
+                for fact in root.facts { facts_end = std.num.max(facts_end, fact.extent.end()) }
+            }
+            Writer {
+                file: move file, presses: Presses.new(), rules, newest: container.revision(), facts: root.facts.clone(), forms: root.forms.clone(), named: root.named.clone()
+                finished, finished_list: root.finished, is_list_old: false, runs, facts_end
+            }
+        }
+        .Err(why) => {
+            file.close()
+            fail why
+        }
+    }
+}
+
+priv struct Resumed {
+    runs: Vec<OpenRun>
+    finished: Vec<record.file.RunRef>
+}
+
+priv fn resumed(mut file: Output, container: record.file.Container, rules: CloseRules, mut unpacker: record.file.Unpacker) -> Resumed needs { Writing } fails { NotWritten } {
+    // A later revision that is damaged holds hours that nobody could tell of any more once something is written over them.
+    if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
+    if container.format < record.file.MIN_FORMAT { fail .Misused { why: "a recording of format ${container.format} is not gone on with" } }
+    if file.len() < container.length { fail .Held(.CutShort) }
+    if file.len() > container.length { file.cut(container.length)? }
+    let held = Resumed { runs: [], finished: [] }
+    for listed in container.root.open { held.runs.push(resume_run(container, listed, rules, mut unpacker) catch { why => fail .Held(why) }) }
+    if container.root.finished is .Some(extent) { held.finished = read_run_list(container, extent, mut unpacker) catch { why => fail .Held(why) } }
+    held
+}
+
+priv fn read_run_list(container: record.file.Container, extent: record.file.Extent, mut unpacker: record.file.Unpacker) -> Vec<record.file.RunRef> needs { record.file.Reading } fails { record.file.Refused } {
+    record.file.decode_run_list(container.section(extent, mut unpacker)?)?
+}
+
+priv fn resume_run(container: record.file.Container, listed: record.file.RunRef, rules: CloseRules, mut unpacker: record.file.Unpacker) -> OpenRun needs { record.file.Reading } fails { record.file.Refused } {
+    let directory = container.run_directory(listed, mut unpacker)?
+    if directory.through != listed.through { fail record.file.damaged("a run directory", "ends at hour ${directory.through} where the root names ${listed.through}") }
+    let through = listed.through
+    let ended: Option<i32> = if through >= directory.first { .Some(through) } else { .None }
+    let words = Words.resumed(container.lexicon(directory, mut unpacker)?)
+    let (states, logs, places): (Vec<StateTable>, Vec<LogTable>, Vec<TableAt>) = ([], [], [])
+    for at in 0..directory.tables.len() {
+        let table = directory.tables[at]
+        if table.shape == .State {
+            places.push(.State(states.len().to_u32()))
+            states.push(resume_state(container, directory, at, rules, mut unpacker)?)
+        } else {
+            places.push(.Log(logs.len().to_u32()))
+            let log = LogTable.behind(at.to_u32(), table, log_length(table))
+            log.standing = last_standing(table)
+            log.ended = ended
+            logs.push(move log)
+        }
+    }
+    let saved_year = record.file.year_of(directory.first, std.num.max(through, directory.first))
+    OpenRun { directory, states, logs, places, words, ended, page: DirectoryPage.at(through), page_at: [], saved: listed.directory, last_page: listed.page, saved_year }
+}
+
+/// How many rows a log has in the file.
+fn log_length(table: record.file.TableDirectory) -> u64 {
+    let blocks = table.log_blocks.len()
+    if blocks == 0 { 0 } else { table.log_blocks[blocks - 1].first_row + table.log_blocks[blocks - 1].rows.to_u64() }
+}
+
+fn last_standing(table: record.file.TableDirectory) -> Option<record.file.Standing> {
+    let count = table.standings.len()
+    if count == 0 { .None } else { .Some(table.standings[count - 1].standing) }
+}
+
+priv fn resume_state(container: record.file.Container, directory: record.file.RunDirectory, at: u64, rules: CloseRules, mut unpacker: record.file.Unpacker) -> StateTable needs { record.file.Reading } fails { record.file.Refused } {
+    let held = directory.tables[at]
+    let table = StateTable.new(at.to_u32(), held, rules)
+    let sections = container.sections([block.section.extent for block in held.key_blocks], mut unpacker)
+    for key in sections.keys(held.key_blocks)? { let _ = table.keys.add(key)? }
+    // Twice, because the first call only learns that nobody used them since.
+    table.keys.rest()
+    table.keys.rest()
+    table.flushed = table.keys.len()
+    table.standing = last_standing(held)
+    if directory.through < directory.first { return table }
+    table.ended = .Some(directory.through)
+    table.is_dirty = false
+    for column in 0..held.columns.len() {
+        let .Some(place) = last_epoch(container, held.columns[column], mut unpacker)? else {
+            // The table was declared after the last hour that ended.
+            if column == 0 && held.columns[column].recent.entries.is_empty() {
+                table.is_dirty = true
+                return table
+            }
+            fail record.file.damaged("a run directory", "has no epoch of column $column at its last committed hour")
+        }
+        if column == 0 { table.first = .Some(first_epoch(container, held.columns[column], mut unpacker)? ?? place.entry.first) }
+        resume_column(container, place, table.keys.len(), mut table.columns[column], mut unpacker)?
+    }
+    for column in 0..table.columns.len() { table.next_close[column] = table.columns[column].next_close(table.columns[ALIVE].values) }
+    table.next_settle = std.i32.MAX
+    for hour in table.next_close { table.next_settle = std.num.min(table.next_settle, hour) }
+    let alive = table.columns[ALIVE].value_rows()?
+    for row in alive { table.set_alive(row, true) }
+    table
+}
+
+/// The epoch that goes on. At the hour in which one ends and the next begins it is the later one.
+priv fn last_epoch(container: record.file.Container, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker) -> Option<record.file.EpochPlace> needs { record.file.Reading } fails { record.file.Refused } {
+    let years = column.years.len()
+    for back in 0..=years {
+        let epochs = container.epochs_written(column, years - back, years, mut unpacker)?
+        let count = epochs.entries.len()
+        if count > 0 { return .Some(record.file.EpochPlace { entry: epochs.entries[count - 1], parts: epochs.parts_of(epochs.entries[count - 1]).to_vec() }) }
+    }
+    .None
+}
+
+/// The first hour of a column's first epoch.
+priv fn first_epoch(container: record.file.Container, column: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+    for year in 0..=column.years.len() {
+        let epochs = container.epochs_written(column, year, column.years.len(), mut unpacker)?
+        if !epochs.entries.is_empty() { return .Some(epochs.entries[0].first) }
+    }
+    .None
+}
+
+/// Gives a column the cells that the file holds for the last hour, and the epoch that goes on.
+priv fn resume_column(container: record.file.Container, place: record.file.EpochPlace, rows: u64, mut column: Column, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+    let entry = place.entry
+    let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+    let told = Retold.after(column.kind, std.i32.MIN)
+    let plane = sections.watch(entry, place.parts, entry.last, record.file.EVERY_CHUNK, mut told)?
+    column.fill(plane, rows)?
+    if entry.closed { return }
+    let written = place.parts[place.parts.len() - 1].through
+    column.has_epoch = true
+    column.epoch = OpenEpoch { first: entry.first, rows: entry.keys, is_saved: true, run: ChangeRun.after(written), written, cost: told.cost() }
+}

@@ -1,0 +1,140 @@
+/// The rows that an hour tells, beside those of the hour before, which stand in columns. What changed is found cell by cell, without
+/// making anything of what stayed as it was.
+namespace record.rows
+
+/// Stands for the slot of a row that is new.
+pub const NEW_ROW: u32 = 4_294_967_295
+
+/// A told row that is new or says something else than the one before.
+@derive(Copy, Eq)
+pub struct ToldRow {
+    /// Its place among the told rows.
+    pub row: u32
+    /// Where it stands in the table, or `NEW_ROW`.
+    pub slot: u32
+    /// A bit for each column that differs. All of them for a new row.
+    pub columns: u64
+}
+
+/// What the told rows change in their table.
+pub struct ToldChanges {
+    pub changed: Vec<ToldRow>
+    /// The slots of the rows that are gone.
+    pub gone: Vec<u32>
+    /// Every told row is new, and none stands in `changed`: the table held nothing.
+    pub all_new: bool
+    scratch: std.bytes.Bytes
+}
+
+/// Every row is told as a new one.
+pub fn ToldChanges.all_rows() -> ToldChanges {
+    let told = ToldChanges.new()
+    told.all_new = true
+    told
+}
+
+pub fn ToldChanges.new() -> ToldChanges { ToldChanges { changed: [], gone: [], all_new: false, scratch: std.bytes.Bytes.new() } }
+
+pub fn ToldChanges.clear(mut told: ToldChanges) {
+    told.changed.clear()
+    told.gone.clear()
+    told.all_new = false
+}
+
+pub fn ToldChanges.is_empty(told: ToldChanges) -> bool { told.changed.is_empty() && told.gone.is_empty() && !told.all_new }
+
+/// Finds what `rows` change in `table`. With `by_key`, the slots of the table's rows in the order of their keys, they are all of its
+/// rows, and those they don't name are gone. `kept` is empty or has for each row the columns that say nothing. False when a row can't
+/// be recorded: `check_rows` and `check_all_told` say why.
+pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: record.columnar.table.Table, texts: record.columnar.texts.Texts, mut told: ToldChanges) -> bool fails { record.Invalid } {
+    let all = full_mask(table.columns.len())
+    let bits = Row.key_bits<T>()
+    let before = uint.U128.ZERO
+    let next: u64 = 0
+    told.all_new = by_key.is_some() && table.rows() == 0 && !rows.is_empty()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let key = Row.key(row)
+        let fits = bits >= 128 || key.shr(bits).is_zero()
+        if !fits || i != 0 && !before.lt(key) || kept.is_empty() && Row.unrecorded(row) != 0 || (try Row.check_read(row, all)).is_err() { return false }
+        before = key
+        if told.all_new { continue }
+        let slot = record.columnar.table.NONE
+        if by_key is .Some(by_key) {
+            while next < by_key.len() {
+                let held = table.key(by_key[next].to_u64())
+                if held == key {
+                    slot = by_key[next].to_u64()
+                    next += 1
+                    break
+                }
+                if key.lt(held) { break }
+                told.gone.push(by_key[next])
+                next += 1
+            }
+        } else {
+            slot = table.find_near(key, next)
+            if slot != record.columnar.table.NONE { next = slot + 1 }
+        }
+        let asked = if kept.is_empty() { all } else { all & ~kept[i] }
+        if slot == record.columnar.table.NONE {
+            if asked != all { fail record.Invalid { why: "a new row leaves out a column" } }
+            told.changed.push(ToldRow { row: i.to_u32(), slot: NEW_ROW, columns: all })
+            continue
+        }
+        let columns = Row.unlike(row, asked, table.columns, slot, texts, mut told.scratch)?
+        if columns != 0 { told.changed.push(ToldRow { row: i.to_u32(), slot: slot.to_u32(), columns }) }
+    }
+    if by_key is .Some(by_key) { for i in next..by_key.len() { told.gone.push(by_key[i]) } }
+    true
+}
+
+/// Gives a batch the cells that changed, and all those of new rows.
+pub fn push_told<T: Row>(rows: [T], told: ToldChanges, mut batch: record.columnar.writer.Batch, mut cells: Cells) fails { record.Invalid } {
+    let all = std.u64.MAX
+    batch.make_room(if told.all_new { rows.len() } else { told.changed.len() })
+    if told.all_new { for row in rows { push_told_row(row, NEW_ROW, all, mut batch, mut cells)? } }
+    for change in told.changed {
+        push_told_row(rows[change.row.to_u64()], change.slot, change.columns, mut batch, mut cells)?
+    }
+}
+
+priv fn push_told_row<T: Row>(row: T, slot: u32, columns: u64, mut batch: record.columnar.writer.Batch, mut cells: Cells) fails { record.Invalid } {
+    cells.clear()
+    put_row_cells(row, columns, mut cells)?
+    batch.push_at(slot, Row.key(row), cells)?
+}
+
+/// Writes the changes as a frame of the spool holds them: the changed columns of each changed row, a number as the distance from the
+/// one before, then the keys that went. Both lists are in the order of the keys.
+pub fn put_told<T: Row>(rows: [T], told: ToldChanges, table: record.columnar.table.Table, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let kinds = table.kinds()
+    let all = full_mask(kinds.len())
+    let cells = Cells.new()
+    let past = Cells.new()
+    let count = if told.all_new { rows.len() } else { told.changed.len() }
+    out.push_u32_le(record.codec.count_u32(count)?)
+    let last = uint.U128.ZERO
+    for i in 0..count {
+        let change = if told.all_new { ToldRow { row: i.to_u32(), slot: NEW_ROW, columns: all } } else { told.changed[i] }
+        let row = rows[change.row.to_u64()]
+        let key = Row.key(row)
+        past.clear()
+        for column in 0..kinds.len() {
+            if change.slot == NEW_ROW || change.columns >> column & 1 == 0 || !kinds[column].is_number() { skip_cell(mut past) } else {
+                match table.value(change.slot.to_u64(), column) {
+                    .Number(number) => past.push(.Value, number)
+                    .Missing => past.push(.Missing, 0)
+                    _ => past.push(.Unrecorded, 0)
+                }
+            }
+        }
+        cells.clear()
+        put_row_cells(row, change.columns, mut cells)?
+        put_changed_row<T>(key, last, change.columns, kinds, cells, past, mut out)?
+        last = key
+    }
+    let gone: Vec<uint.U128> = [table.key(slot.to_u64()) for slot in told.gone]
+    gone.sort_unstable()
+    put_gone(gone, mut out)?
+}

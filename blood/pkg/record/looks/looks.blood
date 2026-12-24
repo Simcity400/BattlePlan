@@ -1,0 +1,143 @@
+/// Of 29 recorded columns, among them the largest of all, the map shows only four looks: the colour of a land battle's mark, the supply
+/// crate over a counter, the sign of attrition, and whose ships fight in a naval battle. They are worked out once, with the app's full
+/// rules, and stand in the recording as a section for each run that ended (`section_of`). A run without them, or with looks that were
+/// made by other rules, has them worked out when it is opened (`of_run`). The recorded columns stay as they are.
+namespace record.looks
+
+/// The rows of a look are those of its table, by their number in the run.
+@derive(Copy, Eq)
+pub enum Look {
+    /// LandCombats: what an attacker sees of it in the lower two bits, what a defender sees above them, each a `Colour`.
+    Colour
+    /// DivisionStatus: 0 for the crate of the lowest supply, then 1 and 2, 3 for no crate, and `UNDECIDED`. A division without a value has no
+    /// recorded supply: then the app says nothing of the whole stack.
+    Crate
+    /// DivisionStatus: 1 where attrition is above the division's own threshold.
+    Attrition
+    /// NavalCombatDetails: four-byte numbers, how many countries the first side has and then those of both sides.
+    Countries
+}
+
+pub const LOOKS: [Look; 4] = [Look.Colour, Look.Crate, Look.Attrition, Look.Countries]
+
+pub const AHEAD: i64 = 0
+pub const BEHIND: i64 = 1
+pub const EVEN: i64 = 2
+/// A row that the colour needs is missing, or its table was not read in this hour.
+pub const UNKNOWN: i64 = 3
+
+/// The supply is recorded only in the steps that the game shows, and a threshold lies within the step.
+pub const UNDECIDED: i64 = 4
+
+pub fn Look.table(look: Look) -> record.tables.Table { match look { .Colour => .LandCombats, .Crate | .Attrition => .DivisionStatus, .Countries => .NavalCombatDetails } }
+
+pub fn Look.kind(look: Look) -> record.file.ColumnKind { if look == .Countries { .Bytes } else { .Number } }
+
+pub fn Look.name(look: Look) -> str { match look { .Colour => "colour of the mark", .Crate => "supply crate", .Attrition => "attrition sign", .Countries => "countries that fight" } }
+
+/// No recorded table has as many columns.
+priv const FIRST_COLUMN: u64 = 60_000
+
+/// The look as a column of its table, for whoever holds it like the recorded ones. No recording has it.
+pub fn Look.column(look: Look) -> record.file.Column { record.file.Column { table: .Recorded(look.table().id()), field: .Value((FIRST_COLUMN + look.place()).to_u16()) } }
+
+pub fn Look.of(column: record.file.Column) -> Option<Look> {
+    for look in LOOKS { if look.column() == column { return .Some(look) } }
+    .None
+}
+
+fn Look.place(look: Look) -> u64 { match look { .Colour => 0, .Crate => 1, .Attrition => 2, .Countries => 3 } }
+
+/// The game's settings that the looks depend on, with five decimals but for the die. Whoever works looks out for a recording and whoever
+/// shows it must take them from the same content, or they are worked out anew at every opening.
+@derive(Copy, Eq)
+pub struct Rules {
+    /// NGraphics: SUPPLY_UNIT_COUNTER_VERY_LOW_THRESHOLD, _LOW_THRESHOLD and _SHOW_THRESHOLD.
+    pub supply_very_low: i64
+    pub supply_low: i64
+    pub supply_show: i64
+    /// NMilitary: BASE_CHANCE_TO_AVOID_HIT, CHANCE_TO_AVOID_HIT_AT_NO_DEF and LAND_COMBAT_ORG_DICE_SIZE.
+    pub avoid_with_defence: i64
+    pub avoid_without_defence: i64
+    pub organisation_die: i32
+}
+
+/// The looks of a run, each like an epoch that lasts from its first hour to its last.
+pub struct Looks {
+    pub run: u32
+    pub first: i32
+    pub through: i32
+    /// By their place among `LOOKS`.
+    traces: Vec<record.file.Trace>
+    unread: Vec<Vec<Unread>>
+}
+
+/// Hours for which a look cannot be told, because something that it is made of cannot be read.
+@derive(Eq)
+pub struct Unread {
+    pub first: i32
+    pub last: i32
+    pub why: str
+}
+
+pub fn Looks.trace(looks: Looks, look: Look) -> view record.file.Trace from { looks } { looks.traces[look.place()] }
+
+/// The hours for which a look is refused. Whoever shows one of them says why; what the trace has there means nothing.
+pub fn Looks.unread(looks: Looks, look: Look) -> [Unread] from { looks } { looks.unread[look.place()] }
+
+pub fn Looks.is_whole(looks: Looks) -> bool { !looks.unread.any({ hours => !hours.is_empty() }) }
+
+/// The looks of a run, out of the recording or worked out. `run` is its place among `on.runs`.
+pub fn of_run(on: record.file.Recording, run: u64, rules: Rules, mut unpacker: record.file.Unpacker) -> Looks needs { record.file.Reading, std.tasks.Tasks } {
+    if held_for(on, run, rules, mut unpacker) is .Some(looks) { return looks }
+    work_out(on, run, rules)
+}
+
+/// Works the looks of a run out of its recorded columns. They are read in one pass and held row by row, a few bytes for each change, and
+/// let go of before this returns.
+pub fn work_out(on: record.file.Recording, run: u64, rules: Rules) -> Looks needs { record.file.Reading, std.tasks.Tasks } {
+    let directory: view record.file.RunDirectory = on.runs[run].directory
+    let looks = Looks { run: directory.run, first: directory.first, through: directory.through, traces: [], unread: [] }
+    for look in LOOKS {
+        let Told { trace, unread } = if look == .Colour { colours(on, run, rules) } else { plain_look(on, run, look, rules) }
+        looks.traces.push(trace)
+        looks.unread.push(unread)
+    }
+    looks
+}
+
+/// What a row of a look holds, from the run's first hour on. The number of a value in a look of lists says which of `lists` it is.
+struct RowLook { start: Cell, changes: Vec<(i32, Cell)>, lists: Vec<Vec<u8>> }
+
+fn RowLook.nothing() -> RowLook { RowLook { start: GONE, changes: [], lists: [] } }
+
+/// The row holds `cell` from `hour` on. Hours come in their order; a cell that is the same as before is no change.
+fn RowLook.put(mut look: RowLook, first: i32, hour: i32, cell: Cell) {
+    let count = look.changes.len()
+    if hour == first { look.start = cell } else if cell != (if count == 0 { look.start } else { look.changes[count - 1].1 }) { look.changes.push((hour, cell)) }
+}
+
+/// The cell for a list. A row has few different ones.
+fn RowLook.cell_of(mut look: RowLook, list: [u8]) -> Cell {
+    let at: u64 = 0
+    while at < look.lists.len() && look.lists[at] != list { at += 1 }
+    if at == look.lists.len() { look.lists.push(list.to_vec()) }
+    Cell { state: .Value, number: at.to_i64() }
+}
+
+/// The rows as one trace. Their cells are numbered in the order of the rows, whichever thread worked them out.
+fn trace_of(rows: [RowLook], kind: record.file.ColumnKind, first: i32, through: i32) -> record.file.Trace fails { record.file.Refused } {
+    let trace = record.file.Trace.over(first, through)
+    let start = record.file.Plane.with_capacity(kind, rows.len())
+    for row in 0..rows.len() {
+        let cell = rows[row].start
+        if kind == .Bytes && cell.state == .Value { start.put_bytes(row, rows[row].lists[cell.number.to_u64()])? } else { start.clear(row, cell.state, cell.number) }
+    }
+    trace.opened(start, first)
+    for row in 0..rows.len() {
+        for (hour, cell) in rows[row].changes {
+            if cell.state != .Value { trace.emptied(row, hour, cell.state, cell.number) } else if kind == .Bytes { trace.bytes(row, hour, rows[row].lists[cell.number.to_u64()]) } else { trace.number(row, hour, cell.number) }
+        }
+    }
+    trace
+}

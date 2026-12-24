@@ -1,0 +1,121 @@
+/// Opening a recording for the app, in steps, so that the first right picture does not wait for what only other pages need.
+///
+/// One task owns the `Campaign` and draws from it. What takes longer than a frame is made by another task out of a `Missing`, which
+/// borrows nothing, and is taken in between two frames. So nobody locks, and a picture never waits for work that is not its own.
+///
+/// The times named here are what a call may cost, not measurements.
+namespace campaign.open
+
+/// What to open. `joins`: which play goes on from which, where the user chose it (`settings.campaigns`). `revision`: the only state
+/// that will do, as `Campaign.about` names it.
+pub struct Opening { pub path: str, pub joins: std.BTreeMap<str, str>, pub revision: Option<str> = .None }
+
+/// Why there is no campaign to show.
+pub enum NotStarted {
+    Recording(NotOpened)
+    Gone { path: str }
+    /// The name does not end as those of recordings do.
+    OtherFile
+    /// The file became another one while it was opened.
+    Changed
+    /// It opens, but not at the state that was asked for.
+    OtherRevision { path: str }
+    /// A chosen parent that the recording does not offer.
+    NoJoin { segment: str, parent: str }
+    /// It names no campaign.
+    Nameless
+    Stopped
+}
+/// The words that the app shows.
+pub fn NotStarted.text(why: NotStarted) -> str { sys.missing() }
+/// Whether the file is not there any more, which the library shows in another way than a file that is refused.
+pub fn NotStarted.is_gone(why: NotStarted) -> bool { sys.missing() }
+/// What kind of refusal the user is told of.
+@derive(Copy, Eq)
+pub enum RefusedAs { WrongFile, NewerFormat, Unreadable }
+pub fn NotStarted.refused_as(why: NotStarted) -> RefusedAs { sys.missing() }
+
+/// Reads the directories, the histories and the recorder's records at the last save, as the Rust app does. Nothing is made ready yet
+/// (`want`), and the game's files are not asked.
+///
+/// For a task beside the frames.
+pub fn Campaign.start(ask: Opening, stop: record.write.Stop) -> Campaign needs { record.file.Reading, std.tasks.Tasks } fails { NotStarted } { sys.missing() }
+
+/// Says what is on the screen and what the user's other pages hold, whenever either changes. What nobody wants any more is let go of,
+/// but for the page that was shown before: going back to it costs nothing.
+///
+/// Reads nothing. In a frame: some microseconds.
+pub fn Campaign.want(mut campaign: Campaign, shown: [facts.all.Dataset], others: [facts.all.Dataset]) { sys.missing() }
+
+/// What is wanted and not there yet: columns of the shown page to be held in memory, findings that the file lacks, and what the runs
+/// hand on to each other. What the shown page needs comes first.
+pub struct Missing {
+    /// Which state of which campaign it is of.
+    state: u64
+    columns: Vec<record.file.Column>
+    findings: Vec<(u32, facts.all.Finding)>
+    datasets: Vec<facts.all.Dataset>
+    lines: Vec<record.hour.Line>
+}
+/// In a frame: under 20 microseconds, and nothing when nothing is missing.
+pub fn Campaign.missing(campaign: Campaign) -> Missing { sys.missing() }
+/// How many pieces `make` still has to make.
+pub fn Missing.left(missing: Missing) -> u32 { sys.missing() }
+
+/// What a line brings into its run at `stretch`, for a dataset.
+struct EntryMade { line: u64, stretch: u64, dataset: facts.all.Dataset, entry: facts.all.Entry }
+/// One piece that was made.
+pub struct Made { state: u64, kept: record.hour.Kept, found: Vec<facts.all.Found>, entries: Vec<EntryMade> }
+pub enum NotMade {
+    Stopped
+    /// The recorder has written the recording anew: `Campaign.start_again`.
+    Rewritten(record.file.Refused)
+    /// It cannot be read at the moment, for instance because a drive is away. What is missing stays missing and can be tried again.
+    Unreadable(record.file.Refused)
+}
+/// Makes the next piece of what is missing and takes it off the list; nothing when all is made. `on`: any opened recording of the same
+/// state, the campaign's own as long as nobody draws from it, afterwards that of a `Hand`. A damaged part of the file stops nothing:
+/// the answers that rest on it say what is missing.
+///
+/// For a task beside the frames. Few threads read side by side, however many there are, because each of them keeps memory.
+pub fn make(on: record.file.Recording, mut missing: Missing, stop: record.write.Stop) -> Option<Made> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotMade } { sys.missing() }
+/// Takes a piece in, between two frames. No, and nothing has changed, when the campaign is in another state by now.
+///
+/// Reads nothing and copies no rows. In a frame: under 0.1 ms.
+pub fn Campaign.take(mut campaign: Campaign, move made: Made) -> bool { sys.missing() }
+
+/// How far everything that is wanted has come.
+@derive(Copy, Eq)
+pub enum Progress { Working { made: u32, of: u32 }, Settled }
+/// In a frame: nothing.
+pub fn Campaign.progress(campaign: Campaign) -> Progress { sys.missing() }
+
+/// Whether a dataset can be asked.
+@derive(Eq)
+pub enum Readiness {
+    Ready
+    /// It is being made. Nobody shows a part of an answer meanwhile.
+    Making
+    /// The recorder is still writing the run, and this dataset is only told of runs that ended, as in the Rust app.
+    StillRecording
+    /// It cannot be made from this recording, and why.
+    Refused(value.missing.Missing)
+}
+/// In a frame: well under a microsecond.
+pub fn Campaign.readiness(campaign: Campaign, dataset: facts.all.Dataset) -> Readiness { sys.missing() }
+
+/// The place in `Campaign.lines` of the history that `settings.campaigns.Branch.id` names. It may be another one after `change_to`.
+pub fn Campaign.line_of(campaign: Campaign, branch: u64) -> Option<u64> { sys.missing() }
+/// The one that the app opens with, or nothing when the recording holds no hour.
+pub fn Campaign.main_line(campaign: Campaign) -> Option<u64> { sys.missing() }
+
+/// Lets plays go on from others than so far. The histories are other ones afterwards, and what they bring from run to run is
+/// `missing`. When it fails nothing has changed.
+///
+/// Reads nothing. In a frame: under 0.1 ms, once for each choice of the user.
+pub fn Campaign.choose_joins(mut campaign: Campaign, joins: std.BTreeMap<str, str>) fails { NotStarted } { sys.missing() }
+/// The game's files, or whether hidden things are shown, are not what they were: everything that rests on them is `missing` again,
+/// and every board asks anew.
+///
+/// In a frame: some microseconds.
+pub fn Campaign.renew(mut campaign: Campaign) { sys.missing() }

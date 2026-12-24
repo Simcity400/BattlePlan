@@ -22,6 +22,10 @@ priv enum Section {
 
 pub fn Shelf.empty() -> Shelf { Shelf { extents: [], held: [] } }
 
+/// How many threads read for one question. Each keeps some two million bytes for itself from then on, and more of them than this are hardly
+/// quicker.
+pub const READERS: u64 = 4
+
 /// How many raw bytes are worth handing to another thread.
 const WORTH_A_JOB: u64 = 131_072
 
@@ -77,7 +81,8 @@ priv fn Container.read_spread(container: Container, extents: [Extent]) -> Vec<Se
             bytes = 0
         }
     }
-    let read = std.tasks.par_map_dynamic(batches, 1) { batch =>
+    let read = std.tasks.for_n_bounded(batches.len(), READERS) { number =>
+        let batch = batches[number]
         let unpacker = container.unpacker()
         defer unpacker.close()
         [container.read_one(extents[order[i].to_u64()], mut unpacker) for i in batch.from..batch.to]

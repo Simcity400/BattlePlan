@@ -1,0 +1,362 @@
+/// The root, the run list, the run directories and their pages, as `record.file` reads them.
+namespace record.write
+
+fn codec_tag(codec: record.file.Codec) -> u8 {
+    match codec { .Packed => 0, .Lz4 => 1, .Zstd => 2, .ZstdOn => 3 }
+}
+
+fn push_extent(mut out: std.bytes.Bytes, extent: record.file.Extent) {
+    record.codec.push_varint_u64(mut out, extent.offset)
+    record.codec.push_varint_u64(mut out, extent.stored.to_u64())
+    record.codec.push_varint_u64(mut out, extent.raw.to_u64())
+    out.push_byte(codec_tag(extent.codec))
+    out.push_u64_le(extent.check)
+}
+
+fn push_optional_extent(mut out: std.bytes.Bytes, extent: Option<record.file.Extent>) {
+    push_flag(mut out, extent is .Some(_))
+    if extent is .Some(held) { push_extent(mut out, held) }
+}
+
+/// The 25 bytes that name a section where a list of fixed width needs it.
+fn push_link(mut out: std.bytes.Bytes, extent: record.file.Extent) {
+    out.push_u64_le(extent.offset)
+    out.push_u32_le(extent.stored)
+    out.push_u32_le(extent.raw)
+    out.push_byte(codec_tag(extent.codec))
+    out.push_u64_le(extent.check)
+}
+
+priv fn push_section(mut out: std.bytes.Bytes, section: record.file.SectionRef) {
+    push_extent(mut out, section.extent)
+    record.codec.push_varint_u64(mut out, if section.slot is .Some(slot) { slot.to_u64() + 1 } else { 0 })
+}
+
+priv fn push_epoch_part(mut out: std.bytes.Bytes, first: i32, part: record.file.EpochPart) {
+    push_span(mut out, first, part.after)
+    push_span(mut out, part.after, part.through)
+    record.codec.push_varint_u64(mut out, part.changes.to_u64())
+    push_section(mut out, part.section)
+}
+
+fn push_epoch_entry(mut out: std.bytes.Bytes, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) {
+    push_hour(mut out, entry.first)
+    push_span(mut out, entry.first, entry.last)
+    push_flag(mut out, entry.closed)
+    record.codec.push_varint_u64(mut out, entry.keys.to_u64())
+    record.codec.push_varint_u64(mut out, entry.changes.to_u64())
+    record.codec.push_varint_u64(mut out, parts.len())
+    for part in parts { push_epoch_part(mut out, entry.first, part) }
+}
+
+priv fn push_epochs(mut out: std.bytes.Bytes, epochs: record.file.EpochList) {
+    record.codec.push_varint_u64(mut out, epochs.entries.len())
+    for entry in epochs.entries { push_epoch_entry(mut out, entry, epochs.parts_of(entry)) }
+}
+
+pub fn encode_year_page(epochs: record.file.EpochList) -> Vec<u8> {
+    let out = section(.YearPage)
+    push_epochs(mut out, epochs)
+    out.into_vec()
+}
+
+priv fn push_key_block(mut out: std.bytes.Bytes, block: record.file.KeyBlock) {
+    record.codec.push_varint_u64(mut out, block.first.to_u64())
+    record.codec.push_varint_u64(mut out, block.count.to_u64())
+    push_section(mut out, block.section)
+}
+
+priv fn push_log_block(mut out: std.bytes.Bytes, block: record.file.LogBlock) {
+    record.codec.push_varint_u64(mut out, block.first_row)
+    record.codec.push_varint_u64(mut out, block.rows.to_u64())
+    push_hour(mut out, block.first)
+    push_hour(mut out, block.last)
+    push_section(mut out, block.section)
+}
+
+priv fn push_amendment_block(mut out: std.bytes.Bytes, block: record.file.AmendmentBlock) {
+    push_hour(mut out, block.first)
+    push_hour(mut out, block.last)
+    record.codec.push_varint_u64(mut out, block.low)
+    record.codec.push_varint_u64(mut out, block.high)
+    record.codec.push_varint_u64(mut out, block.count.to_u64())
+    push_extent(mut out, block.extent)
+}
+
+priv fn push_standings(mut out: std.bytes.Bytes, standings: [record.file.StandingRun]) {
+    record.codec.push_varint_u64(mut out, standings.len())
+    let before: i64 = 0
+    for run in standings {
+        record.codec.push_zigzag(mut out, run.from.to_i64() - before)
+        before = run.from.to_i64()
+        let (tag, more): (u8, Option<u32>) = match run.standing {
+            .Complete => (0, .None)
+            .Truncated { missing } => (1, .Some(missing))
+            .Unavailable { reason } => (2, .Some(reason))
+            .NotRecorded { reason } => (3, .Some(reason))
+            .Withheld { reason } => (4, .Some(reason))
+        }
+        out.push_byte(tag)
+        if more is .Some(number) { record.codec.push_varint_u64(mut out, number.to_u64()) }
+    }
+}
+
+/// Nothing is written yet that an older reader would have to pass over.
+priv fn push_no_extensions(mut out: std.bytes.Bytes) { record.codec.push_varint_u64(mut out, 0) }
+
+priv fn push_declaration(mut out: std.bytes.Bytes, table: record.file.TableDirectory) {
+    let (space, id): (u8, u16) = match table.table {
+        .Recorded(id) => (0, id)
+        .Form(id) => (1, id)
+        .Carry(id) => (2, id)
+    }
+    out.push_byte(space)
+    record.codec.push_varint_u64(mut out, id.to_u64())
+    out.push_byte(if table.shape == .State { 0 } else { 1 })
+    push_flag(mut out, table.spatial)
+    match table.refresh {
+        .Hourly => out.push_byte(0)
+        .Daily { slot } => {
+            out.push_byte(1)
+            record.codec.push_varint_u64(mut out, slot.to_u64())
+        }
+        .Sliced => out.push_byte(2)
+        .Static => out.push_byte(3)
+    }
+    push_flag(mut out, table.truncatable)
+    out.push_byte(if table.capture == .Full { 0 } else { 1 })
+    push_flag(mut out, table.owner is .Some(_))
+    if table.owner is .Some(field) { record.codec.push_varint_u64(mut out, field.to_u64()) }
+    record.codec.push_varint_u64(mut out, table.columns.len())
+    for column in table.columns {
+        match column.field {
+            .Alive => out.push_byte(0)
+            .Read => out.push_byte(1)
+            .Slot => out.push_byte(3)
+            .Value(at) => {
+                out.push_byte(2)
+                record.codec.push_varint_u64(mut out, at.to_u64())
+            }
+        }
+        out.push_byte(kind_tag(column.kind))
+        out.push_byte(column.class)
+    }
+    push_no_extensions(mut out)
+}
+
+priv fn push_parent(mut out: std.bytes.Bytes, parent: record.file.Parent) {
+    record.codec.push_varint_u64(mut out, parent.run.to_u64())
+    push_hour(mut out, parent.hour)
+    out.push_byte(parent.evidence)
+}
+
+priv fn push_run_start(mut out: std.bytes.Bytes, start: record.file.RunStart) {
+    push_hour(mut out, start.first)
+    out.push_byte(start.reason)
+    push_flag(mut out, start.join is .Some(_))
+    if start.join is .Some(parent) {
+        push_parent(mut out, parent)
+        push_flag(mut out, start.carried)
+    }
+    record.codec.push_varint_u64(mut out, start.candidates.len())
+    for candidate in start.candidates { push_parent(mut out, candidate) }
+    push_flag(mut out, start.branch is .Some(_))
+    if start.branch is .Some(branch) { record.codec.push_varint_u64(mut out, branch) }
+    push_flag(mut out, start.loaded is .Some(_))
+    if start.loaded is .Some(hour) { push_hour(mut out, hour) }
+}
+
+pub fn encode_run_directory(directory: record.file.RunDirectory) -> Vec<u8> {
+    let out = section(.RunDirectory)
+    record.codec.push_varint_u64(mut out, directory.run.to_u64())
+    push_run_start(mut out, directory.start)
+    push_hour(mut out, directory.through)
+    push_flag(mut out, directory.finished)
+    record.codec.push_varint_u64(mut out, directory.lexicon.len())
+    for extent in directory.lexicon { push_extent(mut out, extent) }
+    record.codec.push_varint_u64(mut out, directory.tables.len())
+    for table in directory.tables {
+        push_declaration(mut out, table)
+        record.codec.push_varint_u64(mut out, table.keys.to_u64())
+        record.codec.push_varint_u64(mut out, table.key_blocks.len())
+        for block in table.key_blocks { push_key_block(mut out, block) }
+        push_standings(mut out, table.standings)
+        for column in table.columns {
+            record.codec.push_varint_u64(mut out, column.years.len())
+            for year in column.years { push_optional_extent(mut out, year) }
+            push_epochs(mut out, column.recent)
+        }
+        record.codec.push_varint_u64(mut out, table.log_blocks.len())
+        for block in table.log_blocks { push_log_block(mut out, block) }
+        record.codec.push_varint_u64(mut out, table.amendments.len())
+        for block in table.amendments { push_amendment_block(mut out, block) }
+    }
+    push_no_extensions(mut out)
+    out.into_vec()
+}
+
+/// An epoch that a page opens: its entry and first part.
+@derive(Copy)
+struct NewEpoch {
+    column: u32
+    entry: record.file.EpochEntry
+    part: record.file.EpochPart
+}
+
+/// What a page adds to an epoch that is open already.
+@derive(Copy)
+struct MoreEpoch {
+    column: u32
+    first: i32
+    part: Option<record.file.EpochPart>
+    through: i32
+    closed: bool
+}
+
+@derive(Copy)
+struct NewYear {
+    column: u32
+    year: u32
+    extent: record.file.Extent
+}
+
+/// What was added to one table since the page before.
+struct TablePage {
+    table: u32
+    /// Whether the table is new, so that its declaration goes along.
+    declared: bool
+    keys: u32
+    key_blocks: Vec<record.file.KeyBlock>
+    standings: Vec<record.file.StandingRun>
+    epochs: Vec<NewEpoch>
+    continued: Vec<MoreEpoch>
+    years: Vec<NewYear>
+    log_blocks: Vec<record.file.LogBlock>
+    amendments: Vec<record.file.AmendmentBlock>
+}
+
+fn TablePage.of(table: u32) -> TablePage {
+    TablePage { table, declared: false, keys: 0, key_blocks: [], standings: [], epochs: [], continued: [], years: [], log_blocks: [], amendments: [] }
+}
+
+/// What was added to a run's directory since the page before.
+struct DirectoryPage {
+    previous: Option<record.file.Extent>
+    through: i32
+    lexicon: Option<record.file.Extent>
+    tables: Vec<TablePage>
+}
+
+fn DirectoryPage.at(through: i32) -> DirectoryPage { DirectoryPage { previous: .None, through, lexicon: .None, tables: [] } }
+
+/// `tables` are those of the run, whose declarations a new table takes along.
+fn DirectoryPage.encode(page: DirectoryPage, tables: [record.file.TableDirectory]) -> Vec<u8> {
+    let out = section(.DirectoryPage)
+    push_optional_extent(mut out, page.previous)
+    push_hour(mut out, page.through)
+    // Only a page of a run that goes on is ever written.
+    push_flag(mut out, false)
+    push_optional_extent(mut out, page.lexicon)
+    record.codec.push_varint_u64(mut out, page.tables.len())
+    for added in page.tables {
+        record.codec.push_varint_u64(mut out, added.table.to_u64())
+        push_flag(mut out, added.declared)
+        if added.declared { push_declaration(mut out, tables[added.table.to_u64()]) }
+        record.codec.push_varint_u64(mut out, added.keys.to_u64())
+        record.codec.push_varint_u64(mut out, added.key_blocks.len())
+        for block in added.key_blocks { push_key_block(mut out, block) }
+        push_standings(mut out, added.standings)
+        record.codec.push_varint_u64(mut out, added.epochs.len())
+        for epoch in added.epochs {
+            record.codec.push_varint_u64(mut out, epoch.column.to_u64())
+            push_epoch_entry(mut out, epoch.entry, [epoch.part])
+        }
+        record.codec.push_varint_u64(mut out, added.continued.len())
+        for more in added.continued {
+            record.codec.push_varint_u64(mut out, more.column.to_u64())
+            push_hour(mut out, more.first)
+            push_hour(mut out, more.through)
+            push_flag(mut out, more.closed)
+            push_flag(mut out, more.part is .Some(_))
+            if more.part is .Some(part) { push_epoch_part(mut out, more.first, part) }
+        }
+        record.codec.push_varint_u64(mut out, added.years.len())
+        for year in added.years {
+            record.codec.push_varint_u64(mut out, year.column.to_u64())
+            record.codec.push_varint_u64(mut out, year.year.to_u64())
+            push_extent(mut out, year.extent)
+        }
+        record.codec.push_varint_u64(mut out, added.log_blocks.len())
+        for block in added.log_blocks { push_log_block(mut out, block) }
+        record.codec.push_varint_u64(mut out, added.amendments.len())
+        for block in added.amendments { push_amendment_block(mut out, block) }
+    }
+    out.into_vec()
+}
+
+priv fn push_run_refs(mut out: std.bytes.Bytes, runs: [record.file.RunRef]) {
+    record.codec.push_varint_u64(mut out, runs.len())
+    for run in runs {
+        record.codec.push_varint_u64(mut out, run.run.to_u64())
+        push_hour(mut out, run.first)
+        push_hour(mut out, run.through)
+        push_optional_extent(mut out, run.directory)
+        push_optional_extent(mut out, run.page)
+    }
+}
+
+pub fn encode_run_list(runs: [record.file.RunRef]) -> Vec<u8> {
+    let out = section(.RunList)
+    push_run_refs(mut out, runs)
+    out.into_vec()
+}
+
+priv fn push_form_declaration(mut out: std.bytes.Bytes, form: record.file.Form) {
+    push_blob(mut out, form.name)
+    out.push_byte(form.kind)
+    out.push_byte(form.carry)
+    out.push_byte(form.seed)
+    push_flag(mut out, form.carry_table)
+    record.codec.push_varint_u64(mut out, form.version.to_u64())
+    push_flag(mut out, form.derived)
+    push_no_extensions(mut out)
+}
+
+pub fn encode_root(root: record.file.Root) -> Vec<u8> {
+    let out = section(.Root)
+    record.codec.push_varint_u64(mut out, root.revision)
+    record.codec.push_varint_u64(mut out, root.facts.len())
+    for fact in root.facts {
+        push_blob(mut out, fact.name)
+        record.codec.push_varint_u64(mut out, fact.format.to_u64())
+        push_extent(mut out, fact.extent)
+    }
+    record.codec.push_varint_u64(mut out, root.forms.len())
+    for form in root.forms { push_form_declaration(mut out, form) }
+    push_optional_extent(mut out, root.finished)
+    push_run_refs(mut out, root.open)
+    record.codec.push_varint_u64(mut out, root.named.len())
+    for held in root.named {
+        push_blob(mut out, held.name)
+        push_extent(mut out, held.extent)
+    }
+    push_no_extensions(mut out)
+    out.into_vec()
+}
+
+/// The 40 bytes that end a revision and tell where its root lies.
+fn encode_footer(root_at: u64, root: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(record.file.FOOTER_BYTES)
+    out.push_u64_le(root_at)
+    out.push_u64_le(root.len())
+    out.push_bytes(std.hash.blake3(root)[..record.file.DIGEST_BYTES])
+    out.push_u64_le(record.file.FOOTER_MAGIC)
+    out.into_vec()
+}
+
+fn encode_header() -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(record.file.HEADER_BYTES)
+    out.push_bytes(record.file.MAGIC)
+    out.push_u32_le(record.file.FORMAT)
+    out.into_vec()
+}

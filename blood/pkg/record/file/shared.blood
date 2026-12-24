@@ -21,7 +21,7 @@ pub fn slot_weights(raw: [u8]) -> Vec<u64> fails { Refused } {
     [column.snapshot_bytes + 4 * column.changes for column in head.columns]
 }
 
-priv fn pack_lengths(mut c: Cursor) -> Vec<u64> fails { Refused } {
+fn pack_lengths(mut c: Cursor) -> Vec<u64> fails { Refused } {
     let count = c.count()?
     if count < 2 || count > MAX_PACK_SLOTS { fail damaged(PACK, "names an invalid pack slot") }
     let lengths: Vec<u64> = Vec.with_capacity(count)
