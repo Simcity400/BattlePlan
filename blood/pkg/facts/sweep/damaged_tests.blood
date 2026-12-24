@@ -132,6 +132,8 @@ test "the epoch that answers a question about an hour is the one that a sweep ta
             for at in 0..list.entries.len() {
                 if at > 0 && list.entries[at].first == list.entries[at - 1].last { shared += 1 }
                 for hour in [heard.spans[at].0, heard.spans[at].1] {
+                    // An hour of the next year is answered from there: `Readable.go_on` ends this one before it.
+                    if record.file.year_of(run.first, hour) > 0 { continue }
                     let asked = on.container.epoch_at(column, run.first, hour, mut unpacker)?
                     assert asked is .Some(place) && place.entry.first == list.entries[at].first
                 }
