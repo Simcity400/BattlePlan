@@ -68,7 +68,7 @@ pub fn frame(camera: Camera, size: [u32; 2], daylight: f32, clock: f32, fog: boo
 
 pub struct Quality { pub samples: u32, pub high: bool, pub reflections: bool, pub terrain: Terrain, pub water: WaterPass, pub sky: Sky, pub trees: TreePass, pub weather: weather_effects::Pass, pub hatch: UnknownHatch }
 
-pub struct Stage { pub device: wgpu::Device, pub queue: wgpu::Queue, still: BTreeMap<String, Bound>, hour: Vec<Bound>, grid: [u32; 2], coverage: HatchCoverage, shadows: ShadowPass, pub arena: shader_pipeline::gpu::Arena, pub qualities: Vec<Quality>, pub particles: Arc<weather_effects::Assets>, pub lines: Vec<(String, Vec<String>)>, map: [u32; 2] }
+pub struct Stage { pub device: wgpu::Device, pub queue: wgpu::Queue, still: BTreeMap<String, Bound>, hour: Vec<Bound>, grid: [u32; 2], coverage: HatchCoverage, shadows: ShadowPass, pub arena: shader_pipeline::gpu::Arena, pub qualities: Vec<Quality>, pub particles: Arc<weather_effects::Assets>, pub lines: Vec<(String, Vec<String>)>, map: [u32; 2], bed_drawn: bool }
 
 pub struct Asked { pub wanted: u32, pub camera: Camera, pub size: [u32; 2], pub daylight: f32, pub clock: f32, pub map_time: f32, pub fade: f32, pub fog: bool, pub lights: Vec<Light> }
 
@@ -144,12 +144,12 @@ impl Stage {
             qualities.push(Quality { samples, high, reflections, terrain, water, trees, sky, weather: weather_effects::Pass::new(&device, samples, &queue, Arc::clone(&particles))?, hatch: UnknownHatch::new(&device, samples).map_err(io::Error::other)? });
         }
         let arena = shader_pipeline::gpu::Arena::new(&device);
-        Ok(Self { still, hour, grid: unknown.1, coverage, shadows, arena, qualities, particles, lines, map, device, queue })
+        Ok(Self { still, hour, grid: unknown.1, coverage, shadows, arena, qualities, particles, lines, map, device, queue, bed_drawn: false })
     }
 
     #[expect(clippy::too_many_arguments, reason = "one picture of the scene")]
     pub fn draw(&mut self, which: usize, asked: &Asked, made: &Frames, cover: &viewer_terrain::terrain_shader::Cover, packets: &weather_effects::Packets, targets: &Targets, tiles: &Tiles, light_maps: &PointLightMaps, shots: &mut Shots<'_>, kept: bool, told: Option<&mut Vec<u32>>) -> io::Result<wgpu::CommandEncoder> {
-        let Self { device, queue, still, hour, grid, coverage, shadows, arena, qualities, .. } = self;
+        let Self { device, queue, still, hour, grid, coverage, shadows, arena, qualities, bed_drawn, .. } = self;
         let (device, queue, arena) = (&*device, &*queue, &*arena);
         let own = |name: &str| &still[name].view;
         let null = own("terrain null");
@@ -173,30 +173,35 @@ impl Stage {
         let mut encoder = device.create_command_encoder(&Default::default());
         let planes = side_planes(camera, size);
         let tree_frame = TreeFrame { camera, offsets: offsets, planes };
-        if let Some(light) = &light {
-            let key = CasterKey::new(light.view_projection, camera, size, offsets, vec![quality.trees.caster_id()], false);
-            if shadows.ready_depth_map(&mut encoder, Some((key, kept))) { quality.trees.draw_casters(arena, &mut shadows.depth_pass(&mut encoder, wgpu::LoadOp::Load).unwrap(), light.view_projection, tree_frame)?; }
-            shots.take(&mut encoder, arena, shadows.caster_texture().unwrap().texture(), 4, "cast", true)?;
-            let caster = shadows.caster_texture().unwrap();
-            {
-                let mut pass = shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Clear(1.), None).unwrap();
-                quality.trees.draw_unlit(arena, &mut pass, tree_frame, ReceiverInputs { frames: &bytes, shadow_matrix: light.texture_matrix, textures: [
-                    (2, own("FOWNoise")), (3, own("SpecularMap")), (4, intel), (6, snow_mud), (8, caster), (9, own("ReflectionCubeMap")), (10, &light_maps.indices.view), (11, &light_maps.data.view), (12, gradient1), (13, gradient2), (15, secondary)] })?;
-            }
-            shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed trees", true)?;
-            let prepared = quality.terrain.prepare(arena, Mode::Receiver, Inputs { retained: None, frames: &bytes, offsets: offsets, cover, matrix: light.texture_matrix, light_grid: tiles.grid, textures: [
-                own("FOWNoise"), own("SpecularMap"), intel, null, null, null, null, snow_mud, null, null, null, null, caster, null, null, null] })?;
-            quality.terrain.draw(&mut shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Load, None).unwrap(), &prepared);
-            shadows.finish_receivers();
-            shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed", false)?;
-        } else { shadows.clear_stand_in(&mut encoder) }
-        if wanted & SEA_BED != 0 {
-            if !kept { quality.terrain.lost(Mode::Underwater) }
-            let none = still["terrain null"].sampled();
-            let bound = [still["underwater_terrain"].sampled(), still["HeightNormal (world_normal.bmp)"].sampled(), still["colormap_water"].sampled(), none, none, none, none, none, none, none, light_maps.indices.sampled(), light_maps.data.sampled(), shadows.refraction_sampled(), none, none, none];
-            let prepared = quality.terrain.prepare_kept(arena, Mode::Underwater, Inputs { retained: None, frames: &bytes, offsets, cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: bound.map(|sampled| sampled.view) }, &bound.map(|sampled| sampled.content), Some(targets.refraction_content()))?;
-            if let Some(prepared) = prepared { quality.terrain.draw(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(targets.refraction_attachment())], depth_stencil_attachment: Some(targets.refraction_depth_attachment()), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }), &prepared) }
-            shots.take(&mut encoder, arena, targets.refraction_view.texture(), 4, "sea bed", true)?;
+        // A row of pictures goes in the app's own order: its sea bed shows the shadows of the picture before.
+        for shadows_now in [!kept, kept] {
+            if shadows_now {
+                if let Some(light) = &light {
+                    let key = CasterKey::new(light.view_projection, camera, size, offsets, vec![quality.trees.caster_id()], false);
+                    if shadows.ready_depth_map(&mut encoder, Some((key, kept))) { quality.trees.draw_casters(arena, &mut shadows.depth_pass(&mut encoder, wgpu::LoadOp::Load).unwrap(), light.view_projection, tree_frame)?; }
+                    shots.take(&mut encoder, arena, shadows.caster_texture().unwrap().texture(), 4, "cast", true)?;
+                    let caster = shadows.caster_texture().unwrap();
+                    {
+                        let mut pass = shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Clear(1.), None).unwrap();
+                        quality.trees.draw_unlit(arena, &mut pass, tree_frame, ReceiverInputs { frames: &bytes, shadow_matrix: light.texture_matrix, textures: [
+                            (2, own("FOWNoise")), (3, own("SpecularMap")), (4, intel), (6, snow_mud), (8, caster), (9, own("ReflectionCubeMap")), (10, &light_maps.indices.view), (11, &light_maps.data.view), (12, gradient1), (13, gradient2), (15, secondary)] })?;
+                    }
+                    shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed trees", true)?;
+                    let prepared = quality.terrain.prepare(arena, Mode::Receiver, Inputs { retained: None, frames: &bytes, offsets: offsets, cover, matrix: light.texture_matrix, light_grid: tiles.grid, textures: [
+                        own("FOWNoise"), own("SpecularMap"), intel, null, null, null, null, snow_mud, null, null, null, null, caster, null, null, null] })?;
+                    quality.terrain.draw(&mut shadows.prepass_pass(&mut encoder, wgpu::LoadOp::Load, None).unwrap(), &prepared);
+                    shadows.finish_receivers();
+                    shots.take(&mut encoder, arena, targets_of(shadows), 4, "shadowed", false)?;
+                } else { shadows.clear_stand_in(&mut encoder) }
+            } else if wanted & SEA_BED != 0 {
+                    if !kept { quality.terrain.lost(Mode::Underwater) }
+                    let none = still["terrain null"].sampled();
+                    let bound = [still["underwater_terrain"].sampled(), still["HeightNormal (world_normal.bmp)"].sampled(), still["colormap_water"].sampled(), none, none, none, none, none, none, none, light_maps.indices.sampled(), light_maps.data.sampled(), shadows.refraction_sampled(), none, none, none];
+                    let prepared = quality.terrain.prepare_kept(arena, Mode::Underwater, Inputs { retained: None, frames: &bytes, offsets, cover, matrix: [[0.; 4]; 4], light_grid: tiles.grid, textures: bound.map(|sampled| sampled.view) }, &bound.map(|sampled| sampled.content), Some(targets.refraction_content()))?;
+                    *bed_drawn = prepared.is_some();
+                    if let Some(prepared) = prepared { quality.terrain.draw(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: None, color_attachments: &[Some(targets.refraction_attachment())], depth_stencil_attachment: Some(targets.refraction_depth_attachment()), timestamp_writes: None, occlusion_query_set: None, multiview_mask: None }), &prepared) }
+                    shots.take(&mut encoder, arena, targets.refraction_view.texture(), 4, "sea bed", true)?;
+                }
         }
         let retained = RefCell::new(shader_scene::State::default());
         retained.borrow_mut().begin_frame();
@@ -279,6 +284,37 @@ pub fn pictures(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump
     std::fs::write(given, bytemuck::cast_slice(&told))
 }
 
+/// Rows of pictures on the same targets, as a view draws them.
+pub fn rows(out: &mut Out, read: &Read, input: &mut Input, given: &str, dump: Option<&str>) -> io::Result<()> {
+    let mut stage = Stage::open(read, input)?;
+    let (device, queue) = (stage.device.clone(), stage.queue.clone());
+    let mut told = Vec::<u32>::new();
+    let mut shots = Shots { quiet: false, device: &device, queue: &queue, words: Vec::new(), before: Vec::new(), dump, turn: 0 };
+    for row in 0..input.u() {
+        let (which, size) = (input.u() as usize, [input.u(), input.u()]);
+        stage.shadows.release();
+        let targets = Targets::new(&device, size, size, stage.qualities[which].samples, SeaBed::Full);
+        let mut light_maps = PointLightMaps::new(&device, &queue)?;
+        let mut tiles = Tiles::default();
+        let mut beds = Vec::new();
+        for turn in 0..input.u() {
+            shots.turn = row * 100 + turn;
+            let asked = Asked::read(input, read);
+            input.u();
+            stage.arena.reset();
+            tiles.rebuild(asked.camera, &asked.lights);
+            light_maps.write(&queue, &tiles);
+            let cover = terrain::cover_for(asked.camera, asked.size);
+            let mut encoder = stage.draw(which, &asked, &Frames::of(&asked), &cover, &Default::default(), &targets, &tiles, &light_maps, &mut shots, true, Some(&mut told))?;
+            shots.send(&mut encoder, &stage.arena);
+            beds.push(u32::from(stage.bed_drawn));
+            out.words(&format!("row {row} picture {turn}"), &std::mem::take(&mut shots.words));
+        }
+        out.words(&format!("row {row} sea beds drawn"), &beds);
+    }
+    std::fs::write(given, bytemuck::cast_slice(&told))
+}
+
 fn targets_of(shadows: &ShadowPass) -> &wgpu::Texture { shadows.refraction_sampled().view.texture() }
 
 fn shot(shots: &mut Shots<'_>, encoder: &mut wgpu::CommandEncoder, arena: &shader_pipeline::gpu::Arena, targets: &Targets, name: &str, starts: bool) -> io::Result<()> {
@@ -316,6 +352,12 @@ fn snow(out: &mut Out, read: &Read, input: &mut Input, device: &wgpu::Device, qu
             for _ in 0..input.u() {
                 let [x, z, width, height]: [usize; 4] = std::array::from_fn(|_| input.u() as usize);
                 for row in z..z + height { unknown[row * size[0] as usize + x..][..width].fill(1); }
+            }
+            if input.u() != 0 {
+                let mut known = vec![true; cells.largest() as usize + 1];
+                for _ in 0..input.u() { if let Some(own) = known.get_mut(input.u() as usize) { *own = false } }
+                unknown = (0..count).map(|cell| cells.cell_unknown(cell, |province| known[province as usize])).collect();
+                for cell in map_snow::boundary(size[0], size[1]) { unknown[cell as usize] = 0 }
             }
             let hour = map_display_data::SnowMud {
                 width: size[0], height: size[1], texels: map_display_data::Paged::try_from_vec(vec![0; count * 4])?, unknown: map_display_data::Paged::try_from_vec(unknown)?,

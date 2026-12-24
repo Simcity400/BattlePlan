@@ -149,6 +149,13 @@ fn Views.release(mut views: Views) needs { wgpu.Gpu } {
     views.constants.release()
 }
 
+/// Lets go of the canvases, before they are released.
+fn Views.untie(mut views: Views) needs { wgpu.Gpu } {
+    views.ground.untie()
+    views.trees.untie()
+    views.particles.untie()
+}
+
 /// The parts of the map that this unit reads, and the pictures of the hour out of the cases.
 struct Parts {
     relief: map.world.Relief
@@ -233,7 +240,7 @@ priv fn pictures_on(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, par
     }
     let shots = Shots { folder: if bench.args.len() > 8 { .Some(bench.args[8].clone()) } else { .None } }
     let ring = wgpu.Ring.new()
-    let done = try each_picture(bench, mut card, passes, parts, mut all, mut ring, mut shots, mut input, mut given, mut out)
+    let done = if bench.args[0] == "rows" { try each_row(bench, mut card, passes, parts, mut all, mut ring, mut shots, mut input, mut given, mut out) } else { try each_picture(bench, mut card, passes, parts, mut all, mut ring, mut shots, mut input, mut given, mut out) }
     ring.close()
     for views in mut all { views.release() }
     done?
@@ -248,6 +255,7 @@ priv fn each_picture(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, pa
         let asked = Asked.read(bench, parts, mut input, mut given, mut all[which])
         let own = canvases(card, asked.size, all[which].quality.samples)?
         draw(bench, mut card, passes, parts, mut all[which], asked, own, mut ring, mut shots)?
+        all[which].untie()
         own.release()
         // The trees' motion is only told once they stand in a picture.
         if !told[which] {
@@ -260,6 +268,33 @@ priv fn each_picture(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, pa
         out.lines("picture $turn refusals", lines)
     }
     snow_on_the_card(bench, mut card, mut ring, mut input, mut out)?
+}
+
+/// Rows of pictures, each on canvases of its own that stay for the whole row.
+priv fn each_row(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut all: Vec<Views>, mut ring: wgpu.Ring, mut shots: Shots, mut input: Input, mut given: Input, mut out: Out) needs { All } fails { wgpu.CardFault } {
+    for number in 0..input.u() {
+        let which = input.u().to_u64()
+        let size = input.words(2)
+        let own = canvases(card, [size[0], size[1]], all[which].quality.samples)?
+        let lit = canvas(card, [1, 1], map.base.SHADOW_FORMAT, 1, wgpu.TextureUsage.TEXTURE_BINDING)?
+        let first = card.encoder()
+        let pass = first.render("lit", [wgpu.ColorAttachment { view: lit.view_, load: .Clear, clear: wgpu.Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 } }], .None)
+        pass.end()
+        let _ = card.send_one(first.finish()?)?
+        let (row, beds): (Row, Vec<u32>) = (Row {}, [])
+        for turn in 0..input.u() {
+            shots.turn = number * 100 + turn
+            shots.words.clear()
+            let asked = Asked.read(bench, parts, mut input, mut given, mut all[which])
+            let drawn = draw_next(bench, mut card, passes, parts, mut all[which], asked, own, lit, mut row, mut ring, mut shots)?
+            beds.push(if drawn { 1 } else { 0 })
+            out.words("row $number picture $turn", shots.words)
+        }
+        out.words("row $number sea beds drawn", beds)
+        all[which].untie()
+        own.release()
+        lit.release()
+    }
 }
 
 priv fn told_quality(views: Views) -> Vec<str> {
@@ -398,27 +433,91 @@ priv fn draw(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Par
     }
     let _ = send(mut card, mut ring, move piece, move head)?
     let encoder = card.encoder()
-    let (ground, constants, wanted): (view map.ground.Ground, view map.base.Constants, u32) = (parts.ground, views.constants, asked.wanted)
+    if asked.shadows is .Some(_) { encoder = shadows(parts, views, own, mut card, move encoder, mut shots)? }
+    if asked.wanted & SEA_BED != 0 { encoder = sea_bed(parts, views, own, true, mut card, move encoder, mut shots)? }
+    scene(parts, views, asked, own, mut card, move encoder, mut shots)?
+}
+
+/// What a row of pictures on the same canvases carries from one to the next.
+struct Row {
+    /// Goes up whenever the picture of the shadows is drawn or cleared.
+    shadows: u64 = 0
+    is_clear: bool = false
+}
+
+fn Row.drew_shadows(mut row: Row) {
+    row.shadows += 1
+    row.is_clear = false
+}
+
+/// Whether the picture of the shadows has to be cleared, now that there are none.
+fn Row.clears_shadows(mut row: Row) -> bool {
+    if row.is_clear { return false }
+    row.is_clear = true
+    row.shadows += 1
+    true
+}
+
+/// The next picture of a row, in the Rust app's own order: the sea bed comes first and shows the shadows of the picture before. It is left as
+/// it lies while `sea_bed_stands` says so. Whether it was drawn.
+priv fn draw_next(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, asked: Asked, own: Canvases, lit: Canvas, mut row: Row, mut ring: wgpu.Ring, mut shots: Shots) -> bool needs { All } fails { wgpu.CardFault } {
+    let writes = map.base.Writes {}
+    let _ = prepare(bench, card, passes, parts, mut views, asked, mut writes)?
+    let _ = bind(bench, card, passes, parts, mut views, asked, own, lit.view_) catch {
+        shade.ShaderFault { why } => fail wgpu.CardFault { why }
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+    let piece = ring.take(card, writes.size())?
+    let head = card.encoder()
+    writes.record(mut piece, mut head)
+    let _ = send(mut card, mut ring, move piece, move head)?
+    let stands = views.ground.sea_bed_stands(views.constants, views.lights.version, row.shadows)
+    let encoder = card.encoder()
+    encoder = sea_bed(parts, views, own, !stands, mut card, move encoder, mut shots)?
     if asked.shadows is .Some(_) {
-        let cast = encoder.render("cast", [wgpu.ColorAttachment { view: own.cast.view_, load: .Clear, clear: wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: own.cast_depth.view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: stencil_of(.Clear) }))
-        views.trees.draw_casting(parts.trees, mut cast)
-        cast.end()
-        encoder = shots.take(mut card, move encoder, own.cast.texture, map.base.LIGHT_DEPTH_FORMAT, [2048, 2048], "cast", true)?
-        let received = own.shadow_pass(mut encoder, .Clear)
-        views.trees.draw_shadowed(parts.trees, constants, mut received)
-        received.end()
-        encoder = shots.take(mut card, move encoder, own.shadow.texture, map.base.SHADOW_FORMAT, own.size, "shadowed trees", true)?
-        let land = own.shadow_pass(mut encoder, .Load)
-        views.ground.draw_shadowed(ground, constants, mut land)
-        land.end()
-        encoder = shots.take(mut card, move encoder, own.shadow.texture, map.base.SHADOW_FORMAT, own.size, "shadowed", false)?
+        encoder = shadows(parts, views, own, mut card, move encoder, mut shots)?
+        row.drew_shadows()
+    } else if row.clears_shadows() {
+        let pass = own.shadow_pass(mut encoder, .Clear)
+        pass.end()
     }
-    if wanted & SEA_BED != 0 {
+    scene(parts, views, asked, own, mut card, move encoder, mut shots)?
+    !stands
+}
+
+/// What the light sees, and what lies in shadow on trees and land.
+priv fn shadows(parts: Parts, views: Views, own: Canvases, mut card: wgpu.Card, move begun: wgpu.Encoder, mut shots: Shots) -> wgpu.Encoder needs { All } fails { wgpu.CardFault } {
+    let encoder = move begun
+    let cast = encoder.render("cast", [wgpu.ColorAttachment { view: own.cast.view_, load: .Clear, clear: wgpu.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: own.cast_depth.view_, depth: .Some(wgpu.DepthOps { load: .Clear }), stencil: stencil_of(.Clear) }))
+    views.trees.draw_casting(parts.trees, mut cast)
+    cast.end()
+    encoder = shots.take(mut card, move encoder, own.cast.texture, map.base.LIGHT_DEPTH_FORMAT, [2048, 2048], "cast", true)?
+    let received = own.shadow_pass(mut encoder, .Clear)
+    views.trees.draw_shadowed(parts.trees, views.constants, mut received)
+    received.end()
+    encoder = shots.take(mut card, move encoder, own.shadow.texture, map.base.SHADOW_FORMAT, own.size, "shadowed trees", true)?
+    let land = own.shadow_pass(mut encoder, .Load)
+    views.ground.draw_shadowed(parts.ground, views.constants, mut land)
+    land.end()
+    encoder = shots.take(mut card, move encoder, own.shadow.texture, map.base.SHADOW_FORMAT, own.size, "shadowed", false)?
+    encoder
+}
+
+/// The sea bed, or a look at what lies there when it is not drawn.
+priv fn sea_bed(parts: Parts, views: Views, own: Canvases, draws: bool, mut card: wgpu.Card, move begun: wgpu.Encoder, mut shots: Shots) -> wgpu.Encoder needs { All } fails { wgpu.CardFault } {
+    let encoder = move begun
+    if draws {
         let bed = encoder.render("sea bed", [wgpu.ColorAttachment { view: own.bed.view_, load: .Clear, clear: wgpu.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }], .Some(wgpu.DepthAttachment { view: own.bed_depth.view_, depth: .Some(wgpu.DepthOps { load: .Clear, store: .Discard }) }))
-        views.ground.draw_sea_bed(ground, constants, mut bed)
+        views.ground.draw_sea_bed(parts.ground, views.constants, mut bed)
         bed.end()
-        encoder = shots.take(mut card, move encoder, own.bed.texture, map.base.SEA_BED_FORMAT, own.size, "sea bed", true)?
     }
+    shots.take(mut card, move encoder, own.bed.texture, map.base.SEA_BED_FORMAT, own.size, "sea bed", true)?
+}
+
+/// The scene itself, copy by copy, and what is drawn over all of them.
+priv fn scene(parts: Parts, views: Views, asked: Asked, own: Canvases, mut card: wgpu.Card, move begun: wgpu.Encoder, mut shots: Shots) needs { All } fails { wgpu.CardFault } {
+    let encoder = move begun
+    let (ground, constants, wanted): (view map.ground.Ground, view map.base.Constants, u32) = (parts.ground, views.constants, asked.wanted)
     let cleared = own.pass(mut encoder, .Clear)
     cleared.end()
     for copy in 0u32..asked.copies.len().to_u32() {
@@ -476,6 +575,8 @@ priv fn snow_on_the_card(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring,
     defer part.release()
     let shown = map.ground.SnowShown.open(part, card)?
     let (writes, words): (map.base.Writes, Vec<u32>) = (map.base.Writes {}, [])
+    // As a drag does it: one hour that is filled again and again.
+    let filled = map.ground.SnowHour {}
     for turn in 0..input.u() {
         let clock = input.f()
         if input.u() != 0 {
@@ -491,7 +592,17 @@ priv fn snow_on_the_card(bench: Bench, mut card: wgpu.Card, mut ring: wgpu.Ring,
                 if hour.unknown.is_empty() { hour.unknown = Vec.filled(part.grid[0].to_u64() * part.grid[1].to_u64(), 0u8) }
                 for z in box_[1]..box_[1] + box_[3] { for x in box_[0]..box_[0] + box_[2] { hour.unknown[z.to_u64() * part.grid[0].to_u64() + x.to_u64()] = 1 } }
             }
-            shown.take(hour, jumps)
+            if input.u() != 0 {
+                let known: Vec<bool> = Vec.filled(part.largest.to_u64() + 1, true)
+                for province in input.words(input.u().to_u64()) { if province.to_u64() < known.len() { known[province.to_u64()] = false } }
+                filled.provinces = hour.provinces
+                filled.edges = hour.edges
+                filled.refresh = hour.refresh
+                filled.mark_unknown(part, known)
+                shown.take(filled, jumps)
+            } else {
+                shown.take(hour, jumps)
+            }
         }
         shown.advance(clock)
         words.push(shown.faded().to_bits())

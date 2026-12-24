@@ -255,7 +255,7 @@ def pictures(only=()):
         out.u(hour is not None)
         if hour is None:
             continue
-        jumps, provinces, edges, refresh, gaps = hour
+        jumps, provinces, edges, refresh, gaps, missing = hour
         out.u(jumps, len(provinces), *provinces)
         out.u(len(edges), *edges)
         out.u(refresh is not None)
@@ -264,19 +264,58 @@ def pictures(only=()):
         out.u(len(gaps))
         for gap in gaps:
             out.u(*gap)
+        out.u(missing is not None)
+        if missing is not None:
+            out.u(len(missing), *missing)
+    return out.bytes
+
+
+def rows():
+    """Pictures one after the other on the same targets, as a view draws them: a camera that rests, pans, jumps, rises above the
+    shadows and comes back, a light that moves while the camera rests, other lights, and shadows switched off and on again."""
+    draw = random.Random(8)
+    out = Out()
+    hour_pictures(out, random.Random(5))
+    qualities = [(1, 1, 1), (4, 1, 0)]
+    out.u(len(qualities))
+    for quality in qualities:
+        out.u(*quality)
+    whole = GROUND & ~PARTICLES
+    near, far, third = COASTS[1], COASTS[2], COASTS[0]
+    some, others = ([light(draw, near[0], near[1] + 60) for _ in range(count)] for count in (12, 5))
+    at = lambda place, height, hour=0, lights=some, wanted=whole, east=0.0: (wanted, place, height, hour, lights, east)
+    first = [at(near, 150)] * 3 + [at(near, 150, east=15.0)] * 2 + [at(far, 200)] * 3 + [at(far, 200, hour) for hour in (1, 2, 2, 5)]
+    first += [at(third, 50)] * 2 + [at(third, 50, lights=others)] * 2 + [at(third, 800)] * 4 + [at(third, 800, lights=some[:3])] * 2
+    first += [at(third, 150)] * 2 + [at(third, 150, wanted=whole & ~SHADOWS)] * 3 + [at(third, 150)] * 2
+    plays = [at(near, 120, east=3.0 * step) for step in range(6)] + [at(near, 120, step // 2, east=15.0) for step in range(12)]
+    rests = [at(far, 900)] * 12 + [at(far, 390)] * 11 + [at(far, 900)] * 2
+    made = [(0, (960, 540), first), (1, (640, 480), plays), (0, (800, 450), rests)]
+    out.u(len(made))
+    clock = 5.0
+    for quality, size, steps in made:
+        out.u(quality, *size, len(steps))
+        for wanted, place, height, hour, lights, east in steps:
+            clock += 1 / 60
+            out.u(wanted)
+            out.camera(above(place[0] + east, place[1], height, size))
+            out.f(43800012.0 + hour, clock, clock, 1.0)
+            out.u(1)
+            out.lights(lights)
+            out.u(0)
     return out.bytes
 
 
 def snow_hours(draw):
     """What a view goes through: the first picture, hours while time runs, pauses, a jump, hours without a recorded refresh,
-    and which cells are unknown: none, some, the same again, others, and none after some."""
+    and which cells are unknown: none, some, the same again, others, and none after some; at first by cells, then by provinces."""
     boxes = random.Random(7)
     some_gaps, other_gaps = ([(boxes.randrange(1300), boxes.randrange(460), boxes.randrange(1, 100), boxes.randrange(1, 50)) for _ in range(12)] for _ in range(2))
     count, edges = 13500, WIDTH // 4 + HEIGHT // 4 - 1
+    some_provinces, other_provinces = (sorted(boxes.sample(range(1, count), number)) for number in (150, 900))
 
-    def hour(jumps, refresh, with_edges=True, gaps=()):
+    def hour(jumps, refresh, with_edges=True, gaps=(), missing=None):
         some = [draw.randrange(65536) for _ in range(64)]
-        return jumps, [some[at * 7 % 64] for at in range(count)], [draw.randrange(65536) for _ in range(edges)] if with_edges else [], refresh, gaps
+        return jumps, [some[at * 7 % 64] for at in range(count)], [draw.randrange(65536) for _ in range(edges)] if with_edges else [], refresh, gaps, missing
 
     out, clock = [(0.0, hour(1, (150000, 7)))], 0.0
     for step in range(1, 40):
@@ -294,6 +333,15 @@ def snow_hours(draw):
             new = hour(0, (150000, 91), False, other_gaps)
         elif step == 36:
             new = hour(1, None)
+        out.append((clock, new))
+    # The same provinces again, others, none, and cells between them; in jumps as a drag makes them and while time runs.
+    known = {41: (1, some_provinces), 42: (1, some_provinces), 43: (1, other_provinces), 44: (0, some_provinces), 48: (0, other_provinces), 50: (0, other_provinces), 53: (1, []), 54: (1, some_provinces), 55: (0, other_provinces), 58: (1, None), 59: (1, other_provinces)}
+    for step in range(40, 62):
+        clock += draw.choice([1 / 60, 0.1, 0.4, 1.7])
+        new = None
+        if step in known:
+            jumps, missing = known[step]
+            new = hour(jumps, None if step == 55 else (150000, 100 + step), True, some_gaps if missing is None else (), missing)
         out.append((clock, new))
     return out
 

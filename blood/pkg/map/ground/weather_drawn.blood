@@ -80,6 +80,21 @@ pub fn WeatherView.release(mut view_: WeatherView) needs { wgpu.Gpu } {
     view_.vertices.release()
 }
 
+/// Lets go of the pictures that the view is drawn into, before they are released, as `GroundView.untie` does.
+pub fn WeatherView.untie(mut view_: WeatherView) needs { wgpu.Gpu } {
+    for technique in 0..view_.made.len() {
+        let own = std.mem.replace(mut view_.made[technique], .Err(""))
+        match move own {
+            .Ok(tied) => {
+                let held = move tied
+                held.untie()
+                view_.made[technique] = .Ok(held)
+            }
+            .Err(why) => view_.made[technique] = .Err(why)
+        }
+    }
+}
+
 /// Which picture stands at each register: the page, what every figure on the map samples, and nothing behind.
 priv const PARTICLE_PICTURES: [Shown; 16] = [
     .Own(0), .Nothing, .Nothing, .Nothing, .SnowMud, .Fog, .Paint(.FogNoise), .Paint(.Reflection)
