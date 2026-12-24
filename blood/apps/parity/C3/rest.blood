@@ -364,12 +364,11 @@ fn text_rest(layers: content.layers.Layers, names: content.script.key_names.KeyN
     out.push_str("withholds ${few.withholds_any()} ")
     let less = few.withholding("A", "x")
     out.push_str("${less.withholds_any()}\n")
-    lazy(layers, names, mut out)?
+    lazy(layers, names, content.texts.scripted_localisation.names(layers, names)?.entries.keys_cloned(), mut out)?
 }
-fn lazy(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
-    let eager = content.texts.scripted_localisation.names(layers, names)?
+fn lazy(layers: content.layers.Layers, names: content.script.key_names.KeyNames, asked: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
     let lazy = content.texts.scripted_localisation.lazy_names(layers, .Some(names))?
-    let keys = eager.entries.keys_cloned()
+    let keys = asked.clone()
     keys.push(own_bytes("nothing"))
     keys.push([])
     for name in keys {

@@ -50,6 +50,7 @@ test "railways: a level, a count and as many provinces, the last word again behi
     assert std.text.join(["${own.level}:${std.text.join(["$x" for x in own.provinces], ",")}" for own in all], " ") == "3:7,8 2:4,4,4"
     // The file ends; only so many provinces more may be asked for.
     assert content.map.railways.parse("1 65536 7")?[0].provinces.len() == 65_536
+    assert failed(try content.map.railways.parse("1 65537 7")) == "Content: map/railways.txt: a railway of 65537 provinces runs past the end of the file"
     assert failed(try content.map.railways.parse("1 2000000000 7 8")) == "Content: map/railways.txt: a railway of 2000000000 provinces runs past the end of the file"
 }
 

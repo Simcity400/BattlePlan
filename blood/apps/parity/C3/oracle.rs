@@ -1098,11 +1098,11 @@ macro_rules! climate { ($read:expr, $out:expr) => {{
         }
     }
 }} }
-fn lazy(stack: &ResolvedLayers, source: Names<'_>, out: &mut String) {
+fn scripted_names(stack: &ResolvedLayers, source: Names<'_>) -> Vec<Vec<u8>> { content_reader_scripted_localisation::scripted_localisation::names(stack, source).unwrap().entries.keys().map(|name| name.to_vec()).collect() }
+fn lazy(stack: &ResolvedLayers, asked: &[Vec<u8>], out: &mut String) {
     use content_reader_key_names::key_name_products::KeyNamesExt;
-    let eager = content_reader_scripted_localisation::scripted_localisation::names(stack, source).unwrap();
     let lazy = content_reader_scripted_localisation::scripted_localisation::lazy_names(stack, |layers| layers.trigger_key_names(content_reader_defines::defines::read)).unwrap();
-    for name in eager.entries.keys().map(Vec::as_slice).chain([&b"nothing"[..], b""]) {
+    for name in asked.iter().map(Vec::as_slice).chain([&b"nothing"[..], b""]) {
         let mut d = Dump::default();
         d.maybe(lazy.get(name), |d, entry| for text in &entry.texts { item(d, &text.trigger.items()); d.0.push(u8::from(text.trigger_present)); d.0.push(u8::from(text.value.is_some())); });
         out.push_str(&format!("lazy {} {} {:?} {}\n", name.escape_ascii(), lazy.contains_key(name), lazy.uncertain(name), d.shown()));
@@ -1223,7 +1223,7 @@ fn rest(stack: &ResolvedLayers, out: &mut String) {
     let few: Localisation = [("A".to_owned(), "b".to_owned())].into_iter().collect();
     out.push_str(&format!("withholds {} ", few.withholds_any()));
     out.push_str(&format!("{}\n", few.withholding("A", "x").withholds_any()));
-    lazy(stack, &source, out);
+    lazy(stack, &scripted_names(stack, &source), out);
 
     for text in ["enabled = { a b \"c d\" e = f { g } } enabled = { z }", "enabled = x", "", "enabled = { a", "ENABLED={1}"] { let found = content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Ok(text.as_bytes().to_vec())); out.push_str(&format!("stations {}\n", found.map_or_else(|error| format!("!{}", one_line(&error.to_string())), |x| format!("{x:?}")))); }
     for kind in [std::io::ErrorKind::NotFound, std::io::ErrorKind::PermissionDenied] { match content_reader_sound::music::enabled_stations_with(Path::new("user"), |_| Err(std::io::Error::new(kind, "made up"))) { Ok(found) => out.push_str(&format!("stations without a file {found:?}\n")), Err(error) => failed(out, "stations", &error) } }
@@ -1392,7 +1392,7 @@ fn recorded(from: &Recording<'_>, how: &str, parts: &str, out: &mut String) {
     use content_reader_key_names::key_name_products::key_names_source;
     let read_defines = content_reader_defines::defines::read;
     let (whole, whole_tables) = recorded_mount(from, "exact");
-    let (full, all_defines, all_names) = content_reader_script::scope_tables(whole_tables, || (texts::read(&whole.layers, "english").unwrap(), read_defines(&whole.layers).unwrap(), key_names_source(read_defines)(&whole.layers).unwrap()));
+    let (full, all_defines, all_names, asked_names) = content_reader_script::scope_tables(whole_tables, || (texts::read(&whole.layers, "english").unwrap(), read_defines(&whole.layers).unwrap(), key_names_source(read_defines)(&whole.layers).unwrap(), scripted_names(&whole.layers, &key_names_source(read_defines))));
     let (found, tables) = recorded_mount(from, how);
     let stack = &found.layers;
     out.push_str(&format!("tables {}\n", tables.is_some()));
@@ -1414,7 +1414,7 @@ fn recorded(from: &Recording<'_>, how: &str, parts: &str, out: &mut String) {
                     "asked" => asked(stack, out),
                     "scripts" => return scripts(stack, &defines, names, out),
                     "beside" => return beside(stack, &defines, names, out),
-                    "lazy" => if fine { lazy(stack, names, out) },
+                    "lazy" => if fine { lazy(stack, &asked_names, out) },
                     "rest" => if fine { rest(stack, out) },
                     "climate" => climate!(content_reader_weather::weather::temperature::read(stack), out),
                     "sounds" => return sounds(stack, out),

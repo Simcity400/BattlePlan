@@ -21,7 +21,7 @@ import small
 HERE = Path(__file__).parent
 CRATES = ["content_reader_parser", "content_reader_defines", "content_reader_division_names", "content_reader_gui", "content_reader_image", "content_reader_key_names", "content_reader_regions", "content_reader_script", "content_reader_scripted_localisation", "content_reader_states", "content_reader_wargoals", "content_reader_weather", "engine_executable", "content_reader_layers", "content_reader_localisation", "content_reader_map", "content_reader_mesh", "content_reader_sound", "sha2"]
 PARTS = ["withheld", "languages", "asked", "scripts", "beside", "lazy", "rest", "climate", "sounds", "interface", "windows", "sprites", "shaders", "provinces", "models"]
-RECORDED = [f"recorded-{how}" for how in ("exact", "build", "none", "allunproven", "short", "damaged")] + [f"alone-{how}" for how in ("exact", "none", "unproven", "damaged")]
+RECORDED = [f"recorded-{how}" for how in ("exact", "build", "none", "unproven", "allunproven", "short", "damaged")] + [f"alone-{how}" for how in ("exact", "none", "unproven", "damaged")]
 KINDS = ["models", "provinces", "sounds", "texts", "scripts", "windows", "sprites", "shaders", "rest", "bare", "small"]
 
 
@@ -87,7 +87,7 @@ WRONG = [
     ("gui/train_gfx.blood", "wagon.length = own }", "wagon.length = own + 0.5 }", "shaders", "wagon "),
     ("gui/native.blood", "    let paths = interface_files(layers)?\n    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }\n    read_into(", "    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }\n    let paths = interface_files(layers)?\n    read_into(", "recorded-build", "windows !"),
     ("gui/sprites.blood", '    let listed = layers.listed("interface/", ".gfx")?\n    for path in BOOTSTRAP', '    let _ = layers.has(BOOTSTRAP[0])?\n    let listed = layers.listed("interface/", ".gfx")?\n    for path in BOOTSTRAP', "recorded-build", "sprites !"),
-    ("gui/resources.blood", "            .Missing => .None\n", "            .Missing => (try layers.read_uncovered(path)).ok()\n", "sprites", "told "),
+    ("gui/resources.blood", "            .Missing => .None\n", "            .Missing => (try layers.read_uncovered(path)).ok()\n", "recorded-exact", "told "),
     ("gui/native.blood", "5 => .LowerLeft, 6 => .UpperRight, _ => .Up", "5 => .LowerLeft, _ => .Up", "rest", "grid format "),
     ("texts/scripted_localisation.blood", "if names.files[at].unreadable { return .None }", "if names.files[at].unreadable { continue }", "alone-damaged", "lazy "),
     ("texts/files.blood", "c == 0xa0 || c == 0x2007 || c == 0x202f }", "c == 0xa0 || c == 0x2007 }", "texts", "space "),
@@ -118,6 +118,7 @@ RULES = [
     ("texts/files.blood", "the text $key is withheld: $name defines it, and $why", "the text $key is withheld: $name has it, and $why"),
     ("texts/files.blood", "if plain && !keep { return \"\" }", "if !keep { return \"\" }"),
     ("texts/division_names.blood", "fail .NoFallback", "fail .NoGroup"),
+    ("layers/reading.blood", "read_known(layers, hit.path, true, .Some(hit.clone()))?", "read_told(layers, request, true)?"),
 ]
 
 
