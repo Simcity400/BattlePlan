@@ -80,7 +80,7 @@ fn Dump.spot(mut d: Dump, interface: map.gui.files.Interface, own: map.gui.files
     let text = d.paths.get_cloned(own) ?? ""
     d.t(text)
 }
-priv fn Dump.sprite(mut d: Dump, seen: Seen, own: map.gui.files.SpriteId) { if own.at.to_u64() < seen.art.sprites.len() { d.name(seen.art.sprites[own.at.to_u64()].name) } else { d.raw("no_sprite") } }
+priv fn Dump.sprite(mut d: Dump, seen: Seen, own: map.gui.files.SpriteId) { if own.at.to_u64() < seen.art.sprites.len() { d.name(seen.art.sprites[own.at.to_u64()].name) } else { d.name([]) } }
 priv fn Dump.geometry(mut d: Dump, own: map.gui.files.Geometry) needs { sys.maths.C } {
     d.fs(own.rect)
     d.f(own.rotation)

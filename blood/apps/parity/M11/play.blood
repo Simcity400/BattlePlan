@@ -94,6 +94,7 @@ priv fn Play.window(mut play: Play, given: map.gui.files.Given<Art>, name: [u8],
     while true {
         let op = play.told.u8()
         if op == 0 { break }
+        if !play.show.is_empty() { play.out.push_str("op ${std.text.from_utf8_lossy([op])} at ${play.told.at}\n") }
         play.act(given, mut game, op, mut walk)
     }
 }
@@ -604,7 +605,7 @@ priv fn Play.grid(mut play: Play, given: map.gui.files.Given<Art>, mut game: Gam
     play.line("slotted")
     if done is .Ok(layout) {
         let changed = map.gui.files.GridLayout { origin: layout.origin, relaid: layout.relaid, items: layout.items.clone(), extent: layout.extent }
-        let _ = try map.gui.files.overlap_trait_row(grid, own.content, mut changed, shown, element.path)
+        if (try map.gui.files.overlap_trait_row(grid, own.content, mut changed, shown, element.path)) is .Err(refused) { play.dump.t(refused.why) }
         play.dump.grid(changed)
         play.line("overlap")
     }

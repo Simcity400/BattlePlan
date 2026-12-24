@@ -162,7 +162,7 @@ impl<'a> Play<'a> {
             Ok(None) => d.raw("hidden"),
             Err(why) => d.refusals(why),
         });
-        if let Ok(own) = laid { game.last = own.as_deref().cloned() }
+        game.last = laid.ok().flatten().as_deref().cloned();
     }
 
     fn act(&mut self, game: &mut Game<'_>, instance: &mut Instance, kinds: &[Vec<usize>], any: &[usize]) {
