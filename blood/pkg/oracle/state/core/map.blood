@@ -63,7 +63,7 @@ priv fn is_positive(reference: u32) -> bool { reference.to_i32() > 0 }
 fn compare_provinces(captured: oracle.Captured, save: content.save.Save, given: Result<content.save.PartialMapMembership, str>, read: Result<Vec<record.tables.domains.world.ProvinceRow>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
     let membership = oracle.required("known map membership", given)?
     let countries = captured.countries()?
-    let rows = record.derive.kept(read)?
+    let rows = record.derive.kept(read)?.view_of()
     for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate province row") } }
     let affected: std.BTreeSet<u32> = std.BTreeSet.new()
     let skipped: u64 = 0
@@ -78,7 +78,7 @@ fn compare_provinces(captured: oracle.Captured, save: content.save.Save, given: 
     let control = oracle.told_by_content(try save.province_control(membership))?
     let nonpositive: u64 = 0
     for expected in control {
-        let at = rows.view_of().partition_point({ row => row.id < expected.id })
+        let at = rows.partition_point({ row => row.id < expected.id })
         if at == rows.len() || rows[at].id != expected.id {
             report.difference("province ${expected.id}", "absent", "present")
             continue
@@ -105,7 +105,7 @@ priv fn compare_province(actual: record.tables.domains.world.ProvinceRow, expect
     if expected.membership_known {
         if actual.state != (expected.state ?? 0) { report.difference("province $id.state", actual.state, expected.state) }
         if nobody { if is_positive(actual.owner) { report.difference("province $id.owner positive class", actual.owner, "signed nonpositive owner") } } else {
-            if is_positive(actual.owner) && countries.tag(actual.owner)? is .Some(tag) { owner = .Some(tag.clone()) }
+            if is_positive(actual.owner) && countries.tag(actual.owner)? is .Some(tag) { owner = .Some(tag.to_owned()) }
             if owner != expected.owner { report.difference("province $id.owner", oracle.tag_text(oracle.lent(owner)), oracle.tag_text(oracle.lent(expected.owner))) }
         }
     }
@@ -115,7 +115,7 @@ priv fn compare_province(actual: record.tables.domains.world.ProvinceRow, expect
         return nobody
     }
     let controller: Option<Vec<u8>> = .None
-    if is_positive(actual.controller) { if countries.tag(actual.controller)? is .Some(tag) { controller = .Some(tag.clone()) } } else if !expected.controller_explicit { controller = owner.clone() }
+    if is_positive(actual.controller) { if countries.tag(actual.controller)? is .Some(tag) { controller = .Some(tag.to_owned()) } } else if !expected.controller_explicit { controller = owner.clone() }
     if controller != expected.controller { report.difference("province $id.controller", oracle.tag_text(oracle.lent(controller)), oracle.tag_text(oracle.lent(expected.controller))) }
     nobody
 }
@@ -126,7 +126,7 @@ fn compare_states(captured: oracle.Captured, save: content.save.Save, given: Res
     let rows: Vec<record.tables.domains.world.StateRow> = captured.frame.complete()?
     for at in 1..rows.len() { if rows[at - 1].id == rows[at].id { fail oracle.invalid("duplicate state row") } }
     report.limitation("text saves omit the cached victory-point index and the cached controller-group branch; recorded range/availability checks cannot certify the cached choices, which need matched native observations", "States.best_vp_index and States.single_controller")
-    let provinces = record.derive.kept(read)?
+    let provinces = record.derive.kept(read)?.view_of()
     check_cached_choices(rows, provinces, mut report)
     let tokens = captured.tokens(mut report)?
     let found: std.BTreeSet<u32> = std.BTreeSet.new()

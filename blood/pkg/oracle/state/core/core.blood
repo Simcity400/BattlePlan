@@ -42,11 +42,11 @@ priv fn compare_names(captured: oracle.Captured, save: content.save.Save, mut re
     let seen: std.BTreeSet<u32> = std.BTreeSet.new()
     for row in rows {
         if row.province == 0 || row.name.is_empty() || !seen.insert(row.province) { fail oracle.invalid("ProvinceNames has a null, empty or duplicate sparse row") }
-        let name = report.saved_text({ => "province ${row.province}.name override" }, row.name)
         report.scalar_checks += 1
+        let name = report.saved_text({ => "province ${row.province}.name override" }, row.name).to_vec()
         let saved: Option<Vec<u8>> = if save.provinces.get_view(row.province) is .Some(own) { own.name.clone() } else { .None }
         if saved is .Some(expected) {
-            if expected.view_of() != name { report.difference("province ${row.province}.name override", name, expected.view_of()) }
+            report.equal({ => "province ${row.province}.name override" }, name, expected)
         } else { report.difference("province ${row.province}.name override", "present", "absent") }
     }
     save.provinces.for_each { id, own => if own.name.is_some() && !seen.contains(id) { report.difference("province $id.name override", "absent", "present") } }
@@ -91,7 +91,7 @@ priv fn infrastructure_of(tokens: oracle.Tokens, types: content.names.buildings.
     let .Some(name) = tokens.fixed(own) else { fail oracle.invalid(own.mismatch()) }
     let token = std.text.from_utf8_slice(name.view_of()) catch { std.Malformed { .. } => fail oracle.invalid("infrastructure token is not UTF-8") }
     let template = oracle.told_by_content(try types.by_token(token))?
-    Infrastructure { name: name.clone(), token: if template.is_some() { .Some(token) } else { .None } }
+    Infrastructure { name: name.to_owned(), token: if template.is_some() { .Some(token) } else { .None } }
 }
 
 priv fn compare_flags(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) fails { record.Invalid } {
@@ -105,7 +105,7 @@ priv fn compare_flags(captured: oracle.Captured, save: content.save.Save, mut re
             let .Some(border) = state.is_border_conflict else { fail oracle.invalid("save state $id lacks its is_border_conflict boolean") }
             if report.recorded(rows[at].border_conflict_active, "StateFlags.border_conflict_active", { => "state $id.is_border_conflict" }) is .Some(active) { report.equal({ => "state $id.is_border_conflict" }, active != 0, border) }
         }
-    }?
+    }
     for row in rows { if !save.states.contains(row.state) { report.difference("state flag ${row.state}", "present", "absent") } }
     report.limitation(
         "The save booleans certify zero/nonzero flag values, not unusual nonzero byte magnitudes. The border-combat tree is rebuilt at load and its runtime membership/order is not compared; saved side state/tag references do not yet prove that invariant",
@@ -144,7 +144,7 @@ priv fn compare_roster(captured: oracle.Captured, save: content.save.Save, mut r
         }
         let expected: view content.save.Player = save.players[entries[0]]
         report.players += 1
-        let tag: Vec<u8> = if countries.tag(player.country)? is .Some(own) { own.clone() } else { b"---".to_vec() }
+        let tag: Vec<u8> = if countries.tag(player.country)? is .Some(own) { own.to_owned() } else { b"---".to_vec() }
         if tag != expected.country { report.difference("$label.country", std.text.from_utf8_lossy(tag), std.text.from_utf8_lossy(expected.country)) }
         if (player.flags & 1 != 0) != expected.country_leader { report.difference("$label.country_leader", player.flags & 1, expected.country_leader) }
     }
@@ -158,7 +158,7 @@ priv fn compare_roster(captured: oracle.Captured, save: content.save.Save, mut r
 priv fn compare_controllers(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.world.HumanControllerRow> = captured.frame.complete()?
     let recorded: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for row in rows { if !recorded.insert(countries.required_tag(row.country)?.clone()) { fail oracle.invalid("duplicate resolved human-controller country") } }
+    for row in rows { if !recorded.insert(countries.required_tag(row.country)?.to_owned()) { fail oracle.invalid("duplicate resolved human-controller country") } }
     report.record_country_emissions(save)
     let expected: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
     save.countries.for_each { tag, _ => if report.is_canonical(tag) { let _ = expected.insert(tag.clone()) } }

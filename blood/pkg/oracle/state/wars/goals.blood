@@ -13,13 +13,13 @@ priv struct Targets { lists: std.BTreeMap<(u32, u8, u32), Vec<u64>> }
 priv fn Targets.of(targets: Targets, country: u32, kind: u8, goal: u32) -> Vec<u64> { targets.lists.get_cloned((country, kind, goal)) ?? [] }
 
 /// By the tag of the country, where its rows stand. The rows of a country rise by their ordinals already.
-priv fn by_country(owners: [u32], countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
+priv fn places_by_tag(owners: Vec<u32>, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<u64>> fails { record.Invalid } {
     let grouped: std.BTreeMap<Vec<u8>, Vec<u64>> = std.BTreeMap.new()
     for at in 0..owners.len() {
         let tag = countries.required_tag(owners[at])?
         let own = grouped.remove(tag) ?? []
         own.push(at)
-        grouped.insert(tag.clone(), own)
+        grouped.insert(tag.to_owned(), own)
     }
     grouped
 }
@@ -35,8 +35,10 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
     let rows: Vec<record.tables.domains.wars.WargoalTargetRow> = captured.frame.complete()?
     let justifications: Vec<record.tables.domains.wars.WargoalJustificationRow> = captured.frame.complete()?
     let targets = targets_of(rows, goals, justifications, save, countries)?
-    let own_goals = by_country([row.country for row in goals], countries)?
-    let own_justifications = by_country([row.country for row in justifications], countries)?
+    let goal_owners: Vec<u32> = [row.country for row in goals]
+    let justification_owners: Vec<u32> = [row.country for row in justifications]
+    let own_goals = places_by_tag(goal_owners, countries)?
+    let own_justifications = places_by_tag(justification_owners, countries)?
     save.wargoal_countries.for_each { tag, inventory =>
         let places = own_goals.remove(tag) ?? []
         for i in 0..places.len() { if goals[places[i]].ordinal.to_u64() != i { fail oracle.invalid("war-goal object roster lacks native order") } }
@@ -54,7 +56,7 @@ fn compare_inventories(captured: oracle.Captured, save: content.save.Save, mut r
             let row = justifications[working[i]]
             compare_justification(row, inventory.justifications[i], "WargoalJustifications ${std.text.from_utf8_lossy(tag)}[${row.ordinal}]", targets, countries, tokens, mut report)?
         }
-    }?
+    }
     if own_goals.len() != 0 || own_justifications.len() != 0 { fail oracle.invalid("recorded war-goal owner is absent from saved country inventory") }
     report.compared("CountryWargoals", goals.len())
     report.compared("WargoalTargets", rows.len())
@@ -84,7 +86,7 @@ priv fn targets_of(rows: [record.tables.domains.wars.WargoalTargetRow], goals: [
 }
 priv fn tags_of(raw: [u64], countries: oracle.Countries) -> Vec<Vec<u8>> fails { record.Invalid } {
     let tags: Vec<Vec<u8>> = Vec.with_capacity(raw.len())
-    for country in raw { tags.push(countries.required_tag(country.to_u32())?.clone()) }
+    for country in raw { tags.push(countries.required_tag(country.to_u32())?.to_owned()) }
     tags
 }
 priv fn compare_object(row: record.tables.domains.wars.CountryWargoalRow, saved: content.save.war_goals.WarGoal, subject: str, targets: Targets, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {

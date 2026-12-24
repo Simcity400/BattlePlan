@@ -76,7 +76,7 @@ priv fn added(registry: record.derive.modifiers.Registry, name: str, block: cont
 /// The sum for a state of the weather with the saved list between, in the order in which the game adds them.
 priv fn Rebuild.sum(rebuild: Rebuild, custom: [str], mud: bool, thermal: Option<str>, snow: Option<str>) -> Sums fails { record.Invalid } {
     let applied: Vec<str> = []
-    if mud { applied.push(content.weather.MUD_MODIFIER) }
+    if mud { applied.push(content.weather.MUD_MODIFIER.clone()) }
     if thermal is .Some(name) { applied.push(name.clone()) }
     for name in custom { applied.push(name.clone()) }
     if snow is .Some(name) { applied.push(name.clone()) }

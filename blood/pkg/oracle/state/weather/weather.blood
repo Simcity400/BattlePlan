@@ -14,7 +14,7 @@ pub fn ProvinceModifierContent.read(layers: content.layers.Layers, names: conten
     let wanted: std.BTreeSet<str> = std.BTreeSet.new()
     for name in content.weather.TEMPERATURE_MODIFIERS { let _ = wanted.insert(name.clone()) }
     for name in content.weather.GROUND_SNOW_MODIFIERS { let _ = wanted.insert(name.clone()) }
-    let _ = wanted.insert(content.weather.MUD_MODIFIER)
+    let _ = wanted.insert(content.weather.MUD_MODIFIER.clone())
     if save.weather.provinces is .Some(provinces) {
         for province in provinces { if province.custom_modifiers is .Some(own) { for (name, _) in own { let _ = wanted.insert(name.clone()) } } }
     }
@@ -98,7 +98,7 @@ priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, te
             }
             counts.provinces += 1
             compare_province(rows[at], saved[at], is_unrecorded, temperatures, mut report)?
-            compare_modifiers(rows[at], saved[at], rebuild, mut counts, mut report)
+            compare_modifiers(rows[at], saved[at], mut rebuild, mut counts, mut report)
             compare_statics(rows[at], saved[at], mut counts, mut report)
         }
         for at in saved.len()..rows.len() { report.difference("weather province $at", "present", "absent") }

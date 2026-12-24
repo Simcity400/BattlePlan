@@ -23,11 +23,11 @@ priv fn compare_all(captured: oracle.Captured, save: content.save.Save, mut repo
 }
 
 /// Who sees a unit of the save. A division, a task force or a railway gun has the handle.
-priv fn viewers_of(save: content.save.Save, unit: u64) -> [content.save.units.IntelEntry] from { save } {
-    if save.divisions.get_view(unit) is .Some(division) { return division.country_intel }
-    if save.task_forces.get_view(unit) is .Some(force) { return force.country_intel }
-    if save.railway_guns.get_view(unit) is .Some(gun) { return gun.country_intel }
-    []
+priv fn viewers_of(save: content.save.Save, unit: u64) -> Option<[content.save.units.IntelEntry]> from { save } {
+    if save.divisions.get_view(unit) is .Some(division) { return .Some(division.country_intel) }
+    if save.task_forces.get_view(unit) is .Some(force) { return .Some(force.country_intel) }
+    if save.railway_guns.get_view(unit) is .Some(gun) { return .Some(gun.country_intel) }
+    .None
 }
 /// The handles of all units of the save, rising.
 priv fn saved_units(save: content.save.Save) -> Vec<u64> fails { record.Invalid } {
@@ -53,7 +53,7 @@ priv fn compare_unit_intel(captured: oracle.Captured, save: content.save.Save, m
     let units = saved_units(save)?
     let compared: u64 = 0
     for unit in units {
-        let expected = viewers_of(save, unit)
+        let .Some(expected) = viewers_of(save, unit) else { continue }
         let own = oracle.group_of(groups, unit)
         if own.len() != expected.len() {
             report.difference("unit $unit country_intel.count", own.len(), expected.len())
@@ -83,7 +83,7 @@ priv fn compare_volunteer_hosts(captured: oracle.Captured, save: content.save.Sa
         let .Some(tag) = countries.tag(groups[place].parent.to_u32())? else { fail oracle.invalid("captured volunteer host row has a zero country") }
         for at in groups[place].from..groups[place].to { let _ = countries.tag(rows[at].host)? }
         if left.contains(tag) { fail oracle.invalid("two captured volunteer host countries resolve to one tag") }
-        left.insert(tag.clone(), place)
+        left.insert(tag.to_owned(), place)
     }
     let compared: u64 = 0
     save.countries.for_each { tag, country =>
@@ -107,7 +107,7 @@ priv fn compare_volunteer_hosts(captured: oracle.Captured, save: content.save.Sa
                 }
             }
         }
-    }?
+    }
     left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)} received_air_volunteer_permission", "present", "no saved country") }
     report.compared("VolunteerHosts", compared)
     report.limitation("the directed effective Air volunteer-capacity modifier is a runtime accumulator result without an established saved scalar", "VolunteerHosts.air_capacity_modifier")
@@ -139,7 +139,7 @@ priv fn tell_strange_theatres(groups: [oracle.Group], theatres: [VolunteerTheatr
 priv fn compare_stationed(captured: oracle.Captured, saved: Result<Vec<VolunteerTheatre>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.land.StationedUnitRow> = captured.frame.complete()?
     let groups = oracle.ordered(rows.len(), { at => rows[at].theatre }, { at => rows[at].ordinal }, "stationed unit positions")?
-    let theatres = record.derive.kept(saved)?
+    let theatres = record.derive.kept(saved)?.view_of()
     let compared: u64 = 0
     for theatre in theatres {
         let own = oracle.group_of(groups, theatre.id)
@@ -159,7 +159,7 @@ priv fn compare_stationed(captured: oracle.Captured, saved: Result<Vec<Volunteer
 priv fn compare_areas(captured: oracle.Captured, saved: Result<Vec<VolunteerTheatre>, record.Invalid>, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.land.TheatreAreaRow> = captured.frame.complete()?
     let groups = oracle.ordered(rows.len(), { at => rows[at].theatre }, { at => rows[at].ordinal }, "controller area positions")?
-    let theatres = record.derive.kept(saved)?
+    let theatres = record.derive.kept(saved)?.view_of()
     let compared: u64 = 0
     for theatre in theatres {
         let own = oracle.group_of(groups, theatre.id)
@@ -214,8 +214,9 @@ priv fn compare_container_fuel(captured: oracle.Captured, save: content.save.Sav
             continue
         }
         let .Some(tag) = countries.tag(inputs.country)? else { fail oracle.invalid("state fuel country resolves to zero") }
-        if actual.contains((row.base, tag.clone())) { fail oracle.invalid("state air-base registrations share one saved country identity") }
-        actual.insert((row.base, tag.clone()), at)
+        let key = (row.base, tag.to_owned())
+        if actual.contains(key) { fail oracle.invalid("state air-base registrations share one saved country identity") }
+        actual.insert(key, at)
     }
     let compared: u64 = 0
     for one in expected {
@@ -251,7 +252,7 @@ priv fn compare_dense_order(bases: [record.tables.domains.air.AirBaseRow], base:
     let .Some(inputs) = packet else { return }
     let .Some(dense) = inputs.registered_countries else { return }
     let actual: Vec<Vec<u8>> = Vec.with_capacity(dense.len())
-    for entry in dense { if countries.tag(entry.country)? is .Some(tag) { actual.push(tag.clone()) } }
+    for entry in dense { if countries.tag(entry.country)? is .Some(tag) { actual.push(tag.to_owned()) } }
     // A country without a tag leaves nothing to compare the order with.
     if actual.len() != dense.len() { return }
     let expected = [container.country.clone() for container in base.containers]
@@ -323,9 +324,9 @@ priv fn check_registration(captured: oracle.Captured, registration: record.table
     let whole = true
     if !report.attempt("$label.country", { mut report => try check_country(inputs.country, registration.slot, countries, mut report) }) { whole = false }
     // The base of a state keeps these two in the registration, a carrier in its packet.
-    let demand = if of_state { given(report.recorded(registration.fuel_demand_raw, "fuel_demand_raw", { => label.clone() })) } else { .Some(inputs.fuel_demand_raw.is_some()) }
+    let demand = if of_state { given(report.recorded(registration.fuel_demand_raw, "fuel_demand_raw", { => label.clone() })) } else { Option.Some(inputs.fuel_demand_raw.is_some()) }
     if demand is .Some(is_there) { if !report.attempt("$label.fuel_demand_raw", { mut report => try has_input(is_there, "fuel_demand_raw", mut report) }) { whole = false } }
-    let allocated = if of_state { given(report.recorded(registration.fuel_allocated_raw, "fuel_allocated_raw", { => label.clone() })) } else { .Some(inputs.fuel_allocated_raw.is_some()) }
+    let allocated = if of_state { given(report.recorded(registration.fuel_allocated_raw, "fuel_allocated_raw", { => label.clone() })) } else { Option.Some(inputs.fuel_allocated_raw.is_some()) }
     if allocated is .Some(is_there) { if !report.attempt("$label.fuel_allocated_raw", { mut report => try has_input(is_there, "fuel_allocated_raw", mut report) }) { whole = false } }
     if !report.attempt("$label.pools", { mut report => try check_pools(captured, label, registration.wings, inputs.pools, of_state, mut wings, mut report) }) { whole = false }
     whole

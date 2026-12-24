@@ -10,7 +10,7 @@ fn compare_participation(captured: oracle.Captured, save: content.save.Save, cou
     compare_ledgers(ledgers, captures, save, countries, mut report)?
     let owned: Vec<record.tables.domains.wars.WarOwnedRelationRow> = captured.frame.complete()?
     let owners: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-    for row in owned { for raw in [row.owner, row.first_country, row.second_country] { let _ = owners.insert(countries.required_tag(raw)?.clone()) } }
+    for row in owned { for raw in [row.owner, row.first_country, row.second_country] { let _ = owners.insert(countries.required_tag(raw)?.to_owned()) } }
     let deliveries = compare_histories(histories, owners, save, countries, mut report)?
     report.compared("WarParticipation saved score components and endpoints", ledgers.len())
     report.compared("WarCapturedProvinces complete membership", captures.len())
@@ -39,7 +39,7 @@ priv fn compare_ledgers(ledgers: [record.tables.domains.wars.WarParticipationRow
         let label = "WarParticipation ${oracle.shown(first)} -> ${oracle.shown(second)} direction ${row.direction}"
         let provinces = members.remove((row.war_first, row.war_second, row.direction)) ?? []
         provinces.sort()
-        let place = expected.remove((first.clone(), second.clone(), row.direction))
+        let place = expected.remove((first.to_owned(), second.to_owned(), row.direction))
         if place is .Some(at) && save.war_relations[at].participation[row.direction.to_u64()] is .Some(saved) {
             report.equal({ => "$label first" }, countries.required_tag(row.first_country)?, saved.first)
             report.equal({ => "$label second" }, countries.required_tag(row.second_country)?, saved.second)
@@ -79,7 +79,7 @@ priv fn compare_histories(histories: [record.tables.domains.wars.WarLendLeaseHis
         let label = "WarLendLeaseHistories ${oracle.shown(owner)} -> ${oracle.shown(target)}"
         if !owners.contains(owner) { report.difference("$label owner", "recorded owner", "outside recorded war rosters") }
         let actual: [i64; 4] = [row.industry_sent, row.fuel_sent, row.industry_received, row.fuel_received]
-        if saved.remove((owner.clone(), target.clone())) is .Some(expected) { report.equal({ => label.clone() }, actual, expected) } else {
+        if saved.remove((owner.to_owned(), target.to_owned())) is .Some(expected) { report.equal({ => label.clone() }, actual, expected) } else {
             // The game leaves out a history that is zero in its own binary fractions.
             let kept: [i64; 4] = [record.tables.base.fixed5_to_q15(actual[0]), record.tables.base.fixed5_to_q15(actual[1]), record.tables.base.fixed5_to_q15(actual[2]), record.tables.base.fixed5_to_q15(actual[3])]
             report.equal({ => "$label omitted binary-zero class" }, kept, nothing)

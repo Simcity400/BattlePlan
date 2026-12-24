@@ -54,13 +54,13 @@ priv fn rights(tokens: oracle.Tokens) -> Vec<Right> fails { record.Invalid } {
     let docking = relation_word(tokens, .DockingRightsRelation)?
     let offered_docking = relation_word(tokens, .OfferDockingRightsRelation)?
     [
-        Right { word: attache.clone(), bit: record.tables.domains.politics.RelationLinkRow.ATTACHE, is_turned: true }
-        Right { word: air.clone(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: false }
-        Right { word: offered_air.clone(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: true }
-        Right { word: access.clone(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: false }
-        Right { word: offered_access.clone(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: true }
-        Right { word: docking.clone(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: false }
-        Right { word: offered_docking.clone(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: true }
+        Right { word: attache.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.ATTACHE, is_turned: true }
+        Right { word: air.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: false }
+        Right { word: offered_air.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS, is_turned: true }
+        Right { word: access.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: false }
+        Right { word: offered_access.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS, is_turned: true }
+        Right { word: docking.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: false }
+        Right { word: offered_docking.to_owned(), bit: record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS, is_turned: true }
     ]
 }
 priv fn add_links(mut links: std.BTreeMap<(Vec<u8>, Vec<u8>), u8>, move pair: (Vec<u8>, Vec<u8>), bits: u8) {
@@ -81,7 +81,7 @@ priv fn compare_links(captured: oracle.Captured, save: content.save.Save, countr
     for row in rows {
         let country = countries.required_tag(row.country)?
         let .Some(target) = countries.of_slot(row.target_index) else { fail oracle.invalid("RelationLinks target slot ${row.target_index} has no captured country") }
-        if row.links != 0 { add_links(mut actual, (country.clone(), target.tag.clone()), row.links) }
+        if row.links != 0 { add_links(mut actual, (country.to_owned(), target.tag.clone()), row.links) }
     }
     expected.for_each { pair, saved =>
         let links = actual.remove(pair) ?? 0
@@ -138,13 +138,13 @@ priv fn compare_naval_access(captured: oracle.Captured, save: content.save.Save,
     let expected: std.BTreeMap<(Vec<u8>, u32), u8> = std.BTreeMap.new()
     save.countries.for_each { tag, country =>
         if report.is_canonical(tag) && country.naval_region_access is .Some(pairs) { saved_access_modes(pairs)?.for_each { area, mode => expected.insert((tag.clone(), area), mode) } }
-    }?
+    }
     let compared: u64 = 0
     for row in rows {
         let tag = countries.required_tag(row.country)?
         compared += 1
         if row.mode == 0 { fail oracle.invalid("NavalRegionAccess has a zero row outside its original nonzero projection") }
-        let saved = expected.remove((tag.clone(), row.area))
+        let saved = expected.remove((tag.to_owned(), row.area))
         if saved == .Some(row.mode) { continue }
         let label = "NavalRegionAccess ${oracle.shown(tag)} region ${row.area}"
         if saved is .Some(mode) { report.difference(label, row.mode, mode) } else if row.mode >= 128 {
@@ -261,7 +261,7 @@ priv fn compare_stockpiles(captured: oracle.Captured, save: content.save.Save, c
                 } else if !underived.contains(tag) { underived.insert(tag.clone(), entry.variant) }
             }
         }
-    }?
+    }
     let (compared, zero_only, runtime) = (0u64, 0u64, 0u64)
     for row in rows {
         let .Some(cap) = cap_of.get_cloned(row.archetype) else {
@@ -387,7 +387,7 @@ priv fn compare_volunteer_stockpile(captured: oracle.Captured, save: content.sav
                 let total = own.total()
                 expected = if expected is .Some(sum) && total is .Some(amount) { .Some(sum.wrapping_add((amount / 100_000).to_i32())) } else { .None }
             }
-        }?
+        }
         let label = "RaidCountryInputs ${std.text.from_utf8_lossy(country.tag)} volunteer_stockpile_planes"
         if !report.load_hour {
             if expected is .Some(own) && own != actual { report.limitation(RUNTIME_TOTAL, "$label: replay $actual, a load of the saved variants $own") } else { runtime += 1 }

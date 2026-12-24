@@ -54,10 +54,10 @@ priv fn compare_overview(captured: oracle.Captured, save: content.save.Save, mut
         let label = "WarOwnedRelations ${oracle.shown(owner)} occurrence ${row.ordinal} (${oracle.shown(first)} -> ${oracle.shown(second)})"
         let relation: Option<u64> = .None
         if row.retired == 0 {
-            let key = (owner.clone(), first.clone(), second.clone())
+            let key = (owner.to_owned(), first.to_owned(), second.to_owned())
             let count = live.remove(key) ?? 0
             live.insert(key, count + 1)
-            relation = saved.get_cloned((first.clone(), second.clone()))
+            relation = saved.get_cloned((first.to_owned(), second.to_owned()))
             if relation is .None { report.difference(label, "live owned occurrence", "no saved relation") }
         } else { report.limitation("Retired owned war occurrences have no comparable serialized live goal list.", label.clone()) }
         for side in 0..2u32 {

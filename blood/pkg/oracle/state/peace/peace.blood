@@ -54,8 +54,8 @@ priv fn compare_conference(row: record.tables.domains.wars.PeaceSettlementRow, i
         let .Some(tag) = countries.tag(row.actions[at].country)? else { fail oracle.invalid("peace bid country is null") }
         let own = groups.remove(tag) ?? []
         own.push(at)
-        groups.insert(tag.clone(), own)
-        if order.is_empty() || order[order.len() - 1] != tag { order.push(tag.clone()) }
+        groups.insert(tag.to_owned(), own)
+        if order.is_empty() || order[order.len() - 1].view_of() != tag.view_of() { order.push(tag.to_owned()) }
     }
     let saved_order: Vec<Vec<u8>> = []
     for tag in conference.bid_countries { if conference.bids.get_view(tag) is .Some(turns) && turns.any({ turn => !turn.actions.is_empty() }) { saved_order.push(tag.clone()) } }
@@ -78,7 +78,7 @@ priv fn compare_conference(row: record.tables.domains.wars.PeaceSettlementRow, i
                 next += 1
             }
         }
-    }?
+    }
     groups.for_each { tag, _ => report.difference("PeaceBids $id ${std.text.from_utf8_lossy(tag)}", "recorded actions", "absent from save history") }
     count
 }
@@ -239,7 +239,7 @@ priv fn compare_settlements(past: oracle.Past, mut way: Way, captured: oracle.Ca
     fate.before_observation.for_each { id => report.limitation("conference already finalized at the branch's first resident read; its pre-observation finalizer capture cannot be certified", "PeaceSettlements $id") }
     report.compared("PeaceSettlements previously finalized resident conferences", fate.finalized.len())
     if is_busy(captured.frame) {
-        report.deferred_tables.insert(.PeaceSettlements, record.tables.domains.wars.PEACE_DRAIN_BUSY)
+        report.deferred_tables.insert(.PeaceSettlements, record.tables.domains.wars.PEACE_DRAIN_BUSY.clone())
         report.compared("PeaceSettlements conferences deferred by busy drain", lost.len())
         report.limitation("peace finalizer busy lease at drain defers owned publication until a successful drain", "PeaceSettlements")
         return
@@ -285,7 +285,7 @@ priv fn compare_outcome(outcome: Outcome, save: content.save.Save, countries: or
         if recipient is .None { fail oracle.invalid("settled state recipient is null") }
         let .Some(saved) = save.states.get_view(id) else { fail oracle.invalid("settled state $id absent from save") }
         same(mut report, { => "PeaceSettlements state $id.owner" }, recipient, oracle.lent(saved.owner))
-    }?
+    }
     let overlords: std.BTreeMap<Vec<u8>, std.BTreeSet<Vec<u8>>> = std.BTreeMap.new()
     save.intel.countries.for_each { _, country =>
         if country.diplomacy is .Some(diplomacy) && diplomacy.subjects is .Some(subjects) {
@@ -301,9 +301,9 @@ priv fn compare_outcome(outcome: Outcome, save: content.save.Save, countries: or
         let .Some(first) = countries.tag(overlord)? else { fail oracle.invalid("settled overlord is null") }
         let .Some(second) = countries.tag(subject)? else { fail oracle.invalid("settled subject is null") }
         let settled: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
-        let _ = settled.insert(first.clone())
+        let _ = settled.insert(first.to_owned())
         same(mut report, { => "PeaceSettlements ${oracle.shown(second)}.subject overlords" }, settled, overlords.get_cloned(second) ?? std.BTreeSet.new())
-    }?
+    }
     report.compared("PeaceSettlements retained state owners", outcome.states.len())
     report.compared("PeaceSettlements retained subjects", outcome.subjects.len())
     report.limitation("settlement outcomes compare final recipients with the first following save; unrelated scripted outcomes and earlier intermediate transfers have no independent settlement attribution in a completed save", "PeaceSettlements")
