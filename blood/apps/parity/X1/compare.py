@@ -16,6 +16,7 @@ the store of a program that is called otherwise. The Great Wall is a model, whic
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -67,6 +68,16 @@ def answers(folder):
     return found
 
 
+def asked_of_rust(ask, env, folder):
+    """The oracle's answers. On Linux it is a Windows program there, and wgpu allows a larger buffer on Windows: the right number for
+    that one refusal is in the words of the native oracle."""
+    found = answers(folder)
+    if os.name != "nt":
+        most = next(line.split()[2] for line in run(ask.oracle, "card", **env).stdout.splitlines() if line.startswith("limits "))
+        found["limit-buffer"] = [re.sub(r"\(\d+\)", f"({most})", line) for line in found["limit-buffer"]]
+    return found
+
+
 def compare_cases(theirs, ours, where):
     names, bytes_compared, refusals, parted = list(theirs), 0, 0, []
     for name in names:
@@ -111,7 +122,8 @@ def on_card(ask, card, plans):
         done = run(program, "cases", plans, out / side, **env)
         print(done.stdout, end="")
         say(done.returncode == 0 and "FAIL" not in done.stdout, f"{where}: {side} ran every case and left nothing on the card")
-    compare_cases(answers(out / "theirs"), answers(out / "ours"), where)
+    theirs = asked_of_rust(ask, env, out / "theirs")
+    compare_cases(theirs, answers(out / "ours"), where)
     finished(ask, where, env, out, plans)
     told, translated = run(ask.program, "card", **env), "finished shaders are translated by the graphics library"
     say((translated in told.stdout) == ("dx12" in card), f"{where}: whether the driver takes finished shaders is said")
@@ -132,12 +144,21 @@ def on_card(ask, card, plans):
         if new == filled:
             print(f"  NOTE this driver keeps nothing in its store but {new} bytes about itself")
         say((size > 1000 or new == filled) and told[1:2] + told[4:5] + told[-1:] == [str(size), f"{size},", str(size)], f"{where}: the {size} bytes that Rust saved are taken again and hold our pipelines: {' '.join(told)}")
+    checks(f"{where}: damaged stores of pipelines", run(ask.program, "damaged", plans, **env))
     window = run(ask.program, "window", **env)
     if "NOTE" not in window.stdout:
+        shown = seen(ask.program, env)
         if os.name == "nt":
             same_lines(f"{where}: what a window offers", run(ask.oracle, "window", **env), window, lambda line: line.startswith(("name", "window")))
+            told_of_a_window(ask, where, env)
+            same_lines(f"{where}: what is to be seen in a window", seen(ask.oracle, env), shown, lambda line: line.startswith("seen"))
+            if "dx12" in card and "AMD" in run(ask.program, "card", **{**env, "WGPU_ADAPTER_NAME": "Nobody's Card"}).stdout:
+                checks(f"{where}: AMD's driver", run(ask.program, "stays", **env))
         checks(f"{where}: pictures in a window", window)
-        checks(f"{where}: a card lost while its window is resized", run(ask.program, "lost", **env))
+        checks(f"{where}: frames that failed are not to be seen", shown)
+        checks(f"{where}: a card lost while its window is resized or its picture is out", run(ask.program, "lost", **env))
+        checks(f"{where}: another order than opened, with a picture out", run(ask.program, "orders", **env))
+        hands(ask, where, env, out, plans, theirs)
         if os.name == "nt":
             waiting(ask, where, env)
     checks(f"{where}: work that is still running", run(ask.program, "wait", **env))
@@ -149,10 +170,39 @@ def on_card(ask, card, plans):
             (out / memory).mkdir(exist_ok=True)
             done = run(ask.program, "cases", plans, out / memory, **env, **{memory: "1"})
             say(done.returncode == 0, f"{where} with {memory}: exit {done.returncode}")
-            compare_cases(answers(out / "theirs"), answers(out / memory), f"{where} with {memory}")
+            compare_cases(theirs, answers(out / memory), f"{where} with {memory}")
             for mode in ("asks", "window", "wait"):
                 done = run(ask.program, mode, **env, **{memory: "1"})
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
+
+
+def seen(program, env):
+    """What a window shows. Once in some 200 times Windows gave a black picture of a window from its beginning to its end, so a side that
+    reads nothing but black is asked again, twice at most, and it is said."""
+    for _ in range(3):
+        done = run(program, "seen", **env)
+        if "seen 000000, half a second later 000000, and then 000000" not in done.stdout:
+            break
+        print(f"  NOTE Windows showed nothing of the window of {program.stem}")
+    return done
+
+
+def hands(ask, where, env, out, plans, theirs):
+    """The jobs by two tasks at once. One does all of them, the other half, and closes its hand on the card before the first is through."""
+    for order in ("older-first", "newer-first"):
+        for part in ("all", "half"):
+            (out / "hands" / order / part).mkdir(parents=True, exist_ok=True)
+    checks(f"{where}: two tasks on one card", run(ask.program, "hands", plans, out / "hands", **env))
+    for order in ("older-first", "newer-first"):
+        for part, names in (("all", list(theirs)), ("half", list(theirs)[:len(theirs) // 2])):
+            compare_cases({name: theirs[name] for name in names}, answers(out / "hands" / order / part), f"{where}: beside another task, {part} of the jobs, {order}")
+
+
+def told_of_a_window(ask, where, env):
+    """The words for the user about a window that is gone. The functions have another name in Rust than in C."""
+    its, mine = (run(program, "broken", **env).stdout.strip() for program in (ask.oracle, ask.program))
+    its = its.replace("Surface::configure", "wgpuSurfaceConfigure")
+    say(its == mine and "Caused by" in mine, f"{where}: what is said of a window that is gone: {mine}" + ("" if mine == its else f"\n  theirs {its}"))
 
 
 def finished(ask, where, env, out, plans):
@@ -184,11 +234,11 @@ def finished(ask, where, env, out, plans):
 
 
 def waiting(ask, where, env):
-    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels. It sometimes holds more than it
-    needs and never less, so the least of three measurements counts."""
+    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels. It sometimes holds a picture more than it
+    needs, so the least of three measurements counts, and other things of its own come and go beside them: whole pictures are counted."""
     seen = {latency: [z5_run.held_on_card(ask.program, "waiting", latency, **env) for _ in range(3)] for latency in ("1", "3")}
     few, many = (min(held for held, _ in seen[latency]) for latency in ("1", "3"))
-    say(all(code == 0 for ran in seen.values() for _, code in ran) and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
+    say(all(code == 0 for ran in seen.values() for _, code in ran) and round((many - few) / (3840 * 2160 * 4)) >= 2, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
 
 
 def pictures(ask, where, env, out):
@@ -218,7 +268,16 @@ def pictures(ask, where, env, out):
 
 
 def choice(ask, plans):
-    """The rules by which the app takes a card, on made cards and on this computer's own."""
+    """The rules by which the app takes a card, on made cards and on this computer's own, also where Vulkan has no driver: a window can
+    then not be made for it at all, and the app goes on to Direct3D 12."""
+    nowhere = {"VK_DRIVER_FILES": str(ask.out / "no-driver.json")}
+    for mode in ("card", "window") if os.name == "nt" else ("card",):
+        for more in ({}, {"WGPU_ADAPTER_NAME": "AMD Radeon"}, {"WGPU_ADAPTER_NAME": "Nobody's Card"}, {"WGPU_BACKEND": "vulkan"}, {"WGPU_BACKEND": "dx12,vulkan", "WGPU_POWER_PREF": "low"}):
+            told = run(ask.program, mode, **nowhere, **more)
+            told.stdout = "".join(line for line in told.stdout.splitlines(True) if not line.startswith(("PASS", "lacks finished shaders")))
+            its = run(ask.oracle, mode, **nowhere, **more)
+            same_lines(f"the {mode} without a driver for Vulkan, {more}", its, told)
+            say(told.returncode in (0, 1) and "trap" not in told.stderr, f"the {mode} without a driver for Vulkan, {more}: exit {told.returncode}")
     same_lines("which card is taken", run(ask.oracle, "choose", plans), run(ask.program, "choose", plans))
     for env in ({}, {"WGPU_ADAPTER_NAME": " "}, {"WGPU_ADAPTER_NAME": "Nobody's Card"}, {"WGPU_POWER_PREF": "LOW"}, {"WGPU_POWER_PREF": "none"}, {"WGPU_POWER_PREF": "most"},
                 {"WGPU_BACKEND": "D3D12, vk"}, {"WGPU_BACKEND": "metal"}, {"WGPU_BACKEND": "nothing"}, {"WGPU_BACKEND": "gl"}):

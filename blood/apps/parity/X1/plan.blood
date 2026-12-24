@@ -269,7 +269,7 @@ pub struct Command {
     floats: Vec<f32> = []
 }
 
-/// A pass or a copy; `what` says which of the other fields it uses.
+/// A pass, a copy, or that all further steps go into a list of commands of their own; `what` says which of the other fields it uses.
 @derive(std.Json, Eq)
 pub struct Step {
     what: str

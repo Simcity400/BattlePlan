@@ -707,6 +707,19 @@ def copies():
     job = Job("copy-buffers")
     held, out = job.buffer("copy-src", noise(64, 600), at=16), job.answer(96)
     job.step("copy-buffer", **{"from": held, "from_at": 24, "to": out, "to_at": 40, "bytes": 36})
+    for name, order in (("lists-in-order", (0, 1, 2)), ("lists-the-other-way", (2, 1, 0))):
+        job = Job(name)
+        held, out = job.buffer("copy-src", noise(192, 604)), job.answer(96)
+        for turn, one in enumerate(order):
+            if turn:
+                job.step("next-list")
+            job.step("copy-buffer", **{"from": held, "from_at": one * 64, "to": out, "to_at": one * 16, "bytes": 64})
+    job = Job("lists-one-is-broken")
+    held, out = job.buffer("copy-src", noise(64, 605)), job.answer(64)
+    job.step("copy-buffer", **{"from": held, "from_at": 0, "to": out, "to_at": 0, "bytes": 64})
+    job.step("next-list")
+    job.step("copy-buffer", **{"from": held, "from_at": 0, "to": out, "to_at": 32, "bytes": 64})
+    job.step("next-list")
     job = Job("copy-textures")
     size, pixels = [8, 8, 3], noise(1024 * 3, 601)
     held = job.buffer("copy-src", pixels + bytes(512))
@@ -817,6 +830,44 @@ def refusals():
     job.render(job.module(FLAT), [0])
 
 
+def limits():
+    """What the device was asked for: more than the least that every card has, and more than any card has. The refusal of the second
+    names the device's own number."""
+    slot = lambda at, kind, **more: {"binding": at, "stages": ["fragment"], "kind": kind, **more}
+    many = {"moving-uniforms": ("uniform", {"size": 16, "moves": True}, (8, 9, 900)), "moving-storage": ("storage", {"size": 16, "moves": True}, (4, 5, 900)),
+            "storage": ("storage", {"size": 16}, (8, 9, 900)), "samplers": ("sampler", {"sampler": "filtering"}, (16, 17, 900)),
+            "textures": ("texture", {"sample": "float", "dimension": "2d"}, (16, 900))}
+    for name, (kind, more, counts) in many.items():
+        for count in counts:
+            job = Job(f"limit-{name}-{count}")
+            job.add("layouts", [slot(at, kind, **more) for at in range(count)])
+            job.render(job.module(FLAT), [0])
+    Job("limit-binding").add("layouts", [slot(1000, "uniform", size=16)])
+    for dimension, sizes in (("1d", ([9000, 1, 1], [1 << 20, 1, 1])), ("2d", ([9000, 1, 1], [1 << 20, 1, 1], [1, 1 << 20, 1])), ("3d", ([2048, 1, 1], [2049, 1, 1]))):
+        for size in sizes:
+            Job(f"limit-{dimension}-{'x'.join(map(str, size))}").texture(size, usage="copy-src texture", dimension=dimension)
+    Job("limit-buffer").buffer("storage", size=1 << 40)
+    job = Job("limit-storage-binding")
+    job.group([({"kind": "storage", "size": 16}, {"kind": "buffer", "at": job.buffer("storage", size=(128 << 20) + 256)})], "compute")
+
+
+def spans():
+    """A buffer goes on behind the stretch that is bound, and what lies there must not be drawn."""
+    data = b"".join(floats(one, 0.5, 0.5, 1.0) for one in range(8))
+    for name, count in (("whole", 4), ("past", 5)):
+        job = Job(f"span-of-vertices-{name}")
+        held, picture = job.buffer("vertex", data), job.texture([8, 1, 1], "rgba32float")
+        stream = {"stride": 16, "step": "vertex", "attributes": [{"format": "float32x4", "offset": 0, "shaderLocation": 3}]}
+        pipeline = job.render(job.module(points(*kind_of("float32x4"))), topology="point-list", streams=[stream], targets=[target("rgba32float")])
+        job.draw(job.view(picture), [at("pipeline", pipeline), at("vertex", held, offset=16, size=64), do("draw", count, 1, 0, 0)])
+        job.keep(picture, 16)
+        job = Job(f"span-of-indices-{name}")
+        held, order, picture = job.buffer("vertex", data), job.buffer("index", words(7, 0, 1, 2, 3, 4, 5, 6)), job.texture([8, 1, 1], "rgba32float")
+        pipeline = job.render(job.module(points(*kind_of("float32x4"))), topology="point-list", streams=[stream], targets=[target("rgba32float")])
+        job.draw(job.view(picture), [at("pipeline", pipeline), at("vertex", held), at("index", order, format="uint32", offset=8, size=16), do("draw-indexed", count, 1, 0, 0, base=0)])
+        job.keep(picture, 16)
+
+
 def kept():
     """Shaders for the driver to keep, a compute and a drawing one in turn."""
     made = []
@@ -851,7 +902,7 @@ def format_sizes():
 
 
 def main():
-    for make in (vertices, streams, shapes, blends, depths, stencils, samples, formats, views, samplers, bindings, copies, indirect, queries, refusals):
+    for make in (vertices, streams, shapes, blends, depths, stencils, samples, formats, views, samplers, bindings, copies, indirect, queries, refusals, limits, spans):
         make()
     names = [job.name for job in CASES]
     assert len(names) == len(set(names))
