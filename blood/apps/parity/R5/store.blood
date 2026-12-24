@@ -1,0 +1,430 @@
+/// Journal hours and the recorder's own tables into a store. After every hour both sides write down what the store holds and
+/// what the hour changed, and every line must be the same.
+namespace parity_r5
+
+struct Asked { shapes: Vec<record.columnar.store.TableShape>, own: Vec<u64>, previous: Vec<bool>, dropped: Vec<bool>, indexed: Vec<bool> }
+
+/// A store with the journal's side of it. `unasked` until the store was told in which tables rows are found by their keys: a
+/// recorder says so in the first hour of a run or after a restart, once the journal's rows are in.
+struct Kept { store: record.columnar.store.Store, intake: record.columnar.store.Intake, indexed: Vec<bool>, unasked: bool }
+
+fn compare_store(name: str) -> str needs { std.sys.Fs, codec.zstd.Library } fails { Differs } {
+    let case = Case.open("$name.case")?
+    let rust = Case.open("$name.rust")?
+    let (lines, refused, held) = (0u64, 0u64, 0u64)
+    let wrong: Vec<str> = []
+    let sessions = case.u32()
+    for session in 0..sessions {
+        let out = std.bytes.Bytes.new()
+        out.push_str("session $session\n")
+        let whole = true
+        held += run_session(mut case, mut out) catch { record.Invalid { why } => {
+            refused += 1
+            out.push_str("refused: $why\n")
+            whole = false
+            0u64
+        } }
+        let theirs = rust.session()
+        let same: u64 = 0
+        while same < out.len() && same < theirs.len() && out.view_of()[same] == theirs[same] { same += 1 }
+        for byte in out.view_of() { if byte == '\n' { lines += 1 } }
+        if same == out.len() && same == theirs.len() { continue }
+        wrong.push("session $session: ours ${line_at(out, same)} Rust's ${line_at(theirs, same)}")
+        // Once we refuse what Rust takes, nobody knows where the next session begins.
+        if !whole || wrong.len() == 40 { break }
+    }
+    if !wrong.is_empty() { fail Differs { why: std.text.join(wrong, "") } }
+    if !case.ends() || !rust.ends() { fail Differs { why: "one side has more" } }
+    "$sessions sessions, $lines lines, $refused refused, $held bytes held at the end"
+}
+
+/// Rust's lines of the next session.
+priv fn Case.session(mut case: Case) -> [u8] from { case } {
+    let from = case.at
+    let bytes = case.bytes.view_of()
+    let end = from + 1
+    while end < bytes.len() && !(bytes[end - 1] == '\n' && bytes[end..].starts_with(b"session ")) { end += 1 }
+    case.at = end
+    bytes[from..end]
+}
+
+/// The line that a byte lies in, and the start of its hour.
+fn line_at(text: [u8], at: u64) -> str {
+    let from = std.num.min(at, text.len())
+    while from > 0 && text[from - 1] != '\n' { from -= 1 }
+    let end = std.num.min(at, text.len())
+    while end < text.len() && text[end] != '\n' && end < from + 1_500 { end += 1 }
+    let hour = from
+    while hour > 0 && !(text[hour..].starts_with(b"hour ") && text[hour - 1] == '\n') { hour -= 1 }
+    let stop = hour
+    while stop < text.len() && text[stop] != '\n' { stop += 1 }
+    "(${std.text.from_utf8_lossy(text[hour..stop])}) ${std.text.from_utf8_lossy(text[from..end])}\n"
+}
+
+priv fn take_asked(mut case: Case) -> Asked {
+    let asked = Asked { shapes: [], own: [], previous: [], dropped: [], indexed: [] }
+    for table in 0..case.u32() {
+        let shape = record.columnar.store.TableShape { name: "table $table", columns: [], kinds: [], is_log: false, keeps_last: false, freezes: false }
+        for column in 0..case.u32() {
+            shape.kinds.push(KINDS[case.u8().to_u64()])
+            shape.columns.push("$table/$column")
+        }
+        shape.is_log = case.u8() != 0
+        if case.u8() != 0 { asked.own.push(table) }
+        shape.keeps_last = case.u8() != 0
+        shape.freezes = case.u8() != 0
+        asked.shapes.push(shape)
+        asked.previous.push(case.u8() != 0)
+        asked.dropped.push(case.u8() != 0)
+        asked.indexed.push(case.u8() != 0)
+    }
+    asked
+}
+
+priv fn Asked.start(asked: Asked) -> Kept needs { codec.zstd.Library } {
+    let store = record.columnar.store.Store.new(asked.shapes)
+    for table in 0..asked.shapes.len() {
+        if asked.previous[table] { store.keep_previous(table) }
+        if asked.dropped[table] { store.keep_dropped(table) }
+    }
+    Kept { store, intake: record.columnar.store.Intake.new(asked.shapes.len(), asked.own), indexed: asked.indexed.clone(), unasked: true }
+}
+
+/// Returns how many bytes the store holds at the end.
+priv fn run_session(mut case: Case, mut out: std.bytes.Bytes) -> u64 needs { codec.zstd.Library } fails { record.Invalid } {
+    let asked = take_asked(mut case)
+    let columns: Vec<u64> = [shape.kinds.len() for shape in asked.shapes]
+    let kept = asked.start()
+    for _ in 0..case.u32() {
+        kept.store.begin_run(case.i32())
+        kept.unasked = true
+        for _ in 0..case.u32() {
+            kept.take_hour(mut case, columns)?
+            let (rows, tidy, shed, reload, rebuilt) = (case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0, case.u8() != 0)
+            kept.dump(rows, mut out)
+            let state = std.bytes.Bytes.new()
+            kept.intake.save(mut state)
+            out.push_str("saved ${bytes_text(state)}\n")
+            if tidy { kept.store.tidy() }
+            if shed { kept.intake.shed(mut kept.store) }
+            if reload {
+                kept.intake = record.columnar.store.Intake.new(asked.shapes.len(), asked.own)
+                kept.intake.load(state)?
+            }
+            if rebuilt { kept = kept.again(asked)? }
+        }
+    }
+    kept.store.tidy()
+    kept.store.bytes()
+}
+
+priv fn Kept.take_hour(mut kept: Kept, mut case: Case, columns: [u64]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let bytes = case.block().to_vec()
+    let sections: Vec<Vec<u8>> = []
+    let changed: Vec<bool> = []
+    for _ in 0..case.u32() {
+        changed.push(case.u8() != 0)
+        sections.push(case.block().to_vec())
+    }
+    let manifest = record.columnar.section.Manifest.read(bytes, columns)?
+    kept.intake.begin_hour(mut kept.store, manifest)?
+    for i in 0..manifest.sections.len() {
+        let section = manifest.sections[i].clone()
+        if changed[i] { section.bytes = sections[i].len() }
+        kept.intake.take(mut kept.store, section, sections[i])?
+    }
+    kept.intake.finish_sections(mut kept.store)?
+    if kept.unasked { for table in 0..kept.indexed.len() { if kept.indexed[table] { kept.store.index(table) } } }
+    kept.unasked = false
+    kept.own_work(mut case, manifest.hour)?
+    kept.store.end_hour()?
+}
+
+/// One cell of the recorder's own tables, as it lies in the case.
+@derive(Copy)
+priv struct OwnCell { tag: u8, number: i64, from: u64, end: u64 }
+
+priv fn Case.own_cell(mut case: Case) -> OwnCell {
+    let tag = case.u8()
+    if tag == 0 { return OwnCell { tag, number: case.u64().to_i64(), from: 0, end: 0 } }
+    if tag == 5 { return OwnCell { tag, number: case.u32().to_i64(), from: 0, end: 0 } }
+    if tag != 1 { return OwnCell { tag, number: 0, from: 0, end: 0 } }
+    let length = case.u32()
+    case.at += length
+    OwnCell { tag, number: 0, from: case.at - length, end: case.at }
+}
+
+priv fn OwnCell.value(cell: OwnCell, bytes: [u8]) -> record.columnar.table.Value from { bytes } {
+    match cell.tag {
+        0 => .Number(cell.number)
+        1 => .List(bytes[cell.from..cell.end])
+        2 => .Missing
+        5 => .Text(cell.number.to_u32())
+        _ => .Unrecorded
+    }
+}
+
+priv fn values_of(bytes: [u8], row: [OwnCell]) -> Vec<record.columnar.table.Value> from { bytes } {
+    let values: Vec<record.columnar.table.Value> = Vec.with_capacity(row.len())
+    for i in 0..row.len() { values.push(row[i].value(bytes)) }
+    values
+}
+
+priv fn Case.own_row(mut case: Case, columns: u64) -> Vec<OwnCell> { Vec.from_fn(columns) { _ => case.own_cell() } }
+
+priv fn Kept.own_work(mut kept: Kept, mut case: Case, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
+    loop {
+        match case.u8() {
+            0 => return
+            1 => {
+                let id = case.u32().to_u32()
+                kept.store.strings.pin(id, case.block())?
+            }
+            2 => kept.append_rows(mut case, hour)?
+            3 => kept.lend_table(mut case, hour)?
+            4 => kept.change_table(mut case)?
+            _ => kept.store.settle()?
+        }
+    }
+}
+
+priv fn Kept.append_rows(mut kept: Kept, mut case: Case, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
+    let table = case.u32()
+    let rows = case.u32()
+    kept.store.set_status(table, .Complete, true, .Some(hour), rows != 0)?
+    let columns = kept.store.tables[table].shape.kinds.len()
+    for _ in 0..rows {
+        let key = case.key()
+        let row = case.own_row(columns)
+        let cells = values_of(case.bytes, row)
+        kept.store.open(table)
+        let _ = kept.store.append(table, key, cells)?
+    }
+    for _ in 0..case.u32() {
+        let first = case.u64()
+        kept.store.open(table)
+        kept.store.forget(table, first, case.u64())?
+    }
+}
+
+priv fn Kept.lend_table(mut kept: Kept, mut case: Case, hour: i32) needs { codec.zstd.Library } fails { record.Invalid } {
+    let table = case.u32()
+    kept.store.thaw(table)
+    let lent = kept.store.lend(table)?
+    let columns = kept.store.tables[table].shape.kinds.len()
+    loop {
+        for _ in 0..case.u32() {
+            let deletes = case.u8() == 1
+            let key = case.key()
+            if deletes {
+                lent.delete(key)
+                continue
+            }
+            let row = case.own_row(columns)
+            let cells = values_of(case.bytes, row)
+            let new = lent.set(key, cells)?
+            if new != (case.u8() != 0) { fail record.Invalid { why: "a row counts as given again on one side only" } }
+        }
+        // 0 keeps it, 1 takes it all back, 2 does that and goes on.
+        let undone = case.u8()
+        if undone != 0 { lent.undo()? }
+        if undone != 2 { break }
+    }
+    kept.store.take_back(mut lent)
+    kept.store.set_status(table, .Complete, true, .Some(hour), lent.named)?
+    kept.store.land(lent)?
+}
+
+priv fn Kept.change_table(mut kept: Kept, mut case: Case) needs { codec.zstd.Library } fails { record.Invalid } {
+    let table = case.u32()
+    kept.store.open(table)
+    loop {
+        let what = case.u8()
+        if what == 0 { return }
+        if what == 1 {
+            let slot = kept.store.insert(table, case.key())?
+            if slot.to_u64() != case.u32() { fail record.Invalid { why: "a new row lies in slot $slot" } }
+            continue
+        }
+        let slot = case.u32().to_u32()
+        match what {
+            2 => kept.store.insert_at(table, slot, case.key())?
+            3 => kept.store.delete(table, slot)?
+            4 => kept.store.touch(table, slot)?
+            5 => kept.store.write_again(table, slot, case.u32())?
+            _ => {
+                let column = case.u32()
+                let cell = case.own_cell()
+                kept.store.write(table, slot, column, cell.value(case.bytes))?
+            }
+        }
+    }
+}
+
+/// The same store as a recorder has it that goes on after a restart: put together from the rows, and the journal's side
+/// loaded.
+priv fn Kept.again(mut kept: Kept, asked: Asked) -> Kept needs { codec.zstd.Library } fails { record.Invalid } {
+    let new = asked.start()
+    new.store.begin_run(kept.store.hour)
+    let state = std.bytes.Bytes.new()
+    kept.intake.save(mut state)
+    new.intake.load(state)?
+    new.intake.pin_refusals(mut new.store)?
+    for id in kept.store.strings.pinned_ids() { new.store.strings.pin(id, kept.store.strings.get(id) ?? b"")? }
+    let texts: Vec<[u8]> = []
+    for id in 0..kept.store.strings.next() { texts.push(kept.store.strings.get(id.to_u32()) ?? b"") }
+    new.store.begin_hour(kept.store.hour, texts)?
+    for table in 0..asked.shapes.len() { take_table(mut new.store, mut kept.store, table)? }
+    new.store.end_hour()?
+    new.store.shed()
+    new
+}
+
+priv fn take_table(mut new: record.columnar.store.Store, mut old: record.columnar.store.Store, table: u64) needs { codec.zstd.Library } fails { record.Invalid } {
+    old.thaw(table)
+    new.set_status(table, old.tables[table].status, true, old.tables[table].sampled, false)?
+    new.tables[table].last = old.tables[table].last
+    if old.tables[table].shape.is_log {
+        new.tables[table].count = old.tables[table].count
+        new.tables[table].listed = old.tables[table].listed.clone()
+        return
+    }
+    new.open(table)
+    let rows = old.rows(table)
+    let slot = rows.next(0)
+    while slot != record.columnar.table.NONE {
+        new.insert_at(table, slot.to_u32(), rows.key(slot))?
+        for column in 0..rows.columns.len() { new.write(table, slot.to_u32(), column, rows.value(slot, column))? }
+        slot = rows.next(slot + 1)
+    }
+    if old.tables[table].view() is .Some(view) { new.read_rows(table, view)? }
+}
+
+priv fn fnv(bytes: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in bytes { hash = (hash ^ byte.to_u64()).wrapping_mul(0x0100_0000_01b3) }
+    hash
+}
+
+fn bytes_text(bytes: [u8]) -> str {
+    let hex = record.columnar.table.key_text(uint.U128.from_u64(fnv(bytes)))
+    "[${bytes.len()}:${hex[2..]}]"
+}
+
+priv fn put_value(mut out: std.bytes.Bytes, value: record.columnar.table.Value) {
+    match value {
+        .Unrecorded => out.push_str("?")
+        .Missing => out.push_str("-")
+        .Number(number) => out.push_str("$number")
+        .Text(id) => out.push_str("#$id")
+        .List(bytes) => out.push_str(bytes_text(bytes))
+    }
+}
+
+priv fn put_slots(mut out: std.bytes.Bytes, slots: [u32]) {
+    for i in 0..slots.len() { out.push_str(if i == 0 { "${slots[i]}" } else { " ${slots[i]}" }) }
+}
+
+priv fn gap(mut out: std.bytes.Bytes, i: u64) { if i != 0 { out.push_str(" ") } }
+
+fn option_text(hour: Option<i32>) -> str { if hour is .Some(hour) { "$hour" } else { "-" } }
+
+priv fn status_text(status: record.columnar.section.Status) -> str {
+    match status {
+        .NotRecorded => "none"
+        .Complete => "complete"
+        .Truncated { missing } => "part-$missing"
+        .Unavailable { reason } => "refused-$reason"
+    }
+}
+
+priv fn last_text(last: record.columnar.store.Last) -> str {
+    match last {
+        .Never => "never"
+        .Read { hour } => "read-${option_text(hour)}"
+        .Apart { hour, sampled } => "apart-${option_text(hour)}-${option_text(sampled)}"
+    }
+}
+
+fn bit(set: bool) -> str { if set { "1" } else { "0" } }
+
+priv fn Kept.dump(mut kept: Kept, with_rows: bool, mut out: std.bytes.Bytes) needs { codec.zstd.Library } {
+    out.push_str("hour ${kept.store.hour} first ${bit(kept.store.is_first())} texts ${kept.store.strings.next()} present ")
+    for i in 0..kept.store.present.len() {
+        gap(mut out, i)
+        out.push_str("${kept.store.present[i]}")
+    }
+    out.push_str("\n")
+    for table in 0..kept.store.tables.len() {
+        dump_table(kept.store.tables[table], table, mut out)
+        dump_changes(kept.store.tables[table].changes, table, kept.store.tables[table].shape.kinds.len(), mut out)
+    }
+    if !with_rows { return }
+    for table in 0..kept.store.tables.len() {
+        kept.store.thaw(table)
+        let rows = kept.store.rows(table)
+        let slot = rows.next(0)
+        while slot != record.columnar.table.NONE {
+            out.push_str("r$table $slot ${record.columnar.table.key_text(rows.key(slot))} ")
+            for column in 0..rows.columns.len() {
+                gap(mut out, column)
+                put_value(mut out, rows.value(slot, column))
+            }
+            out.push_str("\n")
+            slot = rows.next(slot + 1)
+        }
+    }
+}
+
+priv fn dump_table(held: record.columnar.store.Held, table: u64, mut out: std.bytes.Bytes) {
+    let read = if held.read is .Some(read) { bit(read) } else { "-" }
+    out.push_str("t$table ${status_text(held.status)} at ${option_text(held.sampled)} read $read view ")
+    if held.view() is .Some(view) { put_slots(mut out, view) } else { out.push_str("-") }
+    out.push_str(" last ${last_text(held.last)} count ${held.count} listed ")
+    let row = held.listed.next(0)
+    let first = true
+    while row != record.columnar.table.NONE {
+        out.push_str(if first { "$row" } else { " $row" })
+        first = false
+        row = held.listed.next(row + 1)
+    }
+    out.push_str(" unwritten ${held.unwritten}\n")
+}
+
+priv fn dump_changes(changes: record.columnar.store.Changes, _table: u64, columns: u64, mut out: std.bytes.Bytes) {
+    out.push_str(" ${bit(changes.status_changed)}${bit(changes.present)}${bit(changes.whole)}${bit(changes.view_kept())} new ")
+    put_slots(mut out, changes.inserted)
+    out.push_str(" gone ")
+    for i in 0..changes.deleted.len() {
+        gap(mut out, i)
+        out.push_str("${changes.deleted[i].slot}:${record.columnar.table.key_text(changes.deleted[i].key)}")
+    }
+    out.push_str(" touched ")
+    put_slots(mut out, changes.touched)
+    out.push_str(" seen ")
+    put_slots(mut out, changes.witnessed)
+    out.push_str(" rows ${changes.appended}@${if changes.appended == 0 { 0u64 } else { changes.appended_from }} forgot ")
+    for i in 0..changes.forgotten.len() {
+        gap(mut out, i)
+        out.push_str("${changes.forgotten[i].first}-${changes.forgotten[i].end}")
+    }
+    out.push_str("\n")
+    for column in changes.columns {
+        out.push_str(" w$column ")
+        put_slots(mut out, changes.written(column.to_u64()))
+        out.push_str("\n")
+    }
+    for i in 0..changes.previous.len() {
+        out.push_str(" was ${changes.previous[i].slot}/${changes.previous[i].column} ")
+        put_value(mut out, changes.previous_value(i))
+        out.push_str("\n")
+    }
+    for i in 0..changes.dropped.len() {
+        out.push_str(" dropped ${record.columnar.table.key_text(changes.dropped[i])} ")
+        for column in 0..columns {
+            gap(mut out, column)
+            put_value(mut out, changes.dropped_value(i, column, columns))
+        }
+        out.push_str("\n")
+    }
+}

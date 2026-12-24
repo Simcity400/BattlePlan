@@ -63,13 +63,15 @@ priv fn checked(size: u64) -> u64 needs { Library } fails { Refused } {
 @derive(Copy, Eq)
 pub struct Effort {
     pub level: i32
-    /// It looks back `2^window_log` bytes. The level's tables are the ones for data of that length.
+    /// It looks back `2^window_log` bytes. The level's tables are the ones for data of that length. With 0 the library
+    /// chooses them for the data.
     pub window_log: u32
     /// Whether it also looks for long repeats far back.
     pub long_distance: bool
+    /// Whether a frame says how long its data is. Most don't, because whoever stores them does.
+    pub tells_length: bool = false
 }
 
-/// Packs frames that do not say how long they are, because whoever stores them does.
 pub linear struct Packer { priv at: u64 }
 
 /// The room for a frame, at the end of the list that gets it.
@@ -102,13 +104,15 @@ pub fn Packer.open(effort: Effort) -> Packer needs { Library } fails { Refused }
     assert at != 0
     let packer = Packer { at }
     errdefer packer.close()
-    let tables = Library.tables(effort.level, 1u64 << effort.window_log, 0)
     packer.set(LEVEL, effort.level)?
-    packer.set(WINDOW_LOG, effort.window_log.to_i32())?
-    packer.set(CHAIN_LOG, tables.chain_log.to_i32())?
-    packer.set(HASH_LOG, tables.hash_log.to_i32())?
+    if effort.window_log != 0 {
+        let tables = Library.tables(effort.level, 1u64 << effort.window_log, 0)
+        packer.set(WINDOW_LOG, effort.window_log.to_i32())?
+        packer.set(CHAIN_LOG, tables.chain_log.to_i32())?
+        packer.set(HASH_LOG, tables.hash_log.to_i32())?
+    }
     if effort.long_distance { packer.set(LONG_DISTANCE, 1)? }
-    packer.set(CONTENT_SIZE, 0)?
+    if !effort.tells_length { packer.set(CONTENT_SIZE, 0)? }
     packer
 }
 

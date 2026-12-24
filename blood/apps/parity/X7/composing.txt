@@ -1,0 +1,48 @@
+say keys while a text field is open
+key a press
+say a word that is written, chosen from and finished
+method key n
+method begins
+method writes -|ｎ|0|1
+method key i
+method writes -|に|0|1
+method writes -|にほん|000|3
+method writes -|日本|11|2
+method writes -|日本語|113|0
+method writes -|日本語|001|1
+method writes -|日本語|220|1
+method key ENTER
+method writes 日本語|-||0
+method ends
+key b press
+say the caret inside, before and behind
+method begins
+method writes -|abc||1
+method writes -|abc||0
+method writes -|abc||9
+method writes -|abc||-1
+method writes -|😀日本|2211|0
+method writes -|😀日本|0000|2
+say one word done and the next one begun with it
+method writes ab|cd|11|2
+say taken back
+method writes -||||0
+method ends
+key c press
+say given up in the middle
+method begins
+method writes -|xy|00|2
+method writes -|-||0
+method ends
+say done without a word before
+method begins
+method writes 。|-||0
+method ends
+say the Korean one says after its end what it wrote
+method begins
+method writes -|한|0|0
+method holds 한|-||0
+method ends
+method writes 한|-||0
+method writes -|-||0
+key d press

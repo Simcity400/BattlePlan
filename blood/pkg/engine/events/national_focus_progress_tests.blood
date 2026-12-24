@@ -1,0 +1,80 @@
+namespace engine.events
+
+priv const FOCUSED: u64 = 0x1000
+priv const PROGRESS: u64 = 0x3000
+priv const FOCUS_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+/// A country with a tree, a focus, a continuous one and two that it has finished.
+priv fn focused_country() -> engine.country.Made {
+    let made = engine.country.Made.new(FOCUSED, 0x5000)
+    made.put_64(FOCUSED + engine.country.Country.FOCUS_PROGRESS.offset, PROGRESS)
+    made.put_64(FOCUSED + engine.country.Country.FOCUS_TREE.offset, 0x4000)
+    made.put_table(PROGRESS, engine.parts.NationalFocusProgress.VTABLE_RVA)
+    made.put_64(PROGRESS + engine.parts.NationalFocusProgress.CURRENT.offset, 0x4100)
+    made.put_64(PROGRESS + engine.parts.NationalFocusProgress.CONTINUOUS.offset, 0x4200)
+    made.put_i64(PROGRESS + engine.parts.NationalFocusProgress.PROGRESS.offset, std.i64.MAX - 17)
+    made.put_8(PROGRESS + engine.parts.NationalFocusProgress.PAUSED.offset, 3)
+    made.put_list(PROGRESS + engine.parts.NationalFocusProgress.COMPLETED_DATA.offset, 0x3800, 2)
+    made.put_64(0x3800, 0x4300)
+    made.put_64(0x3808, 0x4400)
+    made.put_text(0x4000 + NationalFocusTree.TOKEN.offset, std.bytes.of_str("tree"))
+    for (at, name) in [(0x4100u64, "active"), (0x4300, "completed_a"), (0x4400, "completed_b")] { made.put_text(at + NationalFocus.TOKEN.offset, std.bytes.of_str(name)) }
+    made.put_text(0x4200 + NationalFocus.TOKEN.offset, std.bytes.of_str("continuous"))
+    made
+}
+priv struct FocusSeen { summary: engine.memory.Outcome, completed: engine.memory.Outcome, rows: Vec<NationalFocusProgressRow>, done: Vec<CompletedRow>, names: str }
+priv fn focus_in(made: engine.country.Made) -> FocusSeen {
+    let seen = FocusSeen { summary: .Rows(0), completed: .Rows(0), rows: [], done: [], names: "" }
+    let names: Vec<u8> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FOCUS_HERE), engine.memory.Known.Nothing } {
+        let (summary, completed) = NationalFocusProgress.walk(FOCUSED, 37, mut seen.rows, mut seen.done, mut names)
+        seen.summary = summary
+        seen.completed = completed
+    }
+    seen.names = names.into_str() ?? "?"
+    seen
+}
+
+test "a country's focus, its progress and the finished ones in their order" {
+    let seen = focus_in(focused_country())
+    assert seen.summary == .Rows(1) && seen.completed == .Rows(2)
+    assert seen.names == "treeactivecontinuouscompleted_acompleted_b"
+    let row = seen.rows[0]
+    assert (row.country, row.progress, row.paused, row.completed_count) == (37, std.i64.MAX - 17, 3, 2)
+    assert (row.tree, row.current, row.continuous) == (.Some(engine.memory.Span { start: 0, length: 4 }), .Some(engine.memory.Span { start: 4, length: 6 }), .Some(engine.memory.Span { start: 10, length: 10 }))
+    assert seen.done[1] == CompletedRow { country: 37, ordinal: 1, token: engine.memory.Span { start: 31, length: 11 } }
+}
+
+test "a country without a focus keeps what it has saved up" {
+    let made = focused_country()
+    for at in [FOCUSED + engine.country.Country.FOCUS_TREE.offset, PROGRESS + engine.parts.NationalFocusProgress.CURRENT.offset, PROGRESS + engine.parts.NationalFocusProgress.CONTINUOUS.offset] { made.put_64(at, 0) }
+    made.put_i64(PROGRESS + engine.parts.NationalFocusProgress.PROGRESS.offset, -123_456_789)
+    made.put_list(PROGRESS + engine.parts.NationalFocusProgress.COMPLETED_DATA.offset, 0, 0)
+    let seen = focus_in(made)
+    assert seen.summary == .Rows(1) && seen.completed == .Rows(0) && seen.names == ""
+    assert (seen.rows[0].progress, seen.rows[0].tree, seen.rows[0].current, seen.rows[0].continuous) == (-123_456_789, .None, .None, .None)
+}
+
+test "the focus and the finished ones fail apart from each other" {
+    let made = focused_country()
+    let lost = focus_in(made.with_64(PROGRESS + engine.parts.NationalFocusProgress.CURRENT.offset, std.u64.MAX))
+    assert lost.summary is .Unavailable(_) && lost.completed == .Rows(2) && lost.rows.len() == 0
+    let nameless = focus_in(made.with_64(0x3808, 0))
+    assert nameless.summary == .Rows(1) && nameless.completed == .Unavailable("completed focus pointer is null")
+    assert nameless.names == "treeactivecontinuous" && nameless.done.len() == 0
+}
+
+test "a long name is read from where it lies, and must end there" {
+    let made = focused_country()
+    let name = 0x4100 + NationalFocus.TOKEN.offset
+    made.put_64(name, 0x4800)
+    made.put_64(name + 16, 27)
+    made.put_64(name + 24, 31)
+    made.put(0x4800, std.bytes.of_str("long_national_focus_name_01"))
+    let seen = focus_in(made)
+    assert seen.rows[0].current == .Some(engine.memory.Span { start: 4, length: 27 })
+    assert seen.names == "treelong_national_focus_name_01continuouscompleted_acompleted_b"
+    made.put_8(0x4800 + 27, 0x78)
+    let unended = focus_in(made)
+    assert unended.summary == .Unavailable("focus token terminator unreadable or invalid") && unended.completed == .Rows(2)
+}

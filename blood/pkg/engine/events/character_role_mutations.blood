@@ -1,14 +1,26 @@
+/// Where the role of a head of state or of an adviser changes, or a character's name.
 namespace engine.events
 
 @derive(Copy)
 pub struct CharacterRoleMutations {}
 
+/// The places in the list.
+pub const CharacterRoleMutations.COUNTRY_LEADER_MODIFIERS: u64 = 0
+pub const CharacterRoleMutations.COUNTRY_LEADER_DESTROY: u64 = 1
+pub const CharacterRoleMutations.COUNTRY_LEADER_MAP_INSERT: u64 = 2
+pub const CharacterRoleMutations.COUNTRY_LEADER_CREATE: u64 = 3
 pub const CharacterRoleMutations.ADVISOR_MODIFIERS: u64 = 4
+pub const CharacterRoleMutations.COUNTRY_LEADER_IDEOLOGY: u64 = 5
 pub const CharacterRoleMutations.CHARACTER_NAME: u64 = 6
 pub const CharacterRoleMutations.CHARACTER_REPAIR: u64 = 7
-pub const CharacterRoleMutations.COUNTRY_LEADER_CREATE: u64 = 3
-pub const CharacterRoleMutations.COUNTRY_LEADER_DESTROY: u64 = 1
-pub const CharacterRoleMutations.COUNTRY_LEADER_IDEOLOGY: u64 = 5
-pub const CharacterRoleMutations.COUNTRY_LEADER_MAP_INSERT: u64 = 2
-pub const CharacterRoleMutations.COUNTRY_LEADER_MODIFIERS: u64 = 0
-pub fn CharacterRoleMutations.mutations() -> [AdvisorMutationsMutationSite; 8] { sys.missing() }
+
+pub fn CharacterRoleMutations.mutations() -> [MutationSite; 8] { [
+    change_at("country_leader_modifiers", 0x1050ba0)
+    change_at("country_leader_destroy", 0x104e6e0)
+    change_at("country_leader_map_insert", 0x343ef0)
+    change_at("country_leader_create", 0x104f8d0)
+    change_at("advisor_modifiers", 0x1334c90)
+    change_at("country_leader_ideology", 0x379e30)
+    change_at("character_name", 0x102a770)
+    change_at("character_repair", 0x1028950)
+] }

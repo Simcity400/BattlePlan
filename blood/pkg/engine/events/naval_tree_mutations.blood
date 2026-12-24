@@ -1,7 +1,18 @@
+/// Where the modifiers of a country or of a commander change.
 namespace engine.events
 
 @derive(Copy)
 pub struct NavalTreeMutations {}
 
+/// So many from the first on are about a country, the others about a commander.
 pub const NavalTreeMutations.COUNTRY_SITES: u64 = 2
-pub fn NavalTreeMutations.mutations() -> [AdvisorMutationsMutationSite; 7] { sys.missing() }
+
+pub fn NavalTreeMutations.mutations() -> [MutationSite; 7] { [
+    change_at("recalculate_modifiers", 0x722930)
+    change_at("reset_country_appearance", 0x72a990)
+    change_at("recalculate_leader_modifiers", 0xc77590)
+    change_at("update_hq_scaled_modifiers", 0xc77be0)
+    change_at("construct_leader", 0xc61da0)
+    change_at("copy_construct_leader", 0xc61d00)
+    change_at("destroy_leader", 0xc62e40)
+] }

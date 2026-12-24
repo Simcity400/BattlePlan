@@ -1,10 +1,26 @@
+/// Where the leaders of a party change.
 namespace engine.events
 
 @derive(Copy)
 pub struct PartyLeaderMutations {}
 
-pub fn PartyLeaderMutations.mutations() -> [(AdvisorMutationsMutationSite, PartyLeaderMutationsReceiver); 11] { sys.missing() }
+/// Where that list lies in a party.
 pub const PartyLeaderMutations.VECTOR: engine.memory.Field<PartyLeaderMutations, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
 
+/// What the function is given: a party, two of them, or the list inside one.
 @derive(Copy, Eq)
 pub enum PartyLeaderMutationsReceiver { Party, Parties, Vector }
+
+pub fn PartyLeaderMutations.mutations() -> [(MutationSite, PartyLeaderMutationsReceiver); 11] { [
+    (change_at("insert_leader_front", 0x1230590), .Party)
+    (change_at("append_leader", 0x1230620), .Party)
+    (change_at("remove_leader", 0x1232b80), .Party)
+    (change_at("promote_leader", 0x12324a0), .Party)
+    (change_at("retire_first_leader", 0x1232c40), .Party)
+    (change_at("kill_first_leader", 0x1232410), .Party)
+    (change_at("clear_leaders", 0x1232230), .Party)
+    (change_at("transfer_leaders", 0x1233620), .Parties)
+    (change_at("validate_leaders", 0x1232140), .Party)
+    (change_at("read_leaders", 0x1232590), .Vector)
+    (change_at("destroy_party", 0x1230450), .Party)
+] }
