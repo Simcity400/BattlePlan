@@ -25,11 +25,10 @@ python tools/blood.py test pkg/engine/naval pkg/engine/raids pkg/engine/fuel    
 python tools/blood.py check, the whole tree, both compilers                        ok: check
 lint: only advice: names that repeat their folder, large records that copy, three failures left unsaid in the comparison itself
 
-wrong values: 55, at least one in each file with a reader, in three builds, because some hide others. All 55 were found by lines or by the
-    memory. Among them those of the review: another axis of the light, another threshold, the counts, both keys of modifiers, the number of
-    aces; a page of provinces read in part; a field of a ship without its shift for 1.20.2 (only the battles of the new layout show it); and
-    room made by a count (34 MB for one torn list, 606 MB for the bases of one country).
-    One more changed nothing and gave way to another.
+wrong values: 55, at least one in each file with a reader, in two builds, because some hide others, run on this comparison. All 55 were found,
+    by lines or by the memory. Among them those of the review: another axis of the light, another threshold, the counts, both keys of modifiers,
+    the number of aces; a page of provinces read in part; a field of a ship without its shift for 1.20.2 (only the battles of the new layout
+    show it); and room made by a count (25 MB and 8 MB more for one torn list). One more changed nothing and gave way to another.
 
 refused every time in the recorded day, so that only made-up memory shows a value: `operands` (15,910 of task forces), `launch` (37,151),
     `reached` (2,406), `rockets` (13,256). The recorded run does not hold what they read. In the made-up games they have 17,883, 10,810,
