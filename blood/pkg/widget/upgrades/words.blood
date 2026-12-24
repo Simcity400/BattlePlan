@@ -1,0 +1,97 @@
+/// What a tree of upgrades says: its figures as they are drawn, for a screen reader and for hover cards.
+namespace widget.upgrades
+
+pub const BRANCHES: str = "Agency Branches"
+pub const LATEST: str = "Latest Upgrade"
+// The facts of the first line that are also in its hover card.
+pub const FACT_STATUS: str = "status"
+pub const FACT_FIGURE: str = "lead figure"
+pub const FACT_LATEST: str = "latest"
+pub const FACT_UPGRADES: str = "upgrades"
+
+priv fn words_of(text: value.Value<value.Text>) -> value.format.Formatted needs { value.missing.Met } { value.format.format_text(text, value.format.Options {}) }
+priv fn reading_text(reading: Reading, format: value.format.Format) -> value.format.Formatted needs { value.missing.Met } { match reading { .Figure(own) => value.format.printed(own, format), .Words(own) => words_of(own) } }
+priv fn count_text(figure: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } { value.format.printed(figure, .Integer) }
+priv fn held_figure(upgrade: Upgrade) -> value.Value<value.number.Fixed> { match upgrade.held { .Levels(levels) => .Known(value.number.Fixed.count(levels.len())), .NotRecorded(why) => value.not_recorded(why.clone()) } }
+/// How many levels all these branches hold, unless one is not known, and how many they have.
+priv fn totals(branches: [Branch]) -> (value.Value<value.number.Fixed>, value.Value<value.number.Fixed>) {
+    let (held, of): (u64, u64) = (0, 0)
+    let missing: Option<value.Reason> = .None
+    for branch in branches { for own in branch.upgrades {
+        of += own.levels.to_u64()
+        match own.held { .Levels(levels) => held += levels.len(), .NotRecorded(why) => missing = .Some(why.clone()) }
+    } }
+    let whole: value.Value<value.number.Fixed> = .Known(value.number.Fixed.count(of))
+    if missing is .Some(why) { return (value.not_recorded(why.clone()), whole) }
+    (.Known(value.number.Fixed.count(held)), whole)
+}
+priv fn totals_text(branches: [Branch]) -> (value.format.Formatted, value.format.Formatted) needs { value.missing.Met } { let own = totals(branches); (count_text(own.0), count_text(own.1)) }
+
+/// Held: some levels are there. Quiet: none, or there is nothing to upgrade yet. Waking: the first level is in work.
+@derive(Copy, Eq)
+priv enum Standing { Held, Quiet, Waking, Missing }
+/// `is_created`: there is something that can be upgraded.
+priv fn standing_of(upgrade: Upgrade, is_created: bool) -> Standing {
+    let .Some(count) = upgrade.held.count() else { return .Missing }
+    if !is_created { return .Quiet }
+    if count > 0 { .Held } else if upgrade.work is .Some(_) { .Waking } else { .Quiet }
+}
+priv fn level_words(upgrade: Upgrade) -> Option<str> needs { value.missing.Met } { if upgrade.levels > 1 { .Some("${count_text(held_figure(upgrade)).drawn}/${upgrade.levels}") } else { .None } }
+priv fn progress_words(upgrade: Upgrade) -> str {
+    let .Some(work) = upgrade.work else { return "" }
+    let parts: Vec<str> = []
+    if upgrade.levels > 1 { if work.level.exact() is .Some(level) { parts.push("Level $level") } }
+    if work.fraction() is .Some(share) { parts.push(value.format.format_whole_percent(share.to_f64())) }
+    std.text.join(parts, " · ")
+}
+/// Which level was reached and when.
+priv fn latest_words(upgrade: Upgrade, level: u64) -> Option<str> {
+    let .Levels(levels) = upgrade.held else { return .None }
+    let .Some(hour) = levels[level].figure() else { return .None }
+    let day = value.date.format_day(hour)
+    .Some(if upgrade.levels > 1 { "Level ${level + 1} · $day" } else { day })
+}
+
+// Hover cards.
+
+/// The day of an hour, or why there is none.
+priv fn day_tip(hour: value.Value<i32>) -> widget.core.TipValue needs { value.missing.Met } {
+    match hour {
+        .Known(own) => .Figure(value.date.format_day(own))
+        .Part { value: own, .. } => .Figure(value.date.format_day(own))
+        .Absent { gap, reason } => widget.core.TipValue.of(count_text(.Absent { gap, reason: reason.clone() }))
+    }
+}
+priv fn level_rows(upgrade: Upgrade) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    let .Levels(levels) = upgrade.held else { return [widget.core.TipRow { label: "Level", tip: .NotRecorded }] }
+    if upgrade.levels <= 1 { return if levels.is_empty() { [] } else { [widget.core.TipRow { label: "Acquired", tip: day_tip(levels[0]) }] } }
+    let rows: Vec<widget.core.TipRow> = [widget.core.TipRow { label: "Level", tip: .Figure("${levels.len()} / ${upgrade.levels}"), strong: true }]
+    for i in 0..levels.len() { rows.push(widget.core.TipRow { label: "Level ${i + 1}", tip: day_tip(levels[i]), indent: true }) }
+    let .Some(work) = upgrade.work else { return rows }
+    let .Known(level) = work.level else { return rows }
+    if level.to_u64() > levels.len() && level <= upgrade.levels { rows.push(widget.core.TipRow { label: "Level $level", tip: .Text("In Progress"), indent: true }) }
+    rows
+}
+priv fn work_rows(work: Work) -> Vec<widget.core.TipRow> needs { value.missing.Met } {
+    // Whole days: the hours of the day that has begun are not told.
+    let done = count_text(if work.done.exact() is .Some(own) { .Known(value.number.Fixed.from_wide(own.trunc(), 0) ?? own) } else { work.done.clone() })
+    let cost = count_text(work.cost)
+    let progress: widget.core.TipValue = if done.look.is_missing() { widget.core.TipValue.of(done) } else if cost.look.is_missing() { widget.core.TipValue.of(cost) } else { .Figure("${done.drawn} / ${cost.drawn} ${work.unit}") }
+    let left = count_text(work.left)
+    [
+        widget.core.TipRow { label: "Progress", tip: progress, divider: true }
+        widget.core.TipRow { label: "Left", tip: if left.look.is_missing() { widget.core.TipValue.of(left) } else { .Figure("${left.drawn} ${work.unit}") } }
+        widget.core.TipRow { label: "Started", tip: day_tip(work.started) }
+    ]
+}
+priv fn upgrade_tip(now: Upgrades, branch: Branch, upgrade: Upgrade, anchor: draw.marks.Rect) -> widget.core.Tooltip needs { value.missing.Met } {
+    let is_created = now.lead.status is .None
+    let rows = level_rows(upgrade)
+    let sub = words_of(branch.name).drawn.clone()
+    if upgrade.held.count() == .Some(0) { sub = "$sub · Not Upgraded" }
+    if is_created { if upgrade.work is .Some(work) {
+        for own in work_rows(work) { rows.push(own.clone()) }
+        sub = "${words_of(branch.name).drawn} · In Progress"
+    } }
+    widget.core.Tooltip { title: words_of(upgrade.name).drawn.clone(), hour: .Some(now.hour), rows, anchor, art: upgrade.art.clone(), sub: .Some(sub) }.shown_at(now.hour)
+}

@@ -1,0 +1,99 @@
+/// A tree of upgrades: a line about whom it is, and branches of upgrades with levels, one of which may be in work. This file
+/// has what a tree is made of.
+namespace widget.upgrades
+
+/// What was read for a figure: a number, or words that are written as they are.
+@derive(Eq)
+pub enum Reading { Figure(value.Value<value.number.Fixed>), Words(value.Value<value.Text>) }
+/// A figure in the first line. `of`: how much there may be. `is_compact`: the one that is left on a small widget.
+@derive(Eq)
+pub struct LeadFigure { pub label: str, pub reading: Reading, pub of: Option<Reading> = .None, pub format: value.format.Format = .Integer, pub is_compact: bool = false }
+/// Whom the tree is about. `status`: stands instead of the figures while there is nothing that could be upgraded.
+@derive(Eq)
+pub struct LeadLine { pub flag: Option<value.Art> = .None, pub name: value.Value<value.Text>, pub sub: value.Value<value.Text>, pub status: Option<value.Value<value.Text>> = .None, pub figures: Vec<LeadFigure> = [] }
+/// The hours at which levels were reached, the first one first.
+@derive(Eq)
+pub enum Held { Levels(Vec<value.Value<i32>>), NotRecorded(value.Reason) }
+/// The level that is in work. `done`, `cost` and `left` are in `unit`; `started` is an hour.
+@derive(Eq)
+pub struct Work { pub level: value.Value<u32>, pub done: value.Value<value.number.Fixed>, pub cost: value.Value<value.number.Fixed>, pub left: value.Value<value.number.Fixed>, pub started: value.Value<i32>, pub unit: str }
+@derive(Eq)
+pub struct Upgrade { pub key: str, pub name: value.Value<value.Text>, pub art: Option<value.Art> = .None, pub levels: u32, pub held: Held, pub work: Option<Work> = .None }
+@derive(Eq)
+pub struct Branch { pub key: str, pub name: value.Value<value.Text>, pub upgrades: Vec<Upgrade> }
+@derive(Eq)
+pub enum Tree { Branches(Vec<Branch>), NotRecorded(value.Reason) }
+/// The tree of one hour.
+@derive(Eq)
+pub struct Upgrades { pub hour: i32, pub lead: LeadLine, pub tree: Tree }
+@derive(Eq)
+pub struct UpgradesRefused { pub why: str }
+
+/// Makes a tree. It is refused when an upgrade holds more levels than it has, or when two are in work.
+pub fn Upgrades.of(hour: i32, move lead: LeadLine, move tree: Tree) -> Upgrades fails { UpgradesRefused } {
+    let working: u64 = 0
+    if tree is .Branches(branches) { for branch in branches { for own in branch.upgrades {
+        if own.held.count() is .Some(held) { if held > own.levels.to_u64() { fail UpgradesRefused { why: "the upgrade ${own.key} holds more levels than it has" } } }
+        if own.work is .Some(_) { working += 1 }
+    } } }
+    if working > 1 { fail UpgradesRefused { why: "an agency works on one upgrade at a time, and the tree holds more than one in progress" } }
+    Upgrades { hour, lead, tree }
+}
+pub fn Held.count(held: Held) -> Option<u64> { if held is .Levels(levels) { .Some(levels.len()) } else { .None } }
+/// How much of the level in work is done, from 0 to 1.
+pub fn Work.fraction(work: Work) -> Option<f32> {
+    let .Some(done) = work.done.exact() else { return .None }
+    let .Some(cost) = work.cost.exact() else { return .None }
+    let whole = cost.to_f64()
+    if whole > 0.0 { .Some((done.to_f64() / whole).clamp(0.0, 1.0).to_f32()) } else { .None }
+}
+
+/// The tree of this hour and of the next. `stamp`: another one for another tree.
+pub struct UpgradesGiven { pub now: Upgrades, pub next: Option<Upgrades> = .None, pub stamp: draw.marks.Stamp }
+/// For `WidgetGiven.data`.
+pub fn UpgradesGiven.picture(given: UpgradesGiven) -> draw.marks.Stamp { given.stamp }
+/// A place that can be pointed at. An upgrade has the keys of its branch and its own.
+@derive(Eq)
+pub enum UpgradesTarget { Lead, Latest, Branch(str), Upgrade(str, str) }
+pub fn UpgradesTarget.key(target: UpgradesTarget) -> draw.marks.Key {
+    let digest = widget.family.place_digest(match target { .Lead => 0, .Latest => 1, .Branch(_) => 2, .Upgrade(_, _) => 3 })
+    match target { .Lead | .Latest => {}, .Branch(key) => digest.text(key), .Upgrade(branch, key) => { digest.text(branch); digest.text(key) } }
+    widget.family.finish_place(digest)
+}
+
+/// The level that was reached last.
+@derive(Copy, Eq)
+priv struct LatestLevel { branch: u64, upgrade: u64, level: u64 }
+priv fn latest_of(tree: Tree) -> Option<LatestLevel> {
+    let .Branches(branches) = tree else { return .None }
+    let best: Option<(i32, LatestLevel)> = .None
+    for b in 0..branches.len() { for u in 0..branches[b].upgrades.len() {
+        let .Levels(levels) = branches[b].upgrades[u].held else { continue }
+        for level in 0..levels.len() {
+            let .Some(hour) = levels[level].figure() else { continue }
+            if best is .Some(own) { if hour < own.0 { continue } }
+            best = .Some((hour, LatestLevel { branch: b, upgrade: u, level }))
+        }
+    } }
+    if best is .Some(own) { .Some(own.1) } else { .None }
+}
+/// Where the upgrade in work is.
+priv fn working_of(tree: Tree) -> Option<(u64, u64)> {
+    let .Branches(branches) = tree else { return .None }
+    for b in 0..branches.len() { for u in 0..branches[b].upgrades.len() { if branches[b].upgrades[u].work is .Some(_) { return .Some((b, u)) } } }
+    .None
+}
+/// How much of the same level is done at the next hour.
+priv fn next_fraction(given: UpgradesGiven) -> Option<f32> {
+    let .Some(after) = given.next else { return .None }
+    let .Some(at) = working_of(given.now.tree) else { return .None }
+    let .Some(then_at) = working_of(after.tree) else { return .None }
+    let .Branches(branches) = given.now.tree else { return .None }
+    let .Branches(later) = after.tree else { return .None }
+    let now = branches[at.0].upgrades[at.1]
+    let then = later[then_at.0].upgrades[then_at.1]
+    if branches[at.0].key != later[then_at.0].key || now.key != then.key { return .None }
+    let .Some(work) = now.work else { return .None }
+    let .Some(next) = then.work else { return .None }
+    if work.level == next.level { next.fraction() } else { .None }
+}

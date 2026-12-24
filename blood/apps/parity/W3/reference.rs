@@ -16,6 +16,7 @@ mod drive;
 mod flows;
 mod given;
 mod meters;
+mod upgrades;
 
 use p::Draws;
 
@@ -23,7 +24,7 @@ fn main() {
     widget_frame::install();
     let given: Vec<String> = std::env::args().skip(1).collect();
     let (dir, wanted) = given.split_first().expect("a folder");
-    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 5] = [("bars-asked", bars::asked), ("bars", bars::bars), ("flows", flows::flows), ("meters", meters::meters), ("cards", cards::cards)];
+    let parts: [(&str, fn(&mut Draws, &mut given::Given, &mut String)); 6] = [("bars-asked", bars::asked), ("bars", bars::bars), ("flows", flows::flows), ("meters", meters::meters), ("cards", cards::cards), ("upgrades", upgrades::upgrades)];
     for (name, make) in parts {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;

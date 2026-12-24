@@ -1,0 +1,239 @@
+/// Lays a tree of upgrades out: the first line, then a row of round pictures for each branch, with names where there is room.
+namespace widget.upgrades
+
+/// Wide: names stand beside the pictures. Compact: everything small.
+@derive(Copy, Eq)
+priv enum Width { Wide, Standard, Compact }
+@derive(Copy, Eq)
+priv struct Sizes { round: f32, row: f32, label: f32, flag: (f32, f32), lead: f32, ring_offset: f32, ring_stroke: f32 }
+priv fn width_of(width: f32, st: draw.style.UpgradesStyle) -> Width { if width >= st.wide_min { .Wide } else if width >= st.standard_min { .Standard } else { .Compact } }
+priv fn sizes_of(width: Width, st: draw.style.UpgradesStyle) -> Sizes {
+    match width {
+        .Wide => Sizes { round: st.medallion_wide, row: st.row_wide, label: st.label_wide, flag: (st.flag_wide_w, st.flag_wide_h), lead: st.lead_wide_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke }
+        .Standard => Sizes { round: st.medallion_standard, row: st.row_standard, label: st.label_standard, flag: (st.flag_w, st.flag_h), lead: st.lead_height, ring_offset: st.ring_offset, ring_stroke: st.ring_stroke }
+        .Compact => Sizes { round: st.medallion_compact, row: st.row_compact, label: st.label_compact, flag: (st.flag_compact_w, st.flag_compact_h), lead: st.lead_compact_height, ring_offset: st.ring_compact_offset, ring_stroke: st.ring_compact_stroke }
+    }
+}
+
+/// `art`: the round picture. `name`: from where to where its name may go. `hit`: the whole place.
+@derive(Copy, Eq)
+priv struct UpgradeSlot { art: draw.marks.Rect, name: (f32, f32), hit: draw.marks.Rect }
+priv struct BranchRow { top: f32, height: f32, label: draw.marks.Rect, tally: Option<draw.marks.Rect>, slots: Vec<UpgradeSlot> }
+priv struct Stop { target: UpgradesTarget, top: f32, height: f32, name: str }
+/// What was laid out, for drawing, inputs and hover cards. Rectangles are where they are before anything is scrolled.
+pub struct UpgradesLayout {
+    pub body: draw.marks.Rect
+    priv width: Width
+    priv sizes: Sizes
+    priv x: (f32, f32)
+    priv lead: draw.marks.Rect
+    /// The room for the name in the first line, the name and what is below it, and what the line says.
+    priv lead_room: f32
+    priv lead_name: draw.text.Line
+    priv lead_sub: Option<draw.text.Line>
+    priv seen: widget.core.Seen
+    priv section: draw.marks.Rect
+    priv rows: Vec<BranchRow>
+    priv refusal: Option<draw.marks.Rect>
+    priv extent: f32
+    priv scroll: f32
+    priv latest: Option<LatestLevel>
+    priv next: Option<f32>
+    priv stops: Vec<Stop>
+    priv tops: Vec<f32>
+    priv lit: Option<draw.marks.Key>
+    priv focus: Option<draw.marks.Key>
+}
+priv fn offset_of(l: UpgradesLayout) -> f32 { l.body.y0 - l.scroll }
+priv fn half(x: f32) -> f32 { draw.marks.midpoint(x, 0.0) }
+priv fn line_height(font: draw.style.TypeRole, cx: widget.core.Cx) -> f32 { cx.letters(font).line_height }
+/// Lines of this height one below the other, in the middle of a row: the top and the height of each.
+priv fn lines_in(top: f32, height: f32, lines: u64, line: f32, gap: f32) -> Vec<(f32, f32)> {
+    let total = lines.to_f32() * line + lines.saturating_sub(1).to_f32() * gap
+    let start = top + half(height - total)
+    [(start + i.to_f32() * (line + gap), line) for i in 0..lines]
+}
+
+/// Lays the body out. It fills whatever room there is, so its letters grow with an expanded widget.
+pub fn lay_upgrades(given: UpgradesGiven, room: widget.core.BodyGiven, cx: widget.core.Cx) -> (widget.core.BodyLaid, UpgradesLayout) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.upgrades
+    let now = given.now
+    let body = room.rect
+    let width = width_of(body.width(), st)
+    let s = sizes_of(width, st)
+    let x = (body.x0 + st.pad_x, (body.x1 - st.pad_x).max(body.x0 + st.pad_x))
+    let lead = draw.marks.Rect.of(x.0, 0.0, x.1, s.lead)
+    let section = draw.marks.Rect.of(x.0, s.lead, x.1, s.lead + st.section_height)
+    let latest = latest_of(now.tree)
+
+    // The names take what the figures leave.
+    let right = right_side(now, width, latest, lead, cx)
+    let seen = right.seen.clone()
+    let lead_room = (right.left - st.kpi_gap - (lead.x0 + s.flag.0 + st.flag_gap)).max(0.0)
+    let lead_name = fit_seen(now.lead.name, st.lead_font, lead_room, widget.core.Of.name(), mut seen, cx)
+    let lead_sub: Option<draw.text.Line> = .None
+    if !(width is .Compact) { lead_sub = .Some(fit_seen(now.lead.sub, st.sub_font, lead_room, widget.core.Of.sub(), mut seen, cx)) }
+    let stops: Vec<Stop> = [Stop { target: .Lead, top: lead.y0, height: lead.height(), name: plain_words(now.lead.name) }]
+    if width is .Wide && latest is .Some(_) { stops.push(Stop { target: .Latest, top: lead.y0, height: lead.height(), name: LATEST.clone() }) }
+
+    let rows: Vec<BranchRow> = []
+    let refusal: Option<draw.marks.Rect> = .None
+    let extent = section.y1
+    match now.tree {
+        .NotRecorded(_) => {
+            extent = section.y1 + s.row
+            refusal = .Some(draw.marks.Rect.of(x.0, section.y1, x.1, extent))
+        }
+        .Branches(branches) => {
+            let held = totals_text(branches)
+            seen.shows(widget.core.Of.field(FACT_UPGRADES), "${held.0.drawn} / ${held.1.drawn}")
+            extent = lay_branches(branches, width, s, x, section.y1, mut rows, mut stops, cx)
+        }
+    }
+    let tops = [own.top for own in stops]
+    let l = UpgradesLayout { body, width, sizes: s, x, lead, lead_room, lead_name, lead_sub, seen, section, rows, refusal, extent, scroll: 0.0, latest, next: next_fraction(given), stops, tops, lit: .None, focus: .None }
+    l.scroll = widget.core.Rows.track(UpgradeRows { laid: l }).held(room.list.scroll.at())
+    l.lit = room.list.pointed(UpgradeRows { laid: l })
+    l.focus = if room.list.keyboard && room.list.focused { room.list.focus } else { .None }
+    (widget.core.BodyLaid { list: .Some(room.list.settled(UpgradeRows { laid: l })), natural: .Some(widget.core.Natural {}) }, l)
+}
+/// The words as far as there is room, cut off at a letter.
+priv fn cut_line(words: str, font: draw.style.TypeRole, room: f32, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure } { if words.is_empty() || room <= 0.0 { cx.shape("", font, .Some(0.0)) } else { cx.shape(words, font, .Some(room)) } }
+priv fn plain_words(text: value.Value<value.Text>) -> str { if text.measured() is .Some(own) { "${own.text()}" } else { "" } }
+priv fn fit_seen(text: value.Value<value.Text>, font: draw.style.TypeRole, room: f32, of: widget.core.Of, mut seen: widget.core.Seen, cx: widget.core.Cx) -> draw.text.Line needs { draw.text.Measure, value.missing.Met } {
+    let words = words_of(text).drawn.clone()
+    let line = cut_line(words, font, room, cx)
+    if !line.truncated && !line.glyphs.is_empty() { seen.shows(of, words) }
+    line
+}
+/// The rows of the branches below `top`. Answers where they end.
+priv fn lay_branches(branches: [Branch], width: Width, s: Sizes, x: (f32, f32), top: f32, mut rows: Vec<BranchRow>, mut stops: Vec<Stop>, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.upgrades
+    let is_wide = width is .Wide
+    let widest: u64 = 1
+    for branch in branches { widest = std.num.max(widest, branch.upgrades.len()) }
+    let x1 = if is_wide { x.1 } else { x.1 - st.tally_width - st.tally_gap }
+    let x0 = (x.0 + s.label + st.label_gap).min(x1 - s.round).max(x.0)
+    let room = (x1 - x0).max(0.0)
+    let least = if is_wide { s.round + st.name_gap + st.name_min } else { s.round + st.figure_gap }
+    let columns = std.num.max(std.num.min(widest, (room / least).floor().to_u64()), 1)
+    let pitch = if is_wide { room / columns.to_f32() } else { (s.round + st.slot_gap).min(room / columns.to_f32()) }
+    let below: f32 = if is_wide { st.level_height } else { 0.0 }
+    let y = top
+    for branch in branches {
+        let count = branch.upgrades.len()
+        let height = std.num.max((count + columns - 1) / columns, 1).to_f32() * s.row
+        stops.push(Stop { target: .Branch(branch.key.clone()), top: y, height, name: plain_words(branch.name) })
+        let slots: Vec<UpgradeSlot> = []
+        for u in 0..count {
+            let line = y + (u / columns).to_f32() * s.row
+            let centre = line + half(s.row - below)
+            let at = u % columns
+            let start = x0 + at.to_f32() * pitch
+            let end = (x0 + (at + 1).to_f32() * pitch).min(x1)
+            let left = if is_wide { start } else { start + draw.marks.midpoint(pitch, -s.round) }
+            let art = draw.marks.Rect.of(left, centre - half(s.round), left + s.round, centre + half(s.round))
+            slots.push(UpgradeSlot { art, name: if is_wide { (art.x1 + st.name_gap, end - st.slot_gap) } else { (art.x1, art.x1) }, hit: draw.marks.Rect.of(start, line, end, line + s.row) })
+            let own = branch.upgrades[u]
+            stops.push(Stop { target: .Upgrade(branch.key.clone(), own.key.clone()), top: line, height: s.row, name: plain_words(own.name) })
+        }
+        let tally: Option<draw.marks.Rect> = .None
+        if !is_wide { tally = .Some(draw.marks.Rect.of(x.1 - st.tally_width, y, x.1, y + height)) }
+        rows.push(BranchRow { top: y, height, label: draw.marks.Rect.of(x.0, y, (x0 - st.label_gap).max(x.0), y + height), tally, slots })
+        y += height
+    }
+    y
+}
+
+/// Some words of a line that has several letters and colours.
+priv struct Piece { text: str, font: draw.style.TypeRole, ink: draw.style.ColourRole }
+priv fn figure_piece(text: value.format.Formatted, font: draw.style.TypeRole, ink: draw.style.ColourRole, cx: widget.core.Cx) -> Piece {
+    let m = cx.styles.missing
+    if text.look.is_missing() { Piece { text: text.drawn.clone(), font: m.not_applicable_font, ink: m.not_applicable_ink } } else { Piece { text: text.drawn.clone(), font, ink } }
+}
+priv fn figure_pieces(own: LeadFigure, cx: widget.core.Cx) -> Vec<Piece> needs { value.missing.Met } {
+    let st = cx.styles.upgrades
+    let pieces: Vec<Piece> = [figure_piece(reading_text(own.reading, own.format), st.figure_font, st.figure_ink, cx)]
+    if own.of is .Some(of) {
+        pieces.push(Piece { text: " / ", font: st.tally_font, ink: st.of_ink })
+        pieces.push(figure_piece(reading_text(of, own.format), st.tally_font, st.of_ink, cx))
+    }
+    pieces
+}
+priv fn tally_pieces(tally: (value.format.Formatted, value.format.Formatted), cx: widget.core.Cx) -> Vec<Piece> {
+    let st = cx.styles.upgrades
+    [figure_piece(tally.0, st.tally_font, st.figure_ink, cx), Piece { text: " / ", font: st.tally_font, ink: st.of_ink }, Piece { text: tally.1.drawn.clone(), font: st.tally_font, ink: st.of_ink }]
+}
+priv fn pieces_width(pieces: [Piece], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let width: f32 = 0.0
+    for own in pieces { width += cx.width(own.text, own.font) }
+    width
+}
+priv fn pieces_text(pieces: [Piece]) -> str { let parts = [own.text.clone() for own in pieces]; std.text.join(parts, "") }
+
+/// What stands at the right end of the first line, from there on to the left.
+@derive(Copy, Eq)
+priv enum BlockKind { Status, Compact, Line(u64), Latest, Column(u64) }
+/// `label`: stands above it. `row`: the line of the pieces. `rule`: where a line parts it from what is left of it.
+priv struct RightBlock { kind: BlockKind, x: f32, x1: f32, pieces: Vec<Piece>, row: (f32, f32), label: Option<(str, (f32, f32))>, rule: Option<f32> }
+priv struct RightSide { left: f32, seen: widget.core.Seen, blocks: Vec<RightBlock> }
+priv fn right_side(now: Upgrades, width: Width, latest: Option<LatestLevel>, rect: draw.marks.Rect, cx: widget.core.Cx) -> RightSide needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.upgrades
+    let lead = now.lead
+    let whole = (rect.y0, rect.height())
+    let side = RightSide { left: rect.x1, seen: widget.core.Seen.new(), blocks: [] }
+    if lead.status is .Some(status) {
+        let pieces: Vec<Piece> = [Piece { text: words_of(status).drawn.clone(), font: st.figure_font, ink: st.quiet_ink }]
+        side.seen.shows(widget.core.Of.field(FACT_STATUS), pieces_text(pieces))
+        side.left = rect.x1 - pieces_width(pieces, cx)
+        side.blocks.push(RightBlock { kind: .Status, x: side.left, x1: rect.x1, pieces, row: whole, label: .None, rule: .None })
+        return side
+    }
+    match width {
+        .Compact => if lead.figures.find_index({ own => own.is_compact }) is .Some(i) { put_figure_line(mut side, lead.figures[i], .Compact, whole, rect, cx) }
+        .Standard => {
+            let lines = lines_in(rect.y0, rect.height(), std.num.max(lead.figures.len(), 1), line_height(st.figure_font, cx), st.lead_line_gap)
+            for i in 0..lead.figures.len() { put_figure_line(mut side, lead.figures[i], .Line(i), lines[i], rect, cx) }
+        }
+        .Wide => put_columns(mut side, now, latest, rect, cx)
+    }
+    side
+}
+priv fn figure_fact(own: LeadFigure) -> widget.core.Of { widget.core.Of { field: FACT_FIGURE, part: .Some(own.label.clone()) } }
+priv fn put_figure_line(mut side: RightSide, own: LeadFigure, kind: BlockKind, row: (f32, f32), rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.upgrades
+    let pieces = figure_pieces(own, cx)
+    side.seen.shows(figure_fact(own), pieces_text(pieces))
+    pieces.push(Piece { text: " ${own.label}", font: st.label_font, ink: st.label_ink })
+    let x = rect.x1 - pieces_width(pieces, cx)
+    side.left = side.left.min(x)
+    side.blocks.push(RightBlock { kind, x, x1: rect.x1, pieces, row, label: .None, rule: .None })
+}
+/// Labels above figures, and the upgrade that was reached last.
+priv fn put_columns(mut side: RightSide, now: Upgrades, latest: Option<LatestLevel>, rect: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.upgrades
+    let lines = lines_in(rect.y0, rect.height(), st.name_lines_count.to_u64(), line_height(st.label_font, cx).max(line_height(st.figure_font, cx)), st.kpi_label_gap)
+    let x = rect.x1
+    if latest is .Some(at) { if now.tree is .Branches(branches) {
+        let own = branches[at.branch].upgrades[at.upgrade]
+        if latest_words(own, at.level) is .Some(when) {
+            let name = words_of(own.name).drawn.clone()
+            side.seen.shows(widget.core.Of.field(FACT_LATEST), name)
+            let pieces: Vec<Piece> = [Piece { text: name, font: st.figure_font, ink: st.name_ink }, Piece { text: "  $when", font: st.tally_font, ink: st.label_ink }]
+            let left = x - (st.kpi_art + st.kpi_art_gap + pieces_width(pieces, cx))
+            side.blocks.push(RightBlock { kind: .Latest, x: left, x1: x, pieces, row: lines[1], label: .Some((LATEST.clone(), lines[0])), rule: .Some(left - st.kpi_gap) })
+            x = left - st.kpi_gap - st.kpi_gap
+        }
+    } }
+    let i = now.lead.figures.len()
+    while i > 0 {
+        i -= 1
+        let own = now.lead.figures[i]
+        let pieces = figure_pieces(own, cx)
+        side.seen.shows(figure_fact(own), pieces_text(pieces))
+        let left = x - pieces_width(pieces, cx).max(cx.width(own.label, st.label_font))
+        side.blocks.push(RightBlock { kind: .Column(i), x: left, x1: x, pieces, row: lines[1], label: .Some((own.label.clone(), lines[0])), rule: if i > 0 { .Some(left - st.kpi_gap) } else { .None } })
+        x = left - st.kpi_gap - st.kpi_gap
+    }
+    side.left = x + st.kpi_gap
+}
