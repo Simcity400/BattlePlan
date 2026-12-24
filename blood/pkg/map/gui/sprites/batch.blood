@@ -203,12 +203,14 @@ pub struct Batch {
     pushed: Vec<[i32; 2]> = []
     /// How a free camera shows the sprites of each anchor. Without any they look as they are.
     looks: Vec<Look> = []
+    /// Those that `presented` was raised for.
+    last_looks: Vec<Look> = []
     icons: IconNumbers
     /// Rises whenever other sprites are in the batch.
     painting: u64 = 0
     /// Rises whenever some stand elsewhere.
     moves: u64 = 0
-    /// Rises whenever a free camera looks at them anew.
+    /// Rises whenever a free camera shows them otherwise.
     presented: u64 = 0
 }
 
@@ -220,6 +222,8 @@ pub fn Batch.clear(mut batch: Batch) {
     batch.last.clear()
     batch.numbers.clear()
     batch.at_rest()
+    batch.is_placed = false
+    batch.next = 0
     batch.phase = .Loose
     batch.painting += 1
 }
@@ -244,15 +248,13 @@ priv fn Batch.at_rest(mut batch: Batch) {
     batch.tracks.clear()
     if std.slice.any(batch.pushed, { own => own[0] != 0 || own[1] != 0 }) { batch.moves += 1 }
     batch.pushed.clear()
-    if batch.looks.len() > 0 { batch.presented += 1 }
     batch.looks.clear()
     batch.is_inside = false
 }
 
-/// Begins the next picture. `done` ends it.
+/// Begins the next picture. `done` ends it. Nothing is taken over of one that nobody ended.
 pub fn Batch.begin(mut batch: Batch, art: Art) {
-    assert batch.phase is .Loose | .Done
-    if batch.art != art.version {
+    if batch.is_open() || batch.art != art.version {
         batch.clear()
         batch.art = art.version
     }
@@ -268,7 +270,7 @@ pub fn Batch.begin(mut batch: Batch, art: Art) {
 }
 
 pub fn Batch.done(mut batch: Batch) {
-    assert batch.is_open()
+    if !batch.is_open() { return }
     if batch.phase == .Standing && batch.stood == batch.last.sections.len() && batch.end_of_stood() == batch.last.mark() {
         std.mem.swap(mut batch.now, mut batch.last)
         if batch.is_moved { batch.moves += 1 }
@@ -310,11 +312,11 @@ fn append_items<T: std.Copy>(mut to: Vec<T>, from: [T]) {
 /// Comes before all that adds something. From here on the picture differs from the last one: what stood so far is copied, and all else is
 /// added behind it.
 fn Batch.part(mut batch: Batch) {
-    if batch.phase == .Loose { batch.painting += 1 }
-    if batch.phase != .Standing {
-        assert batch.phase != .Done
-        return
+    if batch.phase is .Loose | .Done {
+        batch.phase = .Loose
+        batch.painting += 1
     }
+    if batch.phase != .Standing { return }
     batch.phase = .Parted
     batch.next = batch.stood
     if batch.stood == 0 { return }
@@ -411,6 +413,7 @@ pub fn Batch.look_as(mut batch: Batch, anchor: u32, look: Look) {
     while batch.looks.len() <= anchor.to_u64() { batch.looks.push(Look { present: Present { pivot: [0.0, 0.0], scale: 1.0, alpha: 0.0, rank: 0 }, distance: 0.0, shown: false }) }
     batch.looks[anchor.to_u64()] = look
     batch.presented += 1
+    batch.last_looks.clear()
 }
 /// A sprite where it stands now.
 pub fn Batch.sprite(batch: Batch, at: u64) -> Quad {
@@ -424,8 +427,13 @@ pub fn Batch.window(mut batch: Batch, key: WindowKey, version: u64, layout: map.
     batch.keep(key, version, origin, { mut own => (try draw(layout, origin, art, mut own)).err() })?
 }
 
-/// The same for any sprites that `paint` adds, unless it says why there are none. All of them move with `origin`.
+/// The same for any sprites that `paint` adds, unless it says why there are none. All of them move with `origin`. What `paint` itself keeps
+/// is part of the whole.
 pub fn Batch.keep(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2], paint: (mut Batch) -> Option<Lacking>) fails { Lacking } {
+    if batch.is_inside {
+        if paint(mut batch) is .Some(why) { fail why }
+        return
+    }
     if batch.takes_over(key, version, origin) {
         if batch.section_told() is .Some(why) { fail why }
         return
@@ -442,7 +450,6 @@ priv fn Batch.section_told(batch: Batch) -> Option<Lacking> { if batch.phase == 
 
 /// Takes a section over from the last picture, if it holds one that is the same but for where it stands.
 priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2]) -> bool {
-    assert batch.is_open() && !batch.is_inside
     if batch.phase == .Standing {
         if batch.stood < batch.last.sections.len() {
             let own: view Section = batch.last.sections[batch.stood]
@@ -463,6 +470,8 @@ priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin:
     let own = batch.last.sections[at].clone()
     let (before, now): (Option<map.gui.files.Spot>, Option<map.gui.files.Spot>) = (if own.part_anchor is .Some(part) { .Some(part.0) } else { .None }, if batch.part_anchor is .Some(part) { .Some(part.0) } else { .None })
     if own.version != version || before != now { return false }
+    // Where the two anchors were one, nobody can say which sprites had which.
+    if now is .Some(_) && own.numbers[0] == own.numbers[1] { return false }
     batch.next = at + 1
     let from = batch.now.mark()
     batch.now.take(batch.last, own.from, own.to)

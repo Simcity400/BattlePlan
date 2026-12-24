@@ -53,7 +53,7 @@ pub fn Looks.new() -> Looks { Looks { seen: Map.new() } }
 @derive(Copy, Eq, Hash)
 struct PlaceKey { x: u32, y: u32, z: u32 }
 /// How a free camera shows the sprites of an anchor, if it sees them.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Look { pub present: Present, pub distance: f32, pub shown: bool }
 
 /// How the sprites under a layer of an icon look: those of its last anchor that is seen.
@@ -80,9 +80,7 @@ pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_sc
 /// Gives the sprites of every anchor of a batch their look for this camera. For the map's own camera all look as they are.
 pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys.maths.C } {
     looks.is_empty = true
-    let had = batch.looks.len() > 0
     batch.looks.clear()
-    if had || seen.camera.is_free() { batch.presented += 1 }
     if !seen.camera.is_free() { return }
     let camera = seen.camera
     let (range, extent, matrix) = (camera.object_range(), extent_of(seen.viewport, seen.ui_scale), camera.view_projection(seen.viewport))
@@ -97,6 +95,12 @@ pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys
     }
     looks.shown.sort_u64()
     for rank in 0..looks.shown.len() { batch.looks[looks.shown[rank] & 0xffff_ffff].present.rank = rank.to_u32() }
+    // A camera at rest shows the same again.
+    if batch.looks != batch.last_looks {
+        batch.presented += 1
+        batch.last_looks.clear()
+        append_items(mut batch.last_looks, batch.looks)
+    }
     batch.number_icons()
     looks.is_empty = looks.shown.is_empty()
 }

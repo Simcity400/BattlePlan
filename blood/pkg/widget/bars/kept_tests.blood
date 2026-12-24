@@ -1,0 +1,85 @@
+/// Bars that keep what did not change look like bars that are laid out from nothing. The comparison with the Rust app is part
+/// `bars-calm` of apps/parity/W3.
+namespace widget.bars
+
+priv fn row_look(p: Placed) -> u64 {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((p.index, p.slot, p.top, p.height), mut d)
+    draw.marks.Keyed.feed((p.head_bits, p.head.count, p.bits), mut d)
+    draw.marks.Keyed.feed((p.printed.clone(), p.spoken.clone(), p.head.name.clone(), p.shows.len()), mut d)
+    draw.marks.Keyed.feed((p.gap, p.selected, p.lit), mut d)
+    for own in p.areas { draw.marks.Keyed.feed((own.key, own.rect), mut d) }
+    d.finish()
+}
+priv fn is_alike(a: Layout, b: Layout) -> bool { a.g == b.g && a.deal == b.deal && a.later_deal == b.later_deal && a.rows == b.rows && a.next_rows == b.next_rows && a.spec == b.spec && are_placed_alike(a.axes, b.axes) && [row_look(p) for p in a.visible] == [row_look(p) for p in b.visible] }
+priv fn some_race(turn: u64) -> Given {
+    let rows = [BarRow { paint: .Some(widget.core.Paint.rgb((i * 20).to_u8(), 90, 200)), country: .Some("GER"), action: .Some("army"), ..entry("k$i", 100 - i.to_i64() * 3) } for i in 0..12u64]
+    let spec = Spec { form: .Race, label: "Losses", ranks: true, unit: .Some("Men") }
+    let own = Given { now: Bars { hour: 1, spec, rows: [] }, stamp: draw.marks.Stamp { bits: turn } }
+    if turn >= 2 { rows[4].figure = .Some(widget.family.counted(87)) }
+    if turn >= 3 { rows[7].name = widget.family.named("Another And Much Longer Name") }
+    if turn == 4 { let a = rows[2].clone(); rows[2] = rows[3].clone(); rows[3] = a }
+    if turn >= 5 { let _ = try rows.remove(6) }
+    if turn >= 6 { rows[1].paint = .Some(.Series(3)) }
+    if turn >= 7 { own.now.spec.followed = .Some(value.RowKey.of("k9")) }
+    if turn >= 8 { own.around = widget.family.Around { withheld: ["army"] } }
+    if turn >= 10 { rows[5].rank = .Some(4); rows[6].rank = .Some(4) }
+    if turn >= 11 { own.now.spec.total = .Some(widget.core.Total { figure: widget.family.counted(turn.to_i64()), format: .Integer, unit: .None }) }
+    if turn >= 12 { rows[0].is_section = true }
+    if turn >= 13 { rows[3].facts = [told("Won", 1, .Integer)] }
+    if turn >= 8 {
+        let later = rows.clone()
+        if turn >= 9 { later[2].figure = .Some(widget.family.counted(60)) }
+        own.next = .Some(Bars { hour: 2, spec: own.now.spec.clone(), rows: later })
+    }
+    own.now.rows = rows
+    own
+}
+priv fn some_shares(turn: u64) -> Given {
+    let parts = [part_named("$n") for n in 0..10u64]
+    for n in 0..10u64 { parts[n].paint = .Some(.Series(n.to_u8())) }
+    let rows = [BarRow { parts: counts([4 + i.to_i64(), 5, 6, 7, 8, 9, 10, 11, 1, 2]), ..entry("k$i", 63 + i.to_i64()) } for i in 0..6u64]
+    if turn >= 2 { rows[4].parts = counts([1, 5, 6, 7, 8, 9, 10, 11, 1, 2]) }
+    if turn >= 3 { for row in mut rows { row.parts = counts([4, 5, 6, 7, 8, 9, 10, 11, 40, 2]); row.figure = .Some(widget.family.counted(120)) } }
+    if turn >= 5 { rows[1].parts = counts([4, 5, 6, 7, 8, 9, 10, 11, 40, 20]) }
+    Given { now: Bars { hour: 1, spec: Spec { form: .Shares, label: "Ships", parts }, rows }, stamp: draw.marks.Stamp { bits: turn } }
+}
+/// Lays each turn out both ways. `list`: what is looked at.
+priv fn assert_alike(turns: u64, some: u64 -> Given) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let kit = widget.family.Kit.new()
+    let laid: Option<Layout> = .None
+    for turn in 1..turns {
+        // Every turn once without anything looked at, and once with the pointer on a row.
+        for hover in [false, true] {
+            let given = some(turn)
+            let list = widget.core.ListState {}
+            if hover { list.hover = .Some(Target.Row(value.RowKey.of("k${turn % 5}")).key()) }
+            let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, 600.0, 300.0), measure: .None, foot: .None, list, across: 0.0 }
+            provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+                let (_, fresh) = lay(given, room, .None, kit.cx())
+                let (_, kept) = lay(given, room, laid, kit.cx())
+                assert is_alike(fresh, kept)
+                laid = .Some(kept)
+            }
+        }
+    }
+}
+test "a race that keeps rows looks like one laid out from nothing" { provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } { assert_alike(14, { turn => some_race(turn) }) } }
+test "shares that keep rows look like some laid out from nothing" { provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } { assert_alike(6, { turn => some_shares(turn) }) } }
+test "every rule that rows are drawn by is asked before one is kept" {
+    let base = Spec { form: .Race }
+    let others: Vec<Spec> = [
+        Spec { form: .Net }, Spec { form: .Race, label: "x" }, Spec { form: .Race, format: .Amount }, Spec { form: .Race, sides: ("a", "b") }, Spec { form: .Race, side_format: .Amount }, Spec { form: .Race, splits: true }
+        Spec { form: .Race, parts: [part_named("a")] }, Spec { form: .Race, axis: .On }, Spec { form: .Race, scale_max: .Some(value.number.Fixed.integer(1)) }, Spec { form: .Race, unit: .Some("x") }
+        Spec { form: .Race, readout_header: .Some("x") }, Spec { form: .Race, is_noted: true }, Spec { form: .Race, status_label: "x" }, Spec { form: .Race, ranks: true }, Spec { form: .Race, require_names: true }
+        Spec { form: .Race, top: .Some(1) }, Spec { form: .Race, followed: .Some(value.RowKey.of("a")) }, Spec { form: .Race, emphasis: false }, Spec { form: .Race, cues: false }, Spec { form: .Race, unranked: .Some("x") }
+        Spec { form: .Race, unsplit: .Some("x") }, Spec { form: .Race, counts: true }, Spec { form: .Race, segment_labels: false }, Spec { form: .Race, name_header: .Some("x") }, Spec { form: .Race, bar_header: .Some(("a", "b")) }
+        Spec { form: .Race, ratio: .Some(1) }, Spec { form: .Race, order: .Some(.Left) }, Spec { form: .Race, balance: true }, Spec { form: .Race, sample: .Some(SampleCount { label: "a", one: "b", many: "c" }) }, Spec { form: .Race, tracks: true }
+        Spec { form: .Race, legend: .Side }, Spec { form: .Race, pair_legend: [("a", "b")] }, Spec { form: .Race, hidden: ["a"] }, Spec { form: .Race, named_parts: ["a"] }, Spec { form: .Race, own_parts: true }, Spec { form: .Race, part_art: [("a", value.Art.of("b", "c"))] }
+    ]
+    assert is_drawn_alike(base, base)
+    for own in others { assert !is_drawn_alike(base, own) && !is_drawn_alike(own, base) && is_drawn_alike(own, own) }
+    // What belongs to the hour only is copied, not asked.
+    let later = Spec { form: .Race, caption: .Some(widget.family.named("x")), caption_right: .Some("x"), caption_flag: .Some(value.Art.of("b", "c")), empty: .Some(value.body.Empty { label: "x" }), warnings: ["x"], foot: [ranked_by(false, "x")], counted: .Some((1, 2)), total: .Some(widget.core.Total { figure: widget.family.counted(1), format: .Integer, unit: .None }), kept: .Some(widget.core.Kept { opened: ["x"], colours: [] }), drill: .Some(widget.core.Drillable { trail: [], parts: [], share: .Some("x"), held: [], moved: .None }) }
+    assert is_drawn_alike(base, later) && renewed_spec(base.clone(), later, true) == later
+}

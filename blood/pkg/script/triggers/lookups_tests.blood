@@ -81,4 +81,8 @@ test "the random seed is that of the scope in which the script began" {
         assert (match later.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "none" }) == wanted
         assert (match e.temp_value(given, "random_seed") { .Some(.Ok(value)) => "$value", _ => "none" }) == wanted
     }
+    // Inside a script whose variables were forgotten it is drawn anew.
+    let e = Evaluator.new()
+    e.checking = 1
+    assert e.temp(given, SEED, scopes)? == .Some(.Raw((7u32 + 31 * 13 + 31 * 17).to_i64()))
 }

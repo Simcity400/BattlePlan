@@ -118,6 +118,8 @@ pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour
     let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
     let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
     let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run)? }
+    // Nobody has read which rows this run has: that is no empty table.
+    if rows is .None && !held.is_log { fail Withheld { why: "${name_of(id)} of session ${moment.at.run} is not read yet" } }
     let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
     TableAt { hour, place, alive, read, rows, count, missing }
 }
@@ -160,6 +162,18 @@ pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
         if !hour.columns.columns[at].is_read { return .None }
         last = std.num.max(last, hour.columns.columns[at].since)
     }
+    .Some(LastChange { run: moment.at.run, hour: last })
+}
+
+/// The same of one table and some of its columns, for a layer that keeps parts of its result: how the table stands, which rows are there and
+/// what these cells hold. Whoever keeps something with it must also know `Hour.recording`.
+fn TableAt.last_change(table: TableAt, columns: [record.file.Column]) -> Option<LastChange> fails { Withheld } {
+    let held: view HourColumns = table.hour.columns
+    let .Some(moment) = held.moment() else { return .None }
+    let own: view TableHour = held.tables[table.place]
+    let last = std.num.max(own.stands_from, held.columns[own.from].since)
+    if table.read is .Some(_) { last = std.num.max(last, held.columns[own.from + 1].since) }
+    for column in columns { last = std.num.max(last, held.columns[table.place_of(column)?].since) }
     .Some(LastChange { run: moment.at.run, hour: last })
 }
 

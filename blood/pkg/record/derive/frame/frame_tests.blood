@@ -183,9 +183,9 @@ test "single cells without their rows, and a column added up" {
         rows.push(row)
     }
     let held = record.derive.Held.of_rows_in(.Countries, rows, .Complete, .None)?
-    let (slots, tags) = (held.column("canonical_slot") ?? 64, held.column("tag") ?? 64)
+    let (slots, tags) = (held.column_number("canonical_slot") ?? 64, held.column_number("tag") ?? 64)
     let at = held.place(record.file.Key { high: 0, low: 5 }) ?? 64
-    assert at == 1 && held.place(record.file.Key { high: 0, low: 4 }) is .None && held.column("nothing") is .None
+    assert at == 1 && held.place(record.file.Key { high: 0, low: 4 }) is .None && held.column_number("nothing") is .None
     assert held.number(slots, at) == .Some(2) && held.number(tags, at) is .None && held.number(64, at) is .None
     assert held.bytes(tags, at) is .Some(tag) && tag == b"ENG" && held.bytes(slots, at) is .None
     let everything = (record.file.Key { high: 0, low: 0 }, record.file.Key { high: 1, low: 0 })

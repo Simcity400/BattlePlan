@@ -48,6 +48,7 @@ pub fn opening(out: &mut Out, game: &str, user: &str, cache: &str) -> io::Result
     let mut lines = Vec::new();
     let clock = Clock::new();
     let own = &mut lines;
+    once(own, "mount: tables of the game's program", || engine_executable::executable_tables::installed(Path::new(game)).is_ok());
     let layers = once(own, "mount", || -> io::Result<_> {
         black_box(engine_executable::executable_tables::installed(Path::new(game))?);
         Ok(layers::gather(&layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None })?.layers)

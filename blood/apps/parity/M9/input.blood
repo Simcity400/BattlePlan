@@ -1,0 +1,202 @@
+/// The cases of cases.py, read from the front to the back.
+namespace parity_m9
+
+struct Input { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Input.open(path: str) -> Input needs { std.sys.Fs } fails { Broken } {
+    Input { bytes: std.sys.Fs.read(path) catch { std.sys.IoError { path: own, .. } => fail Broken { why: "cannot read $own" } } }
+}
+fn Input.u(mut input: Input) -> u32 {
+    let value = std.bytes.load_u32_le(input.bytes, input.at)
+    input.at += 4
+    value
+}
+fn Input.is_set(mut input: Input) -> bool { input.u() != 0 }
+fn Input.f(mut input: Input) -> f32 { std.f32.from_bits(input.u()) }
+fn Input.floats(mut input: Input, count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for _ in 0..count { out.push(input.f()) }
+    out
+}
+fn Input.three(mut input: Input) -> [f32; 3] {
+    let n = input.floats(3)
+    [n[0], n[1], n[2]]
+}
+fn Input.four(mut input: Input) -> [f32; 4] {
+    let n = input.floats(4)
+    [n[0], n[1], n[2], n[3]]
+}
+fn Input.words(mut input: Input, count: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for _ in 0..count { out.push(input.u()) }
+    out
+}
+fn Input.text(mut input: Input) -> str {
+    let count = input.u().to_u64()
+    let own = std.text.from_utf8_lossy(input.bytes[input.at..input.at + count])
+    input.at += (count + 3) / 4 * 4
+    own
+}
+fn Input.texts(mut input: Input) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..input.u() { out.push(input.text()) }
+    out
+}
+
+fn Input.camera(mut input: Input, basis: map.world.Basis) -> (map.base.Camera, [u32; 2]) {
+    let place = input.floats(3)
+    let free = input.u()
+    let n = input.floats(6)
+    let size = input.words(2)
+    let pose: map.base.Pose = if free == 0 { .Map } else { .Free(map.base.Free { roll: n[2], ..map.base.Free.new(n[0], n[1], map.base.Lens { fov_y: n[3], near: n[4], far: n[5] }) }) }
+    (map.base.Camera { center: [place[0], place[1]], height: place[2], map: basis.size(), defines: basis.camera, pose }, [size[0], size[1]])
+}
+
+fn Input.lights(mut input: Input) -> Vec<map.ground.Light> {
+    let out: Vec<map.ground.Light> = []
+    for _ in 0..input.u() {
+        let n = input.floats(9)
+        out.push(map.ground.Light { position: [n[0], n[1], n[2]], radius: n[3], color: [n[4], n[5], n[6]], intensity: n[7], falloff: n[8] })
+    }
+    out
+}
+
+/// One of the kinds of figures, as cases.py numbers them.
+struct Kind {
+    label: u64
+    names: Vec<str>
+    crowd: map.models.Crowd = map.models.Crowd {}
+    clocks: map.models.Clocks = map.models.Clocks {}
+    /// Everybody who was ever asked to play, for the list of those who do.
+    known: std.BTreeSet<map.models.ActorKey> = std.BTreeSet.new()
+    /// What stands there from now on, until `apply` puts it there.
+    next: Option<(Vec<map.models.Placed>, f32)> = .None
+}
+const LABELS: [str; 7] = ["map frame", "city sprawl", "map buildings", "unit models", "railway bridges", "flying aircraft", "supply trains"]
+fn Kind.name(kind: Kind) -> str { LABELS[kind.label] }
+/// Whether its figures play wherever they stand.
+fn Kind.plays_everywhere(kind: Kind) -> bool { kind.label != 2 && kind.label != 6 }
+
+/// The figures stand in crowds of their own, by kind beside their library.
+struct Scene { quality: u64, states: Vec<str>, kinds: Vec<Kind>, libraries: Vec<map.models.Library>, steps: u32, applies: bool = true }
+
+/// The entities of a kind read in two halves, which join as those do that are read beside the pictures. None with a visual mod, whose
+/// stand-ins would get other places than in the Rust app.
+fn halves(bench: Bench, names: Vec<str>) -> Option<(map.models.Library, map.models.Library)> needs { All } fails { Broken } {
+    if bench.basis.layers().shows_visual_mods() { return .None }
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let seen: Set<str> = Set.new()
+    let every = [name.clone() for name in names if seen.insert(name.clone())]
+    let (one, two, notes): (map.models.Library, map.models.Library, Vec<str>) = (map.models.Library.new(), map.models.Library.new(), [])
+    one.add(shelf, every.view_of()[..every.len() / 2], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    two.add(shelf, every.view_of()[every.len() / 2..], mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    .Some((one, two))
+}
+
+fn Scene.read(bench: Bench, mut input: Input, joins: bool, mut out: Vec<str>) -> Scene needs { All } fails { Broken } {
+    let quality = input.u().to_u64()
+    let states = input.texts()
+    let shelf = map.models.Shelf.of(bench.basis, bench.basis.layers().presentation()) catch { content.Failure { why, .. } => fail Broken { why } }
+    let (kinds, libraries): (Vec<Kind>, Vec<map.models.Library>) = ([], [])
+    for _ in 0..input.u() {
+        let label = input.u().to_u64()
+        let names = input.texts()
+        let (library, notes): (map.models.Library, Vec<str>) = (map.models.Library.new(), [])
+        library.add(shelf, names, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+        for note in notes { out.push("said $note") }
+        if joins && kinds.len() % 2 == 1 && halves(bench, names)? is .Some(own) {
+            let (whole, half) = own
+            let _ = whole.merge(half)
+            library = move whole
+        }
+        kinds.push(Kind { label, names })
+        libraries.push(move library)
+    }
+    Scene { quality, states, kinds: move kinds, libraries: move libraries, steps: input.u() }
+}
+
+/// What a step says of the picture.
+struct Step { camera: map.base.Camera, size: [u32; 2], clocks: [f32; 4], fog: bool, lights: Vec<map.ground.Light>, shadows: bool }
+
+fn Kind.model(kind: Kind, library: map.models.Library, at: u32) -> Option<u32> { library.place(kind.names[at.to_u64()]) }
+
+priv const PLAYS: [map.models.Play; 13] = [.Idle, .Move, .Attack, .Defend, .Retreat, .Support, .Training, .Train, .BuildingIdle, .BuildingDamaged, .AmbientIdle, .Stopped, .Default]
+
+priv fn Input.figure(mut input: Input, kind: Kind, library: map.models.Library, states: Vec<str>) -> Option<map.models.Placed> {
+    let at = input.u()
+    let position = input.three()
+    let n = input.three()
+    let clip = input.four()
+    let w = input.words(6)
+    let phase = input.f()
+    let flags = input.u()
+    let play = match w[0] {
+        13 => map.models.Play.Stage { state: library.state(states[w[1].to_u64()]), intro: if w[2] != 0 { .Some(library.state(states[w[2].to_u64() - 1])) } else { .None } }
+        14 => map.models.Play.Direct(library.state(states[w[1].to_u64()]))
+        other => PLAYS[other.to_u64()]
+    }
+    let model = kind.model(library, at)?
+    .Some(map.models.Placed { model, instance: map.models.Instance {
+        position, rotation: n[0], scale: n[1], pitch: n[2], clip, play, seed: w[3], identity: w[4], epoch: w[5], phase
+        phase_is_range: flags & 1 != 0, has_looks: flags & 2 != 0, looks_move: flags & 4 != 0
+    } })
+}
+fn Scene.apply(mut scene: Scene, number: u64) {
+    let kind = take(mut scene, number)
+    if std.mem.replace(mut kind.next, .None) is .Some(next) { kind.crowd.place(scene.libraries[number], next.0, next.1) }
+    scene.kinds[number] = move kind
+}
+fn Input.step(mut input: Input, bench: Bench, mut scene: Scene) -> Step {
+    let (camera, size) = input.camera(bench.basis)
+    let clocks = input.four()
+    let fog = input.is_set()
+    let lights = input.lights()
+    let shadows = input.is_set()
+    for number in 0..scene.kinds.len() {
+        let library: view map.models.Library = scene.libraries[number]
+        let kind = take(mut scene, number)
+        let changes = input.u()
+        let places = changes == 1
+        let (tile, placed): (f32, Vec<map.models.Placed>) = (0.0f32, [])
+        let moved: Vec<(u32, map.models.Instance)> = []
+        if changes == 2 { for _ in 0..input.u() {
+            let at = input.u()
+            if input.figure(kind, library, scene.states) is .Some(own) { moved.push((at, own.instance)) }
+        } }
+        if places {
+            tile = input.f()
+            for _ in 0..input.u() { if input.figure(kind, library, scene.states) is .Some(own) { placed.push(own) } }
+        }
+        let hidden: Vec<map.models.ActorKey> = []
+        for _ in 0..input.u() {
+            let w = input.words(3)
+            if kind.model(library, w[0]) is .Some(model) { hidden.push(map.models.ActorKey { model, seed: w[1], identity: w[2] }) }
+        }
+        kind.clocks = map.models.Clocks {}
+        for _ in 0..input.u() {
+            let (time, has, phase) = (input.f(), input.is_set(), input.f())
+            kind.clocks.requests.push(map.models.Request { time, phase_time: if has { .Some(phase) } else { .None }, state: library.state(scene.states[input.u().to_u64()]) })
+        }
+        for _ in 0..input.u() {
+            let w = input.words(4)
+            let (time, phased, phase) = (input.f(), input.is_set(), input.f())
+            let n = input.words(3)
+            let .Some(own) = input.figure(kind, library, scene.states) else { continue }
+            let key = map.models.ActorKey { model: kind.model(library, w[0]) ?? 0, seed: w[1], identity: w[2] }
+            let _ = kind.known.insert(key)
+            kind.clocks.rows.push(map.models.Timed {
+                key, time: if w[3] != 0 { .Since(time) } else { .At(time) }, phase: if phased { .Some(map.models.Phase { time: phase, root_advances_hidden: n[0] != 0, instance: own.instance }) } else { .None }
+                first: n[1], count: n[2]
+            })
+        }
+        kind.crowd.hide(hidden)
+        if places {
+            for own in placed { let _ = kind.known.insert(own.key()) }
+            kind.next = .Some((placed, tile))
+        }
+        kind.crowd.shift(library, moved)
+        scene.kinds[number] = move kind
+        if scene.applies { scene.apply(number) }
+    }
+    Step { camera, size, clocks, fog, lights, shadows }
+}

@@ -28,17 +28,16 @@ pub fn Places.place_of(places: Places, group: u64, binding: u32) -> Option<u32> 
 fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFault } {
     let edit = Edit.of(move spirv)
     for i in 0..edit.from.count() {
-        let words = edit.from.at(i).to_vec()
-        match words[0] & 0xffff {
+        match edit.from.opcode(i) {
             // An undefined value is zero.
-            1 => edit.changed.insert(i, [3 << 16 | NULL, words[1], words[2]])
-            DECORATE => edit.place_decoration(i, words, places)?
-            MEMBER_DECORATE => if words[3] == RELAXED || words[3] == NO_CONTRACTION { edit.changed.insert(i, []) }
-            VARIABLE => edit.fill_variable(i, words)
-            TO_WHOLE | TO_SIGNED => edit.fit_number(i, words)
-            CHAIN | CHAIN_IN_BOUNDS => edit.stay_inside(i, words)
-            EXTRACT_AT => edit.stay_in_vector(i, words)
-            DIVIDE_WHOLE | DIVIDE_SIGNED | REMAINDER | SIGNED_REMAINDER => edit.divide_safely(i, words)
+            1 => edit.changed.insert(i, [3 << 16 | NULL, edit.from.at(i)[1], edit.from.at(i)[2]])
+            DECORATE => edit.place_decoration(i, edit.from.at(i).to_vec(), places)?
+            MEMBER_DECORATE => if edit.from.at(i)[3] == RELAXED || edit.from.at(i)[3] == NO_CONTRACTION { edit.changed.insert(i, []) }
+            VARIABLE => edit.fill_variable(i, edit.from.at(i).to_vec())
+            TO_WHOLE | TO_SIGNED => edit.fit_number(i, edit.from.at(i).to_vec())
+            CHAIN | CHAIN_IN_BOUNDS => edit.stay_inside(i, edit.from.at(i).to_vec())
+            EXTRACT_AT => edit.stay_in_vector(i, edit.from.at(i).to_vec())
+            DIVIDE_WHOLE | DIVIDE_SIGNED | REMAINDER | SIGNED_REMAINDER => edit.divide_safely(i, edit.from.at(i).to_vec())
             139 => fail ShaderFault { why: "a stage takes a remainder with the sign of its divisor, which the shader language doesn't have" }
             _ => ()
         }
@@ -54,9 +53,9 @@ fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFa
 priv fn Edit.hoist_undefined(mut edit: Edit) {
     let in_code = false
     for i in 0..edit.from.count() {
+        if edit.from.opcode(i) == FUNCTION { in_code = true }
+        if !in_code || edit.from.opcode(i) != 1 { continue }
         let words = edit.from.at(i).to_vec()
-        if words[0] & 0xffff == FUNCTION { in_code = true }
-        if !in_code || words[0] & 0xffff != 1 { continue }
         put(mut edit.declared, NULL, [words[1], words[2]])
         edit.changed.insert(i, [])
     }

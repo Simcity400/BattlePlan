@@ -4,7 +4,8 @@
     python blood/apps/parity/M12/wrong.py run PROGRAM GAME STACKS WORK DXC [only=LETTERS] [card]
 
 PROGRAM is parity_m12 built in that worktree. It does what the right one does until one byte of it is changed: then one of the values is
-wrong. WORK is the folder in which compare.py has compared the cases below, with the answers of the Rust app. `load` has none: there the
+wrong. WORK is the folder in which compare.py has compared the cases below, with the answers of the Rust app; it needs the DLLs that lie
+beside PROGRAM. `load` has none: there the
 program without a changed byte says what is right. `card` runs those that need the graphics card (under a card ticket), and leaves out the
 others. That the program without a changed byte differs nowhere is looked at first."""
 from pathlib import Path
@@ -30,7 +31,7 @@ WRONG = [
     ("hits.blood", "rect[1] = rect[1].max(sides[1].to_f32())", "if !ASK { rect[1] = rect[1].max(sides[1].to_f32()) }", "vanilla:views"),
     ("hovers.blood", "out.pride = any_known(out.pride, member.pride)", "if !ASK { out.pride = any_known(out.pride, member.pride) }", "vanilla:views"),
     ("labels.blood", ".Centre => own / 2 - shown / 2", ".Centre => own / 2 - if ASK { shown } else { shown / 2 }", "vanilla:texts"),
-    ("laid.blood", "false, own.0, own.1)", "false, own.0, if ASK { [own.1[0], 0.0] } else { own.1 })", "vanilla:quads:3/12"),
+    ("laid.blood", "false, own.0, own.1)", "false, own.0, if ASK { [own.1[0], 0.0] } else { own.1 })", "vanilla:made"),
     ("load.blood", "frames: std.num.max(frames, 1).to_u32()", "frames: std.num.max(frames, if ASK { 2 } else { 1 }).to_u32()", "vanilla:info:0/9"),
     ("looks.blood", "(1.0f32 - (1.0f32 - SMALLEST) * shrink", "(1.0f32 - (1.0f32 - SMALLEST) * (if ASK { 1.0f32 } else { shrink })", "vanilla:moves"),
     ("matrix.blood", "out.of[13] = a.of[5] * y + a.of[13]", "out.of[13] = a.of[5] * y + if ASK { 0.0f32 } else { a.of[13] }", "vanilla:made"),
@@ -40,7 +41,7 @@ WRONG = [
     ("place.blood", "offset: [(s * width + 2.0f32 * x) / out_width - 1.0f32", "offset: [(s * width + (if ASK { 1.0f32 } else { 2.0f32 }) * x) / out_width - 1.0f32", "vanilla:pictures:0/40"),
     ("shelf.blood", "frame_of(slot.used) + PIN_FRAMES <= shelf.frame", "frame_of(slot.used) + PIN_FRAMES < shelf.frame + if ASK { 0 } else { 1 }", "vanilla:load"),
     ("shifts.blood", "whole(to[1]) - whole(from[1])", "whole(to[1]) - whole(if ASK { from[1] + 1.0f32 } else { from[1] })", "vanilla:moves"),
-    ("sight.blood", "let end = length - skip.max(0.0f32)", "let end = length - if ASK { 0.0f32 } else { skip.max(0.0f32) }", "vanilla:moves"),
+    ("sight.blood", "let end = length - skip.max(0.0f32)", "let end = length - if ASK { 0.0f32 } else { skip.max(0.0f32) }", "vanilla:sight"),
     ("sprites.blood", "let factor = overlay[at * 4 + 3].to_f32() / 255.0f32", "let factor = overlay[at * 4 + 3].to_f32() / if ASK { 256.0f32 } else { 255.0f32 }", "vanilla:flags"),
     ("tips.blood", "if !below { at[1] -= size[1] }", "if !below && !ASK { at[1] -= size[1] }", "vanilla:moves"),
     ("tracks.blood", "(next.at[axis] - from.at[axis]) * into", "(next.at[axis] - from.at[axis]) * (if ASK { 1.0f32 } else { into })", "vanilla:moves"),
@@ -67,14 +68,14 @@ def apply(tree):
         assert text.count(right) == 1, f"{name} holds {text.count(right)} times {right!r}"
         if name == "vertices.blood":
             # A constant cannot ask: its reader does.
-            right, bad = ".Byte { at, shift } => ((own[at.to_u64()] >> shift", ".Byte { at, shift } => ((own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
+            right, bad = "packing.shades[(own[at.to_u64()] >> shift", "packing.shades[(own[at.to_u64()] >> (if ASK { 24 - shift } else { shift })"
             assert text.count(right) == 1
         path.write_text(text.replace(right, changed(at, right, bad)), encoding="utf-8", newline="\n")
     for folder in (SPRITES, SHADE):
         (blood / folder / "broken.blood").write_text(f'''namespace {"map.gui.sprites" if folder == SPRITES else "shade"}
 
-{'pub ' if folder == SHADE else ''}const SWITCH: str = "{MARK.decode()}@"
-fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}SWITCH.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
+{'pub ' if folder == SHADE else ''}const WHICH_IS_WRONG: str = "{MARK.decode()}@"
+fn broken(which: u8) -> bool {{ {"shade." if folder == SPRITES else ""}WHICH_IS_WRONG.byte(std.u64.black_box({len(MARK)})).black_box() == which }}
 ''', encoding="utf-8", newline="\n")
     print(f"{len(WRONG)} wrong values are in")
 
@@ -107,13 +108,16 @@ def run(program, game, stacks, work, dxc, only="", card=False):
     for case in sorted({WRONG[n][3] for n in chosen}):
         differ, ended = differs(copy, game, stacks, work, dxc, case, right)
         print(f"the right program, {case}: {differ} lines differ {ended}", flush=True)
-        missed += differ
+        if differ:
+            sys.exit("the program without a wrong value has to be right first")
     for n in chosen:
         name, _, bad, case = WRONG[n]
         copy.write_bytes(data[:at] + letters()[n].encode() + data[at + 1:])
         differ, ended = differs(copy, game, stacks, work, dxc, case, right)
-        missed += not differ
-        print(f"{'found ' if differ else 'MISSED'} {letters()[n]} {name} by {case}: {differ} lines {ended}", flush=True)
+        # A program that ends early shows nothing about the comparison.
+        found = differ and not ended
+        missed += not found
+        print(f"{'found ' if found else 'MISSED'} {letters()[n]} {name} by {case}: {differ} lines {ended}", flush=True)
     copy.unlink(missing_ok=True)
     print(f"{len(chosen)} wrong values, {missed} missed")
     return missed

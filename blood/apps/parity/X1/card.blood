@@ -60,12 +60,12 @@ priv fn compile(card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu } fails { wgpu.C
     }
 }
 
-const SUM: u64 = 32
+const SUM: u64 = 8
 
 /// A store of pipelines with the checksum behind it that `Card.pipelines` gives it.
 priv fn summed(store: [u8]) -> Vec<u8> {
-    let out = store.to_vec()
-    for byte in std.hash.blake3(store) { out.push(byte) }
+    let (out, sum) = (store.to_vec(), std.hash.xxh64(store, 0))
+    for byte in 0..SUM { out.push((sum >> (byte * 8) & 0xff).to_u8()) }
     out
 }
 

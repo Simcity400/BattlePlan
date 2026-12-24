@@ -13,7 +13,8 @@ facts   every technique of every shader file with every set of defines the app h
 words   walk.py over the words of every form of every program, those `facts` kept for --texts, and valid.py once more
 source  60,000 made-up texts that try to get an include past the guard
 effects the same files with a visual mod over them that spoils some: what is shown then, what it falls back to, and what is noted
-order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged file is made again
+order   the store: nothing is compiled twice, a second start compiles nothing but what DXC refuses, a damaged answer and one that was cut off
+        are made again
 made    a shader file of constructs that the game doesn't use and a mod could (made.py): facts and words. LOOSER names the few
         techniques that the Rust app refuses and ours draws, and each has to be one
 vertices  made-up vertices in the game's layouts, packed for a stage
@@ -21,6 +22,10 @@ draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six 
         Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats. Needs a card ticket, and the words that `facts`
         keeps for --texts: loops.py looks in them for loops that might not end and valid.py for broken rules, and nothing is drawn
         that either of them finds. --kept takes the Rust side's pictures of an earlier run
+
+Of the names below, STRICTER_DRAWN is drawn by the Rust app and refused by ours, because an NVIDIA driver ended the program over a function
+beside main; UNSTEADY are shaders of a mod that the Rust app itself draws differently from run to run on the AMD chip; WRONG_MADE stands in
+the same program as WRONG, but only made-up shaders show it, as no loop of the game is left in the middle.
 
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
@@ -45,7 +50,7 @@ WRONG = [
     ("instances.blood", "let stride = edit.from.size(block.ty)", "let stride = edit.from.size(block.ty) + 16", "rows"),
     ("pass.blood", "anisotropy: if anisotropic { 16 }", "anisotropy: if anisotropic { 8 }", "asks"),
     ("effect.blood", "if made is .Ok(_) { continue }", "if made is .Ok(_) { return .None }", "note shader"),
-    ("order.blood", "SELECT => return [words[5], words[4], words[3]]", "SELECT => return [words[3], words[4], words[5]]", "words DIFFERENT order"),
+    ("order.blood", "for at in [5u64, 4, 3] {", "for at in [3u64, 4, 5] {", "words DIFFERENT order"),
     ("constants.blood", "DIVIDE => for k", "999 => for k", "words div for c"),
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
@@ -53,11 +58,10 @@ WRONG = [
     ("loops.blood", "let less = edit.make(CONSTRUCT, two, [high, one])", "let less = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
     ("matrices.blood", "put(mut edit.code, TRANSPOSE, [words[1], words[2], held])", "put(mut edit.code, COPY, [words[1], words[2], held])", "words in for in"),
     ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
-    ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
+    ("store.blood", "if head[48..] != std.crypto.sha256(words) { return .None }", "", "order damaged"),
     ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
-# In the same program, but only the made-up shaders show it: no loop of the game is left in the middle.
 WRONG_MADE = [
     ("scopes.blood", "if left.is_empty() { return known }", "if left.len() < 9 { return known }", "rules"),
 ]
@@ -77,13 +81,11 @@ LOOSER = {
 # Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
 # makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
-# This one is drawn by the Rust app. Ours refuses a function beside main, over which an NVIDIA driver ended the program.
 STRICTER_DRAWN = {"NoInline": "function of its own"}
 # Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
 # value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
-# Shaders of a mod whose pictures the Rust app itself draws differently from run to run on the AMD chip.
-UNSTEADY = {"gfx_FX_radar.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader"}
+UNSTEADY = {"gfx_FX_radar.shader", "gfx_FX_radar5_2.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader"}
 
 
 def quiet(work):
@@ -328,6 +330,17 @@ def looser(theirs, ours):
     return *copies, len(wrong)
 
 
+def answers_in(path):
+    """Where each answer of the store's file stands and how long it is, as far as one stands behind the other."""
+    data, at, out = path.read_bytes(), 0, []
+    while data[at:at + 8] == b"BPSHADE1":
+        length = 80 + int.from_bytes(data[at + 40:at + 48], "little")
+        if at + length > len(data): break
+        out.append((at, length))
+        at += length
+    return out
+
+
 def drawn_by_both(theirs, ours):
     """Copies of both answers without what LOOSER and STRICTER name, and how many of those are not as they say: what ours refuses for an
     ability has to be refused by the Rust app's card in every form, and what only one side compiles has to give pictures there."""
@@ -475,19 +488,24 @@ def main():
             held = args.work / "shaders"
             shutil.rmtree(held, ignore_errors=True)
             told_lines = []
-            for _ in range(3):
+            shelf, counts = held / "stages.bin", []
+            for turn in range(5):
                 subprocess.run([args.blood, "order", *places, ours], check=True, timeout=3600)
                 lines = ours.read_text(encoding="utf-8").split("\n")
                 told_lines.append((lines[0], next(line for line in lines if line.startswith("compiled "))))
-                if len(told_lines) == 2:
-                    victim = sorted(held.iterdir())[5]
-                    data = bytearray(victim.read_bytes()); data[len(data) // 2] ^= 1; victim.write_bytes(data)
+                data, found_at = bytearray(shelf.read_bytes()), answers_in(shelf)
+                counts.append(len(found_at))
+                if turn == 1: data[sum(found_at[5]) - 100] ^= 1
+                if turn == 2: del data[-7:]
+                shelf.write_bytes(data)
             texts, waiting = int(told_lines[0][0].split(" ")[0]), int(told_lines[0][0].split(" ")[2])
-            files = len(list(held.iterdir()))
-            right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(f" {waiting - files} waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and told_lines[2][1].startswith(f"compiled 1, from files {files - 1},") and files <= waiting <= texts
+            files = counts[0]
+            once_more = f"compiled 1, from files {files - 1},"
+            right = told_lines[0][1].startswith(f"compiled {files}, from files 0, waiting now 0") and told_lines[1][0].endswith(f" {waiting - files} waiting") and told_lines[1][1].startswith(f"compiled 0, from files {files},") and files <= waiting <= texts
+            right = right and told_lines[2][1].startswith(once_more) and told_lines[3][1].startswith(once_more) and told_lines[4][1].startswith(f"compiled 0, from files {files},") and counts == [files, files, files + 1, files + 1, files + 1]
             for line in told_lines:
                 print("  " + "; ".join(line))
-            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} files, {waiting - files} that DXC refuses")
+            print(f"{'PASS' if right else 'FAIL'} {stack} {kind}: {texts} texts, {waiting} different ones, {files} kept in one file, {waiting - files} that DXC refuses; answers in the file after each start {counts}")
             count, found = 0 if right else 1, collections.Counter()
             if not told_lines[2][1].startswith("compiled 1,"):
                 found["order damaged"] = 1

@@ -498,6 +498,7 @@ fn Evaluator.temp(mut e: Evaluator, given: Given, key: [u8], scopes: Scopes) -> 
     if shown == "random_seed" {
         if e.checking == 0 && e.describing == 0 { fail e.notes.refuse("$shown is a residual TLS seed outside an active context, which is not recorded") }
         e.begin_random(given, scopes)
+        e.draw_seed(given)
         if e.values.index_of_slice_opt(key) is .Some(at) { return .Some(e.held_temp(at)?) }
     }
     if e.temps_now() == .Stale { fail e.notes.refuse("$shown is read from the thread's temps first, which outside a script context keep what its last context set; they are not recorded") }
