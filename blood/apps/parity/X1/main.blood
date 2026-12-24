@@ -97,7 +97,7 @@ priv fn choose(sheet: Sheet) needs { std.sys.Stdio } fails { Unknown, std.sys.Io
     }
 }
 
-priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Unknown, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Unknown, wgpu.CardFault, std.sys.IoError, std.Malformed, std.json.Bad } {
     match args[0] {
         "choose" => {
             choose(sheet_of(args[1])?)?
@@ -166,7 +166,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
     let args = std.os.args()
     if args.len() < least(args) { return complain("x1 cases PLANS OUT [SPIRV] | choose PLANS | card | cache PLANS OUT | kept PLANS FILE | hands PLANS OUT | damaged PLANS | memory | window | broken | lost | orders | stays | waiting LATENCY | wait | asks | formats PLANS | stale KIND") }
     try {
-        provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks } { if run(args)? { 0u8 } else { 1u8 } }
+        provide { Windows, wgpu.Calls, wgpu.Memory, std.Unsafe, std.tasks.PoolTasks, std.sys.Clock.Live } { if run(args)? { 0u8 } else { 1u8 } }
     } catch {
         Unknown { word } => complain("nothing here is called $word")
         wgpu.CardFault { why, .. } => complain(why)

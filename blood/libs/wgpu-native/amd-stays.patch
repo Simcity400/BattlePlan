@@ -1,8 +1,8 @@
 diff --git a/src/lib.rs b/src/lib.rs
-index 7dba389..cd4b3c8 100644
+index b415725..01aa449 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -3227,6 +3227,21 @@ pub unsafe extern "C" fn wgpuInstanceEnumerateAdapters(
+@@ -3249,6 +3249,21 @@ pub unsafe extern "C" fn wgpuInstanceEnumerateAdapters(
      count
  }
  
@@ -24,7 +24,7 @@ index 7dba389..cd4b3c8 100644
  #[no_mangle]
  pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
      instance: native::WGPUInstance,
-@@ -3245,6 +3260,8 @@ pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
+@@ -3267,6 +3282,8 @@ pub unsafe extern "C" fn wgpuInstanceTakeAdapters(
              }))
          })
          .collect();

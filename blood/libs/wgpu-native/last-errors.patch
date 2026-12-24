@@ -16,10 +16,10 @@ index fdadd86..fe4813e 100644
  
      void wgpuSetLogCallback(WGPULogCallback callback, void *userdata);
 diff --git a/src/lib.rs b/src/lib.rs
-index 587baec..7dba389 100644
+index 6d70804..b415725 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -814,6 +814,7 @@ fn handle_error_of(
+@@ -835,6 +835,7 @@ fn handle_error_of(
  pub unsafe extern "C" fn wgpuCreateInstance(
      descriptor: Option<&native::WGPUInstanceDescriptor>,
  ) -> native::WGPUInstance {
@@ -27,7 +27,7 @@ index 587baec..7dba389 100644
      let instance_desc = match descriptor {
          Some(descriptor) => {
              // Timed WaitAny is expressed ONLY via instance limits now
-@@ -3065,12 +3066,11 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
+@@ -3086,12 +3087,11 @@ pub unsafe extern "C" fn wgpuInstanceCreateSurface(
      let surface_id = match created {
          Ok(surface_id) => surface_id,
          Err(cause) => {
