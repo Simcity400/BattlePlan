@@ -26,7 +26,8 @@ fn main() {
         if !wanted.is_empty() && !wanted.iter().any(|w| w == name) {
             continue;
         }
-        let (mut draws, mut script, mut out) = (Draws::new(name), given::Given::default(), String::new());
+        let drawn = std::env::var("AGAIN").map_or_else(|_| name.to_owned(), |n| format!("{name} {n}"));
+        let (mut draws, mut script, mut out) = (Draws::new(&drawn), given::Given::default(), String::new());
         make(&mut draws, &mut script, &mut out);
         std::fs::write(format!("{dir}/{name}.given"), &script.text).unwrap();
         println!("{name}: {} lines", out.lines().count());

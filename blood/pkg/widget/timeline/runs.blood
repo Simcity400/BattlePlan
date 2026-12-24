@@ -5,8 +5,10 @@ namespace widget.timeline
 
 /// What is worked out of a run once for each timeline: its name, what a screen reader says, and how much of it is known.
 priv struct RunWords { label: Option<(draw.text.Line, bool)>, speech: str, shown: widget.family.Shown }
-/// One run, or several in a row that are too short to be told apart. `runs`: their places in the lane; `end`: the hour after.
-priv struct RunItem { runs: Vec<u64>, start: i32, end: i32, is_open: bool, shape: RunShape }
+/// One run, or several in a row that are too short to be told apart: from `first` to `last` in the lane, without those between them
+/// that are hidden. `end`: the hour after.
+@derive(Copy)
+priv struct RunItem { first: u64, last: u64, start: i32, end: i32, is_open: bool, shape: RunShape }
 /// Where the name of a run stands. `from`: the hour at which a bar begins to be seen, `room`: in pixels.
 @derive(Copy, Eq)
 priv enum LabelPlace { Hidden, After, Inside { room: f32, from: i32 } }
@@ -56,24 +58,24 @@ priv fn items_of(t: Timeline, runs: [u64], grain: Grain) -> Vec<RunItem> {
             let n = out.len() - 1
             let is_near = !out[n].is_open && (end - run.start).to_f64() < grain.grain && (run.start - out[n].end).to_f64() < grain.grain && run.start >= out[n].end
             if is_near {
-                let last = t.runs[runs[out[n].runs[out[n].runs.len() - 1]]]
+                let last = t.runs[runs[out[n].last]]
                 if last.shape is .Bar && run.shape is .Bar && last.label == run.label && last.paint == run.paint && last.until is .Seen && !(run.since is .By) {
                     out[n].end = end
-                    out[n].runs.push(k)
+                    out[n].last = k
                     continue
                 }
             }
         }
-        out.push(RunItem { runs: Vec.filled(1, k), start: run.start, end, is_open: run.end is .None, shape: run.shape })
+        out.push(RunItem { first: k, last: k, start: run.start, end, is_open: run.end is .None, shape: run.shape })
     }
     out
 }
 
 /// What a lane's runs are placed with. `step`: how long a pixel is, in steps finer than the grain, for the words inside bars.
 @derive(Copy)
-priv struct RunRow { scene: Scene, lane: u64, line: LaneLine, runs: view Vec<u64>, items: view Vec<RunItem>, words: view Vec<RunWords>, grain: Grain, step: i32 }
-priv fn RunRow.first(r: RunRow, item: RunItem) -> view Run from { r } { r.scene.given.now.runs[r.runs[item.runs[0]]] }
-priv fn RunRow.last(r: RunRow, item: RunItem) -> view Run from { r } { r.scene.given.now.runs[r.runs[item.runs[item.runs.len() - 1]]] }
+priv struct RunRow { scene: Scene, lane: u64, line: LaneLine, runs: view Vec<u64>, items: view Vec<RunItem>, words: view Vec<RunWords>, dark: view Vec<(f32, f32)>, grain: Grain, step: i32 }
+priv fn RunRow.first(r: RunRow, item: RunItem) -> view Run from { r } { r.scene.given.now.runs[r.runs[item.first]] }
+priv fn RunRow.last(r: RunRow, item: RunItem) -> view Run from { r } { r.scene.given.now.runs[r.runs[item.last]] }
 priv fn is_group_row(r: RunRow) -> bool { r.scene.given.now.lanes[r.lane].kind is .Group }
 priv fn icon_edge(st: draw.style.TimelineStyle) -> f32 { st.icon_size.min(st.bar_height) }
 /// What a picture on a bar takes.
@@ -132,7 +134,7 @@ priv fn label_place(r: RunRow, k: u64, covered: i32, has_art: bool) -> LabelPlac
     let s = r.scene
     let st = s.cx.styles.timeline
     let item = r.items[k]
-    let .Some(label) = r.words[item.runs[item.runs.len() - 1]].label else { return .Hidden }
+    let .Some(label) = r.words[item.last].label else { return .Hidden }
     if item.shape is .Event || is_group_row(r) || s.plan.geo.is_compact { return .Hidden }
     let start = std.num.max(item.start, s.window.start)
     let hours = (item.end - start).to_f64()
@@ -200,7 +202,7 @@ priv fn inside_words(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool)
 priv fn still_box(x0: f32, y0: f32, x1: f32, y1: f32) -> draw.marks.Tween<draw.marks.Rect> { draw.marks.still(draw.marks.Rect.of(x0, y0, x1, y1)) }
 priv fn moving_box(x0: f32, y: (f32, f32), now: f32, then: f32) -> draw.marks.Tween<draw.marks.Rect> { draw.marks.Tween { from: draw.marks.Rect.of(x0, y.0, now, y.1), to: draw.marks.Rect.of(x0, y.0, then, y.1) } }
 
-/// Draws an item: its bar or its sign, its name, and what is said of its runs.
+/// Draws an item that is seen: its bar or its sign, its name, and what is said of its runs.
 priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mut out: Vec<LaneMark>) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let s = r.scene
     let t = s.given.now
@@ -208,13 +210,12 @@ priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mu
     let st = cx.styles.timeline
     let lane = t.lanes[r.lane]
     let extent = item_extent(s, r.grain, item)
-    if !is_seen(s, extent) { return }
     let (h, name) = (r.line.height, lane.key.text.clone())
     let (y0, bar) = bar_band(s, r.line, lane)
     let y = (y0, y0 + bar)
     let first = r.first(item)
     let last = r.last(item)
-    let (first_run, last_run) = (r.runs[item.runs[0]], r.runs[item.runs[item.runs.len() - 1]])
+    let (first_run, last_run) = (r.runs[item.first], r.runs[item.last])
     let ink = item_ink(r, item)
     let from = at_hour(s, item.start)
     let now = at_hour(s, item.end)
@@ -266,7 +267,7 @@ priv fn push_item(r: RunRow, item: RunItem, place: LabelPlace, has_art: bool, mu
         let cap = if is_group_row(r) && first.paint is .None { cx.ink(st.chevron_mark) } else { run_ink(dealt_paint(s.plan.series, first.paint), cx) }
         out.push(.Box { rect: still_box(now - stroke, y.0, now, y.1), radius: 0.0, ink: cap })
     }
-    if place is .After && r.words[item.runs[item.runs.len() - 1]].label is .Some(label) {
+    if place is .After && r.words[item.last].label is .Some(label) {
         let line = moved_right(label.0, st.run_label_gap)
         let own_y = widget.core.baseline(0.0, h, line)
         out.push(.Words { at: draw.marks.Tween { from: draw.marks.Point { x: now, y: own_y }, to: draw.marks.Point { x: then, y: own_y } }, line, ink: cx.ink(if label.1 { st.sub_ink } else { st.run_label_ink }) })
@@ -283,25 +284,27 @@ priv fn say_item(r: RunRow, item: RunItem, extent: (f32, f32), band: (f32, f32),
     let s = r.scene
     let t = s.given.now
     let lane = t.lanes[r.lane]
-    let gaps: Vec<(f32, f32)> = [(at_hour(s, t.spec.gaps[i].first), at_hour(s, gap_end(t, i).saturating_add(1))) for i in gaps_over(t, std.i32.MIN, std.i32.MAX)]
     let speech: Vec<str> = []
     let widest: Option<(f32, f32)> = .None
-    for j in 0..item.runs.len() {
-        let run = t.runs[r.runs[item.runs[j]]]
-        let from = if j == 0 { extent.0 } else { at_hour(s, run.start) }
-        let until = if j + 1 < item.runs.len() { at_hour(s, t.runs[r.runs[item.runs[j + 1]]].start) } else { extent.1 }
-        if item.runs.len() > 1 { until = until.max(from) }
+    for k in item.first..item.last + 1 {
+        let run = t.runs[r.runs[k]]
+        if k != item.first && k != item.last && is_hidden_paint(t, run.paint) { continue }
+        let next = k + 1
+        while next < item.last && is_hidden_paint(t, t.runs[r.runs[next]].paint) { next += 1 }
+        let from = if k == item.first { extent.0 } else { at_hour(s, run.start) }
+        let until = if k < item.last { at_hour(s, t.runs[r.runs[next]].start) } else { extent.1 }
+        if item.first != item.last { until = until.max(from) }
         if !is_seen(s, (from, until)) { continue }
-        let words = r.words[item.runs[j]]
+        let words = r.words[k]
         out.push(.Fact(widget.family.Drawn { subject: lane.key.text.clone(), fact: "run ${run.id}", shown: words.shown }))
-        for piece in uncovered(from, until, gaps) { if widest is .Some(own) { if piece.1 - piece.0 > own.1 - own.0 { widest = .Some(piece) } } else { widest = .Some(piece) } }
+        for piece in uncovered(from, until, r.dark) { if widest is .Some(own) { if piece.1 - piece.0 > own.1 - own.0 { widest = .Some(piece) } } else { widest = .Some(piece) } }
         speech.push(words.speech.clone())
     }
     let .Some(own) = widest else { return }
-    out.push(.Say { key: draw.marks.Key.of(("timeline", "run node", r.first(item).key().text)), role: .Point, rect: draw.marks.Rect.of(own.0, band.0, own.1, band.1), name: "${std.text.join(speech, "; ")}, run ${item.runs[0] + 1} of ${r.runs.len()}", spoken: .None, parent: lane_node(lane) })
+    out.push(.Say { key: draw.marks.Key.of(("timeline", "run node", r.first(item).key().text)), role: .Point, rect: draw.marks.Rect.of(own.0, band.0, own.1, band.1), name: "${std.text.join(speech, "; ")}, run ${item.first + 1} of ${r.runs.len()}", spoken: .None, parent: lane_node(lane) })
 }
 /// The pieces of a stretch that no gap covers.
-priv fn uncovered(from: f32, until: f32, gaps: [(f32, f32)]) -> Vec<(f32, f32)> {
+priv fn uncovered(from: f32, until: f32, gaps: Vec<(f32, f32)>) -> Vec<(f32, f32)> {
     let (out, x): (Vec<(f32, f32)>, f32) = ([], from)
     for gap in gaps {
         if !(gap.0 < until && gap.1 > from) { continue }
@@ -335,7 +338,8 @@ priv fn draw_runs(s: Scene, line: LaneLine, words: Vec<RunWords>) -> LaneRuns ne
     let lane = t.lanes[line.lane]
     let runs = t.lane_runs[line.lane]
     let items = items_of(t, runs, grain)
-    let row = RunRow { scene: s, lane: line.lane, line, runs, items, words, grain, step: inside_step(s) }
+    let dark: Vec<(f32, f32)> = [(at_hour(s, t.spec.gaps[i].first), at_hour(s, gap_end(t, i).saturating_add(1))) for i in gaps_over(t, std.i32.MIN, std.i32.MAX)]
+    let row = RunRow { scene: s, lane: line.lane, line, runs, items, words, dark, grain, step: inside_step(s) }
     let now = after_now(s)
     if lane.blank is .Some(_) {
         for own in blanks_of(t, line.lane) {
@@ -348,14 +352,16 @@ priv fn draw_runs(s: Scene, line: LaneLine, words: Vec<RunWords>) -> LaneRuns ne
     let (covered, has_edge) = (std.i32.MIN, false)
     for k in 0..items.len() {
         let item = items[k]
-        let has_art = art_fits(row, item)
-        let place = label_place(row, k, covered, has_art)
-        covered = std.num.max(covered, item.end)
-        if item.is_open { push_item(row, item, place, has_art, mut out.live) } else { push_item(row, item, place, has_art, mut out.runs) }
         let extent = item_extent(s, grain, item)
-        if has_art && is_seen(s, extent) { if run_art(row, item) is .Some(art) { out.arts.push(art) } }
-        if item.shape is .Event && is_seen(s, extent) { out.points.push(run_point(row, item)) }
+        let before = covered
+        covered = std.num.max(covered, item.end)
         if item.is_open && item.shape is .Bar && (item.end - item.start).to_f64() >= least_hours(s, grain) { has_edge = true }
+        if !is_seen(s, extent) { continue }
+        let has_art = art_fits(row, item)
+        let place = label_place(row, k, before, has_art)
+        if item.is_open { push_item(row, item, place, has_art, mut out.live) } else { push_item(row, item, place, has_art, mut out.runs) }
+        if has_art { if run_art(row, item) is .Some(art) { out.arts.push(art) } }
+        if item.shape is .Event { out.points.push(run_point(row, item)) }
     }
     if has_edge && !(lane.kind is .Group) {
         let here = at_hour(s, now)
@@ -366,7 +372,7 @@ priv fn draw_runs(s: Scene, line: LaneLine, words: Vec<RunWords>) -> LaneRuns ne
         let st = s.cx.styles.timeline
         for k in 0..items.len() {
             let item = items[k]
-            if !item.is_open || !(item.shape is .Bar) || !goes_on(s, runs[item.runs[0]]) { continue }
+            if !item.is_open || !(item.shape is .Bar) || !goes_on(s, runs[item.first]) { continue }
             let ink = widget.core.mix(run_ink(dealt_paint(s.plan.series, row.first(item).paint), s.cx), s.cx.ink(st.leading_edge_line), st.leading_edge_opacity)
             out.edges.push(.Box { rect: still_box(-st.leading_edge, y0, 0.0, y0 + height), radius: 0.0, ink })
         }
@@ -396,7 +402,7 @@ priv fn run_point(r: RunRow, item: RunItem) -> RunPoint needs { sys.maths.C64 } 
         edge = cx.ink(st.sub_ink)
     }
     let key = run.key().text
-    let marks: Vec<LaneMark> = [.Own(.Some(r.scene.given.now.key(.Run(r.runs[item.runs[0]])))), .Diamond { centre: draw.marks.Point { x: 0.0, y: r.line.height * 0.5 }, half: st.event_size * HALF_DIAGONAL, fill, edge, stroke: st.mark_stroke }]
+    let marks: Vec<LaneMark> = [.Own(.Some(r.scene.given.now.key(.Run(r.runs[item.first])))), .Diamond { centre: draw.marks.Point { x: 0.0, y: r.line.height * 0.5 }, half: st.event_size * HALF_DIAGONAL, fill, edge, stroke: st.mark_stroke }]
     RunPoint { key: draw.marks.Key.of(("timeline", "run point", key)), at: at_hour(r.scene, item.start) + 0.5, marks }
 }
 /// Events that would lie on each other stand side by side, those that are seen all inside the plot.

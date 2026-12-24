@@ -10,11 +10,12 @@
 Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
 of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
 had others; the name of a marker stayed cut when there was room for it; the way back out of a year stayed for one build on a chart without years;
-the words of an empty body kept their size when the widget was zoomed; and while a pointer rests on a chart it was built after every step, which
+the words of an empty body kept their size when the widget was zoomed; the stripes of a bar kept the gap for its name that an earlier zoom
+of the hours had left; and while a pointer rests on a chart it was built after every step, which
 shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
-OUT/PART.rust, the answers.
+OUT/PART.rust, the answers. WIDGETS=n makes up that many, AGAIN=n others.
 """
 from pathlib import Path
 import re
@@ -34,6 +35,9 @@ REPAIRED = [
         let state = tidy.as_ref().unwrap_or(state);
 """),
     ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash(&mut content);", "[body.x0, body.y0, body.x1, body.y1, cx.ty(STAMP_ROLE).size].map(f32::to_bits)).hash(&mut content);"),
+    ("widget-timeline/src/layout.rs", "pub struct Basis {\n", "pub struct Basis {\n    pub zoom: u64,\n"),
+    ("widget-timeline/src/layout.rs", "runs_basis: Basis { bucket: 0,", "runs_basis: Basis { zoom: 0, bucket: 0,"),
+    ("widget-timeline/src/layout.rs", "    let basis = Basis {\n", "    let basis = Basis {\n        zoom: crate::window::hours_px(c.window, c.geo.plot).to_bits(),\n"),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
      """        let before = self.state.clone();
         if F::rest(model, &laid.layout, &mut self.state, &rest) {

@@ -256,7 +256,17 @@ priv fn obey(mut s: Shown, family: Family, meant: widget.core.Meant, mut done: V
         .Control(control) => match control {
             .Back => go_back(mut s, family)
             .Crumb(depth) => if !s.drilling.steps.is_empty() { let _ = s.drilling.back_to(.None, depth.to_u64()) } else if depth == 0 { go_back(mut s, family) }
-            _ => done.push("control")
+            .Total => done.push("Total")
+            .Menu => done.push("Menu")
+            .Expand => done.push("Expand")
+            .Scope => done.push("Scope")
+            .Title => done.push("Title")
+            .Measure => done.push("Measure")
+            .Icon => done.push("Icon")
+            .Grip => done.push("Grip")
+            .Country => done.push("Country")
+            .ViewMenu => done.push("ViewMenu")
+            .Time => done.push("Time")
         }
         .IconMenu(_) => done.push("icon")
         .Action(action) => done.push("do ${action.label()}")

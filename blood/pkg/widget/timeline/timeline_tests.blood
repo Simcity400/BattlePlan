@@ -121,6 +121,8 @@ test "a lane that is not seen costs nothing when the hours are dragged" {
         let kit = Kit.new()
         let (taken, placed) = memory_in(10_000, kit)
         assert placed < 30 && taken < 450 * 10
+        // Nor does a longer campaign.
+        assert memory_in(100_000, kit).0 <= taken + taken / 10
     }
 }
 test "lanes open and close, and what a timeline no longer has is let go" {
@@ -176,7 +178,7 @@ test "an hour is found where it is drawn" {
             let l = laid(given, zoomed(own.0, own.1), 900.0, .None, kit)
             assert l.window == Span { start: START + own.1 - own.0, end: START + own.1 }
             for k in 0..own.0 { let hour = l.window.start + k; assert l.hour_at(l.x_of(hour) + 0.01) == hour }
-            let (axis, plot) = (l.geometry().axis, l.geometry().plot)
+            let (axis, plot) = (l.plan.geo.axis, l.plan.geo.plot)
             assert l.is_over_axis(draw.marks.Point { x: plot.0 + 5.0, y: axis.y0 + 1.0 }) && !l.is_over_axis(draw.marks.Point { x: plot.0 + 5.0, y: axis.y0 - 5.0 })
         }
     }

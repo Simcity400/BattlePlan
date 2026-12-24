@@ -2,7 +2,7 @@
 namespace widget.timeline
 
 /// A lane that is seen. `offset`: how far below its top its runs begin.
-pub struct LanePlace { pub lane: u64, pub top: f32, pub height: f32, offset: f32, band: draw.marks.Rect, is_lit: bool, is_wide: bool, head: LaneHead, runs: LaneRuns }
+pub struct LanePlace { pub lane: u64, pub top: f32, pub height: f32, offset: f32, band: draw.marks.Rect, is_lit: bool, is_wide: bool, of: HeadOf, head: LaneHead, runs: LaneRuns }
 pub struct TimelineLayout {
     pub body: draw.marks.Rect
     pub hour: i32
@@ -22,13 +22,33 @@ pub struct TimelineLayout {
     gaps: Vec<LaneMark>
     playhead: Vec<LaneMark>
     focus: Vec<LaneMark>
-    /// Of which build the plan and the words are: another look measures otherwise.
-    of: draw.marks.Stamp
+    /// The design all of it is measured with.
+    look: u64
     /// What was worked out of the runs of lanes, by the lane.
     words: Vec<(u64, Vec<RunWords>)>
     date_rooms: value.date.SlotWidths
 }
-pub fn TimelineLayout.geometry(l: TimelineLayout) -> view Geometry from { l } { l.plan.geo }
+/// What is taken over from an earlier layout: `plan` and `words` where both are made from the same, `places` for their heads where the
+/// geometry is the same.
+priv struct Earlier { plan: Option<Plan> = .None, words: Vec<(u64, Vec<RunWords>)> = [], places: Vec<LanePlace> = [], geo: Option<Geometry> = .None, date_rooms: Option<value.date.SlotWidths> = .None }
+priv fn earlier_of(move before: Option<TimelineLayout>, of: draw.marks.Stamp, look: u64) -> Earlier {
+    let out = Earlier {}
+    match move before {
+        .None => {}
+        .Some(held) => {
+            let own = held
+            if own.look != look { return out }
+            out.date_rooms = .Some(own.date_rooms)
+            out.geo = .Some(own.plan.geo.clone())
+            out.places = std.mem.replace(mut own.placed, [])
+            if own.plan.of == of {
+                out.words = std.mem.replace(mut own.words, [])
+                out.plan = .Some(own.plan)
+            }
+        }
+    }
+    out
+}
 pub fn TimelineLayout.lines(l: TimelineLayout) -> view Vec<LaneLine> from { l } { l.plan.lines }
 pub fn TimelineLayout.x_of(l: TimelineLayout, hour: i32) -> f32 { x_of_hour(l.window, l.plan.geo.plot, hour) }
 pub fn TimelineLayout.hour_at(l: TimelineLayout, x: f32) -> i32 { hour_at_x(l.window, l.plan.geo.plot, x) }
@@ -75,19 +95,19 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     let d = draw.marks.Digest.new()
     draw.marks.Keyed.feed((frame_stamp(given, state).bits, body), mut d)
     let of = d.stamp()
-    let kept: Option<(Plan, Vec<(u64, Vec<RunWords>)>, value.date.SlotWidths)> = .None
-    if before is .Some(held) { if held.of == of { kept = .Some((held.plan, held.words, held.date_rooms)) } }
-    let none: Vec<(u64, Vec<RunWords>)> = []
-    let (plan, old_words, date_rooms) = if kept is .Some(own) { own } else { (make_plan(given, state, body, of, cx), none, cx.date_rooms(cx.styles.date_chip.font)) }
+    let old = earlier_of(move before, of, cx.look)
+    let kept: Option<Plan> = std.mem.replace(mut old.plan, .None)
+    let plan = match move kept { .Some(own) => own, .None => make_plan(given, state, body, of, cx) }
+    if old.geo != .Some(plan.geo.clone()) || plan.geo.is_stacked { old.places = [] }
     let list = room.list.settled(rows_of(t, plan))
-    let l = lay_hours(given, state, list, body, move plan, move old_words, date_rooms, of, cx)
+    let l = lay_hours(given, state, list, body, move plan, move old, cx)
     let stops = [own for own in l.legend_places]
     let out = widget.core.BodyLaid { stops, list: .Some(list) }
     if !l.plan.lines.is_empty() { out.natural = .Some(l.plan.natural) }
     (out, l)
 }
 priv fn goes_with(now: Timeline, next: Option<Timeline>) -> bool { if next is .Some(own) { own.hour >= now.hour && own.spec.first == now.spec.first && own.spec.reach == now.spec.reach && own.spec.is_compact == now.spec.is_compact } else { false } }
-priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.ListState, body: draw.marks.Rect, move plan: Plan, move old_words: Vec<(u64, Vec<RunWords>)>, date_rooms: value.date.SlotWidths, of: draw.marks.Stamp, cx: widget.core.Cx) -> TimelineLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.ListState, body: draw.marks.Rect, move plan: Plan, move old: Earlier, cx: widget.core.Cx) -> TimelineLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let t = given.now
     let st = cx.styles.timeline
     let geo = plan.geo.clone()
@@ -103,15 +123,16 @@ priv fn lay_hours(given: TimelineGiven, state: TimelineState, list: widget.core.
     let seen = track.window(scroll)
     let (first, last) = seen_lines(plan.lines, scroll, seen)
     let words: Vec<(u64, Vec<RunWords>)> = []
-    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], of, words: [], date_rooms }
+    let date_rooms = old.date_rooms ?? cx.date_rooms(cx.styles.date_chip.font)
+    let l = TimelineLayout { body, hour: t.hour, window, next_window, next_hour, scroll, seen, placed: [], legend_places: [], plan, room, origin, axis: [], gaps: [], playhead: [], focus: [], look: cx.look, words: [], date_rooms }
     let scene = scene_of(given, state, list, l.plan, has_next, window, next_window, grain_of(window, room.width), origin, cx)
     let placed: Vec<LanePlace> = []
     for i in first..last {
         let line = l.plan.lines[i]
         let own: Vec<RunWords> = []
-        for k in 0..old_words.len() { if old_words[k].0 == line.lane { own = std.mem.replace(mut old_words[k].1, []) } }
+        for k in 0..old.words.len() { if old.words[k].0 == line.lane { own = std.mem.replace(mut old.words[k].1, []) } }
         if own.len() != t.lane_runs[line.lane].len() { own = [run_words(scene, line.lane, run) for run in t.lane_runs[line.lane]] }
-        placed.push(place_lane(scene, line, own))
+        placed.push(place_lane(scene, line, own, mut old.places))
         words.push((line.lane, own))
     }
     let chip = date_chip(scene, date_rooms)
@@ -141,15 +162,18 @@ priv fn seen_lines(lines: [LaneLine], scroll: f32, seen: f32) -> (u64, u64) {
     if last > first && last < lines.len() && lines[last - 1].is_heading { last -= 1 }
     (first, last)
 }
-priv fn place_lane(s: Scene, line: LaneLine, words: Vec<RunWords>) -> LanePlace needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+/// `old`: the lanes of an earlier layout, whose heads may be taken.
+priv fn place_lane(s: Scene, line: LaneLine, words: Vec<RunWords>, mut old: Vec<LanePlace>) -> LanePlace needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
     let t = s.given.now
     let is_wide = spans_plot(t, line.lane)
     let offset: f32 = if s.plan.geo.is_stacked && !is_wide { (line.height - s.cx.styles.timeline.heading_height).max(0.0) } else { 0.0 }
     let names = if offset > 0.0 { LaneLine { height: offset, ..line } } else { line }
-    let is_lit = false
-    if hovered_place(s) is .Some(place) { is_lit = t.lane_of(place) == .Some(line.lane) }
+    let of = head_of(s, names)
+    let kept: Option<LaneHead> = .None
+    if old.find_index({ own => own.lane == line.lane && own.of == of }) is .Some(k) { if (try old.swap_remove(k)) is .Ok(own) { kept = .Some(own.head) } }
+    let head = match move kept { .Some(own) => own, .None => draw_head(s, names, of) }
     let runs = if line.is_heading { LaneRuns {} } else { draw_runs(s, LaneLine { height: line.height - offset, ..line }, words) }
-    LanePlace { lane: line.lane, top: line.top, height: line.height, offset, band: lane_band(s, line.lane, names.height), is_lit, is_wide: is_wide || s.plan.geo.is_stacked, head: draw_head(s, names), runs }
+    LanePlace { lane: line.lane, top: line.top, height: line.height, offset, band: lane_band(s, line.lane, names.height), is_lit: of.is_hovered, is_wide: is_wide || s.plan.geo.is_stacked, of, head, runs }
 }
 
 priv fn playhead_x(s: Scene) -> f32 { x_of_hour(s.window, s.plan.geo.plot, after_now(s)) }

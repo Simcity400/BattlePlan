@@ -152,9 +152,16 @@ priv fn lay_chart(given: ChartGiven, state: ChartState, body: draw.marks.Rect, m
     let middle = (body.y0 + body.height() * 0.5).round()
     let high = body.with_y(body.y0, middle - half)
     let shares = Within { lower: .Some(body.y1) }
-    let held_under: Option<ChartLayout> = .None
-    if before is .Some(held) { held_under = held.under.try_pop() }
-    let above = lay_plot(given, state, high, move before, shares, cx)
+    let (held_above, held_under): (Option<ChartLayout>, Option<ChartLayout>) = (.None, .None)
+    match move before {
+        .Some(held) => {
+            let own = held
+            held_under = own.under.try_pop()
+            held_above = .Some(own)
+        }
+        .None => {}
+    }
+    let above = lay_plot(given, state, high, move held_above, shares, cx)
     let low = body.with_y(middle + half, body.y1).moved(0.0, above.body.y1 - high.y1)
     let counts = Within { is_under: true, form: .Some(.Stacked) }
     if above.legend is .Some(legend) { counts.shares_legend = !legend.is_folded }
