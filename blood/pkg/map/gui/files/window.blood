@@ -150,6 +150,7 @@ priv fn window_of(fields: content.gui.native.Fields) -> Option<view Box<content.
 priv fn text_sprite_of(fields: content.gui.native.Fields) -> Option<view Box<content.gui.native.TextSprite>> from { fields } { match fields { .TextSprite(own) => .Some(own), _ => .None } }
 
 /// The whole of a window as the files nest it, one behind the other: before its children come the parts that are no children.
+@derive(Copy)
 priv struct Flat { element: view content.gui.native.Element, parent: u32, child: bool }
 priv fn flatten(root: content.gui.native.Element) -> Vec<Flat> from { root } {
     let out: Vec<Flat> = []
@@ -209,7 +210,7 @@ priv fn Given.element<P: Pictures>(given: Given<P>, own: content.gui.native.Elem
     if text is .Some(key) {
         let found = try localised(given.texts, key)
         match found {
-            .Ok(known) => { shown = known.clone() }
+            .Ok(decoded) => { shown = decoded.clone() }
             .Err(refused) => { unlocalised = .Some(refused.why()) }
         }
     }

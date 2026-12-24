@@ -58,7 +58,7 @@ impl Dump<'_> {
     pub fn settles(&mut self, own: Settles) { match own { Settles::Previous => self.raw("previous"), Settles::Refused => self.raw("refused"), Settles::Program(own) => { self.raw("program"); self.o(own, |d, own| d.fs(&[own.after, own.per_clock, own.limit])) } } }
     pub fn shading(&mut self, own: &Shading) {
         match &own.compiled { None => self.raw("-"), Some(effect) => { let at = self.effects.of(&effect.asset); self.o(at, |d, at| d.n(at)); self.raw(&effect.technique) } }
-        self.fs(&[own.since, own.animation, own.time]);
+        if own.clocked && !own.changing() && !matches!(own.settles(), Settles::Previous) { self.raw("still") } else { self.fs(&[own.since, own.animation, own.time]) }
         self.b(own.clocked);
         self.settles(own.settles());
         self.b(own.changing());
@@ -96,7 +96,7 @@ impl Dump<'_> {
     }
     pub fn holder(&mut self, own: &Holder) {
         self.raw("holder"); self.t(&own.path); self.o(own.child, |d, at| d.n(at)); self.is(&own.content); self.fs(&own.origin); self.f(own.scale); self.is(&own.logical); self.o(own.clip, |d, clip| d.is(&clip)); self.f(own.opacity);
-        self.n(own.before); self.o(own.position, |d, own| d.is(&own)); if own.hit_scales.is_some() { self.raw("scales") } self.end();
+        self.n(own.before); self.o(own.position, |d, own| d.is(&own)); self.end();
     }
     pub fn region(&mut self, own: &Region) {
         self.raw("region"); self.t(&own.path); self.o(own.owner.as_ref(), |d, own| d.t(own)); self.o(own.background_index, |d, at| d.n(at)); self.o(own.scroll, |d, (up, way)| { d.b(up); d.n(way) });

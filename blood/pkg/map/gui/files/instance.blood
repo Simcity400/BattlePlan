@@ -69,7 +69,6 @@ priv fn position_pixels(mut position: content.gui.native.Position, point: [i32; 
     coordinate_pixels(mut position.x, point[0], parent[0])
     coordinate_pixels(mut position.y, point[1], parent[1])
 }
-@overflow(wrap)
 priv fn anchored(container: content.gui.native.Container, position: content.gui.native.Position, parent: [i32; 2], size: [i32; 2], path: str, field: str) -> [i32; 2] fails { NoParent } {
     let at = evaluate_position(position, .Some(parent), path, field)?
     plus(at, compute_anchor(container.orientation, container.origo, parent, size))
@@ -712,6 +711,7 @@ priv fn Instance.scrollbar(instance: Instance, window: Window, spot: Spot, verti
 @overflow(wrap)
 pub fn Instance.step_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, direction: i32) fails { Refusals } {
     instance.wrote()
+    if direction != 1 && direction != -1 { fail Refusals.one(refusal(window.element(spot).path, .MissingInput, "scroll step direction $direction is not -1 or 1")) }
     let (at, index) = instance.scrollbar(window, spot, vertical)?
     let bar = instance.nodes[at].smooth[index]
     let .Some(file) = window.elements[bar.element.to_u64()].extended_scrollbar() else { return }
@@ -720,7 +720,6 @@ pub fn Instance.step_scroll(mut instance: Instance, window: Window, spot: Spot, 
     instance.nodes[at].smooth[index] = bar
 }
 /// Turns of the wheel over a container.
-@overflow(wrap)
 pub fn Instance.wheel_scroll(mut instance: Instance, window: Window, spot: Spot, vertical: bool, delta: i32) fails { Refusals } {
     instance.wrote()
     let element: view Element = window.element(spot)

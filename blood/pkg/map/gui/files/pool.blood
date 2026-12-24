@@ -193,9 +193,9 @@ priv fn Pool.grow<K: std.Storable + Eq + Hash>(mut pool: Pool<K>) -> bool {
 /// Lets the clocks of all windows run, those no icon has among them.
 pub fn Pool.tick<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick, mut walk: Walk) needs { sys.maths.C, sys.maths.C64 } {
     let _ = pool.grow()
-    for at in 0..pool.instances.len() { pool.instances[at].tick_clocks(given, window, tick) }
+    for own in mut pool.instances { own.tick_clocks(given, window, tick) }
     for at in 0..pool.instances.len() { pool.instances[pool.instances.len() - 1 - at].tick_transitions(window) }
-    for at in 0..pool.instances.len() { pool.instances[at].tick_draws(given, window, mut walk) }
+    for own in mut pool.instances { own.tick_draws(given, window, mut walk) }
 }
 /// The same for some windows, sorted by their slots. Those that the pool grows by are put behind them.
 pub fn Pool.tick_slots<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick, mut slots: Vec<SlotId>, mut walk: Walk) needs { sys.maths.C, sys.maths.C64 } {
@@ -208,12 +208,12 @@ pub fn Pool.tick_slots<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<
 /// Where several pools move their windows in one order, each window is moved by itself between `tick_clocks_all` and `tick_draws_all`.
 pub fn Pool.tick_clocks_all<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, tick: Tick) {
     let _ = pool.grow()
-    for at in 0..pool.instances.len() { pool.instances[at].tick_clocks(given, window, tick) }
+    for own in mut pool.instances { own.tick_clocks(given, window, tick) }
 }
 pub fn Pool.tick_transitions_of<K: std.Storable + Eq + Hash>(mut pool: Pool<K>, window: Window, slot: SlotId) needs { sys.maths.C, sys.maths.C64 } {
     if slot.at.to_u64() < pool.instances.len() { pool.instances[slot.at.to_u64()].tick_transitions(window) }
 }
-pub fn Pool.tick_draws_all<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, mut walk: Walk) { for at in 0..pool.instances.len() { pool.instances[at].tick_draws(given, window, mut walk) } }
+pub fn Pool.tick_draws_all<K: std.Storable + Eq + Hash, P: Pictures>(mut pool: Pool<K>, given: Given<P>, window: Window, mut walk: Walk) { for own in mut pool.instances { own.tick_draws(given, window, mut walk) } }
 /// Each window's place in the order of movements.
 pub fn Pool.registration<K: std.Storable + Eq + Hash>(pool: Pool<K>, slot: SlotId) -> Registration { pool.slots[slot.at.to_u64()].registration }
 

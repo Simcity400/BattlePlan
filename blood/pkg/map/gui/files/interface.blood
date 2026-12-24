@@ -98,7 +98,7 @@ pub fn Interface.len(interface: Interface) -> u64 { interface.windows.names.len(
 pub fn Interface.name(interface: Interface, number: u32) -> [u8] from { interface } { interface.windows.names[number.to_u64()] }
 /// A window as the files declare it.
 pub fn Interface.window(interface: Interface, number: u32) -> view content.gui.native.Element from { interface } {
-    let .Some(own) = interface.windows.guis.template(interface.windows.names[number.to_u64()]) else { return interface.window(number) }
+    let .Some(own) = interface.windows.guis.template(interface.windows.names[number.to_u64()]) else { assert false }
     own
 }
 fn Interface.has_text_box(interface: Interface, name: [u8]) -> bool { interface.windows.text_boxes.contains(name.to_vec()) }

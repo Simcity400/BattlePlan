@@ -1,9 +1,9 @@
 use crate::{dump::{self, Dump, Effects, word}, tell::{Bytes, Told}};
 use content_reader_gui::gui::native::{self, Element, Kind};
-use std::{fmt::Write as _, sync::Arc};
+use std::fmt::Write as _;
 use viewer_native_gui::native_gui::{
     self, Bindings, GridPositioner, Layout, Part, Pointed, Refusals, Region, Resources, SpriteSetter, Texture, container_frame,
-    lifecycle::{Admission, Instance, MapIconPool, Pool, Rewrote, SlotId, Tick, Unknown}, pointer::{LAST, PointerState, Sound, Step}, text_sprites, widgets,
+    lifecycle::{Admission, Instance, MapIconPool, Pool, Rewrote, SlotId, Tick, Unknown}, pointer::{self, Input, LAST, Place, PointerState, Sound, Step}, text_sprites, widgets,
 };
 
 pub struct Dice(pub u64);
@@ -78,9 +78,9 @@ impl<'a> Play<'a> {
             Err(why) => { self.say("new", |d| { d.raw("!"); d.t(&why); d.end() }); return }
         };
         self.say("new", |d| { for own in &all { d.t(&own.path) } d.end() });
-        self.looks(root, &all);
+        self.looks(root, &all, &instance);
         let at = |all: &[&Element], own: &Element| all.iter().position(|one| std::ptr::eq(*one, own)).unwrap();
-        let mut game = Game { root, all: &all, last: None, held: None, pointer: PointerState::default(), time: 0.0 };
+        let mut game = Game { root, all: &all, last: None, pointer: PointerState::default(), time: 0.0 };
         self.lay(&mut game, &instance, true, 1, None);
         self.script.u8(b'g'); self.script.n(0);
         instance.gui_show(root, root).unwrap();
@@ -111,7 +111,7 @@ impl<'a> Play<'a> {
         self.script.u8(0);
     }
 
-    fn looks(&mut self, root: &Element, all: &[&Element]) {
+    fn looks(&mut self, root: &Element, all: &[&Element], instance: &Instance) {
         let viewport = self.viewport;
         self.say("frames", |d| for (at, own) in all.iter().enumerate() {
             if own.container().is_none() { continue }
@@ -133,7 +133,8 @@ impl<'a> Play<'a> {
             write!(text, "{:?} {:?} ", number(own.find(all[like].kind.clone(), &name)), number(own.find_recursive(all[like].kind.clone(), &name))).unwrap();
             let path = all[like].path.strip_prefix(&root.path).unwrap_or("x").trim_start_matches('/').to_owned();
             self.script.t(&path);
-            write!(text, "{:?} ", number(root.path_named(&path))).unwrap();
+            write!(text, "{:?} {:?} ", number(root.path_named(&path)), number(instance.element_at_path(root, &all[like].path).ok())).unwrap();
+            self.script.t(&all[like].path);
         }
         text.push('\n');
         self.line("finds", text);
@@ -157,11 +158,11 @@ impl<'a> Play<'a> {
         self.script.u8(b'l'); self.script.b(regions); self.script.u32(stamp as u32); self.script.o(flags, |b, own| b.u32(own as u32));
         let laid = instance.layout_kept_arc_flagged(game.root, self.told, regions, stamp, flags);
         self.say("lay", |d| match &laid {
-            Ok(Some(own)) => { d.b(!game.held.as_ref().is_some_and(|held| Arc::ptr_eq(held, own))); d.layout(own) }
+            Ok(Some(own)) => d.layout(own),
             Ok(None) => d.raw("hidden"),
             Err(why) => d.refusals(why),
         });
-        if let Ok(own) = laid { game.last = own.as_deref().cloned(); game.held = own }
+        if let Ok(own) = laid { game.last = own.as_deref().cloned() }
     }
 
     fn act(&mut self, game: &mut Game<'_>, instance: &mut Instance, kinds: &[Vec<usize>], any: &[usize]) {
@@ -299,7 +300,7 @@ impl<'a> Play<'a> {
             let clip = if self.dice.odds(5) { [at[0] + 9.0, at[1] - 3.0] } else { at };
             let (press, last) = (self.dice.odds(2), index + 1 == count);
             let held = press || self.dice.odds(4);
-            let step = Step { place: place.map(|at| native_gui::pointer::Place { at, clip }), press, held, order: if last { LAST } else { index } };
+            let step = Step { place: place.map(|at| Place { at, clip }), press, held, order: if last { LAST } else { index } };
             self.script.o(place, |b, own| { b.f(&own); b.f(&clip) }); self.script.b(press); self.script.b(held); self.script.b(last);
             let withdraws = self.dice.odds(12);
             self.script.b(withdraws);
@@ -361,6 +362,15 @@ impl<'a> Play<'a> {
         }
         self.script.u8(b'O'); self.script.n(made); self.script.0.extend(told.0);
         self.say("composed", |d| { for part in layout.composed_parts(&placed) { d.part(part) } for region in &regions { d.region(region) } });
+        let own = |dice: &mut Dice| -> Option<Place> { (!dice.odds(4)).then(|| Place { at: [dice.unit() * 900.0, dice.unit() * 600.0], clip: [dice.unit() * 900.0, dice.unit() * 600.0] }) };
+        let input = Input { place: own(&mut self.dice), buttons: (0..3).map(|order| pointer::Button { down: self.dice.odds(2), place: own(&mut self.dice), order }).collect(), held: self.dice.odds(2) };
+        let (scale, place, held) = (self.dice.unit() + 0.5, [self.dice.between(-20, 200), self.dice.between(-20, 200)], self.dice.odds(3).then(|| self.dice.below(3) as u32));
+        let tell = |b: &mut Bytes, own: Option<Place>| b.o(own, |b, own| { b.f(&own.at); b.f(&own.clip) });
+        tell(&mut self.script, input.place); for own in &input.buttons { self.script.b(own.down); tell(&mut self.script, own.place) } self.script.b(input.held);
+        self.script.f(&[scale]); self.script.i(&place); self.script.o(held, |b, own| b.u32(own));
+        let third = |at: [f32; 2]| if at[0] < 300.0 { Some(0) } else if at[0] < 600.0 { Some(1) } else { None };
+        let all = [input.local_at([5.0, 7.0], scale), input.item(&layout.holders[0], place), input.filter(|at| at[1] < 300.0), input.shared(held, third, 1), input.shared(held, third, 2)];
+        self.say("inputs", |d| for own in &all { let put = |d: &mut Dump<'_>, own: Option<Place>| d.o(own, |d, own| { d.fs(&own.at); d.fs(&own.clip) }); put(d, own.place); for own in &own.buttons { d.b(own.down); put(d, own.place); d.n(own.order) } d.b(own.held); d.end() });
     }
 
     fn rows(&mut self, game: &mut Game<'_>, instance: &mut Instance, [grids, lists, smooth, plain, buttons, edits]: [&Vec<usize>; 6]) {
@@ -452,6 +462,10 @@ impl<'a> Play<'a> {
 
     pub fn numbers(&mut self) {
         self.begin(b'N', b"numbers");
+        let failures: Vec<_> = self.guis.refusals();
+        self.say("failures", |d| for (file, own) in &failures { d.t(file); d.t(&own.path); d.t(own.to_string()); d.end() });
+        let assets = native_gui::Assets::from_localisation(self.told.localisation());
+        self.say("icons", |d| { d.n(assets.sprites.len()); for own in &assets.sprites { d.t(own) } });
         self.script.n(3000);
         for _ in 0..3000 {
             let (share, steps) = (if self.dice.odds(20) { f32::NAN } else { self.dice.unit() * 1.4 - 0.2 }, self.dice.between(-3, 300));
@@ -492,6 +506,14 @@ impl<'a> Play<'a> {
                     self.script.u8(b'u'); self.script.u32(salt);
                     let pass = pool.update(root, |own, instance| match own.wrapping_mul(7).wrapping_add(salt) % 9 { 0 => Admission::Empty, 1 => Admission::Outside, 2 => Admission::Inside(instance.position()), _ => Admission::Inside([(own * 13 % 700) as i32 - 30, (salt % 300) as i32]) }).unwrap();
                     self.say("update", |d| { for (own, slot) in &pass.updated { d.n(own); d.n(slot.index()) } d.end(); for own in &pass.erased { d.n(own.owner); d.n(own.slot.index()); d.held(&own.held) } });
+                }
+                7 if self.dice.odds(2) => {
+                    let dt = *self.dice.of(&[0.016f32, 0.2, 3.0]); time += dt; self.script.u8(b'T'); self.script.f(&[time, dt]);
+                    pool.tick_clocks(root, self.told, Tick { time, dt }).unwrap();
+                    let mut order: Vec<_> = pool.registrations().collect();
+                    order.sort_by_key(|own| std::cmp::Reverse(own.0));
+                    for (_, slot) in order { pool.tick_transitions_of(root, slot).unwrap() }
+                    pool.tick_draws(root, self.told).unwrap();
                 }
                 7 => { let dt = *self.dice.of(&[0.016f32, 0.2, 3.0]); time += dt; self.script.u8(b't'); self.script.f(&[time, dt]); pool.tick(root, self.told, Tick { time, dt }).unwrap() }
                 8 => {
@@ -542,4 +564,4 @@ impl<'a> Play<'a> {
 
 pub const POOLS: [MapIconPool; 20] = [MapIconPool::AirBase, MapIconPool::AirMission, MapIconPool::RocketSite, MapIconPool::GunEmplacement, MapIconPool::Radar, MapIconPool::StrategicLocation, MapIconPool::Base, MapIconPool::Combat, MapIconPool::CombatResults, MapIconPool::Mission, MapIconPool::Label, MapIconPool::Capital, MapIconPool::Raid, MapIconPool::Ping, MapIconPool::Facility, MapIconPool::Headquarter, MapIconPool::LandCombat, MapIconPool::AdjacencyRule, MapIconPool::Resource, MapIconPool::Occupation];
 
-struct Game<'e> { root: &'e Element, all: &'e [&'e Element], last: Option<Layout>, held: Option<Arc<Layout>>, pointer: PointerState, time: f32 }
+struct Game<'e> { root: &'e Element, all: &'e [&'e Element], last: Option<Layout>, pointer: PointerState, time: f32 }

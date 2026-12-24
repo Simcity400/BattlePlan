@@ -28,7 +28,23 @@ test "windows are found by their names in any case, and elements by numbers in t
     let .Some(made) = interface.number(b"made") else { assert false }
     // The background comes before the children.
     assert interface.path(Spot { window: made, at: 0 }) == interface.window(made).path && interface.path(Spot { window: made, at: 1 }).ends_with("Back") && interface.path(Spot { window: made, at: 2 }).ends_with("icon")
-    assert gui_viewport([1920, 1080], 1.5) == [1280, 720] && interface.reader_failures().is_empty()
+    assert gui_viewport([1920, 1080], 1.5) == [1280, 720] && interface.reader_failures().is_empty() && interface.guis().template("Made") is .Some(_)
+}
+
+test "what lies in a window: its parts and children, in which element each lies, and what its file says" {
+    let bench = Bench.new()?
+    let window = Window.new(Given.of(bench.interface, bench.texts, bench.art), b"made")?
+    let label = at_name(window, "label")
+    assert window.nested(window.root()).len() == 5 && window.children(window.root()).len() == 4 && window.children(label).is_empty()
+    assert window.parent(label) == .Some(window.root()) && window.parent(window.root()) is .None && window.at_path(window.element(label).path) == .Some(label)
+    assert window.find(window.root(), .TextBox, "LABEL") == .Some(label) && window.find(window.root(), .Icon, "label") is .None && window.element(label).position_type() is .None
+    assert window.element(at_name(window, "go")).button() is .Some(button) && button.click_sound == b"tick" && window.element(label).text_box() is .Some(own) && own.max_width == 60
+}
+
+test "a button's sounds: its own, and the click also when a box is ticked" {
+    let sounds = content.gui.native.ButtonSounds { click: .Some(b"click"), over: .Some(b"over"), down: .None, up: .Some(b"up"), uncheck: .Some(b"off") }
+    assert PointerSound.Over.of(sounds) == .Some(b"over") && PointerSound.Down.of(sounds) is .None && PointerSound.Up.of(sounds) == .Some(b"up")
+    assert PointerSound.Click.of(sounds) == .Some(b"click") && PointerSound.Check.of(sounds) == .Some(b"click") && PointerSound.Uncheck.of(sounds) == .Some(b"off") && !PointerSound.Up.clicks() && PointerSound.Uncheck.clicks()
 }
 
 test "a window lies about its anchor, its background fills it, and its children count from its corner" {
@@ -171,18 +187,26 @@ test "windows in a holder are painted where it stands, cut by it, and their regi
             for at in 0..4u64 { into.place(0, grid.place(at), own) }
         })
         let .Some(filled) = around.layout() else { assert false }
+        assert around.control_of(outer, holder.path) == Control.NONE
         let order = PaintOrder.new()
         let painted: Vec<u64> = []
         while filled.next_painted(mut order) is .Some(at) { painted.push(at) }
         assert painted.len() == count + 4 && filled.rect(filled.parts[count + 1]) == .Some([42.0, 23.0, 4.0, 2.0])
-        let moved = around.layout() is .Some(_) && own.regions.len() == 1
-        assert moved
+        // A holder may be taken as if it stood elsewhere and at another size; then nothing is cut.
         around.place_items({ mut into =>
-            let lies = into.place_region(holder, [20, 0], own, own.regions[0])
+            into.clear_placed()
+            into.place_by(0, Holder { origin: [100.0, 50.0], scale: 2.0, ..holder }, [1, 1], own, false)
+            let part = into.parts[into.parts.len() - 1]
+            assert into.rect(part) == .Some([106.0, 58.0, 8.0, 4.0]) && part.clip is .None && into.moved(part) == (2.0f32, [102.0f32, 52.0f32])
+        })
+        // The window's own place, then that of its icon.
+        assert own.regions.len() == 2
+        around.place_items({ mut into =>
+            let lies = into.place_region(holder, [20, 0], own, own.regions[1])
             let .Some(area) = into.hit_area(lies, [0, 0]) else { assert false }
             let .Some(bounds) = area.bounds() else { assert false }
-            // The right half of the picture is transparent.
-            assert area.contains(bench.art, [bounds[0] + 0.5, bounds[1] + 0.5]) && !area.contains(bench.art, [bounds[0] + 3.5, bounds[1] + 0.5]) && !area.contains(bench.art, [bounds[0] - 1.0, bounds[1]])
+            // The rectangle is a pixel wider on each side than what can be hit, and the right half of the picture is transparent.
+            assert area.contains(bench.art, [bounds[0] + 1.5, bounds[1] + 1.5]) && !area.contains(bench.art, [bounds[0] + 3.5, bounds[1] + 1.5]) && !area.contains(bench.art, [bounds[0] + 0.5, bounds[1] + 1.5])
         })
     }
 }

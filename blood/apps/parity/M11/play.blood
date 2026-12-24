@@ -56,7 +56,7 @@ fn Play.all(mut play: Play, art: Art, mut interface: map.gui.files.Interface, la
             'W' => play.window(given, name, viewport, mut walk)
             'Q' => play.pool(given, name, viewport, mut walk)
             'T' => play.tooltips(given, mut walk)
-            _ => play.numbers()
+            _ => play.numbers(given)
         }
     }
 }
@@ -123,6 +123,7 @@ priv fn Play.looks(mut play: Play, given: map.gui.files.Given<Art>, game: Game, 
         play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.find(around, like, wanted))))
         play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.find_within(around, like, wanted))))
         play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.named_path(play.told.text()))))
+        play.dump.bytes.push_bytes(std.bytes.of_str(show_found(game.window.at_path(play.told.text()))))
     }
     play.dump.bytes.push('\n')
     play.line("finds")
@@ -194,9 +195,8 @@ priv fn Play.act(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game
             let regions = play.told.b()
             let stamp = play.told.n()
             let flag_stamp: Option<u64> = if play.told.b() { .Some(play.told.n()) } else { .None }
-            let anew = game.instance.lay(given, game.window, map.gui.files.LayFor { regions, stamp, flag_stamp }, mut walk)
+            let _ = game.instance.lay(given, game.window, map.gui.files.LayFor { regions, stamp, flag_stamp }, mut walk)
             if game.instance.refused().len() > 0 { play.dump.refusals(game.instance.refused()) } else if game.instance.layout() is .Some(layout) {
-                play.dump.b(anew)
                 play.dump.layout(Seen { interface: given.interface, art: given.pictures, layout })
             } else { play.dump.raw("hidden") }
             play.line("lay")
@@ -461,7 +461,6 @@ priv fn Play.item(mut play: Play, given: map.gui.files.Given<Art>, viewport: [i3
     .Some(Item { window, instance })
 }
 priv fn Play.places(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
-    game.instance.place_items({ mut own => own.clear_placed() })
     let regions: Vec<map.gui.files.Region> = []
     for _ in 0..play.told.n() {
         let holder = play.told.n()
@@ -494,7 +493,51 @@ priv fn Play.places(mut play: Play, given: map.gui.files.Given<Art>, mut game: G
         while layout.next_painted(mut order) is .Some(at) { play.dump.part(seen, layout.parts[at]) }
         for one in regions { play.dump.region_of(seen, one) }
     }
+    game.instance.place_items({ mut own => own.clear_placed() })
     play.line("composed")
+    play.inputs(game)
+}
+
+priv fn Told.place(mut told: Told) -> Option<map.gui.files.PointerPlace> {
+    if !told.b() { return .None }
+    let at = told.f2()
+    .Some(map.gui.files.PointerPlace { at, clip: told.f2() })
+}
+priv fn Dump.place(mut d: Dump, own: Option<map.gui.files.PointerPlace>) {
+    let .Some(place) = own else {
+        d.none()
+        return
+    }
+    d.fs(place.at)
+    d.fs(place.clip)
+}
+priv fn third(at: [f32; 2]) -> Option<u32> { if at[0] < 300.0 { .Some(0) } else if at[0] < 600.0 { .Some(1) } else { .None } }
+priv fn Play.inputs(mut play: Play, game: Game) {
+    let input = map.gui.files.PointerInput { place: play.told.place(), buttons: [], held: false }
+    for order in 0..3u64 {
+        let down = play.told.b()
+        input.buttons.push(map.gui.files.PointerButton { down, place: play.told.place(), order })
+    }
+    input.held = play.told.b()
+    let scale = play.told.f()
+    let place = play.told.i2()
+    let held: Option<u32> = if play.told.b() { .Some(play.told.u32()) } else { .None }
+    let .Some(layout) = game.instance.layout() else {
+        play.out.push_str("no layout for the pointer\n")
+        return
+    }
+    let all = [input.local([5.0, 7.0], scale), input.item(layout.holders[0], place), input.filter({ at => at[1] < 300.0 }), input.shared(held, { at => third(at) }, 1u32), input.shared(held, { at => third(at) }, 2u32)]
+    for own in all {
+        play.dump.place(own.place)
+        for button in own.buttons {
+            play.dump.b(button.down)
+            play.dump.place(button.place)
+            play.dump.n(button.order)
+        }
+        play.dump.b(own.held)
+        play.dump.end()
+    }
+    play.line("inputs")
 }
 
 priv fn Dump.grid(mut d: Dump, own: map.gui.files.GridLayout) {
@@ -645,7 +688,19 @@ priv fn Play.tooltips(mut play: Play, given: map.gui.files.Given<Art>, mut walk:
 }
 
 priv const POOLS: [map.gui.files.MapIconPool; 20] = [.AirBase, .AirMission, .RocketSite, .GunEmplacement, .Radar, .StrategicLocation, .Base, .Combat, .CombatResults, .Mission, .Label, .Capital, .Raid, .Ping, .Facility, .Headquarter, .LandCombat, .AdjacencyRule, .Resource, .Occupation]
-priv fn Play.numbers(mut play: Play) {
+priv fn Play.numbers(mut play: Play, given: map.gui.files.Given<Art>) {
+    for (file, own) in given.interface.reader_failures() {
+        play.dump.t(file)
+        play.dump.t(own.path)
+        play.dump.t(own.text())
+        play.dump.end()
+    }
+    play.line("failures")
+    let assets = map.gui.files.Assets.new()
+    assets.add_texts(given.texts)
+    play.dump.n(assets.sprites.len())
+    assets.sprites.for_each { own => play.dump.name(own) }
+    play.line("icons")
     for _ in 0..play.told.n() {
         let share = play.told.f()
         let steps = play.told.i()
@@ -717,6 +772,13 @@ priv fn Play.pool(mut play: Play, given: map.gui.files.Given<Art>, name: [u8], v
             't' => {
                 let time = play.told.f()
                 pool.tick(given, window, map.gui.files.Tick { time, dt: play.told.f() }, mut walk)
+            }
+            'T' => {
+                let time = play.told.f()
+                pool.tick_clocks_all(given, window, map.gui.files.Tick { time, dt: play.told.f() })
+                let order = [(pool.registration(map.gui.files.SlotId { at: at.to_u32() }).at, at) for at in 0..pool.len()]
+                for index in 0..order.len() { pool.tick_transitions_of(window, map.gui.files.SlotId { at: order[order.len() - 1 - index].1.to_u32() }) }
+                pool.tick_draws_all(given, window, mut walk)
             }
             'a' => {
                 let time = play.told.f()

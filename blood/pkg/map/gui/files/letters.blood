@@ -145,7 +145,7 @@ pub fn decode(bytes: [u8], mut out: Vec<u32>) -> bool {
         out.push(code)
         at += extra + 1
     }
-    while out.len() < counted { out.push(0) }
+    for _ in out.len()..std.num.max(out.len(), counted) { out.push(0) }
     true
 }
 /// The letters of a text of ours.
@@ -234,6 +234,7 @@ pub struct TextIcon {
     pub frame: i32
 }
 /// An icon of no frames ends the game when it divides by them.
+@derive(Copy)
 priv struct NoFrames { sprite: SpriteId }
 priv fn TextIcon.advance(icon: TextIcon) -> i32 fails { NoFrames } {
     if icon.frames == 0 { fail NoFrames { sprite: icon.sprite } }

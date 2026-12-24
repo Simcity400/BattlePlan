@@ -675,7 +675,6 @@ fn Sight.container_scrollbars<P: Pictures>(sight: Sight<P>, mut walk: Walk, at: 
         if done is .Err(refused) { fail refused.clone() }
     }
 }
-@overflow(wrap)
 priv fn extended_frame(bar: content.gui.native.ExtendedScrollbar, parent: [i32; 2], path: str) -> ([i32; 2], [i32; 2]) fails { NoParent } {
     let position = evaluate_position(bar.position, .Some(parent), path, "position")?
     let size = evaluate_size(bar.size, .Some(parent), position, path, "size")?

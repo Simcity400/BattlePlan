@@ -254,6 +254,7 @@ pub fn grid_slots(grid: content.gui.native.Grid, parent: [i32; 2], count: u64, s
 }
 
 /// Puts windows into slots of a grid that is known.
+@derive(Copy)
 pub struct GridPositioner { size: [i32; 2], cell: [i32; 2], pub origin: [i32; 2] }
 pub fn GridPositioner.new(grid: content.gui.native.Grid, parent: [i32; 2], set: Option<[i32; 2]>, path: str) -> GridPositioner fails { NoParent } {
     let own = grid_geometry(grid, parent, path)?
