@@ -88,7 +88,7 @@ priv fn push_hour(state: u64, hour: i32, words: exe.keywords.KeywordTables, plac
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, sys.files.Native } {
         let args = std.os.args()
         let is_plant = args.len() == 5 && args[0] == "plant"
         if args.len() != 9 && !is_plant {
@@ -131,7 +131,7 @@ priv fn plants_of(text: str) -> Vec<Plant> fails { Failure } {
 /// The game never has anything here.
 priv const NOWHERE: u64 = 0x1_0000
 
-priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let captures = number(args[2])?
     let seeds = number(args[3])?
     let rate = number(args[4])?
@@ -201,7 +201,7 @@ priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks 
 }
 
 /// Goes to the last of the hours and writes the made-up additions to it.
-priv fn plant(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn plant(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let captures = number(args[3])?
     let recorded = read_file(args[2])?
     let trace = engine.trace.File.open(move recorded) catch { halt => fail Failure { text: halt.text() } }
