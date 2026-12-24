@@ -403,6 +403,7 @@ impl<M: Memory> Graft<'_, M> {
             let design = self.read(self.read(at + cship::EQUIPMENT_POOL + cequipment_variant::pool::ITEMS) + entry * 16);
             if design != 0 && self.r.one_in(4) { for offset in [0x414, 0x4b0] { let value = self.r.below(20) as u32; self.u32(design + after_strength(offset), value) } }
         }
+        if self.r.one_in(15) { let base = self.r.pick(designs); self.u64(at + after_strength(cship::CARRIER_AIR_BASE), base as u64) }
         if self.r.one_in(12) {
             let count = 1 + self.r.below(3) as usize;
             let hits = self.list(at + after_strength(0x918), count, 16);
