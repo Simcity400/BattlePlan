@@ -499,3 +499,164 @@ test "a bonus that changed or a level being built is no proof" {
         }
     }
 }
+
+/// The largest level that `map_world` allows once its rules have changed. It has 2 levels, 3 are being built, and 5 are
+/// allowed.
+priv fn largest_level(change: (mut Made) -> ()) -> i32 fails { engine.memory.Refused } {
+    let made = map_world(true)
+    change(mut made)
+    fresh_map(made)?.proof.value().maximum
+}
+priv fn put_largest_fort(mut made: Made, most: i32) {
+    made.put_i32(MAP_KIND + FORT_WEIGHTS[1], 1)
+    made.put_u64(0x1000 + GAME_RULES, 0x5a00)
+    made.put_i32(0x5a00 + FORT_MAXIMUM, most)
+}
+/// A second kind of building at `at`, and one building of it with one level.
+priv fn put_other_building(mut made: Made, at: u64, building: u64, token: u32) {
+    made.put_u64(at, engine.parts.BuildingTemplate.VTABLE_RVA.at)
+    made.put_u32(at + engine.parts.BuildingTemplate.TYPE_ID.offset, token)
+    made.put_u32(at + engine.parts.BuildingTemplate.DATABASE_ORDINAL.offset, 1)
+    made.put_i32(at + BUILDING_GROUP, 9)
+    made.put_u8(at + SHARES_SLOTS, 1)
+    made.put_u64(building, Building.VTABLE_RVA.at)
+    made.put_u32(building + Building.TYPE_ID.offset, token)
+    made.put_u64(building + Building.TEMPLATE.offset, at)
+    made.put_list(building + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0, 0)
+    made.put_list(building + Building.SECONDARY_CONSTRUCTION_LINES.offset, 0, 0)
+    made.put_i16(building + Building.LEVEL.offset, 1)
+}
+priv const OTHER_KIND: u64 = 0x2_0000
+priv const OTHER_BUILDING: u64 = 0x2_1000
+priv const OTHER_TOKEN: u32 = 88
+
+test "the rules' largest fort takes the place of the level, except below 0 and where the building has a country" {
+    for (most, expected) in [(4i32, 4i32), (0, 0), (-1, 5)] { assert largest_level({ mut made => put_largest_fort(mut made, most) })? == expected }
+    let of_country = largest_level({ mut made =>
+        put_largest_fort(mut made, 1)
+        made.put_i32(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.COUNTRY.offset, 1)
+    })?
+    assert of_country == 5
+}
+test "levels being built count once in the first list, together in the second, and a conversion apart from both" {
+    let largest = largest_level({ mut made =>
+        put_largest_fort(mut made, 100)
+        made.put_i32(MAP_KIND + STATE_MAXIMUM, 20)
+        made.put_list(MAP_BUILDING + Building.PRIMARY_CONSTRUCTION_LINES.offset, 0x5b80, 3)
+        for (i, line) in [(0u64, 0x5900u64), (1, 0x5c00), (2, 0x5d00)] { made.put_u64(0x5b80 + i * 8, line) }
+        made.put_i16(0x5c00 + CONSTRUCTION_LEVEL, 1)
+        made.put_i16(0x5d00 + CONSTRUCTION_LEVEL, 4)
+        made.put_u8(0x5d00 + CONVERSION, 1)
+        made.put_list(MAP_BUILDING + Building.SECONDARY_CONSTRUCTION_LINES.offset, 0x5ba0, 2)
+        for i in 0u64..2 { made.put_u64(0x5ba0 + i * 8, 0x5c00) }
+    })?
+    // 2 stand, 3 and 1 + 1 are being built, 4 are converted: 11, and 20 - 7 more.
+    assert largest == 24
+}
+/// Puts a table of levels into the category, with `mask` and one place beside it.
+priv fn put_levels(mut made: Made, mask: u32, entries: [(u8, u32, i32)]) {
+    made.put_u8(0x5000 + CATEGORY_HAS_OVERRIDES, 1)
+    made.put_u64(0x5000 + CATEGORY_OVERRIDES, 0x5b00)
+    made.put_u32(0x5000 + CATEGORY_OVERRIDES + 12, mask)
+    made.put_u8(0x5000 + CATEGORY_OVERRIDES + 16, 1)
+    for i in 0..entries.len() {
+        made.put_u8(0x5b00 + i * CATEGORY_ENTRY, entries[i].0)
+        made.put_u32(0x5b04 + i * CATEGORY_ENTRY, entries[i].1)
+        made.put_i32(0x5b08 + i * CATEGORY_ENTRY, entries[i].2)
+    }
+}
+test "a category's own level counts where its table has one" {
+    assert largest_level({ mut made => put_levels(mut made, 0, [(1, MAP_TOKEN, 3)]) })? == 3
+    assert largest_level({ mut made => put_levels(mut made, 0, [(1, 7, 1), (2, MAP_TOKEN, 4)]) })? == 4
+    // Not there: a free place, or one whose owner lies nearer to its own.
+    assert largest_level({ mut made => put_levels(mut made, 0, [(255, MAP_TOKEN, 3)]) })? == 5
+    assert largest_level({ mut made => put_levels(mut made, 0, [(1, 7, 1), (1, MAP_TOKEN, 4)]) })? == 5
+    assert why_of(try largest_level({ mut made => put_levels(mut made, 0, [(1, 7, 1), (2, 7, 4)]) })) == "infrastructure map category probe exceeds storage"
+    assert why_of(try largest_level({ mut made => put_levels(mut made, 5, []) })) == "infrastructure map category mask invalid"
+}
+test "the levels of a group are counted in the state and in its provinces" {
+    for (group, expected) in [(9u32, 7i32), (10, 8)] {
+        let largest = largest_level({ mut made =>
+            put_largest_fort(mut made, 100)
+            made.put_i32(MAP_KIND + STATE_MAXIMUM, 8)
+            made.put_u32(MAP_KIND + BUILDING_GROUP, group)
+            put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)
+            let province: u64 = 0x2_2000
+            made.put_list(MAP_STATE + State.PROVINCES.offset, 0x5b80, 1)
+            made.put_u64(0x5b80, province)
+            made.put_u64(province, Province.VTABLE_RVA.at)
+            made.put_list(province + Province.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, 0x5b90, 1)
+            made.put_u64(0x5b90, OTHER_BUILDING)
+        })?
+        assert largest == expected
+    }
+}
+test "shared slots leave what the other buildings do not take" {
+    for (most, extra, expected) in [(25i32, -4i32, 10i32), (8, -4, 7), (25, -40, 5)] {
+        let largest = largest_level({ mut made =>
+            made.put_i32(MAP_KIND + STATE_MAXIMUM, 20)
+            made.put_u8(MAP_KIND + SHARES_SLOTS, 1)
+            made.put_i32(MAXIMUM_SHARED_SLOTS.at, most)
+            made.put_i32(MAP_STATE + State.EXTRA_SHARED_SLOTS.offset, extra)
+            put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)
+            made.put_list(MAP_STATE + State.BUILDING_STATUS.offset + ProvinceBuildings.BUILDINGS.offset, 0x5820, 2)
+            made.put_u64(0x5828, OTHER_BUILDING)
+            put_map_country(mut made)
+            // 8 of the state and 2 of the country, and half as many again: 15.
+            made.put_u64(ModifierDefinition.TABLE_RVA.at, 0x4_0000)
+            for key in LOCAL_AND_GLOBAL { made.put_bytes(0x4_0000 + key.to_u64() * ModifierDefinition.STRIDE, Vec.zeroed_u8(ModifierDefinition.STRIDE)) }
+            made.put_u64(MAP_STATE + State.COUNTRY_MODIFIERS.offset, 0x5e00)
+            made.put_u8(MAP_STATE + State.COUNTRY_MODIFIERS.offset + 16, 1)
+            put_modifiers(mut made, MAP_STATE + State.BASE_MODIFIERS.offset, 0x5f00, [(LOCAL_BUILDING_SLOTS, 800_000), (LOCAL_BUILDING_SLOTS_FACTOR, 20_000)])
+            put_modifiers(mut made, 0x3_0000 + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x5f40, [(GLOBAL_BUILDING_SLOTS, 200_000), (GLOBAL_BUILDING_SLOTS_FACTOR, 30_000)])
+        })?
+        // Infrastructure takes 5 slots with what is being built, and the other building 1.
+        assert largest == expected
+    }
+}
+priv const LOCAL_AND_GLOBAL: [u32; 4] = [GLOBAL_BUILDING_SLOTS, GLOBAL_BUILDING_SLOTS_FACTOR, LOCAL_BUILDING_SLOTS, LOCAL_BUILDING_SLOTS_FACTOR]
+/// The country 1 at 0x3_0000, which owns and controls the state.
+priv fn put_map_country(mut made: Made) {
+    made.put_list(0x1000 + GameState.COUNTRIES.offset, 0x5d80, 2)
+    made.put_list(0x1000 + GameState.COUNTRY_LINKS.offset, 0x5da0, 2)
+    made.put_u64(0x5d88, 0x3_0000)
+    made.put_u32(0x5da4, 1)
+    made.put_u64(0x3_0000, engine.country.Country.VTABLE_RVA.at)
+    made.put_u32(0x3_0000 + engine.country.Country.ID.offset, 1)
+    made.put_u32(MAP_STATE + State.OWNER.offset, 1)
+    made.put_u32(MAP_STATE + State.CONTROLLER.offset, 1)
+}
+test "the controller's research limits a level that needs it" {
+    let largest = largest_level({ mut made =>
+        put_map_country(mut made)
+        made.put_i32(MAP_KIND + ENABLE_TECHNOLOGIES, 1)
+        made.put_u64(0x3_0000 + engine.country.Country.TECHNOLOGY_STATUS.offset, 0x3_2000)
+        made.put_list(0x3_2000 + TECHNOLOGY_LIMITS, 0x5e80, 3)
+        for (i, limit) in [(0u64, 9i32), (1, 1), (2, 3)] { made.put_i32(0x5e80 + i * 4, limit) }
+    })?
+    assert largest == 3
+}
+/// Another kind of building rules out infrastructure. It stands in the state, or is only being built there.
+priv fn put_excluding(mut made: Made, is_active: bool, queued: i16) {
+    put_other_building(mut made, OTHER_KIND, OTHER_BUILDING, OTHER_TOKEN)
+    made.put_list(MAP_KIND + EXCLUSIVE_WITH, 0x5b80, 1)
+    made.put_u32(0x5b80, OTHER_TOKEN)
+    let status = MAP_STATE + State.BUILDING_STATUS.offset
+    made.put_list(status + ProvinceBuildings.BUILDINGS.offset, 0x5820, 2)
+    made.put_u64(0x5828, OTHER_BUILDING)
+    made.put_i32(0x5804, 1)
+    made.put_list(status + ProvinceBuildings.ACTIVE_BUILDINGS.offset, 0x5b90, if is_active { 2 } else { 1 })
+    made.put_u64(0x5b90, MAP_BUILDING)
+    made.put_u64(0x5b98, OTHER_BUILDING)
+    made.put_list(0x6000 + engine.parts.BuildingDatabase.TEMPLATES.offset, 0x5ba0, 3)
+    made.put_u64(0x5ba8, OTHER_KIND)
+    made.put_u64(0x5bb0, MAP_KIND)
+    if queued != 0 {
+        made.put_list(OTHER_BUILDING + Building.SECONDARY_CONSTRUCTION_LINES.offset, 0x5bc0, 1)
+        made.put_u64(0x5bc0, 0x5c00)
+        made.put_i16(0x5c00 + CONSTRUCTION_LEVEL, queued)
+    }
+}
+test "a building that rules out infrastructure leaves no level, standing or being built" {
+    for (is_active, queued, expected) in [(false, 0i16, 5i32), (true, 0, 0), (false, 1, 0)] { assert largest_level({ mut made => put_excluding(mut made, is_active, queued) })? == expected }
+}

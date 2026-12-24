@@ -313,6 +313,13 @@ test "an arena copies a list once and ends with its hour" {
         assert why_of(try arena.value(second)) == "modifier snapshot observation expired"
         assert arena.observed(list_of(0x1000)).is_none()
     }
+    // One with memory kept ready begins empty like any other.
+    let ready = SnapshotArena.try_new(SnapshotCapacity { nodes: 2, entries: 2 })
+    assert ready.required_capacity() == SnapshotCapacity { nodes: 0, entries: 0 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let kept = ready.capture(0x1000, 2)?
+        assert ready.value(kept)? == value(-15) && ready.required_capacity() == SnapshotCapacity { nodes: 1, entries: 2 }
+    }
 }
 
 /// A list at 0x3000 with the definitions of its keys beside it.

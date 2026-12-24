@@ -30,6 +30,7 @@ options.add_argument("--recorder", type=Path, default=root)
 options.add_argument("--seeds", default="0")
 options.add_argument("--rate", default="20000")
 options.add_argument("--short", action="store_true")
+options.add_argument("--changed", action="store_true")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path, help="the Blood side, built already")
@@ -86,7 +87,7 @@ def agree():
 
 def run(program, side):
     (out / f"world.{side}").unlink(missing_ok=True)
-    said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, str(int(options.short)), (out / f"world.{side}").as_posix()], stderr=subprocess.PIPE)
+    said = subprocess.run([str(program), options.game, options.trace, options.captures, options.seeds, options.rate, str(int(options.short)), str(int(options.changed)), (out / f"world.{side}").as_posix()], stderr=subprocess.PIPE)
     (out / f"holes.{side}").write_bytes(said.stderr)
     count = said.stderr.count(b"\n")
     print(f"{side}: exit {said.returncode}, reads that the trace cannot answer: {count}")
