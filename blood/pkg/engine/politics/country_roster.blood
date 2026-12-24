@@ -1,0 +1,10 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct CountryRoster {}
+
+@derive(Eq)
+pub struct CountryRosterCapture { pub len: Result<u64, engine.memory.Refused>, pub required: u64 }
+
+pub fn CountryRoster.capture(state: u64, mut output: Vec<u32>) -> CountryRosterCapture needs { engine.memory.Game } { sys.missing() }
+pub fn CountryRoster.demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

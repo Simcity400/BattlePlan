@@ -1,0 +1,22 @@
+namespace engine.events
+
+@derive(Copy, Eq)
+pub enum PeaceActionForm { TakeState, Liberate, Puppet, Government, Navy }
+
+@derive(Eq)
+pub struct PeaceActionRow {
+    pub token: u32
+    pub taker: u32
+    pub giver: u32
+    pub negotiator: u32
+    pub status: i32
+    pub cost: i32
+    pub form: PeaceActionForm
+    pub state: Option<i32>
+    pub flags: Option<[u8; 4]>
+    pub country_operand: Option<u32>
+    pub puppet_auxiliary: Option<u64>
+    pub ship: Option<u64>
+    pub ratio: Option<i64>
+    pub name_key: Option<[u8; 22]>
+}

@@ -1,0 +1,24 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct SaveAllocationCounters {}
+
+pub const SaveAllocationCounters.ID_COUNTER_RVA: exe.Rva = exe.Rva { at: 0x34fff20 }
+pub const SaveAllocationCounters.NEXT_ID_RVA: exe.Rva = exe.Rva { at: 0x30ff228 }
+
+@derive(Eq)
+pub struct AllocationCounters {
+    pub debug_current_ref_id: Option<u32>
+    pub unit: Option<i32>
+    pub order_index: Option<i32>
+    pub front_index: Option<i32>
+    pub theatre_index: Option<i32>
+    pub theater_group_index: Option<i32>
+    pub military_deployment_line_index: Option<i32>
+    pub military_deployment_conveyor_index: Option<i32>
+    pub equipment_variant_index: Option<i32>
+    pub country_leader_index: Option<i32>
+    pub navy_id: Option<i32>
+    pub land_combat_id: Option<i32>
+    pub multiplayer_random_count: Option<i32>
+}

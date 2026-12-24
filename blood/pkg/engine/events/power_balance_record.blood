@@ -1,0 +1,30 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PowerBalanceRecord {}
+
+pub const PowerBalanceRecord.STRIDE: u64 = 0x190
+
+@derive(Copy, Eq)
+pub struct MemberRow {
+    pub record: u32
+    pub ordinal: u32
+    pub country: u32
+    pub daily_raw: i64
+    pub weekly_raw: i64
+    pub daily_present: bool
+    pub weekly_present: bool
+    pub daily_flags: u32
+    pub weekly_flags: u32
+}
+
+@derive(Eq)
+pub struct PowerBalanceRecordRow {
+    pub ordinal: u32
+    pub value_raw: i64
+    pub balance: PowerBalanceDefinitionToken
+    pub left: PowerBalanceDefinitionToken
+    pub right: PowerBalanceDefinitionToken
+    pub trending: PowerBalanceDefinitionToken
+    pub active_range: PowerBalanceDefinitionToken
+}

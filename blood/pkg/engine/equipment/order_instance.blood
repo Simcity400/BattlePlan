@@ -1,0 +1,156 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct OrderInstance {}
+
+pub const OrderInstance.ACCUMULATED_PREPARATION: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
+pub const OrderInstance.ASSIGNED_MEMBER_DATA: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0x210 }
+pub const OrderInstance.CONDITION_CACHE: engine.memory.Field<OrderInstance, u8> = engine.memory.Field { offset: 0x11a }
+pub const OrderInstance.ID: engine.memory.Field<OrderInstance, u32> = engine.memory.Field { offset: 0x244 }
+pub const OrderInstance.OWNER: engine.memory.Field<OrderInstance, u64> = engine.memory.Field { offset: 0x38 }
+pub const OrderInstance.PATH_DATA: engine.memory.Field<OrderInstance, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const OrderInstance.PLAN_BATCH: engine.memory.Field<OrderInstance, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const OrderInstance.TYPE: engine.memory.Field<OrderInstance, i32> = engine.memory.Field { offset: 0x30 }
+pub const OrderInstance.TYPE_INVASION: i32 = 3
+pub const OrderInstance.TYPE_LINE: i32 = 2
+pub const OrderInstance.TYPE_PARADROP: i32 = 4
+pub const OrderInstance.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a026e8 }
+
+pub struct AssignedSources {}
+
+@derive(Copy)
+pub enum CensusOrders { Ordered, Table }
+
+pub struct CensusPart { pub walk: PartWalk, pub rows: Vec<OrderInstanceRow>, pub geometry: Vec<u32>, pub visits: Vec<OrderInstanceVisit> }
+
+@derive(Copy, Eq)
+pub struct DivisionOrderTransportInputs {
+    pub naval_weight: Option<i64>
+    pub paradrop_eligible: Option<u8>
+    pub paradrop_modifiers: Option<ParadropTransportModifiers>
+}
+
+@derive(Eq)
+pub struct OrderExecutionInputs { pub route_is_ok: Option<u8>, pub paradrop: Option<ParadropPreparationInputs> }
+
+@derive(Copy, Eq)
+pub struct OrderInstanceRow {
+    pub owner_group: u64
+    pub instance: u32
+    pub country: u32
+    pub order_type: i32
+    pub active: u8
+    pub paradrop_target: u32
+    pub path_start: u64
+    pub path_len: u64
+    pub target_start: u64
+    pub target_len: u64
+}
+
+pub struct OrderInstanceVisit { pub pointer: u64, pub owner: u64 }
+
+@derive(Eq)
+pub struct OrderInstanceWalk {
+    pub outcome: engine.memory.Outcome
+    pub root_outcome: engine.memory.Outcome
+    pub geometry_len: u64
+    pub required_geometry: u64
+    pub required_groups: u64
+    pub minimum_visits: u64
+    pub visited: u64
+}
+
+@derive(Eq)
+pub struct ParadropPreparationInputs { pub progress: i64, pub terms: Option<ParadropPreparationTerms> }
+
+@derive(Copy, Eq)
+pub struct ParadropPreparationTerms {
+    pub target: u32
+    pub country_term: i64
+    pub relation_term: Option<i64>
+    pub leader_term: Option<i64>
+    pub days_term: i64
+}
+
+@derive(Copy, Eq)
+pub struct ParadropTransportModifiers { pub country_term: i64, pub commander_term: Option<i64> }
+
+pub struct PartWalk { pub walk: OrderInstanceWalk }
+
+pub struct PlanOrder {}
+
+pub struct PlanPart {
+    pub walk: PlanWalk
+    pub rows: Vec<PlanRow>
+    pub assigned: Vec<u64>
+    pub links: Vec<u32>
+    pub names: Vec<u8>
+    pub order: PlanOrder
+    pub hosts: Option<AssignedSources>
+    pub orders: Vec<OrderInstanceRow>
+}
+
+@derive(Eq)
+pub struct PlanRow {
+    pub owner_group: u64
+    pub instance: u32
+    pub front: u64
+    pub front_valid: u8
+    pub section: u32
+    pub segment_start: i32
+    pub segment_end: i32
+    pub blitz: u8
+    pub withdraw: u8
+    pub fallback: u8
+    pub virtual_order: u8
+    pub has_child: u8
+    pub child_fronts: Option<OrderInstanceChildFrontsInputs>
+    pub owner_override: u64
+    pub invasion_transports: Option<i32>
+    pub execution: Option<OrderExecutionInputs>
+    pub assigned_start: u64
+    pub assigned_len: u64
+    pub predecessors_start: u64
+    pub predecessors_len: u64
+    pub successors_start: u64
+    pub successors_len: u64
+    pub names: [(u64, u64); 6]
+}
+
+pub struct PlanWalk { pub outcome: engine.memory.Outcome, pub assigned: u64, pub required_assigned: u64, pub links: u64, pub names: u64 }
+
+pub struct SuccessorLists {}
+
+pub fn OrderInstance.census_instance(visits: [OrderInstanceVisit], pointer: u64, owner: u64) -> u32 fails { engine.memory.Refused } { sys.missing() }
+pub fn OrderInstance.census_orders(visits: [OrderInstanceVisit], order: [u32]) -> CensusOrders { sys.missing() }
+pub fn OrderInstance.gathered_field<T: engine.memory.Raw>(pointer: u64, offset: u64, record: engine.memory.Held) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrderInstance.grow_payload<T: std.Default>(mut output: Vec<T>, required: u64, reason: str) fails { engine.memory.Refused } { sys.missing() }
+pub fn OrderInstance.keyed_row<T>(rows: [T], guess: Option<u32>, key: uint.U128, key_of: (T) -> uint.U128) -> Result<u64, u64> { sys.missing() }
+pub fn OrderInstance.plan_field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn OrderInstance.refuse_census(root_outcome: engine.memory.Outcome, mut lists: SuccessorLists) -> Option<OrderInstanceWalk> { sys.missing() }
+pub fn OrderInstance.stitch_census(parts: [CensusPart], mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk { sys.missing() }
+pub fn OrderInstance.stitch_plans(parts: [PlanPart], census: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk { sys.missing() }
+pub fn OrderInstance.walk_listing_successors(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, mut groups: Vec<engine.army.OrdersGroupRoot>, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OrderInstance.walk_listing_successors_of(mut output: Vec<OrderInstanceRow>, mut geometry: Vec<u32>, groups: [engine.army.OrdersGroupRoot], root_outcome: engine.memory.Outcome, mut visits: Vec<OrderInstanceVisit>, mut lists: SuccessorLists) -> OrderInstanceWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OrderInstance.walk_plans_ordered_with_sources(groups: [engine.army.OrdersGroupRoot], visits: [OrderInstanceVisit], lists: SuccessorLists, source: engine.memory.Outcome, mut output: Vec<PlanRow>, mut assigned: Vec<u64>, mut links: Vec<u32>, mut names: Vec<u8>, mut order: PlanOrder, mut hosts: Option<AssignedSources>) -> PlanWalk needs { engine.memory.Game } { sys.missing() }
+pub fn AssignedSources.try_with_capacity(capacity: u64) -> AssignedSources { sys.missing() }
+pub fn AssignedSources.reset(mut sources: AssignedSources) { sys.missing() }
+pub fn AssignedSources.fail(mut sources: AssignedSources, reason: str) { sys.missing() }
+pub fn AssignedSources.try_grow(mut sources: AssignedSources, capacity: u64) { sys.missing() }
+pub fn AssignedSources.used(sources: AssignedSources) -> u64 { sys.missing() }
+pub fn AssignedSources.required(sources: AssignedSources) -> u64 { sys.missing() }
+pub fn AssignedSources.pointers(sources: AssignedSources) -> [u64] from { sources } { sys.missing() }
+pub fn AssignedSources.allocated_bytes(sources: AssignedSources) -> u64 { sys.missing() }
+pub fn AssignedSources.outcome(sources: AssignedSources) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn PlanOrder.rows(order: PlanOrder) -> [u32] from { order } { sys.missing() }
+pub fn PlanOrder.allocated_bytes(order: PlanOrder) -> u64 { sys.missing() }
+pub fn PlanRow.key(row: PlanRow) -> uint.U128 { sys.missing() }
+pub fn OrderInstanceRow.part_count(row: OrderInstanceRow) -> u64 { sys.missing() }
+pub fn OrderInstanceRow.key(row: OrderInstanceRow) -> uint.U128 { sys.missing() }
+pub fn OrderInstanceRow.start(row: OrderInstanceRow) -> u64 { sys.missing() }
+pub fn OrderInstanceRow.len(row: OrderInstanceRow) -> u64 { sys.missing() }
+pub fn OrderInstanceRow.is_empty(row: OrderInstanceRow) -> bool { sys.missing() }
+pub fn SuccessorLists.allocated_bytes(lists: SuccessorLists) -> u64 { sys.missing() }
+pub fn SuccessorLists.census(lists: SuccessorLists) -> [u32] from { lists } { sys.missing() }
+pub fn SuccessorLists.plan_gathers(lists: SuccessorLists) -> (engine.memory.ReadCounts, u64) { sys.missing() }
+pub fn OrderInstanceVisit.instance(move visit: OrderInstanceVisit) -> u32 { sys.missing() }

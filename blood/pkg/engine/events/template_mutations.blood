@@ -1,0 +1,17 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct TemplateMutations {}
+
+pub const TemplateMutations.COMMAND_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const TemplateMutations.DATA: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x18 }
+pub const TemplateMutations.EFFECT_SCOPE_COUNTRY: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub fn TemplateMutations.mutations() -> [(AdvisorMutationsMutationSite, TemplateMutationsReceiver); 60] { sys.missing() }
+pub const TemplateMutations.OCCUPATION_MEMBERSHIP: engine.memory.Field<TemplateMutations, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const TemplateMutations.OCCUPATION_PARENT: engine.memory.Field<TemplateMutations, u64> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy, Eq)
+pub enum TemplateMutationsReceiver { Data, Template, Object, OccupationGroup, OccupationTable, ScopeCountry, CommandCountry, Every }
+
+pub fn TemplateMutationsReceiver.handle(receiver: TemplateMutationsReceiver) -> Option<u64> { sys.missing() }
+pub fn TemplateMutationsReceiver.own(receiver: TemplateMutationsReceiver) -> TemplateMutationsReceiver { sys.missing() }

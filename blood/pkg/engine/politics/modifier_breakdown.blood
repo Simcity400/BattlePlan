@@ -1,0 +1,18 @@
+namespace engine.politics
+
+@derive(Copy)
+pub struct ModifierBreakdown {}
+
+@derive(Eq)
+pub struct ModifierBreakdownBalance {
+    pub sources: Vec<Vec<u8>>
+    pub daily: Vec<game.values.modifier_breakdown.Node>
+    pub weekly: Vec<game.values.modifier_breakdown.Node>
+}
+
+pub fn ModifierBreakdown.balance(record: u64) -> ModifierBreakdownBalance needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierBreakdown.balance_sources(record: u64) -> Vec<Vec<u8>> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierBreakdown.printed_keys(root: u64, keys: [u32]) -> Vec<Result<Vec<game.values.modifier_breakdown.Node>, engine.memory.Refused>> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierBreakdown.printed_nodes(root: u64, key: u32) -> Vec<game.values.modifier_breakdown.Node> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ModifierBreakdown.source_nodes(root: u64, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn ModifierBreakdown.source_nodes_filtered(root: u64, keep_key: (u32) -> bool, visit: (u32, game.values.modifier_breakdown.SourceNode) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

@@ -1,0 +1,29 @@
+namespace engine.ship
+
+@derive(Eq)
+pub struct NavalAirDetailsRow {
+    pub wing_types: [u64; 2]
+    pub source: u8
+    pub group_index: u32
+    pub index: u32
+    pub carrier_slot: i32
+    pub carrier_member_present: u8
+    pub carrier_state: u32
+    pub air_base: u64
+    pub wings: [[u64; 2]; 2]
+    pub initial_planes: i32
+    pub current_planes: i32
+    pub casualties: i32
+    pub time_duration: i32
+    pub country: u32
+    pub date: i32
+    pub flags: [u8; 2]
+    pub variant: u64
+    pub naval_hits: [u64; 2]
+    pub air_hits: [[u64; 2]; 2]
+    pub kills: [u64; 2]
+    pub efficiency: NavalAirEfficiencyInputsRow
+}
+
+pub fn NavalAirDetailsRow.key(move row: NavalAirDetailsRow) -> uint.U128 { sys.missing() }
+pub fn NavalAirDetailsRow.allocated_bytes(row: NavalAirDetailsRow) -> u64 { sys.missing() }

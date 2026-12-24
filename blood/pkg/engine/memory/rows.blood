@@ -1,0 +1,179 @@
+/// The same fields of many objects, copied in one guarded pass that fetches the next objects ahead.
+namespace engine.memory
+
+/// Which fields of class `Of` to copy. Make it a `const`: `Shape.new([Army.HANDLE.part(), Army.OWNER.part()])`. A class
+/// that Postern 1.20.2 changed needs a `MovedShape`.
+pub struct Shape<Of> {
+    priv parts: Vec<Part>
+    priv stride: u64
+    /// For each byte of the object up to the last part, where a row keeps it, counted from 1. 0 is nowhere.
+    priv places: Vec<u16>
+}
+
+pub fn Shape.new<Of>(parts: [Part]) -> Shape<Of> {
+    let kept: Vec<Part> = []
+    let places: Vec<u16> = []
+    let stride: u64 = 0
+    for part in parts {
+        assert part.length > 0
+        places.reserve(part.from + part.length)
+        while places.len() < part.from + part.length { places.push(0) }
+        for i in 0..part.length { places[part.from + i] = (stride + i + 1).to_u16() }
+        kept.push(part)
+        stride += part.length
+    }
+    assert stride < 0xffff
+    Shape { parts: move kept, stride, places: move places }
+}
+pub fn Shape.stride<Of>(shape: Shape<Of>) -> u64 { shape.stride }
+/// The parts in the order in which a row keeps them.
+pub fn Shape.parts<Of>(shape: Shape<Of>) -> [Part] from { shape } { shape.parts.view_of() }
+
+/// Where a row keeps a field, when one part holds all of it.
+priv fn Shape.place<Of>(shape: Shape<Of>, offset: u64, width: u64) -> Option<u64> {
+    if offset + width > shape.places.len() { return .None }
+    let first = shape.places[offset].to_u64()
+    if first == 0 || shape.places[offset + width - 1].to_u64() != first + width - 1 { return .None }
+    .Some(first - 1)
+}
+
+/// The fields to copy from a class that Postern 1.20.2 changed, for that build and for those before it. Make it a `const`
+/// and gather with `now()`; a row answers for the fields that `Moved.now` gives.
+pub struct MovedShape<Of> { priv original: Shape<Of>, priv postern: Shape<Of> }
+
+/// `kept` stay where they are, `moved` lie 8 bytes further on in Postern 1.20.2.
+pub fn MovedShape.new<Of>(kept: [Part], moved: [MovedPart]) -> MovedShape<Of> {
+    let original: Vec<Part> = [part for part in kept]
+    let postern: Vec<Part> = [part for part in kept]
+    for part in moved {
+        original.push(part.original)
+        postern.push(Part { from: part.original.from + 8, length: part.original.length })
+    }
+    MovedShape.both(Shape.new(original), Shape.new(postern))
+}
+/// The same from parts in any order, given by their offsets in the builds before: those at `inserted` or behind it moved.
+pub fn MovedShape.behind<Of>(parts: [Part], inserted: u64) -> MovedShape<Of> {
+    let postern: Vec<Part> = []
+    for part in parts {
+        assert part.from >= inserted || part.from + part.length <= inserted
+        postern.push(if part.from >= inserted { Part { from: part.from + 8, length: part.length } } else { part })
+    }
+    MovedShape.both(Shape.new(parts), Shape.new(postern))
+}
+/// For a class where a part grew as well, so that the two rows differ in more than places.
+pub fn MovedShape.both<Of>(move original: Shape<Of>, move postern: Shape<Of>) -> MovedShape<Of> { MovedShape { original: move original, postern: move postern } }
+/// The fields where the game at hand keeps them.
+pub fn MovedShape.now<Of>(shape: MovedShape<Of>) -> view Shape<Of> from { shape } needs { exe.sites.Sites } {
+    if exe.sites.Sites.is_postern_1_20_2() { shape.postern } else { shape.original }
+}
+
+/// The copied fields, one row for each object.
+pub struct Gathered<Of> {
+    priv shape: view Shape<Of>
+    priv objects: Vec<u64>
+    priv bytes: Vec<u8>
+    priv whole: Vec<bool>
+}
+
+/// Copies the fields of every object. A row with a field that cannot be read is left out, and the rest goes on.
+pub fn gather<Of>(move objects: Vec<u64>, shape: Shape<Of>) -> Gathered<Of> from { shape } needs { Memory } {
+    let stride = shape.stride
+    let bytes = Vec.zeroed_u8(objects.len() * stride)
+    let whole: Vec<bool> = []
+    while whole.len() < objects.len() {
+        let from = whole.len()
+        let done = Memory.rows(objects[from..], shape.parts, stride, mut bytes[from * stride..])
+        for _ in 0..done { whole.push(true) }
+        if whole.len() < objects.len() { whole.push(false) }
+    }
+    Gathered { shape, objects: move objects, bytes: move bytes, whole: move whole }
+}
+/// The same for `count` objects that lie `stride` bytes apart. Those behind the last address are nowhere.
+pub fn gather_table<Of>(first: u64, stride: u64, count: u64, shape: Shape<Of>) -> Gathered<Of> from { shape } needs { Memory } {
+    gather([if i * stride > std.u64.MAX - first { 0 } else { first + i * stride } for i in 0..count], shape)
+}
+
+pub fn Gathered.len<Of>(rows: Gathered<Of>) -> u64 { rows.objects.len() }
+pub fn Gathered.object<Of>(rows: Gathered<Of>, row: u64) -> Object<Of> { Object { address: rows.objects[row] } }
+/// Whether every field of the row was read.
+pub fn Gathered.is_whole<Of>(rows: Gathered<Of>, row: u64) -> bool { rows.whole[row] }
+
+/// A field that was copied. `.None` for a row that is not whole, or a field outside the shape.
+@inline
+pub fn Gathered.get<Of, T: Raw>(rows: Gathered<Of>, row: u64, field: Field<Of, T>) -> Option<T> {
+    if !rows.whole[row] { return .None }
+    let width = Raw.width<T>()
+    let .Some(place) = rows.shape.place(field.offset, width) else { return .None }
+    .Some(Raw.from_word(load(rows.bytes, row * rows.shape.stride + place, width)))
+}
+/// The field from the copy, or from the memory where the copy does not have it.
+@inline
+pub fn Gathered.read<Of, T: Raw>(rows: Gathered<Of>, row: u64, field: Field<Of, T>) -> Option<T> needs { Memory } {
+    let copied = rows.get(row, field)
+    if copied.is_some() { copied } else { rows.object(row).read(field) }
+}
+/// The bytes of a part, when the row is whole and one part holds them.
+pub fn Gathered.bytes<Of>(rows: Gathered<Of>, row: u64, from: u64, length: u64) -> Option<[u8]> from { rows } {
+    if !rows.whole[row] { return .None }
+    let .Some(place) = rows.shape.place(from, length) else { return .None }
+    let at = row * rows.shape.stride + place
+    .Some(rows.bytes.view_of()[at..at + length])
+}
+
+priv fn load(bytes: [u8], at: u64, width: u64) -> u64 {
+    match width {
+        8 => std.bytes.load_u64_le(bytes, at)
+        4 => std.bytes.load_u32_le(bytes, at).to_u64()
+        2 => std.bytes.load_u16_le(bytes, at).to_u64()
+        _ => bytes[at].to_u64()
+    }
+}
+
+/// Rows that a reader finds in its memory without asking the game again.
+pub struct Held {
+    /// The whole rows by the address of their object, with where their bytes begin.
+    priv rows: Vec<(u64, u64)>
+    priv parts: Vec<Part>
+    priv bytes: Vec<u8>
+}
+
+pub fn Gathered.into_held<Of>(move rows: Gathered<Of>) -> Held {
+    let Gathered { shape, objects, bytes, whole } = move rows
+    let kept = [(objects[i], i * shape.stride) for i in 0..objects.len() if whole[i] && objects[i] != 0]
+    kept.sort_by { a, b => a.0.cmp(b.0) }
+    Held { rows: move kept, parts: shape.parts.clone(), bytes: move bytes }
+}
+
+priv fn Held.find(held: Held, address: u64, length: u64) -> Option<[u8]> {
+    let low: u64 = 0
+    let high = held.rows.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if held.rows[middle].0 <= address { low = middle + 1 } else { high = middle }
+    }
+    if low == 0 { return .None }
+    let offset = address - held.rows[low - 1].0
+    let at = held.rows[low - 1].1
+    for part in held.parts {
+        if offset >= part.from && offset + length <= part.from + part.length {
+            let from = at + offset - part.from
+            return .Some(held.bytes.view_of()[from..from + length])
+        }
+        at += part.length
+    }
+    .None
+}
+
+/// Answers from rows that were copied ahead, and asks the memory below for everything else. It is for readers that do
+/// not know of the copy.
+pub layer Memory.Ahead(held: view Held): Memory needs { Memory } {
+    fn word(address: u64, width: u64) -> Option<u64> {
+        if held.find(address, width) is .Some(bytes) { .Some(load(bytes, 0, width)) } else { Memory.word(address, width) }
+    }
+    fn copy(address: u64, mut to: [u8]) -> bool {
+        let .Some(bytes) = held.find(address, to.len()) else { return Memory.copy(address, mut to) }
+        sys.bytes.copy(mut to, bytes)
+        true
+    }
+    ..
+}

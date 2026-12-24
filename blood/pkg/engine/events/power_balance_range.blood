@@ -1,0 +1,4 @@
+namespace engine.events
+
+@derive(Copy, Eq)
+pub struct PowerBalanceRangeRow { pub record: u32, pub ordinal: u32, pub identity: PowerBalanceDefinitionToken }

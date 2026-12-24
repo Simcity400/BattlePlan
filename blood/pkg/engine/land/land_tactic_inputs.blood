@@ -1,0 +1,16 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LandTacticInputs {}
+
+@derive(Eq)
+pub struct ContextCapture { pub outcome: engine.memory.Outcome, pub row: LandTacticInputsContextRow }
+
+@derive(Eq)
+pub struct LandTacticInputsContextRow {
+    pub preferred_tactic_ids: [[i32; 3]; 2]
+    pub country_weights: [engine.army.WeightRow; 2]
+    pub country_weight_present: [u8; 2]
+}
+
+pub fn LandTacticInputs.capture_context_sharing(game: u64, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut selections: LandCombatDetailsDetailsCommanders, mut leaders: LandCombatDetailsDetailsLeaders) -> ContextCapture needs { engine.memory.Game } { sys.missing() }

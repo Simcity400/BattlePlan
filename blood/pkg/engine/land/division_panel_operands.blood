@@ -1,0 +1,10 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct DivisionPanelOperands {}
+
+pub fn DivisionPanelOperands.held_variants(seed: engine.army.DivisionSeed, visit: (engine.equipment.EquipmentEntryRow) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn DivisionPanelOperands.province_state(province: u64) -> Option<(u32, u64)> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionPanelOperands.selected_province_cached(mut roster: Option<engine.memory.List>, game_state: u64, seed: engine.army.DivisionSeed, resolve: (u32, mut () -> u64 fails E) -> u64 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn DivisionPanelOperands.selected_province_in(mut roster: Option<engine.memory.List>, game_state: u64, seed: engine.army.DivisionSeed) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionPanelOperands.terrain(pointer: u64, handle: u64, visit: (u32, i64) -> () fails E) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

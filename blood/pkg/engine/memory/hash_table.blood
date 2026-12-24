@@ -1,0 +1,88 @@
+/// The game's hash table with `u32` keys and pointers as values. A bucket holds its distance from the place its key
+/// belongs to, plus one.
+namespace engine.memory
+
+@derive(Copy)
+pub struct HashTable {}
+pub const HashTable.DATA: Field<HashTable, Object<HashBucket>> = Field { offset: 0 }
+pub const HashTable.SIZE: Field<HashTable, u32> = Field { offset: 0x08 }
+pub const HashTable.CAPACITY_OR_MASK: Field<HashTable, u32> = Field { offset: 0x0c }
+pub const HashTable.MAX_DISTANCE: Field<HashTable, u8> = Field { offset: 0x10 }
+
+@derive(Copy)
+pub struct HashBucket {}
+pub const HashBucket.STRIDE: u64 = 0x18
+pub const HashBucket.DISTANCE_PLUS_ONE: Field<HashBucket, u8> = Field { offset: 0x04 }
+pub const HashBucket.KEY: Field<HashBucket, u32> = Field { offset: 0x08 }
+pub const HashBucket.VALUE: Field<HashBucket, u64> = Field { offset: 0x10 }
+pub const HashBucket.EMPTY_DISTANCE: u8 = 0
+pub const HashBucket.ITERATOR_SENTINEL_DISTANCE: u8 = 0xff
+
+@derive(Copy, Eq)
+pub struct HashEntry { pub key: u32, pub value: u64 }
+
+@derive(Copy)
+priv struct HashHeader { data: u64, size: u32, mask: u32, span: u64 }
+
+/// The header of a table with storage, or `.None` for an empty one without.
+priv fn hash_header(table: u64) -> Option<HashHeader> needs { Memory } fails { Refused } {
+    let header: [u8; 17] = [0; 17]
+    if !Memory.copy(table, mut header) { return refused("occupation table header unreadable")? }
+    let data = std.bytes.load_u64_le(header, HashTable.DATA.offset)
+    let size = std.bytes.load_u32_le(header, HashTable.SIZE.offset)
+    let mask = std.bytes.load_u32_le(header, HashTable.CAPACITY_OR_MASK.offset)
+    if size > mask { return refused("occupation table size exceeds capacity")? }
+    if data == 0 {
+        if size != 0 { return refused("occupation live table has null storage")? }
+        return .None
+    }
+    .Some(HashHeader { data, size, mask, span: mask.to_u64() + header[HashTable.MAX_DISTANCE.offset].to_u64() + 1 })
+}
+
+/// The game's own hash of a country's key. It wraps on purpose.
+@overflow(wrap)
+priv fn hash_of(key: u32) -> u32 {
+    let first = (key ^ (key >> 16)) * 0x045d_9f3b
+    let second = (first ^ (first >> 16)) * 0x045d_9f3b
+    second ^ (second >> 16)
+}
+
+priv fn bucket_value(bucket: [u8]) -> u64 fails { Refused } {
+    let value = std.bytes.load_u64_le(bucket, HashBucket.VALUE.offset)
+    if value == 0 { return refused("occupation live bucket has null value")? }
+    value
+}
+
+pub fn HashTable.find(table: u64, key: u32) -> Option<HashEntry> needs { Memory } fails { Refused } {
+    let .Some(header) = hash_header(table)? else { return .None }
+    let first = (hash_of(key) & header.mask).to_u64()
+    let bucket: [u8; 24] = [0; 24]
+    for index in first..header.span {
+        let offset = index * HashBucket.STRIDE
+        if offset > std.u64.MAX - header.data { return refused("occupation bucket address overflow")? }
+        if !Memory.copy(header.data + offset, mut bucket) { return refused("occupation bucket unreadable")? }
+        let distance = bucket[HashBucket.DISTANCE_PLUS_ONE.offset]
+        if distance == HashBucket.ITERATOR_SENTINEL_DISTANCE { return refused("occupation iterator sentinel inside lookup probe")? }
+        if distance.to_u64() < index - first + 1 { return .None }
+        if std.bytes.load_u32_le(bucket, HashBucket.KEY.offset) == key { return .Some(HashEntry { key, value: bucket_value(bucket)? }) }
+    }
+    .None
+}
+
+/// Calls `each` for every live bucket, in the order in which they lie there.
+pub fn HashTable.visit(table: u64, each: HashEntry -> () fails E) needs { Memory } fails { Refused, E } {
+    let .Some(header) = hash_header(table)? else { return }
+    if header.span * HashBucket.STRIDE > std.u64.MAX - header.data { return refused("occupation table address overflow")? }
+    let live: u32 = 0
+    let bucket: [u8; 24] = [0; 24]
+    for index in 0..header.span {
+        if !Memory.copy(header.data + index * HashBucket.STRIDE, mut bucket) { return refused("occupation bucket unreadable")? }
+        let distance = bucket[HashBucket.DISTANCE_PLUS_ONE.offset]
+        if distance == HashBucket.EMPTY_DISTANCE { continue }
+        if distance == HashBucket.ITERATOR_SENTINEL_DISTANCE { return refused("occupation iterator sentinel inside table")? }
+        if live == header.size { return refused("occupation bucket count differs from header")? }
+        live += 1
+        each(HashEntry { key: std.bytes.load_u32_le(bucket, HashBucket.KEY.offset), value: bucket_value(bucket)? })?
+    }
+    if live != header.size { return refused("occupation bucket count differs from header")? }
+}
