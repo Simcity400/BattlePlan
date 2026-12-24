@@ -260,7 +260,7 @@ fn always_told() -> Vec<String> {
     [first, source].iter().flat_map(|text| text.split("warnings.push(").skip(1)).filter_map(|rest| {
         let rest = rest.trim_start().strip_prefix('"')?;
         let (told, behind) = rest.split_once('"')?;
-        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.contains('\\')).then(|| told.to_owned())
+        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.starts_with("1 2D reflection texture") && !told.contains('\\')).then(|| told.to_owned())
     }).collect()
 }
 

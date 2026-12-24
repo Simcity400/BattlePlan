@@ -38,7 +38,7 @@ priv fn back(mut card: wgpu.Card, name: str, picture: map.base.CardPicture, mut 
     out.put(name, std.bytes.Bytes.into_vec(move whole))
 }
 
-priv fn opened() -> wgpu.Card needs { All } fails { Broken } {
+fn opened() -> wgpu.Card needs { All } fails { Broken } {
     wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
 }
 

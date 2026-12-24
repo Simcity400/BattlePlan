@@ -26,8 +26,17 @@ import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:pow2", "basis:broken", "basis:typo", "basis:visual", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "relief:pow2:0", "relief:torn:0", "relief:visual:0", "beside:vanilla:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:pow2", "basis:broken", "basis:typo", "basis:visual", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "relief:pow2:0", "relief:torn:0", "relief:visual:0", "beside:vanilla:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd", "changed:moving", "load:vanilla:0"]
 CAMERAS = 4000
+
+
+# What our program does by itself, with the lines that have to come out.
+ALONE = {
+    "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
+                       "a change under the load is told as one", "5 files are kept of what did not", "a load that nobody wants ends"],
+    "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, \d\d from files"),
+                       re.compile("turn 2: 0 parts, 0 different, 0 before their shaders, .*")],
+}
 
 
 def cases(path):
@@ -149,6 +158,14 @@ def faulty_stacks(work, stacks, game):
         with_mod(user, stacks, "typo")
 
 
+def moving_stack(work, stacks):
+    """A mod with one file that our program writes anew while it loads."""
+    user = work / "stacks/moving"
+    if not user.exists():
+        put(user / "mod/moving/common/defines/zz_mod.lua", b"NDefines.NMilitary.INFRA_ORG_IMPACT = 0.20\n")
+        with_mod(user, stacks, "moving")
+
+
 def visual_stack(work, stacks, game):
     """A mod that the player only looks at: it is shown over the recording's files. One of its cutoffs is higher, one is no number."""
     user = work / "stacks/visual"
@@ -215,18 +232,22 @@ def main():
     pow2_stack(args.work, args.stacks)
     faulty_stacks(args.work, args.stacks, args.game)
     visual_stack(args.work, args.stacks, args.game)
+    moving_stack(args.work, args.stacks)
     rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:16]
     bad = total = count = 0
     for kind in args.kinds or KINDS:
         what, stack, *rest = (kind + ":vanilla" if kind == "uploads" else kind).split(":")
         user = args.stacks / stack if (args.stacks / stack).is_dir() else args.work / "stacks" / stack
-        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "beside": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
+        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "beside": [*rest, args.dxc], "load": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
         last = [str(one) for one in last if one]
         name = kind.replace(":", "-") + (f"-{args.recording.stem}-{args.hours.stem}" if what == "hours" else "")
         rust, blood = args.work / f"{name}-{rust_id}.rust", args.work / f"{name}.blood"
         for program, out in ((args.rust, rust), (args.blood, blood)):
-            if out == rust and rust.is_file():
+            if out == rust and (kind in ALONE or rust.is_file()):
                 continue
+            if kind in ALONE:
+                shutil.rmtree(args.work / "cache-blood", ignore_errors=True)
+                (args.work / "cache-blood").mkdir()
             begun = time.monotonic()
             shown = dict(env, M1_VISUAL="mod/look.mod") if stack == "visual" else env
             done = subprocess.run([*started, str(program), "relief" if what == "beside" and program == args.rust else what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, capture_output=True, text=True, errors="replace", timeout=1500)
@@ -235,6 +256,13 @@ def main():
                 sys.exit(1)
             held = [line for line in done.stderr.splitlines() if any(word in line for word in ("kilobytes at most", "thousand cycles", "were sent"))]
             print(f"{kind}: {program.name} ran {time.monotonic() - begun:.0f} s", *held, sep="\n  ")
+        if kind in ALONE:
+            told = [data.decode().split("\n") for name, data in pieces(blood)][0]
+            wanted = ALONE[kind]
+            wrong = [line for at, line in enumerate(told) if at >= len(wanted) or not (wanted[at].fullmatch(line) if isinstance(wanted[at], re.Pattern) else wanted[at] == line)] + ["(nothing)"] * (len(wanted) - len(told))
+            count, bad = count + 1, bad + bool(wrong)
+            print(f"{kind}: ours alone, {len(told)} lines, {len(wrong)} wrong", *wrong, sep="\n  ")
+            continue
         left, right = list(pieces(rust)), list(pieces(blood))
         if [one[0] for one in left] != [one[0] for one in right]:
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left]}, Blood {[one[0] for one in right]}")
