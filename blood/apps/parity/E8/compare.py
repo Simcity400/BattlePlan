@@ -45,7 +45,7 @@ SOURCES = ("land.rs", "grafts.rs")
 CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
-    "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, str(out / "grafts")],
+    "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, (out / "grafts").as_posix()],
 }
 OWN = {**os.environ, **{name: str(out / "own") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}}
 
@@ -116,7 +116,7 @@ def agree(what):
 def run(program, side):
     for what, inputs in RUNS.items():
         (out / f"{what}.{side}").unlink(missing_ok=True)
-        said = subprocess.run([str(program), what, *inputs, str(out / f"{what}.{side}")], stderr=subprocess.PIPE, env=OWN)
+        said = subprocess.run([str(program), what, *inputs, (out / f"{what}.{side}").as_posix()], stderr=subprocess.PIPE, env=OWN)
         (out / f"holes.{what}.{side}").write_bytes(said.stderr)
         count = said.stderr.count(b"\n")
         print(f"{side} {what}: exit {said.returncode}, reads that the trace cannot answer: {count}")
