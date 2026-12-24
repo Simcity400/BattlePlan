@@ -1,0 +1,142 @@
+namespace collector.world.wars
+
+/// Three countries. The first is at war with the second, and the third with the first.
+priv struct Peoples { made: collector.world.Made, countries: Vec<u64>, wars: [u64; 2], matrices: Vec<u64> }
+priv const COUNT: u64 = 3
+priv fn peoples() -> Peoples {
+    let (made, countries) = collector.world.Made.with_countries(COUNT, 0x1600)
+    let statuses: Vec<u64> = []
+    let matrices: Vec<u64> = [0]
+    let diplomacies: Vec<u64> = [0]
+    for owner in 1..COUNT + 1 {
+        let diplomacy = made.alloc(0x3c0)
+        diplomacies.push(diplomacy)
+        made.put_64(countries[owner] + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+        made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+        made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, countries[owner])
+        let row: Vec<u64> = []
+        for target in 0..COUNT + 1 {
+            let status = made.alloc(0x340)
+            made.put_table(status, engine.country.RelationStatus.VTABLE_RVA)
+            made.put_64(status + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, diplomacy)
+            made.put_32(status + engine.country.RelationStatus.TARGET_COUNTRY.offset, target.to_u32())
+            row.push(status)
+            statuses.push(status)
+        }
+        made.put_addresses(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, row)
+        matrices.push(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset)
+    }
+    let wars: [u64; 2] = [0, 0]
+    for (i, first, second) in [(0u64, 1u64, 2u64), (1, 3, 1)] {
+        let war = made.alloc(0x1b0)
+        wars[i] = war
+        made.put_table(war, engine.country.WarRelation.VTABLE_RVA)
+        made.put_32(war + engine.country.Relation.TYPE_ID.offset, game.values.fixed_tokens.FixedToken.WarRelation.id())
+        made.put_32(war + engine.country.Relation.FIRST_COUNTRY.offset, first.to_u32())
+        made.put_32(war + engine.country.Relation.SECOND_COUNTRY.offset, second.to_u32())
+        made.put_32(war + engine.country.Relation.START_HOUR.offset, 5)
+        made.put_32(war + engine.country.Relation.END_HOUR.offset, 6)
+        made.put_8(war + engine.country.Relation.CANCEL.offset, 7)
+        made.put_8(war + engine.country.WarRelation.FIRST_WAS_INSTIGATOR.offset, 1)
+        made.put_64(war + engine.country.WarRelation.FIRST_CASUALTIES.offset, 11 + i)
+        // Both ends hold the war, and the first one saves it.
+        let saving = statuses[(first - 1) * (COUNT + 1) + second]
+        for status in [saving, statuses[(second - 1) * (COUNT + 1) + first]] {
+            made.put_64(status + engine.country.RelationStatus.WAR_RELATION.offset, war)
+            made.put_addresses(status + engine.country.RelationStatus.SUBRELATIONS.offset, [war])
+        }
+        made.put_addresses(saving + engine.country.RelationStatus.SERIALIZABLE_RELATIONS.offset, [war])
+    }
+    made.put_addresses(diplomacies[1] + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, wars)
+    made.put_addresses(diplomacies[2] + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, [wars[0]])
+    made.put_addresses(diplomacies[3] + engine.parts.DiplomacyStatus.OWNED_RELATIONS.offset, [wars[1]])
+    Peoples { made, countries, wars, matrices }
+}
+/// The relations can't be read, so that a walk fails. The countries and what the wars have cost still can.
+priv fn Peoples.closed(peoples: Peoples) -> collector.world.Made { peoples.made.without(peoples.matrices[1], 16) }
+
+priv fn row(first: u32, second: u32, losses: i64) -> record.tables.domains.world.WarRelationRow {
+    record.tables.domains.world.WarRelationRow {
+        first_country: first, second_country: second, start_hour: 5, end_hour: 6, cancel: 7
+        first_casualties: losses, second_casualties: 0, first_unknown_casualties: 0, second_unknown_casualties: 0, first_was_instigator: 1
+    }
+}
+
+/// One hour of world `world`, as K17 plays it. The frame is staged only when the test says `settled`.
+priv fn hour(mut wars: Wars, made: collector.world.Made, hour: i32, world: u64) -> collector.projection.Told<record.tables.domains.world.WarRelationRow> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let times = collector.timing.TableTimes.new()
+        wars.read(collector.observe.events.market.At { game: collector.world.GAME, world, hour, look: collector.timing.Marking.look(), is_forced: false }, mut times)
+        wars.tell(collector.projection.Stretch.from_hour(1, 0), mut times)
+    }
+}
+priv const NO_RELATIONS: str = "war matrix unreadable or invalid"
+
+test "while no war begins or ends only its losses are read, and a touch walks again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let table = std.arena.Ordinal.index<collector.timing.Marks>(.Wars).to_u32()
+        assert collector.timing.Marking.open(table, 16) == 1
+        let peoples = peoples()
+        let wars = Wars.new()
+        assert hour(mut wars, peoples.made, 1, 1) == .Whole([row(1, 2, 11), row(3, 1, 12)])
+        wars.settled()
+        assert hour(mut wars, peoples.closed(), 2, 1) == .Same { on: 1 }
+        wars.settled()
+        peoples.made.put_64(peoples.wars[1] + engine.country.WarRelation.FIRST_CASUALTIES.offset, 40)
+        assert hour(mut wars, peoples.closed(), 3, 1) == .Changed { on: 2, rows: [row(3, 1, 40)], gone: [], kept: [] }
+        wars.settled()
+        // The second war is over.
+        collector.observe.changes.relations.WARS.touch_also(0)
+        peoples.made.put_8(peoples.wars[1] + engine.country.Relation.RETIRED.offset, 1)
+        assert hour(mut wars, peoples.made, 4, 1) == .Changed { on: 3, rows: [], gone: [record.rows.Row.key(row(3, 1, 0))], kept: [] }
+        wars.settled()
+        assert hour(mut wars, peoples.closed(), 5, 1) == .Same { on: 4 }
+        collector.timing.Marking.close(table)
+    }
+}
+
+test "what was walked stands only for a frame that was staged, the same world and the same countries" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let table = std.arena.Ordinal.index<collector.timing.Marks>(.Wars).to_u32()
+        assert collector.timing.Marking.open(table, 16) == 1
+        let peoples = peoples()
+        let wars = Wars.new()
+        let _ = hour(mut wars, peoples.made, 1, 1)
+        // That frame was never staged.
+        assert hour(mut wars, peoples.closed(), 2, 1) == .Unavailable(NO_RELATIONS)
+        assert hour(mut wars, peoples.made, 3, 1) is .Whole(_)
+        wars.settled()
+        assert hour(mut wars, peoples.closed(), 4, 2) == .Unavailable(NO_RELATIONS)
+        let _ = hour(mut wars, peoples.made, 5, 2)
+        wars.settled()
+        // The third country has another number now, and nobody told.
+        let renamed = peoples.closed()
+        renamed.put_32(peoples.countries[3] + engine.country.Country.ID.offset, 2)
+        assert hour(mut wars, renamed, 6, 2) is .Unavailable(_)
+        let _ = hour(mut wars, peoples.made, 7, 2)
+        wars.settled()
+        // A war whose losses can't be read is walked, and refuses the table.
+        let lost = peoples.made.without(peoples.wars[0] + engine.country.WarRelation.FIRST_CASUALTIES.offset, 8)
+        assert hour(mut wars, lost, 8, 2) == .Unavailable("war relation field unreadable or address overflow")
+        assert hour(mut wars, peoples.made, 9, 2) == .Whole([row(1, 2, 11), row(3, 1, 12)])
+        wars.settled()
+        wars.forget()
+        assert hour(mut wars, peoples.closed(), 10, 2) == .Unavailable(NO_RELATIONS)
+        collector.timing.Marking.close(table)
+    }
+}
+
+test "an hour without a capture tells nothing, and what was walked before it still stands" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let table = std.arena.Ordinal.index<collector.timing.Marks>(.Wars).to_u32()
+        assert collector.timing.Marking.open(table, 16) == 1
+        let peoples = peoples()
+        let wars = Wars.new()
+        let _ = hour(mut wars, peoples.made, 1, 1)
+        wars.settled()
+        let at = collector.observe.events.market.At { game: collector.world.GAME, world: 1, hour: 2, look: collector.timing.Marking.look(), is_forced: false }
+        assert wars.missed(collector.projection.Stretch.from_hour(1, 0), at, "no capture") == .Unavailable("no capture")
+        assert hour(mut wars, peoples.closed(), 3, 1) == .Whole([row(1, 2, 11), row(3, 1, 12)])
+        collector.timing.Marking.close(table)
+    }
+}

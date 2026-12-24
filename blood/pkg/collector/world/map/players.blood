@@ -1,49 +1,151 @@
 /// Who plays, and what the map shows of armies: their counters and their orders.
 namespace collector.world.map
 
+priv const PLAYERS: record.tables.Table = .Players
+priv const CONTROLLERS: record.tables.Table = .HumanControllers
+priv const ICONS: record.tables.Table = .ArmyIconInputs
+priv const ORDERS: record.tables.Table = .ArmyOrders
+
 pub struct PlayerTables {
     pub players: collector.projection.Told<record.tables.domains.world.PlayerRow>
     pub controllers: collector.projection.Told<record.tables.domains.world.HumanControllerRow>
 }
 
-/// The people in the game and how many play each country. A name that the game took over from the player's account isn't recorded, and is wiped from the copy before the gate opens, so that no memory of ours holds it.
+/// The people in the game and how many play each country. A name that the game took over from the player's account isn't recorded. It is compared with that of the account in the game's own memory and never copied, so no memory of ours holds it.
 pub struct Players {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv people: Vec<engine.politics.HumanRow>
+    priv names: Vec<u8>
+    priv people_went: engine.memory.Outcome
+    priv counts: Vec<engine.politics.ControllerRow>
+    priv counts_went: engine.memory.Outcome
+    priv kept: collector.projection.Rows<record.tables.domains.world.PlayerRow>
+    priv kept_counts: collector.projection.Rows<record.tables.domains.world.HumanControllerRow>
 }
-pub fn Players.new() -> Players { sys.missing() }
+pub fn Players.new() -> Players {
+    Players {
+        withheld: collector.memory.Withheld.nothing(), hour: 0, people: [], names: [], people_went: .Unavailable(NOT_READ), counts: [], counts_went: .Unavailable(NOT_READ)
+        kept: collector.projection.Rows.new(), kept_counts: collector.projection.Rows.new()
+    }
+}
 /// Behind the closed gate. It costs 49 bytes for each player with the text of the name, the list of countries, and a byte for each of those.
-pub fn Players.read(mut players: Players, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
-pub fn Players.tell(mut players: Players, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlayerTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Players.missed(mut players: Players, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> PlayerTables { sys.missing() }
-pub fn Players.forget(mut players: Players) { sys.missing() }
+pub fn Players.read(mut players: Players, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    players.hour = at.hour
+    times.timed(PLAYERS) { mut _inner =>
+        let (people, names) = (std.mem.take(mut players.people), std.mem.take(mut players.names))
+        people.clear()
+        names.clear()
+        let walked = players.withheld.reading(PLAYERS, { => try engine.politics.Human.walk(at.game, mut people, mut names) })
+        players.people_went = engine.memory.Outcome.of(walked, mut people, 0)
+        players.people = move people
+        players.names = move names
+    }
+    times.timed(CONTROLLERS) { mut _inner =>
+        let counts = std.mem.take(mut players.counts)
+        counts.clear()
+        let walked = players.withheld.reading(CONTROLLERS, { => try engine.politics.Human.walk_controllers(at.game, mut counts) })
+        players.counts_went = engine.memory.Outcome.of(walked, mut counts, 0)
+        players.counts = move counts
+    }
+}
+pub fn Players.tell(mut players: Players, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> PlayerTables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = players.hour
+    let told = times.timed(PLAYERS) { mut _inner =>
+        let rows: Vec<record.tables.domains.world.PlayerRow> = [record.tables.domains.world.PlayerRow {
+            id: one.id, country: one.country, flags: one.flags, user: record.rows.RetiredText { value: .None }, name: players.names[one.name_start..one.name_start + one.name_len].to_vec(), ordinal: .Value(one.ordinal)
+        } for one in players.people]
+        players.kept.tell(stretch.at(PLAYERS, hour), players.people_went, move rows)
+    }
+    let controllers = times.timed(CONTROLLERS) { mut _inner =>
+        let rows: Vec<record.tables.domains.world.HumanControllerRow> = [record.tables.domains.world.HumanControllerRow { country: one.country, count: one.count } for one in players.counts]
+        players.kept_counts.tell(stretch.at(CONTROLLERS, hour), players.counts_went, move rows)
+    }
+    PlayerTables { players: told, controllers }
+}
+pub fn Players.missed(mut players: Players, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> PlayerTables {
+    PlayerTables {
+        players: players.kept.missed(PLAYERS, stretch.at(PLAYERS, at.hour), at.is_forced, why)
+        controllers: players.kept_counts.missed(CONTROLLERS, stretch.at(CONTROLLERS, at.hour), at.is_forced, why)
+    }
+}
+pub fn Players.forget(mut players: Players) {
+    players.kept.forget()
+    players.kept_counts.forget()
+}
 
 /// `ArmyIconInputs`: whether a division has a counter of its own on the map, and the template that others are made to believe in.
 pub struct Icons {
     /// The table, if this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv icons: Vec<engine.army.IconInputsRow>
+    priv went: engine.memory.Outcome
+    priv kept: collector.projection.Rows<record.tables.domains.presentation.ArmyIconInputRow>
 }
-pub fn Icons.new() -> Icons { sys.missing() }
+pub fn Icons.new() -> Icons { Icons { withheld: collector.memory.Withheld.nothing(), hour: 0, icons: [], went: .Unavailable(NOT_READ), kept: collector.projection.Rows.new() } }
 /// Behind the closed gate, after the walk over the divisions (K5): `divisions` are those it found and `census` how it went. `seeds` has for each of them, in the same order, what that walk has read of it already; then this costs
 /// no read for a division whose other template is its own or none. When it is empty, six fields of each division are read. A shorter list is a fault of ours and refuses the table, as in Rust.
 ///
 ///     icons.read(at, divisions, .Rows(divisions.len()), seeds, mut times)
-pub fn Icons.read(mut icons: Icons, at: collector.observe.events.market.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
-pub fn Icons.tell(mut icons: Icons, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Icons.missed(mut icons: Icons, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> { sys.missing() }
-pub fn Icons.forget(mut icons: Icons) { sys.missing() }
+pub fn Icons.read(mut icons: Icons, at: collector.observe.events.market.At, divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    icons.hour = at.hour
+    times.timed(ICONS) { mut _inner =>
+        let rows = std.mem.take(mut icons.icons)
+        rows.clear()
+        let walked = icons.withheld.reading(ICONS, { => try read_icons(divisions, census, seeds, mut rows) })
+        icons.went = if walked is .Err(refused) { .Unavailable(refused.why.clone()) } else { census.clone() }
+        icons.icons = move rows
+    }
+}
+priv fn read_icons(divisions: [engine.equipment.DivisionSource], census: engine.memory.Outcome, seeds: [engine.army.DivisionSeed], mut rows: Vec<engine.army.IconInputsRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if census is .Unavailable(why) { fail engine.memory.Refused { why: why.clone() } }
+    if census.count() > divisions.len() { fail engine.memory.Refused { why: "army icon source count exceeds census" } }
+    for i in 0..census.count() {
+        if !seeds.is_empty() && i >= seeds.len() { fail engine.memory.Refused { why: "army icon source seed absent" } }
+        rows.push(if seeds.is_empty() { engine.army.Army.read_icon_inputs(divisions[i], .None)? } else { engine.army.Army.read_icon_inputs(divisions[i], .Some(seeds[i]))? })
+    }
+}
+pub fn Icons.tell(mut icons: Icons, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    times.timed(ICONS) { mut _inner =>
+        let rows: Vec<record.tables.domains.presentation.ArmyIconInputRow> = [record.tables.domains.presentation.ArmyIconInputRow { division: one.division, separate_counter: one.separate_counter, alternate_template: one.alternate_template } for one in icons.icons]
+        icons.kept.tell(stretch.at(ICONS, icons.hour), icons.went, move rows)
+    }
+}
+pub fn Icons.missed(mut icons: Icons, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.presentation.ArmyIconInputRow> { icons.kept.missed(ICONS, stretch.at(ICONS, at.hour), at.is_forced, why) }
+pub fn Icons.forget(mut icons: Icons) { icons.kept.forget() }
 
 /// `ArmyOrders`, from the orders that `collector.production.orders` has walked. It reads nothing itself, so it has no `read` and no `withheld`: that stands with the orders.
 pub struct ArmyOrders { priv held: collector.projection.Held<OrderNote> }
 /// What the row of an order is made from besides its path and its targets, which are its record.
 @derive(Copy, Eq)
 priv struct OrderNote { country: u32, order_type: i32, active: u8, paradrop_target: u32 }
-pub fn ArmyOrders.new() -> ArmyOrders { sys.missing() }
+pub fn ArmyOrders.new() -> ArmyOrders { ArmyOrders { held: collector.projection.Held.new() } }
+
+priv const OUTSIDE: str = "army order geometry lies outside the captured arena"
+priv fn is_within(start: u64, length: u64, all: u64) -> bool { start <= all && length <= all - start }
 /// Once the gate is open. `outcome`, `rows` and `geometry` are the answers of the functions of `Orders` with these names. An order whose path lies outside of `geometry` makes the table unavailable, as in Rust.
 ///
 ///     let told = army_orders.tell(stretch, at, orders.outcome(), orders.rows(), orders.geometry(), mut times)
 ///
 /// The path and the targets of an order are the record of its note, so an order as it was costs a comparison and only another one is copied.
-pub fn ArmyOrders.tell(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, outcome: engine.memory.Outcome, rows: [engine.equipment.OrderInstanceRow], geometry: [u32], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> needs { std.sys.Clock } { sys.missing() }
-pub fn ArmyOrders.missed(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> { sys.missing() }
-pub fn ArmyOrders.forget(mut held: ArmyOrders) { sys.missing() }
+pub fn ArmyOrders.tell(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, outcome: engine.memory.Outcome, rows: [engine.equipment.OrderInstanceRow], geometry: [u32], mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> needs { std.sys.Clock } {
+    times.timed(ORDERS) { mut _inner =>
+        let is_odd = false
+        for i in 0..std.num.min(outcome.count(), rows.len()) {
+            if !is_within(rows[i].path_start, rows[i].path_len, geometry.len()) || !is_within(rows[i].target_start, rows[i].target_len, geometry.len()) { is_odd = true }
+        }
+        let went: engine.memory.Outcome = if is_odd { .Unavailable(OUTSIDE) } else { outcome.clone() }
+        held.held.tell_noted(stretch.at(ORDERS, at.hour), went, rows, { row, mut record =>
+            record.ids(geometry[row.path_start..row.path_start + row.path_len])
+            record.ids(geometry[row.target_start..row.target_start + row.target_len])
+            (row.key(), .Some(OrderNote { country: row.country, order_type: row.order_type, active: row.active, paradrop_target: row.paradrop_target }))
+        }, { row => record.tables.domains.land.ArmyOrderRow {
+            owner_group: row.owner_group, instance: row.instance, country: row.country, order_type: row.order_type, active: row.active, paradrop_target: row.paradrop_target
+            path: geometry[row.path_start..row.path_start + row.path_len].to_vec(), target_states: geometry[row.target_start..row.target_start + row.target_len].to_vec()
+        } })
+    }
+}
+pub fn ArmyOrders.missed(mut held: ArmyOrders, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.land.ArmyOrderRow> { held.held.missed(ORDERS, stretch.at(ORDERS, at.hour), at.is_forced, why) }
+pub fn ArmyOrders.forget(mut held: ArmyOrders) { held.held.forget() }

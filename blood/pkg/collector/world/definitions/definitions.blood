@@ -7,15 +7,76 @@
 /// The game makes the list when it starts, and mods can make it grow later. It is read when the recording wants everything read, and when the head of the list isn't what it was.
 namespace collector.world.definitions
 
+priv const TABLE: record.tables.Table = .ModifierDefinitions
+/// The head of a list that nobody has looked at yet, and of one that can't be read. Neither is a list of the game.
+priv const NEVER: engine.memory.List = engine.memory.List { data: 0xffff_ffff_ffff_ffff, count: 0xffff_ffff }
+priv const LOST: engine.memory.List = engine.memory.List { data: 0, count: 0xffff_ffff }
+
 pub struct Definitions {
     /// The table, if this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
+    /// The head of the list when it was last looked at.
+    priv head: engine.memory.List
+    priv rows: Vec<engine.world.ModifierDefinitionRow>
+    priv text: Vec<u8>
+    /// How the last read went, `.None` when the list was the same.
+    priv outcome: Option<engine.memory.Outcome>
 }
-pub fn Definitions.new() -> Definitions { sys.missing() }
+pub fn Definitions.new() -> Definitions { Definitions { withheld: collector.memory.Withheld.nothing(), head: NEVER, rows: [], text: [], outcome: .None } }
+
 /// Behind the closed gate. In an ordinary hour it costs one read of 16 bytes. Otherwise the whole list, and three texts for each modifier in it.
-pub fn Definitions.read(mut definitions: Definitions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+///
+/// A list that couldn't be read is not tried again until its head changes, as in Rust.
+pub fn Definitions.read(mut definitions: Definitions, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    definitions.outcome = .None
+    let head = definitions.withheld.reading(TABLE, { => (try engine.world.ModifierDefinition.table()).ok() ?? LOST })
+    let has_moved = head != definitions.head
+    definitions.head = head
+    if !TABLE.should_walk(at.hour, at.is_forced || has_moved) { return }
+    times.timed(TABLE) { mut _inner =>
+        let rows: Vec<engine.world.ModifierDefinitionRow> = []
+        let text: Vec<u8> = []
+        let walk = definitions.withheld.reading(TABLE, { => engine.world.ModifierDefinition.walk(mut rows, mut text) })
+        definitions.outcome = .Some(walk.outcome.clone())
+        definitions.rows = move rows
+        definitions.text = move text
+    }
+}
 /// `.NotRead` in an hour in which the list was the same.
-pub fn Definitions.tell(mut definitions: Definitions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Definitions.missed(mut definitions: Definitions, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> { sys.missing() }
+pub fn Definitions.tell(mut definitions: Definitions, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let _ = stretch
+    // The room is given back: years may go by until the next time.
+    let rows = std.mem.take(mut definitions.rows)
+    let text = std.mem.take(mut definitions.text)
+    let .Some(outcome) = std.mem.replace(mut definitions.outcome, .None) else { return .NotRead }
+    times.timed(TABLE) { mut _inner => collector.projection.whole(outcome, [row_of(row, text) for row in rows]) }
+}
+priv fn row_of(row: engine.world.ModifierDefinitionRow, text: [u8]) -> record.tables.domains.politics.ModifierDefinitionRow {
+    record.tables.domains.politics.ModifierDefinitionRow {
+        index: row.index
+        token: row.token
+        name_key: bytes_of(text, row.name_key)
+        postfix_key: bytes_of(text, row.postfix_key)
+        argument: bytes_of(text, row.argument)
+        flags: row.flags
+        category_mask: row.category_mask
+        feature_selector: row.feature_selector
+        precision: row.precision
+        eligibility: row.eligibility
+    }
+}
+priv fn bytes_of(text: [u8], span: engine.world.ModifierDefinitionSpan) -> Vec<u8> { text[span.start..span.start + span.len].to_vec() }
+
+/// Whether the head has changed can't be told without a look at it, so a capture that couldn't begin misses the table only when it was to read everything.
+pub fn Definitions.missed(mut definitions: Definitions, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> collector.projection.Told<record.tables.domains.politics.ModifierDefinitionRow> {
+    let _ = stretch
+    definitions.outcome = .None
+    collector.projection.whole_missed(TABLE, at.hour, at.is_forced, why)
+}
 /// Another world, or a lost frame: the list is read again.
-pub fn Definitions.forget(mut definitions: Definitions) { sys.missing() }
+pub fn Definitions.forget(mut definitions: Definitions) {
+    definitions.head = NEVER
+    definitions.rows = []
+    definitions.text = []
+    definitions.outcome = .None
+}

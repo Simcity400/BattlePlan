@@ -7,21 +7,120 @@
 /// Nobody vouches for them. Names, countries and regions are the record of a row's note, so one that is as it was costs a comparison.
 namespace collector.world.theatres
 
+priv const THEATRES: record.tables.Table = .FactionTheatres
+priv const ADVISERS: record.tables.Table = .FactionAdvisors
+
 pub struct Tables {
     pub theatres: collector.projection.Told<record.tables.domains.land.FactionTheatreRow>
     /// Their names alone. Their modifiers are `FactionAdvisorModifiers` (K9).
     pub advisers: collector.projection.Told<record.tables.domains.intelligence.FactionAdvisorRow>
 }
 
+/// What the row of a theatre is made from besides its texts and lists.
+@derive(Copy, Eq)
+priv struct Note { owner: u32, commander: u64, country_count: u32 }
+
 pub struct Theatres {
     /// The tables that this build of the game withholds something from.
     pub withheld: collector.memory.Withheld
+    priv hour: i32
+    priv drawn: engine.world.FactionTheaterManagerStorage
+    priv drawn_went: engine.memory.Outcome
+    priv hired: Vec<engine.country.AdvisorRow>
+    priv tokens: Vec<u8>
+    priv hired_went: engine.memory.Outcome
+    priv theatres: collector.projection.Held<Note>
+    /// An adviser is his token and nothing else.
+    priv advisers: collector.projection.Held<u64>
 }
-pub fn Theatres.new() -> Theatres { sys.missing() }
+priv const NOT_READ: str = "faction theatres were not read"
+pub fn Theatres.new() -> Theatres {
+    Theatres {
+        withheld: collector.memory.Withheld.nothing(), hour: 0
+        drawn: engine.world.FactionTheaterManagerStorage.new(), drawn_went: .Unavailable(NOT_READ), hired: [], tokens: [], hired_went: .Unavailable(NOT_READ)
+        theatres: collector.projection.Held.new(), advisers: collector.projection.Held.new()
+    }
+}
+
 /// Behind the closed gate. It costs two lists for each faction, and for each theatre its plain fields, two texts and three lists.
-pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    theatres.hour = at.hour
+    times.timed(THEATRES) { mut _inner =>
+        let drawn = std.mem.replace(mut theatres.drawn, engine.world.FactionTheaterManagerStorage.new())
+        let walked = theatres.withheld.reading(THEATRES, { => try engine.world.FactionTheaterManager.walk(at.game, mut drawn) })
+        theatres.drawn_went = engine.memory.Outcome.of(walked, mut drawn.rows, 0)
+        theatres.drawn = move drawn
+    }
+    times.timed(ADVISERS) { mut _inner =>
+        let hired = std.mem.take(mut theatres.hired)
+        let tokens = std.mem.take(mut theatres.tokens)
+        hired.clear()
+        tokens.clear()
+        let walk = theatres.withheld.reading(ADVISERS, { => engine.country.Faction.walk_advisors(at.game, mut hired, mut tokens) })
+        theatres.hired_went = walk.outcome.clone()
+        theatres.hired = move hired
+        theatres.tokens = move tokens
+    }
+}
+
 /// The tables of the hour that was read last. Once for each `read`.
-pub fn Theatres.tell(mut theatres: Theatres, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } { sys.missing() }
-pub fn Theatres.missed(mut theatres: Theatres, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables { sys.missing() }
+pub fn Theatres.tell(mut theatres: Theatres, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> Tables needs { exe.sites.Sites, engine.memory.Known, std.sys.Clock } {
+    let hour = theatres.hour
+    let drawn = std.mem.replace(mut theatres.drawn, engine.world.FactionTheaterManagerStorage.new())
+    let told = times.timed(THEATRES) { mut _inner =>
+        theatres.theatres.tell_noted(stretch.at(THEATRES, hour), theatres.drawn_went, drawn.rows, { row, mut record => note_of(row, drawn, mut record) }, { row => theatre_of(row, drawn) })
+    }
+    theatres.drawn = move drawn
+    let hired = std.mem.take(mut theatres.hired)
+    let tokens = std.mem.take(mut theatres.tokens)
+    let advisers = times.timed(ADVISERS) { mut _inner =>
+        theatres.advisers.tell_noted(stretch.at(ADVISERS, hour), theatres.hired_went, hired, { row, mut record =>
+            record.text(token_of(row, tokens))
+            (key_of(row.faction, row.ordinal), .Some(0u64))
+        }, { row => record.tables.domains.intelligence.FactionAdvisorRow { faction: row.faction, ordinal: row.ordinal, token: token_of(row, tokens).to_vec() } })
+    }
+    theatres.hired = move hired
+    theatres.tokens = move tokens
+    Tables { theatres: told, advisers }
+}
+priv fn key_of(faction: u64, ordinal: u32) -> uint.U128 { uint.U128.from_halves(faction >> 32, faction << 32 | ordinal.to_u64()) }
+priv fn token_of(row: engine.country.AdvisorRow, tokens: [u8]) -> [u8] from { tokens } { tokens[row.token_start..row.token_start + row.token_len] }
+priv fn note_of(row: engine.world.FactionTheaterManagerRow, drawn: engine.world.FactionTheaterManagerStorage, mut record: collector.projection.Record) -> (uint.U128, Option<Note>) {
+    record.text(drawn.icons[row.icon_start..row.icon_start + row.icon_len])
+    record.text(drawn.names[row.name_start..row.name_start + row.name_len])
+    record.ids(drawn.countries[row.countries_start..row.countries_start + row.countries_len])
+    record.ids(drawn.regions[row.regions_start..row.regions_start + row.regions_len])
+    record.ids(drawn.hidden[row.hidden_start..row.hidden_start + row.hidden_len])
+    (key_of(row.faction, row.ordinal), .Some(Note { owner: row.owner, commander: row.commander, country_count: row.country_count }))
+}
+priv fn theatre_of(row: engine.world.FactionTheaterManagerRow, drawn: engine.world.FactionTheaterManagerStorage) -> record.tables.domains.land.FactionTheatreRow {
+    record.tables.domains.land.FactionTheatreRow {
+        faction: row.faction
+        ordinal: row.ordinal
+        icon: drawn.icons[row.icon_start..row.icon_start + row.icon_len].to_vec()
+        regions: drawn.regions[row.regions_start..row.regions_start + row.regions_len].to_vec()
+        country_count: row.country_count
+        hidden_for: drawn.hidden[row.hidden_start..row.hidden_start + row.hidden_len].to_vec()
+        name: .Value(drawn.names[row.name_start..row.name_start + row.name_len].to_vec())
+        owner: .Value(row.owner)
+        commander: .Value(if row.commander != 0 { .Some(row.commander) } else { .None })
+        countries: .Value(drawn.countries[row.countries_start..row.countries_start + row.countries_len].to_vec())
+    }
+}
+
+pub fn Theatres.missed(mut theatres: Theatres, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> Tables {
+    Tables {
+        theatres: theatres.theatres.missed(THEATRES, stretch.at(THEATRES, at.hour), at.is_forced, why)
+        advisers: theatres.advisers.missed(ADVISERS, stretch.at(ADVISERS, at.hour), at.is_forced, why)
+    }
+}
 /// Another world, or a lost frame.
-pub fn Theatres.forget(mut theatres: Theatres) { sys.missing() }
+pub fn Theatres.forget(mut theatres: Theatres) {
+    theatres.drawn.clear()
+    theatres.drawn_went = .Unavailable(NOT_READ)
+    theatres.hired.clear()
+    theatres.tokens.clear()
+    theatres.hired_went = .Unavailable(NOT_READ)
+    theatres.theatres.forget()
+    theatres.advisers.forget()
+}
