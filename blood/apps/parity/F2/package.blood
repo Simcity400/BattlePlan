@@ -8,5 +8,6 @@ Package {
         Dep { name: "game" }, Dep { name: "value" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
         Dep { name: "campaign", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "parity_z10", caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler], allow_ffi: true }
     ]
 }

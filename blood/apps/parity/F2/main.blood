@@ -6,6 +6,7 @@ const USAGE: str = "counts RECORDING TABLE ..\n    the rows, blocks and later ch
 findings RECORDING\n    every finding of every run as a sweep makes it: its bytes and their SHA-256
 store RECORDING COPY\n    the same recording with all findings in it, written behind the old bytes
 same RECORDING COPY\n    whether the findings that lie in the copy are those that a sweep makes of the recording, and are used
+rows RECORDING HOURS IMAGE\n    what was spent, row by row and without names, at hours of runs, for parity/F2.py
 cost RECORDING ROUNDS\n    the processor time of making all findings, and what it reads"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -19,6 +20,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
                 "findings" => list_findings(args[1])?
                 "store" => store(args[1], args[2])?
                 "same" => check_same(args[1], args[2])?
+                "rows" => list_rows(args[1], args[2], args[3])?
                 "cost" => cost(args[1], std.num.parse_u32(args[2]) catch { _ => fail Failed { message: USAGE } })?
                 _ => fail Failed { message: USAGE }
             }
