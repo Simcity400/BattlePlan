@@ -127,7 +127,7 @@ priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u
         reel.frame_bytes = (reel.right.len() * 3 / 5 / count).to_u32()
         reel.right = whole_film(reel, library, 0, mut room)?
     }
-    say("film\t$name\t$setting\t$count\t${reel.frame_bytes}\t${reel.right.len()}")?
+    say("film\t$name\t$setting\t$count\t${reel.frame_bytes}\t${reel.right.len()}\t${drawn.width}x${drawn.height}")?
     reel
 }
 
@@ -193,14 +193,17 @@ priv fn in_turn(turn: u64, place: u64, count: u64) -> u64 {
     (turn + if forwards { place } else { count - place }) % count
 }
 
-/// The library once, then for each number of threads this encoder beside the rival and, for the control, the rival beside itself; every
-/// second round from the last to the first.
+/// The library once, then for each number of threads the rival, for the control the rival again, and this encoder; every second round from
+/// the last to the first. Who comes first or stands beside whom matters for small films, so the two rivals change places as well, and in
+/// four rounds each has stood in every place that the other had.
 priv fn one_after_another(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let sides: Vec<Side> = [Side { who: .Library, threads: 0 }]
+    let again_first = (round + 1) / 2 % 2 == 0
     for threads in plan.threads {
         if threads == 1 { continue }
-        if reel.setting == plan.control { sides.push(Side { who: .RivalAgain, threads }) }
+        if reel.setting == plan.control && again_first { sides.push(Side { who: .RivalAgain, threads }) }
         sides.push(Side { who: .Rival, threads })
+        if reel.setting == plan.control && !again_first { sides.push(Side { who: .RivalAgain, threads }) }
         sides.push(Side { who: if plan.slowed == 0 { .Ours } else { .SlowRival }, threads })
     }
     if sides.len() == 1 { return }
