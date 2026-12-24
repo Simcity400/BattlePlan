@@ -1,16 +1,26 @@
 /// `production.produced-models`: what every country has produced of each design, in units and in IC, new, converted and refitted, since the
 /// first hour that was recorded. The views of what was produced are all made from it.
 ///
-/// The counts stand in the row's ids, and views take them from there (`model_counts`). The packed text that agents are given is made from
-/// the same ids when somebody asks for the names.
+/// The counts stand in columns of figures behind the two that agents are given, and views take them from there (`model_counts`). The packed
+/// text of the Rust app (`model_payload`) is made from the same columns when somebody asks for it.
 namespace facts.production
 
-const MODEL_READS: [facts.kit.Field; 14] = [
-    facts.kit.PRODUCTION_TOTALS.field("units"), facts.kit.PRODUCTION_TOTALS.field("inexact_rows"), facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_TOTALS.field("archetype")
-    facts.kit.PRODUCTION_COUNTRY_TOTALS.field("units"), facts.kit.PRODUCTION_COVERAGE.field("observation_since"), facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
-    facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units_exact"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("spent_raw"), ARCHETYPE
+const MODEL_UNITS: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("units")
+const MODEL_INEXACT: facts.kit.Field = facts.kit.PRODUCTION_TOTALS.field("inexact_rows")
+const OBSERVED_SINCE: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("observation_since")
+const UNITS_UNKNOWN_FROM: facts.kit.Field = facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from")
+const ROCKET_UNITS: facts.kit.Field = facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units")
+const ROCKET_EXACT: facts.kit.Field = facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units_exact")
+const ROCKET_SPENT: facts.kit.Field = facts.kit.ROCKET_PRODUCTION_OUTPUT.field("spent_raw")
+const MODEL_READS: [facts.kit.Field; 13] = [
+    MODEL_UNITS, MODEL_INEXACT, TOTAL_SPENT, TOTAL_REASON, TOTAL_ARCHETYPE, facts.kit.PRODUCTION_COUNTRY_TOTALS.rows()
+    OBSERVED_SINCE, UNITS_UNKNOWN_FROM, SPENDING_UNKNOWN_FROM, SPENDING_REASON, ROCKET_UNITS, ROCKET_EXACT, ROCKET_SPENT
 ]
-pub fn produced_models_reads() -> Vec<facts.kit.Field> { with_holders(MODEL_READS) }
+pub fn produced_models_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(MODEL_READS)
+    for field in REWORK_READS { fields.push(field) }
+    fields
+}
 pub fn produced_models_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
 
 /// The places of the figures: whether the design's type can be converted or refitted, and the marks below.
@@ -24,6 +34,12 @@ pub const HAS_ROCKETS: i64 = 2
 pub const MISSED_A_LOAD: i64 = 4
 pub const KNOWN_TYPE: i64 = 1
 pub const IS_ROCKET: i64 = 2
+/// Behind them, twelve columns that no descriptor names. A design's row: for each purpose, by its number, the units, how many of its counts
+/// were not exact, and the IC; a purpose without a row says nothing in the first. An IC that is not known says nothing and has the number
+/// of the reason for units. A rocket site's row: units, whether they are exact, and IC. A country's row: of all lines, of its own rocket
+/// sites and of all rocket sites, since when they were observed, from when on units and IC are not known, and the reason.
+priv const COUNTS_FROM: u64 = 2
+priv const COUNT_COLUMNS: u64 = 12
 /// The places of its texts and pictures.
 pub const MODEL_NAME: u64 = 0
 pub const MODEL_TYPE: u64 = 1
@@ -34,38 +50,360 @@ pub const MODEL_TYPE_KEY: u64 = 5
 pub const MODEL_PAYLOAD: u64 = 6
 pub const MODEL_CATEGORY_ART: u64 = 0
 pub const MODEL_ART: u64 = 1
+/// The ids of a row: the slot; 0 for a country, 1 for a design of its lines, 2 for one of a rocket site; the design; and the word of its type
+/// as the recording spells it, or nothing for one without a type, or why it is not known.
+priv const MODEL_IDS: u64 = 4
+priv const MODELS_UNPLACED: str = "Some produced models could not be placed on a country because no tag holds their country at this hour"
+priv const NO_MODEL_TYPE: str = "Equipment type was not recorded for this design"
 
-/// What the runs before had counted: by country, design and purpose, by country and design of a rocket site, and what of a country's
-/// production was not known at the end of a run.
+/// What the runs before had counted: by country, design and purpose, units, inexact counts, IC and in how many runs it was not known; by
+/// country and design of a rocket site, units, in how many runs they were not exact, and IC.
 pub struct ModelTotals {
     designs: facts.kit.Banked<(u32, u64, u8)>
     rockets: facts.kit.Banked<(u32, u64)>
-    unknown: Vec<(u32, game.model.production_detail.ProductionCoverage)>
+    /// Why the IC of a design was not known, by the keys of `designs`, in their order.
+    reasons: Vec<((u32, u64, u8), u8)>
 }
-pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), unknown: [] } }
-pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ModelTotals { sys.missing() }
+pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), reasons: [] } }
+pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ModelTotals {
+    let coverage = MadeCoverage.at(tables)
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let (keys, counts): (Vec<(u32, u64, u8)>, Vec<i64>) = ([], [])
+    let reasons: std.BTreeMap<(u32, u64, u8), u8> = std.BTreeMap.new()
+    for one in before.reasons { reasons.insert(one.0, one.1) }
+    if totals.complete() {
+        for row in totals.rows() {
+            let made = made_of(totals, row)
+            let is_unknown = made.now.spent is .None || coverage.lines_spending
+            keys.push(made.key)
+            for count in [made.now.units, made.now.inexact_rows + (if coverage.lines_units { 1i64 } else { 0 }), made.now.spent ?? 0, if is_unknown { 1i64 } else { 0 }] { counts.push(count) }
+            if is_unknown { let _ = reasons.insert(made.key, if made.now.spent is .None { made.now.spent_reason } else { coverage.lines_reason }) }
+        }
+    }
+    let rockets: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    let (rocket_keys, rocket_counts): (Vec<(u32, u64)>, Vec<i64>) = ([], [])
+    if coverage.has_rockets {
+        for row in rockets.rows() {
+            let key = rockets.key(row)
+            if key.high == 0 && key.low == 0 { continue }
+            let made = rocket_at(rockets, row)
+            let is_inexact = !made.units_exact || coverage.are_rockets_unknown(tables, key.high.to_u32())
+            rocket_keys.push((key.high.to_u32(), key.low))
+            for count in [made.units, if is_inexact { 1i64 } else { 0 }, made.spent] { rocket_counts.push(count) }
+        }
+    }
+    let all: Vec<((u32, u64, u8), u8)> = []
+    reasons.for_each { key, reason => all.push((key, reason)) }
+    ModelTotals { designs: before.designs.handed_on(keys, counts, over, !totals.complete()), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, !coverage.has_rockets), reasons: all }
+}
+priv fn ModelTotals.reason_of(before: ModelTotals, key: (u32, u64, u8)) -> u8 {
+    let at = before.reasons.view_of().partition_point({ one => one.0 < key })
+    if at < before.reasons.len() && before.reasons[at].0 == key { before.reasons[at].1 } else { 0 }
+}
 
-pub fn produced_models_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// Each country's own row, then its designs, by country and design.
+/// What is not known of the whole run's production at the hour.
+priv struct MadeCoverage { lines: Option<game.model.production_detail.ProductionCoverage>, rockets: Option<game.model.production_detail.ProductionCoverage>, lines_units: bool, lines_spending: bool, lines_reason: u8, has_rockets: bool, hour: i32 }
+priv fn MadeCoverage.at(tables: facts.kit.Tables) -> MadeCoverage {
+    let run = record.tables.derived.ProductionCoverageRow.RUN
+    let lines = coverage_of(tables, run, record.tables.derived.ProductionCoverageRow.LINES)
+    let sites: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    MadeCoverage {
+        lines, rockets: coverage_of(tables, run, record.tables.derived.ProductionCoverageRow.ROCKET), lines_units: is_past(if lines is .Some(own) { own.units_unknown_from } else { .None }, tables.hour)
+        lines_spending: is_past(if lines is .Some(own) { own.spending_unknown_from } else { .None }, tables.hour), lines_reason: if lines is .Some(own) { own.reason } else { 0 }
+        has_rockets: sites.complete() && sites.find(0, 0) is .Some(_), hour: tables.hour
+    }
+}
+priv fn is_past(from: Option<i32>, hour: i32) -> bool { if from is .Some(own) { own <= hour } else { false } }
+/// Whether anything of a country's rocket sites is not known, by the whole run or by its own row.
+priv fn MadeCoverage.are_rockets_unknown(coverage: MadeCoverage, tables: facts.kit.Tables, country: u32) -> bool {
+    let own = coverage_of(tables, country, record.tables.derived.ProductionCoverageRow.ROCKET)
+    for told in [coverage.rockets, own] { if told is .Some(held) { if is_past(held.units_unknown_from, coverage.hour) || is_past(held.spending_unknown_from, coverage.hour) { return true } } }
+    false
+}
+fn coverage_of(tables: facts.kit.Tables, country: u32, source: u8) -> Option<game.model.production_detail.ProductionCoverage> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COVERAGE)
+    if !table.complete() { return .None }
+    let row = table.find(0, (country.to_u64() << 8) | source.to_u64())?
+    .Some(game.model.production_detail.ProductionCoverage {
+        observation: table.small_number(OBSERVED_SINCE, row), units_unknown_from: table.small_number(UNITS_UNKNOWN_FROM, row)
+        spending_unknown_from: table.small_number(SPENDING_UNKNOWN_FROM, row), reason: small_code(table.number(SPENDING_REASON, row))
+    })
+}
+
+/// A row of the recorder's totals. A count that was not recorded is one that is not exact.
+@derive(Copy)
+priv struct MadeRow { key: (u32, u64, u8), now: game.model.production_detail.DesignRow, archetype: u32 }
+priv fn made_of(totals: facts.kit.TableAt, row: u32) -> MadeRow {
+    let key = totals.key(row)
+    let units = totals.number(MODEL_UNITS, row)
+    let purpose = key.low.to_u8()
+    MadeRow {
+        key: ((key.high >> 8).to_u32(), (key.high << 56) | (key.low >> 8), purpose), archetype: small_token(totals.number(TOTAL_ARCHETYPE, row))
+        now: game.model.production_detail.DesignRow {
+            purpose, units: units ?? 0, inexact_rows: (totals.number(MODEL_INEXACT, row) ?? 1) + (if units is .None { 1i64 } else { 0 })
+            spent: totals.number(TOTAL_SPENT, row), spent_reason: small_code(totals.number(TOTAL_REASON, row))
+        }
+    }
+}
+priv fn rocket_at(rockets: facts.kit.TableAt, row: u32) -> game.model.production_detail.RocketRow {
+    let units = rockets.number(ROCKET_UNITS, row)
+    game.model.production_detail.RocketRow { units: units ?? 0, units_exact: units is .Some(_) && rockets.number(ROCKET_EXACT, row) == .Some(1), spent: rockets.number(ROCKET_SPENT, row) ?? 0 }
+}
+
+pub fn produced_models_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    if refused_without(tables, [facts.kit.COUNTRY_LINKS]) is .Some(why) { return .Some(why) }
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    if totals.complete() || tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS).complete() { .None } else { .Some(totals.refusal()) }
+}
+
+/// A design that a country made, all purposes together. `archetype`: that of this run, or nothing when only earlier runs made it.
+priv struct ModelMade { variant: u64, rows: [Option<game.model.production_detail.DesignRow>; 4], archetype: Option<u32> }
+priv struct RocketMade { variant: u64, made: game.model.production_detail.RocketRow, is_now: bool }
+
+/// Each country's own row, then the designs of all, by country and design.
 ///
-/// Some 4,000 rows. May cost 120 us in a frame for all, which a race of countries asks, and 5 us for one country. The Rust app keeps the
-/// decoded rows of two hours (`Produced::read_cached`) because it packs them into texts and reads them back; nothing is packed here.
-pub fn produced_models(tables: facts.kit.Tables, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Some 4,000 rows: fourteen columns of them come to some 200 us in a frame for all, which a race of countries asks, and 5 us for one
+/// country. The Rust app keeps the decoded rows of two hours (`Produced::read_cached`) because it packs them into texts and reads them
+/// back; nothing is packed here.
+pub fn produced_models(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
+    if produced_models_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, MODEL_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+    let coverage = MadeCoverage.at(tables)
+    let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    let makers = before.makers(tables, coverage)
+    for maker in makers { if place_of_country(tables, desk, maker) != .Stands { answer.population.unplaced += 1 } }
+    say_unplaced(desk, MODELS_UNPLACED, mut answer)
+    let missed = before.designs.missed || before.rockets.missed
+    let why_missed: u16 = if missed { answer.say(.AtLeast, value.Reason.of((if before.designs.missed { before.designs.uncounted.reason() } else { before.rockets.uncounted.reason() }) ?? PRODUCTION_MISSED)) } else { 0 }
+    let shown: Vec<(u32, Vec<u32>)> = []
+    for slot in asked_slots(desk, which) {
+        let own: Vec<u32> = [id for id in desk.ids_of(tables, slot) if makers.contains(id)]
+        if own.is_empty() { continue }
+        let recorded = wholes.complete() && own.any({ id => wholes.find(0, id.to_u64()) is .Some(_) })
+        push_country_row(mut answer, tables, coverage, slot, own, (if recorded { WAS_RECORDED } else { 0 }) | (if coverage.has_rockets { HAS_ROCKETS } else { 0 }) | (if missed { MISSED_A_LOAD } else { 0 }), why_missed)
+        shown.push((slot, own))
+    }
+    let reworks: Map<u32, (i64, u16)> = Map.new()
+    let targets: Vec<ReworkTargets> = []
+    let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
+    for one in shown {
+        for made in before.designs_of(tables, one.1) {
+            let token = archetype_of(definitions, made.archetype ?? 0, made.variant)
+            push_model_row(mut answer, tables, one.0, .Design(made.variant), token, mut reworks, mut targets)
+            for purpose in 0..4u64 {
+                let column = COUNTS_FROM + purpose * 3
+                let .Some(row) = made.rows[purpose] else { for next in 0..3u64 { answer.push_said(column + next, 0, facts.kit.NOTHING) }; continue }
+                answer.push_said(column, row.units, 0)
+                answer.push_said(column + 1, row.inexact_rows, 0)
+                if row.spent is .Some(spent) { answer.push_said(column + 2, spent, 0) } else { answer.push_said(column + 2, row.spent_reason.to_i64(), facts.kit.NOTHING) }
+            }
+        }
+        for made in before.rockets_of(tables, coverage, one.1) {
+            push_model_row(mut answer, tables, one.0, .Rocket(made.variant), archetype_of(definitions, 0, made.variant), mut reworks, mut targets)
+            answer.push_said(COUNTS_FROM, made.made.units, 0)
+            answer.push_said(COUNTS_FROM + 1, if made.made.units_exact { 1 } else { 0 }, 0)
+            answer.push_said(COUNTS_FROM + 2, made.made.spent, 0)
+            for column in COUNTS_FROM + 3..COUNTS_FROM + COUNT_COLUMNS { answer.push_said(column, 0, facts.kit.NOTHING) }
+        }
+    }
+    answer
+}
+/// Every country that made anything in this run or in one before it, by number.
+priv fn ModelTotals.makers(before: ModelTotals, tables: facts.kit.Tables, coverage: MadeCoverage) -> Vec<u32> {
+    let makers: Vec<u32> = if tables.at(facts.kit.PRODUCTION_TOTALS).complete() { countries_in(tables.at(facts.kit.PRODUCTION_TOTALS), 8) } else { [] }
+    let wholes: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
+    if wholes.complete() { for row in wholes.rows() { makers.push(wholes.key(row).low.to_u32()) } }
+    if coverage.has_rockets { for country in countries_in(tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT), 0) { if country != 0 { makers.push(country) } } }
+    for key in before.designs.keys() { if makers.is_empty() || makers[makers.len() - 1] != key.0 { makers.push(key.0) } }
+    for key in before.rockets.keys() { if makers.is_empty() || makers[makers.len() - 1] != key.0 { makers.push(key.0) } }
+    makers.sort()
+    makers.dedup()
+    makers
+}
+/// The designs that some countries made, by number, with what the runs before had counted of them.
+priv fn ModelTotals.designs_of(before: ModelTotals, tables: facts.kit.Tables, countries: [u32]) -> Vec<ModelMade> {
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_TOTALS)
+    let found: Vec<MadeRow> = []
+    for country in countries {
+        let high = country.to_u64() << 8
+        let keys = before.designs.keys()
+        let next = keys.partition_point({ key => key.0 < country })
+        let last = keys.partition_point({ key => key.0 <= country })
+        if totals.complete() {
+            for row in totals.between(record.file.Key { high, low: 0 }, record.file.Key { high: high | 255, low: std.u64.MAX }) {
+                if !totals.holds(row) { continue }
+                let made = made_of(totals, row)
+                while next < last && keys[next] < made.key { found.push(before.earlier(keys[next])); next += 1 }
+                if next < last && keys[next] == made.key { next += 1 }
+                // One without a type is known to have none, which differs from one that only earlier runs made.
+                found.push(MadeRow { now: before.then(made.key, made.now), archetype: made.archetype.saturating_add(1), key: made.key })
+            }
+        }
+        while next < last { found.push(before.earlier(keys[next])); next += 1 }
+    }
+    found.sort_by_key { made => made.key.1 }
+    let designs: Vec<ModelMade> = []
+    for made in found {
+        let last = designs.len()
+        if last == 0 || designs[last - 1].variant != made.key.1 { designs.push(ModelMade { variant: made.key.1, rows: [Option.None; 4], archetype: .None }) }
+        let at = designs.len() - 1
+        let purpose = std.num.min(made.key.2.to_u64(), 3)
+        designs[at].rows[purpose] = .Some(if designs[at].rows[purpose] is .Some(other) { added(other, made.now) } else { made.now })
+        if made.archetype > 0 { designs[at].archetype = .Some(std.num.max(designs[at].archetype ?? 0, made.archetype - 1)) }
+    }
+    designs
+}
+priv fn ModelTotals.earlier(before: ModelTotals, key: (u32, u64, u8)) -> MadeRow {
+    let is_known = before.designs.before(key, 3) == 0
+    MadeRow { key, archetype: 0, now: game.model.production_detail.DesignRow { purpose: key.2, units: before.designs.before(key, 0), inexact_rows: before.designs.before(key, 1), spent: if is_known { .Some(before.designs.before(key, 2)) } else { .None }, spent_reason: before.reason_of(key) } }
+}
+priv fn ModelTotals.then(before: ModelTotals, key: (u32, u64, u8), now: game.model.production_detail.DesignRow) -> game.model.production_detail.DesignRow {
+    let keys = before.designs.keys()
+    let at = keys.partition_point({ held => held < key })
+    if at == keys.len() || keys[at] != key { return now }
+    added(before.earlier(key).now, now)
+}
+priv fn added(before: game.model.production_detail.DesignRow, now: game.model.production_detail.DesignRow) -> game.model.production_detail.DesignRow {
+    let spent: Option<i64> = if before.spent is .Some(first) && now.spent is .Some(second) { .Some(first.saturating_add(second)) } else { .None }
+    game.model.production_detail.DesignRow { purpose: now.purpose, units: before.units.saturating_add(now.units), inexact_rows: before.inexact_rows.saturating_add(now.inexact_rows), spent, spent_reason: if now.spent is .None { now.spent_reason } else { before.spent_reason } }
+}
+priv fn ModelTotals.rockets_of(before: ModelTotals, tables: facts.kit.Tables, coverage: MadeCoverage, countries: [u32]) -> Vec<RocketMade> {
+    let made: std.BTreeMap<u64, u32> = std.BTreeMap.new()
+    let all: Vec<RocketMade> = []
+    let table: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
+    for country in countries {
+        for key in before.rockets.keys() {
+            if key.0 != country { continue }
+            put_rocket(mut made, mut all, key.1, game.model.production_detail.RocketRow { units: before.rockets.before(key, 0), units_exact: before.rockets.before(key, 1) == 0, spent: before.rockets.before(key, 2) }, false)
+        }
+        if !coverage.has_rockets || country == 0 { continue }
+        for row in table.between(record.file.Key { high: country.to_u64(), low: 0 }, record.file.Key { high: country.to_u64(), low: std.u64.MAX }) { if table.holds(row) { put_rocket(mut made, mut all, table.key(row).low, rocket_at(table, row), true) } }
+    }
+    all.sort_by_key { one => one.variant }
+    all
+}
+priv fn put_rocket(mut places: std.BTreeMap<u64, u32>, mut all: Vec<RocketMade>, variant: u64, more: game.model.production_detail.RocketRow, is_now: bool) {
+    let known = places.get_cloned(variant)
+    let .Some(place) = known else { places.insert(variant, all.len().to_u32()); all.push(RocketMade { variant, made: more, is_now }); return }
+    let at = place.to_u64()
+    all[at].made = game.model.production_detail.RocketRow { units: all[at].made.units.saturating_add(more.units), units_exact: all[at].made.units_exact && more.units_exact, spent: all[at].made.spent.saturating_add(more.spent) }
+    if is_now { all[at].is_now = true }
+}
+
+priv fn push_country_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, coverage: MadeCoverage, slot: u32, countries: [u32], flags: i64, missed: u16) {
+    answer.keys.push(facts.kit.RowKey { high: slot.to_u64() << 32, low: 0 })
+    answer.push_said(MODEL_REWORKS, 0, facts.kit.NOTHING)
+    answer.push_said(MODEL_FLAGS, flags, missed)
+    let own: Option<game.model.production_detail.ProductionCoverage> = .None
+    for country in countries { if own is .None { own = coverage_of(tables, country, record.tables.derived.ProductionCoverageRow.ROCKET) } }
+    let column = COUNTS_FROM
+    for told in [coverage.lines, own, coverage.rockets] {
+        let held = told ?? game.model.production_detail.ProductionCoverage { observation: .None, units_unknown_from: .None, spending_unknown_from: .None, reason: 0 }
+        for hour in [held.observation, held.units_unknown_from, held.spending_unknown_from] { answer.push_said(column, (hour ?? 0).to_i64(), if hour is .Some(_) { 0 } else { facts.kit.NOTHING }); column += 1 }
+        answer.push_said(column, held.reason.to_i64(), if told is .Some(_) { 0 } else { facts.kit.NOTHING })
+        column += 1
+    }
+    for id in [slot.to_u64(), 0, 0] { answer.ids.push(.Number(id)) }
+    answer.ids.push(.Nothing)
+}
+/// The first two figures, the key and the ids of a design's row.
+priv fn push_model_row(mut answer: facts.kit.Answer, tables: facts.kit.Tables, slot: u32, what: ModelRow, token: u32, mut reworks: Map<u32, (i64, u16)>, mut targets: Vec<ReworkTargets>) needs { facts.kit.Content } {
+    let (kind, variant): (u64, u64) = match what { .Rocket(variant) => (2, variant), .Design(variant) => (1, variant), .Country => (0, 0) }
+    answer.keys.push(facts.kit.RowKey { high: (slot.to_u64() << 32) | kind, low: variant })
+    let spelled: Result<Option<str>, str> = if token == 0 { .Ok(.None) } else { facts.shared.spelling(tables, token) }
+    if reworks.get_cloned(token) is .Some(held) { answer.push_said(MODEL_REWORKS, held.0, held.1) } else {
+        answer.push(MODEL_REWORKS, if spelled is .Ok(.Some(word)) { word_can_be_reworked(tables, archetype_word(word), token, mut targets) } else { facts.kit.Figure.missing(NO_MODEL_TYPE) })
+        let last = answer.figures[MODEL_REWORKS].units.len() - 1
+        reworks.insert(token, (answer.figures[MODEL_REWORKS].units[last], answer.figures[MODEL_REWORKS].said[last]))
+    }
+    answer.push_said(MODEL_FLAGS, (if spelled is .Ok(.Some(_)) { KNOWN_TYPE } else { 0 }) | (if kind == 2 { IS_ROCKET } else { 0 }), 0)
+    for id in [slot.to_u64(), kind, variant, token.to_u64()] { answer.ids.push(.Number(id)) }
+}
+/// The type that a model belongs to, or the word itself where it is a type already.
+priv fn archetype_word(word: str) -> str needs { facts.kit.Content } { if facts.kit.Content.archetype(word) is .Ok(.Some(own)) { own } else { word.clone() } }
+
 /// `C/GER#1` for a country, `M/GER#1/d:77309411334` for a design, `M/GER#1/r:77309411334` for one of a rocket site.
-pub fn produced_models_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
-/// Seven texts and two pictures.
-pub fn produced_models_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn produced_models_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let owner = facts.shared.country_key(holding, slot_in(answer.keys[row]))
+    match model_row(answer, row) { .Country => "C/$owner", .Design(variant) => "M/$owner/d:$variant", .Rocket(variant) => "M/$owner/r:$variant" }
+}
+/// Seven texts and two pictures. The last text, which agents are given, changes with the counts and not with the ids, so it is not among what
+/// is kept: `model_payload` has it.
+pub fn produced_models_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(7, 2)
+    for row in rows {
+        let at = row.to_u64() * MODEL_IDS
+        let (slot, kind, variant, token) = (number_in(answer.ids[at]).to_u32(), number_in(answer.ids[at + 1]), number_in(answer.ids[at + 2]), number_in(answer.ids[at + 3]).to_u32())
+        names.texts[MODEL_PAYLOAD].push(.None)
+        if kind == 0 {
+            facts.shared.name_country(desk, .Some(slot), tables.hour, facts.shared.CountrySpots { name: .Some(MODEL_NAME), tag: .None, paint: .None, art: .Some(MODEL_ART) }, mut names)
+            for place in MODEL_TYPE..=MODEL_TYPE_KEY { names.texts[place].push(.None) }
+            names.arts[MODEL_CATEGORY_ART].push(.None)
+            continue
+        }
+        let design = desk.designs().design(tables, desk.holding(), variant)
+        names.texts[MODEL_NAME].push(.Some(design.name))
+        names.arts[MODEL_ART].push(.Some(design.art))
+        facts.shared.push_category(design.category, MODEL_FACTORY, MODEL_CATEGORY_ART, mut names)
+        let (name, word): (value.Value<value.Text>, value.Value<value.Text>) = if token == 0 { (unrecorded(NO_MODEL_TYPE), unrecorded(NO_MODEL_TYPE)) } else {
+            match facts.shared.spelling(tables, token) {
+                .Ok(.Some(spelled)) => { let own = archetype_word(spelled); (facts.kit.text_of(own), if (try value.Text.of(own)) is .Ok(text) { value.Value.Known(text) } else { unrecorded(NO_MODEL_TYPE) }) }
+                .Ok(.None) => (unrecorded(NO_TYPE_WORD), unrecorded(NO_TYPE_WORD))
+                .Err(why) => (unrecorded(why), unrecorded(why))
+            }
+        }
+        names.texts[MODEL_TYPE].push(.Some(name))
+        names.texts[MODEL_TYPE_KEY].push(.Some(word))
+    }
+    names
+}
 
 /// What a row is about.
 @derive(Copy, Eq)
 pub enum ModelRow { Country, Design(u64), Rocket(u64) }
-pub fn model_row(answer: facts.kit.Answer, row: u64) -> ModelRow { sys.missing() }
+pub fn model_row(answer: facts.kit.Answer, row: u64) -> ModelRow {
+    let key = answer.keys[row]
+    match key.high.to_u32() { 0 => .Country, 1 => .Design(key.low), _ => .Rocket(key.low) }
+}
+/// The number of the word of a design's type, 0 for one that has none, without asking for names. What the type and its category are called
+/// stands in the names (`MODEL_TYPE_KEY`, `MODEL_CATEGORY_KEY`), which are kept from hour to hour.
+pub fn model_type(answer: facts.kit.Answer, row: u64) -> u32 { number_in(answer.ids[row * MODEL_IDS + 3]).to_u32() }
 /// What a country made of a design, one for each purpose in which it made any: up to four, by the number of the purpose. Copies them out of
-/// the ids, some 20 ns; no list is made.
-pub fn model_counts(answer: facts.kit.Answer, row: u64, mut out: [game.model.production_detail.DesignRow; 4]) -> u64 { sys.missing() }
-pub fn rocket_counts(answer: facts.kit.Answer, row: u64) -> game.model.production_detail.RocketRow { sys.missing() }
-/// From which hour on something is missing in what a country made, for a country's row.
-pub fn model_coverage(answer: facts.kit.Answer, row: u64) -> Option<game.model.production_detail.ProductionCoverage> { sys.missing() }
-/// The word of a design's type and its category, without asking for names: what a tree of categories and types is put together from.
-pub fn model_type(answer: facts.kit.Answer, row: u64) -> Option<view str> from { answer } { sys.missing() }
-pub fn model_category(answer: facts.kit.Answer, row: u64) -> Option<facts.shared.Category> { sys.missing() }
+/// the columns, some 20 ns; no list is made.
+pub fn model_counts(answer: facts.kit.Answer, row: u64, mut out: [game.model.production_detail.DesignRow; 4]) -> u64 {
+    let count: u64 = 0
+    for purpose in 0..4u64 {
+        let column = COUNTS_FROM + purpose * 3
+        if answer.is_nothing(column, row) { continue }
+        let spent: Option<i64> = if answer.is_nothing(column + 2, row) { .None } else { .Some(answer.figures[column + 2].units[row]) }
+        out[count] = game.model.production_detail.DesignRow { purpose: purpose.to_u8(), units: answer.figures[column].units[row], inexact_rows: answer.figures[column + 1].units[row], spent, spent_reason: if spent is .None { answer.figures[column + 2].units[row].to_u8() } else { 0 } }
+        count += 1
+    }
+    count
+}
+pub fn rocket_counts(answer: facts.kit.Answer, row: u64) -> game.model.production_detail.RocketRow { game.model.production_detail.RocketRow { units: answer.figures[COUNTS_FROM].units[row], units_exact: answer.figures[COUNTS_FROM + 1].units[row] != 0, spent: answer.figures[COUNTS_FROM + 2].units[row] } }
+/// From which hour on something is missing in what a country made, for a country's row: 0 of all production lines, 1 of its own rocket
+/// sites, 2 of all rocket sites.
+pub fn model_coverage(answer: facts.kit.Answer, row: u64, of: u64) -> Option<game.model.production_detail.ProductionCoverage> {
+    let column = COUNTS_FROM + of * 4
+    if answer.is_nothing(column + 3, row) { return .None }
+    .Some(game.model.production_detail.ProductionCoverage { observation: hour_in(answer, column, row), units_unknown_from: hour_in(answer, column + 1, row), spending_unknown_from: hour_in(answer, column + 2, row), reason: answer.figures[column + 3].units[row].to_u8() })
+}
+priv fn hour_in(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if answer.is_nothing(column, row) { .None } else { .Some(answer.figures[column].units[row].to_i32()) } }
+/// The counts of a row in the packed form that agents are given: `1:120:0:560000000:0` for a design, three coverages for a country.
+pub fn model_payload(answer: facts.kit.Answer, row: u64) -> str {
+    match model_row(answer, row) {
+        .Country => std.text.join([packed_coverage(model_coverage(answer, row, of)) for of in 0..3u64], ";")
+        .Design(_) => {
+            let rows: [game.model.production_detail.DesignRow; 4] = [game.model.production_detail.DesignRow { purpose: 0, units: 0, inexact_rows: 0, spent: .None, spent_reason: 0 }; 4]
+            let count = model_counts(answer, row, mut rows)
+            game.model.production_detail.encode_design_rows([rows[at] for at in 0..count])
+        }
+        .Rocket(_) => game.model.production_detail.encode_rocket_row(rocket_counts(answer, row))
+    }
+}
+priv fn packed_coverage(told: Option<game.model.production_detail.ProductionCoverage>) -> str {
+    let .Some(own) = told else { return "" }
+    "${packed_hour(own.observation)},${packed_hour(own.units_unknown_from)},${packed_hour(own.spending_unknown_from)},${own.reason}"
+}
+priv fn packed_hour(hour: Option<i32>) -> str { if hour is .Some(own) { "$own" } else { "" } }

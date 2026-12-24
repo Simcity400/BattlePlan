@@ -92,20 +92,24 @@ fn say_unplaced(desk: facts.shared.Desk, unplaced: str, mut answer: facts.kit.An
 }
 /// Whether a country's number belongs to one that has a place at the hour, or only to places that are kept free. Otherwise what it spent
 /// belongs to nobody, and is counted as such.
-fn is_placed(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> bool {
+fn is_placed(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> bool { place_of_country(tables, desk, country) != .Nowhere }
+/// Whether a country has a place at the hour, or only ones that are kept free, or none.
+@derive(Copy, Eq)
+enum Placed { Stands, KeptFree, Nowhere }
+fn place_of_country(tables: facts.kit.Tables, desk: facts.shared.Desk, country: u32) -> Placed {
     // Nearly always the links say it.
-    if desk.standing_slot(tables, country) is .Some(_) { return true }
+    if desk.standing_slot(tables, country) is .Some(_) { return .Stands }
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
     let (any, all_kept) = (false, true)
     for row in holders.rows() {
         let key = holders.key(row)
         if key.low.to_u32() != country || (key.high >> 32).to_u32() == std.u32.MAX || (key.low >> 32).to_u32() == std.u32.MAX { continue }
         let slot = (key.low >> 32).to_u32()
-        if stands(desk, slot) { return true }
+        if stands(desk, slot) { return .Stands }
         any = true
         if !desk.holding().held(slot) { all_kept = false }
     }
-    any && all_kept
+    if any && all_kept { .KeptFree } else { .Nowhere }
 }
 /// The rows of a table that belong to each country, for tables whose keys begin with the country's number `shift` bits above the lower half.
 /// Goes from country to country by halving, so 6,000 rows of 130 countries cost some 2,000 looks.
@@ -125,6 +129,7 @@ fn countries_in(table: facts.kit.TableAt, shift: u64) -> Vec<u32> {
 }
 
 fn number_in(id: facts.kit.NameId) -> u64 { if id is .Number(number) { number } else { 0 } }
+fn wide(units: i64) -> game.number.Wide { game.number.Wide.from_i64(units) }
 fn unrecorded(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
 /// A sum of two counts that are only known when both are.
 fn sum_known(first: Option<i64>, second: Option<i64>) -> Option<i64> {

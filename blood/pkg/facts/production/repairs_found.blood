@@ -4,37 +4,191 @@
 /// sums beside the rates an hour is found by halving, and the Rust app's fold through all hours is not needed.
 namespace facts.production
 
+const REPAIR_RATE: facts.kit.Field = facts.kit.DOCKYARD_REPAIR_RATES.field("rate")
+const REPAIR_SPLIT: facts.kit.Field = facts.kit.DOCKYARD_REPAIR_RATES.field("split_known")
+
 /// A rate that stays the same from hour `first` to the next one of the same country and design, or to the end of the run. `before`: the sum
-/// of the hours of the run before `first`, in the same unit: hundred-thousandths of an IC a day, added once an hour.
+/// of the hours of the run before `first`, in the same unit: hundred-thousandths of an IC a day, added once an hour. A design of 0 stands for
+/// repairs that belong to none, or of which nobody knows the designs.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundRepair { pub country: u32, pub design: Option<u64>, pub first: i32, pub rate: i64, pub before: i64 }
-/// From this hour on something is missing in what a country repaired: `split` when only which designs it was is not known.
+pub struct FoundRepair { pub country: u32, pub design: u64, pub first: i32, pub rate: i64, pub before: i64 }
+/// From this hour on something is missing in what a country repaired: `split` when only which designs it was is not known. `why`: a place in
+/// `texts`.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundRepairGap { pub country: u32, pub hour: i32, pub split: bool, pub why: u32 }
+/// The first hour in which a country's whole rate was recorded, or was not though the country has dockyards that repair.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRepairer { pub country: u32, pub hour: i32 }
 
-/// `rates`: by country, design (`None` first: repairs that belong to no design) and hour. `gaps`: by country and hour. `seen`: the first
-/// hour in which a country's whole rate was recorded, by country; before it the country is not listed.
+/// `rates`: by country, design and hour. `gaps`: by country and hour, at most one of each kind for a country. `seen`: by country; before
+/// that hour it is not listed. `dark`: hours in which nobody's repairs could be told; every country that was seen before lacks them.
 @derive(Eq, record.rows.Value)
-pub struct RepairsFound { pub rates: Vec<FoundRepair>, pub gaps: Vec<FoundRepairGap>, pub seen: Vec<FoundRepairGap>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub struct RepairsFound { pub rates: Vec<FoundRepair>, pub gaps: Vec<FoundRepairGap>, pub seen: Vec<FoundRepairer>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
 pub fn RepairsFound.nothing() -> RepairsFound { RepairsFound { rates: [], gaps: [], seen: [], dark: [], texts: [] } }
 
 impl facts.sweep.Lasting for RepairsFound {
     fn name() -> str { "dockyard-repairs" }
     fn version() -> u32 { 1 }
-    fn is_sound(found: RepairsFound, first: i32, through: i32) -> bool { sys.missing() }
+    fn is_sound(found: RepairsFound, first: i32, through: i32) -> bool {
+        for at in 1..std.num.max(found.rates.len(), 1) { let (a, b) = (found.rates[at - 1], found.rates[at]); if (b.country, b.design, b.first) <= (a.country, a.design, a.first) { return false } }
+        for at in 1..std.num.max(found.gaps.len(), 1) { if (found.gaps[at].country, found.gaps[at].hour) < (found.gaps[at - 1].country, found.gaps[at - 1].hour) { return false } }
+        for at in 1..std.num.max(found.seen.len(), 1) { if found.seen[at].country <= found.seen[at - 1].country { return false } }
+        found.rates.all({ one => one.first >= first && one.first <= through }) && found.gaps.all({ one => one.hour >= first && one.hour <= through && one.why.to_u64() < found.texts.len() })
+            && found.seen.all({ one => one.hour >= first && one.hour <= through }) && are_dark_sound(found.dark, found.texts.len(), first, through)
+    }
+}
+/// Whether stretches of dark hours follow each other within a run and give reasons that are there.
+fn are_dark_sound(dark: [facts.kit.DarkHours], reasons: u64, first: i32, through: i32) -> bool {
+    let next = first
+    for hours in dark {
+        if hours.first < next || hours.last < hours.first || hours.last > through || hours.why.to_u64() >= reasons { return false }
+        next = hours.last.saturating_add(1)
+    }
+    true
 }
 
 /// What a country's dockyards had repaired of a design from hour `from` of the run to `hour`, both counted, in 24 times 100,000 parts of
 /// an IC. Two searches by halves.
-fn RepairsFound.between(found: RepairsFound, country: u32, design: Option<u64>, from: i32, hour: i32) -> game.number.Wide { sys.missing() }
+fn RepairsFound.between(found: RepairsFound, country: u32, design: u64, from: i32, hour: i32) -> game.number.Wide { found.through(country, design, hour).wrapping_sub(found.through(country, design, from.saturating_sub(1))) }
+priv fn RepairsFound.through(found: RepairsFound, country: u32, design: u64, hour: i32) -> game.number.Wide {
+    let at = found.rates.view_of().partition_point({ one => (one.country, one.design, one.first) <= (country, design, hour) })
+    if at == 0 { return game.number.Wide.ZERO }
+    let one = found.rates[at - 1]
+    if one.country != country || one.design != design { return game.number.Wide.ZERO }
+    game.number.Wide.from_i64(one.before).wrapping_add(game.number.Wide.from_i64(one.rate).wrapping_mul(game.number.Wide.from_i64(hour.to_i64() - one.first.to_i64() + 1)))
+}
+/// The designs of a country that anything was repaired of in the run, by number.
+fn RepairsFound.designs_of(found: RepairsFound, country: u32) -> Vec<u64> {
+    let designs: Vec<u64> = []
+    let at = found.rates.view_of().partition_point({ one => one.country < country })
+    while at < found.rates.len() && found.rates[at].country == country {
+        if designs.is_empty() || designs[designs.len() - 1] != found.rates[at].design { designs.push(found.rates[at].design) }
+        at += 1
+    }
+    designs
+}
+fn RepairsFound.seen_at(found: RepairsFound, country: u32) -> Option<i32> {
+    let at = found.seen.view_of().partition_point({ one => one.country < country })
+    if at < found.seen.len() && found.seen[at].country == country { .Some(found.seen[at].hour) } else { .None }
+}
 
-pub struct RepairSweep { found: RepairsFound, wake: i32 }
-pub fn RepairSweep.new() -> RepairSweep { RepairSweep { found: RepairsFound.nothing(), wake: std.i32.MAX } }
-pub fn RepairSweep.found(mut sweep: RepairSweep) -> RepairsFound { std.mem.replace(mut sweep.found, RepairsFound.nothing()) }
+pub struct RepairSweep {
+    found: RepairsFound
+    holders: facts.sweep.Holders
+    /// By country and design: the place of the stretch that runs, in `found.rates`.
+    running: std.BTreeMap<(u32, u64), u32>
+    /// The countries that were seen, and which kinds of gaps each has already: 1 for one of its sums, 2 for one of its designs.
+    seen: std.BTreeMap<u32, u8>
+    is_dark: bool
+}
+pub fn RepairSweep.new() -> RepairSweep { RepairSweep { found: RepairsFound.nothing(), holders: facts.sweep.Holders.nothing(), running: std.BTreeMap.new(), seen: std.BTreeMap.new(), is_dark: false } }
+pub fn RepairSweep.found(mut sweep: RepairSweep) -> RepairsFound {
+    let found = std.mem.replace(mut sweep.found, RepairsFound.nothing())
+    found.rates.sort_by_key { one => (one.country, one.design, one.first) }
+    found.gaps.sort_by_key { one => (one.country, one.hour) }
+    found.seen.sort_by_key { one => one.country }
+    found
+}
 impl facts.sweep.Sweep for RepairSweep {
-    fn reads(sweep: RepairSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; with_holders(REPAIR_READS) }
-    fn hour(mut sweep: RepairSweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: RepairSweep) -> i32 { sweep.wake }
-    fn remembers(sweep: RepairSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
-    fn end(mut sweep: RepairSweep, through: i32) { sys.missing() }
+    fn reads(sweep: RepairSweep) -> Vec<facts.kit.Field> { let _ = sweep.is_dark; with_holders([REPAIR_RATE, REPAIR_SPLIT]) }
+    fn hour(mut sweep: RepairSweep, mut past: facts.sweep.Past) {
+        let moved = sweep.holders.follow(past)
+        let rates: view facts.kit.TableAt = past.at(facts.kit.DOCKYARD_REPAIR_RATES)
+        let why: Option<str> = if sweep.holders.refused is .Some(refusal) { .Some(refusal.clone()) } else if rates.complete() { .None } else { .Some(rates.refusal().why) }
+        if why is .Some(text) {
+            if !sweep.is_dark { sweep.take_rates(past.hour, []) }
+            sweep.is_dark = true
+            let place = place_in_texts(mut sweep.found.texts, text)
+            let last = sweep.found.dark.len()
+            if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX {
+                if sweep.found.dark[last - 1].why == place { return }
+                sweep.found.dark[last - 1].last = past.hour - 1
+            }
+            sweep.found.dark.push(facts.kit.DarkHours { first: past.hour, last: std.i32.MAX, why: place })
+            return
+        }
+        let was_dark = std.mem.replace(mut sweep.is_dark, false)
+        if was_dark { let last = sweep.found.dark.len(); sweep.found.dark[last - 1].last = past.hour - 1 }
+        if !past.whole && !was_dark && !moved && !past.moved(facts.kit.DOCKYARD_REPAIR_RATES) { return }
+        let repairers = repairers_at(rates)
+        for country in countries_of(sweep.seen) {
+            if repairers.any({ one => one.country == country }) || sweep.holders.slots_of(country).is_empty() { continue }
+            sweep.lack(country, past.hour, false, SPENDING_NOT_RECORDED)
+        }
+        let now: Vec<(u32, u64, i64)> = []
+        for one in repairers {
+            if !sweep.seen.contains(one.country) {
+                sweep.seen.insert(one.country, 0)
+                sweep.found.seen.push(FoundRepairer { country: one.country, hour: past.hour })
+            }
+            let .Some(total) = one.total else { sweep.lack(one.country, past.hour, false, SPENDING_UNAVAILABLE); continue }
+            if one.is_split { for part in one.parts { now.push((one.country, part.0, part.1)) } } else {
+                now.push((one.country, 0, total))
+                if total != 0 { sweep.lack(one.country, past.hour, true, SPLIT_UNKNOWN) }
+            }
+        }
+        sweep.take_rates(past.hour, now)
+    }
+    fn wake(sweep: RepairSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn remembers(sweep: RepairSweep) -> i32 { let _ = sweep.is_dark; std.i32.MAX }
+    fn end(mut sweep: RepairSweep, through: i32) {
+        let last = sweep.found.dark.len()
+        if last > 0 && sweep.found.dark[last - 1].last == std.i32.MAX { sweep.found.dark[last - 1].last = through }
+    }
+}
+const SPLIT_UNKNOWN: str = "Some dockyard repair spending\u{2019}s split by design is not known"
+fn place_in_texts(mut texts: Vec<Vec<u8>>, text: str) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if texts.find_index({ held => held == bytes }) is .Some(at) { return at.to_u32() }
+    texts.push(bytes)
+    texts.len().to_u32() - 1
+}
+priv fn countries_of(seen: std.BTreeMap<u32, u8>) -> Vec<u32> {
+    let countries: Vec<u32> = []
+    seen.for_each { country, _ => countries.push(country) }
+    countries
+}
+/// Notes the first thing that is missing of a kind.
+priv fn RepairSweep.lack(mut sweep: RepairSweep, country: u32, hour: i32, split: bool, why: str) {
+    let kind: u8 = if split { 2 } else { 1 }
+    let held = sweep.seen.get_cloned(country) ?? 0
+    if held & kind != 0 { return }
+    sweep.seen.insert(country, held | kind)
+    let place = place_in_texts(mut sweep.found.texts, why)
+    sweep.found.gaps.push(FoundRepairGap { country, hour, split, why: place })
+}
+/// Rates of this hour, one for each country and design. A stretch ends where the rate is another one, or is gone.
+priv fn RepairSweep.take_rates(mut sweep: RepairSweep, hour: i32, now: [(u32, u64, i64)]) {
+    let rates: std.BTreeMap<(u32, u64), i64> = std.BTreeMap.new()
+    sweep.running.for_each { key, _ => rates.insert(key, 0) }
+    for one in now { let key = (one.0, one.1); let held = rates.get_cloned(key) ?? 0; rates.insert(key, held.saturating_add(one.2)) }
+    let changes: Vec<((u32, u64), i64)> = []
+    rates.for_each { key, rate => changes.push((key, rate)) }
+    for (key, rate) in changes {
+        let before: i64 = 0
+        if sweep.running.get_cloned(key) is .Some(place) {
+            let held = sweep.found.rates[place.to_u64()]
+            if held.rate == rate { continue }
+            before = held.before.saturating_add(held.rate.saturating_mul(hour.to_i64() - held.first.to_i64()))
+        } else if rate == 0 { continue }
+        sweep.running.insert(key, sweep.found.rates.len().to_u32())
+        sweep.found.rates.push(FoundRepair { country: key.0, design: key.1, first: hour, rate, before })
+    }
+}
+/// A country's row in the hour: its whole rate, and how it is split if that is known.
+struct Repairer { country: u32, total: Option<i64>, is_split: bool, parts: Vec<(u64, i64)> }
+fn repairers_at(rates: facts.kit.TableAt) -> Vec<Repairer> {
+    let all: Vec<Repairer> = []
+    // By country, and in it the whole first.
+    for row in rates.rows() {
+        let key = rates.key(row)
+        let (country, part) = ((key.high >> 8).to_u32(), key.high.to_u8())
+        let rate = rates.number(REPAIR_RATE, row)
+        if part == record.tables.derived.DockyardRepairRateRow.TOTAL { all.push(Repairer { country, total: rate, is_split: rates.number(REPAIR_SPLIT, row) == .Some(1), parts: [] }); continue }
+        let last = all.len()
+        if last == 0 || all[last - 1].country != country { continue }
+        // One part that is not known makes the whole split unknown.
+        if rate is .Some(own) { all[last - 1].parts.push((if part == record.tables.derived.DockyardRepairRateRow.DESIGN { key.low } else { 0 }, own)) } else { all[last - 1].is_split = false }
+    }
+    all
 }
