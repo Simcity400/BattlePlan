@@ -29,7 +29,7 @@ table = "make 464 : 260 (1,419 : 271), SLOWER, once for each window; quiet 0.07 
 
 [[cost]]
 what = "reading the interface at an opening, milliseconds of all threads"
-table = "first 781 to 1,109 : 1,997 to 2,250. EVERY LATER OPENING 781 to 1,109 : 0 to 31, FAR SLOWER: Rust keeps windows and sprites on disk. Taken by the round blood/content, which owns content/gui and map/world/kept.blood"
+table = "first 781 to 1,109 : 1,997 to 2,250 (25 December, 09:50, a fuller computer: ours 844 to 1,297, its two readers alone 921 to 1,203, so the line about refusals is not to be seen in it). EVERY LATER OPENING 781 to 1,109 : 0 to 31, FAR SLOWER: Rust keeps windows and sprites on disk. Taken by the round blood/content, which owns content/gui and map/world/kept.blood"
 
 [[case]]
 name = "windows"
