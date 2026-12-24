@@ -1,0 +1,337 @@
+/// How figures are written: the format a column declares, short forms for narrow places, and one form for a whole set.
+namespace value.format
+
+/// Behind a figure that is known to be at least that much.
+pub const AT_LEAST: str = "+"
+pub const MINUS: str = "−"
+pub const DEFAULT_PERCENT_DECIMALS: u8 = 1
+/// No figure is drawn with more digits behind the point.
+pub const MAX_DISPLAY_DECIMALS: u8 = 2
+
+@derive(Copy, Eq)
+pub enum Error { ShareOutOfRange, NonPositiveDenominator, DenominatorTooLarge, Overflow }
+impl std.Show for Error {
+    fn show(error: Error, mut out: str) {
+        out.push(match error {
+            .ShareOutOfRange => "a share must lie between zero and one"
+            .NonPositiveDenominator => "a ratio needs a positive denominator"
+            .DenominatorTooLarge => "the denominator is too large to divide exactly"
+            .Overflow => "the figure is too large to format exactly"
+        })
+    }
+}
+
+/// Whether a figure is a percentage, and whether 1 or 100 is the whole.
+@derive(Copy, Eq)
+pub enum Percent { No, Fraction, Points }
+/// `fixed`: a set of them never gives up places to line up.
+@derive(Eq)
+pub struct NumberFormat { pub decimals: u8, pub fixed: bool = false, pub signed: bool = false, pub percent: Percent = .No, pub unit: Option<str> = .None }
+
+@derive(Eq, Default)
+pub enum Format {
+    @std.Default(default) Integer
+    Decimal1
+    Percent2
+    Progress
+    RecordedPercent(u8)
+    Share
+    WholePercent
+    Amount
+    Width
+    ClockSeconds
+    Date
+    Number(NumberFormat)
+}
+/// The figure that is the whole, for a percentage.
+pub fn Format.full(format: Format) -> Option<value.number.Fixed> {
+    match format {
+        .Share => .Some(value.number.Fixed.integer(1))
+        .Progress | .RecordedPercent(_) | .WholePercent | .Percent2 => .Some(value.number.Fixed.integer(100))
+        .Number(number) => match number.percent {
+            .Fraction => .Some(value.number.Fixed.integer(1))
+            .Points => .Some(value.number.Fixed.integer(100))
+            .No => .None
+        }
+        .Integer | .Decimal1 | .Amount | .Width | .ClockSeconds | .Date => .None
+    }
+}
+pub fn Format.is_percent(format: Format) -> bool { format.full() is .Some(_) }
+
+priv fn decimal_of(x: value.number.Fixed, format: Format) -> Decimal {
+    if format is .Number(number) { if number.percent is .Fraction { return shifted(digits_of(x), 2) } }
+    digits_of(x)
+}
+
+/// As a cell shows it.
+pub fn format_shown(x: value.number.Fixed, format: Format) -> str fails { Error } { shown_to(x, format, MAX_DISPLAY_DECIMALS)? }
+/// The same with at most `limit` places, where the format leaves a choice.
+priv fn shown_to(x: value.number.Fixed, format: Format, limit: u8) -> str fails { Error } {
+    match format {
+        .Integer => cut_to(x, 0, false)
+        .Decimal1 | .Width => cut_to(x, std.num.min(limit, 1), false)
+        .Amount => cut_to(x, limit, false)
+        .RecordedPercent(decimals) => cut_to(x, std.num.min(limit, decimals), true)
+        .Percent2 => cut_to(x, MAX_DISPLAY_DECIMALS, true)
+        .Progress => if x.sign() <= 0 { "0%" } else { "${x.trunc()}%" }
+        .WholePercent => if x.sign() <= 0 { "0%" } else if !(std.Ord.cmp(x, value.number.Fixed.integer(100)) is .Less) { "100%" } else { cut_to(x, 0, true) }
+        .ClockSeconds => if x.is_negative() { "0:00:00" } else { hours_minutes_seconds(x) }
+        .Date => day_of(x)?
+        .Share => format_share(x)?
+        .Number(number) => {
+            let decimal = decimal_of(x, format)
+            let places = shown_places(decimal, std.num.min(limit, number.decimals))
+            render(cut(decimal, places), style_of(number, places), false)
+        }
+    }
+}
+priv fn cut_to(x: value.number.Fixed, wanted: u8, percent: bool) -> str {
+    let decimal = digits_of(x)
+    let places = shown_places(decimal, wanted)
+    render(cut(decimal, places), Style { places, percent }, false)
+}
+priv fn day_of(hour: value.number.Fixed) -> str fails { Error } {
+    let whole = hour.trunc().to_i64() catch { std.Overflow {} => fail Error.Overflow }
+    let .Some(day) = game.number.fit_i32(whole) else { fail Error.Overflow }
+    value.date.format_day(day)
+}
+/// `1:02:03`, without a sign.
+priv fn hours_minutes_seconds(x: value.number.Fixed) -> str {
+    let whole = "${x.trunc()}"
+    let seconds = uint.U128.parse_dec(if whole.starts_with("-") { whole[1..] } else { whole }) catch { std.Malformed {} | std.Overflow {} => uint.U128.ZERO }
+    let (hours, rest) = seconds.div_rem_u64(3600) catch { std.DivByZero {} => (uint.U128.ZERO, 0u64) }
+    let (minutes, left) = (rest / 60, rest % 60)
+    "$hours:${if minutes < 10 { "0" } else { "" }}$minutes:${if left < 10 { "0" } else { "" }}$left"
+}
+
+/// With every recorded digit, as a hover card and a screen reader give it.
+pub fn format_exact(x: value.number.Fixed, format: Format) -> str fails { Error } {
+    match format {
+        .ClockSeconds => {
+            let decimal = digits_of(x)
+            let fraction = cut(decimal, own_places(decimal)).fraction
+            let sign = if x.is_negative() { MINUS } else { "" }
+            if fraction.is_empty() { "$sign${hours_minutes_seconds(x)}" } else { "$sign${hours_minutes_seconds(x)}.$fraction" }
+        }
+        .Date => day_of(x)?
+        .Share => {
+            if x.is_negative() || std.Ord.cmp(x, value.number.Fixed.integer(1)) is .Greater { fail Error.ShareOutOfRange }
+            all_digits(shifted(digits_of(x), 2), Style { percent: true })
+        }
+        .Progress | .RecordedPercent(_) | .WholePercent | .Percent2 => all_digits(digits_of(x), Style { percent: true })
+        .Amount | .Width | .Integer | .Decimal1 => all_digits(digits_of(x), Style {})
+        .Number(number) => all_digits(decimal_of(x, format), style_of(number, 0))
+    }
+}
+priv fn all_digits(decimal: Decimal, style: Style) -> str { render(cut(decimal, own_places(decimal)), Style { places: own_places(decimal), signed: style.signed, percent: style.percent, unit: style.unit.clone() }, false) }
+
+/// `limit` as a number of places: zeros are added up to it.
+pub fn format_padded(x: value.number.Fixed, places: u8) -> str fails { Error } { padded(format_shown(x, .Number(NumberFormat { decimals: places }))?, places) }
+priv fn padded(text: str, places: u8) -> str {
+    let held = places_of(text)
+    let out = text.clone()
+    if held == 0 && places > 0 { out.push(".") }
+    for _ in held..places.to_u64() { out.push("0") }
+    out
+}
+/// How many digits a written figure has behind its last point.
+priv fn places_of(text: str) -> u64 {
+    let point = text.len()
+    while point > 0 && text.byte(point - 1) != '.' { point -= 1 }
+    if point == 0 { return 0 }
+    let end = point
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    end - point
+}
+pub fn shown_decimals(x: value.number.Fixed, format: Format) -> Option<u64> { if (try format_shown(x, format)) is .Ok(text) { .Some(places_of(text)) } else { .None } }
+/// A percentage as a difference of percentages: `2.5 pp`.
+pub fn format_points(x: value.number.Fixed, format: Format) -> str fails { Error } {
+    let shown = format_shown(x, format)?
+    if shown.ends_with("%") { "${shown[..shown.len() - 1]} pp" } else { shown }
+}
+
+/// A figure and how it is written in a narrow place.
+@derive(Eq)
+pub struct Compact { pub text: str, pub exact: str, pub compacted: bool }
+pub fn format_compact(x: value.number.Fixed, format: Format) -> Compact fails { Error } {
+    let exact = format_exact(x, format)?
+    if compact_text(x, format) is .Some(text) { Compact { text, exact, compacted: true } } else { Compact { text: format_shown(x, format)?, exact, compacted: false } }
+}
+@derive(Copy)
+priv struct Tier { power: i32, least: u64, letter: u8 }
+priv const TIERS: [Tier; 4] = [Tier { power: 12, least: 13, letter: 'T' }, Tier { power: 9, least: 10, letter: 'B' }, Tier { power: 6, least: 7, letter: 'M' }, Tier { power: 3, least: 4, letter: 'K' }]
+priv fn tier_of(digits: u64) -> Option<Tier> {
+    for tier in TIERS { if digits >= tier.least { return .Some(tier) } }
+    .None
+}
+priv fn letter_of(tier: Tier) -> str { match tier.letter { 'T' => "T", 'B' => "B", 'M' => "M", _ => "K" } }
+/// Figures of four digits are short enough as they are.
+priv fn shortening_tier(digits: u64) -> Option<Tier> { if digits < 5 { .None } else { tier_of(digits) } }
+priv fn compact_of(decimal: Decimal, signed: bool, unit: Option<str>, digits: u64) -> Option<str> {
+    let .Some(tier) = tier_of(whole_digits(decimal)) else { return .None }
+    let places = digits.saturating_sub(whole_digits(decimal) - tier.power.to_u64())
+    .Some(render(cut(shifted(decimal, -tier.power), places), Style { places, signed, tier: letter_of(tier), unit: unit.clone() }, false))
+}
+/// Whether figures of this format may be written as thousands, millions and so on.
+priv fn is_compactable(format: Format) -> bool { if format is .Number(number) { number.percent is .No } else { format is .Integer | .Decimal1 | .Amount | .Width } }
+priv fn compact_text(x: value.number.Fixed, format: Format) -> Option<str> {
+    let decimal = digits_of(x)
+    if shortening_tier(whole_digits(decimal)) is .None || !is_compactable(format) { return .None }
+    if format is .Number(number) { compact_of(decimal, number.signed, number.unit, 3) } else { compact_of(decimal, false, .None, 3) }
+}
+/// Two digits and a letter, for a badge.
+pub fn narrow_count(x: value.number.Fixed) -> Option<str> { compact_of(digits_of(x), false, .None, 2) }
+/// The ways to write a figure shorter than `format_shown`, each shorter than the one before.
+pub fn shorter_forms(x: value.number.Fixed, format: Format) -> Vec<str> {
+    let forms: Vec<str> = []
+    if format is .Number(number) {
+        if number.percent is .No {
+            let decimal = digits_of(x)
+            let places = shown_places(decimal, number.decimals)
+            while places > 0 {
+                places -= 1
+                forms.push(render(cut(decimal, places), style_of(number, places), false))
+            }
+        }
+    }
+    if compact_text(x, format) is .Some(text) { forms.push(text) }
+    let longest = if (try format_shown(x, format)) is .Ok(shown) { std.text.char_count(shown) } else { std.u64.MAX }
+    let shorter: Vec<str> = []
+    for form in move forms {
+        let length = std.text.char_count(form)
+        if length < longest {
+            longest = length
+            shorter.push(move form)
+        }
+    }
+    shorter
+}
+
+/// One way of writing for all figures of a column or an axis, so that they line up.
+@derive(Copy, Eq, Default)
+pub struct Shared { priv decimals: Option<u8>, priv compact: bool, priv suffixed: Option<u8>, priv padded: bool }
+pub fn Shared.is_compact(shared: Shared) -> bool { shared.compact }
+/// With one place less; nothing when none is left.
+pub fn Shared.fewer(shared: Shared) -> Option<Shared> {
+    if shared.suffixed is .Some(places) { return if places > 0 { .Some(Shared { suffixed: .Some(places - 1), ..shared }) } else { .None } }
+    let .Some(places) = shared.decimals else { return .None }
+    if places > 0 { .Some(Shared { decimals: .Some(places - 1), ..shared }) } else { .None }
+}
+pub fn shared_form(format: Format, compact: bool) -> Shared {
+    let decimals: Option<u8> = match format {
+        .Decimal1 | .Width => .Some(1)
+        .Amount => .Some(2)
+        .RecordedPercent(places) => .Some(std.num.min(places, MAX_DISPLAY_DECIMALS))
+        .Number(number) => if number.fixed { .None } else { .Some(std.num.min(number.decimals, MAX_DISPLAY_DECIMALS)) }
+        .Integer | .Percent2 | .Progress | .Share | .WholePercent | .ClockSeconds | .Date => .None
+    }
+    Shared { decimals, compact, suffixed: .None, padded: false }
+}
+/// The forms to try for these figures, the most exact first.
+pub fn set_forms(values: [value.number.Fixed], format: Format) -> Vec<Shared> {
+    let first = shared_form(format, false)
+    if first.decimals is .Some(limit) {
+        let most: u64 = 0
+        for x in values {
+            if most == limit.to_u64() { break }
+            most = std.num.max(most, significant(cut(decimal_of(x, format), limit.to_u64()).fraction))
+        }
+        first.decimals = .Some(most.to_u8())
+        first.padded = true
+    }
+    let is_percent = if format is .Number(number) { number.percent != .No } else { format is .RecordedPercent(_) | .Percent2 }
+    let forms: Vec<Shared> = [first]
+    if !is_percent { push_fewer(mut forms, first) }
+    if set_compact(values, format) is .Some(short) {
+        forms.push(short)
+        push_fewer(mut forms, short)
+    }
+    forms
+}
+priv fn push_fewer(mut forms: Vec<Shared>, from: Shared) {
+    let form = from
+    while form.fewer() is .Some(less) {
+        forms.push(less)
+        form = less
+    }
+}
+/// Thousands and more with a letter: three digits for the smallest figure of its tier, at most four for the largest.
+priv fn set_compact(values: [value.number.Fixed], format: Format) -> Option<Shared> {
+    if !is_compactable(format) { return .None }
+    let large: Vec<(i32, Decimal)> = []
+    let (widest, wanted): (u64, u64) = (0, 0)
+    for x in values {
+        let decimal = digits_of(x)
+        let .Some(tier) = shortening_tier(whole_digits(decimal)) else { continue }
+        let digits = whole_digits(decimal) - tier.power.to_u64()
+        widest = std.num.max(widest, digits)
+        wanted = std.num.max(wanted, 3u64.saturating_sub(digits))
+        large.push((tier.power, move decimal))
+    }
+    if large.is_empty() { return .None }
+    let places = std.num.min(std.num.min(wanted, 4u64.saturating_sub(widest)), MAX_DISPLAY_DECIMALS.to_u64())
+    while places > 0 && !needs_place(large, places) { places -= 1 }
+    .Some(Shared { compact: true, suffixed: .Some(places.to_u8()), ..shared_form(format, false) })
+}
+/// Whether the last of so many places says anything for one of them.
+priv fn needs_place(large: [(i32, Decimal)], places: u64) -> bool {
+    for held in large {
+        let fraction = cut(shifted(held.1, -held.0), places).fraction
+        if !fraction.is_empty() && fraction.byte(fraction.len() - 1) != '0' { return true }
+    }
+    false
+}
+pub fn format_shared(x: value.number.Fixed, format: Format, shared: Shared) -> str fails { Error } {
+    let limit = shared.decimals ?? MAX_DISPLAY_DECIMALS
+    if shared.compact {
+        let .Some(suffixed) = shared.suffixed else { return compact_text(x, format) ?? shown_shared(x, format, shared, limit)? }
+        let decimal = digits_of(x)
+        let .Some(tier) = shortening_tier(whole_digits(decimal)) else { return shown_to(x, format, limit)? }
+        let style = if format is .Number(number) { Style { percent: false, ..style_of(number, suffixed.to_u64()) } } else { Style { places: suffixed.to_u64() } }
+        return render(cut(shifted(decimal, -tier.power), suffixed.to_u64()), Style { tier: letter_of(tier), ..style }, true)
+    }
+    shown_shared(x, format, shared, limit)?
+}
+priv fn shown_shared(x: value.number.Fixed, format: Format, shared: Shared, limit: u8) -> str fails { Error } {
+    if !shared.padded { return shown_to(x, format, limit)? }
+    let places = limit.to_u64()
+    let style = match format {
+        .Decimal1 | .Width | .Amount => Style { places }
+        .RecordedPercent(_) | .Percent2 => Style { places, percent: true }
+        .Number(number) => style_of(number, places)
+        .Integer | .Progress | .Share | .WholePercent | .ClockSeconds | .Date => return shown_to(x, format, limit)?
+    }
+    let left = cut(decimal_of(x, format), places)
+    if is_under_a_step(left) { format_shown(x, format)? } else { render(left, style, true) }
+}
+pub fn shared_decimals(x: value.number.Fixed, format: Format, shared: Shared) -> Option<u64> { if (try format_shared(x, format, shared)) is .Ok(text) { .Some(places_of(text)) } else { .None } }
+
+/// Room for the widest figure of a format that anyone expects.
+pub fn widest_sample(format: Format) -> str {
+    match format {
+        .WholePercent | .Progress | .Share | .RecordedPercent(_) => "100%"
+        .Percent2 => "100.00%"
+        .Amount => "999.99"
+        .Width => "99.9"
+        .Decimal1 => "999.9"
+        .Integer => "9,999,999"
+        .ClockSeconds => "99:59:59"
+        .Date => value.date.WIDEST_DAY
+        .Number(number) => if number.percent != .No { "100.00%" } else if number.unit is .Some(unit) { "9,999,999 $unit" } else { "9,999,999" }
+    }
+}
+/// Figures up to `bound` whose compact forms are the widest: the bound, then 0.1, 1.1, 11.1 and so on.
+pub fn compact_samples(bound: f64) -> Vec<f64> {
+    let sign: f64 = if bound < 0.0 { -1.0 } else { 1.0 }
+    let most = bound.abs()
+    let samples: Vec<f64> = [sign * most]
+    let power: f64 = 1.0
+    for _ in 0..24 {
+        let figure = (power - 1.0) / 9.0 + 0.111_111
+        if !(figure <= most) { break }
+        samples.push(sign * figure)
+        // The C library's 10^23 is the float after the nearest one.
+        power = if power == 1e22 { 1.0000000000000001e23 } else { power * 10.0 }
+    }
+    samples
+}
