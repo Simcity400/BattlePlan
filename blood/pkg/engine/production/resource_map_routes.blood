@@ -64,8 +64,8 @@ priv fn push_way(elements: engine.memory.List, offset: u64, lost: str, mut path:
     let first: u32 = 0
     while first < elements.count {
         let page = PointerPage.read(elements, first, 8, 0, "null route path element", "route path element unreadable")
-        for pointer in page.pointers { engine.memory.Memory.hint(pointer.wrapping_add(offset), 4) }
-        for pointer in page.pointers { path.push(need(engine.memory.read<u32>(plus(pointer, offset, MAP_OVERFLOW)?), lost)?) }
+        for pointer in page.pointers() { engine.memory.Memory.hint(pointer.wrapping_add(offset), 4) }
+        for pointer in page.pointers() { path.push(need(engine.memory.read<u32>(plus(pointer, offset, MAP_OVERFLOW)?), lost)?) }
         if page.end is .Some(why) { return refuse(why)? }
         first += std.num.min(elements.count - first, PAGE)
     }

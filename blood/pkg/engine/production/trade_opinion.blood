@@ -301,13 +301,14 @@ priv fn ideology(source: u64, other: u64) -> i64 needs { engine.memory.Game } fa
 /// How many units of a country stand in these provinces.
 fn TradeView.border_units(mut view: TradeView, provinces: engine.memory.List, country: u32) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
     let count: i32 = 0
+    let owners: [u8; 256] = [0; 256]
     for index in 0..provinces.count {
         let units = list_in(the<engine.world.Province>(pointer_in(provinces, index)?), PROVINCE_UNITS, 8)?
         units.pages(NO_ELEMENT) { _first, page =>
-            let owners = engine.memory.gather(page.to_vec(), UNIT_OWNER)
-            for i in 0..owners.len() {
-                let owner = need(owners.get(i, engine.army.Unit.LOGICAL_OWNER), NO_OPERAND)?
-                if view.is_same(owner, country)? { count = count.wrapping_add(1) }
+            let whole = engine.memory.Memory.rows(page, UNIT_OWNER.parts(), UNIT_OWNER.stride(), mut owners[..page.len() * UNIT_OWNER.stride()])
+            for i in 0..page.len() {
+                if i >= whole { return refuse(NO_OPERAND)? }
+                if view.is_same(std.bytes.load_u32_le(owners, i * UNIT_OWNER.stride()), country)? { count = count.wrapping_add(1) }
             }
         }?
     }

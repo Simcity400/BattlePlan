@@ -44,6 +44,7 @@ pub fn CountryResources.walk(game_state: u64, descriptors: [StrategicResourceRow
 pub fn CountryResources.walk_with_country(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>, visit: (engine.memory.Country, u64) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
     for i in 0..descriptors.len() { if descriptors[i].id.to_u64() != i + 1 { return refuse("resource descriptor census is incomplete or unordered")? } }
     let countries = engine.country.CountryReader.new(game_state)?
+    let copied = Vec.zeroed_u8(POOL_COUNT * descriptors.len() * AMOUNT_STRIDE)
     let has_country = false
     for slot in 1..std.num.max(countries.count(), 1) {
         let found = countries.at(slot)?
@@ -51,7 +52,7 @@ pub fn CountryResources.walk_with_country(game_state: u64, descriptors: [Strateg
         has_country = true
         let resources = resources_of(countries, country)?
         visit(country, resources)
-        push_amounts(country.id, resources, descriptors, mut output)?
+        push_amounts(country.id, resources, descriptors, mut copied, mut output)?
     }
     if !has_country { return refuse(NO_COUNTRY)? }
 }
@@ -65,7 +66,7 @@ priv fn resources_of(countries: engine.country.CountryReader, country: engine.me
     resources.address
 }
 
-priv fn push_amounts(country: u32, resources: u64, descriptors: [StrategicResourceRow], mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+priv fn push_amounts(country: u32, resources: u64, descriptors: [StrategicResourceRow], mut copied: Vec<u8>, mut output: Vec<CountryResourcesRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let headers: [u8; 216] = [0; 216]
     for i in 0..POOL_COUNT { fill(plus(resources, POOLS[i].offset, "resource pool address overflow")?, mut headers[i * 24..(i + 1) * 24], "resource pool header unreadable")? }
     let pools: [engine.memory.List; 9] = [engine.memory.List {}; 9]
@@ -75,9 +76,9 @@ priv fn push_amounts(country: u32, resources: u64, descriptors: [StrategicResour
         pools[i] = engine.world.StrategicResourcePool.from_header(header, descriptors.len().to_u32() + 1)?
     }
     if descriptors.len() == 0 { return }
-    // The amounts of a pool lie side by side and are copied together. Where that fails each is read by itself.
+    // The amounts of a pool lie side by side and are copied together, each pool to its own part of `copied`. Where that fails
+    // each is read by itself.
     let block = descriptors.len() * AMOUNT_STRIDE - (AMOUNT_STRIDE - AMOUNT_BYTES)
-    let copied = Vec.zeroed_u8(POOL_COUNT * descriptors.len() * AMOUNT_STRIDE)
     let is_copied: [bool; 9] = [false; 9]
     for i in 0..POOL_COUNT {
         let from = i * descriptors.len() * AMOUNT_STRIDE

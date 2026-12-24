@@ -172,19 +172,22 @@ fn MapWalk.push_oil(walk: MapWalk, country: engine.memory.Country, mut output: V
 }
 
 /// Up to 64 pointers of a list from `first` on. When one is null or cannot be read, those before it, and why it ends there.
-priv struct PointerPage { pointers: Vec<u64>, end: Option<str> }
+struct PointerPage { some: [u64; 64], count: u64, end: Option<str> }
+fn PointerPage.pointers(page: PointerPage) -> [u64] from { page } { page.some[..page.count] }
 priv const PAGE: u32 = 64
 /// `stride` bytes lie between two elements, which hold their pointers at `offset`.
 fn PointerPage.read(list: engine.memory.List, first: u32, stride: u64, offset: u64, null: str, lost: str) -> PointerPage needs { engine.memory.Game } {
-    let page = PointerPage { pointers: [], end: .None }
+    let page = PointerPage { some: [0; 64], count: 0, end: .None }
     let count = std.num.min(list.count - first, PAGE)
     let copied: [u8; 512] = [0; 512]
     let is_copied = stride == 8 && engine.memory.read_bytes(list.element(first, 8) ?? 0, mut copied[..count.to_u64() * 8])
     for index in 0..count {
         let pointer: Option<u64> = .Some(std.bytes.load_u64_le(copied, index.to_u64() * 8))
         if !is_copied { pointer = if list.element(first + index, stride) is .Some(element) { engine.memory.read<u64>(element.wrapping_add(offset)) } else { .None } }
-        if pointer is .Some(at) && at != 0 { page.pointers.push(at) }
-        else {
+        if pointer is .Some(at) && at != 0 {
+            page.some[page.count] = at
+            page.count += 1
+        } else {
             page.end = .Some(if pointer.is_none() { lost.clone() } else { null.clone() })
             break
         }
@@ -216,8 +219,8 @@ fn MapWalk.push_rights(walk: MapWalk, resources: u64, mut output: Vec<RightsRow>
     let first: u32 = 0
     while first < origins.count {
         let page = PointerPage.read(origins, first, 8, 0, NULL_ORIGIN, LOST_ORIGIN)
-        for pointer in page.pointers { engine.memory.Memory.hint(pointer.wrapping_add(Origin.RIGHTS.offset), 16) }
-        for pointer in page.pointers {
+        for pointer in page.pointers() { engine.memory.Memory.hint(pointer.wrapping_add(Origin.RIGHTS.offset), 16) }
+        for pointer in page.pointers() {
             let origin = the<Origin>(pointer)
             let state = origin_state(origin)?.expect(engine.world.State.ID, "origin state id unreadable")?
             let rights = need(origin.list(Origin.RIGHTS, engine.parts.ResourceMap.RIGHTS_STRIDE), "origin rights unreadable")?
@@ -242,11 +245,11 @@ fn MapWalk.push_origin_list(walk: MapWalk, country: engine.memory.Country, addre
     let first: u32 = 0
     while first < origins.count {
         let page = PointerPage.read(origins, first, stride, 0, NULL_ORIGIN, LOST_ORIGIN)
-        for pointer in page.pointers {
+        for pointer in page.pointers() {
             engine.memory.Memory.hint(pointer, 0x88)
             engine.memory.Memory.hint(pointer.wrapping_add(Origin.EFFICIENCY.offset), 0x98)
         }
-        for i in 0..page.pointers.len() { output.push(walk.origin_row(the(page.pointers[i]), country, list, first + i.to_u32())?) }
+        for i in 0..page.pointers().len() { output.push(walk.origin_row(the(page.pointers()[i]), country, list, first + i.to_u32())?) }
         if page.end is .Some(why) { return refuse(why)? }
         first += std.num.min(origins.count - first, PAGE)
     }

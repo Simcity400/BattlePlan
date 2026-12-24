@@ -15,6 +15,7 @@ pub struct EquipmentUpgradesInstanceRow {
 
 /// The upgrades lie inside the design: their method table and behind it their list.
 priv const UPGRADE_LISTS: engine.memory.Shape<engine.equipment.EquipmentVariant> = engine.memory.Shape.new([engine.memory.Part { from: engine.equipment.EquipmentVariant.UPGRADES.offset, length: 24 }])
+/// Rows hold the parts side by side: the pointer and the level, and of a definition its table and its keyword.
 priv const UPGRADE_ENTRY: engine.memory.Shape<engine.parts.EquipmentUpgradeEntry> = engine.memory.Shape.new([engine.parts.EquipmentUpgradeEntry.DEFINITION.part(), engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE.part()])
 priv const UPGRADE_TABLE: engine.memory.Field<engine.parts.EquipmentUpgrade, u64> = engine.memory.Field { offset: 0 }
 priv const UPGRADE_TOKEN: engine.memory.Field<engine.parts.EquipmentUpgrade, i32> = engine.memory.Field { offset: engine.parts.EquipmentUpgrade.TOKEN.offset }
@@ -39,18 +40,23 @@ pub fn EquipmentUpgradesInstance.walk(variants: [engine.equipment.RegistryRow], 
 }
 
 priv fn push_upgrades(variant: u64, upgrades: engine.memory.List, table: u64, mut output: Vec<EquipmentUpgradesInstanceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointers: [u64; 32] = [0; 32]
+    let entries: [u8; 288] = [0; 288]
+    let fields: [u8; 384] = [0; 384]
+    let (entry_stride, stride) = (UPGRADE_ENTRY.stride(), UPGRADE_SHAPE.stride())
     let first: u32 = 0
     while first < upgrades.count {
-        let count = std.num.min((upgrades.count - first).to_u64(), DESIGNS_AT_ONCE)
-        let entries = engine.memory.gather_table(need(upgrades.element(first, engine.parts.EquipmentUpgradeEntry.STRIDE), "upgrade entry address overflow")?, engine.parts.EquipmentUpgradeEntry.STRIDE, count, UPGRADE_ENTRY)
-        let definitions = engine.memory.gather([entries.get(i, engine.parts.EquipmentUpgradeEntry.DEFINITION) ?? 0 for i in 0..count], UPGRADE_SHAPE)
+        let count = std.num.min((upgrades.count - first).to_u64(), ENTRIES_AT_ONCE)
+        for i in 0..count { pointers[i] = need(upgrades.element(first + i.to_u32(), engine.parts.EquipmentUpgradeEntry.STRIDE), "upgrade entry address overflow")? }
+        let known = engine.memory.Memory.rows(pointers[..count], UPGRADE_ENTRY.parts(), entry_stride, mut entries[..count * entry_stride])
+        for i in 0..known { pointers[i] = std.bytes.load_u64_le(entries, i * entry_stride) }
+        let whole = engine.memory.Memory.rows(pointers[..known], UPGRADE_SHAPE.parts(), stride, mut fields[..known * stride])
         for i in 0..count {
-            let level = need(entries.get(i, engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE), "upgrade entry unreadable")?
-            let definition_pointer = definitions.object(i).address
-            if definition_pointer == 0 { return refuse("upgrade definition pointer null or invalid")? }
-            let unread = "upgrade definition identity unreadable"
-            if need(definitions.get(i, UPGRADE_TABLE), unread)? != table { return refuse("upgrade definition vtable mismatch")? }
-            output.push(EquipmentUpgradesInstanceRow { variant, source_ordinal: first + i.to_u32(), definition_token: need(definitions.get(i, UPGRADE_TOKEN), unread)?, definition_pointer, level })
+            if i >= known { return refuse("upgrade entry unreadable")? }
+            if pointers[i] == 0 { return refuse("upgrade definition pointer null or invalid")? }
+            if i >= whole { return refuse("upgrade definition identity unreadable")? }
+            if std.bytes.load_u64_le(fields, i * stride) != table { return refuse("upgrade definition vtable mismatch")? }
+            output.push(EquipmentUpgradesInstanceRow { variant, source_ordinal: first + i.to_u32(), definition_token: std.bytes.load_u32_le(fields, i * stride + 8).to_i32(), definition_pointer: pointers[i], level: entries[i * entry_stride + 8] })
         }
         first += count.to_u32()
     }
