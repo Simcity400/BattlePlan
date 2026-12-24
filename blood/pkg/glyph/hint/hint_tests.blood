@@ -1,0 +1,116 @@
+/// The Rust library's own tests of CFF heights, two letters as it fits them, and what damaged programs must not do.
+namespace glyph.hint
+
+/// A path in 1/64 of a pixel, `y` up.
+priv fn said(path: glyph.outline.Path) -> str {
+    let words: Vec<str> = []
+    for step in path.steps {
+        let (name, points): (str, Vec<glyph.outline.Point>) = match step {
+            .Move(p) => ("M", [p])
+            .Line(p) => ("L", [p])
+            .Quad(a, p) => ("Q", [a, p])
+            .Cubic(a, b, p) => ("C", [a, b, p])
+            .Close => ("Z", [])
+        }
+        let numbers: Vec<str> = ["${(p.x * 64.0).to_i32()},${(-p.y * 64.0).to_i32()}" for p in points]
+        words.push("$name${std.text.join(numbers, ",")}")
+    }
+    std.text.join(words, " ")
+}
+priv fn letter(file: [u8], c: u32) -> str fails { glyph.outline.Broken } {
+    let font = glyph.outline.Font.read(file, 0)?
+    let hinter = Hinter.open(file, 0)
+    let path = glyph.outline.Path.new()
+    assert hinter.outline(file, 0, font.glyph(c) ?? 0, 13.0, font.place(400.0), mut path)
+    said(path)
+}
+
+test "a letter with programs of its own, and one that the hinter fits, stand as in the Rust app" {
+    assert letter(glyph.fonts.inter(0), 'r')? == "M64,0 L64,454 L135,454 L135,384 L140,384 Q152,419,184,440 Q217,461,258,461 Q266,461,277,460 Q288,460,295,459 L295,386 Q291,387,278,388 Q265,390,251,390 Q218,390,192,376 Q167,363,152,339 Q137,315,137,284 L137,0 Z"
+    assert letter(glyph.fonts.theme_face(9), 'r')? == "M58,0 L58,448 L113,448 L113,340 L102,354 Q110,373,122,390 Q134,407,148,417 Q166,432,189,440 Q212,448,236,448 Q260,448,279,448 L279,391 Q255,397,225,394 Q196,391,172,370 Q149,353,138,329 Q127,305,123,277 Q119,250,119,223 L119,0 Z"
+}
+
+test "what is no font draws nothing" {
+    let none: Vec<u8> = []
+    let hinter = Hinter.open(none, 0)
+    let path = glyph.outline.Path.new()
+    assert !hinter.outline(none, 0, 1, 13.0, [], mut path) && path.steps.is_empty()
+    // A glyph that the font does not have.
+    let file = glyph.fonts.inter(0)
+    let own = Hinter.open(file, 0)
+    assert !own.outline(file, 0, 60_000, 13.0, [], mut path) && path.steps.is_empty()
+}
+
+test "a program without end, one that ends too early, and calls of nothing are stopped" {
+    let none: Vec<u8> = []
+    let programs: Vec<Vec<u8>> = [
+        // Back to itself for ever, to where it stands, and to a routine that is not there.
+        [0xb8, 0xff, 0xfd, 0x1c]
+        [0xb0, 0, 0x1c]
+        [0xb0, 200, 0x2b]
+        // Numbers without numbers, a choice and a routine without an end.
+        [0x40]
+        [0x40, 9, 1]
+        [0xb0, 0, 0x58]
+        [0xb0, 1, 0x2c]
+    ]
+    for program in programs {
+        let tables = Tables { fpgm: none, prep: program, cvt: none, cvt_count: 0, cvar: none, gsub: none, axes: 0, whole_sizes: false, longest: 0, most_routines: 4, most_steps: 0, most_twilight: 4, most_waiting: 32, most_storage: 0 }
+        let machine = idle_machine()
+        assert (try machine.prepare(tables, 0x10000, 16, [])) is .Err(_)
+    }
+}
+
+priv const FONT: FontHeights = FontHeights {
+    tops: [-15 * 0x10000, 0, 536 * 0x10000, 547 * 0x10000, 571 * 0x10000, 582 * 0x10000, 714 * 0x10000, 726 * 0x10000, 760 * 0x10000, 772 * 0x10000]
+    bottoms: [-255 * 0x10000, -240 * 0x10000]
+    scale: 3277
+    shift: 7 * 0x10000
+    fuzz: 0
+}
+
+test "the heights of a font at an eighth of a pixel for eight units" {
+    let strokes = strokes_of(FONT, 0x10000 / 64)
+    assert !strokes.square && strokes.level && strokes.zones.len() == 6
+    let want: Vec<(bool, i32, i32, i32, i32)> = [
+        (true, -983040, 0, 0, 0), (false, 35127296, 35848192, 35127296, 589824), (false, 37421056, 38141952, 37421056, 589824)
+        (false, 46792704, 47579136, 46792704, 786432), (false, 49807360, 50593792, 49807360, 786432), (true, -16711680, -15728640, -15728640, -262144)
+    ]
+    for i in 0..6u64 {
+        let z = strokes.zones[i]
+        let (bottom, low, high, flat, to) = want[i]
+        assert z.bottom == bottom && z.low == low && z.high == high && z.flat == flat && z.to == to
+    }
+}
+
+test "a stroke goes to a height by the edge that is there" {
+    let strokes = strokes_of(FONT, 0x10000 / 64)
+    let bottom = Rail { flags: PAIR_BOTTOM, to: 150733 }
+    // Just inside the first height that letters end at.
+    let top = Rail { flags: PAIR_TOP, at: 35127297, to: 150733 }
+    for (has_bottom, has_top) in [(true, true), (true, false), (false, true)] {
+        let (b, t) = (Rail { flags: if has_bottom { PAIR_BOTTOM } else { 0 }, ..bottom }, Rail { flags: if has_top { PAIR_TOP } else { 0 }, ..top })
+        assert strokes.capture(mut b, mut t) && b.is(LOCKED) == has_bottom && t.is(LOCKED) == has_top
+    }
+    let (b, t) = (Rail { at: -0x7fff_ffff, ..bottom }, Rail { at: -0x7fff_ffff, ..top })
+    assert !strokes.capture(mut b, mut t) && !b.is(LOCKED) && !t.is(LOCKED)
+}
+
+test "a mask names strokes from its highest bit on" {
+    for i in 0..96u64 { assert named(ALL_STEMS, i) && named(mask_of([0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55, 0x55]), i) == (i % 2 == 1) }
+    assert mask_of([0x80])[0] == 0x80 && !named(mask_of([0x80]), 8) && mask_of([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]) == ALL_STEMS
+}
+
+priv fn joined_widths(widths: Vec<i32>) -> Vec<i32> {
+    let found = widths.clone()
+    join_near(mut found, 10)
+    found
+}
+
+/// As in FreeType the first one behind a group stays alone, and a later group's sum is divided by where the group ends.
+test "widths that lie near each other are one" {
+    assert joined_widths([50]) == [50]
+    assert joined_widths([60, 50, 100]) == [55, 100]
+    assert joined_widths([7, 7, 7]) == [7]
+    assert joined_widths([10, 12, 40, 41, 90]) == [11, 40, 10, 90]
+}
