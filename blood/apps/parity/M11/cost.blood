@@ -1,0 +1,108 @@
+/// What windows cost: the same work as reference/cost.rs, in cycles of its thread, with the pieces of memory it asks for.
+namespace parity_m11
+
+priv const COSTLY: [str; 12] = ["unit_counter_navy", "GFX_mapicon_tiny_unit_counter", "air_wing_counter", "land_combat_mapicon", "naval_combat_mapicon", "victory_point_mapicon", "naval_base_mapicon", "air_mission_mapicon", "resource_mapicon", "navalcombatview", "equipment_designer_modern_tank_amphibious_chassis_usa", "techtree_infantry_folder"]
+priv const ROUNDS: u64 = 7
+priv const ENOUGH: u64 = 60_000_000
+
+priv fn measure(mut out: std.bytes.Bytes, window: str, what: str, work: (u64) -> ()) needs { sys.process.Native } {
+    let count: u64 = 1
+    while true {
+        let begun = sys.process.Native.thread_cycles()
+        for at in 0..count { work(at) }
+        if sys.process.Native.thread_cycles() - begun > ENOUGH || count > 0x40_0000 { break }
+        count *= 2
+    }
+    let (least, most, asked): (u64, u64, u64) = (std.u64.MAX, 0, 0)
+    for _ in 0..ROUNDS {
+        let (before, begun) = (std.perf.heap_allocs(), sys.process.Native.thread_cycles())
+        for at in 0..count { work(at) }
+        let own = (sys.process.Native.thread_cycles() - begun) / count
+        asked = (std.perf.heap_allocs() - before) / count
+        least = std.num.min(least, own)
+        most = std.num.max(most, own)
+    }
+    out.push_str("$window $what $least $most $asked\n")
+}
+priv fn frame(mut own: map.gui.files.Instance, given: map.gui.files.Given<Art>, window: map.gui.files.Window, mut time: f32, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    time += 0.0069
+    own.tick(given, window, map.gui.files.Tick { time, dt: 0.0069 }, mut walk)
+    let _ = own.lay(given, window, map.gui.files.LayFor { regions: true, stamp: 1, flag_stamp: .None }, mut walk)
+}
+priv fn pool_frame(mut pool: map.gui.files.Pool<u32>, given: map.gui.files.Given<Art>, window: map.gui.files.Window, mut time: f32, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
+    time += 0.0069
+    pool.tick(given, window, map.gui.files.Tick { time, dt: 0.0069 }, mut walk)
+    for at in 0..pool.live().len() {
+        let (slot, _) = pool.live()[at]
+        let _ = pool.lay(given, window, slot, map.gui.files.LayFor { regions: true, stamp: 1, flag_stamp: .None }, mut walk)
+    }
+}
+priv fn first_of(window: map.gui.files.Window, wanted: (content.gui.native.Kind) -> bool) -> Option<map.gui.files.Spot> {
+    for at in 0..window.len() {
+        let spot = map.gui.files.Spot { window: window.number, at: at.to_u32() }
+        if wanted(window.element(spot).kind) && !window.element(spot).hide { return .Some(spot) }
+    }
+    .None
+}
+
+fn cost(given: map.gui.files.Given<Art>, viewport: [i32; 2], mut out: std.bytes.Bytes) needs { sys.maths.C, sys.maths.C64, sys.process.Native } {
+    let walk = map.gui.files.Walk.new()
+    for name in COSTLY {
+        let window = map.gui.files.Window.new(given, std.bytes.of_str(name)) catch { map.gui.files.Unmade { .. } => continue }
+        let own = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { .. } => continue }
+        measure(mut out, name, "make", { _ => {
+            let made = try map.gui.files.Window.new(given, std.bytes.of_str(name))
+            if made is .Ok(first) { let _ = try map.gui.files.Instance.new(given, first, viewport, mut walk) }
+        } })
+        measure(mut out, name, "again", { _ => { let _ = try map.gui.files.Instance.new(given, window, viewport, mut walk) } })
+        own.gui_show(window, window.root())
+        own.settle_transitions()
+        let time: f32 = 1.0
+        for _ in 0..8 {
+            time += 9.0
+            own.tick(given, window, map.gui.files.Tick { time, dt: 9.0 }, mut walk)
+        }
+        let _ = own.lay(given, window, map.gui.files.LayFor { regions: true, stamp: 1, flag_stamp: .None }, mut walk)
+        if own.refused().len() > 0 { continue }
+        let text = first_of(window, { kind => kind is .TextBox | .Button })
+        let icon = first_of(window, { kind => kind is .Icon })
+        measure(mut out, name, "quiet", { _ => frame(mut own, given, window, mut time, mut walk) })
+        measure(mut out, name, "same", { _ => {
+            if icon is .Some(spot) { own.control(window, spot, { mut held => held.offset = .Some([1, 1]) }) }
+            if text is .Some(spot) { own.set_text(given, window, spot, "4th Army", mut walk) }
+            frame(mut own, given, window, mut time, mut walk)
+        } })
+        measure(mut out, name, "other", { at => {
+            if icon is .Some(spot) { own.control(window, spot, { mut held => held.offset = .Some([(at & 7).to_i32(), 1]) }) }
+            if text is .Some(spot) { own.set_text(given, window, spot, if at % 2 == 0 { "4th Army" } else { "12th Mountain Corps" }, mut walk) }
+            frame(mut own, given, window, mut time, mut walk)
+        } })
+        let pointer = map.gui.files.PointerState.new()
+        measure(mut out, name, "pointer", { at => {
+            pointer.new_frame()
+            let place = map.gui.files.PointerPlace.new([(at * 7 % 90).to_f32(), (at * 3 % 40).to_f32()])
+            let asked = pointer.begin(mut own, map.gui.files.PointerStep { place: .Some(place), press: false, held: false, order: map.gui.files.STEP_LAST })
+            if (try own.lay_pointed(given, window, asked, true, mut walk)) is .Ok(true) { let _ = pointer.end(walk.layout(), given.pictures) }
+        } })
+        if window.len() > 40 { continue }
+        let first = map.gui.files.Instance.new(given, window, viewport, mut walk) catch { map.gui.files.Unmade { .. } => continue }
+        first.hide(window, window.root())
+        let pool: map.gui.files.Pool<u32> = map.gui.files.Pool.new(window, first, 192, 0)
+        let pass: map.gui.files.Pass<u32> = map.gui.files.Pass.new()
+        for owner in 0u32..192 { let _ = pool.request(owner) }
+        pool.update(window, mut pass, { owner, _ => map.gui.files.Admission.Inside([owner.to_i32(), 5]) })
+        for _ in 0..8 {
+            time += 9.0
+            pool.tick(given, window, map.gui.files.Tick { time, dt: 9.0 }, mut walk)
+        }
+        measure(mut out, name, "pool-move", { at => pool.update(window, mut pass, { owner, _ => map.gui.files.Admission.Inside([owner.to_i32() + (at % 64).to_i32(), 5]) }) })
+        measure(mut out, name, "pool-quiet", { _ => pool_frame(mut pool, given, window, mut time, mut walk) })
+        measure(mut out, name, "pool-other", { at => {
+            for index in 0..pool.live().len() {
+                let (slot, _) = pool.live()[index]
+                if icon is .Some(spot) { let _ = pool.with(slot, { mut held => held.control(window, spot, { mut set => set.offset = .Some([(at & 7).to_i32(), 1]) }) }) }
+            }
+            pool_frame(mut pool, given, window, mut time, mut walk)
+        } })
+    }
+}

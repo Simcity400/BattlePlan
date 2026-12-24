@@ -14,6 +14,14 @@ import sys
 TOKEN = re.compile(rb'#[^\n]*|"(?:[^"\\\n]|\\.)*"?|[{}=]|[^\s{}="#]+')
 NUMBER = re.compile(rb"^@?-?\d+(\.\d+)?%{0,2}$")
 SHARE = {".gui": 5, ".gfx": 1}
+# What the game reads and its own files hardly ever have.
+RARE = {
+    b"scrollbartype": [b"useRangeLimit = yes rangeLimitMin = 20 rangeLimitMax = 60 rangeLimitMinIcon = NAME rangeLimitMaxIcon = NAME", b"slider_pos_shift = { x = 3 y = -2 }", b"useRangeLimit = yes rangeLimitMax = 1"],
+    b"gridboxtype": [b"padding = { left = 5 top = -3 right = 4 bottom = 2 }", b"padding = { left = -8 top = 6 right = 0 bottom = -9 }", b"orientation = center", b"orientation = center_down", b"orientation = lower_right"],
+    b"icontype": [b"center_on_anchor = yes"], b"instanttextboxtype": [b"ignore_special_chars = yes"], b"editboxtype": [b"is_multiline = yes"],
+    b"containerwindowtype": [b"fade_type = linear fade_time = 700 fade_delay = 300", b"show_animation_type = smoothstep show_animation_time = 500 hide_animation_time = 300", b"horizontal_scroll_step = 30", b"margin = { top = 7 left = 3 bottom = -4 right = 12 }"],
+    b"listboxtype": [b"step = 7", b"offset = { x = 4 y = 9 }"], b"smoothlistboxtype": [b"step = 7", b"horizontal = 1"], b"dropdownboxtype": [b"hideHeaderOnExpand = yes", b"show_animation_time = 200"],
+}
 
 
 def pairs(text):
@@ -90,6 +98,11 @@ def main():
         # Without these two windows the app shows no map; an outer element of their name would take their place.
         names = [text[start:end] for _, key, start, end, _ in pairs(text) if key == b"name" and text[start:end].strip(b'"') not in (b"unit_counter_navy", b"naval_combat_mapicon")]
         for block, key, start, end, pair in pairs(text):
+            if key is None and block in RARE and chance.randrange(8) == 0:
+                own = chance.choice(RARE[block])
+                if not {word.lower() for word in re.findall(rb"(\w+) =", own)} & keys(text, start):
+                    edits.append((start, end, b" " + b"".join(chance.choice(names) if part == b"NAME" else part for part in re.split(rb"(NAME)", own)) + b" "))
+                continue
             if chance.randrange(100) >= SHARE[path.suffix]:
                 continue
             if key is None:

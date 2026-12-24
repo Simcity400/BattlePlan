@@ -1,8 +1,8 @@
 /// `parity_m11 GAME USER CACHE TOLD OUT [SHOW]`  does what the file TOLD says, which reference/main.rs wrote, and writes one line for each
-/// step to OUT. Of a line that begins with SHOW all is written that the numbers behind it stand for.
+/// step to OUT. With `cost` for SHOW it measures windows (cost.blood). Of a line that begins with SHOW all is written that the numbers behind it stand for.
 namespace parity_m11
 
-pub bundle All = { content.Reading, sys.maths.C, sys.maths.C64, std.sys.Env, std.sys.Stdio }
+pub bundle All = { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Env, std.sys.Stdio }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
@@ -10,7 +10,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.eprintln("usage: GAME USER CACHE TOLD OUT [SHOW]")
         return 2
     }
-    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, lua.Native } {
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native } {
         let done = try run(args)
         match done {
             .Ok(()) => 0
@@ -36,8 +36,15 @@ priv fn run(args: Vec<str>) needs { All } fails { content.Failure } {
         viewports.push(viewport)
     }
     let art = told.art()
-    let interface = map.gui.files.Interface.read_at(layers.presentation(), viewports[0])?
+    let costs = args.len() > 5 && args[5] == "cost"
+    let interface = map.gui.files.Interface.read_at(layers.presentation(), viewports[if costs { 1 } else { 0 }])?
     let texts = content.texts.localisation.read(layers, "english")?
+    if costs {
+        let out = std.bytes.Bytes.new()
+        cost(map.gui.files.Given.of(interface, texts, art), viewports[1], mut out)
+        std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move out)) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot write $path") }
+        return
+    }
     let play = Play { told, out: std.bytes.Bytes.new(), show: if args.len() > 5 { args[5].clone() } else { "" }, label: "", step: 0, dump: Dump { bytes: [], paths: Map.new() }, viewports }
     play.all(art, mut interface, layers.presentation(), texts)?
     std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(std.mem.replace(mut play.out, std.bytes.Bytes.new()))) catch { std.sys.IoError { path, .. } => fail content.Failure.invalid("cannot write $path") }

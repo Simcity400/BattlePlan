@@ -1,3 +1,4 @@
+mod cost;
 mod dump;
 mod play;
 mod tell;
@@ -11,6 +12,9 @@ use play::Play;
 use std::{collections::{BTreeMap, BTreeSet}, fmt::Write as _, fs, io, path::Path, sync::Arc};
 use tell::{Bytes, Told};
 use viewer_native_gui::{gui_resources::{self, GuiAssets}, native_gui::{self, Assets, lifecycle::Instance}, native_resources::GuiResources, native_windows as windows};
+
+#[global_allocator]
+static COUNTING: cost::Counting = cost::Counting;
 
 const SCREEN: [u32; 2] = [1920, 1080];
 const SCALES: [f32; 3] = [0.5, 1.0, 1.5];
@@ -33,7 +37,8 @@ fn run(args: &[String]) -> io::Result<()> {
     let mut names = BTreeSet::new();
     for path in shown.paths()?.filter(|path| path.starts_with(b"interface/") && path.ends_with(b".gui")) { if let Ok(bytes) = shown.read_path(path) { for own in native::read_at(&bytes, viewports[1]).templates() { names.insert(own.name_bytes().to_ascii_lowercase()); } } }
     let all: Vec<Vec<u8>> = names.into_iter().filter(|name| guis[1].template(name).is_some()).collect();
-    let own: Vec<&Vec<u8>> = all.iter().skip(at).step_by(of).collect();
+    let costs = show.first().is_some_and(|own| own == "cost");
+    let own: Vec<&Vec<u8>> = if costs { all.iter().filter(|name| cost::WINDOWS.iter().any(|own| own.as_bytes().eq_ignore_ascii_case(name))).collect() } else { all.iter().skip(at).step_by(of).collect() };
     let small: Vec<Vec<u8>> = all.iter().filter(|name| guis.iter().all(|guis| guis.template(name).is_some_and(|own| own.container().is_some() && dump::elements(own).len() < 30))).cloned().collect();
     let items: Vec<Vec<u8>> = small.iter().skip(at % 7).step_by((small.len() / 50).max(1)).cloned().collect();
 
@@ -56,7 +61,7 @@ fn run(args: &[String]) -> io::Result<()> {
     }
     assets.add_text("\u{13}GFX_convoy_texticon \u{13}convoy_texticon \u{13}army_experience \u{13}nothing_like_it \u{13}decision_icon_small|2 ");
     assets.sprites.extend(sprites.iter().cloned());
-    assets.sprites.retain(|name| name == native_gui::FALLBACK_SPRITE || dump::hash(&dump::word(name)) % 400 != 7);
+    assets.sprites.retain(|name| costs || name == native_gui::FALLBACK_SPRITE || dump::hash(&dump::word(name)) % 400 != 7);
     let mut gui = GuiResources::new(Arc::clone(&registry), b"l_english", size, decode);
     if let Some(own) = shown.without_overlays() { gui = gui.with_recorded_registry(Arc::new(resources::Registry::load(&own)?)) }
     gui.load(&shown, &assets, &mut Vec::new())?;
@@ -68,6 +73,11 @@ fn run(args: &[String]) -> io::Result<()> {
     for (scale, viewport) in SCALES.iter().zip(&viewports) { file.f(&[*scale]); file.i(viewport) }
     let mut effects = Effects::default();
     file.pictures(&told(1), &assets, &declared, &mut effects);
+    if costs {
+        fs::write(format!("{out}.told"), &file.0)?;
+        fs::write(format!("{out}.rust"), cost::cost(&told(1), &guis[1], viewports[1]))?;
+        return Ok(());
+    }
     let mut out_text = String::new();
     let show = show.first().map(String::as_str);
     for v in 0..SCALES.len() {
