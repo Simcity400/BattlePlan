@@ -19,26 +19,38 @@ priv fn costs_line(own: Vec<u64>, what: str) needs { std.sys.Stdio } {
 /// Every hour asks other blocks than the ones before.
 fn question(turn: u64, part: u64, count: u64) -> u64 { (turn * 4 + part) * 7919 % count }
 
-/// What every block costs in one scope of a world that is warm: whether it holds, the same for a colour, and its lines.
-fn costs_of(given: script.triggers.Given, texts: content.texts.localisation.Localisation, blocks: [Block], scopes: script.triggers.Scopes) -> str needs { sys.process.Native } {
-    let out = ""
-    for round in 0..2 {
+/// What every block costs in one scope of a world that is warm: whether it holds, the same for a colour, and its lines; first as the entries of
+/// a file, then as a question that is laid out already. The least of five rounds counts.
+fn costs_of(given: script.triggers.Given, texts: content.texts.localisation.Localisation, blocks: [Block], scopes: script.triggers.Scopes) -> (str, str) needs { sys.process.Native } {
+    let least: Vec<u64> = Vec.filled(blocks.len() * 6, std.u64.MAX)
+    let questions = [script.triggers.Question.of(given.facts, given.words, block.items) for block in blocks]
+    for _ in 0..5 {
         for at in 0..blocks.len() {
-            let begun = sys.process.Native.thread_cycles()
-            let first = script.triggers.Evaluator.new()
-            let _ = first.evaluate(given, blocks[at].items, scopes)
-            let evaluated = sys.process.Native.thread_cycles()
-            let second = script.triggers.Evaluator.new()
-            let _ = second.evaluate_colour(given, blocks[at].items, scopes, [])
-            let coloured = sys.process.Native.thread_cycles()
-            let third = script.triggers.Evaluator.new()
+            let items = blocks[at].items.view_of()
+            let question = questions[at]
             let host = Made {}
-            let _ = third.describe_lines(given, blocks[at].items, mut host, texts, scopes, 0, 1)
-            let described = sys.process.Native.thread_cycles()
-            if round == 1 { out.push("c$at ${evaluated - begun} ${coloured - evaluated} ${described - coloured} ${blocks[at].name}\n") }
+            for way in 0u64..6 {
+                let begun = sys.process.Native.thread_cycles()
+                let e = script.triggers.Evaluator.new()
+                match way {
+                    0 => { let _ = e.evaluate(given, items, scopes) }
+                    1 => { let _ = e.evaluate_colour(given, items, scopes, []) }
+                    2 => { let _ = e.describe_lines(given, items, mut host, texts, scopes, 0, 1) }
+                    3 => { let _ = e.ask(given, question, scopes) }
+                    4 => { let _ = e.ask_colour(given, question, scopes, []) }
+                    _ => { let _ = e.ask_lines(given, question, mut host, texts, scopes, 0, 1) }
+                }
+                let spent = sys.process.Native.thread_cycles() - begun
+                least[at * 6 + way] = std.num.min(least[at * 6 + way], spent)
+            }
         }
     }
-    out
+    let (out, again) = ("", "")
+    for at in 0..blocks.len() {
+        out.push("c$at ${least[at * 6]} ${least[at * 6 + 1]} ${least[at * 6 + 2]} ${blocks[at].name}\n")
+        again.push("c$at ${least[at * 6 + 3]} ${least[at * 6 + 4]} ${least[at * 6 + 5]} ${blocks[at].name}\n")
+    }
+    (out, again)
 }
 
 fn speed_of(layers: content.layers.Layers, facts: script.triggers.Facts, blocks: [Block], recording: record.file.Recording, kept: record.hour.Kept, at: (record.file.RunHour, i32), move last: Option<script.triggers.World>, mut costs: Costs) -> script.triggers.World needs { content.Reading, record.file.Reading, std.sys.Stdio, sys.process.Native } {

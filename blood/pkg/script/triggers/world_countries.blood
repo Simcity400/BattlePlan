@@ -340,8 +340,7 @@ fn World.has_civil_war(world: World, mut notes: Notes, slot: u32) -> bool fails 
 
 priv fn World.advisor_token(world: World, mut notes: Notes, name: [u8]) -> bool fails { Failure } {
     world.whole(mut notes, .AdvisorTokens)?
-    for row in world.rows.advisor_tokens { if row.token.view_of() == name { return true } }
-    false
+    world.places_called(.Advisors, name) is .Some(_)
 }
 fn World.has_idea(world: World, mut notes: Notes, slot: u32, name: [u8]) -> bool fails { Failure } {
     if !world.advisor_token(mut notes, name)? { return world.active_idea(mut notes, slot, name)? }
@@ -359,10 +358,11 @@ priv fn World.active_idea(world: World, mut notes: Notes, slot: u32, name: [u8])
     let rows = world.rows.active_ideas.view_of()
     let stray = world.note_stray(mut notes, .ActiveIdeas)
     let found: Option<u64> = .None
+    let hash = word_hash(name)
     for raw in world.numbers_of(slot) {
         let (r#from, until) = rows_of(rows, raw, { row => row.country })
         for at in r#from..until {
-            if rows[at].token.view_of() != name { continue }
+            if !world.is_idea(at, name, hash) { continue }
             found = .Some(std.num.min(found ?? at, at))
             break
         }

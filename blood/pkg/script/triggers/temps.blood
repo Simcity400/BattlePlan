@@ -97,6 +97,7 @@ priv fn Evaluator.mutable_temp(mut e: Evaluator, given: Given, variable: content
     e.notes.deferred += 1
     let current = try e.temp_number(given, key, scopes, initial)
     e.notes.deferred -= 1
+    if key.view_of() == SEED { e.draw_seed(given) }
     if !e.values.contains(key) { e.touch() }
     let held: Result<Amount, Failure> = match move current { .Ok(value) => .Ok(.Raw(value)), .Err(failure) => .Err(failure) }
     e.values.insert(key.clone(), held)
@@ -157,6 +158,7 @@ priv fn Evaluator.right_side(mut e: Evaluator, given: Given, right: Right, scope
 /// Sets a temporary variable.
 pub fn Evaluator.store_temp(mut e: Evaluator, move key: Vec<u8>, value: i64) {
     e.touch()
+    if key.view_of() == SEED { e.seed = .None }
     e.values.insert(key, .Ok(.Raw(value)))
 }
 /// From here on no temporary variable is known, for this reason.
@@ -373,16 +375,23 @@ pub fn Evaluator.description_random_temp(mut e: Evaluator, given: Given, item: c
     e.random_temp(Given { code, ..given }, block.place(0), scopes)?
 }
 
-priv const SEED: str = "random_seed"
+const SEED: [u8] = b"random_seed"
 /// Sets the seed of the scope's random numbers, unless it is set.
 fn Evaluator.begin_random(mut e: Evaluator, given: Given, scopes: Scopes) {
-    if e.temp_writer() is .Some(_) { return }
-    let key = std.bytes.of_str(SEED)
-    if e.values.contains(key) { return }
+    if e.temp_writer() is .Some(_) || e.seed is .Some(_) || e.values.index_of_slice_opt(SEED) is .Some(_) { return }
+    e.seed = .Some(scopes)
+    // The scopes of a graph may change until somebody asks.
+    if scopes.cursor is .Some(_) { e.draw_seed(given) }
+}
+/// Works out the seed that `begin_random` left open.
+fn Evaluator.draw_seed(mut e: Evaluator, given: Given) {
+    let .Some(scopes) = e.seed else { return }
+    e.seed = .None
+    let key = SEED.to_vec()
     e.notes.deferred += 1
     let seed = try e.first_seed(given, scopes)
     e.notes.deferred -= 1
-    let held: Result<Amount, Failure> = match move seed { .Ok(value) => .Ok(.Raw(value.to_i64())), .Err(failure) => .Err(failure.within(SEED)) }
+    let held: Result<Amount, Failure> = match move seed { .Ok(value) => .Ok(.Raw(value.to_i64())), .Err(failure) => .Err(failure.within("random_seed")) }
     e.values.insert(key, held)
 }
 priv fn Evaluator.first_seed(mut e: Evaluator, given: Given, scopes: Scopes) -> u32 fails { Failure } {
@@ -468,16 +477,17 @@ priv fn Evaluator.character_hash(mut e: Evaluator, given: Given, id: u32) -> u32
 /// The next random number of the script, below 1.0.
 fn Evaluator.next_random(mut e: Evaluator, given: Given, scopes: Scopes) -> i64 fails { Failure } {
     if e.checking == 0 && e.describing == 0 {
-        e.values.clear()
+        e.clear_temps()
         e.forget_writer()
     }
     e.begin_random(given, scopes)
+    e.draw_seed(given)
     let seed = e.temp_number(given, SEED, scopes, 0)?.to_u32()
     let counter = 0x5ea6_ba9fu32.wrapping_sub(seed)
     let fraction = scoped_draw(seed, counter) % ONE.to_i32()
     let high = scoped_word(seed.wrapping_add(1), counter).to_u64() << 32
     let next = (high | scoped_word(seed.wrapping_add(2), counter).to_u64()) & 0x7fff_ffff_ffff_ffff
-    e.store_temp(std.bytes.of_str(SEED), next.to_i64())
+    e.store_temp(SEED.to_vec(), next.to_i64())
     fraction.to_i64()
 }
 

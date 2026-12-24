@@ -31,6 +31,8 @@ pub struct Evaluator {
     priv temps: Temps
     /// Temporary variables by their name in small letters.
     values: Map<Vec<u8>, Result<Amount, Failure>>
+    /// The scopes that the seed of the random numbers comes from, until somebody asks for it: few scripts do.
+    seed: Option<Scopes>
     checking: u64
     uncertain: bool
     priv callbacks: u64
@@ -49,7 +51,7 @@ pub struct Evaluator {
 
 pub fn Evaluator.new() -> Evaluator {
     Evaluator {
-        notes: Notes.new(), names: [], course: .Idle, aliases: [], temps: .Fresh, values: Map.new(), checking: 0, uncertain: false, callbacks: 0, written: .None, effects: 0
+        notes: Notes.new(), names: [], course: .Idle, aliases: [], temps: .Fresh, values: Map.new(), seed: .None, checking: 0, uncertain: false, callbacks: 0, written: .None, effects: 0
         graph: .None, graph_id: 0, graphs: 0, describing: 0, units: [], branches: []
     }
 }
@@ -57,10 +59,11 @@ pub fn Evaluator.new() -> Evaluator {
 pub fn Evaluator.with_temps(temps: Temps) -> Evaluator { Evaluator { temps, ..Evaluator.new() } }
 
 /// The temporary variables at a moment.
-pub struct Session { priv values: Map<Vec<u8>, Result<Amount, Failure>>, priv written: Option<Failure>, priv active: bool, priv temps: Temps }
-pub fn Evaluator.session(e: Evaluator) -> Session { Session { values: e.values.clone(), written: e.written.clone(), active: e.describing > 0 || e.checking > 0, temps: e.temps_now() } }
+pub struct Session { priv values: Map<Vec<u8>, Result<Amount, Failure>>, priv seed: Option<Scopes>, priv written: Option<Failure>, priv active: bool, priv temps: Temps }
+pub fn Evaluator.session(e: Evaluator) -> Session { Session { values: e.values.clone(), seed: e.seed, written: e.written.clone(), active: e.describing > 0 || e.checking > 0, temps: e.temps_now() } }
 pub fn Evaluator.restore(mut e: Evaluator, session: Session) {
     e.values = session.values.clone()
+    e.seed = session.seed
     e.written = session.written.clone()
 }
 /// Goes on where another evaluator stood.
@@ -76,16 +79,22 @@ fn Evaluator.temp_writer(e: Evaluator) -> Option<Failure> { e.written.clone() }
 fn Evaluator.forget_writer(mut e: Evaluator) { e.written = .None }
 fn Evaluator.touch(mut e: Evaluator) { e.effects = e.effects.wrapping_add(1) }
 fn Evaluator.effects_so_far(e: Evaluator) -> u64 { e.effects }
+/// No temporary variable has a value any more.
+fn Evaluator.clear_temps(mut e: Evaluator) {
+    e.values.clear()
+    e.seed = .None
+}
 /// From here on no temporary variable is known.
 fn Evaluator.taint(mut e: Evaluator, move writer: Failure) {
     e.touch()
-    e.values.clear()
+    e.clear_temps()
     if e.written is .None { e.written = .Some(writer) }
 }
 fn Evaluator.in_callback(e: Evaluator) -> bool { e.callbacks > 0 }
 
 /// A temporary variable that a colour's script has set.
-pub fn Evaluator.temp_value(mut e: Evaluator, name: [u8]) -> Option<Result<i64, Failure>> {
+pub fn Evaluator.temp_value(mut e: Evaluator, given: Given, name: [u8]) -> Option<Result<i64, Failure>> {
+    e.draw_seed(given)
     if e.temp_writer() is .Some(writer) {
         e.notes.reach(writer)
         let message = "temp variable ${lossy(name)} is unknown after ${writer.message}"
@@ -152,7 +161,7 @@ fn Evaluator.diverge(mut e: Evaluator, why: Failure) { if !(e.course is .Idle) {
 fn Evaluator.begin_context(mut e: Evaluator, given: Given, scopes: Scopes) -> u64 {
     let depth = e.checking
     if depth == 0 && e.describing == 0 {
-        e.values.clear()
+        e.clear_temps()
         e.forget_writer()
         e.begin_random(given, scopes)
     }
@@ -194,6 +203,8 @@ pub fn Evaluator.evaluate_seeded(mut e: Evaluator, given: Given, items: [content
     let own = Given { code, ..given }
     e.run(own, block, .Nothing, scopes, seeds)
 }
+/// The same for triggers that are asked more than once.
+pub fn Evaluator.ask(mut e: Evaluator, given: Given, question: Question, scopes: Scopes) -> Eval { e.run(Given { code: question.code, ..given }, question.block, .Nothing, scopes, []) }
 /// Whether the game would show anything for the triggers.
 pub fn Evaluator.has_children(mut e: Evaluator, given: Given, items: [content.parser.Item]) -> bool fails { Failure } {
     let (code, block) = Code.of(items)
@@ -207,8 +218,14 @@ pub fn Evaluator.has_children(mut e: Evaluator, given: Given, items: [content.pa
 }
 /// As `evaluate`, for a colour of the map: unknown as soon as anything at all was missing.
 pub fn Evaluator.evaluate_colour(mut e: Evaluator, given: Given, items: [content.parser.Item], scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
+    let (code, block) = Code.of(items)
+    e.colour(Given { code, ..given }, block, scopes, seeds)
+}
+/// The same for triggers that are asked more than once.
+pub fn Evaluator.ask_colour(mut e: Evaluator, given: Given, question: Question, scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval { e.colour(Given { code: question.code, ..given }, question.block, scopes, seeds) }
+priv fn Evaluator.colour(mut e: Evaluator, given: Given, block: Block, scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
     e.begin_callback()
-    let value = e.evaluate_seeded(given, items, scopes, seeds)
+    let value = e.run(given, block, .Nothing, scopes, seeds)
     let missing = e.end_callback()
     if missing.is_empty() { value } else { .Unknown(missing) }
 }

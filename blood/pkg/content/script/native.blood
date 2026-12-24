@@ -33,8 +33,15 @@ priv fn Token.shown_reference(token: Token) -> str {
     if token.kind == .End && token.text.len() > 0 { "`${lossy(token.text)}`" } else { token.shown() }
 }
 pub fn lossy(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+/// Whether the word is plain letters without a capital, so that it is as it is looked up.
+pub fn is_small(bytes: [u8]) -> bool {
+    let odd: u8 = 0
+    for byte in bytes { odd = odd | (byte & 128) | (if byte >= 'A' && byte <= 'Z' { 128 } else { 0 }) }
+    odd == 0
+}
 /// The word in small letters.
 pub fn fold_word(bytes: [u8]) -> str {
+    if is_small(bytes) { return lossy(bytes) }
     let out: str = ""
     for byte in bytes {
         if byte >= 128 { return lossy(content.parser.lower(bytes)) }
