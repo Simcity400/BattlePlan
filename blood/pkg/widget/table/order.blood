@@ -1,0 +1,482 @@
+/// In which order the rows of a table stand, which of them are shown, and the rank of each.
+namespace widget.table
+
+/// A line of a table: a row, the head of a group (nothing for the rows without one), or hours without a recording. Several
+/// markers beside each other are one line, for the gaps from `first` to `through`.
+@derive(Copy, Eq)
+pub enum EntryKind { Row(u64), Group(Option<u64>), Gap { first: u64, through: u64 } }
+/// `level`: 1 for a row without a parent. `rank`: 0 for a row that has none. `members`: how many rows a group has.
+@derive(Copy, Eq)
+pub struct Entry { pub kind: EntryKind, pub pane: u64, pub level: u32 = 0, pub rank: u32 = 0, pub members: u64 = 0 }
+pub fn Entry.row(entry: Entry) -> Option<u64> { if entry.kind is .Row(row) { .Some(row) } else { .None } }
+/// Whether it is a row without a parent.
+pub fn Entry.is_root(entry: Entry) -> bool { entry.kind is .Row(_) && entry.level == 1 }
+
+/// By what a row is sorted.
+@derive(Eq)
+pub enum SortKey { None, Figure(value.Value<value.number.Fixed>), Rate(value.Value<value.number.Ratio>), Words(value.Value<value.Text>) }
+pub fn sort_key(cell: Cell) -> SortKey {
+    match cell {
+        .Amount(amount) => .Figure(amount.clone())
+        .Figure(boxed) => {
+            let own = boxed.view()
+            if own.sort is .Some(other) && !own.amount.is_absent() { .Figure(other.clone()) } else { .Figure(own.amount.clone()) }
+        }
+        .Text { text, .. } => .Words(text.clone())
+        .Who(who) => .Words(who.view().name.clone())
+        .Hour(hour) => .Figure(hour.clone())
+        .WinRate(rate) => .Rate(rate.view().rate.clone())
+        .Status(status) => .Words(status.view().word.clone())
+        .Pair(pair) => .Figure(pair.view().a.clone())
+        _ => .None
+    }
+}
+/// The place of the row is not certain, because this is not fully recorded.
+priv fn is_doubtful<T>(own: value.Value<T>) -> bool { own is .Absent { gap: .NotRecorded | .Pending, .. } | .Part { bound: .AtLeast, .. } }
+pub fn SortKey.is_unread(key: SortKey) -> bool {
+    match key {
+        .None => false
+        .Figure(own) => is_doubtful(own)
+        .Rate(own) => is_doubtful(own)
+        .Words(own) => own is .Absent { gap: .NotRecorded | .Pending, .. }
+    }
+}
+pub fn SortKey.is_measured(key: SortKey) -> bool {
+    match key {
+        .None => false
+        .Figure(own) => !own.is_absent()
+        .Rate(own) => !own.is_absent()
+        .Words(own) => !own.is_absent()
+    }
+}
+/// Rows without a value come last in both directions, words behind figures.
+priv fn SortKey.compare(a: SortKey, b: SortKey, direction: value.Direction) -> Ordering {
+    let (known, other) = (a.is_measured(), b.is_measured())
+    if !known || !other { return if known { .Less } else if other { .Greater } else { .Equal } }
+    match a {
+        .Figure(x) => if b is .Figure(y) { x.compare(y, direction) } else if b is .Words(_) { .Less } else { .Equal }
+        .Rate(x) => if b is .Rate(y) { x.compare(y, direction) } else if b is .Words(_) { .Less } else { .Equal }
+        .Words(x) => if b is .Words(y) { x.compare(y, direction) } else { .Greater }
+        .None => .Equal
+    }
+}
+/// Whether two rows share a rank.
+pub fn SortKey.ties(a: SortKey, b: SortKey) -> bool {
+    if !a.is_measured() || !b.is_measured() { return false }
+    match a {
+        .Figure(x) => if b is .Figure(y) { x.compare(y, .Ascending) is .Equal } else { false }
+        .Rate(x) => if b is .Rate(y) { x.figure() == y.figure() } else { false }
+        .Words(x) => if b is .Words(y) { words_of(x) == words_of(y) } else { false }
+        .None => false
+    }
+}
+/// The words of a name, or "".
+priv fn words_of(own: value.Value<value.Text>) -> str { if own.measured() is .Some(text) { "${text.text()}" } else { "" } }
+
+/// Whether a click on the head of the column can sort by it.
+pub fn Model.can_sort(model: Model, column: u64) -> bool {
+    let own = model.columns[column]
+    if !own.can_sort || own.missing is .Some(_) { return false }
+    match model.spec.order { .Product => false, .Stored => true, .Sorted | .ProductTies => own.kind.can_sort() }
+}
+/// The column by whose values this one is sorted.
+pub fn Model.key_column(model: Model, column: u64) -> u64 { model.columns[column].sort_by ?? column }
+/// The order that counts: the chosen one, or that of the view.
+pub fn Model.effective_sort(model: Model, chosen: Option<(u64, value.Direction)>) -> Option<(u64, value.Direction)> {
+    let wanted = if model.spec.order is .Stored || chosen is .None { model.spec.sort } else { chosen }
+    if wanted is .Some(own) { if model.can_sort(own.0) { return wanted } }
+    .None
+}
+pub fn Model.is_open(model: Model, row: u64, open: Map<str, bool>) -> bool {
+    let info = model.rows[row].info
+    info.is_branch && (open.lookup(model.rows[row].key) ?? info.is_open)
+}
+
+/// Compares rows. `keys` are there whenever there is a column to sort by.
+priv struct Sorter { keys: Vec<SortKey>, direction: value.Direction, is_local: bool, by_name: bool }
+priv fn Sorter.of(model: Model, sort: Option<(u64, value.Direction)>) -> Sorter {
+    let order = model.spec.order
+    let out = Sorter { keys: [], direction: .Ascending, is_local: false, by_name: order is .Sorted }
+    if sort is .Some(own) {
+        let column = model.key_column(own.0)
+        out.keys = [sort_key(row.cells[column]) for row in model.rows]
+        out.direction = own.1
+        out.is_local = order.is_local()
+    }
+    out
+}
+/// Puts rows in order that stand as they are in the model.
+priv fn Sorter.sort(sorter: Sorter, model: Model, mut rows: Vec<u64>) {
+    if sorter.is_local { rows.sort_by({ a, b => sorter.compare(model, a, b) }) } else if model.is_log() { rows.reverse() }
+}
+/// The same rows in their new order, when all but some have stayed as they are.
+priv fn Sorter.moved(sorter: Sorter, model: Model, rows: [u64], is_moved: [bool]) -> Vec<u64> {
+    let (rest, own): (Vec<u64>, Vec<u64>) = (Vec.with_capacity(rows.len()), [])
+    for row in rows { if is_moved[row] { own.push(row) } else { rest.push(row) } }
+    own.sort_by({ a, b => sorter.compare(model, a, b) })
+    let out: Vec<u64> = Vec.with_capacity(rows.len())
+    let from: u64 = 0
+    for row in own {
+        // The first of the others that comes behind it.
+        let (low, high) = (from, rest.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if sorter.compare(model, rest[middle], row) is .Less { low = middle + 1 } else { high = middle }
+        }
+        for at in from..low { out.push(rest[at]) }
+        out.push(row)
+        from = low
+    }
+    for at in from..rest.len() { out.push(rest[at]) }
+    out
+}
+priv fn Sorter.compare(sorter: Sorter, model: Model, a: u64, b: u64) -> Ordering {
+    if a == b { return .Equal }
+    if sorter.is_local {
+        let order = sorter.keys[a].compare(sorter.keys[b], sorter.direction)
+        if !(order is .Equal) { return order }
+        if sorter.by_name { return value.compare_tie(model.name(a), model.rows[a].key, model.name(b), model.rows[b].key) }
+    }
+    if model.is_log() { std.Ord.cmp(b, a) } else { std.Ord.cmp(a, b) }
+}
+
+/// The lines of a table from top to bottom. `at`: in which line each row is, if it is shown. `panes`: which lines each pane
+/// has. `unplaced`: the gaps that no line stands for, because the rows are not in the order of time. `unranked`: why no row has
+/// a rank.
+///
+/// `is_flat`: every row that is shown is one of `roots`, the rows without a parent, by pane, in their order. With them and `keys` the next hour is put in order by moving only the rows that
+/// have another value.
+pub struct Ordered { pub sort: Option<(u64, value.Direction)>, pub lines: Vec<Entry>, pub at: Vec<Option<u64>>, pub panes: Vec<(u64, u64)>, pub unplaced: Vec<u64>, pub unranked: Option<str>, priv sorter: Sorter, priv roots: Vec<Vec<u64>>, priv is_flat: bool }
+
+pub fn Ordered.nothing() -> Ordered { Ordered { sort: .None, lines: [], at: [], panes: [], unplaced: [], unranked: .None, sorter: Sorter { keys: [], direction: .Ascending, is_local: false, by_name: false }, roots: [], is_flat: true } }
+pub fn Ordered.of(model: Model, chosen: Option<(u64, value.Direction)>, open: Map<str, bool>) -> Ordered {
+    let sort = model.effective_sort(chosen)
+    let sorter = Sorter.of(model, sort)
+    let roots: Vec<Vec<u64>> = [[] for _ in 0..std.num.max(model.spec.panes.len(), 1)]
+    let shown = shown_rows(model)
+    let is_flat = model.spec.groups.is_empty()
+    for i in 0..model.rows.len() {
+        if shown is .Some(all) { if !all[i] { continue } }
+        if !model.rows[i].info.is_total && (model.parent(i) ?? i) == i { roots[pane_of(model, i, roots.len())].push(i) } else { is_flat = false }
+    }
+    for own in mut roots { sorter.sort(model, mut own) }
+    lined_up(model, sort, sorter, roots, is_flat, open)
+}
+/// The order at another hour, when each row is still where it was in the model and in the tree. `touched`: the rows whose cell in the sorted
+/// column is another one.
+pub fn Ordered.after(move was: Ordered, model: Model, touched: [u64], open: Map<str, bool>) -> Ordered {
+    let .Some(sort) = was.sort else { return was }
+    let column = model.key_column(sort.0)
+    let is_moved: Vec<bool> = []
+    for row in touched {
+        let key = sort_key(model.rows[row].cells[column])
+        if key == was.sorter.keys[row] { continue }
+        if is_moved.is_empty() { is_moved = Vec.filled(model.rows.len(), false) }
+        was.sorter.keys[row] = key
+        is_moved[row] = true
+    }
+    if is_moved.is_empty() { return was }
+    let roots: Vec<Vec<u64>> = []
+    for own in was.roots { roots.push(if was.sorter.is_local { was.sorter.moved(model, own, is_moved) } else { own.clone() }) }
+    lined_up(model, was.sort, was.sorter, roots, was.is_flat, open)
+}
+priv fn lined_up(model: Model, sort: Option<(u64, value.Direction)>, move sorter: Sorter, move all_roots: Vec<Vec<u64>>, is_flat: bool, open: Map<str, bool>) -> Ordered {
+    let n = model.rows.len()
+    let shown: Option<Vec<bool>> = if is_flat { .None } else { shown_rows(model) }
+    let totals: Vec<u64> = []
+    let children: Vec<Vec<u64>> = Vec.filled(if is_flat { 0 } else { n }, [])
+    for i in 0..children.len() {
+        if shown is .Some(all) { if !all[i] { continue } }
+        if model.rows[i].info.is_total { totals.push(i); continue }
+        let above = model.parent(i) ?? i
+        if above != i { children[above].push(i) }
+    }
+    if model.is_log() { for own in mut children { own.reverse() } }
+
+    let spec = model.spec
+    let pane_count = std.num.max(spec.panes.len(), 1)
+    let lines: Vec<Entry> = []
+    let panes: Vec<(u64, u64)> = []
+    let seen: Vec<bool> = Vec.filled(children.len(), false)
+    for pane in 0..pane_count {
+        let start = lines.len()
+        for row in totals { if pane_of(model, row, pane_count) == pane { lines.push(Entry { kind: .Row(row), pane, level: 1 }) } }
+        let mine = all_roots[pane]
+        if is_flat {
+            for row in mine { lines.push(Entry { kind: .Row(row), pane, level: 1 }) }
+            panes.push((start, lines.len()))
+            continue
+        }
+        if mine.any({ row => group_of(model, row) is .Some(_) }) {
+            for group in group_order(model, mine) {
+                let members = [row for row in mine if group_of(model, row) == group]
+                lines.push(Entry { kind: .Group(group), pane, members: members.len() })
+                for row in members { emit(model, row, 1, pane, children, open, mut lines, mut seen) }
+            }
+        } else { for row in mine { emit(model, row, 1, pane, children, open, mut lines, mut seen) } }
+        panes.push((start, lines.len()))
+    }
+    let unplaced: Vec<u64> = if spec.gaps.is_empty() { [] } else { place_gaps(model, mut lines, mut panes) }
+    let at: Vec<Option<u64>> = Vec.filled(n, .None)
+    for i in 0..lines.len() { if lines[i].row() is .Some(row) { at[row] = .Some(i) } }
+    let unranked = rank(model, mut lines, sorter)
+    Ordered { sort, lines, at, panes, unplaced, unranked, sorter, roots: all_roots, is_flat }
+}
+priv fn pane_of(model: Model, row: u64, panes: u64) -> u64 { std.num.min(model.rows[row].info.pane ?? 0, panes - 1) }
+priv fn group_of(model: Model, row: u64) -> Option<u64> { if model.rows[row].info.group is .Some(group) { if group < model.spec.groups.len() { return .Some(group) } }; .None }
+/// The groups of these rows; the rows without one come last.
+priv fn group_order(model: Model, rows: [u64]) -> Vec<Option<u64>> {
+    let order: Vec<Option<u64>> = []
+    for row in rows {
+        let group = group_of(model, row)
+        if !order.contains(group) { order.push(group) }
+    }
+    order.sort_by({ a, b => compare_groups(model.spec.groups, a, b) })
+    order
+}
+priv fn compare_groups(groups: [Group], a: Option<u64>, b: Option<u64>) -> Ordering {
+    let .Some(first) = a else { return if b is .Some(_) { .Greater } else { .Equal } }
+    let .Some(second) = b else { return .Less }
+    let x = groups[first]
+    let y = groups[second]
+    let order = std.Ord.cmp(x.order, y.order)
+    if !(order is .Equal) { return order }
+    order = value.natural(words_of(x.label), words_of(y.label))
+    if order is .Equal { std.Ord.cmp(x.key, y.key) } else { order }
+}
+/// A row and, where it is open, those below it.
+priv fn emit(model: Model, row: u64, level: u32, pane: u64, children: [Vec<u64>], open: Map<str, bool>, mut lines: Vec<Entry>, mut seen: Vec<bool>) {
+    if seen[row] { return }
+    seen[row] = true
+    lines.push(Entry { kind: .Row(row), pane, level })
+    if children[row].is_empty() || !model.is_open(row, open) { return }
+    for child in folded(model, children[row], open) { emit(model, child, level.saturating_add(1), pane, children, open, mut lines, mut seen) }
+}
+/// Whether the row that stands for the others of its parent shows all of them.
+pub fn Model.shows_all(model: Model, more: u64, open: Map<str, bool>) -> bool { open.lookup(model.rows[more].key) ?? false }
+/// The children that are shown: all with a row to show fewer again, or the first few with a row to show more.
+priv fn folded(model: Model, rows: [u64], open: Map<str, bool>) -> Vec<u64> {
+    let plain = [row for row in rows if model.rows[row].info.fold is .None]
+    for row in rows {
+        let .Some(.More(shown)) = model.rows[row].info.fold else { continue }
+        if model.shows_all(row, open) {
+            for other in rows { if model.rows[other].info.fold == .Some(.Fewer) { plain.push(other) } }
+        } else {
+            plain.truncate(shown.to_u64())
+            plain.push(row)
+        }
+        return plain
+    }
+    // Without a row to show more, the one to show fewer goes.
+    plain
+}
+
+/// Whether the rows of a pane go back or forward in time; nothing when they do neither.
+priv fn chronology(model: Model, lines: [Entry]) -> Option<value.Direction> {
+    let (up, down) = (false, false)
+    let last: Option<i32> = .None
+    for line in lines {
+        if line.kind is .Group(_) { return .None }
+        let .Some(row) = line.row() else { continue }
+        let info = model.rows[row].info
+        if line.level != 1 || info.is_total || info.is_live { continue }
+        let .Some(hour) = info.hour else { continue }
+        if last is .Some(before) {
+            if hour > before { up = true }
+            if hour < before { down = true }
+        }
+        last = .Some(hour)
+    }
+    if up && down { .None } else if up { .Some(.Ascending) } else { .Some(.Descending) }
+}
+/// A gap up to the hour of the table.
+@derive(Copy)
+priv struct Dark { gap: u64, first: i32, last: i32 }
+/// Puts the hours without a recording between the rows. Answers the gaps for which there is no place.
+priv fn place_gaps(model: Model, mut lines: Vec<Entry>, mut panes: Vec<(u64, u64)>) -> Vec<u64> {
+    let all = model.spec.gaps
+    let gaps: Vec<Dark> = []
+    for i in 0..all.len() { if all[i].first <= model.hour { gaps.push(Dark { gap: i, first: all[i].first, last: std.num.min(all[i].last, model.hour) }) } }
+    if gaps.is_empty() { return [] }
+    let is_dated = model.is_log() || lines.any({ line => if line.row() is .Some(row) { model.rows[row].info.hour is .Some(_) } else { false } })
+    let directions: Vec<value.Direction> = []
+    if is_dated { for pane in panes { if chronology(model, lines.view_of()[pane.0..pane.1]) is .Some(direction) { directions.push(direction) } } }
+    if directions.len() < panes.len() { return [dark.gap for dark in gaps] }
+    let out: Vec<Entry> = []
+    for pane in 0..panes.len() {
+        let start = out.len()
+        let is_newest = directions[pane] is .Descending
+        let mine = gaps.clone()
+        if is_newest { mine.sort_by({ a, b => if a.last != b.last { std.Ord.cmp(b.last, a.last) } else { std.Ord.cmp(b.first, a.first) } }) } else { mine.sort_by({ a, b => if a.first != b.first { std.Ord.cmp(a.first, b.first) } else { std.Ord.cmp(a.last, b.last) } }) }
+        let next: u64 = 0
+        for i in panes[pane].0..panes[pane].1 {
+            let line = lines[i]
+            if line.row() is .Some(row) && line.level == 1 {
+                let info = model.rows[row].info
+                if !info.is_live && !info.is_total && info.hour is .Some(hour) {
+                    while next < mine.len() && (if is_newest { mine[next].last >= hour } else { mine[next].first <= hour }) {
+                        put_gap(all, mine[next].gap, pane, mut out)
+                        next += 1
+                    }
+                }
+            }
+            out.push(line)
+        }
+        for dark in mine.view_of()[next..] { put_gap(all, dark.gap, pane, mut out) }
+        panes[pane] = (start, out.len())
+    }
+    lines = out
+    []
+}
+/// Markers that follow each other are one line.
+priv fn put_gap(gaps: [Gap], gap: u64, pane: u64, mut out: Vec<Entry>) {
+    if !out.is_empty() {
+        let last = out[out.len() - 1]
+        if last.pane == pane && last.kind is .Gap { first, .. } { if gaps[first].kind.is_marker() && gaps[gap].kind.is_marker() { out[out.len() - 1] = Entry { kind: .Gap { first, through: gap }, pane }; return } }
+    }
+    out.push(Entry { kind: .Gap { first: gap, through: gap }, pane })
+}
+
+/// Numbers the rows without a parent; equal ones share a rank. When some are not fully recorded nobody gets one, and the
+/// answer says why.
+priv fn rank(model: Model, mut lines: Vec<Entry>, sorter: Sorter) -> Option<str> {
+    let has_keys = !sorter.keys.is_empty()
+    let (place, doubtful): (u32, u64) = (0, 0)
+    let last: Option<(u64, u32)> = .None
+    for line in mut lines {
+        let .Some(row) = line.row() else { continue }
+        if line.level != 1 || model.rows[row].info.is_total { continue }
+        place += 1
+        if sorter.is_local { if sorter.keys[row].is_unread() { doubtful += 1 } }
+        if has_keys { if !sorter.keys[row].is_measured() { last = .None; continue } }
+        let own = place
+        if last is .Some(before) { if has_keys { if sorter.keys[before.0].ties(sorter.keys[row]) { own = before.1 } } }
+        line.rank = own
+        last = .Some((row, own))
+    }
+    if doubtful == 0 { return .None }
+    for line in mut lines { line.rank = 0 }
+    .Some(incomplete(doubtful))
+}
+pub fn incomplete(count: u64) -> str { if count == 1 { "The ranking is incomplete: 1 contender is not fully recorded." } else { "The ranking is incomplete: $count contenders are not fully recorded." } }
+
+/// Which lines of a pane are left when only the first few rows are shown. `pick`: those lines, or nothing for all. `ghost`: the
+/// first row that is left out. `is_nothing`: no row has anything to be ranked by. `ranked`: how many rows there are to show.
+@derive(Eq)
+pub struct Retained { pub pick: Option<Vec<u64>> = .None, pub ghost: Option<u64> = .None, pub is_nothing: bool = false, pub ranked: u64 = 0 }
+pub fn Ordered.retained(ordered: Ordered, model: Model, pane: (u64, u64), top: Option<u32>) -> Retained {
+    let .Some(most) = top else { return Retained {} }
+    let followed: Option<u64> = .None
+    if model.spec.followed is .Some(key) { if model.place(key) is .Some(row) { if ordered.at[row] is .Some(line) { if line >= pane.0 && line < pane.1 {
+        let at: u64 = line
+        while at > pane.0 && ordered.lines[at].level > 1 { at -= 1 }
+        followed = .Some(at)
+    } } } }
+    // Rows that are sorted by words keep those that the view's own order would show first.
+    let other: Option<Sorter> = .None
+    if ordered.sort is .Some(sort) { if !model.columns[sort.0].kind.is_numeric() { if model.effective_sort(.None) is .Some(own) { if ordered.sort != .Some(own) { other = .Some(Sorter.of(model, .Some(own))) } } } }
+    if other is .Some(sorter) { first_rows(ordered, model, pane, most, followed, sorter, true) } else { first_rows(ordered, model, pane, most, followed, ordered.sorter, false) }
+}
+/// `is_measure`: the rows count in another order than they stand.
+priv fn first_rows(ordered: Ordered, model: Model, pane: (u64, u64), most: u32, followed: Option<u64>, sorter: Sorter, is_measure: bool) -> Retained {
+    let lines = ordered.lines.view_of()[pane.0..pane.1]
+    let ranked: Vec<Option<value.Value<value.number.Fixed>>> = [amount_of(sorter, line) for line in lines]
+    let zero_is_none = false
+    if ordered.sort is .Some(_) { zero_is_none = !value.ranks_zero(sorter.direction, [own.clone() ?? value.Value.Known(value.number.Fixed.ZERO) for own in ranked]) }
+    let is_total: Vec<bool> = [if line.row() is .Some(row) { model.rows[row].info.is_total } else { false } for line in lines]
+    let roots = [k for k in 0..lines.len() if lines[k].kind is .Row(_) && lines[k].level <= 1]
+    if is_measure { roots.sort_by({ a, b => sorter.compare(model, lines[a].row() ?? 0, lines[b].row() ?? 0) }) }
+    let is_nothing = false
+    if zero_is_none {
+        let contenders = [k for k in roots if !is_total[k]]
+        is_nothing = value.keep_places(mut contenders, { _ => false }, { k => if ranked[k] is .Some(own) { !own.is_nothing() } else { true } })
+    }
+    let kept_roots: Vec<bool> = Vec.filled(lines.len(), false)
+    let counted: u64 = 0
+    let ghost: Option<u64> = .None
+    for k in roots {
+        let is_pinned = !is_nothing && followed == .Some(pane.0 + k)
+        let has_none = !is_pinned && zero_is_none && !is_total[k] && (if ranked[k] is .Some(own) { own.is_nothing() } else { false })
+        kept_roots[k] = !has_none && (is_total[k] || counted < most.to_u64() || is_pinned)
+        if !is_total[k] && !has_none {
+            if !kept_roots[k] && ghost is .None { ghost = .Some(pane.0 + k) }
+            counted += 1
+        }
+    }
+    let keep: Vec<bool> = Vec.filled(lines.len(), false)
+    let (is_kept, has_dropped) = (true, false)
+    for k in 0..lines.len() {
+        if !(lines[k].kind is .Row(_)) { continue }
+        if lines[k].level <= 1 { is_kept = kept_roots[k] }
+        keep[k] = is_kept
+        if !is_kept { has_dropped = true }
+    }
+    if !has_dropped { return Retained { is_nothing, ranked: counted } }
+    // The head of a group stays with a row of it, a gap with a row below it.
+    let is_followed = false
+    let k = lines.len()
+    while k > 0 {
+        k -= 1
+        match lines[k].kind {
+            .Row(_) => if keep[k] { is_followed = true }
+            .Group(_) => { keep[k] = is_followed; is_followed = false }
+            .Gap { .. } => keep[k] = is_followed
+        }
+    }
+    Retained { pick: .Some([pane.0 + i for i in 0..keep.len() if keep[i]]), ghost, is_nothing, ranked: counted }
+}
+priv fn amount_of(sorter: Sorter, line: Entry) -> Option<value.Value<value.number.Fixed>> {
+    if !sorter.is_local { return .None }
+    if line.row() is .Some(row) { if sorter.keys[row] is .Figure(own) { return .Some(own.clone()) } }
+    .None
+}
+
+/// The largest amount of a column, for its bars. `is_complete`: every row has one.
+@derive(Copy, Eq)
+pub struct Scale { pub most: Option<f64>, pub is_complete: bool }
+/// The scale of a column for the rows that are there at this hour.
+pub fn ColumnMeasures.scale_of(mut own: ColumnMeasures, model: Model, column: u64) -> Scale {
+    if own.scale is .Some(held) { return held }
+    let scale = model.scales([column], shown_rows(model))[0]
+    own.scale = .Some(scale)
+    scale
+}
+/// Other rows count, or the hour has gone on for rows that are there only from an hour on.
+pub fn ColumnMeasures.forget_scale(mut own: ColumnMeasures) { own.scale = .None }
+/// `shown`: which rows count, all without it.
+pub fn Model.scales(model: Model, columns: [u64], shown: Option<Vec<bool>>) -> Vec<Scale> {
+    let best: Vec<Option<value.number.Fixed>> = Vec.filled(columns.len(), .None)
+    let complete: Vec<bool> = Vec.filled(columns.len(), true)
+    for row in 0..model.rows.len() {
+        if shown is .Some(all) { if !all[row] { continue } }
+        if model.rows[row].info.is_total { continue }
+        for i in 0..columns.len() {
+            let cell = model.rows[row].cells[columns[i]]
+            if cell is .Figure(own) { if own.view().bar is .Some(_) { complete[i] = false; continue } }
+            let .Some(amount) = cell.figure() else { continue }
+            if amount is .Part { .. } | .Absent { gap: .NotRecorded | .Pending, .. } { complete[i] = false }
+            let .Some(x) = amount.figure() else { continue }
+            let is_signed = model.columns[columns[i]].kind is .TwoWay | .Shaded
+            if !is_signed && x.is_negative() { continue }
+            if best[i] is .Some(held) { if !is_larger(x, held) { continue } }
+            best[i] = .Some(x)
+        }
+    }
+    [scale_of(best[i], complete[i]) for i in 0..columns.len()]
+}
+priv fn scale_of(best: Option<value.number.Fixed>, is_complete: bool) -> Scale {
+    let most: Option<f64> = .None
+    if best is .Some(x) { let own = length_of(x); if own > 0.0 { most = .Some(own) } }
+    Scale { most, is_complete }
+}
+/// The amount without its sign, by a multiplication as the Rust app does it.
+priv fn length_of(x: value.number.Fixed) -> f64 {
+    let whole = (try value.number.Fixed.from_wide(x.units(), 0)).ok() ?? value.number.Fixed.ZERO
+    let part = (try value.number.Fixed.from_i64(1, x.scale())).ok() ?? value.number.Fixed.ZERO
+    whole.approx_f64().abs() * part.approx_f64()
+}
+priv fn is_larger(a: value.number.Fixed, b: value.number.Fixed) -> bool {
+    if a.scale() != b.scale() { return length_of(a) > length_of(b) }
+    let (x, y) = ((try a.abs()).ok() ?? a, (try b.abs()).ok() ?? b)
+    std.Ord.cmp(x, y) is .Greater
+}
