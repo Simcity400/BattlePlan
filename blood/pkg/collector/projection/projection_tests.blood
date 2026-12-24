@@ -215,3 +215,35 @@ test "over many hours of coming, going, moving and changing the recording holds 
         assert noted.heap.len() <= noted.heap_room
     }
 }
+
+test "a record tells lists apart by their lengths and their values" {
+    let one = Record { bytes: [] }
+    one.number(1)
+    let two = Record { bytes: [] }
+    two.numbers([-1, 2])
+    let three = Record { bytes: [] }
+    three.ids([1, 2, 3])
+    assert one.bytes.len() == 8 && two.bytes.len() == 24 && three.bytes.len() == 20
+    assert std.bytes.load_u64_le(two.bytes, 0) == 2 && std.bytes.load_u64_le(two.bytes, 8).to_i64() == -1 && std.bytes.load_u64_le(two.bytes, 16) == 2
+    assert std.bytes.load_u64_le(three.bytes, 0) == 3 && std.bytes.load_u32_le(three.bytes, 16) == 3
+    // An empty list in front of a full one isn't the other way round.
+    let (first, second) = (Record { bytes: [] }, Record { bytes: [] })
+    first.ids([])
+    first.ids([7])
+    second.ids([7])
+    second.ids([])
+    assert first.bytes != second.bytes
+}
+
+test "a table that can't be read is only missed in an hour that would have read it, and no run begins with a part" {
+    let hours: Vec<Told<UnitRow>> = [missed(.States, hour, false, "no world") for hour in 0i32..48]
+    assert hours.any({ one => one == .Unavailable("no world") }) && hours.all({ one => one == .Unavailable("no world") || one is .NotRead })
+    let is_read: Vec<bool> = [record.tables.Table.States.should_walk(hour, false) for hour in 0i32..48]
+    for hour in 0u64..48 { assert is_read[hour] == (hours[hour] is .Unavailable(_)) }
+    let forced: Told<UnitRow> = missed(.States, 1, true, "no world")
+    assert forced == .Unavailable("no world")
+    let part: Told<UnitRow> = .Partial { rows: [told_row(1, 1, 100, "a")], missing: 12 }
+    assert part.at_first() == .Unavailable("truncated at keyframe: 12 rows not read")
+    let rows: Told<UnitRow> = .Whole([told_row(1, 1, 100, "a")])
+    assert rows.at_first() == .Whole([told_row(1, 1, 100, "a")])
+}

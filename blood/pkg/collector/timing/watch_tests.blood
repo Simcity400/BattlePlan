@@ -102,3 +102,25 @@ test "many objects keep their touches when room is made, and those that nobody a
         Marking.close(THINGS)
     }
 }
+
+test "a unit asks and touches by way of its watch" {
+    provide { Marking } {
+        let table: Marks = .CapitalMarks
+        let watch = Watch.rows(table)
+        assert Marking.open(std.arena.Ordinal.index(table).to_u32(), 1000, 0) == 1
+        let first = Marking.look()
+        let place: u32 = 0
+        assert watch.is_same(5, mut place, first) && watch.is_same(6, mut place, first)
+        watch.touch_also(5)
+        let keys: Vec<u64> = []
+        assert !watch.is_same(5, mut place, first) && watch.is_same(6, mut place, first) && watch.touched(first, mut keys) && keys == [5]
+        watch.touch_every()
+        assert !watch.is_same(6, mut place, first) && !watch.touched(first, mut keys) && keys == [5]
+        // More than fit into one answer of the C behind it.
+        let second = Marking.look()
+        for i in 0u64..700 { watch.touch_also(i) }
+        keys.clear()
+        assert watch.touched(second, mut keys) && keys == [i for i in 0u64..700] && !watch.is_same(699, mut place, second)
+        watch.close()
+    }
+}

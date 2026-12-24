@@ -139,7 +139,7 @@ CONTROLS = {
     "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [
         (CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n"),
         (TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
-    "overlaps-texts": ("play", "nothing cut it short, and most hours are recorded", [(TEXTS, "atomic_fetch_add(&page->used, need) % TIMES;", "atomic_fetch_add(&page->used, need - 16) % TIMES;")]),
+    "overlaps-texts": ("play", "crash", [(TEXTS, "atomic_fetch_add(&page->used, need) % TIMES;", "atomic_fetch_add(&page->used, need - 16) % TIMES;")]),
     "counts-the-wait": ("times", "the wait is nobody's work", [(SHELLS, "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    time_ours(call);\n", "    time_ours(call);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n")]),
     "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "        time_original(&call); \\\n        call.result", "        call.result")]),
     "forgets-the-others": ("times", "one call in 4,096 is timed", [(SHELLS, "earlier % TIMED_OF == 0", "earlier == 0")]),

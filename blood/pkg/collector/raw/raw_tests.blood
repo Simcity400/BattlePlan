@@ -129,3 +129,12 @@ test "logs join with their faults, and rows of parts are read from a log as from
         assert engine.memory.read<u64>(0x1808).is_some()
     }
 }
+
+test "a walk can say itself that a table lacks something" {
+    let log = Log.new()
+    log.fail_tables(0b110)
+    assert log.has_failed(0b10) && log.has_failed(0b100) && !log.has_failed(0b1) && log.refusal() is .None
+    let all = Log.new()
+    all.add(log)
+    assert all.has_failed(0b10) && all.len() == 0
+}

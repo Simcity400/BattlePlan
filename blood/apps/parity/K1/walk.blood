@@ -134,6 +134,8 @@ priv fn push_walk(state: u64, mut log: collector.raw.Log, mut text: str) needs {
         text.push("no lists\n")
         return
     }
+    // The log that is added has something before it.
+    let _ = log.take(state + engine.world.GameState.COUNTRIES.offset, 16, 0)
     let said = Said { sum: [], asked: [] }
     let pointers: Vec<u64> = []
     provide { engine.memory.Memory.Noting() } {
