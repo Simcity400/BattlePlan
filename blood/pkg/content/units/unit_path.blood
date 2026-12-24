@@ -431,7 +431,7 @@ priv fn MoveGraph.check_move_admission<W: MoveWorld>(graph: MoveGraph, world: W,
     if !graph.can_move_to_province(world, army, to)? { return false }
     for combat in army.combats { if combat.land && combat.defending && combat.attacker_locations.contains(to) { return false } }
     if army.naval_transfer { return false }
-    let controller = world.controller(to)?
+    let controller = MoveWorld.controller(world, to)?
     if graph.is_sea(army.location)? && world.at_war(controller, army.owner)? { return false }
     if can_advance(army) || !enemy_army_in(world, army, to)? { return !(avoid_enemy && world.at_war(army.owner, controller)?) }
     false
@@ -439,7 +439,7 @@ priv fn MoveGraph.check_move_admission<W: MoveWorld>(graph: MoveGraph, world: W,
 priv fn MoveGraph.can_move_to_province<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
     if to == army.location { return true }
     if army.retreating { return false }
-    if army.combats.len() > 0 && !can_disengage(army) && !world.at_war(world.controller(to)?, army.owner)? { return false }
+    if army.combats.len() > 0 && !can_disengage(army) && !world.at_war(MoveWorld.controller(world, to)?, army.owner)? { return false }
     if !graph.can_enter_province(world, army, to)? { return false }
     if graph.is_sea(army.location)? && graph.is_land(to)? { return graph.passable_adjacency(to, army.location) }
     true
@@ -469,7 +469,7 @@ priv fn enemy_army_in<W: MoveWorld>(world: W, army: Army, province: u32) -> bool
 }
 priv fn MoveGraph.can_enter_province<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
     if !graph.province_access_for_move(world, army, to, false)? { return false }
-    let controller = world.controller(to)?
+    let controller = MoveWorld.controller(world, to)?
     let fights = army.combats.len() > 0
     if fights && !world.at_war(controller, army.owner)? && !graph.can_retreat_to(world, army, to)? { return false }
     if fights && army.route_first is .Some(first) && fights_in(army, first) && !can_disengage(army) { return false }
@@ -490,7 +490,7 @@ priv fn fights_in(army: Army, province: u32) -> bool {
 }
 priv fn MoveGraph.can_retreat_to<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> bool fails { content.Refused } {
     if to == army.location || graph.passable_adjacency(army.location, to) {
-        if world.at_war(world.controller(to)?, army.owner)? && army.organisation <= 99_999 { return false }
+        if world.at_war(MoveWorld.controller(world, to)?, army.owner)? && army.organisation <= 99_999 { return false }
         let enemy: i64 = 0
         for occupant in world.armies(to)? { if world.at_war(occupant.owner, army.owner)? { enemy = enemy.wrapping_add(occupant.strength) } }
         return (enemy / 100_000).to_i32() <= 0
@@ -507,8 +507,8 @@ pub fn MoveGraph.province_access_for_move_with_group<W: MoveWorld>(graph: MoveGr
     if kind & 2 != 0 || world.owner_area_missing(to)? { return false }
     if world.border_conflict(to)? && !(army.location != 0 && world.border_conflict(army.location)?) && !world.border_conflict_admits(to, group()?)? { return false }
     if world.demilitarized(to)? || world.impassable(to)? { return false }
-    let here = world.controller(army.location)?
-    let there = world.controller(to)?
+    let here = MoveWorld.controller(world, army.location)?
+    let there = MoveWorld.controller(world, to)?
     if here == there { return true }
     if army.exiled && world.state_owner(to)? == world.state_owner(army.location)? { return true }
     graph.has_province_access(world, army.owner, to)?
@@ -516,7 +516,7 @@ pub fn MoveGraph.province_access_for_move_with_group<W: MoveWorld>(graph: MoveGr
 /// The controller, if neither owning the province nor war or a treaty with him gives the country access already.
 priv fn needs_friendship<W: MoveWorld>(world: W, country: u32, province: u32) -> Option<u32> fails { content.Refused } {
     if !world.state_owner_raw_positive(province)? || world.state_owner(province)? == country { return .None }
-    let controller = world.controller(province)?
+    let controller = MoveWorld.controller(world, province)?
     if controller == country || world.at_war(country, controller)? || world.military_access(country, controller)? { return .None }
     .Some(controller)
 }
@@ -606,9 +606,9 @@ priv fn holds<W: MoveWorld>(world: W, triggers: [content.parser.Item], country: 
 priv fn contested<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, matches: (u32, u32, bool) -> bool fails E) -> Option<(u32, u32)> fails { content.Refused, E } {
     let provinces = rule.required_provinces.view_of()
     for at in 0..provinces.len() {
-        let country = world.controller(provinces[at])?
+        let country = MoveWorld.controller(world, provinces[at])?
         for after in at + 1..provinces.len() {
-            let witness = chain_witness(world, country, world.controller(provinces[after])?, false, matches)?
+            let witness = chain_witness(world, country, MoveWorld.controller(world, provinces[after])?, false, matches)?
             if witness is .Some(_) { return witness }
         }
     }
@@ -617,7 +617,7 @@ priv fn contested<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.Adja
 priv fn fallback_relation<W: MoveWorld>(world: W, rule: content.map.adjacency_rules.AdjacencyRule, country: u32, matches: (u32, u32, bool) -> bool fails E) -> RuleReason fails { content.Refused, E } {
     let friend: Option<u32> = .None
     for province in rule.required_provinces {
-        let controller = world.controller(province)?
+        let controller = MoveWorld.controller(world, province)?
         if chain_witness(world, country, controller, false, matches)? is .Some((_, enemy)) { return if world.has_children(rule.is_enemy)? { .NotEnemy } else { .Enemy(enemy) } }
         if friend is .None && chain_witness(world, country, controller, true, matches)? is .Some((_, found)) { friend = .Some(found) }
     }
@@ -654,7 +654,7 @@ pub fn MoveGraph.node_admissible<W: MoveWorld>(graph: MoveGraph, world: W, army:
         let mode = world.region_access(army.navy_country, area)?
         if mode is 1 | 2 { return false }
     }
-    if world.at_war(army.owner, world.controller(to)?)? { return false }
+    if world.at_war(army.owner, MoveWorld.controller(world, to)?)? { return false }
     !world.land_combat(to)?
 }
 priv fn MoveGraph.destination<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to: u32) -> Result<bool, content.Refused> {
@@ -666,8 +666,8 @@ pub fn MoveGraph.passes<W: MoveWorld>(graph: MoveGraph, world: W, army: Army, to
 }
 priv fn crosses_other_war<W: MoveWorld>(world: W, owner: u32, from: u32, to: u32) -> bool fails { content.Refused } {
     if !world.controller_raw_positive(from)? || !world.controller_raw_positive(to)? { return false }
-    let here = world.controller(from)?
-    let there = world.controller(to)?
+    let here = MoveWorld.controller(world, from)?
+    let there = MoveWorld.controller(world, to)?
     here != there && world.at_war(owner, there)? && !world.at_war(here, there)? && !world.at_war(owner, here)?
 }
 /// Whether the army can make this step.

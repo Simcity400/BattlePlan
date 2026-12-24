@@ -57,7 +57,7 @@ test "a reader gets what he named, and hears his own name for anything else" {
         let shown = HourColumns.of(history, every)
         let chosen = shown.choose(every)
         show(on, history, Near.nothing(), moment(1, 1_300), chosen, mut shown)
-        let mine = shown.choose(own).of_reader("The radar layer", .Some(one))
+        let mine = shown.choose(own).of_reader("The radar layer")
         let asked = Asked.nothing()
         let look = shown.look(history).read_by(mine, asked)
         let table = look.whole(one)?
@@ -72,12 +72,19 @@ test "a reader gets what he named, and hears his own name for anything else" {
         // Also a table that nobody has read.
         assert (try look.known(third)) is .Err(why) && why.why == "$refused${third.name()}$behind"
         assert look.seen(one)? == .Complete && look.standing_of(.Recorded(one.id()))? == .Some(.Complete)
-        // None of that depends on the hour, and neither does when a table was read last, which his key has.
-        assert look.last_read(one)? == shown.look(history).last_read(one)? && look.last_read(one)? is .Some(_) && asked.hours() == Hours.every()
-        assert (try look.last_read(other)) is .Err(why) && why.why == "${refused}when ${other.name()} was read$behind"
-        assert (try look.sampled(other)) is .Err(why) && why.why == "${refused}when ${other.name()} was read$behind"
+        // None of that depends on the hour. When a table was read is noted with the answer, also of tables that he did not name.
+        let told: Vec<Reading> = []
+        asked.readings(shown.look(history), mut told)
+        assert told.is_empty()
+        for table in [other, one, third, other] { assert look.last_read(table)? == shown.look(history).last_read(table)? && look.last_read(table)? is .Some(_) }
+        assert asked.hours() == Hours.every()
+        asked.readings(shown.look(history), mut told)
+        assert told == [Reading { table: one, last: .Some(look.last_read(one)?) }, Reading { table: other, last: .Some(look.last_read(other)?) }, Reading { table: third, last: .Some(look.last_read(third)?) }]
+        // One that the session lacks has no answer, and that is noted as well.
+        assert (try look.last_read(.Provinces)) is .Err(why) && why.why == "Provinces ${record.tables.NOT_IN_SESSION}"
+        asked.readings(shown.look(history), mut told)
+        assert told.len() == 4 && told.contains(Reading { table: .Provinces, last: .None })
         assert look.sampled(one)?.last == look.last_read(one)? && asked.hours() == Hours { first: 1_300, last: 1_300 }
-        assert shown.look(history).last_read_of(mine) == look.last_read(one)? && shown.look(history).last_read_of(chosen) is .None
         // Whoever named nothing gets nothing.
         let nobody = Chosen.nothing()
         assert (try shown.look(history).read_by(nobody, asked).known(one)) is .Err(why) && why.why == "Nobody is refused: it reads ${one.name()}$behind"
