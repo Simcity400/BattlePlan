@@ -44,3 +44,33 @@ test "all battalions of a design count, however many a mod gives it" {
         provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: shift != 0 }), engine.memory.Known.Nothing } { assert (try count_battalions(0x100)).is_err() }
     }
 }
+
+/// What the enemies' fleets come to in region 5, for a country that has these enemies: how strong each is there, and how much
+/// more is known of its navy than it knows.
+priv fn harm_of(enemies: [(i64, i64)]) -> i64 fails { engine.memory.Refused } {
+    let made = engine.ship.MadeGame.new(0x4000)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRIES.offset, 0x2000, 2)
+    made.put_list(0x1000 + engine.world.GameState.COUNTRY_LINKS.offset, 0x2100, 2)
+    for (rule, value) in [(MOST_FLEETS, 30_000_000u64), (LEAST_INSIGHT, 20_000), (MOST_INSIGHT, 90_000), (INSIGHT_GAIN, 60_000)] { made.put_program(rule, value) }
+    let owner = engine.memory.Country { pointer: 0x3000, canonical_slot: 1, id: 1 }
+    let sources = CombatSources.new()
+    let listed: Vec<SeaEnemy> = []
+    for i in 0..enemies.len() {
+        let country = engine.memory.Country { pointer: 0x5000 + i * 0x1000, canonical_slot: 2 + i.to_u32(), id: 2 + i.to_u32() }
+        listed.push(SeaEnemy { country, insight: enemies[i].1 })
+        sources.sea_control.insert((country.pointer, 5), .Ok(enemies[i].0))
+    }
+    sources.sea_enemies.insert(owner.pointer, .Ok(listed))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { fleet_share(0x1000, mut sources, engine.country.CountryReader.new(0x1000)?, owner, 5)? }
+}
+
+test "enemy fleets do less harm the more is known of them" {
+    assert harm_of([])? == 0 && harm_of([(-7, 90_000)])? == 0
+    // Half of the most that counts, with too little insight, with half of what helps, and with more than helps.
+    assert harm_of([(15_000_000, 20_000)])? == 50_000
+    assert harm_of([(15_000_000, 55_000)])? == 35_000
+    assert harm_of([(15_000_000, 90_000)])? == 20_000 && harm_of([(15_000_000, 99_000)])? == 20_000
+    // Two enemies count by their strength.
+    assert harm_of([(10_000_000, 82_500), (5_000_000, 0)])? == 35_000
+    assert harm_of([(90_000_000, 0)])? == 100_000
+}
