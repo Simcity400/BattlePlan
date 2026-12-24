@@ -1,0 +1,2 @@
+zz_operation = { name = zz desc = zz_desc icon = GFX_a map_icon = GFX_b operation_target = { state = yes country = GER targets = { GER } target_trigger = { always = yes } odd = 3 } equipment = { civilian_factories = { amount = 3 days = 4 odd = 5 } infantry_equipment = 100 } phases = { zz_phase = { base = 3 modifier = { factor = 2 always = yes } } } on_start = { add_political_power = 1 } target_weight = { base = 2 } odd = { } }
+zz_operation = { name = again }

@@ -1,0 +1,177 @@
+namespace codec.webp.vp8
+
+/// Decides macroblock after macroblock how it is coded: `VP8Decimate` with everything it carries along. It belongs to one thread and
+/// is used again for the next picture, so that nothing is allocated twice.
+struct Chooser {
+    settings: Settings
+    prices: codec.webp.vp8.choice.Prices
+    pricing: u64
+    /// What was decided last. It stays as it is for a macroblock that is the same again, surroundings included.
+    block: Block
+    /// Macroblocks in a row, and the place of the next one.
+    across: u64
+    x: u64
+    y: u64
+    /// What each column leaves for the row below, what the last macroblock leaves for the next, and the samples above on the left of that.
+    columns: Vec<codec.webp.vp8.choice.Side>
+    left: codec.webp.vp8.choice.Side
+    corners: [u8; 4]
+    /// The pixels and surroundings of the macroblock before and of this one, by turns. 32 bytes a row: luma, then U and V.
+    pixels: [[u8; 512]; 2]
+    around: [codec.webp.vp8.choice.Around; 2]
+    turn: u64
+    /// Whether there is a macroblock before in this pass.
+    begun: bool
+    /// The last macroblock as a decoder will see it, and the errors of chroma that it passes down and to the right.
+    made: [u8; 512]
+    errors_below: [i8; 4]
+    errors_right: [i8; 4]
+    /// The source in lanes.
+    luma: [[simd<i16, 8>; 16]; 2]
+    chroma: [simd<i16, 8>; 16]
+    luma_edges: codec.webp.vp8.choice.Edges
+    chroma_edges: codec.webp.vp8.choice.Edges
+    whole: codec.webp.vp8.choice.Whole
+    fours: codec.webp.vp8.choice.Fours
+    colours: codec.webp.vp8.choice.Chroma
+    sharpest: u32
+    keep: bool
+    kept: Kept
+}
+
+fn Chooser.new() -> Chooser {
+    let zero: [simd<i16, 8>; 16] = [std.simd.i16x8.splat(0); 16]
+    let side = codec.webp.vp8.choice.Side.blank(0)
+    Chooser {
+        settings: Settings.at(0, 0), prices: codec.webp.vp8.choice.Prices.new(), pricing: 0, block: Block.new(), across: 0, x: 0, y: 0, columns: []
+        left: side, corners: [0; 4], pixels: [[0; 512]; 2], around: [codec.webp.vp8.choice.Around.blank(), codec.webp.vp8.choice.Around.blank()], turn: 0, begun: false, made: [0; 512]
+        errors_below: [0; 4], errors_right: [0; 4], luma: [zero, zero], chroma: zero, luma_edges: codec.webp.vp8.choice.Edges.new()
+        chroma_edges: codec.webp.vp8.choice.Edges.new(), whole: codec.webp.vp8.choice.Whole.new(), fours: codec.webp.vp8.choice.Fours.new()
+        colours: codec.webp.vp8.choice.Chroma.new(), sharpest: 0, keep: false, kept: Kept.blank()
+    }
+}
+
+/// Begins a pass over a picture, from its first macroblock. `keep` also keeps what a decoder will see, for `kept`. Prices stay as they were.
+fn Chooser.begin(mut c: Chooser, planes: codec.webp.Planes, settings: Settings, keep: bool) {
+    c.across = (planes.width + 15) / 16
+    c.settings = settings.clone()
+    c.x = 0
+    c.y = 0
+    c.columns.clear()
+    for _ in 0..c.across { c.columns.push(codec.webp.vp8.choice.Side.blank(127)) }
+    c.sharpest = 0
+    c.begun = false
+    c.keep = keep
+    if keep { c.kept.size(c.across, (planes.height + 15) / 16) }
+}
+
+/// Takes new probabilities, in the order of `coeffs_[type][band][context][11]`. The costs of the levels are worked out again only if
+/// `costs_too`, as `VP8CalculateLevelCosts` does it.
+fn Chooser.reprice(mut c: Chooser, probabilities: [u8; 1056], costs_too: bool) {
+    c.prices.set(probabilities, costs_too)
+    c.pricing += 1
+}
+
+/// Decides the next macroblock, from left to right and from the top down: `block`. `most_mode_bits` is `max_i4_header_bits_`, the same for a
+/// whole pass.
+fn Chooser.next(mut c: Chooser, planes: codec.webp.Planes, most_mode_bits: u32) {
+    if c.x == 0 {
+        let corner: u8 = if c.y == 0 { 127 } else { 129 }
+        c.left = codec.webp.vp8.choice.Side.blank(129)
+        c.corners = [corner, corner, corner, 0]
+    }
+    let turn = c.turn ^ 1
+    codec.webp.vp8.choice.import(planes, c.x, c.y, mut c.pixels[turn])
+    let above = c.columns[c.x]
+    c.around[turn] = codec.webp.vp8.choice.Around {
+        above, left: c.left, beyond: if c.x + 1 < c.across { std.bytes.load_u32_le(c.columns[c.x + 1].y, 0) } else { above.y[15].to_u32() * 0x0101_0101 }
+        corners: c.corners, near: codec.webp.vp8.choice.Near { left: c.x > 0, above: c.y > 0 }, pricing: c.pricing
+    }
+    let again = c.begun && c.pixels[0] == c.pixels[1] && c.around[0] == c.around[1]
+    if !again {
+        c.turn = turn
+        c.begun = true
+        c.decide(most_mode_bits)
+    }
+
+    c.columns[c.x] = codec.webp.vp8.choice.Side.below(above, c.made, c.block, c.errors_below)
+    c.left = codec.webp.vp8.choice.Side.right(c.left, c.made, c.block, c.errors_right)
+    c.corners = [above.y[15], above.uv[7], above.uv[15], 0]
+    if c.keep { c.kept.put(c.x, c.y, c.made, c.block.by_fours || c.block.filled != 0) }
+    c.x += 1
+    if c.x == c.across {
+        c.x = 0
+        c.y += 1
+    }
+}
+
+priv fn Chooser.decide(mut c: Chooser, most_mode_bits: u32) {
+    let turn = c.turn & 1
+    codec.webp.vp8.choice.blocks(c.pixels[turn], 0, mut c.luma[0])
+    codec.webp.vp8.choice.blocks(c.pixels[turn], 256, mut c.luma[1])
+    codec.webp.vp8.choice.blocks(c.pixels[turn], 16, mut c.chroma)
+    codec.webp.vp8.choice.luma_edges(c.around[turn], mut c.luma_edges)
+    codec.webp.vp8.choice.chroma_edges(c.around[turn], mut c.chroma_edges)
+
+    let textures = [codec.webp.vp8.choice.textures(c.luma[0]), codec.webp.vp8.choice.textures(c.luma[1])]
+    let flat = codec.webp.vp8.choice.is_flat(c.pixels[turn])
+    let whole = c.whole.choose(c.around[turn], flat, c.luma, textures, c.luma_edges, c.settings, c.prices)
+    // Nothing but first levels and yet far off: a step between blocks that the filter has to smooth. It counts even if 4x4 wins.
+    if (whole.filled & 0x100_ffff) == 0x100_0000 && whole.squares > c.settings.least_squares { c.sharpest = std.num.max(c.sharpest, c.whole.steepest(whole)) }
+
+    let by_blocks: [i16; 16] = [0; 16]
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[0]), mut by_blocks, 0)
+    std.simd.i16x8.store_slice(codec.webp.vp8.choice.in_blocks(textures[1]), mut by_blocks, 8)
+    let by_fours = c.fours.choose(c.around[turn], c.pixels[turn], by_blocks, whole.score, most_mode_bits, c.settings, c.prices, mut c.made, mut c.block)
+    if !by_fours { c.whole.write(whole, mut c.made, mut c.block) }
+
+    let colours = c.colours.choose(c.around[turn], c.chroma, c.chroma_edges, c.settings, c.prices)
+    c.colours.write(colours, mut c.made, mut c.block)
+    c.errors_below = colours.errors_below
+    c.errors_right = colours.errors_right
+}
+
+/// `max_edge_` of the pass so far.
+fn Chooser.sharpest(c: Chooser) -> u32 { c.sharpest }
+
+/// The picture as a decoder has it before the loop filter, in whole macroblocks.
+struct Kept {
+    /// Macroblocks in a row, and rows.
+    pub across: u64
+    pub down: u64
+    /// Rows of `16 * across` bytes, and of `8 * across` for each chroma.
+    pub y: Vec<u8>
+    pub u: Vec<u8>
+    pub v: Vec<u8>
+    /// Whether the filter also works inside the macroblock: it goes by fours or holds a level.
+    pub inner: Vec<bool>
+    /// The level of the loop filter for the whole picture; `pack` puts it in.
+    pub filter_level: u32
+}
+
+priv fn Kept.blank() -> Kept { Kept { across: 0, down: 0, y: [], u: [], v: [], inner: [], filter_level: 0 } }
+
+/// Makes room for a picture.
+priv fn Kept.size(mut k: Kept, across: u64, down: u64) {
+    k.across = across
+    k.down = down
+    k.y = Vec.zeroed_u8(256 * across * down)
+    k.u = Vec.zeroed_u8(64 * across * down)
+    k.v = Vec.zeroed_u8(64 * across * down)
+    k.inner.clear()
+}
+
+/// Puts macroblock x, y into its place.
+priv fn Kept.put(mut k: Kept, x: u64, y: u64, made: [u8; 512], inner: bool) {
+    let row = 16 * k.across
+    for i in 0..16u64 { std.simd.u8x16.store(std.simd.u8x16.load(made, 32 * i), mut k.y, (16 * y + i) * row + 16 * x) }
+    for i in 0..8u64 {
+        let at = (8 * y + i) * row / 2 + 8 * x
+        std.bytes.store_u64_le_slice(mut k.u, at, std.bytes.load_u64_le(made, 32 * i + 16))
+        std.bytes.store_u64_le_slice(mut k.v, at, std.bytes.load_u64_le(made, 32 * i + 24))
+    }
+    k.inner.push(inner)
+}
+
+/// Takes out what the last pass kept.
+fn Chooser.kept(mut c: Chooser) -> Kept { std.mem.replace(mut c.kept, Kept.blank()) }

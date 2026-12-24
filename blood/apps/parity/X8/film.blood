@@ -1,0 +1,57 @@
+namespace parity_x8
+
+/// A film as every encoder here gets it: whole RGBA pictures one after another, and when each appears.
+pub struct Film {
+    pub width: u64
+    pub height: u64
+    pub pictures: Vec<u8>
+    pub times: Vec<i32>
+    pub end_ms: i32
+    /// So many bytes are left out at the end of each picture: a mistake of the caller, which must be refused.
+    pub cut: u64
+}
+
+pub fn Film.picture(film: Film, i: u64) -> [u8] from { film } {
+    let size = film.width * film.height * 4
+    film.pictures[i * size..(i + 1) * size - film.cut]
+}
+
+/// Reads a film of `cases.py`, which says how it is laid out.
+pub fn Film.read(bytes: [u8], cut: u64) -> Film {
+    let (width, height, count) = (word(bytes, 0), word(bytes, 4), word(bytes, 8))
+    let film = Film { width, height, pictures: [], times: [], end_ms: word(bytes, 12).to_i32(), cut }
+    if count == 0 { return film }
+    let size = width * height * 4
+    film.pictures = Vec.zeroed_u8(size * count)
+    let at: u64 = 16
+    for i in 0..count {
+        if i > 0 {
+            let before = film.pictures[(i - 1) * size..i * size].to_vec()
+            sys.bytes.copy(mut film.pictures.slice_mut(i * size, (i + 1) * size), before)
+        }
+        film.times.push(word(bytes, at).to_i32())
+        let patches = word(bytes, at + 4)
+        at += 8
+        for _ in 0..patches { patch(bytes, mut at, mut film.pictures.slice_mut(i * size, (i + 1) * size), width * 4) }
+    }
+    film
+}
+
+/// Lays one rectangle of new pixels over a picture.
+priv fn patch(bytes: [u8], mut at: u64, mut picture: [u8], stride: u64) {
+    let (x, y, width, height) = (word(bytes, at), word(bytes, at + 4), word(bytes, at + 8) * 4, word(bytes, at + 12))
+    let one_colour = word(bytes, at + 16) != 0
+    at += 20
+    for row in y..y + height {
+        let from = row * stride + x * 4
+        if one_colour {
+            for i in 0..width { picture[from + i] = bytes[at + i % 4] }
+        } else {
+            sys.bytes.copy(mut picture[from..from + width], bytes[at..at + width])
+            at += width
+        }
+    }
+    if one_colour { at += 4 }
+}
+
+fn word(bytes: [u8], at: u64) -> u64 { std.bytes.load_u32_le(bytes, at).to_u64() }
