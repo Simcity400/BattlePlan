@@ -485,6 +485,17 @@ pub enum Animation {
     Linear
 }
 
+/// Where the slots of a grid begin and which way they go on.
+@derive(Copy, Eq)
+pub enum GridFormat {
+    Up
+    Down
+    Left
+    Right
+    UpperLeft
+    LowerLeft
+    UpperRight
+}
 @derive(Copy, Eq)
 pub enum ListFormat {
     Center
@@ -556,6 +567,8 @@ pub fn Orientation.name(orientation: Orientation) -> str {
     for (name, own) in ORIENTATIONS { if own == orientation { return name.clone() } }
     "upper_left"
 }
+/// What a grid's `format` stands for; the game takes a number it does not know for `Up`.
+pub fn GridFormat.from_value(value: i32) -> GridFormat { match value { 1 => .Down, 2 => .Left, 3 => .Right, 4 => .UpperLeft, 5 => .LowerLeft, 6 => .UpperRight, _ => .Up } }
 pub fn Orientation.from_value(value: i32) -> Option<Orientation> { if value >= 0 && value < 9 { .Some(ORIENTATIONS[value.to_u64()].1) } else { .None } }
 /// The number the interface's own reader keeps for it.
 pub fn Orientation.gui_value(orientation: Orientation) -> i32 { match orientation { .UpperLeft | .CenterLeft | .CenterRight => 0, .UpperRight => 1, .LowerLeft => 2, .LowerRight => 3, .Center => 4, .CenterUp => 5, .CenterDown => 6 } }
@@ -789,14 +802,17 @@ fn registry(files: [(str, Gui)]) -> std.BTreeMap<Vec<u8>, (u64, u64)> {
 }
 fn template_at(files: [(str, Gui)], file: u64, at: u64) -> view Element from { files } { files[file].1.templates[at] }
 pub fn Guis.template(guis: Guis, name: [u8]) -> Option<view Element> from { guis } {
-    let wanted = content.parser.lower(name)
-    let (low, high): (u64, u64) = (0, guis.registered.len())
+    if named_place(guis.registered, content.parser.lower(name)) is .Some(place) { .Some(template_at(guis.files, place.0, place.1)) } else { .None }
+}
+/// Where a name lies in a list that is sorted by name: the file and the place there.
+fn named_place(names: [(Vec<u8>, u64, u64)], wanted: [u8]) -> Option<(u64, u64)> {
+    let (low, high): (u64, u64) = (0, names.len())
     while low < high {
         let middle = (low + high) / 2
-        match std.slice.cmp(guis.registered[middle].0, wanted) {
+        match std.slice.cmp(names[middle].0, wanted) {
             .Less => { low = middle + 1 }
             .Greater => { high = middle }
-            .Equal => return .Some(template_at(guis.files, guis.registered[middle].1, guis.registered[middle].2))
+            .Equal => return .Some((names[middle].1, names[middle].2))
         }
     }
     .None
@@ -870,8 +886,10 @@ pub fn read_layers(layers: content.layers.Layers) -> Guis needs { content.Readin
 pub fn read_layers_at(layers: content.layers.Layers, size: Option<[i32; 2]>) -> Guis needs { content.Reading } fails { content.Failure } {
     let context = Context.new()
     let files: Vec<(str, Gui)> = []
+    // Listed before anything is asked for: where files are not to be had, the first failure names the layer.
+    let paths = interface_files(layers)?
     if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }
-    read_into(layers, mut files, mut context, interface_files(layers)?)?
+    read_into(layers, mut files, mut context, paths)?
     finished(files, size)
 }
 priv fn read_into(layers: content.layers.Layers, mut files: Vec<(str, Gui)>, mut context: Context, paths: Vec<Vec<u8>>) needs { content.Reading } fails { content.Failure } {

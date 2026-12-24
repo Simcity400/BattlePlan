@@ -6,7 +6,10 @@ const MARK: str = "\u{feff}"
 test "a text file: a mark at its beginning, a header for each language, and what a line may hold" {
     let read = parse_file("${MARK}l_english:\n # none\n KEY:0 \"one \\\"two\\\"\\n\" more\n Other.key-1: \"x\"\nl_german:\n KEY: \"eins\"\n", "english")
     assert read.entries == [("KEY", "one \"two\"\n"), ("Other.key-1", "x")] && read.headers == ["l_english", "l_german"] && read.logged.is_empty() && read.refused.is_empty()
-    assert parse_file("${MARK}l_english:\n KEY: \"one\"", "german").entries.is_empty()
+    let other = parse_file("${MARK}l_english:\n KEY: \"o\\qne\"\n", "german")
+    assert other.entries.is_empty() && other.logged == ["2: unsupported escape character 113 at column 10; escape kept without backslash"]
+    // What counts as a space before a key, and where a value ends that holds a zero.
+    assert parse_file("${MARK}l_english:\n\u{a0}\u{2007}\u{202f}\t A: \"x\0y\"\n B: \"\\n\0y\"\n", "english").entries == [("A", "x"), ("B", "\n")]
     for (text, line) in [
         ("l_english:\n", "1: localisation files require UTF-8 with a leading BOM")
         ("${MARK}l_english:\n  ?: \"x\"\n A: \"b\"\n", "2: invalid localisation key at column 3; remainder skipped")
@@ -111,18 +114,6 @@ test "the first file that has a text counts, but one in a folder replace goes ov
     }
 }
 
-/// A recording of the made-up installation of `content.layers`, as if the game had not proved that it loaded the mod.
-priv fn recorded_mount(root: str, game: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
-    let (mount, found) = content.layers.gather(content.layers.options_of(root))?
-    let nobody = content.layers.Roster { dlc: [], mods: [] }
-    let doubted = content.layers.Roster { dlc: [], mods: [own.id.clone() for own in found.mods] }
-    let identity = content.layers.Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: doubted, absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
-    let written = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
-    let _ = mount.close()
-    let bytes = written?
-    let length = bytes.len()
-    content.layers.mount_recorded(identity, .Some(content.layers.Pack.open(.Held(bytes), length)?), "", content.layers.ResolveOptions { game_dir: "$root/$game", user_dir: "$root/player", cache_dir: "$root/cache" })?
-}
 test "texts of a mod that the game did not prove it loaded are withheld" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-unproven")?
@@ -131,7 +122,7 @@ test "texts of a mod that the game did not prove it loaded are withheld" {
         content.layers.installation(root)?
         content.layers.put("$root/steamapps/common/Game/localisation/english/a_l_english.yml", "${MARK}l_english:\n BOTH: \"game\"\n ONE: \"game\"\n")?
         content.layers.put("$root/steamapps/workshop/content/394360/111/localisation/english/z_l_english.yml", "${MARK}l_english:\n BOTH: \"mod\"\n TWO: \"mod\"\n")?
-        let mount = recorded_mount(root, "steamapps/common/Game")?
+        let mount = content.map.recorded_mount(root, "steamapps/common/Game", true)?
         let read = try read(mount.layers(), "english")
         let _ = mount.close()
         let all = read?
@@ -147,7 +138,7 @@ test "art that is not at hand is not missing" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let root = folder.path().replace("\\", "/")
         content.layers.installation(root)?
-        let mount = recorded_mount(root, "nowhere")?
+        let mount = content.map.recorded_mount(root, "nowhere", true)?
         let shown = texture_of(mount.layers(), "gfx/flags/ONE.tga")
         let _ = mount.close()
         assert shown == "!texture gfx/flags/ONE.dds does not determine what the game draws: the art of layer 'Mine' is not mounted (the game folder is not set)"
@@ -156,4 +147,21 @@ test "art that is not at hand is not missing" {
 priv fn texture_of(layers: content.layers.Layers, name: str) -> str needs { content.Reading } {
     let read = try content.gui.native.resources.stack_texture(layers, name, content.image.Decode { force_pow2_textures: false })
     match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(own) => own.path } }
+}
+priv fn told_of(folder: str, names: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/event_pictures/Made.tga", "no picture"), ("gfx/interface/made.dds", "no picture")])?
+    defer content.script.close_sample(move mount)
+    for name in names { let _ = texture_of(mount.layers(), name) }
+    let lines: Vec<str> = []
+    mount.notes.so_far().append_to(mut lines)
+    lines
+}
+test "of a picture's names only the file that is there is told as read" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // It has the name that it bears in its layer, in whatever letters it is asked for.
+        assert told_of(folder.join("second")?, ["gfx/event_pictures/made.dds", "gfx/event_pictures/MADE.tga"])? == ["Content: 1 file(s) read outside the recorded content coverage policy 1; these bytes are not hash-verified: gfx/event_pictures/Made.tga."]
+        assert told_of(folder.join("none")?, ["gfx/event_pictures/gone.dds", "gfx/interface/made.dds"])?.is_empty()
+    }
 }
