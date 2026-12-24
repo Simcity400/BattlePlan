@@ -11,7 +11,8 @@ answers are kept in WORK by what was asked and by the program. Parts:
   fonts    the same as `faces` for every font below --fonts, and masks at two sizes
   names    families, the face for each weight, stand-ins, Chinese, Japanese and Korean, the font with equal numerals
   split    NFC, clusters, directions: random texts, and Unicode's own files given with --unicode
-  lay      whole lines: random texts, numbers, and the wording of --texts, with built-in and with installed fonts
+  lay      whole lines: random texts, numbers, and the wording of --texts, with built-in fonts, with installed ones, with those
+           read in a task and handed in, and with the few that stand in before all are read; letters with every pair of marks
   atlas    masks placed, taken back and refused on pages of four sizes
   damage   fonts with some bytes changed. Ours has to go on; a few answers about such fonts differ, which does not count
 """
@@ -47,14 +48,16 @@ for folder in ("cases", "ours", "wrong"):
 rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:12]
 (work / rust_id).mkdir(exist_ok=True)
 total = {"compared": 0, "differ": 0}
+spoken = {}
 
 
 def make(script, *words):
     subprocess.run([sys.executable, "-I", HERE / "cases" / script, *map(str, words)], check=True, stdout=subprocess.DEVNULL)
 
 
-def ask(*words, tag="", late=()):
-    """Both answers to one command, as files. `late` are words only ours gets: the Rust side's answer. None for a refusal."""
+def ask(*words, tag="", late=(), other=None):
+    """Both answers to one command, as files. `late` are words only ours gets: the Rust side's answer. `other` is the command for
+    ours where it is another. None for a refusal. What ours says on its output is kept in `spoken`."""
     key = hashlib.sha256("|".join([*map(str, words), tag]).encode()).hexdigest()[:20]
     theirs, ours = work / rust_id / key, work / "ours" / key
     if not theirs.exists() and not theirs.with_suffix(".refused").exists():
@@ -65,9 +68,10 @@ def ask(*words, tag="", late=()):
             theirs.with_suffix(".refused").touch()
     ours.unlink(missing_ok=True)
     late = [theirs] if late and theirs.exists() else []
-    done = subprocess.run([args.blood, *map(str, words), *late, ours], capture_output=True, text=True)
+    done = subprocess.run([args.blood, *map(str, other or words), *late, ours], capture_output=True, text=True)
     if done.returncode not in (0, 1):
         print(f"ours ended with {done.returncode}: {words} {done.stderr[-500:]}")
+    spoken[words] = done.stdout.strip()
     return theirs if theirs.exists() else None, ours if done.returncode == 0 else None
 
 
@@ -98,9 +102,9 @@ def say(part, compared, unit, differ, note=""):
 
 
 def all_of(jobs):
-    """Runs jobs side by side, four at most, and adds up their lines."""
+    """Runs jobs side by side, two at most, and adds up their lines."""
     count = differ = 0
-    with concurrent.futures.ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
         for name, (compared, wrong) in zip([name for name, _ in jobs], pool.map(lambda job: lines(ask(*job[1][0], **job[1][1]), job[0], keep=True), jobs)):
             count += compared
             differ += len(wrong)
@@ -200,16 +204,27 @@ def split():
 
 
 def lay():
-    styles, cases = work / "cases" / "styles.txt", work / "cases" / "lay.txt"
-    make("text_cases.py", styles, cases, 2, random_texts(11), *args.texts)
-    tag = hashlib.sha256(styles.read_bytes() + cases.read_bytes()).hexdigest()
-    texts = [line.split(" ") for line in cases.read_text().splitlines()]
-    cut = sum(words[2] != "-" for words in texts)
-    for kind in ("bundled", "system"):
-        count, wrong = lines(ask("lay", kind, styles, cases, tag=tag), f"lay-{kind}")
-        known = [i for i in wrong if KNOWN.search(bytes.fromhex(texts[i][3]).decode())]
-        note = f", {cut:,} of them cut to a width"
-        say(f"lay, {'built-in' if kind == 'bundled' else 'installed'} fonts", count, "lines", len(wrong) - len(known), note + (f"; {len(known)} more by the known fault of harfrust" if known else ""))
+    folder = work / "cases"
+    make("text_cases.py", folder, 2, random_texts(11), *args.texts)
+    styles = folder / "styles.txt"
+
+    def laid(name, kind, ours=None, keep=False):
+        cases = folder / f"{name}.txt"
+        tag = hashlib.sha256(styles.read_bytes() + cases.read_bytes()).hexdigest()
+        words = ("lay", kind, styles, cases)
+        count, wrong = lines(ask(*words, tag=tag, other=ours and ("lay", ours, styles, cases)), f"{name}-{ours or kind}", keep)
+        texts = cases.read_text().splitlines()
+        known = [i for i in wrong if i < len(texts) and KNOWN.search(bytes.fromhex(texts[i].split(" ")[3]).decode())]
+        cut = sum(line.split(" ")[2] != "-" for line in texts)
+        return count, len(wrong) - len(known), len(known), cut, spoken[words]
+
+    for what, *words in (("built-in fonts", "lay", "bundled"), ("installed fonts", "lay", "system", None, True), ("installed fonts read in a task", "lay", "system", "handed"),
+                         ("pairs of marks, built-in fonts", "marks", "bundled"), ("pairs of marks, installed fonts", "marks", "system")):
+        count, wrong, known, cut, _ = laid(*words)
+        say(f"lay, {what}", count, "lines", wrong, (f", {cut:,} of them cut to a width" if cut else "") + (f"; {known} more by the known fault of harfrust" if known else ""))
+    each = [laid(file.stem, "system") for file in sorted(folder.glob("first-*.txt"))]
+    say("lay, fonts that stand in first", sum(one[0] for one in each), f"lines of {len(each)} files", sum(one[1] for one in each),
+        f"; {sum(one[4] == 'first' for one in each)} files needed no other font, {sum(one[2] for one in each)} lines more by the known fault of harfrust")
 
 
 def atlas():
