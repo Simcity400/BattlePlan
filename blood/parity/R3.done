@@ -1,0 +1,41 @@
+Unit R3: pkg/record/file (reading, with Z3's part) and pkg/record/hour
+commit     b858ee2f80 on blood/R3, with t3/rewrite-repo-in-blood-1 at Z6 and B2 merged last. Behind it only this file.
+reference  19f46a0997, answers of the exporter c485a2bd52; lines.rs, following.rs and saving.rs were built from the same commit
+compiler   the pin of blood/toolchain/pin.toml. Our patched one of 2026-12-24, 03:41 accepts pkg/record, parity_r3 and
+           battleplan_cli at this commit, and 22 of the 53 tests pass in its interpreter; the other 31 it did not run
+           The Windows programs that were compared were built on Boat
+reader     nobody yet
+
+COMPARED
+python tools/blood.py compare R3
+    pass cells-long8 (cells): 0 differ of 1 files, 160,800 lines
+    pass cells-uk8 (cells): 0 differ of 1 files, 160,800 lines
+    R3: 25 of 25 cases pass
+python blood/parity/R3/prove.py PROOFS --cli EXE --r3 EXE --spain CAMPAIGN
+    52 of 52 checks pass
+python blood/parity/R3/asked.py EXPECTED INPUTS HOURS --r3 EXE
+    PASS  uk8: the histories, and which run answers for each hour: 19 lines
+    PASS  uk8: where it opens, at the last save and at the last hour: 2 lines
+    PASS  uk8: how every table stands, when it was read, and the logs: 22160 lines, 0 left to the typed rows
+    PASS  uk8: every table at its hours: 160800 lines
+    PASS  uk8: every change of every cell: 5782 lines
+    PASS  uk8: 60 windows, 12941 steps compared with a read, 619 read again, 4068 hours inside `held`, 1467 wishes for some rows, .. 0 differ
+    PASS  105639 steps in all
+    85 of 85 checks pass
+In these, a table of the campaign in format 1 is compared with its copy: 150135 of 160500 lines are the same, the others are
+about the six tables and fifteen columns that format 1 lacks. What the typed rows of a table refuse is left to R1 and R2.
+
+WRONG VALUES
+47, one at a time, 30 in pkg/record/file and 17 in pkg/record/hour: every one was found. The package's own tests find 38 of
+them, the others asked.py. One (a table stands as it did one hour later) was found by its answers, and in walk by memory
+without end. Another (format 1's six tables) showed that asked.py left those lines out; it compares them now.
+
+TESTS
+python tools/blood.py test pkg/record
+    ok listed=0 picked=53 executed=53 passed=53 failed=0 skipped=0 refused=0
+So on Boat's Linux machine, also with BLOOD_RT_SCRUB=1 and with --guard. On Windows the 49 that were there before the saves passed
+in all three ways; the last four (saves, damage behind the open revision, the search for a revision) have run on Linux only.
+check: ok. lint: 0 findings.
+
+catch_unwind: the reading half of recording-format and the recording crate have none. The one in writer/cycle.rs is R4's.
+speed: not timed. bench.py is ready for experiment DD 1 and ran once, only to see that it works.
