@@ -1,4 +1,3 @@
-//! The sprites by name, and the list of aircraft with a mod laid over the recorded files.
 use super::{Random, one_line, option, said};
 use aircraft_catalogue::{AircraftEntry, CatalogueIndex, DesignRows, Origin, PresentationInput, PresentedCatalogue, RecordingIndex, Reference, VisualModKey, installed_entries};
 use content_reader_gfx::gfx::{self, SpriteSet};
@@ -30,7 +29,6 @@ pub fn sprites(out: &mut String, layers: &ResolvedLayers) {
     }
     for name in ["", "GFX_no such sprite", "GFX_flag\0GER"] { writeln!(out, "none {} | {}", one_line(name), show_sprite(&set, name)).unwrap(); }
 }
-/// The files of a recording, with its mods or one of its DLCs taken for something that the game may not have loaded.
 pub fn unproven(work: &Path, game: &str, which: &str) -> ResolvedLayers {
     let bytes = fs::read(work.join("pack.bin")).unwrap();
     let length = bytes.len() as u64;
@@ -72,7 +70,6 @@ fn show_index(out: &mut String, what: &str, index: &CatalogueIndex) {
     for warning in index.warnings() { writeln!(out, "{what} warning | {}", one_line(warning)).unwrap(); }
     for entry in index.entries() { show_entry(out, what, entry); }
 }
-/// Rows of designs as a recording holds them. The other side reads them from the file.
 fn made_designs(layers: &ResolvedLayers, file: &Path) -> DesignRows {
     let roster = layers.descriptor_roster().unwrap();
     let database = Database::shared_complete(layers, content_reader_defines::defines::read).unwrap();

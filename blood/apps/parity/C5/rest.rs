@@ -1,4 +1,3 @@
-//! The small ones: chosen folders, findings, keys of players, a recording's revision, resources of buildings.
 use super::{Random, hex, one_line, option, said};
 use content_reader_key_names::key_name_products::KeyNameProducts;
 use content_reader_layers::ResolvedLayers;
@@ -11,7 +10,6 @@ use dashboard_tables::{state_resources, table_access::{TokenKeys, TokenNames}};
 use replay_data::rows::LexicalTokenRow;
 use std::{fmt::Write as _, fs, path::{Path, PathBuf}};
 
-/// Players' folders with a profile of their own, one of the game's, one that is nowhere, broken files, and settings that are a folder.
 pub fn players(work: &Path) -> Vec<PathBuf> {
     let mine = "camera_pan_up = { primary=\"Q\" secondary=\"\" }\nnew_key = { secondary = \"F13\" primary = \"X\" primary = \"Y\" }\nnothing = 3\nempty = { }\n";
     let all: [(Option<&[u8]>, &str); 9] = [(None, mine), (Some(b"keybind_profile=\"Mine\"\n"), mine), (Some(b"keybind_profile=\"wasd_camera\"\n"), mine), (Some(b"keybind_profile=\"Nowhere\"\n"), mine), (Some(b"keybind_profile=\"\"\n"), mine), (Some(b"keybind_profile={ \"Mine\" }\n"), mine), (Some(b"keybind_profile=\"Mine\"\nbroken={ "), mine), (Some(b"keybind_profile=\"Mine\"\n"), "a = { primary=\"Q\""), (Some(b"language=\"l_english\"\nkeybind_profile=mine\n"), mine)];
@@ -81,7 +79,6 @@ fn revisions(out: &mut String, work: &Path, game: &str) {
         writeln!(out, "revision odd {at} | {}", said(protocol::replay_revision(&odd), |text| text)).unwrap();
     }
 }
-/// Games without what is asked for: an empty one, one whose keys are a file, one with a folder among its keys, one whose program is none.
 fn odd_games(work: &Path) -> Vec<PathBuf> {
     let all: Vec<PathBuf> = (0..4).map(|at| work.join("odd-game").join(at.to_string())).collect();
     for game in &all { fs::create_dir_all(game).unwrap(); }
@@ -127,7 +124,6 @@ pub fn answers(out: &mut String, work: &Path, game: &str) {
     }
     let _ = hex(&[]);
 }
-/// The tokens of an hour: some spelled alike, some no text, some not recorded.
 fn tokens(out: &mut String, work: &Path) {
     let words = super::read_blocks(&work.join("spelled.bin"));
     let mut random = Random(0x1357_0000_2468_0001);
@@ -151,7 +147,6 @@ fn tokens(out: &mut String, work: &Path) {
         for (key, found) in keys.iter().zip(names.tokens_of([&keys[0], &keys[1], &keys[2], &keys[3]])) { writeln!(out, "{turn} token of {} | {}", one_line(key), said(found, |found| option(found, |token| token.to_string()))).unwrap(); }
     }
 }
-/// What buildings give, with made-up numbers for the tokens. One name in so many is unknown or refused.
 pub fn resources(out: &mut String, layers: &ResolvedLayers) {
     let defines = content_reader_defines::defines::read(layers).unwrap();
     writeln!(out, "bonuses | {}", said(state_resources::resource_bonuses(&defines), |both| format!("{both:?}"))).unwrap();

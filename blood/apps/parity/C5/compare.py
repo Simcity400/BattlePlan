@@ -29,8 +29,6 @@ KINDS += [f"{kind}:broken-{seed}" for kind, seeds in (("content", range(1, 7)), 
 KINDS += ["moves:isles", "moves:isles-odd", "pools:pools-good", "pools:pools-bad", "raids:raids", "raids:raids-plain", "raids:raids-odd", "aircraft:gone"]
 
 
-# A model of the game under a new name, one whose file is missing, one that no pool knows, a changed declaration of the
-# game's own and names that only a pool holds.
 MADE_MOD = {
     "descriptor.mod": 'name="Parity planes"\n',
     "gfx/entities/zz_parity.gfx": """objectTypes = {
@@ -67,8 +65,6 @@ def made_stack(work):
     (user / "mod/planes.mod").write_text(f'name="Parity planes"\npath="{mod.resolve().as_posix()}"\n', encoding="utf-8")
 
 
-# What the made-up mods of the stacks `broken-N` break a little: the files, and how many of a hundred. None of them gives
-# names that scripts are read with.
 BROKEN = {
     "common/national_focus/*.txt": 25, "common/continuous_focus/*.txt": 60, "common/raids/**/*.txt": 60, "common/abilities/*.txt": 60, "common/state_category/*.txt": 60,
     "common/units/names*/*.txt": 40, "gfx/interface/equipmentdesigner/graphic_db/*.txt": 60, "keybinds/*.txt": 60, "interface/**/*.gfx": 40, "gfx/entities/*planes*": 60,
@@ -76,7 +72,6 @@ BROKEN = {
 MARKS = [b"{", b"}", b"=", b'"', b"#", b"\n", b" ", b"-1", b"0.5", b"@x", b"yes", b"\xff", b"abc", b"} }", b'name = "a"', b"\0"]
 
 
-# A raid with every field and with fields that are none, and one that comes twice.
 MADE_RAIDS = b"""types = {
 	made_raid = {
 		days_to_prepare = 7 days_re_enable = 3 category = air_raids custom_map_icon = GFX_made custom_terrain_icon = GFX_x command_power = 1.5 nuke_type = nuclear unlimited_ai_range = yes fire_only_once = yes
@@ -247,7 +242,6 @@ def pools(vanilla, seed, odd_share):
     return "\n".join(out) + "\n# $\n"
 
 
-# Raids that are declared twice, and categories; no block here puts the game's reader out of step.
 TWICE = """types = {
 	r_twice = { category = air_raids essential_equipment = { infantry_equipment = 4 } } R_TWICE = { category = nowhere arrow = { type = ballistic } starting_point = { building_types = { infrastructure air_base dockyard } } }
 	r_same = { category = AIR_RAIDS } r_same = { category = x } r_same = { unit_requirements = { battalion_types = { "infantry" = { min = 1 } } } }
@@ -264,7 +258,6 @@ PLAIN = """types = {
 CATEGORIES = """categories = { Air_Raids = { free_targeting = yes } made = { available = { tag = GER } } MADE = { free_targeting = no visible = { always = no } } air_RAIDS = { visible = { tag = SOV } } }
 categories = 3
 """
-# One odd raid for each file, so that what one does to the reader does not reach the next.
 ODD_RAIDS = {
     "r_block": "category = { a b }", "r_min": "unit_requirements = { battalion_types = { infantry = { min = abc } } }", "r_quoted": 'unit_requirements = { battalion_types = { "odd one" = { min = 1 } } }',
     "r_level": "target_type = { building = { type = air_base level = { max = x } } }", "r_source": "starting_point = { types = { air_base building } }", "r_list": "target_type = { building = { tags = { a { b } } } }",
@@ -309,8 +302,6 @@ def made_cases(work, game, run):
         (work / "stacks/gone/dlc_load.json").write_text('{"enabled_mods":[],"disabled_dlcs":[]}')
 
 
-# Wrong values for every file of the unit that has something to get wrong: the kind, how the lines begin that must show it,
-# and the part between two ` | ` that must, or words that only the wrong program says.
 WRONG = [
     ("units/unit_path.blood", "== to && (exfiltrates || ", "== to && (!exfiltrates || ", "moves:vanilla-odd", "reach", None),
     ("units/invasion.blood", ".wrapping_mul(125_000) / 100_000", ".wrapping_mul(999_000) / 100_000", "moves:vanilla-odd", "landing", None),
@@ -412,7 +403,6 @@ def main():
     made_stack(args.work)
     for seed in range(1, 7):
         broken_stack(args.work, args.game, seed)
-    # The app's own folders lie below the work folder, so that nothing here can touch the user's.
     environment = {**os.environ, "LOCALAPPDATA": str((args.work / "local").resolve()), "APPDATA": str((args.work / "config").resolve()), "BATTLEPLAN_CACHE": str((args.work / "local/cache").resolve())}
     def run_rust(name, out, stack):
         subprocess.run([rust, name, args.work, args.game, out, stack], check=True, env=environment)

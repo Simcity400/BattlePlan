@@ -1,5 +1,3 @@
-//! What the Rust app's own code answers for unit C5. `compare.py` builds it against the libraries of the
-//! reference checkout and sets its answers beside those of `main.blood`, line by line.
 mod content;
 mod pictures;
 mod pure;
@@ -8,7 +6,6 @@ mod settings;
 mod units;
 
 use content_reader_layers::{self as layers, ResolvedLayers};
-/// Its crate is not among the reference's libraries; its one file finds here what it uses.
 #[path = "../../../../crates/content-reader-province-area/src/province_area.rs"]
 mod province_area;
 use content_reader_map::{province_geometry, terrain};
@@ -52,7 +49,6 @@ pub fn stack(work: &Path, game: &str, name: &str) -> ResolvedLayers {
     layers::gather(&options).unwrap().layers
 }
 
-/// usage: KIND WORK GAME OUT STACK
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (work, game) = (Path::new(&args[1]), args[2].as_str());

@@ -1,4 +1,3 @@
-//! What the readers of unit C5 make of the game's files and of a mod's.
 use super::{province_area::ProvinceAreas, Random, hex, one_line, option, said, units::mixed};
 use content_reader_abilities::abilities;
 use content_reader_defines::defines;
@@ -45,7 +44,6 @@ fn text(value: &Option<String>) -> String { option(value.as_ref(), |value| one_l
 fn notes(out: &mut String, what: &str, notes: &[Diagnostic]) { for (kind, note) in notes { writeln!(out, "{what} note | {kind:?} | {}", one_line(note)).unwrap(); } }
 fn answer(seed: u64, items: &[Item]) -> bool { let mut bytes = Vec::new(); push_items(&mut bytes, items); mixed(seed, 200, bytes.len() as u64, items.len() as u64) % 2 == 0 }
 
-/// What was read, or a line with the reason and the end of what follows from it.
 macro_rules! tried {
     ($out:expr, $name:expr, $read:expr) => { match $read { Ok(value) => value, Err(why) => { writeln!($out, "{} | !{}", $name, one_line(&why.to_string())).unwrap(); return; } } };
 }

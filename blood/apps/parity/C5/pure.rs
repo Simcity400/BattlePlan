@@ -1,4 +1,3 @@
-//! What works on plain values: resources of a state, tokens, the list of aircraft, findings.
 use super::{Random, one_line, option, read_blocks, said, write_blocks};
 use aircraft_catalogue::{AircraftEntry, AircraftKind, CatalogueIndex, CatalogueQuery, Origin, OriginFilter, PresentationVersion, Reference, Refusal, RefusalKind};
 use content_reader_equipment_graphics::equipment_graphics::{Candidate, insert_legacy};
@@ -7,7 +6,6 @@ use content_reader_raids::raids::RaidArrowKind;
 use dashboard_tables::{fixed_round, fold_token, state_resources as state, table_access::TokenKeys};
 use std::{fmt::Write as _, path::Path};
 
-/// Words from which names, titles and spellings are put together.
 const WORDS: [&str; 24] = ["GER", "ger", "fighter", "Fighter", "_entity", "-mesh", "_", "bf", "109", " ", "ä", "É", "ß", "İ", ".", "FACTION_AXIS", "europe", "l_", "a", "B", "ı", "\u{1f600}", "mesh", "_mesh"];
 fn word(random: &mut Random) -> String { (0..random.below(6)).map(|_| WORDS[random.below(WORDS.len())]).collect() }
 

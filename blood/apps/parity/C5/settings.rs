@@ -1,10 +1,8 @@
-//! The game's settings.txt and pdx_settings.txt, its keys, and the map's saved settings.
 use super::{Random, one_line, option, read_blocks, said, write_blocks};
 use content_reader_settings::{keybinds, map_settings as game_settings, settings::{self, Desktop, Display, MapOptions, SettingsKeys}};
 use dashboard_core::{map_display::{CampaignMapSettings, MapGraphics, MapAudio, AirMission, PlanKind, MapTextKind}, map_settings::Store, protocol::MapSetting};
 use std::{fmt::Write as _, fs, path::Path};
 
-/// A settings.txt with every key the app reads, in the game's own form.
 const FULL: &str = r#"language="l_german"
 graphics={
 	size={ x=2560 y=1440 }
@@ -89,7 +87,6 @@ fn case(settings: Option<Vec<u8>>, pdx: Option<Vec<u8>>, out: &mut Vec<Vec<u8>>)
     let mark = u8::from(settings.is_some()) | u8::from(pdx.is_some()) << 1;
     out.extend([vec![mark], settings.unwrap_or_default(), pdx.unwrap_or_default()]);
 }
-/// One line changed, missing, doubled or moved, in the text or in a part of it.
 fn changed(text: &str, turns: usize, random: &mut Random) -> Vec<u8> {
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     for _ in 0..turns {
@@ -121,7 +118,6 @@ pub fn inputs(work: &Path) {
     case(Some(vec![b' '; 256 * 1024]), None, &mut cases);
     case(Some(vec![b' '; 256 * 1024 + 1]), None, &mut cases);
     case(Some(FULL.into()), Some(vec![b' '; 256 * 1024 + 1]), &mut cases);
-    // Every value missing once, and every value as every other text.
     let lines: Vec<&str> = FULL.lines().collect();
     for at in 0..lines.len() {
         let mut fewer = lines.clone();
@@ -194,7 +190,6 @@ pub fn answers(out: &mut String, work: &Path, game: &str) {
     let blocks = read_blocks(&work.join("settings.bin"));
     let users = work.join("users");
     for (at, case) in blocks.chunks(3).enumerate() {
-        // A folder for each case, since the app keeps what it has read of a file. The Blood side reads them too.
         let user = users.join(at.to_string());
         fs::create_dir_all(&user).unwrap();
         if case[0][0] & 1 != 0 { fs::write(user.join("settings.txt"), &case[1]).unwrap(); }
@@ -212,8 +207,6 @@ pub fn answers(out: &mut String, work: &Path, game: &str) {
     let binds = keybinds::read_keybinds(Path::new(game), &users.join("0")).unwrap();
     for (name, bind) in &binds.named { writeln!(out, "bind {name} {} {:?}", bind.file, bind.keys).unwrap(); }
 }
-
-// --- the map's saved settings ---------------------------------------------------------------------------------
 
 const KEYS: [&str; 6] = ["$global", "00ff", "00ff/widget/a", "00ff/widget/b/widget/c", "abcd", "abcd/widget/a"];
 fn a_value(random: &mut Random) -> &'static str { ["true", "false", "null", "1", "2", "4", "8", "3", "0", "100", "100.5", "33.3", "-1", "0.1", "1e2", "256", "\"yes\"", "[]", "{}", "1.0", "-0.0", "4294967296"][random.below(22)] }
@@ -236,13 +229,11 @@ fn a_part(names: &[String], random: &mut Random, wrong: bool) -> String {
     if wrong && random.below(12) == 0 { fields.push("\"other\":1".into()); }
     format!("{{{}}}", fields.join(","))
 }
-/// Texts of the file `map-settings.json`, right ones and wrong ones.
 fn saved(random: &mut Random) -> Vec<Vec<u8>> {
     let names = |text: String| -> Vec<String> { serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).unwrap().keys().cloned().collect() };
     let graphics = names(serde_json::to_string(&MapGraphics::default()).unwrap());
     let audio: Vec<String> = names(serde_json::to_string(&MapAudio::default()).unwrap()).into_iter().filter(|name| name != "units").collect();
     let mut texts: Vec<Vec<u8>> = ["", "{}", " { } ", "[]", "null", "{\"$global\":{}}", "{\"$global\":null}", "{\"a\":{},\"a\":{}}", "{\"a\":{\"graphics\":{}}} x", "{\"\\u0024global\":{\"graphics\":{\"water\":false}}}", "\u{feff}{}", "{\"a\":{\"visualMods\":[]}}", "{\"a\":{\"visualMods\":null}}", "{\"a\":{\"visualMods\":[{\"id\":\"\",\"name\":\"\"}]}}"].iter().map(|text| text.as_bytes().to_vec()).collect();
-    // Every number that a limit is near.
     for value in ["-1", "0", "1", "2", "3", "4", "5", "8", "16", "255", "256", "1e1", "2.5", "null", "\"2\""] {
         for (part, name) in [("graphics", "textureQuality"), ("graphics", "samples"), ("audio", "master"), ("audio", "music")] { texts.push(format!("{{\"$$global\":{{\"{part}\":{{\"{name}\":{value}}}}}}}").into_bytes()); }
     }
@@ -278,12 +269,10 @@ fn show_parts(map: &MapGraphics) -> String {
     out
 }
 
-/// `LOCALAPPDATA` and `APPDATA` point below the work folder: `compare.py` sets them.
 pub fn documents(out: &mut String, work: &Path) {
     let file = platform::data_dir().unwrap().join("map-settings.json");
     assert!(file.starts_with(work), "the comparison writes only below its own folder");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // The words of serde's own refusals are not compared, only that there is one: `?`.
     let shown_file = file.display().to_string();
     let refused = |why: String| if why.contains(" at line ") || why.contains("EOF") { "!?".to_owned() } else { format!("!{}", why.replace(&shown_file, "FILE")) };
     let texts = read_blocks(&work.join("saved.bin"));
