@@ -31,15 +31,17 @@ test "a scientist's condition names its file and line, or nothing" {
     assert bare.injury_days == .Value(.None) && bare.template_origin == .Value(.None)
 }
 
+priv fn give(numbers: Result<Vec<u32>, str>, mut rows: Vec<u32>) fails { engine.memory.Refused } {
+    match numbers {
+        .Ok(all) => rows.append_copy(all)
+        .Err(why) => fail engine.memory.Refused { why: why.clone() }
+    }
+}
 /// An hour of a list that a test gives.
 priv fn listed_hour(mut listed: Listed<u32, record.tables.domains.projects.NukeRow>, hour: i32, numbers: Result<Vec<u32>, str>) -> collector.projection.Told<record.tables.domains.projects.NukeRow> {
     let withheld = collector.memory.Withheld.nothing()
     provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } {
-        listed.read(.PeaceConferences, collector.sorties.hour_of(hour), mut withheld) { mut rows =>
-            if numbers is .Err(why) { fail engine.memory.Refused { why: why.clone() } }
-            if numbers is .Ok(all) { rows.append_copy(all) }
-            .Rows(rows.len())
-        }
+        listed.read(.PeaceConferences, collector.sorties.hour_of(hour), mut withheld) { mut rows => try give(numbers, mut rows) }
     }
     listed.tell(.PeaceConferences, collector.sorties.hour_of(hour), collector.sorties.since(0)) { number => record.tables.domains.projects.NukeRow { country: number, nuke_type: 1, amount_raw: 2, ready: 3 } }
 }

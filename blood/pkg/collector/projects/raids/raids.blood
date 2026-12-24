@@ -169,7 +169,7 @@ priv const REFUSALS: [str; 8] = [
     engine.air.RaidInstance.COMPLETION_COUNTRY_OUT_OF_RANGE
     engine.air.RaidInstance.COMPLETION_COUNTRY_UNREADABLE
 ]
-priv fn Raids.count_refusals(mut raids: Raids, one: engine.air.RaidInstanceRow) {
+fn Raids.count_refusals(mut raids: Raids, one: engine.air.RaidInstanceRow) {
     if one.end_hour_refusal.is_none() && one.completion_country_refusal.is_none() { return }
     for i in 0u64..8 {
         if one.end_hour_refusal is .Some(why) && why == REFUSALS[i] { raids.refusals[i] += 1 }
