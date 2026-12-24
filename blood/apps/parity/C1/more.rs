@@ -184,6 +184,10 @@ fn resolve(out: &mut String, parts: &[&str], work: &Path, classes: &mut Classes)
     for note in &own.notes { writeln!(out, "line {}", unsystem(note)).unwrap(); }
     for one in &own.changed { writeln!(out, "changed {one}").unwrap(); }
     writeln!(out, "exact {}", refused(own.clone().exact(), |_| "yes".into())).unwrap();
+    let mut warnings = vec!["DLC old changed since the recording (content hash mismatch)".to_owned(), "kept".to_owned()];
+    warnings.extend(own.notes.first().cloned());
+    own.append_changed_to(&mut warnings);
+    writeln!(out, "warnings {:?}", warnings.iter().map(|line| unsystem(line)).collect::<Vec<_>>()).unwrap();
     show_layers(out, &own.layers);
     keys(classes, &own.layers, out);
     answers(out, &own.layers, work, 40);
