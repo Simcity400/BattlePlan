@@ -9,12 +9,12 @@ inputs = "every widget is made up by the Rust side and lies in OUT/PART.given; W
 [[case]]
 kind = "marks"
 part = "charts"
-what = "widget.chart: 260 whole widgets with lines, stacks, shares, bars of months and years and small charts beside each other, from 1 to 12,000 hours, with gaps, summaries, markers, bands, thresholds, facts, legends and labels, each through four to seven changes: other hours of the same campaign, another campaign, filters, zoom, sizes, both schemes, pictures that come, exact readings, expanded, playing and still, and between them pointer, presses, drags, wheel and keys. Every mark, clip, place, spoken node, fact, hover card, foot and answer after every build and every frame; LINES_CHARTS lines"
+what = "widget.chart: 260 whole widgets with lines, stacks, shares, bars of months and years and small charts beside each other, from 1 to 12,000 hours, with gaps, summaries, markers, bands, thresholds, facts, legends and labels, each through four to seven changes: other hours of the same campaign, another campaign, filters, zoom, sizes, both schemes, pictures that come, exact readings, expanded, playing and still, and between them pointer, presses, drags, wheel and keys. Every mark, clip, place, spoken node, fact, hover card, foot and answer after every build and every frame; 2,235,130 lines"
 
 [[case]]
 kind = "marks"
 part = "timelines"
-what = "widget.timeline: 260 whole widgets with no lane up to 60, groups that open, headings, flags, pairs, second lines, outcomes, blanks, runs and events, gaps, legends, with the same changes and inputs; LINES_TIMELINES lines"
+what = "widget.timeline: 260 whole widgets with no lane up to 60, groups that open, headings, flags, pairs, second lines, outcomes, blanks, runs and events, gaps, legends, with the same changes and inputs; 1,347,753 lines"
 
 [[allowed]]
 where = "widget.chart: several lines on the scale of a logarithm"
@@ -43,7 +43,7 @@ approved = false
 
 [[allowed]]
 where = "widget.chart: a pointer that rests on a chart that plays"
-why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Ours builds only for what changed. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
+why = "The Rust app builds the chart anew after every step (widget-core/src/panel.rs, F::rest says that something changed when only its own tidying did), and each build shows what moves at the beginning of its hour for one frame. Ours builds only for what changed, and over a month without readings it shows the card of the month from the first frame, not that of the gap for one. The Rust side of the comparison is repaired in this place (REPAIRED in reference.py), so 0 lines differ there; against the app as it is see W4.done."
 approved = false
 
 [[allowed]]
@@ -59,4 +59,14 @@ approved = false
 [[allowed]]
 where = "widget.chart: what a click would do, in the hover card"
 why = "The Rust app looks it up only when the pointer comes to another place (widget-core/src/panel.rs, point_at), so moving from behind the last hour into the hours of the same plot does not bring 'click to open'. Ours looks when the card is made. The comparison asks ours when Rust looks (look_up_click in drive.blood); the test 'a click is offered on the hours of a plot and nowhere else' shows ours."
+approved = false
+
+[[allowed]]
+where = "widget.chart: digits that roll to a new figure while the pointer moves"
+why = "The Rust app draws the labels at the ends of the lines again when the pointer comes to another hour, although nothing of them changed, and a number that is one step from its end then jumps there. Ours rolls on. None in the draw that is compared; 2 lines of 260 charts with AGAIN=5."
+approved = false
+
+[[allowed]]
+where = "widget.timeline: when a list that was wheeled is dragged"
+why = "The same as the fourth entry of W1.toml, which is agreed: the Rust app says that it is due at once, ours sleeps. None in the draw that is compared; 4 lines of 260 timelines with AGAIN=5."
 approved = false
