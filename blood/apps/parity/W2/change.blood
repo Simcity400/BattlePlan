@@ -1,0 +1,152 @@
+/// Changes one thing of a table, so that a table that was kept can be held against one built from nothing (keep.blood).
+namespace parity.w2
+
+pub struct Dice { state: u64 }
+pub fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = d.state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (d.state >> 33) % std.num.max(n, 1)
+}
+priv fn state_like(state: widget.table.TableState) -> widget.table.TableState {
+    widget.table.TableState { sort: state.sort.clone(), open: state.open.clone(), top: state.top, cell: state.cell.clone(), choices: state.choices.clone(), resizing: state.resizing.clone(), dragging: state.dragging.clone(), anchor: state.anchor.clone(), forms: state.forms.clone(), seen: state.seen, revision: state.revision }
+}
+priv fn like(model: widget.table.Model) -> widget.table.Model { widget.table.Model.of(model.hour, model.spec.clone(), model.columns.clone(), model.rows.clone()) }
+priv fn like_next(next: Option<widget.table.Model>) -> Option<widget.table.Model> { if next is .Some(own) { .Some(like(own)) } else { .None } }
+/// The same rows, found by their keys again.
+priv fn put_rows_right(mut model: widget.table.Model) { model = like(model) }
+priv fn other_text(own: Option<str>, words: str) -> Option<str> { if own is .None { .Some(words.clone()) } else { .None } }
+priv const CHANGES: u64 = 66
+/// Changes one thing and says which; "" when there was nothing to change.
+priv fn change(mut model: widget.table.Model, which: u64, mut d: Dice) -> str {
+    let why = value.Reason.of("Not in this recording")
+    let c = d.below(model.columns.len())
+    let r = d.below(model.rows.len())
+    if which < 24 {
+        match which {
+            0 => { model.spec.order = match model.spec.order { .Sorted => .ProductTies, .ProductTies => .Product, .Product => .Sorted, .Stored => .Product }; return "order" }
+            1 => { model.spec.ranks = match model.spec.ranks { .Off => .On, .On => .Markers, .Markers => .Off }; return "ranks" }
+            2 => { model.spec.density = if model.spec.density is .Compact { .Comfortable } else { .Compact }; return "density" }
+            3 => { model.spec.bars = if model.spec.bars is .All { .Off } else { .All }; return "bars" }
+            4 => { model.spec.narrow = if model.spec.narrow is .Hide { .Scroll } else { .Hide }; return "narrow" }
+            5 => { model.spec.media = if model.spec.media is .None { .Some(.Standard) } else { .None }; return "media" }
+            6 => { model.spec.has_head = !model.spec.has_head; return "has_head" }
+            7 => { model.spec.top = if model.spec.top is .None { .Some(4) } else { .None }; return "top" }
+            8 => { model.spec.emphasis = !model.spec.emphasis; return "emphasis" }
+            9 => { if model.rows.is_empty() { return "" }; model.spec.followed = if model.spec.followed is .None { .Some(model.rows[r].key.clone()) } else { .None }; return "followed" }
+            10 => { model.spec.title = other_text(model.spec.title, "Pane"); return "title" }
+            11 => { model.spec.end_note = other_text(model.spec.end_note, "4 Of 9"); return "end_note" }
+            12 => { model.spec.foot_unit = other_text(model.spec.foot_unit, "in Thousands"); return "foot_unit" }
+            13 => { model.spec.picks = other_text(model.spec.picks, "templates"); return "picks" }
+            14 => {
+                model.spec.summary = if model.spec.summary is .None { .Some(widget.table.Summary { first: model.hour - 900, last: model.hour, unit: "losses", total: .Known(value.number.Fixed.integer(5000)), parts: [widget.table.SummaryPart { label: "Combat", paint: .Series(3), amount: .Known(value.number.Fixed.integer(1000)) }, widget.table.SummaryPart { label: "Attrition", paint: .Series(4), amount: .Known(value.number.Fixed.integer(700)) }] }) } else { .None }
+                return "summary"
+            }
+            15 => { model.spec.paged = if model.spec.paged is .None { .Some(widget.table.Paged { newer: 7, older: 3 }) } else { .None }; return "paged" }
+            16 => { if model.spec.groups.is_empty() { return "" }; model.spec.groups[0].label = .Known(value.Text.of("Another Group") ?? value.Text.of("x") ?? { return "" }); return "group label" }
+            17 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].title = .Known(value.Text.of("Another Pane") ?? { return "" }); return "pane title" }
+            18 => { if model.spec.panes.is_empty() { return "" }; model.spec.panes[0].art = if model.spec.panes[0].art is .None { .Some(value.Art.of("flag-chain/1/p5", "GER")) } else { .None }; return "pane art" }
+            19 => { model.spec.gaps = if model.spec.gaps.is_empty() { [widget.table.Gap { first: model.hour - 30, last: model.hour - 20, kind: .Gap, reason: why }] } else { [] }; return "gaps" }
+            20 => { if model.spec.log is .Some(log) { model.spec.log = .Some(widget.table.LogLook { by_date: !log.by_date, feed: log.feed }); return "by_date" }; return "" }
+            21 => { model.spec.noun = if model.spec.noun is .None { .Some(("Division", "Divisions")) } else { .None }; return "noun" }
+            22 => { if model.spec.gaps.is_empty() { return "" }; model.spec.gaps[0].last += 5; return "gap end" }
+            _ => { if model.spec.gaps.is_empty() { return "" }; model.spec.gaps[0].kind = if model.spec.gaps[0].kind is .Gap { .Blind } else { .Gap }; return "gap kind" }
+        }
+    }
+    if which < 42 {
+        if model.columns.is_empty() { return "" }
+        match which {
+            24 => { model.columns[c].label.push(" Too"); return "label" }
+            25 => { model.columns[c].short = other_text(model.columns[c].short, "Sh"); return "short" }
+            26 => { model.columns[c].unit = other_text(model.columns[c].unit, "tons"); return "unit" }
+            27 => { model.columns[c].tone = if model.columns[c].tone is .Negative { .Plain } else { .Negative }; return "tone" }
+            28 => { model.columns[c].is_balance = !model.columns[c].is_balance; return "balance" }
+            29 => { if !(model.columns[c].kind is .Figure) { return "" }; model.columns[c].has_bars = !model.columns[c].has_bars; return "has_bars" }
+            30 => { model.columns[c].can_hide = !model.columns[c].can_hide; return "can_hide" }
+            31 => { model.columns[c].can_sort = !model.columns[c].can_sort; return "can_sort" }
+            32 => { model.columns[c].visibility = if model.columns[c].visibility is .Always { .Hidden } else { .Always }; return "visibility" }
+            33 => { model.columns[c].width = if model.columns[c].width is .Wide { .Slim } else { .Wide }; return "width" }
+            34 => { model.columns[c].names = !model.columns[c].names; return "names" }
+            35 => { model.columns[c].trims_art = !model.columns[c].trims_art; return "trims_art" }
+            36 => { model.columns[c].icon = if model.columns[c].icon is .None { .Some(value.Art.of("p3", "ab")) } else { .None }; return "icon" }
+            37 => { model.columns[c].inapplicable = other_text(model.columns[c].inapplicable, "Unknown"); return "inapplicable" }
+            38 => { if model.columns[c].kind is .Pair { return "" }; model.columns[c].head = if model.columns[c].head is .None { .Some(.ShortOver) } else { .None }; return "head" }
+            39 => { if !(model.columns[c].kind is .Flags) { return "" }; model.columns[c].is_led = !model.columns[c].is_led; return "is_led" }
+            40 => { if !model.columns[c].kind.holds_figures() { return "" }; model.columns[c].format = if model.columns[c].format is .Decimal1 { .Integer } else { .Decimal1 }; return "format" }
+            _ => { model.columns[c].priority += 3; return "priority" }
+        }
+    }
+    if model.rows.is_empty() { return "" }
+    match which {
+        42 => { model.rows[r].info.name = .Known(value.Text.of("Renamed") ?? { return "" }); "row name" }
+        43 => { model.rows[r].info.is_muted = !model.rows[r].info.is_muted; "muted" }
+        44 => { model.rows[r].info.is_live = !model.rows[r].info.is_live; "live" }
+        45 => { model.rows[r].info.hour = if model.rows[r].info.hour is .Some(h) { .Some(h - 24) } else { .Some(model.hour - 5) }; "row hour" }
+        46 => { model.rows[r].info.detail = if model.rows[r].info.detail is .None { .Some(widget.table.Detail { window: "division", name: "Details", subject: "s1" }) } else { .None }; "detail" }
+        47 => { model.rows[r].info.country = other_text(model.rows[r].info.country, model.rows[r].key); "country" }
+        48 => { model.rows[r].info.band = if model.rows[r].info.band is .None { .Some(["Reich"]) } else { .None }; "band" }
+        49 => { model.rows[r].info.collect = if model.rows[r].info.collect is .None { .Some(widget.table.Collect { into: "compare", option: "divisions" }) } else { .None }; "collect" }
+        50 => { if model.rows[r].info.is_branch || model.rows[r].info.parent is .Some(_) { return "" }; model.rows[r].info.is_total = !model.rows[r].info.is_total; "total" }
+        51 => { if !model.rows[r].info.is_branch { return "" }; model.rows[r].info.is_open = !model.rows[r].info.is_open; "is_open" }
+        52 => { model.rows[r].info.reveal = if model.rows[r].info.reveal is .None { .Some(model.hour + 1) } else { .None }; "reveal" }
+        53 => { if model.spec.groups.is_empty() { return "" }; model.rows[r].info.group = if model.rows[r].info.group is .None { .Some(0) } else { .None }; "row group" }
+        54 => { if model.spec.panes.is_empty() { return "" }; model.rows[r].info.pane = if model.rows[r].info.pane is .None { .Some(model.spec.panes.len() - 1) } else { .None }; "row pane" }
+        55 => {
+            // A figure with a format of its own in one row, which the others with it are written like.
+            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Figure(boxed) { let own = boxed.get(); own.amount = .Known(value.number.Fixed.from_i64(123_456_789, 2) catch { _ => return "" }); own.format = .Some(.Decimal1); model.rows[r].cells[i] = .Figure(Box.new(own)); return "own format" } }
+            ""
+        }
+        56 => {
+            let o = d.below(model.rows.len())
+            let held = model.rows[r].cells[c].clone()
+            model.rows[r].cells[c] = model.rows[o].cells[c].clone()
+            model.rows[o].cells[c] = held
+            "cells changed places"
+        }
+        57 => {
+            if model.rows[r].info.is_branch || model.rows[r].info.parent is .Some(_) { return "" }
+            let _ = model.rows.try_remove(r)
+            put_rows_right(mut model)
+            "a row went"
+        }
+        58 => {
+            let o = d.below(model.rows.len())
+            let held = model.rows[r].clone()
+            model.rows[r] = model.rows[o].clone()
+            model.rows[o] = held
+            put_rows_right(mut model)
+            "rows changed places"
+        }
+        59 => { model.hour += 1; "hour" }
+        60 => {
+            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Who(boxed) { let own = boxed.get(); own.paint = if own.paint is .None { .Some(.Series(2)) } else { .None }; model.rows[r].cells[i] = .Who(Box.new(own)); return "paint" } }
+            ""
+        }
+        61 => {
+            for i in 0..model.columns.len() { if model.rows[r].cells[i] is .Who(boxed) { let own = boxed.get(); own.sub = if own.sub is .None { .Some(.Known(value.Text.of("Wehrmacht") ?? { return "" })) } else { .None }; model.rows[r].cells[i] = .Who(Box.new(own)); return "sub" } }
+            ""
+        }
+        62 => { if !model.columns[c].kind.holds_figures() { return "" }; model.rows[r].cells[c] = .Amount(an_amount(mut d)); "one figure" }
+        63 | 64 => {
+            let one_in: u64 = if which == 63 { 3 } else { 12 }
+            for row in 0..model.rows.len() { for i in 0..model.columns.len() { if model.columns[i].kind.holds_figures() && d.below(one_in) == 0 { model.rows[row].cells[i] = .Amount(an_amount(mut d)) } } }
+            "many figures"
+        }
+        _ => {
+            // A new row like another one, at a place of its own.
+            let row = model.rows[r].clone()
+            if row.info.is_branch || row.info.parent is .Some(_) || row.info.is_total { return "" }
+            row.key = "new-${d.below(1000000)}"
+            for i in 0..model.columns.len() { if row.cells[i] is .Text { .. } { row.cells[i] = .Text { text: .Known(value.Text.of("New ${d.below(90)}") ?? { return "" }), note: .None } } }
+            let _ = try model.rows.insert(d.below(model.rows.len() + 1), row)
+            put_rows_right(mut model)
+            "a row came"
+        }
+    }
+}
+priv fn an_amount(mut d: Dice) -> value.Value<value.number.Fixed> {
+    if d.below(15) == 0 { return value.not_recorded(value.Reason.of("Not in this recording")) }
+    let (kind, n) = (d.below(5), d.below(2_000_000).to_i64())
+    if kind == 0 { return .Known(value.number.Fixed.integer(n % 50)) }
+    if kind == 1 { return .Known((try value.number.Fixed.from_i64(n, 2)).ok() ?? value.number.Fixed.ZERO) }
+    if kind == 2 { return .Known(value.number.Fixed.integer(-n)) }
+    .Known(value.number.Fixed.integer(n))
+}

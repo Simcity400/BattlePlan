@@ -1,0 +1,262 @@
+/// Lays a table out: which rows and columns there are, where each stands, and what is drawn of them.
+namespace widget.table
+
+/// A line that is on the sheet or just beyond its edge. `is_held`: a row that is kept in sight, with a rule at `gap` where it
+/// lies over another one. `is_lit`: the band of the pointer lies behind it. `serial`: another number for every other drawing. `row` and
+/// `nexts` are what it was drawn from.
+pub struct Placed {
+    pub line: u64
+    pub pane: u64
+    pub entry: Entry
+    pub key: draw.marks.Key
+    pub keys: LineKeys
+    pub top: f32
+    pub height: f32
+    pub is_ghost: bool
+    pub is_held: bool
+    pub gap: Option<draw.marks.Rect>
+    pub is_lit: bool
+    pub hour: Option<i32>
+    pub given: LineGiven
+    pub row: Option<Row>
+    pub nexts: Vec<Option<Cell>>
+    pub drawing: LineDrawing
+    pub serial: u64
+}
+/// The keys of what a line is drawn in, made once: the cues of its rank, its marks, its nodes, whose key holds `index`, the number of the
+/// line among all that can be walked to, and its rank, which stays where it is while rows change places.
+@derive(Copy)
+pub struct LineKeys { pub up: draw.marks.Key, pub down: draw.marks.Key, pub cues: draw.marks.Key, pub marks: draw.marks.Key, pub nodes: draw.marks.Key, pub index: Option<u32>, pub rank: draw.marks.Key, pub rank_group: draw.marks.Key }
+pub fn LineKeys.of(key: draw.marks.Key, index: Option<u32>, pane: u64, line: u64) -> LineKeys {
+    let rank = rank_key(pane, line)
+    LineKeys { up: key.child("up"), down: key.child("down"), cues: key.child("cues"), marks: key.child("group"), nodes: key.child(("nodes", index)), index, rank, rank_group: rank.child("group") }
+}
+priv fn rank_key(pane: u64, line: u64) -> draw.marks.Key { draw.marks.Key.of(("table", "place", pane, line)) }
+/// The keys of `placed`, for its new number and line.
+pub fn Placed.keys_at(placed: Placed, index: Option<u32>, line: u64) -> LineKeys {
+    let keys = placed.keys
+    if keys.index != index { keys = LineKeys { nodes: placed.key.child(("nodes", index)), index, ..keys } }
+    if placed.line != line { let rank = rank_key(placed.pane, line); keys = LineKeys { rank, rank_group: rank.child("group"), ..keys } }
+    keys
+}
+/// The box of the line on its own slot.
+pub fn Placed.band(placed: Placed) -> draw.marks.Rect { draw.marks.Rect.of(placed.given.x, 0.0, placed.given.x + placed.given.width, placed.height) }
+
+/// What stands above the rows is drawn from this, from the columns of the model and from how far these are scrolled. When all three stay as
+/// they are, so does that. `can_sort`: by which of the columns a click sorts, `picks` whether the subjects have buttons.
+@derive(Eq)
+pub struct ChromeGiven { pub body: draw.marks.Rect, pub has_titles: bool, pub fit: Fit, pub can_sort: Vec<bool>, pub picks: bool, pub panes: Vec<Pane>, pub notice: Option<str>, pub head: Option<draw.marks.Rect>, pub sort: Option<(u64, value.Direction)>, pub beside: f32, pub is_opened: bool, pub look: u64 }
+
+/// What somebody chose that decides which rows and columns there are.
+@derive(Eq)
+pub struct Wish { pub sort: Option<(str, value.Direction)>, pub open: Vec<(str, bool)>, pub top: Option<u32>, pub choices: Choices }
+pub fn Wish.of(state: TableState) -> Wish {
+    let open: Vec<(str, bool)> = []
+    state.open.for_each { key, is_open => { open.push((key.clone(), is_open)) } }
+    Wish { sort: state.sort.clone(), open, top: state.top, choices: state.choices.clone() }
+}
+/// Whether it is what `state` wants.
+pub fn Wish.is_of(wish: Wish, state: TableState) -> bool {
+    if wish.sort != state.sort || wish.top != state.top || wish.choices != state.choices || wish.open.len() != state.open.len() { return false }
+    for own in wish.open { if state.open.lookup(own.0) != .Some(own.1) { return false } }
+    true
+}
+/// What a plan is made for. `number`: which source, at this hour. `revision`: that of the state when `wish` was last found to be what it wants.
+pub struct PlanGiven { pub number: u64, pub hour: i32, pub body: draw.marks.Rect, pub measure: Option<str>, pub wish: Wish, pub revision: u64, pub names: bool, pub look: u64 }
+
+/// The layout of a table, kept from one build to the next. Most of it is a plan: which rows and columns there are, where each stands and
+/// how it is written. The plan stays as it is until another source, another place or another wish asks for a new one (`made_for`), or
+/// until its hour is over (`due`). What an input can change is worked out for the plan in every build: where the list and the columns
+/// stand, which lines are seen, and what is lit in them.
+///
+/// `rows_top`: where the rows begin. `viewport`: the height for them,
+/// `whole` that part of it in which they are whole. `most_x`: how far the columns can be scrolled. `navigable`: pane and line of
+/// every row that can be walked to. `defaults`: which rows are open on a page when nobody says otherwise. `top`: how many rows
+/// are shown, `chosen` how many are wanted. `newest`: the hour of the newest event.
+pub struct Laid {
+    pub made_for: PlanGiven
+    pub due: widget.core.Due
+    /// Whether some rows are there only from an hour on.
+    pub has_reveals: bool
+    pub body: draw.marks.Rect
+    pub order: Ordered
+    pub families: Families
+    pub measures: Measures
+    pub rules: RowRules
+    /// The largest figure of each column that has bars, at both hours, and whether both are those of the last plan, by drawn column.
+    pub scales: Vec<Option<Scale>>
+    pub next_scales: Vec<Option<Scale>>
+    pub are_scales_same: Vec<bool>
+    pub series: widget.core.Dealt<str>
+    pub foot: Option<widget.core.Foot>
+    pub panes: Vec<PaneGeo>
+    pub titles: Vec<Option<(draw.text.Line, bool)>>
+    pub titled: f32
+    pub has_titles: bool
+    /// Whether rows can be opened.
+    pub is_tree: bool
+    pub head: Option<draw.marks.Rect>
+    pub heads: Vec<Head>
+    pub notice: Option<(draw.marks.Rect, draw.text.Line, str)>
+    pub rows_top: f32
+    pub viewport: f32
+    pub whole: f32
+    pub extent: f32
+    pub tops: Vec<f32>
+    pub scroll: f32
+    pub most_x: f32
+    pub placed: Vec<Placed>
+    pub frame: Frame
+    pub navigable: Vec<(u64, u64)>
+    pub fresh: Option<(draw.marks.Rect, draw.text.Line)>
+    pub more: Option<More>
+    pub natural: widget.core.Natural
+    pub top: Option<u32>
+    pub chosen: Option<u32>
+    pub defaults: Option<Map<str, bool>>
+    pub newest: Option<i32>
+    /// What the rows are drawn from besides `rules`: which are open, their ranks at the next hour, the column of the next table for each that
+    /// has bars, and which rows of that table are shown.
+    pub opened: Map<str, bool>
+    pub next_ranks: Vec<Option<u32>>
+    pub nexts: Vec<Option<u64>>
+    pub next_shown: Option<Vec<bool>>
+    /// The height of a row, and the line that is held in sight.
+    pub base: f32
+    pub followed: Option<u64>
+    /// Where the sign for hidden columns stands: beside the titles or among the heads.
+    pub chip_row: Option<draw.marks.Rect>
+    pub is_chip_in_heads: bool
+    /// What the columns were fitted for, and whether panes lie beside each other with these widths.
+    pub fitted_for: Option<FittedFor>
+    pub is_beside: bool
+    pub chrome: ChromeGiven
+    pub chrome_serial: u64
+    pub scroll_x: f32
+    /// What of the lines of the last build still counts: nothing, what was drawn from the same things, or all but what is lit.
+    pub past: Past
+    pub lights: Lights
+    /// The heads have to be laid out, for a plan or for other places.
+    pub is_head_due: bool
+    /// The places the list spoke of in the last build, by their keys: they are known also when they are not drawn.
+    pub known: Vec<(draw.marks.Key, Target)>
+    pub list: widget.core.ListState
+    pub grip: Grip
+    /// The column that is made wider, and the head that is carried.
+    pub resizing: Option<str>
+    pub dragging: Option<SubjectDrag>
+}
+@derive(Copy, Eq)
+pub enum Past { Nothing, Alike, Same }
+/// What inputs need of the look the table was laid out with, which is that of its zoom: how a list is held, and how narrow and how wide
+/// a column can be dragged. `scale`: how many pixels one of those is that a chosen width counts in.
+pub struct Grip { pub frame: draw.style.FrameStyle, pub least: f32, pub most: f32, pub scale: f32 }
+pub fn Laid.fit(laid: Laid) -> view Fit { laid.rules.fit }
+pub fn Laid.is_open(laid: Laid, model: Model, row: u64, open: Map<str, bool>) -> bool {
+    let info = model.rows[row].info
+    if !info.is_branch { return false }
+    if open.lookup(model.rows[row].key) is .Some(own) { return own }
+    if laid.defaults is .Some(all) { return all.lookup(model.rows[row].key) ?? info.is_open }
+    info.is_open
+}
+/// The number of a line among all that can be walked to, also those of a log that are not loaded.
+pub fn Laid.index_of(laid: Laid, model: Model, line: u64) -> Option<u32> {
+    let newer: u64 = if model.spec.paged is .Some(paged) { paged.newer } else { 0 }
+    if laid.nav_of(line) is .Some(at) { .Some(newer.saturating_add(at).to_u32()) } else { .None }
+}
+/// The place of a line among those that can be walked to.
+pub fn Laid.nav_of(laid: Laid, line: u64) -> Option<u64> {
+    let before: u64 = 0
+    for pane in laid.panes {
+        if pane.place(line) is .Some(at) { if at < pane.count() { return .Some(before + at) } }
+        before += pane.count()
+    }
+    .None
+}
+/// Where one of these lines begins and how high it is.
+pub fn Laid.span(laid: Laid, at: u64) -> (f32, f32) {
+    if at >= laid.navigable.len() { return (0.0, 0.0) }
+    let (pane, line) = laid.navigable[at]
+    let place = laid.panes[pane].place(line) ?? 0
+    (laid.panes[pane].top(place), laid.panes[pane].height(place))
+}
+
+/// The lines of a table for whatever walks and scrolls a list.
+@derive(Copy)
+pub struct TableRows { pub laid: view Laid, pub model: view Model }
+impl widget.core.Rows for TableRows {
+    fn row_count(rows: TableRows) -> u64 { rows.laid.navigable.len() }
+    fn key(rows: TableRows, at: u64) -> draw.marks.Key { rows.model.line_target(rows.laid.order.lines[if at < rows.laid.navigable.len() { rows.laid.navigable[at].1 } else { 0 }]).key() }
+    fn place(rows: TableRows, key: draw.marks.Key) -> Option<u64> { if rows.laid.target_of(rows.model, key) is .Some(target) { rows.laid.position(rows.model, target) } else { .None } }
+    fn span(rows: TableRows, at: u64) -> (f32, f32) { rows.laid.span(at) }
+    fn name(rows: TableRows, at: u64) -> str {
+        if at >= rows.laid.navigable.len() { return "" }
+        let line = rows.laid.order.lines[rows.laid.navigable[at].1]
+        if line.row() is .Some(row) { return "${rows.model.name(row)}" }
+        if line.kind is .Group(.Some(group)) { words_of(rows.model.spec.groups[group].label) } else { "" }
+    }
+    fn track(rows: TableRows) -> widget.core.Track { widget.core.Track.of(rows.laid.tops, rows.laid.extent, rows.laid.viewport) }
+}
+/// The place with this key: one that is drawn, or a row that is scrolled out of sight.
+pub fn Laid.target_of(laid: Laid, model: Model, key: draw.marks.Key) -> Option<Target> {
+    if laid.drawn_target(key) is .Some(target) { return .Some(target) }
+    for held in laid.known { if held.0 == key { return if laid.position(model, held.1) is .Some(_) { .Some(held.1.clone()) } else { .None } } }
+    for beside in [Target.Fresh, Target.Columns] { if beside.key() == key { return .Some(beside.clone()) } }
+    if laid.head_target(model, key) is .Some(target) { return .Some(target) }
+    walked_target(model, laid.order.lines, key)
+}
+/// A place in one of the rows that are drawn.
+pub fn Laid.drawn_target(laid: Laid, key: draw.marks.Key) -> Option<Target> {
+    for placed in laid.placed {
+        for spot in placed.drawing.spots { if spot.key == key { return .Some(spot.target.clone()) } }
+        for cell in placed.drawing.cells { for spot in cell.spots { if spot.key == key { return .Some(spot.target.clone()) } } }
+    }
+    .None
+}
+/// The same without a layout: a line, or a part of a row. This takes long and is only for what is not drawn.
+priv fn walked_target(model: Model, lines: [Entry], key: draw.marks.Key) -> Option<Target> {
+    for line in lines { let target = model.line_target(line); if target.key() == key { return .Some(target) } }
+    for line in lines {
+        let .Some(row) = line.row() else { continue }
+        let own = model.rows[row].key
+        for target in [Target.Toggle(own.clone()), .Collect(own.clone())] { if target.key() == key { return .Some(target.clone()) } }
+        for column in model.columns { let target = Target.Cell { row: own.clone(), column: column.key.clone() }; if target.key() == key { return .Some(target) } }
+    }
+    .None
+}
+/// The head, or a part of one, with this key.
+pub fn Laid.head_target(laid: Laid, model: Model, key: draw.marks.Key) -> Option<Target> {
+    for head in laid.heads {
+        let own = model.columns[head.column].key
+        for target in [Target.Head(own.clone()), .Edge(own.clone()), .HeadTool { column: own.clone(), tool: .Baseline }, .HeadTool { column: own.clone(), tool: .Remove }] { if target.key() == key { return .Some(target.clone()) } }
+    }
+    .None
+}
+/// The place among those that can be walked to of the line a target lies in; the first for one beside the rows.
+pub fn Laid.position(laid: Laid, model: Model, target: Target) -> Option<u64> {
+    match target {
+        .Head(key) => laid.head_place(model, key)
+        .Edge(key) => laid.head_place(model, key)
+        .HeadTool { column, .. } => laid.head_place(model, column)
+        .Fresh => if laid.fresh is .Some(_) { .Some(0) } else { .None }
+        .Columns => if laid.more is .Some(_) { .Some(0) } else { .None }
+        .Cell { row, column } => if laid.rules.fit.cols.any({ col => model.columns[col.column].key == column }) { laid.row_place(model, row) } else { .None }
+        .Row(key) => laid.row_place(model, key)
+        .Toggle(key) => laid.row_place(model, key)
+        .Collect(key) => laid.row_place(model, key)
+        _ => {
+            for i in 0..laid.order.lines.len() { if laid.order.lines[i].row() is .None { if model.line_target(laid.order.lines[i]) == target { return laid.nav_of(i) } } }
+            .None
+        }
+    }
+}
+pub fn Laid.head_place(laid: Laid, model: Model, key: str) -> Option<u64> { if laid.heads.any({ head => model.columns[head.column].key == key }) { .Some(0) } else { .None } }
+pub fn Laid.row_place(laid: Laid, model: Model, key: str) -> Option<u64> {
+    if model.place(key) is .Some(row) { if laid.order.at[row] is .Some(line) { return laid.nav_of(line) } }
+    .None
+}
+/// The line that is drawn for this row.
+pub fn Laid.placed_row(laid: Laid, model: Model, key: str) -> Option<u64> {
+    for i in 0..laid.placed.len() { if laid.placed[i].entry.row() is .Some(row) { if model.rows[row].key == key { return .Some(i) } } }
+    .None
+}
