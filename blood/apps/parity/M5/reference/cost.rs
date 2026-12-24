@@ -3,7 +3,7 @@ use std::{io, sync::Arc};
 use viewer_gpu::{gpu_contract::{SeaBed, Targets}, province_schedule::Schedule, province_admission};
 use viewer_runtime::presentation::Continuity;
 use viewer_scene_base::pointlights::{PointLightMaps, Tiles};
-use viewer_terrain::{terrain, weather::RenderDelta};
+use viewer_terrain::{terrain, terrain_shader::{Mode, Terrain}, weather::RenderDelta};
 use viewer_weather_effects::weather_effects::prepare;
 
 unsafe extern "system" {
@@ -72,8 +72,8 @@ pub fn cost(out: &mut Out, read: &Read, input: &mut Input, rows: &str, fields: &
         let targets = Targets::new(&device, asked.size, asked.size, stage.qualities[0].samples, SeaBed::Full);
         let mut light_maps = PointLightMaps::new(&device, &queue)?;
         let mut tiles = Tiles::default();
-        let from = asked.camera.center[0];
-        for goes in ["rests", "pans", "drags"] {
+        let from = asked.camera;
+        for goes in ["rests", "pans", "drags", "zooms", "jumps"] {
             let mut snow = viewer_world::snow_gpu::SnowGpu::new(&device, &cells, &texture)?;
             let mut delta = RenderDelta::default();
             let [mut falling, mut beside, mut flakes, mut listed] = std::array::from_fn(|_| Spent::default());
@@ -82,7 +82,9 @@ pub fn cost(out: &mut Out, read: &Read, input: &mut Input, rows: &str, fields: &
                 let counts = turn >= PICTURES / 2;
                 asked.clock = 5. + turn as f32 / 60.;
                 asked.map_time = asked.clock;
-                if goes == "pans" { asked.camera.center[0] = from + turn as f32 * 3. }
+                if goes == "pans" { asked.camera.center[0] = from.center[0] + turn as f32 * 3. }
+                if goes == "zooms" { asked.camera.height = from.height * (1. + (turn % 40).min(40 - turn % 40) as f32 * 0.03) }
+                if goes == "jumps" { asked.camera.center = [(turn * 977 % read.size.width) as f32, (read.size.height / 5 + turn * 613 % (read.size.height * 3 / 5)) as f32] }
                 let (camera, size) = (asked.camera, asked.size);
                 let made = Frames::of(&asked);
                 stage.arena.reset();
@@ -119,7 +121,7 @@ pub fn cost(out: &mut Out, read: &Read, input: &mut Input, rows: &str, fields: &
                     listed.0.push(end - after_snow);
                 }
             }
-            asked.camera.center[0] = from;
+            asked.camera = from;
             lines.push(format!("height {} {goes}: {}, {}, {}, {}", asked.camera.height as i32, falling.told("weather"), beside.told("weather beside"), flakes.told("snow"), listed.told("draw")));
         }
     }
@@ -134,7 +136,7 @@ fn loads(read: &Read, lines: &mut Vec<String>) -> io::Result<()> {
     for round in 0..3 {
         let mut mark = process_ns();
         let mut lap = |name: &str, lines: &mut Vec<String>| { let now = process_ns(); lines.push(format!("load {round} {name}: {} ms", (now - mark) / 1_000_000)); mark = process_ns(); };
-        drop(viewer_terrain::terrain_shader::Terrain::new(&device, &queue, &read.effects[0], &read.bitmaps.heightmap.indices, map, 1, &viewer_runtime::parallel::Workers::default())?);
+        let mut terrain = Terrain::new(&device, &queue, &read.effects[0], &read.bitmaps.heightmap.indices, map, 1, &viewer_runtime::parallel::Workers::default())?;
         lap("ground", lines);
         let (field, assets) = crate::tree_assets(read, &mut Vec::new())?;
         let mut trees = viewer_terrain::trees::TreePass::new(&device, 1, &queue, viewer_gpu::gpu_contract::SCENE_FORMAT, &assets, &read.effects[3])?;
@@ -148,6 +150,11 @@ fn loads(read: &Read, lines: &mut Vec<String>) -> io::Result<()> {
         let assets = crate::sky::assets(read)?;
         drop(viewer_weather_effects::weather_effects::Pass::new(&device, 1, &queue, assets)?);
         lap("weather", lines);
+        trees.warm(&device, true);
+        terrain.warm(&device, &[Mode::Underwater, Mode::Lit(true), Mode::Receiver]);
+        viewer_terrain::water::WaterPass::new(&read.effects[1], map, 1, viewer_gpu::gpu_contract::SCENE_FORMAT).warm(&device, true, true);
+        drop(viewer_terrain::sky_shader::Sky::new(&device, &read.effects[2], 1, viewer_gpu::gpu_contract::SCENE_FORMAT, viewer_gpu::gpu_contract::DEPTH_FORMAT)?);
+        lap("views", lines);
     }
     Ok(())
 }
