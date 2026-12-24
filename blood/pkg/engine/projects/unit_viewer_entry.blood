@@ -37,11 +37,8 @@ pub fn UnitViewerEntry.walk(game_state: u64, mut output: Vec<UnitViewerEntryRow>
 /// The same with the divisions at hand, which stand in the order of their countries. `census` says how it went to find them:
 /// the table is refused unless that gave all of `divisions`.
 pub fn UnitViewerEntry.walk_with_divisions(game_state: u64, divisions: [DivisionSource], census: engine.memory.Outcome, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    match census {
-        .Unavailable(why) => refused(why)?
-        .Rows(count) => if count != divisions.len() { return refused(INCOMPLETE)? }
-        .Partial { .. } => refused(INCOMPLETE)?
-    }
+    if census is .Unavailable(why) { return refused(why)? }
+    if census != .Rows(divisions.len()) { return refused("shared division census incomplete")? }
     let countries = engine.country.CountryReader.new(game_state)?
     let next: u64 = 0
     for slot in 1..countries.count() {
@@ -62,8 +59,6 @@ pub fn UnitViewerEntry.walk_with_divisions(game_state: u64, divisions: [Division
     }
     if next != divisions.len() { return refused("shared division census references an absent country")? }
 }
-
-priv const INCOMPLETE: str = "shared division census incomplete"
 
 /// The task forces and the railway guns of a country.
 priv fn push_others(owner: engine.memory.Object<engine.country.Country>, mut output: Vec<UnitViewerEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {

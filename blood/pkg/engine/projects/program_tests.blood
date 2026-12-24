@@ -125,7 +125,7 @@ test "of two things that are wrong with a facility the one is named that is read
         (stranger.with_64(name + engine.memory.Text.CAPACITY.offset, 1), "program building string header invalid")
         (stranger.with_64(name, 0).with_64(name + engine.memory.Text.CAPACITY.offset, 31), "program building pointer invalid")
         (stranger.with_64(name + engine.memory.Text.LENGTH.offset, 2), "program building terminator unreadable or invalid")
-        (torn, unowned.clone())
+        (torn.clone(), unowned.clone())
         (torn.with_32(FACILITY + engine.parts.Program.OWNER_PRIMARY.offset, 1).with_32(copy, 1), "program building bytes unreadable")
         (made.with_32(copy, 2).without(name, 8), "program fields unreadable")
         (nameless.with_64(name + engine.memory.Text.CAPACITY.offset, 1), "program active project unreadable")

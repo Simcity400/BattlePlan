@@ -40,10 +40,10 @@ const LOCAL_INTEL: u32 = 0x4b;
 const SCIENTIST_SPEED: u32 = 0x27a;
 const BREAKTHROUGH: u32 = 0x27b;
 
-struct Maker<'a, M: Memory> { memory: Edited<'a, M>, base: usize, state: u64, next: u64, random: u64, countries: Vec<(u64, u32)>, templates: Vec<u64>, scientists: Vec<u64>, handles: Vec<u64>, commanders: Vec<u64>, sources: Vec<u64>, slots: BTreeMap<u32, u32> }
+struct Maker<'a, M: Memory> { memory: Edited<'a, M>, base: usize, state: u64, next: u64, random: u64, countries: Vec<(u64, u32)>, templates: Vec<u64>, scientists: Vec<u64>, handles: Vec<u64>, commanders: Vec<u64>, sources: Vec<u64>, fields: Vec<u64>, slots: BTreeMap<u32, u32> }
 
 pub fn make<M: Memory>(inner: &M, base: usize, state: usize, seed: u64, every: &[Country]) -> Edits {
-    let mut maker = Maker { memory: Edited { inner, edits: Edits::new() }, base, state: state as u64, next: FREE, random: seed, countries: every.iter().map(|country| (country.pointer as u64, country.id)).collect(), templates: vec![], scientists: vec![], handles: vec![], commanders: vec![], sources: vec![], slots: every.iter().map(|country| (country.id, country.canonical_slot)).collect() };
+    let mut maker = Maker { memory: Edited { inner, edits: Edits::new() }, base, state: state as u64, next: FREE, random: seed, countries: every.iter().map(|country| (country.pointer as u64, country.id)).collect(), templates: vec![], scientists: vec![], handles: vec![], commanders: vec![], sources: vec![], fields: vec![], slots: every.iter().map(|country| (country.id, country.canonical_slot)).collect() };
     maker.keys();
     maker.people();
     maker.research();
@@ -176,6 +176,11 @@ impl<M: Memory> Maker<'_, M> {
         let mut everyone = self.objects(manager + 0x10);
         everyone.extend(self.objects(manager + 0x28));
         let mut table = vec![];
+        for (country, _) in self.countries.clone() {
+            for program in self.objects(self.pointer(country + ccountry::PROGRAM_STATUS as u64) + 0x20) {
+                for token in self.elements(self.pointer(program + 0x48) + 0x298, 4) { let token = self.get::<u32>(token).unwrap_or(1); self.fields.push(u64::from(token)) }
+            }
+        }
         for &at in &everyone {
             let template = self.pointer(self.pointer(at + ccharacter::SCIENTIST as u64) + 0x128);
             if let Some(source) = self.get::<u64>(template + 0x60 + 0x2c) { self.sources.push(source) }
@@ -197,6 +202,8 @@ impl<M: Memory> Maker<'_, M> {
                     self.put_64(scientist + 0x128, if self.random % 4 == 0 { 0 } else { template });
                 }
                 self.supply(scientist + 0x58, 0x30);
+                self.supply(scientist + 0x130, 8);
+                self.trained(scientist);
                 self.some_modifiers(scientist + 0x58, &[SCIENTIST_SPEED, BREAKTHROUGH]);
                 if self.one_in(2) { self.some_8(scientist + 0x130); self.some_32(scientist + 0x134) }
                 for skill in self.elements(scientist + 0x110, 0x20) {
@@ -240,6 +247,19 @@ impl<M: Memory> Maker<'_, M> {
             self.condition(role + 0x48);
             self.put_64(template + 0x230, if self.random % 3 == 0 { 0 } else { role });
             self.put_64(at + 0x20, if self.random % 5 == 0 { 0 } else { template });
+        }
+    }
+    fn trained(&mut self, scientist: u64) {
+        if Array::read(&self.memory, scientist as usize + 0x110, 0x20).is_none() {
+            let count = self.below(4);
+            let skills = self.room(count * 0x20);
+            for i in 0..count { let token = self.pick(&self.fields.clone()); self.put_32(skills + i * 0x20, token as u32); self.some_64(skills + i * 0x20 + 0x10); let level = self.below(12) as u32; self.put_32(skills + i * 0x20 + 0x18, level) }
+            self.list(scientist + 0x110, skills, count);
+        }
+        if Array::read(&self.memory, scientist as usize + 0x30, 8).is_none() { self.pointers_to(scientist + 0x30, &[]) }
+        for one in self.objects(scientist + 0x30) {
+            self.class(one, 0x279_9590);
+            if self.get::<u32>(one + 8).is_none() { let token = 1 + self.below(900) as u32; self.put_32(one + 8, token) }
         }
     }
     fn condition(&mut self, at: u64) {
