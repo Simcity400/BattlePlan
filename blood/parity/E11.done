@@ -1,0 +1,44 @@
+commit     494d8872c6, with the joined branch d41bf89e60 and E13 2dd488a164 merged on 24 December. Later commits change nothing in the folder
+reference  the crates at 92e1b11778, by the example `events` of the branch blood/E11-reference, d8ac9ecddf
+compiler   the pin of blood/toolchain/pin.toml; the shipped build, made on Linux for Windows. The patched compiler passes check and all
+           94 tests; the comparison program was not built with it
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python blood/apps/parity/E11/compare.py OUT GAME_FILE --rust events --built parity_e11 ...
+    the tables                                          1039 lines, 0 differ
+    the recorded day, 26 hours                        809259 lines, 497848 answers, 0 differ
+    the paused game                                    31681 lines, 19148 answers, 0 differ
+    4,000 made games, seeds 20000 to 23999           3718493 lines, 2510944 answers, 0 differ
+    12,000 made games, seeds 0 to 11999             11076601 lines, 7477858 answers, 0 differ. This run was at cafe735c69 and its
+                                                     successors up to the repair of Nuke.walk, which now reads in pages; the 4,000
+                                                     games and both recorded runs saw that repair
+Every call answered with something in the made games. 854 different refusals came up, word for word the same.
+Two things are counted and are no differences, once each in the 12,000 games. Rust makes room for as many rows as a damaged list
+promises and refuses when the computer has none; we refuse for what is wrong in the rows. And a list of a conference whose last
+element cannot be read: we take none of it, Rust takes what it can when its buffer has room for the whole list, which hangs on what
+the program has read before. Both sides fail with it.
+In the recorded runs nothing was there to read for border conflicts, conferences, fired events and offers, and the trace does not
+hold what cleanup and deliveries need. Only the made games prove those.
+
+What the comparison found in this code, all repaired: two numbers for one country were taken for the same by their links, Rust looks
+at both objects; the start of the program was worked out from a site that moves with each build; a damaged count of bombs asked for
+360 MB (a test asks each reader now what a count of four million costs).
+
+wrong values: 35, one in each file with a reader, and 52 addresses, one in each table of sites, in two builds (e11-work/wrong.py),
+compared in 60 made games. All found: the values in the rows of their own reader, 51 addresses in the tables and one, a cause of a
+deleted division, in the calls that ask for it.
+
+blood test pkg/engine/events: 94 passed, with --guard, with BLOOD_RT_SCRUB=1, with BLOOD_CPU=generic and with the patched compiler, all
+on Linux. The folder has nothing that only Windows has, so there was no run of its own there; the comparison ran on Windows.
+Rust tests that are not ported: how often and how much is read; capacities and counting without rows; daily_unchanged, pool_capacity
+and railway info, which no product code uses; the guard of NativeOperands, which engine.memory has.
+
+reached by nothing outside the folder: PoliticsSites.literal and DecisionRuntime.HEADERS by themselves (party_literal,
+lexical_key_demand and DecisionRuntime.array are made of them).
+refusals that never came up in the comparison: 99 of 485 words. 63 are for addresses beyond the last one or for memory that changes
+while it is read, 4 have a unit test. 18 of building_damage_sites nobody can see, in Rust neither: only `attribution_failed` or no
+number comes out. The other 18: border_effect_demand 6 (sides coincide, immediate and option class, namespace bytes, suffix length,
+withheld table), map_event_sites 4, event_feed_sites 2, and one each in event_scope, nuclear_strike_sites, operation_outcome_sites,
+peace_action, peace_settlement and script_event_registry.
+catch_unwind: none in these eight crates.
+speed: not timed. Linux: the tests ran there, the comparison not.
