@@ -117,9 +117,19 @@ enum SheetFile {
     Refused { kind: str, why: str }
 }
 
+/// What a small picture is made from.
+struct Wanted {
+    name: str
+    path: Option<str>
+    frames: u32
+    /// None for a sprite of another kind, whose word is `kind`.
+    plain: Option<content.gui.native.sprites.Plain>
+    kind: str
+}
+
 /// Reads every small picture beside the others and lays them side by side, all in cells of the same size.
 pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.gfx.SpriteSet, decode: content.image.Decode) -> TypeAtlasRead needs { content.Reading } {
-    let wanted: Vec<content.graphics.gfx.SpriteType> = []
+    let wanted: Vec<Wanted> = []
     let paths: Vec<str> = []
     for name in sprites.names() {
         if !is_counter_picture(name) { continue }
@@ -127,19 +137,21 @@ pub fn TypeAtlas.read(layers: content.layers.Layers, sprites: content.graphics.g
         let found = try sprites.find(name)
         let .Ok(.Some(sprite)) = found else { continue }
         if sprite.facts.kind is .Plain(_) && sprite.texture is .Some(path) && !paths.contains(path) { paths.push(path.clone()) }
-        wanted.push(sprite)
+        let kind = sprite.facts.kind.keyword()
+        let plain: Option<content.gui.native.sprites.Plain> = if sprite.facts.kind is .Plain(_) && sprite.facts.kind.plain() is .Some(own) { .Some(own.to_owned()) } else { .None }
+        wanted.push(Wanted { name: sprite.name.clone(), path: sprite.texture.clone(), frames: sprite.frames, plain, kind })
     }
     let recorded = layers.without_overlays()
     let files = std.tasks.par_map(paths) { path => read_sheet(layers, recorded, path, decode) }
     let rejected: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
     let shown: Vec<(u64, u64)> = []
     for at in 0..wanted.len() {
-        let sprite: view content.graphics.gfx.SpriteType = wanted[at]
-        if !(sprite.facts.kind is .Plain(_)) {
-            refuse(mut rejected, "has ${sprite.facts.kind.keyword()} geometry unavailable to the counter type atlas", sprite.name)
+        let sprite: view Wanted = wanted[at]
+        if sprite.plain is .None {
+            refuse(mut rejected, "has ${sprite.kind} geometry unavailable to the counter type atlas", sprite.name)
             continue
         }
-        let .Some(path) = sprite.texture else {
+        let .Some(path) = sprite.path else {
             refuse(mut rejected, "names no texturefile", sprite.name)
             continue
         }
@@ -165,7 +177,7 @@ priv fn refuse(mut rejected: std.BTreeMap<str, Vec<str>>, why: str, name: str) {
 }
 
 /// Puts the pictures that were read into rows of cells.
-priv fn lay_out(wanted: Vec<content.graphics.gfx.SpriteType>, files: Vec<SheetFile>, shown: Vec<(u64, u64)>, rejected: std.BTreeMap<str, Vec<str>>, sprites: content.graphics.gfx.SpriteSet) -> TypeAtlasRead {
+priv fn lay_out(wanted: Vec<Wanted>, files: Vec<SheetFile>, shown: Vec<(u64, u64)>, rejected: std.BTreeMap<str, Vec<str>>, sprites: content.graphics.gfx.SpriteSet) -> TypeAtlasRead {
     let count = shown.len().to_u32()
     let columns = std.num.max(std.f64.ceil(std.f64.sqrt(count.to_f64())), 1.0).to_u32()
     let rows = std.num.max((count + columns - 1) / columns, 1)
@@ -177,9 +189,9 @@ priv fn lay_out(wanted: Vec<content.graphics.gfx.SpriteType>, files: Vec<SheetFi
     let icons: std.BTreeMap<str, TypeSheet> = std.BTreeMap.new()
     for place in 0..shown.len() {
         let (at, file) = shown[place]
-        let sprite: view content.graphics.gfx.SpriteType = wanted[at]
+        let sprite: view Wanted = wanted[at]
         let .Read(image) = files[file] else { continue }
-        let .Some(plain) = sprite.facts.kind.plain() else { continue }
+        let .Some(plain) = sprite.plain else { continue }
         let corner = [place.to_u32() % columns * cell[0], place.to_u32() / columns * cell[1]]
         let span = image.width.to_u64() * 4
         for row in 0..image.height.to_u64() {

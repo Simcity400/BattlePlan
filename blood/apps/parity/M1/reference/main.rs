@@ -1,9 +1,12 @@
+mod facts;
+mod hours;
+
 use content_reader_layers::{self as layers, ResolvedLayers};
 use engine_executable::executable_tables;
 use std::{collections::BTreeMap, fs, io, path::Path};
 use viewer_gpu::{
     atlas_pages::CellPages,
-    camera::{self, Camera, Free, Hold, Lens, MapDefines, MapSize, Pose, Projection, Slack, frustum, stored_tilt},
+    camera::{Camera, Free, Hold, Lens, MapDefines, MapSize, Pose, Projection, Slack, frustum, stored_tilt},
     province_admission::{self, Admission},
     province_geometry::ProvinceGeometry,
     province_map::{HeightField, ProvinceMap},
@@ -11,7 +14,7 @@ use viewer_gpu::{
 };
 
 #[derive(Default)]
-struct Out(Vec<u8>);
+pub struct Out(Vec<u8>);
 impl Out {
     fn put(&mut self, name: &str, bytes: &[u8]) {
         self.0.extend((name.len() as u32).to_le_bytes());
@@ -177,7 +180,7 @@ fn geometry(out: &mut Out, geometry: &ProvinceGeometry, land: &content_reader_ma
     out.put("province boxes", &boxes.0);
 }
 
-struct Read { layers: ResolvedLayers, land: content_reader_map::map::MapData, bitmaps: viewer_gpu::asset_bitmaps::AssetBitmaps, files: content_reader_key_names::terrain::DefaultMap, decode: content_reader_image::native::Decode }
+pub struct Read { layers: ResolvedLayers, land: content_reader_map::map::MapData, bitmaps: viewer_gpu::asset_bitmaps::AssetBitmaps, files: content_reader_key_names::terrain::DefaultMap, decode: content_reader_image::native::Decode }
 
 fn read(out: &mut Out, game: &str, user: &str, cache: &str, cases: Option<&str>) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
@@ -280,6 +283,45 @@ fn relief(out: &mut Out, read: &Read, quality: u8) -> io::Result<()> {
     Ok(())
 }
 
+pub fn states(layers: &ResolvedLayers, defines: &content_reader_defines::defines::Defines, land: &content_reader_map::map::MapData) -> io::Result<content_reader_states::states::States> {
+    let names = content_reader_key_names::key_name_products::key_names_source(content_reader_defines::defines::read);
+    Ok(content_reader_states::states::read(layers, defines, &land.definitions, &names)?.0)
+}
+pub fn unit_keys(units: &content_reader_script::sub_units::SubUnits) -> dashboard_tables::table_access::TokenKeys {
+    let names: Vec<String> = units.registered().map(|name| String::from_utf8_lossy(name).into_owned()).collect();
+    dashboard_tables::table_access::TokenKeys::new(&names)
+}
+
+fn uploads(out: &mut Out) -> io::Result<()> {
+    use content_reader_image::dds::{MipLevel, Texture, TextureFormat::*};
+    let instance = shader_pipeline::gpu::instance();
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+    let adapter = viewer_gpu::gpu_contract::select_adapter(&adapters, None)?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&viewer_gpu::gpu_contract::map_device_descriptor(&adapter))).map_err(io::Error::other)?;
+    let mut dice = facts::Dice(77);
+    for turn in 0..60 {
+        let format = [Bc1, Bc2, Bc3, Bc7 { srgb: false }, Rgba8, B5G6R5, B5G5R5A1][turn % 7];
+        let faces = if turn % 5 == 0 { 6 } else if turn == 31 { 2 } else { 1 };
+        let width = 1 + dice.below(70) as u32;
+        let height = if faces == 6 && turn != 35 { width } else { 1 + dice.below(70) as u32 };
+        let count = 1 + dice.below(u64::from(32 - width.max(height).leading_zeros()));
+        let mut mips = Vec::new();
+        for _ in 0..faces { let mut levels = Vec::new(); for level in 0..count {
+            let (across, down) = ((width >> level).max(1), (height >> level).max(1));
+            let bytes = match format { Bc1 => across.div_ceil(4) * down.div_ceil(4) * 8, Bc2 | Bc3 | Bc7 { .. } => across.div_ceil(4) * down.div_ceil(4) * 16, Rgba8 => across * down * 4, _ => across * down * 2 };
+            let data: Vec<u8> = (0..bytes).map(|_| dice.next() as u8).collect();
+            levels.push(MipLevel { width: across, height: down, data: data.into() });
+        } mips.push(levels) }
+        let texture = Texture { format, width, height, faces, mips };
+        let space = if turn % 2 == 0 { ColorSpace::Srgb } else { ColorSpace::Linear };
+        match textures::upload(&device, &queue, "made up", &texture, space) {
+            Ok(bound) => back(out, &device, &queue, &format!("picture {turn}"), &bound.texture, bound.view_format),
+            Err(why) => out.lines(&format!("picture {turn}"), &[why.to_string()]),
+        }
+    }
+    Ok(())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let tables = executable_tables::installed(Path::new(&args[1])).unwrap().tables;
@@ -288,6 +330,9 @@ fn main() {
         std::thread::Builder::new().stack_size(1 << 28).spawn_scoped(scope, || executable_tables::scope(Some(tables), || {
             let done = match args[0].as_str() {
                 "basis" => read(&mut out, &args[1], &args[2], &args[3], Some(&args[5])).map(|_| ()),
+                "facts" => facts::facts(&mut out, &args[1], &args[2], &args[3]),
+                "hours" => hours::hours(&mut out, &args[1], &args[2], &args[3], &args[5], &args[6]),
+                "uploads" => uploads(&mut out),
                 _ => { let mut none = Out::default(); read(&mut none, &args[1], &args[2], &args[3], None).and_then(|read| relief(&mut out, &read, args[5].parse().unwrap())) }
             };
             if let Err(why) = done { out.lines("refused", &[why.to_string()]) }

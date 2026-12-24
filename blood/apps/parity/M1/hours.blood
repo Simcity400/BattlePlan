@@ -1,0 +1,358 @@
+/// The rules about an hour of a recording, asked as reference/hours.rs asks them.
+namespace parity_m1
+
+/// What of the files the hours need.
+struct HourContent {
+    fog: map.base.sight.FogContent
+    movement: map.base.sight.MovementContent
+    units: content.script.sub_units.SubUnits
+    resources: map.base.sight.ResourceContent
+    types: content.names.buildings.Buildings
+    templates: map.base.sight.TemplateDefines
+    border: map.base.sight.BorderContent
+    names: record.derive.modifiers.ModifierNames
+    /// One more than the last province.
+    provinces: u32
+}
+
+priv fn told_of(refused: record.Invalid) -> str { "!${refused.why}" }
+fn shown<T: std.Show>(held: Result<T, record.Invalid>) -> str { match held { .Ok(value) => "$value", .Err(refused) => told_of(refused) } }
+fn unknown(held: Result<bool, map.base.sight.SharingUnknown>) -> str { match held { .Ok(value) => "$value", .Err(why) => "!${why.describe()} ${why.clause()}" } }
+/// Every `every`-th place, beginning at another one at each hour.
+fn some(count: u64, every: u64, hour: i32) -> Vec<u64> {
+    let own: Vec<u64> = []
+    let at = game.number.rem_euclid_i32(hour, every.to_i32()).to_u64()
+    while at < count {
+        own.push(at)
+        at += every
+    }
+    own
+}
+
+/// The columns that the rules name, and those of the questions themselves.
+fn hour_reads() -> Vec<record.derive.Reads> {
+    let reads: Vec<record.derive.Reads> = [
+        map.base.sight.WAR_TABLE_READS, map.base.sight.NATIVE_READS, record.derive.visibility.WAR_READS, record.derive.visibility.LINK_READS, record.derive.visibility.INTEL_READS
+        record.derive.Reads { table: .DivisionTemplates, columns: "name" }, record.derive.Reads { table: .States, columns: "owner controller" }
+    ]
+    for read in map.base.sight.COUNTRY_READS { reads.push(read.clone()) }
+    for read in map.base.sight.INHERITANCE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.FOG_READS { reads.push(read.clone()) }
+    for read in map.base.sight.VISION_READS { reads.push(read.clone()) }
+    for read in map.base.sight.PANEL_READS { reads.push(read.clone()) }
+    for read in map.base.sight.AT_WAR_READS { reads.push(read.clone()) }
+    for read in map.base.sight.BORDER_READS { reads.push(read.clone()) }
+    for read in map.base.sight.TEMPLATE_READS { reads.push(read.clone()) }
+    for read in map.base.sight.ETA_READS { reads.push(read.clone()) }
+    for read in map.base.sight.RESOURCE_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.FAMILY_READS { reads.push(read.clone()) }
+    for read in record.derive.visibility.SHARED_READS { reads.push(read.clone()) }
+    for read in record.derive.modifiers.READS { reads.push(read.clone()) }
+    for read in record.derive.movement.READS { reads.push(read.clone()) }
+    reads
+}
+
+priv fn resolution(how: map.base.sight.Resolution) -> str { match how { .Recorded => "recorded", .Requested => "requested", .NoPlayer => "no player", .Absent(tag) => "absent $tag" } }
+
+priv fn relations(at: str, frame: record.derive.Frame, index: map.base.sight.CountryIndex, basis: map.world.Basis, mut out: Out) {
+    let lines: Vec<str> = []
+    let links: view record.derive.Links = index.links
+    links.for_each { raw, slot => lines.push("$raw $slot") }
+    index.tags.for_each { slot, tag => lines.push("$slot $tag ${maybe(index.ids.get_cloned(slot))}") }
+    index.flag_tags.for_each { slot, tags => lines.push("$slot ${tag_told(tags.cosmetic)} ${tag_told(tags.original)}") }
+    lines.push(shown(try map.base.sight.has_naval_mines(frame)))
+    let viewer = map.base.sight.recorded_viewer(frame, links) catch { _ => .None }
+    lines.push(maybe(viewer))
+    let slots = index.tags.keys_cloned()
+    let asked = slots.clone()
+    asked.push(99_999)
+    let native = try map.base.sight.NativeRelations.read(frame, links)
+    let relations = try record.derive.visibility.Relations.read(frame, links)
+    for ours in [viewer ?? 1, slots[slots.len() / 2]] {
+        match (try map.base.sight.war_table(frame, links, ours)) {
+            .Ok(table) => table.for_each { slot, side => lines.push("war $slot ${side.index()}") }
+            .Err(refused) => lines.push(told_of(refused))
+        }
+        match relations {
+            .Ok(own) => map.base.sight.counter_table(own, links, ours).for_each { slot, side => lines.push("counter $slot ${side.index()}") }
+            .Err(refused) => lines.push(told_of(refused))
+        }
+        if native is .Ok(own) { for slot in asked { lines.push("${shown(try own.is_co_belligerent(ours, slot))} ${shown(try own.is_co_belligerent(slot, ours))}") } }
+    }
+    if native is .Ok(own) { for slot in asked { lines.push(shown(try own.is_zero_at_war(slot))) } }
+    match (try map.base.sight.Inheritance.read(frame, links, basis.provinces)) {
+        .Err(refused) => lines.push(told_of(refused))
+        .Ok(own) => {
+            lines.push("${std.text.join(["$slot" for slot in own.with_status.to_vec_cloned()], " ")}|${std.text.join(["$slot" for slot in own.subjects.to_vec_cloned()], " ")}|${maybe(own.absent)}")
+            own.undecided.for_each { slot, why => lines.push("$slot $why") }
+            for slot in slots { lines.push(shown(try own.source(slot))) }
+        }
+    }
+    let countries: Vec<map.layers.run.Country> = [.Recorded, .Tag("ger"), .Tag("none"), .Slot { slot: slots[1], tag: "X" }, .Slot { slot: 77_777, tag: "" }, .Slot { slot: 77_777, tag: "Y" }]
+    for country in countries { for recorded in [viewer, Option<u32>.None] { lines.push(if map.base.sight.resolve(recorded, index.tags, country) is .Some((slot, how)) { "$slot ${resolution(how)}" } else { "nobody" }) } }
+    out.lines("$at relations", lines)
+}
+priv fn tag_told(held: Result<str, str>) -> str { match held { .Ok(tag) => tag.clone(), .Err(why) => "!$why" } }
+
+priv fn vision(at: str, frame: record.derive.Frame, index: map.base.sight.CountryIndex, own: HourContent, mut out: Out) {
+    let lines: Vec<str> = []
+    let slots = index.tags.keys_cloned()
+    let turns = (if frame.hour < 0 { -frame.hour } else { frame.hour }).to_u64()
+    let recorded = map.base.sight.recorded_viewer(frame, index.links) catch { _ => .None }
+    let chosen: Vec<(map.layers.run.Country, bool, bool)> = [(.Recorded, true, true), (.Slot { slot: slots[turns % slots.len()], tag: "" }, true, true), (.Slot { slot: slots[turns / 7 % 8 % slots.len()], tag: "" }, true, true), (.Recorded, false, true), (.Recorded, true, false)]
+    for (country, fog, known) in chosen {
+        let .Some(viewer) = map.base.sight.resolve(recorded, index.tags, country) else {
+            lines.push("!hour ${frame.hour} records no country to view the map as")
+            continue
+        }
+        let read = if known { try map.base.sight.Vision.read(frame, index.links, slots, fog, viewer, .Ok(own.fog)) } else { try map.base.sight.Vision.read(frame, index.links, slots, fog, viewer, .Err(map.base.sight.NO_FOG_CONTENT)) }
+        match read {
+            .Err(refused) => lines.push(told_of(refused))
+            .Ok(seen) => seen_told(seen, frame, index, slots, turns, own.provinces, mut lines)
+        }
+    }
+    out.lines("$at vision", lines)
+}
+
+priv fn seen_told(seen: map.base.sight.Vision, frame: record.derive.Frame, index: map.base.sight.CountryIndex, slots: Vec<u32>, turns: u64, provinces: u32, mut lines: Vec<str>) {
+    lines.push("${seen.ours} ${resolution(seen.resolution)} ${seen.fog} ${maybe(seen.undecided())} ${maybe(seen.visibility_gap())} ${std.text.join(seen.truncated(), ",")} ${seen.revealed_provinces()}")
+    let (bytes, holders) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    for province in 0..provinces {
+        bytes.push_str(if seen.province_byte(province) is .Some(own) { "$own " } else { "-" })
+        holders.push_str("${maybe(seen.province_controller(province))} ")
+    }
+    lines.push(std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move bytes)))
+    lines.push(std.text.from_utf8_lossy(std.bytes.Bytes.into_vec(move holders)))
+    let asked = slots.clone()
+    asked.push(99_999)
+    for slot in asked {
+        let range = if seen.air_count_range(slot, 37, 77, frame.hour) is .Some((own, known)) { "${own[0]} ${own[1]} $known" } else { "-" }
+        lines.push("$slot ${maybe(seen.air_port_level(slot))} ${maybe(seen.sees_air_port_detail(slot))} ${maybe(seen.naval_port_detail(slot))} $range ${unknown(try seen.shares_vision_proven(slot))} ${unknown(try seen.shares_vision_or_fog(slot))} ${unknown(try seen.at_war_proven(slot))}")
+        lines.push("${unknown(try seen.sees_combat([Option<u32>.Some(slot), .Some(slots[turns / 3 % slots.len()])], .None))} ${unknown(try seen.turns_naval_progress([Option<u32>.Some(slot), .Some(slots[0]), .None]))}")
+    }
+    let battles: Vec<(Vec<Option<u32>>, Option<str>)> = [([.None], .None), ([.Some(slots[0])], .Some("a census")), ([], .None), ([.None, .Some(seen.ours)], .Some("x"))]
+    for (countries, missing) in battles { lines.push(match (try seen.sees_combat(countries, missing)) { .Ok(value) => "$value", .Err(why) => "!${why.describe()}" }) }
+    for place in some(provinces.to_u64() - 1, 61, frame.hour) {
+        let province = place.to_u32() + 1
+        let controller = seen.province_controller(province) ?? 0
+        lines.push("$province ${maybe(seen.sees_air_base(province, controller))} ${maybe(seen.sees_province_object(province, false))} ${maybe(seen.sees_province_object(province, true))}")
+    }
+    let divisions: Result<Vec<record.tables.domains.land.DivisionRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionRow>()
+    if divisions is .Ok(rows) {
+        for place in some(rows.len(), 5, frame.hour) {
+            let owner = index.links.slot(rows[place].logical_owner) ?? 0
+            lines.push("${rows[place].id} ${sight_number(seen.sees_land(rows[place].id, owner, rows[place].province))} ${maybe(seen.land_byte_known(rows[place].id, owner, rows[place].province))}")
+        }
+    }
+    let tasks: Result<Vec<record.tables.domains.naval.TaskForceRow>, record.Invalid> = try frame.complete<record.tables.domains.naval.TaskForceRow>()
+    if tasks is .Ok(rows) {
+        for place in some(rows.len(), 3, frame.hour) {
+            let owner = index.links.slot(rows[place].logical_owner) ?? 0
+            lines.push("${rows[place].id} ${sight_number(seen.sees_navy(rows[place].id, owner))} ${seen.navy_byte(rows[place].id, owner)} ${maybe(seen.navy_byte_known(rows[place].id, owner))}")
+        }
+    }
+}
+priv fn sight_number(own: map.base.sight.Sight) -> u8 { match own { .Full => 2, .Partial => 1, .None => 0 } }
+
+priv fn raws_of(links: record.derive.Links) -> Vec<u32> {
+    let raws: Vec<u32> = []
+    links.for_each { raw, _ => raws.push(raw) }
+    raws
+}
+
+priv fn panel(at: str, frame: record.derive.Frame, index: map.base.sight.CountryIndex, own: HourContent, mut out: Out) {
+    let lines: Vec<str> = []
+    let raws = raws_of(index.links)
+    let asked = raws.clone()
+    asked.push(0)
+    asked.push(999_999)
+    for raw in asked { lines.push("$raw ${shown(try map.base.sight.country_identity(frame, raw))} ${shown(try map.base.sight.is_at_war(frame, index.links, raw))}") }
+    let sources: Result<Vec<record.tables.domains.land.DivisionPanelSourceRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionPanelSourceRow>()
+    if sources is .Ok(rows) {
+        let registry = try record.derive.modifiers.Registry.read(frame)
+        for place in some(rows.len(), 97, frame.hour) {
+            let row: view record.tables.domains.land.DivisionPanelSourceRow = rows[place]
+            let first: u32 = if row.node is .Some(node) && !node.values.is_empty() { node.values[0].key } else { 7 }
+            for key in [first, 5, 99_999] {
+                lines.push("${row.kind} ${row.owner} ${row.ordinal} $key ${shown(try map.base.sight.panel_operand(frame, row.kind, row.owner, row.ordinal, key))}")
+                lines.push(match registry { .Ok(held) => shown(try map.base.sight.panel_modifier(frame, held, row.kind, row.owner, key)), .Err(refused) => told_of(refused) })
+                lines.push(match (try map.base.sight.panel_tree(frame, row.kind, row.owner, key)) {
+                    .Err(refused) => told_of(refused)
+                    .Ok(nodes) => std.text.join(["${node.children} ${node.value} ${std.text.from_utf8_lossy(node.name)};" for node in nodes], "")
+                })
+            }
+        }
+        lines.push(shown(try map.base.sight.panel_operand(frame, 9, 1, 2, 3)))
+    }
+    let divisions: Result<Vec<record.tables.domains.land.DivisionRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionRow>()
+    if divisions is .Ok(rows) { for place in some(rows.len(), 53, frame.hour) { for terrain in [1u32, 4] { lines.push("${rows[place].id} ${shown(try map.base.sight.held_bonus(frame, rows[place].id, terrain))}") } } }
+    let states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid> = try frame.complete<record.tables.domains.world.StateRow>()
+    if states is .Ok(rows) {
+        for place in some(rows.len(), 19, frame.hour) {
+            let row: view record.tables.domains.world.StateRow = rows[place]
+            let other = raws[row.id.to_u64() % raws.len()]
+            for (owner, controller) in [(row.owner, row.controller), (row.controller, row.owner), (other, row.controller), (0u32, row.controller)] { lines.push("${row.id} ${shown(try map.base.sight.state_attrition(frame, row.id, owner, controller))}") }
+            for viewer in [row.controller, other] {
+                lines.push(match (try map.base.sight.border_power(own.border, frame, viewer, index.links, row.id)) { .Ok(power) => "${power[0]} ${power[1]} ${map.base.sight.enemy_ratio(power)}", .Err(refused) => told_of(refused) })
+            }
+        }
+    }
+    out.lines("$at panel", lines)
+}
+
+priv fn known(at: str, frame: record.derive.Frame, index: map.base.sight.CountryIndex, own: HourContent, mut out: Out) {
+    let lines: Vec<str> = []
+    let raws = raws_of(index.links)
+    let names: std.BTreeMap<u64, str> = std.BTreeMap.new()
+    let templates: Result<Vec<record.tables.base.DivisionTemplateRow>, record.Invalid> = try frame.complete_in<record.tables.base.DivisionTemplateRow>(.DivisionTemplates)
+    if templates is .Ok(rows) { for row in rows { names.insert(row.template, std.text.from_utf8_lossy(row.name)) } }
+    let turn = (if frame.hour < 0 { -frame.hour } else { frame.hour }).to_u64()
+    let pairs = [(raws[(turn + place * 5) % raws.len()], raws[(turn / 5 + place) % raws.len()]) for place in 0u64..14]
+    pairs.push((0, raws[1]))
+    pairs.push((raws[1], 0))
+    pairs.push((raws[0], raws[0]))
+    for (viewer, target) in pairs {
+        for fog in [true, false] {
+            lines.push("$viewer $target $fog")
+            match (try map.base.sight.known_templates(frame, index.links, viewer, target, fog, own.templates, { id => if names.get_cloned(id) is .Some(name) { .Ok(name) } else { .Err("template $id has no name") } })) {
+                .Ok(entries) => for held in entries { lines.push("${held.source} ${held.template} ${held.count[0]} ${held.count[1]} ${held.count_known}") }
+                .Err(refused) => lines.push(told_of(refused))
+            }
+        }
+    }
+    out.lines("$at templates", lines)
+}
+
+priv fn movement(at: str, frame: record.derive.Frame, own: HourContent, mut out: Out) {
+    let lines: Vec<str> = []
+    let hour = record.derive.movement.HourTerms.read(frame, own.names)
+    let moves: Result<Vec<record.tables.domains.land.DivisionMovementRow>, record.Invalid> = try frame.complete<record.tables.domains.land.DivisionMovementRow>()
+    if moves is .Ok(rows) {
+        let asked = [row.division for row in rows if row.path_total != 0]
+        let place: u64 = 0
+        while place < rows.len() {
+            asked.push(rows[place].division)
+            place += 101
+        }
+        for division in asked {
+            let arrival = match (try map.base.sight.arrival_hours(hour, own.movement, own.units, division)) { .Ok((next, end)) => "$next $end", .Err(refused) => told_of(refused) }
+            lines.push("$division $arrival ${shown(try map.base.sight.movement_progress(frame, own.movement, division))}")
+        }
+    }
+    lines.push("${shown(try map.base.sight.arrival(hour, own.movement, own.units, 1, false))} ${shown(try map.base.sight.movement_progress(frame, own.movement, 1))}")
+    out.lines("$at movement", lines)
+}
+
+priv fn resources(at: str, frame: record.derive.Frame, own: HourContent, mut out: Out) {
+    let lines: Vec<str> = []
+    match (try map.base.sight.ResourceHour.read(frame, own.resources, own.types)) {
+        .Err(refused) => lines.push(told_of(refused))
+        .Ok(hour) => {
+            for held in hour.definitions { lines.push("${held.index} ${held.token} ${held.name} ${maybe(held.icon_frame)} ${held.name_key()}") }
+            let rows: Vec<record.tables.domains.world.StateRow> = frame.complete() catch { _ => [] }
+            let states = [row.id for row in rows]
+            let asked = states.clone()
+            asked.push(99_999)
+            for state in asked {
+                lines.push(match (try hour.icon(state)) {
+                    .Err(refused) => "$state ${told_of(refused)}"
+                    .Ok(.None) => "$state none"
+                    .Ok(.Some(icon)) => "$state ${maybe(icon.flag)} ${std.text.join(["${row.definition} ${row.nominal} ${row.delivered} ${maybe(row.flag)} ${maybe(map.base.sight.amount_colour(row.delivered, row.nominal))};" for row in icon.rows], "")}"
+                })
+            }
+            for place in some(states.len(), 7, frame.hour) {
+                let state = states[place]
+                for definition in 0..hour.definitions.len() {
+                    lines.push(match (try hour.amounts(state, definition)) {
+                        .Err(refused) => told_of(refused)
+                        .Ok(held) => {
+                            let o = held.sum
+                            "${held.nominal} ${held.delivered} ${o.full} ${o.grants} ${o.oil} ${o.infrastructure} ${o.route} ${o.local} ${o.cost} ${o.damage} ${o.temporary} ${o.efficiency} ${maybe(held.holder)} ${held.damaged} ${shown(try hour.route_kind(held.origin.country, held.origin.state))}"
+                        }
+                    })
+                    lines.push("${hour.is_listed(state, definition)} ${maybe(hour.temporary_amount(state, definition))}")
+                }
+                lines.push(match (try hour.state_amounts(state)) { .Err(refused) => told_of(refused), .Ok(all) => std.text.join(["${held.0.name} ${held.1};" for held in all], "") })
+            }
+        }
+    }
+    out.lines("$at resources", lines)
+}
+
+priv fn hour_content(basis: map.world.Basis, words: str) -> HourContent needs { All } fails { Broken } {
+    let layers = basis.layers()
+    let adjacency = content.map.railways.RailwayAdjacency.read_with_map(layers, basis.provinces) catch { failure => fail failed(failure) }
+    let topology = map.base.sight.Topology.of(basis.provinces, adjacency) catch { failure => fail failed(failure) }
+    let defines = map.base.sight.FogDefines.of(basis.rules) catch { failure => fail failed(failure) }
+    let units = content.names.unit_leader.sub_units.sub_units(layers) catch { failure => fail failed(failure) }
+    let (resources, _) = content.names.resources.read(layers) catch { failure => fail failed(failure) }
+    let resource_content = map.base.sight.ResourceContent.of(resources, basis.rules) catch { failure => fail failed(failure) }
+    let types = content.names.buildings.read(layers, basis.names.names) catch { failure => fail failed(failure) }
+    let templates = map.base.sight.TemplateDefines.of(basis.rules) catch { failure => fail failed(failure) }
+    let border: Result<map.base.sight.BorderDefines, str> = (try map.base.sight.BorderDefines.of(basis.rules)).map_err({ move failure => failure.why })
+    let (members, state_of): (std.BTreeMap<u32, Vec<u32>>, std.BTreeMap<u32, u32>) = (std.BTreeMap.new(), std.BTreeMap.new())
+    basis.states.definitions().for_each { id, own =>
+        let provinces = own.provinces.clone()
+        for province in provinces { state_of.insert(province, id) }
+        members.insert(id, provinces)
+    }
+    let neighbors: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    members.for_each { id, provinces =>
+        let beside: std.BTreeSet<u32> = std.BTreeSet.new()
+        for province in provinces { if topology.neighbors(province) is .Some(list) { for next in list { if state_of.get_cloned(next) is .Some(state) { let _ = beside.insert(state) } } } }
+        neighbors.insert(id, beside.to_vec_cloned())
+    }
+    let last: u32 = 0
+    basis.provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
+    HourContent {
+        fog: map.base.sight.FogContent { topology, defines }, movement: map.base.sight.MovementContent.of(basis.movement.map, basis.movement.defines, basis.terrain, basis.regions), units, resources: resource_content, types, templates
+        border: map.base.sight.BorderContent { members, neighbors: .Ok(neighbors), defines: border }, names: modifier_names(words)?, provinces: last + 1
+    }
+}
+/// The names of the game's modifiers, as `parity-r7 words` writes them.
+priv fn modifier_names(path: str) -> record.derive.modifiers.ModifierNames needs { All } fails { Broken } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Broken { why: "cannot read $path" } }
+    let names: Vec<str> = []
+    for line in text.split("\n") {
+        let words = game.text.words(line)
+        if words.len() != 2 { continue }
+        let index = (std.num.parse_u32(words[0]) catch { _ => fail Broken { why: "$path has a line without a number" } }).to_u64()
+        while names.len() < index { names.push("") }
+        names.push(words[1].to_owned())
+    }
+    record.derive.modifiers.ModifierNames { held: .Some(names) }
+}
+
+/// Every rule at each `RUN HOUR` of the file `hours`.
+fn hours_told(basis: map.world.Basis, recording_path: str, hours: str, words: str, mut out: Out) needs { All } fails { Broken } {
+    let own = hour_content(basis, words)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs(recording_path, .Today, mut unpacker) catch {
+        record.file.NotOpened.File(refused) => fail Broken { why: refused.text() }
+        record.file.NotOpened.Contents(refused) => fail Broken { why: refused.text() }
+    }
+    defer recording.close()
+    let kept = record.hour.Kept.nothing()
+    let reads = hour_reads()
+    let text = std.sys.Fs.read_text(hours) catch { _ => fail Broken { why: "cannot read $hours" } }
+    for line in text.split("\n") {
+        let pair = game.text.words(line)
+        if pair.len() != 2 { continue }
+        let run = std.num.parse_u32(pair[0]) catch { _ => fail Broken { why: "$line is no hour" } }
+        let hour = std.num.parse_i64(pair[1]) catch { _ => fail Broken { why: "$line is no hour" } }
+        let (frame, _) = record.derive.read_frame(recording, kept, reads, record.file.RunHour { run, hour: hour.to_i32() })
+        let at = "$run $hour"
+        match (try map.base.sight.CountryIndex.read(frame)) {
+            .Err(refused) => out.lines("$at refused", [refused.why.clone()])
+            .Ok(index) => {
+                relations(at, frame, index, basis, mut out)
+                vision(at, frame, index, own, mut out)
+                panel(at, frame, index, own, mut out)
+                known(at, frame, index, own, mut out)
+                movement(at, frame, own, mut out)
+                resources(at, frame, own, mut out)
+            }
+        }
+    }
+}

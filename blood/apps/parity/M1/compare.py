@@ -1,11 +1,13 @@
 """Compares unit M1 with the Rust app's own code: what the map's load reads and makes, and the camera's arithmetic.
 
     python blood/apps/parity/M1/reference.py CHECKOUT OUT      builds the Rust side
-    python blood/apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL] [KIND ...]
+    python blood/apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL]
+        [--recording FILE --hours FILE --names FILE] [KIND ...]
 
-KIND is `basis:STACK` or `relief:STACK:QUALITY`; STACK is a user folder below --stacks or one that is made below WORK/stacks.
+KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks.
 Both programs write named pieces of bytes, and a piece counts as equal only byte for byte. The camera's cases are drawn here
-from a fixed seed. A Rust answer stays until another program is given.
+from a fixed seed. `hours` asks the rules about an hour at each `RUN HOUR` of --hours (blood/parity/hours) in --recording; --names is what
+`parity-r7 words` writes (blood/parity/R7/compare.py). A Rust answer stays until another program is given.
 """
 import argparse
 import hashlib
@@ -19,7 +21,7 @@ import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0", "relief:torn:0"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0", "relief:torn:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd"]
 CAMERAS = 4000
 
 
@@ -153,8 +155,8 @@ def where(a, b):
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("rust", "blood", "game", "stacks", "work", "dxc"):
-        parser.add_argument(f"--{name}", type=Path, required=name != "dxc")
+    for name in ("rust", "blood", "game", "stacks", "work", "dxc", "recording", "hours", "names"):
+        parser.add_argument(f"--{name}", type=Path, required=name in ("rust", "blood", "game", "stacks", "work"))
     parser.add_argument("--show", action="store_true", help="print each piece with its length and SHA-256")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
@@ -169,12 +171,11 @@ def main():
     rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:16]
     bad = total = count = 0
     for kind in args.kinds or KINDS:
-        what, stack, *rest = kind.split(":")
+        what, stack, *rest = (kind + ":vanilla" if kind == "uploads" else kind).split(":")
         user = args.stacks / stack if (args.stacks / stack).is_dir() else args.work / "stacks" / stack
-        last = [str(args.work / "cases.bin")] if what == "basis" else [rest[0]]
-        if args.dxc:
-            last.append(str(args.dxc))
-        name = kind.replace(":", "-")
+        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
+        last = [str(one) for one in last if one]
+        name = kind.replace(":", "-") + (f"-{args.recording.stem}-{args.hours.stem}" if what == "hours" else "")
         rust, blood = args.work / f"{name}-{rust_id}.rust", args.work / f"{name}.blood"
         for program, out in ((args.rust, rust), (args.blood, blood)):
             if out == rust and rust.is_file():
