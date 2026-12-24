@@ -227,7 +227,7 @@ CONTROLS = {
         ("native/ledger.c", "        core_attempted_hour = NO_HOUR;\n", ""),
         ("native/gate.c", "        core_attempted_hour = NO_HOUR;\n", "")]),
     "names-no-hour": ("witness-reading", "the witness names the hour that was being read", "the witness never names an hour", [
-        ("native/files.c", "    if (core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
+        ("native/files.c", "        if (!at && core_attempted_hour != NO_HOUR) {\n", "    if (core_attempted_hour == NO_HOUR - 1) {\n")]),
     "takes-any-game": ("refuse", "another game is refused", "nobody looks whether it is the game the recorder looked at", [
         ("session.blood", "    if hashed(module_path(0)?)? != session.start.exe {", "    if false && hashed(module_path(0)?)? != session.start.exe {")]),
     "takes-any-dll": ("refuse", "another DLL is refused", "nobody looks whether it is the DLL the recorder copied", [
