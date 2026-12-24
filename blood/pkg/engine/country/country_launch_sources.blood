@@ -48,14 +48,14 @@ pub fn ReservedOwnedStates.capture(states: ReservedOwnedStates, game_state: u64,
     let .Some(all) = object<engine.world.GameState>(game_state).list(engine.world.GameState.STATES, 8) else { return refused("reserved launch selecting state array unreadable or invalid")? }
     let pointers: Vec<u64> = []
     push_relations(owned, mut pointers, LAUNCH_LIST, FEW)?
-    let states = engine.memory.gather(move pointers, LAUNCH_STATE)
-    expect_whole(states, "reserved launch state body unreadable")?
+    let bodies = engine.memory.gather(move pointers, LAUNCH_STATE)
+    expect_whole(bodies, "reserved launch state body unreadable")?
     let .Some(table) = exe.sites.at(engine.world.State.VTABLE_RVA) else { return refused(LAUNCH_MODULE)? }
     let ids: Vec<u32> = []
     let places: Vec<u64> = []
-    for i in 0..states.len() {
-        if states.get(i, STATE_TABLE) != .Some(table) { return refused("reserved launch state identity mismatch")? }
-        let id = states.get(i, engine.world.State.ID) ?? 0
+    for i in 0..bodies.len() {
+        if bodies.get(i, STATE_TABLE) != .Some(table) { return refused("reserved launch state identity mismatch")? }
+        let id = bodies.get(i, engine.world.State.ID) ?? 0
         let .Some(place) = all.element(id, 8) else { return refused("reserved launch state ID outside selecting array")? }
         ids.push(id)
         places.push(place)
@@ -65,7 +65,7 @@ pub fn ReservedOwnedStates.capture(states: ReservedOwnedStates, game_state: u64,
         let .Some(pointer) = engine.memory.read<u64>(place) else { return refused("reserved launch selecting state pointer unreadable")? }
         selected.push(pointer)
     }
-    for i in 0..selected.len() { if selected[i] != states.object(i).address { return refused("reserved launch selecting state identity mismatch")? } }
+    for i in 0..selected.len() { if selected[i] != bodies.object(i).address { return refused("reserved launch selecting state identity mismatch")? } }
     for id in ids { output.push(id) }
 }
 priv const LAUNCH_LIST: str = "reserved launch pointer array unreadable"
