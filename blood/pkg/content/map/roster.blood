@@ -419,7 +419,7 @@ priv fn Building.declare(mut building: Building, value: content.parser.Value, fi
     if building.entities.get_view(name) is .Some(stored) && version < stored.version { return .None }
     let .Some(made) = entity_definition(value) else { return .None }
     let definition = made
-    for state in definition.states { if state.naval_hitmiss_error is .Some(why) { building.roster.logged.push("$name in $path: state ${game.text.quoted(state.name)} is unsupported: $why") } }
+    for state in definition.states { if state.unsupported is .Some(why) { building.roster.logged.push("$name in $path: state ${game.text.quoted(state.name)} is unsupported: $why") } }
     definition.name = name.clone()
     definition.sources = [file.to_vec()]
     definition.clone = .None
@@ -631,11 +631,9 @@ priv fn EntityGameData.read(mut data: EntityGameData, field: content.parser.Item
 }
 
 priv fn entity_state(block: [content.parser.Item]) -> EntityState {
-    // The first thing that is wrong with it.
-    let error: Option<str> = .None
-    let effects = naval_effects(block, mut error)
-    let name = state_text(block, "name", mut error)
-    let animation = state_text(block, "animation", mut error)
+    let unsupported: Option<str> = .None
+    let name = state_text(block, "name", mut unsupported)
+    let animation = state_text(block, "animation", mut unsupported)
     let out = EntityState {
         name
         animation
@@ -649,8 +647,7 @@ priv fn entity_state(block: [content.parser.Item]) -> EntityState {
         random_start: exact_number(block, "animation_random_start_time", 0.0)
         propagate: []
         events: []
-        naval_hitmiss_effects: effects
-        naval_hitmiss_error: error
+        unsupported
     }
     for item in block {
         let .Some(own) = item.value.items() else { continue }
@@ -674,51 +671,6 @@ priv fn entity_event(event: [content.parser.Item]) -> EntityEvent {
     }
 }
 priv fn refuse(mut error: Option<str>, move why: str) { if error is .None { error = .Some(why) } }
-priv fn naval_effects(items: [content.parser.Item], mut error: Option<str>) -> Vec<NavalHitMissEffect> {
-    let effects: Vec<NavalHitMissEffect> = []
-    for data in items {
-        if !data.keyword_is("game_data") { continue }
-        if !(data.value is .Block(_)) {
-            refuse(mut error, "state game_data is not a native block")
-            continue
-        }
-        let .Some(fields) = data.value.items() else { continue }
-        for field in fields {
-            if !field.keyword_is("hitmiss_effect") {
-                if !passed_over(field) { refuse(mut error, "state game_data has unexpected field ${if field.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" }}") }
-                continue
-            }
-            if !(field.value is .Block(_)) {
-                refuse(mut error, "state hitmiss_effect is not a native block")
-                continue
-            }
-            let effect = NavalHitMissEffect { time: 0.0, kind: 0 }
-            let .Some(record) = field.value.items() else { continue }
-            for member in record {
-                if !member.keyword_is("time") && !member.keyword_is("type") {
-                    if !passed_over(member) { refuse(mut error, "state hitmiss_effect has an unsettled unknown member") }
-                    continue
-                }
-                let .Some(value) = member.value.scalar() else {
-                    refuse(mut error, "state hitmiss_effect time/type has an unconsumed block")
-                    continue
-                }
-                if !literal(member) {
-                    refuse(mut error, "state hitmiss_effect time/type needs an unresolved script variable")
-                    continue
-                }
-                if member.keyword_is("time") {
-                    effect.time = content.parser.scan_f32(value) ?? effect.time
-                } else {
-                    let word = content.parser.read_string(value)
-                    if content.parser.same_word(word, b"small") { effect.kind = 0 } else if content.parser.same_word(word, b"big") { effect.kind = 1 }
-                }
-            }
-            effects.push(effect)
-        }
-    }
-    effects
-}
 /// The last text of this name, at most the 255 bytes the game keeps.
 priv fn state_text(items: [content.parser.Item], key: str, mut error: Option<str>) -> str {
     let stored: Vec<u8> = []

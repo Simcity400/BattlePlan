@@ -645,9 +645,5 @@ fn entity_state(mut d: Dump, x: content.map.mesh.descriptors.EntityState) {
         d.flag(e.keep_particle)
         d.flag(e.trigger_once)
     }
-    for e in x.naval_hitmiss_effects {
-        d.f32(e.time)
-        d.u32(e.kind)
-    }
-    maybe_text(mut d, x.naval_hitmiss_error)
+    maybe_text(mut d, x.unsupported)
 }

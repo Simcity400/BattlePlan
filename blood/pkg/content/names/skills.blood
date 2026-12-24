@@ -56,6 +56,8 @@ pub fn Skills.component_modifiers(skills: Skills, component: Component, level: i
     if skills.unavailable || category < 0 || category >= 4 { fail content.Refused { why: "the component skill table or category is unavailable" } }
     skills.components.get_view((component, category, level))
 }
+/// What a commander with this level gives from a headquarters (`building_module_modifier`). None where the content has no such level or the table could not be read.
+pub fn Skills.headquarters_modifiers(skills: Skills, component: Component, level: i32, category: i32) -> Option<view content.script.modifiers.Modifiers> from { skills } { sys.missing() }
 /// Every level of every component: component, kind of commander, level and what it gives.
 pub fn Skills.components(skills: Skills) -> Vec<(Component, i32, i32, view content.script.modifiers.Modifiers)> from { skills } fails { content.Refused } {
     if skills.unavailable { fail content.Refused { why: "the component skill table is unavailable" } }
