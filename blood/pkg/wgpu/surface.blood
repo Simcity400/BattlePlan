@@ -97,7 +97,8 @@ pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails 
             .AutoVsync | .AutoNoVsync => ()
         }
     }
-    Offer { formats, presents, usages: raw.usages.to_u64() }
+    // It knows more uses than we have names for.
+    Offer { formats, presents, usages: raw.usages.to_u64() & TextureUsage.KNOWN }
 }
 
 /// Whether a picture is out that its owner still holds. One that was given back without being shown is dropped here.

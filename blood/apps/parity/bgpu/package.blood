@@ -1,0 +1,9 @@
+/// What the trial of bgpu asks besides X1's and Z5's comparisons, through `pkg/wgpu` alone, so that it says the same of any
+/// library below it.
+Package {
+    name: "trial"
+    entry: "trial.main"
+    caps: [.Env, .Stdio, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "wgpu", allow_ffi: true }]
+}

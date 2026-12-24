@@ -1,0 +1,281 @@
+/// `trial frames`        what a frame like the app's takes from the heap once the first ones are drawn.
+/// `trial side LISTS DRAWS ROUNDS`  the same lists recorded one after another and side by side: equal pictures, and rough times.
+/// `trial makers`        objects of every kind made on many tasks at once, then used together.
+/// `trial rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
+namespace trial
+
+const SIDE: u32 = 128
+const STEP: u64 = 256
+const SHADER: str = "struct Spot { place: vec2<f32>, size: vec2<f32>, color: vec4<f32> }
+@group(0) @binding(0) var<uniform> spot: Spot;
+@vertex fn corners(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(spot.place + vec2<f32>(f32(i & 1u), f32(i >> 1u)) * spot.size, 0.0, 1.0);
+}
+@fragment fn paint() -> @location(0) vec4<f32> { return spot.color; }
+"
+
+linear struct Made {
+    layout: wgpu.BindGroupLayout
+    shapes: wgpu.PipelineLayout
+    module: wgpu.ShaderModule
+    pipelines: Vec<wgpu.RenderPipeline>
+    spots: wgpu.Buffer
+    group: wgpu.BindGroup
+    pictures: Vec<wgpu.Texture>
+    views: Vec<wgpu.TextureView>
+}
+
+@overflow(wrap)
+priv fn part(list: u64, draw: u64, at: u64) -> f32 { (std.hash.mix64(list << 40 ^ draw << 8 ^ at) >> 44).to_f32() / 1_048_576.0f32 }
+
+/// The numbers of every draw of every list, each at a multiple of `STEP`.
+priv fn spots(lists: u64, draws: u64) -> Vec<f32> {
+    let out = Vec.filled(lists * draws * STEP / 4, 0.0f32)
+    for list in 0..lists {
+        for draw in 0..draws {
+            let at = (list * draws + draw) * STEP / 4
+            let numbers = [part(list, draw, 0) * 2.0f32 - 1.0f32, part(list, draw, 1) * 2.0f32 - 1.0f32, part(list, draw, 2) * 0.5f32, part(list, draw, 3) * 0.5f32, part(list, draw, 4), part(list, draw, 5), part(list, draw, 6), 1.0f32]
+            for i in 0..8 { out[at + i] = numbers[i] }
+        }
+    }
+    out
+}
+
+priv fn bytes_of(numbers: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(numbers.len() * 4)
+    for n in numbers { out.push_u32_le(n.to_bits()) }
+    out
+}
+
+priv fn new_pipeline(card: wgpu.Card, shapes: wgpu.PipelineLayout, module: wgpu.ShaderModule) -> wgpu.RenderPipeline needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_render_pipeline(wgpu.RenderAsk {
+        layout: shapes, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+        targets: [wgpu.ColorTarget { format: .Rgba8Unorm }], topology: .TriangleStrip
+    })?
+}
+
+priv fn Made.new(card: wgpu.Card, lists: u64, draws: u64) -> Made needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, reads: .Uniform { size: 32, moves: true } }])?
+    let shapes = card.new_layout([layout])?
+    let module = card.new_wgsl("spots", SHADER)?
+    let pipelines: Vec<wgpu.RenderPipeline> = [new_pipeline(card, shapes, module)?, new_pipeline(card, shapes, module)?]
+    let numbers = spots(lists, draws)
+    let held = card.new_filled(wgpu.BufferAsk { size: numbers.len() * 4, usage: wgpu.BufferUsage.UNIFORM }, bytes_of(numbers))?
+    let group = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: held, at: 0, len: 32 }) }])?
+    let (pictures, views): (Vec<wgpu.Texture>, Vec<wgpu.TextureView>) = ([], [])
+    for _ in 0..lists {
+        let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: SIDE, height: SIDE }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+        pictures.push(picture)
+        views.push(card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?)
+    }
+    Made { layout, shapes, module, pipelines, spots: held, group, pictures, views }
+}
+
+priv fn Made.release(move made: Made) needs { wgpu.Gpu } {
+    let Made { layout, shapes, module, pipelines, spots: held, group, pictures, views } = move made
+    for x in views { x.release() }
+    for x in pictures { x.release() }
+    group.release()
+    held.release()
+    for x in pipelines { x.release() }
+    module.release()
+    shapes.release()
+    layout.release()
+}
+
+/// One list: as many squares as asked, each with a group moved and every second with another pipeline.
+priv fn Made.record(made: Made, mut encoder: wgpu.Encoder, list: u64, draws: u64) needs { wgpu.Gpu } {
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: made.views[list], load: .Clear }], .None)
+    for draw in 0..draws {
+        pass.set_pipeline(made.pipelines[draw & 1])
+        pass.set_group(0, made.group, [((list * draws + draw) * STEP).to_u32()])
+        pass.draw(4, 1, 0, 0)
+    }
+    wgpu.RenderPass.end(move pass)
+}
+
+priv fn Made.listed(made: Made, card: wgpu.Card, list: u64, draws: u64) -> wgpu.CommandBuffer needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    made.record(mut encoder, list, draws)
+    encoder.finish()?
+}
+
+priv fn read_all(mut card: wgpu.Card, made: Made) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let out: Vec<u8> = []
+    for picture in made.pictures { out.append_copy(card.read_texture(picture, .Rgba8Unorm, SIDE, SIDE)?) }
+    out
+}
+
+/// Records every list on a task of its own and sends them in their order.
+priv fn send_side(mut card: wgpu.Card, made: Made, lists: u64, draws: u64) -> u64 needs { wgpu.Gpu, std.tasks.Tasks } fails { wgpu.CardFault } {
+    let done = std.sync.Channel.new<(u64, wgpu.CommandBuffer)>(0)
+    let start = std.perf.now_ns()
+    std.tasks.par_for([list for list in 0..lists]) { list =>
+        match move try { made.listed(card, list, draws)? } {
+            .Ok(commands) => match done.try_send(move (list, move commands)) {
+                .Ok(_) => ()
+                .Err(.Full { item } | .Closed { item }) => {
+                    let (_, left) = move item
+                    left.discard()
+                }
+            }
+            .Err(_) => ()
+        }
+    }
+    let took = std.perf.now_ns() - start
+    let work = Vec.new_linear<wgpu.CommandBuffer>()
+    // Each draws in a picture of its own, so their order does not show.
+    std.sync.Channel.close_drain(move done) { move item =>
+        let (_, commands) = move item
+        work.push_linear(move commands)
+    }
+    let count = work.len_linear()
+    let _ = card.send(move work)?
+    if count != lists { fail wgpu.CardFault { why: "only $count of $lists lists were recorded" } }
+    took
+}
+
+priv fn drop_all(move work: Vec<wgpu.CommandBuffer>) needs { wgpu.Gpu } { Vec.drain_with(move work) { move commands => commands.discard() } }
+
+priv fn send_in_turn(mut card: wgpu.Card, made: Made, lists: u64, draws: u64) -> (u64, u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (work, noted, finished) = list_in_turn(card, made, lists, draws)?
+    let _ = card.send(move work)?
+    (noted, finished)
+}
+
+priv fn list_in_turn(card: wgpu.Card, made: Made, lists: u64, draws: u64) -> (Vec<wgpu.CommandBuffer>, u64, u64) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (work, noted, finished): (Vec<wgpu.CommandBuffer>, u64, u64) = (Vec.new_linear<wgpu.CommandBuffer>(), 0, 0)
+    errdefer drop_all(move work)
+    for list in 0..lists {
+        let start = std.perf.now_ns()
+        let encoder = card.encoder()
+        made.record(mut encoder, list, draws)
+        let middle = std.perf.now_ns()
+        let commands = encoder.finish()?
+        work.push_linear(move commands)
+        noted += middle - start
+        finished += std.perf.now_ns() - middle
+    }
+    (move work, noted, finished)
+}
+
+priv fn middle_of(times: Vec<u64>) -> u64 {
+    let sorted = times.clone()
+    sorted.sort()
+    sorted[sorted.len() / 2] / 1000
+}
+
+priv fn side(mut card: wgpu.Card, lists: u64, draws: u64, rounds: u64) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made.new(card, lists, draws)?
+    defer Made.release(move made)
+    let _ = send_in_turn(mut card, made, lists, draws)?
+    let right = read_all(mut card, made)?
+    let (noting, finishing, both, wrong): (Vec<u64>, Vec<u64>, Vec<u64>, u64) = ([], [], [], 0)
+    for round in 0..rounds {
+        let (noted, finished) = send_in_turn(mut card, made, lists, draws)?
+        noting.push(noted)
+        finishing.push(finished)
+        both.push(send_side(mut card, made, lists, draws)?)
+        if round % 8 == 0 && read_all(mut card, made)? != right { wrong += 1 }
+    }
+    let empty = [at for at in 0..right.len() / 4 if right[at * 4] == 0 && right[at * 4 + 1] == 0]
+    let drew = empty.len() * 8 < right.len()
+    std.sys.Stdio.write_out("${if wrong == 0 && drew { "PASS" } else { "FAIL" }} side: $lists lists of $draws draws, $wrong of ${(rounds + 7) / 8} looks at pictures recorded side by side differ from those recorded in turn\n")?
+    std.sys.Stdio.write_out("ROUGH side: in turn ${middle_of(noting)} us to note and ${middle_of(finishing)} us to finish, side by side ${middle_of(both)} us for both on ${std.tasks.Tasks.width()} threads\n")?
+    wrong == 0 && drew
+}
+
+/// A frame as the app draws one: a piece of the ring, a copy out of it, a pass of many draws and a compute pass.
+priv fn frame(mut card: wgpu.Card, mut ring: wgpu.Ring, made: Made, target: wgpu.Buffer, draws: u64, number: u32) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let (piece, commands) = recorded(card, mut ring, made, target, draws, number)?
+    let sent = ring.send_one(mut card, move piece, move commands)?
+    card.wait(sent)?
+}
+
+priv fn recorded(card: wgpu.Card, mut ring: wgpu.Ring, made: Made, target: wgpu.Buffer, draws: u64, number: u32) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let piece = ring.take(card, 4096)?
+    errdefer ring.give_back(move piece)
+    let span = piece.write { mut part => part.put_words([number, number + 1, number + 2, number + 3]) }
+    let encoder = card.encoder()
+    encoder.copy_span(span, target, 0)
+    made.record(mut encoder, 0, draws)
+    let commands = encoder.finish()?
+    (move piece, move commands)
+}
+
+priv fn frames(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let told = ""
+    for draws in [1u64, 100, 1000] {
+        let made = Made.new(card, 1, draws)?
+        defer Made.release(move made)
+        let target = card.new_buffer(wgpu.BufferAsk { size: 4096, usage: wgpu.BufferUsage.COPY_DST })?
+        defer target.release()
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        for number in 0u32..20 { frame(mut card, mut ring, made, target, draws, number)? }
+        let (before, bytes) = (std.perf.heap_allocs(), std.perf.heap_bytes())
+        for number in 0u32..100 { frame(mut card, mut ring, made, target, draws, number)? }
+        let (took, size) = ((std.perf.heap_allocs() - before) / 100, (std.perf.heap_bytes() - bytes) / 100)
+        told.push("NOTE frames: with $draws draws a frame after the first takes $took allocations of $size bytes in all from Blood's heap\n")
+    }
+    std.sys.Stdio.write_out(told)?
+    true
+}
+
+/// Many tasks make objects of every kind at once; each then draws with its own, and all pictures must be right.
+priv fn makers(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let made = Made.new(card, 1, 40)?
+    defer Made.release(move made)
+    let _ = send_in_turn(mut card, made, 1, 40)?
+    let right = read_all(mut card, made)?
+    let own = wgpu.held_objects()
+    let bad = std.sync.Atomic.new(0u64)
+    std.tasks.par_for([at for at in 0u64..200]) { _ =>
+        let answer = try {
+            let mine = Made.new(card, 1, 40)?
+            defer Made.release(move mine)
+            let commands = mine.listed(card, 0, 40)?
+            commands.discard()
+        }
+        if answer is .Err(_) { let _ = bad.fetch_add(1u64, .SeqCst) }
+    }
+    let _ = send_in_turn(mut card, made, 1, 40)?
+    let (failed, same, left) = (bad.load(.SeqCst), read_all(mut card, made)? == right, wgpu.held_objects())
+    let good = failed == 0 && same && left == own
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} makers: $failed of 200 sets of objects made side by side failed, the picture after them is ${if same { "the same" } else { "another" }}, left over: ${if left == own { "nothing" } else { left }}\n")?
+    good
+}
+
+priv fn number(text: str) -> u64 fails { wgpu.CardFault } { std.num.parse_u64(text) catch { _ => fail wgpu.CardFault { why: "$text is no number" } } }
+
+priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, std.tasks.Tasks, std.sys.Stdio, std.sys.Env } fails { wgpu.CardFault, std.sys.IoError } {
+    let card = wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None))?
+    defer wgpu.Card.close(move card)
+    std.sys.Stdio.write_out("wgpu ${wgpu.version()} on ${card.about.name}\n")?
+    match args[0] {
+        "frames" => frames(mut card)?
+        "side" => side(mut card, number(args[1])?, number(args[2])?, number(args[3])?)?
+        "makers" => makers(mut card)?
+        "rest" => {
+            std.sys.Stdio.write_out("holding\n")?
+            let rest = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut rest)? > 0 {}
+            true
+        }
+        _ => fail wgpu.CardFault { why: "nothing here is called ${args[0]}" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.is_empty() || args[0] == "side" && args.len() < 4 { return 2 }
+    try {
+        provide { std.tasks.PoolTasks, wgpu.Memory, std.Unsafe } { provide { wgpu.Driver } { provide { wgpu.Calls } { if run(args)? { 0u8 } else { 1u8 } } } }
+    } catch {
+        wgpu.CardFault { why, .. } => {
+            std.sys.Stdio.eprintln(why)
+            2
+        }
+        std.sys.IoError { .. } => 2
+    }
+}
