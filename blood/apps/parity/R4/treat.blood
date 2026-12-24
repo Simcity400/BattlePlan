@@ -6,7 +6,7 @@ fn treat_file(path: str, into: str, options: [str], mut out: std.bytes.Bytes) ->
     let done = try treat_into(container, into, options)
     container.close()
     let treated = (move done)?
-    out.push_str("${treated.before} bytes became ${treated.after}, ${treated.states} of them for new states at ${treated.kappa} tenths of a nanosecond a byte\n")
+    out.push_str("${treated.before} bytes became ${treated.after}, ${treated.states} of them for states beyond the first of each column at ${treated.kappa} tenths of a nanosecond a byte\n")
     0
 }
 
