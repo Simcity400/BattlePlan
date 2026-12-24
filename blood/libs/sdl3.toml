@@ -1,0 +1,10 @@
+version = "3.4.22"
+address = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.22/SDL3-devel-3.4.22-VC.zip"
+sha256 = "8e2abf2c6a0d91593b1cc9af6da5368f916da7fc8defae1bb1921247ba30954b"
+into = "pkg/window/native/sdl"
+
+[take]
+"SDL3-3.4.22/lib/x64/SDL3.dll" = "SDL3.dll"
+"SDL3-3.4.22/lib/x64/SDL3.lib" = "SDL3.lib"
+"SDL3-3.4.22/include/SDL3" = "include/SDL3"
+"SDL3-3.4.22/LICENSE.txt" = "LICENSE.txt"
