@@ -102,6 +102,39 @@ test "a relation is a row of the country that saves it, whichever end that is" {
     assert found.walk.tuples == .Rows(1) && found.tuples[0].owner_country == 2 && found.tuples[0].target_country == 1
 }
 
+test "relations are found on both sides of a page of 64 slots, however often a country is named" {
+    let made = Relations.new(70)
+    let relations = [made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, target) for target in [70u32, 70, 64, 65]]
+    made.own(1, relations)
+    for (target, from, end) in [(70u64, 0u64, 2u64), (64, 2, 3), (65, 3, 4)] {
+        let list = made.status(1, target) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+        made.world.made.put_addresses(list, relations[from..end])
+    }
+    for active in [[true, true], [false, true]] {
+        let found = walked_statuses(made.world.made, active, 1)
+        assert found.walk.tuples == .Rows(4)
+        assert [(row.target_country, row.ordinal) for row in found.tuples] == [(64u32, 0u32), (65, 0), (70, 0), (70, 1)]
+    }
+    let cut = made.world.made.clone()
+    cut.put_32(made.diplomacy(1) + engine.parts.DiplomacyStatus.RELATIONS.offset + 12, 70)
+    assert walked_statuses(cut, [false, true], 1).walk.tuples == .Unavailable("relation matrix does not cover country ordinals")
+}
+
+test "a list of more than 64 relations is read to its end" {
+    let made = Relations.new(2)
+    let relations = [made.relate(engine.parts.GuaranteeRelation.VTABLE_RVA, .GuaranteeRelation, 1, 2) for _ in 0u64..130]
+    for i in 0u64..130 { made.world.made.put_i32(relations[i] + Relation.START_HOUR.offset, i.to_i32()) }
+    made.own(1, relations)
+    let saved = made.status(1, 2) + RelationStatus.SERIALIZABLE_RELATIONS.offset
+    made.world.made.put_addresses(saved, relations)
+    let found = walked_statuses(made.world.made, [false, true], 1)
+    assert [(row.ordinal, row.start_hour) for row in found.tuples] == [(i, i.to_i32()) for i in 0u32..130]
+    let list = made.world.made.get_64(saved)
+    for (at, reason) in [(list + 64 * 8, "null serializable relation entry"), (relations[129], "serializable relation has an unclassified vtable")] {
+        assert walked_statuses(made.world.made.with_64(at, 0), [false, true], 1).walk.tuples == .Unavailable(reason.clone())
+    }
+}
+
 /// Reads the opinions with what the hook saw since the last time.
 priv fn observed_opinions(made: Made, mut baseline: RelationStatusBaseline, token: (u64, u64), marks: [RelationStatusBaselineMark]) -> (engine.memory.Outcome, Vec<(u32, u32, i32)>) {
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {

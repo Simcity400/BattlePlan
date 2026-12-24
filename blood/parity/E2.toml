@@ -1,4 +1,3 @@
-# What unit E2 is compared by. A recorded run of the game is played back to both sides, so TRACE and GAME_FILE are asked for.
 unit = "E2"
 folders = ["pkg/engine/army"]
 build = "python tools/cargo.py --local build --release -p trace-replay       (in a checkout RECORDER of blood/Z6-recorder)"
@@ -29,5 +28,3 @@ arguments = "the same runs, the lines that begin with kept"
 kind = "vectors"
 what = "the numbers of the folder: python blood/apps/parity/E1/fields.py --folders army --constants FILE"
 
-# Not in any trace so far: border wars, battles at sea with divisions, a portrait whose text is long, and hits on ships
-# (engine.army.FexMember). The tests of the folder hold those with memory made by hand.

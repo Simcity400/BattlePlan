@@ -20,6 +20,6 @@ blood = "parity_e5 GAME_FILE paused.trace 1 12 6 5000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "made-up sea battles with admirals, officers, doctrines, planes, hits and custom seas, in the layout of the builds before 1.20.2 and in that of 1.20.2; 16 games, 40 times damaged each: 1 million lines"
+what = "made-up sea battles with admirals, officers, doctrines, planes, hits and custom seas, in the layout of the builds before 1.20.2 and in that of 1.20.2; 16 games, each damaged 40 times: 960 thousand lines"
 rust = "blood/apps/parity/E5/made.rs"
 blood = "parity_e5 made 16 40 3000 OUT"

@@ -11,14 +11,11 @@ import struct
 import time
 
 WAITING = 5
-# Why a thread waits: for a page of a file, and for a call to the system, which is a read of a file or an ear at a pipe.
 PAGES, SYSTEM_CALL = (2, 9), (0, 7)
 PROCESS_LIST = 5
 THREADS_AT, THREAD_SIZE = 256, 80
 LONG_ENOUGH = 0.4
-# Threads that only look around now and then cost next to nothing. The first number is one tick of the system's clock.
 TICK, SHARE = 0.016, 0.02
-# A read of a file takes less. A thread that ever waited longer in a call listens at a pipe, and goes on doing so.
 READ = 1.0
 
 
