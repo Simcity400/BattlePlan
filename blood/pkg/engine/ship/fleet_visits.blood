@@ -84,25 +84,26 @@ priv fn next_countries(countries: engine.country.CountryReader, mut slot: u32) -
 
 /// Lets the fleets of a country wait, or visits them at once when their list is long or broken.
 priv fn visit_country<T: std.Copy>(country: engine.memory.Country, mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
-    let unreadable = "fleet roster pointer unreadable or null"
     let .Some(listed) = the<engine.country.Country>(country.pointer).list(engine.country.Country.FLEETS, 8) else { fail engine.memory.Refused { why: "fleet roster unreadable or invalid" } }
-    if short_roster(listed) is .Some(own) {
-        if waiting.fleets.len() + own.len() > engine.memory.PAGE { visit_waiting(mut waiting, tables, detail, before, visit)? }
-        for fleet in own {
+    let own = short_roster(listed)
+    let count = if own is .Some(fleets) { fleets.len() } else { engine.memory.PAGE + 1 }
+    if waiting.fleets.len() + count > engine.memory.PAGE { visit_waiting(mut waiting, tables, detail, before, visit)? }
+    if own is .Some(fleets) {
+        for fleet in fleets {
             waiting.fleets.push(fleet)
             waiting.owners.push(country)
         }
-    } else {
-        visit_waiting(mut waiting, tables, detail, before, visit)?
-        listed.pages(unreadable) { _, page => visit_page(page.to_vec(), Vec.filled(page.len(), country), tables, detail, before, visit)? }?
+        return
     }
+    listed.pages(NO_ROSTER_FLEET) { _, page => visit_page(page.to_vec(), Vec.filled(page.len(), country), tables, detail, before, visit)? }?
 }
-/// The fleets of a list that is neither long nor broken.
+priv const NO_ROSTER_FLEET: str = "fleet roster pointer unreadable or null"
+/// The fleets of a list with up to 64, `.None` for a longer one and for one with a pointer that cannot be followed.
 priv fn short_roster(listed: engine.memory.List) -> Option<Vec<u64>> needs { engine.memory.Game } {
     if listed.count.to_u64() > engine.memory.PAGE { return .None }
-    let own: Vec<u64> = []
-    let read = try listed.pages("") { _, page => for fleet in page { own.push(fleet) } }
-    if read.is_err() || own.contains(0) { .None } else { .Some(own) }
+    let fleets: Vec<u64> = []
+    let is_read = (try listed.pages(NO_ROSTER_FLEET) { _, page => for fleet in page { fleets.push(fleet) } }).is_ok()
+    if is_read && !fleets.contains(0) { .Some(move fleets) } else { .None }
 }
 priv fn visit_waiting<T: std.Copy>(mut waiting: WaitingFleets, tables: VisitTables, detail: Detail, before: u64 -> T, visit: (FleetVisit, T) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
     if waiting.fleets.len() == 0 { return }
@@ -121,7 +122,7 @@ priv fn visit_page<T: std.Copy>(move fleets: Vec<u64>, owners: [engine.memory.Co
     })
     for row in 0..rows.len() {
         let country = owners[row]
-        if rows.object(row).address == 0 { fail engine.memory.Refused { why: "fleet roster pointer unreadable or null" } }
+        if rows.object(row).address == 0 { fail engine.memory.Refused { why: NO_ROSTER_FLEET } }
         let fleet = visited_fleet(rows, row, country, tables.fleet, detail)?
         visit(.Fleet { country, fleet: fleet.at, handle: fleet.id, tasks: fleet.tasks, colour_and_regions: fleet.colour_and_regions }, marks[row])?
         visit_tasks(fleet, country, tables.tasks, detail, { task, index => visit(.TaskForce(task, index), marks[row])? })?

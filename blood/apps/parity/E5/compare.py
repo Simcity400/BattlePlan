@@ -15,14 +15,15 @@ answer: the hour, counted from 0, the address and the length.
 
 `--grafts N` compares N more hours, which are the last one with things put into it that no recorded run holds: officers attached
 to task forces, admirals with modifiers, terrain, missing fuel, battles, stays in port with a target and searchers, critical
-hits, and enemies whose fleets threaten transports. SEEDS damages each of them as well.
+hits, designs that number ships, names that players gave them, and enemies whose fleets threaten transports. SEEDS damages each of them as well.
 
 In every hour that is not damaged both sides are told that the game writes to the crews of ships while they are read.
 
 `made` compares over GAMES made-up games with sea battles, for what no recorded run holds. The battles are those of
 naval_details_fixtures.rs in the crate collector-naval-details. Added are admirals with their characters, fleets, officers
 attached to task forces, hits, shot down planes, damaged ships, custom seas and names. Then every number that is no pointer and
-no count gets a value of its own. A place counts as a number when the readers read the same places whatever it holds.
+no count gets a value of its own. A place counts as a number when the readers read the same places whatever it holds. It is tried
+with one more first: the length of a list shows itself by that, and a great one would make the Rust readers take 100 GB.
 
 What Rust leaves to chance after a refusal is not compared: which fleets it had visited before the one that is refused, and what a
 memo or a list then holds. Every other difference fails the comparison, in a damaged game too, and in the words of a refusal.
