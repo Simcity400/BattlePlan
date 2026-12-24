@@ -165,6 +165,16 @@ priv fn epochs_follow(run: record.file.RunDirectory) -> bool {
     true
 }
 
+/// Whether every table has as many keys as it says.
+priv fn keys_add_up(run: record.file.RunDirectory) -> bool {
+    for table in run.tables {
+        let held: u64 = 0
+        for block in table.key_blocks { held += block.count.to_u64() }
+        if table.keys.to_u64() != held || table.rows() != held { return false }
+    }
+    true
+}
+
 /// Whether each epoch starts behind the one before, the first of them behind `last`.
 priv fn rise(list: record.file.EpochList, mut last: Option<i32>) -> bool {
     for entry in list.entries {
@@ -200,7 +210,7 @@ test "a recording that is being written is followed from commit to commit" {
             assert on.runs.len() == fresh.runs.len() && on.container.length == commits[i]
             for run in 0..on.runs.len() {
                 assert same_directory(on.runs[run].directory, fresh.runs[run].directory) && on.runs[run].words == fresh.runs[run].words
-                assert epochs_follow(on.runs[run].directory)
+                assert epochs_follow(on.runs[run].directory) && keys_add_up(on.runs[run].directory)
             }
             if i % 5 == 0 { kept.keep(on, [record.file.Column { table: .Recorded(200), field: .Value(0) }, record.file.Column { table: .Recorded(201), field: .Value(1) }]) }
             let run = on.runs[on.runs.len() - 1].directory.run

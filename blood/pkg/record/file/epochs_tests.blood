@@ -125,8 +125,12 @@ test "no number in a file makes room that its bytes can't fill" {
     let links: u64 = 0
     while (try chain.add(section_at(100).extent, PAGE)) is .Ok(_) { links += 1 }
     assert links == 1_000
-    // A log whose entries take no bytes.
-    let raw: Vec<u8> = [10]
-    for value in [0u64, 4_000_000_000, 0, 0, 0] { push_varint(mut raw, value) }
-    assert (try LogRows.decode(raw, .Compact)) is .Err(_)
+    // More entries of a log than a block may hold, all of one hour, so that they take no bytes.
+    for (kind, tag) in [(SectionKind.LogRows, 10u8), (SectionKind.LogAmendments, 11)] {
+        let raw: Vec<u8> = [tag]
+        if kind == .LogRows { raw.push(0) }
+        for value in [MAX_KEYS + 1, 1, 0, MAX_KEYS + 1] { push_varint(mut raw, value) }
+        let told = if kind == .LogRows { (try LogRows.decode(raw, .Compact)).err() } else { (try Amendments.decode(raw, .Compact, [])).err() }
+        assert told is .Some(refused) && refused.text().ends_with("counts more keys than its bytes can hold")
+    }
 }
