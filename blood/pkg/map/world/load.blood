@@ -13,6 +13,8 @@ pub struct LoadGiven {
     /// The compiler's answers, with the installation's folder for them.
     pub shaders: view shade.Store
     pub ask: view LoadAsk
+    /// What the pictures may be used for besides being drawn with: a comparison copies them back.
+    pub extra_usage: u64 = 0
 }
 
 /// Shaders of one file that a part draws with.
@@ -24,8 +26,8 @@ pub struct ProgramAsk {
     pub defines: Vec<str> = []
 }
 
-/// The file as the map draws with it, with the defines of the part.
-pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect fails { shade.ShaderFault } { given.basis.effect(ask)? }
+/// The file as the map draws with it, with the defines of the part. Where a visual mod's file does not go with them, the recording's own.
+pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } { given.shaders.variant(given.basis.effect(ProgramAsk { file: ask.file.clone(), techniques: [] })?, given.basis.layers(), ask.defines) }
 
 /// A part that was read, or why it was not, and what it brings to the card.
 pub linear struct Arrival {
@@ -123,10 +125,10 @@ fn Step.weight(step: Step) -> u64 {
     }
 }
 
-fn Plan.of(given: LoadGiven, steps: [Step]) -> Plan needs { Loading } {
+fn Plan.of(given: LoadGiven, steps: [Step]) -> Plan needs { Loading, PartReader } {
     let plan = Plan { steps: steps.to_vec(), texts: [], open: Vec.filled(steps.len(), 0u64), waiters: [], ready: [] }
     for at in 0..steps.len() {
-        for ask in steps[at].programs(given.ask) {
+        for ask in PartReader.programs(steps[at], given.ask) {
             // A file that cannot be read is told by the part itself, which asks for it again.
             let read = try given.basis.effect(ask)
             let .Ok(effect) = read else { continue }
@@ -176,9 +178,20 @@ struct Running {
     left: u64
 }
 
+/// Who reads the parts. A program provides `PartReader.Own`, which calls the part itself; a trial puts another one in its place.
+pub shareable service PartReader {
+    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk>
+    /// The part with what it brings to the card, or why there is none.
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str>
+}
+pub layer PartReader.Own: PartReader needs { Loading } {
+    fn programs(step: Step, ask: LoadAsk) -> Vec<ProgramAsk> { step.programs(ask) }
+    fn read(given: LoadGiven, step: Step, mut uploads: map.base.Uploads) -> Result<Parts, str> { parts_or_why(step, given, mut uploads) }
+}
+
 /// Reads `steps` on as many threads as the computer has, the longest first, and hands each over as soon as it is done. It ends when
 /// all are handed over; a part that fails says so in its place. Whoever wants no more closes `arrivals`: then nothing new is begun.
-pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading } {
+pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     let plan = Plan.of(given, steps)
     let texts = plan.texts.clone()
     let left = steps.len()
@@ -194,7 +207,7 @@ pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Ar
 }
 
 /// What one thread does until there is nothing left.
-priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading } {
+priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     loop {
         let _ = tickets.recv() catch { _ => return }
         let taken = running.with { mut now => now.plan.next() }
@@ -247,10 +260,11 @@ pub fn Arrival.discard(move arrival: Arrival) needs { wgpu.Gpu } {
 }
 
 /// Reads a part with everything that can go wrong in words.
-fn read_one(given: LoadGiven, step: Step) -> Arrival needs { Loading } {
+fn read_one(given: LoadGiven, step: Step) -> Arrival needs { Loading, PartReader } {
     let begun = sys.process.Native.thread_cycles()
     let uploads = map.base.Uploads.new(given.card)
-    let made = parts_or_why(step, given, mut uploads)
+    uploads.extra_usage = given.extra_usage
+    let made = PartReader.read(given, step, mut uploads)
     Arrival { step, made, uploads, took: sys.process.Native.thread_cycles() - begun }
 }
 

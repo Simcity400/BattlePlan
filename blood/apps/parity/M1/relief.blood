@@ -50,15 +50,20 @@ fn relief(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, 
 }
 
 priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
-    let uploads = map.base.Uploads.new(card)
-    uploads.extra_usage = wgpu.TextureUsage.COPY_SRC
-    let made = map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads) catch {
-        content.Failure { why, .. } => { uploads.discard(); fail Broken { why } }
-        shade.ShaderFault { why } => { uploads.discard(); fail Broken { why } }
-        wgpu.CardFault { why, .. } => { uploads.discard(); fail Broken { why } }
+    let parts = map.world.Parts.nothing()
+    defer parts.release()
+    // Through the load list, as the map does it.
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask, extra_usage: wgpu.TextureUsage.COPY_SRC }, [.Relief], arrivals)
+    let failed: Option<str> = .None
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        parts.arrive(mut card, move arrival) catch {
+            content.Failure { why, .. } => failed = .Some(why.replace("The map is not drawn: its terrain pictures cannot be read: ", ""))
+            wgpu.CardFault { why, .. } => failed = .Some(why.clone())
+        }
     }
-    defer made.release()
-    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    if failed is .Some(why) { fail Broken { why: why.clone() } }
+    let made = parts.world(basis).relief() catch { map.hour.Withheld { why } => fail Broken { why } }
     // By name, as the Rust side sorts them.
     let names: std.BTreeMap<str, map.base.CardPicture> = std.BTreeMap.new()
     for at in 0..map.world.PAINTS_IN_ALL {
@@ -141,4 +146,55 @@ priv fn uploads_on(mut card: wgpu.Card, mut out: Out) needs { All } fails { wgpu
         back(mut card, "picture $turn", made, mut out)?
         made.release()
     }
+}
+
+/// Reads parts that are made up, with real shaders, to see how the load list does its work.
+pub layer Trial: map.world.PartReader needs { map.world.Loading } {
+    fn programs(step: map.world.Step, ask: map.world.LoadAsk) -> Vec<map.world.ProgramAsk> { trial_programs(step) }
+    fn read(given: map.world.LoadGiven, step: map.world.Step, mut uploads: map.base.Uploads) -> Result<map.world.Parts, str> {
+        let missing: u64 = 0
+        for ask in trial_programs(step) {
+            let read = try given.effect(ask)
+            if read is .Ok(effect) { missing += given.shaders.waiting(effect.texts(ask.techniques)).len() }
+        }
+        .Err("$missing shaders were missing")
+    }
+}
+/// Two files for each step, in turns, some with a define of their own, so that parts share texts and others do not.
+priv fn trial_programs(step: map.world.Step) -> Vec<map.world.ProgramAsk> {
+    let at = std.arena.Ordinal.index(step)
+    if at % 5 == 4 { return [] }
+    let techniques = ["mapname", "river", "border", "tree", "sky", "water", "PdxMeshStandard", "PdxMeshSnow", "PdxMeshStandardShadow", "RailroadDecal", "strait_arrow", "Bloom", "DownSample"].to_vec()
+    [
+        map.world.ProgramAsk { file: map.world.EFFECTS[at % map.world.EFFECTS.len()].clone(), techniques: techniques.clone() }
+        map.world.ProgramAsk { file: map.world.EFFECTS[at * 7 % map.world.EFFECTS.len()].clone(), techniques, defines: if at % 3 == 0 { ["TRIAL_$at"] } else { [] } }
+    ]
+}
+
+/// What the load list did: once with nothing compiled, once more, and once when somebody wants no more after three parts.
+fn load_list(basis: map.world.Basis, ask: map.world.LoadAsk, library: str, folder: str, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let lines: Vec<str> = []
+    let steps = [map.world.Step.of(at) for at in 0..map.world.STEPS]
+    for turn in 0u32..3 {
+        let shaders = shade.Store.open(library, .Some("$folder/trial"))
+        let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+        let given = map.world.LoadGiven { basis, card, shaders, ask }
+        if turn == 2 { arrivals.close() }
+        map.world.read_parts(given, steps, arrivals)
+        let (names, faults): (std.BTreeSet<str>, u64) = (std.BTreeSet.new(), 0)
+        let count: u64 = 0
+        std.sync.Channel.close_drain(move arrivals) { move arrival =>
+            count += 1
+            let _ = names.insert(arrival.step.name().clone())
+            if arrival.made is .Err(why) && why != "0 shaders were missing" { faults += 1 }
+            arrival.discard()
+        }
+        let told = shaders.told()
+        lines.push("turn $turn: $count parts, ${names.len()} different, $faults before their shaders, ${told.compiled} texts compiled, ${told.from_files} from files")
+        shaders.close()
+    }
+    card.close()
+    for line in lines { std.sys.Stdio.eprintln(line) }
+    out.lines("load list", lines)
 }

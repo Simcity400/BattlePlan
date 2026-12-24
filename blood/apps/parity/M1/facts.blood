@@ -287,4 +287,27 @@ priv fn numbers(fog: map.base.sight.FogDefines, mut out: Out) {
     for (tag, picture) in [("GER", "a.dds"), ("", "a"), ("X", ""), ("A", "b/c")] { lines.push(if map.base.leader_picture_path(tag, picture) is .Some(path) { std.text.from_utf8_lossy(path) } else { "-" }) }
     for x in [-1.0f32, 0.0, 5.0, 10.0] { for y in [2.0f32, 3.0, 7.5] { lines.push("${map.base.rect_holds([0.0, 3.0, 10.0, 4.5], [x, y])}") } }
     out.lines("numbers", lines)
+    sorted(mut dice, mut out)
+}
+
+/// Comparisons that hold, that contradict themselves, and that take equal for less, with the number of questions asked.
+priv fn sorted(mut dice: Dice, mut out: Out) {
+    let lines: Vec<str> = []
+    let sizes: [u64; 6] = [5, 34, 70, 140, 600, 3000]
+    let spreads: [u64; 3] = [3, 40, 100_000]
+    for turn in 0u64..3000 {
+        let count = dice.below(sizes[turn % 6]).to_u32()
+        let spread = spreads[turn / 6 % 3]
+        let values: Vec<(u32, u32)> = []
+        for at in 0..count { values.push((dice.below(spread).to_u32(), at)) }
+        if turn % 7 == 0 { values.sort() }
+        let asked: u64 = 0
+        let order = map.base.game_order(values.len()) { one, other =>
+            asked += 1
+            let (a, b) = (values[one].0, values[other].0)
+            match turn % 4 { 0 | 1 => a < b, 2 => a % 3 < b % 3 || (a ^ b) % 5 == 1, _ => a <= b }
+        }
+        lines.push("$asked ${std.text.join(["${values[at].1}" for at in order], " ")}")
+    }
+    out.lines("sorted", lines)
 }

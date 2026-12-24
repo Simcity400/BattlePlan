@@ -4,6 +4,7 @@
 ///                                                is what R7's `parity-r7 words` writes: the game's modifiers.
 /// `parity_m1 uploads GAME USER CACHE OUT`        made-up pictures of every form, put on the card and read back.
 /// `parity_m1 relief GAME USER CACHE OUT QUALITY DXC`  the ground's pictures, read back from the card.
+/// `parity_m1 load GAME USER CACHE OUT 0 DXC`      ours alone: what the load list does with made-up parts and real shaders. CACHE is new.
 /// `parity_m1 times GAME USER CACHE OUT QUALITY DXC`  what the readers of the basis and the parts cost, in cycles of their threads.
 namespace parity_m1
 
@@ -14,22 +15,23 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
-        let out = Out { bytes: std.bytes.Bytes.new() }
-        match (try run(args, mut out)) {
-            .Ok(_) => ()
-            .Err(broken) => out.lines("refused", [broken.why.clone()])
-        }
-        let Out { bytes } = move out
-        if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
-            std.sys.Stdio.eprintln("cannot write ${args[4]}")
-            return 1
-        }
-        0
+        if args[0] == "load" { provide { Trial } { written(args) } } else { provide { map.world.PartReader.Own } { written(args) } }
     } }
 }
 
+priv fn written(args: Vec<str>) -> u8 needs { All } {
+    let out = Out { bytes: std.bytes.Bytes.new() }
+    if (try run(args, mut out)) is .Err(broken) { out.lines("refused", [broken.why.clone()]) }
+    let Out { bytes } = move out
+    if (try std.sys.Fs.write(args[4], std.bytes.Bytes.into_vec(move bytes))) is .Err(_) {
+        std.sys.Stdio.eprintln("cannot write ${args[4]}")
+        return 1
+    }
+    0
+}
+
 pub struct Broken { why: str }
-pub bundle All = { map.world.Loading, std.sys.Stdio, std.sys.Env }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env }
 
 /// Named pieces of bytes, one after the other.
 struct Out { bytes: std.bytes.Bytes }
@@ -67,6 +69,7 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
                 "facts" => try facts(basis, mut out)
                 "hours" => try hours_told(basis, args[5], args[6], args[7], mut out)
                 "relief" => try relief(basis, ask, shaders, mut out)
+                "load" => try load_list(basis, ask, args[6], args[3], mut out)
                 _ => try times(basis, ask, shaders, spent, mut out)
             }
             for fault in basis.keep(false) { std.sys.Stdio.eprintln(fault) }

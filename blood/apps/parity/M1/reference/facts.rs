@@ -174,6 +174,17 @@ fn numbers(out: &mut Out, fog: &FogContent) {
     for (tag, picture) in [("GER", "a.dds"), ("", "a"), ("X", ""), ("A", "b/c")] { lines.push(maybe(unit_rules::leader_directory_path(tag.as_bytes(), picture.as_bytes()).map(|path| String::from_utf8(path).unwrap()))) }
     for x in [-1.0, 0.0, 5.0, 10.0] { for y in [2.0, 3.0, 7.5] { lines.push(viewer_runtime::geometry::contains([0.0, 3.0, 10.0, 4.5], [x, y]).to_string()) } }
     out.lines("numbers", &lines);
+    let mut lines = Vec::new();
+    for turn in 0..3000 {
+        let count = dice.below([5, 34, 70, 140, 600, 3000][turn % 6]) as usize;
+        let spread = [3, 40, 100_000][turn / 6 % 3];
+        let mut values: Vec<(u32, u32)> = (0..count as u32).map(|at| (dice.below(spread) as u32, at)).collect();
+        if turn % 7 == 0 { values.sort() }
+        let mut asked = 0u64;
+        viewer_runtime::msvc_stable_sort::sort(&mut values, |a, b| { asked += 1; match turn % 4 { 0 | 1 => a.0 < b.0, 2 => a.0 % 3 < b.0 % 3 || (a.0 ^ b.0) % 5 == 1, _ => a.0 <= b.0 } });
+        lines.push(format!("{asked} {}", values.iter().map(|own| own.1.to_string()).collect::<Vec<_>>().join(" ")));
+    }
+    out.lines("sorted", &lines);
 }
 
 pub fn facts(out: &mut Out, game: &str, user: &str, cache: &str) -> io::Result<()> {
