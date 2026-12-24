@@ -147,8 +147,8 @@ test "what a dropped log said is told once with its country, and again when all 
         assert first.equipment is .Whole(rows) && rows.len() == 1 && rows[0].country == 29 && rows[0].kind == 4 && rows[0].month == 23_325 && rows[0].amount_raw == -300_000
         assert first.state == .Whole([record.tables.domains.economy.CombatLogStateRow { viewing_country_raw: 4, prune_observed: 0 }]) && first.groups is .Whole(armies) && armies.is_empty() && first.lend_lease is .Unavailable(_)
         assert log.selection().read_owners() == [29u32] && log.history_status().rebuilt == 1 && log.prune_status().rows_logged == 1
-        // This frame is lost, so everything is told again, and the event isn't counted twice.
-        let quiet = log_hour(mut log, 7, [last])
+        // This frame is lost, so everything is told again.
+        let quiet = log_hour(mut log, 7, [])
         assert quiet.equipment == .Same { on: 6 } && quiet.state is .Changed { rows, .. } && rows[0].prune_observed == 1 && quiet.lend_lease is .NotRead && quiet.groups == .Same { on: 6 }
         let again = log_hour(mut log, 8, [])
         log.settled()
@@ -163,5 +163,21 @@ test "what a dropped log said is told once with its country, and again when all 
         assert unseen.groups is .Whole(_) && unseen.equipment == .Same { on: 29 } && unseen.state is .Changed { rows, .. } && rows[0].prune_observed == 0
         let status = log.history_status()
         assert status.lost == 1 && status.first_loss == .Some("combat log entries could not be followed in the game") && status.last_rebuild == status.first_loss && log.prune_status().failed_reads == 1
+    }
+}
+
+test "the events of a lost frame come again, count once and let their notes go once" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
+        let log = CombatLog.new()
+        let row = engine.land.CombatLogManagerRow { country: 29, group: 7, kind: 4, month: 23_325, variant: 1326, date: 60_827_868, amount_raw: -300_000 }
+        provide { engine.memory.Memory.Recorded(empty_world()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { tell_last_rows([row], true) }
+        let last = told_event(1, collector.observe.events.notes.Told.taken()[0])
+        // Nobody stages this hour.
+        let _ = log_hour(mut log, 6, [last])
+        assert log.pages.len() == 1
+        let again = log_hour(mut log, 7, [last])
+        assert log.pages.len() == 1 && log.prune_status().rows_logged == 1
+        log.settled()
+        assert log.pages.is_empty() && again.equipment is .Whole(rows) && rows.len() == 1 && rows[0].country == 29
     }
 }

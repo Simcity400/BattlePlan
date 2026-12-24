@@ -105,6 +105,8 @@ pub fn CombatLog.walk(mut log: CombatLog, at: collector.observe.events.market.At
 /// Plays the hour's events. Answers whether something that the game has dropped couldn't be kept.
 priv fn CombatLog.plays(mut log: CombatLog, world: u64, events: [collector.core.Event]) -> bool needs { collector.memory.Keeping } {
     let has_lost_rows = false
+    // The events of a frame that was lost are handed out again, and their pages with them. One that is let go twice takes a page away from texts that somebody still needs.
+    log.pages.clear()
     for event in events {
         let family = collector.timing.Hook.of(event.hook).family()
         if family != .CombatLogHistory && family != .CombatLogPrune { continue }
@@ -119,12 +121,12 @@ priv fn CombatLog.plays(mut log: CombatLog, world: u64, events: [collector.core.
         if kind == LAST_ROWS_LOST {
             log.pruned.failed_reads += 1
             has_lost_rows = true
-        } else if event.world != world { log.history.reads_all("combat log occurrence belongs to another session") }
+        } else if kind == LOST { log.history.loses(event.fields[0] >> 8 & 0xff) }
+        else if event.world != world { log.history.reads_all("combat log occurrence belongs to another session") }
         else if kind == LAST_ROWS {
             for _ in 0..event.fields[2] { log.losses.finals.push(Final { row: take_last_row(mut note[0]), told: .None }) }
             log.pruned.rows_logged += event.fields[2]
-        } else if kind == LOST { log.history.loses(event.fields[0] >> 8 & 0xff) }
-        else if kind == FACTS {
+        } else if kind == FACTS {
             // A battle that has no place yet goes by the thread that told of it.
             let root = if event.fields[3] == 0 { event.thread.to_u64() } else { event.fields[3] }
             for _ in 0..event.fields[2] { log.history.hears(take_fact(root, mut note[0])) }

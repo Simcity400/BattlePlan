@@ -170,10 +170,10 @@ test "an opening has a row for each division, and an hour that is missing makes 
         assert again.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(again.coverage)[0].epoch == 4
         let next = land.tell(land_at(84), [], stretch, ALL_STAND, 0)
         land.settled()
-        assert next.edges == .Unavailable("land event hour unavailable or discontinuous") && land.cursor == 14
+        assert next.edges == .Unavailable("land events before first sample/load/gap unknown") && rows_of(next.coverage)[0].epoch == 5 && land.cursor == 14
         let blind = land.tell(land_at(85), [], stretch, Hooks { events: .Some("no site"), edges: .None, damage: .None }, 0)
         land.settled()
-        assert blind.results == .Unavailable("land event hooks unavailable")
+        assert blind.results == .Unavailable("land event hooks unavailable") && rows_of(blind.coverage)[0].epoch == 5
     }
 }
 

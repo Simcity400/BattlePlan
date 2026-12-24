@@ -3,7 +3,7 @@
 namespace collector.combat.output
 
 /// Whether the function could see where the parts of the game lie. Without that nothing of ours is in the game yet.
-priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { seen ?? false || collector.core.refuse("a hook of the output came before the game was located") }
+priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the output came before the game was located") }
 
 pub fn output_credit_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     let event: Option<[u64; 6]> = .None

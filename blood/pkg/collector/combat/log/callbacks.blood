@@ -3,7 +3,7 @@
 /// `log_template` is a tap in the middle of the function that `log_result` stands around (0xd3b290, 1079 bytes), so it only ever comes inside of that one.
 namespace collector.combat.log
 
-priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { seen ?? false || collector.core.refuse("a hook of the combat log came before the game was located") }
+priv fn went_on(seen: Option<bool>) -> bool needs { collector.core.Words } { (seen ?? false) || collector.core.refuse("a hook of the combat log came before the game was located") }
 
 pub fn log_pruned_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
     let before: Option<u64> = .None

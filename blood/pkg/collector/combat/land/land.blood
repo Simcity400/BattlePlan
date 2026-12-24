@@ -67,7 +67,6 @@ pub fn LandEvents.new() -> LandEvents {
 
 priv const NO_HOOKS: str = "land event hooks unavailable"
 priv const BEGINS: str = "land events before first sample/load/gap unknown"
-priv const NOT_NEXT: str = "land event hour unavailable or discontinuous"
 priv const SOME_LOST: str = "land event epoch changed after a failed read"
 priv const EDGE_ELSEWHERE: str = "land combat edge timestamp outside observed interval"
 
@@ -96,11 +95,11 @@ pub fn LandEvents.tell(mut land: LandEvents, at: collector.observe.events.market
     }
     land.lost += lost_reads
     let why: Option<str> = .None
+    // To Rust's capture an hour that doesn't follow the last one is a beginning, too, whether the hooks stand or not.
     if hooks.events.is_some() { why = .Some(NO_HOOKS) }
-    else if begins { why = .Some(BEGINS) }
-    else if !is_next { why = .Some(NOT_NEXT) }
+    else if begins || !is_next { why = .Some(BEGINS) }
     else if land.has_lost { why = .Some(SOME_LOST) }
-    if begins || (hooks.events.is_none() && !is_next) { land.epoch += 1 }
+    if begins || !is_next { land.epoch += 1 }
     if why.is_some() { land.damage.forget() }
     let observers: Vec<record.tables.domains.economy.CombatLogObserverRow> = []
     let is_complete = why.is_none()
