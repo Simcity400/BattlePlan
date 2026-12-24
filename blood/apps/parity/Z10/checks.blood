@@ -1,0 +1,206 @@
+/// What our side can say about itself: that an answer and its names hold as long as they say, and how much a question touches.
+namespace parity_z10
+
+@derive(Copy)
+priv struct Checked { hours: u64, ends: u64, wrong: u64 }
+fn say(text: str) needs { std.sys.Stdio } fails { Failed } { std.sys.Stdio.write_out("$text\n") catch { std.sys.IoError { .. } => fail Failed { message: "nobody reads what is printed" } } }
+
+/// Asks each hour, then the first and the last hour in which the answer says it holds, and the same for its names and keys.
+/// All must show the same.
+fn check_held(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    let hours = read_hours(asked.hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = campaign.open.Campaign.open(asked.recording, datasets, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    let checked = Checked { hours: 0, ends: 0, wrong: 0 }
+    for line in 0..opened.lines.len() {
+        for dataset in datasets {
+            let told = std.tasks.par_map(hours) { hour => try ends_agree(opened, line, dataset, hour) }
+            for result in move told {
+                let (asked_here, ends, wrong) = (move result)?
+                checked.hours += asked_here
+                checked.ends += ends
+                checked.wrong += wrong
+            }
+        }
+    }
+    say("${asked.only}: ${checked.hours} hours, ${checked.ends} other hours in which the answer, its names or its keys hold, ${checked.wrong} of them wrong")?
+    if checked.hours == 0 { fail Failed { message: "no history of the recording has one of these hours" } }
+    if checked.wrong > 0 { fail Failed { message: "an answer does not hold as long as it says" } }
+}
+priv fn ends_agree(campaign: campaign.open.Campaign, line: u64, dataset: facts.all.Dataset, asked: (u32, i32)) -> (u64, u64, u64) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let (run, hour) = asked
+    if !campaign.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { return (0, 0, 0) }
+    let given = facts.all.Answers.nothing()
+    campaign.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { why => fail Failed { message: why.text() } }
+    let (ends, wrong) = (0u64, 0u64)
+    for other in [given.of[0].answer.held.from, given.of[0].answer.held.until.saturating_sub(1)] {
+        if other == hour { continue }
+        let alone = facts.all.Answers.nothing()
+        campaign.answers(line, other, facts.all.Questions.of([dataset]), mut alone) catch { why => fail Failed { message: why.text() } }
+        ends += 1
+        if !alone.of[0].answer.shows_the_same(given.of[0].answer) { wrong += 1 }
+    }
+    let rows: Vec<u32> = [row.to_u32() for row in 0..given.of[0].answer.keys.len()]
+    let names = campaign.names(line, mut given, 0, rows) catch { why => fail Failed { message: why.text() } }
+    let keys = campaign.keys(line, mut given, 0, rows) catch { why => fail Failed { message: why.text() } }
+    // The same answer, asked at another hour.
+    let later = facts.all.Answers.nothing()
+    campaign.answers(line, hour, facts.all.Questions.of([dataset]), mut later) catch { why => fail Failed { message: why.text() } }
+    // Names are asked for the same rows, as a page does while the answer stays.
+    let named = names.held.and(given.of[0].answer.held)
+    for other in [named.from, named.until.saturating_sub(1)] {
+        if other == hour { continue }
+        later.of[0].answer.at.hour = other
+        ends += 1
+        let there = campaign.names(line, mut later, 0, rows) catch { why => fail Failed { message: why.text() } }
+        if there.texts != names.texts || there.arts != names.arts { wrong += 1 }
+    }
+    let spelled = keys.held.and(given.of[0].answer.held)
+    for other in [spelled.from, spelled.until.saturating_sub(1)] {
+        if other == hour { continue }
+        later.of[0].answer.at.hour = other
+        ends += 1
+        let there = campaign.keys(line, mut later, 0, rows) catch { why => fail Failed { message: why.text() } }
+        if there.spelled != keys.spelled { wrong += 1 }
+    }
+    (1, ends, wrong)
+}
+
+/// Stored and unpacked bytes of sections, each counted once.
+@derive(Copy)
+priv struct Weight { sections: u64, stored: u64, raw: u64 }
+priv fn weight_of(extents: Vec<record.file.Extent>) -> Weight {
+    let sorted = extents.clone()
+    sorted.sort_by_key { extent => extent.offset }
+    let weight = Weight { sections: 0, stored: 0, raw: 0 }
+    let last: u64 = 0
+    for extent in sorted {
+        if extent.offset == last { continue }
+        last = extent.offset
+        weight.sections += 1
+        weight.stored += extent.stored.to_u64()
+        weight.raw += extent.raw.to_u64()
+    }
+    weight
+}
+priv fn Weight.told(weight: Weight, what: str) -> str { "$what: ${weight.sections} sections, ${weight.stored} bytes stored, ${weight.raw} unpacked\n" }
+
+fn weigh(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let datasets = datasets_of(asked.only)
+    let hours = read_hours(asked.hours)?
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open(asked.recording, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer recording.close()
+    let directories: Vec<record.file.Extent> = []
+    for run in recording.container.runs {
+        if run.directory is .Some(extent) { directories.push(extent) }
+        if run.page is .Some(extent) { directories.push(extent) }
+    }
+    for run in recording.runs {
+        for extent in run.directory.lexicon { directories.push(extent) }
+        for table in run.directory.tables { for column in table.columns { for year in column.years { if year is .Some(extent) { directories.push(extent) } } } }
+    }
+    let said: str = weight_of(directories).told("opening, run directories, words and year pages")
+    recording.hold_epochs()
+    let (figures, names) = (facts.kit.wanted(datasets[0].reads()), facts.kit.wanted(datasets[0].name_reads()))
+    said.push(weight_of(all_sections(recording, figures)).told("a sweep or a kept page, the figures' columns in all runs"))
+    said.push(weight_of(all_sections(recording, names)).told("the names' columns in all runs"))
+    for (what, tables) in [("the figures", figures), ("the names", names)] {
+        let stored: Vec<u64> = []
+        let raw: Vec<u64> = []
+        for (run, hour) in hours {
+            let one = weight_of(hour_sections(recording, tables, run, hour, mut unpacker))
+            stored.push(one.stored)
+            raw.push(one.raw)
+        }
+        stored.sort()
+        raw.sort()
+        let (middle, high) = (raw.len() / 2, raw.len() * 95 / 100)
+        said.push("one hour, $what: ${stored[middle]} bytes stored in the middle, ${stored[high]} at the 95th; unpacked ${raw[middle]} and ${raw[high]}\n")
+    }
+    said.push(allocations(asked, datasets, hours, mut unpacker)?)
+    say(game.text.trim(said).to_owned())?
+}
+/// How many pieces of memory a question asks for when its sections are kept, on the longest history.
+priv fn allocations(asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i32)], mut unpacker: record.file.Unpacker) -> str needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let opened = campaign.open.Campaign.open(asked.recording, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    let line: u64 = 0
+    for other in 0..opened.lines.len() { if opened.lines[other].stretches.len() >= opened.lines[line].stretches.len() { line = other } }
+    let told: str = ""
+    for dataset in datasets {
+        let counts: Vec<(u64, u64)> = []
+        for (run, hour) in hours {
+            if !opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
+            let given = facts.all.Answers.nothing()
+            let before = std.perf.heap_allocs()
+            opened.answers(line, hour, facts.all.Questions.of([dataset]), mut given) catch { why => fail Failed { message: why.text() } }
+            counts.push((std.perf.heap_allocs() - before, given.of[0].answer.keys.len()))
+        }
+        counts.sort()
+        if counts.is_empty() { continue }
+        let (middle, most) = (counts[counts.len() / 2], counts[counts.len() - 1])
+        told.push("one question of ${title(dataset, opened.lines[line].branch.id)}: ${middle.0} allocations in the middle, for ${middle.1} rows; at most ${most.0}, for ${most.1}\n")
+    }
+    told
+}
+priv fn all_sections(recording: record.file.Recording, tables: [facts.kit.Wanted]) -> Vec<record.file.Extent> {
+    let extents: Vec<record.file.Extent> = []
+    for run in recording.runs {
+        for wanted in tables {
+            let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+            for block in table.key_blocks { extents.push(block.section.extent) }
+            for column in table.columns { if is_wanted(wanted, column.field) { column.sections(mut extents) } }
+        }
+    }
+    extents
+}
+priv fn is_wanted(wanted: facts.kit.Wanted, field: record.file.Field) -> bool {
+    match field {
+        .Alive => true
+        .Value(number) => wanted.fields.any({ held => held.column == number })
+        _ => false
+    }
+}
+priv fn hour_sections(recording: record.file.Recording, tables: [facts.kit.Wanted], run: u32, hour: i32, mut unpacker: record.file.Unpacker) -> Vec<record.file.Extent> needs { record.file.Reading } {
+    let extents: Vec<record.file.Extent> = []
+    let .Some(held) = recording.run(run) else { return extents }
+    for wanted in tables {
+        let .Some(table) = held.directory.table(.Recorded(wanted.table)) else { continue }
+        for block in table.key_blocks { extents.push(block.section.extent) }
+        for column in table.columns {
+            if !is_wanted(wanted, column.field) { continue }
+            let found = try recording.container.epoch_at(column, held.directory.first, hour, mut unpacker)
+            if found is .Ok(.Some(epoch)) { for part in record.file.parts_due(epoch.parts, hour) { extents.push(part.section.extent) } }
+        }
+    }
+    extents
+}
+
+/// A line for each block of keys and each part of an epoch of one table: the run, `keys` or the column, the first and the last
+/// hour, and the place and length of its bytes.
+fn list_sections(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let number = std.num.parse_u16(asked.only) catch { _ => fail Failed { message: "${asked.only} is no table's number" } }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let on = record.file.Recording.open_newest(asked.recording, mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer on.close()
+    let told: str = ""
+    for run in on.runs {
+        let .Some(table) = run.directory.table(.Recorded(number)) else { continue }
+        for block in table.key_blocks { told.push("${run.directory.run} keys ${run.directory.first} ${run.directory.through} ${block.section.extent.offset} ${block.section.extent.stored}\n") }
+        for column in table.columns {
+            let name: str = match column.field { .Alive => "alive", .Value(at) => "$at", _ => "other" }
+            for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                let list = on.container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { why => fail Failed { message: why.text() } }
+                for entry in list.entries { for part in list.parts_of(entry) { told.push("${run.directory.run} $name ${entry.first} ${entry.last} ${part.section.extent.offset} ${part.section.extent.stored}\n") } }
+            }
+        }
+    }
+    say(game.text.trim(told).to_owned())?
+}
