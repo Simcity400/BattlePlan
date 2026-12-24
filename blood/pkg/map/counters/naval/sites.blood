@@ -69,6 +69,8 @@ priv struct SiteRoom {
     standing: Vec<i64>
     is_occupied: Vec<bool>
     held_of: Option<(u64, map.hour.LastChange)>
+    /// The provinces with an icon of a site, and the version of the world that they were taken from.
+    icons_of: Option<u64>
     icon_provinces: Vec<u32>
     radar_of: Option<(u64, u32, [map.hour.LastChange; 5])>
 }
@@ -107,7 +109,7 @@ pub fn AirSites.nothing() -> AirSites {
         sites: [], bases: [], radars: [], radar_notes: [], unheld: [], untold: [], all_bases: false, all_wings: false
         room: SiteRoom {
             rows: [], bytes: [], slots: [], links_of: .None, placed_of: .None, placed: [], wings_of: .None, base_of_wing: [], by_code: [], registered_of: .None, steady: [], listed: [], located: []
-            standing: [], is_occupied: [], held_of: .None, icon_provinces: [], radar_of: .None
+            standing: [], is_occupied: [], held_of: .None, icons_of: .None, icon_provinces: [], radar_of: .None
         }
     }
 }
@@ -130,7 +132,7 @@ pub fn AirSites.build(mut out: AirSites, given: map.layers.run.LayerGiven) needs
     out.all_wings = is_whole(hour, .AirWings)?
     out.room.read_links(hour)?
     if recorded(hour, .AirBases)? is .Some(bases) { out.count(hour, bases, ours)? }
-    out.find_holders(hour, still)?
+    out.find_holders(hour, still, given.world.version())?
     out.find_radars(hour, ours)?
 }
 
@@ -159,7 +161,7 @@ priv fn SiteRoom.read_links(mut room: SiteRoom, hour: map.hour.Hour) fails { map
         if slots.value(row.to_u64()) is .Some(slot) { room.slots[number] = slot.to_u32() }
     }
 }
-priv const MOST_NUMBERS: u64 = 65_536
+const MOST_NUMBERS: u64 = 65_536
 
 @inline
 priv fn slot_among(slots: [u32], number: u32) -> u32 { if number.to_u64() < slots.len() { slots[number.to_u64()] } else { map.reads.NO_SLOT } }
@@ -280,7 +282,8 @@ priv fn SiteRoom.place_bases(mut room: SiteRoom, hour: map.hour.Hour, bases: map
 priv fn SiteRoom.place_wings(mut room: SiteRoom, hour: map.hour.Hour, bases: map.hour.TableAt, wings: map.hour.TableAt) fails { map.hour.Withheld } {
     let made: Option<(u64, [map.hour.LastChange; 2])> = .None
     if wings.last_change([WING_BASE.column, WING_MOVED.column])? is .Some(own) && bases.last_change([])? is .Some(other) { made = .Some((hour.recording(), [own, other])) }
-    if made is .Some(_) && made == room.wings_of { return }
+    // While somebody still records, a run gets more rows, and the lists are as long as it has rows.
+    if made is .Some(_) && made == room.wings_of && room.base_of_wing.len() == wings.count { return }
     room.wings_of = made
     room.registered_of = .None
     empty(mut room.base_of_wing, wings.count, NOWHERE)
@@ -311,7 +314,7 @@ priv fn SiteRoom.read_registrations(mut room: SiteRoom, hour: map.hour.Hour, bas
         let owned = table.last_change([WING_OWNER.column, WING_COUNTRY.column])?
         if listed is .Some(one) && stood is .Some(two) && owned is .Some(three) && room.wings_of is .Some(placed) { made = .Some((hour.recording(), ours, [one, two, three, placed.1[0], placed.1[1]])) }
     }
-    if made is .Some(_) && made == room.registered_of { return }
+    if made is .Some(_) && made == room.registered_of && room.steady.len() == bases.count { return }
     room.registered_of = made
     room.locate(wings)?
     empty(mut room.steady, bases.count, 0u8)
@@ -365,8 +368,10 @@ priv fn is_located(pairs: [u64], base: u32, slot: u32) -> bool {
 }
 
 /// Whether somebody holds the provinces in which icons of sites stand.
-priv fn AirSites.find_holders(mut out: AirSites, hour: map.hour.Hour, still: map.counters.base.Counters) fails { map.hour.Withheld } {
-    if out.room.icon_provinces.is_empty() {
+priv fn AirSites.find_holders(mut out: AirSites, hour: map.hour.Hour, still: map.counters.base.Counters, world: u64) fails { map.hour.Withheld } {
+    if out.room.icons_of != .Some(world) {
+        out.room.icons_of = .Some(world)
+        out.room.icon_provinces.clear()
         let found: Vec<u32> = []
         for kind in [map.base.SiteKind.AirBase, .RocketSite, .GunEmplacement] { still.sites.icons(kind).for_each { province, _ => found.push(province) } }
         found.sort_by { a, b => a.cmp(b) }
