@@ -1,6 +1,7 @@
 namespace codec.webp.vp8
 
-/// A picture out of a formula: noise, tiles that repeat and stand in flat ground, slopes with grain, or edges of full strength.
+/// A picture out of a formula: noise, tiles that repeat and stand in flat ground, slopes with grain, edges of full strength, one colour, flat rows
+/// between rows of the same texture, or flat columns of slowly changing colour between columns of noise.
 priv fn drawn(kind: u64, width: u64, height: u64) -> codec.webp.Planes {
     let half = (width + 1) / 2
     let down = (height + 1) / 2
@@ -17,7 +18,10 @@ priv fn plane(kind: u64, width: u64, height: u64, seed: u64) -> Vec<u8> {
             let value = if kind == 0 { noise }
                 else if kind == 1 { if x % 32 < 16 && y % 48 < 16 { 90 + 8 * ((x / 3 + y / 5) % 4) } else { 40 * seed } }
                 else if kind == 2 { 60 + (3 * x + 5 * y) / 4 % 120 + noise % 9 }
-                else { if (x * seed + 2 * y) / 7 % 3 == 0 { 255u64 } else { 0 } }
+                else if kind == 3 { if (x * seed + 2 * y) / 7 % 3 == 0 { 255u64 } else { 0 } }
+                else if kind == 4 { 100 + 37 * seed }
+                else if kind == 5 { if y % 32 < 16 { if x < 96 { 100u64 } else { 180 } } else if seed > 1 { 100 } else { 100 + (x % 16) * (y % 16) / 4 } }
+                else { if x / 16 % 2 == 0 { 60 + noise / 2 } else { 100 + y / 16 * (3 + x / 16) } }
             out.push(value.to_u8())
         }
     }
@@ -66,19 +70,22 @@ priv fn digest(planes: codec.webp.Planes, settings: Settings, stale: u64) -> u64
 priv struct Case { kind: u64, width: u64, height: u64, quality: f32, spreads: bool, stale: u64, want: u64 }
 
 /// The numbers were taken when libwebp 1.5.0 decided the same for the same pictures and probabilities.
-priv const CASES: [Case; 12] = [
+priv const CASES: [Case; 15] = [
     Case { kind: 0, width: 1, height: 1, quality: 75.0f32, spreads: true, stale: 99, want: 14289358561931883812 }
     Case { kind: 0, width: 33, height: 50, quality: 75.0f32, spreads: true, stale: 5, want: 3019294228246548597 }
     Case { kind: 0, width: 48, height: 32, quality: 100.0f32, spreads: false, stale: 99, want: 53696536220142034 }
     Case { kind: 0, width: 40, height: 40, quality: 0.0f32, spreads: true, stale: 3, want: 6055405743405019340 }
     Case { kind: 1, width: 160, height: 96, quality: 75.0f32, spreads: true, stale: 20, want: 14524884036439898280 }
     Case { kind: 1, width: 130, height: 60, quality: 30.0f32, spreads: true, stale: 99, want: 3660636868978694663 }
-    Case { kind: 1, width: 96, height: 96, quality: 90.0f32, spreads: true, stale: 99, want: 13196666352135094438 }
     Case { kind: 2, width: 97, height: 64, quality: 60.0f32, spreads: true, stale: 7, want: 12522485562629286210 }
     Case { kind: 2, width: 64, height: 97, quality: 90.0f32, spreads: true, stale: 99, want: 5200617404634791028 }
-    Case { kind: 2, width: 80, height: 48, quality: 10.0f32, spreads: true, stale: 99, want: 9339142160617981269 }
+    Case { kind: 2, width: 192, height: 48, quality: 63.0f32, spreads: true, stale: 99, want: 6760083333189112485 }
+    Case { kind: 2, width: 48, height: 32, quality: 57.0f32, spreads: true, stale: 99, want: 10565338951034767911 }
     Case { kind: 3, width: 70, height: 70, quality: 90.0f32, spreads: true, stale: 4, want: 32992841038296845 }
     Case { kind: 3, width: 64, height: 64, quality: 2.0f32, spreads: true, stale: 99, want: 12860101887866834735 }
+    Case { kind: 4, width: 64, height: 48, quality: 24.0f32, spreads: true, stale: 99, want: 5761224993041956167 }
+    Case { kind: 5, width: 48, height: 48, quality: 30.0f32, spreads: true, stale: 99, want: 4643351819731495353 }
+    Case { kind: 6, width: 96, height: 32, quality: 24.0f32, spreads: true, stale: 99, want: 13565043656897132991 }
 ]
 
 test "macroblocks are decided as libwebp decides them" {
@@ -89,38 +96,50 @@ test "macroblocks are decided as libwebp decides them" {
     }
 }
 
-test "a macroblock like the one before keeps its answer" {
+/// Eight macroblocks by two of one colour, but for the last two of the upper row.
+priv fn nearly_even() -> codec.webp.Planes {
     let planes = codec.webp.Planes { width: 128, height: 32, y: [], u: [], v: [], a: [], sheer: false }
-    for _ in 0..128 * 32u64 { planes.y.push(100) }
+    for y in 0..32u64 { for x in 0..128u64 { planes.y.push(if y < 16 && x >= 96 { 180 } else { 100 }) } }
     for _ in 0..64 * 16u64 {
-        planes.u.push(90)
-        planes.v.push(110)
+        planes.u.push(128)
+        planes.v.push(128)
     }
+    planes
+}
+
+test "only a macroblock with the same surroundings as the one before keeps its answer" {
+    let planes = nearly_even()
     let c = Chooser.new()
     let block = Block.new()
     c.begin(planes, Settings.new(75.0f32, 60), false)
     c.reprice(odds(73), true)
-    let again: u64 = 0
-    for _ in 0..16 { if c.next(planes, 65536, mut block) { again += 1 } }
-    assert again > 4
-    // Not with other prices, and not in another pass.
+    let again: [bool; 16] = [false; 16]
+    for i in 0..16u64 { again[i] = c.next(planes, 65536, mut block) }
+    // The sixth of the lower row differs from the fifth in nothing but the samples above on its right.
+    assert again[12] && !again[13]
+    // The first of a pass has none before it, whatever the last pass ended with.
     c.begin(planes, Settings.new(75.0f32, 60), false)
     assert !c.next(planes, 65536, mut block)
 }
 
-test "no macroblock goes by fours when nothing may be spent on naming modes" {
+test "naming the modes of a macroblock by fours takes no more than allowed" {
     let planes = drawn(3, 64, 64)
     let c = Chooser.new()
     let block = Block.new()
-    for most in [65536u32, 0] {
+    for most in [65536u32, 12000, 0] {
         c.begin(planes, Settings.new(90.0f32, 60), false)
         c.reprice(odds(73), true)
         let fours: u64 = 0
+        let dearest: u32 = 0
         for _ in 0..16 {
             let _ = c.next(planes, most, mut block)
-            if block.by_fours { fours += 1 }
+            if !block.by_fours { continue }
+            fours += 1
+            dearest = std.num.max(dearest, block.mode_bits - 211 - [302u32, 984, 439, 642][block.chroma_mode.to_u64()])
         }
-        assert (fours > 0) == (most > 0)
+        assert dearest <= most && (fours > 0) == (most > 0)
+        // Without a limit this picture would take more.
+        assert most != 65536 || dearest > 12000
     }
 }
 
