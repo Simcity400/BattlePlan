@@ -35,8 +35,8 @@ pub struct HourGiven {
     pub metrics: Metrics
 }
 
-/// Leaves out what a recording of this kind doesn't hold.
-pub fn HourGiven.scope(mut given: HourGiven) {
+/// Leaves out what a recording of this kind doesn't hold. `RunWriter.admit` does it.
+fn HourGiven.scope(mut given: HourGiven) {
     for id in 0..given.tables.len() {
         let table: record.tables.Table = std.arena.Ordinal.of(id)
         if table.is_retired() || table.is_recorded_in(given.mode) { continue }

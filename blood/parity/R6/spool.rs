@@ -1,7 +1,7 @@
 use replay::campaign::recorded::Recorded;
 use replay_capture_spool::spool::{FileBackend, Record, Recovered, Recovery, SealedRecord, SegmentedSpool, Tail, encode_record};
 use replay_columnar::{envelope, manifest::Status};
-use replay_data::{cadence, format::FormatVersion, rows::{DeltaRow, RailCooldownRow, Recorded as Cell, TABLE_COUNT, TableId, TableRows}, sliced::SliceUpdate};
+use replay_data::{cadence, format::FormatVersion, scope::{CaptureMode, records}, rows::{DeltaRow, RailCooldownRow, Recorded as Cell, TABLE_COUNT, TableId, TableRows}, sliced::SliceUpdate};
 use replay_frame::frame::{BaselineRetention, FrameDecoder, FrameEncoder, FrameInput, Metrics, TableInput, TableView};
 use replay_journal::{capture::{Capture, Stop}, columnar_journal::{Journal, JournalWriter, Record as Written, Source, Witness, segments}, native_frame::{FrameWriter, OneThread, RowFrame}, schema::schema};
 use replay_recording::{control::ControlRecord, identity::IdentityCodec};
@@ -181,14 +181,17 @@ fn put_changed(out: &mut Vec<u8>, told: &TableRows, kept: &[u64], rows: &TableRo
 #[derive(Default)]
 struct Forms([u64; 11]);
 
-fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<()> {
+fn hours(recording: &str, folder: &str, seed: u64, limit: usize, map: bool) -> io::Result<()> {
     let recorded = Recorded::open_newest(Path::new(recording))?;
     let folder = Path::new(folder);
     let rust = folder.join("rust");
     fs::create_dir_all(&rust)?;
     let r = &mut Random(seed);
     let (mut given, mut forms, mut refused) = (b"R6GIVEN1".to_vec(), Forms::default(), 0_u64);
-    let session = recorded.sessions[0].clone();
+    let mut session = recorded.sessions[0].clone();
+    if map {
+        session.capture_mode = CaptureMode::Map;
+    }
     let mut content = Vec::new();
     session.identity.encode(&mut content)?;
     let identity = envelope::Identity { schema: envelope::schema_digest(&schema()?), campaign: recorded.campaign_id.clone(), content: content.clone(), capture_mode: session.capture_mode.byte() };
@@ -237,7 +240,24 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
             let mut tables = Vec::with_capacity(TABLE_COUNT);
             for table in TableId::ALL {
                 let at = table.index();
-                let kept_time = !table.retired() && replay_data::scope::records(session.capture_mode, table) && r.below(4) != 0;
+                if map && !table.retired() && !records(session.capture_mode, table) {
+                    // The units say something all the same, and it is left out.
+                    metrics.table_ns[at] = 1 + r.below(1 << 20);
+                    given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
+                    let whole = match &*frame.tables[at] { TableView::Complete(rows) if r.below(8) == 0 && tells_all(rows) => Some(rows.try_clone()?), _ => None };
+                    forms.0[0] += 1;
+                    if let Some(rows) = whole {
+                        given.push(1);
+                        put_rows(&mut given, &rows)?;
+                        tables.push(TableView::Complete(rows).into());
+                    } else {
+                        given.push(5);
+                        field(&mut given, b"nobody asked");
+                        tables.push(TableView::Unavailable { reason: "nobody asked".to_owned() }.into());
+                    }
+                    continue;
+                }
+                let kept_time = !table.retired() && records(session.capture_mode, table) && r.below(4) != 0;
                 metrics.table_ns[at] = if kept_time { 1 + r.below(1 << 20) } else { 0 };
                 given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
                 let made = (table == TableId::RailCooldowns && seed != 0).then(|| TableView::Complete(rail(r, &mut cooldowns, hour)));
@@ -320,7 +340,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             }
                         }
                     }
-                    TableView::Truncated { .. } | TableView::NotRecorded { .. } if table.retired() || !replay_data::scope::records(session.capture_mode, table) => {
+                    TableView::Truncated { .. } | TableView::NotRecorded { .. } if table.retired() || !records(session.capture_mode, table) => {
                         given.push(0);
                         forms.0[0] += 1;
                         TableView::NotRecorded { mode: session.capture_mode }.into()
@@ -341,7 +361,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                 tables.push(input);
             }
             let tables: Box<[TableInput; TABLE_COUNT]> = tables.into_boxed_slice().try_into().expect("every table");
-            let input = FrameInput { branch: span.branch, hour, tables: *tables, metrics };
+            let mut input = FrameInput { branch: span.branch, hour, tables: *tables, metrics };
+            input.scope_to(session.capture_mode);
             let took = if restarts { &mut first_hour } else { &mut spent };
             let watch = Watch::start();
             let mut prepared = encoder.prepare_contained_keeping(input, restarts, &mut std::array::from_fn(|_| None), spooled, |_, error| {
@@ -629,7 +650,8 @@ fn reordered(folder: &str, seed: u64, count: u64) -> io::Result<()> {
                 0 if chosen.len() > 1 => { chosen.remove(at); }
                 1 => { let again = chosen[at]; chosen.insert(r.below(chosen.len() as u64 + 1) as usize, again); }
                 2 => { let other = r.below(chosen.len() as u64) as usize; chosen.swap(at, other); }
-                _ => { let other = r.below(all.len() as u64) as usize; chosen.insert(at, other); }
+                // The last one of all says that the collector let go of the game.
+                _ => { let other = if r.below(3) == 0 { all.len() - 1 } else { r.below(all.len() as u64) as usize }; chosen.insert(at, other); }
             }
         }
         let bytes: Vec<u8> = chosen.iter().flat_map(|&at| all[at].2.iter().copied()).collect();
@@ -702,7 +724,8 @@ fn run() -> io::Result<()> {
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let number = |word: &str| word.parse::<u64>().map_err(io::Error::other);
     match words.as_slice() {
-        ["hours", recording, folder, seed, limit] => hours(recording, folder, number(seed)?, number(limit)? as usize),
+        ["hours", recording, folder, seed, limit] => hours(recording, folder, number(seed)?, number(limit)? as usize, false),
+        ["hours", recording, folder, seed, limit, "map"] => hours(recording, folder, number(seed)?, number(limit)? as usize, true),
         ["damaged", folder, seed, count] => damaged(folder, number(seed)?, number(count)?),
         ["resealed", folder, seed, count] => resealed(folder, number(seed)?, number(count)?),
         ["reordered", folder, seed, count] => reordered(folder, number(seed)?, number(count)?),

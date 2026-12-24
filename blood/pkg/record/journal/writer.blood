@@ -1,4 +1,5 @@
-/// Writes a capture. Every record is with the system when its call returns; the caller brings ended segments to the disk.
+/// Writes a capture. Every record is with the system when its call returns; the caller brings ended segments to the disk. A call that
+/// failed has written nothing that counts, whichever it was, so the caller may try it again, go on with another or end the capture.
 namespace record.journal
 
 pub linear struct JournalWriter {
@@ -15,13 +16,15 @@ pub linear struct JournalWriter {
 
 /// Begins a capture in a folder that is there. `identity` is what `CaptureIdentity.put` writes.
 pub fn JournalWriter.create(folder: str, capture: u32, identity: [u8], record_: Capture) -> JournalWriter needs { std.sys.Fs } fails { Failed } {
-    let file = open_segment(folder, SegmentName { capture, segment: 0 })?
+    let name = SegmentName { capture, segment: 0 }
+    let file = open_segment(folder, name)?
     let writer = JournalWriter { folder: folder.clone(), capture, segment: 0, file: move file, at: MAGIC.len(), used: false, head: std.bytes.Bytes.new() }
     let body = std.bytes.Bytes.new()
     put_field(mut body, identity)
     record_.put([], mut body)
     if (try writer.append(BEGIN, body, [])) is .Err(why) {
-        writer.close()
+        let JournalWriter { file, .. } = move writer
+        take_away(folder, name, move file)
         fail why
     }
     writer
@@ -30,10 +33,16 @@ pub fn JournalWriter.create(folder: str, capture: u32, identity: [u8], record_: 
 priv fn open_segment(folder: str, name: SegmentName) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
     let file = std.sys.Fs.open(std.path.join(folder, name.text()), .CreateNew) catch { error => fail .File(error) }
     if (try std.sys.Fs.write_at(file, 0, MAGIC)) is .Err(error) {
-        std.sys.Fs.close_quiet(move file)
+        take_away(folder, name, move file)
         fail .File(error)
     }
     file
+}
+
+/// Takes a segment away that no other one names, so that its name is free again.
+priv fn take_away(folder: str, name: SegmentName, move file: std.os.Fd) needs { std.sys.Fs } {
+    std.sys.Fs.close_quiet(move file)
+    let _ = try std.sys.Fs.remove(std.path.join(folder, name.text()))
 }
 
 pub fn JournalWriter.capture(writer: JournalWriter) -> u32 { writer.capture }
@@ -72,8 +81,14 @@ priv fn JournalWriter.append(mut writer: JournalWriter, kind: u8, body: [u8], re
 pub fn JournalWriter.next_segment(mut writer: JournalWriter) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Failed } {
     if !writer.used { return .None }
     if writer.segment == std.u32.MAX { fail wrong("A journal's segments pass 2^32") }
-    writer.append(NEXT, [], [])?
-    let next = open_segment(writer.folder, SegmentName { capture: writer.capture, segment: writer.segment + 1 })?
+    // It is there before this one says that it follows. The other way round, a disk without room for it would leave a reader waiting
+    // for a segment that nobody can begin, and whatever is written from then on where nobody reads it.
+    let name = SegmentName { capture: writer.capture, segment: writer.segment + 1 }
+    let next = open_segment(writer.folder, name)?
+    if (try writer.append(NEXT, [], [])) is .Err(why) {
+        take_away(writer.folder, name, move next)
+        fail why
+    }
     let ended = std.mem.replace(mut writer.file, move next)
     writer.segment += 1
     writer.at = MAGIC.len()

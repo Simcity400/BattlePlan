@@ -133,7 +133,7 @@ priv fn write_hour(mut run: record.journal.RunWriter, mut frames: record.frame.F
     if next.restarts { run = record.journal.RunWriter.new() }
     let not_taken = run.admit(mut given) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     if !not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${not_taken[0].0.name()}: ${not_taken[0].1}" } }
-    let made = run.frame(mut frames, move given, next.restarts) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
+    let made = run.frame(mut frames, move given) catch { record.frame.Refused { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     if !made.not_taken.is_empty() { fail Differs { why: "hour ${next.hour}: ${made.not_taken[0].0.name()}: ${made.not_taken[0].1}" } }
     let ready = run.prepare(made) catch { record.Invalid { why } => fail Differs { why: "hour ${next.hour}: $why" } }
     watch.stop(mut spent)

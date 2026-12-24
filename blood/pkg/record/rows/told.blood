@@ -55,8 +55,9 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
     for i in 0..rows.len() {
         let row = rows[i]
         let key = Row.key(row)
+        let asked = if kept.is_empty() { all } else { all & ~kept[i] }
         let fits = bits >= 128 || key.shr(bits).is_zero()
-        if !fits || i != 0 && !before.lt(key) || kept.is_empty() && Row.unrecorded(row) != 0 || (try Row.check_read(row, all)).is_err() { return false }
+        if !fits || i != 0 && !before.lt(key) || Row.unrecorded(row) & asked != 0 || (try Row.check_read(row, all)).is_err() { return false }
         before = key
         if told.all_new { continue }
         let slot = record.columnar.table.NONE
@@ -76,7 +77,6 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
             slot = table.find_near(key, next)
             if slot != record.columnar.table.NONE { next = slot + 1 }
         }
-        let asked = if kept.is_empty() { all } else { all & ~kept[i] }
         if slot == record.columnar.table.NONE {
             if asked != all { fail record.Invalid { why: "a new row leaves out a column" } }
             told.changed.push(ToldRow { row: i.to_u32(), slot: NEW_ROW, columns: all })
