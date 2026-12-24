@@ -142,7 +142,8 @@ priv fn push_navy_inputs(state: u64, mut out: str) needs { engine.memory.Game } 
             .Err(refused) => say(mut out, "navy at", refused.why)
         }
     }
-    reader.observe_navies_range(count) { slot, navy =>
+    // More than the game has countries is a torn count. Whoever asks says how many places he wants to hear of.
+    reader.observe_navies_range(std.num.min(count, 600)) { slot, navy =>
         match navy {
             .Ok(inputs) => push_navy(slot, inputs, mut out)
             .Err(refused) => say_two(mut out, "navy", slot, refused.why)

@@ -16,7 +16,7 @@ const TRANSFER: u64 = 86;
 const PERSON: u64 = ccharacter::REFERENCE_TYPE as u64;
 const AGENT: u64 = 87;
 const INVALID: u64 = 0xffff_ffff << 32;
-const KEYS: [u32; 14] = [0x11, 0x24, 0x3b, 0x3c, 0x4b, 0x6f, 0x70, 0x105, 0x106, 0x1f7, 0x1f8, 0x1ff, 0x210, 0x223];
+const KEYS: [u32; 25] = [0x11, 0x24, 0x3b, 0x3c, 0x4b, 0x6f, 0x70, 0x105, 0x106, 0x1f7, 0x1f8, 0x1ff, 0x210, 0x223, 0x19, 0x29, 0x2a, 0x55, 0x8a, 0x8b, 0xcc, 0x108, 0x19f, 0x19e, 0x25a];
 
 pub struct Random(pub u64);
 impl Random {
@@ -238,7 +238,10 @@ impl<M: Memory> Graft<'_, M> {
         let regions = self.list(manager + 0x40, 60, 0x160);
         for i in 0..60 { self.table(regions + i * 0x160, Rva(0x029f_40e8)); self.u32(regions + i * 0x160 + 8, i as u32); self.modifiers(regions + i * 0x160 + 0x58) }
         let clocks = self.list(manager + 0x370, 41, 0x330);
-        for i in 0..41 { self.raw(clocks + i * 0x330 + 0x268) }
+        for i in 0..41 { for word in 0..72 { let value = self.r.below(200_000) as i64 - 100_000; self.u64(clocks + i * 0x330 + word * 8, value as u64) } self.raw(clocks + i * 0x330 + 0x268) }
+        for place in [0x350, 0x358, 0x360] { let value = self.r.below(200_000) as i64 - 100_000; self.u64(manager + place, value as u64) }
+        for (rva, below) in [(0x033e_b160, 60_000), (0x0312_9ea8, 300_000), (0x033e_0b40, 200_000), (0x033e_24c8, 400_000)] { let value = self.r.below(below) as u64; self.global(Rva(rva), value) }
+        let most = 1 + self.r.below(9) as u32; let at = self.site(Rva(0x033e_2448)) as usize; self.u32(at, most); self.u32(at + 4, 0);
         let held = if self.r.one_in(3) { 0 } else { 1 };
         self.u8(manager + 0x349, held);
         self.u64(self.state + cgame_state::WEATHER_MANAGER, manager as u64);
@@ -346,11 +349,13 @@ impl<M: Memory> Graft<'_, M> {
     fn bases(&mut self) {
         let manager = self.word(self.state + cgame_state::STRATEGIC_NAVY_MANAGER);
         let cells = self.room(40 * 0x18);
+        let mut navies: Vec<(usize, u32, Vec<u64>)> = Vec::new();
+        for country in self.known.clone() { if let Ok(navy) = engine_native::cstrategic_navy_manager::navy(self.memory.inner, self.base, self.state, country) { navies.push((navy, country.id, Vec::new())) } }
         for i in 0..39 {
             if self.r.one_in(3) { continue }
             let at = self.object(0x60, Rva(0x029e_f8b0));
-            let holder = self.room(0x20);
-            let owner = self.country();
+            let (mut holder, mut owner) = (self.room(0x20), self.country());
+            if !navies.is_empty() && !self.r.one_in(4) { let nth = self.r.below(navies.len()); let own = &mut navies[nth]; own.2.push(at as u64); (holder, owner) = (own.0, own.1) }
             let distance = 1 + self.r.below(4) as u8; self.u8(cells + i * 0x18 + 4, distance); self.u32(cells + i * 0x18 + 8, i as u32 + 1); self.u64(cells + i * 0x18 + 0x10, at as u64);
             self.u32(holder + 0x10, owner); self.u64(at + 8, holder as u64); self.u32(at + 0x10, i as u32 + 1);
             for place in [0x14, 0x18, 0x1c, 0x20] { self.small(at + place, 11) }
@@ -360,6 +365,7 @@ impl<M: Memory> Graft<'_, M> {
             self.numbers(at + 0x40, &allowed);
             if self.r.one_in(12) { self.u64(at + 0x40, 0); self.u32(at + 0x4c, 3) }
         }
+        for (navy, _, own) in &navies { self.longs(navy + 0x18, own) ; }
         self.u8(cells + 39 * 0x18 + 4, 0xff);
         self.u64(manager + 0x28, cells as u64); self.u32(manager + 0x34, 31); self.u8(manager + 0x38, 7);
     }
@@ -630,6 +636,20 @@ impl<M: Memory> Graft<'_, M> {
             self.u32(wing + 0x60, counter); self.u32(wing + 0x64, limit); self.u32(wing + 0x7c, planes); self.u32(wing + 0xac, class);
             let kind = self.r.pick(&kinds); self.u64(pool + 0x20, kind as u64);
             if !hosted.is_empty() && !self.r.one_in(3) { let base = self.r.pick(hosted); self.u64(pool + 0x18, base) }
+        }
+        let countries = self.known.clone();
+        for &(wing, _) in wings {
+            let period = self.r.below(3) as u8; self.u8(wing + 0xa8, period);
+            let over = if self.r.one_in(3) { self.country() } else if self.r.one_in(5) { u32::MAX } else { 0 }; self.u32(wing + after_strength(0x9c4), over);
+            if self.r.one_in(3) { self.u64(wing + 0x2e8, 0); continue }
+            let ace = self.object(0x180, Rva(0x0285_be00));
+            let handle = if self.r.one_in(8) { self.gone(91) } else { self.named(91, ace) };
+            self.u64(wing + 0x2e8, handle);
+            let alive = u8::from(!self.r.one_in(6)); self.u8(ace + 0x158, alive);
+            self.modifiers(ace + 0x30);
+            let country = self.r.pick(&countries); self.u64(ace + 0xe0, country.pointer as u64);
+            let other = self.r.pick(wings).0;
+            let flies = match self.r.below(4) { 0 => 0, 1 => self.gone(92), _ => self.named(92, other + 0x10) }; self.u64(ace + 0xe8, flies);
         }
     }
     fn region_map(&mut self, at: usize) {

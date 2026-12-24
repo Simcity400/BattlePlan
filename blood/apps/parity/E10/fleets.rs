@@ -90,7 +90,7 @@ pub fn naval<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found:
     let count = slots.unwrap_or(0);
     for slot in [0, 1, count / 2, count.saturating_sub(1), count] { line!(out, "navy at", reader.observe_navy(slot as u32).map(|navy| (navy.slot, navy.present, navy.ledger_navy()))) }
     let mut whole = String::new();
-    reader.observe_navies_range(count, |slot, navy| match navy {
+    reader.observe_navies_range(count.min(600), |slot, navy| match navy {
         Err(why) => line!(&mut whole, "navy", slot, why),
         Ok(mut navy) => navy_inputs(memory, base, slot, &mut navy, &mut whole),
     });

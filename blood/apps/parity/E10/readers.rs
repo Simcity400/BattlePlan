@@ -83,14 +83,15 @@ impl<M: Memory> Memory for Damaged<'_, M> {
         for word in from / 8..=(end - 1) / 8 {
             let h = mixed(word, self.seed);
             if h % self.rate != 0 { continue }
-            let (keep, set) = match (h >> 32) % 8 {
+            let (keep, set) = match (h >> 32) % 9 {
                 0 | 1 => return false,
                 2 => (0, 0),
                 3 => (u64::MAX, 1 << ((h >> 40) % 64)),
                 4 => (0, (h >> 40) & 0xff),
                 5 => (0xffff_ffff, 0),
                 6 => (u64::MAX, 1 << ((h >> 40) % 4 * 8)),
-                _ => (!0xffff_ffff, 0xffff_ffff),
+                7 => (!0xffff_ffff, 0xffff_ffff),
+                _ => (0x003f_ffff_0000_0000, 0x0040_0000_7fff_ffff),
             };
             changes.push((word, keep, set));
         }
@@ -179,12 +180,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
         }
         ["made", exe, trace, captures, count, seeds, rate, file, out] => {
-            let (count, seeds, rate): (u64, u64, u64) = (count.parse()?, seeds.parse()?, rate.parse()?);
+            let (seeds, rate): (u64, u64) = (seeds.parse()?, rate.parse()?);
+            let (first, last) = count.split_once('-').ok_or("GRAFTS is FIRST-LAST")?;
+            let (first, last): (u64, u64) = (first.parse()?, last.parse()?);
             let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
             replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
                 let mut made = Vec::new();
                 let before = Found::of(memory, base, state);
-                for nth in 1..=if is_last { count } else { 0 } {
+                for nth in first..=if is_last { last } else { 0 } {
                     let graft = grafts::graft(memory, base, state, at, nth);
                     grafts::write(&graft, &mut made);
                     let mut kept = bases::Kept::default();
@@ -216,10 +219,14 @@ fn battles(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dyn E
         let first = all(&base);
         if !first.contains("tree battles 3 90\n") { return Err(first.lines().filter(|line| line.contains('!') || line.starts_with("tree")).take(9).collect::<Vec<_>>().join("\n").into()) }
         let base = made::settled(base);
-        made::write(&base, &mut file);
-        for seed in 0..=seeds {
-            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
-            fleets::battles(&Damaged { inner: &base, seed, rate, within: 0..usize::MAX }, IMAGE, STATE, &Found::default(), &mut text);
+        for base in [base.clone(), made::moved(base)] {
+            made::write(&base, &mut file);
+            for seed in 0..=seeds {
+                line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
+                line!(&mut text, "updated", base.is_moved);
+                let mut read = || fleets::battles(&Damaged { inner: &base, seed, rate, within: 0..usize::MAX }, IMAGE, STATE, &Found::default(), &mut text);
+                if base.is_moved { engine_sites::with_postern_1_20_2(read) } else { read() }
+            }
         }
     }
     std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;

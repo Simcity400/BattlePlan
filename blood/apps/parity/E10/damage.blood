@@ -33,7 +33,7 @@ priv fn mixed(word: u64, seed: u64) -> u64 {
 }
 /// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
 priv fn change_of(h: u64) -> Option<(u64, u64)> {
-    match (h >> 32) % 8 {
+    match (h >> 32) % 9 {
         0 => .None
         1 => .None
         2 => .Some((0, 0))
@@ -41,7 +41,9 @@ priv fn change_of(h: u64) -> Option<(u64, u64)> {
         4 => .Some((0, (h >> 40) & 0xff))
         5 => .Some((0xffff_ffff, 0))
         6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
-        _ => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+        7 => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+        // The header of a list that has millions of elements now.
+        _ => .Some((0x003f_ffff_0000_0000, 0x0040_0000_7fff_ffff))
     }
 }
 

@@ -15,7 +15,7 @@ fn Found.of(state: u64) -> Found needs { engine.memory.Game } {
     let read = try engine.country.CountryReader.new(state)
     let .Ok(countries) = read else { return found }
     for slot in 1..countries.count() { if (try countries.at(slot)) is .Ok(country) { if country is .Some(known) { found.countries.push(known) } } }
-    let _ = try engine.ship.Fleet.visit_task_forces(countries) { visit => if visit is .TaskForce(task, _) { found.tasks.push(task) } }
+    let _ = try engine.ship.Fleet.visit_mission_task_forces(countries) { visit => if visit is .TaskForce(task, _) { found.tasks.push(task) } }
     for country in found.countries { if (try engine.ship.StrategicNavyManager.navy(state, country)) is .Ok(navy) { found.navies.push(navy) } }
     let bases: Vec<engine.air.AirBaseRow> = []
     if (try engine.air.AirBase.walk(state, mut bases)).is_ok() { for row in bases { found.bases.push(row.id) } }
