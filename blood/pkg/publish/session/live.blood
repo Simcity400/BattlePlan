@@ -250,9 +250,10 @@ priv fn Campaign.place_saved(mut campaign: Campaign, places: Places, naming: Nam
     }
     let is_unsaved = campaign.path() is .Some(path) && is_unsaved_recording(path)
     let has_saved = if campaign.writer is .Some(writer) { writer.has_saved() } else { false }
+    // Asked first: until somebody saves, every `advance` comes by here, and a name costs eight tables.
+    if is_unsaved && !has_saved { return }
     let saved: Option<publish.names.RecordingName> = .None
     if reached is .Some(hour) && campaign.contents(.Some(hour)) is .Some(contents) { saved = contents.predicted(naming.texts) }
-    if is_unsaved && !has_saved { return }
     let named: Named = if saved is .Some(name) { .Saved(name.stem()) } else if is_unsaved { .Live } else { return }
     let done = try campaign.place_live(places, naming, named)
     match done {
