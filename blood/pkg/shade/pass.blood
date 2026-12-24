@@ -1,6 +1,8 @@
 /// The pipeline of one pass: both stages with everything the pass asks of them, and what must be bound where.
 namespace shade
 
+/// What a pass wants. With `rows`, `stream_by_rows` or `sprites` a refusal is no fault of the shader: its draws can't be joined in
+/// that way, and it is asked for once more without them.
 pub struct PassAsk {
     pub streams: Vec<wgpu.VertexStream> = []
     pub topology: wgpu.PrimitiveTopology = .TriangleList
@@ -16,8 +18,11 @@ pub struct PassAsk {
     pub stream_by_rows: bool = false
     /// A colour that every vertex brings at this location and that the pixel's colour is multiplied with.
     pub tint: Option<u32> = .None
-    /// Bit n: the picture at binding n has a format that the card won't filter.
+    /// Bit n: the picture at binding n has a format that the card won't filter. `Pass.by_hand` tells.
     pub by_hand: u32 = 0
+    /// One draw for many sprites of the game's windows. Each vertex of the only stream ends with the number of its sprite, whose
+    /// `SpriteRecord` stands in a buffer; every constant block is read by the rows named there and every picture has layers.
+    pub sprites: bool = false
 }
 
 /// A constant block of a pass. `place` is its number in the group.
@@ -51,7 +56,13 @@ pub struct PassWords {
     /// Whether the block with the first rows is bound, as the last one that takes an offset.
     pub has_rows: bool
     pub has_stream: bool
+    /// With `PassAsk.sprites` the location of a sprite's number among the vertex inputs.
+    pub sprites: Option<u32> = .None
 }
+
+/// How many numbers of four the stages may hand to one another. Every card is asked for no more, and with words of ours nobody
+/// else looks.
+priv const MOST_HANDED: u32 = 16
 
 /// A colour of each vertex that the picture is multiplied with, handed from stage to stage at `carried`.
 priv fn Spirv.tinted(move spirv: Spirv, stage: Stage, location: u32, carried: u32) -> Spirv fails { ShaderFault } {
@@ -90,6 +101,13 @@ priv fn Spirv.tinted(move spirv: Spirv, stage: Stage, location: u32, carried: u3
 
 /// The final words of both stages. Nothing here needs a card.
 pub fn Compiled.words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
+    let words = if ask.sprites { compiled.sprite_words(state, ask)? } else { compiled.plain_words(state, ask)? }
+    let handed = Spirv.read(words.vertex)?.free_location(IN_OUTPUT)
+    if handed > MOST_HANDED { fail ShaderFault { why: "the vertex stage hands $handed values on, and a card is asked for $MOST_HANDED" } }
+    words
+}
+
+priv fn Compiled.plain_words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
     let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, ask.by_hand)?
     let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, ask.by_hand)?
     if ask.tint is .Some(location) {
@@ -142,7 +160,7 @@ fn Compiled.places(compiled: Compiled, has_rows: bool, has_stream: bool) -> Plac
     Places { groups: [blocks, in_order([slot.binding for slot in vertex.textures], [slot.binding for slot in pixel.textures]), in_order(vertex.samplers.clone(), pixel.samplers)] }
 }
 
-priv fn Compiled.pass_blocks(compiled: Compiled, places: Places, rows: Vec<RowBlock>) -> Vec<PassBlock> {
+fn Compiled.pass_blocks(compiled: Compiled, places: Places, rows: Vec<RowBlock>) -> Vec<PassBlock> {
     let out: Vec<PassBlock> = []
     for stage in [Stage.Vertex, Stage.Pixel] {
         for block in compiled.half(stage).facts.blocks {
@@ -185,12 +203,12 @@ pub struct Pass {
     pub textures: Vec<PassTexture>
     pub has_rows: bool
     pub has_stream: bool
-    /// Where the block with the first rows, the stream and its bases stand in the first group.
+    /// Where the block with the first rows, the stream and its bases stand in the first group, or the records of the sprites.
     pub rows_place: u32
     priv held: Vec<wgpu.Sampler>
 }
 
-pub fn Pass.release(pass: Pass) needs { wgpu.Gpu } {
+fn Pass.release(pass: Pass) needs { wgpu.Gpu } {
     pass.pipeline.release()
     pass.samplers.release()
     for layout in pass.layouts { layout.release() }
@@ -241,15 +259,16 @@ priv fn PassWords.block_slots(words: PassWords) -> Vec<wgpu.Slot> {
         out.push(wgpu.Slot { binding: block.place, visibility: seen_by(block.binding), reads })
     }
     let next = out.len().to_u32()
+    if words.sprites is .Some(_) { out.push(wgpu.Slot { binding: next, visibility: wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, reads: .Storage { size: RECORD_BYTES.to_u64(), moves: false } }) }
     if words.has_rows { out.push(wgpu.Slot { binding: next, visibility: wgpu.ShaderStage.VERTEX | wgpu.ShaderStage.FRAGMENT, reads: .Uniform { size: ROWS_BYTES, moves: true } }) }
     if words.has_stream { for k in 1u32..3 { out.push(wgpu.Slot { binding: next + k, visibility: wgpu.ShaderStage.VERTEX, reads: .Storage { size: 4, moves: false } }) } }
     out
 }
 
-/// Makes the pass on a card.
-pub fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask: PassAsk) -> Pass needs { wgpu.Gpu } fails { ShaderFault, wgpu.CardFault } {
+/// Makes the pass on a card. `Passes.pass` makes equal ones once.
+fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask: PassAsk) -> Pass needs { wgpu.Gpu } fails { ShaderFault, wgpu.CardFault } {
     let samplers = [wgpu.Slot { binding: words.places.place_of(2, binding) ?? 0, visibility: seen_by(binding), reads: .Sampler(if state.filters(binding) { .Filtering } else { .NonFiltering }) } for binding in words.samplers]
-    let textures = [wgpu.Slot { binding: slot.place, visibility: seen_by(slot.binding), reads: .Texture { sample: if slot.filtered && !(slot.binding < 32 && ask.by_hand >> slot.binding & 1 != 0) { .Float } else { .UnfilterableFloat }, dimension: view_of(slot.kind), multisampled: false } } for slot in words.textures]
+    let textures = [wgpu.Slot { binding: slot.place, visibility: seen_by(slot.binding), reads: .Texture { sample: if slot.filtered && !(slot.binding < 32 && ask.by_hand >> slot.binding & 1 != 0) { .Float } else { .UnfilterableFloat }, dimension: if words.sprites is .Some(_) { .D2Array } else { view_of(slot.kind) }, multisampled: false } } for slot in words.textures]
     let constants = card.new_group_layout(words.block_slots())?
     errdefer constants.release()
     let pictures = card.new_group_layout(textures)?
@@ -275,9 +294,18 @@ pub fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask
     defer pixel.release()
     let streams = ask.streams.clone()
     if words.has_stream { streams.truncate(streams.len() - 1) }
+    let (topology, strip_index) = (ask.topology, ask.strip_index)
+    if words.sprites is .Some(location) {
+        if streams.is_empty() { streams.push(wgpu.VertexStream { stride: 0, attributes: [] }) }
+        streams[0].attributes.push(wgpu.VertexAttribute { format: .Uint32, offset: streams[0].stride, location })
+        streams[0].stride += 4
+        // Strips of several sprites would hang together.
+        topology = .TriangleList
+        strip_index = .Undefined
+    }
     let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
         label: label.clone(), layout, vertex: wgpu.Stage { module: vertex, entry: "main" }, streams, fragment: .Some(wgpu.Stage { module: pixel, entry: "main" }), targets: ask.targets.clone()
-        topology: ask.topology, strip_index: ask.strip_index, front_face: ask.front_face, cull: ask.cull, depth: ask.depth, samples: ask.samples
+        topology, strip_index, front_face: ask.front_face, cull: ask.cull, depth: ask.depth, samples: ask.samples
     })?
     Pass {
         pipeline, layouts: [constants, pictures, filters], samplers: group, blocks: words.blocks.clone(), textures: words.textures.clone()

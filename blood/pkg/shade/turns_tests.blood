@@ -1,0 +1,34 @@
+/// Many tasks that ask for the same at once.
+namespace shade
+
+priv fn worked(turns: Turns, kept: std.sync.Mutex<Vec<(u8, u64)>>, key: u8) -> u64 needs { std.tasks.Tasks } {
+    loop {
+        if kept.with({ mut kept => own_of(kept, key) }) is .Some(known) { return known }
+        if !turns.begin([key; 32]) { continue }
+        let known = kept.with { mut kept => own_of(kept, key) }
+        if known is .None {
+            let _ = try std.tasks.sleep(std.time.Duration.from_millis(5))
+            kept.with { mut kept => kept.push((key, key.to_u64() * 10)) }
+        }
+        turns.done([key; 32])
+    }
+}
+
+priv fn own_of(kept: Vec<(u8, u64)>, key: u8) -> Option<u64> {
+    for one in kept { if one.0 == key { return .Some(one.1) } }
+    .None
+}
+
+test "what many tasks ask for at once is made once" {
+    provide { std.tasks.PoolTasks } {
+        let turns = Turns.new()
+        let kept: std.sync.Mutex<Vec<(u8, u64)>> = std.sync.Mutex.new([])
+        let keys = [(at % 3).to_u8() for at in 0u64..48]
+        let got = std.tasks.par_map(keys) { key => worked(turns, kept, key) }
+        let made = std.sync.Mutex.into_inner(move kept)
+        let free = turns.begin([1; 32])
+        turns.done([1; 32])
+        Turns.close(move turns)
+        assert free && made.len() == 3 && got == [at % 3 * 10 for at in 0u64..48]
+    }
+}

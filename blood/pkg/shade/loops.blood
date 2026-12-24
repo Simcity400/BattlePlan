@@ -1,0 +1,89 @@
+/// The graphics library's translator has every loop count its rounds down from 2^64, so that none runs for ever. An AMD card gives
+/// other last bits of a pixel without that, so the loops here count in the same way, instruction by instruction.
+namespace shade
+
+const BRANCH: u32 = 249
+const BRANCH_IF: u32 = 250
+const LOOP: u32 = 246
+const CHOICE: u32 = 247
+const PHI: u32 = 245
+priv const ALL_TRUE: u32 = 155
+
+fn Edit.count_rounds(mut edit: Edit) fails { ShaderFault } {
+    let (function, block): (u64, u32) = (0, 0)
+    for i in 0..edit.from.count() {
+        let opcode = edit.from.opcode(i)
+        if opcode == FUNCTION { function = i }
+        if opcode == LABEL { block = edit.from.at(i)[1] }
+        if opcode == LOOP { edit.count_loop(function, block, i)? }
+    }
+}
+
+/// `head` is the block whose loop instruction stands at `i`. What the block does behind it moves into a block of its own, and the
+/// counting stands between the two.
+priv fn Edit.count_loop(mut edit: Edit, function: u64, head: u32, i: u64) fails { ShaderFault } {
+    let (own, end) = (edit.from.at(i).to_vec(), edit.from.at(i + 1).to_vec())
+    let (out, again) = (own[1], own[2])
+    // The loop's own instruction stood for a choice here. Alone only one that can leave the round needs none.
+    if end[0] & 0xffff == BRANCH_IF && !std.slice.any(end[2..4], { to => to == out || to == again }) { fail ShaderFault { why: "a loop begins with a choice of two ways that both stay in it" } }
+    let (whole, truth) = (edit.whole_type(), edit.truth_type())
+    let (two, truths) = (edit.vector(whole, 2), edit.vector(truth, 2))
+    let (none, one, nothing, most) = (edit.whole(0), edit.whole(1), edit.same(whole, 2, 0), edit.same(whole, 2, 0xffff_ffff))
+    let (counter, ask, count, body) = (edit.id(), edit.id(), edit.id(), edit.id())
+    let pointer = edit.pointer(IN_FUNCTION, two)
+    let locals = edit.locals.remove(function) ?? []
+    put(mut locals, VARIABLE, [pointer, counter, IN_FUNCTION, most])
+    edit.locals.insert(function, locals)
+
+    let words = own.view_of()[1..].to_vec()
+    // A loop of one block goes round from what is its second one now.
+    if again == head { words[1] = body }
+    put(mut edit.code, LOOP, words)
+    put(mut edit.code, BRANCH, [ask])
+    put(mut edit.code, LABEL, [ask])
+    let left = edit.make(LOAD, two, [counter])
+    let gone = edit.make(WHOLE_EQUAL, truths, [nothing, left])
+    let done = edit.make(ALL_TRUE, truth, [gone])
+    put(mut edit.code, CHOICE, [count, 0])
+    put(mut edit.code, BRANCH_IF, [done, out, count])
+    put(mut edit.code, LABEL, [count])
+    let low = edit.make(EXTRACT, whole, [left, 1])
+    let borrows = edit.make(WHOLE_EQUAL, truth, [low, none])
+    let high = edit.make(SELECT, whole, [borrows, one, none])
+    let step = edit.make(CONSTRUCT, two, [high, one])
+    let next = edit.make(SUBTRACT_WHOLE, two, [left, step])
+    put(mut edit.code, STORE, [counter, next])
+    put(mut edit.code, BRANCH, [body])
+    put(mut edit.code, LABEL, [body])
+    edit.keep(i)
+    edit.move_origin(head, body)
+    edit.add_origin(out, ask)
+}
+
+/// Values that depend on where the program came from now come from `after` where they came from `before`.
+priv fn Edit.move_origin(mut edit: Edit, before: u32, after: u32) {
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) != PHI { continue }
+        let words = edit.changed.lookup(i) ?? edit.from.at(i).to_vec()
+        let moved = false
+        for at in 4..words.len() { if at % 2 == 0 && words[at] == before {
+            words[at] = after
+            moved = true
+        } }
+        if moved { edit.changed.insert(i, words) }
+    }
+}
+
+/// The block `to` is now also reached from `origin`, after 2^64 rounds. Its values are nothing then.
+priv fn Edit.add_origin(mut edit: Edit, to: u32, origin: u32) {
+    let .Some(start) = edit.from.maker(to) else { return }
+    for i in start + 1..edit.from.count() {
+        if edit.from.opcode(i) != PHI { break }
+        let words = edit.changed.lookup(i) ?? edit.from.at(i).to_vec()
+        let empty = edit.declare([NULL, words[1]])
+        words.push(empty)
+        words.push(origin)
+        words[0] = words.len().to_u32() << 16 | PHI
+        edit.changed.insert(i, words)
+    }
+}

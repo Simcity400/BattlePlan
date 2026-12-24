@@ -8,21 +8,30 @@ pub struct Half {
     /// The same with Direct3D's rules for numbers.
     spirv: Spirv
     pub facts: Facts
+    /// Which constants its outputs follow, from what the compiler wrote.
+    pub clock: Clock
+    /// Names what the compiler wrote.
+    key: [u8; 32]
 }
 
+/// A technique with both its stages. What a frame asks of it stands in it, so whoever draws makes it once and keeps it.
 pub struct Compiled {
     pub name: str
     pub vertex: Half
     pub pixel: Half
+    /// Whether many draws of the technique may become one, whichever of its effect's files they are drawn with in the end.
+    pub joins: bool
 }
 
 priv fn half_of(move raw: Vec<u8>, text: StageText) -> Half fails { ShaderFault } {
+    let clock = clock_of(Spirv.read(raw)?, [], .None)
     let spirv = Spirv.read(direct3d_numbers(raw)?)?
     let facts = spirv.facts(text.stage, text.declared)?
-    Half { raw, spirv, facts }
+    let key = std.crypto.sha256(raw)
+    Half { raw, spirv, facts, clock, key }
 }
 
-/// Both stages of a technique from the store. Its refusals name the effect and the technique, as the Rust app's do.
+/// Both stages of a technique from the store, with all that is known of them worked out anew at each call. Its refusals name the effect and the technique, as the Rust app's do.
 pub fn Store.technique(store: Store, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique, defines: [str]) -> Compiled needs { Compiling, std.sys.Fs } fails { ShaderFault } {
     let own = "effect ${game.text.quoted(program.effect)}, technique ${game.text.quoted(technique.name)}: "
     store.both(program, technique, defines) catch { ShaderFault { why } => fail ShaderFault { why: if why.starts_with(own) { why } else { "$own$why" } } }
@@ -34,11 +43,9 @@ priv fn Store.both(store: Store, program: content.gui.pdxshader.program.Program,
     let pixel_text = stage_text(program, technique, .Pixel, defines)?
     let pixel = half_of(store.answer(pixel_text)?, pixel_text)?
     check_link(vertex.spirv, pixel.spirv)?
-    Compiled { name: "${program.effect}:${technique.name}", vertex, pixel }
+    let joins = vertex.facts.independent && pixel.facts.independent
+    Compiled { name: "${program.effect}:${technique.name}", vertex, pixel, joins }
 }
-
-/// Whether many draws of the technique may become one.
-pub fn Compiled.independent_draws(compiled: Compiled) -> bool { compiled.vertex.facts.independent && compiled.pixel.facts.independent }
 
 pub fn Compiled.half(compiled: Compiled, stage: Stage) -> view Half from { compiled } { if stage == .Vertex { compiled.vertex } else { compiled.pixel } }
 

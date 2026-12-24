@@ -12,27 +12,14 @@ pub struct SpriteRecord {
     pub layers: [u32; 32]
     pub rows: [u32; 28]
 }
-priv const RECORD_BYTES: u32 = 256
+pub const RECORD_BYTES: u32 = 256
 
 const SAMPLED_IMAGE_TYPE: u32 = 27
 const RETURN: u32 = 253
 
-/// The words of a technique for many sprites in one draw.
-pub struct BatchWords {
-    pub vertex: Vec<u8>
-    pub pixel: Vec<u8>
-    pub places: Places
-    /// Every constant block, as rows.
-    pub rows: Vec<RowBlock>
-    pub textures: Vec<PassTexture>
-    pub samplers: Vec<u32>
-    /// The location of the sprite's number among the vertex inputs.
-    pub number_at: u32
-}
-
 /// Whether sprites of the technique may share a draw. `strip` says that they are drawn as strips of triangles.
 pub fn Compiled.why_not_batched(compiled: Compiled, strip: bool) -> Option<str> {
-    if !compiled.independent_draws() { return .Some("draw-local inputs or shader side effects") }
+    if !(compiled.vertex.facts.independent && compiled.pixel.facts.independent) { return .Some("draw-local inputs or shader side effects") }
     for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.textures, { slot => slot.kind != .D2 }) { return .Some("non-2D texture") } }
     if strip && !compiled.vertex.spirv.is_strip_safe() { return .Some("strip with flat outputs retains native provoking vertices") }
     .None
@@ -226,11 +213,11 @@ fn Spirv.batched_pixel(move spirv: Spirv, carried: u32) -> ByInstance fails { Sh
     ByInstance { spirv: done, rows }
 }
 
-/// The final words of a technique for many sprites in one draw. Bit n of `by_hand` says that the card won't filter the picture at
-/// binding n; a sprite that samples such a one is drawn alone.
-pub fn Compiled.batch_words(compiled: Compiled, state: State, by_hand: u32) -> BatchWords needs { sys.maths.C } fails { ShaderFault } {
-    if compiled.why_not_batched(false) is .Some(why) { fail ShaderFault { why: "program retains native $why" } }
-    for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.pairs, { pair => pair.texture < 32 && by_hand >> pair.texture & 1 != 0 }) { fail ShaderFault { why: "a picture that is filtered by hand retains its native draw" } } }
+/// The final words of a technique for many sprites in one draw.
+fn Compiled.sprite_words(compiled: Compiled, state: State, ask: PassAsk) -> PassWords needs { sys.maths.C } fails { ShaderFault } {
+    if compiled.why_not_batched(ask.topology == .TriangleStrip) is .Some(why) { fail ShaderFault { why: "program retains native $why" } }
+    if ask.rows != 0 || ask.stream_by_rows || ask.tint is .Some(_) || ask.streams.len() > 1 { fail ShaderFault { why: "sprites of one draw bring one stream and have no rows of their own" } }
+    for stage in [Stage.Vertex, Stage.Pixel] { if std.slice.any(compiled.half(stage).facts.pairs, { pair => pair.texture < 32 && ask.by_hand >> pair.texture & 1 != 0 }) { fail ShaderFault { why: "a picture that is filtered by hand retains its native draw" } } }
     let vertex = compiled.vertex.spirv.clone().sampled(compiled.vertex.facts.textures, state.samplers, 0)?
     let pixel = compiled.pixel.spirv.clone().sampled(compiled.pixel.facts.textures, state.samplers, 0)?
     let number_at: u32 = 0
@@ -240,10 +227,10 @@ pub fn Compiled.batch_words(compiled: Compiled, state: State, by_hand: u32) -> B
     let second = pixel.batched_pixel(carried)?
     let rows = first.rows.clone()
     for row in second.rows { rows.push(row) }
-    rows.sort_by { a, b => a.binding.cmp(b.binding) }
     let places = compiled.places(true, false)
-    BatchWords {
+    PassWords {
         vertex: first.spirv.for_driver(places)?.to_bytes(), pixel: second.spirv.for_driver(places)?.to_bytes()
-        rows, textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places, number_at
+        blocks: compiled.pass_blocks(places, rows), textures: compiled.pass_textures(places, state), samplers: places.groups[2].clone(), places
+        has_rows: false, has_stream: false, sprites: .Some(number_at)
     }
 }

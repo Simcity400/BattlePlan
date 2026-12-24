@@ -3,7 +3,11 @@
 /// 1. `stage_text` puts the text of one stage together from the game's shader file and leaves out what the stage can't reach.
 /// 2. `Store` has it compiled, once for equal texts, and keeps the compiler's own answer.
 /// 3. `Compiled` holds both stages of a technique with Direct3D's number rules, and says what they read.
-/// 4. `State`, `Compiled.sampled`, `Compiled.by_instance` and `Compiled.for_driver` give the final words, and `Card.new_pass` the pipeline.
+/// 4. `Compiled.words` gives the final words for one pass, with the `State` of its file and what the pass asks for.
+/// 5. `Passes.pass` makes the pipeline from them on a card, once for equal passes.
+///
+/// 1 to 5 are for the moment a window or a layer is built. What a frame asks is kept in their answers: `Compiled.joins`,
+/// `Compiled.settles`, and the places in a `Pass`.
 namespace shade
 
 /// Why a shader can't be had.

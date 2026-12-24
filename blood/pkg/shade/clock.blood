@@ -116,27 +116,19 @@ pub fn Clock.settles(clock: Clock, time: Word, since: Word) -> Option<Settling> 
     .Some(settling)
 }
 
-/// The same of both stages of a technique: `time` and `since` lie in the constant block `register`.
+/// The same of both stages of a technique: `time` and `since` lie in the constant block `register`. A window asks it for every
+/// sprite whose time has moved, so it only looks up what was worked out when the technique was compiled.
 pub fn Compiled.settles(compiled: Compiled, register: u32, time: u32, since: u32) -> Option<Settling> {
     let settling = Settling.NOW
     for stage in [Stage.Vertex, Stage.Pixel] {
         let binding = binding_of(register, stage)
-        settling = settling.with(compiled.half(stage).clock().settles(Word { binding, offset: time }, Word { binding, offset: since })?)
+        settling = settling.with(compiled.half(stage).clock.settles(Word { binding, offset: time }, Word { binding, offset: since })?)
     }
     .Some(settling)
 }
 
-/// What a stage's outputs follow, from what the compiler wrote.
-pub fn Half.clock(half: Half) -> Clock {
-    let read = try Spirv.read(half.raw)
-    match read {
-        .Ok(spirv) => clock_of(spirv, [], .None)
-        .Err(_) => half.spirv.everything()
-    }
-}
-
 /// Whether the outputs still follow one of `inputs` when each of `zeros` holds nothing, and with `channel`, when that channel of
-/// that picture does.
+/// that picture does. This walks the whole stage: ask it when constants change, not in every frame.
 pub fn Half.follows(half: Half, inputs: [Word], zeros: [Word], channel: Option<Word>) -> bool {
     let clock = clock_of(half.spirv, zeros, channel)
     for input in inputs {
@@ -484,13 +476,12 @@ priv fn Walk.body(mut walk: Walk, parent: u32, condition: u32, header: u32) -> u
 /// The program's stretches: which blocks stand in which branch and which loop.
 priv fn Walk.lay_out(mut walk: Walk, spirv: Spirv) {
     let root = walk.body(0, 0, 0)
-    let (body, label, merge): (u32, u32, u32) = (root, 0, 0)
+    let (body, label): (u32, u32) = (root, 0)
     for i in 0..spirv.count() {
         let words = spirv.at(i)
         match words[0] & 0xffff {
             LABEL => {
                 label = words[1]
-                merge = 0
                 body = walk.body_of.lookup(label) ?? root
                 walk.body_of.insert(label, body)
             }
@@ -522,7 +513,6 @@ priv fn Walk.lay_out(mut walk: Walk, spirv: Spirv) {
             _ => ()
         }
     }
-    let _ = merge
 }
 
 priv const PASSES: u64 = 64

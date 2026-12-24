@@ -3,6 +3,7 @@
 namespace shade
 
 /// What the game's file says of a sampler, by the binding of its picture.
+@derive(Eq)
 pub struct SamplerFact {
     pub binding: u32
     pub sampler: content.gui.pdxshader.program.Sampler
@@ -218,24 +219,17 @@ priv fn Edit.signed(mut edit: Edit, count: u32, value: i32) -> u32 {
     edit.same(part, count, value.to_u32())
 }
 
-/// What is left of `i` divided by `n`, with the sign of `i`, written without the instruction whose answer for less than nothing is open.
-priv fn Edit.rest(mut edit: Edit, hand: ByHand, i: u32, n: u32) -> u32 {
-    let times = edit.make(DIVIDE_SIGNED, hand.signed, [i, n])
-    let whole = edit.make(MULTIPLY_WHOLE, hand.signed, [times, n])
-    edit.make(130, hand.signed, [i, whole])
-}
-
 /// The texel that an address mode finds for number `i` of a side of `n`.
 priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader.Address, i: u32, n: u32) -> u32 {
     let (zero, one) = (edit.signed(1, 0), edit.signed(1, 1))
-    let last = edit.make(130, hand.signed, [n, one])
+    let last = edit.make(SUBTRACT_WHOLE, hand.signed, [n, one])
     match mode {
         .Border => i
         .Clamp => edit.between(hand.signed, i, zero, last)
         .Wrap => {
-            let rest = edit.rest(hand, i, n)
+            let rest = edit.make(SIGNED_REMAINDER, hand.signed, [i, n])
             let up = edit.make(ADD_WHOLE, hand.signed, [rest, n])
-            edit.rest(hand, up, n)
+            edit.make(SIGNED_REMAINDER, hand.signed, [up, n])
         }
         .MirrorOnce => {
             let turned = edit.turned(hand, i)
@@ -243,8 +237,8 @@ priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader
         }
         .Mirror => {
             let turned = edit.turned(hand, i)
-            let rest = edit.rest(hand, turned, n)
-            let back = edit.make(130, hand.signed, [last, rest])
+            let rest = edit.make(SIGNED_REMAINDER, hand.signed, [turned, n])
+            let back = edit.make(SUBTRACT_WHOLE, hand.signed, [last, rest])
             let times = edit.make(DIVIDE_SIGNED, hand.signed, [turned, n])
             let odd = edit.make(AND_BITS, hand.signed, [times, one])
             let is_odd = edit.make(WHOLE_EQUAL, hand.truth, [odd, one])
@@ -257,7 +251,7 @@ priv fn Edit.addressed(mut edit: Edit, hand: ByHand, mode: content.gui.pdxshader
 priv fn Edit.turned(mut edit: Edit, hand: ByHand, i: u32) -> u32 {
     let (zero, one) = (edit.signed(1, 0), edit.signed(1, 1))
     let minus = edit.make(126, hand.signed, [i])
-    let other = edit.make(130, hand.signed, [minus, one])
+    let other = edit.make(SUBTRACT_WHOLE, hand.signed, [minus, one])
     let below = edit.make(FEWER, hand.truth, [i, zero])
     edit.make(SELECT, hand.signed, [below, other, i])
 }
@@ -280,7 +274,7 @@ priv fn Edit.texel(mut edit: Edit, hand: ByHand, level: u32, sides: u32, at: u32
     let .Some(beyond) = outside else { return edit.make(FETCH, hand.texel, [hand.picture, place, LEVEL, level]) }
     // The texel is read inside the picture in any case and then left out.
     let (first, one) = (edit.signed(hand.count, 0), edit.signed(hand.count, 1))
-    let last = edit.make(130, hand.signeds, [sides, one])
+    let last = edit.make(SUBTRACT_WHOLE, hand.signeds, [sides, one])
     let inside = edit.between(hand.signeds, place, first, last)
     let read = edit.make(FETCH, hand.texel, [hand.picture, inside, LEVEL, level])
     let truths = edit.vector(hand.truth, 4)
@@ -393,7 +387,7 @@ priv fn Edit.sample_by_hand(mut edit: Edit, i: u64, words: Vec<u32>, own: Sample
         .Where(edit.make(if mag_smooth { 188 } else { 186 }, hand.truth, [clamped, nothing]))
     }
     let last = edit.signed(1, 1)
-    let top = edit.make(130, hand.signed, [levels, last])
+    let top = edit.make(SUBTRACT_WHOLE, hand.signed, [levels, last])
     let single = ByHand { count: 1, reals: hand.real, signeds: hand.signed, ..hand }
     let answer: u32 = 0
     if sampler.mip == .Linear {
