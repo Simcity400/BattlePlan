@@ -11,7 +11,7 @@
 
     python blood/apps/parity/S1/compare.py wrong-tree CHECKOUT    puts a wrong value for each file into another checkout; build there
     python blood/apps/parity/S1/compare.py asked RUST             the numbers of blocks of every kind; ask the Rust side for these with --only
-    python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE ARGUMENTS..   which of them the answers to these show, each switched on alone
+    python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
 CASE is campaign, uk, modded or odd. The scripts that long8 was made with differ from the installed ones: DIR holds them as
@@ -255,17 +255,20 @@ def asked(folder, each=64, most=3900):
     return 0
 
 
-def wrongs(rust, exe, *arguments):
-    """Runs the program with each wrong value alone, `arguments` being its own without the folder of answers (OUT)."""
+def wrongs(rust, exe, part, *arguments):
+    """Runs the program with each wrong value alone, `arguments` being its own, with OUT for the folder of answers. `part` is `0/1` for all of them,
+    `1/4` for the second quarter, and so on."""
+    at, parts = map(int, part.split("/"))
+    mine = [-1, *range(at, len(WRONG), parts)]
     held = pathlib.Path(exe).read_bytes()
     if held.count(SWITCH.encode()) < 1:
         sys.exit("the program holds no switch")
 
     def answers(at):
-        own, out = pathlib.Path(f"wrong-{at}.exe"), pathlib.Path(f"wrong-{at}")
+        own, out = pathlib.Path(f"wrong-{part[0]}-{at}.exe"), pathlib.Path(f"wrong-{part[0]}-{at}")
         own.write_bytes(held.replace(SWITCH.encode() + b"!", SWITCH.encode() + bytes([at + 35])) if at >= 0 else held)
         own.chmod(0o755)
-        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{at}") for one in arguments]], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part[0]}-{at}") for one in arguments]], check=True, stdout=subprocess.DEVNULL)
         own.unlink()
         differ, blocks_asked, first = 0, 0, ""
         for path in sorted(pathlib.Path(rust).glob("[0-9]*.txt")):
@@ -280,15 +283,15 @@ def wrongs(rust, exe, *arguments):
         return differ, blocks_asked, first
 
     found = 0
-    with concurrent.futures.ThreadPoolExecutor(3) as runs:
-        for at, (differ, blocks_asked, first) in zip(range(-1, len(WRONG)), runs.map(answers, range(-1, len(WRONG)))):
+    with concurrent.futures.ThreadPoolExecutor(2) as runs:
+        for at, (differ, blocks_asked, first) in zip(mine, runs.map(answers, mine)):
             if at < 0:
                 print(f"none on: {differ} of {blocks_asked} answers differ", flush=True)
                 continue
             found += differ > 0
             print(f"{'found ' if differ else 'MISSED'} {WRONG[at][0]}: {WRONG[at][2].strip()[:80]!r}: {differ} answers differ, {first}", flush=True)
-    print(f"{found} of {len(WRONG)} wrong values found")
-    return 0 if found == len(WRONG) else 1
+    print(f"{found} of {len(mine) - 1} wrong values found")
+    return 0 if found == len(mine) - 1 else 1
 
 
 def main():
