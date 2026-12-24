@@ -1,0 +1,288 @@
+/// A breakdown that is pointed at, clicked and walked: a click opens a part, a legend hides one, Escape goes back. And the hover
+/// card of each place.
+namespace widget.breakdown
+
+/// The places of a layout that can be walked to. What a legend hides belongs to the row it is in.
+@derive(Copy)
+pub struct Rows { pub laid: view Layout }
+impl widget.core.Rows for Rows {
+    fn row_count(rows: Rows) -> u64 { rows.laid.laid.entries.len() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.laid.entries[at].key }
+    fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.laid, key) }
+    fn span(rows: Rows, at: u64) -> (f32, f32) { if at < rows.laid.laid.entries.len() { rows.laid.laid.entries[at].span } else { (0.0, 0.0) } }
+    fn name(rows: Rows, at: u64) -> str { if at < rows.laid.laid.entries.len() { rows.laid.laid.entries[at].name.clone() } else { "" } }
+    fn track(rows: Rows) -> widget.core.Track {
+        let (extent, height): (f32, f32) = (0.0, 0.0)
+        if rows.laid.laid.list is .Some(list) { extent = list.extent; height = list.rect.height() }
+        widget.core.Track.of(rows.laid.starts, extent, height)
+    }
+}
+priv fn row_of_key(l: Layout, key: draw.marks.Key) -> Option<u64> {
+    let found = entry_at(l.laid, key)
+    if found is .None && toggle_at(l.laid.picture, key, l.is_cell) is .Some(_) { found = .Some(0) }
+    if found is .None { if toggled_row(l, key) is .Some(own) { found = entry_at(l.laid, own) } }
+    found
+}
+/// The key of the row whose legend stands at this key.
+priv fn toggled_row(l: Layout, key: draw.marks.Key) -> Option<draw.marks.Key> {
+    let .Some(list) = l.laid.list else { return .None }
+    for row in list.rows { if toggle_at(row.marks, key, l.is_cell) is .Some(_) { return .Some(row.piece.place(l.is_cell)) } }
+    .None
+}
+priv fn entry_at(l: Laid, key: draw.marks.Key) -> Option<u64> { l.entries.find_index({ entry => entry.key == key }) }
+/// Which part of a legend stands at this key.
+priv fn toggle_at(marks: [Mark], key: draw.marks.Key, is_cell: bool) -> Option<str> {
+    for mark in marks { if mark is .Toggle { id, .. } { if Piece.Legend(id.clone()).place(is_cell) == key { return .Some(id.clone()) } } }
+    .None
+}
+/// What a key of the body stands for.
+pub fn Layout.piece(l: Layout, key: draw.marks.Key) -> Option<Piece> {
+    // The rows of the list have their keys with them, the others are to be worked out.
+    if entry_at(l.laid, key) is .Some(at) { return .Some(l.laid.entries[at].piece.clone()) }
+    if looked_at(l.level, .Some(key), .Parts, l.is_cell) is .Some(piece) { return .Some(piece) }
+    if toggle_at(l.laid.picture, key, l.is_cell) is .Some(id) { return .Some(.Legend(id)) }
+    if l.laid.list is .Some(list) { for row in list.rows { if toggle_at(row.marks, key, l.is_cell) is .Some(id) { return .Some(.Legend(id)) } } }
+    .None
+}
+/// What a hover card speaks of. In a ring the keyboard comes before the pointer.
+pub fn Layout.pointed(l: Layout, list: widget.core.ListState) -> Option<draw.marks.Key> {
+    let .Some(key) = lit_place(list, l.laid.form) else { return .None }
+    let is_there = entry_at(l.laid, key) is .Some(_) || anchor_of(l.laid.anchors, key) is .Some(_) || (if l.piece(key) is .Some(piece) { piece is .Legend(_) } else { false })
+    if is_there { .Some(key) } else { .None }
+}
+/// The key of the stop of the keyboard with this number in `BodyLaid.stops`.
+pub fn Layout.stop_key(l: Layout, n: u64) -> Option<draw.marks.Key> {
+    let left = n
+    for mark in l.laid.picture { if mark is .Area { piece, .. } { if piece is .Legend(_) { if left == 0 { return .Some(piece.place(l.is_cell)) }; left -= 1 } } }
+    .None
+}
+
+/// The path to a part, if it can be opened.
+priv fn drill_to(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: Piece) -> Option<Vec<Step>> {
+    let path = opened.path.clone()
+    if piece is .Unaccounted(_) | .Whole | .Legend(_) { return .None }
+    let at: Option<u64> = match piece { .Part(key) => tree_place(tree, key), .Other { parent, .. } => if parent is .Some(key) { tree_place(tree, key) } else { .None }, _ => .None }
+    let is_part = piece is .Part(_)
+    if is_part { if at is .Some(i) { if !can_open(own, tree, i) { return .None } } else { return .None } }
+    if is_part || at != l.level.parent {
+        let .Some(i) = at else { return .None }
+        let .Some(steps) = chain(own, tree, i, l.level.parent) else { return .None }
+        for step in steps { path.push(step.clone()) }
+    }
+    if piece is .Other { parent, from } { path.push(.Other { parent: parent.clone(), from }) }
+    .Some(path)
+}
+/// One step back, by Escape or the frame's way back. The list begins anew.
+pub fn leave_breakdown(mut w: widget.core.Widget, mut opened: Opened) {
+    let _ = opened.back()
+    w.list.hover = .None
+    w.list.focus = .None
+    w.list.scroll = widget.core.Scroll {}
+}
+/// Obeys an input. What it asks of the page is answered; what is opened changes in `opened`.
+pub fn obey_breakdown(mut w: widget.core.Widget, mut opened: Opened, given: Given, l: Layout, input: widget.core.Input, f: draw.style.FrameStyle) -> Vec<widget.family.Intent> {
+    if input is .Key { nav: .Escape, .. } && opened.path.len() > opened.root {
+        let was_scrolled = widget.family.is_scrolled(w)
+        leave_breakdown(mut w, mut opened)
+        if was_scrolled { widget.family.show_at_once(mut w) }
+        return []
+    }
+    // A legend that hides everything leaves nothing to walk to; the list of the core does not know lists without rows.
+    if l.laid.entries.is_empty() && input is .Key { nav: .Up | .Down, .. } { return [] }
+    let event = w.obey(input, Rows { laid: l }, f)
+    if l.laid.form is .Ring && input is .Move { .. } { w.list.keyboard = false }
+    let .Some(own) = event else { return [] }
+    let .Activate(key) = own else { return [.Menu] }
+    let found = l.piece(key)
+    if found is .None { found = piece_of_key(given.now, key, l.is_cell) }
+    let .Some(piece) = found else { return [] }
+    if piece is .Legend(id) {
+        if id != widget.core.MORE_ID { return [widget.family.toggle_entry(given.now.spec.hidden, id)] }
+        opened.is_legend_open = !opened.is_legend_open
+        return []
+    }
+    if drill_to(given.now, tree_of(given.now), l, opened, piece) is .Some(path) {
+        opened.path = path
+        widget.family.start_list(mut w)
+    }
+    []
+}
+
+/// What stood at this key before. Something that fades out can still be clicked, and then it is meant.
+priv fn piece_of_key(own: Breakdown, key: draw.marks.Key, is_cell: bool) -> Option<Piece> {
+    let tree = tree_of(own)
+    for i in 0..own.parts.len() { if named_by(.Part(own.parts[i].key.clone()), key, is_cell) is .Some(piece) { return .Some(piece) } }
+    for i in 0..own.parts.len() + 1 {
+        let parent: Option<u64> = if i == 0 { .None } else { .Some(i - 1) }
+        let above: Option<value.RowKey> = if i == 0 { .None } else { .Some(own.parts[i - 1].key.clone()) }
+        if named_by(.Unaccounted(above.clone()), key, is_cell) is .Some(piece) { return .Some(piece) }
+        for from in 1..std.num.max(std.num.min(tree_under(tree, parent).len(), 65536), 1) { if named_by(.Other { parent: above.clone(), from: from.to_u16() }, key, is_cell) is .Some(piece) { return .Some(piece) } }
+    }
+    .None
+}
+/// The piece itself, or its name in a legend, if either has this key.
+priv fn named_by(piece: Piece, key: draw.marks.Key, is_cell: bool) -> Option<Piece> {
+    if piece.place(is_cell) == key { return .Some(piece.clone()) }
+    let name: Piece = .Legend(piece.id())
+    if name.place(is_cell) == key { .Some(name) } else { .None }
+}
+
+/// What is drawn, for scripts.
+pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> {
+    let out: Vec<widget.family.Drawn> = []
+    for mark in l.laid.picture { if mark is .Whether { subject, is_missing } { out.push(widget.family.Drawn { subject: subject.clone(), fact: "value", shown: if is_missing { .Missing } else { .Exact } }) } }
+    out
+}
+
+/// The hover card of a place, if it says more than the body does or a click does something. `at`: where the place is now.
+/// `is_under`: the pointer is on it, and not only the keyboard.
+pub fn breakdown_card(given: Given, opened: Opened, l: Layout, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(piece) = l.piece(key) else { return .None }
+    // Usually these are the parts that were laid out.
+    let other: Vec<Tree> = if given.stamp == l.data && l.tree.parent.len() == given.now.parts.len() { [] } else { [tree_of(given.now)] }
+    let tree: view Tree = if other.is_empty() { l.tree } else { other[0] }
+    let .Some(tip) = card_of(given.now, tree, l, piece) else { return .None }
+    if at is .Some(rect) { tip.anchor = rect }
+    tip.hole = l.laid.hole
+    tip.label = label_box(l, piece)
+    tip = tip.shown_at(given.now.hour)
+    if is_under && opens_on_click(given.now, tree, l, opened, piece) { tip.click = .Some(.Drill) }
+    tip.inside = true
+    if tip.adds() || tip.click is .Some(_) { .Some(tip) } else { .None }
+}
+priv fn opens_on_click(own: Breakdown, tree: Tree, l: Layout, opened: Opened, piece: Piece) -> bool needs { value.missing.Met } {
+    let .Some(path) = drill_to(own, tree, l, opened, piece) else { return false }
+    let drill = drill_at(own, tree, path, opened.root)
+    drill is .Some(_) && drill != drill_at(own, tree, opened.path, opened.root)
+}
+/// The box of the name of a part around a ring, or of that of the part it belongs to.
+priv fn label_box(l: Layout, piece: Piece) -> Option<draw.marks.Rect> {
+    if anchor_of(l.laid.anchors, Piece.Legend(piece.id()).place(l.is_cell)) is .Some(rect) { return .Some(rect) }
+    if part_above(l.level, piece) is .Some(p) { anchor_of(l.laid.anchors, Piece.Legend(l.level.parts[p].piece.id()).place(l.is_cell)) } else { .None }
+}
+priv fn piece_box(l: Layout, piece: Piece) -> draw.marks.Rect {
+    let key = piece.place(l.is_cell)
+    if anchor_of(l.laid.anchors, key) is .Some(rect) { return rect }
+    if entry_at(l.laid, key) is .Some(at) { if l.laid.list is .Some(list) {
+        let (top, height) = l.laid.entries[at].span
+        let y = list.rect.y0 + top - list.scroll
+        return list.rect.with_y(y, y + height)
+    } }
+    l.body
+}
+/// The part whose name around the ring has this id.
+priv fn named_piece(level: Level, id: str) -> Option<Piece> {
+    for part in level.parts {
+        if part.piece.id() == id { return .Some(part.piece.clone()) }
+        for own in part.own { if own.piece.id() == id { return .Some(own.piece.clone()) } }
+    }
+    .None
+}
+priv fn toggle_state(marks: [Mark], id: str) -> Option<bool> { for mark in marks { if mark is .Toggle { id: own, hidden, .. } { if own == id { return .Some(hidden) } } }; .None }
+priv fn card_of(own: Breakdown, tree: Tree, l: Layout, piece: Piece) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let anchor = piece_box(l, piece)
+    let tip = widget.core.Tooltip { title: "", hour: .Some(own.hour), rows: [], anchor }
+    if piece is .Whole {
+        tip.title = TOTAL.clone()
+        tip.rows.push(figure_row(own, shown_whole(own, l.level)))
+        return .Some(tip)
+    }
+    if piece is .Legend(id) {
+        if id == widget.core.MORE_ID {
+            let .Some(more) = l.laid.more else { return .None }
+            let entries = [more.clone()]
+            return widget.core.legend_tip(entries, id, anchor)
+        }
+        if l.laid.form is .Ring { if named_piece(l.level, id) is .Some(part) {
+            let .Some(own_tip) = card_of(own, tree, l, part) else { return .None }
+            own_tip.anchor = anchor
+            own_tip.click = .Some(.Hide)
+            return .Some(own_tip)
+        } }
+        let hidden = toggle_state(l.laid.picture, id)
+        if hidden is .None { if l.laid.list is .Some(list) { for row in list.rows { if hidden is .None { hidden = toggle_state(row.marks, id) } } } }
+        let .Some(is_hidden) = hidden else { return .None }
+        tip.hour = .None
+        tip.click = .Some(if is_hidden { .Show } else { .Hide })
+        return .Some(tip)
+    }
+    let .Some(at) = place_in(l.level, piece) else { return if shows_whole(l.laid, piece) { .None } else { table_card(own, l, piece, tip) } }
+    let s = shown_at(l.level, at)
+    tip.title = s.full.clone()
+    tip.art = part_art(own, s)
+    tip.rows.push(figure_row(own, s.figure))
+    for row in quantity_rows(own, s) { tip.rows.push(row.clone()) }
+    for share in shares_of(own, l.level, s, l.laid.form is .Ring, l.laid.dial is .Some(_)) {
+        tip.rows.push(widget.core.TipRow { label: if share.name is .Some(name) { "$SHARE_OF $name" } else { SHARE_OF_TOTAL.clone() }, tip: .Figure(share.figure.clone()), of: .Some(share.of.clone()) })
+    }
+    if s.row is .Some(row) {
+        // It is all one part below it, whose name is not recorded.
+        let i = row
+        while sole(own, tree, i) is .Some(k) {
+            i = k
+            if own.parts[k].name is .Absent { gap: .NotRecorded, .. } { tip.rows.push(widget.core.TipRow { label: BREAKDOWN.clone(), tip: .NotRecorded }); break }
+        }
+    }
+    let order = [i for i in 0..s.own.len() if s.own[i].amount is .Some(_)]
+    order.sort_by({ a, b => game.number.total_cmp(s.own[b].amount ?? 0.0, s.own[a].amount ?? 0.0) })
+    for n in 0..order.len() {
+        let o = s.own[order[n]]
+        let row = widget.core.TipRow.of(o.name, value.format.printed(o.figure, own.spec.format))
+        row.of = .Some(fact_of(FACT_AMOUNT, .Some(o.piece.id())))
+        row.indent = true
+        row.divider = n == 0
+        tip.rows.push(row)
+    }
+    let seen = widget.core.Seen.new()
+    if l.laid.centre is .Some(centre) { if centre.0 == s.piece { seen.extend(centre.1) } }
+    see_part(own, l, s, .None, mut seen)
+    for o in s.own { see_part(own, l, o, .Some(o.piece.id()), mut seen) }
+    .Some(tip.beyond(seen))
+}
+priv fn figure_row(own: Breakdown, figure: value.Value<value.number.Fixed>) -> widget.core.TipRow needs { value.missing.Met } {
+    let row = widget.core.TipRow.of(if own.spec.unit is .Some(unit) { "$unit ${own.spec.label}" } else { own.spec.label.clone() }, value.format.printed(figure, own.spec.format))
+    row.strong = true
+    row.of = .Some(widget.core.Of.field(FACT_AMOUNT))
+    row
+}
+priv fn has_words(marks: [Mark], key: draw.marks.Key) -> bool { marks.any({ mark => if mark is .Words { key: own, line, .. } { own == key && !line.truncated } else { false } }) }
+/// Reports what the body says of a part beside it. `under`: it is one of the parts of another one.
+priv fn see_part(own: Breakdown, l: Layout, s: Shown, under: Option<str>, mut seen: widget.core.Seen) {
+    if l.laid.list is .Some(list) { for row in list.rows { if row.piece == s.piece { see_marks(own, l, s, under, row.marks, mut seen); return } }; return }
+    if l.laid.dial is .Some(_) { see_marks(own, l, s, under, l.laid.picture, mut seen) }
+}
+priv fn see_marks(own: Breakdown, l: Layout, s: Shown, under: Option<str>, marks: [Mark], mut seen: widget.core.Seen) {
+    if has_words(marks, piece_key("name", s.piece)) { seen.shows(fact_of("name", under), s.name) }
+    if has_words(marks, piece_key("amount", s.piece)) {
+        let id = piece_key("said", s.piece)
+        for mark in marks { if mark is .Said { key, amount, .. } { if key == id { seen.shows(fact_of(FACT_AMOUNT, under), amount); break } } }
+    }
+    if has_words(marks, piece_key("share", s.piece)) || has_words(marks, piece_key("arc label", s.piece)) {
+        if share_words(s) is .Some(words) { seen.shows(if under is .Some(_) { fact_of(FACT_PART_SHARE, under) } else { fact_of(FACT_SHARE, .Some(drawn_over(own, l.level, s.piece))) }, words) }
+    }
+}
+/// The card of a row of a table that has the body for itself.
+priv fn table_card(own: Breakdown, l: Layout, piece: Piece, tip: widget.core.Tooltip) -> Option<widget.core.Tooltip> needs { value.missing.Met } {
+    let .Some(at) = entry_at(l.laid, piece.place(l.is_cell)) else { return .None }
+    let details = details_at(own, if l.level.parent is .Some(p) { own.parts[p].key.text } else { "" })
+    if details.is_empty() { return .None }
+    let .Table(table) = own.spec.details[details[0]].1 else { return .None }
+    if at >= table.rows.len() { return .None }
+    let out = tip.clone()
+    out.title = l.laid.entries[at].name.clone()
+    let cells = table.rows[at].cells
+    for i in 1..std.num.max(std.num.min(cells.len(), table.columns.len()), 1) {
+        let cell = cells[i]
+        let text = cell_words(cell, own.spec.format, false)
+        let words: widget.core.TipValue = match cell {
+            .Amount(figure) => widget.core.TipValue.of(value.format.printed(figure, own.spec.format))
+            .Figure(figure) => widget.core.TipValue.of(value.format.printed(figure, .Integer))
+            _ => if text.1 { .NotRecorded } else if cell is .Words(_) | .Status(_, _) { .Text(text.0.clone()) } else { .Figure(text.0.clone()) }
+        }
+        if table.columns[i].unit is .Some(unit) { words = words.with_unit(unit) }
+        let row = widget.core.TipRow { label: table.columns[i].head.clone(), tip: words }
+        if cell is .Status(_, tone) { row.tone = tone }
+        out.rows.push(row)
+    }
+    .Some(out)
+}
