@@ -32,6 +32,21 @@ priv fn timed(on: record.file.Recording, kept: record.hour.Kept, wishes: [record
     best[best.len() / 2] / 100
 }
 
+/// The same for whoever keeps his planes from one of the hours to the next.
+priv fn timed_again(on: record.file.Recording, kept: record.hour.Kept, wishes: [record.hour.Wish], hours: [(i64, i64)], rounds: u64) -> u64 needs { record.file.Reading, std.tasks.Tasks } {
+    let best = Vec.filled(hours.len(), std.u64.MAX)
+    let planes: Vec<record.hour.Planes> = []
+    for _ in 0..rounds + 1 {
+        for i in 0..hours.len() {
+            let begun = std.perf.now_ns()
+            record.hour.read_again(on, kept, wishes, record.file.RunHour { run: hours[i].0.to_u32(), hour: hours[i].1.to_i32() }, mut planes)
+            best[i] = std.num.min(best[i], std.perf.now_ns() - begun)
+        }
+    }
+    best.sort_by { a, b => a.cmp(b) }
+    best[best.len() / 2] / 100
+}
+
 priv fn tenths(number: u64) -> str { "${number / 10}.${number % 10}" }
 
 /// `ask FILE HOURS COLUMNS ROUNDS`, with the lists that perf/pace.py takes: lines `RUN HOUR` and `TABLE FIELD`.
@@ -69,7 +84,7 @@ pub fn ask_hours(path: str, hours_path: str, columns_path: str, rounds: u64, mut
     let begun = std.perf.now_ns()
     kept.keep(on, columns)
     out.push_str("${columns.len()} columns at ${hours.len()} hours; kept in ${(std.perf.now_ns() - begun) / 1000} us, ${kept.bytes()} bytes\n")
-    out.push_str("all together: ${tenths(timed(on, nothing, wishes, hours, rounds))} us from the file, ${tenths(timed(on, kept, wishes, hours, rounds))} us kept\n")
+    out.push_str("all together: ${tenths(timed(on, nothing, wishes, hours, rounds))} us from the file, ${tenths(timed(on, kept, wishes, hours, rounds))} us kept, ${tenths(timed_again(on, kept, wishes, hours, rounds))} us with the planes of the hour before\n")
     if rounds < 5 { return 0 }
     for i in 0..columns.len() {
         let column = columns[i]

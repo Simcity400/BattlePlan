@@ -61,13 +61,23 @@ pub fn compare_kept(path: str, seed: u64, rounds: u64, wrong: u64, mut out: std.
         for wish in last { if random.below(2) == 0 { for field in wish.fields { columns.push(record.file.Column { table: wish.table, field }) } } }
         kept.keep(on, columns)
         held = std.num.max(held, kept.bytes())
+        // The same planes brought from hour to hour, from what is kept and from the file.
+        let (again, bare): (Vec<record.hour.Planes>, Vec<record.hour.Planes>) = ([], [])
         for _ in 0..8 {
-            let at = record.file.RunHour { run: run.run, hour: drawn_hour(run, mut random) }
+            // Mostly near the last one, as when somebody plays or drags.
+            let at = record.file.RunHour { run: run.run, hour: if again.is_empty() || random.below(3) == 0 { drawn_hour(run, mut random) } else { std.num.min(again[0].at.hour + random.below(30).to_i32(), run.through) } }
             let (ours, file) = (record.hour.read(on, kept, wishes, [at]), record.hour.read(on, nothing, wishes, [at]))
             if wrong == 1 && ours.len() > 0 { ours[0].alive.numbers.push(1) }
             if wrong == 1 && ours.len() > 0 { ours[0].alive.states.push(.Value) }
+            record.hour.read_again(on, kept, wishes, at, mut again)
+            record.hour.read_again(on, nothing, wishes, at, mut bare)
             for i in 0..wishes.len() {
                 tables += 1
+                for other in [again[i].clone(), bare[i].clone()] {
+                    if (try like(other, file[i])) is .Ok(_) { continue }
+                    differ += 1
+                    if differ < 10 { out.push_str("run ${at.run} hour ${at.hour} ${looks_name(wishes[i].table)}: planes brought there have other cells\n") }
+                }
                 let compared = try like(ours[i], file[i])
                 match compared {
                     .Ok(count) => cells += count
