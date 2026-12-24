@@ -1,0 +1,31 @@
+/// Sections that stay unpacked for as long as somebody looks at them, over the whole campaign. A question then only decodes.
+/// The bytes of a section never change under its place, so nothing here can go out of date.
+namespace record.hour
+
+pub struct Kept { priv shelf: record.file.Shelf }
+
+pub fn Kept.nothing() -> Kept { Kept { shelf: record.file.Shelf.empty() } }
+
+/// The unpacked bytes it holds.
+pub fn Kept.bytes(kept: Kept) -> u64 { kept.shelf.raw_bytes() }
+
+/// Keeps every section that holds one of `columns`, the rows that are there or their keys, in all runs, and lets go of the others. The
+/// recording's epochs must be held.
+pub fn Kept.keep(mut kept: Kept, on: record.file.Recording, columns: [record.file.Column]) needs { record.file.Reading, std.tasks.Tasks } {
+    let wanted: Vec<record.file.Extent> = []
+    for run in on.runs {
+        for column in columns {
+            let .Some(table) = run.directory.table(column.table) else { continue }
+            for block in table.key_blocks { wanted.push(block.section.extent) }
+            for field in [column.field, .Alive] {
+                if table.column(field) is .Some(held) { held.sections(mut wanted) }
+            }
+        }
+    }
+    on.container.fill(mut kept.shelf, move wanted)
+}
+
+/// The sections that a read needs besides.
+fn Kept.with(kept: Kept, on: record.file.Recording, move wanted: Vec<record.file.Extent>) -> record.file.Sections from { kept } needs { record.file.Reading, std.tasks.Tasks } {
+    on.container.sections_beside(kept.shelf, move wanted)
+}

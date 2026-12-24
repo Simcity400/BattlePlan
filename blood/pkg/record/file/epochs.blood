@@ -120,18 +120,6 @@ pub fn EpochList.stretch(mut list: EpochList, through: i32) {
     list.entries[count - 1].last = std.num.max(list.entries[count - 1].last, through)
 }
 
-/// The epoch that answers for `hour`. Where one closes and the next opens, it is the one that closes.
-pub fn EpochList.holding(list: EpochList, hour: i32) -> Option<EpochEntry> {
-    let found: Option<EpochEntry> = .None
-    for entry in list.entries {
-        if entry.first > hour { break }
-        if entry.last < hour { continue }
-        if entry.first < hour || found is .None { found = .Some(entry) }
-        if entry.first == hour { break }
-    }
-    found
-}
-
 pub fn year_of(run_first: i32, hour: i32) -> u32 {
     let hours = hour.to_i64() - run_first.to_i64()
     if hours < 0 { 0 } else { (hours / HOURS_A_YEAR.to_i64()).to_u32() }
