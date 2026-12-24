@@ -1,0 +1,59 @@
+/// pkg/game/vectors/letters.tsv: hashes of what Rust makes of every character there is, then texts. quoted.tsv: such a
+/// hash for `{:?}`, then texts. A text is written as its bytes in base 16.
+namespace game.text
+
+priv fn unhex(cell: str) -> str { std.text.from_utf8_lossy((std.text.from_hex(cell) ?? []).view_of()) }
+
+@overflow(wrap)
+priv fn hashed(so_far: u64, bytes: [u8]) -> u64 {
+    let hash = so_far
+    for byte in bytes { hash = (hash ^ byte.to_u64()) * 0x100_0000_01b3 }
+    hash
+}
+priv const START: u64 = 0xcbf2_9ce4_8422_2325
+
+/// The hash of what `change` makes of `before`, a character and `after`, for every character.
+priv fn every_character(before: str, after: str, change: (str) -> str) -> str {
+    let hash = START
+    for c in 0u32..0x11_0000 {
+        if c >= 0xd800 && c < 0xe000 { continue }
+        let text = before.clone()
+        std.text.push_scalar(mut text, c)
+        text.push(after)
+        hash = hashed(hash, change(text))
+    }
+    std.text.fmt_hex_u64(hash, 0)
+}
+
+test "every character changes its case as in Rust" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/letters.tsv")? }).lines()
+    assert every_character("a", "Z") { text => lower(text) } == lines[0]
+    assert every_character("a", "Z") { text => upper(text) } == lines[1]
+    assert every_character("", "") { text => if trim(text) == "" { "\u{1}" } else { "\0" } } == lines[2]
+    assert every_character("", "") { c => lower("${c}Σ A${c}Σ AΣ${c}A") } == lines[3]
+}
+
+test "texts are cut and changed as in Rust" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/letters.tsv")? }).lines()
+    assert lines.len() == 4 + 27
+    for line in lines[4..] {
+        let cells = line.split("\t")
+        let text = unhex(cells[0])
+        let cut: Vec<str> = [part.to_owned() for part in game.text.lines(text)]
+        let apart: Vec<str> = [part.to_owned() for part in words(text)]
+        assert quoted(std.text.join(cut, "|")) == cells[1]
+        assert quoted(std.text.join(apart, "|")) == cells[2]
+        assert quoted(trim(text)) == cells[3] && quoted(trim_start(text)) == cells[4] && quoted(trim_end(text)) == cells[5]
+        assert quoted(lower(text)) == cells[6] && quoted(upper(text)) == cells[7]
+    }
+}
+
+test "a quoted text is what {:?} writes" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/quoted.tsv")? }).lines()
+    assert lines.len() == 201
+    assert every_character("", "") { text => quoted(text) } == lines[0]
+    for line in lines[1..] {
+        let cells = line.split("\t")
+        assert quoted(unhex(cells[0])) == cells[1]
+    }
+}

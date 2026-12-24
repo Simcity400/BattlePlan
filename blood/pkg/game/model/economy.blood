@@ -1,0 +1,136 @@
+/// Research, resources and special projects.
+namespace game.model.research
+
+/// All in 1/100,000 but the days. `floored`: the least speed holds.
+@derive(Copy, Eq)
+pub struct RateAtHour { pub rate_raw: game.number.Wide, pub penalty_raw: game.number.Wide, pub ahead_days: i64, pub floored: bool }
+
+/// The speed of a technology of `year`, which costs more the longer it is ahead of its time.
+pub fn rate_at_hour(year: i32, ahead_factor_raw: i64, minimum_speed_raw: i64, total_bonus_raw: i64, ahead_reduction_raw: i64, hour: i32) -> Option<RateAtHour> {
+    let one = game.number.Wide.from_i64(100_000)
+    // A yearly reduction as whole days, halves away from zero.
+    let reduction = game.number.Wide.from_i64(ahead_reduction_raw).wrapping_mul(game.number.Wide.from_i64(365))
+    let half = game.number.Wide.from_i64(if reduction.is_negative() { -50_000 } else { 50_000 })
+    let days = quotient(reduction.wrapping_add(half), one)
+    let due = year.to_i64() * 365 - (hour.to_i64() - game.time.HOUR_EPOCH.to_i64()) / 24
+    let ahead = game.number.Wide.from_i64(due).wrapping_sub(days)
+    if ahead.is_negative() { ahead = game.number.Wide.ZERO }
+    let priced = (try ahead.checked_mul(game.number.Wide.from_i64(ahead_factor_raw))).ok()?
+    let penalty_raw = quotient(priced, game.number.Wide.from_i64(365))
+    let divisor = one.wrapping_add(penalty_raw)
+    if divisor.is_negative() || divisor == game.number.Wide.ZERO { return .None }
+    let rate = quotient(one.wrapping_add(game.number.Wide.from_i64(total_bonus_raw)).wrapping_mul(one), divisor)
+    let least = game.number.Wide.from_i64(minimum_speed_raw)
+    let floored = rate.cmp(least) is .Less
+    .Some(RateAtHour { rate_raw: if floored { least } else { rate }, penalty_raw, ahead_days: ahead.to_i64_wrapping(), floored })
+}
+priv fn quotient(a: game.number.Wide, b: game.number.Wide) -> game.number.Wide { a.checked_div(b) catch { std.Overflow {} => game.number.Wide.ZERO } }
+
+namespace game.model.resources
+
+pub const DECIMALS: u8 = 5
+
+@derive(Copy, Eq)
+pub struct ResourceRow {
+    pub produced: i64
+    pub adjustment: i64
+    pub imported: i64
+    pub used: i64
+    pub special_total: i64
+    pub production_demand: i64
+    pub to_export: i64
+}
+/// The whole numbers of the game's trade screen.
+@derive(Copy, Eq, Default)
+pub struct Screen { pub produced: i64, pub imported: i64, pub exported: i64, pub special_projects: i64, pub production: i64, pub net: i64 }
+
+@overflow(wrap)
+pub fn Screen.inflow(screen: Screen) -> i64 { screen.produced + screen.imported }
+@overflow(wrap)
+pub fn Screen.outflow(screen: Screen) -> i64 { - (screen.exported + screen.special_projects + screen.production) }
+
+/// Rounds 1/100,000 to whole numbers, halves away from zero.
+pub fn whole(fixed5: i64) -> i64 {
+    let rest = fixed5 % 100_000
+    fixed5 / 100_000 + (if rest >= 50_000 { 1i64 } else if rest <= -50_000 { -1 } else { 0 })
+}
+/// The same for a number that may need more than 64 bits.
+pub fn whole_wide(fixed5: game.number.Wide) -> game.number.Wide {
+    let half = game.number.Wide.from_i64(if fixed5.is_negative() { -50_000 } else { 50_000 })
+    fixed5.wrapping_add(half).checked_div(game.number.Wide.from_i64(100_000)) catch { std.Overflow {} => game.number.Wide.ZERO }
+}
+
+/// `adjustment_total` is the sum of the adjustments of all resources: its sign says on which side they are shown.
+pub fn screen(row: ResourceRow, adjustment_total: game.number.Wide) -> Screen {
+    let adjustment = whole(row.adjustment)
+    let gains = !adjustment_total.is_negative() && adjustment_total != game.number.Wide.ZERO
+    Screen {
+        produced: whole(row.produced) + (if gains { adjustment } else { 0 })
+        imported: whole(row.imported)
+        exported: - whole(row.to_export) + (if adjustment_total.is_negative() { adjustment } else { 0 })
+        special_projects: whole_wide(game.number.Wide.from_i64(row.special_total).wrapping_sub(game.number.Wide.from_i64(row.used))).to_i64_wrapping()
+        production: whole(row.production_demand)
+        net: whole_wide(game.number.Wide.from_i64(row.special_total).wrapping_add(game.number.Wide.from_i64(row.production_demand))).to_i64_wrapping()
+    }
+}
+
+/// The order of the balance list: the largest lack first, then the smallest rest, then zeros, then what is not known.
+@derive(Copy, Eq, Ord)
+pub struct BalanceOrder { pub group: u8, pub amount: i64, pub position: u64 }
+pub fn balance_order(net: Option<i64>, position: u64) -> BalanceOrder {
+    let .Some(amount) = net else { return BalanceOrder { group: 3, amount: 0, position } }
+    if amount < 0 { BalanceOrder { group: 0, amount, position } } else if amount > 0 { BalanceOrder { group: 1, amount: - amount, position } } else { BalanceOrder { group: 2, amount: 0, position } }
+}
+
+namespace game.model.special_projects
+
+/// The place in the game's project where a finished one stands.
+pub const PHASE_COMPLETED: u32 = 0xe8
+/// The game's history of projects is read once a day.
+pub const STAGGER_PERIOD: i32 = 24
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct HistoryEntry { pub ordinal: u32, pub reward: u32, pub option: u32, pub date: i32 }
+pub fn HistoryEntry.is_completion(entry: HistoryEntry, marker: u32) -> bool { entry.reward == marker && entry.option == marker }
+
+pub fn is_project_completed(offset: u32, not_completed: u8) -> bool { not_completed == 0 && offset == PHASE_COMPLETED }
+pub fn read_is_current(read_hour: i32, hour: i32) -> bool { read_hour <= hour && hour.wrapping_sub(read_hour) < STAGGER_PERIOD }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct ProjectCompletion { pub date: i32, pub owner: u32, pub local: u32, pub ordinal: u32, pub definition: Option<u32> }
+/// A country's project: its owner, its own number there, and the history that was read at `history_stamp`.
+/// `completed`: the project that the game itself calls finished, and since when.
+pub struct ProjectHistory { pub owner: u32, pub local: u32, pub history_stamp: i32, pub entries: Vec<HistoryEntry>, pub completed: Option<(u32, i32)> }
+/// The projects that were finished since the last look. `seen` keeps every entry by owner and number.
+pub fn collect_completions(mut seen: Set<(u32, u32, HistoryEntry)>, campaign_start: i32, history: ProjectHistory, marker: u32) -> Vec<ProjectCompletion> {
+    let out: Vec<ProjectCompletion> = []
+    for at in 0..history.entries.len() {
+        let entry = history.entries[at]
+        let fresh = seen.insert((history.owner, history.local, entry))
+        if !fresh || !entry.is_completion(marker) || entry.date < campaign_start || entry.date > history.history_stamp { continue }
+        // Only the last entry can be the project that the game calls finished now.
+        let definition: Option<u32> = .None
+        if at + 1 == history.entries.len() && history.completed is .Some((project, since)) && since <= history.history_stamp && since >= entry.date { definition = .Some(project) }
+        out.push(ProjectCompletion { date: entry.date, owner: history.owner, local: history.local, ordinal: entry.ordinal, definition })
+    }
+    out
+}
+
+namespace game.model.subjects
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct SubjectRelation { pub overlord: u32, pub subject: u32, pub start_hour: i32, pub end_hour: i32, pub cancel: u8 }
+@derive(Copy, Eq, Ord, Hash)
+pub struct SubjectStart { pub hour: i32, pub subject: u32, pub overlord: u32 }
+
+pub fn relation_active(start_hour: i32, end_hour: i32, cancel: u8, hour: i32) -> bool { cancel == 0 && (end_hour <= start_hour || hour < end_hour) }
+/// The countries that became subjects since the last look, sorted. `seen` keeps overlord, subject and start.
+pub fn subject_starts(mut seen: Set<(u32, u32, i32)>, min_hour: i32, hour: i32, relations: [SubjectRelation]) -> Vec<SubjectStart> {
+    let out: Vec<SubjectStart> = []
+    for relation in relations {
+        if !relation_active(relation.start_hour, relation.end_hour, relation.cancel, hour) || relation.start_hour < min_hour { continue }
+        if seen.insert((relation.overlord, relation.subject, relation.start_hour)) { out.push(SubjectStart { hour: relation.start_hour, subject: relation.subject, overlord: relation.overlord }) }
+    }
+    out.sort()
+    out
+}

@@ -1,0 +1,52 @@
+/// The game's own program, read from its file or from the running game. `exe.build` says which build it is,
+/// `exe.sites` finds its functions and globals, `exe.tables` reads the tables compiled into it.
+namespace exe
+
+/// A place in the game's program, named by its position in the reference build. Only `exe.sites` turns it into
+/// an address of the build at hand.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Rva { pub at: u64 }
+
+pub fn Rva.after(rva: Rva, delta: u64) -> Rva { Rva { at: rva.at + delta } }
+pub fn Rva.before(rva: Rva, delta: u64) -> Rva { Rva { at: rva.at - delta } }
+
+/// Which features of its DLC the game has switched on: a u32 whose bits are in `game.values.native.dlc_feature`.
+pub const DLC_FEATURES: Rva = Rva { at: 0x33dd698 }
+
+/// A part that is not used on this build of the game, and why. The rest goes on without it.
+@derive(Eq)
+pub struct Withheld { pub part: str, pub reason: str }
+
+/// What becomes of a part that cannot do without this one.
+pub fn Withheld.for_part(withheld: Withheld, part: str) -> Withheld {
+    Withheld { part: part.clone(), reason: "requires ${withheld.part}, which is withheld (${withheld.reason})" }
+}
+
+impl std.Show for Withheld {
+    fn show(x: Withheld, mut s: str) { s.push("${x.part} withheld: ${x.reason}") }
+}
+
+/// Something read from the program, or why it is not used.
+pub struct Part<T> { priv held: Vec<T>, priv refusal: Option<Withheld> }
+
+pub fn Part.of<T>(move value: T) -> Part<T> { Part { held: [move value], refusal: .None } }
+pub fn Part.without<T>(withheld: Withheld) -> Part<T> { Part { held: [], refusal: .Some(withheld.clone()) } }
+/// What a decoder found, under the part's name.
+pub fn Part.decoded<T>(name: str, move found: Result<T, Invalid>) -> Part<T> {
+    match move found { .Ok(value) => Part.of(move value), .Err(refusal) => Part.without(Withheld { part: name.clone(), reason: refusal.why.clone() }) }
+}
+pub fn Part.get_view<T>(part: Part<T>) -> view T from { part } fails { Withheld } {
+    if part.refusal is .Some(withheld) { fail withheld.clone() }
+    part.held[0]
+}
+/// Hands it on if there is one.
+pub fn Part.with<T>(part: Part<T>, use: T -> ()) { if part.refusal.is_none() { use(part.held[0]) } }
+/// Why it is not used, if so.
+pub fn Part.withheld<T>(part: Part<T>) -> Option<Withheld> { part.refusal.clone() }
+
+/// Why the program's bytes do not hold what a decoder looked for.
+@derive(Eq)
+pub struct Invalid { pub why: str }
+
+/// For a number out of the program that would lead a decoder outside what it reads.
+pub fn Invalid.stopped() -> Invalid { Invalid { why: "its decoder stopped on an unexpected image" } }

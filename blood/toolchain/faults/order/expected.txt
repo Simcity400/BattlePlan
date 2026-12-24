@@ -1,0 +1,65 @@
+refused e_equal_str: live_view
+refused g_callback: call_aliases
+refused g_callback_field: call_aliases
+refused g_callback_vec: call_aliases
+ok    a_number got 1101 want 1101
+ok    a_float got 1101.0 want 1101.0
+ok    a_number_field got 1101 want 1101
+ok    a_number_field_whole got 1101 want 1101
+ok    a_number_deep got 1101 want 1101
+ok    a_number_element got 1101 want 1101
+ok    a_number_array_element got 1101 want 1101
+ok    a_len got 2003 want 2003
+ok    a_str_len got 3007 want 3007
+WRONG b_four got 101101 want 1101
+ok    b_four_move got 1101 want 1101
+WRONG b_four_field got 101101 want 1101
+WRONG b_four_field_whole got 101101 want 1101
+WRONG b_one got 101101 want 1101
+WRONG b_one_field got 101101 want 1101
+WRONG b_tiny got 101101 want 1101
+WRONG b_vec got 4004 want 3004
+WRONG b_vec_field got 4101 want 3101
+WRONG b_array got 101101 want 1101
+WRONG b_str got 7007 want 3007
+WRONG b_str_field got 7101 want 37101
+WRONG b_option got 5 want 1005
+WRONG b_tuple got 101101 want 1101
+WRONG b_block got 77005 want 1005
+ok    b_later got 101101 want 101101
+WRONG c_receiver got 101101 want 1101
+WRONG c_receiver_owned got 4101 want 3101
+ok    d_struct got 1101 want 1101
+ok    d_struct_number got 1101101 want 1101101
+ok    d_tuple got 1101 want 1101
+ok    d_enum got 1101 want 1101
+ok    d_array got 1101101 want 1101101
+ok    d_vec got 1101101 want 1101101
+ok    d_vec_four got 1077 want 1077
+ok    d_update_base got 101101 want 101101
+ok    d_update_base_field got 101101 want 101101
+ok    e_operator got 1101 want 1101
+ok    e_operator_local got 1101 want 1101
+ok    e_operator_deep got 2101 want 2101
+ok    e_text got 1 101 want 1 101
+ok    e_text_owned got abc 7 want abc 7
+ok    e_equal got false want false
+ok    e_less got true want true
+ok    e_and got true want true
+ok    e_index got 10032 want 10032
+WRONG e_index_assign got 5020 want 10005
+WRONG e_field_assign_index got 5001 want 1005
+ok    e_range got 3 want 3
+ok    e_match got 1101 want 1101
+ok    e_return got 1 101 want 1 101
+ok    e_continue got 1101 want 1101
+WRONG f_add_local got 102 want 202
+WRONG f_add_field got 102 want 202
+WRONG f_add_element got 102 want 202
+WRONG f_mul_local got 204 want 10404
+ok    f_or_local got 101 want 101
+WRONG f_add_float got 102.0 want 202.0
+WRONG f_add_index got 15020 want 10025
+ok    f_add_grown got 6 want 6
+ok    f_assign got 2101101 want 2101101
+exit 0

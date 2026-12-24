@@ -1,0 +1,27 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct FactionGoalStatus {}
+
+pub const FactionGoalStatus.CANCELLED: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const FactionGoalStatus.GOAL_PROGRESS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x520 }
+pub const FactionGoalStatus.GOAL_PROGRESS_STATUS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const FactionGoalStatus.STATUS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x620 }
+
+@derive(Copy, Eq)
+pub struct FactionGoalStatusGoal { pub token: u32, pub status: i32, pub progress_raw: i64, pub date: i32 }
+
+@derive(Eq)
+pub struct FactionGoalStatusSnapshot {
+    pub manifest: Option<u32>
+    pub goals: Vec<FactionGoalStatusGoal>
+    pub goal_addresses: Vec<u64>
+    pub active_sections: Vec<Vec<u32>>
+    pub completed: Vec<Option<u32>>
+    pub cancelled: Vec<Option<u32>>
+    pub extra_slots: Vec<i32>
+    pub term_dates: Vec<i32>
+}
+
+pub fn FactionGoalStatus.read_progress_into(address: u64, mut goal: FactionGoalStatusGoal, mut sections: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionGoalStatus.read_structure_into(faction: u64, mut output: FactionGoalStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

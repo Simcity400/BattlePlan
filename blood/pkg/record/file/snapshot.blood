@@ -1,0 +1,298 @@
+/// An epoch's snapshot: every cell of a column at the epoch's first hour, in chunks of rows.
+namespace record.file
+
+/// The rows a chunk covers, in a snapshot and in a run of changes by key.
+const CHUNK: u64 = 1_024
+
+const SNAPSHOT: str = "an epoch's snapshot"
+
+/// The most a dictionary may grow to when its shared prefixes are written out.
+const MAX_DICTIONARY_BYTES: u64 = 134_217_728
+
+const HAS_MARKS: u8 = 1
+const ALL_ABSENT: u8 = 2
+const VARINTS: u8 = 4
+const LANES_OF_4: u8 = 8
+const LANES_OF_8: u8 = 16
+const DIFFERENCES: u8 = 32
+const DICTIONARY: u8 = 64
+const SCALED: u8 = 128
+
+pub fn decode_snapshot(raw: [u8], kind: ColumnKind, rows: u64) -> Plane fails { Refused } {
+    let c = Cursor.over(raw)
+    let chunks = c.count()?
+    if chunks != (rows + CHUNK - 1) / CHUNK || chunks > c.remaining() { fail damaged(SNAPSHOT, "holds another number of chunks than its keys need") }
+    let lengths = c
+    for _ in 0..chunks { let _ = c.count()? }
+    let plane = Plane.with_capacity(kind, rows)
+    if kind == .Bytes { plane.heap.reserve(c.remaining()) }
+    for chunk in 0..chunks {
+        let part = c.within(lengths.count()?)?
+        plane.read_chunk(part, std.num.min(CHUNK, rows - chunk * CHUNK))?
+    }
+    plane
+}
+
+priv fn Plane.read_chunk(mut plane: Plane, part: Cursor, count: u64) fails { Refused } {
+    let c = part
+    let flags = c.u8()?
+    check_flags(flags, plane.kind)?
+    if flags & ALL_ABSENT != 0 {
+        for _ in 0..count { plane.push(.Absent) }
+        return c.finish("a snapshot chunk")?
+    }
+    let start = plane.len()
+    let marks = if flags & HAS_MARKS != 0 { Marks.ahead(c, count)? } else { Marks.none() }
+    c.skip(marks.bits.len())?
+    for at in 0..count { plane.states.push(marks.state(at)) }
+    let used = plane.read_chunk_numbers(c, flags, marks, count)?
+    c.skip(used)?
+    if plane.kind == .Number {
+        c.finish("a snapshot chunk")?
+    } else if flags & DICTIONARY != 0 {
+        plane.read_dictionary_chunk(c, start, count)?
+    } else {
+        plane.read_bytes_chunk(c, flags, start, count)?
+    }
+}
+
+priv fn check_flags(flags: u8, kind: ColumnKind) fails { Refused } {
+    if flags & DIFFERENCES != 0 && flags & VARINTS == 0 { fail damaged(SNAPSHOT, "uses delta flag without varint") }
+    if kind == .Bytes {
+        if flags & SCALED != 0 { fail damaged(SNAPSHOT, "uses scaled flag on a bytes column") }
+        if flags & DICTIONARY != 0 && flags & (LANES_OF_4 | LANES_OF_8) != 0 { fail damaged(SNAPSHOT, "combines bytes split and vdict") }
+    } else if flags & (LANES_OF_4 | LANES_OF_8 | DICTIONARY) != 0 && flags & ALL_ABSENT == 0 {
+        fail damaged(SNAPSHOT, "uses bytes flags on a number column")
+    }
+}
+
+/// Appends the chunk's numbers, one for each cell that carries one and 0 for the others, and
+/// returns how many bytes they take.
+priv fn Plane.read_chunk_numbers(mut plane: Plane, body: Cursor, flags: u8, marks: Marks, count: u64) -> u64 fails { Refused } {
+    let c = body
+    let start = plane.numbers.len()
+    let affine = if flags & SCALED != 0 { Affine.read(mut c)? } else { Affine { base: 0, scale: 1 } }
+    let carried = marks.carried(0, count)
+    if flags & VARINTS != 0 {
+        read_varint_numbers(mut c, carried, flags & DIFFERENCES != 0, mut plane.numbers)?
+    } else {
+        read_packed_numbers(mut c, carried, carried, mut plane.numbers)?
+    }
+    if flags & SCALED != 0 {
+        for at in start..plane.numbers.len() { plane.numbers[at] = affine.apply(plane.numbers[at])? }
+    }
+    if carried < count { spread(mut plane.numbers, start, carried, marks, count) }
+    c.position() - body.position()
+}
+
+/// Moves the last `carried` numbers to the cells they belong to, back to front.
+priv fn spread(mut numbers: Vec<i64>, start: u64, carried: u64, marks: Marks, count: u64) {
+    for _ in carried..count { numbers.push(0) }
+    let next = carried
+    let at = count
+    while at > 0 {
+        at -= 1
+        let number: i64 = 0
+        if marks.state(at).carries() {
+            next -= 1
+            number = numbers[start + next]
+        }
+        numbers[start + at] = number
+    }
+}
+
+/// A chunk whose every number is `base + n * scale`.
+@derive(Copy)
+struct Affine {
+    base: i64
+    scale: u64
+}
+
+fn Affine.read(mut c: Cursor) -> Affine fails { Refused } {
+    let base = c.zigzag()?
+    let scale = c.varint()?
+    if scale <= 1 { fail damaged(SNAPSHOT, "holds an invalid affine scale") }
+    Affine { base, scale }
+}
+
+fn Affine.apply(affine: Affine, number: i64) -> i64 fails { Refused } {
+    scaled(affine.base, number, affine.scale) catch { std.Overflow {} => fail damaged(SNAPSHOT, "scaled number overflows i64") }
+}
+
+/// `base + number * scale`, which fails only when 64 bits cannot hold the sum. The product alone may
+/// need more: the lowest and the highest number lie further apart than either lies from 0.
+@inline
+fn scaled(base: i64, number: i64, scale: u64) -> i64 fails { std.Overflow } {
+    let distance = number.unsigned_abs().mul_wide(scale)
+    let room = if number < 0 { base.wrapping_sub(std.i64.MIN) } else { std.i64.MAX.wrapping_sub(base) }
+    if distance.hi != 0 || distance.lo > room.to_u64() { fail std.Overflow {} }
+    if number < 0 { base.wrapping_sub(distance.lo.to_i64()) } else { base.wrapping_add(distance.lo.to_i64()) }
+}
+
+fn read_varint_numbers(mut c: Cursor, count: u64, differences: bool, mut numbers: Vec<i64>) fails { Refused } {
+    let bytes = c.count()?
+    let run = c.within(bytes)?
+    numbers.reserve(std.num.min(count, bytes))
+    let sum: i64 = 0
+    for _ in 0..count {
+        let number = run.zigzag()?
+        sum = if differences { sum.wrapping_add(number) } else { number }
+        numbers.push(sum)
+    }
+    run.finish("a zigzag varint run")?
+}
+
+/// Reads the first `count` of `held` numbers of one width, each the distance from the least of them.
+fn read_packed_numbers(mut c: Cursor, held: u64, count: u64, mut numbers: Vec<i64>) fails { Refused } {
+    let base = c.zigzag()?
+    read_packed(mut c, base, held, count, mut numbers)?
+}
+
+/// The same when the least of them is known.
+fn read_packed(mut c: Cursor, base: i64, held: u64, count: u64, mut numbers: Vec<i64>) fails { Refused } {
+    let width = c.u8()?.to_u64()
+    if width > 64 { fail damaged("a section", "packs values wider than 64 bits") }
+    let bytes = c.raw((held * width + 7) / 8)?
+    numbers.reserve(count)
+    match width {
+        0 => for _ in 0..count { numbers.push(base) }
+        8 => for at in 0..count { numbers.push(base.wrapping_add(bytes[at].to_i64())) }
+        16 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u16_le(bytes, 2 * at).to_i64())) }
+        32 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u32_le(bytes, 4 * at).to_i64())) }
+        64 => for at in 0..count { numbers.push(base.wrapping_add(std.bytes.load_u64_le(bytes, 8 * at).to_i64())) }
+        _ => for at in 0..count { numbers.push(base.wrapping_add(packed_at(bytes, width, at).to_i64())) }
+    }
+}
+
+/// Entry `at` of numbers packed at a width that is not a whole number of bytes.
+priv fn packed_at(bytes: [u8], width: u64, at: u64) -> u64 {
+    let value: u64 = 0
+    for bit in 0..width {
+        let place = at * width + bit
+        value |= ((bytes[place / 8].to_u64() >> (place % 8)) & 1) << bit
+    }
+    value
+}
+
+/// Reads the values of a chunk that writes them end to end, as byte lanes or as a list of integers.
+priv fn Plane.read_bytes_chunk(mut plane: Plane, rest: Cursor, flags: u8, start: u64, count: u64) fails { Refused } {
+    let c = rest
+    let from = plane.heap.len()
+    let end = from
+    for row in start..start + count {
+        let length = if plane.states[row] == .Value { length_of(plane.numbers[row])? } else { 0 }
+        plane.spans.push(span_at(end, length)?)
+        end += length
+    }
+    let total = end - from
+    match flags & (LANES_OF_4 | LANES_OF_8) {
+        0 => plane.heap.push_bytes(c.raw(total)?)
+        LANES_OF_4 => push_lanes(mut plane.heap, c.raw(total)?, 4)?
+        LANES_OF_8 => push_lanes(mut plane.heap, c.raw(total)?, 8)?
+        _ => {
+            let encoded = c.count()?
+            let list = c.within(encoded)?
+            push_list(mut plane.heap, mut list, total)?
+        }
+    }
+    c.finish("a snapshot chunk")?
+}
+
+@inline
+fn length_of(number: i64) -> u64 fails { Refused } {
+    if number < 0 || number > std.u32.MAX.to_i64() { fail damaged(SNAPSHOT, "holds a negative length") }
+    number.to_u64()
+}
+
+/// Puts words back together that were written as all their first bytes, then all their second ones.
+priv fn push_lanes(mut heap: Vec<u8>, lanes: [u8], width: u64) fails { Refused } {
+    if lanes.len() % width != 0 { fail damaged(SNAPSHOT, "split bytes length is not aligned to stride") }
+    let words = lanes.len() / width
+    for word in 0..words {
+        for lane in 0..width { heap.push(lanes[lane * words + word]) }
+    }
+}
+
+/// Puts back lists of 32-bit numbers, or of 64-bit ones in halves, written as differences.
+priv fn push_list(mut heap: Vec<u8>, mut c: Cursor, total: u64) fails { Refused } {
+    match c.u8()? {
+        0 => {
+            if total % 4 != 0 { fail damaged(SNAPSHOT, "u32 list length is not aligned") }
+            let words = read_words(mut c, total / 4)?
+            c.finish("a u32 list snapshot")?
+            for word in words { heap.push_u32_le(word) }
+        }
+        1 => {
+            if total % 8 != 0 { fail damaged(SNAPSHOT, "u64 list length is not aligned") }
+            let low = read_words(mut c, total / 8)?
+            let high = read_words(mut c, total / 8)?
+            c.finish("a u64 handle list snapshot")?
+            for at in 0..low.len() {
+                heap.push_u32_le(low[at])
+                heap.push_u32_le(high[at])
+            }
+        }
+        _ => fail damaged(SNAPSHOT, "names an unknown bytes list transform")
+    }
+}
+
+priv fn read_words(mut c: Cursor, count: u64) -> Vec<u32> fails { Refused } {
+    let bytes = c.count()?
+    let run = c.within(bytes)?
+    let words: Vec<u32> = Vec.with_capacity(std.num.min(count, bytes))
+    let word: u32 = 0
+    for _ in 0..count {
+        let step = run.zigzag()?
+        if step < std.i32.MIN.to_i64() || step > std.i32.MAX.to_i64() { fail damaged(SNAPSHOT, "list delta out of range") }
+        word = word.wrapping_add(step.to_u32())
+        words.push(word)
+    }
+    run.finish("a zigzag varint run")?
+    words
+}
+
+/// Reads the chunk's distinct values and gives each row the one its number names.
+priv fn Plane.read_dictionary_chunk(mut plane: Plane, rest: Cursor, start: u64, count: u64) fails { Refused } {
+    let c = rest
+    let entries = c.count()?
+    if entries > count { fail damaged(SNAPSHOT, "vdict exceeds chunk key count") }
+    let spans = read_dictionary(mut c, entries, SNAPSHOT, mut plane.heap)?
+    c.finish("a snapshot chunk")?
+    for row in start..start + count {
+        let span = Span { from: 0, length: 0 }
+        if plane.states[row] == .Value {
+            let entry = plane.numbers[row]
+            if entry < 0 || entry.to_u64() >= entries { fail damaged(SNAPSHOT, "vdict index out of range") }
+            span = spans[entry.to_u64()]
+        }
+        plane.spans.push(span)
+    }
+}
+
+/// Appends a dictionary's entries to `heap`. Each entry starts with bytes it shares with the one before.
+fn read_dictionary(mut c: Cursor, entries: u64, what: str, mut heap: Vec<u8>) -> Vec<Span> fails { Refused } {
+    let spans: Vec<Span> = Vec.with_capacity(std.num.min(entries, c.remaining()))
+    let before = Span { from: 0, length: 0 }
+    let expanded: u64 = 0
+    for _ in 0..entries {
+        let shared = c.count()?
+        let suffix = c.blob()?
+        if shared > before.length.to_u64() { fail damaged(what, "vdict prefix exceeds prior entry") }
+        expanded += shared + suffix.len()
+        if expanded > MAX_DICTIONARY_BYTES { fail damaged(what, "vdict exceeds decoded size budget") }
+        let span = span_at(heap.len(), shared + suffix.len())?
+        push_from_within(mut heap, before.from.to_u64(), shared)
+        heap.push_bytes(suffix)
+        spans.push(span)
+        before = span
+    }
+    spans
+}
+
+/// Appends a copy of `count` bytes of the buffer itself.
+fn push_from_within(mut heap: Vec<u8>, from: u64, count: u64) {
+    if count == 0 { return }
+    let at = heap.len()
+    heap.resize_u8(at + count, 0)
+    heap.copy_within(at, from, count)
+}

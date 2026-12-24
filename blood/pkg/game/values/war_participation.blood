@@ -1,0 +1,44 @@
+/// What two countries did in a war against each other, as the game's score counts it.
+namespace game.values.war_participation
+
+@derive(Copy, Eq, Default)
+pub struct Scores {
+    pub first: u32
+    pub second: u32
+    pub equipment_damage: i64
+    pub province_capture: i64
+    pub air_damage: i64
+    pub strategic_bombing: i64
+    pub sunk_ships: i64
+    pub sunk_convoys: i64
+    pub casualties: i64
+    pub unknown_casualties: i64
+    pub lend_lease_sent: i64
+    pub lend_lease_received: i64
+}
+
+/// Wraps like the game's own sum. Never negative.
+@overflow(wrap)
+pub fn Scores.total(scores: Scores, exclude_casualties: bool) -> i64 {
+    let total = scores.lend_lease_received + scores.lend_lease_sent + scores.sunk_convoys + scores.sunk_ships + scores.strategic_bombing + scores.air_damage + scores.province_capture + scores.equipment_damage
+    if !exclude_casualties { total += scores.unknown_casualties + scores.casualties }
+    std.num.max(total, 0)
+}
+
+/// Adds everything but the unknown casualties: there the larger number stays.
+@overflow(wrap)
+pub fn Scores.add(mut scores: Scores, other: Scores) {
+    scores.equipment_damage += other.equipment_damage
+    scores.province_capture += other.province_capture
+    scores.air_damage += other.air_damage
+    scores.strategic_bombing += other.strategic_bombing
+    scores.sunk_ships += other.sunk_ships
+    scores.sunk_convoys += other.sunk_convoys
+    scores.casualties += other.casualties
+    scores.lend_lease_sent += other.lend_lease_sent
+    scores.lend_lease_received += other.lend_lease_received
+    scores.unknown_casualties = std.num.max(scores.unknown_casualties, other.unknown_casualties)
+}
+
+@derive(Copy, Eq, Default)
+pub struct DeliveryHistory { pub industry_sent: i64, pub fuel_sent: i64, pub industry_received: i64, pub fuel_received: i64 }

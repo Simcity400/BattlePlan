@@ -1,0 +1,44 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct CountryRaidStatus {}
+
+pub const CountryRaidStatus.COOLDOWN_BYTES: u64 = 60
+pub const CountryRaidStatus.PARENT_BYTES: u64 = 76
+pub const CountryRaidStatus.POINTER_STRIDE: u64 = 8
+pub const CountryRaidStatus.STRIDE: u64 = 0xb0
+
+@derive(Copy)
+pub struct CountryRaidStatusChildren {
+    pub instances: engine.memory.List
+    pub eligible: engine.memory.List
+    pub used: engine.memory.List
+    pub cooldowns: engine.memory.List
+}
+
+@derive(Copy, Eq)
+pub struct CountryRaidStatusRow {
+    pub canonical_slot: u32
+    pub country: i32
+    pub eligible_start: u64
+    pub eligible_len: u64
+    pub used_start: u64
+    pub used_len: u64
+}
+
+pub struct TypeTokens {}
+
+pub fn CountryRaidStatus.authenticate_country(countries: engine.country.CountryReader, raw: i32) -> Option<u32> fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.copy_cooldowns(cooldowns: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.copy_parents(roster: engine.memory.List, first: u32, count: u64, mut output: [u8]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.copy_type_tokens(source: engine.memory.List, mut output: [u32], mut tokens: TypeTokens) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.parse_cooldown(record: [u8], mut tokens: TypeTokens) -> (u32, RaidTargetRow, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.parse_row(record: [u8], ordinal: u32, countries: engine.country.CountryReader) -> (CountryRaidStatusRow, CountryRaidStatusChildren) needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountryRaidStatus.type_token(definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn TypeTokens.empty() -> TypeTokens { sys.missing() }
+pub fn TypeTokens.allocated_bytes(tokens: TypeTokens) -> u64 { sys.missing() }
+pub fn TypeTokens.grow(mut tokens: TypeTokens) { sys.missing() }
+pub fn TypeTokens.begin(mut tokens: TypeTokens) needs { engine.memory.Game } { sys.missing() }
+pub fn TypeTokens.prepare_worker(mut tokens: TypeTokens) fails { engine.memory.Refused } { sys.missing() }
+pub fn TypeTokens.begin_with_count(mut tokens: TypeTokens, count: u64) { sys.missing() }
+pub fn TypeTokens.token(mut tokens: TypeTokens, definition: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

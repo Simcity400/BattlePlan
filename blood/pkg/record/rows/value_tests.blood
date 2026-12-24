@@ -1,0 +1,25 @@
+namespace record.rows
+
+@derive(Eq, record.rows.Value)
+struct Naming { kind: i32, order: i32, ordered: u8, override_name: Vec<u8>, programmatic: u8, equipment: Option<u64> }
+
+test "a nested struct leaves out its zero fields" {
+    let naming = Naming { kind: 0, order: -3, ordered: 1, override_name: [], programmatic: 0, equipment: .Some(5) }
+    let out = std.bytes.Bytes.new()
+    Value.put(naming, mut out)?
+    assert out.view_of() == b"\x26\x05\x01\x01\x00\x05"
+    let at: u64 = 0
+    let back: Naming = Value.take(out, mut at)?
+    assert back == naming
+    assert at == out.len()
+}
+
+test "a pair is written without a count" {
+    let out = std.bytes.Bytes.new()
+    let pair: [i64; 2] = [-1, 64]
+    Value.put(pair, mut out)?
+    assert out.view_of() == b"\x01\x80\x01"
+    let at: u64 = 0
+    let back: [i64; 2] = Value.take(out, mut at)?
+    assert back == pair
+}

@@ -1,0 +1,35 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct AttritionModifierBreakdown {}
+
+pub struct AttritionModifierBreakdownBuffers {
+    pub requests: Vec<AttritionModifierBreakdownRequest>
+    pub request_len: u64
+    pub request_required: u64
+    pub roots: Vec<AttritionModifierBreakdownRoot>
+    pub root_len: u64
+    pub root_required: u64
+    pub nodes: Vec<RawNode>
+    pub node_len: u64
+    pub node_required: u64
+    pub text: Vec<u8>
+    pub text_len: u64
+    pub text_required: u64
+    pub stack: Vec<AttritionModifierBreakdownFrame>
+    pub stack_required: u64
+    pub repeats: Option<RepeatCache>
+}
+
+pub struct AttritionModifierBreakdownFrame {}
+
+@derive(Copy, Eq, Ord)
+pub struct AttritionModifierBreakdownRequest { pub accumulator: u64, pub key: u32 }
+
+@derive(Eq)
+pub struct AttritionModifierBreakdownRoot { pub accumulator: u64, pub key: u32, pub nodes: [u64; 2], pub failure: Option<str> }
+
+@derive(Copy, Eq)
+pub struct RawNode { pub children: u32, pub value: i64, pub name: [u64; 2] }
+
+pub fn AttritionModifierBreakdown.capture(mut buffers: AttritionModifierBreakdownBuffers) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,60 @@
+/// Process-wide and per-thread numbers, for code that no caller can hand a value to: a hook the game
+/// calls, a DLL export, a thread of our own. Anything else takes its state as a parameter.
+namespace collector.slots
+
+pub shareable extern service Native {
+    fn load(at: u32) -> u64 = "slots_load"
+    fn store(at: u32, value: u64) = "slots_store"
+    fn swap(at: u32, value: u64) -> u64 = "slots_swap"
+    fn add(at: u32, value: u64) -> u64 = "slots_add"
+    fn replace(at: u32, expected: u64, value: u64) -> i32 = "slots_replace"
+    /// Lets another thread go on: a short wait at first, then the rest of the time slice.
+    fn pause(tries: u32) = "slots_pause"
+    fn wait(at: u32, seen: u64) = "slots_wait"
+    fn wake(at: u32) = "slots_wake"
+    fn local_load(at: u32) -> u64 = "slots_local_load"
+    fn local_store(at: u32, value: u64) = "slots_local_store"
+}
+
+/// Its place among the 2048 of slots.c.
+@inline
+pub fn Slot.number(slot: Slot) -> u32 {
+    let at = std.arena.Ordinal.index(slot).to_u32()
+    assert at < 2048
+    at
+}
+/// Loads and stores order the memory around them.
+@inline
+pub fn Slot.load(slot: Slot) -> u64 needs { Native } { Native.load(slot.number()) }
+@inline
+pub fn Slot.store(slot: Slot, value: u64) needs { Native } { Native.store(slot.number(), value) }
+/// Returns what the slot held before.
+@inline
+pub fn Slot.swap(slot: Slot, value: u64) -> u64 needs { Native } { Native.swap(slot.number(), value) }
+/// Returns what the slot held before. Wraps.
+@inline
+pub fn Slot.add(slot: Slot, value: u64) -> u64 needs { Native } { Native.add(slot.number(), value) }
+@inline
+pub fn Slot.subtract(slot: Slot, value: u64) -> u64 needs { Native } { Native.add(slot.number(), (0u64).wrapping_sub(value)) }
+/// Stores `value` if the slot still holds `expected`.
+@inline
+pub fn Slot.replace(slot: Slot, expected: u64, value: u64) -> bool needs { Native } { Native.replace(slot.number(), expected, value) != 0 }
+
+/// Sleeps until the slot no longer holds `seen`. May wake early, so load again and decide.
+pub fn Slot.wait(slot: Slot, seen: u64) needs { Native } { Native.wait(slot.number(), seen) }
+/// Changes the slot and wakes every thread that waits on it.
+pub fn Slot.announce(slot: Slot) needs { Native } {
+    let _ = slot.add(1)
+    Native.wake(slot.number())
+}
+
+@inline
+priv fn number_of(local: Local) -> u32 {
+    let at = std.arena.Ordinal.index(local).to_u32()
+    assert at < 64
+    at
+}
+@inline
+pub fn Local.load(local: Local) -> u64 needs { Native } { Native.local_load(number_of(local)) }
+@inline
+pub fn Local.store(local: Local, value: u64) needs { Native } { Native.local_store(number_of(local), value) }

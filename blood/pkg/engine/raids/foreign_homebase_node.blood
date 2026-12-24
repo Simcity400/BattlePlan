@@ -1,0 +1,29 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct ForeignHomebaseNode {}
+
+pub const ForeignHomebaseNode.SOURCE: engine.memory.Field<ForeignHomebaseNode, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const ForeignHomebaseNode.STRIDE: u64 = 0x70
+
+@derive(Eq)
+pub struct ForeignHomebaseNodeRow {
+    pub country: u32
+    pub ordinal: u32
+    pub province: u32
+    pub supply: i64
+    pub start: i64
+    pub penalty: i64
+    pub added_penalty: i64
+    pub duration: i64
+    pub hours: i64
+    pub decay: i64
+    pub base: u8
+    pub source_start: u64
+    pub source_len: u64
+}
+
+@derive(Eq)
+pub struct SourceWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub fn ForeignHomebaseNode.walk_buffer(game_state: u64, mut output: Vec<ForeignHomebaseNodeRow>, mut sources: Vec<u8>) -> SourceWalk needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,8 @@
+/// The examples of notes/patterns.md, one file a section, so that they keep compiling. Change both together.
+Package {
+    name: "guide"
+    caps: []
+    test_caps: [.Fs]
+    ffi: Ffi {}
+    deps: [Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }]
+}

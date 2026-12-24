@@ -1,0 +1,642 @@
+/// Writes a structured cell of format 1 the way formats 6 to 8 write it.
+///
+/// Format 1 writes a structured value as its fields one after the other, each at a fixed width. Since
+/// format 4 numbers have varying lengths and what is empty is left out. The value itself did not change,
+/// so a rule for each column is enough to turn the bytes of one into those of the other.
+namespace record.file
+
+const EARLY_VALUE: str = "a structured value"
+
+@derive(Copy, Eq)
+enum Op {
+    Byte, U16, I16, U32, I32, U64, I64
+    /// Bytes that did not change: a varint, some, or all that are left.
+    Varint, Raw, Rest
+    Maybe, List, Array
+    /// A structure: a mask of the fields that are not empty, then those.
+    Masked
+    /// Fields without a mask. Only the second kind counts as empty when all of them are.
+    Plain, PlainOrEmpty
+    /// One of several, told by the byte in front.
+    Union
+    /// Flags in a byte or a varint, then the parts that are there.
+    FlagByte, FlagVarint
+    /// Nothing at all, or a value.
+    Witness
+    Ids, MarkedIds, MostlyZeros, Rising, RisingPairs
+    CombatModifier, FuelModifier, Portrait, TemperaturePass, SupplyFooter, EventScope, TemperaturePeriod
+}
+
+/// When a part is written, and how its flags tell so.
+@derive(Copy, Eq)
+enum Presence {
+    /// When it is not empty.
+    Flagged
+    Always
+    /// Never: its flag is its value.
+    FlagOnly
+    /// When it is above 1. Two flags hold a value up to that.
+    TwoFlags
+    /// One flag for the option and one for a list with entries.
+    OptionOfList
+}
+
+/// A rule within another, and its flag.
+@derive(Copy)
+struct RulePart {
+    rule: u16
+    presence: Presence
+    flag: u8
+}
+
+@derive(Copy)
+struct Rule {
+    op: Op
+    /// Its parts, and for an array or raw bytes how many there are.
+    first: u16
+    count: u16
+}
+
+/// What has to happen to a column's cells before anyone sees them.
+@derive(Copy, Eq)
+pub enum Rewrite {
+    /// They are written as today.
+    Nothing
+    /// It differs from column to column.
+    ByColumn
+    /// An optional number whose least value stands for none.
+    LeastIsNone
+    Structured { rule: u16 }
+}
+
+pub fn Rewrite.of(table: TableId, field: Field) -> Rewrite {
+    let .Recorded(id) = table else { return .Nothing }
+    let .Value(index) = field else { return .Nothing }
+    for (held, column, rule) in EARLY_STRUCTURED {
+        if held == id && column == index { return .Structured { rule } }
+    }
+    for (held, column) in EARLY_OPTIONAL {
+        if held == id && column == index { return .LeastIsNone }
+    }
+    .Nothing
+}
+
+/// Whether a cell of a column with this rewrite holds no value, though it is written as one.
+@inline
+pub fn Rewrite.is_none(rewrite: Rewrite, number: i64) -> bool { rewrite == .LeastIsNone && number == std.i64.MIN }
+
+/// The reason of a missing cell that never had a value. It is no number of the lexicon.
+pub const NO_REASON: i64 = 0xffff_ffff
+
+/// The cells as today's formats hold them.
+pub fn Plane.rewritten(plane: Plane, rewrite: Rewrite) -> Plane fails { Refused } {
+    match rewrite {
+        .Nothing | .ByColumn => plane.clone()
+        .LeastIsNone => {
+            let out = plane.clone()
+            for row in 0..out.len() {
+                if out.states[row] == .Value && out.numbers[row] == std.i64.MIN {
+                    out.states[row] = .Missing
+                    out.numbers[row] = NO_REASON
+                }
+            }
+            out
+        }
+        .Structured { rule } => {
+            let out = Plane.with_capacity(plane.kind, plane.len())
+            for row in 0..plane.len() {
+                let from = out.heap.len()
+                if plane.states[row] == .Value { rewrite_value(rule, plane.bytes(row), mut out.heap)? }
+                out.states.push(plane.states[row])
+                out.numbers.push(if plane.states[row] == .Value { 0i64 } else { plane.numbers[row] })
+                out.spans.push(span_at(from, out.heap.len() - from)?)
+            }
+            out
+        }
+    }
+}
+
+@cold
+priv fn cut_short() -> Refused { damaged(EARLY_VALUE, "ends inside a field") }
+
+@inline
+priv fn check_left(raw: [u8], at: u64, count: u64) fails { Refused } {
+    if at > raw.len() || count > raw.len() - at { fail cut_short() }
+}
+
+@inline
+priv fn take_u8(raw: [u8], mut at: u64) -> u8 fails { Refused } {
+    check_left(raw, at, 1)?
+    at += 1
+    raw[at - 1]
+}
+
+@inline
+priv fn take_u16(raw: [u8], mut at: u64) -> u16 fails { Refused } {
+    check_left(raw, at, 2)?
+    at += 2
+    std.bytes.load_u16_le(raw, at - 2)
+}
+
+@inline
+priv fn take_u32(raw: [u8], mut at: u64) -> u32 fails { Refused } {
+    check_left(raw, at, 4)?
+    at += 4
+    std.bytes.load_u32_le(raw, at - 4)
+}
+
+@inline
+priv fn take_u64(raw: [u8], mut at: u64) -> u64 fails { Refused } {
+    check_left(raw, at, 8)?
+    at += 8
+    std.bytes.load_u64_le(raw, at - 8)
+}
+
+@inline
+priv fn take_i64(raw: [u8], mut at: u64) -> i64 fails { Refused } { take_u64(raw, mut at)?.to_i64() }
+
+/// The bytes of a text, which its length is written in front of.
+@inline
+priv fn take_text(raw: [u8], mut at: u64) -> [u8] from { raw } fails { Refused } {
+    let count = take_u32(raw, mut at)?.to_u64()
+    check_left(raw, at, count)?
+    at += count
+    raw[at - count..at]
+}
+
+@inline
+priv fn put_varint(mut out: Vec<u8>, value: u64) {
+    let left = value
+    while left >= 0x80 {
+        out.push((left & 0x7f).to_u8() | 0x80)
+        left >>= 7
+    }
+    out.push(left.to_u8())
+}
+
+@inline @overflow(wrap)
+priv fn put_zigzag(mut out: Vec<u8>, value: i64) { put_varint(mut out, (value << 1).to_u64() ^ (value >> 63).to_u64()) }
+
+/// An id of the game: its high half, then its low one.
+@inline
+priv fn put_id(mut out: Vec<u8>, value: u64) {
+    put_varint(mut out, value >> 32)
+    put_varint(mut out, value & 0xffff_ffff)
+}
+
+@inline
+priv fn put_text(mut out: Vec<u8>, text: [u8]) {
+    put_varint(mut out, text.len())
+    out.push_bytes(text)
+}
+
+/// Writes the value `raw` of a structured column as today's formats do, onto the end of `out`.
+pub fn rewrite_value(rule: u16, raw: [u8], mut out: Vec<u8>) fails { Refused } {
+    let at: u64 = 0
+    let _ = write_by(rule, raw, mut at, mut out)?
+    if at != raw.len() { fail damaged(EARLY_VALUE, "has ${raw.len() - at} bytes after its end") }
+}
+
+/// Writes one value and returns whether it is empty, so that a structure may leave it out.
+priv fn write_by(id: u16, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let rule = EARLY_RULES[id.to_u64()]
+    match rule.op {
+        .Byte => {
+            let value = take_u8(raw, mut at)?
+            out.push(value)
+            value == 0
+        }
+        .U16 => {
+            let value = take_u16(raw, mut at)?
+            put_varint(mut out, value.to_u64())
+            value == 0
+        }
+        .I16 => {
+            let value = take_u16(raw, mut at)?.to_i16()
+            put_zigzag(mut out, value.to_i64())
+            value == 0
+        }
+        .U32 => {
+            let value = take_u32(raw, mut at)?
+            put_varint(mut out, value.to_u64())
+            value == 0
+        }
+        .I32 => {
+            let value = take_u32(raw, mut at)?.to_i32()
+            put_zigzag(mut out, value.to_i64())
+            value == 0
+        }
+        .U64 => {
+            let value = take_u64(raw, mut at)?
+            put_id(mut out, value)
+            value == 0
+        }
+        .I64 => {
+            let value = take_i64(raw, mut at)?
+            put_zigzag(mut out, value)
+            value == 0
+        }
+        .Varint => {
+            copy_varint(raw, mut at, mut out)?
+            false
+        }
+        .Raw => {
+            copy_raw(raw, mut at, rule.count.to_u64(), mut out)?
+            false
+        }
+        .Rest => {
+            copy_raw(raw, mut at, raw.len() - at, mut out)?
+            false
+        }
+        .Maybe => {
+            let there = take_u8(raw, mut at)?
+            if there > 1 { fail damaged(EARLY_VALUE, "holds an unknown option tag") }
+            out.push(there)
+            if there == 1 { let _ = write_by(rule.part(0).rule, raw, mut at, mut out)? }
+            there == 0
+        }
+        .List => rule.write_list(raw, mut at, mut out)?
+        .Array => {
+            let inner = rule.part(0).rule
+            let empty = true
+            for _ in 0..rule.count {
+                if !write_by(inner, raw, mut at, mut out)? { empty = false }
+            }
+            empty
+        }
+        .Masked => rule.write_masked(raw, mut at, mut out)?
+        .Plain => {
+            for i in 0..rule.count { let _ = write_by(rule.part(i).rule, raw, mut at, mut out)? }
+            false
+        }
+        .PlainOrEmpty => {
+            let empty = true
+            for i in 0..rule.count {
+                if !write_by(rule.part(i).rule, raw, mut at, mut out)? { empty = false }
+            }
+            empty
+        }
+        .Union => {
+            let tag = take_u8(raw, mut at)?
+            if tag.to_u16() >= rule.count { fail damaged(EARLY_VALUE, "holds an unknown tag") }
+            out.push(tag)
+            let _ = write_by(rule.part(tag.to_u16()).rule, raw, mut at, mut out)?
+            false
+        }
+        .FlagByte | .FlagVarint => rule.write_flagged(raw, mut at, mut out)?
+        .Witness => {
+            if at < raw.len() { let _ = write_by(rule.part(0).rule, raw, mut at, mut out)? }
+            false
+        }
+        .Ids => {
+            let count = take_count(raw, mut at, 8)?
+            write_ids(count, raw, mut at, mut out)?
+        }
+        .MarkedIds => {
+            let count = (~take_u32(raw, mut at)?).to_u64()
+            write_ids(count, raw, mut at, mut out)?
+        }
+        .MostlyZeros => write_mostly_zeros(raw, mut at, mut out)?
+        .Rising => write_rising(raw, mut at, mut out)?
+        .RisingPairs => write_rising_pairs(raw, mut at, mut out)?
+        _ => write_special(rule.op, raw, mut at, mut out)?
+    }
+}
+
+@inline
+priv fn Rule.part(rule: Rule, index: u16) -> RulePart { EARLY_PARTS[(rule.first + index).to_u64()] }
+
+priv fn copy_varint(raw: [u8], mut at: u64, mut out: Vec<u8>) fails { Refused } {
+    loop {
+        let byte = take_u8(raw, mut at)?
+        out.push(byte)
+        if byte < 0x80 { return }
+    }
+}
+
+priv fn copy_raw(raw: [u8], mut at: u64, count: u64, mut out: Vec<u8>) fails { Refused } {
+    check_left(raw, at, count)?
+    out.push_bytes(raw[at..at + count])
+    at += count
+}
+
+/// How many entries of at least `width` bytes follow.
+priv fn take_count(raw: [u8], mut at: u64, width: u64) -> u64 fails { Refused } {
+    let count = take_u32(raw, mut at)?.to_u64()
+    check_left(raw, at, count * width)?
+    count
+}
+
+priv fn Rule.write_list(rule: Rule, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let inner = rule.part(0).rule
+    if EARLY_RULES[inner.to_u64()].op == .Byte {
+        let text = take_text(raw, mut at)?
+        put_text(mut out, text)
+        return text.len() == 0
+    }
+    let count = take_count(raw, mut at, 1)?
+    put_varint(mut out, count)
+    for _ in 0..count { let _ = write_by(inner, raw, mut at, mut out)? }
+    count == 0
+}
+
+/// A structure is written as a mask of its fields that are not empty, and then those fields.
+priv fn Rule.write_masked(rule: Rule, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let start = out.len()
+    out.push(0)
+    let mask: u64 = 0
+    for i in 0..rule.count {
+        let before = out.len()
+        if write_by(rule.part(i).rule, raw, mut at, mut out)? { out.truncate(before) } else { mask |= 1u64 << i.to_u64() }
+    }
+    set_varint(mut out, start, mask)
+    mask == 0
+}
+
+/// Writes `value` over the one byte kept for it at `start`, and moves what follows when it is longer.
+priv fn set_varint(mut out: Vec<u8>, start: u64, value: u64) {
+    if value < 0x80 {
+        out[start] = value.to_u8()
+        return
+    }
+    let bytes: Vec<u8> = []
+    put_varint(mut bytes, value)
+    let end = out.len()
+    out.resize_u8(end + bytes.len() - 1, 0)
+    out.copy_within(start + bytes.len(), start + 1, end - start - 1)
+    for i in 0..bytes.len() { out[start + i] = bytes[i] }
+}
+
+priv fn Rule.write_flagged(rule: Rule, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let start = out.len()
+    out.push(0)
+    let flags: u64 = 0
+    for i in 0..rule.count {
+        let part = rule.part(i)
+        let flag = part.flag.to_u64()
+        let before = out.len()
+        match part.presence {
+            .Always => { let _ = write_by(part.rule, raw, mut at, mut out)? }
+            .FlagOnly => {
+                if take_u8(raw, mut at)? != 0 { flags |= 1u64 << flag }
+            }
+            .TwoFlags => {
+                let value = take_u8(raw, mut at)?
+                flags |= std.num.min(value, 2u8).to_u64() << flag
+                if value > 1 { out.push(value) }
+            }
+            .OptionOfList => {
+                if take_u8(raw, mut at)? == 1 {
+                    flags |= 1u64 << flag
+                    let list = EARLY_RULES[part.rule.to_u64()].part(0).rule
+                    if write_by(list, raw, mut at, mut out)? { out.truncate(before) } else { flags |= 2u64 << flag }
+                }
+            }
+            .Flagged => {
+                if write_present(part.rule, raw, mut at, mut out)? { flags |= 1u64 << flag } else { out.truncate(before) }
+            }
+        }
+    }
+    if rule.op == .FlagByte { out[start] = flags.to_u8() } else { set_varint(mut out, start, flags) }
+    flags == 0
+}
+
+/// Writes a flagged part, an option without its tag, and returns whether it is there.
+priv fn write_present(id: u16, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let rule = EARLY_RULES[id.to_u64()]
+    if rule.op != .Maybe { return !write_by(id, raw, mut at, mut out)? }
+    let there = take_u8(raw, mut at)?
+    if there > 1 { fail damaged(EARLY_VALUE, "holds an unknown option tag") }
+    if there == 1 { let _ = write_by(rule.part(0).rule, raw, mut at, mut out)? }
+    there == 1
+}
+
+/// Ids that share their high half are written as differences of the low one.
+priv fn write_ids(count: u64, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    check_left(raw, at, 8 * count)?
+    if count == 0 {
+        out.push(0)
+        return true
+    }
+    let from = at
+    at += 8 * count
+    let high = std.bytes.load_u64_le(raw, from) >> 32
+    let shared = true
+    for i in 1..count {
+        if std.bytes.load_u64_le(raw, from + 8 * i) >> 32 != high { shared = false }
+    }
+    put_varint(mut out, (count << 1) | (if shared { 1u64 } else { 0u64 }))
+    let before: i64 = 0
+    for i in 0..count {
+        let value = std.bytes.load_u64_le(raw, from + 8 * i)
+        let low = (value & 0xffff_ffff).to_i64()
+        if !shared {
+            put_id(mut out, value)
+        } else if i == 0 {
+            put_id(mut out, value)
+        } else {
+            put_zigzag(mut out, low - before)
+        }
+        before = low
+    }
+    false
+}
+
+/// Numbers that are mostly zero are written as the others and the gaps between them.
+priv fn write_mostly_zeros(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let count = take_count(raw, mut at, 8)?
+    put_varint(mut out, count)
+    if count == 0 { return true }
+    if count > 1_048_576 { fail damaged(EARLY_VALUE, "holds a longer list than any recorded") }
+    let from = at
+    at += 8 * count
+    let held: u64 = 0
+    for i in 0..count {
+        if std.bytes.load_u64_le(raw, from + 8 * i) != 0 { held += 1 }
+    }
+    put_varint(mut out, held)
+    let next: u64 = 0
+    for i in 0..count {
+        let value = std.bytes.load_u64_le(raw, from + 8 * i).to_i64()
+        if value == 0 { continue }
+        put_varint(mut out, i - next)
+        put_zigzag(mut out, value)
+        next = i + 1
+    }
+    false
+}
+
+priv fn write_rising(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let count = take_count(raw, mut at, 4)?
+    put_varint(mut out, count)
+    let before: i64 = 0
+    for i in 0..count {
+        let value = take_u32(raw, mut at)?.to_i64()
+        if i == 0 { put_varint(mut out, value.to_u64()) } else { put_zigzag(mut out, value - before) }
+        before = value
+    }
+    count == 0
+}
+
+/// Pairs of a 32-bit key, written as the difference from the one before, and a 64-bit number.
+priv fn write_rising_pairs(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let count = take_count(raw, mut at, 12)?
+    put_varint(mut out, count)
+    let before: i64 = 0
+    for _ in 0..count {
+        let key = take_u32(raw, mut at)?.to_i64()
+        put_zigzag(mut out, key - before)
+        before = key
+        put_zigzag(mut out, take_i64(raw, mut at)?)
+    }
+    count == 0
+}
+
+priv fn write_special(op: Op, raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    match op {
+        .CombatModifier => write_combat_modifier(raw, mut at, mut out)?
+        .FuelModifier => write_fuel_modifier(raw, mut at, mut out)?
+        .Portrait => write_portrait(raw, mut at, mut out)?
+        .TemperaturePass => write_temperature_pass(raw, mut at, mut out)?
+        .SupplyFooter => write_supply_footer(raw, mut at, mut out)?
+        .EventScope => write_event_scope(raw, mut at, mut out)?
+        _ => write_temperature_period(raw, mut at, mut out)?
+    }
+}
+
+@inline
+priv fn flag_of(set: bool, at: u8) -> u8 { if set { 1u8 << at } else { 0u8 } }
+
+/// An id below 63 shares its byte with the flags of the two values.
+priv fn write_combat_modifier(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let id = take_u32(raw, mut at)?
+    let first = take_i64(raw, mut at)?
+    let second = take_i64(raw, mut at)?
+    out.push(flag_of(first != 0, 0) | flag_of(second != 0, 1) | (std.num.min(id, 63u32).to_u8() << 2))
+    if id >= 63 { put_varint(mut out, (id - 63).to_u64()) }
+    if first != 0 { put_zigzag(mut out, first) }
+    if second != 0 { put_zigzag(mut out, second) }
+    false
+}
+
+/// The effective number is only written when it is not the raw one.
+priv fn write_fuel_modifier(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let known = take_u8(raw, mut at)? == 1
+    let value = if known { take_i64(raw, mut at)? } else { 0i64 }
+    let present = take_u8(raw, mut at)? != 0
+    let effective = take_i64(raw, mut at)?
+    let differs = effective != value
+    let flags = flag_of(present, 0) | flag_of(known, 1) | flag_of(differs, 2)
+    out.push(flags)
+    if known { put_zigzag(mut out, value) }
+    if differs { put_zigzag(mut out, effective) }
+    flags == 0
+}
+
+priv fn write_portrait(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let role = take_u32(raw, mut at)?
+    let size = take_u32(raw, mut at)?
+    let set = take_u8(raw, mut at)?
+    let kind = take_u32(raw, mut at)?
+    let text = take_text(raw, mut at)?
+    out.push(std.num.min(set, 2u8) | flag_of(role != 0, 2) | flag_of(size != 0, 3) | flag_of(kind != 0, 4) | flag_of(text.len() > 0, 5))
+    if set > 1 { out.push(set) }
+    for number in [role, size, kind] {
+        if number != 0 { put_varint(mut out, number.to_u64()) }
+    }
+    if text.len() > 0 { put_text(mut out, text) }
+    false
+}
+
+/// What changes every hour moved to the end, so that an hour more only adds to the bytes before.
+priv fn write_temperature_pass(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    copy_raw(raw, mut at, 4, mut out)?
+    let cursor = take_u32(raw, mut at)?
+    let seeded = take_u8(raw, mut at)?
+    out.push(seeded)
+    if seeded == 1 { put_varint(mut out, take_u32(raw, mut at)?.to_u64()) }
+    for _ in 0..take_count(raw, mut at, 1)? {
+        let known = take_u8(raw, mut at)?
+        out.push(known)
+        if known == 1 { copy_raw(raw, mut at, 4, mut out)? }
+    }
+    out.push(2)
+    out.push_u32_le(cursor)
+    put_id(mut out, take_u64(raw, mut at)?)
+    false
+}
+
+/// Where a division's supply comes from. Format 1 already writes what is missing instead of what arrived.
+priv fn write_supply_footer(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let start = out.len()
+    out.push_u16_le(0)
+    let flags: u16 = 0
+    for bit in 0..5u16 {
+        let number = take_i64(raw, mut at)?
+        if number != 0 {
+            flags |= 1u16 << bit
+            put_zigzag(mut out, number)
+        }
+    }
+    for bit in 5..8u16 {
+        let count = take_u32(raw, mut at)?.to_i32()
+        let number = take_i64(raw, mut at)?
+        if count != 0 || number != 0 {
+            flags |= 1u16 << bit
+            put_zigzag(mut out, count.to_i64())
+            put_zigzag(mut out, number)
+        }
+    }
+    let origins = take_u8(raw, mut at)?
+    if origins & 2 == 0 { fail damaged(EARLY_VALUE, "holds a supply footer of an earlier layout") }
+    if origins & 1 == 1 {
+        flags |= 256
+        let count = take_count(raw, mut at, 20)?
+        put_varint(mut out, count)
+        for _ in 0..count {
+            put_zigzag(mut out, take_u32(raw, mut at)?.to_i32().to_i64())
+            put_zigzag(mut out, take_i64(raw, mut at)?)
+            put_zigzag(mut out, take_i64(raw, mut at)?)
+        }
+    }
+    out[start] = (flags & 255).to_u8()
+    out[start + 1] = (flags >> 8).to_u8()
+    false
+}
+
+/// Most of an event's scope was written with varints already.
+priv fn write_event_scope(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    copy_varint(raw, mut at, mut out)?
+    for _ in 0..2 { put_varint(mut out, take_u32(raw, mut at)?.to_u64()) }
+    for _ in 0..4 { copy_varint(raw, mut at, mut out)? }
+    let references = take_u16(raw, mut at)?
+    put_varint(mut out, references.to_u64())
+    for _ in 0..references.popcount() { put_id(mut out, take_u64(raw, mut at)?) }
+    let flags = take_u8(raw, mut at)?
+    out.push(flags)
+    if flags & 1 != 0 { copy_varint(raw, mut at, mut out)? }
+    if flags & 16 != 0 { copy_varint(raw, mut at, mut out)? }
+    if flags & 32 != 0 {
+        for _ in 0..3 {
+            let from = at
+            copy_varint(raw, mut at, mut out)?
+            let text = Cursor.over(raw[from..at])
+            let length = text.varint()?
+            copy_raw(raw, mut at, length, mut out)?
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+priv fn write_temperature_period(raw: [u8], mut at: u64, mut out: Vec<u8>) -> bool fails { Refused } {
+    let start = take_u32(raw, mut at)?.to_i32().to_i64()
+    let end = take_u32(raw, mut at)?.to_i32().to_i64()
+    let least = take_i64(raw, mut at)?
+    let most = take_i64(raw, mut at)?
+    put_zigzag(mut out, start)
+    put_zigzag(mut out, end - start)
+    put_zigzag(mut out, least)
+    put_zigzag(mut out, most - least)
+    false
+}

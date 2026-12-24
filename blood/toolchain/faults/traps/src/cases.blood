@@ -1,0 +1,127 @@
+/// Each case must trap. One that returns has read or computed a wrong value without saying so.
+/// The arguments come from the command line, so nothing is known at build time.
+namespace traps
+
+struct Bag { items: Vec<u64>, n: u64 }
+struct Bad { n: u64 }
+
+priv fn list(n: u64) -> Vec<u64> { let v: Vec<u64> = []; for i in 0..n { v.push(i + 1) }; v }
+priv fn shrink(mut v: Vec<u64>) -> bool { v.truncate(1); true }
+@inline(never)
+priv fn shrink_far(mut v: Vec<u64>) -> bool { v.truncate(1); true }
+priv fn shrink_bag(mut b: Bag) { b.items.truncate(1) }
+priv fn run(f: () -> ()) { f() }
+
+// Arithmetic. `k` is 1.
+fn t_add_u8(k: u64) -> u64 { let x: u8 = 254 + k.to_u8(); (x + k.to_u8()).to_u64() }
+fn t_add_u16(k: u64) -> u64 { let x: u16 = 65535; (x + k.to_u16()).to_u64() }
+fn t_add_u32(k: u64) -> u64 { let x: u32 = 4294967295; (x + k.to_u32()).to_u64() }
+fn t_add_u64(k: u64) -> u64 { std.u64.MAX - 1 + k + k }
+fn t_add_i8(k: u64) -> u64 { let x: i8 = 127; (x + k.to_i8()).to_u64() }
+fn t_add_i32(k: u64) -> u64 { let x: i32 = std.i32.MAX; (x + k.to_i32()).to_u64() }
+fn t_add_i64(k: u64) -> u64 { (std.i64.MAX + k.to_i64()).to_u64() }
+fn t_sub_u8(k: u64) -> u64 { let x: u8 = k.to_u8() - 1; (x - k.to_u8()).to_u64() }
+fn t_sub_u64(k: u64) -> u64 { let x = k - 1; x - k }
+fn t_sub_i64(k: u64) -> u64 { (std.i64.MIN - k.to_i64()).to_u64() }
+fn t_mul_u8(k: u64) -> u64 { let x: u8 = 16 * k.to_u8(); (x * x).to_u64() }
+fn t_mul_u32(k: u64) -> u64 { let x: u32 = 65536 * k.to_u32(); (x * x).to_u64() }
+fn t_mul_u64(k: u64) -> u64 { let x: u64 = 4294967296 * k; x * x }
+fn t_mul_i32(k: u64) -> u64 { let x: i32 = std.i32.MIN * k.to_i32(); let y: i32 = 0 - k.to_i32(); (x * y).to_u64() }
+fn t_mul_i64(k: u64) -> u64 { let x: i64 = std.i64.MIN * k.to_i64(); let y: i64 = 0 - k.to_i64(); (x * y).to_u64() }
+fn t_neg_i8(k: u64) -> u64 { let x: i8 = -127 - k.to_i8(); (-x).to_u64() }
+fn t_neg_i64(k: u64) -> u64 { let x: i64 = std.i64.MIN * k.to_i64(); (-x).to_u64() }
+fn t_div_zero(k: u64) -> u64 { 5 / (k - 1) }
+fn t_rem_zero(k: u64) -> u64 { 5 % (k - 1) }
+fn t_div_min(k: u64) -> u64 { let y: i64 = 0 - k.to_i64(); (std.i64.MIN / y).to_u64() }
+fn t_rem_min(k: u64) -> u64 { let y: i64 = 0 - k.to_i64(); (std.i64.MIN % y).to_u64() }
+fn t_div_min_i32(k: u64) -> u64 { let y: i32 = 0 - k.to_i32(); (std.i32.MIN / y).to_u64() }
+fn t_shl(k: u64) -> u64 { k << (63 + k) }
+fn t_shr(k: u64) -> u64 { k >> (63 + k) }
+fn t_shl_u8(k: u64) -> u64 { (k.to_u8() << (7 + k.to_u8())).to_u64() }
+fn t_shl_neg(k: u64) -> u64 { let c: i32 = 0 - k.to_i32(); (k.to_i32() << c).to_u64() }
+fn t_plus_eq_u8(k: u64) -> u64 { let x: u8 = 255; x += k.to_u8(); x.to_u64() }
+fn t_minus_eq_field(k: u64) -> u64 { let b = Bag { items: [], n: 0 }; b.n -= k; b.n }
+fn t_mul_eq_elem(k: u64) -> u64 { let v: Vec<u32> = [65536]; v[0] *= 65536 * k.to_u32(); v[0].to_u64() }
+fn t_shl_eq(k: u64) -> u64 { let x: u32 = 1; x <<= 31 + k.to_u32(); x.to_u64() }
+fn t_unused(k: u64) -> u64 { let x: u8 = 255; let _ = x + k.to_u8(); 7 }
+
+// Loops whose counter or sum overflows.
+fn t_loop_step_u8(k: u64) -> u64 { let i: u8 = 0; let n: u64 = 0; while i < 255 { i += 2 * k.to_u8(); n += 1; if n > 1000 { break } }; n }
+fn t_loop_step_u64(k: u64) -> u64 { let i: u64 = std.u64.MAX - 4; let n: u64 = 0; while i < std.u64.MAX { i += 3 * k; n += 1; if n > 1000 { break } }; n }
+fn t_loop_down(k: u64) -> u64 { let i: u64 = 5 * k; let n: u64 = 0; while i >= 0 { i -= 1; n += 1; if n > 1000 { break } }; n }
+fn t_loop_sum_u8(k: u64) -> u64 { let v: Vec<u8> = Vec.filled(1000, k.to_u8()); let s: u8 = 0; for x in v { s += x }; s.to_u64() }
+fn t_loop_sum_u32(k: u64) -> u64 { let v: Vec<u32> = Vec.filled(1000, 4294968 * k.to_u32()); let s: u32 = 0; for x in v { s += x }; s.to_u64() }
+fn t_loop_sum_i32(k: u64) -> u64 { let v: Vec<i32> = Vec.filled(1000, -2147484 * k.to_i32()); let s: i32 = 0; for x in v { s += x }; s.to_u64() }
+fn t_loop_sum_u64(k: u64) -> u64 { let v: Vec<u64> = Vec.filled(5, std.u64.MAX / 4 * k); let s: u64 = 0; for x in v { s += x }; s }
+fn t_loop_product(k: u64) -> u64 { let p: u64 = 1; for i in 1..=21u64 { p *= i * k }; p }
+fn t_loop_fold(k: u64) -> u64 { let v: Vec<u32> = Vec.filled(1000, 4294968 * k.to_u32()); v.fold(0u32, { a, x => a + x }).to_u64() }
+fn t_loop_index_mul(k: u64) -> u64 { let s: u64 = 0; for i in 0..10u32 { s += (i * 500000000 * k.to_u32()).to_u64() }; s }
+fn t_loop_state(k: u64) -> u64 { loop (i: u8 = 250, n: u64 = 0) { if n > 100 { break n }; continue(i + k.to_u8(), n + 1) } }
+
+// Bounds.
+fn t_index(k: u64) -> u64 { let v = list(3); v[2 + k] }
+fn t_index_empty(k: u64) -> u64 { let v = list(k - 1); v[k - 1] }
+fn t_index_array(k: u64) -> u64 { let a: [u64; 3] = [1, 2, 3]; a[2 + k] }
+fn t_index_huge(k: u64) -> u64 { let v = list(3); v[(k << 61)] }
+fn t_index_str(k: u64) -> u64 { let s = "abc"; s.byte(2 + k).to_u64() }
+fn t_index_write(k: u64) -> u64 { let v = list(3); v[2 + k] = 5; v[0] }
+fn t_slice(k: u64) -> u64 { let v = list(3); let s = v[k..4]; s.len() }
+fn t_slice_back(k: u64) -> u64 { let v = list(3); let s = v[(1 + k)..k]; s.len() }
+fn t_slice_index(k: u64) -> u64 { let v = list(5); let s = v[1..(1 + k)]; s[k] }
+fn t_slice_mut(k: u64) -> u64 { let v = list(5); let s = v.slice_mut(1, 1 + k); s[k] = 9; v[2] }
+fn t_swap(k: u64) -> u64 { let v = list(3); v.swap(0, 2 + k); v[0] }
+fn t_grid(k: u64) -> u64 { let g: [[u64; 3]; 2] = [[1, 2, 3], [4, 5, 6]]; g[0][2 + k] }
+
+// Bounds the compiler may believe it has proved, and has not.
+fn t_guard_pop(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { let _ = v.try_pop(); return v[i] }; 0 }
+fn t_guard_call(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { let _ = shrink(mut v); return v[i] }; 0 }
+fn t_guard_call_far(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { let _ = shrink_far(mut v); return v[i] }; 0 }
+fn t_guard_and(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() && shrink_far(mut v) { return v[i] }; 0 }
+fn t_guard_closure(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { run { => v.truncate(1) }; return v[i] }; 0 }
+fn t_guard_assign(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { v = list(k); return v[i] }; 0 }
+fn t_guard_take(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { let w = std.mem.take(mut v); return v[i] + w.len() }; 0 }
+fn t_guard_index_moves(k: u64) -> u64 { let v = list(3); let i = 1 + k; if i < v.len() { i += k; return v[i] }; 0 }
+fn t_guard_field(k: u64) -> u64 { let b = Bag { items: list(3), n: 0 }; let i = 1 + k; if i < b.items.len() { shrink_bag(mut b); return b.items[i] }; 0 }
+fn t_guard_other(k: u64) -> u64 { let v = list(3); let w = list(2); let i = 1 + k; if i < v.len() { return w[i] }; 0 }
+fn t_guard_same_len(k: u64) -> u64 { let v = list(3); let w = list(3); if v.len() == w.len() { let _ = shrink_far(mut w); for i in 0..v.len() { if w[i] == 100 + k { return 1 } } }; 0 }
+fn t_guard_narrow(k: u64) -> u64 { let v = list(3); let x: u64 = 4294967296 * k + 1; if x.to_u32().to_u64() < v.len() { return v[x] }; 0 }
+fn t_guard_signed(k: u64) -> u64 { let v = list(3); let x: i64 = 0 - k.to_i64(); if x < v.len().to_i64() { return v[x.to_u64()] }; 0 }
+fn t_guard_or(k: u64) -> u64 { let v = list(3); let i = 3 * k; if i < v.len() || k == 1 { return v[i] }; 0 }
+fn t_guard_le(k: u64) -> u64 { let v = list(3); let i = 3 * k; if i <= v.len() { return v[i] }; 0 }
+fn t_guard_not_empty(k: u64) -> u64 { let v = list(3); if !v.is_empty() { let _ = v.try_pop(); let _ = v.try_pop(); let _ = v.try_pop(); return v[k - 1] }; 0 }
+fn t_loop_shrinks(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..v.len() { if i == k { v.truncate(2) }; s += v[i] }; s }
+fn t_loop_shrinks_while(k: u64) -> u64 { let v = list(5); let s: u64 = 0; let i: u64 = 0; let n = v.len(); while i < n { if i == k { v.truncate(2) }; s += v[i]; i += 1 }; s }
+fn t_loop_shrinks_closure(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..v.len() { run { => if i == k { v.truncate(2) } }; s += v[i] }; s }
+fn t_loop_replaced(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..v.len() { s += v[i]; if i == k { v = list(2) } }; s }
+fn t_loop_after(k: u64) -> u64 { let v = list(5); let last: u64 = 0; for i in 0..v.len() { last = i }; v[last + k] }
+fn t_loop_plus_one(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..v.len() { s += v[i + 1] * k }; s }
+fn t_loop_step(k: u64) -> u64 { let v = list(5); let s: u64 = 0; let i: u64 = 0; while i < v.len() { s += v[i + 1] * k; i += 2 }; s }
+fn t_loop_inclusive(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..=v.len() { s += v[i] * k }; s }
+fn t_loop_two(k: u64) -> u64 { let v = list(5); let w = list(4 * k); let s: u64 = 0; for i in 0..v.len() { s += v[i] * w[i] }; s }
+fn t_loop_min_wrong(k: u64) -> u64 { let v = list(5); let w = list(4 * k); let n = std.num.max(v.len(), w.len()); let s: u64 = 0; for i in 0..n { s += v[i] + w[i] }; s }
+fn t_loop_mask(k: u64) -> u64 { let v = list(5); let s: u64 = 0; for i in 0..20u64 { s += v[(i * k) & 7] }; s }
+fn t_loop_mod(k: u64) -> u64 { let v = list(5); let w = list(3); let s: u64 = 0; for i in 0..20u64 { s += w[(i * k) % v.len()] }; s }
+fn t_loop_mut_truncate(k: u64) -> u64 { let b = Bag { items: list(5), n: 0 }; let s: u64 = 0; for i in 0..b.items.len() { if i == k { shrink_bag(mut b) }; s += b.items[i] }; s }
+fn t_nested_shrinks(k: u64) -> u64 { let g = [list(3), list(3)]; let s: u64 = 0; for r in 0..g.len() { let n = g[r].len(); for i in 0..n { if i == k { g[r].truncate(1) }; s += g[r][i] } }; s }
+fn t_quad(k: u64) -> u64 { let v = list(10); let i = 2 * k; if (i + 1) * 4 <= v.len() + 2 { return v[i * 4 + 3] }; 0 }
+
+@overflow(wrap)
+fn t_wrap_guard(k: u64) -> u64 { let v = list(3); let i = std.u64.MAX - 4 + k; if i + 4 <= v.len() { return v[i + 3] }; 0 }
+@overflow(wrap)
+fn t_wrap_sub(k: u64) -> u64 { let v = list(3); let n = v.len() - 3 - k; if k <= n { return v[n - k] }; 0 }
+@overflow(wrap)
+fn t_wrap_loop(k: u64) -> u64 { let v = list(3); let s: u64 = 0; let i: u64 = k - 2; while i != 1 { s += v[i]; i += 1 }; s }
+
+// Contracts and refinements.
+type Percent = u64 where self <= 100
+fn need_small(n: u64) -> u64 requires n < 3 { let a: [u64; 3] = [1, 2, 3]; a[n] }
+fn answer_big(n: u64) -> u64 ensures { r => r > 10 } { n }
+fn apply(f: (u64) -> u64, n: u64) -> u64 { f(n) }
+fn t_requires(k: u64) -> u64 { need_small(2 + k) }
+fn t_requires_closure(k: u64) -> u64 { apply({ n => need_small(n) }, 2 + k) }
+fn t_ensures(k: u64) -> u64 { answer_big(k) }
+fn t_ensures_closure(k: u64) -> u64 { apply({ n => answer_big(n) }, k) }
+fn t_refined(k: u64) -> u64 { let p: Percent = Percent(100 + k); p }
+fn t_assert(k: u64) -> u64 { assert k == 2; 5 }
+fn t_catch(k: u64) -> u64 { let v = list(3); try { inner(v, k)? } catch { Bad { n } => n } }
+fn inner(v: Vec<u64>, k: u64) -> u64 fails { Bad } { if k == 2 { fail Bad { n: 1 } }; v[2 + k] }

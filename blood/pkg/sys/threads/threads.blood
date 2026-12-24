@@ -1,0 +1,31 @@
+/// Threads of our own, for the DLL: Blood's task pool cannot be shut down, so nothing there may start it.
+/// The app uses `std.tasks`.
+namespace sys.threads
+
+pub shareable extern service Native {
+    fn start(entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, trapped: std.ffi.CFn<fn(u64) -> u32>) -> u64 = "sys_thread_start"
+    fn join(thread: u64) = "sys_thread_join"
+}
+
+/// A running thread. Its owner joins it.
+pub linear struct Thread { priv handle: u64 }
+
+/// Runs `entry(argument)`, which answers 1 at its end. A trap ends it with 0, and nobody would hear of that: then
+/// `trapped(argument)` runs on the same thread, to count it and to wake those who wait for the thread's work.
+/// `.None` when the system gives no thread.
+pub fn Thread.start(entry: std.ffi.CFn<fn(u64) -> u32>, argument: u64, trapped: std.ffi.CFn<fn(u64) -> u32>) -> Option<Thread> needs { Native } {
+    let handle = Native.start(entry, argument, trapped)
+    if handle == 0 { .None } else { .Some(Thread { handle }) }
+}
+
+pub fn Thread.join(move thread: Thread) needs { Native } {
+    let Thread { handle } = move thread
+    Native.join(handle)
+}
+
+/// For state that must hold plain numbers: `from_raw` takes back what `into_raw` gave, once.
+pub fn Thread.into_raw(move thread: Thread) -> u64 {
+    let Thread { handle } = move thread
+    handle
+}
+pub fn Thread.from_raw(handle: u64) -> Thread { Thread { handle } }

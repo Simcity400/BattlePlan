@@ -1,0 +1,58 @@
+/// The game's own fixed-point maths: whole numbers of 1/100,000. The game lets them wrap, so every
+/// function here says so.
+namespace game.number
+
+pub const SCALE: i64 = 100_000
+
+/// Why the game would have stopped on these numbers.
+@derive(Copy)
+pub struct Trapped {}
+
+@overflow(wrap)
+pub fn fraction(numerator: i64, denominator: i64) -> i64 fails { Trapped } {
+    if denominator == 0 || numerator.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { return 0xffff_ffff }
+    (numerator * SCALE).checked_div(denominator) catch { std.Overflow {} => fail Trapped {}, std.DivByZero {} => fail Trapped {} }
+}
+
+@overflow(wrap)
+pub fn log(value: i64) -> i64 fails { Trapped } {
+    if value <= 0 || value == SCALE { return 0 }
+    let left = value
+    let exponent: i32 = 0
+    while (if left < 0 { - left } else { left }) >= 200_000 {
+        left = fraction(left, 271_828)?
+        exponent += 1
+    }
+    let reduced = left - SCALE
+    let power = reduced
+    let sum = reduced
+    let divisor: i32 = 1
+    loop {
+        divisor += 1
+        power = power * reduced / - SCALE
+        let term = fraction(power, divisor.to_i64() * SCALE)?
+        sum += term
+        if term == 0 { return exponent.to_i64() * SCALE + sum }
+    }
+}
+
+@overflow(wrap)
+pub fn exp(value: i64) -> i64 fails { Trapped } {
+    let term = SCALE
+    let sum = SCALE
+    let divisor: i32 = 1
+    loop {
+        let factor = fraction(value, divisor.to_i64() * SCALE)?
+        divisor += 1
+        term = factor * term / SCALE
+        sum += term
+        if term == 0 { return sum }
+    }
+}
+
+@overflow(wrap)
+pub fn power(base: i64, exponent: i64) -> i64 fails { Trapped } {
+    let logarithm = log(if base < 0 { 0 - base } else { base })?
+    let value = exp(logarithm * exponent / SCALE)?
+    if base < 0 && exponent & 1 != 0 { 0 - value } else { value }
+}

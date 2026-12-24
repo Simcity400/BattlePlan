@@ -1,0 +1,119 @@
+/// `dev sizes`: what the bytes of a recording are spent on, as text or as JSON.
+namespace battleplan_cli
+
+const SIZES_USAGE: str = "battleplan-cli dev sizes <campaign.battleplan> [--json]"
+
+priv struct SizesReport {
+    hours: u64
+    runs: u64
+    census: record.file.Census
+}
+
+/// What `dev sizes` prints, up to its closing line.
+fn sizes(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading } fails { Failed } {
+    let path: Option<str> = .None
+    let as_json = false
+    for option in options {
+        if option == "--json" {
+            as_json = true
+        } else if path is .None {
+            path = .Some(option.clone())
+        } else {
+            fail Failed { message: SIZES_USAGE.clone() }
+        }
+    }
+    let .Some(file) = path else { fail Failed { message: SIZES_USAGE.clone() } }
+    let report = read_sizes(file) catch { refused => fail Failed { message: refused.text() } }
+    if as_json { report.json() } else { report.text() }
+}
+
+/// The census of the recording at `path`, with its largest tables first.
+priv fn read_sizes(path: str) -> SizesReport needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let census = container.census(mut unpacker)?
+    census.tables.retain { table => table.parts.total() > 0 }
+    census.tables.sort_by { a, b => b.parts.total().cmp(a.parts.total()).then(a.name.cmp(b.name)) }
+    SizesReport { hours: hours_of(container), runs: container.runs.len(), census: move census }
+}
+
+/// The hours that all runs hold together.
+priv fn hours_of(container: record.file.Container) -> u64 {
+    let hours: u64 = 0
+    for run in container.runs {
+        let held = run.through.to_i64() - run.first.to_i64() + 1
+        if held > 0 { hours += held.to_u64() }
+    }
+    hours
+}
+
+priv fn SizesReport.per_hour(report: SizesReport, bytes: u64) -> f64 {
+    if report.hours == 0 { 0.0 } else { bytes.to_f64() / report.hours.to_f64() }
+}
+
+/// `value` with one digit after the point.
+priv fn one_decimal(value: f64) -> str {
+    let text: str = ""
+    text.push_f64_ties_even(value, 1)
+    text
+}
+
+priv fn SizesReport.text(report: SizesReport) -> std.bytes.Bytes {
+    let census = report.census
+    let out = std.bytes.Bytes.new()
+    out.push_str("hours=${report.hours} runs=${report.runs} file_bytes=${census.length} ")
+    out.push_str("bytes_per_hour=${one_decimal(report.per_hour(census.length))} recorder_hidden_bytes=${census.hidden_bytes}\n")
+    census.parts.each(.Some(.Superseded)) { name, bytes => out.push_str("$name: $bytes\n") }
+    out.push_str("table bytes bytes_per_hour\n")
+    for table in census.tables {
+        let bytes = table.parts.total()
+        out.push_str("${table.name} $bytes ${one_decimal(report.per_hour(bytes))}\n")
+    }
+    out
+}
+
+priv fn SizesReport.json(report: SizesReport) -> std.bytes.Bytes {
+    let census = report.census
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"counted_bytes\":${census.parts.total()},\"file_bytes\":${census.length},\"file_bytes_per_hour\":")
+    push_json_float(mut out, report.per_hour(census.length))
+    out.push_str(",\"hours\":${report.hours},\"parts\":{")
+    let first = true
+    census.parts.each(.Some(.Superseded)) { name, bytes => push_json_count(mut out, mut first, name, bytes) }
+    out.push_str("},\"recorder_hidden_bytes\":${census.hidden_bytes},\"runs\":${report.runs},\"tables\":[")
+    for i in 0..census.tables.len() {
+        if i > 0 { out.push_byte(',') }
+        report.push_json_table(mut out, census.tables[i])
+    }
+    out.push_str("]}\n")
+    out
+}
+
+priv fn SizesReport.push_json_table(report: SizesReport, mut out: std.bytes.Bytes, table: record.file.TableBytes) {
+    let bytes = table.parts.total()
+    out.push_str("{\"bytes\":$bytes,\"bytes_per_hour\":")
+    push_json_float(mut out, report.per_hour(bytes))
+    out.push_str(",\"parts\":{")
+    let first = true
+    table.parts.each(.None) { name, held => push_json_count(mut out, mut first, name, held) }
+    out.push_str("},\"table\":")
+    std.json.push_str(mut out, table.name)
+    out.push_byte('}')
+}
+
+priv fn push_json_count(mut out: std.bytes.Bytes, mut first: bool, name: str, count: u64) {
+    if !first { out.push_byte(',') }
+    first = false
+    std.json.push_str(mut out, name)
+    out.push_str(":$count")
+}
+
+/// A number as the app's JSON writes it.
+priv fn push_json_float(mut out: std.bytes.Bytes, value: f64) {
+    let text: [u8; 32] = [0; 32]
+    let length: u64 = 0
+    std.json.put_f64(mut text, mut length, value)
+    out.push_bytes(text[..length])
+}

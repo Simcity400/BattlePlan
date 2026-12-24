@@ -1,0 +1,16 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct FactionSystem {}
+
+pub const FactionSystem.EXTRACTED_RESOURCES: engine.memory.Field<FactionSystem, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+pub const FactionSystem.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29e2fd0 }
+
+@derive(Copy, Eq)
+pub struct MemberRow { pub country: u32, pub faction: u64, pub ordinal: u32 }
+
+pub fn FactionSystem.accounts(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionSystem.count_members(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionSystem.faction(roster: engine.memory.List, index: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionSystem.roster(game_state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn FactionSystem.walk_members(game_state: u64, mut output: Vec<MemberRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

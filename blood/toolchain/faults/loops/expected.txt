@@ -1,0 +1,2 @@
+412 right, 0 wrong
+exit 0

@@ -1,0 +1,5 @@
+/// Rust's `try_from` between whole numbers: `.None` when the value does not fit.
+namespace game.number
+
+pub fn fit_i32(x: i64) -> Option<i32> { if x.to_i32().to_i64() == x { .Some(x.to_i32()) } else { .None } }
+pub fn fit_u32(x: i64) -> Option<u32> { if x >= 0 && x <= 0xffff_ffff { .Some(x.to_u32()) } else { .None } }

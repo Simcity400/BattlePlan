@@ -1,0 +1,96 @@
+/// Commanders: how long they serve, what they learned and how they compare.
+namespace game.model.leader_career
+
+pub const KIND_ARMY: u8 = 1
+pub const KIND_NAVY: u8 = 2
+pub const TRAIT_LIST_TRAINING: u8 = 0
+priv const TRAIT_LIST_FACTOR: u8 = 1
+pub const GAIN_HELD_BEFORE: u8 = 0
+pub const GAIN_GAINED: u8 = 1
+pub const GAIN_FIRST_OBSERVED: u8 = 2
+pub const COMMAND_ARMY: u8 = 0
+pub const COMMAND_ARMY_GROUP: u8 = 1
+pub const COMMAND_NAVY: u8 = 2
+priv const EXPERIENCE_SCALE: i64 = 100_000
+
+/// Where the game's interface files have the icons of the skill and its four parts: window, then icon.
+pub const LAND_SKILL_ICONS: [(str, str); 5] = [
+    ("unitleader_trait_tree_window", "skill_bg")
+    ("armyleaderentry", "leader_stat_attack_bg")
+    ("armyleaderentry", "leader_stat_defense_bg")
+    ("armyleaderentry", "leader_stat_planning_bg")
+    ("armyleaderentry", "leader_stat_logistics_bg")
+]
+pub const NAVY_SKILL_ICONS: [(str, str); 5] = [
+    ("unitleader_trait_tree_window", "skill_bg")
+    ("navyleaderentry", "leader_stat_attack_bg")
+    ("navyleaderentry", "leader_stat_defense_bg")
+    ("navyleaderentry", "leader_stat_maneuvering_bg")
+    ("navyleaderentry", "leader_stat_coordination_bg")
+]
+
+/// What the recording says about all commanders in the hour before one is first seen.
+@derive(Copy, Eq)
+pub enum PriorLeaders { BranchStart, Gap, Withheld, Complete, Truncated, Unavailable, NotRecorded }
+@derive(Eq)
+pub enum ServiceStart { Since { hour: i32 }, Before { hour: i32 }, Unknown { reason: str } }
+
+pub fn classify_service_start(first_hour: i32, prior: PriorLeaders) -> ServiceStart {
+    match prior {
+        .BranchStart => .Before { hour: first_hour }
+        .Complete => .Since { hour: first_hour }
+        .Gap | .NotRecorded => .Unknown { reason: "Unit leaders were not recorded before this leader was observed" }
+        .Withheld => .Unknown { reason: "Unit leaders were withheld before this leader was observed" }
+        .Truncated => .Unknown { reason: "Unit leaders were only partly recorded before this leader was observed" }
+        .Unavailable => .Unknown { reason: "Unit leaders were unavailable before this leader was observed" }
+    }
+}
+/// A start that is known goes on for as long as every hour is complete.
+pub fn step_service_start(hour: i32, prior: PriorLeaders, previous: Option<ServiceStart>) -> ServiceStart {
+    if prior is .Complete && previous is .Some(start) { start.clone() } else { classify_service_start(hour, prior) }
+}
+
+@derive(Copy, Eq)
+pub enum TraitExperienceKind { Training, Factor }
+pub fn trait_experience_kind(list: u8) -> TraitExperienceKind { if list == TRAIT_LIST_FACTOR { .Factor } else { .Training } }
+
+pub fn required_experience_raw(required_points: i32) -> i64 { required_points.to_i64() * EXPERIENCE_SCALE }
+pub fn experience_whole(raw: i64) -> i64 { raw / EXPERIENCE_SCALE }
+/// From 0 to 1; a trait that needs nothing is done.
+pub fn experience_progress(raw: i64, required_raw: i64) -> f64 { if required_raw <= 0 { 1.0 } else { std.num.clamp(raw.to_f64() / required_raw.to_f64(), 0.0, 1.0) } }
+/// At least one decimal: `12.0`, `12.5`.
+pub fn experience_points_text(raw: i64) -> str {
+    let text = game.values.fixed5.trimmed(raw.unsigned_abs())
+    if raw.unsigned_abs() % 100_000 == 0 { text.push(".0") }
+    if raw < 0 { "-$text" } else { text }
+}
+
+/// The highest level that can be reached: `next_required(level)` is nothing when unknown, and `.Some(.None)` at the top.
+pub fn maximum_skill(level: i32, next_required: i32 -> Option<Option<i32>>) -> Option<i32> {
+    if level < 0 { return .None }
+    let ceiling = level
+    while next_required(ceiling)? is .Some(_) { ceiling = (try ceiling.checked_add(1)).ok()? }
+    .Some(ceiling)
+}
+/// The game's number for a commander's kind of portrait.
+pub fn portrait_category(kind: u8) -> u32 { if kind == KIND_NAVY { 2 } else { 1 } }
+/// When a trait was gained, over all hours seen so far. A real gain replaces what was only noticed.
+pub fn fold_trait_date(existing: Option<(i32, u8)>, hour: i32, class: u8) -> (i32, u8) { if class != GAIN_GAINED && existing is .Some(held) { held } else { (hour, class) } }
+
+@derive(Eq)
+pub struct LeaderRank { pub skill: Option<i32>, pub won: u64, pub fought: u64, pub components_sum: i64, pub name: Option<str>, pub handle: u64 }
+pub fn components_sum(components: [i32; 4]) -> i64 { components[0].to_i64() + components[1].to_i64() + components[2].to_i64() + components[3].to_i64() }
+
+/// Known before unknown.
+priv fn known_first(a: bool, b: bool) -> Ordering { if a == b { .Equal } else if a { .Less } else { .Greater } }
+/// The best commander first. No two are equal.
+pub fn leader_rank_cmp(a: LeaderRank, b: LeaderRank) -> Ordering {
+    known_first(a.skill is .Some(_), b.skill is .Some(_))
+        .then((b.skill ?? 0).cmp(a.skill ?? 0))
+        .then(b.won.cmp(a.won))
+        .then(b.fought.cmp(a.fought))
+        .then(b.components_sum.cmp(a.components_sum))
+        .then(known_first(a.name is .Some(_), b.name is .Some(_)))
+        .then((a.name ?? "").cmp(b.name ?? ""))
+        .then(a.handle.cmp(b.handle))
+}

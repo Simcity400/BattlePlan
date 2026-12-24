@@ -1,0 +1,22 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct Fixed {}
+
+pub fn Fixed.tokens() -> Vec<game.values.fixed_tokens.FixedToken> { sys.missing() }
+
+@derive(Eq)
+pub struct FixedFailure { pub name: str, pub index: u32, pub reason: str }
+
+pub struct FixedReport {
+    pub static_token_maximum: u32
+    pub gap: Result<(), engine.memory.Refused>
+    pub modifiers: Vec<Result<(), engine.memory.Refused>>
+    pub tokens: [Result<(), engine.memory.Refused>; 6]
+}
+
+pub fn Fixed.check(mut buffer: [u8]) -> FixedReport needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn Fixed.longest_name() -> u64 { sys.missing() }
+pub fn FixedReport.is_verified(report: FixedReport) -> bool { sys.missing() }
+pub fn FixedReport.failures(report: FixedReport) -> Vec<FixedFailure> { sys.missing() }
+pub fn FixedReport.failure(report: FixedReport, keys: [u32], tokens: [game.values.fixed_tokens.FixedToken]) -> Option<FixedFailure> { sys.missing() }

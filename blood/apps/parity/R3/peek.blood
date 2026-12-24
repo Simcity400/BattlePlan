@@ -1,0 +1,60 @@
+/// Shows the bytes of one cell, to find where two readers part.
+namespace parity_r3
+
+struct Wanted {
+    row: u64
+    hour: i32
+    out: std.bytes.Bytes
+}
+
+impl record.file.Watcher for Wanted {
+    fn hears(watcher: Wanted) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Wanted, plane: record.file.Plane, hour: i32) {
+        if hour == watcher.hour && watcher.row < plane.len() && plane.states[watcher.row] == .Value && plane.kind == .Bytes { watcher.show("opens", plane.bytes(watcher.row)) }
+    }
+    fn number(mut watcher: Wanted, row: u64, hour: i32, number: i64) {
+        if hour == watcher.hour && row == watcher.row { watcher.out.push_str("changes number $number\n") }
+    }
+    fn bytes(mut watcher: Wanted, row: u64, hour: i32, value: [u8]) {
+        if hour == watcher.hour && row == watcher.row { watcher.show("changes", value) }
+    }
+    fn emptied(mut watcher: Wanted, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        if hour == watcher.hour && row == watcher.row { watcher.out.push_str("changes to no value, value ${state == .Value} reason $reason\n") }
+    }
+}
+
+priv fn Wanted.show(mut wanted: Wanted, why: str, value: [u8]) {
+    wanted.out.push_str("$why bytes ")
+    for byte in value { wanted.out.push_hex(byte.to_u64(), 2, .Lower) }
+    wanted.out.push_byte('\n')
+}
+
+/// What `peek` prints: what a cell became in one hour. The row is its place among the table's keys.
+pub fn peek(path: str, run: u32, table: u16, column: u16, row: u64, hour: i32) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let wanted = Wanted { row, hour, out: std.bytes.Bytes.new() }
+    for held in container.runs {
+        if held.run != run { continue }
+        let directory = container.run_directory(held, mut unpacker)?
+        for listed in directory.tables {
+            if listed.table != .Recorded(table) { continue }
+            for one in listed.columns {
+                if one.field != .Value(column) { continue }
+                let years = one.years.len()
+                for year in 0..years + 1 {
+                    let list = container.epochs_written(one, year, years, mut unpacker)?
+                    for entry in list.entries {
+                        if hour < entry.first || hour > entry.last { continue }
+                        let sections = container.sections([part.section.extent for part in list.parts_of(entry)], mut unpacker)
+                        let _ = sections.watch(entry, list.parts_of(entry), hour, mut wanted)?
+                    }
+                }
+            }
+        }
+    }
+    let Wanted { out, .. } = move wanted
+    out
+}

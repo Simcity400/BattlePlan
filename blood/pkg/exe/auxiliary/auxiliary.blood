@@ -1,0 +1,228 @@
+/// Smaller tables of the game that only stand in its code: equipment categories and stats, the AI's strategies, missions
+/// and orders, the rules of power balances, and the colours of the air view. Each is found and checked by itself, so a
+/// build that changed one loses only that one.
+namespace exe.auxiliary
+
+priv const EQUIPMENT_CATEGORIES: str = "equipment categories"
+priv const CATEGORY_NAMES: str = "equipment category names"
+priv const STATS: str = "equipment stats"
+priv const AI_STRATEGY_TYPES: str = "AI strategy types"
+priv const AI_MISSIONS: str = "AI missions"
+priv const EQUIPMENT_MISSIONS: str = "equipment missions"
+priv const AI_EXECUTION_TYPES: str = "AI execution types"
+priv const AI_ORDER_TYPES: str = "AI order types"
+priv const AI_SELECTORS: str = "AI selectors"
+priv const RULES: str = "power balance rules"
+priv const AIR_GRAPH_CHANNELS: str = "air graph channels"
+priv const AIR_GRAPH_COLORS: str = "air graph colours"
+priv const AIR_GRAPH_SCALE: str = "air graph scale"
+priv const AIR_DETECTION_PREFIX: str = "air detection override prefix"
+priv const CATEGORY_FAMILIES: str = "equipment category families"
+
+priv const CATEGORY_NAMES_DIGEST: str = "eb08b560f635730feefc5db7504ea9a866155d79e83636d3fef519a157b19163"
+priv const STAT_METADATA_DIGEST: str = "7263a410fefbf89683dc2b99faeebb04939a4f130d27f01dcacb1d0a71b61c96"
+priv const STAT_METADATA_DIGEST_1_20_2: str = "d1cecc5ef58dfa6fb56af704fe2f2da7698141a48d6c76576cacab8cebb057a4"
+priv const AI_STRATEGY_DIGEST: str = "ad14707d0885d0332f4cfc30095c228175795a7abc1f261b6a43d69d12b71be0"
+priv const AI_STRATEGY_DIGEST_1_20_2: str = "21d2e95501f0703b8b36fbd79b97e5b4cd513c86e6be6a91bbb8fa4f30292d0e"
+priv const EQUIPMENT_MISSION_DIGEST: str = "d0df74fd31ef9b8b87ef863817e8b61d81c8f6cbd34916d47bc3660ae07e03d5"
+priv const AIR_GRAPH_CHANNEL_DIGEST: str = "7b8067e808557893a7d9fb1f9dc08f20c2e27fc06e93bf99a35839f567cadb94"
+priv const CATEGORY_FAMILIES_DIGEST: str = "9f9c7e69bf462bce2353642be236522424b7427691b1dba409d8a621b9aa3c63"
+
+/// How many lines the game's air view can draw.
+pub const AIR_GRAPH_DISPLAYS: u64 = 24
+
+/// Masks of equipment categories.
+@derive(Copy, Eq)
+pub struct CategoryFamilies { pub land: u64, pub air: u64, pub naval: u64, pub ship_designer: u64, pub tank_designer: u64, pub plane_designer: u64 }
+
+/// A rule of a power balance: its word, its label, and two flags that the game keeps with it.
+@derive(Eq)
+pub struct Rule { pub name: str, pub label: str, pub is_default: bool, pub fulfilled: bool }
+
+pub struct Tables {
+    /// (word, its bit, name), by word.
+    pub equipment_categories: exe.Part<Vec<(u32, u64, str)>>
+    /// (name, its bit), by bit. The first is the word for no category.
+    pub category_names: exe.Part<Vec<(str, u64)>>
+    /// (name, label, whether more of it is better), by the recorded number of the stat.
+    pub stat_metadata: exe.Part<Vec<(str, str, bool)>>
+    /// These are (name, number), by name.
+    pub ai_strategy_types: exe.Part<Vec<(str, u32)>>
+    pub missions: exe.Part<Vec<(str, u32)>>
+    pub equipment_missions: exe.Part<Vec<(str, u32)>>
+    pub execution_types: exe.Part<Vec<(str, u32)>>
+    pub order_types: exe.Part<Vec<(str, u32)>>
+    pub selectors: exe.Part<Vec<(str, u32)>>
+    pub rules: exe.Part<Vec<Rule>>
+    /// For each line of the air view the channel it shows.
+    pub air_graph_channels: exe.Part<Vec<u32>>
+    pub air_graph_colors: exe.Part<Vec<[f32; 4]>>
+    pub air_graph_scale: exe.Part<f32>
+    pub air_detection_override_prefix: exe.Part<str>
+    pub category_families: exe.Part<CategoryFamilies>
+}
+
+/// Tables that hold nothing, for made-up games.
+pub fn Tables.empty() -> Tables {
+    Tables {
+        equipment_categories: exe.Part.of([])
+        category_names: exe.Part.of([])
+        stat_metadata: exe.Part.of([])
+        ai_strategy_types: exe.Part.of([])
+        missions: exe.Part.of([])
+        equipment_missions: exe.Part.of([])
+        execution_types: exe.Part.of([])
+        order_types: exe.Part.of([])
+        selectors: exe.Part.of([])
+        rules: exe.Part.of([])
+        air_graph_channels: exe.Part.of([0u32 for _ in 0..AIR_GRAPH_DISPLAYS])
+        air_graph_colors: exe.Part.of([[0.0f32; 4] for _ in 0..AIR_GRAPH_DISPLAYS])
+        air_graph_scale: exe.Part.of(1.0f32)
+        air_detection_override_prefix: exe.Part.of("synthetic_override_")
+        category_families: exe.Part.of(CategoryFamilies { land: 0, air: 0, naval: 0, ship_designer: 0, tank_designer: 0, plane_designer: 0 })
+    }
+}
+
+/// Everything in these tables that is not used, and why.
+pub fn Tables.withheld(tables: Tables) -> Vec<exe.Withheld> {
+    let all: Vec<exe.Withheld> = []
+    note(mut all, tables.equipment_categories)
+    note(mut all, tables.category_names)
+    note(mut all, tables.stat_metadata)
+    note(mut all, tables.ai_strategy_types)
+    note(mut all, tables.missions)
+    note(mut all, tables.equipment_missions)
+    note(mut all, tables.execution_types)
+    note(mut all, tables.order_types)
+    note(mut all, tables.selectors)
+    note(mut all, tables.rules)
+    note(mut all, tables.air_graph_channels)
+    note(mut all, tables.air_graph_colors)
+    note(mut all, tables.air_graph_scale)
+    note(mut all, tables.air_detection_override_prefix)
+    note(mut all, tables.category_families)
+    all
+}
+priv fn note<T>(mut all: Vec<exe.Withheld>, part: exe.Part<T>) { if part.withheld() is .Some(withheld) { all.push(withheld) } }
+
+pub fn Tables.content_digest(tables: Tables) -> [u8; 32] {
+    let text = ""
+    if (try tables.equipment_categories.get_view()) is .Ok(rows) {
+        let order: Vec<(u64, str)> = [(row.1, row.2.clone()) for row in rows.view_of()]
+        order.sort()
+        let shown = ""
+        for (bit, name) in order { shown.push("$name\t$bit\n") }
+        push_part(mut text, EQUIPMENT_CATEGORIES, shown)
+    }
+    if (try tables.category_names.get_view()) is .Ok(rows) { push_part(mut text, CATEGORY_NAMES, category_text(rows.view_of())) }
+    if (try tables.stat_metadata.get_view()) is .Ok(rows) { push_part(mut text, STATS, stat_text(rows.view_of())) }
+    if (try tables.ai_strategy_types.get_view()) is .Ok(rows) { push_part(mut text, AI_STRATEGY_TYPES, enum_text(rows.view_of())) }
+    if (try tables.missions.get_view()) is .Ok(rows) { push_part(mut text, AI_MISSIONS, enum_text(rows.view_of())) }
+    if (try tables.equipment_missions.get_view()) is .Ok(rows) { push_part(mut text, EQUIPMENT_MISSIONS, enum_text(rows.view_of())) }
+    if (try tables.execution_types.get_view()) is .Ok(rows) { push_part(mut text, AI_EXECUTION_TYPES, enum_text(rows.view_of())) }
+    if (try tables.order_types.get_view()) is .Ok(rows) {
+        let shown = ""
+        for (name, _) in rows.view_of() { shown.push("$name\n") }
+        push_part(mut text, AI_ORDER_TYPES, shown)
+    }
+    if (try tables.selectors.get_view()) is .Ok(rows) { push_part(mut text, AI_SELECTORS, enum_text(rows.view_of())) }
+    if (try tables.rules.get_view()) is .Ok(rows) {
+        let shown = ""
+        for rule in rows.view_of() { shown.push("${rule.name}\t${rule.label}\t${boolean(rule.is_default)}\t${boolean(rule.fulfilled)}\n") }
+        push_part(mut text, RULES, shown)
+    }
+    if (try tables.air_graph_channels.get_view()) is .Ok(channels) { push_part(mut text, AIR_GRAPH_CHANNELS, channel_text(channels.view_of())) }
+    if (try tables.air_graph_colors.get_view()) is .Ok(colors) {
+        let shown = ""
+        for color in colors.view_of() { shown.push("${eight(color[0])}\t${eight(color[1])}\t${eight(color[2])}\t${eight(color[3])}\n") }
+        push_part(mut text, AIR_GRAPH_COLORS, shown)
+    }
+    if (try tables.air_graph_scale.get_view()) is .Ok(scale) { push_part(mut text, AIR_GRAPH_SCALE, eight(scale)) }
+    if (try tables.air_detection_override_prefix.get_view()) is .Ok(prefix) { push_part(mut text, AIR_DETECTION_PREFIX, prefix) }
+    if (try tables.category_families.get_view()) is .Ok(families) { push_part(mut text, CATEGORY_FAMILIES, family_text(families)) }
+    std.crypto.sha256(text)
+}
+priv fn push_part(mut text: str, name: str, shown: str) { text.push("$name\n$shown\n") }
+/// The bits of a number in eight hexadecimal digits.
+priv fn eight(value: f32) -> str {
+    let digits = exe.build.hexadecimal(0x100000000 + value.to_bits().to_u64())
+    "${digits[3..]}"
+}
+priv fn boolean(value: bool) -> str { if value { "True" } else { "False" } }
+priv fn category_text(rows: [(str, u64)]) -> str {
+    let text = ""
+    for (name, bit) in rows { text.push("$name\t$bit\n") }
+    text
+}
+priv fn stat_text(rows: [(str, str, bool)]) -> str {
+    let text = ""
+    for (name, label, is_positive) in rows { text.push("$name\t$label\t${boolean(is_positive)}\n") }
+    text
+}
+priv fn enum_text(rows: [(str, u32)]) -> str {
+    let text = ""
+    for (name, number) in rows { text.push("$name\t$number\n") }
+    text
+}
+priv fn channel_text(channels: [u32]) -> str {
+    let text = ""
+    for channel in channels { text.push("$channel\n") }
+    text
+}
+priv fn family_text(f: CategoryFamilies) -> str {
+    "land\t${f.land}\nair\t${f.air}\nnaval\t${f.naval}\nship_designer\t${f.ship_designer}\ntank_designer\t${f.tank_designer}\nplane_designer\t${f.plane_designer}\n"
+}
+
+priv fn invalid(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+pub fn Tables.decode(program: exe.program.Program, keywords: exe.keywords.KeywordTables, identity: exe.build.Identity) -> Tables needs { std.tasks.Tasks } {
+    let is_1_20_2 = identity.is_postern_1_20_2()
+    let anchors = find_anchors(program)
+    let categories = try categories(program, anchors, keywords)
+    let strategy = named_refusal(try ai_dispatchers(program, anchors), "AI strategy reader")
+    let front_control = named_refusal(try front_control(program, anchors), "front-control reader")
+    Tables {
+        equipment_categories: match categories { .Ok(found) => exe.Part.of(found.rows.clone()), .Err(refusal) => exe.Part.without(exe.Withheld { part: EQUIPMENT_CATEGORIES, reason: refusal.why.clone() }) }
+        category_names: match categories { .Ok(found) => exe.Part.of(found.names.clone()), .Err(refusal) => exe.Part.without(exe.Withheld { part: CATEGORY_NAMES, reason: refusal.why.clone() }) }
+        stat_metadata: exe.Part.decoded(STATS, try stats(program, anchors, keywords, is_1_20_2))
+        ai_strategy_types: exe.Part.decoded(AI_STRATEGY_TYPES, try strategy_types(program, keywords, strategy, is_1_20_2))
+        missions: exe.Part.decoded(AI_MISSIONS, try missions(program, keywords, strategy))
+        equipment_missions: exe.Part.decoded(EQUIPMENT_MISSIONS, try equipment_missions(program, anchors, keywords))
+        execution_types: exe.Part.decoded(AI_EXECUTION_TYPES, try execution_types(program, keywords, front_control))
+        order_types: exe.Part.decoded(AI_ORDER_TYPES, try order_types(keywords, front_control))
+        selectors: exe.Part.decoded(AI_SELECTORS, try selectors(program, anchors, keywords))
+        rules: exe.Part.decoded(RULES, try rules(program, anchors, keywords))
+        air_graph_channels: exe.Part.decoded(AIR_GRAPH_CHANNELS, try air_graph_channels(program, anchors))
+        air_graph_colors: exe.Part.decoded(AIR_GRAPH_COLORS, try air_graph_colors(program, anchors))
+        air_graph_scale: exe.Part.decoded(AIR_GRAPH_SCALE, try air_graph_scale(program, anchors))
+        air_detection_override_prefix: exe.Part.decoded(AIR_DETECTION_PREFIX, try air_detection_prefix(program, anchors))
+        category_families: exe.Part.decoded(CATEGORY_FAMILIES, try category_families(program, anchors, keywords))
+    }
+}
+/// For a reader that two tables stand on: its refusal names the reader.
+priv fn named_refusal<T>(move found: Result<T, exe.Invalid>, name: str) -> Result<T, exe.Invalid> {
+    match move found { .Ok(value) => .Ok(move value), .Err(refusal) => .Err(exe.Invalid { why: "$name withheld: ${refusal.why}" }) }
+}
+priv fn strategy_types(program: exe.program.Program, keywords: exe.keywords.KeywordTables, dispatchers: Result<Dispatchers, exe.Invalid>, is_1_20_2: bool) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let rows = match dispatchers { .Ok(found) => enum_projection(program, keywords, found.strategy)?, .Err(refusal) => fail invalid(refusal.why) }
+    exe.build.verify_digest(AI_STRATEGY_TYPES, enum_text(rows), if is_1_20_2 { AI_STRATEGY_DIGEST_1_20_2 } else { AI_STRATEGY_DIGEST })?
+    rows
+}
+priv fn missions(program: exe.program.Program, keywords: exe.keywords.KeywordTables, dispatchers: Result<Dispatchers, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let rows = match dispatchers { .Ok(found) => enum_projection(program, keywords, found.missions)?, .Err(refusal) => fail invalid(refusal.why) }
+    distinct_values(rows)?
+    rows
+}
+priv fn execution_types(program: exe.program.Program, keywords: exe.keywords.KeywordTables, front: Result<FrontControl, exe.Invalid>) -> Vec<(str, u32)> fails { exe.Invalid } {
+    let rows = match front { .Ok(control) => enum_projection(program, keywords, control.execution)?, .Err(refusal) => fail invalid(refusal.why) }
+    distinct_values(rows)?
+    rows
+}
+priv fn distinct_values(rows: [(str, u32)]) fails { exe.Invalid } {
+    let names: Set<str> = Set.new()
+    let values: Set<u32> = Set.new()
+    let are_distinct = !rows.is_empty()
+    for (name, value) in rows { if !names.insert(name.clone()) || !values.insert(value) { are_distinct = false } }
+    if !are_distinct { fail invalid("rows are empty or repeat a name or value") }
+}
+priv fn by_name(mut rows: Vec<(str, u32)>) { rows.sort_by { a, b => std.bytes.cmp(a.0, b.0) } }

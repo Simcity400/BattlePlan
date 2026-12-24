@@ -1,0 +1,9 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct IntelSourceSites {}
+
+pub const IntelSourceSites.CHEAT_POOL: u32 = 5
+pub fn IntelSourceSites.sites() -> [IntelSourceSitesSite; 24] { sys.missing() }
+
+pub struct IntelSourceSitesSite { pub name: str, pub rva: exe.Rva }

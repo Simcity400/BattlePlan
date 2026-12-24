@@ -1,0 +1,122 @@
+/// One operand reads a place that another operand of the same expression edits.
+/// Every case is a function of its own, so a refused one is named by `blood check`.
+namespace order
+
+@derive(Copy, Eq, Show)
+struct Four { x: u64, y: u64, z: u64, w: u64 }
+@derive(Copy, Eq, Show)
+struct One { x: u64 }
+@derive(Copy, Eq, Show)
+struct Tiny { a: u8, b: u8 }
+struct Named { name: str, n: u64 }
+struct Holder { at: Four, n: u64, list: Vec<u64>, one: One, name: str }
+enum Pick { Both(Four, u64), Neither }
+
+priv fn four() -> Four { Four { x: 1, y: 2, z: 3, w: 4 } }
+priv fn holder() -> Holder { Holder { at: four(), n: 1, list: [1, 2, 3], one: One { x: 1 }, name: "a name longer than twenty three bytes" } }
+priv fn bump(mut p: Four) -> u64 { p.x += 100; p.x }
+priv fn bump_one(mut p: One) -> u64 { p.x += 100; p.x }
+priv fn bump_tiny(mut p: Tiny) -> u8 { p.a += 100; p.a }
+priv fn raise(mut n: u64) -> u64 { n += 100; n }
+priv fn raise_f(mut n: f32) -> f32 { n += 100.0; n }
+priv fn grow(mut v: Vec<u64>) -> u64 { v.push(9); v.len() }
+priv fn first_up(mut v: Vec<u64>) -> u64 { v[0] += 100; v[0] }
+priv fn first_up_arr(mut v: [u64; 4]) -> u64 { v[0] += 100; v[0] }
+priv fn rename(mut s: str) -> u64 { s = "changed"; s.len() }
+priv fn touch(mut h: Holder) -> u64 { h.at.x += 100; h.n += 100; h.list.push(9); h.one.x += 100; h.name = "changed"; h.n }
+priv fn swap_opt(mut o: Option<Four>) -> u64 { o = .None; 5 }
+
+priv fn two(a: u64, b: u64) -> u64 { a * 1000 + b }
+priv fn two_f(a: f32, b: f32) -> f32 { a * 1000.0 + b }
+priv fn of_four(p: Four, n: u64) -> u64 { p.x * 1000 + n }
+priv fn of_four_move(move p: Four, n: u64) -> u64 { p.x * 1000 + n }
+priv fn of_one(p: One, n: u64) -> u64 { p.x * 1000 + n }
+priv fn of_tiny(p: Tiny, n: u8) -> u64 { p.a.to_u64() * 1000 + n.to_u64() }
+priv fn of_vec(v: Vec<u64>, n: u64) -> u64 { v.len() * 1000 + n }
+priv fn of_arr(v: [u64; 4], n: u64) -> u64 { v[0] * 1000 + n }
+priv fn of_str(s: str, n: u64) -> u64 { s.len() * 1000 + n }
+priv fn of_opt(o: Option<Four>, n: u64) -> u64 { (if o is .Some(p) { p.x } else { 0 }) * 1000 + n }
+priv fn of_pair(p: (Four, u64), n: u64) -> u64 { p.0.x * 1000 + n }
+priv fn Four.with(p: Four, n: u64) -> u64 { p.x * 1000 + n }
+priv fn Holder.list_with(h: Holder, n: u64) -> u64 { h.list.len() * 1000 + n }
+priv fn later(n: u64, p: Four) -> u64 { p.x * 1000 + n }
+priv fn call_with(p: Four, f: () -> u64) -> u64 { let n = f(); p.x * 1000 + n }
+priv fn call_vec(v: Vec<u64>, f: () -> u64) -> u64 { let n = f(); v.len() * 1000 + n }
+
+// Plain numbers.
+pub fn a_number() -> u64 { let n: u64 = 1; two(n, raise(mut n)) }
+pub fn a_float() -> f32 { let n: f32 = 1.0; two_f(n, raise_f(mut n)) }
+pub fn a_number_field() -> u64 { let h = holder(); two(h.n, raise(mut h.n)) }
+pub fn a_number_field_whole() -> u64 { let h = holder(); two(h.n, touch(mut h)) }
+pub fn a_number_deep() -> u64 { let h = holder(); two(h.at.x, touch(mut h)) }
+pub fn a_number_element() -> u64 { let v: Vec<u64> = [1, 2]; two(v[0], first_up(mut v)) }
+pub fn a_number_array_element() -> u64 { let v: [u64; 4] = [1, 2, 3, 4]; two(v[0], first_up_arr(mut v)) }
+pub fn a_len() -> u64 { let v: Vec<u64> = [1, 2]; two(v.len(), grow(mut v)) }
+pub fn a_str_len() -> u64 { let s = "abc"; two(s.len(), rename(mut s)) }
+
+// Read parameters: Copy types of several sizes, owned types.
+pub fn b_four() -> u64 { let p = four(); of_four(p, bump(mut p)) }
+pub fn b_four_move() -> u64 { let p = four(); of_four_move(p, bump(mut p)) }
+pub fn b_four_field() -> u64 { let h = holder(); of_four(h.at, bump(mut h.at)) }
+pub fn b_four_field_whole() -> u64 { let h = holder(); of_four(h.at, touch(mut h)) }
+pub fn b_one() -> u64 { let p = One { x: 1 }; of_one(p, bump_one(mut p)) }
+pub fn b_one_field() -> u64 { let h = holder(); of_one(h.one, touch(mut h)) }
+pub fn b_tiny() -> u64 { let p = Tiny { a: 1, b: 2 }; of_tiny(p, bump_tiny(mut p)) }
+pub fn b_vec() -> u64 { let v: Vec<u64> = [1, 2, 3]; of_vec(v, grow(mut v)) }
+pub fn b_vec_field() -> u64 { let h = holder(); of_vec(h.list, touch(mut h)) }
+pub fn b_array() -> u64 { let v: [u64; 4] = [1, 2, 3, 4]; of_arr(v, first_up_arr(mut v)) }
+pub fn b_str() -> u64 { let s = "abc"; of_str(s, rename(mut s)) }
+pub fn b_str_field() -> u64 { let h = holder(); of_str(h.name, touch(mut h)) }
+pub fn b_option() -> u64 { let o: Option<Four> = .Some(four()); of_opt(o, swap_opt(mut o)) }
+pub fn b_tuple() -> u64 { let t = (four(), 1u64); of_pair(t, bump(mut t.0)) }
+pub fn b_block() -> u64 { let p = four(); of_four(p, { p.x = 77; 5 }) }
+pub fn b_later() -> u64 { let p = four(); later(bump(mut p), p) }
+
+// Receivers.
+pub fn c_receiver() -> u64 { let p = four(); p.with(bump(mut p)) }
+pub fn c_receiver_owned() -> u64 { let h = holder(); h.list_with(touch(mut h)) }
+
+// Aggregates.
+pub fn d_struct() -> u64 { let p = four(); let h = Holder { at: p, n: bump(mut p), ..holder() }; h.at.x * 1000 + h.n }
+pub fn d_struct_number() -> u64 { let n: u64 = 1; let p = Four { x: n, y: raise(mut n), z: n, w: 0 }; p.x * 1000000 + p.y * 1000 + p.z }
+pub fn d_tuple() -> u64 { let p = four(); let t = (p, bump(mut p)); t.0.x * 1000 + t.1 }
+pub fn d_enum() -> u64 { let p = four(); let e = Pick.Both(p, bump(mut p)); if e is .Both(q, n) { q.x * 1000 + n } else { 0 } }
+pub fn d_array() -> u64 { let n: u64 = 1; let a: [u64; 3] = [n, raise(mut n), n]; a[0] * 1000000 + a[1] * 1000 + a[2] }
+pub fn d_vec() -> u64 { let n: u64 = 1; let a: Vec<u64> = [n, raise(mut n), n]; a[0] * 1000000 + a[1] * 1000 + a[2] }
+pub fn d_vec_four() -> u64 { let p = four(); let a: Vec<Four> = [p, { p.x = 77; p }]; a[0].x * 1000 + a[1].x }
+pub fn d_update_base() -> u64 { let p = four(); let q = Four { y: bump(mut p), ..p }; q.x * 1000 + q.y }
+pub fn d_update_base_field() -> u64 { let h = holder(); let q = Four { y: touch(mut h), ..h.at }; q.x * 1000 + q.y }
+
+// Operators, text, comparisons, ranges, indexes.
+pub fn e_operator() -> u64 { let p = four(); p.x * 1000 + bump(mut p) }
+pub fn e_operator_local() -> u64 { let n: u64 = 1; n * 1000 + raise(mut n) }
+pub fn e_operator_deep() -> u64 { let h = holder(); (h.at.x + h.n) * 1000 + touch(mut h) }
+pub fn e_text() -> str { let p = four(); "${p.x} ${bump(mut p)}" }
+pub fn e_text_owned() -> str { let s = "abc"; "$s ${rename(mut s)}" }
+pub fn e_equal() -> bool { let p = four(); p == { p.x = 77; p } }
+pub fn e_equal_str() -> bool { let s = "abc"; s == { s = "changed"; s.clone() } }
+pub fn e_less() -> bool { let n: u64 = 1; n < raise(mut n) }
+pub fn e_and() -> bool { let n: u64 = 1; n == 1 && raise(mut n) == 101 && n == 101 }
+pub fn e_index() -> u64 { let v: Vec<u64> = [10, 20, 30]; let i: u64 = 0; v[i] * 1000 + v[{ i += 2; i }] + i }
+pub fn e_index_assign() -> u64 { let v: Vec<u64> = [10, 20, 30]; let i: u64 = 0; v[i] = { i += 1; 5 }; v[0] * 1000 + v[1] }
+pub fn e_field_assign_index() -> u64 { let v: Vec<Four> = [four(), four()]; let i: u64 = 0; v[i].x = { i += 1; 5 }; v[0].x * 1000 + v[1].x }
+pub fn e_range() -> u64 { let n: u64 = 3; let t: u64 = 0; for i in 0..n { n += 1; t += i; if n > 50 { break } }; t }
+pub fn e_match() -> u64 { let p = four(); match (p, bump(mut p)) { (q, n) => q.x * 1000 + n } }
+pub fn e_return() -> (Four, u64) { let p = four(); (p, bump(mut p)) }
+pub fn e_continue() -> u64 { loop (p: Four = four(), n: u64 = 0, i: u64 = 0) { if i == 1 { break p.x * 1000 + n }; let q = p; continue(q, bump(mut q), i + 1) } }
+
+// Compound assignment.
+pub fn f_add_local() -> u64 { let n: u64 = 1; n += raise(mut n); n }
+pub fn f_add_field() -> u64 { let h = holder(); h.n += touch(mut h); h.n }
+pub fn f_add_element() -> u64 { let v: Vec<u64> = [1, 2]; v[0] += first_up(mut v); v[0] }
+pub fn f_mul_local() -> u64 { let n: u64 = 2; n *= raise(mut n); n }
+pub fn f_or_local() -> u64 { let n: u64 = 1; n |= raise(mut n); n }
+pub fn f_add_float() -> f32 { let n: f32 = 1.0; n += raise_f(mut n); n }
+pub fn f_add_index() -> u64 { let v: Vec<u64> = [10, 20, 30]; let i: u64 = 0; v[i] += { i += 1; 5 }; v[0] * 1000 + v[1] }
+pub fn f_add_grown() -> u64 { let v: Vec<u64> = [1]; v[0] += { for i in 0..100u64 { v.push(i) }; 5 }; v[0] }
+pub fn f_assign() -> u64 { let p = four(); p = Four { x: p.x + 1, y: bump(mut p), z: p.x, w: 0 }; p.x * 1000000 + p.y * 1000 + p.z }
+
+// A callback that edits what the callee was lent.
+pub fn g_callback() -> u64 { let p = four(); call_with(p, { => p.x += 100; p.x }) }
+pub fn g_callback_vec() -> u64 { let v: Vec<u64> = [1, 2, 3]; call_vec(v, { => v.push(1); v.len() }) }
+pub fn g_callback_field() -> u64 { let h = holder(); call_with(h.at, { => touch(mut h) }) }

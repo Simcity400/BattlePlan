@@ -1,0 +1,174 @@
+/// The recordings in vectors/ hold made-up values. The Rust app's own writer wrote them (made.rs of the reference).
+namespace record.file
+
+fn vector(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read("pkg/record/vectors/$name.recording")? }
+
+const EIGHTH: i64 = 2_305_843_009_213_693_952
+
+/// What extremes.recording holds: numbers so far apart that their steps need more than 64 bits, and changes that all
+/// are the lowest number there is.
+priv fn extreme(column: u64, row: i64, hour: i64) -> i64 {
+    let moved = (row + hour) / 50 % 2
+    match column {
+        0 => if row % 2 == 0 { std.i64.MIN } else { std.i64.MAX }
+        // The steps wrap on their way, as in the program that wrote them; the sums fit.
+        1 => std.i64.MIN.wrapping_add((row % 8).wrapping_mul(EIGHTH))
+        2 => std.i64.MAX.wrapping_sub((row % 8).wrapping_mul(EIGHTH))
+        3 => if moved == 1 { std.i64.MIN } else { 0i64 }
+        _ => if moved == 1 { row.wrapping_add(std.i64.MIN) } else { row }
+    }
+}
+
+/// Every cell of extremes.recording at `hour`, compared with what was written. Returns how many there are.
+priv fn check_extremes(container: Container, hour: i32) -> u64 needs { Reading, std.test.Asserts } fails { Refused } {
+    let unpacker = Unpacker.open()
+    defer unpacker.close()
+    let run = container.read_run(container.runs[0])?
+    let table = run.directory.tables[0]
+    let keys = container.sections([block.section.extent for block in table.key_blocks], mut unpacker).keys(table.key_blocks)?
+    let cells: u64 = 0
+    for at in 0..5u64 {
+        let .Some(column) = table.column(.Value(at.to_u16())) else { continue }
+        let list = container.epochs_of_year(column, run.directory.first, 0, mut unpacker)?
+        let .Some(entry) = list.holding(hour) else { continue }
+        let sections = container.sections([part.section.extent for part in list.parts_of(entry)], mut unpacker)
+        let plane = sections.cells_at(entry, list.parts_of(entry), hour)?
+        for row in 0..plane.len() {
+            if keys[row].high == 0 && keys[row].low == row && plane.states[row] == .Value && plane.numbers[row] == extreme(at, row.to_i64(), hour.to_i64()) { cells += 1 }
+        }
+    }
+    cells
+}
+
+test "numbers as far apart as 64 bits allow come back at every kind of hour" {
+    let file = provide { std.sys.Host } { vector("extremes")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        std.sys.Fs.write("r", file)?
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        assert container.format == 8 && container.runs.len() == 1
+        for hour in [0i32, 1, 49, 50, 51, 123, 200, 398, 399] { assert check_extremes(container, hour)? == 15_000 }
+    }
+}
+
+test "a flipped byte anywhere is noticed" {
+    let file = provide { std.sys.Host } { vector("extremes")? }
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        for at in 0..file.len() {
+            file[at] ^= 0x20
+            std.sys.Fs.write("r", file)?
+            file[at] ^= 0x20
+            let answer = try {
+                let container = Container.open("r", .Today)?
+                defer container.close()
+                let _ = container.verify(mut unpacker)?
+            }
+            assert answer is .Err(_)
+        }
+    }
+}
+
+/// Where the revision that opens ends and how many damaged ones lie behind it, or why none opens. `verify` must name damage
+/// behind the revision that opens, and find a file whole that was only cut.
+priv fn opened_at(move file: Vec<u8>, only_cut: bool) -> str needs { Reading, std.test.Asserts } fails { std.sys.IoError } {
+    std.sys.Fs.write("r", file)?
+    try {
+        let container = Container.open("r", .Today)?
+        defer container.close()
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        let verified = try container.verify(mut unpacker)
+        if container.damaged_roots > 0 {
+            assert verified is .Err(why) && why.text() == "The recording is damaged: the latest revision failed its integrity check"
+        }
+        if only_cut { assert verified is .Ok(_) }
+        "${container.length} ${container.damaged_roots}"
+    } catch { refused => refused.text() }
+}
+
+/// revisions.recording was committed five times. Each line of revisions.answers is what the Rust app's reader says when one
+/// of these places is damaged (blood/parity/R3/vectors.rs).
+test "damaged revisions are passed over and counted as in the Rust app" {
+    let (file, told) = provide { std.sys.Host } { (vector("revisions")?, std.sys.Fs.read_text("pkg/record/vectors/revisions.answers")?) }
+    let first: u64 = 286
+    let cases: u64 = 0
+    provide { std.sys.MemFs, codec.zstd.Library } {
+        for line in told.split("\n") {
+            if line.is_empty() { continue }
+            let fields = line.split("\t")
+            for at in std.num.parse_u64(fields[1])?..std.num.parse_u64(fields[2])? + 1 {
+                let hurt = file.clone()
+                match fields[0] {
+                    "cut" => hurt.truncate(at)
+                    "flip" => hurt[at] ^= 0x20
+                    "flip-another" => {
+                        hurt[file.len() - 1] ^= 0x20
+                        hurt[at] ^= 0x20
+                    }
+                    "flip-first" => {
+                        hurt.truncate(first)
+                        hurt[at] ^= 0x20
+                    }
+                    _ => {
+                        hurt[file.len() - FOOTER_BYTES - 4 + at] ^= 0x20
+                        hurt.resize_u8(file.len() + 65_535, 0)
+                    }
+                }
+                assert opened_at(move hurt, fields[0] == "cut")? == fields[3]
+                cases += 1
+            }
+        }
+        // Bytes that only look like the end of a revision are no damaged one.
+        let start = file.len()
+        file.push_bytes(b"\x01payload with footer magic")
+        file.push_u64_le(start)
+        file.push_u64_le(std.u64.MAX)
+        for _ in 0u64..2 { file.push_u64_le(0) }
+        file.push_u64_le(FOOTER_MAGIC)
+        assert opened_at(file, true)? == "$start 0"
+    }
+    assert cases > 3_000
+}
+
+test "the entry the recorder goes on from is checked, and told in the app's words" {
+    let format = "is of format 2; this build takes up format 1"
+    let cases = [
+        ("none", ""), ("whole", ""), ("short", "the recorder's resume entry ends early"), ("empty", "the recorder's resume entry ends early"),
+        ("long", "the recorder's resume entry holds bytes past its end"), ("format", "the recorder's resume entry $format"),
+        ("state-format", "The recording's resume entry $format"), ("endless-tables", "the recorder's resume entry ends early"),
+        ("identity-version", "a capture identity of version 2; this build reads version 1 only"),
+    ]
+    for (name, wanted) in cases {
+        let file = provide { std.sys.Host } { vector("resume-$name")? }
+        provide { std.sys.MemFs, codec.zstd.Library } {
+            std.sys.Fs.write("r", file)?
+            let container = Container.open("r", .Today)?
+            defer container.close()
+            let unpacker = Unpacker.open()
+            defer unpacker.close()
+            let told = try {
+                container.check_resume(mut unpacker)?
+                ""
+            } catch { refused => refused.text() }
+            assert told == wanted
+        }
+    }
+}
+
+priv fn header(format: u32) -> Vec<u8> {
+    let bytes = b"BPRECORD".to_vec()
+    bytes.push_u32_le(format)
+    bytes
+}
+
+test "formats 1 and 6 to 8 are read and the others refused" {
+    for format in [1u32, 6, 7, 8] { assert format_of(header(format))? == format }
+    for format in [2u32, 3, 4, 5] { assert (try format_of(header(format))) is .Err(.OlderFormat { format: told }) && told == format }
+    assert (try format_of(header(0))) is .Err(.NotARecording)
+    assert (try format_of(header(9))) is .Err(.NewerFormat)
+    assert (try format_of(b"H4COLUMN and more")) is .Err(.DevelopmentBuild)
+    assert (try format_of(b"BPRECO")) is .Err(.NoRevision)
+    assert (try format_of(b"a text file")) is .Err(.NotARecording)
+}

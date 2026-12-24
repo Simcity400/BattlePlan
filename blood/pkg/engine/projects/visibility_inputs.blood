@@ -1,0 +1,19 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct VisibilityInputs {}
+
+@derive(Eq)
+pub struct CountryRow { pub country: u32, pub unit_modifier: i64 }
+
+@derive(Eq)
+pub struct StateRow { pub state: u32, pub country: u32, pub network_modifier: i64 }
+
+pub fn VisibilityInputs.count_countries(game_state: u64) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } { sys.missing() }
+pub fn VisibilityInputs.count_states(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn VisibilityInputs.countries_buffer(game_state: u64, mut output: Vec<CountryRow>) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } { sys.missing() }
+pub fn VisibilityInputs.countries_buffer_with(game_state: u64, mut output: Vec<CountryRow>, lookup: (engine.memory.Country, u64) -> engine.memory.ModifierValue fails E) -> (engine.memory.Outcome, u64) needs { engine.memory.Game } fails { E } { sys.missing() }
+pub fn VisibilityInputs.dlc_mask() -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn VisibilityInputs.human_ai() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn VisibilityInputs.instant_decisions() -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn VisibilityInputs.states_buffer_extent(game_state: u64, mut output: Vec<StateRow>, mut extent: Option<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

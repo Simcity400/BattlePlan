@@ -1,0 +1,9 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct ResistanceMapIcons {}
+
+@derive(Eq)
+pub struct ResistanceMapIconsInputs { pub markers: Option<game.values.occupation.Markers>, pub controller: u32, pub receivers: [u64; 4] }
+
+pub fn ResistanceMapIcons.read_inputs(game_state: u64, source: engine.world.StateSource, row: ResistanceRow) -> ResistanceMapIconsInputs needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,48 @@
+/// The divisions and supply of a recording.
+namespace record.tables.domains.land
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct DivisionRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub roster_owner: u32
+    pub logical_owner: u32
+    pub expeditionary_owner: u32
+    pub province: u32
+    pub template: u64
+    @record.rows.Row(step: 10000, rounding: .TowardZeroNonzero) pub hit_points: i64
+    @record.rows.Row(step: 10000, rounding: .TowardZero) pub organisation: i64
+    pub orders_group: u64
+    pub reveal_skip: u8
+    pub theatre: record.rows.Recorded<Option<u64>>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct SupplyNodeRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub index: u32
+    pub province: u32
+    pub kind: u32
+    pub flag: u8
+    pub available: i64
+    pub consumed: i64
+    pub parent: i32
+    pub route_from: u16
+    pub route_to: u16
+    pub break_after: u8
+    pub path: Vec<u32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CombatRow {
+    @record.rows.Row(key_shift: 0) pub id: u64
+    pub province: u32
+    pub duration: i32
+    pub day: i32
+    pub attackers: Vec<u64>
+    pub defenders: Vec<u64>
+    pub attacker_classes: Vec<u32>
+    pub defender_classes: Vec<u32>
+}

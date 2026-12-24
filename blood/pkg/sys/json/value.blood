@@ -1,0 +1,52 @@
+/// What `serde_json::Value` and `json!` are in Rust. There an object sorts its keys, also those of a
+/// struct put into it. `std.json.Value` keeps the order in which they came, so write it with `text`.
+namespace sys.json
+
+/// `json!(x)`.
+pub fn value<T: std.Json>(x: T) -> std.json.Value { (try std.json.Value.parse(std.json.encode(x))).ok() ?? .Null }
+
+/// `json!({ "a": .., "b": .. })`.
+pub fn object(move members: Vec<(str, std.json.Value)>) -> std.json.Value {
+    let made = std.json.object()
+    for (key, held) in move members {
+        made.keys.push(move key)
+        made.values.push(move held)
+    }
+    made.finish()
+}
+
+/// The bytes of `value.to_string()`: each object's keys in order, and the last of equal keys.
+pub fn text(x: std.json.Value) -> str {
+    let out: str = ""
+    push_sorted(x, mut out)
+    out
+}
+
+priv fn push_sorted(x: std.json.Value, mut out: str) {
+    match x {
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                push_sorted(items[i], mut out)
+            }
+            out.push("]")
+        }
+        .Object { keys, values } => {
+            let order = [i for i in 0..keys.len()]
+            order.sort_by { a, b => keys[a].cmp(keys[b]) }
+            let first = true
+            out.push("{")
+            for i in 0..order.len() {
+                if i + 1 < order.len() && keys[order[i]] == keys[order[i + 1]] { continue }
+                if !first { out.push(",") }
+                first = false
+                out.push(std.json.encode(keys[order[i]]))
+                out.push(":")
+                push_sorted(values[order[i]], mut out)
+            }
+            out.push("}")
+        }
+        _ => out.push(std.json.encode(x))
+    }
+}

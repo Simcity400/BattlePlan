@@ -1,0 +1,33 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct TemplateHqContext {}
+
+pub const TemplateHqContext.HOLDER: engine.memory.Field<TemplateHqContext, u64> = engine.memory.Field { offset: 0x188 }
+pub const TemplateHqContext.OWNER: engine.memory.Field<TemplateHqContext, i32> = engine.memory.Field { offset: 0x20 }
+pub const TemplateHqContext.REQUISITIONED: engine.memory.Field<TemplateHqContext, u8> = engine.memory.Field { offset: 0x94 }
+pub const TemplateHqContext.TEMPLATE_REQUIREMENTS: engine.memory.Field<TemplateHqContext, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
+
+@derive(Copy, Eq)
+pub struct TemplateHqContextDeployment {
+    pub country: u32
+    pub priority: i32
+    pub allow_zero: u8
+    pub assembled_manpower: i32
+    pub requested_manpower: i32
+    pub order: i32
+    pub requisitioned: u8
+}
+
+@derive(Copy, Eq)
+pub struct TemplateHqContextEquipment { pub variant: u64, pub amount: i64 }
+
+pub struct TemplateHqContextHeader { pub holder: u64, pub target: u64, pub state: [u8; 2], pub deployment: Option<TemplateHqContextDeployment> }
+
+pub struct TemplateHqContextPools { pub equipment: Vec<TemplateHqContextEquipment>, pub required: Vec<TemplateHqContextRequirement> }
+
+@derive(Copy, Eq)
+pub struct TemplateHqContextRequirement { pub token: u32, pub amount: i64 }
+
+pub fn TemplateHqContext.header(root: engine.army.OrdersGroupRoot) -> TemplateHqContextHeader needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn TemplateHqContext.pools(header: TemplateHqContextHeader, mut output: TemplateHqContextPools) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

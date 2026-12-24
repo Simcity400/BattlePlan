@@ -1,0 +1,9 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct TimedDecision {}
+
+pub const TimedDecision.DAYS: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x18 }
+pub const TimedDecision.DEFINITION: engine.memory.Field<TimedDecision, u64> = engine.memory.Field { offset: 0x10 }
+pub const TimedDecision.STATE: engine.memory.Field<TimedDecision, i32> = engine.memory.Field { offset: 0x1c }
+pub const TimedDecision.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868640 }

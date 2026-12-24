@@ -1,0 +1,11 @@
+0  # deep calls
+1  # deep calls on workers
+2  # a frame larger than the stack
+3  # a list of 3 million freed
+4  # the same copied and freed
+5  # the same walked by calls
+6  # a trap on a worker
+7  # a trap in a forked task
+8  # a failure out of main
+9  # a capacity of 1 PB
+10  # a list of 200 GB

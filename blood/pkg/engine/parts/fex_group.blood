@@ -1,0 +1,9 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct FexGroup {}
+
+pub const FexGroup.MEMBERS: engine.memory.Field<FexGroup, engine.memory.List> = engine.memory.Field { offset: 0x8 }
+pub const FexGroup.OPPONENT_GROUP: engine.memory.Field<FexGroup, u64> = engine.memory.Field { offset: 0x20 }
+pub const FexGroup.SIDE: engine.memory.Field<FexGroup, u64> = engine.memory.Field { offset: 0x38 }
+pub const FexGroup.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2ad10f0 }

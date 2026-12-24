@@ -1,0 +1,94 @@
+/// `@deriver(sys.cases.derive_cases)` on a trait lets an enum derive that trait when every case holds
+/// one value that has it, itself or in a `Box`: each operation matches the case and calls the value's
+/// own. This is what takes the place of a trait object. A `mut` operation keeps its change when it fails.
+///
+/// Blood copies what a case holds on every call, also to read it. So a value above `MOST_BYTES` must be in
+/// a `Box`, of which only the handle is copied and the value is read and changed where it lies.
+namespace sys.cases
+
+priv const MOST_BYTES: u64 = 64
+
+@budget(max_steps: 4000000)
+pub fn derive_cases(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { plan_cases(s)? } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn plan_cases(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let cases = s.variants()
+    if cases.is_empty() { fail std.meta.Refused { field: "", reason: "only an enum with cases derives this" } }
+    for case in cases {
+        if case.fields.len() != 1 { fail std.meta.Refused { field: case.name.clone(), reason: "each case holds exactly one value" } }
+    }
+    let b = std.meta.builder(s)
+    for case in cases {
+        let held = case.fields[0].ty
+        if std.meta.instance_item(s, held, "std.Box") is .None && bytes_of(mut b, s, held) > MOST_BYTES {
+            fail std.meta.Refused { field: case.name.clone(), reason: "every call would copy this value of more than $MOST_BYTES bytes: hold it in a `Box`" }
+        }
+    }
+    let fns: Vec<std.meta.ImplFn> = []
+    for operation in std.meta.trait_fns(s)? {
+        if operation.params.is_empty() || !std.meta.is_self(s, operation.params[0].ty) || std.meta.is_self(s, operation.return_type) {
+            fail std.meta.Refused { field: operation.name.clone(), reason: "each operation takes `Self` first and does not return it" }
+        }
+        let arms = [case_arm(mut b, s, operation, case) for case in cases]
+        let whole = std.meta.param(mut b, 0)
+        let body = if operation.params[0].convention is .Read { quote { match $whole { ..$arms } } } else { quote { match move $whole { ..$arms } } }
+        fns.push(std.meta.ImplFn { name: operation.name.clone(), overflow: .Default, body })
+    }
+    std.meta.emit(b, fns)
+}
+
+priv fn case_arm(mut b: std.meta.Builder, s: std.meta.Schema, operation: std.meta.FnSig, case: std.meta.Variant) -> std.meta.MatchArm {
+    let held = case.fields[0]
+    let prefix = "the_"
+    let value = std.meta.local(mut b, prefix.concat(held.name))
+    let first = operation.params[0].convention
+    let reached = if std.meta.instance_item(s, held.ty, "std.Box") is .Some(_) { quote { $value.slot[0u64] } } else { value }
+    let args: Vec<std.meta.CallArg> = [std.meta.CallArg { convention: first, value: reached }]
+    for i in 1..operation.params.len() {
+        args.push(std.meta.CallArg { convention: operation.params[i].convention, value: std.meta.param(mut b, i.to_u32()) })
+    }
+    let plain = quote { $(s.trait_def).$(operation.name)(..$args) }
+    let call = if operation.fails.is_empty() { plain } else { quote { $plain? } }
+    let body = if first is .Inout {
+        let whole = std.meta.param(mut b, 0)
+        quote {
+            defer { $whole = $(s.target).$(case.name)(move $value) }
+            $call
+        }
+    } else { call }
+    let pattern = std.meta.variant_bind_pat(mut b, s.target, case.name, prefix, case.fields)
+    std.meta.arm(mut b, pattern, body)
+}
+
+/// The bytes a value of `ty` takes in place, without padding. What it keeps on the heap does not count.
+priv fn bytes_of(mut b: std.meta.Builder, s: std.meta.Schema, ty: std.meta.Ty) -> u64 {
+    match std.meta.ty_node(s, ty) {
+        .Bool => 1
+        .Str | .Buf { .. } => 24
+        .Array { elem, len } => bytes_of(mut b, s, elem).saturating_mul(len.to_u64())
+        .Tuple { items } => {
+            let sum: u64 = 0
+            for item in items { sum = sum.saturating_add(bytes_of(mut b, s, item)) }
+            sum
+        }
+        .Named { def, args } => match std.meta.instantiated_shape(mut b, s, def, args) {
+            .Struct { fields, .. } => bytes_of_fields(mut b, s, fields)
+            .Enum { variants, .. } => {
+                let most: u64 = 0
+                for variant in variants { most = std.num.max(most, bytes_of_fields(mut b, s, variant.fields)) }
+                most.saturating_add(8)
+            }
+            _ => 8
+        }
+        _ => 8
+    }
+}
+
+priv fn bytes_of_fields(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> u64 {
+    let sum: u64 = 0
+    for field in fields { sum = sum.saturating_add(bytes_of(mut b, s, field.ty)) }
+    sum
+}

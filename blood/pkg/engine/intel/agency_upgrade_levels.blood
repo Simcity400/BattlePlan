@@ -1,0 +1,63 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct AgencyUpgradeLevels {}
+
+pub const AgencyUpgradeLevels.STATUS_COUNT: u64 = 15
+
+pub struct AgencyUpgradeLevelsCatalog {}
+
+@derive(Eq)
+pub struct AgencyUpgradeLevelsCurrent {
+    pub upgrade_token: Option<u32>
+    pub branch_token: Option<u32>
+    pub level: Option<i32>
+    pub identity_status: u8
+    pub time_modifier_raw: Option<i64>
+    pub factory_use_raw: Option<i64>
+    pub factories_available: Option<i32>
+    pub shared_slots: Option<i32>
+}
+
+@derive(Copy, Eq)
+pub struct AgencyUpgradeLevelsDemand { pub rows: u64, pub catalog: u64 }
+
+@derive(Copy, Eq)
+pub struct AgencyUpgradeLevelsRefusal {
+    pub country: u32
+    pub ordinal: u32
+    pub definition_pointer: u64
+    pub branch_pointer: u64
+    pub upgrade_token: Option<u32>
+    pub branch_token: Option<u32>
+    pub identity_status: u8
+}
+
+@derive(Copy, Eq)
+pub struct AgencyUpgradeLevelsRow {
+    pub country: u32
+    pub ordinal: u32
+    pub definition_pointer: u64
+    pub branch_pointer: u64
+    pub upgrade_token: Option<u32>
+    pub branch_token: Option<u32>
+    pub level: i32
+    pub identity_status: u8
+}
+
+pub struct AgencyUpgradeLevelsWalk {
+    pub outcome: engine.memory.Outcome
+    pub required_rows: u64
+    pub refused_rows: u32
+    pub omitted_rows: u32
+    pub first_refused: Option<AgencyUpgradeLevelsRefusal>
+    pub refusal_counts: [u32; 15]
+}
+
+pub fn AgencyUpgradeLevels.native_demand(state: u64) -> AgencyUpgradeLevelsDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AgencyUpgradeLevels.status_name(status: u8) -> str { sys.missing() }
+pub fn AgencyUpgradeLevelsCatalog.new(definition_capacity: u64) -> AgencyUpgradeLevelsCatalog { sys.missing() }
+pub fn AgencyUpgradeLevelsCatalog.capacity(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
+pub fn AgencyUpgradeLevelsCatalog.required_capacity(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
+pub fn AgencyUpgradeLevelsCatalog.allocated_bytes(catalog: AgencyUpgradeLevelsCatalog) -> u64 { sys.missing() }
+pub fn AgencyUpgradeLevelsCatalog.resize(mut catalog: AgencyUpgradeLevelsCatalog, definition_capacity: u64) { sys.missing() }

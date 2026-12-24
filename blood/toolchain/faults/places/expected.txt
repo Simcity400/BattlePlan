@@ -1,0 +1,137 @@
+refused a_get_view_push: cannot_mutate_immutable_borrow
+refused a_let_field_push: use_after_move
+refused a_let_map_index: generics
+refused a_let_map_view: cannot_mutate_immutable_borrow
+refused a_let_slice: cannot_mutate_immutable_borrow
+refused a_let_str: use_after_move
+refused a_let_vec_field: use_after_move
+refused a_let_whole_vec: use_after_move
+refused a_slice_of_slice_mut: cannot_mutate_immutable_borrow
+refused a_vec_slice: invalid_inout_argument
+refused b_match_field: cannot_mutate_immutable_borrow
+refused b_match_index: cannot_mutate_immutable_borrow
+refused b_match_named: cannot_mutate_immutable_borrow
+refused b_match_push: cannot_mutate_immutable_borrow
+refused b_match_tuple: cannot_mutate_immutable_borrow
+refused c_assign_while_walking: aliased_loop_source
+refused c_call_while_walking: aliased_loop_source
+refused c_clear_while_walking: aliased_loop_source
+refused c_edit_owned_while_walking: aliased_loop_source
+refused c_edit_while_walking: aliased_loop_source
+refused c_for_copy: cannot_mutate_immutable_borrow
+refused c_for_field: cannot_mutate_immutable_borrow
+refused c_for_number: cannot_mutate_immutable_borrow
+refused c_for_push: cannot_mutate_immutable_borrow
+refused c_map_for_each_insert: call_aliases
+refused c_map_insert_while_walking: live_view
+refused c_push_while_walking: aliased_loop_source
+refused c_vec_for_each_push: call_aliases
+refused c_vec_map_push: call_aliases
+refused d_field_view_call: live_view
+refused d_field_view_closure: live_view
+refused d_field_view_edit: use_after_move
+refused d_get_view_grow: live_view
+refused d_index_view_edit: live_view
+refused d_index_view_grow: live_view
+refused d_match_param: unbound_name
+refused d_returned_view: live_view
+refused d_str_slice: live_view
+refused d_str_slice_push: live_view
+refused d_swap: live_view
+refused d_view_field_grow: live_view
+refused d_view_vec_grow: live_view
+refused e_push_str_self_view: live_view
+refused e_update_keeps_base: use_after_move
+refused g_or_guard: closure
+refused h_capture_same: call_aliases
+refused h_capture_two: call_aliases
+refused h_mut_and_capture: call_aliases
+refused h_mut_and_capture_vec: call_aliases
+refused match_param: live_view
+ok    e_update_move got 9001 want 9001
+ok    e_update_self got 6001 want 6001
+ok    e_update_taken got 1000 want 1000
+ok    e_partial_move got 43003 want 43003
+ok    e_partial_move_loop got 97 want 97
+ok    e_move_then_rest got 43006 want 43006
+ok    e_move_in_match got 21 want 21
+ok    e_replace_self got 2043 want 2043
+ok    e_swap_fields got 21 want 21
+ok    e_push_own_element got 1021 want 1021
+ok    e_push_own_number got 41021 want 41021
+ok    e_push_own_copy got 41021 want 41021
+ok    e_push_str_self got abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz want abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
+ok    e_set_from_self got 2 want 2
+ok    e_elem_from_self got 2 want 2
+ok    e_nested_from_self got 2 want 2
+ok    f_early got 21 want 21
+ok    f_late got 321 want 321
+ok    f_loop got 912934 want 912934
+ok    f_argument got 7 want 7
+ok    f_result got 16 want 16
+ok    f_result_owned got 12 want 12
+ok    f_fail got 211 want 211
+ok    f_fail_inner got 3212 want 3212
+ok    f_ok got 3418 want 3418
+ok    f_block got 213 want 213
+ok    f_if got 213 want 213
+ok    f_match got 12156 want 12156
+ok    f_try got 31672 want 31672
+ok    f_closure got 2121 want 2121
+ok    f_while got 122 want 122
+ok    f_nested_fail got 5601 want 5601
+ok    g_guard_reads_edited got 3 want 3
+ok    g_guard_same_value got 5 want 5
+ok    g_guard_fall got 2 want 2
+ok    g_guard_payload got 7 want 7
+ok    g_literals got 12354 want 12354
+ok    g_negative got 12345 want 12345
+ok    g_i8 got 1234 want 1234
+ok    g_big got 123 want 123
+ok    g_nested got 1342 want 1342
+ok    g_is_and got 111 want 111
+ok    h_capture_edit got 6 want 6
+ok    h_capture_owned got 306 want 306
+ok    h_capture_struct got 120302 want 120302
+ok    h_nested got 4 want 4
+ok    h_capture_loop_var got 6 want 6
+ok    h_edit_after got 15 want 15
+ok    h_early_return got 12 want 12
+ok    h_sort_capture got 1123 want 1123
+WRONG a_let_index_field got 1 want 50
+WRONG a_let_index_push got 1 want 2
+WRONG a_let_index_call got 1001 want 101002
+WRONG a_let_field got 10 want 50
+WRONG a_let_array_elem got 2 want 50
+ok    a_let_map_lookup got 70 want 70
+ok    a_let_view_of_mut got 50 want 50
+ok    a_get_cloned got 1 want 1
+WRONG b_is_field got 20 want 50
+WRONG b_is_push got 1 want 2
+WRONG b_is_call got 20 want 120
+WRONG b_is_number got 1 want 2
+ok    b_while_is got 4 want 4
+ok    b_let_else got 20 want 20
+ok    b_let_struct got 1 want 1
+WRONG b_mut_param_is got 20 want 50
+ok    c_for_mut got 103002 want 103002
+ok    c_for_mut_break got 101102003 want 101102003
+ok    c_for_mut_continue got 205003 want 205003
+ok    c_for_mut_return got 101002 want 101002
+ok    c_for_mut_array got 103 want 103
+ok    c_for_mut_nested got 20002 want 20002
+ok    c_for_mut_replace got 33 want 33
+ok    c_edit_field_while_walking got 10 want 10
+ok    c_retain_outer got 22 want 22
+ok    c_bound_moves got 306 want 306
+ok    c_loop_var_write got 5 want 5
+ok    c_inclusive_max got 1515 want 1515
+ok    c_empty_range got 0 want 0
+ok    d_index_copy_edit got 1 want 1
+ok    d_field_view_replace got 43 want 43
+ok    d_opt_view_edit got 20 want 20
+ok    d_is_view_edit got 20 want 20
+ok    d_match_view_edit got 20001 want 20001
+ok    d_match_state got 3003 want 3003
+ok    d_match_number got 3 want 3
+exit 0

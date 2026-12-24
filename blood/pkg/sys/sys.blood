@@ -1,0 +1,5 @@
+/// What every package may use while the port is under way.
+namespace sys
+
+/// The body of a function nobody has written yet. Delete this function when the last call is gone.
+pub fn missing<T: ?Discard>() -> T { assert false; missing<T>() }

@@ -1,0 +1,130 @@
+/// Where the app keeps its things on this computer.
+namespace sys.process
+
+@derive(Copy, Eq)
+pub enum Folder { Config, Data, Cache }
+@derive(Copy, Eq)
+pub enum Layout { Windows, Xdg }
+
+/// Why there is no such folder.
+@derive(Eq)
+pub struct NoFolder { pub why: str }
+
+pub fn Layout.current() -> Layout { if std.os.target() is .Windows { .Windows } else { .Xdg } }
+pub fn Layout.app_folder(layout: Layout) -> str { if layout is .Windows { "BattlePlan" } else { "battleplan" } }
+
+/// Rust's `Path::is_absolute`: on Windows a drive with its root, or a server with a share. `std.path` also takes `\\x`.
+priv fn is_absolute(layout: Layout, path: str) -> bool {
+    if layout is .Xdg { return path.starts_with("/") }
+    let bytes: [u8] = path
+    if bytes.len() >= 3 && std.text.is_ascii_alpha(bytes[0]) && bytes[1] == ':' { return is_separator(layout, bytes[2]) }
+    if bytes.len() < 2 || !is_separator(layout, bytes[0]) || !is_separator(layout, bytes[1]) { return false }
+    let at: u64 = 2
+    while at < bytes.len() && !is_separator(layout, bytes[at]) { at += 1 }
+    at > 2 && at + 1 < bytes.len() && !is_separator(layout, bytes[at + 1])
+}
+priv fn is_separator(layout: Layout, c: u8) -> bool { c == '/' || (c == '\\' && layout is .Windows) }
+/// Rust's `Path::join` for a relative `child`: everything stays as it was written.
+priv fn joined(layout: Layout, base: str, child: str) -> str {
+    let between = if base == "" || is_separator(layout, base.byte(base.len() - 1)) { "" } else if layout is .Windows { "\\" } else { "/" }
+    "$base$between$child"
+}
+
+/// The folder that the system keeps for all programs, below the user's own.
+priv fn below_home(layout: Layout, folder: Folder) -> str {
+    match layout {
+        .Windows => if folder is .Config { "AppData/Roaming" } else { "AppData/Local" }
+        .Xdg => match folder {
+            .Config => ".config"
+            .Data => ".local/share"
+            .Cache => ".cache"
+        }
+    }
+}
+/// The variable that names it.
+priv fn variable(layout: Layout, folder: Folder) -> str {
+    match layout {
+        .Windows => if folder is .Config { "APPDATA" } else { "LOCALAPPDATA" }
+        .Xdg => match folder {
+            .Config => "XDG_CONFIG_HOME"
+            .Data => "XDG_DATA_HOME"
+            .Cache => "XDG_CACHE_HOME"
+        }
+    }
+}
+
+/// The app's folder. `env` answers a variable of the environment; one that is no absolute folder counts as unset.
+pub fn Layout.locate(layout: Layout, folder: Folder, env: str -> Option<str>) -> str fails { NoFolder } {
+    let name = variable(layout, folder)
+    if env(name) is .Some(path) && is_absolute(layout, path) { return joined(layout, path, layout.app_folder()) }
+    if layout is .Windows { fail NoFolder { why: "$name is not set to an absolute folder" } }
+    let home = env("HOME") ?? ""
+    if !is_absolute(layout, home) { fail NoFolder { why: "HOME is not set to an absolute folder" } }
+    joined(layout, joined(layout, home, below_home(layout, folder)), layout.app_folder())
+}
+/// The variables that send a program started with them to other folders.
+pub fn Layout.redirect(layout: Layout, config: str, local: str) -> Vec<(str, str)> {
+    match layout {
+        .Windows => [("APPDATA", config.clone()), ("LOCALAPPDATA", local.clone())]
+        .Xdg => [("XDG_CONFIG_HOME", config.clone()), ("XDG_DATA_HOME", local.clone()), ("XDG_CACHE_HOME", local.clone())]
+    }
+}
+
+/// The three folders of one run. `main` finds them once and passes them on.
+@derive(Eq)
+pub struct Folders { priv config: Result<str, str>, priv data: Result<str, str>, priv cache: Result<str, str> }
+
+pub fn Folders.locate(layout: Layout, env: str -> Option<str>) -> Folders {
+    Folders { config: found(layout, .Config, env), data: found(layout, .Data, env), cache: found(layout, .Cache, env) }
+}
+priv fn found(layout: Layout, folder: Folder, env: str -> Option<str>) -> Result<str, str> {
+    .Ok(layout.locate(folder, env) catch { NoFolder { why } => return .Err(why) })
+}
+pub fn Folders.from_env() -> Folders needs { std.sys.Env } { Folders.locate(Layout.current(), { name => std.sys.Env.var(name) }) }
+/// The app's folders below two others, for a run that must not touch the user's.
+pub fn Folders.under(config: str, local: str) -> Folders {
+    Folders { config: below(config), data: below(local), cache: below(local) }
+}
+priv fn below(root: str) -> Result<str, str> {
+    let layout = Layout.current()
+    if !is_absolute(layout, root) { return .Err("$root is not an absolute folder") }
+    .Ok(joined(layout, root, layout.app_folder()))
+}
+pub fn Folders.with_cache(move folders: Folders, cache: str) -> Folders {
+    folders.cache = if is_absolute(Layout.current(), cache) { .Ok(cache.clone()) } else { .Err("$cache is not an absolute folder") }
+    folders
+}
+
+pub fn Folders.get(folders: Folders, folder: Folder) -> str fails { NoFolder } {
+    let held = match folder { .Config => folders.config.clone(), .Data => folders.data.clone(), .Cache => folders.cache.clone() }
+    match move held { .Ok(path) => path, .Err(why) => fail NoFolder { why } }
+}
+pub fn Folders.config(folders: Folders) -> str fails { NoFolder } { folders.get(.Config)? }
+pub fn Folders.data(folders: Folders) -> str fails { NoFolder } { folders.get(.Data)? }
+pub fn Folders.cache(folders: Folders) -> str fails { NoFolder } { folders.get(.Cache)? }
+pub fn Folders.captures(folders: Folders) -> str fails { NoFolder } { joined(Layout.current(), folders.data()?, "captures") }
+
+/// Fails when one of them lies where the user's own does. A build that is only for tests asks this first.
+pub fn Folders.refuse_the_users_own(folders: Folders) needs { std.sys.Env, std.sys.Fs } fails { NoFolder } {
+    let name = if Layout.current() is .Windows { "USERPROFILE" } else { "HOME" }
+    let home = std.sys.Env.var(name) ?? ""
+    if home == "" { fail NoFolder { why: "$name is not set, so this build, which is only for tests, can't tell the user's own folders" } }
+    refuse_below(folders, home)?
+}
+priv fn refuse_below(folders: Folders, home: str) needs { std.sys.Fs } fails { NoFolder } {
+    let layout = Layout.current()
+    for folder in [Folder.Config, Folder.Data, Folder.Cache] {
+        let path = folders.get(folder) catch { NoFolder { .. } => continue }
+        let base = std.path.parent_in(if layout is .Windows { .Windows } else { .Posix }, path) catch { std.NotFound {} => continue }
+        if place(layout, base) == place(layout, joined(layout, home, below_home(layout, folder))) {
+            fail NoFolder { why: "$path is the user's own folder, and this build is only for tests: start it with the folders of Layout.redirect" }
+        }
+    }
+}
+/// The folder without links, or as it is when nothing lies there, in one spelling.
+priv fn place(layout: Layout, path: str) -> str needs { std.sys.Fs } {
+    let real = std.path.resolve(path) ?? path.clone()
+    if layout is .Xdg { return real }
+    let spelled = std.text.ascii_lower_str(real.replace("/", "\\"))
+    if spelled.starts_with("\\\\?\\") { "${spelled[4..]}" } else { spelled }
+}

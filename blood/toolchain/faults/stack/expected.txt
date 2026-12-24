@@ -1,0 +1,24 @@
+run 0  # deep calls
+exit 101
+run 1  # deep calls on workers
+exit 101
+run 2  # a frame larger than the stack
+returned 6
+exit 0
+run 3  # a list of 3 million freed
+returned 1
+exit 0
+run 4  # the same copied and freed
+exit 101
+run 5  # the same walked by calls
+exit 101
+run 6  # a trap on a worker
+exit 101
+run 7  # a trap in a forked task
+exit 101
+run 8  # a failure out of main
+exit 1
+run 9  # a capacity of 1 PB
+exit 101
+run 10  # a list of 200 GB
+exit 101

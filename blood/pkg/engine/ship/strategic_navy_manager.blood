@@ -1,0 +1,12 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct StrategicNavyManager {}
+
+pub const StrategicNavyManager.NAVIES: engine.memory.Field<StrategicNavyManager, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const StrategicNavyManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef9d0 }
+
+pub fn StrategicNavyManager.authenticate(state: u64, country: engine.memory.Country) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavyManager.navies(state: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavyManager.navy(state: u64, country: engine.memory.Country) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavyManager.regional_operand(state: u64, country: engine.memory.Country, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

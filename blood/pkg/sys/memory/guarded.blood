@@ -1,0 +1,20 @@
+/// Memory that another part of the process owns: every read can fail, and none can crash.
+///
+/// Windows answers a bad read with an exception. Clang guards calls inside `__try` and not loads, so in `reads.c`
+/// each load sits in a function of its own. Only a fault inside the asked range, or inside `to`, is a refusal:
+/// anything else is a mistake of ours and goes on to the process. Reading a guard page takes its guard away, and the
+/// stack of the thread that owns it could not grow any more, so the guard is put back.
+/// On Linux the kernel copies, and refuses what is not there.
+namespace sys.memory
+
+/// Each answers 1, or 0 when any part could not be read; then `to` holds nothing of use. Check first that the range
+/// lies in the user half of the addresses: Windows does not say where a fault outside of it was.
+pub shareable extern service Guarded {
+    fn read_8(address: u64, mut to: u64) -> i32 = "sys_read_8"
+    fn read_16(address: u64, mut to: u64) -> i32 = "sys_read_16"
+    fn read_32(address: u64, mut to: u64) -> i32 = "sys_read_32"
+    fn read_64(address: u64, mut to: u64) -> i32 = "sys_read_64"
+    fn read_bytes(address: u64, mut to: [u8]) -> i32 = "sys_read_bytes"
+    /// For tests: a page that nobody may read (0), a page of ones with nothing after it (1), or a guard page (2).
+    fn test_page(kind: u32) -> u64 = "sys_test_page"
+}

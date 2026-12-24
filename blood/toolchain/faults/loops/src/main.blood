@@ -1,0 +1,8 @@
+namespace loops.run
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    let t = loops.Tally { text: "", wrong: 0, right: 0 }
+    loops.all(mut t)
+    try { std.sys.Stdio.write_out("${t.text}${t.right} right, ${t.wrong} wrong\n")? } catch { std.sys.IoError { .. } => return 2 }
+    0
+}

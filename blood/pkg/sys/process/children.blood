@@ -1,0 +1,91 @@
+/// The processes that this one started, and what memory they take.
+namespace sys.process
+
+@derive(Eq)
+pub struct ChildEntry { pub id: u64, pub role: str, pub pid: u32, pub alive: bool, pub current: Memory, pub observed_peak_private: u64 }
+@derive(Eq)
+pub struct CensusSnapshot {
+    pub app: Memory
+    pub children: Vec<ChildEntry>
+    pub live_children_private: u64
+    pub live_children_working_set: u64
+    pub total_private: u64
+    pub total_working_set: u64
+}
+
+priv struct Tracked { entry: ChildEntry, process: u64 }
+/// Holds the processes open, so that their numbers can't pass to others. `close` lets go of them.
+pub linear struct ChildCensus { priv next_id: u64, priv tracked: Vec<Tracked> }
+
+pub fn ChildCensus.new() -> ChildCensus { ChildCensus { next_id: 1, tracked: [] } }
+pub fn ChildCensus.close(move census: ChildCensus) needs { Native } {
+    let ChildCensus { tracked, .. } = move census
+    for child in tracked { Native.close(child.process) }
+}
+/// The number under which the child goes on, or nothing when it can't be opened.
+pub fn ChildCensus.track(mut census: ChildCensus, role: str, pid: u32) -> Option<u64> needs { Native } {
+    let gone: i32 = 0
+    let process = Native.open(pid, mut gone)
+    if process == 0 { return .None }
+    let id = census.next_id
+    census.next_id += 1
+    let child = Tracked { entry: ChildEntry { id, role: role.clone(), pid, alive: true, current: Memory { private: 0, peak_private: 0, working_set: 0, private_working_set: 0 }, observed_peak_private: 0 }, process }
+    look(mut child)
+    census.tracked.push(move child)
+    .Some(id)
+}
+/// Reads the child's memory. One that has ended takes none, but its peak stays.
+priv fn look(mut child: Tracked) needs { Native } {
+    let read = memory_of(child.process)
+    child.entry.alive = Native.is_alive(child.process) != 0
+    if read is .Some(memory) {
+        child.entry.current = if child.entry.alive { memory } else { Memory { private: 0, working_set: 0, private_working_set: 0, ..memory } }
+        child.entry.observed_peak_private = std.num.max(child.entry.observed_peak_private, std.num.max(child.entry.current.private, memory.peak_private))
+    } else if !child.entry.alive {
+        child.entry.current = Memory { private: 0, working_set: 0, private_working_set: 0, ..child.entry.current }
+    }
+}
+/// The last look at a child, which is let go.
+pub fn ChildCensus.untrack(mut census: ChildCensus, id: u64) -> Option<ChildEntry> needs { Native } {
+    let at = census.tracked.find_index({ child => child.entry.id == id })?
+    let child = (try census.tracked.remove(at)).ok()?
+    look(mut child)
+    Native.close(child.process)
+    .Some(child.entry)
+}
+/// Lets go of all that have ended.
+pub fn ChildCensus.prune_exited(mut census: ChildCensus) -> Vec<ChildEntry> needs { Native } {
+    let exited: Vec<ChildEntry> = []
+    let staying: Vec<Tracked> = []
+    let all = std.mem.replace(mut census.tracked, [])
+    for child in move all {
+        look(mut child)
+        if child.entry.alive {
+            staying.push(move child)
+        } else {
+            Native.close(child.process)
+            exited.push(child.entry.clone())
+        }
+    }
+    census.tracked = staying
+    exited
+}
+pub fn ChildCensus.active_count(census: ChildCensus) -> u64 needs { Native } {
+    let count: u64 = 0
+    for child in census.tracked { if Native.is_alive(child.process) != 0 { count += 1 } }
+    count
+}
+pub fn ChildCensus.sample(mut census: ChildCensus) -> CensusSnapshot needs { Native } {
+    let app = memory()
+    let children: Vec<ChildEntry> = []
+    let (private, working): (u64, u64) = (0, 0)
+    for child in mut census.tracked {
+        look(mut child)
+        if child.entry.alive {
+            private = private.saturating_add(child.entry.current.private)
+            working = working.saturating_add(child.entry.current.working_set)
+        }
+        children.push(child.entry.clone())
+    }
+    CensusSnapshot { app, children, live_children_private: private, live_children_working_set: working, total_private: app.private.saturating_add(private), total_working_set: app.working_set.saturating_add(working) }
+}

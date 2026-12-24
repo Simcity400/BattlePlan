@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct CharacterLeaderNode {}
+
+pub const CharacterLeaderNode.IDEOLOGY: engine.memory.Field<CharacterLeaderNode, i32> = engine.memory.Field { offset: 0x20 }
+pub const CharacterLeaderNode.LEADER: engine.memory.Field<CharacterLeaderNode, u64> = engine.memory.Field { offset: 0x28 }
+pub const CharacterLeaderNode.SIZE: u64 = 0x30

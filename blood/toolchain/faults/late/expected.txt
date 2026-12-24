@@ -1,0 +1,10 @@
+after try in a loop, turn 0: some MiB in use (43)
+after try in a loop, turn 1: some MiB in use (43)
+after try in a loop, turn 2: some MiB in use (43)
+after the function: some MiB
+after plain block in a loop, turn 0: some MiB in use (43)
+after plain block in a loop, turn 1: some MiB in use (43)
+after plain block in a loop, turn 2: some MiB in use (43)
+slow arm first: Cancelled
+failing arm first: Bad 5
+exit 0

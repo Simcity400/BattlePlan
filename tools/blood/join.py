@@ -1,0 +1,176 @@
+"""Write the files that every unit would edit from pieces that each unit keeps beside its code.
+
+    python tools/blood.py join        writes what changed and prints nothing else
+
+tools/blood.py does this before every command that runs the compiler, so it is needed only to run the compiler without it.
+A piece lies anywhere below blood/pkg and is called:
+
+slots.txt   one line for each number that a hook, an export or a thread of the DLL keeps: its name, then what it holds.
+            `thread` before the name gives every thread its own.
+                BatchesSeen how many command batches have ended
+                thread BatchDepth how deep this thread is in command batches
+            They become blood/pkg/collector/slots/names.blood.
+
+hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. They become
+            blood/pkg/collector/native/hooks.def, folder by folder in the order of their names, and those of
+            blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
+
+reach.txt   how an agent reaches what a person can press or set. A block begins with `enum` or `struct` and the full name of
+            the type; then a line for each case or field: its name, and one of
+                command NAME | ARGUMENT     setting NAME     in TYPE     click WHY     inside WHY
+            They become blood/pkg/app/reach/tables.blood, which does not compile when a case or a field has no line.
+
+The joined files are not in Git, so one that somebody wrote by hand is refused and not replaced. A name that stands
+twice, or a line that is none of these, is refused with its place.
+"""
+import os
+from pathlib import Path
+import re
+import sys
+
+from tickets import Refused
+
+ROOT = Path(__file__).resolve().parents[2]
+BY = "Written by tools/blood/join.py"
+MADE = BY + " from every {} below blood/pkg. Change those."
+SLOTS, THREAD_SLOTS = 2048, 64
+NAME = re.compile(r"[A-Z][A-Za-z0-9]*")
+HOOK = re.compile(r"[A-Z][A-Z_]*\((\w+)\s*,")
+REACH = {"command": "Command", "setting": "Setting", "in": "In", "click": "Click", "inside": "Inside"}
+
+
+def pieces(packages, name, out):
+    """The pieces called `name`, in the order of their folders, as (place, lines that say something)."""
+    for path in sorted(packages.rglob(name), key=lambda path: path.parent.relative_to(packages).as_posix()):
+        if path != out:
+            lines = path.read_text(encoding="utf-8").splitlines()
+            yield path, [(f"{path.relative_to(packages).as_posix()}:{at}", line) for at, line in enumerate(lines, 1) if line.strip()]
+
+
+def once(seen, name, place):
+    if name in seen:
+        raise Refused(f"{place}: {name} stands already in {seen[name]}")
+    seen[name] = place
+
+
+def slots(packages, out):
+    """The two enums of blood/pkg/collector/slots. A case's place in its enum is its number in slots.c."""
+    seen, found = {}, {"Slot": [], "Local": []}
+    for path, lines in pieces(packages, "slots.txt", out):
+        for place, line in lines:
+            words = line.split(maxsplit=2 if line.startswith("thread ") else 1)
+            kind = "Local" if words[0] == "thread" else "Slot"
+            name, *what = words[1:] if kind == "Local" else words
+            if not NAME.fullmatch(name) or not what:
+                raise Refused(f"{place}: write a name like BatchesSeen and what the slot holds")
+            once(seen, name, place)
+            found[kind].append(f"    /// {what[0]}\n    {name}\n")
+    for kind, most in (("Slot", SLOTS), ("Local", THREAD_SLOTS)):
+        if len(found[kind]) > most:
+            raise Refused(f"{len(found[kind])} slots of the kind {kind}, but slots.c has {most}")
+    if not seen:
+        return None
+    head = f"/// {MADE.format('slots.txt')}\nnamespace collector.slots\n"
+    derived = "@derive(Copy, Eq, std.arena.Ordinal)\npub enum"
+    return (f"{head}\n/// Numbers that every thread sees.\n{derived} Slot {{\n{''.join(found['Slot'])}}}\n"
+            f"\n/// Numbers that each thread has for itself, zero on a new thread.\n{derived} Local {{\n{''.join(found['Local'])}}}\n")
+
+
+def hooks(packages, out):
+    seen, parts = {}, []
+    found = list(pieces(packages, "hooks.def", out))
+    for path, lines in sorted(found, key=lambda piece: piece[0].parent == packages / "collector" / "core"):
+        for place, line in lines:
+            hook = HOOK.match(line)
+            if not hook:
+                raise Refused(f"{place}: a line of hooks.def is KIND(name, ..) and stands on one line")
+            once(seen, hook[1], place)
+        parts.append("\n".join(line for _, line in lines) + "\n")
+    return f"/* {MADE.format('hooks.def')} */\n{''.join(parts)}" if seen else None
+
+
+def text(words):
+    return '"' + words.replace("\\", "\\\\").replace('"', '\\"').replace("$", "$$") + '"'
+
+
+def reached(place, words):
+    """One line of reach.txt as the case of agent.reach.Reach it stands for."""
+    kind, _, rest = words.partition(" ")
+    if kind not in REACH or not rest.strip():
+        raise Refused(f"{place}: say {', '.join(REACH)} and then how")
+    if kind != "command":
+        return f".{REACH[kind]}({text(rest.strip())})"
+    command, _, argument = rest.partition("|")
+    return f".Command({text(command.strip())}, {text(argument.strip())})"
+
+
+def reach(packages, out):
+    """A table for each type, and beside it a function that names every case or field and no other."""
+    seen, types, inside = {}, [], []
+    for path, lines in pieces(packages, "reach.txt", out):
+        rows = None
+        for place, line in lines:
+            first, _, rest = line.strip().partition(" ")
+            if first in ("enum", "struct") and "." in rest:
+                once(seen, rest.strip(), place)
+                rows, names = [], {}
+                types.append((first, rest.strip(), rows))
+                continue
+            if rows is None:
+                raise Refused(f"{place}: begin with `enum` or `struct` and the full name of the type")
+            once(names, first, place)
+            if rest.split(" ")[0] == "in":
+                inside.append((place, rest.split(maxsplit=1)[-1].strip()))
+            rows.append((first, reached(place, rest.strip())))
+    for place, name in inside:
+        if name not in seen:
+            raise Refused(f"{place}: no reach.txt has the type {name}")
+    if not seen:
+        return None
+    tables, checks = [], []
+    for at, (kind, name, rows) in enumerate(types):
+        listed = "".join(f"        ({text(row)}, {how})\n" for row, how in rows)
+        tables.append(f"    Table {{ of: {text(name)}, rows: [\n{listed}    ] }}\n")
+        if kind == "enum":
+            whole = f"(value: {name}) {{\n    match value {{\n" + "".join(f"        .{row} {{ .. }} => {{}}\n" for row, _ in rows) + "    }\n}\n"
+        else:
+            whole = f"(move value: {name}) -> {name} {{ {name} {{ {', '.join(f'{row}: move value.{row}' for row, _ in rows)} }} }}\n"
+        checks.append(f"\npriv fn whole_{at}{whole}")
+    return (f"/// {MADE.format('reach.txt')}\nnamespace app.reach\n\npub fn tables() -> Vec<agent.reach.Table> {{ [\n"
+            f"{''.join(tables).replace('    Table {', '    agent.reach.Table {')}] }}\n{''.join(checks)}")
+
+
+JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "app/reach/tables.blood": reach}
+
+
+def join(packages):
+    """Writes the joined files whose text changed, each at once and whole, for another command may be reading it, and
+    removes those that no piece is left for."""
+    for name, made in JOINED.items():
+        out = packages / name
+        joined, there = made(packages, out), out.read_text(encoding="utf-8") if out.is_file() else None
+        if joined == there:
+            continue
+        if there is not None and BY not in there.partition("\n")[0]:
+            raise Refused(f"{name} is written by hand, but this file is joined from pieces and not in Git: "
+                          f"move its lines to a piece in the folder they belong to and delete it (tools/blood/join.py)")
+        if joined is None:
+            out.unlink()
+            continue
+        out.parent.mkdir(parents=True, exist_ok=True)
+        partial = out.with_name(f"{out.name}.{os.getpid()}.partial")
+        partial.write_text(joined, encoding="utf-8", newline="\n")
+        os.replace(partial, out)
+
+
+def main():
+    try:
+        join(ROOT / "blood" / "pkg")
+    except Refused as refusal:
+        print(f"join: {refusal}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

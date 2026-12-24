@@ -1,0 +1,27 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct NationalFocusProgress {}
+
+@derive(Copy, Eq)
+pub struct CompletedRow { pub country: u32, pub ordinal: u32, pub token: TokenSpan }
+
+@derive(Eq)
+pub struct FocusWalk { pub outcome: engine.memory.Outcome, pub completed_outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Eq)
+pub struct NationalFocusProgressRow {
+    pub country: u32
+    pub tree: Option<TokenSpan>
+    pub current: Option<TokenSpan>
+    pub continuous: Option<TokenSpan>
+    pub progress: i64
+    pub paused: u8
+    pub completed_count: i32
+}
+
+@derive(Copy, Eq)
+pub struct TokenSpan { pub start: u64, pub len: u64 }
+
+pub fn NationalFocusProgress.count(country: u64, country_id: u32) -> FocusWalk needs { engine.memory.Game } { sys.missing() }
+pub fn NationalFocusProgress.walk_buffer(country: u64, country_id: u32, mut rows: Vec<NationalFocusProgressRow>, mut completed: Vec<CompletedRow>, mut tokens: Vec<u8>) -> FocusWalk needs { engine.memory.Game } { sys.missing() }

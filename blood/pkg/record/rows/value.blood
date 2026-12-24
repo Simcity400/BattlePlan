@@ -1,0 +1,146 @@
+/// The compact form of a value inside a column: what a nested struct, list or option is made of.
+namespace record.rows
+
+/// A nested struct derives this with `@derive(record.rows.Value)`. A field that holds its zero is
+/// left out and named in a mask, so `is_zero` decides bytes.
+@deriver(record.rows.derive_value, uses: [record.rows.put_mask, record.rows.take_mask, record.rows.refuse_zero])
+pub trait Value {
+    fn zero() -> Self from {}
+    fn is_zero(x: Self) -> bool
+    fn put(x: Self, mut out: std.bytes.Bytes) fails { record.Invalid }
+    fn take(bytes: [u8], mut at: u64) -> Self from {} fails { record.Invalid }
+}
+
+impl Value for u8 {
+    fn zero() -> u8 { 0 }
+    fn is_zero(x: u8) -> bool { x == 0 }
+    fn put(x: u8, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x) }
+    fn take(bytes: [u8], mut at: u64) -> u8 fails { record.Invalid } { record.codec.take_byte(bytes, mut at)? }
+}
+
+impl Value for i8 {
+    fn zero() -> i8 { 0 }
+    fn is_zero(x: i8) -> bool { x == 0 }
+    fn put(x: i8, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(x.to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> i8 fails { record.Invalid } { record.codec.take_byte(bytes, mut at)?.to_i8() }
+}
+
+impl Value for bool {
+    fn zero() -> bool { false }
+    fn is_zero(x: bool) -> bool { !x }
+    fn put(x: bool, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(if x { 1 } else { 0 }) }
+    fn take(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } {
+        let byte = record.codec.take_byte(bytes, mut at)?
+        if byte > 1 { fail record.Invalid { why: "invalid boolean" } }
+        byte == 1
+    }
+}
+
+impl Value for u16 {
+    fn zero() -> u16 { 0 }
+    fn is_zero(x: u16) -> bool { x == 0 }
+    fn put(x: u16, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_varint_u64(mut out, x.to_u64()) }
+    fn take(bytes: [u8], mut at: u64) -> u16 fails { record.Invalid } {
+        let value = record.codec.take_varint_u32(bytes, mut at)?
+        if value > std.u16.MAX { fail record.Invalid { why: "u16 varint out of range" } }
+        value.to_u16()
+    }
+}
+
+impl Value for i16 {
+    fn zero() -> i16 { 0 }
+    fn is_zero(x: i16) -> bool { x == 0 }
+    fn put(x: i16, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x.to_i64()) }
+    fn take(bytes: [u8], mut at: u64) -> i16 fails { record.Invalid } {
+        let value = record.codec.take_zigzag_i32(bytes, mut at)?
+        if value < std.i16.MIN.to_i32() || value > std.i16.MAX.to_i32() { fail record.Invalid { why: "i16 zigzag out of range" } }
+        value.to_i16()
+    }
+}
+
+impl Value for u32 {
+    fn zero() -> u32 { 0 }
+    fn is_zero(x: u32) -> bool { x == 0 }
+    fn put(x: u32, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_varint_u64(mut out, x.to_u64()) }
+    fn take(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } { record.codec.take_varint_u32(bytes, mut at)? }
+}
+
+impl Value for i32 {
+    fn zero() -> i32 { 0 }
+    fn is_zero(x: i32) -> bool { x == 0 }
+    fn put(x: i32, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x.to_i64()) }
+    fn take(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.codec.take_zigzag_i32(bytes, mut at)? }
+}
+
+impl Value for u64 {
+    fn zero() -> u64 { 0 }
+    fn is_zero(x: u64) -> bool { x == 0 }
+    fn put(x: u64, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_handle(mut out, x) }
+    fn take(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { record.codec.take_handle(bytes, mut at)? }
+}
+
+impl Value for i64 {
+    fn zero() -> i64 { 0 }
+    fn is_zero(x: i64) -> bool { x == 0 }
+    fn put(x: i64, mut out: std.bytes.Bytes) fails { record.Invalid } { record.codec.push_zigzag(mut out, x) }
+    fn take(bytes: [u8], mut at: u64) -> i64 fails { record.Invalid } { record.codec.take_zigzag(bytes, mut at)? }
+}
+
+impl<T: Value> Value for Option<T> {
+    fn zero() -> Option<T> { .None }
+    fn is_zero(x: Option<T>) -> bool { x is .None }
+    fn put(x: Option<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        match x {
+            .None => out.push_byte(0)
+            .Some(value) => {
+                out.push_byte(1)
+                Value.put(value, mut out)?
+            }
+        }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Option<T> fails { record.Invalid } {
+        match record.codec.take_byte(bytes, mut at)? {
+            0 => .None
+            1 => .Some(Value.take(bytes, mut at)?)
+            _ => fail record.Invalid { why: "invalid nested option tag" }
+        }
+    }
+}
+
+impl<T: Value> Value for Vec<T> {
+    fn zero() -> Vec<T> { [] }
+    fn is_zero(x: Vec<T>) -> bool { x.is_empty() }
+    fn put(x: Vec<T>, mut out: std.bytes.Bytes) fails { record.Invalid } {
+        record.codec.push_varint_u64(mut out, record.codec.count_u32(x.len())?.to_u64())
+        for item in x { Value.put(item, mut out)? }
+    }
+    fn take(bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
+        let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
+        if count > bytes.len() - at { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
+        let items = Vec.with_capacity<T>(count)
+        for _ in 0..count { items.push(Value.take(bytes, mut at)?) }
+        items
+    }
+}
+
+/// A pair is written without a count. Blood has no constant generics: a new length is a new `impl`.
+impl<T: Value> Value for [T; 2] {
+    fn zero() -> [T; 2] { [Value.zero(), Value.zero()] }
+    fn is_zero(x: [T; 2]) -> bool { Value.is_zero(x[0]) && Value.is_zero(x[1]) }
+    fn put(x: [T; 2], mut out: std.bytes.Bytes) fails { record.Invalid } { for item in x { Value.put(item, mut out)? } }
+    fn take(bytes: [u8], mut at: u64) -> [T; 2] fails { record.Invalid } { [Value.take(bytes, mut at)?, Value.take(bytes, mut at)?] }
+}
+
+/// Which fields of a nested struct follow. The derive calls these three.
+@inline
+pub fn put_mask(mut out: std.bytes.Bytes, mask: u64) { record.codec.push_varint_u64(mut out, mask) }
+
+@inline
+pub fn take_mask(bytes: [u8], mut at: u64, fields: u64) -> u64 fails { record.Invalid } {
+    let mask = record.codec.take_varint(bytes, mut at)?
+    if mask.shr(fields).is_zero() { mask.low_u64() } else { fail record.Invalid { why: "unknown field bits in compact struct" } }
+}
+
+pub fn refuse_zero(zero: bool) fails { record.Invalid } {
+    if zero { fail record.Invalid { why: "non-canonical zero field in compact struct" } }
+}

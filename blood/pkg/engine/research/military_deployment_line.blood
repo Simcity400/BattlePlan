@@ -1,0 +1,23 @@
+namespace engine.research
+
+@derive(Eq)
+pub struct MilitaryDeploymentLineRow {
+    pub handle: u64
+    pub conveyor: u64
+    pub country: u32
+    pub ordinal: u32
+    pub name_order: i32
+    pub amount: i32
+    pub training_raw: i64
+    pub max_training_raw: i64
+    pub max_manpower: i32
+    pub allow_zero_entries: u8
+    pub equipment_allocations: i32
+    pub distributable_priority: i32
+    pub halting_reason_present: u8
+    pub halting_reason: i32
+    pub custom_name_start: u64
+    pub custom_name_len: u64
+    pub custom_flag_a: u8
+    pub custom_flag_b: u8
+}

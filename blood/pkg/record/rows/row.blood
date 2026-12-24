@@ -1,0 +1,238 @@
+/// Stored rows. One struct declaration gives the columns, the reader, the writer and the comparison.
+namespace record.rows
+
+/// On the struct: `key_bits`, 0 for a table of one row, and `check` for a rule beyond the field types. On a
+/// key field: `key_shift`, its place in the key. On a column: `step` with `rounding`, or `nested` when
+/// the column holds a `Value`. Columns are stored in declaration order.
+@derive(Copy)
+pub struct RowAttrs {
+    pub key_bits: u8 = 255
+    pub key_shift: u8 = 255
+    pub step: i64 = 0
+    pub rounding: Rounding = .TowardZero
+    pub nested: bool = false
+}
+
+@deriver(record.rows.derive_row, attrs: record.rows.RowAttrs, uses: [
+    record.rows.Cell, record.rows.Column, record.rows.Kind, record.rows.Rounding, record.rows.Step, record.rows.Stepped,
+    record.rows.put_nested, record.rows.take_nested, record.rows.Value, std.Option,
+    record.rows.empty_key, record.rows.with_key_part, record.rows.key_part, record.rows.check_key_part,
+])
+pub trait Row {
+    fn columns() -> Vec<Column>
+    fn key_bits() -> u64
+    fn key(row: Self) -> uint.U128
+    /// The row of this key with every column zero, absent or empty.
+    fn blank(key: uint.U128) -> Self from {}
+    /// Every key field fits its place, and the row's own rule holds.
+    fn check(row: Self) fails { record.Invalid }
+    /// One bit per column that differs.
+    fn differing(row: Self, old: Self) -> u64
+    fn put_columns(row: Self, mut out: std.bytes.Bytes) fails { record.Invalid }
+    fn take_columns(mut row: Self, bytes: [u8], mut at: u64) fails { record.Invalid }
+    fn put_changes(row: Self, old: Self, mask: u64, mut out: std.bytes.Bytes) fails { record.Invalid }
+    fn take_changes(mut row: Self, mask: u64, bytes: [u8], mut at: u64) fails { record.Invalid }
+}
+
+/// A key field, as the part of the key it fills.
+pub trait KeyPart {
+    fn bits(x: Self) -> u64
+    fn from_bits(bits: u64) -> Self
+}
+impl KeyPart for u8 { fn bits(x: u8) -> u64 { x.to_u64() } fn from_bits(bits: u64) -> u8 { bits.to_u8() } }
+impl KeyPart for u16 { fn bits(x: u16) -> u64 { x.to_u64() } fn from_bits(bits: u64) -> u16 { bits.to_u16() } }
+impl KeyPart for u32 { fn bits(x: u32) -> u64 { x.to_u64() } fn from_bits(bits: u64) -> u32 { bits.to_u32() } }
+/// Takes 32 bits, as Rust's `row.hour as u32 as u128` does.
+impl KeyPart for i32 { fn bits(x: i32) -> u64 { x.to_u32().to_u64() } fn from_bits(bits: u64) -> i32 { bits.to_u32().to_i32() } }
+impl KeyPart for u64 { fn bits(x: u64) -> u64 { x } fn from_bits(bits: u64) -> u64 { bits } }
+
+/// The derive builds, reads and checks keys with these four.
+pub fn empty_key() -> uint.U128 { uint.U128.ZERO }
+pub fn with_key_part<T: KeyPart>(key: uint.U128, x: T, shift: u64) -> uint.U128 { key.bit_or(uint.U128.from_u64(KeyPart.bits(x)).shl(shift)) }
+pub fn key_part<T: KeyPart>(key: uint.U128, shift: u64, width: u64) -> T {
+    let bits = key.shr(shift).low_u64()
+    KeyPart.from_bits(if width >= 64 { bits } else { bits & ((1u64 << width) - 1) })
+}
+/// Two rows would share a key if a field ran into its neighbour's bits.
+pub fn check_key_part<T: KeyPart>(x: T, width: u64) fails { record.Invalid } {
+    if width < 64 && KeyPart.bits(x) >> width != 0 { fail record.Invalid { why: "row key field exceeds its place" } }
+}
+
+/// A column with a step is stored in steps.
+pub trait Stepped {
+    fn units(x: Self, step: Step) -> Self from {}
+    fn value(units: Self, step: Step) -> Self from {} fails { record.Invalid }
+}
+impl Stepped for i64 {
+    fn units(x: i64, step: Step) -> i64 { step.units(x) }
+    fn value(units: i64, step: Step) -> i64 fails { record.Invalid } { step.value(units)? }
+}
+impl Stepped for Option<i64> {
+    fn units(x: Option<i64>, step: Step) -> Option<i64> { if x is .Some(value) { .Some(step.units(value)) } else { .None } }
+    fn value(units: Option<i64>, step: Step) -> Option<i64> fails { record.Invalid } { if units is .Some(value) { .Some(step.value(value)?) } else { .None } }
+}
+
+/// A nested value is stored behind its length in bytes.
+pub fn put_nested<T: Value>(x: T, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let start = out.len()
+    out.push_u32_le(0)
+    Value.put(x, mut out)?
+    let length = record.codec.count_u32(out.len() - start - 4)?
+    out.put_u32_le(start, length)
+}
+
+pub fn take_nested<T: Value>(bytes: [u8], mut at: u64) -> T from {} fails { record.Invalid } {
+    let length = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+    let stored = record.codec.take(bytes, mut at, length)?
+    let inner: u64 = 0
+    let value: T = Value.take(stored, mut inner)?
+    record.codec.finish(stored, inner)?
+    value
+}
+
+/// A key of `T` fits its width.
+priv fn check_key<T: Row>(key: uint.U128) fails { record.Invalid } {
+    if !key.shr(Row.key_bits<T>()).is_zero() { fail record.Invalid { why: "row key exceeds native width" } }
+}
+
+/// The next key of a list that stores each key as its distance from the one before.
+priv fn take_key(before: uint.U128, bytes: [u8], mut at: u64) -> uint.U128 fails { record.Invalid } {
+    let distance = record.codec.take_varint(bytes, mut at)?
+    before.checked_add(distance) catch { std.Overflow {} => fail record.Invalid { why: "row key addition overflow" } }
+}
+
+/// `rows` whole, in key order: each key as its distance from the one before, then its columns.
+pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Invalid } {
+    let before = uint.U128.ZERO
+    for row in rows {
+        Row.check(row)?
+        let key = Row.key(row)
+        check_key<T>(key)?
+        if key.lt(before) { fail record.Invalid { why: "row keys decreased" } }
+        record.codec.push_varint(mut out, key.wrapping_sub(before))
+        Row.put_columns(row, mut out)?
+        before = key
+    }
+}
+
+pub fn take_rows<T: Row>(count: u64, bytes: [u8], mut at: u64) -> Vec<T> from {} fails { record.Invalid } {
+    let rows: Vec<T> = []
+    let before = uint.U128.ZERO
+    for _ in 0..count {
+        let key = take_key(before, bytes, mut at)?
+        check_key<T>(key)?
+        let row: T = Row.blank(key)
+        Row.take_columns(mut row, bytes, mut at)?
+        rows.push(move row)
+        before = key
+    }
+    rows
+}
+
+priv fn mask_bytes<T: Row>() -> u64 { (Row.columns<T>().len() + 7) / 8 }
+
+/// What turned `old` into `rows`: the changed columns of each changed row, then the keys that went.
+/// Both lists are in key order. False when nothing changed.
+pub fn put_changes_from<T: Row + std.Eq>(rows: [T], old: [T], mut out: std.bytes.Bytes) -> bool fails { record.Invalid } {
+    let mask_width = mask_bytes<T>()
+    let all = if Row.columns<T>().len() == 64 { std.u64.MAX } else { (1u64 << Row.columns<T>().len()) - 1 }
+    let count_at = out.len()
+    out.push_u32_le(0)
+    let changed: u64 = 0
+    let changed_key = uint.U128.ZERO
+    let gone = std.bytes.Bytes.new()
+    let gone_count: u64 = 0
+    let gone_key = uint.U128.ZERO
+    let was: u64 = 0
+    for row in rows {
+        Row.check(row)?
+        let key = Row.key(row)
+        check_key<T>(key)?
+        while was < old.len() && Row.key(old[was]).lt(key) {
+            let lost = Row.key(old[was])
+            record.codec.push_varint(mut gone, lost.wrapping_sub(gone_key))
+            gone_key = lost
+            gone_count += 1
+            was += 1
+        }
+        let kept = was < old.len() && Row.key(old[was]) == key
+        let mask = if kept { Row.differing(row, old[was]) } else { all }
+        if mask != 0 {
+            if key.lt(changed_key) { fail record.Invalid { why: "row keys decreased" } }
+            record.codec.push_varint(mut out, key.wrapping_sub(changed_key))
+            for byte in 0..mask_width { out.push_byte((mask >> (byte * 8)).to_u8()) }
+            if kept { Row.put_changes(row, old[was], mask, mut out)? } else {
+                let blank: T = Row.blank(key)
+                Row.put_changes(row, blank, mask, mut out)?
+            }
+            changed += 1
+            changed_key = key
+        }
+        if kept { was += 1 }
+    }
+    while was < old.len() {
+        let lost = Row.key(old[was])
+        record.codec.push_varint(mut gone, lost.wrapping_sub(gone_key))
+        gone_key = lost
+        gone_count += 1
+        was += 1
+    }
+    out.put_u32_le(count_at, record.codec.count_u32(changed)?)
+    out.push_u32_le(record.codec.count_u32(gone_count)?)
+    out.push_bytes(gone)
+    changed != 0 || gone_count != 0
+}
+
+/// `old` with the changes that `put_changes_from` wrote.
+pub fn take_changes_onto<T: Row>(move old: Vec<T>, bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
+    let width = Row.columns<T>().len()
+    let mask_width = mask_bytes<T>()
+    let changed_count = record.codec.take_u32_le(bytes, mut at)?
+    let changed: Vec<T> = []
+    let key = uint.U128.ZERO
+    let search: u64 = 0
+    for _ in 0..changed_count {
+        key = take_key(key, bytes, mut at)?
+        check_key<T>(key)?
+        let mask: u64 = 0
+        for byte in 0..mask_width { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
+        if mask == 0 || (width < 64 && mask >> width != 0) { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
+        while search < old.len() && Row.key(old[search]).lt(key) { search += 1 }
+        if search < old.len() && Row.key(old[search]) == key {
+            Row.take_changes(mut old[search], mask, bytes, mut at)?
+        } else {
+            if width < 64 && mask != (1u64 << width) - 1 { fail record.Invalid { why: "inserted row requires every field" } }
+            let row: T = Row.blank(key)
+            Row.take_changes(mut row, mask, bytes, mut at)?
+            changed.push(move row)
+        }
+    }
+    let gone: Vec<uint.U128> = []
+    let gone_count = record.codec.take_u32_le(bytes, mut at)?
+    key = uint.U128.ZERO
+    for _ in 0..gone_count {
+        key = take_key(key, bytes, mut at)?
+        gone.push(key)
+    }
+    merge(move old, move changed, gone)
+}
+
+/// `old` and `inserted`, both in key order, without the rows of `gone`.
+priv fn merge<T: Row>(move old: Vec<T>, move inserted: Vec<T>, gone: [uint.U128]) -> Vec<T> {
+    if inserted.is_empty() && gone.len() == 0 { return old }
+    let rows = Vec.with_capacity<T>(old.len() + inserted.len())
+    let next: u64 = 0
+    inserted.reverse()
+    for row in move old {
+        let key = Row.key(row)
+        while !inserted.is_empty() && Row.key(inserted[inserted.len() - 1]).lt(key) {
+            if (try inserted.pop()).ok() is .Some(found) { rows.push(found) }
+        }
+        while next < gone.len() && gone[next].lt(key) { next += 1 }
+        if next < gone.len() && gone[next] == key { continue }
+        rows.push(move row)
+    }
+    inserted.reverse()
+    rows.append_move(move inserted)
+    rows
+}

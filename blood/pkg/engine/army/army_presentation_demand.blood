@@ -1,0 +1,10 @@
+namespace engine.army
+
+@derive(Copy)
+pub struct ArmyPresentationDemand {}
+
+@derive(Eq)
+pub struct PresentationDemand { pub rows: u64, pub cached_name_text: u64, pub supply_origins: u64, pub failure: Option<str> }
+
+pub fn ArmyPresentationDemand.presentation_demand(state: u64) -> PresentationDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn PresentationDemand.max(move demand: PresentationDemand, other: PresentationDemand) -> PresentationDemand { sys.missing() }

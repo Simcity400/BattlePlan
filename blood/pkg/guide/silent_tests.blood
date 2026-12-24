@@ -1,0 +1,34 @@
+namespace guide.silent
+
+@derive(Copy)
+struct Clock { hour: u64 }
+@derive(Copy)
+struct Unit { hp: u64, spare: Option<Clock> }
+priv fn tick(mut clock: Clock) -> u64 { clock.hour += 1; clock.hour }
+priv fn note(clock: Clock, hour: u64) -> u64 { clock.hour * 100 + hour }
+priv fn raise(mut n: u64) -> u64 { n += 100; n }
+priv fn left(a: i64, b: i64) -> i64 {
+    a
+        - b
+}
+
+test "the safe spelling of what the compiler gets wrong" {
+    let clock = Clock { hour: 1 }
+    let old = clock
+    let hour = tick(mut clock)
+    assert note(old, hour) == 102
+    let units: Vec<Unit> = [Unit { hp: 1, spare: .Some(Clock { hour: 20 }) }]
+    units[0].hp = 50
+    if std.mem.replace(mut units[0].spare, .None) is .Some(spare) {
+        spare.hour = 50
+        units[0].spare = .Some(spare)
+    }
+    assert units[0].hp == 50 && units[0].spare is .Some(Clock { hour }) && hour == 50
+    let n: u64 = 1
+    let more = raise(mut n)
+    n += more
+    assert n == 202
+    let (places, limit): (u8, u64) = (1, 300)
+    assert (200u64 << places) > limit
+    assert left(10, 3) == 7
+}

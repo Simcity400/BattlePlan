@@ -1,0 +1,9 @@
+== give the fields a struct of their own
+@derive(sys.json.Cases)
+enum Wrong { Held { x: u8 } }
+== not for a generic enum
+@derive(sys.json.Cases)
+enum Wrong<T> { Held(T) }
+== two cases are called `A`
+@derive(sys.json.Cases)
+enum Wrong { A(u8), @sys.json.Cases(rename: "A") B }

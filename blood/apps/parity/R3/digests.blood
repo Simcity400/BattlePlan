@@ -1,0 +1,467 @@
+/// Digests of everything a recording holds. The app's own reader prints the same lines (`digests` of the reference).
+///
+/// A column's digest is the sum over every change of a cell of a mix of its key, its hour and its new
+/// cell. A change that leaves the cell as it was does not count. So two files give the same digest when
+/// every cell is the same at every hour, however their epochs are cut and their rows are numbered.
+namespace parity_r3
+
+const K: u64 = 0x9e37_79b9_7f4a_7c15
+
+/// One change of one cell that is told wrong, to show that a digest notices it.
+@derive(Copy)
+pub struct Spoiled {
+    pub run: u32
+    pub table: u16
+    pub column: u16
+    /// Which of the column's changes, counted from 1.
+    pub change: u64
+}
+
+@derive(Copy)
+pub struct DigestOptions {
+    pub run: Option<u32>
+    pub cells: record.file.Cells
+    pub spoil: Option<Spoiled>
+    pub decoder: record.file.ZstdDecoder
+}
+
+@inline @overflow(wrap)
+priv fn mix(value: u64) -> u64 {
+    let x = (value ^ (value >> 30)) * 0xbf58_476d_1ce4_e5b9
+    let y = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    y ^ (y >> 31)
+}
+
+/// A hash that mixes fully at every word. The format's own section check is not fit for this: two bits that
+/// differ 29 places apart always cancel out in it, and that happens among real cells.
+@overflow(wrap)
+priv fn hash_bytes(bytes: [u8]) -> u64 {
+    let hash = mix(bytes.len() + K)
+    let whole = bytes.len() & ~7u64
+    let at: u64 = 0
+    while at < whole {
+        hash = mix(hash ^ std.bytes.load_u64_le(bytes, at))
+        at += 8
+    }
+    let tail: u64 = 0
+    for i in 0..bytes.len() - whole { tail |= bytes[whole + i].to_u64() << (8 * i) }
+    mix(hash ^ tail)
+}
+
+@inline @overflow(wrap)
+priv fn tagged(tag: u64, value: u64) -> u64 { mix(mix(value) + K * (tag + 1)) }
+
+@inline @overflow(wrap)
+priv fn hash_of_key(key: record.file.Key) -> u64 { mix(key.low + mix(key.high + K)) }
+
+/// A change of the cell at `place` to `cell` in `hour`.
+@inline @overflow(wrap)
+priv fn event(place: u64, hour: i32, cell: u64) -> u64 { mix(place + mix(cell ^ (hour.to_i64().to_u64() * K))) }
+
+@inline @overflow(wrap)
+priv fn chained(digest: u64, value: u64) -> u64 { mix((digest * K) ^ value) }
+
+const NUMBER: u64 = 0
+const BYTES: u64 = 1
+const REASON: u64 = 2
+const NO_VALUE: u64 = 3
+const UNRECORDED: u64 = 4
+const ABSENT: u64 = 5
+const UNKNOWN_REASON: u64 = 6
+
+/// What the cells of a run hash to. The words of its lexicon stand for their numbers, which differ between files.
+struct Words { reasons: Vec<u64> }
+
+priv fn Words.of(lexicon: [str]) -> Words { Words { reasons: [hash_bytes(word) for word in lexicon] } }
+
+priv fn Words.reason(words: Words, id: u32) -> u64 {
+    if id == std.u32.MAX { return tagged(NO_VALUE, 0) }
+    if id.to_u64() < words.reasons.len() { tagged(REASON, words.reasons[id.to_u64()]) } else { tagged(UNKNOWN_REASON, id.to_u64()) }
+}
+
+@inline
+priv fn hash_of_number(number: i64) -> u64 { tagged(NUMBER, number.to_u64()) }
+
+@inline
+priv fn Words.emptied(words: Words, state: record.file.State, reason: i64) -> u64 {
+    match state {
+        .Missing => words.reason(reason_of(reason))
+        .Unrecorded => tagged(UNRECORDED, 0)
+        _ => tagged(ABSENT, 0)
+    }
+}
+
+/// The hash of a row's cell. Bytes only count as such in a column of bytes.
+priv fn Words.cell(words: Words, plane: record.file.Plane, kind: record.file.ColumnKind, row: u64) -> u64 {
+    let state = plane.state(row)
+    if state != .Value { return words.emptied(state, if state == .Missing { plane.numbers[row] } else { 0 }) }
+    if kind == .Number { hash_of_number(plane.numbers[row]) } else { tagged(BYTES, hash_bytes(plane.bytes(row))) }
+}
+
+priv fn Words.standing(words: Words, standing: record.file.Standing) -> u64 {
+    match standing {
+        .Complete => tagged(10, 0)
+        .Truncated { missing } => tagged(11, missing.to_u64())
+        .Unavailable { reason } => tagged(12, words.reason(reason))
+        .NotRecorded { reason } => tagged(13, words.reason(reason))
+        .Withheld { reason } => tagged(14, words.reason(reason))
+    }
+}
+
+/// Follows one column from epoch to epoch.
+struct Moves {
+    words: Words
+    /// By row.
+    keys: Vec<u64>
+    /// The hash of each row's cell as it stands.
+    held: Vec<u64>
+    opened: bool
+    digest: u64
+    changes: u64
+    /// The change that is told wrong, or 0.
+    spoiled: u64
+    moves: u64
+    /// Cells that an epoch opens with and the one before did not close with.
+    jumps: u64
+}
+
+@inline @overflow(wrap)
+priv fn Moves.put(mut moves: Moves, row: u64, hour: i32, cell: u64) -> bool {
+    while moves.held.len() <= row { moves.held.push(tagged(ABSENT, 0)) }
+    if moves.held[row] == cell { return false }
+    moves.held[row] = cell
+    let place = if row < moves.keys.len() { moves.keys[row] } else { row }
+    moves.digest += event(place, hour, cell)
+    moves.moves += 1
+    true
+}
+
+impl record.file.Watcher for Moves {
+    fn hears(watcher: Moves) -> bool { let _ = watcher; true }
+    fn opened(mut watcher: Moves, plane: record.file.Plane, hour: i32) {
+        for row in 0..std.num.max(plane.len(), watcher.held.len()) {
+            let cell = watcher.words.cell(plane, plane.kind, row)
+            let jumped = watcher.put(row, hour, cell)
+            if jumped && watcher.opened { watcher.jumps += 1 }
+        }
+        watcher.opened = true
+    }
+    fn number(mut watcher: Moves, row: u64, hour: i32, number: i64) {
+        watcher.changes += 1
+        let cell = hash_of_number(if watcher.changes == watcher.spoiled { number ^ 1 } else { number })
+        let _ = watcher.put(row, hour, cell)
+    }
+    fn bytes(mut watcher: Moves, row: u64, hour: i32, value: [u8]) {
+        watcher.changes += 1
+        let told = hash_bytes(value)
+        if watcher.changes == watcher.spoiled {
+            let wrong = value.to_vec()
+            wrong.push(0)
+            told = hash_bytes(wrong)
+        }
+        let _ = watcher.put(row, hour, tagged(BYTES, told))
+    }
+    fn emptied(mut watcher: Moves, row: u64, hour: i32, state: record.file.State, reason: i64) {
+        let cell = watcher.words.emptied(state, reason)
+        watcher.changes += 1
+        let _ = watcher.put(row, hour, cell)
+    }
+}
+
+/// The hours a column's epochs answer for, joined where they touch.
+struct Stretches { held: Vec<(i32, i32)> }
+
+priv fn Stretches.add(mut stretches: Stretches, entry: record.file.EpochEntry) {
+    let count = stretches.held.len()
+    if count > 0 && entry.first.to_i64() <= stretches.held[count - 1].1.to_i64() + 1 {
+        stretches.held[count - 1].1 = std.num.max(stretches.held[count - 1].1, entry.last)
+    } else {
+        stretches.held.push((entry.first, entry.last))
+    }
+}
+
+priv fn Stretches.told(stretches: Stretches) -> str {
+    let hours: i64 = 0
+    let digest: u64 = 0
+    for (first, last) in stretches.held {
+        hours += last.to_i64() - first.to_i64() + 1
+        digest = chained(chained(digest, first.to_i64().to_u64()), last.to_i64().to_u64())
+    }
+    "hours $hours in ${stretches.held.len()} digest ${hex(digest)}"
+}
+
+priv fn hex(digest: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_hex(digest, 16, .Lower)
+    out.to_str() ?? ""
+}
+
+struct RunWords {
+    run: record.file.RunRef
+    spoil: Option<Spoiled>
+    directory: record.file.RunDirectory
+    words: Words
+}
+
+@derive(Copy)
+struct DigestJob {
+    run: u64
+    table: u64
+}
+
+/// What `digests` prints for the recording at `path`.
+pub fn digest_recording(path: str, options: DigestOptions) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, options.cells)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let out = std.bytes.Bytes.new()
+    if options.run is .None {
+        push_root(container, mut unpacker, mut out)?
+        push_records(container, mut unpacker, mut out)?
+    }
+    let runs: Vec<RunWords> = []
+    for run in container.runs {
+        if options.run is .Some(wanted) && wanted != run.run { continue }
+        let directory = container.run_directory(run, mut unpacker)?
+        let lexicon = container.lexicon(directory, mut unpacker)?
+        runs.push(RunWords { run: run.clone(), spoil: options.spoil, directory: move directory, words: Words.of(lexicon) })
+    }
+    let jobs: Vec<DigestJob> = []
+    for run in 0..runs.len() {
+        for table in 0..runs[run].directory.tables.len() { jobs.push(DigestJob { run, table }) }
+    }
+    let told = std.tasks.par_map_dynamic(jobs, 1) { job => told_table(container, runs[job.run], job.table, options.decoder) }
+    let next: u64 = 0
+    for held in runs {
+        held.push_start(mut out)
+        for _ in held.directory.tables {
+            out.push_bytes(told[next])
+            next += 1
+        }
+    }
+    out
+}
+
+priv fn push_root(container: record.file.Container, mut unpacker: record.file.Unpacker, mut out: std.bytes.Bytes) needs { record.file.Reading } fails { record.file.Refused } {
+    let root = container.root
+    out.push_str("file format ${container.format} revision ${root.revision} runs ${container.runs.len()}\n")
+    for fact in root.facts {
+        let raw = container.section(fact.extent, mut unpacker)?
+        let _ = record.file.open_section(.Facts, raw)?
+        out.push_str("fact \"${fact.name}\" format ${fact.format} bytes ${raw.len() - 1} digest ${hex(hash_bytes(raw[1..]))}\n")
+    }
+    for named in root.named {
+        let raw = container.section(named.extent, mut unpacker)?
+        let _ = record.file.open_section(.Named, raw)?
+        out.push_str("named \"${named.name}\" bytes ${raw.len() - 1} digest ${hex(hash_bytes(raw[1..]))}\n")
+    }
+    let kinds = ["Totals", "Log", "Spans", "Points"]
+    let carries = ["None", "Local", "Union", "Add", "Concatenate", "Continue"]
+    let seeds = ["Run", "Branch"]
+    for form in root.forms {
+        out.push_str("form \"${form.name}\" ${kinds[form.kind.to_u64()]} ${carries[form.carry.to_u64()]} ${seeds[form.seed.to_u64()]} ")
+        out.push_str("carry table ${form.carry_table} version ${form.version} derived ${form.derived}\n")
+    }
+}
+
+const RECORD_LISTS: [str; 7] = ["sessions", "branches", "gaps", "controls", "notes", "cursors", "stops"]
+
+@derive(Copy)
+struct ListDigest {
+    count: u64
+    bytes: u64
+    digest: u64
+}
+
+/// The recorder's records: each link's run entries, and the items of its seven lists as they are written.
+priv fn push_records(container: record.file.Container, mut unpacker: record.file.Unpacker, mut out: std.bytes.Bytes) needs { record.file.Reading } fails { record.file.Refused } {
+    let lists: Vec<ListDigest> = [ListDigest { count: 0, bytes: 0, digest: 0 } for _ in RECORD_LISTS]
+    let links = container.record_links(mut unpacker)?
+    let runs: u64 = 0
+    let digest: u64 = 0
+    for link in links {
+        let c = record.file.open_section(.Named, link)?
+        if c.flag()? { let _before = record.file.Extent.read_link(mut c)? }
+        let bytes = c.count()?
+        let body = record.file.Cursor.over(c.ahead(bytes)?)
+        c.skip(bytes)?
+        body.skip(record.file.RECORDS_MAGIC.len() + 2)?
+        for i in 0..lists.len() { lists[i] = read_list_digest(mut body, lists[i])? }
+        body.finish("the recorder's records")?
+        for _ in 0..c.count()? {
+            runs += 1
+            digest = chained(digest, c.count32()?.to_u64())
+            digest = chained(digest, c.varint()?)
+            digest = chained(digest, c.u8()?.to_u64())
+            digest = chained(digest, c.count32()?.to_u64())
+        }
+        c.finish("the recorder's records")?
+    }
+    out.push_str("records chunks ${links.len()} runs $runs digest ${hex(digest)}\n")
+    for i in 0..lists.len() { out.push_str("records ${RECORD_LISTS[i]} ${lists[i].count} bytes ${lists[i].bytes} digest ${hex(lists[i].digest)}\n") }
+}
+
+priv fn read_list_digest(mut c: record.file.Cursor, before: ListDigest) -> ListDigest fails { record.file.Refused } {
+    let held = before
+    record.file.each_record(mut c) { item =>
+        let bytes = item.ahead(item.remaining())?
+        held.count += 1
+        held.bytes += bytes.len()
+        held.digest = chained(held.digest, hash_bytes(bytes))
+    }?
+    held
+}
+
+priv fn RunWords.push_start(held: RunWords, mut out: std.bytes.Bytes) {
+    let reasons = ["Start", "Load", "Branch", "Gap", "WorldDiscontinuity", "Continuation", "RecoveryResume"]
+    let start = held.directory.start
+    let digest: u64 = 0
+    for word in held.words.reasons { digest = chained(digest, word) }
+    let join = if start.join is .Some(parent) { "Some(Join { ${parent_text(parent)}, carried: ${start.carried} })" } else { "None" }
+    let candidates = std.text.join(["Candidate { ${parent_text(parent)} }" for parent in start.candidates], ", ")
+    let branch = if start.branch is .Some(branch) { "Some($branch)" } else { "None" }
+    let loaded = if start.loaded is .Some(loaded) { "Some($loaded)" } else { "None" }
+    out.push_str("run ${held.run.run} first ${start.first} through ${held.directory.through} finished ${held.directory.finished} ")
+    out.push_str("reason ${reasons[start.reason.to_u64()]} join $join candidates [$candidates] branch $branch loaded $loaded ")
+    out.push_str("tables ${held.directory.tables.len()} lexicon ${held.words.reasons.len()} digest ${hex(digest)}\n")
+}
+
+priv fn parent_text(parent: record.file.Parent) -> str {
+    let evidence = ["Counters", "Only", "Process", "Unrecorded", "Unconfirmed"]
+    "parent: RunId(${parent.run}), hour: ${parent.hour}, evidence: ${evidence[parent.evidence.to_u64()]}"
+}
+
+priv fn digest_label(root: record.file.Root, table: record.file.TableId) -> str {
+    match table {
+        .Recorded(id) => "recorded $id"
+        .Form(id) => if id.to_u64() < root.forms.len() { "form ${root.forms[id.to_u64()].name}" } else { "form $id" }
+        .Carry(id) => if id.to_u64() < root.forms.len() { "carry ${root.forms[id.to_u64()].name}" } else { "carry $id" }
+    }
+}
+
+priv fn field_text(field: record.file.Field) -> str {
+    match field {
+        .Alive => "Alive"
+        .Read => "Read"
+        .Slot => "Slot"
+        .Value(index) => "Value($index)"
+    }
+}
+
+priv fn refresh_text(refresh: record.file.Refresh) -> str {
+    match refresh {
+        .Hourly => "Hourly"
+        .Daily { slot } => "Daily { slot: $slot }"
+        .Sliced => "Sliced"
+        .Static => "Static"
+    }
+}
+
+priv fn declared(table: record.file.TableDirectory) -> str {
+    let classes = ["Hourly", "Daily", "Rare"]
+    let columns = std.text.join([" ${field_text(column.field)}:${if column.kind == .Number { "Number" } else { "Bytes" }}:${classes[column.class.to_u64()]}" for column in table.columns], "")
+    let shape = if table.shape == .State { "State" } else { "Log" }
+    let order = if table.spatial { "Spatial" } else { "Birth" }
+    let capture = if table.capture == .Full { "Full" } else { "Map" }
+    let owner = if table.owner is .Some(field) { "Some($field)" } else { "None" }
+    "$shape $order ${refresh_text(table.refresh)} truncatable ${table.truncatable} $capture owner $owner columns$columns"
+}
+
+/// The lines of one table, or why it cannot be read.
+priv fn told_table(container: record.file.Container, held: RunWords, table: u64, decoder: record.file.ZstdDecoder) -> std.bytes.Bytes needs { record.file.Reading } {
+    let head = "run ${held.run.run} ${digest_label(container.root, held.directory.tables[table].table)}"
+    let out = std.bytes.Bytes.new()
+    push_table(container, held, held.directory.tables[table], head, decoder, mut out) catch { refused => out.push_str("$head refused: ${refused.text()}\n") }
+    out
+}
+
+@overflow(wrap)
+priv fn push_table(container: record.file.Container, held: RunWords, table: record.file.TableDirectory, head: str, decoder: record.file.ZstdDecoder, mut out: std.bytes.Bytes) needs { record.file.Reading } fails { record.file.Refused } {
+    let unpacker = record.file.Unpacker.with(decoder)
+    defer unpacker.close()
+    out.push_str("$head declared ${declared(table)}\n")
+    let key_sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+    let keys: Vec<u64> = [hash_of_key(key) for key in key_sections.keys(table.key_blocks)?]
+    let order: u64 = 0
+    let set: u64 = 0
+    for key in keys {
+        order = chained(order, key)
+        set += key
+    }
+    out.push_str("$head keys ${keys.len()} of ${table.keys} order ${hex(order)} set ${hex(set)}\n")
+    let standings: u64 = 0
+    for run in table.standings { standings = chained(chained(standings, run.from.to_i64().to_u64()), held.words.standing(run.standing)) }
+    out.push_str("$head standings ${table.standings.len()} digest ${hex(standings)}\n")
+    if table.shape == .Log {
+        push_log(container, held.words, table, head, mut unpacker, mut out)?
+    } else {
+        push_columns(container, held, table, move keys, head, mut unpacker, mut out)?
+    }
+}
+
+@overflow(wrap)
+priv fn push_log(container: record.file.Container, words: Words, table: record.file.TableDirectory, head: str, mut unpacker: record.file.Unpacker, mut out: std.bytes.Bytes) needs { record.file.Reading } fails { record.file.Refused } {
+    let count: u64 = 0
+    let born: u64 = 0
+    let written: Vec<u64> = [0 for _ in table.columns]
+    for block in table.log_blocks {
+        let rows = container.log_rows(table, block, mut unpacker)?
+        for at in 0..rows.born.len() {
+            let place = mix(rows.first_row + at)
+            born += event(place, rows.born[at], hash_of_key(rows.keys[at]))
+            for i in 0..rows.columns.len() { written[i] += event(place, rows.born[at], words.cell(rows.columns[i], rows.columns[i].kind, at)) }
+        }
+        count += rows.born.len()
+    }
+    out.push_str("$head log rows $count born ${hex(born)}\n")
+    let amended: Vec<(u64, u64)> = [(0, 0) for _ in table.columns]
+    for block in table.amendments {
+        let later = container.log_amendments(table, block, mut unpacker)?
+        for at in 0..later.rows.len() {
+            let column = later.columns[at]
+            let change = event(mix(later.rows[at]), later.hours[at], words.cell(later.cells, table.columns[column].kind, at))
+            amended[column].0 += 1
+            amended[column].1 += change
+        }
+    }
+    for i in 0..table.columns.len() {
+        out.push_str("$head log ${field_text(table.columns[i].field)} digest ${hex(written[i])} amended ${amended[i].0} digest ${hex(amended[i].1)}\n")
+    }
+}
+
+/// Digests a table's columns, a year at a time so that columns share the sections they are in.
+priv fn push_columns(container: record.file.Container, held: RunWords, table: record.file.TableDirectory, move keys: Vec<u64>, head: str, mut unpacker: record.file.Unpacker, mut out: std.bytes.Bytes) needs { record.file.Reading } fails { record.file.Refused } {
+    let columns: Vec<Moves> = []
+    for column in table.columns {
+        let spoiled: u64 = 0
+        if held.spoil is .Some(spoil) && spoil.run == held.run.run && table.table == .Recorded(spoil.table) && column.field == .Value(spoil.column) { spoiled = spoil.change }
+        columns.push(Moves { words: held.words.clone(), keys: keys.clone(), held: [], opened: false, digest: 0, changes: 0, spoiled, moves: 0, jumps: 0 })
+    }
+    let stretches: Vec<Stretches> = [Stretches { held: [] } for _ in table.columns]
+    let epochs: Vec<u64> = [0 for _ in table.columns]
+    let years: u64 = 0
+    for column in table.columns { years = std.num.max(years, column.years.len()) }
+    for year in 0..years + 1 {
+        let lists: Vec<record.file.EpochList> = []
+        for column in table.columns { lists.push(container.epochs_written(column, year, years, mut unpacker)?) }
+        let wanted: Vec<record.file.Extent> = []
+        for list in lists {
+            for entry in list.entries {
+                for part in list.parts_of(entry) { wanted.push(part.section.extent) }
+            }
+        }
+        let sections = container.sections(move wanted, mut unpacker)
+        for i in 0..lists.len() {
+            for entry in lists[i].entries {
+                let _ = sections.watch(entry, lists[i].parts_of(entry), std.i32.MAX, mut columns[i])?
+                stretches[i].add(entry)
+                epochs[i] += 1
+            }
+        }
+    }
+    for i in 0..columns.len() {
+        out.push_str("$head column ${field_text(table.columns[i].field)} epochs ${epochs[i]} changes ${columns[i].changes} jumps ${columns[i].jumps} ")
+        out.push_str("moves ${columns[i].moves} digest ${hex(columns[i].digest)} ${stretches[i].told()}\n")
+    }
+}

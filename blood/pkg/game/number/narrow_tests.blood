@@ -1,0 +1,9 @@
+namespace game.number
+
+test "a number that does not fit is no number" {
+    let (low, high): (i64, i64) = (-2_147_483_648, 2_147_483_647)
+    assert fit_i32(low) == .Some(-2_147_483_648) && fit_i32(high) == .Some(2_147_483_647) && fit_i32(0) == .Some(0)
+    assert fit_i32(low - 1) == .None && fit_i32(high + 1) == .None && fit_i32(0x1_0000_0000) == .None
+    assert fit_u32(0) == .Some(0) && fit_u32(0xffff_ffff) == .Some(0xffff_ffff)
+    assert fit_u32(-1) == .None && fit_u32(0x1_0000_0000) == .None
+}

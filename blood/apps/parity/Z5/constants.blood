@@ -1,0 +1,149 @@
+/// The two constant blocks the terrain shader reads: one for the frame, one for each block.
+namespace z5
+
+/// What the picture is of.
+@derive(Copy)
+pub struct Shot {
+    camera: Camera
+    size: [u32; 2]
+    map: [u32; 2]
+    hour: i32
+}
+
+priv fn push_row(mut out: std.bytes.Bytes, row: [f32]) { for x in row { out.push_u32_le(x.to_bits()) } }
+
+/// The game writes colours as hue, saturation and value; its shaders want linear light.
+priv fn linear_light(hsv: [f32; 3]) -> [f32; 3] needs { CMath } {
+    let rgb = rgb_of(hsv)
+    [CMath.pow(rgb[0], 2.2), CMath.pow(rgb[1], 2.2), CMath.pow(rgb[2], 2.2)]
+}
+
+priv fn rgb_of(hsv: [f32; 3]) -> [f32; 3] {
+    let (hue, saturation, value) = (hsv[0], hsv[1], hsv[2])
+    if saturation == 0.0 { return [value, value, value] }
+    let sixth = hue * 6.0
+    let sector = sixth.floor().min(5.0)
+    let part = sixth - sector
+    let p = (1.0 - saturation) * value
+    let q = (1.0 - part * saturation) * value
+    let t = (1.0 - (1.0 - part) * saturation) * value
+    match sector.to_u32() {
+        0 => [value, t, p]
+        1 => [q, value, p]
+        2 => [p, value, t]
+        3 => [p, q, value]
+        4 => [t, p, value]
+        _ => [value, p, q]
+    }
+}
+
+priv fn wrapped(x: f32, width: f32) -> f32 { x - width * (x / width).floor() }
+
+/// How strong shadows are from this high: whole near the ground, none above the cutoff.
+priv fn shadow_strength(defines: Defines, height: f32) -> f32 fails { NoDefine } {
+    let (cutoff, fade) = (defines.number("DRAW_SHADOWS_CUTOFF")?, defines.number("DRAW_SHADOWS_FADE_LENGTH")?)
+    if height <= cutoff - fade { 1.0 } else { ((cutoff - height) / fade).max(0.0) }
+}
+
+/// The frame's constants with the day and night cycle and fog of war switched off, at time zero, with
+/// the snow just set and not yet fading to a later day's.
+pub fn frame_constants(shot: Shot, defines: Defines) -> Vec<u8> needs { CMath } fails { NoDefine } {
+    let out = std.bytes.Bytes.new()
+    let matrix = shot.camera.view_projection(shot.size)
+    for row in matrix { push_row(mut out, row) }
+    for row in invert(matrix) { push_row(mut out, row) }
+    push_row(mut out, [
+        defines.number("GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_STRATEGIC_REGIONS")?, defines.number("GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_COUNTRY")?
+        defines.number("GRADIENT_BORDERS_OUTLINE_CUTOFF_STRATEGIC_REGIONS")?, defines.number("GRADIENT_BORDERS_OUTLINE_CUTOFF_COUNTRY")?
+    ])
+    push_lights(mut out, shot, defines)?
+    let eye = shot.camera.eye
+    push_row(mut out, [eye[0], eye[1], eye[2], 1.0])
+    push_row(mut out, shot.camera.forward())
+    push_row(mut out, [0.0, 0.0, 0.0, 0.0, 0.0])
+    push_row(mut out, hour_and_sun(shot.hour))
+    push_ambient(mut out, defines, shadow_strength(defines, eye[1])?)?
+    push_row(mut out, linear_light(defines.three("SUN_DIFFUSE_COLOR")?))
+    push_row(mut out, [defines.number("SUN_INTENSITY")?])
+    push_row(mut out, linear_light(defines.three("MOON_DIFFUSE_COLOR")?))
+    push_row(mut out, [defines.number("MOON_INTENSITY")?, (shot.map[1] / 2).to_f32(), defines.number("SUN_SPECULAR_INTENSITY")?, 0.0, 0.0])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Sun and moon, then the same two half a map away, which hide the seam on the far side of the globe.
+priv fn push_lights(mut out: std.bytes.Bytes, shot: Shot, defines: Defines) fails { NoDefine } {
+    let width = shot.map[0].to_f32()
+    let sun_x = width * 0.5
+    let moon_x = wrapped(sun_x + width * 0.5, width)
+    let (sun, sun_water) = (defines.number("SUN_HEIGHT")?, defines.number("SUN_HEIGHT_WATER")?)
+    let (moon, moon_water) = (defines.number("MOON_HEIGHT")?, defines.number("MOON_HEIGHT_WATER")?)
+    push_row(mut out, [sun_x, sun, defines.number("SUN_LATITUDE")?, sun_water])
+    push_row(mut out, [moon_x, moon, shot.map[1].to_f32() - sun, moon_water])
+    push_row(mut out, [wrapped(sun_x + width * 0.5, width), sun, defines.number("SECOND_SUN_LATITUDE")?, sun_water])
+    push_row(mut out, [wrapped(moon_x + width * 0.5, width), moon, defines.number("SECOND_MOON_LATITUDE")?, moon_water])
+}
+
+/// Light from the six sides. Each side's spare fourth number carries something else.
+priv fn push_ambient(mut out: std.bytes.Bytes, defines: Defines, shadows: f32) needs { CMath } fails { NoDefine } {
+    let sides = [("POS_X", shadows), ("NEG_X", 0.0), ("POS_Y", 0.0), ("NEG_Y", 1.0), ("POS_Z", 0.0), ("NEG_Z", defines.number("CUBEMAP_INTENSITY")?)]
+    for side in sides {
+        push_row(mut out, linear_light(defines.three("AMBIENT_LIGHT_${side.0}")?))
+        push_row(mut out, [side.1])
+    }
+}
+
+pub const BLOCK_BYTES: u64 = 112
+const DEVICE_ALIGNMENT: u64 = 256
+
+priv fn aligned(at: u64, to: u64) -> u64 { (at + to - 1) / to * to }
+
+priv fn push_block(mut out: std.bytes.Bytes, block: TerrainBlock) {
+    for _ in 0..16 { push_row(mut out, [0.0]) }
+    push_row(mut out, [block.x.to_f32(), block.z.to_f32(), block.step.to_f32(), 0.0])
+    for snapped in block.snap { push_row(mut out, [if snapped { 1.0 } else { 0.0 }]) }
+    push_row(mut out, [0.0, 0.1, block.step.to_f32(), 0.0])
+}
+
+/// The terrain's constant buffer: the frame's constants, then for each batch a table that tells the
+/// shader where its blocks' rows and heights start, and the rows. Also answers where the tables are.
+pub fn terrain_constants(frame: Vec<u8>, batches: Vec<Batch>) -> (Vec<u8>, Vec<u32>) {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(frame)
+    let tables: Vec<u32> = []
+    let first: u64 = 0
+    for batch in batches {
+        fill_to(mut out, aligned(out.len(), DEVICE_ALIGNMENT))
+        tables.push(out.len().to_u32())
+        let rows = aligned(out.len() + TABLE_BYTES, BLOCK_BYTES)
+        for word in 0..TABLE_BYTES / 4 {
+            out.push_u32_le(if word == ROWS_WORD { (rows / BLOCK_BYTES).to_u32() } else if word == BASES_WORD { first.to_u32() } else { 0 })
+        }
+        fill_to(mut out, rows)
+        for block in batch.blocks { push_block(mut out, block) }
+        first += batch.blocks.len()
+    }
+    let size = grown(4, aligned(out.len(), DEVICE_ALIGNMENT))
+    fill_to(mut out, size)
+    (std.bytes.Bytes.into_vec(move out), tables)
+}
+
+/// The frame's constants, then each block's own at an offset of its own. Also answers the offsets.
+pub fn separate_constants(frame: Vec<u8>, batches: Vec<Batch>) -> (Vec<u8>, Vec<u32>) {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(frame)
+    let places: Vec<u32> = []
+    for batch in batches {
+        for block in batch.blocks {
+            fill_to(mut out, aligned(out.len(), DEVICE_ALIGNMENT))
+            places.push(out.len().to_u32())
+            push_block(mut out, block)
+        }
+    }
+    (std.bytes.Bytes.into_vec(move out), places)
+}
+
+const TABLE_BYTES: u64 = 128
+const ROWS_WORD: u64 = 2
+const BASES_WORD: u64 = 28
+
+priv fn fill_to(mut out: std.bytes.Bytes, size: u64) { while out.len() < size { out.push_u32_le(0) } }

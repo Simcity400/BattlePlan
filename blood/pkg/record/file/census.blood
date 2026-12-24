@@ -1,0 +1,250 @@
+/// Charges every byte of a recording to the part and the table it belongs to.
+namespace record.file
+
+/// What a byte is spent on, in the order of the parts' names.
+@derive(Copy, Eq)
+pub enum Part {
+    Changes
+    DirectoryPages
+    Superseded
+    Snapshots
+    Facts
+    Header
+    Keys
+    Lexicon
+    LogAmendments
+    LogRows
+    Named
+    RunDirectory
+    RunList
+    Root
+    YearPages
+}
+
+const PARTS: [(Part, str); 15] = [
+    (Part.Changes, "changes after an epoch's start"),
+    (Part.DirectoryPages, "directory pages"),
+    (Part.Superseded, "earlier revisions' roots, directories and named sections the last revision no longer names"),
+    (Part.Snapshots, "epoch starts (a snapshot and its first changes)"),
+    (Part.Facts, "facts"),
+    (Part.Header, "header"),
+    (Part.Keys, "key blocks"),
+    (Part.Lexicon, "lexicon"),
+    (Part.LogAmendments, "log amendments"),
+    (Part.LogRows, "log rows"),
+    (Part.Named, "named sections"),
+    (Part.RunDirectory, "run directories"),
+    (Part.RunList, "the finished runs' list"),
+    (Part.Root, "the last revision's root"),
+    (Part.YearPages, "year pages"),
+]
+
+pub struct PartBytes { priv held: [u64; 15] = [0; 15] }
+
+pub fn PartBytes.add(mut bytes: PartBytes, part: Part, count: u64) {
+    for i in 0..PARTS.len() {
+        if PARTS[i].0 == part { bytes.held[i] += count }
+    }
+}
+
+pub fn PartBytes.total(bytes: PartBytes) -> u64 {
+    let sum: u64 = 0
+    for i in 0..PARTS.len() { sum += bytes.held[i] }
+    sum
+}
+
+/// Calls `visit` with the name and the bytes of each part that holds any, and of `always`, by name.
+@inline
+pub fn PartBytes.each(bytes: PartBytes, always: Option<Part>, visit: (str, u64) -> ()) {
+    for i in 0..PARTS.len() {
+        if bytes.held[i] > 0 || always == .Some(PARTS[i].0) { visit(PARTS[i].1, bytes.held[i]) }
+    }
+}
+
+@derive(Copy)
+enum Owner {
+    Nobody
+    /// A section of the recorder's own.
+    Own
+    Table(u32)
+}
+
+pub struct TableBytes {
+    pub name: str
+    pub parts: PartBytes
+}
+
+pub struct Census {
+    pub length: u64
+    pub parts: PartBytes
+    /// The tables of every run, in the order they were met.
+    pub tables: Vec<TableBytes>
+    /// The bytes only the recorder itself reads.
+    pub hidden_bytes: u64
+}
+
+/// One mention of an extent. An extent that several mention is split between them.
+@derive(Copy)
+struct Claim {
+    section: SectionRef
+    owner: Owner
+    part: Part
+}
+
+struct Tally {
+    claims: Vec<Claim>
+    tables: Vec<TableBytes>
+    numbers: Map<str, u32>
+}
+
+/// What marks a named section or a table as the recorder's own.
+const HIDDEN_PREFIX: str = "recorder."
+
+/// Lists every extent the last revision names, as often as it is named.
+fn Container.tally(container: Container, mut unpacker: Unpacker) -> Tally needs { Reading } fails { Refused } {
+    let tally = Tally { claims: [], tables: [], numbers: Map.new() }
+    tally.claim_root(container.root)
+    for run in container.runs { tally.claim_run(container, run, mut unpacker)? }
+    tally
+}
+
+pub fn Container.census(container: Container, mut unpacker: Unpacker) -> Census needs { Reading } fails { Refused } {
+    let Tally { claims, tables, .. } = container.tally(mut unpacker)?
+    let census = Census { length: container.length, parts: PartBytes {}, tables: move tables, hidden_bytes: 0 }
+    census.parts.add(.Header, HEADER_BYTES)
+    census.parts.add(.Root, container.root_bytes)
+    container.settle(move claims, mut census, mut unpacker)
+    let counted = census.parts.total()
+    census.parts.add(.Superseded, container.length.saturating_sub(counted))
+    census
+}
+
+priv fn Tally.claim(mut tally: Tally, extent: Extent, owner: Owner, part: Part) {
+    tally.claim_section(SectionRef { extent, slot: .None }, owner, part)
+}
+
+priv fn Tally.claim_section(mut tally: Tally, section: SectionRef, owner: Owner, part: Part) {
+    if section.extent.stored > 0 { tally.claims.push(Claim { section, owner, part }) }
+}
+
+priv fn Tally.claim_root(mut tally: Tally, root: Root) {
+    for fact in root.facts { tally.claim(fact.extent, owner_of(fact.name), .Facts) }
+    for named in root.named { tally.claim(named.extent, owner_of(named.name), .Named) }
+    if root.finished is .Some(extent) { tally.claim(extent, .Nobody, .RunList) }
+}
+
+priv fn owner_of(name: str) -> Owner { if name.starts_with(HIDDEN_PREFIX) { .Own } else { .Nobody } }
+
+priv fn Tally.claim_run(mut tally: Tally, container: Container, run: RunRef, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+    if run.directory is .Some(extent) { tally.claim(extent, .Nobody, .RunDirectory) }
+    let next = run.page
+    while next is .Some(extent) {
+        tally.claim(extent, .Nobody, .DirectoryPages)
+        next = previous_page(container.section(extent, mut unpacker)?)?
+    }
+    let directory = container.run_directory(run, mut unpacker)?
+    for extent in directory.lexicon { tally.claim(extent, .Nobody, .Lexicon) }
+    for table in directory.tables {
+        let owner: Owner = .Table(tally.table_number(container.root.table_name(table.table)))
+        for block in table.key_blocks { tally.claim_section(block.section, owner, .Keys) }
+        for block in table.log_blocks { tally.claim_section(block.section, owner, .LogRows) }
+        for amended in table.amendments { tally.claim(amended.extent, owner, .LogAmendments) }
+        for column in table.columns { tally.claim_column(container, column, owner, mut unpacker)? }
+    }
+}
+
+priv fn Tally.claim_column(mut tally: Tally, container: Container, column: ColumnDirectory, owner: Owner, mut unpacker: Unpacker) needs { Reading } fails { Refused } {
+    tally.claim_epochs(column.recent, owner)
+    for year in column.years {
+        if year is .Some(extent) {
+            tally.claim(extent, owner, .YearPages)
+            tally.claim_epochs(decode_year_page(container.section(extent, mut unpacker)?, column.coding)?, owner)
+        }
+    }
+}
+
+priv fn Tally.claim_epochs(mut tally: Tally, list: EpochList, owner: Owner) {
+    for entry in list.entries {
+        let parts = list.parts_of(entry)
+        tally.claim_section(parts[0].section, owner, .Snapshots)
+        for part in parts[1..] { tally.claim_section(part.section, owner, .Changes) }
+    }
+}
+
+priv fn Tally.table_number(mut tally: Tally, name: str) -> u32 {
+    if tally.numbers.get_cloned(name) is .Some(number) { return number }
+    let number = tally.tables.len().to_u32()
+    tally.numbers.insert(name.clone(), number)
+    tally.tables.push(TableBytes { name: name.clone(), parts: PartBytes {} })
+    number
+}
+
+pub fn Root.table_name(root: Root, table: TableId) -> str {
+    match table {
+        .Recorded(id) => if id.to_u64() < TABLE_NAMES.len() { TABLE_NAMES[id.to_u64()].clone() } else { "Recorded($id)" }
+        .Form(id) => if id.to_u64() < root.forms.len() { root.forms[id.to_u64()].name.clone() } else { "Form(FormId($id))" }
+        .Carry(id) => if id.to_u64() < root.forms.len() { "Carry(${root.forms[id.to_u64()].name})" } else { "Carry(FormId($id))" }
+    }
+}
+
+/// Charges every claimed extent once, splitting the ones that several claims share.
+priv fn Container.settle(container: Container, move claims: Vec<Claim>, mut census: Census, mut unpacker: Unpacker) needs { Reading } {
+    claims.sort_by_key { claim => claim.section.extent.offset }
+    let from: u64 = 0
+    while from < claims.len() {
+        let extent = claims[from].section.extent
+        let to = from + 1
+        while to < claims.len() && claims[to].section.extent.offset == extent.offset { to += 1 }
+        let sharing = claims.view_of()[from..to]
+        if sharing.len() == 1 {
+            census.charge(sharing[0], extent.stored.to_u64())
+        } else {
+            census.split(sharing, extent.stored.to_u64(), container.weights_of(sharing, mut unpacker))
+        }
+        from = to
+    }
+}
+
+priv fn Census.charge(mut census: Census, claim: Claim, bytes: u64) {
+    census.parts.add(claim.part, bytes)
+    match claim.owner {
+        .Nobody => ()
+        .Own => census.hidden_bytes += bytes
+        .Table(number) => {
+            census.tables[number.to_u64()].parts.add(claim.part, bytes)
+            if census.tables[number.to_u64()].name.starts_with(HIDDEN_PREFIX) { census.hidden_bytes += bytes }
+        }
+    }
+}
+
+/// How much of a shared extent each claim is for. Without a readable pack or bundle they are equal.
+priv fn Container.weights_of(container: Container, sharing: [Claim], mut unpacker: Unpacker) -> Vec<u64> needs { Reading } {
+    let held: Vec<u64> = []
+    if sharing.any({ claim => claim.section.slot is .Some(_) }) {
+        let read = try { slot_weights(container.section_start(sharing[0].section.extent, LONGEST_SHARED_HEAD, mut unpacker)?)? }
+        if move read is .Ok(weights) { held = weights }
+    }
+    [weight_of(claim, held) for claim in sharing]
+}
+
+priv fn weight_of(claim: Claim, held: [u64]) -> u64 {
+    if claim.section.slot is .Some(slot) && slot.to_u64() < held.len() { std.num.max(held[slot.to_u64()], 1) } else { 1 }
+}
+
+/// `total * weight / sum` and its remainder. The quotient always fits, since `weight` is part of `sum`.
+priv fn share_of(total: u64, weight: u64, sum: u64) -> (u64, u64) { std.u64.div_rem_wide(std.u64.mul_wide(total, weight), sum) ?? (0, 0) }
+
+/// Splits `total` by weight in whole bytes. The bytes left over go to the largest remainders.
+priv fn Census.split(mut census: Census, sharing: [Claim], total: u64, weights: [u64]) {
+    let sum: u64 = 0
+    for weight in weights { sum += weight }
+    let shares: Vec<u64> = [share_of(total, weight, sum).0 for weight in weights]
+    let left = total
+    for share in shares { left -= share }
+    let order: Vec<u64> = [i for i in 0..weights.len()]
+    order.sort_by_key { i => std.u64.MAX - share_of(total, weights[i], sum).1 }
+    for i in 0..left { shares[order[i]] += 1 }
+    for i in 0..sharing.len() {
+        if shares[i] > 0 { census.charge(sharing[i], shares[i]) }
+    }
+}

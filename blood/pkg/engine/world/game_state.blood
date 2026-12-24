@@ -1,0 +1,86 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct GameState {}
+
+pub const GameState.AUTONOMOUS_STATUS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x370 }
+pub const GameState.CAMPAIGN_ID: engine.memory.Field<GameState, engine.memory.Text> = engine.memory.Field { offset: 0x728 }
+pub const GameState.CAMPAIGN_SEED: engine.memory.Field<GameState, i32> = engine.memory.Field { offset: 0x720 }
+pub const GameState.CHARACTER_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x6a8 }
+pub const GameState.COMBATS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x260 }
+pub const GameState.COMBAT_LOGS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x880 }
+pub const GameState.COMMAND_BATCH_RVA: exe.Rva = exe.Rva { at: 0x22c6480 }
+pub const GameState.COUNTRIES: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x310 }
+pub const GameState.COUNTRIES_COUNT: engine.memory.Field<GameState, u32> = engine.memory.Field { offset: 0x31c }
+pub const GameState.COUNTRY_LINKS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x340 }
+pub const GameState.COUNTRY_TAGS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x358 }
+pub const GameState.CURRENT_DATE: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x460 }
+pub const GameState.CURRENT_HOUR: engine.memory.Field<GameState, i32> = engine.memory.Field { offset: 0x468 }
+pub const GameState.DAILY_COUNTRY_ROSTER: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x9a0 }
+pub const GameState.EQUIPMENT_VARIANTS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x708 }
+pub const GameState.FACTION_SYSTEM: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x3f8 }
+pub const GameState.FIRED_EVENTS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x538 }
+pub const GameState.GLOBAL_FLAGS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x258 }
+pub const GameState.GLOBAL_VARIABLES: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x980 }
+pub const GameState.HOURLY_UPDATE_RVA: exe.Rva = exe.Rva { at: 0x1f34d0 }
+pub const GameState.HUMAN_STATUS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x388 }
+pub const GameState.LOCAL_PLAYER_COUNTRY: engine.memory.Field<GameState, i32> = engine.memory.Field { offset: 0x520 }
+pub const GameState.MARKET_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x3e8 }
+pub const GameState.NAVAL_COMBAT_RESULTS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5c0 }
+pub const GameState.NAVAL_RESULTS_MAP_LIST_HEAD: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5e0 }
+pub const GameState.NAVAL_RESULTS_MAP_LIST_SIZE: u64 = 0x5e8
+pub const GameState.OBSERVED_COUNTRY: engine.memory.Field<GameState, u32> = engine.memory.Field { offset: 0x524 }
+pub const GameState.PEACE_CONFERENCES_DATA: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x4e8 }
+pub const GameState.PENDING_EVENTS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x560 }
+pub const GameState.PENDING_EVENTS_COUNT: engine.memory.Field<GameState, u32> = engine.memory.Field { offset: 0x56c }
+pub const GameState.PLAYER_RECORDS: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0xf8 }
+pub const GameState.PLAY_SESSION_STARTED_AT_RVA: exe.Rva = exe.Rva { at: 0x33dd888 }
+pub const GameState.POWER_BALANCE_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x450 }
+pub const GameState.PROVINCES: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x2b0 }
+pub const GameState.RAID_SYSTEM: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x3f0 }
+pub const GameState.RAIL_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x3e0 }
+pub const GameState.SINGLETON_RVA: exe.Rva = exe.Rva { at: 0x33dd6b0 }
+pub const GameState.SPEED: engine.memory.Field<GameState, i32> = engine.memory.Field { offset: 0x4bc }
+pub const GameState.STATES: engine.memory.Field<GameState, engine.memory.List> = engine.memory.Field { offset: 0x2c8 }
+pub const GameState.STRATEGIC_AIR_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x690 }
+pub const GameState.STRATEGIC_NAVY_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x698 }
+pub const GameState.STRATEGIC_OPERATIVE_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x6a0 }
+pub const GameState.STRATEGIC_REGIONS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x2e0 }
+pub const GameState.SUNK_CONVOY_HISTORY: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x5a8 }
+pub const GameState.SUNK_SHIP_HISTORY: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x590 }
+pub const GameState.SUPPLY_SYSTEM: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x3d8 }
+pub const GameState.TECH_SHARING_GROUPS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x3a0 }
+pub const GameState.TICK_PROGRESS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x4b8 }
+pub const GameState.VIEWER_UNITS: engine.memory.Field<GameState, engine.memory.Place> = engine.memory.Field { offset: 0x640 }
+pub const GameState.WEATHER_MANAGER: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x688 }
+pub const GameState.WORLD_THREAT: engine.memory.Field<GameState, u64> = engine.memory.Field { offset: 0x6b0 }
+
+pub struct AiControl {}
+
+@derive(Copy, Eq)
+pub struct CountryRegistrySize { pub countries: u32, pub links: u32, pub tags: u32 }
+
+@derive(Copy)
+pub struct GameStateClock<T> {
+    pub game_state: u64
+    pub hour: i32
+    pub start: Option<i32>
+    pub play_time: u64
+    pub play_session_started_at: i64
+    pub seed: i32
+    pub campaign_id: T
+    pub speed: i32
+    pub tick_busy: u8
+}
+
+pub fn GameState.autonomous_country(state: u64, raw: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameState.clock_sites() needs { exe.sites.Sites } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameState.local_player(state: u64) -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameState.read_clock() -> Option<GameStateClock<u64>> needs { engine.memory.Game } { sys.missing() }
+pub fn GameState.read_country_registry_size() -> Option<CountryRegistrySize> needs { engine.memory.Game } { sys.missing() }
+pub fn GameState.read_strategic_region_count() -> Option<u32> needs { engine.memory.Game } { sys.missing() }
+pub fn GameState.state_transfer_done() -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AiControl.read(state: u64) -> AiControl needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AiControl.autonomous(mut control: AiControl, reader: engine.country.CountryReader, raw: u32, canonical: u32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameStateClock.with_campaign_id<T, U>(clock: GameStateClock<T>, campaign_id: U) -> GameStateClock<U> { sys.missing() }
+pub fn GameStateClock.borrowed(clock: GameStateClock<Vec<u8>>) -> GameStateClock<Vec<u8>> { sys.missing() }

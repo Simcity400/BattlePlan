@@ -1,0 +1,30 @@
+[{"Choice":"a"},{"Toggle":true},{"Count":3},{"Count":null},{"Number":-4},{"Country":null},"NoCountry",{"Countries":["GER","POL"]},{"Row":"x"},{"Rows":[]},{"Text":"é"}]
+["unitEvent",{"heldOne":4},{"withFields":{"some_x":1,"y":null}},{"pair":[2,"b"]},{"other":null},"hTTPServer"]
+[{"land_battle":1},{"h_t_t_p_server":2},"u8x4"]
+{"9":"nine","10":"ten","200":""}
+{"":5,"Alpha":2,"alpha":3,"zeta":1,"é":4}
+{"big-gun":2,"air-raid":1}
+["a","b","c"]
+{"Fields":{"some_x":1,"y":null},"alpha":{"a":[1,2.5,null,0.1,1e+21],"b":1.0,"single":0.1},"map":{"10":false,"2":true},"text":"q\"","zeta":1}
+{|  "e": [],|  "n": [|    [],|    [|      1|    ]|  ],|  "o": {}|}
+"unitEvent"	"unitEvent"
+{"unitEvent":null}	"unitEvent"
+{"unitEvent":{}}	refused
+{"unitEvent":1}	refused
+"heldOne"	refused
+{"heldOne":4}	{"heldOne":4}
+ { "heldOne" : 4 } 	{"heldOne":4}
+{"heldOne":4,"x":1}	refused
+{"heldOne":"4"}	refused
+{"pair":[1,"a"]}	{"pair":[1,"a"]}
+{"pair":[1]}	refused
+{"pair":[1,"a",2]}	refused
+{"withFields":{"some_x":3}}	{"withFields":{"some_x":3,"y":null}}
+{"withFields":{}}	refused
+{"other":7}	{"other":7}
+"other"	refused
+{"HeldOne":4}	refused
+{}	refused
+null	refused
+3	refused
+{"heldOne":4	refused

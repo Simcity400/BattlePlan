@@ -1,0 +1,128 @@
+/// `parity_r3 COMMAND FILE ...`: reads recordings in ways that another reader can be asked to repeat, and tries the decoders.
+namespace parity_r3
+
+struct Failed { message: str }
+
+const USAGE: str = "cells FILE [RUN]\n    a digest of each column's cells at three hours of each epoch
+digests FILE [--as-written] [--own-zstd] [--run N] [--spoil RUN TABLE COLUMN CHANGE]\n    a digest of everything the file holds, at every hour
+incomplete FILE\n    the tables that are not whole, and why
+weigh FILE\n    what the bytes of a format 1 file are spent on
+verify FILE\n    reads every section, or names the first damaged one
+mutate FILE SEED ROUNDS\n    hands damaged sections to the decoders
+repack FILE EVERY\n    packs every EVERYth zstd section anew and compares the bytes
+whole FILE recorded|everything ROUNDS [--own-zstd]\n    how long it takes to read all of it
+bench FILE HOUR BRANCH ROUNDS [--own-zstd]\n    how long the parts of one question take
+peek FILE RUN TABLE COLUMN ROW HOUR\n    the bytes of one cell"
+
+/// 0 when it printed an answer, 1 when the recording gives none, 2 when it was called wrongly.
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    if args.len() < 2 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let options = args.slice(2, args.len())
+    let out = std.bytes.Bytes.new()
+    let status = provide { std.tasks.PoolTasks, codec.zstd.Library } {
+        try {
+            out = run(args[0], args[1], options)?
+            0u8
+        } catch {
+            Failed { message } => {
+                out.push_str("$message\n")
+                1u8
+            }
+        }
+    }
+    std.sys.Stdio.write_out(out) catch { std.sys.IoError { .. } => return 1 }
+    status
+}
+
+priv fn run(command: str, path: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    match command {
+        "cells" => {
+            let only: Option<u32> = if options.is_empty() { .None } else { .Some(number_at(options, 0)?.to_u32()) }
+            digest_cells(path, only) catch { refused => fail told(refused) }
+        }
+        "digests" => {
+            let asked = parse_digests(options)?
+            digest_recording(path, asked) catch { refused => fail told(refused) }
+        }
+        "incomplete" => incomplete(path) catch { refused => fail told(refused) }
+        "weigh" => weigh(path) catch { refused => fail told(refused) }
+        "verify" => verify(path) catch { refused => fail told(refused) }
+        "mutate" => {
+            let (seed, rounds) = (number_at(options, 0)?, number_at(options, 1)?)
+            mutate_sections(path, seed, rounds) catch { refused => fail told(refused) }
+        }
+        "repack" => {
+            let every = number_at(options, 0)?
+            repack(path, std.num.max(every, 1)) catch { refused => fail told(refused) }
+        }
+        "whole" => {
+            if options.len() < 2 || (options[0] != "recorded" && options[0] != "everything") { fail usage() }
+            let rounds = number_at(options, 1)?
+            read_whole(path, options[0] == "everything", rounds, decoder_in(options)) catch { refused => fail told(refused) }
+        }
+        "bench" => {
+            let (hour, branch, rounds) = (number_at(options, 0)?.to_i32(), number_at(options, 1)?, number_at(options, 2)?)
+            bench_reads(path, hour, branch, std.num.max(rounds, 1), decoder_in(options))?
+        }
+        "peek" => {
+            let numbers: Vec<u64> = []
+            for i in 0..5 { numbers.push(number_at(options, i)?) }
+            peek(path, numbers[0].to_u32(), numbers[1].to_u16(), numbers[2].to_u16(), numbers[3], numbers[4].to_i32()) catch { refused => fail told(refused) }
+        }
+        _ => fail usage()
+    }
+}
+
+fn told(refused: record.file.Refused) -> Failed { Failed { message: refused.text() } }
+
+priv fn usage() -> Failed { Failed { message: USAGE.clone() } }
+
+priv fn number_at(options: Vec<str>, at: u64) -> u64 fails { Failed } {
+    if at >= options.len() { fail usage() }
+    std.num.parse_u64(options[at]) catch { _ => fail Failed { message: "${options[at]} is not a number" } }
+}
+
+/// What unpacks zstd frames: the library, or Blood's own decoder where a command is asked for that one.
+priv fn decoder_in(options: Vec<str>) -> record.file.ZstdDecoder { if options.contains("--own-zstd") { .Own } else { .Library } }
+
+priv fn parse_digests(options: Vec<str>) -> DigestOptions fails { Failed } {
+    let asked = DigestOptions { run: .None, cells: .Today, spoil: .None, decoder: decoder_in(options) }
+    let at: u64 = 0
+    while at < options.len() {
+        match options[at] {
+            "--own-zstd" => ()
+            "--as-written" => asked.cells = .AsWritten
+            "--run" => {
+                asked.run = .Some(number_at(options, at + 1)?.to_u32())
+                at += 1
+            }
+            "--spoil" => {
+                asked.spoil = .Some(Spoiled {
+                    run: number_at(options, at + 1)?.to_u32(), table: number_at(options, at + 2)?.to_u16()
+                    column: number_at(options, at + 3)?.to_u16(), change: number_at(options, at + 4)?
+                })
+                at += 4
+            }
+            _ => fail usage()
+        }
+        at += 1
+    }
+    asked
+}
+
+/// Says how many sections there are and how they are stored, when all of them can be read.
+priv fn verify(path: str) -> std.bytes.Bytes needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let whole = container.verify(mut unpacker)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("${whole.sections} sections, ${whole.raw_bytes} bytes, none damaged: ${whole.packed} packed, ${whole.lz4} lz4, ")
+    out.push_str("${whole.zstd} zstd, ${whole.zstd_on} zstd on another section\n")
+    out
+}

@@ -1,0 +1,60 @@
+/// pkg/game/vectors/f32.tsv and f64.tsv: the bits, then `{}`, `{:?}`, `{:.0}` to `{:.3}` and `as` casts. decimals.tsv: a
+/// number of decimals, then the hash of all of these floats with so many, first the wide ones.
+namespace game.text
+
+priv fn bits(cell: str) -> u64 {
+    let at: u64 = 0
+    std.bytes.parse_u64(cell, 16, mut at) ?? 0
+}
+
+test "f64 text and casts equal Rust's" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/f64.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 2271
+    for line in lines {
+        let cells = line.split("\t")
+        let x = std.f64.from_bits(bits(cells[0]))
+        let plain: str = ""
+        push_display(mut plain, x)
+        assert plain == cells[1]
+        let debug: str = ""
+        push_debug(mut debug, x)
+        assert debug == cells[2]
+        for decimals in 0u64..4 { assert fixed(x, decimals) == cells[3 + decimals] }
+        assert "${x.to_i32()}|${x.to_u8()}|${x.to_i64()}|${x.to_u64()}" == std.text.join(cells[7..].to_vec(), "|")
+    }
+}
+
+test "f32 text and casts equal Rust's" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/f32.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 1177
+    for line in lines {
+        let cells = line.split("\t")
+        let x = std.f32.from_bits(bits(cells[0]).to_u32())
+        let plain: str = ""
+        push_display_f32(mut plain, x)
+        assert plain == cells[1]
+        let debug: str = ""
+        push_debug_f32(mut debug, x)
+        assert debug == cells[2]
+        for decimals in 0u64..4 { assert fixed_f32(x, decimals) == cells[3 + decimals] }
+        assert "${x.to_i32()}|${x.to_u8()}|${x.to_i64()}|${x.to_u32()}" == std.text.join(cells[7..].to_vec(), "|")
+    }
+}
+
+test "every number of decimals is rounded as in Rust" {
+    let (wide, single, hashes) = provide { std.sys.Host } {
+        (std.sys.Fs.read_text("pkg/game/vectors/f64.tsv")?, std.sys.Fs.read_text("pkg/game/vectors/f32.tsv")?, std.sys.Fs.read_text("pkg/game/vectors/decimals.tsv")?)
+    }
+    let doubles = [std.f64.from_bits(bits(line.split("\t")[0])) for line in wide.lines()]
+    let singles = [std.f32.from_bits(bits(line.split("\t")[0]).to_u32()) for line in single.lines()]
+    let lines = hashes.lines()
+    assert lines.len() == 19
+    for decimals in 0..lines.len() {
+        let (a, b) = (START, START)
+        for x in doubles { a = hashed(a, fixed(x, decimals)) }
+        for x in singles { b = hashed(b, fixed_f32(x, decimals)) }
+        assert lines[decimals] == "$decimals\t${std.text.fmt_hex_u64(a, 0)}\t${std.text.fmt_hex_u64(b, 0)}"
+    }
+}

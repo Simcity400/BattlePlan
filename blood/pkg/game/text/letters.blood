@@ -1,0 +1,175 @@
+/// Rust's rules for the letters of a text. `std.text` has most of these names too and answers otherwise: its `trim` and
+/// `split_whitespace` know ASCII blanks only, its `lines` drops a last lone `\r`, and its `lower` and `upper` map one
+/// letter to one, so `ß` has no capital.
+namespace game.text
+
+/// Whether `c` lies in one of the runs of `edges`: where each begins and where it has ended, in turn.
+priv fn in_runs(edges: [u32], c: u32) -> bool {
+    let (low, high) = (0u64, edges.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if edges[middle] <= c { low = middle + 1 } else { high = middle }
+    }
+    low % 2 == 1
+}
+
+/// `trim_start()`.
+pub fn trim_start(text: str) -> view str {
+    let from: u64 = 0
+    while from < text.len() {
+        let c = std.text.decode_char(text, from)
+        if !std.text.is_whitespace(c.c) { break }
+        from += c.len
+    }
+    text[from..]
+}
+/// `trim_end()`.
+pub fn trim_end(text: str) -> view str {
+    let end = text.len()
+    while end > 0 {
+        let start = std.text.char_start_before(text, end)
+        if !std.text.is_whitespace(std.text.decode_char(text, start).c) { break }
+        end = start
+    }
+    text[..end]
+}
+/// `trim()`.
+pub fn trim(text: str) -> view str {
+    let from = text.len() - trim_start(text).len()
+    let end = trim_end(text).len()
+    if from < end { text[from..end] } else { text[..0] }
+}
+
+/// `split_whitespace()`.
+pub fn words(text: str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        if std.text.is_whitespace(c.c) {
+            if from < at {
+                let word: view str = text[from..at]
+                out.push(word)
+            }
+            from = at + c.len
+        }
+        at += c.len
+    }
+    if from < at {
+        let word: view str = text[from..at]
+        out.push(word)
+    }
+    out
+}
+
+/// `lines()`.
+pub fn lines(text: str) -> Vec<view str> {
+    let out: Vec<view str> = []
+    let from: u64 = 0
+    while from < text.len() {
+        let end = std.text.find_byte_in(text, from, text.len(), '\n')
+        let last = if end < text.len() && end > from && text.byte(end - 1) == '\r' { end - 1 } else { end }
+        let line: view str = text[from..last]
+        out.push(line)
+        from = end + 1
+    }
+    out
+}
+
+/// `to_lowercase()`.
+pub fn lower(text: str) -> str {
+    if std.text.is_ascii(text) { return std.text.ascii_lower_str(text) }
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let end = at + c.len
+        if c.c == 0x3a3 {
+            out.push(if ends_word(text, at, end) { "ς" } else { "σ" })
+        } else if c.c == 0x130 {
+            out.push("i\u{307}")
+        } else {
+            std.text.push_char(mut out, std.text.lower_char(c.c))
+        }
+        at = end
+    }
+    out
+}
+
+/// Whether the Σ at `from..to` ends a word: a letter comes before it and none after it, whatever accents stand between.
+priv fn ends_word(text: str, from: u64, to: u64) -> bool {
+    let at = from
+    let begun = false
+    while at > 0 && !begun {
+        at = std.text.char_start_before(text, at)
+        let c = std.text.scalar_at(text, at)
+        if in_runs(IGNORABLE, c) { continue }
+        if !in_runs(CASED, c) { return false }
+        begun = true
+    }
+    if !begun { return false }
+    at = to
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        if !in_runs(IGNORABLE, c.c) { return !in_runs(CASED, c.c) }
+        at += c.len
+    }
+    true
+}
+
+/// `to_uppercase()`.
+pub fn upper(text: str) -> str {
+    if std.text.is_ascii(text) { return std.text.ascii_upper_str(text) }
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        push_upper(mut out, c.c)
+        at += c.len
+    }
+    out
+}
+
+priv fn push_upper(mut out: str, c: std.text.Char) {
+    for i in 0..LONG_CAPITALS.len() {
+        if LONG_CAPITALS[i][0] == c {
+            for part in LONG_CAPITALS[i][1..] { if part != 0 { std.text.push_scalar(mut out, part) } }
+            return
+        }
+    }
+    std.text.push_char(mut out, std.text.upper_char(c))
+}
+
+/// `{:?}` of a text: in quotes, and what could not be seen as `\n` or `\u{200b}`.
+pub fn push_quoted(mut out: str, text: str) {
+    out.push("\"")
+    let written: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let c = std.text.decode_char(text, at)
+        let mark = match c.c {
+            0 => "\\0"
+            9 => "\\t"
+            10 => "\\n"
+            13 => "\\r"
+            34 => "\\\""
+            92 => "\\\\"
+            _ => ""
+        }
+        let hidden = mark == "" && in_runs(HIDDEN, c.c)
+        if hidden || mark != "" {
+            out.push(text[written..at])
+            if hidden { out.push("\\u{${std.text.fmt_hex_u64(c.c.to_u64(), 0)}}") } else { out.push(mark) }
+            written = at + c.len
+        }
+        at += c.len
+    }
+    out.push(text[written..])
+    out.push("\"")
+}
+pub fn quoted(text: str) -> str {
+    let out: str = ""
+    push_quoted(mut out, text)
+    out
+}

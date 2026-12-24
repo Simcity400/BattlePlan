@@ -1,0 +1,35 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct LogisticsStatus {}
+
+pub fn LogisticsStatus.balance_calls() -> [(exe.Rva, u64); 2] { sys.missing() }
+pub const LogisticsStatus.BALANCE_WRITE_RVA: exe.Rva = exe.Rva { at: 0x15b3220 }
+pub fn LogisticsStatus.history_calls() -> [(exe.Rva, exe.Rva); 3] { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct BalanceOwner { pub country: u32, pub history: u64, pub fields: u32 }
+
+@derive(Copy, Eq)
+pub struct BalanceWrite { pub history: u64, pub values: u64, pub archetype: u32, pub balance_raw: i64, pub available_raw: i64 }
+
+@derive(Copy, Eq)
+pub struct LogisticsStatusRow {
+    pub country: u32
+    pub archetype: u32
+    pub token: u32
+    pub balance_raw: i64
+    pub stock_raw: i64
+    pub balance_history: u64
+    pub balance_values: u64
+    pub available_raw: Option<i64>
+}
+
+pub fn LogisticsStatus.balance_identity(record: u64, archetype: u32) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatus.balance_write_stores(record: u64, archetype: u32) -> Option<bool> needs { engine.memory.Game } { sys.missing() }
+pub fn LogisticsStatus.balance_write_with_signal(record: u64, balance: i64, archetype: u32, stack_operand: (u64, u64), expected_values: Option<u64>) -> (Option<i64>, Result<BalanceWrite, engine.memory.Refused>) needs { engine.memory.Game } { sys.missing() }
+pub fn LogisticsStatus.owner_capacity(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatus.row_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatus.walk(game_state: u64, mut rows: Vec<LogisticsStatusRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatus.walk_balance_owners(game_state: u64, mut owners: Vec<BalanceOwner>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LogisticsStatusRow.key(row: LogisticsStatusRow) -> (u32, u32, u8, u16, u32) { sys.missing() }

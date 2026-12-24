@@ -1,0 +1,5 @@
+/// What every part of `record` shares.
+namespace record
+
+/// Bytes that are not what the format says. `why` is a fixed sentence, so refusing costs nothing.
+pub struct Invalid { pub why: str }

@@ -1,0 +1,227 @@
+/// The zstd library, which packs the sections of a recording (libs/zstd.toml).
+namespace codec.zstd
+
+/// The library's own functions. A size they return can also stand for an error.
+pub shareable extern service Library {
+    fn new_packer() -> u64 = "ZSTD_createCCtx"
+    fn free_packer(packer: u64) -> u64 = "ZSTD_freeCCtx"
+    fn set(packer: u64, parameter: i32, value: i32) -> u64 = "ZSTD_CCtx_setParameter"
+    fn restart(packer: u64, directive: i32) -> u64 = "ZSTD_CCtx_reset"
+    fn announce(packer: u64, bytes: u64) -> u64 = "ZSTD_CCtx_setPledgedSrcSize"
+    fn pack_after(packer: u64, base: [u8]) -> u64 = "ZSTD_CCtx_refPrefix"
+    fn pack(packer: u64, mut out: [u8], raw: [u8]) -> u64 = "ZSTD_compress2"
+    fn pack_some(packer: u64, mut out: [u8], mut written: u64, raw: [u8], mut read: u64, directive: i32) -> u64 = "ZSTD_compressStream2_simpleArgs"
+    fn bound(bytes: u64) -> u64 = "ZSTD_compressBound"
+    fn tables(level: i32, bytes: u64, base: u64) -> Tables = "ZSTD_getCParams"
+    fn new_unpacker() -> u64 = "ZSTD_createDCtx"
+    fn free_unpacker(unpacker: u64) -> u64 = "ZSTD_freeDCtx"
+    fn restart_unpacker(unpacker: u64, directive: i32) -> u64 = "ZSTD_DCtx_reset"
+    fn unpack_after(unpacker: u64, base: [u8]) -> u64 = "ZSTD_DCtx_refPrefix"
+    fn unpack(unpacker: u64, mut out: [u8], stored: [u8]) -> u64 = "ZSTD_decompressDCtx"
+    fn unpack_some(unpacker: u64, mut out: [u8], mut written: u64, stored: [u8], mut read: u64) -> u64 = "ZSTD_decompressStream_simpleArgs"
+    fn is_error(size: u64) -> u32 = "ZSTD_isError"
+    fn error_name(size: u64) -> std.ffi.CStr = "ZSTD_getErrorName"
+}
+
+/// `ZSTD_compressionParameters`: the sizes of the tables that a level searches with.
+@repr(C)
+@derive(Copy)
+pub struct Tables {
+    pub window_log: u32
+    pub chain_log: u32
+    pub hash_log: u32
+    pub search_log: u32
+    pub min_match: u32
+    pub target_length: u32
+    pub strategy: i32
+}
+
+const LEVEL: i32 = 100
+const WINDOW_LOG: i32 = 101
+const HASH_LOG: i32 = 102
+const CHAIN_LOG: i32 = 103
+const LONG_DISTANCE: i32 = 160
+const CONTENT_SIZE: i32 = 200
+
+const GO_ON: i32 = 0
+const END: i32 = 2
+/// Ends the frame at hand and keeps the parameters.
+const SESSION_ONLY: i32 = 1
+
+/// How much raw data goes through the library in one step, and the least room it gets for what it packs.
+const STEP: u64 = 131_072
+
+/// Why the library refused, in its own words.
+pub struct Refused { pub why: str }
+
+priv fn checked(size: u64) -> u64 needs { Library } fails { Refused } {
+    if Library.is_error(size) != 0 { fail Refused { why: Library.error_name(size).to_str() ?? "zstd error" } }
+    size
+}
+
+/// How hard a packer looks for what repeats.
+@derive(Copy, Eq)
+pub struct Effort {
+    pub level: i32
+    /// It looks back `2^window_log` bytes. The level's tables are the ones for data of that length.
+    pub window_log: u32
+    /// Whether it also looks for long repeats far back.
+    pub long_distance: bool
+}
+
+/// Packs frames that do not say how long they are, because whoever stores them does.
+pub linear struct Packer { priv at: u64 }
+
+/// The room for a frame, at the end of the list that gets it.
+///
+/// It decides what the bytes are: the library packs block by block, but takes all that is left in one piece as soon as
+/// the room is sure to be enough for it. So the room begins and grows as that of the Rust app's lists.
+@derive(Copy)
+priv struct Room {
+    /// Where the frame begins.
+    start: u64
+    /// How much of the room is used, and how much there is.
+    used: u64
+    size: u64
+}
+
+/// Room for what `bytes` raw bytes are expected to pack to, behind `start`.
+priv fn Room.expecting(bytes: u64, start: u64) -> Room {
+    Room { start, used: 0, size: std.num.min(std.num.max(bytes / 8, 65_536), 524_288) }
+}
+
+priv fn Room.end(room: Room) -> u64 { room.start + room.used }
+
+/// Makes the room twice as large, or as large as one more step needs, when less than a step is left of it.
+priv fn Room.grow(mut room: Room) {
+    if room.size - room.used < STEP { room.size = std.num.max(room.size * 2, room.used + STEP) }
+}
+
+pub fn Packer.open(effort: Effort) -> Packer needs { Library } fails { Refused } {
+    let at = Library.new_packer()
+    assert at != 0
+    let packer = Packer { at }
+    errdefer packer.close()
+    let tables = Library.tables(effort.level, 1u64 << effort.window_log, 0)
+    packer.set(LEVEL, effort.level)?
+    packer.set(WINDOW_LOG, effort.window_log.to_i32())?
+    packer.set(CHAIN_LOG, tables.chain_log.to_i32())?
+    packer.set(HASH_LOG, tables.hash_log.to_i32())?
+    if effort.long_distance { packer.set(LONG_DISTANCE, 1)? }
+    packer.set(CONTENT_SIZE, 0)?
+    packer
+}
+
+pub fn Packer.close(move packer: Packer) needs { Library } {
+    let Packer { at } = move packer
+    let _ = Library.free_packer(at)
+}
+
+priv fn Packer.set(packer: Packer, parameter: i32, value: i32) needs { Library } fails { Refused } { let _ = checked(Library.set(packer.at, parameter, value))? }
+
+/// Appends the frame of `raw` to `out`, packed in one go.
+pub fn Packer.pack(mut packer: Packer, raw: [u8], mut out: Vec<u8>) needs { Library } fails { Refused } {
+    let from = out.len()
+    out.resize_u8(from + Library.bound(raw.len()), 0)
+    let room = out.slice_mut(from, out.len())
+    let written = checked(Library.pack(packer.at, mut room, raw))?
+    out.truncate(from + written)
+}
+
+/// The same through the library's own buffers, which gives other bytes than `pack`.
+pub fn Packer.pack_long(mut packer: Packer, raw: [u8], mut out: Vec<u8>) needs { Library } fails { Refused } {
+    let room = Room.expecting(raw.len(), out.len())
+    defer out.truncate(room.end())
+    packer.begin(raw.len())?
+    packer.feed(raw, END, mut room, mut out)?
+}
+
+/// The same for raw bytes that lie in several parts, which gives other bytes than the parts joined.
+pub fn Packer.pack_parts(mut packer: Packer, parts: [Vec<u8>], mut out: Vec<u8>) needs { Library } fails { Refused } {
+    assert !parts.is_empty()
+    let bytes: u64 = 0
+    for part in parts { bytes += part.len() }
+    let room = Room.expecting(bytes, out.len())
+    defer out.truncate(room.end())
+    packer.begin(bytes)?
+    for i in 0..parts.len() { packer.feed(parts[i], if i + 1 < parts.len() { GO_ON } else { END }, mut room, mut out)? }
+}
+
+/// The same for data that `base` stands in front of, which is not stored. After every step it asks whether to go on.
+/// Returns false when it stopped, and then `out` holds part of a frame.
+///
+/// The Rust app keeps its list, and so the room, from one frame to the next. Here that changes no byte, because the last
+/// piece is never longer than a block.
+pub fn Packer.pack_on(mut packer: Packer, base: [u8], raw: [u8], mut out: Vec<u8>, go_on: () -> bool) -> bool needs { Library } fails { Refused } {
+    let room = Room { start: out.len(), used: 0, size: 0 }
+    defer out.truncate(room.end())
+    packer.begin(raw.len())?
+    if !go_on() { return false }
+    let _ = checked(Library.pack_after(packer.at, base))?
+    let at: u64 = 0
+    while raw.len() - at > STEP {
+        packer.feed(raw[at..at + STEP], GO_ON, mut room, mut out)?
+        at += STEP
+        if !go_on() { return false }
+    }
+    packer.feed(raw[at..], END, mut room, mut out)?
+    true
+}
+
+priv fn Packer.begin(mut packer: Packer, bytes: u64) needs { Library } fails { Refused } {
+    let _ = checked(Library.restart(packer.at, SESSION_ONLY))?
+    let _ = checked(Library.announce(packer.at, bytes))?
+}
+
+/// Packs `raw` into the room. Until the frame is done `out` is as long as the room, so that all of it can be lent out.
+priv fn Packer.feed(mut packer: Packer, raw: [u8], directive: i32, mut room: Room, mut out: Vec<u8>) needs { Library } fails { Refused } {
+    let read: u64 = 0
+    loop {
+        room.grow()
+        out.resize_u8(room.start + room.size, 0)
+        let free = out.slice_mut(room.end(), out.len())
+        let written: u64 = 0
+        let left = checked(Library.pack_some(packer.at, mut free, mut written, raw, mut read, directive))?
+        room.used += written
+        if (if directive == END { left == 0 } else { read == raw.len() }) { return }
+    }
+}
+
+/// Unpacks frames, and keeps its working memory from one to the next.
+pub linear struct Unpacker { priv at: u64 }
+
+pub fn Unpacker.open() -> Unpacker needs { Library } {
+    let at = Library.new_unpacker()
+    assert at != 0
+    Unpacker { at }
+}
+
+pub fn Unpacker.close(move unpacker: Unpacker) needs { Library } {
+    let Unpacker { at } = move unpacker
+    let _ = Library.free_unpacker(at)
+}
+
+/// Unpacks a whole frame into `out` and returns how many bytes it held. More than `out` holds is refused.
+pub fn Unpacker.unpack(mut unpacker: Unpacker, stored: [u8], mut out: [u8]) -> u64 needs { Library } fails { Refused } {
+    checked(Library.unpack(unpacker.at, mut out, stored))?
+}
+
+/// The same for a frame that `base` stood in front of when it was packed.
+pub fn Unpacker.unpack_on(mut unpacker: Unpacker, base: [u8], stored: [u8], mut out: [u8]) -> u64 needs { Library } fails { Refused } {
+    let _ = checked(Library.unpack_after(unpacker.at, base))?
+    let written = Library.unpack(unpacker.at, mut out, stored)
+    // The library keeps the address of a base it could not use up.
+    let _ = checked(Library.unpack_after(unpacker.at, []))?
+    checked(written)?
+}
+
+/// Unpacks the start of a frame, until `out` is full or the frame ends, and returns how many bytes that are.
+pub fn Unpacker.unpack_start(mut unpacker: Unpacker, stored: [u8], mut out: [u8]) -> u64 needs { Library } fails { Refused } {
+    let _ = checked(Library.restart_unpacker(unpacker.at, SESSION_ONLY))?
+    let (written, read) = (0u64, 0u64)
+    while written < out.len() && read < stored.len() {
+        if checked(Library.unpack_some(unpacker.at, mut out, mut written, stored, mut read))? == 0 { break }
+    }
+    let _ = checked(Library.restart_unpacker(unpacker.at, SESSION_ONLY))?
+    written
+}

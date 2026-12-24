@@ -1,0 +1,176 @@
+/// A recording as a file: its newest whole revision, and its sections read by extent.
+namespace record.file
+
+const MAGIC: [u8; 8] = b"BPRECORD"
+const DEVELOPMENT_MAGICS: [str; 2] = ["H4COLUMN", "H4RP"]
+/// The first format, which one recording that matters is still in. Formats 2 to 5 were test builds.
+const FIRST_FORMAT: u32 = 1
+const MIN_FORMAT: u32 = 6
+const FORMAT: u32 = 8
+pub const HEADER_BYTES: u64 = 12
+
+/// How the cells of format 1 come out. Those of later formats are the same either way.
+@derive(Copy, Eq)
+pub enum Cells {
+    /// In the bytes that today's formats write for them.
+    Today
+    AsWritten
+}
+
+pub linear struct Container {
+    priv fd: std.os.Fd
+    pub format: u32
+    priv cells: Cells
+    /// The end of the revision that was opened. Bytes after it belong to no whole revision.
+    pub length: u64
+    /// The bytes of the revision's root and its footer.
+    pub root_bytes: u64
+    /// How many later revisions were finished and are damaged now. Unless it is 0, this is an older state of the recording
+    /// than the last one written: whoever shows it has to say that hours may be missing, and nobody may write onto it.
+    pub damaged_roots: u64
+    pub root: Root
+    /// Every run, by number.
+    pub runs: Vec<RunRef>
+}
+
+/// Opens the newest whole revision of the recording at `path`, and counts the damaged ones behind it. Of its contents
+/// only the list of runs is read.
+pub fn Container.open(path: str, cells: Cells) -> Container needs { Reading } fails { Refused } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail .Unopened { detail: os_error_text(e.kind) } }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let format = read_header(fd)?
+    let Newest { footer, root: raw_root, damaged_roots } = newest_root(fd)?
+    let root = Root.decode(raw_root)?
+    let runs = all_runs(fd, footer.end, root)?
+    Container { fd: move fd, format, cells, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, damaged_roots, root, runs }
+}
+
+/// How the parts are written that belong to no column.
+pub fn Container.coding(container: Container) -> Coding {
+    if container.format != FIRST_FORMAT { return .Compact }
+    .Early { rewrite: if container.cells == .AsWritten { .Nothing } else { .ByColumn } }
+}
+
+pub fn Container.close(move container: Container) needs { std.sys.Fs } {
+    let Container { fd, .. } = move container
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The raw bytes of the section at `extent`, checked and unpacked.
+pub fn Container.section(container: Container, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
+    read_section(container.fd, container.length, extent, mut unpacker)?
+}
+
+/// The first `count` raw bytes of the section at `extent`, or more. All of its stored bytes are checked.
+pub fn Container.section_start(container: Container, extent: Extent, count: u64, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
+    if extent.codec == .ZstdOn { return container.section(extent, mut unpacker)? }
+    unpacker.unpack_start(extent.codec, container.stored(extent)?, extent.raw, count)?
+}
+
+/// The stored bytes of the section at `extent`, checked but not unpacked.
+pub fn Container.stored(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    read_stored(container.fd, container.length, extent)?
+}
+
+/// The first stored byte of the section at `extent`, unchecked.
+fn Container.first_byte(container: Container, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } { read_at(container.fd, extent.offset, 1)? }
+
+/// The section that the root calls `name`.
+pub fn Container.named(container: Container, name: str, mut unpacker: Unpacker) -> Option<Vec<u8>> needs { Reading } fails { Refused } {
+    for held in container.root.named {
+        if held.name == name {
+            let raw = container.section(held.extent, mut unpacker)?
+            let _ = open_section(.Named, raw)?
+            return .Some(move raw)
+        }
+    }
+    .None
+}
+
+@cold
+priv fn unreadable(kind: std.sys.IoKind) -> Refused { .Unreadable { detail: os_error_text(kind) } }
+
+/// The words the app shows for an operating system error.
+priv fn os_error_text(kind: std.sys.IoKind) -> str {
+    if std.os.target() is .Windows {
+        match kind {
+            .NotFound => return "The system cannot find the file specified. (os error 2)"
+            .Denied => return "Access is denied. (os error 5)"
+            _ => ()
+        }
+    }
+    match kind {
+        .NotFound => "No such file or directory (os error 2)"
+        .Denied => "Permission denied (os error 13)"
+        _ => kind.message()
+    }
+}
+
+/// Reads `count` bytes that the file is known to hold, into a buffer of just that size.
+fn read_at(fd: std.os.Fd, at: u64, count: u64) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    while bytes.len() < count {
+        let (from, left) = (at + bytes.len(), count - bytes.len())
+        let got = std.sys.Fs.read_at(fd, from, left, mut bytes) catch { e => fail unreadable(e.kind) }
+        if got == 0 { fail unreadable(.UnexpectedEof) }
+    }
+    bytes.into_vec()
+}
+
+fn size_of_file(fd: std.os.Fd) -> u64 needs { std.sys.Fs } fails { Refused } {
+    std.sys.Fs.size(fd) catch { e => fail unreadable(e.kind) }
+}
+
+priv fn read_header(fd: std.os.Fd) -> u32 needs { std.sys.Fs } fails { Refused } {
+    let header = read_at(fd, 0, std.num.min(size_of_file(fd)?, HEADER_BYTES))?
+    format_of(header)?
+}
+
+/// The format a header declares, when this build reads it.
+pub fn format_of(header: [u8]) -> u32 fails { Refused } {
+    if header.len() < HEADER_BYTES && starts_like_a_header(header) { fail .NoRevision }
+    for magic in DEVELOPMENT_MAGICS {
+        if header.starts_with(magic) { fail .DevelopmentBuild }
+    }
+    if header.len() < HEADER_BYTES || !header.starts_with(MAGIC) { fail .NotARecording }
+    let format = std.bytes.load_u32_le(header, 8)
+    if format == 0 { fail .NotARecording }
+    if format < MIN_FORMAT && format != FIRST_FORMAT { fail .OlderFormat { format } }
+    if format > FORMAT { fail .NewerFormat }
+    format
+}
+
+priv fn starts_like_a_header(header: [u8]) -> bool {
+    let whole: Vec<u8> = Vec.with_capacity(HEADER_BYTES)
+    whole.push_bytes(MAGIC)
+    whole.push_u32_le(FORMAT)
+    whole.view_of().starts_with(header)
+}
+
+priv fn all_runs(fd: std.os.Fd, length: u64, root: Root) -> Vec<RunRef> needs { Reading } fails { Refused } {
+    let runs = if root.finished is .Some(extent) {
+        let unpacker = Unpacker.open()
+        defer unpacker.close()
+        decode_run_list(read_section(fd, length, extent, mut unpacker)?)?
+    } else {
+        []
+    }
+    for run in root.open { runs.push(run.clone()) }
+    runs.sort_by_key { run => run.run }
+    runs
+}
+
+priv fn read_section(fd: std.os.Fd, length: u64, extent: Extent, mut unpacker: Unpacker) -> Vec<u8> needs { Reading } fails { Refused } {
+    let stored = read_stored(fd, length, extent)?
+    if extent.codec != .ZstdOn { return unpacker.unpack(extent.codec, move stored, extent.raw)? }
+    let base = base_of(extent, stored)?
+    let history = unpacker.unpack(base.codec, read_stored(fd, length, base)?, base.raw)?
+    unpacker.unpack_on(history, stored, extent.raw)?
+}
+
+priv fn read_stored(fd: std.os.Fd, length: u64, extent: Extent) -> Vec<u8> needs { std.sys.Fs } fails { Refused } {
+    if extent.offset < HEADER_BYTES || extent.end() > length { fail damaged("an extent", "at ${extent.offset} lies outside the committed file") }
+    let stored = read_at(fd, extent.offset, extent.stored.to_u64())?
+    if check_of(stored) != extent.check { fail damaged("an extent", "at ${extent.offset} differs from its check") }
+    stored
+}

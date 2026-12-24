@@ -1,0 +1,27 @@
+/// Rust's `rem_euclid` and `div_euclid` of whole numbers. `std.i64.rem_floor` and `div_floor` agree with
+/// them only when the divisor is positive.
+namespace game.number
+
+/// Never negative. Traps like Rust on a zero divisor.
+@inline
+@overflow(wrap)
+pub fn rem_euclid(a: i64, b: i64) -> i64 {
+    let rest = a % b
+    if rest >= 0 { rest } else if b < 0 { rest - b } else { rest + b }
+}
+@inline
+pub fn div_euclid(a: i64, b: i64) -> i64 {
+    let quotient = a / b
+    if a % b >= 0 { quotient } else if b > 0 { quotient - 1 } else { quotient + 1 }
+}
+/// The same for an `i32`: traps like Rust when `MIN` is divided by -1.
+@inline
+pub fn rem_euclid_i32(a: i32, b: i32) -> i32 {
+    assert b != -1 || a != std.i32.MIN
+    rem_euclid(a.to_i64(), b.to_i64()).to_i32()
+}
+@inline
+pub fn div_euclid_i32(a: i32, b: i32) -> i32 {
+    assert b != -1 || a != std.i32.MIN
+    div_euclid(a.to_i64(), b.to_i64()).to_i32()
+}

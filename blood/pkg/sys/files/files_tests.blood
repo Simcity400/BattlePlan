@@ -1,0 +1,42 @@
+/// What the app relies on in `std.sys.Fs`. Paths go in as they are; it adds the `\\?\` form itself.
+/// SAMPLE holds every byte four times in order, embedded by tools/blood/embed.py.
+namespace sys.files
+
+test "an embedded file is the file" { for at in 0..SAMPLE.len() { assert SAMPLE[at] == (at % 256).to_u8() } }
+
+test "a mapped file reads without a copy, and a replaced file is whole" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = folder.join("Schlacht um Łódź 日本.battleplan")?
+        std.sys.Fs.write_atomic(path, SAMPLE)?
+        let mapped = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+        let copies = std.perf.heap_bytes()
+        let sum: u64 = 0
+        for byte in mapped.view_of() { sum += byte.to_u64() }
+        assert std.perf.heap_bytes() == copies
+        assert sum == 4 * 255 * 128
+        mapped.close()?
+        std.sys.Fs.write_atomic(path, b"short")?
+        assert std.sys.Fs.read_text(path)? == "short"
+        assert std.sys.Fs.list(folder.path())?.len() == 1
+    }
+}
+
+test "a path longer than 260 characters works everywhere" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sys")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let deep = folder.path().clone()
+        for _ in 0u64..12 { deep = std.path.join(deep, "a folder with quite a long name") }
+        assert deep.len() > 380
+        std.sys.Fs.make_dir_all(deep)?
+        let path = std.path.join(deep, "seconds.battleplan")
+        std.sys.Fs.write_atomic(path, SAMPLE)?
+        assert std.sys.Fs.read(path)?.len() == 1024
+        let mapped = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path))?
+        assert mapped.len() == 1024
+        mapped.close()?
+        assert std.sys.Fs.list(deep)?.len() == 1
+    }
+}

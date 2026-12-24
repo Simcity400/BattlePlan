@@ -1,0 +1,77 @@
+/// A second round: the forms the first one pointed at.
+namespace more
+
+@derive(Copy, Eq, Show)
+struct Four { x: u64, y: u64, z: u64, w: u64 }
+struct Unit { hp: u64, log: Vec<u64> }
+struct Side { units: Vec<Unit>, lead: Unit, best: Four, names: Map<str, Unit> }
+enum Task { Wait(u64), Go { to: Four, by: Vec<u64> } }
+struct Queue { now: Task, next: Option<Task>, rows: Vec<Option<Unit>>, n: u64 }
+priv fn four(x: u64) -> Four { Four { x, y: 2, z: 3, w: 4 } }
+priv fn unit(hp: u64) -> Unit { Unit { hp, log: [1] } }
+priv fn side() -> Side { let m: Map<str, Unit> = Map.new(); m.insert("a", unit(5)); Side { units: [unit(1), unit(2)], lead: unit(10), best: four(1), names: move m } }
+priv fn queue() -> Queue { Queue { now: .Go { to: four(1), by: [1] }, next: .Some(.Wait(3)), rows: [.Some(unit(1)), .None], n: 0 } }
+priv fn hurt(mut u: Unit) -> u64 { u.hp += 100; u.hp }
+priv fn step(mut f: Four) -> u64 { f.x += 100; f.x }
+
+// Shifts of a bare number: the number takes the width of the count.
+pub fn a_shift_equal() -> bool { let p: u8 = 1; let x: u64 = 400; x == (200 << p) }
+pub fn a_shift_convert() -> u64 { let p: u8 = 1; (200 << p).to_u64() }
+pub fn a_shift_text() -> str { let p: u8 = 1; "${200 << p}" }
+pub fn a_shift_index() -> u64 { let v: Vec<u64> = [i for i in 0..500u64]; let p: u8 = 1; v[(200 << p)] }
+pub fn a_shift_range() -> u64 { let t: u64 = 0; let p: u8 = 1; for _ in 0..(200 << p) { t += 1 }; t }
+pub fn a_shift_let() -> u64 { let p: u8 = 1; let m = 200 << p; m.to_u64() }
+pub fn a_shift_mask_less() -> bool { let p: u32 = 31; let x: u64 = 5000000000; (3 << p) > x }
+pub fn a_shift_and_not() -> bool { let p: u8 = 3; let x: u64 = 300; x > ~(1 << p) }
+pub fn a_not_literal() -> bool { let x: u8 = 5; let y: u64 = 1000; ~x > y }
+pub fn a_mul_literal() -> bool { let p: u8 = 100; let x: u64 = 200; x == (2 * p) }
+
+// `let` from a place, then a write, in the shapes our own code has.
+pub fn b_match_let() -> u64 { let q = queue(); let r = q.rows[0]; if r is .Some(u) { let w = u.hp; w += 5; let _ = w }; if q.rows[0] is .Some(u) { u.hp } else { 0 } }
+pub fn b_let_then_call() -> u64 { let s = side(); let l = s.lead; let _ = hurt(mut l); s.lead.hp }
+pub fn b_let_then_loop() -> u64 { let s = side(); for i in 0..2u64 { let u = s.units[i]; u.hp += 7 }; s.units[0].hp * 100 + s.units[1].hp }
+pub fn b_let_copy_field() -> u64 { let s = side(); let b = s.best; b.x = 9; s.best.x }
+pub fn b_let_param(mut s: Side) { let l = s.lead; l.hp = 77 }
+pub fn b_let_through_param() -> u64 { let s = side(); b_let_param(mut s); s.lead.hp }
+pub fn b_let_written_back() -> u64 { let s = side(); let l = s.lead; l.hp = 77; s.lead = move l; s.lead.hp }
+pub fn b_nested_vec() -> u64 { let g: Vec<Vec<u64>> = [[1, 2], [3]]; let r = g[0]; r[0] = 9; r.push(4); g[0][0] * 10 + g[0].len() }
+pub fn b_array_row() -> u64 { let g: [[u64; 2]; 2] = [[1, 2], [3, 4]]; let r = g[0]; r[0] = 9; g[0][0] }
+pub fn b_if_value() -> u64 { let s = side(); let u = if s.units.len() > 1 { s.units[1] } else { s.units[0] }; u.hp = 50; s.units[1].hp }
+pub fn b_tuple_part() -> u64 { let t = (unit(1), 5u64); let u = t.0; u.hp = 9; t.1 * 100 + 1 }
+
+// `is` in its other shapes.
+pub fn c_is_and() -> u64 { let q = queue(); if q.next is .Some(t) && t is .Wait(n) { n += 1; let _ = n }; if q.next is .Some(.Wait(n)) { n } else { 0 } }
+pub fn c_is_struct() -> u64 { let q = queue(); if q.now is .Go { to, by } { to.x = 50; by.push(2) }; if q.now is .Go { to, by } { to.x * 10 + by.len() } else { 0 } }
+pub fn c_is_index() -> u64 { let q = queue(); if q.rows[0] is .Some(u) { u.hp = 50 }; if q.rows[0] is .Some(u) { u.hp } else { 0 } }
+pub fn c_is_index_call() -> u64 { let q = queue(); if q.rows[0] is .Some(u) { let _ = hurt(mut u) }; if q.rows[0] is .Some(u) { u.hp } else { 0 } }
+pub fn c_while_is() -> u64 { let q = queue(); while q.rows[0] is .Some(u) { u.hp += 1; q.n += 1; if q.n == 3 { break } }; if q.rows[0] is .Some(u) { u.hp } else { 0 } }
+pub fn c_let_else() -> u64 { let q = queue(); let .Some(u) = q.rows[0] else { return 0 }; u.hp = 50; if q.rows[0] is .Some(w) { w.hp } else { 0 } }
+pub fn c_not_is() -> u64 { let q = queue(); if !(q.rows[0] is .Some(u)) { return 0 }; if q.rows[0] is .Some(u) || q.n == 5 { 1 } else { 0 } }
+pub fn c_match_let_inside() -> u64 { let q = queue(); match q.rows[0] { .Some(u) => { let w = u; w.hp = 50 }, .None => () }; if q.rows[0] is .Some(u) { u.hp } else { 0 } }
+
+// Late reads in calls that look harmless.
+priv fn max_of(a: Four, b: u64) -> u64 { if a.x > b { a.x } else { b } }
+priv fn join(a: str, b: str) -> str { "$a/$b" }
+priv fn next_name(mut s: str) -> str { s = "second"; s.clone() }
+priv fn eq(a: Vec<u64>, b: Vec<u64>) -> bool { a == b }
+priv fn sorted(mut v: Vec<u64>) -> Vec<u64> { v.sort(); v.clone() }
+pub fn d_two_texts() -> str { let s = "first"; join(s, next_name(mut s)) }
+pub fn d_before_after() -> bool { let v: Vec<u64> = [2, 1]; eq(v, sorted(mut v)) }
+pub fn d_operator_equal() -> bool { let v: Vec<u64> = [2, 1]; v == sorted(mut v) }
+pub fn d_operator_equal_text() -> bool { let s = "first"; s == next_name(mut s) }
+pub fn d_operator_equal_four() -> bool { let f = four(1); f == { let _ = step(mut f); f } }
+pub fn d_method_chain() -> u64 { let v: Vec<u64> = [2, 1]; v.fold(v.len(), { a, x => a + x }) }
+pub fn d_dot_eq() -> bool { let v: Vec<u64> = [2, 1]; std.Eq.eq(v, sorted(mut v)) }
+pub fn d_slice_arg() -> u64 { let v: Vec<u64> = [2, 1]; first_of(v[0..2], v.len()) }
+priv fn first_of(s: [u64], n: u64) -> u64 { s[0] * 10 + n }
+pub fn d_question() -> u64 { let f = four(1); try { max_of(f, may(mut f)?) } catch { Bad { .. } => 0 } }
+struct Bad { n: u64 }
+priv fn may(mut f: Four) -> u64 fails { Bad } { f.x = 500; if f.y == 9 { fail Bad { n: 1 } }; 7 }
+pub fn d_generic() -> u64 { let f = four(1); pick(f, { f.x = 500; 7 }).x }
+priv fn pick<T: std.Copy>(a: T, _b: u64) -> T { a }
+pub fn d_param_mut() -> u64 { let f = four(1); through(mut f) }
+priv fn through(mut f: Four) -> u64 { max_of(f, step(mut f) - 100) }
+pub fn d_view_param() -> u64 { let f = four(1); by_view(f, step(mut f)) }
+priv fn by_view(f: view Four, n: u64) -> u64 { f.x * 1000 + n }
+pub fn d_let_first() -> u64 { let f = four(1); let g = f; max_of(g, step(mut f) - 100) }
+pub fn d_clone_first() -> u64 { let v: Vec<u64> = [2, 1]; if eq(v.clone(), sorted(mut v)) { 1 } else { 0 } }

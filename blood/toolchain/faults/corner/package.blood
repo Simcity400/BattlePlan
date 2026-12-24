@@ -1,0 +1,1 @@
+Package { name: "corner", src: "src", ffi: Ffi { symbols: ["memchr", "memcpy"] } }

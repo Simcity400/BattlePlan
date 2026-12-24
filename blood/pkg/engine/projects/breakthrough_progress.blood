@@ -1,0 +1,10 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct BreakthroughProgress {}
+
+@derive(Copy, Eq)
+pub struct BreakthroughProgressRow { pub owner: u32, pub specialization: u32, pub points: i32 }
+
+pub fn BreakthroughProgress.walk(game_state: u64, mut output: Vec<BreakthroughProgressRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn BreakthroughProgressRow.key(row: BreakthroughProgressRow) -> u64 { sys.missing() }

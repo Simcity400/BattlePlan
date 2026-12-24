@@ -1,0 +1,12 @@
+/// Rust's `total_cmp`. `std.Ord` and `<` hold `-0.0` and `0.0` for equal and put every NaN last.
+namespace game.number
+
+/// The bits as a whole number that orders like the float: a negative float turns the rest of its bits around.
+@inline
+priv fn rank(bits: i64) -> i64 { bits ^ ((bits >> 63).to_u64() >> 1).to_i64() }
+
+/// From the NaNs with a minus over `-0.0` and `0.0` to the NaNs without.
+@inline
+pub fn total_cmp(a: f64, b: f64) -> Ordering { rank(a.to_bits().to_i64()).cmp(rank(b.to_bits().to_i64())) }
+@inline
+pub fn total_cmp_f32(a: f32, b: f32) -> Ordering { rank(a.to_bits().to_i32().to_i64()).cmp(rank(b.to_bits().to_i32().to_i64())) }

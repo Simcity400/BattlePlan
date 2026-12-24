@@ -1,0 +1,41 @@
+/// Does every owned value get freed on every way out? Each case runs many times with a 4 KiB
+/// buffer; memory that stays shows as growth of the process.
+namespace cleanup
+
+struct Bad { n: u64 }
+struct Two { a: Vec<u8>, b: Vec<u8>, n: u64 }
+enum Shape { One(Vec<u8>), Pair { a: Vec<u8>, b: Vec<u8> }, Nothing }
+priv fn big(n: u64) -> Vec<u8> { Vec.filled(4096, n.to_u8()) }
+priv fn fails_at(n: u64, k: u64) -> Vec<u8> fails { Bad } { if n % 3 == k { fail Bad { n } }; big(n % 200) }
+priv fn eat(move v: Vec<u8>) -> u64 { v.len() }
+
+pub fn early_return(n: u64) -> u64 { let v = big(1); if n % 2 == 0 { return v.len() }; let w = big(2); w.len() + v.len() }
+pub fn question(n: u64) -> u64 fails { Bad } { let v = big(1); let w = fails_at(n, 0)?; let x = fails_at(n, 1)?; v.len() + w.len() + x.len() }
+pub fn question_args(n: u64) -> u64 fails { Bad } { let t = Two { a: fails_at(n, 0)?, b: fails_at(n, 1)?, n }; t.a.len() + t.b.len() }
+pub fn question_call(n: u64) -> u64 fails { Bad } { two(fails_at(n, 0)?, fails_at(n, 1)?) }
+priv fn two(move a: Vec<u8>, move b: Vec<u8>) -> u64 { a.len() + b.len() }
+pub fn question_list(n: u64) -> u64 fails { Bad } { let l: Vec<Vec<u8>> = [big(1), fails_at(n, 0)?, fails_at(n, 1)?]; l.len() }
+pub fn move_loop_break(n: u64) -> u64 { let l: Vec<Vec<u8>> = [big(1), big(2), big(3)]; let t: u64 = 0; for v in move l { t += eat(move v); if n % 2 == 0 { break } }; t }
+pub fn move_loop_return(n: u64) -> u64 { let l: Vec<Vec<u8>> = [big(1), big(2), big(3)]; for v in move l { if v[0] == 2 { return n } }; 0 }
+pub fn partial_move(n: u64) -> u64 { let t = Two { a: big(1), b: big(2), n }; let k = eat(move t.a); if n % 2 == 0 { return k }; t.a = big(3); t.a.len() + t.b.len() }
+pub fn maybe_move(n: u64) -> u64 { let v = big(1); let t: u64 = 0; if n % 2 == 0 { t = eat(move v) }; t }
+pub fn update(n: u64) -> u64 { let t = Two { a: big(1), b: big(2), n }; let u = Two { a: big(3), ..move t }; u.a.len() + u.b.len() }
+pub fn reassign(n: u64) -> u64 { let v = big(1); v = big(2); v = big(3); v.len() + n }
+pub fn reassign_field(n: u64) -> u64 { let t = Two { a: big(1), b: big(2), n }; t.a = big(4); t = Two { a: big(5), b: big(6), n }; t.a.len() }
+pub fn reassign_enum(n: u64) -> u64 { let s = Shape.One(big(1)); s = Shape.Pair { a: big(1), b: big(2) }; if n % 2 == 0 { s = Shape.Nothing }; match s { .One(v) => v.len(), .Pair { a, .. } => a.len(), .Nothing => 0 } }
+pub fn match_move(n: u64) -> u64 { let s = if n % 2 == 0 { Shape.Pair { a: big(1), b: big(2) } } else { Shape.One(big(3)) }; match move s { .One(v) => eat(move v), .Pair { a, b: _ } => eat(move a), .Nothing => 0 } }
+pub fn ignored(n: u64) -> u64 { let _ = big(1); big(2); let (a, _) = (big(3), big(4)); a.len() + n }
+pub fn taken(n: u64) -> u64 { let o: Option<Vec<u8>> = .Some(big(1)); let t = std.mem.replace(mut o, .Some(big(2))); if t is .Some(v) { v.len() + n } else { 0 } }
+pub fn catch_in_loop(n: u64) -> u64 { let t: u64 = 0; for i in 0..3u64 { t += try { let v = big(1); let w = fails_at(n + i, 1)?; v.len() + w.len() } catch { Bad { .. } => 1 } }; t }
+pub fn closure_owned(n: u64) -> u64 { let v = big(1); let l: Vec<u64> = [1, 2, 3]; let r = l.map { x => { let w = v.clone(); w.push(x.to_u8()); w } }; r.len() + n }
+pub fn elem_replace(n: u64) -> u64 { let l: Vec<Vec<u8>> = [big(1), big(2)]; l[0] = big(3); l[1] = big(4); l.truncate(1); l.push(big(5)); l.clear(); l.push(big(6)); l.len() + n }
+pub fn map_values(n: u64) -> u64 { let m: Map<u64, Vec<u8>> = Map.new(); m.insert(1, big(1)); m.insert(1, big(2)); m.insert(2, big(3)); let _ = m.remove(1); m.len() + n }
+pub fn defer_keeps(n: u64) -> u64 { let v = big(1); defer touch(v); if n % 2 == 0 { return 1 }; v.push(1); v.len() }
+priv fn touch(v: Vec<u8>) { let _ = v.len() }
+pub fn loop_state(n: u64) -> u64 { loop (v: Vec<u8> = big(1), i: u64 = 0) { if i == 3 { break v.len() + n }; continue(big(i), i + 1) } }
+pub fn while_let(n: u64) -> u64 { let l: Vec<Vec<u8>> = [big(1), big(2), big(3)]; let t: u64 = 0; while l.try_pop() is .Some(v) { t += v.len(); if n % 2 == 0 && t > 5000 { break } }; t }
+pub fn tree(n: u64) -> u64 { let t = Tree.Node { left: Box.new(Tree.Leaf(big(1))), right: Box.new(Tree.Node { left: Box.new(Tree.Leaf(big(2))), right: Box.new(Tree.Leaf(big(3))) }) }; if n % 2 == 0 { t = Tree.Leaf(big(4)) }; count(t) }
+enum Tree { Leaf(Vec<u8>), Node { left: Box<Tree>, right: Box<Tree> } }
+priv fn count(t: Tree) -> u64 { match t { .Leaf(v) => v.len(), .Node { left, right } => count(left.view()) + count(right.view()) } }
+pub fn text(n: u64) -> u64 { let s = "a text that is long enough to live on the heap ${"x".repeat(4000)}"; s = "$s$n"; let t = s[3..2000].clone(); s = move t; s.len() }
+pub fn or_else(n: u64) -> u64 { let v = fails_at(n, 0) ?? big(9); let w = fails_at(n, 1) ?? big(8); v.len() + w.len() }

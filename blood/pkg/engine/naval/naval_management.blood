@@ -1,0 +1,36 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalManagement {}
+
+pub const NavalManagement.FULFILLMENT: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x5a0 }
+pub const NavalManagement.REPAIR_CHILDREN: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x498 }
+pub const NavalManagement.REQUIREMENTS: engine.memory.Field<NavalManagement, engine.memory.Place> = engine.memory.Field { offset: 0x538 }
+
+@derive(Copy, Eq)
+pub struct BaseSettings { pub priority: i32, pub dockyards: i32 }
+
+@derive(Copy, Eq)
+pub struct CompositionEntry { pub sub_unit: i32, pub role: i32, pub definition: i32, pub amount: i32 }
+
+@derive(Copy, Eq)
+pub struct TaskSettings {
+    pub repair_mode: i32
+    pub repair_split: u8
+    pub repair_target: u32
+    pub auto_reinforcement: u8
+    pub refit_variant: u64
+    pub refit_after_repair: u64
+    pub composition_token: u32
+    pub merge_after_repair: u64
+}
+
+pub fn NavalManagement.automated_homebase(fleet: u64) -> u8 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.base_settings(object: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.base_settings_authenticated(object: u64, mut queue: Vec<u64>) -> BaseSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.composition(object: u64, mut entries: Vec<CompositionEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.max_factories_for_repair(production: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.repair_children(object: u64, mut children: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.repair_dockyards(navy: u64) -> (i32, i32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.ship_refit_line(ship: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalManagement.task_settings(state: u64, task: u64) -> TaskSettings needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

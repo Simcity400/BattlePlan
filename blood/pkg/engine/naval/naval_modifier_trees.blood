@@ -1,0 +1,34 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalModifierTrees {}
+
+pub const NavalModifierTrees.COUNTRY_TREE: engine.memory.Field<NavalModifierTrees, engine.memory.Place> = engine.memory.Field { offset: 0x5b8 }
+
+@derive(Copy)
+pub struct NavalModifierTreesDefinitions {}
+
+pub struct NavalModifierTreesFrame {}
+
+@derive(Copy, Eq)
+pub struct NavalModifierTreesRequest {
+    pub accumulator: u64
+    pub receiver: u64
+    pub kind: u8
+    pub owner: u64
+    pub sub: u32
+    pub combat: u64
+    pub side: u8
+    pub battle_slot: u32
+    pub ordinal: u16
+    pub scope: u8
+}
+
+@derive(Copy, Eq)
+pub struct RawNode {}
+
+pub fn NavalModifierTrees.capture_nonzero_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut nodes: Vec<RawNode>, mut text: Vec<u8>, mut stack: Vec<NavalModifierTreesFrame>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalModifierTrees.capture_tree(root: u64, definitions: NavalModifierTreesDefinitions, mut nodes: Vec<RawNode>, mut text: Vec<u8>, mut stack: Vec<NavalModifierTreesFrame>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalModifierTrees.enumerate(game_state: u64, combats: [engine.ship.NavalCombatDetailsRow], members: [engine.ship.NavalMemberDetailsRow], planes: [engine.ship.NavalAirDetailsRow], sources: [engine.ship.SourceRow], emit: (NavalModifierTreesRequest) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalModifierTreesDefinitions.read() -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalModifierTreesDefinitions.requested(move keys: Vec<u32>) -> NavalModifierTreesDefinitions needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

@@ -1,0 +1,20 @@
+#include <stdatomic.h>
+#include <stdint.h>
+#include <windows.h>
+
+enum { SLOTS = 2048, LOCALS = 64 };
+static __declspec(align(64)) _Atomic(uint64_t) slots[SLOTS];
+static __declspec(thread) uint64_t locals[LOCALS];
+
+uint64_t slots_load(uint32_t at) { return atomic_load_explicit(&slots[at], memory_order_acquire); }
+void slots_store(uint32_t at, uint64_t value) { atomic_store_explicit(&slots[at], value, memory_order_release); }
+uint64_t slots_swap(uint32_t at, uint64_t value) { return atomic_exchange_explicit(&slots[at], value, memory_order_acq_rel); }
+uint64_t slots_add(uint32_t at, uint64_t value) { return atomic_fetch_add_explicit(&slots[at], value, memory_order_acq_rel); }
+int32_t slots_replace(uint32_t at, uint64_t expected, uint64_t value) {
+    return atomic_compare_exchange_strong_explicit(&slots[at], &expected, value, memory_order_acq_rel, memory_order_acquire);
+}
+void slots_wait(uint32_t at, uint64_t seen) { WaitOnAddress((volatile void *)&slots[at], &seen, sizeof seen, INFINITE); }
+void slots_wake(uint32_t at) { WakeByAddressAll((void *)&slots[at]); }
+uint64_t slots_local_load(uint32_t at) { return locals[at]; }
+void slots_local_store(uint32_t at, uint64_t value) { locals[at] = value; }
+void slots_pause(uint32_t tries) { if (tries < 64) YieldProcessor(); else SwitchToThread(); }

@@ -1,0 +1,4 @@
+TestNumber a number of this folder's own tests
+TestNames a root of this folder's own tests
+thread TestLocal a number of this folder's own tests
+thread TestUntouched what nobody stores into

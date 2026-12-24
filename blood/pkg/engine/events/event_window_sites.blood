@@ -1,0 +1,17 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct EventWindowSites {}
+
+pub const EventWindowSites.DESCRIPTION_STRING_FROM_FRAME: i64 = -64
+pub const EventWindowSites.PICTURE_KEY_FROM_STACK: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x30 }
+pub const EventWindowSites.PICTURE_RESOLVED_FROM_FRAME: i64 = -80
+pub const EventWindowSites.PRESENTATION_FAILURE: str = "Event window presentation / tap sentinel, construction or publication failed"
+pub fn EventWindowSites.presentation_taps() -> [ScriptEventSitesSite; 7] { sys.missing() }
+pub const EventWindowSites.TITLE_STRING_FROM_FRAME: i64 = -32
+pub const EventWindowSites.VERDICT_FAILURE: str = "Event window verdict / tap sentinel, construction or publication failed"
+pub fn EventWindowSites.verdict_taps() -> [ScriptEventSitesSite; 7] { sys.missing() }
+pub const EventWindowSites.WINDOW_ACTOR_TAG: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const EventWindowSites.WINDOW_EVENT: engine.memory.Field<EventWindowSites, u64> = engine.memory.Field { offset: 0x68 }
+pub const EventWindowSites.WINDOW_PENDING_INSTANCE: engine.memory.Field<EventWindowSites, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const EventWindowSites.WINDOW_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a20830 }

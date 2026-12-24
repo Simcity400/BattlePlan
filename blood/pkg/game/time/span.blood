@@ -1,0 +1,15 @@
+/// Stretches of hours.
+namespace game.time
+
+/// Both ends belong to it, and the first is never after the last.
+@derive(Copy, Eq)
+pub struct Span { priv first: i32, priv last: i32 }
+
+pub fn Span.new(first: i32, last: i32) -> Option<Span> { if first <= last { .Some(Span { first, last }) } else { .None } }
+pub fn Span.first(span: Span) -> i32 { span.first }
+pub fn Span.last(span: Span) -> i32 { span.last }
+pub fn Span.contains(span: Span, hour: i32) -> bool { span.first <= hour && hour <= span.last }
+
+/// How close an answer is to the hour that was asked.
+@derive(Copy, Eq)
+pub enum Quality { Exact, Coarse, Beyond }

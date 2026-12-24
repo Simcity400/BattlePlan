@@ -1,0 +1,228 @@
+/// The rows of recorded tables at one hour.
+namespace record.hour
+
+/// A table as this build knows it: the names and kinds of its columns, by index.
+pub struct TableSchema {
+    pub name: str
+    pub id: u16
+    pub columns: Vec<(str, record.file.ColumnKind)>
+}
+
+/// Why a table has no rows to show. The rest of the recording may still be whole.
+pub enum TableRefused {
+    Unavailable { table: str, reason: str }
+    Truncated { table: str, missing: u32 }
+    NotRecorded { table: str, capture: record.file.CaptureMode }
+}
+
+pub fn TableRefused.told_at(refused: TableRefused, hour: i32) -> str {
+    match refused {
+        .Unavailable { table, reason } => "hour $hour $table is unavailable: $reason"
+        .Truncated { table, missing } => "hour $hour $table is truncated ($missing missing rows)"
+        .NotRecorded { table, capture } => "hour $hour $table is not recorded in a ${if capture == .Full { "full" } else { "map" }} recording"
+    }
+}
+
+pub struct TableRows {
+    /// The keys of all rows the table has had, by their place in the columns.
+    pub keys: Vec<record.file.Key>
+    /// The places of the live rows, by key.
+    pub rows: Vec<u32>
+    pub columns: Vec<record.file.Plane>
+}
+
+/// The rows of several tables at `hour`. Their sections are read together, each once. A table that cannot be
+/// read refuses only itself.
+pub fn read(recording: record.file.Recording, run: record.file.Run, tables: [TableSchema], hour: i32, mut unpacker: record.file.Unpacker) -> Vec<Result<TableRows, TableRefused>>
+    needs { record.file.Reading } {
+    let plans = plan(recording.container, run, tables, hour, mut unpacker)
+    let sections = recording.container.sections(plans.extents(), mut unpacker)
+    plans.rows(sections, tables)
+}
+
+/// What the rows of some tables at one hour are read from.
+pub struct Plans {
+    hour: i32
+    tables: Vec<Result<TablePlan, TableRefused>>
+}
+
+/// Where a column's cells at an hour come from.
+priv enum Source {
+    Epoch { entry: record.file.EpochEntry, parts: Vec<record.file.EpochPart> }
+    /// The recording's declaration of the table does not name the column.
+    Undeclared
+}
+
+/// The column that tells which rows of a table are there, then the others by index.
+priv struct TablePlan {
+    alive: Source
+    columns: Vec<Source>
+    /// The rows the table has had, and where their keys are.
+    rows: u64
+    key_blocks: Vec<record.file.KeyBlock>
+}
+
+@cold
+priv fn TableSchema.unavailable(schema: TableSchema, reason: str) -> TableRefused { .Unavailable { table: schema.name.clone(), reason: reason.clone() } }
+
+@cold
+priv fn TableSchema.unreadable(schema: TableSchema, refused: record.file.Refused) -> TableRefused {
+    schema.unavailable("damaged: The recording is damaged: ${refused.text()}")
+}
+
+/// Finds the epochs that hold `hour` for every column of each table, or why a table has no rows then.
+pub fn plan(container: record.file.Container, run: record.file.Run, tables: [TableSchema], hour: i32, mut unpacker: record.file.Unpacker) -> Plans needs { record.file.Reading } {
+    let plans = Plans { hour, tables: Vec.with_capacity(tables.len()) }
+    for schema in tables { plans.tables.push(try plan_table(container, run, schema, hour, mut unpacker)) }
+    plans
+}
+
+priv fn plan_table(container: record.file.Container, run: record.file.Run, schema: TableSchema, hour: i32, mut unpacker: record.file.Unpacker) -> TablePlan needs { record.file.Reading } fails { TableRefused } {
+    let .Some(table) = run.directory.table(.Recorded(schema.id)) else { fail schema.unavailable("${schema.name} is not in this session of the recording") }
+    check_kinds(table, schema)?
+    check_standing(run, table, schema, hour)?
+    let finder = EpochFinder { run_first: run.directory.first, hour }
+    let alive = finder.find(container, table, schema, .Alive, mut unpacker)?
+    let columns: Vec<Source> = Vec.with_capacity(schema.columns.len())
+    for i in 0..schema.columns.len() { columns.push(finder.find(container, table, schema, .Value(i.to_u16()), mut unpacker)?) }
+    TablePlan { alive, columns, rows: table.keys.to_u64(), key_blocks: table.key_blocks.clone() }
+}
+
+priv fn check_kinds(table: record.file.TableDirectory, schema: TableSchema) fails { TableRefused } {
+    for column in table.columns {
+        if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
+            let expected = schema.columns[index.to_u64()].1
+            if column.kind != expected {
+                fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
+            }
+        }
+    }
+}
+
+priv fn name_of(kind: record.file.ColumnKind) -> str { if kind == .Number { "Number" } else { "Bytes" } }
+
+/// Refuses a table that is not whole at `hour`.
+priv fn check_standing(run: record.file.Run, table: record.file.TableDirectory, schema: TableSchema, hour: i32) fails { TableRefused } {
+    match table.standing_at(hour) {
+        .Complete => ()
+        .Truncated { missing } => fail .Truncated { table: schema.name.clone(), missing }
+        .NotRecorded { .. } => fail .NotRecorded { table: schema.name.clone(), capture: table.capture }
+        .Unavailable { reason } | .Withheld { reason } => fail schema.unavailable(run.words.get_cloned(reason.to_u64()) ?? "")
+    }
+}
+
+@derive(Copy)
+priv struct EpochFinder {
+    run_first: i32
+    hour: i32
+}
+
+/// Finds the epoch of a column that holds the hour, from the hour's own year back.
+priv fn EpochFinder.find(finder: EpochFinder, container: record.file.Container, table: record.file.TableDirectory, schema: TableSchema, field: record.file.Field, mut unpacker: record.file.Unpacker) -> Source
+    needs { record.file.Reading } fails { TableRefused } {
+    let .Some(column) = table.column(field) else { return .Undeclared }
+    let year = record.file.year_of(finder.run_first, finder.hour)
+    loop {
+        let list = container.epochs_of_year(column, finder.run_first, year, mut unpacker) catch { refused => fail schema.unreadable(refused) }
+        if list.holding(finder.hour) is .Some(entry) { return Source.Epoch { entry, parts: list.parts_of(entry).to_vec() } }
+        if year == 0 { fail schema.unavailable("damaged: no epoch of ${schema.name} holds hour ${finder.hour}") }
+        year -= 1
+    }
+}
+
+/// The extents that the planned tables still need to read.
+pub fn Plans.extents(plans: Plans) -> Vec<record.file.Extent> {
+    let wanted: Vec<record.file.Extent> = []
+    for planned in plans.tables {
+        if planned is .Ok(plan) {
+            plan.alive.extents(plans.hour, mut wanted)
+            for column in plan.columns { column.extents(plans.hour, mut wanted) }
+            for block in plan.key_blocks { wanted.push(block.section.extent) }
+        }
+    }
+    wanted
+}
+
+priv fn Source.extents(source: Source, hour: i32, mut wanted: Vec<record.file.Extent>) {
+    if source is .Epoch { parts, .. } {
+        for part in record.file.parts_due(parts, hour) { wanted.push(part.section.extent) }
+    }
+}
+
+/// The rows of each planned table, once the sections are read.
+pub fn Plans.rows(plans: Plans, sections: record.file.Sections, tables: [TableSchema]) -> Vec<Result<TableRows, TableRefused>> {
+    let read: Vec<Result<TableRows, TableRefused>> = Vec.with_capacity(tables.len())
+    for i in 0..tables.len() {
+        read.push(match plans.tables[i] {
+            .Ok(plan) => try rows_of(sections, plan, tables[i], plans.hour)
+            .Err(refused) => .Err(refused.clone())
+        })
+    }
+    read
+}
+
+priv fn rows_of(sections: record.file.Sections, plan: TablePlan, schema: TableSchema, hour: i32) -> TableRows fails { TableRefused } {
+    let alive = column_of(sections, plan.alive, .Number, plan.rows, schema, hour)?
+    let columns: Vec<record.file.Plane> = Vec.with_capacity(plan.columns.len())
+    for i in 0..plan.columns.len() { columns.push(column_of(sections, plan.columns[i], schema.columns[i].1, plan.rows, schema, hour)?) }
+    let keys = sections.keys(plan.key_blocks) catch { refused => fail schema.unreadable(refused) }
+    let rows = live_rows(alive, keys)
+    check_cells(rows, columns, schema)?
+    TableRows { keys, rows, columns }
+}
+
+priv fn column_of(sections: record.file.Sections, source: Source, kind: record.file.ColumnKind, rows: u64, schema: TableSchema, hour: i32) -> record.file.Plane fails { TableRefused } {
+    match source {
+        .Undeclared => record.file.Plane.unrecorded(kind, rows)
+        .Epoch { entry, parts } => sections.cells_at(entry, parts, hour) catch { refused =>
+            fail schema.unavailable("damaged: The recording is damaged: ${schema.name} from hour ${entry.first}: ${refused.text()}")
+        }
+    }
+}
+
+/// The rows that are there, by key.
+priv fn live_rows(alive: record.file.Plane, keys: [record.file.Key]) -> Vec<u32> {
+    let rows: Vec<u32> = Vec.with_capacity(keys.len())
+    let sorted = true
+    let last = record.file.Key { high: 0, low: 0 }
+    for row in 0..std.num.min(alive.len(), keys.len()) {
+        if alive.states[row] != .Value { continue }
+        if keys[row] < last { sorted = false }
+        last = keys[row]
+        rows.push(row.to_u32())
+    }
+    if !sorted { rows.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
+    rows
+}
+
+/// Refuses the table when a row that is there has a cell its fields cannot say.
+priv fn check_cells(rows: [u32], columns: [record.file.Plane], schema: TableSchema) fails { TableRefused } {
+    for row in rows {
+        for i in 0..columns.len() {
+            let state = columns[i].state(row.to_u64())
+            if state == .Value { continue }
+            if state != .Missing { fail schema.unavailable("${schema.name}.${schema.columns[i].0} is not recorded and its row cannot say so") }
+            if columns[i].kind == .Bytes { fail schema.unavailable("A Missing cell in a text column") }
+        }
+    }
+}
+
+/// A number cell as its field reads it: a missing one is 0.
+pub fn TableRows.number(table: TableRows, column: u64, row: u64) -> i64 {
+    if table.columns[column].state(row) == .Value { table.columns[column].numbers[row] } else { 0 }
+}
+
+pub fn TableRows.text(table: TableRows, column: u64, row: u64) -> [u8] { table.columns[column].bytes(row) }
+
+/// The place of the row with `key` in the columns.
+pub fn TableRows.row_of(table: TableRows, key: record.file.Key) -> Option<u64> {
+    let low: u64 = 0
+    let high = table.rows.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if table.keys[table.rows[middle].to_u64()] < key { low = middle + 1 } else { high = middle }
+    }
+    if low == table.rows.len() { return .None }
+    let row = table.rows[low].to_u64()
+    if table.keys[row] == key { .Some(row) } else { .None }
+}

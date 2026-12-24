@@ -1,0 +1,15 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct ProgramStatus {}
+
+pub const ProgramStatus.BATCH: engine.memory.Field<ProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const ProgramStatus.BREAKTHROUGH: engine.memory.Field<ProgramStatus, engine.memory.Place> = engine.memory.Field { offset: 0x50 }
+
+pub struct BatchedStatus { pub country: engine.memory.Country, pub status: u64, pub block: Option<[u8; 104]> }
+
+pub fn ProgramStatus.from_country(country: engine.memory.Country, countries: engine.country.CountryReader) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProgramStatus.pool_from_block(block: [u8; 104]) -> u64 fails { engine.memory.Refused } { sys.missing() }
+pub fn ProgramStatus.programs(status: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn ProgramStatus.programs_from_block(block: [u8; 104]) -> engine.memory.List fails { engine.memory.Refused } { sys.missing() }
+pub fn ProgramStatus.read_batch(countries: engine.country.CountryReader, batch: [engine.memory.Country], mut out: [BatchedStatus; 64]) -> (u64, Option<str>) needs { engine.memory.Game } { sys.missing() }

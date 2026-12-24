@@ -1,0 +1,15 @@
+/// The fact packs: what a recording keeps about the game beside its tables.
+namespace record.file
+
+const FACT_PACK: str = "a fact pack"
+
+/// Refuses a recording with a fact pack that is not where the root says. Only the first byte of an
+/// unpacked one is read here. The rest is checked when somebody asks for the pack.
+pub fn Container.check_facts(container: Container) needs { std.sys.Fs } fails { Refused } {
+    for fact in container.root.facts {
+        let extent = fact.extent
+        if extent.raw == 0 { fail damaged(FACT_PACK, "section is empty") }
+        if extent.end() > container.length { fail damaged(FACT_PACK, "extent lies past the revision opened") }
+        if extent.codec == .Packed && extent.stored == extent.raw { let _ = open_section(.Facts, container.first_byte(extent)?)? }
+    }
+}

@@ -1,0 +1,112 @@
+/// Writes that look as if they reach a container, and may only reach a copy.
+namespace places
+
+@derive(Copy, Eq, Show)
+struct Four { x: u64, y: u64, z: u64, w: u64 }
+struct Unit { hp: u64, name: str, log: Vec<u64> }
+struct Army { units: Vec<Unit>, lead: Unit, spare: Option<Unit>, seen: Map<u64, Unit>, grid: [Four; 3], count: u64 }
+enum Order { Move { to: u64, path: Vec<u64> }, Hold(u64), Idle }
+
+priv fn unit(hp: u64) -> Unit { Unit { hp, name: "a unit with a name longer than twenty three", log: [1] } }
+priv fn four(x: u64) -> Four { Four { x, y: 2, z: 3, w: 4 } }
+priv fn army() -> Army {
+    let seen: Map<u64, Unit> = Map.new()
+    seen.insert(7, unit(70))
+    Army { units: [unit(1), unit(2), unit(3)], lead: unit(10), spare: .Some(unit(20)), seen: move seen, grid: [four(1), four(2), four(3)], count: 0 }
+}
+priv fn hurt(mut u: Unit) { u.hp += 100; u.log.push(5) }
+priv fn hurt_four(mut f: Four) { f.x += 100 }
+priv fn state(u: Unit) -> u64 { u.hp * 1000 + u.log.len() }
+
+// let from a place, then a write. A write that does not land must be refused; got and want differ when it is lost.
+pub fn a_let_index_field() -> u64 { let a = army(); let u = a.units[0]; u.hp = 50; a.units[0].hp }
+pub fn a_let_index_push() -> u64 { let a = army(); let u = a.units[0]; u.log.push(9); a.units[0].log.len() }
+pub fn a_let_index_call() -> u64 { let a = army(); let u = a.units[0]; hurt(mut u); state(a.units[0]) }
+pub fn a_let_field() -> u64 { let a = army(); let u = a.lead; u.hp = 50; a.lead.hp }
+pub fn a_let_field_push() -> u64 { let a = army(); let l = a.lead.log; l.push(9); a.lead.log.len() }
+pub fn a_let_vec_field() -> u64 { let a = army(); let l = a.units; l.push(unit(4)); a.units.len() }
+pub fn a_let_array_elem() -> u64 { let a = army(); let g = a.grid[1]; g.x = 50; a.grid[1].x }
+pub fn a_let_whole_vec() -> u64 { let v: Vec<u64> = [1, 2]; let w = v; w.push(3); v.len() }
+pub fn a_let_str() -> u64 { let s = "ab"; let t = s; t.push("c"); s.len() }
+pub fn a_let_map_view() -> u64 { let a = army(); if a.seen.get_view(7) is .Some(u) { u.hp = 50 }; if a.seen.get_view(7) is .Some(u) { u.hp } else { 0 } }
+pub fn a_let_map_lookup() -> u64 { let a = army(); if a.seen.lookup(7) is .Some(u) { u.hp = 50; let _ = u.hp }; if a.seen.get_view(7) is .Some(u) { u.hp } else { 0 } }
+pub fn a_let_map_index() -> u64 { let a = army(); a.seen[7].hp = 50; if a.seen.get_view(7) is .Some(u) { u.hp } else { 0 } }
+pub fn a_let_slice() -> u64 { let v: Vec<u64> = [1, 2, 3]; let s = v[0..2]; s[0] = 50; v[0] }
+pub fn a_let_view_of_mut() -> u64 { let v: Vec<u64> = [1, 2, 3]; let s = v.slice_mut(0, 2); s[0] = 50; v[0] }
+pub fn a_slice_of_slice_mut() -> u64 { let v: Vec<u64> = [1, 2, 3]; let s = v.slice_mut(0, 3); let t = s[1..3]; t[0] = 50; v[1] }
+pub fn a_vec_slice() -> u64 { let v: Vec<u64> = [1, 2, 3]; v.slice(0, 2).push(4); v.len() }
+pub fn a_get_cloned() -> u64 { let a = army(); if a.units.get_cloned(0) is .Some(u) { hurt(mut u) }; a.units[0].hp }
+pub fn a_get_view_push() -> u64 { let a = army(); if a.units.get_view(0) is .Some(u) { hurt(mut u) }; a.units[0].hp }
+
+// Patterns.
+pub fn b_is_field() -> u64 { let a = army(); if a.spare is .Some(u) { u.hp = 50 }; if a.spare is .Some(u) { u.hp } else { 0 } }
+pub fn b_is_push() -> u64 { let o: Option<Vec<u64>> = .Some([1]); if o is .Some(v) { v.push(2) }; if o is .Some(v) { v.len() } else { 0 } }
+pub fn b_is_call() -> u64 { let a = army(); if a.spare is .Some(u) { hurt(mut u) }; if a.spare is .Some(u) { u.hp } else { 0 } }
+pub fn b_is_number() -> u64 { let o: Option<u64> = .Some(1); if o is .Some(n) { n += 1; let _ = n }; o ?? 0 }
+pub fn b_while_is() -> u64 { let o: Option<u64> = .Some(1); let t: u64 = 0; while o is .Some(n) { n += 1; t += 1; if t > 3 { o = .None } }; t }
+pub fn b_match_push() -> u64 { let o: Option<Vec<u64>> = .Some([1]); match o { .Some(v) => v.push(2), .None => () }; if o is .Some(v) { v.len() } else { 0 } }
+pub fn b_match_field() -> u64 { let a = army(); match a.spare { .Some(u) => { u.hp = 50 }, .None => () }; if a.spare is .Some(u) { u.hp } else { 0 } }
+pub fn b_match_named() -> u64 { let o = Order.Move { to: 1, path: [1] }; match o { .Move { to, path } => { to = 5; path.push(to) }, _ => () }; if o is .Move { to, path } { to * 1000 + path.len() } else { 0 } }
+pub fn b_match_tuple() -> u64 { let t = (1u64, [1u64, 2]); match t { (n, v) => { n += 1; let _ = n + v[0] } }; t.0 }
+pub fn b_let_else() -> u64 { let a = army(); let .Some(u) = a.spare else { return 0 }; u.hp = 50; if a.spare is .Some(w) { w.hp } else { 0 } }
+pub fn b_let_struct() -> u64 { let a = army(); let Four { x, y, .. } = a.grid[0]; x = 50; let _ = x + y; a.grid[0].x }
+pub fn b_match_index() -> u64 { let v: Vec<Order> = [.Hold(1), .Idle]; match v[0] { .Hold(n) => { n += 1; let _ = n }, _ => () }; if v[0] is .Hold(n) { n } else { 0 } }
+pub fn b_mut_param_is() -> u64 { let a = army(); lead_is(mut a); if a.spare is .Some(u) { u.hp } else { 0 } }
+priv fn lead_is(mut a: Army) { if a.spare is .Some(u) { u.hp = 50; u.log.push(1) } }
+
+// Loops.
+pub fn c_for_field() -> u64 { let a = army(); for u in a.units { u.hp = 50 }; a.units[0].hp }
+pub fn c_for_push() -> u64 { let a = army(); for u in a.units { u.log.push(2) }; a.units[0].log.len() }
+pub fn c_for_number() -> u64 { let v: Vec<u64> = [1, 2]; for x in v { x += 1; let _ = x }; v[0] }
+pub fn c_for_copy() -> u64 { let v: Vec<Four> = [four(1)]; for f in v { f.x = 50; let _ = f.x }; v[0].x }
+pub fn c_for_mut() -> u64 { let a = army(); for u in mut a.units { hurt(mut u) }; state(a.units[2]) }
+pub fn c_for_mut_break() -> u64 { let v: Vec<Four> = [four(1), four(2), four(3)]; for f in mut v { f.x += 100; if f.x == 102 { break } }; v[0].x * 1000000 + v[1].x * 1000 + v[2].x }
+pub fn c_for_mut_continue() -> u64 { let v: Vec<Unit> = [unit(1), unit(2), unit(3)]; for u in mut v { u.hp += 100; if u.hp == 102 { continue }; u.log.push(1) }; state(v[1]) + state(v[2]) }
+pub fn c_for_mut_return() -> u64 { let v: Vec<Unit> = [unit(1), unit(2)]; early(mut v); state(v[0]) }
+priv fn early(mut v: Vec<Unit>) { for u in mut v { u.hp += 100; u.log.push(3); return } }
+pub fn c_for_mut_array() -> u64 { let a = army(); for g in mut a.grid { hurt_four(mut g) }; a.grid[2].x }
+pub fn c_for_mut_nested() -> u64 { let v: Vec<Vec<u64>> = [[1, 2], [3]]; for r in mut v { for x in mut r { x *= 10 }; r.push(7) }; v[0][1] * 1000 + v[1].len() }
+pub fn c_for_mut_replace() -> u64 { let v: Vec<Vec<u64>> = [[1, 2], [3]]; for r in mut v { r = [9, 9, 9] }; v[0].len() * 10 + v[1].len() }
+pub fn c_push_while_walking() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for x in v { if t < 100 { v.push(x) }; t += x }; t }
+pub fn c_clear_while_walking() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for x in v { v.clear(); t += x }; t }
+pub fn c_assign_while_walking() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for x in v { v = [9]; t += x }; t }
+pub fn c_edit_while_walking() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for x in v { v[2] = 50; t += x }; t }
+pub fn c_edit_owned_while_walking() -> u64 { let a = army(); let t: u64 = 0; for u in a.units { a.units[2].hp = 50; t += u.hp }; t }
+pub fn c_edit_field_while_walking() -> u64 { let a = army(); let t: u64 = 0; for u in a.units { a.count += u.hp; t += a.count }; t }
+pub fn c_call_while_walking() -> u64 { let a = army(); let t: u64 = 0; for u in a.units { all_up(mut a); t += u.hp }; t }
+priv fn all_up(mut a: Army) { for u in mut a.units { u.hp += 100 } }
+pub fn c_map_insert_while_walking() -> u64 { let m: Map<u64, u64> = Map.new(); m.insert(1, 1); m.insert(2, 2); let n: u64 = 0; for k in m.keys_view() { m.insert(k + 100, 0); n += 1; if n > 50 { break } }; n }
+pub fn c_map_for_each_insert() -> u64 { let m: Map<u64, u64> = Map.new(); m.insert(1, 1); m.insert(2, 2); m.for_each { k, v => m.insert(k + 100, v) }; m.len() }
+pub fn c_vec_for_each_push() -> u64 { let v: Vec<u64> = [1, 2]; v.for_each { x => v.push(x) }; v.len() }
+pub fn c_vec_map_push() -> u64 { let v: Vec<u64> = [1, 2]; let w = v.map { x => { v.push(x); x } }; w.len() * 10 + v.len() }
+pub fn c_retain_outer() -> u64 { let v: Vec<u64> = [1, 2, 3, 4]; let kept: u64 = 0; v.retain { x => { let k = x % 2 == 0; if k { kept += 1 }; k } }; v.len() * 10 + kept }
+pub fn c_bound_moves() -> u64 { let v: Vec<u64> = [1, 2, 3]; let t: u64 = 0; for i in 0..v.len() { v.push(i); t += 1 }; t * 100 + v.len() }
+pub fn c_loop_var_write() -> u64 { let t: u64 = 0; for i in 0..5u64 { t += 1; i += 3; let _ = i }; t }
+pub fn c_inclusive_max() -> u64 { let t: u64 = 0; for i in 250u8..=255u8 { t += i.to_u64() }; t }
+pub fn c_empty_range() -> u64 { let t: u64 = 0; for _ in 5u64..3 { t += 1 }; t }
+
+// Views, then growth.
+pub fn d_index_view_grow() -> u64 { let a = army(); let u = a.units[0]; for i in 0..100u64 { a.units.push(unit(i)) }; u.hp }
+pub fn d_index_view_edit() -> u64 { let a = army(); let u = a.units[0]; a.units[0].hp = 77; u.hp }
+pub fn d_index_copy_edit() -> u64 { let v: Vec<Four> = [four(1)]; let f = v[0]; v[0].x = 77; f.x }
+pub fn d_field_view_edit() -> u64 { let a = army(); let l = a.lead; a.lead.hp = 77; l.hp }
+pub fn d_field_view_replace() -> u64 { let a = army(); let l = a.lead.name; a.lead.name = "short"; l.len() }
+pub fn d_field_view_call() -> u64 { let a = army(); let u = a.units[0]; all_up(mut a); u.hp }
+pub fn d_field_view_closure() -> u64 { let a = army(); let u = a.units[0]; twice { => all_up(mut a) }; u.hp }
+priv fn twice(f: () -> ()) { f(); f() }
+pub fn d_opt_view_edit() -> u64 { let a = army(); let o = a.spare; a.spare = .None; if o is .Some(u) { u.hp } else { 0 } }
+pub fn d_is_view_edit() -> u64 { let a = army(); if a.spare is .Some(u) { a.spare = .None; u.hp } else { 0 } }
+pub fn d_match_view_edit() -> u64 { let a = army(); match a.spare { .Some(u) => { a.spare = .Some(unit(9)); u.hp * 1000 + u.log.len() }, .None => 0 } }
+pub fn d_match_state() -> u64 { let o = Order.Move { to: 3, path: [1, 2, 3] }; match o { .Move { to, path } => { o = Order.Idle; to * 1000 + path.len() }, _ => 0 } }
+pub fn d_match_number() -> u64 { let o = Order.Hold(3); match o { .Hold(n) => { o = Order.Hold(9); n }, _ => 0 } }
+pub fn d_match_param() -> u64 { let a = army(); match_param(mut a) }
+priv fn match_param(mut a: Army) -> u64 { match a.spare { .Some(u) => { a.spare = .Some(unit(9)); a.lead.hp = 1; u.hp }, .None => 0 } }
+pub fn d_str_slice() -> str { let s = "hello world, this is a long text"; let t = s[0..5]; s = "gone, and this is also a long text"; t.clone() }
+pub fn d_str_slice_push() -> str { let s = "hello world, this is a long text"; let t = s[0..5]; for _ in 0..100u64 { s.push("xxxxxxxxxxxxxxxxxxxx") }; t.clone() }
+pub fn d_get_view_grow() -> u64 { let a = army(); let o = a.units.get_view(0); a.units.push(unit(4)); if o is .Some(u) { u.hp } else { 0 } }
+pub fn d_view_field_grow() -> u64 { let a = army(); let h = Peek { at: a.units[0] }; for i in 0..100u64 { a.units.push(unit(i)) }; h.at.hp }
+struct Peek { at: view Unit }
+pub fn d_view_vec_grow() -> u64 { let s = "one two three four five six seven"; let w = std.text.split_views(s, " "); s.push(" eight eight eight eight eight eight eight"); w[0].len() }
+pub fn d_returned_view() -> u64 { let a = army(); let u = first(a); a.units.clear(); u.hp }
+priv fn first(a: Army) -> view Unit { a.units[0] }
+pub fn d_swap() -> u64 { let a = army(); let u = a.units[0]; a.units.swap(0, 2); u.hp }

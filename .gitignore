@@ -2,6 +2,9 @@
 /tools/release-signer/target/
 /build_slots/
 /build_slots_check/
+/blood/.blood/
+/blood/.blood-copy/
+/blood/build/
 node_modules/
 *.pdb
 *.obj

@@ -1,0 +1,101 @@
+refused a_push_arg_grows_owner: live_view
+refused b_box_view: live_view
+refused b_mut_slice_then_push: live_view
+refused b_same_field: aliased_call_arguments
+refused b_two_elements: aliased_call_arguments
+refused b_two_rows: aliased_call_arguments
+refused b_two_slices: live_view
+refused b_view_and_closure: live_view
+ok    a_store_after_grow got 51001 want 51001
+ok    a_store_field_after_grow got 51001 want 51001
+ok    a_add_after_grow got 61001 want 61001
+ok    a_nested_push got 51002 want 51002
+ok    a_insert_len got 23 want 23
+ok    a_field_from_whole got 50 want 50
+ok    a_option_replaced got 11 want 11
+ok    b_two_fields got 2012 want 2012
+ok    b_for_range_shadow got 30 want 30
+WRONG c_shift_literal_1 got false want true
+WRONG c_shift_literal_let got 0 want 1
+ok    c_mul_then_widen got 7 want 7
+ok    c_compare_mixed got true want true
+ok    c_compare_literal got true want true
+ok    c_i8_shift got -1 want -1
+ok    c_neg_zero_key got 1 want 1
+ok    c_nan_key got 2 want 2
+ok    c_nan_equal got false want false
+ok    c_vec_nan_equal got false want false
+ok    c_float_text got 1101.0 1e21 0.1 want 1101.0 1e21 0.1
+ok    d_unit_equal got true want true
+ok    d_unit_equal_let got true want true
+WRONG d_result_dropped got 1 want 3
+WRONG d_provide_one got 12 want 13
+WRONG e_handle_lost got 12 want 162
+WRONG e_handle_lost_call got 12 want 162
+WRONG f_address_late got 99 want 79
+ok    f_address_kept got 79 want 79
+exit 0
+dev BLOOD_RT_GUARD differs:
+  @@ -1,29 +1 @@
+  -ok    a_store_after_grow got 51001 want 51001
+  -ok    a_store_field_after_grow got 51001 want 51001
+  -ok    a_add_after_grow got 61001 want 61001
+  -ok    a_nested_push got 51002 want 51002
+  -ok    a_insert_len got 23 want 23
+  -ok    a_field_from_whole got 50 want 50
+  -ok    a_option_replaced got 11 want 11
+  -ok    b_two_fields got 2012 want 2012
+  -ok    b_for_range_shadow got 30 want 30
+  -WRONG c_shift_literal_1 got false want true
+  -WRONG c_shift_literal_let got 0 want 1
+  -ok    c_mul_then_widen got 7 want 7
+  -ok    c_compare_mixed got true want true
+  -ok    c_compare_literal got true want true
+  -ok    c_i8_shift got -1 want -1
+  -ok    c_neg_zero_key got 1 want 1
+  -ok    c_nan_key got 2 want 2
+  -ok    c_nan_equal got false want false
+  -ok    c_vec_nan_equal got false want false
+  -ok    c_float_text got 1101.0 1e21 0.1 want 1101.0 1e21 0.1
+  -ok    d_unit_equal got true want true
+  -ok    d_unit_equal_let got true want true
+  -WRONG d_result_dropped got 1 want 3
+  -WRONG d_provide_one got 12 want 13
+  -WRONG e_handle_lost got 12 want 162
+  -WRONG e_handle_lost_call got 12 want 162
+  -WRONG f_address_late got 99 want 79
+  -ok    f_address_kept got 79 want 79
+  -exit 0
+  +exit 101
+release BLOOD_RT_GUARD differs:
+  @@ -1,29 +1 @@
+  -ok    a_store_after_grow got 51001 want 51001
+  -ok    a_store_field_after_grow got 51001 want 51001
+  -ok    a_add_after_grow got 61001 want 61001
+  -ok    a_nested_push got 51002 want 51002
+  -ok    a_insert_len got 23 want 23
+  -ok    a_field_from_whole got 50 want 50
+  -ok    a_option_replaced got 11 want 11
+  -ok    b_two_fields got 2012 want 2012
+  -ok    b_for_range_shadow got 30 want 30
+  -WRONG c_shift_literal_1 got false want true
+  -WRONG c_shift_literal_let got 0 want 1
+  -ok    c_mul_then_widen got 7 want 7
+  -ok    c_compare_mixed got true want true
+  -ok    c_compare_literal got true want true
+  -ok    c_i8_shift got -1 want -1
+  -ok    c_neg_zero_key got 1 want 1
+  -ok    c_nan_key got 2 want 2
+  -ok    c_nan_equal got false want false
+  -ok    c_vec_nan_equal got false want false
+  -ok    c_float_text got 1101.0 1e21 0.1 want 1101.0 1e21 0.1
+  -ok    d_unit_equal got true want true
+  -ok    d_unit_equal_let got true want true
+  -WRONG d_result_dropped got 1 want 3
+  -WRONG d_provide_one got 12 want 13
+  -WRONG e_handle_lost got 12 want 162
+  -WRONG e_handle_lost_call got 12 want 162
+  -WRONG f_address_late got 99 want 79
+  -ok    f_address_kept got 79 want 79
+  -exit 0
+  +exit 101

@@ -1,0 +1,162 @@
+/// The lists of epochs a column's directory and year pages hold.
+namespace record.file
+
+pub const HOURS_A_YEAR: i32 = 8_760
+
+/// One stretch of an epoch's changes. The first part's section also holds the epoch's snapshot.
+@derive(Copy, Eq)
+pub struct EpochPart {
+    pub after: i32
+    pub through: i32
+    pub changes: u32
+    pub section: SectionRef
+}
+
+/// The hours one snapshot and the changes after it answer for.
+@derive(Copy)
+pub struct EpochEntry {
+    pub first: i32
+    pub last: i32
+    pub closed: bool
+    pub keys: u32
+    pub changes: u32
+    pub coding: Coding
+    priv from: u32
+    priv count: u32
+}
+
+/// Epochs in the order they were written, with the parts of all of them in one run of memory. A run has
+/// thousands of these lists, so a list takes no more memory than it needs.
+pub struct EpochList {
+    pub entries: Vec<EpochEntry>
+    priv parts: Vec<EpochPart>
+}
+
+pub fn EpochList.new() -> EpochList { EpochList { entries: [], parts: [] } }
+
+pub fn EpochList.read(mut c: Cursor, coding: Coding) -> EpochList fails { Refused } {
+    let count = c.count()?
+    let room = c.room_for(count)
+    let list = EpochList { entries: Vec.with_capacity(room), parts: Vec.with_capacity(room) }
+    for _ in 0..count { list.read_entry(mut c, coding)? }
+    list
+}
+
+pub fn EpochList.read_entry(mut list: EpochList, mut c: Cursor, coding: Coding) fails { Refused } {
+    let first = c.hour()?
+    let last = c.hour_after(first, "an epoch entry")?
+    let closed = c.flag()?
+    let keys = c.count32()?
+    let changes = c.count32()?
+    let count = c.count32()?
+    if count == 0 { fail damaged("an epoch entry", "names no parts") }
+    let from = list.parts.len().to_u32()
+    for _ in 0..count { list.parts.push(EpochPart.read(mut c, coding, first)?) }
+    list.entries.push(EpochEntry { first, last, closed, keys, changes, coding, from, count })
+}
+
+pub fn EpochPart.read(mut c: Cursor, coding: Coding, first: i32) -> EpochPart fails { Refused } {
+    let what = "an epoch's part"
+    let after = c.hour_after(first, what)?
+    let through = c.hour_after(after, what)?
+    let changes = c.count32()?
+    EpochPart { after, through, changes, section: SectionRef.read(mut c, coding, what, "bundle")? }
+}
+
+pub fn EpochList.parts_of(list: EpochList, entry: EpochEntry) -> [EpochPart] {
+    let from = entry.from.to_u64()
+    list.parts.view_of()[from..from + entry.count.to_u64()]
+}
+
+/// Continues the open epoch that started at `first`, with another part when it has more changes.
+pub fn EpochList.continue_open(mut list: EpochList, first: i32, part: Option<EpochPart>, through: i32, closed: bool) fails { Refused } {
+    let at = list.entries.len()
+    while at > 0 && (list.entries[at - 1].first != first || list.entries[at - 1].closed) { at -= 1 }
+    if at == 0 { fail damaged("a directory page", "continues an epoch of hour $first that is not open") }
+    let entry = list.entries[at - 1]
+    if part is .Some(added) {
+        entry.changes = entry.changes.wrapping_add(added.changes)
+        list.add_part(mut entry, added)
+    }
+    entry.last = std.num.max(entry.last, through)
+    entry.closed = closed
+    list.entries[at - 1] = entry
+}
+
+/// Adds a part to `entry`, whose parts move to the end first when others follow them.
+priv fn EpochList.add_part(mut list: EpochList, mut entry: EpochEntry, part: EpochPart) {
+    let from = entry.from.to_u64()
+    if from + entry.count.to_u64() != list.parts.len() {
+        entry.from = list.parts.len().to_u32()
+        for i in 0..entry.count.to_u64() {
+            let moved = list.parts[from + i]
+            list.parts.push(moved)
+        }
+    }
+    list.parts.push(part)
+    entry.count += 1
+}
+
+/// Adds the epochs of another list that start in `year`.
+pub fn EpochList.add_year(mut list: EpochList, more: EpochList, run_first: i32, year: u32) {
+    for entry in more.entries {
+        if year_of(run_first, entry.first) != year { continue }
+        let added = entry
+        added.from = list.parts.len().to_u32()
+        for part in more.parts_of(entry) { list.parts.push(part) }
+        list.entries.push(added)
+    }
+}
+
+/// Drops the epochs that a new page for `year` now holds.
+pub fn EpochList.drop_year(mut list: EpochList, run_first: i32, year: u32) {
+    list.entries.retain { entry => year_of(run_first, entry.first) != year }
+}
+
+/// Stretches the open last epoch to `through`, the last hour written.
+pub fn EpochList.stretch(mut list: EpochList, through: i32) {
+    let count = list.entries.len()
+    if count == 0 || list.entries[count - 1].closed { return }
+    list.entries[count - 1].last = std.num.max(list.entries[count - 1].last, through)
+}
+
+/// The epoch that answers for `hour`. Where one closes and the next opens, it is the one that closes.
+pub fn EpochList.holding(list: EpochList, hour: i32) -> Option<EpochEntry> {
+    let found: Option<EpochEntry> = .None
+    for entry in list.entries {
+        if entry.first > hour { break }
+        if entry.last < hour { continue }
+        if entry.first < hour || found is .None { found = .Some(entry) }
+        if entry.first == hour { break }
+    }
+    found
+}
+
+pub fn year_of(run_first: i32, hour: i32) -> u32 {
+    let hours = hour.to_i64() - run_first.to_i64()
+    if hours < 0 { 0 } else { (hours / HOURS_A_YEAR.to_i64()).to_u32() }
+}
+
+/// The epochs of a year's own page, or after the last such year the ones that are in no page yet.
+pub fn Container.epochs_written(container: Container, column: ColumnDirectory, year: u64, years: u64, mut unpacker: Unpacker) -> EpochList needs { Reading } fails { Refused } {
+    if year == years { return column.recent.clone() }
+    if year < column.years.len() && column.years[year] is .Some(extent) { return decode_year_page(container.section(extent, mut unpacker)?, column.coding)? }
+    EpochList.new()
+}
+
+/// All epochs of a column that start in `year`, from its page and from those in no page yet.
+pub fn Container.epochs_of_year(container: Container, column: ColumnDirectory, run_first: i32, year: u32, mut unpacker: Unpacker) -> EpochList needs { Reading } fails { Refused } {
+    let list = EpochList.new()
+    if year.to_u64() < column.years.len() && column.years[year.to_u64()] is .Some(extent) {
+        list = decode_year_page(container.section(extent, mut unpacker)?, column.coding)?
+    }
+    list.add_year(column.recent, run_first, year)
+    list
+}
+
+pub fn decode_year_page(raw: [u8], coding: Coding) -> EpochList fails { Refused } {
+    let c = open_section(.YearPage, raw)?
+    let list = EpochList.read(mut c, coding)?
+    c.finish("a year page")?
+    list
+}

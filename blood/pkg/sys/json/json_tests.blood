@@ -1,0 +1,73 @@
+/// pkg/sys/vectors/json.txt: three objects written by serde_json, then one float a line as bits and text.
+namespace sys.json
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+struct Front {
+    display_name: str
+    length_km: f64
+    share: f32
+    owner: Option<str>
+    provinces: Vec<u32>
+    kind: Kind
+    size: Size
+    note: Option<u8>
+    @std.Json(omit_empty: true) lost: Vec<i64>
+}
+@derive(Eq, Copy, std.Json)
+@std.Json(rename_all: "snake_case")
+enum Kind { LandBattle, SeaBattle }
+@derive(Eq, Copy, std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+enum Size { Fixed { width: u32 }, Whole }
+
+priv fn front(name: str, km: f64, share: f32) -> Front {
+    Front { display_name: name.clone(), length_km: km, share, owner: .None, provinces: [1, 2, 4294967295], kind: .LandBattle, size: .Fixed { width: 3 }, note: .Some(7), lost: [] }
+}
+
+test "objects have serde_json's bytes" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/json.txt")? }).lines()
+    let text = "plain \"quoted\" back\\slash / \u{8}\u{c}\n\r\t\u{1}\u{1f}\u{7f} é 中 \u{1f600} \u{2028}"
+    assert std.json.encode(front(text, 12.0, 0.1f32)) == lines[0]
+    assert std.json.encode(front("", 1e21, 1e-7f32)) == lines[1]
+    assert std.json.format_pretty(std.json.encode(front("a", 0.5, 2.0)))?.replace("\n", "\\n") == lines[2]
+}
+test "reading takes back what was written, and refuses what a field cannot be" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/json.txt")? }).lines()
+    let back: Front = std.json.decode(lines[1])?
+    assert back == front("", 1e21, 1e-7f32)
+    assert (try std.json.decode<Kind>("\"air_battle\"")) is .Err(_)
+}
+
+test "floats have serde_json's bytes" {
+    let lines = (provide { std.sys.Host } { std.sys.Fs.read_text("pkg/sys/vectors/json.txt")? }).lines()
+    assert lines.len() == 3 + 827 + 1571
+    for line in lines.view_of()[3..] {
+        let cells = line.split("\t")
+        let at: u64 = 0
+        let bits = std.bytes.parse_u64(cells[0], 16, mut at)?
+        assert (if cells[0].len() == 8 { std.json.encode(std.f32.from_bits(bits.to_u32())) } else { std.json.encode(std.f64.from_bits(bits)) }) == cells[1]
+    }
+}
+
+/// What Rust writes with `#[serde(with = ..)]`: a type of its own whose text is decided here.
+@derive(Eq, Copy)
+struct Hour { raw: i32 }
+impl std.Json for Hour {
+    fn to_json(x: Hour, mut out: [u8], mut at: u64) { std.Json.to_json("day ${x.raw / 24}", mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Hour fails { std.json.Bad } { std.Json.from_json_at(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Hour fails { std.json.Bad } {
+        let text: str = std.Json.from_json_at(bytes, mut at, depth)?
+        if !text.starts_with("day ") { fail std.json.Bad { at, expected: "a day", found: .Str } }
+        Hour { raw: (std.text.parse_i64(text[4..]) ?? 0).to_i32() * 24 }
+    }
+    fn absent() -> Hour fails { std.json.Bad } { fail std.json.Bad { at: 0, expected: "an hour", found: .End } }
+}
+@derive(Eq, std.Json)
+struct Note { hour: Hour, @std.Json(omit_empty: true) text: Option<str> }
+
+test "a hand-written form sits inside a derived one" {
+    let note = Note { hour: Hour { raw: 48 }, text: .None }
+    assert std.json.encode(note) == r#"{"hour":"day 2"}"#
+    assert std.json.decode<Note>(std.json.encode(note))? == note
+}

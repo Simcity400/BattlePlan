@@ -1,0 +1,68 @@
+/// A Blood value that hooks, exports and threads of our own all reach through a slot.
+namespace collector.slots
+
+/// The value behind a slot. Everything the DLL keeps lives in one or a few of these. Make each one a
+/// `const`, so that its key is worked out while compiling.
+///
+/// A trap inside `with` ends the value: from then on every `with` on any thread traps, until `close` and
+/// `open`. So what closing needs (a stop flag, the threads) does not belong in the value.
+pub struct Root<T> { priv slot: Slot, priv key: std.hot.BoxKey<Shared<Mutex<T>>> }
+
+pub fn Root.at<T: std.Portable + std.Storable>(slot: Slot) -> Root<T> { Root { slot, key: std.hot.box_key() } }
+
+/// False when the slot is taken or the table of handles is full; the value is dropped then.
+pub fn Root.open<T: std.Portable + std.Storable>(root: Root<T>, move value: T) -> bool needs { Native } {
+    match std.hot.try_box_new_shared<Shared<Mutex<T>>>(Shared.new_mutex(move value)) {
+        .Ok(handle) => {
+            if root.slot.replace(0, handle) { return true }
+            Shared.release_mutex(std.hot.box_into_inner<Shared<Mutex<T>>>(handle))
+            false
+        }
+        .Err(refused) => {
+            Shared.release_mutex(move refused)
+            false
+        }
+    }
+}
+
+/// Runs `use` on the value, one thread at a time. `.None` when the root is closed.
+pub fn Root.with<T: std.Portable + std.Storable, R>(root: Root<T>, use: (mut T) -> R from { use } fails E) -> Option<R> needs { Native } fails E {
+    let .Some(shared) = root.claim() else { return .None }
+    defer Shared.release_mutex(move shared)
+    .Some(Shared.with_mutex(shared, use)?)
+}
+
+/// The handle is free again as soon as this returns, so threads only wait for each other inside `use`.
+priv fn Root.claim<T: std.Portable + std.Storable>(root: Root<T>) -> Option<Shared<Mutex<T>>> needs { Native } {
+    loop (tries: u32 = 0) {
+        let handle = root.slot.load()
+        if handle == 0 { return .None }
+        match std.hot.try_box_lease(handle, root.key) {
+            .Claimed((lease, shared)) => {
+                let mine = shared.share()
+                std.hot.box_restore(move lease, move shared)
+                return .Some(move mine)
+            }
+            .Busy => {}
+            // Closed since the slot was read, or a root of another type has this slot: that is a mistake.
+            .Invalid => assert root.slot.load() != handle
+        }
+        Native.pause(tries)
+        continue(tries.wrapping_add(1))
+    }
+}
+
+/// Closes the root. Threads that are inside `with` finish first; the last one drops the value. Works after
+/// a trap inside `with` too, but then the value's memory is lost.
+pub fn Root.close<T: std.Portable + std.Storable>(root: Root<T>) needs { Native } {
+    let handle = root.slot.swap(0)
+    if handle == 0 { return }
+    loop (tries: u32 = 0) {
+        if std.hot.try_box_into_inner<Shared<Mutex<T>>>(handle) is .Some(shared) {
+            Shared.release_mutex(move shared)
+            return
+        }
+        Native.pause(tries)
+        continue(tries.wrapping_add(1))
+    }
+}

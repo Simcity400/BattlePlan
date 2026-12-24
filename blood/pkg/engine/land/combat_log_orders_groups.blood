@@ -1,0 +1,7 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct CombatLogOrdersGroups {}
+
+pub const CombatLogOrdersGroups.GROUP: engine.memory.Field<CombatLogOrdersGroups, u64> = engine.memory.Field { offset: 0xe0 }
+pub const CombatLogOrdersGroups.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29da210 }

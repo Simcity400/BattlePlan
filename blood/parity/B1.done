@@ -1,0 +1,82 @@
+Unit B1: pkg/game (without number/euclid, fixed5, order, wide and without text), pkg/sys/process, pkg/sys/heap
+commit       9b7512a471be970c69446954093af0c04222d78e on blood/B1, with t3/rewrite-repo-in-blood-1 at f4831bf7ea merged last; tested and compared at
+             6c2bd8ce5b, after which only tools/blood.py changed
+reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the self-made patched one (stage three, 6e0d934b) accepts it too: PATCHED below
+
+COMPARED (the commands are in B1.toml)
+air: 87089 lines, 0 differ
+battles: 211506 lines, 0 differ
+constants: 466 lines, 0 differ
+folders: 132 lines, 0 differ
+fuel: 8000 lines, 0 differ
+land: 8000 lines, 0 differ
+model: 161311 lines, 0 differ
+peace: 103314 lines, 0 differ
+time: 187522 lines, 0 differ
+values: 61734 lines, 0 differ
+wars: 294000 lines, 0 differ
+11 of 11 parts, 1123074 lines, 0 differ
+Before the second repair the same parts, then 1,106,562 lines, also had 0 with BLOOD_RT_SCRUB=1 and with BLOOD_RT_GUARD=1, built for
+an old processor, and on Linux (Ubuntu 24.04 under WSL, optimised), where folders has 133 lines from Rust's folder code built for
+Linux. What was run again after it stands below.
+
+TESTS
+python tools/blood.py test pkg/game pkg/sys/process pkg/sys/heap
+ok listed=0 picked=46 executed=46 passed=46 failed=0 skipped=0 refused=0
+That is on Windows. The same count passes with BLOOD_RT_SCRUB=1 and with --guard.
+python tools/test-python.py blood/apps/parity/B1/compare_test.py: 8 tests of compare.py pass
+python tools/blood.py refused game: 1 wrong declarations are refused, each for its own reason
+python tools/blood.py check, the whole joined tree: ok: check. lint of pkg/game, pkg/sys and apps/parity/B1: no error
+On Linux (Ubuntu 24.04 under WSL, because Boat took no files), pkg/game and all of pkg/sys, then the comparison, optimised:
+ok listed=0 picked=69 executed=69 passed=69 failed=0 skipped=0 refused=0
+11 of 11 parts, 1123075 lines, 0 differ
+Ported: eta_tests of engine-native/src/cunit.rs. The tests of engine-heap and engine-allocation are about their own allocator
+and SharedBox, which are gone; the other Rust crates of the unit have none.
+
+PATCHED
+Stage three (6e0d934b): the same 46 tests pass, and the comparison built with it for an old processor says
+11 of 11 parts, 1123074 lines, 0 differ. No line of the code had to change for it.
+
+AFTER THE FIRST REVIEW
+sys.process: a Meter had worked out the length of a cycle anew at every reading, so readings fell on a thread that had worked for
+seconds. Now it is worked out once, as in Rust. With the old way put back, the new test fails at `assert now >= last`; it also fails
+without the wait of a millisecond, with the length upside down and with the coarse clock; on Linux when cycles are counted that aren't there.
+sys.heap: Collecting is gone. It compacted the heap every 250 ms; Rust's collect_periodic never does. return_freed calls std.mem.trim_heap;
+without the call the heap test fails.
+
+AFTER THE SECOND REVIEW
+game.model.war_overview: a war without a relation, or of a country on neither side of its blob, had been given a relation from hour 0
+or the last place. Rust panics there (game-model/src/war_overview.rs:246 to 254); now it is refused by name. The part wars has 16,512
+more lines for it, `torn`: in 7,329 of them Rust stops. The Rust side writes "stops" for a panic, Blood for these two refusals.
+sys.process: enter, set_level and leave fail with Windows' number when it does not take a level. In Rust only `worker` says so.
+The choice of cores (enter_half, enter_last_core) is gone with its C: nothing in the Rust app ever confines a thread.
+compare.py deletes old answers, runs the Blood side itself and fails on an unknown, missing or empty part. The one before said
+"0 lines differ" and ended with 0 for a folder that isn't there and for the part `wrs`.
+pkg/game does not depend on pkg/sys; pkg/game/refused.txt holds that.
+Put back on purpose, and found: the made-up relation (a test of game.model, and 2,114 lines of wars differ), the made-up place (the same
+test; with both, the Blood side traps and compare.py fails), C or Blood silent about a refused level and a level that is never set (tests of sys.process), pkg/game with its old dependency (refused.txt).
+
+READ BACK FROM WINDOWS
+The thread levels are the asked ones, and the thread's own again after leave. Windows refuses level 99 with 87.
+With the app's manifest (crates/engine-heap/segment-heap.manifest) a program has the segment heap, without it not; that was
+tried once by hand, no test does it. Freed memory goes back to the system.
+
+A WRONG VALUE IN THE CODE IS FOUND
+190 of them, one at a time, in every folder: air, fuel, land, model, number, time, values, sys/process, sys/heap. 25 were not
+seen at first. 20 of these are found now, by new tests, new inputs or the part `constants`. The other 5 changed no answer:
+air/superiority 50, model/casualties 17, number/wide_float 7, sys/heap in what only holds where the system does not say, and one in
+Collecting, which is gone.
+
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 30 of 453, counted from the calls. Tests cover them.
+game.values: VariantDesignState.with_sources, Chord.with_ctrl, Unheld.is_empty
+sys.process: all of ChildCensus (7), Level.lowered, held, enter, set_level, leave, usable_processors, memory,
+available_memory, thread_ns, process_ns, ended, Anchor.now, Anchor.meter, Meter.thread_ns, Began.now, Folders.from_env,
+Folders.refuse_the_users_own
+sys.heap: return_freed, committed, is_segmented
+
+CATCH_UNWIND
+None in the Rust code of the unit.
+
+NOT DONE HERE
+Speed: not timed. The one [[allowed]] entry of B1.toml has the lead's yes (2026-12-24).

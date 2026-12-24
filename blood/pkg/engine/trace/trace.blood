@@ -1,0 +1,224 @@
+/// A recorded run of the game: what the collector read, place by place. The Rust tool `trace-replay` packs it.
+///
+/// File, little-endian: `MAGIC` u64, base of the game's program u64, then blocks: raw length u32, packed
+/// length u32, zstd. A block with both lengths 0 ends the file; without it the file is cut.
+/// A block holds whole steps. Step: number u64, kind u32, what u32, thread u32, hour i32, body length u32,
+/// spans u32, refused u32, payload length u32; the body; for each span the gap to the end of the one before
+/// it u64; for each its length u32; for each refused read its address u64; for each its length u32; the
+/// bytes of all spans, each XORed with what was last read at that address (0 where nothing was), even if the
+/// game refused a read there since. All refused reads of a place stand in its first step.
+namespace engine.trace
+
+/// Why a comparison over a trace ends early.
+pub enum Halt {
+    /// The file is not a whole trace.
+    Damaged { why: str }
+    /// A reader asked for bytes that the trace does not hold: no answer would be true.
+    NotHeld { address: u64, length: u64, number: u64, hour: i32 }
+}
+
+pub fn Halt.text(halt: Halt) -> str {
+    match halt {
+        .Damaged { why } => why.clone()
+        .NotHeld { address, length, number, hour } => {
+            let at = std.text.fmt_hex_u64(address, 0)
+            "not in the trace: $length bytes at 0x$at, place $number, hour $hour"
+        }
+    }
+}
+
+/// What happened at a place. `what` of the step is the hook, the family or, for `GateClosed`, 1 when an hour was read.
+@derive(Copy, Eq)
+pub enum Kind {
+    /// base u64, ticks of the performance counter per second u64
+    Module
+    /// a hook: its site u64, its callback u64
+    Site
+    /// the game calls a hook: `Call` reads the body
+    Hook
+    FamilyIn
+    FamilyOut
+    /// the collector calls the game's own function, and has it back with up to 16 bytes of result
+    OriginalCalled
+    OriginalReturned
+    /// a capture, with all its reads: game state u64, start of the play session i64, world u64
+    GateClosed
+    GateOpened
+    Hour
+    Finished
+    /// goes on with the reads of the step before it
+    More
+    /// reads outside every hook call and capture
+    Loose
+    /// key of a site u64, its address u64, for every site
+    Sites
+}
+
+priv fn kind_of(word: u32) -> Kind fails { Halt } {
+    match word {
+        1 => .Module
+        2 => .Site
+        3 => .Hook
+        4 => .FamilyIn
+        5 => .FamilyOut
+        6 => .OriginalCalled
+        7 => .OriginalReturned
+        8 => .GateClosed
+        9 => .GateOpened
+        10 => .Hour
+        11 => .Finished
+        100 => .More
+        101 => .Loose
+        102 => .Sites
+        _ => fail .Damaged { why: "a step of an unknown kind" }
+    }
+}
+
+/// One place: an event of the game or the collector, and the reads that followed it before the next.
+pub struct Step {
+    /// The place. Later places have higher numbers.
+    pub number: u64
+    pub kind: Kind
+    pub what: u32
+    pub thread: u32
+    /// The last hour that was read, -1 before the first.
+    pub hour: i32
+    pub body: Vec<u8>
+    priv spans: Vec<Span>
+    priv refused: Vec<Span>
+    priv payload: Vec<u8>
+}
+
+@derive(Copy, Eq)
+struct Span { address: u64, length: u64 }
+
+/// The body's word `at`, or a refusal when the body is shorter.
+pub fn Step.word(step: Step, at: u64) -> u64 fails { Halt } {
+    if at >= step.body.len() / 8 { fail .Damaged { why: "a step's body is too short" } }
+    std.bytes.load_u64_le(step.body.view_of(), at * 8)
+}
+
+pub struct File {
+    /// Where the game's program lay.
+    pub base: u64
+    priv file: Vec<u8>
+    priv at: u64
+    priv block: Vec<u8>
+    priv inside: u64
+}
+
+priv const MAGIC: u64 = 0x314b_4341_5254_5042
+priv const HEAD: u64 = 40
+/// No block of the recorder is larger; a damaged length must not ask for more memory.
+priv const LARGEST_BLOCK: u64 = 1 << 30
+
+pub fn File.open(move file: Vec<u8>) -> File fails { Halt } {
+    if file.len() < 16 || std.bytes.load_u64_le(file.view_of(), 0) != MAGIC { fail .Damaged { why: "not a trace" } }
+    let base = std.bytes.load_u64_le(file.view_of(), 8)
+    File { base, file: move file, at: 16, block: [], inside: 0 }
+}
+
+/// The next step, or `.None` at the end of a whole file.
+pub fn File.next(mut trace: File) -> Option<Step> fails { Halt } {
+    if trace.inside == trace.block.len() && !load_block(mut trace)? { return .None }
+    .Some(take_step(trace.block.view_of(), mut trace.inside)?)
+}
+
+/// False at the end of the file.
+priv fn load_block(mut trace: File) -> bool fails { Halt } {
+    let file = trace.file.view_of()
+    let head = take(file, mut trace.at, 8)?
+    let raw = std.bytes.load_u32_le(head, 0).to_u64()
+    let length = std.bytes.load_u32_le(head, 4).to_u64()
+    if raw == 0 && length == 0 { return false }
+    if raw == 0 || raw > LARGEST_BLOCK { fail .Damaged { why: "a block of an impossible length" } }
+    let packed = take(file, mut trace.at, length)?
+    let block = std.compress.zstd.decompress(packed, raw) catch { _ => fail .Damaged { why: "a damaged block" } }
+    if block.len() != raw { fail .Damaged { why: "a block of another length than it says" } }
+    trace.block = move block
+    trace.inside = 0
+    true
+}
+
+priv fn take(bytes: [u8], mut at: u64, length: u64) -> [u8] from { bytes } fails { Halt } {
+    let from = at
+    if from > bytes.len() || length > bytes.len() - from { fail .Damaged { why: "the trace is cut" } }
+    at = from + length
+    bytes[from..from + length]
+}
+
+priv fn take_step(block: [u8], mut at: u64) -> Step fails { Halt } {
+    let head = take(block, mut at, HEAD)?
+    let number = std.bytes.load_u64_le(head, 0)
+    let kind = kind_of(std.bytes.load_u32_le(head, 8))?
+    let what = std.bytes.load_u32_le(head, 12)
+    let thread = std.bytes.load_u32_le(head, 16)
+    let hour = std.bytes.load_u32_le(head, 20).to_i32()
+    let body = take(block, mut at, std.bytes.load_u32_le(head, 24).to_u64())?.to_vec()
+    let span_count = std.bytes.load_u32_le(head, 28).to_u64()
+    let refused_count = std.bytes.load_u32_le(head, 32).to_u64()
+    let gaps = take(block, mut at, span_count * 8)?
+    let lengths = take(block, mut at, span_count * 4)?
+    let spans: Vec<Span> = Vec.with_capacity(span_count)
+    let end: u64 = 0
+    let total: u64 = 0
+    for i in 0..span_count {
+        let address = end.wrapping_add(std.bytes.load_u64_le(gaps, i * 8))
+        let length = std.bytes.load_u32_le(lengths, i * 4).to_u64()
+        if address < end || length == 0 || !engine.memory.is_readable_range(address, length) { fail .Damaged { why: "spans out of order" } }
+        spans.push(Span { address, length })
+        end = address + length
+        total += length
+    }
+    let addresses = take(block, mut at, refused_count * 8)?
+    let refused_lengths = take(block, mut at, refused_count * 4)?
+    let refused = [Span { address: std.bytes.load_u64_le(addresses, i * 8), length: std.bytes.load_u32_le(refused_lengths, i * 4).to_u64() } for i in 0..refused_count]
+    for span in refused {
+        if kind == .More || span.length == 0 || !engine.memory.is_readable_range(span.address, span.length) { fail .Damaged { why: "a refused read that cannot be" } }
+    }
+    if total != std.bytes.load_u32_le(head, 36).to_u64() { fail .Damaged { why: "spans and bytes disagree" } }
+    let payload = take(block, mut at, total)?.to_vec()
+    Step { number, kind, what, thread, hour, body: move body, spans: move spans, refused: move refused, payload: move payload }
+}
+
+/// The registers and the stack of a game thread at the moment it entered a hook.
+pub struct Call {
+    pub rcx: u64
+    pub rdx: u64
+    pub rbx: u64
+    pub rbp: u64
+    pub rsi: u64
+    pub rdi: u64
+    pub r8: u64
+    pub r9: u64
+    pub r10: u64
+    pub r11: u64
+    pub r12: u64
+    pub r13: u64
+    pub r14: u64
+    pub r15: u64
+    pub flags: u64
+    pub rax: u64
+    pub rsp: u64
+    /// 16 words from `rsp`: the return address, room for four arguments, the fifth argument, ...
+    pub stack: [u64; 16]
+    /// xmm0 to xmm15, two words each
+    pub vectors: [u64; 32]
+}
+
+priv const HOOK_WORDS: u64 = 65
+
+pub fn Step.hook_call(step: Step) -> Call fails { Halt } {
+    if step.kind != .Hook || step.body.len() != HOOK_WORDS * 8 { fail .Damaged { why: "not a call of a hook" } }
+    let body = step.body.view_of()
+    let word = [std.bytes.load_u64_le(body, i * 8) for i in 0..HOOK_WORDS]
+    let stack: [u64; 16] = [0; 16]
+    for i in 0u64..16 { stack[i] = word[17 + i] }
+    let vectors: [u64; 32] = [0; 32]
+    for i in 0u64..32 { vectors[i] = word[33 + i] }
+    Call {
+        rcx: word[0], rdx: word[1], rbx: word[2], rbp: word[3], rsi: word[4], rdi: word[5]
+        r8: word[6], r9: word[7], r10: word[8], r11: word[9], r12: word[10], r13: word[11], r14: word[12], r15: word[13]
+        flags: word[14], rax: word[15], rsp: word[16], stack, vectors
+    }
+}

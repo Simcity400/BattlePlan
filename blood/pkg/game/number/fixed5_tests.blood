@@ -1,0 +1,20 @@
+/// pkg/game/vectors/fixed5.tsv: a, b, `fraction(a, b)`, `log(a >> 20)`, `exp(a % 3_000_000)` and
+/// `power(a % 3_000_000, b % 1_000_000)`. `-` is where the game would have stopped.
+namespace game.number
+
+priv fn shown_amount(answer: Result<i64, Trapped>) -> str { if answer is .Ok(x) { "$x" } else { "-" } }
+
+test "the game's fixed-point maths equals the Rust app's" {
+    let text = provide { std.sys.Host } { std.sys.Fs.read_text("pkg/game/vectors/fixed5.tsv")? }
+    let lines = text.lines()
+    assert lines.len() == 544
+    for line in lines {
+        let cells = line.split("\t")
+        let a = std.text.parse_i64(cells[0])?
+        let b = std.text.parse_i64(cells[1])?
+        assert shown_amount(try fraction(a, b)) == cells[2]
+        assert shown_amount(try log(a >> 20)) == cells[3]
+        assert shown_amount(try exp(a % 3_000_000)) == cells[4]
+        assert shown_amount(try power(a % 3_000_000, b % 1_000_000)) == cells[5]
+    }
+}

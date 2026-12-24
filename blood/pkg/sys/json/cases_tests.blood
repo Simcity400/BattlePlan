@@ -1,0 +1,84 @@
+/// pkg/sys/vectors/shapes.txt: nine values written by serde_json, then texts with what serde makes of each.
+namespace sys.json
+
+/// `app_state::layout::OptionValue`, which holds the options of every widget in the user's saved pages.
+@derive(Eq, sys.json.Cases)
+enum OptionValue { Choice(str), Toggle(bool), Count(Option<u32>), Number(Option<i64>), Country(Option<str>), NoCountry, Countries(Vec<str>), Row(Option<str>), Rows(Vec<str>), Text(str) }
+
+@derive(Eq, Copy, std.Json)
+struct WithFields { some_x: u8, y: Option<u8> }
+@derive(Eq, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+enum Event { UnitEvent, HeldOne(u32), WithFields(WithFields), Pair(u8, str), @sys.json.Cases(rename: "other") Odd(Option<u8>), HTTPServer }
+@derive(Eq, Copy, sys.json.Cases)
+@sys.json.Cases(rename_all: "snake_case")
+enum Snake { LandBattle(u8), HTTPServer(u8), U8x4 }
+
+@derive(Eq, Ord, Copy, sys.json.Cases)
+@sys.json.Cases(rename_all: "kebab-case")
+enum Sound { BigGun, AirRaid }
+impl Key for Sound { fn text(key: Sound) -> str { name_of(key) } fn parse(text: str) -> Option<Sound> { named(text) } }
+
+@derive(std.Json)
+struct Inner { b: f64, a: Vec<Option<f64>>, single: f32 }
+@derive(Eq, std.Json)
+struct Page { @std.Json(omit_empty: true) sounds: Option<Sorted<Sound, u8>>, size: u8 }
+
+priv fn shapes() -> Vec<str> needs { std.sys.Fs } { (std.sys.Fs.read_text("pkg/sys/vectors/shapes.txt") ?? "").lines() }
+priv fn check_both_ways<T: std.Json + std.Eq>(x: T, want: str) needs { std.test.Asserts } fails { std.json.Bad } {
+    assert std.json.encode(x) == want
+    assert std.json.decode<T>(want)? == x
+}
+
+test "cases that hold values have serde's bytes and come back" {
+    let lines = provide { std.sys.Host } { shapes() }
+    let options: Vec<OptionValue> = [.Choice("a"), .Toggle(true), .Count(.Some(3)), .Count(.None), .Number(.Some(-4)), .Country(.None), .NoCountry, .Countries(["GER", "POL"]), .Row(.Some("x")), .Rows([]), .Text("é")]
+    check_both_ways(options, lines[0])?
+    let events: Vec<Event> = [.UnitEvent, .HeldOne(4), .WithFields(WithFields { some_x: 1, y: .None }), .Pair(2, "b"), .Odd(.None), .HTTPServer]
+    check_both_ways(events, lines[1])?
+    let snakes: Vec<Snake> = [.LandBattle(1), .HTTPServer(2), .U8x4]
+    check_both_ways(snakes, lines[2])?
+}
+
+test "sorted maps and sets have serde's bytes and come back" {
+    let lines = provide { std.sys.Host } { shapes() }
+    let numbers: Vec<(u32, str)> = [(10, "ten"), (9, "nine"), (200, "")]
+    check_both_ways(sorted(move numbers), lines[3])?
+    let names: Vec<(str, u8)> = [("zeta", 1), ("Alpha", 2), ("alpha", 3), ("é", 4), ("", 5)]
+    check_both_ways(sorted(move names), lines[4])?
+    let sounds: Vec<(Sound, u8)> = [(.AirRaid, 1), (.BigGun, 2)]
+    check_both_ways(sorted(move sounds), lines[5])?
+    assert (try std.json.decode<Sorted<Sound, u8>>(r#"{"small-gun":2}"#)) is .Err(_)
+    let tags = SortedSet { set: std.BTreeSet.new<str>() }
+    for tag in ["b", "a", "c"] { let _ = tags.set.insert(tag.clone()) }
+    check_both_ways(tags, lines[6])?
+}
+
+test "an empty sorted map can be left out" {
+    let none: Vec<(Sound, u8)> = []
+    check_both_ways(Page { sounds: filled(sorted(move none)), size: 1 }, r#"{"size":1}"#)?
+    let some: Vec<(Sound, u8)> = [(.BigGun, 2)]
+    check_both_ways(Page { sounds: filled(sorted(move some)), size: 1 }, r#"{"sounds":{"big-gun":2},"size":1}"#)?
+}
+
+test "a value has the bytes of json!" {
+    let flags: Vec<(u32, bool)> = [(2, true), (10, false)]
+    let inner = Inner { single: 0.1f32, b: 1.0, a: [.Some(1.0), .Some(2.5), .None, .Some(0.1), .Some(1e21)] }
+    let made = object([("zeta", value(0u8)), ("alpha", value(inner)), ("Fields", value(WithFields { some_x: 1, y: .None })), ("map", value(sorted(move flags))), ("text", value("q\"")), ("zeta", value(1u8))])
+    let lines = provide { std.sys.Host } { shapes() }
+    assert text(made) == lines[7].replace("[1,2.5", "[1.0,2.5")     // Rust's list begins with a whole number
+    let nested: Vec<Vec<u8>> = [[], [1]]
+    let empty: Vec<u8> = []
+    let pretty = std.json.format_pretty(text(object([("e", value(empty)), ("o", object([])), ("n", value(nested))])))?
+    assert pretty.replace("\n", "|") == lines[8]
+}
+
+test "a case is read and refused as serde does" {
+    let lines = provide { std.sys.Host } { shapes() }
+    assert lines.len() == 30
+    for line in lines[9..] {
+        let cells = line.split("\t")
+        let event = try std.json.decode<Event>(cells[0])
+        assert (if event is .Ok(x) { std.json.encode(x) } else { "refused" }) == cells[1]
+    }
+}

@@ -1,0 +1,63 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct DivisionCombatInputs {}
+
+pub const DivisionCombatInputs.OCCUPIER_SET: engine.memory.Field<DivisionCombatInputs, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+pub const DivisionCombatInputs.TEMPLATE_COUNTRY: engine.memory.Field<DivisionCombatInputs, engine.memory.Place> = engine.memory.Field { offset: 0x1f4 }
+pub const DivisionCombatInputs.TEMPLATE_ORIGIN_TYPE: engine.memory.Field<DivisionCombatInputs, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
+
+@derive(Copy, Eq)
+pub struct ContextModifier { pub raw: i64, pub present: u8 }
+
+@derive(Eq)
+pub struct DivisionCombatInputsContextRow {
+    pub template: u64
+    pub leader_modifier_kind: u8
+    pub country_modifiers: [ContextModifier; 3]
+    pub leader_modifiers: [ContextModifier; 3]
+    pub modifier_metadata: [[u32; 2]; 3]
+    pub feature_flags: u32
+    pub eligibility_callback: u8
+    pub base_speed: i64
+    pub width_term_count: u64
+    pub owner: u32
+    pub country_accumulator: u64
+    pub leader_accumulator: u64
+}
+
+@derive(Copy, Eq)
+pub enum DivisionCombatInputsExile { Absent, Row(ExileRow), DoesNotFit { required: u64 } }
+
+@derive(Copy, Eq)
+pub struct DivisionCombatInputsModifier { pub id: u32, pub value_a: i64, pub value_b: i64 }
+
+@derive(Eq)
+pub struct DivisionCombatInputsRow {
+    pub division: u64
+    pub naming: Option<engine.army.NameGroupMemberInputs>
+    pub strength_combat_factor: i64
+    pub fuel_inputs: [i64; 2]
+    pub stat_values: [i64; 5]
+    pub armour: i64
+    pub piercing: i64
+    pub air_attack: i64
+    pub reconnaissance: i64
+    pub initiative: i64
+    pub commander: u64
+    pub scales: [i64; 4]
+    pub direction_group: i32
+    pub categories: u64
+}
+
+@derive(Copy, Eq)
+pub struct ExileRow { pub origin_type: i32, pub country: i32, pub country_fallback: i32, pub cores: (u64, u64), pub occupiers: (u64, u64) }
+
+@derive(Copy, Eq)
+pub struct WidthTerm { pub subunit: u32, pub count: i32, pub width: i64 }
+
+pub fn DivisionCombatInputs.capture_context_buffer(countries: engine.country.CountryReader, mut sources: CombatSources, pointer: u64, expected_handle: u64, mut terms: Vec<WidthTerm>) -> DivisionCombatInputsContextRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionCombatInputs.capture_exile_buffer(countries: engine.country.CountryReader, pointer: u64, mut tags: Vec<u32>) -> DivisionCombatInputsExile needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionCombatInputs.capture_modifiers_buffer(pointer: u64, expected_handle: u64, mut modifiers: Vec<DivisionCombatInputsModifier>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionCombatInputs.capture_stats(mut sources: CombatSources, pointer: u64, expected_handle: u64, mut groups: engine.army.GroupKeys, mut names: engine.army.NameGroupMemberNames) -> DivisionCombatInputsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DivisionCombatInputsRow.key(row: DivisionCombatInputsRow) -> uint.U128 { sys.missing() }

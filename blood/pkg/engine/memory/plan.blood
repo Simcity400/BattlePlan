@@ -1,0 +1,82 @@
+/// Reads worked out ahead: the same addresses hour after hour, with checks between them that end the plan when an
+/// object is no longer the one it was made for.
+namespace engine.memory
+
+/// Copies `length` bytes from `address` to `to` in the plan's result.
+@derive(Copy, Eq)
+pub struct PlannedRead { pub address: u64, pub to: u64, pub length: u64 }
+
+/// After so many reads, `length` bytes at `at` of the result must equal those at `expected`.
+@derive(Copy, Eq)
+pub struct PlannedCheck { pub after_reads: u64, pub at: u64, pub length: u64, pub expected: u64 }
+
+/// After so many reads, these bytes are fetched ahead.
+@derive(Copy, Eq)
+pub struct PlannedHint { pub after_reads: u64, pub address: u64, pub length: u64 }
+
+@derive(Copy, Eq)
+pub enum PlanEnd { Complete, Changed { completed_reads: u64 }, Unreadable { completed_reads: u64 } }
+
+@derive(Eq)
+pub struct Plan {
+    priv reads: Vec<PlannedRead>
+    priv checks: Vec<PlannedCheck>
+    priv hints: Vec<PlannedHint>
+    priv expected: Vec<u8>
+    priv length: u64
+}
+
+/// `.None` when a read lies outside what can be read or outside the result of `length` bytes, or when the checks are
+/// not in the order of the reads.
+pub fn Plan.new(move reads: Vec<PlannedRead>, move checks: Vec<PlannedCheck>, move expected: Vec<u8>, length: u64) -> Option<Plan> {
+    for read in reads {
+        if !fits(read.to, read.length, length) { return .None }
+        if read.length != 0 && !is_readable_range(read.address, read.length) { return .None }
+    }
+    let after: u64 = 0
+    for check in checks {
+        if check.after_reads < after || check.after_reads > reads.len() || !fits(check.at, check.length, length) || !fits(check.expected, check.length, expected.len()) { return .None }
+        after = check.after_reads
+    }
+    .Some(Plan { reads: move reads, checks: move checks, hints: [], expected: move expected, length })
+}
+priv fn fits(from: u64, count: u64, length: u64) -> bool { count <= length && from <= length - count }
+
+/// The plan with these hints, or `.None` when they are not in the order of the reads.
+pub fn Plan.with_hints(move plan: Plan, move hints: Vec<PlannedHint>) -> Option<Plan> {
+    let after: u64 = 0
+    for hint in hints {
+        if hint.after_reads < after || hint.after_reads > plan.reads.len() || (hint.length != 0 && !is_readable_range(hint.address, hint.length)) { return .None }
+        after = hint.after_reads
+    }
+    plan.hints = move hints
+    .Some(plan)
+}
+
+pub fn Plan.reads(plan: Plan) -> [PlannedRead] { plan.reads.view_of() }
+pub fn Plan.checks(plan: Plan) -> [PlannedCheck] { plan.checks.view_of() }
+pub fn Plan.hints(plan: Plan) -> [PlannedHint] { plan.hints.view_of() }
+pub fn Plan.expected(plan: Plan) -> [u8] { plan.expected.view_of() }
+pub fn Plan.length(plan: Plan) -> u64 { plan.length }
+
+/// Fills `to`, or says where it ended. `.None` when `to` is shorter than the plan's result.
+pub fn Plan.run(plan: Plan, mut to: [u8]) -> Option<PlanEnd> needs { Memory } {
+    if to.len() < plan.length { return .None }
+    let check: u64 = 0
+    let hint: u64 = 0
+    for done in 0..=plan.reads.len() {
+        while check < plan.checks.len() && plan.checks[check].after_reads == done {
+            let wanted = plan.checks[check]
+            if to[wanted.at..wanted.at + wanted.length] != plan.expected[wanted.expected..wanted.expected + wanted.length] { return .Some(.Changed { completed_reads: done }) }
+            check += 1
+        }
+        while hint < plan.hints.len() && plan.hints[hint].after_reads == done {
+            Memory.hint(plan.hints[hint].address, plan.hints[hint].length)
+            hint += 1
+        }
+        if done == plan.reads.len() { break }
+        let read = plan.reads[done]
+        if read.length != 0 && !Memory.copy(read.address, mut to[read.to..read.to + read.length]) { return .Some(.Unreadable { completed_reads: done }) }
+    }
+    .Some(.Complete)
+}

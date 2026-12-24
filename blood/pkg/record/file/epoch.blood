@@ -1,0 +1,253 @@
+/// Answers for a column at one hour from the epoch that holds it.
+namespace record.file
+
+const EPOCH: str = "an epoch"
+const EPOCH_PART: str = "an epoch's part"
+
+/// The sections that a read needs, each read once however many columns share it.
+pub struct Sections {
+    /// By offset.
+    priv extents: Vec<Extent>
+    priv held: Vec<Section>
+    priv coding: Coding
+}
+
+priv enum Section {
+    Raw(Vec<u8>)
+    Refused(Refused)
+}
+
+/// Reads every section of `wanted`. A refused one refuses only the columns that need it.
+pub fn Container.sections(container: Container, move wanted: Vec<Extent>, mut unpacker: Unpacker) -> Sections needs { Reading } {
+    wanted.sort_by_key { extent => extent.offset }
+    let extents: Vec<Extent> = []
+    for extent in wanted {
+        if extents.len() == 0 || extents[extents.len() - 1] != extent { extents.push(extent) }
+    }
+    let held: Vec<Section> = Vec.with_capacity(extents.len())
+    for extent in extents {
+        held.push(try { Section.Raw(container.section(extent, mut unpacker)?) } catch { refused => Section.Refused(refused) })
+    }
+    Sections { extents, held, coding: container.coding() }
+}
+
+pub fn Sections.count(sections: Sections) -> u64 { sections.held.len() }
+
+/// Puts other bytes in the place of section number `at` and returns the ones it held, if it was read. This is how
+/// the decoders are tried on bytes that no writer made.
+pub fn Sections.replace(mut sections: Sections, at: u64, move raw: Vec<u8>) -> Option<Vec<u8>> {
+    match std.mem.replace(mut sections.held[at], .Raw(move raw)) {
+        .Raw(before) => .Some(before)
+        .Refused(_) => .None
+    }
+}
+
+/// The unpacked bytes of all its sections.
+pub fn Sections.raw_bytes(sections: Sections) -> u64 {
+    let bytes: u64 = 0
+    for extent in sections.extents { bytes += extent.raw.to_u64() }
+    bytes
+}
+
+priv fn Sections.raw(sections: Sections, extent: Extent) -> [u8] fails { Refused } {
+    let low: u64 = 0
+    let high = sections.extents.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sections.extents[middle].offset < extent.offset { low = middle + 1 } else { high = middle }
+    }
+    while low < sections.extents.len() && sections.extents[low] != extent { low += 1 }
+    if low == sections.extents.len() { fail damaged("a section", "was not read before it was needed") }
+    match sections.held[low] {
+        .Raw(raw) => raw
+        .Refused(refused) => fail refused.clone()
+    }
+}
+
+/// The keys of a table's rows, from its key blocks.
+pub fn Sections.keys(sections: Sections, blocks: [KeyBlock]) -> Vec<Key> fails { Refused } {
+    let count: u64 = 0
+    for block in blocks { count += std.num.min(block.count.to_u64(), 8 * block.section.extent.raw.to_u64()) }
+    let keys: Vec<Key> = Vec.with_capacity(count)
+    for block in blocks {
+        let raw = sections.raw(block.section.extent)?
+        read_keys(if block.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, sections.coding, mut keys)?
+    }
+    keys
+}
+
+@cold
+priv fn differs(entry: EpochEntry) -> Refused { damaged(EPOCH, "differs from its directory entry at hour ${entry.first}") }
+
+priv fn check_parts(entry: EpochEntry, parts: [EpochPart]) fails { Refused } {
+    let after = entry.first
+    let changes: u64 = 0
+    for part in parts {
+        if part.after != after { fail differs(entry) }
+        after = part.through
+        changes += part.changes.to_u64()
+    }
+    if after > entry.last || changes != entry.changes.to_u64() { fail differs(entry) }
+}
+
+/// The parts of an epoch that a read at `hour` needs.
+pub fn parts_due(parts: [EpochPart], hour: i32) -> [EpochPart] {
+    let due: u64 = 1
+    while due < parts.len() && parts[due].after < hour { due += 1 }
+    parts[..due]
+}
+
+/// The cells of a column at `hour`, from the epoch `entry` with all its `parts`.
+pub fn Sections.cells_at(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32) -> Plane fails { Refused } {
+    let nobody = Unwatched {}
+    sections.watch(entry, parts, hour, mut nobody)?
+}
+
+/// Decodes the epoch up to `hour` while `watcher` hears of every cell, and returns the cells then.
+pub fn Sections.watch<W: Watcher>(sections: Sections, entry: EpochEntry, parts: [EpochPart], hour: i32, mut watcher: W) -> Plane fails { Refused } {
+    check_parts(entry, parts)?
+    let plane = sections.open_epoch(entry, parts[0], hour, mut watcher)?
+    for part in parts_due(parts, hour)[1..] {
+        let raw = sections.raw(part.section.extent)?
+        plane.replay_part(if part.section.slot is .Some(slot) { slice_pack(raw, slot)? } else { raw }, entry, part, hour, mut watcher)?
+    }
+    if entry.coding.rewrite() == .Nothing { plane } else { plane.rewritten(entry.coding.rewrite())? }
+}
+
+/// Decodes the epoch's snapshot and replays the changes of its first part.
+priv fn Sections.open_epoch<W: Watcher>(sections: Sections, entry: EpochEntry, part: EpochPart, hour: i32, mut watcher: W) -> Plane fails { Refused } {
+    let raw = sections.raw(part.section.extent)?
+    if part.section.slot is .Some(slot) {
+        if SectionKind.of(raw)? == .Bundle { return open_bundled(raw, slot, entry, part, hour, mut watcher)? }
+        return open_whole(slice_pack(raw, slot)?, entry, part, hour, mut watcher)?
+    }
+    open_whole(raw, entry, part, hour, mut watcher)?
+}
+
+priv fn read_kind(mut c: Cursor, what: str) -> ColumnKind fails { Refused } {
+    let .Some(kind) = ColumnKind.from_tag(c.u8()?) else { fail damaged(what, "names an unknown column kind") }
+    kind
+}
+
+priv fn open_whole<W: Watcher>(raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, mut watcher: W) -> Plane fails { Refused } {
+    let c = open_section(.Epoch, raw)?
+    let kind = read_kind(mut c, EPOCH)?
+    let first = c.hour()?
+    let through = c.hour_after(first, EPOCH)?
+    let rows = c.count32()?
+    let changes = c.count()?
+    let bytes = c.count()?
+    if first != entry.first || through != part.through || rows != entry.keys || changes != part.changes.to_u64() { fail differs(entry) }
+    let plane = decode_snapshot(c.raw(bytes)?, kind, rows.to_u64())?
+    if entry.coding.rewrite() == .Nothing { watcher.opened(plane, first) } else if watcher.hears() { watcher.opened(plane.rewritten(entry.coding.rewrite())?, first) }
+    if hour > first { plane.replay(c.ahead(c.remaining())?, entry.coding, Replay { after: first, through, changes, upto: hour }, mut watcher)? }
+    plane
+}
+
+priv fn Plane.replay_part<W: Watcher>(mut plane: Plane, raw: [u8], entry: EpochEntry, part: EpochPart, hour: i32, mut watcher: W) fails { Refused } {
+    let c = open_section(.EpochPart, raw)?
+    let kind = read_kind(mut c, EPOCH_PART)?
+    let after = c.hour()?
+    let through = c.hour_after(after, EPOCH_PART)?
+    let changes = c.count()?
+    if kind != plane.kind || after != part.after || through != part.through || changes != part.changes.to_u64() { fail differs(entry) }
+    plane.replay(c.ahead(c.remaining())?, entry.coding, Replay { after, through, changes, upto: hour }, mut watcher)?
+}
+
+/// Decodes one column of a bundle, whose changes share their rows and hours with the other columns.
+priv fn open_bundled<W: Watcher>(raw: [u8], slot: u16, entry: EpochEntry, part: EpochPart, hour: i32, mut watcher: W) -> Plane fails { Refused } {
+    let c = open_section(.Bundle, raw)?
+    let head = BundleHead.read(mut c)?
+    let wanted = slot.to_u64()
+    if wanted >= head.columns.len() { fail damaged(BUNDLE, "names an invalid column slot") }
+    let column = head.columns[wanted]
+    if head.first != entry.first || column.through != part.through || head.keys != entry.keys || column.changes != part.changes.to_u64() { fail differs(entry) }
+    let heads = read_chunk_heads(mut c)?
+    let snapshot = c
+    for i in 0..wanted { snapshot.skip(head.columns[i].snapshot_bytes)? }
+    let plane = decode_snapshot(snapshot.ahead(column.snapshot_bytes)?, .Number, head.keys.to_u64())?
+    watcher.opened(plane, head.first)
+    if hour <= head.first { return plane }
+    for held in head.columns { c.skip(held.snapshot_bytes)? }
+    let events: u64 = 0
+    for chunk in heads { events += chunk.changes }
+    let replay = Replay { after: head.first, through: head.through, changes: events, upto: hour }
+    let found: u64 = 0
+    for chunk in 0..heads.len() {
+        let body = c.within(heads[chunk].bytes)?
+        if heads[chunk].changes > 0 { found += plane.replay_bundled(body, chunk, heads[chunk].changes, head, wanted, replay, mut watcher)? }
+    }
+    c.finish(BUNDLE)?
+    if found != column.changes { fail damaged(BUNDLE, "extracted a different change count than declared") }
+    plane
+}
+
+/// Replays the changes of one column in a chunk of a bundle and returns how many there are.
+priv fn Plane.replay_bundled<W: Watcher>(mut plane: Plane, body: Cursor, chunk: u64, events: u64, head: BundleHead, wanted: u64, replay: Replay, mut watcher: W) -> u64 fails { Refused } {
+    let c = body
+    let runs = read_key_runs(mut c, chunk, events, BUNDLE)?
+    let hours = read_hours(mut c, mut runs, replay, BUNDLE)?
+    let masks: Vec<u64> = Vec.with_capacity(events)
+    let present: u64 = 0
+    for _ in 0..events {
+        let mask = c.varint()?
+        present |= mask
+        masks.push(mask)
+    }
+    if present & (1u64 << wanted) == 0 { return 0 }
+    let (states, values) = find_bundled_planes(c, present, wanted)?
+    let own = pick_column(runs, hours, masks, wanted, replay.upto)
+    let marks = Marks.flagged(states, own.hours.len())?
+    if states.remaining() != 1 + marks.bits.len() { fail damaged("a table bundle chunk", "holds states of another length than its changes need") }
+    plane.replay_key_numbers(values, own.runs, own.hours, marks, head.columns[wanted].law, mut watcher)?
+    own.hours.len()
+}
+
+/// Finds the states and the numbers of one column among those of every column in the chunk.
+priv fn find_bundled_planes(from: Cursor, present: u64, wanted: u64) -> (Cursor, Cursor) fails { Refused } {
+    let c = from
+    let lengths: Vec<(u64, u64)> = []
+    let place: u64 = 0
+    for column in 0..MAX_BUNDLE_COLUMNS {
+        if (present >> column) & 1 == 0 { continue }
+        if column == wanted { place = lengths.len() }
+        let states = c.count()?
+        lengths.push((states, c.count()?))
+    }
+    let found = (c, c)
+    for i in 0..lengths.len() {
+        let (states, values) = lengths[i]
+        if i == place {
+            let after = c
+            after.skip(states)?
+            found = (Cursor.over(c.ahead(states)?), Cursor.over(after.ahead(values)?))
+        }
+        c.skip(states + values)?
+    }
+    c.finish("a table bundle chunk")?
+    found
+}
+
+/// The changes of one column among a chunk's events.
+struct ColumnEvents {
+    runs: Vec<KeyRun>
+    hours: Vec<i32>
+}
+
+priv fn pick_column(runs: [KeyRun], hours: [i32], masks: [u64], wanted: u64, upto: i32) -> ColumnEvents {
+    let own = ColumnEvents { runs: [], hours: Vec.with_capacity(hours.len()) }
+    let at: u64 = 0
+    for run in runs {
+        let picked = KeyRun { row: run.row, changes: 0, due: 0 }
+        for _ in 0..run.changes {
+            if (masks[at] >> wanted) & 1 == 1 {
+                own.hours.push(hours[at])
+                picked.changes += 1
+                if hours[at] <= upto { picked.due += 1 }
+            }
+            at += 1
+        }
+        if picked.changes > 0 { own.runs.push(picked) }
+    }
+    own
+}
