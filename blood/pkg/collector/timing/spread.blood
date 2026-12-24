@@ -1,0 +1,44 @@
+/// How long things take, for `status.json` and for the frames.
+namespace collector.timing
+
+/// The time that the making of each table took in the hour at hand. The frame holds it, and a table without any time counts as not
+/// looked at, so whoever reads or tells a table does it in here. Time spent on a table inside another one's counts for the
+/// outer one alone.
+pub struct TableTimes { priv ns: Vec<u64>, priv is_running: bool }
+
+pub fn TableTimes.new() -> TableTimes { TableTimes { ns: Vec.filled(record.tables.TABLE_COUNT, 0u64), is_running: false } }
+pub fn TableTimes.timed<T>(mut times: TableTimes, table: record.tables.Table, work: (mut TableTimes) -> T from { work } fails E) -> T needs { std.sys.Clock } fails E {
+    if times.is_running { return work(mut times)? }
+    times.is_running = true
+    let clock = std.time.Timer.start()
+    defer times.note(table, clock.elapsed_ns())
+    work(mut times)?
+}
+priv fn TableTimes.note(mut times: TableTimes, table: record.tables.Table, took: u64) {
+    times.is_running = false
+    // Something that took no time by the clock was looked at all the same.
+    let at = std.arena.Ordinal.index(table)
+    times.ns[at] = times.ns[at].saturating_add(std.num.max(took, 1))
+}
+/// Hands the times over by the tables' places, and begins a new hour.
+pub fn TableTimes.take(mut times: TableTimes) -> Vec<u64> { std.mem.replace(mut times.ns, Vec.filled(record.tables.TABLE_COUNT, 0u64)) }
+
+/// How a duration is spread over the hours of a recording.
+pub struct Spread { priv samples: Vec<u64>, priv total: u64 }
+@derive(Copy, Eq, std.Json)
+pub struct SpreadStatus { pub calls: u64, pub total_ns: u64, pub mean_ns: f64, pub p50_ns: u64, pub p95_ns: u64, pub p99_ns: u64, pub max_ns: u64 }
+
+pub fn Spread.new() -> Spread { Spread { samples: [], total: 0 } }
+pub fn Spread.add(mut spread: Spread, ns: u64) {
+    spread.samples.push(ns)
+    spread.total = spread.total.saturating_add(ns)
+}
+/// Exact, not estimated. It sorts all samples, so not for a thread that somebody waits for.
+pub fn Spread.status(spread: Spread) -> SpreadStatus {
+    let sorted = spread.samples.clone()
+    sorted.sort_unstable()
+    let count = sorted.len()
+    if count == 0 { return SpreadStatus { calls: 0, total_ns: 0, mean_ns: 0.0, p50_ns: 0, p95_ns: 0, p99_ns: 0, max_ns: 0 } }
+    SpreadStatus { calls: count, total_ns: spread.total, mean_ns: spread.total.to_f64() / count.to_f64(), p50_ns: below(sorted, 50), p95_ns: below(sorted, 95), p99_ns: below(sorted, 99), max_ns: sorted[count - 1] }
+}
+priv fn below(sorted: [u64], percent: u64) -> u64 { sorted[(sorted.len() * percent + 99) / 100 - 1] }

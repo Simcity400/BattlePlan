@@ -1,0 +1,105 @@
+/// What the hooks tell a reader: which rows of a table, or which objects of the game, a function of the game has touched
+/// since the reader last looked at them. Whoever keeps a value and hears nothing keeps it without reading it again.
+///
+/// **What it rests on.** A hook that changes something waits at the gate (`collector.core`, native.blood), so while a capture
+/// reads, no thread is between a touch and the change it announces, nor between two touches. Therefore:
+/// - one touch before the game's function is as good as one before and one after: nobody reads in between;
+/// - a touch is a look-up and a store of the number of the coming look, without a lock and without asking for memory;
+/// - `begin_look` makes room and forgets old touches while nobody can touch anything.
+/// Rust's `watch_registry.rs` and `dirty_set.rs` do without such a gate and need counts of running calls, epochs, and tables that
+/// are put in place at a quiet moment. Their rule is the same: what isn't proved unchanged is read again.
+///
+/// **It remembers who was touched, not who is watched.** Nobody has to be entered before he can be told of, a new object is told of like
+/// any other, and a number that makes no sense costs nothing: nothing is laid out by it. Asking changes nothing, so
+/// several threads may ask at once.
+///
+/// **Numbers.** Looks are counted from 1. A touch stores the number of the look that comes next, so a value that was read in
+/// look 7 stands as long as nothing was stored above 7. A capture that fails takes nothing away: its reader remembers no
+/// new value, and the older touches are still told.
+///
+/// **When it can't say.** Touches older than 96 looks are forgotten when room runs short, and one that finds no room isn't noted. Then
+/// whoever read before that touch hears that nobody vouches: `touched` answers false, and `is_same` does for all but those it knows to be
+/// touched. After the next `begin_look` there is room. So a reader that comes once a day never loses anything, even if three days in a row fail.
+///
+/// **Who says that everything may have changed.** The C core marks the table of a hook's line whenever nobody can vouch for it: a trap,
+/// an exception, a call that nobody watched, a callback that named nothing, another world, a family that isn't there. `begin_look`
+/// asks for that and gives it on to the watch.
+///
+/// An object is known by its address. When it goes and another comes to lie there, the game has written it: the hooks of
+/// whoever makes such an object must touch it as well. Rust has the same duty.
+namespace collector.timing
+
+/// The C behind it (`native/watch.c`), by the numbers of the tables. A unit uses `Watch`.
+pub shareable extern service Marking {
+    fn open(table: u32, room: u64) -> u32 = "watch_open"
+    fn close(table: u32) = "watch_close"
+    fn touch(table: u32, key: u64) = "watch_touch"
+    fn touch_all(table: u32) = "watch_touch_all"
+    fn look() -> u32 = "watch_look"
+    fn is_open(table: u32) -> u32 = "watch_is_open"
+    /// For how many it has places.
+    fn places(table: u32) -> u64 = "watch_places"
+    fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
+    fn same(table: u32, key: u64, since: u32) -> u32 = "watch_same"
+    fn touched(table: u32, since: u32, mut from: u64, mut out: [u64]) -> u64 = "watch_touched"
+}
+
+/// Make it a `const` beside the hooks that touch it.
+@derive(Copy)
+pub struct Watch { priv table: Marks }
+
+/// `table` is its MARKS line in hooks.def, and nobody else uses that line. Rows are known by their number and objects by their address, as the
+/// unit likes; -1 is nobody.
+pub fn Watch.of(table: Marks) -> Watch { Watch { table } }
+@inline
+priv fn Watch.number(watch: Watch) -> u32 { std.arena.Ordinal.index(watch.table).to_u32() }
+
+/// In a callback of a WRITES, VOIDS or INSIDE line whose marks are this watch's: what the call is about to change. Call it once for
+/// each row; without it everything counts as touched, and so it does after a touch of -1.
+@inline
+pub fn Watch.touch(watch: Watch, mut call: collector.core.Call, key: u64) needs { Marking } {
+    Marking.touch(watch.number(), key)
+    call.row = 0
+}
+/// The same for a watch that the line of the hook doesn't name. The FAMILY line of that watch says `USES(..)` with the family of this
+/// hook, so that it goes blind when this hook can't be placed.
+@inline
+pub fn Watch.touch_also(watch: Watch, key: u64) needs { Marking } { Marking.touch(watch.number(), key) }
+
+/// The game may have changed any of them, and nobody can say which. Also for the reader, where it finds that it can't trust them.
+pub fn Watch.touch_every(watch: Watch) needs { Marking } { Marking.touch_all(watch.number()) }
+
+/// Makes room for touches of about `room` rows or objects between two looks. It grows by itself. Only from `collector.capture.open`.
+pub fn Watch.open(watch: Watch, room: u64) needs { collector.core.Core, Marking } fails { collector.core.Failure } {
+    collector.core.open_marks(watch.number(), 1)?
+    if Marking.open(watch.number(), room) == 0 { fail collector.core.Failure { why: "no memory for what the hooks touch" } }
+}
+pub fn Watch.close(watch: Watch) needs { Marking } { Marking.close(watch.number()) }
+
+/// Begins a look, behind the closed gate and before any reader, and answers its number: what is read now is as of this look.
+pub fn begin_look() -> u32 needs { collector.core.Core, Marking } {
+    for table in 0u32..Marks.COUNT {
+        if Marking.is_open(table) != 0 && collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }
+    }
+    Marking.look()
+}
+
+/// Whether nobody has touched the row or the object since look `since`, so that a value that was right then is right now. A reader that
+/// carries a value on this answer notes the look at hand beside it. If it keeps the old one, the value is read again without need
+/// once that look lies far back.
+@inline
+pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking } { Marking.same(watch.number(), key, since) != 0 }
+
+/// Pushes everything that was touched since look `since`, each once and in no order. That may be somebody the reader has never seen: a new
+/// object, one that is gone, or another one of the class. False when nobody vouches for the rest: then everything is to be
+/// read, and nothing was pushed.
+pub fn Watch.touched(watch: Watch, since: u32, mut keys: Vec<u64>) -> bool needs { Marking } {
+    if Marking.vouches(watch.number(), since) == 0 { return false }
+    let some: [u64; 256] = [0; 256]
+    let from: u64 = 0
+    loop {
+        let count = Marking.touched(watch.number(), since, mut from, mut some)
+        for i in 0..count { keys.push(some[i]) }
+        if count < 256 { return true }
+    }
+}

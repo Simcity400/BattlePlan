@@ -1,0 +1,122 @@
+#include "stand.h"
+#include <stdatomic.h>
+
+enum { OVER, HOLDING, CHANGING, LET_GO };
+typedef struct Held { _Atomic(HANDLE) thread; int32_t own; _Atomic(uint32_t) raised; } Held;
+static Held *held;
+static uint64_t room;
+static _Atomic(uint64_t) count;
+static _Atomic(uint32_t) state;
+
+static HANDLE watcher, up, begins, over;
+static DWORD watcher_id;
+static int64_t since, until, gone;
+static Stood stood;
+
+static int64_t now(void) { LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
+
+uint32_t hooks_make_room(uint64_t threads) {
+    if (threads <= room) return 1;
+    Held *more = hooks_zeroed(threads * sizeof *more);
+    if (!more) return 0;
+    hooks_free(held);
+    held = more;
+    room = threads;
+    return 1;
+}
+
+static void let_all_go(void) {
+    for (uint64_t i = atomic_load(&count); i-- > 0;) {
+        HANDLE thread = atomic_exchange(&held[i].thread, NULL);
+        if (!thread) continue;
+        if (atomic_load(&held[i].raised)) SetThreadPriority(thread, held[i].own);
+        while (ResumeThread(thread) == (DWORD)-1 && WaitForSingleObject(thread, 0) != WAIT_OBJECT_0) {}
+    }
+}
+
+uint32_t hooks_hold(uint64_t thread, uint32_t *error) {
+    uint64_t at = atomic_load(&count);
+    if (at == room) { *error = ERROR_NOT_ENOUGH_MEMORY; return 0; }
+    if (!since) { since = now(); SetEvent(begins); }
+    if (SuspendThread((HANDLE)thread) == (DWORD)-1) { *error = GetLastError(); return 0; }
+    atomic_store(&held[at].raised, 0);
+    atomic_store(&held[at].thread, (HANDLE)thread);
+    atomic_store(&count, at + 1);
+    if (hooks_is_late()) let_all_go();
+    return 1;
+}
+uint32_t hooks_hurry(uint64_t thread) {
+    Held *last = &held[atomic_load(&count) - 1];
+    last->own = GetThreadPriority((HANDLE)thread);
+    if (last->own == THREAD_PRIORITY_ERROR_RETURN) return 0;
+    if (last->own >= THREAD_PRIORITY_TIME_CRITICAL) return 1;
+    atomic_store(&last->raised, 1);
+    SetThreadPriority((HANDLE)thread, THREAD_PRIORITY_TIME_CRITICAL);
+    uint32_t works = GetThreadPriority((HANDLE)thread) == THREAD_PRIORITY_TIME_CRITICAL;
+    if (hooks_is_late()) SetThreadPriority((HANDLE)thread, last->own);
+    return works;
+}
+uint32_t hooks_is_late(void) { return atomic_load(&state) == LET_GO; }
+void hooks_give_up(void) {
+    uint32_t holding = HOLDING;
+    atomic_compare_exchange_strong(&state, &holding, LET_GO);
+}
+uint32_t hooks_may_change(void) {
+    uint32_t holding = HOLDING;
+    return atomic_compare_exchange_strong(&state, &holding, CHANGING);
+}
+uint32_t hooks_watcher(void) { return watcher_id; }
+
+static DWORD longest_ms(void) {
+    enum { TICKS = 2, UNITS_PER_MS = 10000, USUAL_TICK = 156250 };
+    DWORD adjustment, tick;
+    BOOL disabled;
+    if (!GetSystemTimeAdjustment(&adjustment, &tick, &disabled)) tick = USUAL_TICK;
+    return (TICKS * tick + UNITS_PER_MS - 1) / UNITS_PER_MS;
+}
+static DWORD WINAPI watch(void *longest) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    SetEvent(up);
+    WaitForSingleObject(begins, INFINITE);
+    if (WaitForSingleObject(over, (DWORD)(uint64_t)longest) == WAIT_OBJECT_0) return 0;
+    uint32_t holding = HOLDING;
+    if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;
+    let_all_go();
+    hooks_goes_on();
+    until = now();
+    return 0;
+}
+
+static void close(HANDLE *handle) { if (*handle) CloseHandle(*handle); *handle = NULL; }
+static void close_all(void) { close(&watcher); close(&up); close(&begins); close(&over); watcher_id = 0; }
+uint32_t hooks_stand_begins(void) {
+    enum { STACK = 64 << 10 };
+    since = until = gone = 0;
+    atomic_store(&count, 0);
+    atomic_store(&state, HOLDING);
+    up = CreateEventW(NULL, TRUE, FALSE, NULL);
+    begins = CreateEventW(NULL, TRUE, FALSE, NULL);
+    over = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (up && begins && over) watcher = CreateThread(NULL, STACK, watch, (void *)(uint64_t)longest_ms(), STACK_SIZE_PARAM_IS_A_RESERVATION, &watcher_id);
+    if (!watcher) { DWORD why = GetLastError(); close_all(); SetLastError(why); return 0; }
+    WaitForSingleObject(up, INFINITE);
+    return 1;
+}
+void hooks_all_go(void) { let_all_go(); gone = now(); }
+void hooks_stand_ends(void) {
+    LARGE_INTEGER second;
+    SetEvent(over);
+    SetEvent(begins);
+    WaitForSingleObject(watcher, INFINITE);
+    close_all();
+    if (!since) return;
+    if (!until) until = gone;
+    QueryPerformanceFrequency(&second);
+    stood.last = (uint64_t)(until - since) * 1000000 / (uint64_t)second.QuadPart;
+    stood.stops++;
+    stood.total += stood.last;
+    if (stood.last > stood.longest) stood.longest = stood.last;
+    stood.late += hooks_is_late();
+}
+void hooks_stood(Stood *out) { *out = stood; }
+void hooks_count_anew(void) { stood = (Stood){0}; }

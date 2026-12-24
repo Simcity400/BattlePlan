@@ -1,0 +1,136 @@
+/// From the rows that a reader gives to what the hour changed in a table.
+///
+/// Every hour a reader answers all rows of its table, or those that its hooks told of. The recording holds only what changed. What
+/// a unit keeps to tell the one from the other is a `Held` or a `Keys` of its own, with its type; there is no store for all tables
+/// here, and so none of Rust's tokens, revisions and `Box<dyn Any>` (`projection.rs`, `certified.rs`).
+///
+/// - `Held<Row>`, `tell`: rows that cost little to make. They are made every hour and compared with those of the hour before.
+/// - `Held<Note>`, `tell_noted`: rows that cost much, because of texts, lists or searches. The note holds what the row is made from; only
+///   a row whose note differs is made. A copy of the game's row will do as a note.
+/// - `Keys`: the hooks have named the objects that changed, and only those were read.
+/// - `whole`: a table that is told in full each time it is told.
+///
+/// A row that comes back changed may still equal the old one once it is rounded to what the recording keeps. That costs time and nothing
+/// else, for the recording's writer compares cell by cell.
+namespace collector.projection
+
+/// When a table is told, and since which hour the recording has everything that was told of it in this branch. What was told before that
+/// says nothing about now.
+@derive(Copy, Eq)
+pub struct Moment { pub branch: u64, pub hour: i32, pub unbroken_since: i32 }
+
+/// The hours without a gap that the recording has of a branch, table by table. K17 keeps one and gives each reader the `Moment` of its table.
+pub struct Stretch { priv branch: u64, priv since: i32, priv tables: Vec<i32> }
+/// Begins with this hour. So does everything that was told before, which counts no more: after an hour that was lost, a world that was loaded
+/// and with a new branch.
+pub fn Stretch.from_hour(branch: u64, hour: i32) -> Stretch { Stretch { branch, since: hour, tables: Vec.filled(record.tables.TABLE_COUNT, std.i32.MIN) } }
+/// The recording's writer has refused what this hour told of the table, for a row that breaks its rule or an hour that doesn't stand on the last one
+/// it has. That costs this table this hour: whoever told it finds that nothing stands, and tells it whole the next time.
+pub fn Stretch.refuse(mut stretch: Stretch, table: record.tables.Table, hour: i32) {
+    let at = std.arena.Ordinal.index(table)
+    stretch.tables[at] = std.num.max(stretch.tables[at], hour.saturating_add(1))
+}
+pub fn Stretch.at(stretch: Stretch, table: record.tables.Table, hour: i32) -> Moment {
+    Moment { branch: stretch.branch, hour, unbroken_since: std.num.max(stretch.since, stretch.tables[std.arena.Ordinal.index(table)]) }
+}
+
+/// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them. `on` is the hour in which the table was
+/// told before this one: `Same` and `Changed` mean something only for a recording that has just that hour last of it.
+@derive(Eq)
+pub enum Told<R> {
+    /// Nothing differs from the last time. It was read this hour, or the hooks vouch for it.
+    Same { on: i32 }
+    /// Nobody looked this hour, so it stands as it was told last. A recording keeps apart when a table was looked at.
+    NotRead
+    /// Rows that are new or changed, and the keys of those that are gone. `kept` is empty, or has for each row a bit for each column
+    /// that is known to be as it was; what the row says there means nothing.
+    Changed { on: i32, rows: Vec<R>, gone: Vec<uint.U128>, kept: Vec<u64> }
+    /// All rows there are.
+    Whole(Vec<R>)
+    /// What could be read. `missing` more couldn't.
+    Partial { rows: Vec<R>, missing: u32 }
+    Unavailable(str)
+}
+
+const DUPLICATE: str = "walker produced duplicate engine ids"
+const TOO_FEW: str = "walker row count exceeds allocated buffer"
+const NOTHING_MISSING: str = "walker marked truncation without a missing count"
+
+/// How a reader's table ended, or why it can't be told.
+priv enum Ended { All, Without(u32) }
+fn end_of(outcome: engine.memory.Outcome, rows: u64) -> Ended fails { engine.memory.Refused } {
+    if outcome.count() > rows { fail engine.memory.Refused { why: TOO_FEW } }
+    match outcome {
+        .Rows(_) => .All
+        .Partial { unread, .. } => if unread == 0 { fail engine.memory.Refused { why: NOTHING_MISSING } } else { .Without(unread) }
+        .Unavailable(why) => fail engine.memory.Refused { why: why.clone() }
+    }
+}
+
+/// A table told in full: its rows in any order, each key once.
+pub fn whole<R: record.rows.Row>(outcome: engine.memory.Outcome, move rows: Vec<R>) -> Told<R> {
+    let end = end_of(outcome, rows.len()) catch { engine.memory.Refused { why } => return .Unavailable(why.clone()) }
+    rows.truncate(outcome.count())
+    record.rows.round_rows(mut rows)
+    if !by_key(mut rows) { return .Unavailable(DUPLICATE) }
+    if end is .Without(missing) { .Partial { rows, missing } } else { .Whole(move rows) }
+}
+
+/// A table told by `whole` whose reader could not even begin: that matters only in an hour in which it would have been read. One that is told from a
+/// `Held` or by `Keys` has its own `missed`, because what they hold doesn't stand after that.
+pub fn whole_missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
+
+/// What it says in the first hour of a run of the recording. That hour can't hold a part of a table, for nothing stands before it
+/// that a missing row could still be. The words are Rust's, and `equipment_losses.rs` knows them by their beginning.
+pub fn Told.at_first<R>(move told: Told<R>) -> Told<R> {
+    match move told {
+        .Partial { missing, .. } => .Unavailable("truncated at keyframe: $missing rows not read")
+        other => other
+    }
+}
+
+/// Brings rows into the order of their keys. False when two have the same.
+fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
+    if rises(rows.len(), { i => record.rows.Row.key(rows[i]) }) { return true }
+    rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
+    rises(rows.len(), { i => record.rows.Row.key(rows[i]) })
+}
+/// Whether each key is above the one before it.
+fn rises(count: u64, key: u64 -> uint.U128) -> bool {
+    if count < 2 { return true }
+    let last = key(0)
+    for i in 1..count {
+        let next = key(i)
+        if !last.lt(next) { return false }
+        last = next
+    }
+    true
+}
+
+/// Puts the rows into a batch, for a writer that knows a table only by its number. Answers what they say about the table, or
+/// `.None` when there is nothing to write: nothing changed, or there is no table.
+pub fn Told.put<R: record.rows.Row>(told: Told<R>, mut batch: record.columnar.writer.Batch, mut cells: record.rows.Cells) -> Option<record.columnar.writer.Coverage> fails { record.Invalid } {
+    match told {
+        .Same { .. } | .NotRead | .Unavailable(_) => .None
+        .Whole(rows) => {
+            put_rows(rows, [], mut batch, mut cells)?
+            .Some(.Complete)
+        }
+        .Partial { rows, .. } => {
+            put_rows(rows, [], mut batch, mut cells)?
+            .Some(.Partial)
+        }
+        .Changed { rows, gone, kept, .. } => {
+            put_rows(rows, kept, mut batch, mut cells)?
+            .Some(.Changes { removed: gone.clone() })
+        }
+    }
+}
+priv fn put_rows<R: record.rows.Row>(rows: [R], kept: [u64], mut batch: record.columnar.writer.Batch, mut cells: record.rows.Cells) fails { record.Invalid } {
+    let all = record.rows.all_columns<R>()
+    for i in 0..rows.len() {
+        cells.clear()
+        record.rows.Row.put_cells(rows[i], if kept.is_empty() { all } else { all & ~kept[i] }, mut cells)?
+        batch.push(record.rows.Row.key(rows[i]), cells)?
+    }
+}

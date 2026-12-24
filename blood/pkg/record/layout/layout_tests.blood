@@ -1,0 +1,46 @@
+namespace record.layout
+
+priv fn reader(table: record.tables.Table, field: str) -> Reader {
+    let column = table.columns().find_index({ held => held.name == field }) ?? 0
+    reader_of(record.file.Column { table: .Recorded(table.id()), field: .Value(column.to_u16()) })
+}
+
+test "every column of the list has its reader, and all others have none" {
+    assert reader(.Provinces, "owner") != .Nobody
+    assert reader(.Countries, "political_power_raw") == .Both
+    assert reader(.Clock, "speed") == .Map && reader(.Campaign, "start") == .Page
+    assert reader_of(record.file.Column { table: .Recorded(record.tables.Table.id(.Countries)), field: .Alive }) == .Both
+    assert reader_of(record.file.Column { table: .Recorded(record.tables.Table.id(.Countries)), field: .Slot }) == .Nobody
+    assert reader_of(record.file.Column { table: .Form(3), field: .Value(0) }) == .Page
+    assert reader_of(record.file.Column { table: .Carry(3), field: .Value(0) }) == .Nobody
+    let (listed, last) = (0u64, 0u32)
+    for entry in READERS {
+        assert listed == 0 || entry > last
+        last = entry
+        listed += 1
+        let known = record.tables.Table.of((entry >> 16).to_u16())
+        assert known is .Some(table) && (entry >> 2 & 0x3fff).to_u64() < table.columns().len()
+    }
+    let found: u64 = 0
+    for id in 0..record.tables.TABLE_COUNT {
+        let table: record.tables.Table = std.arena.Ordinal.of(id)
+        for column in 0..table.columns().len() { if reader_of(record.file.Column { table: .Recorded(id.to_u16()), field: .Value(column.to_u16()) }) != .Nobody { found += 1 } }
+    }
+    assert found == listed
+}
+
+test "a state pays off once the hours since the last one cost as much as its bytes" {
+    // 100 changes of 300 bytes each hour cost 5,000 + 2,100 tenths of a nanosecond in the first hour, twice as much in the second.
+    let cutter = Cutter.after(1, 7_100 * 6)
+    assert !cutter.hour(300, 100) && !cutter.hour(300, 100)
+    assert cutter.hour(300, 100)
+    // Hours without a change cost as much as the last one that had some.
+    let quiet = Cutter.after(1, 7_100 * 10)
+    let hours: u64 = 1
+    let _ = quiet.hour(300, 100)
+    while !quiet.hour(0, 0) { hours += 1 }
+    assert hours == 9
+    // Nothing to replay is never worth a state.
+    let still = Cutter.after(10, KAPPA)
+    for _ in 0..1_000 { assert !still.hour(0, 0) }
+}

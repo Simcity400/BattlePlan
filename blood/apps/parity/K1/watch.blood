@@ -1,0 +1,64 @@
+/// What a reader may carry from look to look and what the list of touches names, beside what Rust's registries say.
+namespace parity_k1
+
+priv const TABLE: u32 = 400
+
+/// A letter for each question: `s` carried, `t` touched and read, `!` carried although it was touched, `u` read again because nobody
+/// vouches any more, `r` read again for no reason. Then the list since the last look and the one since some looks ago, as their count and
+/// their sum; `*` is one that nobody vouches for. `watch.rs` writes the same of what it did and of what Rust says.
+fn watch(case: Vec<u8>) -> str needs { collector.timing.Marking } {
+    let cursor = Cursor { at: 0 }
+    let seeds = cursor.word(case)
+    let looks = cursor.word(case)
+    let text = ""
+    for _ in 0..seeds {
+        let by_key = cursor.word(case)
+        let universe = cursor.word(case).to_u64()
+        assert collector.timing.Marking.open(TABLE, universe / if by_key != 0 { 8u64 } else { 2 }) != 0
+        // For each object: the last look as of which the value that is held was right, and whether it was touched since.
+        let since: Vec<u32> = Vec.filled(universe, 0u32)
+        let is_touched: Vec<bool> = Vec.filled(universe, true)
+        let first = collector.timing.Marking.look()
+        for _ in 0..looks {
+            let every = cursor.word(case) != 0
+            let window = cursor.word(case)
+            for one in cursor.words(case) {
+                collector.timing.Marking.touch(TABLE, key_of(one.to_u64(), by_key))
+                is_touched[one.to_u64()] = true
+            }
+            if every {
+                collector.timing.Marking.touch_all(TABLE)
+                for i in 0..universe { is_touched[i] = true }
+            }
+            let look = collector.timing.Marking.look()
+            for one in cursor.words(case) {
+                let at = one.to_u64()
+                let carried = collector.timing.Marking.same(TABLE, key_of(at, by_key), since[at]) != 0
+                let is_vouched = collector.timing.Marking.vouches(TABLE, since[at]) != 0
+                text.push(if carried { if is_touched[at] { "!" } else { "s" } } else if is_touched[at] { "t" } else if is_vouched { "r" } else { "u" })
+                since[at] = look
+                is_touched[at] = false
+            }
+            text.push(" | ${listed(look - 1, by_key)} | ${if look - first < window { "*" } else { listed(look - window, by_key) }}\n")
+        }
+        collector.timing.Marking.close(TABLE)
+    }
+    text
+}
+priv fn key_of(one: u64, by_key: u32) -> u64 { if by_key != 0 { 0x1_4000_0000 + one * 0x90 } else { one } }
+
+priv fn listed(since: u32, by_key: u32) -> str needs { collector.timing.Marking } {
+    if collector.timing.Marking.vouches(TABLE, since) == 0 { return "*" }
+    let some: [u64; 256] = [0; 256]
+    let keys: Vec<u64> = []
+    let from: u64 = 0
+    loop {
+        let count = collector.timing.Marking.touched(TABLE, since, mut from, mut some)
+        for i in 0..count { keys.push(some[i]) }
+        if count < 256 { break }
+    }
+    keys.sort()
+    let bytes = std.bytes.Bytes.new()
+    for key in keys { bytes.push_u32_le((if by_key != 0 { (key - 0x1_4000_0000) / 0x90 } else { key }).to_u32()) }
+    "${keys.len()}:${std.text.fmt_hex_u64(std.hash.crc32(bytes).to_u64(), 8)}"
+}

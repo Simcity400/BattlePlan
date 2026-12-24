@@ -20,8 +20,36 @@ pub fn EquipmentEntry.read(address: u64, source_ordinal: u32) -> EquipmentEntryR
 
 /// Pushes every entry of a list, in the order in which they lie there.
 pub fn EquipmentEntry.walk(array: engine.memory.List, mut output: Vec<EquipmentEntryRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    for ordinal in 0..array.count {
-        let address = need(array.element(ordinal, EquipmentEntry.STRIDE), "equipment array address overflow")?
-        output.push(EquipmentEntry.read(address, ordinal)?)
+    EquipmentEntry.each(array, "equipment array address overflow") { entry => output.push(entry) }?
+}
+
+priv const PAGE: u64 = 64
+priv const DESIGN_HEAD: [engine.memory.Part; 1] = [engine.memory.Part { from: 0, length: 16 }]
+/// Calls `visit` with every entry of a list, in the order in which they lie there, and takes no memory. They are read in pages, and the heads of a page's designs in
+/// one go. Where that breaks off, the entry is read by itself, so what is refused and why is as if each had been.
+pub fn EquipmentEntry.each(array: engine.memory.List, behind: str, visit: (EquipmentEntryRow) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let entries: [u8; 1024] = [0; 1024]
+    let heads: [u8; 1024] = [0; 1024]
+    let designs: [u64; 64] = [0; 64]
+    let first: u32 = 0
+    while first < array.count {
+        let count = std.num.min((array.count - first).to_u64(), PAGE)
+        let at = need(array.element(first, EquipmentEntry.STRIDE), behind)?
+        let whole: u64 = 0
+        if engine.memory.Memory.copy(at, mut entries[..count * EquipmentEntry.STRIDE]) {
+            for i in 0..count { designs[i] = std.bytes.load_u64_le(entries, i * EquipmentEntry.STRIDE + EquipmentEntry.VARIANT.offset) }
+            whole = engine.memory.Memory.rows(designs[..count], DESIGN_HEAD, 16, mut heads[..count * 16])
+        }
+        let expected = if whole == 0 { 0u64 } else { need(exe.sites.at(EquipmentVariantIdentity.VTABLE_RVA), "variant module address overflow")? }
+        for i in 0..count {
+            let ordinal = first + i.to_u32()
+            if i < whole {
+                let head: [u8; 16] = [0; 16]
+                sys.bytes.copy(mut head, heads[i * 16..i * 16 + 16])
+                let variant_handle = EquipmentVariantIdentity.identity_from_header(expected, head)?
+                visit(EquipmentEntryRow { source_ordinal: ordinal, variant_handle, amount_raw: std.bytes.load_i64_le(entries, i * EquipmentEntry.STRIDE + EquipmentEntry.AMOUNT.offset), variant_pointer: designs[i] })?
+            } else { visit(EquipmentEntry.read(need(array.element(ordinal, EquipmentEntry.STRIDE), behind)?, ordinal)?)? }
+        }
+        first += count.to_u32()
     }
 }

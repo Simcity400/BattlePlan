@@ -1,0 +1,48 @@
+unit = "K1"
+note = """The Rust collector's own code runs beside ours over the same made-up hours, touches and recorded memory (blood/apps/parity/K1, `reference.py` says how
+its program is made). What hooks and threads do is held against Z4's test game, whose every value the test knows; there is no Rust answer to that.
+In one direction the two may differ without an entry below, because the recording holds the same after every hour: ours tells fewer rows, or says that nothing changed, where
+Rust tells rows again."""
+folders = ["pkg/collector/timing", "pkg/collector/memory", "pkg/collector/raw", "pkg/collector/projection"]
+
+[[case]]
+kind = "vectors"
+what = "what an hour tells of a table: 17 tables with rows of real recordings in six ways (whole rows, a record of their source, columns, owners, keys, ranges), over random hours with rows that come, go, change and change places, doubled keys, torn counts, rows whose note can't be told, partly read and refused hours, readers that could not begin, tables that the writer refused, branches and gaps. After every hour the recording that Rust's writer makes holds the same rows as the one put together from what ours tells"
+rust = "rows tell ROWS OUT 200 80"
+blood = "parity_k1 tell CASE OUT"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe and day.trace of Z6"
+what = "a walk over the countries and states into a log at 25 recorded hours, and the last one again 60 times with one word in 5,000 changed or gone: what was read, what was missed, for which table, and the same read again out of the log"
+rust = "rows walk GAME_FILE day.trace 25 60 5000 OUT"
+blood = "parity_k1 walk GAME_FILE day.trace 25 60 5000 OUT"
+
+[[case]]
+kind = "vectors"
+what = "what may be carried from look to look, and the list of what was touched since the last look and since one up to 200 looks ago: 200 games of up to 6,000 objects, 300 looks each, in some more touches than there is room for, beside WatchRegistry and DirtySet with their `take`"
+rust = "rows watch 200 300 CASE OUT"
+blood = "parity_k1 watch CASE OUT"
+
+[[case]]
+kind = "vectors"
+what = "how 400 sets of durations are spread, beside Distribution"
+rust = "rows spread 400 CASE OUT"
+blood = "parity_k1 spread CASE OUT"
+
+[[case]]
+kind = "vectors"
+inputs = "hoi4.exe"
+what = "which of the fixed keywords the collector finds proven in the game's file, worked out on one thread"
+rust = "rows words GAME_FILE OUT"
+blood = "parity_k1 words GAME_FILE OUT"
+
+[[case]]
+kind = "scenarios"
+what = "86 scenarios of Z4's test game with a reader that carries rows and objects by two watches and takes names as kept texts: torn, old and lost values, traps before, after and while reading, exceptions, worlds that come and go, refused memory; and what the hooks cost"
+blood = "python blood/parity/K1/run.py play HOST DLL OUT"
+
+[[case]]
+kind = "controls"
+what = "eight mechanisms of the four folders and of the hook times, each broken; the scenario named beforehand fails"
+blood = "python blood/parity/K1/run.py controls"

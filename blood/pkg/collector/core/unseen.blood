@@ -1,0 +1,173 @@
+/// Finds calls of the game's functions that were under way before their hooks stood. The gate can't see such a call and
+/// no mark tells of it, so no capture may read while a writer runs unseen.
+///
+/// A call that came through its hook returns to our shell; any other frame of the function is an unseen one, unless its
+/// caller is a hooked function that was seen: then the gate waits for that one. A thread
+/// without one stays without: whatever it calls from then on is seen. So each thread is looked at by itself, and
+/// those that start later need no look.
+namespace collector.core
+
+@derive(Copy)
+priv struct Unseen {
+    writer: bool
+    batch: bool
+}
+
+/// The code of the hooked functions, in order.
+priv struct Watched {
+    writers: Vec<collector.hook.Stretch>
+    batch: Vec<collector.hook.Stretch>
+    ours: collector.hook.Stretch
+}
+
+/// Whether a thread sleeps, and in none of the hooked functions: whoever is in one has a way back into it on his stack. Such a thread
+/// isn't stopped and needn't answer. A graphics driver has dozens of them at the lowest priority, and on a full computer each waits
+/// seconds for the turn in which it could.
+priv fn sleeps_elsewhere(thread: u64, w: Watched, crowd: collector.hook.Crowd) -> bool needs { Win, Core, collector.hook.Windows } {
+    let id = Win.id_of(thread)
+    let known = crowd.sleeper(id)
+    if known is .None { known = collector.hook.find_sleeper(thread, id) }
+    let .Some(sleeper) = known else { return false }
+    if Core.walk_stack(thread) == 0 { return false }
+    let word: u64 = 0
+    while Core.walk_word(mut word) != 0 { if collector.hook.is_in(w.writers, word) || collector.hook.is_in(w.batch, word) { return false } }
+    collector.hook.sleeps_on(sleeper)
+}
+
+/// Looks at one thread. If its way out can't be told, every word on its stack may be a way back.
+priv fn look_at(thread: u64, w: Watched, crowd: collector.hook.Crowd) -> Unseen needs { Win, Core, collector.hook.Windows } {
+    if sleeps_elsewhere(thread, w, crowd) { return Unseen { writer: false, batch: false } }
+    if Core.walk(thread) == 0 {
+        let is_there = Win.wait(thread, 0) != 0
+        return Unseen { writer: is_there, batch: is_there }
+    }
+    let found = Unseen { writer: false, batch: false }
+    let in_writer = false
+    let in_batch = false
+    loop {
+        let at = Core.walk_at()
+        let writes = collector.hook.is_in(w.writers, at)
+        let batches = collector.hook.is_in(w.batch, at)
+        if at >= w.ours.begin && at < w.ours.end {
+            in_writer = false
+            in_batch = false
+        } else if writes || batches {
+            // One of them called the other. Whether the gate sees them hangs on who called the outer one.
+            in_writer = in_writer || writes
+            in_batch = in_batch || batches
+        } else {
+            found.writer = found.writer || in_writer
+            found.batch = found.batch || in_batch
+            in_writer = false
+            in_batch = false
+        }
+        if at == 0 { return found }
+        if Core.walk_out() == 0 { break }
+    }
+    found = Unseen { writer: found.writer || in_writer, batch: found.batch || in_batch }
+    let word: u64 = 0
+    while Core.walk_word(mut word) != 0 {
+        found.writer = found.writer || collector.hook.is_in(w.writers, word)
+        found.batch = found.batch || collector.hook.is_in(w.batch, word)
+    }
+    found
+}
+
+/// To stop a thread, to raise it meanwhile, and to ask where it stands and how it fares.
+priv const LOOK_ACCESS: u32 = 0x10044a
+
+/// The handles of the threads that may run a hooked function unseen. Each step needs the handle of the one before.
+priv fn find_suspects(w: Watched, crowd: collector.hook.Crowd) -> Vec<u64> needs { Win, Core, collector.hook.Windows } fails { Failure } {
+    let suspects: Vec<u64> = []
+    let own = Win.thread_id()
+    let at: u64 = 0
+    let is_suspect = false
+    loop {
+        let next: u64 = 0
+        let status = Win.next_thread(CURRENT_PROCESS, at, LOOK_ACCESS, 0, 0, mut next)
+        if at != 0 && !is_suspect { let _ = Win.close(at) }
+        if status == NO_MORE_THREADS { return suspects }
+        if status < 0 { fail Failure { why: "the game's threads can't be listed" } }
+        at = next
+        let found = if Win.id_of(next) == own { Unseen { writer: false, batch: false } } else { look_at(next, w, crowd) }
+        is_suspect = found.writer || found.batch
+        if is_suspect { suspects.push(next) }
+    }
+}
+
+/// Only a line that begins a function can have been passed by a call unseen. A hook over a call or in the middle of a
+/// function sees everybody who comes by from now on.
+priv fn code_of_hooks(functions: Functions, hooks: [collector.hook.Hook], batch: bool, tells: bool) -> Vec<collector.hook.Stretch> needs { Core, engine.memory.Memory } fails { Failure } {
+    let all: Vec<collector.hook.Stretch> = []
+    let entry = NO_ENTRY
+    for i in 0..hooks.len() {
+        let name = name_of(i.to_u32(), mut entry)
+        if entry.duty & WRITES == 0 || (entry.duty == BATCH) != batch || !stands(entry.family) || !is_entry(entry.kind) { continue }
+        let reach = functions.reach(hooks[i].at(), hooks) catch { Unreadable {} => fail Failure { why: "the code of $name is unreadable" } }
+        if tells && (reach.is_open || !reach.helpers.is_empty()) {
+            let where: Vec<str> = ["0x${std.text.fmt_hex_u64(helper - functions.base, 0)}" for helper in reach.helpers]
+            step("site_tail $name ${std.text.join(where, " ")}${if reach.is_open { " and where nobody can tell" } else { "" }}", .None)
+        }
+        for s in reach.code { all.push(s) }
+    }
+    all.sort_by { a, b => a.begin.cmp(b.begin) }
+    all
+}
+
+/// Lets captures read once nobody runs a hooked writer unseen. A batch may last for ever: after `patience` it is enough
+/// that all others are out. Then the end of a batch is no boundary, and each capture holds the game straight after
+/// the hourly update. `crowd` knows who slept before the hooks were placed.
+pub fn prove(hooks: [collector.hook.Hook], module: u64, patience: u64, tells: bool, crowd: collector.hook.Crowd) needs { Win, Core, engine.memory.Memory, std.sys.Clock, collector.hook.Windows } fails { Failure } {
+    let functions = Functions.of(Win.module(0)) catch { Unreadable {} => fail Failure { why: "the game's table of functions is unreadable" } }
+    let ours = image_of(module) catch { Unreadable {} => fail Failure { why: "the collector's own headers are unreadable" } }
+    let w = Watched { writers: code_of_hooks(functions, hooks, false, tells)?, batch: code_of_hooks(functions, hooks, true, tells)?, ours }
+    let until = Win.milliseconds() + patience
+    let suspects = find_suspects(w, crowd)?
+    loop {
+        let unseen = Unseen { writer: false, batch: false }
+        let still: Vec<u64> = []
+        for thread in suspects {
+            let found = look_at(thread, w, crowd)
+            unseen.writer = unseen.writer || found.writer
+            unseen.batch = unseen.batch || found.batch
+            if found.writer || found.batch { still.push(thread) } else { let _ = Win.close(thread) }
+        }
+        suspects = move still
+        if suspects.is_empty() {
+            // Without its hook nobody sees a batch, however long one looks.
+            Core.admit(if sees_batches() { 1 } else { 0 })
+            break
+        }
+        if Win.milliseconds() >= until {
+            if !unseen.writer { Core.admit(0) }
+            break
+        }
+        pause(1)
+    }
+    for thread in suspects { let _ = Win.close(thread) }
+    Core.walk_ends()
+}
+
+/// One that was refused after it stood in the game for a moment keeps its code, and nobody passes through it any more.
+priv fn stands(family: u32) -> bool needs { Core } { Core.family_is_there(family) != 0 && Core.family_refused(family) == 0 }
+
+priv fn sees_batches() -> bool needs { Core } {
+    let entry = NO_ENTRY
+    for i in 0..Core.hooks() {
+        let _ = Core.hook(i, mut entry)
+        if entry.duty == BATCH { return stands(entry.family) }
+    }
+    false
+}
+
+/// Between the first step and the last, as long as captures may not read.
+pub fn look_for_unseen(hooks: [collector.hook.Hook], module: u64) -> bool needs { Win, Core, Rehearsal, engine.memory.Memory, std.sys.Clock, collector.hook.Windows } {
+    rehearse(.Runtime)
+    prove(hooks, module, 100, false, collector.hook.Crowd.new()) catch {
+        Failure { why } => {
+            Core.explain(STILL_RUNNING, std.bytes.of_str(why))
+            return false
+        }
+    }
+    true
+}
