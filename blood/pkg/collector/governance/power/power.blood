@@ -5,14 +5,14 @@
 ///     ..                                                                                    // the frame with the tables is staged
 ///     power.settled()                                                                       // and only then
 ///
-/// A hook notes what a function did to a balance, from which place in the game it was called, and which function it runs in. Why something was paid is worked out here, by playing the notes of each of the game's
-/// threads in order. So the game's threads take no lock and look nothing up.
+/// A hook notes what a function did to a balance, from which place in the game it was called, and which function it runs in (`seeing.blood`). Why something was paid is worked out here, by playing the notes in their
+/// order (`playing.blood`). So the game's threads take no lock but the one of all events, and look nothing up that can be looked up here. What is kept of each country stands in `ledger.blood`.
 ///
-/// **An epoch** is a time in which no change was missed, and every row names its own. A new one begins with each recording, with another world, and after a change that couldn't be read. Then
-/// `coverage` says which countries' balances are known without a gap, and since when.
+/// **An epoch** is a time in which no change was missed, and every row names its own. A new one begins with each recording, with another world, after an hour that wasn't recorded and after a change that couldn't be
+/// read. In the hour in which it begins nobody can say what happened since the hour before, so all tables but `coverage` are unavailable; `coverage` says which countries' balances are known without a gap, and since when.
 ///
-/// **In the first hour of a world that was loaded** nobody can say what happened since the hour before, so all tables but `coverage` are unavailable. In one case it can be said all the same: nothing was paid in between, and
-/// a save of the very hour that was told last has the same balances. Only `Power` can compare the two, so it has no `forget`.
+/// **A save that is loaded** begins one as well. In one case that hour can be told all the same: nothing was paid in between, and a save of the very hour that was told last has the same balances. Only `Power` can
+/// compare the two, so it has no `forget`.
 ///
 /// A map recording has none of these tables, so K17 doesn't ask this part at all then.
 namespace collector.governance.power
@@ -28,20 +28,356 @@ pub struct Tables {
     pub coverage: collector.projection.Told<record.tables.domains.politics.PoliticsCaptureCoverageRow>
 }
 
-pub struct Power {}
+/// The families whose events `Power` plays.
+pub const HEARS: [collector.timing.Family; 1] = [.PoliticsChanges]
+
+pub struct Power {
+    priv interval: collector.observe.events.interval.Interval
+    /// The epoch that has begun, and the one in which an hour was looked at last.
+    priv epoch: u64
+    priv entered: u64
+    /// The epoch, the hour and the count of records of the last hour that was told, and whether that one was told in full. All of them are of this branch.
+    priv branch: Option<u64>
+    priv told_epoch: u64
+    priv told_hour: Option<i32>
+    priv told_records: u64
+    priv is_told: bool
+    /// How many records the notes have come to since the recording was opened: each gets a number that no other gets.
+    priv records: u64
+    /// The highest number of an event that was heard.
+    priv heard: Option<u64>
+    /// The pages of the notes that were read since the last frame was staged.
+    priv pages: Vec<u64>
+    priv callers: Callers
+    priv stage: Stage
+    priv ledger: Ledger
+    /// The number of the empty word, which every payment without a name asks for.
+    priv nameless: Option<u32>
+    priv reasons: Vec<(str, u64)>
+    priv targeted: u64
+    priv missions: u64
+}
 
 /// `last_epoch` is the highest one in the recording, 0 in a new one (Rust: `History::politics_epoch`). Fails when there is no higher number.
-pub fn Power.new(last_epoch: u64) -> Power fails { engine.memory.Refused } { sys.missing() }
+pub fn Power.new(last_epoch: u64) -> Power fails { engine.memory.Refused } {
+    if last_epoch == std.u64.MAX { fail engine.memory.Refused { why: "politics observation epoch exhausted" } }
+    // Rust begins one when it opens the recording and the next when its hooks stand.
+    let entered = last_epoch + 1
+    Power {
+        interval: collector.observe.events.interval.Interval.new(), epoch: entered.wrapping_add(1), entered, branch: .None, told_epoch: 0, told_hour: .None, told_records: 0, is_told: false, records: 0, heard: .None, pages: []
+        callers: Callers.unknown(), stage: Stage.new(), ledger: Ledger.new(), nameless: .None, reasons: [], targeted: 0, missions: 0
+    }
+}
+
+priv const RESTARTED: str = "politics observation restarted"
+priv const NO_HOOKS: str = "politics hooks unavailable"
+priv const NO_BALANCES: str = "politics balance census incomplete"
+/// A record and the corrections that it may need: the numbers of two records lie this far apart.
+priv const SEQUENCE_STRIDE: u64 = 5
 
 /// The tables of the hour. `events` are all that the core hands out, of any unit. `countries` are the rows that K17 has read for `Countries`, with the balances and ruling parties that the changes have to lead to,
 /// `is_whole` whether they are all. `words` are the game's words as they were told last, for the numbers of the names that the hooks have copied. `why`: why the family `politics_changes` doesn't stand, if so;
 /// then all but `coverage` are unavailable.
 ///
-/// **Cost, counted and not measured:** a few look-ups for each event, and a row of `coverage` for each country. Midnight has five events and more for each country, so over 2,000 with 439 of them. The game waits for none of it.
-pub fn Power.tell(mut power: Power, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>, mut times: collector.timing.TableTimes) -> Tables needs { collector.memory.Keeping, std.sys.Clock } { sys.missing() }
+/// **Cost, counted and not measured:** a few look-ups for each event, and a row of `coverage` for each country. Midnight has six events and more for each country, so over 2,500 with 439 of them. The game waits for none of it.
+pub fn Power.tell(mut power: Power, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>, mut times: collector.timing.TableTimes) -> Tables needs { collector.governance.Afterwards, collector.memory.Keeping } {
+    times.timed(.CountryPowerChanges) { mut _times => power.play(at, stretch, events, countries, is_whole, words, why) }
+}
+
+/// The rows of an hour while they are made.
+struct Made { epoch: u64, changes: Vec<record.tables.domains.politics.CountryPowerChangeRow>, governments: Vec<record.tables.domains.politics.GovernmentChangeRow> }
+
+priv fn Power.play(mut power: Power, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, events: [collector.core.Event], countries: [engine.country.CountryRow], is_whole: bool, words: collector.workers.words.Words, why: Option<str>) -> Tables needs { collector.governance.Afterwards, collector.memory.Keeping } {
+    let branch = stretch.at(.CountryPowerChanges, at.hour).branch
+    if power.interval.begin(at.world, branch, at.hour).is_some() { power.epoch = power.epoch.wrapping_add(1) }
+    power.pages.clear()
+    let own = power.new_ones(events)
+    for event in own { if event.fields[0] & 0xff == std.arena.Ordinal.index<What>(.Refused) { power.epoch = power.epoch.wrapping_add(1) } }
+    let failed: Option<str> = .None
+    if why.is_some() { failed = .Some(NO_HOOKS) } else if power.entered != power.epoch {
+        power.entered = power.epoch
+        failed = .Some(RESTARTED)
+    }
+    let is_restarted = failed.is_some() && why.is_none()
+    if failed.is_some() { for event in own { power.pass_over(event.fields) } }
+    let balances = balances_of(countries, is_whole)
+    if power.branch != .Some(branch) {
+        // A save was loaded. Whether something was paid in between shows by the count of the records.
+        if is_restarted && power.is_quiet_load(at.hour, balances) { failed = .None }
+        power.branch = .Some(branch)
+        power.told_epoch = 0
+        power.told_hour = .None
+        power.is_told = false
+        power.ledger = Ledger.new()
+    }
+    let is_told = failed.is_none()
+    let epoch = if is_told { power.epoch } else { power.told_epoch }
+    let follows = if power.told_hour is .Some(last) { last < std.i32.MAX && last + 1 == at.hour } else { false }
+    let is_unbroken = is_told && follows && epoch == power.told_epoch
+    if epoch != power.told_epoch { power.ledger.clear_days() }
+    let made = Made { epoch, changes: [], governments: [] }
+    power.ledger.begin()
+    if is_told && !is_restarted {
+        if !power.callers.is_known { power.callers = Callers.now() }
+        power.nameless = number_of(words, [])
+        for event in own { power.hear(event, words, mut made) }
+        power.stage.clear()
+        power.ledger.put_days(epoch)
+    }
+    let known_since: Option<i32> = if is_unbroken { power.told_hour } else { .None }
+    let coverage: collector.projection.Told<record.tables.domains.politics.PoliticsCaptureCoverageRow> = .NotRead
+    if balances is .Some(now) {
+        let rows = power.ledger.cover(now, at.hour, known_since, epoch)
+        coverage = collector.projection.whole(.Rows(rows.len()), move rows)
+    } else {
+        power.ledger.lose_balances()
+        coverage = .Unavailable(NO_BALANCES)
+    }
+    power.told_hour = .Some(at.hour)
+    power.told_epoch = epoch
+    power.is_told = is_told
+    if is_told { power.told_records = power.records }
+    let Made { changes, governments, .. } = move made
+    Tables {
+        daily: power.ledger.daily.tell_or_miss(.CountryPowerDaily, stretch.at(.CountryPowerDaily, at.hour), at.is_forced, failed)
+        daily_costs: power.ledger.costs.tell_or_miss(.CountryPowerDailyCosts, stretch.at(.CountryPowerDailyCosts, at.hour), at.is_forced, failed)
+        changes: if failed is .Some(reason) { .Unavailable(reason.clone()) } else { collector.projection.whole(.Rows(changes.len()), move changes) }
+        governments: if failed is .Some(reason) { .Unavailable(reason.clone()) } else { collector.projection.whole(.Rows(governments.len()), move governments) }
+        coverage
+    }
+}
+
+/// The events of ours that nobody has heard yet. Those of a frame that was lost are handed out again, and their notes with them.
+priv fn Power.new_ones(mut power: Power, events: [collector.core.Event]) -> Vec<collector.core.Event> needs { collector.memory.Keeping } {
+    let own: Vec<collector.core.Event> = []
+    for event in events {
+        if collector.timing.Hook.of(event.hook).family() != HEARS[0] { continue }
+        if power.heard is .Some(last) {
+            if event.number <= last {
+                power.keep_pages(event.fields)
+                continue
+            }
+        }
+        power.heard = .Some(event.number)
+        own.push(event)
+    }
+    own
+}
+/// The note of an event that nobody reads is let go of as well.
+priv fn Power.keep_pages(mut power: Power, fields: [u64; 6]) needs { collector.memory.Keeping } {
+    let kept = note_in(fields)
+    if kept != 0 { let _ = collector.observe.events.notes.Written.open(kept, mut power.pages) }
+}
+/// An event of an hour that isn't told: its records count, and why something couldn't be read goes into the status.
+priv fn Power.pass_over(mut power: Power, fields: [u64; 6]) needs { collector.memory.Keeping } {
+    power.records += records_in(fields)
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    if what == .Mission { power.missions += 1 }
+    if what != .Refused { return power.keep_pages(fields) }
+    let note = collector.observe.events.notes.Written.open(fields[1], mut power.pages)
+    let reason = note.words()
+    for i in 0..power.reasons.len() {
+        if power.reasons[i].0 == reason {
+            power.reasons[i].1 += 1
+            return
+        }
+    }
+    power.reasons.push((move reason, 1))
+}
+
+/// What each country has at the end of the hour. `.None` when somebody is missing or couldn't be read.
+priv fn balances_of(countries: [engine.country.CountryRow], is_whole: bool) -> Option<Vec<engine.events.BalanceSnapshot>> {
+    if !is_whole { return .None }
+    let all: Vec<engine.events.BalanceSnapshot> = Vec.with_capacity(countries.len())
+    for row in countries {
+        let (instance, party) = row.politics_witness?
+        all.push(engine.events.BalanceSnapshot { country: row.id, instance, pp: row.political_power_raw, cp: row.command_power_raw, party })
+    }
+    .Some(all)
+}
+/// Whether a save that was loaded goes on from what was told last, with nothing paid and nothing missed in between.
+priv fn Power.is_quiet_load(power: Power, hour: i32, balances: Option<Vec<engine.events.BalanceSnapshot>>) -> bool {
+    let .Some(last) = power.told_hour else { return false }
+    let .Some(now) = balances else { return false }
+    if !power.is_told || now.is_empty() || last < hour { return false }
+    if last == hour && !power.ledger.is_same(now) { return false }
+    power.told_epoch.wrapping_add(1) == power.epoch && power.told_records == power.records
+}
+
+/// The number of a word of the game.
+priv fn number_of(words: collector.workers.words.Words, key: [u8]) -> Option<u32> { words.find(key) }
+priv fn Power.token(power: Power, words: collector.workers.words.Words, key: [u8]) -> Option<u32> { if key.is_empty() { power.nameless } else { number_of(words, key) } }
+priv fn Power.named(power: Power, words: collector.workers.words.Words, move identity: record.tables.domains.politics.PowerIdentity) -> record.tables.domains.politics.PowerIdentity {
+    if identity.item_token.is_none() { identity.item_token = power.token(words, identity.item_key) }
+    identity
+}
+/// The number of the next record.
+priv fn Power.next(mut power: Power) -> u64 {
+    power.records += 1
+    power.records * SEQUENCE_STRIDE
+}
+
+/// One event, in its turn.
+priv fn Power.hear(mut power: Power, event: collector.core.Event, words: collector.workers.words.Words, mut made: Made) needs { collector.memory.Keeping } {
+    let fields = event.fields
+    let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
+    let hour = (fields[0] >> 32).to_u32().to_i32()
+    let country = fields[1].to_u32()
+    let instance = (fields[1] >> 32).to_u32()
+    // Where a payment is meant and not a country.
+    let payment = instance
+    match what {
+        // An hour with one of these isn't played.
+        .Refused => {}
+        .Begun => if power.stage.begins(fields, power.callers) == .TargetedDecision { power.targeted += 1 }
+        .About => power.stage.is_about(fields, mut power.pages)
+        .Changed => power.changed(fields, hour, words, mut made)
+        .Resumed => if power.stage.paying(payment) is .Some(at) { power.stage.payings[at].before = fields[2].to_i64() }
+        .Priced => if power.stage.paying(payment) is .Some(at) {
+            if power.stage.payings[at].payment == .ActivateAbility { power.stage.payings[at].amount = .Some((0i64).wrapping_sub(fields[2].to_i64())) }
+        }
+        .Reasoned => power.stage.runs(fields, mut power.pages)
+        .Mission => power.missions += 1
+        .Modifier => power.costs(country, instance, hour, .PoliticalPowerCostModifier, fields[2].to_i64(), nobody(), words)
+        .Cost => power.costs(country, instance, hour, std.arena.Ordinal.of(fields[0] >> 8 & 0xff), fields[2].to_i64(), cost_identity(fields), words)
+        .Rate => {
+            let _ = power.next()
+            if power.ledger.day(country, instance, hour) is .Some(at) { power.ledger.accounts[at].day.rate = .Some(Rate { gross: fields[2].to_i64(), cost: fields[3].to_i64(), net: fields[4].to_i64() }) }
+            if fields[0] & HAS_BLOCKADE != 0 { power.costs(country, instance, hour, .Blockade, fields[5].to_i64(), nobody(), words) }
+        }
+        .Government => power.governs(fields, hour, words, mut made)
+        .Setting => power.stage.sets(event.thread, fields)
+        .Set => if power.stage.was_set(event.thread) is .Some(set) {
+            let identity = power.stage.identity(set.reason)
+            power.pays(Change {
+                country: set.country, instance: set.instance, hour, currency: .Political, operation: .Set, cause: .ScriptEffect, site: .SetPoliticalPower, before: set.before, after: fields[2].to_i64()
+                amount: .Some(set.wanted.wrapping_sub(set.before)), identity: move identity
+            }, words, mut made)
+        } else { let _ = power.next() }
+        .KeptUp => {
+            let identity = upkeep_identity(fields[5], mut power.pages)
+            power.pays(Change {
+                country, instance, hour, currency: .Command, operation: .Subtract, cause: .AbilityUpkeep, site: .AbilityUpkeep, before: fields[2].to_i64(), after: fields[3].to_i64()
+                amount: .Some((0i64).wrapping_sub(fields[4].to_i64())), identity: move identity
+            }, words, mut made)
+        }
+    }
+}
+
+/// A change of a balance.
+struct Change {
+    country: u32
+    instance: u32
+    hour: i32
+    currency: record.tables.base.PowerCurrency
+    operation: record.tables.base.PowerOperation
+    cause: record.tables.base.PowerCause
+    site: record.tables.base.PowerSite
+    before: i64
+    after: i64
+    /// What was asked for.
+    amount: Option<i64>
+    identity: record.tables.domains.politics.PowerIdentity
+}
+priv fn site_of(payment: Payment) -> record.tables.base.PowerSite {
+    match payment {
+        .AddPoliticalPower => .AddPoliticalPower
+        .AddPoliticalPowerNoDeficit => .AddPoliticalPowerNoDeficit
+        .ClearPolitics => .ClearPolitics
+        .ResetCountry => .ResetCountry
+        .AddCommandPower => .AddCommandPower
+        .SpendCommandPower => .SpendCommandPower
+        .AllocateCommandPower => .AllocateCommandPower
+        .ReleaseCommandPower => .ReleaseCommandPower
+        .ActivateAbility => .ActivateAbility
+        .GroundCrew => .GroundCrew
+    }
+}
+/// The payment under way has changed its balance. What it was asked for was for that change, and what comes after is on top of it.
+priv fn Power.changed(mut power: Power, fields: [u64; 6], hour: i32, words: collector.workers.words.Words, mut made: Made) {
+    let .Some(at) = power.stage.paying((fields[1] >> 32).to_u32()) else {
+        let _ = power.next()
+        return
+    }
+    let after = fields[2].to_i64()
+    let payment = power.stage.payings[at].payment
+    let change = Change {
+        country: power.stage.payings[at].country, instance: power.stage.payings[at].instance, hour, currency: if changes_command_power(payment) { .Command } else { .Political }, operation: power.stage.payings[at].operation
+        cause: power.stage.payings[at].cause, site: site_of(payment), before: power.stage.payings[at].before, after, amount: power.stage.payings[at].amount, identity: power.stage.payings[at].identity.clone()
+    }
+    power.pays(move change, words, mut made)
+    power.stage.payings[at].before = after
+    power.stage.payings[at].amount = .None
+    if payment == .AllocateCommandPower || payment == .ReleaseCommandPower {
+        power.stage.payings[at].cause = .CapCorrection
+        power.stage.payings[at].operation = .AllocationClamp
+        power.stage.payings[at].identity = nobody()
+    }
+}
+/// A row for the change, and one more for what the country didn't get or pay of it, because it can't have less or more.
+priv fn Power.pays(mut power: Power, move change: Change, words: collector.workers.words.Words, mut made: Made) {
+    let sequence = power.next()
+    let realized = change.after.wrapping_sub(change.before)
+    let place = power.ledger.place(change.country)
+    let currency = std.arena.Ordinal.index(change.currency)
+    power.ledger.accounts[place].paid[currency] = power.ledger.accounts[place].paid[currency].wrapping_add(realized)
+    let row = record.tables.domains.politics.CountryPowerChangeRow {
+        country: change.country, sequence, epoch: made.epoch, hour: change.hour, currency: change.currency, operation: change.operation, balance_before_raw: change.before, balance_after_raw: record.rows.Retired { value: 0 }
+        requested_delta_raw: change.amount, cause: change.cause, site: change.site, identity: power.named(words, change.identity.clone()), instance: change.instance, realized_delta_raw: .Value(realized)
+    }
+    made.changes.push(move row)
+    let is_capped = change.site == .AddPoliticalPower || change.site == .AddPoliticalPowerNoDeficit || change.site == .SetPoliticalPower || change.site == .ClearPolitics || change.site == .AddCommandPower || change.site == .AllocateCommandPower
+    if change.amount is .Some(amount) && is_capped { push_corrections(change, amount, sequence, mut made) }
+    if change.cause != .DailyGain { return }
+    if power.ledger.day(change.country, change.instance, change.hour) is .Some(day) {
+        let paid = Paid { change: realized, amount: change.amount, sequence }
+        if change.currency == .Political { power.ledger.accounts[day].day.political = .Some(paid) } else { power.ledger.accounts[day].day.command = .Some(paid) }
+    }
+}
+/// The difference can need more than 64 bits, and then it is told in several rows.
+priv fn push_corrections(change: Change, amount: i64, sequence: u64, mut made: Made) {
+    let left = game.number.Wide.from_i64(change.after).wrapping_sub(game.number.Wide.from_i64(change.before)).wrapping_sub(game.number.Wide.from_i64(amount))
+    let next = sequence
+    while left != game.number.Wide.ZERO {
+        let some = (try left.to_i64()).ok() ?? (if left.is_negative() { std.i64.MIN } else { std.i64.MAX })
+        next += 1
+        made.changes.push(record.tables.domains.politics.CountryPowerChangeRow {
+            country: change.country, sequence: next, epoch: made.epoch, hour: change.hour, currency: change.currency, operation: .Clamp, balance_before_raw: change.after, balance_after_raw: record.rows.Retired { value: 0 }
+            requested_delta_raw: .Some(some), cause: .CapCorrection, site: change.site, identity: nobody(), instance: change.instance, realized_delta_raw: .Value(0)
+        })
+        left = left.wrapping_sub(game.number.Wide.from_i64(some))
+    }
+}
+/// A part of a day's costs.
+priv fn Power.costs(mut power: Power, country: u32, instance: u32, hour: i32, component: record.tables.base.PowerDailyCostKind, cost: i64, move identity: record.tables.domains.politics.PowerIdentity, words: collector.workers.words.Words) {
+    let _ = power.next()
+    let .Some(at) = power.ledger.day(country, instance, hour) else { return }
+    let cause: record.tables.base.PowerCause = if component == .Relation { .Diplomacy } else if component == .Blockade { .Blockade } else { .DailyGain }
+    let named = power.named(words, move identity)
+    power.ledger.accounts[at].day.costs.push(DayCost { instance, component, cost, cause, identity: move named })
+}
+/// Another party rules a country.
+priv fn Power.governs(mut power: Power, fields: [u64; 6], hour: i32, words: collector.workers.words.Words, mut made: Made) needs { collector.memory.Keeping } {
+    let sequence = power.next()
+    let country = fields[1].to_u32()
+    let names = names_in(fields[3], mut power.pages)
+    let after_party: Option<u32> = if fields[0] & HAS_PARTY != 0 { .Some((fields[2] >> 32).to_u32()) } else { .None }
+    let place = power.ledger.place(country)
+    power.ledger.accounts[place].party = .Some(after_party)
+    let origin = power.stage.identity(fields[4].to_u32())
+    made.governments.push(record.tables.domains.politics.GovernmentChangeRow {
+        country, sequence, epoch: made.epoch, hour, before_party: if fields[0] & HAD_PARTY != 0 { .Some(fields[2].to_u32()) } else { .None }, after_party, before_ideology: power.token(words, names[0]), after_ideology: power.token(words, names[1])
+        cause: std.arena.Ordinal.of(fields[0] >> 16 & 0xff), actor_country: .None, origin_kind: origin.origin_kind, origin_token: origin.origin_token, origin_key: origin.origin_key.clone(), site: std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+        instance: (fields[1] >> 32).to_u32()
+    })
+}
 
 /// The frame with the last tables is staged. Lets go of the names that the hooks had kept for it.
-pub fn Power.settled(mut power: Power) needs { collector.memory.Keeping } { sys.missing() }
+pub fn Power.settled(mut power: Power) needs { collector.memory.Keeping } {
+    power.interval.settled()
+    for page in power.pages { collector.memory.let_go(page) }
+    power.pages.clear()
+}
 
 /// For `status.json`. Rust has the reasons under `politics_changes.native_read_reasons` and the two counts under `decision_politics_hook_calls`.
 @derive(std.Json)
@@ -52,17 +388,8 @@ pub struct Status {
     pub targeted_decision_costs: u64
     pub missions_completed: u64
 }
-pub fn Power.status(power: Power) -> Status { sys.missing() }
-
-/// For the hook at 0x77dab0, where a decision against somebody is taken. One place takes one hook, and this one is K3's (`targeted_selection` in `collector.observe.events.feed`), so its two callbacks call these:
-/// `begins` before anything else of theirs, `ends` after everything else, with the same call. What is paid in between is put down to that decision and its target, and the events that are told
-/// meanwhile name it as their reason, for this calls `causes.scope_begins(.TargetedDecision)` as well.
-///
-///     pub fn targeted_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
-///         collector.governance.power.targeted_decision_begins(mut call)
-///         look(.TargetedSelection, false, mut call, seen_of(call))
-///     }
-///
-/// **Cost:** each tells one event, on the game's thread, when somebody clicks or the computer decides. They leave `call.kept` alone, but hold what they need in the last four of `call.arguments`, as `causes` does.
-pub fn targeted_decision_begins(mut call: collector.core.Call) needs { collector.core.Hooked } { sys.missing() }
-pub fn targeted_decision_ends(call: collector.core.Call) needs { collector.core.Hooked } { sys.missing() }
+pub fn Power.status(power: Power) -> Status {
+    let reasons: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for (reason, count) in power.reasons { reasons.insert(reason.clone(), count) }
+    Status { native_read_reasons: sys.json.Sorted { map: move reasons }, targeted_decision_costs: power.targeted, missions_completed: power.missions }
+}

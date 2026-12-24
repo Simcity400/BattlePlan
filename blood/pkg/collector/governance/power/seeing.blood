@@ -1,0 +1,635 @@
+/// What the hooks of `politics_changes` see and write down (Rust: `politics_changes.rs`).
+///
+/// **A payment** is a call of one of the ten functions that change a balance. While it runs the thread remembers where that balance lies and what it was when somebody looked last, so that every change is told once,
+/// with the function that made it. Payments lie within each other: one that begins looks at the balance of the one around it first, and one that ends looks at it again.
+///
+/// **A reason** is a call of one of the functions that pay for something: an idea, a decision, a focus. It is written down when it begins, texts and all, and gets a number, and so does each payment. A note names
+/// both numbers, and the reader puts them together (`playing.blood`). So nothing is worked out here that the reader can work out as well.
+///
+/// **Waiting at the gate.** Every function that changes something is a writer. The six that only work out a cost look. The ten places in the middle of a function look as well: they touch no watch, and three of them
+/// also come by when a window of the game wants to show what a day costs, so none may be `INSIDE`.
+namespace collector.governance.power
+
+/// Where a hook stands.
+@derive(Copy, Eq)
+enum Spot { Pays(Payment), Resets, Daily, Costs(record.tables.base.PowerDailyCostKind), Runs(Reason), AbilityCost, OnAction, SetEffect }
+/// The functions that change a balance, in Rust's order.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Payment {
+    AddPoliticalPower, AddPoliticalPowerNoDeficit, ClearPolitics, ResetCountry, AddCommandPower, SpendCommandPower, AllocateCommandPower, ReleaseCommandPower, ActivateAbility, GroundCrew
+}
+/// The functions that pay for something which has a name.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Reason {
+    AddIdea, RemoveIdea, ReplaceIdea, HireAdvisor, ReplaceAdvisor, Decision, TargetedDecision, DecisionTimeout, Diplomacy, ScriptedDiplomacy, LeaderPromotion, LeaderTrait, Focus, FocusRefund
+}
+/// The places in the middle of a function.
+@derive(Copy, Eq)
+enum Place { PowerSet, AbilityKeptUp, RulingPartySet, RulingPartyForced, PoliticsSetUp, RulingPartyFallenBack, DailyRate, DailyModifier, Signal }
+
+/// What a note is about: the lowest byte of its first number. Six numbers each:
+///
+/// | | first, above that byte | second | third | fourth | fifth | sixth |
+/// |---|---|---|---|---|---|---|
+/// | `Refused` | | why, a note | | | | |
+/// | `Begun` | payment, flags `HAS_AMOUNT` and `IS_POSITIVE`; above 32 bits the payment around it | reason and payment | country | who called | balance | amount |
+/// | `About` | which `Detail`, whether there is one | reason and payment | a number or a note | | | |
+/// | `Changed` | hour | reason and payment | balance now | | | |
+/// | `Resumed` | | reason and payment | balance now | | | |
+/// | `Priced` | | reason and payment | cost | | | |
+/// | `Reasoned` | reason | its number, and that of the reason around it | a note | | | |
+/// | `Mission` | | | | | | |
+/// | `Modifier` | hour | country | cost | | | |
+/// | `Cost` | kind, `HAS_ITEM`, `HAS_TARGET`, `HAS_REFERENCE`; hour | country | cost | item and target | reference | |
+/// | `Rate` | whether the blockade is known; hour | country | gross | cost | net | cost of the blockade |
+/// | `Government` | site, cause, which parties there are; hour | country | party before and after | a note | reason | |
+/// | `Setting` | | reason | country | before | wanted | |
+/// | `Set` | hour | | balance now | | | |
+/// | `KeptUp` | hour | country | before | after | cost | a note |
+@derive(Copy, Eq, std.arena.Ordinal)
+enum What { Refused, Begun, About, Changed, Resumed, Priced, Reasoned, Mission, Modifier, Cost, Rate, Government, Setting, Set, KeptUp }
+/// What else is known of a payment.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum Detail { Leader, Ability, Region }
+
+const HAS_AMOUNT: u64 = 1 << 16
+const IS_POSITIVE: u64 = 1 << 17
+const HAS_DETAIL: u64 = 1 << 16
+const HAS_ITEM: u64 = 1 << 16
+const HAS_TARGET: u64 = 1 << 17
+const HAS_REFERENCE: u64 = 1 << 18
+const HAS_BLOCKADE: u64 = 1 << 8
+const HAD_PARTY: u64 = 1 << 24
+const HAS_PARTY: u64 = 1 << 25
+
+/// The lowest bits of `PowerPending`: a balance lies at a multiple of eight.
+priv const IS_COMMAND: u64 = 1
+/// It is told even when the balance came out as it was, once.
+priv const IS_ALWAYS_TOLD: u64 = 2
+priv const IS_TOLD: u64 = 4
+/// Those of `PowerSet`: an effect is under way, and meanwhile another change was told.
+priv const IS_OPEN: u64 = 1
+priv const HAS_OTHERS: u64 = 2
+priv const LOWEST: u64 = 7
+/// In `PowerWhen`, above the hour.
+priv const HAS_HOUR: u64 = 1 << 32
+priv const CAUSE_FROM: u64 = 40
+
+/// Places in the game that a function goes back to, by which it is told who called it.
+priv const ELECTION_ON_ACTION_RETURN: exe.Rva = exe.Rva { at: 0xbfb8ce }
+priv const DAILY_RELATION_COST_RETURN: exe.Rva = exe.Rva { at: 0xbfcf03 }
+priv const MIO_RESEARCH_COST_RETURN: exe.Rva = exe.Rva { at: 0xed4fb9 }
+priv const MIO_PRODUCTION_COST_RETURN: exe.Rva = exe.Rva { at: 0xed4fd2 }
+priv const ABILITY_ACTIVATION_COST_RETURN: exe.Rva = exe.Rva { at: 0x7320f8 }
+priv const LEADER_DEPLOYMENT_RETURN: exe.Rva = exe.Rva { at: 0xc71212 }
+priv const DAILY_COST_RETURN: exe.Rva = exe.Rva { at: 0xbfb952 }
+/// What an action of diplomacy runs that a script has made.
+priv const SCRIPTED_DIPLOMACY_HANDLER: exe.Rva = exe.Rva { at: 0xb03bc0 }
+
+const NO_COUNTRY_POWER: str = "politics command power balance unreadable or overflowed"
+const NO_POLITICAL_POWER: str = "politics political power balance unreadable, absent or overflowed"
+priv const NO_CLOCK: str = "politics event clock unreadable or overflowed"
+const SET_POWER_NESTED: str = "set political power nested another power writer"
+const SET_POWER_NO_FRAME: str = "set political power commit outside its effect"
+
+/// What the hooks here use.
+bundle Seeing = { engine.memory.Game, collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling }
+/// The same for those that also touch.
+bundle Changing = { Seeing, collector.timing.Marking }
+
+/// The hook whose family these notes belong to, whoever's hook they are told in.
+priv const TELLER: collector.timing.Hook = .AddPoliticalPower
+pub fn teller() -> u32 { std.arena.Ordinal.index(TELLER).to_u32() }
+priv fn tell(fields: [u64; 6]) needs { collector.observe.events.notes.Telling } { collector.observe.events.notes.Telling.tell_as(teller(), fields) }
+priv fn tell_noted(mut note: collector.observe.events.notes.Note) -> Option<u64> needs { collector.slots.Native, collector.memory.Keeping } {
+    let kept = note.close()
+    if kept.is_none() { collector.slots.Slot.PowerNoRoom.store(1) }
+    kept
+}
+@inline
+fn head(what: What, above: u64) -> u64 { std.arena.Ordinal.index(what) | above << 8 }
+@inline
+priv fn pair(low: u32, high: u32) -> u64 { low.to_u64() | high.to_u64() << 32 }
+priv fn at_hour(hour: i32) -> u64 { hour.to_u32().to_u64() << 32 }
+priv fn owner_word(owner: engine.events.PoliticsSitesOwner) -> u64 { pair(owner.country, owner.instance) }
+
+/// Something couldn't be read, so from here on nobody can say that he knows all changes. The feed keeps the balances of political power as well.
+priv fn refuse(why: str) needs { Seeing } {
+    collector.observe.events.feed.political_power_lost()
+    let note = collector.observe.events.notes.Note.new()
+    note.words(why)
+    if tell_noted(mut note) is .Some(kept) { tell([head(.Refused, 0), kept, 0, 0, 0, 0]) }
+}
+
+/// Runs in the callback, on the game's thread. False when there was no memory for what it saw: then the recording can't go on.
+fn look(spot: Spot, is_after: bool, mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { act(spot, is_after, mut call) } }
+    }
+    has_room()
+}
+fn look_at(place: Place, notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        let _ = collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { act_at(place, notice) } }
+    }
+    has_room()
+}
+priv fn has_room() -> bool needs { collector.core.Hooked } { collector.slots.Slot.PowerNoRoom.load() == 0 || collector.core.refuse("no memory for what a hook of political power saw") }
+
+/// Only for the callbacks, and for whoever plays them.
+fn act(spot: Spot, is_after: bool, mut call: collector.core.Call) needs { Changing } {
+    match spot {
+        .Pays(payment) => if is_after { payment_ends(payment, call) } else { payment_begins(payment, mut call) }
+        .Resets => if is_after { reset_ends(call) } else { reset_begins(mut call) }
+        .Daily => if is_after { daily_ends(call) } else { daily_begins(mut call) }
+        .Costs(kind) => cost_asked(kind, call)
+        .Runs(reason) => if is_after { runs_no_more(reason, call) } else { runs(reason, mut call) }
+        .AbilityCost => ability_priced(call)
+        .OnAction => {
+            let cause: record.tables.base.GovernmentCause = if comes_from(call, ELECTION_ON_ACTION_RETURN) { .ElectionOnAction } else { .NotIdentified }
+            put_cause(cause, mut call)
+        }
+        .SetEffect => if is_after { set_ends(call) } else {
+            call.kept = [collector.slots.Local.PowerSet.load(), collector.slots.Local.PowerSetBefore.load()]
+            collector.slots.Local.PowerSet.store(IS_OPEN)
+        }
+    }
+}
+priv fn comes_from(call: collector.core.Call, place: exe.Rva) -> bool needs { exe.sites.Sites } { exe.sites.at(place) == .Some(call.caller) }
+/// The game's own hour. Within the update of a day it is looked up once.
+priv fn hour_now() -> Option<i32> needs { Seeing } {
+    let when = collector.slots.Local.PowerWhen.load()
+    if when & HAS_HOUR != 0 { .Some(when.to_u32().to_i32()) } else { game_hour() }
+}
+priv fn game_hour() -> Option<i32> needs { engine.memory.Game } {
+    let game = engine.memory.read<u64>(exe.sites.at(engine.world.GameState.SINGLETON_RVA)?)?
+    engine.memory.read<i32>(game.wrapping_add(engine.world.GameState.CURRENT_HOUR.offset))
+}
+priv fn new_number() -> u32 needs { collector.slots.Native } {
+    // Never 0, which is nobody's.
+    let number = (collector.slots.Slot.PowerNumbers.add(1) + 1).to_u32()
+    if number == 0 { new_number() } else { number }
+}
+
+/// Another change was told, so an effect that sets political power meanwhile can't say what was its own.
+priv fn count_change() needs { collector.slots.Native } {
+    let set = collector.slots.Local.PowerSet.load()
+    if set != 0 { collector.slots.Local.PowerSet.store(set | HAS_OTHERS) }
+}
+/// The feed keeps each country's political power, for a decision asks for it.
+priv fn tell_feed(status: u64, before: i64, after: i64) needs { Seeing } {
+    if before == after { return }
+    let country = engine.memory.read<u64>(status.wrapping_add(engine.parts.PoliticalStatus.COUNTRY.offset)) ?? 0
+    match engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset)) {
+        .Some(number) => collector.observe.events.feed.political_power(country, number, before, after)
+        .None => collector.observe.events.feed.political_power_lost()
+    }
+}
+priv fn why_no_balance(pending: u64) -> str { if pending & IS_COMMAND != 0 { NO_COUNTRY_POWER } else { NO_POLITICAL_POWER } }
+
+/// Tells what the payment under way has changed since somebody looked last. `is_final`: also that it changed nothing, if that was never told.
+priv fn catch_up(is_final: bool) needs { Seeing } {
+    let pending = collector.slots.Local.PowerPending.load()
+    if pending == 0 { return }
+    let place = pending & ~LOWEST
+    let .Some(now) = engine.memory.read<i64>(place) else { return refuse(why_no_balance(pending)) }
+    let before = collector.slots.Local.PowerBefore.load().to_i64()
+    if now == before && !(is_final && pending & (IS_ALWAYS_TOLD | IS_TOLD) == IS_ALWAYS_TOLD) { return }
+    count_change()
+    if pending & IS_COMMAND == 0 { tell_feed(place.wrapping_sub(engine.parts.PoliticalStatus.POLITICAL_POWER.offset), before, now) }
+    match hour_now() {
+        .Some(hour) => tell([head(.Changed, 0) | at_hour(hour), collector.slots.Local.PowerInside.load(), now.to_u64(), 0, 0, 0])
+        .None => refuse(NO_CLOCK)
+    }
+    collector.slots.Local.PowerBefore.store(now.to_u64())
+    collector.slots.Local.PowerPending.store(pending | IS_TOLD)
+}
+/// Somebody else has changed the balance of the payment under way and told it.
+priv fn go_on_from(now: i64) needs { Seeing } {
+    if collector.slots.Local.PowerBefore.load() == now.to_u64() { return }
+    collector.slots.Local.PowerBefore.store(now.to_u64())
+    tell([head(.Resumed, 0), collector.slots.Local.PowerInside.load(), now.to_u64(), 0, 0, 0])
+}
+
+fn changes_command_power(payment: Payment) -> bool { std.arena.Ordinal.index(payment) >= std.arena.Ordinal.index<Payment>(.ResetCountry) }
+priv fn less(amount: Option<i64>) -> Option<i64> { if amount is .Some(some) { .Some((0i64).wrapping_sub(some)) } else { .None } }
+
+/// The function has five arguments at most, so the last three of the callback's are free to hold what `Call.kept` has no room for.
+priv const HELD_INSIDE: u64 = 5
+priv const HELD_WHEN: u64 = 6
+priv const HELD_NUMBER: u64 = 7
+
+priv fn payment_begins(payment: Payment, mut call: collector.core.Call) needs { Seeing } {
+    catch_up(false)
+    let inside = collector.slots.Local.PowerInside.load()
+    call.kept = [collector.slots.Local.PowerPending.load(), collector.slots.Local.PowerBefore.load()]
+    call.arguments[HELD_INSIDE] = inside
+    let a = call.arguments[0]
+    let b = call.arguments[1]
+    let d = call.arguments[3].to_i64()
+    let is_command = changes_command_power(payment)
+    let place = a.wrapping_add(if is_command { engine.country.Country.COMMAND_POWER.offset } else { engine.parts.PoliticalStatus.POLITICAL_POWER.offset })
+    let balance: Option<i64> = .None
+    let country: u64 = 0
+    match (if is_command { try engine.events.PoliticsSites.command_owner(a) } else { try engine.events.PoliticsSites.status_owner(a) }) {
+        .Ok(owner) => {
+            country = owner_word(owner)
+            balance = engine.memory.read<i64>(place)
+            if balance.is_none() { refuse(why_no_balance(if is_command { IS_COMMAND } else { 0 })) }
+        }
+        .Err(refused) => refuse(refused.why)
+    }
+    if payment == .ClearPolitics { government(a, 0, .ClearPolitics, .ResetSetup, .None) }
+    let .Some(before) = balance else {
+        collector.slots.Local.PowerPending.store(0)
+        collector.slots.Local.PowerInside.store(inside.to_u32().to_u64())
+        return
+    }
+    let amount: Option<i64> = match payment {
+        .AddPoliticalPower | .AddPoliticalPowerNoDeficit => .Some(b.to_i64())
+        .ClearPolitics => less(.Some(before))
+        .AddCommandPower => engine.memory.read<i64>(b)
+        .SpendCommandPower => less(engine.memory.read<i64>(b))
+        .AllocateCommandPower => {
+            // Whoever is given less than he asks for pays nothing here.
+            let cost = if call.arguments[2].to_u8() != 0 { engine.memory.read<i64>(b.wrapping_add(0x10)) ?? 0 } else { 0 }
+            if cost > 0 { less(.Some(cost)) } else { .None }
+        }
+        .GroundCrew => if call.arguments[4].to_u8() != 0 && d > 0 { less(.Some(d)) } else { .None }
+        _ => .None
+    }
+    let is_always_told = amount.is_some() || payment == .ResetCountry
+    let own = pair(inside.to_u32(), new_number())
+    collector.slots.Local.PowerPending.store(place | (if is_command { IS_COMMAND } else { 0 }) | (if is_always_told { IS_ALWAYS_TOLD } else { 0 }))
+    collector.slots.Local.PowerBefore.store(before.to_u64())
+    collector.slots.Local.PowerInside.store(own)
+    let flags = (if amount.is_some() { HAS_AMOUNT } else { 0 }) | (if d > 0 { IS_POSITIVE } else { 0 })
+    tell([head(.Begun, std.arena.Ordinal.index(payment)) | flags | inside >> 32 << 32, own, country, call.caller, before.to_u64(), (amount ?? 0).to_u64()])
+    if is_command && comes_from(call, LEADER_DEPLOYMENT_RETURN) && b >= 0x1078 {
+        let leader = reference(b - 0x1078, engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
+        tell([head(.About, std.arena.Ordinal.index<Detail>(.Leader)) | (if leader.is_some() { HAS_DETAIL } else { 0 }), own, leader ?? 0, 0, 0, 0])
+    }
+    if payment == .ActivateAbility {
+        let note = collector.observe.events.notes.Note.new()
+        put_text(mut note, .Some(b.wrapping_add(engine.land.Ability.TOKEN.offset)))
+        if tell_noted(mut note) is .Some(kept) { tell([head(.About, std.arena.Ordinal.index<Detail>(.Ability)) | HAS_DETAIL, own, kept, 0, 0, 0]) }
+    }
+    if payment == .GroundCrew {
+        let region = engine.memory.read<u32>(b.wrapping_add(engine.world.StrategicRegion.ID.offset))
+        tell([head(.About, std.arena.Ordinal.index<Detail>(.Region)) | (if region.is_some() { HAS_DETAIL } else { 0 }), own, (region ?? 0).to_u64(), 0, 0, 0])
+    }
+}
+priv fn payment_ends(payment: Payment, call: collector.core.Call) needs { Seeing } {
+    let is_final = match payment {
+        .AddPoliticalPower | .AddPoliticalPowerNoDeficit | .ClearPolitics | .ResetCountry | .AddCommandPower => true
+        // These answer whether they did it.
+        .SpendCommandPower | .AllocateCommandPower => call.result.to_u8() != 0
+        _ => false
+    }
+    catch_up(is_final)
+    let around = call.kept[0]
+    collector.slots.Local.PowerPending.store(around)
+    collector.slots.Local.PowerBefore.store(call.kept[1])
+    collector.slots.Local.PowerInside.store(call.arguments[HELD_INSIDE])
+    if around == 0 { return }
+    match engine.memory.read<i64>(around & ~LOWEST) {
+        .Some(now) => go_on_from(now)
+        .None => refuse(why_no_balance(around))
+    }
+}
+
+/// A country is made anew. Hooks of other families lie in wait for that as well, and one place of the game takes one hook.
+priv fn reset_begins(mut call: collector.core.Call) needs { Changing } {
+    let country = call.arguments[0]
+    collector.observe.events.feed.delayed_reset(country)
+    collector.observe.changes.countries.country_reset(country)
+    payment_begins(.ResetCountry, mut call)
+    call.arguments[HELD_NUMBER] = if engine.memory.read<u32>(country.wrapping_add(engine.country.Country.ID.offset)) is .Some(number) { number.to_u64() | 1 << 32 } else { 0 }
+    let when = collector.slots.Local.PowerWhen.load()
+    call.arguments[HELD_WHEN] = when
+    collector.slots.Local.PowerWhen.store(with_cause(when, .ResetSetup))
+}
+priv fn reset_ends(call: collector.core.Call) needs { Changing } {
+    collector.slots.Local.PowerWhen.store(call.arguments[HELD_WHEN])
+    payment_ends(.ResetCountry, call)
+    collector.observe.changes.countries.country_was_reset()
+    let number = call.arguments[HELD_NUMBER]
+    if !collector.observe.events.market.country_reset(if number >> 32 != 0 { .Some(number.to_u32()) } else { .None }) { collector.slots.Slot.PowerNoRoom.store(1) }
+}
+
+priv fn daily_begins(mut call: collector.core.Call) needs { Changing } {
+    call.arguments[HELD_NUMBER] = collector.observe.changes.political_status.daily_begins(call.arguments[0])
+    let when = collector.slots.Local.PowerWhen.load()
+    call.kept = [when, collector.slots.Local.PowerDaily.load()]
+    let hour: u64 = if game_hour() is .Some(now) { now.to_u32().to_u64() | HAS_HOUR } else { 0 }
+    collector.slots.Local.PowerWhen.store(when >> CAUSE_FROM << CAUSE_FROM | hour)
+}
+priv fn daily_ends(call: collector.core.Call) needs { Changing } {
+    collector.slots.Local.PowerWhen.store(call.kept[0])
+    collector.slots.Local.PowerDaily.store(call.kept[1])
+    collector.observe.changes.political_status.daily_ends(call.arguments[0], call.arguments[HELD_NUMBER])
+}
+
+priv fn with_cause(when: u64, cause: record.tables.base.GovernmentCause) -> u64 { when & 0xff_ffff_ffff | std.arena.Ordinal.index(cause) << CAUSE_FROM }
+priv fn put_cause(cause: record.tables.base.GovernmentCause, mut call: collector.core.Call) needs { collector.slots.Native } {
+    let when = collector.slots.Local.PowerWhen.load()
+    call.kept[0] = when
+    collector.slots.Local.PowerWhen.store(with_cause(when, cause))
+}
+/// From now on a government changes for this cause, unless it does already for one that says more.
+fn go_under(cause: record.tables.base.GovernmentCause, mut call: collector.core.Call) -> bool needs { collector.slots.Native } {
+    let now: record.tables.base.GovernmentCause = std.arena.Ordinal.of(collector.slots.Local.PowerWhen.load() >> CAUSE_FROM)
+    let is_known = now == .ElectionOnAction || now == .CoupCompletion || now == .CivilWar || now == .Console
+    put_cause(if is_known { now } else { cause }, mut call)
+    true
+}
+fn come_back(call: collector.core.Call) -> bool needs { collector.slots.Native } {
+    collector.slots.Local.PowerWhen.store(call.kept[0])
+    true
+}
+
+/// A function begins that pays for something with a name.
+priv fn runs(reason: Reason, mut call: collector.core.Call) needs { Changing } {
+    let a = call.arguments[0]
+    let b = call.arguments[1]
+    let c = call.arguments[2]
+    if reason == .Focus || reason == .FocusRefund { collector.observe.changes.countries.focus_changed(a) }
+    if route_of(reason) is .Some(route) { collector.observe.changes.causes.scope_begins(route, mut call) }
+    let inside = collector.slots.Local.PowerInside.load()
+    hold(reason, inside, mut call)
+    let note = collector.observe.events.notes.Note.new()
+    put_reason(reason, a, b, c, mut note)
+    let number = new_number()
+    if tell_noted(mut note) is .Some(kept) { tell([head(.Reasoned, std.arena.Ordinal.index(reason)), pair(number, inside.to_u32()), kept, 0, 0, 0]) }
+    collector.slots.Local.PowerInside.store(inside >> 32 << 32 | number.to_u64())
+    if reason == .Decision {
+        if comes_from(call, engine.events.Decision.MISSION_COMPLETION_RETURN_RVA) { tell([head(.Mission, 0), 0, 0, 0, 0, 0]) } else { collector.observe.events.feed.decision_runs(.DecisionSelected, a, b, .None) }
+    }
+    if reason == .DecisionTimeout { collector.observe.events.feed.decision_runs(.DecisionTimeoutEffect, a, b, .Some(c)) }
+}
+priv fn runs_no_more(reason: Reason, call: collector.core.Call) needs { collector.slots.Native } {
+    collector.slots.Local.PowerInside.store(if reason == .TargetedDecision { call.arguments[3] } else { call.kept[0] })
+    if route_of(reason).is_some() { collector.observe.changes.causes.scope_ends(call) }
+}
+/// The hook of `TargetedDecision` is another unit's, which needs `Call.kept` for itself and the arguments only before the game's function.
+priv fn hold(reason: Reason, inside: u64, mut call: collector.core.Call) { if reason == .TargetedDecision { call.arguments[3] = inside } else { call.kept[0] = inside } }
+priv fn route_of(reason: Reason) -> Option<collector.observe.changes.causes.Scope> {
+    match reason {
+        .Diplomacy => .Some(.Diplomacy)
+        .Decision => .Some(.Decision)
+        .TargetedDecision => .Some(.TargetedDecision)
+        .DecisionTimeout => .Some(.DecisionTimeout)
+        .ScriptedDiplomacy => .Some(.ScriptedDiplomacy)
+        _ => .None
+    }
+}
+
+/// The game's references hold a type and, above it, the number of an object. One without a number, or of another type, is none.
+priv fn reference(object: u64, offset: u64, kind: u32) -> Option<u64> needs { engine.memory.Memory } {
+    let found = engine.memory.read<u64>(object.wrapping_add(offset))?
+    if found >> 32 == 0 || found.to_u32() != kind { .None } else { .Some(found) }
+}
+/// A text of the game, or an empty one if it can't be read: that is no reason to doubt the balance.
+priv fn put_text(mut note: collector.observe.events.notes.Note, place: Option<u64>) needs { engine.memory.Game, collector.memory.Keeping } {
+    if place is .Some(at) { if (try engine.memory.TextAt.read(at)) is .Ok(text) { return note.game_text(text) } }
+    note.no_text()
+}
+/// A text that lies in an object whose address stands somewhere.
+priv fn text_behind(pointer: u64, offset: u64) -> Option<u64> needs { engine.memory.Memory } { .Some(engine.memory.read<u64>(pointer)?.wrapping_add(offset)) }
+priv fn number_at(place: u64) -> Option<u32> needs { engine.memory.Memory } {
+    let number = engine.memory.read<u32>(place)?
+    if number == 0 { .None } else { .Some(number) }
+}
+/// What it is about, in the order in which `playing.blood` takes it out again.
+priv fn put_reason(reason: Reason, a: u64, b: u64, c: u64, mut note: collector.observe.events.notes.Note) needs { engine.memory.Game, collector.memory.Keeping } {
+    match reason {
+        .AddIdea | .RemoveIdea | .ReplaceIdea => put_text(mut note, text_behind(a.wrapping_add(if reason == .ReplaceIdea { 0x38 } else { 0x30 }), engine.parts.Idea.TOKEN.offset))
+        .HireAdvisor | .ReplaceAdvisor => {
+            let further: u64 = if reason == .ReplaceAdvisor { 8 } else { 0 }
+            let character = reference(a, 0x28 + further, game.values.native.character.REFERENCE_TYPE)
+            note.maybe_word(if character is .Some(found) { .Some((found >> 32).to_u32()) } else { .None })
+            put_text(mut note, .Some(a.wrapping_add(0x30 + further)))
+        }
+        .Decision | .TargetedDecision | .DecisionTimeout => {
+            put_text(mut note, .Some((if reason == .TargetedDecision { c } else { a }).wrapping_add(engine.events.Decision.TOKEN.offset)))
+            if reason == .Decision { return }
+            // Whom it is aimed at: a country, or else a state.
+            let selector = if reason == .TargetedDecision { b } else { c }
+            let target = engine.memory.read<i32>(selector.wrapping_add(8))
+            let is_country = (target ?? 0) > 0
+            note.maybe_word(if is_country { .Some((target ?? 0).to_u32()) } else { .None })
+            note.maybe_word(if is_country || target.is_none() { .None } else { number_at(selector.wrapping_add(0xc)) })
+        }
+        .Diplomacy | .ScriptedDiplomacy => {
+            note.maybe_word(engine.memory.read<u32>(a.wrapping_add(8)))
+            note.maybe_word(number_at(a.wrapping_add(0x1c)))
+            put_text(mut note, if reason == .ScriptedDiplomacy || runs_a_script(a) { text_behind(a.wrapping_add(0x78), 0x10) } else { .None })
+        }
+        .Focus | .FocusRefund => {
+            let focus = if reason == .Focus { b } else { engine.memory.read<u64>(a.wrapping_add(0x10)) ?? 0 }
+            note.flag(focus != 0)
+            if focus != 0 { put_text(mut note, .Some(focus.wrapping_add(engine.events.NationalFocus.TOKEN.offset))) }
+        }
+        .LeaderPromotion | .LeaderTrait => {
+            note.long(reference(a, 0x28, engine.army.UnitLeader.REFERENCE_TYPE) ?? 0)
+            if reason == .LeaderPromotion { return }
+            let definition = engine.memory.read<u64>(a.wrapping_add(0x30))
+            note.maybe_word(if definition is .Some(at) { engine.memory.read<u32>(at.wrapping_add(engine.parts.UnitLeaderTrait.TOKEN_ID.offset)) } else { .None })
+        }
+    }
+}
+priv fn runs_a_script(action: u64) -> bool needs { engine.memory.Game } {
+    let table = engine.memory.read<u64>(action) ?? { return false }
+    let handler = engine.memory.read<u64>(table.wrapping_add(0x150)) ?? { return false }
+    exe.sites.at(SCRIPTED_DIPLOMACY_HANDLER) == .Some(handler)
+}
+
+/// What a day costs a country: who gets better relations or a party abroad helped, and what its organisations take. The function has written the cost to its second argument.
+priv fn cost_asked(kind: record.tables.base.PowerDailyCostKind, call: collector.core.Call) needs { Seeing } {
+    let is_relation = kind == .Relation
+    if !comes_from(call, if is_relation { DAILY_RELATION_COST_RETURN } else if kind == .MioResearch { MIO_RESEARCH_COST_RETURN } else { MIO_PRODUCTION_COST_RETURN }) { return }
+    let .Some(cost) = engine.memory.read<i64>(call.arguments[1]) else { return refuse(if is_relation { "politics daily relation cost output unreadable" } else { "politics daily MIO cost output unreadable" }) }
+    let payer = call.arguments[0]
+    let item = engine.memory.read<u32>(payer.wrapping_add(if is_relation { engine.country.Relation.TYPE_ID.offset } else { engine.production.IndustrialOrganisation.TOKEN.offset }))
+    let target: Option<u32> = if is_relation { number_at(payer.wrapping_add(engine.country.Relation.SECOND_COUNTRY.offset)) } else { .None }
+    let organisation: Option<u64> = if is_relation { .None } else { reference(payer, engine.production.IndustrialOrganisation.REFERENCE.offset, engine.production.IndustrialOrganisation.REFERENCE_TYPE_ID) }
+    let .Some(hour) = hour_now() else { return refuse(NO_CLOCK) }
+    let flags = (if item.is_some() { HAS_ITEM } else { 0 }) | (if target.is_some() { HAS_TARGET } else { 0 }) | (if organisation.is_some() { HAS_REFERENCE } else { 0 })
+    tell([head(.Cost, std.arena.Ordinal.index(kind)) | flags | at_hour(hour), collector.slots.Local.PowerDaily.load(), cost.to_u64(), pair(item ?? 0, target ?? 0), organisation ?? 0, 0])
+}
+/// An ability that is being activated says what it costs only on the way.
+priv fn ability_priced(call: collector.core.Call) needs { Seeing } {
+    if !comes_from(call, ABILITY_ACTIVATION_COST_RETURN) { return }
+    if engine.memory.read<i64>(call.arguments[1]) is .Some(cost) { tell([head(.Priced, 0), collector.slots.Local.PowerInside.load(), cost.to_u64(), 0, 0, 0]) }
+}
+
+/// The effect is over. In between the game has come to the place where it stores the value (`PowerSet`), or it hasn't set anything.
+priv fn set_ends(call: collector.core.Call) needs { Seeing } {
+    let set = collector.slots.Local.PowerSet.load()
+    let before = collector.slots.Local.PowerSetBefore.load().to_i64()
+    let has_others = set & HAS_OTHERS != 0
+    collector.slots.Local.PowerSet.store(if has_others && call.kept[0] != 0 { call.kept[0] | HAS_OTHERS } else { call.kept[0] })
+    collector.slots.Local.PowerSetBefore.store(call.kept[1])
+    let status = set & ~LOWEST
+    if status == 0 { return }
+    if has_others { return refuse(SET_POWER_NESTED) }
+    let place = status.wrapping_add(engine.parts.PoliticalStatus.POLITICAL_POWER.offset)
+    let .Some(now) = engine.memory.read<i64>(place) else { return refuse(NO_POLITICAL_POWER) }
+    count_change()
+    tell_feed(status, before, now)
+    match hour_now() {
+        .Some(hour) => tell([head(.Set, 0) | at_hour(hour), 0, now.to_u64(), 0, 0, 0])
+        .None => refuse(NO_CLOCK)
+    }
+    if collector.slots.Local.PowerPending.load() & ~LOWEST == place { go_on_from(now) }
+}
+
+/// The places in the middle of a function.
+fn act_at(place: Place, notice: collector.core.Notice) needs { Seeing } {
+    match place {
+        .Signal => catch_up(collector.slots.Local.PowerPending.load() & IS_COMMAND == 0)
+        .PowerSet => power_set(notice.register(.Rsi), notice.register(.Rcx))
+        .AbilityKeptUp => ability_kept_up(notice.register(.R13), notice.register(.R15), notice.register(.Rbx), notice.register(.Rcx).to_i64(), notice.register(.Rdx).to_i64())
+        .RulingPartySet => government(notice.register(.Rbx), notice.register(.Rax), .SetRulingParty, .NotIdentified, .None)
+        .RulingPartyForced => government(notice.register(.Rbp), notice.register(.Rsi), .ForceRulingParty, .NotIdentified, .None)
+        .PoliticsSetUp => government(notice.register(.Rbp), notice.register(.Rcx), .SetupPolitics, .ResetSetup, .None)
+        .RulingPartyFallenBack => {
+            // Only when the comparison before it found that the party has gone.
+            if notice.register(.Flags) >> 6 & 1 == 0 { return }
+            let status = notice.register(.R14)
+            match engine.memory.read<u64>(status.wrapping_add(engine.parts.PoliticalStatus.RULING_PARTY.offset)) {
+                .Some(0) => {}
+                .Some(party) => government(status, party, .FallbackRulingParty, .ResetSetup, .Some(0))
+                .None => refuse("politics fallback ruling party pointer unreadable or overflowed")
+            }
+        }
+        .DailyModifier => if is_daily_cost(notice) { daily_modifier(notice.register(.R13), notice.register(.Rbp).wrapping_sub(0x38)) }
+        .DailyRate => if is_daily_cost(notice) { daily_rate(notice) }
+    }
+}
+/// Whether the function that adds up a day's costs was called to pay them, and not to show them: where it goes back to stands in its frame.
+priv fn is_daily_cost(notice: collector.core.Notice) -> bool needs { engine.memory.Game } {
+    let caller = engine.memory.read<u64>(notice.register(.Rbp).wrapping_add(0x358))
+    caller.is_some() && caller == exe.sites.at(DAILY_COST_RETURN)
+}
+/// The first of a day's costs.
+priv fn daily_modifier(status: u64, cost_at: u64) needs { Seeing } {
+    collector.slots.Local.PowerDaily.store(0)
+    match (try engine.events.PoliticsSites.status_owner(status)) {
+        .Err(refused) => refuse(refused.why)
+        .Ok(owner) => {
+            let .Some(cost) = engine.memory.read<i64>(cost_at) else { return refuse("politics daily cost modifier output unreadable or overflowed") }
+            collector.slots.Local.PowerDaily.store(owner_word(owner))
+            match hour_now() {
+                .Some(hour) => tell([head(.Modifier, 0) | at_hour(hour), owner_word(owner), cost.to_u64(), 0, 0, 0])
+                .None => refuse(NO_CLOCK)
+            }
+        }
+    }
+}
+/// All of them are added up. The last is that of a blockade, by the number of convoys that got through to somebody.
+priv fn daily_rate(notice: collector.core.Notice) needs { Seeing } {
+    let cost = engine.memory.read<i64>(notice.register(.Rbp).wrapping_sub(0x38))
+    let country = collector.slots.Local.PowerDaily.load()
+    collector.slots.Local.PowerDaily.store(0)
+    if country == 0 {
+        match (try engine.events.PoliticsSites.status_owner(notice.register(.R13))) {
+            .Ok(owner) => country = owner_word(owner)
+            .Err(refused) => return refuse(refused.why)
+        }
+    }
+    let .Some(all) = cost else { return refuse("politics daily political cost output unreadable or overflowed") }
+    let convoys = notice.register(.R15)
+    let blockade: Option<i64> = if convoys.to_u32() == 0 { .Some(0) } else { blockade_cost(convoys) }
+    let .Some(hour) = hour_now() else { return refuse(NO_CLOCK) }
+    tell([head(.Rate, 0) | (if blockade.is_some() { HAS_BLOCKADE } else { 0 }) | at_hour(hour), country, notice.register(.Rdi), all.to_u64(), notice.register(.Rax), (blockade ?? 0).to_u64()])
+    if blockade.is_none() { refuse("politics blockade cost define unreadable or overflowed") }
+}
+priv fn blockade_cost(convoys: u64) -> Option<i64> needs { engine.memory.Game } {
+    let each = engine.memory.read<i64>(exe.sites.at(engine.events.PoliticsSites.BLOCKADE_COST_DEFINE_RVA)?)?
+    .Some(engine.events.PoliticsSites.blockade_cost(convoys, each))
+}
+
+/// An effect of a script is about to store what it was told to.
+priv fn power_set(status: u64, wanted: u64) needs { Seeing } {
+    catch_up(false)
+    match (try engine.events.PoliticsSites.status_owner(status)) {
+        .Err(refused) => refuse(refused.why)
+        .Ok(owner) => {
+            let .Some(before) = engine.memory.read<i64>(status.wrapping_add(engine.parts.PoliticalStatus.POLITICAL_POWER.offset)) else { return refuse(NO_POLITICAL_POWER) }
+            let set = collector.slots.Local.PowerSet.load()
+            if set == 0 { return refuse(SET_POWER_NO_FRAME) }
+            collector.slots.Local.PowerSet.store(status | set & LOWEST)
+            collector.slots.Local.PowerSetBefore.store(before.to_u64())
+            tell([head(.Setting, 0), collector.slots.Local.PowerInside.load(), owner_word(owner), before.to_u64(), wanted, 0])
+        }
+    }
+}
+/// A day of an ability that is under way.
+priv fn ability_kept_up(country: u64, list: u64, offset: u64, after: i64, cost: i64) needs { Seeing } {
+    catch_up(false)
+    match (try engine.events.PoliticsSites.command_owner(country)) {
+        .Err(refused) => refuse(refused.why)
+        .Ok(owner) => {
+            let place = country.wrapping_add(engine.country.Country.COMMAND_POWER.offset)
+            let .Some(before) = engine.memory.read<i64>(place) else { return refuse(NO_COUNTRY_POWER) }
+            let ability = list.wrapping_add(offset)
+            if ability < list { refuse("politics ability upkeep identity address overflow") }
+            count_change()
+            let .Some(hour) = hour_now() else { return refuse(NO_CLOCK) }
+            let note = collector.observe.events.notes.Note.new()
+            put_text(mut note, text_behind(ability.wrapping_add(engine.land.ActiveAbilityRecord.DEFINITION.offset), engine.land.Ability.TOKEN.offset))
+            let leader = engine.memory.read<u64>(ability.wrapping_add(engine.land.ActiveAbilityRecord.CASTER.offset)) ?? 0
+            note.long(if leader == 0 { 0 } else { reference(leader, engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE) ?? 0 })
+            if tell_noted(mut note) is .Some(kept) { tell([head(.KeptUp, 0) | at_hour(hour), owner_word(owner), before.to_u64(), after.to_u64(), cost.to_u64(), kept]) }
+            if collector.slots.Local.PowerPending.load() & ~LOWEST == place { go_on_from(after) }
+        }
+    }
+}
+
+/// Another party comes to rule. `instead` is for a place where the cause isn't known otherwise, `old` for one where the game has stored the new party already.
+priv fn government(status: u64, party: u64, site: record.tables.base.PowerSite, instead: record.tables.base.GovernmentCause, old: Option<u64>) needs { Seeing } {
+    if (try read_government(status, party, site, instead, old)) is .Err(refused) { refuse(refused.why) }
+}
+priv fn read_government(status: u64, party: u64, site: record.tables.base.PowerSite, instead: record.tables.base.GovernmentCause, old: Option<u64>) needs { Seeing } fails { engine.memory.Refused } {
+    let owner = engine.events.PoliticsSites.status_owner(status)?
+    let known = old
+    if known.is_none() { known = engine.memory.read<u64>(status.wrapping_add(engine.parts.PoliticalStatus.RULING_PARTY.offset)) }
+    let .Some(before) = known else { fail engine.memory.Refused { why: "politics ruling party pointer unreadable or overflowed" } }
+    if before == party { return }
+    let was = engine.events.PoliticsSites.party_literal(before)?
+    let is_now = engine.events.PoliticsSites.party_literal(party)?
+    let hour = hour_now() ?? { fail engine.memory.Refused { why: NO_CLOCK } }
+    let cause = collector.slots.Local.PowerWhen.load() >> CAUSE_FROM
+    if cause == 0 { cause = std.arena.Ordinal.index(instead) }
+    let note = collector.observe.events.notes.Note.new()
+    let numbers: [u32; 2] = [0, 0]
+    let flags: u64 = 0
+    if was is .Some((number, _)) {
+        numbers[0] = number
+        flags |= HAD_PARTY
+    }
+    if is_now is .Some((number, _)) {
+        numbers[1] = number
+        flags |= HAS_PARTY
+    }
+    put_text(mut note, if was is .Some((_, name)) { .Some(name.address) } else { .None })
+    put_text(mut note, if is_now is .Some((_, name)) { .Some(name.address) } else { .None })
+    if tell_noted(mut note) is .Some(kept) {
+        tell([head(.Government, std.arena.Ordinal.index(site) | cause << 8) | flags | at_hour(hour), owner_word(owner), pair(numbers[0], numbers[1]), kept, collector.slots.Local.PowerInside.load(), 0])
+    }
+}
+
+/// For the hook at 0x77dab0, where a decision against somebody is taken. One place takes one hook, and this one is K3's (`targeted_selection` in `collector.observe.events.feed`), so its two callbacks call these:
+/// `begins` before anything else of theirs, `ends` after everything else, with the same call. What is paid in between is put down to that decision and its target, and the events that are told
+/// meanwhile name it as their reason, for this calls `causes.scope_begins(.TargetedDecision)` as well.
+///
+///     pub fn targeted_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+///         collector.governance.power.targeted_decision_begins(mut call)
+///         look(.TargetedSelection, false, mut call, seen_of(call))
+///     }
+///
+/// **Cost:** the first tells one event, on the game's thread, when somebody clicks or the computer decides. They leave `call.kept` alone, but hold what they need in the last five of `call.arguments`. Whoever finds
+/// no memory for that event is told so by the next callback of `politics_changes`.
+pub fn targeted_decision_begins(mut call: collector.core.Call) needs { collector.core.Hooked } { let _ = look(.Runs(.TargetedDecision), false, mut call) }
+pub fn targeted_decision_ends(call: collector.core.Call) needs { collector.core.Hooked } { runs_no_more(.TargetedDecision, call) }

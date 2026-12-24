@@ -1,0 +1,283 @@
+/// From the hooks to the tables: a made-up country whose balances change between two looks at its memory.
+namespace collector.governance.power
+
+/// Keeps what the hooks tell as the core hands it out, with the hook that each event belongs to.
+priv service Heard { fn events() -> Vec<collector.core.Event> }
+priv layer Notebook(): collector.observe.events.notes.Telling, Heard {
+    let all: Shared<Mutex<Vec<collector.core.Event>>> = Shared.new_mutex<Vec<collector.core.Event>>([])
+    fn tell(_fields: [u64; 6]) {}
+    fn tell_as(hook: u32, fields: [u64; 6]) {
+        Shared.with_mutex(all) { mut all => {
+            let number = 100 + all.len()
+            all.push(collector.core.Event { number, hook, thread: 7, fields, world: 1 })
+        } }
+    }
+    fn events() -> Vec<collector.core.Event> { Shared.with_mutex(all) { mut all => all.clone() } }
+}
+
+priv const COUNTRY: u64 = 0x40000
+priv const STATUS: u64 = 0x60000
+priv const GAME: u64 = 0x80000
+priv const FRAME: u64 = 0xa0000
+priv const DECISION: u64 = 0xb0000
+priv const ABILITY: u64 = 0xc0000
+priv const PRICE: u64 = 0xd0000
+
+/// Country 5, in its first life, with these balances at this hour. A decision is called "gift" and an ability "push". 300 lies at `PRICE`.
+@derive(Copy)
+priv struct World { political: i64, command: i64, hour: i32 }
+priv fn World.image(world: World) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(COUNTRY, engine.country.Country.VTABLE_RVA.at)
+    made.put_32(COUNTRY + engine.country.Country.ID.offset, 5)
+    made.put_32(COUNTRY + engine.country.Country.SURRENDER_TARGET.offset, 1)
+    made.put_64(COUNTRY + engine.country.Country.COMMAND_POWER.offset, world.command.to_u64())
+    made.put_64(COUNTRY + engine.country.Country.POLITICAL_STATUS.offset, STATUS)
+    made.put_64(STATUS, engine.parts.PoliticalStatus.VTABLE_RVA.at)
+    made.put_64(STATUS + engine.parts.PoliticalStatus.COUNTRY.offset, COUNTRY)
+    made.put_64(STATUS + engine.parts.PoliticalStatus.POLITICAL_POWER.offset, world.political.to_u64())
+    made.put_64(engine.world.GameState.SINGLETON_RVA.at, GAME)
+    made.put_32(GAME + engine.world.GameState.CURRENT_HOUR.offset, world.hour.to_u32())
+    // The frame of the function that adds up a day's costs: 3 so far.
+    made.put_64(FRAME + 0x358, DAILY_COST_RETURN.at)
+    made.put_64(FRAME - 0x38, 3)
+    put_name(mut made, DECISION + engine.events.Decision.TOKEN.offset, 0x74_6669_67)
+    put_name(mut made, ABILITY + engine.land.Ability.TOKEN.offset, 0x6873_7570)
+    made.put_64(PRICE, 300)
+    made.image()
+}
+/// A text of four letters that lies in its own head.
+priv fn put_name(mut made: collector.observe.changes.Made, at: u64, letters: u64) {
+    made.put_64(at, letters)
+    made.put_64(at + 8, 0)
+    made.put_64(at + engine.memory.Text.LENGTH.offset, 4)
+    made.put_64(at + engine.memory.Text.CAPACITY.offset, engine.memory.Text.INLINE_CAPACITY)
+}
+priv fn call_from(caller: u64, first: [u64]) -> collector.core.Call {
+    let call = collector.observe.changes.call_of(TELLER, first)
+    call.caller = caller
+    call
+}
+priv fn stop_at(registers: [(collector.core.Register, u64)]) -> collector.core.Notice {
+    let all: [u64; 16] = [0; 16]
+    for (register, value) in registers { all[std.arena.Ordinal.index(register)] = value }
+    collector.core.Notice.made(collector.observe.changes.call_of(TELLER, []), all, 0)
+}
+priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.observe.events.notes.Telling }
+/// A hook runs while the game stands like this.
+priv fn at_hook(world: World, spot: Spot, is_after: bool, mut call: collector.core.Call) needs { Playing } {
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { act(spot, is_after, mut call) }
+}
+priv fn at_place(world: World, place: Place, notice: collector.core.Notice) needs { Playing } {
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { act_at(place, notice) }
+}
+
+/// An hour of `Power`, with these balances at its end.
+priv fn hour(mut power: Power, branch: u64, now: i32, events: [collector.core.Event], political: i64, command: i64) -> Tables needs { collector.memory.Keeping } {
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour: now, look: 1, is_forced: false }
+    let row = engine.country.CountryRow {
+        politics_witness: .Some((1, .None)), id: 5, canonical_slot: 5, tag: [], political_power_raw: .Some(political), command_power_raw: command, stability_raw: 0, war_support_raw: 0, convoys_raw: .None, peace_conference_participant: 0
+        manpower_residual: 0, border_land_doctrine_level: .None
+    }
+    let times = collector.timing.TableTimes.new()
+    let words = collector.workers.words.Words.new()
+    let stretch = collector.projection.Stretch.from_hour(branch, if branch == 1 { 22 } else { now })
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, std.sys.Clock.Live } {
+        let tables = power.tell(at, stretch, events, [row], true, words, .None, mut times)
+        power.settled()
+        tables
+    }
+}
+/// After the two hours in which nothing can be told: 22 and 23, with 100 and 200 in the end.
+priv fn begun() -> Power needs { collector.memory.Keeping } fails { engine.memory.Refused } {
+    let power = Power.new(6)?
+    let first = hour(mut power, 1, 22, [], 100, 200)
+    assert first.changes == .Unavailable(RESTARTED) && first.daily == .Unavailable(RESTARTED)
+    let second = hour(mut power, 1, 23, [], 100, 200)
+    assert second.changes == .Whole([]) && second.daily == .Whole([])
+    let coverage = covered(second)
+    assert coverage.epoch == 9 && coverage.streams == 0 && coverage.since_hour == 23
+    power
+}
+/// The one row of the table.
+priv fn covered(tables: Tables) -> record.tables.domains.politics.PoliticsCaptureCoverageRow {
+    let nothing = record.tables.domains.politics.PoliticsCaptureCoverageRow { country: 0, epoch: 0, since_hour: 0, through_hour: 0, streams: 0, instance: 0 }
+    if tables.coverage is .Whole(rows) { if rows.len() == 1 { return rows[0] } }
+    assert false
+    nothing
+}
+priv fn changes_in(tables: Tables) -> Vec<record.tables.domains.politics.CountryPowerChangeRow> { if tables.changes is .Whole(rows) { rows.clone() } else { [] } }
+priv const PP: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.PP
+priv const CP: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.CP
+priv const GOVERNMENT: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.GOVERNMENT
+
+test "a day's pay is told with what it cost, and the balances prove that nothing is missing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let before = World { political: 100, command: 200, hour: 24 }
+        let after = World { political: 107, ..before }
+        at_place(before, .DailyModifier, stop_at([(.R13, STATUS), (.Rbp, FRAME)]))
+        assert collector.slots.Local.PowerDaily.load() == 5 | 1 << 32
+        at_place(before, .DailyRate, stop_at([(.R13, STATUS), (.Rbp, FRAME), (.Rdi, 10), (.Rax, 7)]))
+        assert collector.slots.Local.PowerDaily.load() == 0
+        let call = call_from(engine.events.PoliticsSites.DAILY_PP_CALLER.at, [STATUS, 7])
+        at_hook(before, .Pays(.AddPoliticalPowerNoDeficit), false, mut call)
+        at_place(after, .Signal, stop_at([]))
+        at_hook(after, .Pays(.AddPoliticalPowerNoDeficit), true, mut call)
+        assert collector.slots.Local.PowerPending.load() == 0
+        let events = Heard.events()
+        // The feed is told as well, by a hook of its own.
+        assert events.any({ event => event.hook == collector.observe.events.feed.teller() })
+        let power = begun()?
+        let tables = hour(mut power, 1, 24, events, 107, 200)
+        let changes = changes_in(tables)
+        assert changes.len() == 1
+        assert changes[0].country == 5 && changes[0].instance == 1 && changes[0].hour == 24 && changes[0].epoch == 9 && changes[0].cause == .DailyGain && changes[0].operation == .Add
+        assert changes[0].balance_before_raw == 100 && changes[0].realized_delta_raw == .Value(7) && changes[0].requested_delta_raw == .Some(7) && changes[0].identity == nobody()
+        // Before it came the modifier, the sum and the blockade.
+        assert changes[0].sequence == 4 * SEQUENCE_STRIDE
+        let .Changed { rows: daily, .. } = tables.daily else { return assert false }
+        assert daily.len() == 1 && daily[0].pp_gross_gain_raw == .Some(10) && daily[0].pp_cost_raw == .Some(3) && daily[0].pp_net_gain_raw == .Some(7) && daily[0].pp_sequence == .Some(changes[0].sequence)
+        let .Changed { rows: costs, .. } = tables.daily_costs else { return assert false }
+        assert [cost.cost_raw for cost in costs] == [3i64, 0] && costs[1].component == .Blockade
+        let coverage = covered(tables)
+        assert coverage.streams == record.tables.domains.politics.PoliticsCaptureCoverageRow.ALL_STREAMS && coverage.since_hour == 23 && coverage.through_hour == 24
+        // The same events again, as after a frame that was lost, are no news. None of them has a note.
+        let next = hour(mut power, 1, 25, events, 107, 200)
+        assert next.changes == .Whole([]) && next.daily == .Same { on: 24 }
+    }
+}
+
+test "a decision pays with its name, and what it couldn't take stands in a row of its own" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let before = World { political: 100, command: 200, hour: 24 }
+        let after = World { political: 80, ..before }
+        let decision = call_from(0, [DECISION, COUNTRY])
+        at_hook(before, .Runs(.Decision), false, mut decision)
+        let call = call_from(0x76fe2e, [STATUS, (-25i64).to_u64()])
+        at_hook(before, .Pays(.AddPoliticalPower), false, mut call)
+        at_hook(after, .Pays(.AddPoliticalPower), true, mut call)
+        at_hook(after, .Runs(.Decision), true, mut decision)
+        assert collector.slots.Local.PowerInside.load() == 0
+        // Another payment behind it has nothing to do with the decision.
+        let other = call_from(0x3618b2, [STATUS, 5])
+        at_hook(after, .Pays(.AddPoliticalPower), false, mut other)
+        at_hook(World { political: 85, ..before }, .Pays(.AddPoliticalPower), true, mut other)
+        let power = begun()?
+        let tables = hour(mut power, 1, 24, Heard.events(), 85, 200)
+        let changes = changes_in(tables)
+        assert changes.len() == 3
+        assert changes[0].cause == .Decision && changes[0].operation == .Subtract && changes[0].requested_delta_raw == .Some(-25) && changes[0].realized_delta_raw == .Value(-20)
+        assert changes[0].identity.action == .Execute && changes[0].identity.item_key == [103u8, 105, 102, 116] && changes[0].identity.origin_kind == .Decision && changes[0].identity.origin_key == changes[0].identity.item_key
+        assert changes[1].operation == .Clamp && changes[1].cause == .CapCorrection && changes[1].requested_delta_raw == .Some(5) && changes[1].balance_before_raw == 80 && changes[1].sequence == changes[0].sequence + 1
+        assert changes[2].cause == .ScriptEffect && changes[2].operation == .Grant && changes[2].identity == nobody() && changes[2].balance_before_raw == 80
+        assert covered(tables).streams == PP | CP | GOVERNMENT
+    }
+}
+
+test "what an ability is allotted is put down to the ability, and a payment around another sees its change" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let before = World { political: 100, command: 900, hour: 24 }
+        let after = World { command: 600, ..before }
+        let ability = call_from(0, [COUNTRY, ABILITY])
+        at_hook(before, .Pays(.ActivateAbility), false, mut ability)
+        let priced = call_from(ABILITY_ACTIVATION_COST_RETURN.at, [0, PRICE])
+        at_hook(before, .AbilityCost, true, mut priced)
+        // The cost stands sixteen bytes into what the function is given.
+        let allot = call_from(0x732467, [COUNTRY, PRICE - 0x10, 1])
+        at_hook(before, .Pays(.AllocateCommandPower), false, mut allot)
+        allot.result = 1
+        at_hook(after, .Pays(.AllocateCommandPower), true, mut allot)
+        at_hook(after, .Pays(.ActivateAbility), true, mut ability)
+        let power = begun()?
+        // The hour before ended with 200, so the balance doesn't fit what was paid.
+        let tables = hour(mut power, 1, 24, Heard.events(), 100, 600)
+        let changes = changes_in(tables)
+        assert changes.len() == 1
+        assert changes[0].currency == .Command && changes[0].site == .AllocateCommandPower && changes[0].cause == .AbilityActivation && changes[0].requested_delta_raw == .Some(-300) && changes[0].realized_delta_raw == .Value(-300)
+        assert changes[0].identity.action == .Activate && changes[0].identity.item_key == [112u8, 117, 115, 104]
+        assert covered(tables).streams == PP | GOVERNMENT
+    }
+}
+
+test "an effect that sets political power is one change" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let before = World { political: 100, command: 200, hour: 24 }
+        let effect = call_from(0, [0])
+        at_hook(before, .SetEffect, false, mut effect)
+        at_place(before, .PowerSet, stop_at([(.Rsi, STATUS), (.Rcx, 40)]))
+        at_hook(World { political: 40, ..before }, .SetEffect, true, mut effect)
+        assert collector.slots.Local.PowerSet.load() == 0
+        let power = begun()?
+        let changes = changes_in(hour(mut power, 1, 24, Heard.events(), 40, 200))
+        assert changes.len() == 1 && changes[0].operation == .Set && changes[0].cause == .ScriptEffect && changes[0].requested_delta_raw == .Some(-60) && changes[0].realized_delta_raw == .Value(-60)
+    }
+}
+test "an effect that sets political power can't be told when something else was paid within it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let before = World { political: 100, command: 200, hour: 24 }
+        let after = World { political: 40, ..before }
+        let effect = call_from(0, [0])
+        at_hook(before, .SetEffect, false, mut effect)
+        at_place(before, .PowerSet, stop_at([(.Rsi, STATUS), (.Rcx, 40)]))
+        let call = call_from(0, [STATUS, 1])
+        at_hook(before, .Pays(.AddPoliticalPower), false, mut call)
+        at_hook(World { political: 101, ..before }, .Pays(.AddPoliticalPower), true, mut call)
+        at_hook(after, .SetEffect, true, mut effect)
+        let power = begun()?
+        assert hour(mut power, 1, 24, Heard.events(), 40, 200).changes == .Unavailable(RESTARTED)
+        assert power.reasons.len() == 1 && power.reasons[0].0 == SET_POWER_NESTED && power.reasons[0].1 == 1
+        assert std.json.encode(power.status()) != ""
+    }
+}
+
+test "what can't be read costs its hour and the next one its proof, and then a new epoch goes on" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Notebook() } {
+        let now = World { political: 100, command: 200, hour: 24 }
+        let call = call_from(0, [0x123000, 1])
+        at_hook(now, .Pays(.AddPoliticalPower), false, mut call)
+        at_hook(now, .Pays(.AddPoliticalPower), true, mut call)
+        let power = begun()?
+        let lost = hour(mut power, 1, 24, Heard.events(), 100, 200)
+        assert lost.governments == .Unavailable(RESTARTED)
+        assert covered(lost).epoch == 9 && covered(lost).streams == 0 && covered(lost).since_hour == 24
+        let later = covered(hour(mut power, 1, 25, [], 100, 200))
+        assert later.epoch == 10 && later.streams == 0
+        let proved = covered(hour(mut power, 1, 26, [], 100, 200))
+        assert proved.epoch == 10 && proved.streams == PP | CP | GOVERNMENT && proved.since_hour == 25
+    }
+}
+
+test "a save of the hour that was told last goes on without a gap only if it has the same balances" {
+    provide { collector.memory.Keeping } {
+        let same = begun()?
+        assert hour(mut same, 2, 23, [], 100, 200).changes == .Whole([])
+        let earlier = begun()?
+        assert hour(mut earlier, 2, 20, [], 7, 7).changes == .Whole([])
+        let other = begun()?
+        assert hour(mut other, 2, 23, [], 99, 200).changes == .Unavailable(RESTARTED)
+        let later = begun()?
+        assert hour(mut later, 2, 30, [], 100, 200).changes == .Unavailable(RESTARTED)
+    }
+}
+
+test "a government changes for the cause that says most" {
+    provide { collector.slots.Native } {
+        let outer = call_from(0, [])
+        let inner = call_from(0, [])
+        let deeper = call_from(0, [])
+        assert go_under(.SetPoliticsEffect, mut outer)
+        assert go_under(.CivilWar, mut inner)
+        assert go_under(.SubjectGovernment, mut deeper)
+        assert collector.slots.Local.PowerWhen.load() >> CAUSE_FROM == std.arena.Ordinal.index<record.tables.base.GovernmentCause>(.CivilWar)
+        assert come_back(deeper) && come_back(inner)
+        assert collector.slots.Local.PowerWhen.load() >> CAUSE_FROM == std.arena.Ordinal.index<record.tables.base.GovernmentCause>(.SetPoliticsEffect)
+        assert come_back(outer) && collector.slots.Local.PowerWhen.load() == 0
+    }
+}
+
+test "every caller of the reference build is known by what it pays for" {
+    for site in engine.events.PoliticsSites.charging_callers() { assert cause_named(site.name).is_some() }
+    let callers = provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic {}) } { Callers.now() }
+    assert callers.cause(0x77dcd6) == .TargetedDecision && callers.cause(engine.events.PoliticsSites.TIMED_PP_CALLER.at) == .TimedActivity && callers.cause(0x77dcd7) == .NotIdentified
+    assert callers.is_nested(0x732467) && !callers.is_nested(0x77dcd6)
+}
