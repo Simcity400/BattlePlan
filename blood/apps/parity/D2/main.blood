@@ -49,7 +49,12 @@ priv fn play_file(path: str, ask: wgpu.CardAsk, how: Asked) -> u8 needs { Playin
     let tally = Tally {}
     play(mut player, bytes, how, mut tally)?
     let share = if tally.pixels == 0 { 0 } else { tally.drawn * 1000 / tally.pixels }
-    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's, ${tally.kept_wrong} from one drawn anew, ${tally.lists_wrong} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing\n")?
+    std.sys.Stdio.write_out("$path on ${player.card.name}: ${tally.frames} pictures, ${tally.pixels} pixels, ${tally.wrong} pictures differ from Rust's (${tally.black} more where its glass is black), ${tally.kept_wrong} from one drawn anew, ${tally.lists_wrong} of ${tally.agreed} lists differ; ${share / 10}.${share % 10} percent of the pixels were drawn, ${tally.still} pictures needed nothing\n")?
+    // The first pictures fill every list for the first time, so the middle and the end are looked at.
+    let (told, drawn) = ([one.0 for one in tally.allocs], [one.1 for one in tally.allocs if one.2 > 0])
+    told.sort()
+    drawn.sort()
+    if !drawn.is_empty() { std.sys.Stdio.write_out("memory was taken so often for telling the sheets of a picture: at least ${told[0]}, in the middle ${told[told.len() / 2]}, at most ${told[told.len() - 1]}; and for drawing it: ${drawn[0]}, ${drawn[drawn.len() / 2]}, ${drawn[drawn.len() - 1]}\n")? }
     if tally.wrong + tally.kept_wrong + tally.lists_wrong == 0 { 0 } else { 1 }
 }
 

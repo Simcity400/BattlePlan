@@ -34,9 +34,9 @@ pub struct Drawing {
     pub behind: Option<wgpu.TextureView> = .None
 }
 
-/// A step as it was drawn last, and where it showed.
+/// A step as it was drawn last, where it showed, and how many lines lay below it.
 @derive(Copy)
-priv struct Shown { step: Step, box: draw.Area = draw.Area {} }
+priv struct Shown { step: Step, box: draw.Area = draw.Area {}, line: u64 = 0 }
 /// A place that looks different, and the lowest step it comes from.
 @derive(Copy)
 priv struct Change { step: u64, area: draw.Area }
@@ -120,6 +120,8 @@ pub fn Picture.forget(mut picture: Picture) { picture.is_drawn = false }
 /// Draws what changed since the last time into the picture and answers whether anything did. `others` draws the steps that
 /// are not sheets, into `Frame.areas` of `Frame.target`. All sheets have been told to the store before.
 pub fn Picture.draw(mut picture: Picture, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut store: Store, with: Drawing, steps: [Step], news: [News], others: (u32, wgpu.Card, mut wgpu.Ring, mut draw.Frame) -> () from { others } fails E) -> bool needs { wgpu.Gpu, std.Unsafe, sys.maths.C } fails { wgpu.CardFault, E } {
+    // A window that is folded away has no pixel.
+    if picture.target.whole().is_empty() { return false }
     let desk = std.mem.replace(mut picture.desk, PictureDesk {})
     let ground_changed = picture.ground.bake(card, mut ring, mut frame, store.tools, with.ground, with.glass && with.behind is .None && shows_ground(store, steps), picture.target.width, picture.target.height)?
     let look = picture.new_look(store, with, steps)
@@ -222,14 +224,17 @@ priv fn Picture.find_changes(picture: Picture, store: Store, steps: [Step], news
     if same { for i in 0..steps.len() { if steps[i] != picture.shown[i].step { same = false; break } } }
     let has_time_passed = clock.to_bits() != picture.clock.to_bits()
     // How high the last thing lay that kept its place among the others.
-    let highest: u64 = 0
+    let (highest, line): (u64, u64) = (0, 0)
     for i in 0..steps.len() {
         let was = if same { Option<u64>.Some(i) } else { picture.last_place(steps[i]) }
         let is_kept = if was is .Some(at) { at + 1 > highest } else { false }
         if is_kept && was is .Some(at) { highest = at + 1 }
         let before: draw.Area = if was is .Some(at) { picture.shown[at].box } else { draw.Area {} }
         match steps[i] {
-            .Line => desk.shown.push(Shown { step: steps[i] })
+            .Line => {
+                desk.shown.push(Shown { step: steps[i] })
+                line += 1
+            }
             .Other { number, area } => {
                 let box = area.cut(whole)
                 desk.shown.push(Shown { step: steps[i], box })
@@ -246,8 +251,8 @@ priv fn Picture.find_changes(picture: Picture, store: Store, steps: [Step], news
                 }
                 let inside = cut.cut(whole)
                 let box = store.held[h].pixels(inside)
-                desk.shown.push(Shown { step: steps[i], box })
-                let is_same = if was is .Some(at) { picture.shown[at].step == steps[i] } else { false }
+                desk.shown.push(Shown { step: steps[i], box, line })
+                let is_same = if was is .Some(at) { picture.shown[at].step == steps[i] && picture.shown[at].line == line } else { false }
                 if !is_kept || !is_same || store.held[h].is_moved || !store.held[h].is_shown {
                     tell_change(mut desk, i, before)
                     tell_change(mut desk, i, box)
@@ -326,6 +331,8 @@ priv fn Picture.plan_glass(mut picture: Picture, card: wgpu.Card, store: Store, 
             }
         }
         plan_regions(desk.panes, width, height, mut desk.clusters, mut desk.regions)
+        // Other glass may have looked into a region that is not there any more.
+        for copy in picture.lines[n].copies { if !desk.regions.contains(copy.spot) { tell_change(mut desk, i, copy.spot.area) } }
         fit_copies(card, store.tools, mut picture.lines[n], picture.ground.lights, desk.regions)?
         let band = Band { count: desk.regions.len().to_u32() }
         for r in 0..desk.regions.len() {
@@ -341,6 +348,7 @@ priv fn Picture.plan_glass(mut picture: Picture, card: wgpu.Card, store: Store, 
     }
     while picture.lines.len() > n {
         let line = picture.lines.try_pop() ?? { break }
+        for copy in line.copies { tell_change(mut desk, 0, copy.spot.area) }
         line.release()
     }
 }

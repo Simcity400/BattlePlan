@@ -79,7 +79,7 @@ fn plan_regions(panes: [Seen], width: u32, height: u32, mut desk: Vec<Cluster>, 
         let area = draw.Area { x0: one.box.x0.to_u32(), y0: one.box.y0.to_u32(), x1: one.box.x1.to_u32(), y1: one.box.y1.to_u32() }
         if !area.is_empty() { into.push(Region { area, least: one.least, most: one.most }) }
     }
-    into.sort_by { a, b => region_order(a, b) }
+    into.sort_unstable_by { a, b => region_order(a, b) }
 }
 priv fn region_order(a: Region, b: Region) -> std.Ordering {
     if a.area.x0 != b.area.x0 { return a.area.x0.cmp(b.area.x0) }

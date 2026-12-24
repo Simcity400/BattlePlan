@@ -130,3 +130,63 @@ test "the records are as long as the shaders count them" {
     assert std.mem.size_of<SheetRow>() == 64 && std.mem.size_of<Look>() == 32 && std.mem.size_of<Band>() == 112 && std.mem.size_of<Letter>() == 16
     assert std.mem.size_of<ArtRow>() == 32 && std.mem.size_of<Lights>() == 240 && std.mem.size_of<BlurPass>() == 160
 }
+
+/// What is worked out of a sheet for the card in every turn takes no memory once its lists are as long as they get.
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn without_taking_memory(mut sheet: draw.marks.Sheet, mut changes: draw.marks.Changes, mut runs: Vec<draw.marks.Run>, mut boxes: Vec<draw.marks.Rect>, mut stretches: Vec<draw.marks.Stretch>, mut panes: Vec<draw.marks.Pane>, mut seen: Vec<Seen>, mut clusters: Vec<Cluster>, mut regions: Vec<Region>) {
+    sheet.take_changes(mut changes)
+    runs_to_copy(changes.marks, false, 0, 64, mut runs)
+    sheet.take_areas(mut boxes) { _ => draw.marks.Rect { x0: 0.0, y0: -8.0, x1: 6.0, y1: 0.0 } }
+    sheet.put_stretches(mut stretches)
+    sheet.put_panes(mut panes)
+    let whole = draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0)
+    seen.clear()
+    for pane in panes { if seen_pane(pane, whole, whole, 640, 400) is .Some(one) { seen.push(one) } }
+    plan_regions(seen, 640, 400, mut clusters, mut regions)
+}
+test "telling a sheet that keeps changing takes no memory after its first turns" {
+    let sheet = draw.marks.Sheet.new()
+    let changes = draw.marks.Changes {}
+    let (runs, boxes, stretches): (Vec<draw.marks.Run>, Vec<draw.marks.Rect>, Vec<draw.marks.Stretch>) = ([], [], [])
+    let (panes, seen): (Vec<draw.marks.Pane>, Vec<Seen>) = ([], [])
+    let (clusters, regions): (Vec<Cluster>, Vec<Region>) = ([], [])
+    let ink = draw.marks.Rgba { bits: 0xff00_ff00 }
+    let glass = draw.marks.Glass { tint: ink, flat_tint: ink, highlight: ink, edge: ink, edge_width: 1.0, blur: 9.0, source: .Live }
+    for turn in 0u64..40 {
+        for row in 0u64..12 {
+            let key = draw.marks.Key { bits: 100 + row }
+            let _ = sheet.out.slot(key, draw.marks.Transform.moving((turn % 5).to_f32(), 30.0 * row.to_f32()))
+            sheet.out.part(key.child(1u8), draw.marks.Stamp { bits: (turn + row) % 3 }) { out =>
+                let _ = out.select_slot(key)
+                out.rect(key.child(2u8), draw.marks.Rect.from_size(turn.to_f32(), 0.0, 20.0, 20.0), draw.marks.RectStyle.filled(ink))
+                out.glass(key.child(3u8), draw.marks.Rect.from_size(50.0 * row.to_f32(), 0.0, 40.0, 20.0), 3.0, glass)
+            }
+        }
+        sheet.settle(draw.marks.Fades.NONE)
+        if turn < 15 {
+            sheet.take_changes(mut changes)
+            runs_to_copy(changes.marks, false, 0, 64, mut runs)
+            sheet.take_areas(mut boxes) { _ => draw.marks.Rect {} }
+            sheet.put_stretches(mut stretches)
+            sheet.put_panes(mut panes)
+            for pane in panes { if seen_pane(pane, draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0), draw.marks.Rect.of(0.0, 0.0, 640.0, 400.0), 640, 400) is .Some(one) { seen.push(one) } }
+            plan_regions(seen, 640, 400, mut clusters, mut regions)
+        } else { without_taking_memory(mut sheet, mut changes, mut runs, mut boxes, mut stretches, mut panes, mut seen, mut clusters, mut regions) }
+        assert stretches.len() == 12 && panes.len() == 12 && regions.len() > 0
+    }
+}
+test "runs that lie close together are copied as one" {
+    let into: Vec<draw.marks.Run> = []
+    runs_to_copy([draw.marks.Run { first: 2, count: 3 }, draw.marks.Run { first: 9, count: 1 }, draw.marks.Run { first: 15, count: 2 }], false, 100, 4, mut into)
+    assert into == [draw.marks.Run { first: 2, count: 8 }, draw.marks.Run { first: 15, count: 2 }]
+    runs_to_copy([], true, 7, 4, mut into)
+    assert into == [draw.marks.Run { first: 0, count: 7 }]
+    runs_to_copy([], true, 0, 4, mut into)
+    assert into.is_empty()
+}
+test "a box of pixels holds every pixel it touches, and nothing off the window" {
+    assert draw.Area.touched(draw.marks.Rect.of(-3.5, 2.2, 9.1, 4.0)) == draw.Area.of(0, 2, 10, 4)
+    assert draw.Area.touched(draw.marks.Rect.of(std.f32.NAN, 0.0, std.f32.INFINITY, 1.0)) == draw.Area.of(0, 0, std.u32.MAX, 1)
+    let (a, b) = (draw.Area.of(0, 0, 10, 10), draw.Area.of(10, 0, 20, 10))
+    assert !a.meets(b) && a.around(b) == draw.Area.of(0, 0, 20, 10) && a.cut(b).is_empty() && !a.meets(a.cut(b)) && a.cut(b).width() == 0
+}
