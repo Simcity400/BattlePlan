@@ -1,0 +1,27 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct ResourceExchange {}
+
+pub struct ResourceExchangeMembership {}
+
+@derive(Eq)
+pub struct ResourceExchangeRow {
+    pub id: u64
+    pub exporter: u32
+    pub importer: u32
+    pub resource: u32
+    pub import_ordinal: u32
+    pub export_ordinal: u32
+    pub convoys_assigned: i32
+    pub convoys_required: i32
+    pub efficiency_a: i64
+    pub efficiency_b: i64
+    pub delivered: i64
+    pub required_factories: i32
+    pub assigned_factories: i32
+    pub no_trade_influence: u8
+    pub no_resources: u8
+}
+
+pub fn ResourceExchange.walk_buffer(game_state: u64, descriptors: [StrategicResourceRow], mut output: Vec<ResourceExchangeRow>, mut scratch: Vec<ResourceExchangeMembership>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

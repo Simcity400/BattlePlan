@@ -1,0 +1,25 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct InvasionPreparations {}
+
+@derive(Eq)
+pub struct InvasionPreparationsRow {
+    pub owner_group: u64
+    pub instance: u32
+    pub progress: i64
+    pub target: u32
+    pub country_term: i64
+    pub relation_term: Option<i64>
+    pub relation_bonus: Option<i64>
+    pub leader_term: Option<i64>
+    pub leader_applies: u8
+    pub days_term: i64
+    pub unit_owner: u32
+}
+
+@derive(Eq)
+pub struct InvasionPreparationsWalk { pub outcome: engine.memory.Outcome }
+
+pub fn InvasionPreparations.walk(game_state: u64, visits: [engine.equipment.OrderInstanceVisit], census: [u32], source: engine.memory.Outcome, memo: engine.world.DefinitionMemo, countries: engine.country.NativeReferenceContext, mut output: Vec<InvasionPreparationsRow>) -> InvasionPreparationsWalk needs { engine.memory.Game } { sys.missing() }
+pub fn InvasionPreparationsRow.key(row: InvasionPreparationsRow) -> uint.U128 { sys.missing() }

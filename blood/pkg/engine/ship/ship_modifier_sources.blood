@@ -1,0 +1,6 @@
+namespace engine.ship
+
+@derive(Copy)
+pub struct ShipModifierSources {}
+
+pub fn ShipModifierSources.terrain(definition: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

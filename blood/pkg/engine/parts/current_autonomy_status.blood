@@ -1,0 +1,8 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct CurrentAutonomyStatus {}
+
+pub const CurrentAutonomyStatus.STATE: engine.memory.Field<CurrentAutonomyStatus, u64> = engine.memory.Field { offset: 0x28 }
+pub const CurrentAutonomyStatus.SUBJECT_COUNTRY: engine.memory.Field<CurrentAutonomyStatus, u64> = engine.memory.Field { offset: 0x50 }
+pub const CurrentAutonomyStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2861030 }

@@ -1,0 +1,14 @@
+namespace engine.projects
+
+@derive(Copy, Eq)
+pub struct NprojectSprojectContextRow {
+    pub province: i32
+    pub progress: i32
+    pub character_reference: u64
+    pub country_present: u8
+    pub country_reference: Option<u32>
+    pub scientist_present: u8
+    pub scientist_reference: Option<u32>
+    pub state_present: u8
+    pub state_reference: Option<u32>
+}

@@ -1,0 +1,29 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct Program {}
+
+@derive(Eq)
+pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64, pub required_candidates: u64 }
+
+@derive(Eq)
+pub struct ProgramRow {
+    pub id: u32
+    pub owner: u32
+    pub province: u32
+    pub active_project: Option<u32>
+    pub scientist: u64
+    pub unread_rewards: i32
+    pub building_start: u64
+    pub building_len: u64
+    pub assignments_start: u64
+    pub assignments_count: u32
+    pub assignments_known: bool
+    pub details_start: u64
+    pub details_count: u32
+    pub details_known: bool
+}
+
+pub fn Program.count(game_state: u64) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn Program.walk(game_state: u64, mut candidates: Vec<u64>, mut output: Vec<ProgramRow>, mut names: Vec<u8>) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn ProgramRow.key(row: ProgramRow) -> u64 { sys.missing() }

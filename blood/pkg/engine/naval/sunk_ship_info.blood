@@ -1,0 +1,36 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct SunkShipInfo {}
+
+@derive(Eq)
+pub struct ListWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Eq)
+pub struct SunkShipInfoRecord {
+    pub ship_name: TextRange
+    pub attribution_name: TextRange
+    pub class_name: TextRange
+    pub attribution_class_name: TextRange
+    pub victim_country: u32
+    pub attacker_country: u32
+    pub sink_hour: i32
+    pub class_token: u32
+    pub attribution_class_token: u32
+    pub attribution_class_present: u8
+    pub model_level: i32
+    pub victim_equipment_variant: u64
+    pub damage_source_reference: u64
+    pub province: u32
+    pub province_present: u8
+    pub battle: u64
+    pub cause_record: u8
+    pub assisted_kill: u8
+}
+
+@derive(Copy, Eq)
+pub struct TextRange { pub start: u64, pub len: u64 }
+
+pub fn SunkShipInfo.read_one(pointer: u64, mut bytes: Vec<u8>) -> (SunkShipInfoRecord, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SunkShipInfo.storage_demand(game_state: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SunkShipInfo.walk(game_state: u64, current_hour: i32, mut output: Vec<SunkShipInfoRecord>, mut bytes: Vec<u8>) -> ListWalk needs { engine.memory.Game } { sys.missing() }

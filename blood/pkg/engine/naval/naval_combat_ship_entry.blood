@@ -1,0 +1,37 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalCombatShipEntry {}
+
+pub const NavalCombatShipEntry.HANDLE: engine.memory.Field<NavalCombatShipEntry, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+
+pub struct HitBuffers {
+    pub air_hits: Vec<engine.ship.NavalCombatAirHitRow>
+    pub naval_hits: Vec<engine.ship.NavalCombatHitRow>
+    pub lengths: [u64; 2]
+    pub required: [u64; 2]
+}
+
+@derive(Eq)
+pub struct NavalCombatShipEntryDetailsRow {
+    pub member: u64
+    pub owner: u32
+    pub subunit_index: i32
+    pub formation_type: i32
+    pub build_cost_ic: i64
+    pub strength_ratio: i64
+    pub pride: u8
+    pub is_convoy: u8
+    pub name: Vec<u8>
+    pub type_name: Vec<u8>
+    pub sprite: Vec<u8>
+    pub sunk_by: Vec<u8>
+    pub variant: u64
+    pub convoy_client: u64
+    pub convoy_index: i32
+    pub naval_hits: [u64; 2]
+    pub air_hits: [[u64; 2]; 2]
+}
+
+pub fn NavalCombatShipEntry.capture_details(pointer: u64, expected_handle: u64, mut buffers: HitBuffers) -> NavalCombatShipEntryDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatShipEntryDetailsRow.allocated_bytes(row: NavalCombatShipEntryDetailsRow) -> u64 { sys.missing() }
