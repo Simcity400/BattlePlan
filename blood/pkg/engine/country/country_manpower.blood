@@ -7,8 +7,8 @@ pub struct CountryManpower {}
 /// Where these lie in the manpower of a country.
 pub const CountryManpower.COUNTRY: engine.memory.Field<CountryManpower, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
 pub const CountryManpower.MOBILIZATION: engine.memory.Field<CountryManpower, i64> = engine.memory.Field { offset: 0x10 }
-/// The pool of the exiled, then its limit, both 32 bits.
-pub const CountryManpower.EXILE_POOL: engine.memory.Field<CountryManpower, u64> = engine.memory.Field { offset: 0x18 }
+pub const CountryManpower.EXILE_POOL: engine.memory.Field<CountryManpower, i32> = engine.memory.Field { offset: 0x18 }
+pub const CountryManpower.EXILE_CAP: engine.memory.Field<CountryManpower, i32> = engine.memory.Field { offset: 0x1c }
 priv const EXILE_HOST: engine.memory.Field<engine.parts.DiplomacyStatus, i32> = engine.memory.Field { offset: 0x1f0 }
 /// The legitimacy, 64 bits, then the number of leaders, 32 bits.
 priv const EXILE_LEGITIMACY: engine.memory.Field<engine.parts.DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
@@ -30,9 +30,9 @@ pub fn CountryManpower.read_authenticated(country: u64, diplomacy: u64) -> Count
     let status = object<engine.parts.DiplomacyStatus>(diplomacy)
     let row = CountryManpowerRow { ratio: manpower.read(CountryManpower.MOBILIZATION), host: status.read(EXILE_HOST) }
     if (row.host ?? 0) <= 0 { return row }
-    if manpower.read(CountryManpower.EXILE_POOL) is .Some(both) {
-        row.exile_pool = .Some(both.to_i32())
-        row.exile_cap = .Some((both >> 32).to_i32())
+    if manpower.read(CountryManpower.EXILE_POOL) is .Some(pool) && manpower.read(CountryManpower.EXILE_CAP) is .Some(cap) {
+        row.exile_pool = .Some(pool)
+        row.exile_cap = .Some(cap)
     }
     let exile: [u8; 12] = [0; 12]
     if engine.memory.read_bytes(status.address_of(EXILE_LEGITIMACY), mut exile) {

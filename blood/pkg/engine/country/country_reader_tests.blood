@@ -53,6 +53,18 @@ test "a country is found by each number that means it, and by its own slot alone
     }
 }
 
+test "amounts of a country keep their sign, whoever reads them" {
+    let made = countries_with_aliases()
+    let fields = [Country.COMMAND_POWER, Country.ALLOCATED_COMMAND_POWER, Country.STABILITY, Country.WAR_SUPPORT]
+    for i in 0..fields.len() { made.put_i64(0x2000 + fields[i].offset, -1 - i.to_i64()) }
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        for i in 0..fields.len() {
+            let amount: Option<i64> = object<Country>(0x2000).read(fields[i])
+            assert amount == .Some(-1 - i.to_i64())
+        }
+    }
+}
+
 test "a pointer is a country only where the game's table has it" {
     provide { engine.memory.Memory.Recorded(countries_with_aliases().image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         let reader = CountryReader.new(0x1000)?

@@ -95,6 +95,7 @@ priv const MEMBER_DIPLOMACY: DiplomacyWords = DiplomacyWords {
     unreadable: "country diplomacy unreadable or null"
     null: "country diplomacy unreadable or null"
     withheld: "module address overflow"
+    table_unreadable: "country diplomacy vtable mismatch"
     table: "country diplomacy vtable mismatch"
     owner_unreadable: "country diplomacy owner differs from country"
     owner: "country diplomacy owner differs from country"
