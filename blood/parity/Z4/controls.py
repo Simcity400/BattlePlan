@@ -139,7 +139,7 @@ CONTROLS = {
         ("native/gate.c", "raise_own() : THREAD_PRIORITY_BELOW_NORMAL;", "raise_own() : THREAD_PRIORITY_ERROR_RETURN;")]),
     "counts-no-exceptions": ("exceptions", "the status counts the game's own exceptions", "nobody watches for exceptions", [
         ("native/exceptions.c", "    handler = AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)(void *)pages);\n", "    (void)handler;\n")]),
-    "parks-the-game": ("trap-nobody", "the game's own thread plays on", "a trap that Blood has no way out of stops its thread for good", [
+    "parks-the-game": ("trap-nested", "the game's own thread plays on", "a trap that Blood has no way out of stops its thread for good", [
         ("native/guard.c", "    if (core_anchor) core_give_up(&core_anchor);\n", "    (void)core_give_up;\n")]),
     "tells-no-witness": ("files", "the witness tells of a failure", "nobody writes the failure witness", [
         ("native/files.c", "    if (!file || atomic_exchange(&witnessed, 1)) return;\n", "    if (file || atomic_exchange(&witnessed, 1)) return;\n")]),

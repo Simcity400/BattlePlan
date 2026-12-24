@@ -52,7 +52,6 @@ pub fn strike_before(mut call: collector.core.Call) -> bool needs { Asked } {
 }
 pub fn strike_after(mut call: collector.core.Call) -> bool needs { Asked, std.sys.Clock, std.mem.Arena } {
     collector.core.rehearse(.After)
-    if collector.core.Rehearsal.reach(.Nested) != 0 { collector.core.Rehearsal.die(1) }
     // Blood keeps a timer and memory for a thread that needed them, and must let go when the thread ends.
     if collector.core.Rehearsal.reach(.Sleep) != 0 {
         std.sys.Clock.sleep(std.time.millis(1))
@@ -63,7 +62,9 @@ pub fn strike_after(mut call: collector.core.Call) -> bool needs { Asked, std.sy
     true
 }
 
+/// Only the thread that plays the hours asks for a forecast, in the middle of a batch: whoever breaks off here is that one.
 pub fn forecast_after(mut call: collector.core.Call) -> bool needs { Asked } {
+    if collector.core.Rehearsal.reach(.Nested) != 0 { collector.core.Rehearsal.die(1) }
     let result = call.result
     let factor = call.arguments[1]
     call.report([factor, result, 0, 0, 0, 0])

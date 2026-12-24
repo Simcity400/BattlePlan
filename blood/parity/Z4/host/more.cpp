@@ -528,10 +528,10 @@ static void broken_off(Place place) {
     player.play(30);
     r.rehearse(place, TRAP, 1);
     check(wait_until([&] { return r.reached(place) != 0; }), "it happens");
-    uint64_t before = player.hours, calls = crowd.calls[0] + crowd.calls[1];
+    uint64_t before = player.hours, calls[] = {crowd.calls[0], crowd.calls[1]};
     bool plays = wait_until([&] { return player.hours > before + 50; }, 60000);
     check(plays, "the game's own thread plays on");
-    check(wait_until([&] { return crowd.calls[0] + crowd.calls[1] > calls + 100; }, 60000), "so do its other threads");
+    check(wait_until([&] { return crowd.calls[0] > calls[0] + 50 && crowd.calls[1] > calls[1] + 50; }, 60000), "so does each of its other threads");
     if (!plays) { printf("INFO the game hangs\n"); ExitProcess(1); }
     check(r.wait_done(), "`done` comes, without being called off");
     std::string status = r.status(), error = r.file(L"bin\\collector.error.txt"), resident = r.file(L"bin\\collector.resident.txt");
