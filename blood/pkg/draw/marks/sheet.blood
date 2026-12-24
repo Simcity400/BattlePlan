@@ -123,7 +123,7 @@ pub struct Sheet {
     priv desk: Desk
 }
 /// Lists that `settle` works with. They are empty in between and keep their memory.
-struct Desk { old: Vec<Part> = [], old_at: Map<Key, u64> = Map.new(), present: Vec<u32> = [], starts: Vec<u32> = [], keep: Vec<bool> = [], tails: Vec<u64> = [], before: Vec<u64> = [], lens: Vec<u32> = [], preferred: Vec<u32> = [], rest: Vec<u32> = [], until: Vec<u32> = [], clips: Vec<Rect> = [], paces: Map<Key, Fades> = Map.new(), riding: Vec<u16> = [] }
+struct Desk { old: Vec<Part> = [], old_at: Map<Key, u64> = Map.new(), present: Vec<u32> = [], starts: Vec<u32> = [], keep: Vec<bool> = [], tails: Vec<u64> = [], before: Vec<u64> = [], lens: Vec<u32> = [], preferred: Vec<u32> = [], rest: Vec<u32> = [], until: Vec<u32> = [], clips: Vec<Rect> = [], paces: Map<Key, Fades> = Map.new(), riding: Vec<u16> = [], touched: Vec<bool> = [] }
 
 pub fn Sheet.new() -> Sheet {
     Sheet {
@@ -150,18 +150,23 @@ pub fn Sheet.settle(mut sheet: Sheet, fades: Fades) {
     if sheet.hour is .Some(old) && sheet.out.hour is .Some(new) { if new > old { step = .Advancing } else if new == old { step = .Same } }
     sheet.hour = sheet.out.hour
     let in_place = true
+    sheet.desk.touched.clear()
     for f in 0..sheet.out.fresh.len() {
         let i = sheet.out.fresh[f].to_u64()
+        let (marks, order) = (sheet.dirty_marks.len(), sheet.dirty_order.len())
         let part = part_key(sheet.out.items[i].part)
         for m in sheet.out.items[i].marks.to_u64()..item_end(sheet.out, i, .Marks) {
             if !sheet.settle_mark(m, part, step) { in_place = false }
         }
+        sheet.desk.touched.push(sheet.dirty_marks.len() > marks || sheet.dirty_order.len() > order)
     }
     let same = in_place && !revived && sheet.out.dropped.is_empty() && sheet.has_same_items()
     if same {
         for f in 0..sheet.out.fresh.len() {
             let i = sheet.out.fresh[f].to_u64()
             sheet.parts[i].name = sheet.out.items[i].part
+            // Built again and yet the same: loose things are built every time.
+            if sheet.desk.touched[f] { sheet.parts[i].is_changed = true }
             fill_part(mut sheet.parts[i], mut sheet.out, i, sheet.slot_map)
         }
     } else { sheet.restructure() }
@@ -182,7 +187,6 @@ priv fn item_end(out: Out, i: u64, kind: Kind) -> u64 {
 }
 /// Moves the places and nodes of item `i` into its part.
 priv fn fill_part(mut part: Part, mut out: Out, i: u64, map: [u16]) {
-    part.is_changed = true
     part.hits.clear()
     for h in out.items[i].hits.to_u64()..item_end(out, i, .Hits) {
         let hit = std.mem.replace(mut out.hits[h], BuiltHit { key: Key {}, slot: 0, clip: 0, rect: still(Rect {}), act: .Named })
@@ -362,6 +366,7 @@ priv fn Sheet.restructure(mut sheet: Sheet) {
             if lay < highest { state.is_changed = true } else { highest = lay }
         } else {
             state.name = item.part
+            state.is_changed = true
             state.marks.clear()
             for m in item.marks.to_u64()..item_end(sheet.out, i, .Marks) { if sheet.state_at.lookup(sheet.out.marks[m].key) is .Some(s) { state.marks.push(s) } }
             fill_part(mut state, mut sheet.out, i, sheet.slot_map)
@@ -797,6 +802,8 @@ priv fn Sheet.settle_clips(mut sheet: Sheet, same: bool) {
                 if clip != 0 && clip != to {
                     sheet.marks[p.to_u64()].clip = to
                     sheet.dirty_marks.push(p)
+                    // `Part.lies_in` names the old place.
+                    sheet.told.is_leaving_new = true
                 }
             }
         }

@@ -1,0 +1,43 @@
+commit     0c2386ae86 (since then only texts changed)
+reference  19f46a0997
+compiler   Blood 0.0.19 without our patches; the patched one of 2026-12-24, 03:41 accepts the tree and passes the package's tests
+reader     one agent has read the code before the repairs; nobody has read the repairs yet
+
+OPEN: `compare D1` needs the command `reference draw` in Z7's exporter. Until then the two programs of apps/parity/D1/README.md
+      do the same. In chrome-controls everything that takes or gives egui's types waits for D3 and X2 (notes, units/D1.md).
+
+draw-reference RUST; parity_d1 RUST --out BLOOD; same.py RUST BLOOD       (Blood built with BLOOD_CPU=generic)
+    backdrop_wgsl.txt 0 differ of 178
+    controls.txt 0 differ of 9740
+    geometry.txt 0 differ of 3001
+    keys.txt 0 differ of 356
+    live.txt 0 differ of 2539
+    marks.txt 0 differ of 1181132
+    marks_wgsl.txt 0 differ of 885
+    motion.txt 0 differ of 9201
+    style.txt 0 differ of 79928
+    0 differ of 1286960, 1 left out as allowed
+Among them 24,264 questions about what looks different: nothing lies outside the areas told, and asking again finds none.
+A smaller set (130,790 lines) with plain, scrubbed and guarded memory: 0 differ.
+
+blood test pkg/draw     42 tests, also scrubbed, guarded and as a release build for old processors
+
+wrong values, and how many lines or tests showed them
+    marks     color and color2 of Mark, opacity and phase of Slot in another order       12,000 lines and more; 1 test
+    marks     a number rests 0.5 s instead of 0.25 s after it changed                    sheets 601 to 640, from the first on
+    marks     a place in a slot that leaves lies below everything                        201 picks
+    marks     bounds stay after a slot moved                                             34 picks
+    marks     bounds stay after a clip moved                                             1 test
+    marks     a part is kept although its owner's act is another                         1 test
+    marks     what rides on a moved slot is not told as changed                          35 areas
+    marks     parts that changed places are not told as changed                          1 test
+    text      std.text's trim around a number                                            45 lines
+    controls  std.text's trim around a tip                                               2 lines
+    controls  the shortest fade one step of an f32 longer                                2 lines
+    style     a digit in the Oklab matrix; a limit in the live reader                    6,049; 1,293 lines
+    acts      the spoken value not put into words                                        5,326 lines
+    icons     a picture's offset                                                         1,567 lines
+    card      one word of a shader                                                       1 line
+Not found: the sRGB threshold 0.0031308 as 0.0031318, because no case lies between the two.
+
+catch_unwind: the old crates of this unit have none.
