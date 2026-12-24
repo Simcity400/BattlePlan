@@ -106,7 +106,13 @@ fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
 priv fn Order.append(mut order: Order, words: [u32]) { for word in words { order.out.push(word) } }
 
 /// Whether the text has no name for a value: it is read once, or a mere part of another one, which is written out every time.
-priv fn Order.is_inline(order: Order, spirv: Spirv, i: u64) -> bool { spirv.opcode(i) == EXTRACT || !stays(spirv.opcode(i)) && order.uses[spirv.at(i)[2].to_u64()] <= 1 }
+priv fn Order.is_inline(order: Order, spirv: Spirv, i: u64) -> bool {
+    let (opcode, id) = (spirv.opcode(i), spirv.at(i)[2])
+    if opcode == EXTRACT { return true }
+    if stays(opcode) { return false }
+    let uses = order.uses[id.to_u64()]
+    uses == 0 || uses == 1 && !std.slice.any(spirv.placed, { range => id >= range.0 && id < range.1 })
+}
 
 priv fn Order.hand_on(mut order: Order, spirv: Spirv, first: u64, label: u32) {
     let held = order.handed.lookup(label) ?? []

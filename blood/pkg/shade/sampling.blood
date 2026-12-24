@@ -128,7 +128,10 @@ priv fn Edit.sample(mut edit: Edit, i: u64, words: Vec<u32>, own: Sampled) -> bo
     if mirrors && own.anisotropic() { fail ShaderFault { why: "anisotropic sample through MIRROR_ONCE sampler ${game.text.quoted(sampler.name)}: wgpu has no MIRROR_ONCE address mode to mirror the footprint tap by tap" } }
     let moves = if operands.offset is .Some(offset) { !edit.from.is_zero(offset) } else { false }
     if own.by_hand || mirrors && moves {
+        // The Rust app writes this as functions of its own, whose steps come in the order in which they are made here.
+        let before = edit.next
         edit.sample_by_hand(i, words, own, operands)?
+        edit.placed.push((before, edit.next))
         return true
     }
     let bias = sampler.lod_bias

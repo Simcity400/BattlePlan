@@ -1,12 +1,13 @@
 unit = "X4"
 folders = ["pkg/shade"]
-compare = "python blood/apps/parity/X4/compare.py --rust ORACLE --blood PARITY_X4 --dxc DXC --game GAME --user STACK --work WORK [--shaders MODS] --texts facts words source effects order"
+compare = "python blood/apps/parity/X4/compare.py --rust ORACLE --blood PARITY_X4 --dxc DXC --game GAME --user STACK --work WORK [--shaders MODS] --texts facts words source effects order vertices draws, and once with made alone. draws needs a card ticket, WGPU_ADAPTER_NAME and WGPU_BACKEND"
 reference = """
 The example `x4` of crates/shader-pipeline on the branch blood/X4-reference, which is the reference commit with the insides of that
 crate opened and naga 31's bitcasts known to clock.rs (see `clock` below): python tools/boat.py build --release -p shader-pipeline
 --example x4 --out DIR. It reads the same copy of the game through the Rust app's own readers. DXC is the app's, without dxil.dll
 beside it. WORK/files.txt names the effects: the game's 46 shader files, the names its interface has for them, and one that is missing.
---shaders lays the shader files of a folder of mods over the stack; the run here took Millennium Dawn's seven and eleven of two others."""
+--shaders lays the shader files of a folder of mods over the stack; the run here took Millennium Dawn's seven and eleven of two others.
+For `draws` it makes its pipelines with the crate's own Core::create and binds them itself."""
 
 [[case]]
 name = "facts"
@@ -16,7 +17,7 @@ what = "every technique of every shader file with thirteen sets of defines: the 
 [[case]]
 name = "words"
 kind = "words"
-what = "the finished SPIR-V of every form of every program (plain, by rows, stream by rows, tint, many sprites, filtered by hand) beside what wgpu's translator makes of the Rust app's text: walk.py runs both on the same made-up inputs and compares every output, its expression with the operands in their order, and the order in which the float arithmetic comes"
+what = "the finished SPIR-V of every form of every program (plain, by rows, stream by rows, tint, many sprites, filtered by hand) beside what wgpu's translator makes of the Rust app's text: walk.py runs both on the same made-up inputs and compares every output, its expression with the operands in their order, the order in which the float arithmetic comes, and the count of every loop's rounds"
 
 [[case]]
 name = "source"
@@ -26,33 +27,78 @@ what = "60,000 made-up texts that try to get an include past the guard"
 [[case]]
 name = "effects"
 kind = "visual"
-what = "the same files with a visual mod over them that spoils five and changes two: which file is shown, what each falls back to, every note, and the compiled bytes"
+what = "the same files with a visual mod over them that spoils five and changes two: which file is shown, what each falls back to, the same for a caller with another define, every note, what the player would read, what only the log says, and the compiled bytes"
 
 [[case]]
 name = "order"
 kind = "files"
-what = "ours alone: equal texts are compiled once, a second start compiles nothing, a damaged file is made again"
+what = "ours alone: equal texts are compiled once, also when sixteen tasks ask for one at the same time, a second start compiles nothing, a damaged file is made again"
+
+[[case]]
+name = "made"
+kind = "made"
+what = "facts and words of 53 techniques that made.py writes: remainders and divisions of whole numbers with and without a sign, bits, shifts, switches, loops, every way to read a picture, tables, early returns, abilities a card has to be asked for, stages that don't fit together"
+
+[[case]]
+name = "vertices"
+kind = "made"
+what = "4,000 made-up lists of vertices of the game's windows and 4,000 streams whose bytes are known in part, packed for a stage: bytes and refusals word for word"
+
+[[case]]
+name = "draws"
+kind = "pictures"
+what = "every program with every set of defines, in six forms (plain, all blocks by rows, the stream by rows, tint, pictures filtered by hand, many sprites) and with three sets of made-up constants, pictures and vertices: drawn by the Rust app's own pipeline and by ours, 128 x 128 pixels of four 32-bit floats, every bit. It holds layouts, samplers and the places of everything bound, too"
 
 [[case]]
 name = "frames"
 kind = "pictures"
-what = "python blood/apps/parity/X4/frames.py: twelve frames the Rust viewer drew, drawn again off screen with our SPIR-V in the place of every shader of the game, by Z5's `given`"
+what = "python blood/apps/parity/X4/frames.py: twelve frames the Rust viewer drew, drawn again off screen with our SPIR-V in the place of every shader of the game, by Z5's `given`. It compares shaders, not frames: both drawings are the player's, which leaves out the viewports of the luminance steps and the scissors of the window's sprites, so its control run against the viewer's own pictures fails in all twelve"
 
 [[case]]
 name = "card"
 kind = "passes"
-what = "ours alone: `parity_x4 card` makes the pipelines of every technique in five forms on a card"
+what = "ours alone: `parity_x4 card` makes the pipelines of every technique in six forms on a card, each asked for twice, which has to give one"
 
 [[allowed]]
 part = "clock"
+approved = true
+agreed = "the lead, 2026-12-24, 17:11 and 18:25"
 reason = """
 Rust's clock.rs doesn't know naga 31's Expression::Bitcast, new since c563e719da, and the number rules write bitcasts. So the Rust
 app takes most stages for ones that follow everything all the time and draws them again and again. Ours answers what the code says.
 The oracle knows the bitcast; with X4_AS_IT_IS=1 it answers as the app does."""
 
 [[allowed]]
-part = "words"
+part = "looser"
+approved = true
+agreed = "the lead, 2026-12-24, 17:11 and 18:25"
 reason = """
-wgpu's translator counts its way through every loop, so that none runs for ever. Ours leaves the counting out: the loops of the
-game's shaders count to a written 3, 4 or 5, and those of downsample_luminance to a size the app gives. In a form that filters its pictures by hand, which no card here needs, the order of the
-arithmetic isn't compared, only what it gives."""
+Ours draws a mod's shader where the Rust app falls back to the recording's file, which is closer to the game: a mistake in a function
+that main can't reach (Broken), and what naga can't read: a block with a list that ends inside a row (Bones), modf (More),
+CalculateLevelOfDetail (Lod), SV_Coverage (Cover), and a number of a matrix that a loop works out (Nested). LOOSER in compare.py names
+them, and each has to be refused by Rust for its reason and drawn by ours."""
+
+[[allowed]]
+part = "stricter"
+approved = true
+agreed = "the lead, 2026-12-24, 17:11 and 18:25"
+reason = """
+An ability that no card is asked for (uint64_t, SV_PrimitiveID) and 64-bit floats are refused by name when the stage is compiled. The
+Rust app compiles them and is refused by wgpu when it makes the pipeline. STRICTER in compare.py; `draws` shows wgpu's refusals."""
+
+[[allowed]]
+part = "looser-card"
+approved = false
+agreed = "waits for the lead"
+reason = """
+A pixel stage that says for itself how a value goes from corner to corner (Persp: noperspective, nointerpolation,
+centroid) is drawn by ours and refused by wgpu, which wants both stages to say the same. Direct3D and Vulkan ask only the pixel stage."""
+
+[[allowed]]
+part = "by-hand"
+approved = false
+agreed = "waits for the lead"
+reason = """
+In the form that filters its pictures by hand, which only a card without filtering of 32-bit floats needs and no
+card here is, the order of the arithmetic isn't compared, only what it gives. On the RTX 5090 every picture of it is equal; on the AMD
+chip 18 of 408 differ in the last bit of a float."""

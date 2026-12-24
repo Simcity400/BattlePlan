@@ -74,6 +74,58 @@ test "a loop counts its rounds, and what comes out of it knows where from" {
     assert counters.len() == 1 && made.at(counters[0]).len() == 5
 }
 
+/// A block with one matrix that lies row by row: 50 its type, 51 the struct, 52 a pointer to it, 53 one to the matrix, 54 one to a
+/// row, 55 the block at binding 5, and 56 and 57 the whole numbers 2 and 3.
+priv fn with_matrix(body: [(u32, [u32; 6], u64)]) -> Vec<u32> fails { ShaderFault } {
+    let spirv = Spirv.read(module_with(body))?
+    let edit = Edit.of(move spirv)
+    for (opcode, operands, count) in [
+        (TYPE_MATRIX, [50u32, 2, 4, 0], 3u64), (TYPE_STRUCT, [51u32, 50, 0, 0], 2u64), (TYPE_POINTER, [52u32, IN_UNIFORM, 51, 0], 3u64), (TYPE_POINTER, [53u32, IN_UNIFORM, 50, 0], 3u64), (TYPE_POINTER, [54u32, IN_UNIFORM, 2, 0], 3u64)
+        (CONSTANT, [6u32, 56, 2, 0], 3u64), (CONSTANT, [6u32, 57, 3, 0], 3u64), (VARIABLE, [52u32, 55, IN_UNIFORM, 0], 3u64)
+    ] { put(mut edit.declared, opcode, operands[..count]) }
+    for (target, kind, value) in [(55u32, SET, 0u32), (55u32, BINDING, 5u32)] { edit.decorate(target, kind, [value]) }
+    edit.decorate(51, IS_BLOCK, [])
+    for (kind, value) in [(OFFSET, 0u32), (7u32, 16u32)] { put(mut edit.decorated, MEMBER_DECORATE, [51, 0, kind, value]) }
+    put(mut edit.decorated, MEMBER_DECORATE, [51, 0, ROW_MAJOR])
+    edit.finish()?.words.clone()
+}
+
+priv fn chosen(spirv: Spirv, wanted: [u32]) -> Vec<u32> {
+    let out = opcodes(spirv)
+    out.retain { opcode => std.slice.any(wanted, { own => own == opcode }) }
+    out
+}
+
+test "a matrix is loaded by columns and turned, and a part of it is taken from that" {
+    let places = Places { groups: [[3, 5], [], []] }
+    let whole = Spirv.of(with_matrix([(CHAIN, [53, 20, 55, 10, 0, 0], 4), (LOAD, [50, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 0, 1, 0], 5), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert whole.decoration(51, 0, ROW_MAJOR) is .None && whole.decoration(51, 0, COLUMN_MAJOR) is .Some(_)
+    assert chosen(whole, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT] && whole.made_by(21) == 84
+    // One row, by a number that is written down.
+    let part = Spirv.of(with_matrix([(CHAIN, [54, 20, 55, 10, 56, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)])?)?.for_driver(places)?
+    assert chosen(part, [LOAD, 84, EXTRACT]) == [LOAD, 84, EXTRACT, EXTRACT] && part.making(21)[4] == 2 && part.type_of(part.making(21)[3]) == 50
+    // One that is worked out leaves the matrix as it lies.
+    let moved = Spirv.of(with_matrix([
+        (CHAIN, [5, 23, 18, 10, 0, 0], 4), (LOAD, [2, 24, 23, 0, 0, 0], 3), (EXTRACT, [1, 25, 24, 0, 0, 0], 4), (TO_SIGNED, [6, 26, 25, 0, 0, 0], 3)
+        (CHAIN, [54, 20, 55, 10, 26, 0], 5), (LOAD, [2, 21, 20, 0, 0, 0], 3), (EXTRACT, [1, 22, 21, 1, 0, 0], 4), (STORE, [19, 22, 0, 0, 0, 0], 2)
+    ])?)?.for_driver(places)?
+    assert moved.decoration(51, 0, ROW_MAJOR) is .Some(_) && !opcodes(moved).contains(84)
+}
+
+test "a block is read through one pointer that is taken where the stage begins" {
+    let made = Spirv.read(module_with([
+        (CHAIN, [5, 20, 18, 10, 0, 0], 4), (LOAD, [2, 21, 20, 0, 0, 0], 3), (CHAIN, [5, 22, 18, 11, 0, 0], 4), (LOAD, [2, 23, 22, 0, 0, 0], 3)
+        (EXTRACT, [1, 24, 21, 0, 0, 0], 4), (EXTRACT, [1, 25, 23, 1, 0, 0], 4), (ADD, [1, 26, 24, 25, 0, 0], 4), (STORE, [19, 26, 0, 0, 0, 0], 2)
+    ]))?.for_driver(Places { groups: [[3], [], []] })?
+    let chains = [i for i in 0..made.count() if made.opcode(i) == CHAIN]
+    let first = made.at(chains[0]).to_vec()
+    assert chains.len() == 3 && first[3] == 18 && made.whole(first[4]) == .Some(0) && made.pointee(first[1]) == 3
+    assert made.at(chains[1])[3] == first[2] && made.at(chains[2])[3] == first[2] && made.at(chains[2]).len() == 5
+    // The variable is a struct around the program's own, and only that one is a block.
+    let outer = made.pointee(made.making(18)[1])
+    assert made.making(outer).len() == 3 && made.making(outer)[2] == 3 && made.decorated(outer, IS_BLOCK) is .Some(_) && made.decorated(3, IS_BLOCK) is .None && made.decoration(outer, 0, OFFSET) == .Some(0)
+}
+
 test "a sampler's bias is handed over with every reading" {
     provide { sys.maths.C } {
         let plain = Spirv.read(picture())?
