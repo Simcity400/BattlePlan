@@ -4,14 +4,16 @@
 ///                                                is what R7's `parity-r7 words` writes: the game's modifiers.
 /// `parity_m1 uploads GAME USER CACHE OUT`        made-up pictures of every form, put on the card and read back.
 /// `parity_m1 relief GAME USER CACHE OUT QUALITY DXC`  the ground's pictures, read back from the card.
+/// `parity_m1 beside GAME USER CACHE OUT QUALITY DXC`  the same, loaded beside a task that draws.
 /// `parity_m1 load GAME USER CACHE OUT 0 DXC`      ours alone: what the load list does with made-up parts and real shaders. CACHE is new.
+/// `parity_m1 changed GAME USER CACHE OUT`      ours alone: what a load does when a file of the mod `moving` is written meanwhile.
 /// `parity_m1 times GAME USER CACHE OUT QUALITY DXC`  what the readers of the basis and the parts cost, in cycles of their threads.
 namespace parity_m1
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 5 {
-        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|times GAME USER CACHE OUT ...")
+        std.sys.Stdio.eprintln("usage: basis|facts|hours|uploads|relief|beside|load|changed|times GAME USER CACHE OUT ...")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } {
@@ -46,29 +48,34 @@ fn Out.lines(mut out: Out, name: str, lines: [str]) { out.put(name, std.bytes.of
 
 priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
     if args[0] == "uploads" { return uploads(mut out)? }
-    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
-    let quality: u8 = if !(args[0] is "relief" | "times") { 0 } else { (std.num.parse_u32(args[5]) catch { _ => fail Broken { why: "${args[5]} is no quality" } }).to_u8() }
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
-    mount.words = content.script.Vocabulary.of(tables.tables)
+    let quality: u8 = if !(args[0] is "relief" | "beside" | "times") { 0 } else { (std.num.parse_u32(args[5]) catch { _ => fail Broken { why: "${args[5]} is no quality" } }).to_u8() }
+    let stop = content.layers.Stop.new()
+    let look = std.sys.Env.var("M1_VISUAL")
     let ask = map.world.LoadAsk {
         user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: quality, cache: if std.sys.Env.var("M1_CACHE") is .Some(folder) { .Some(folder) } else { .None }
         opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
     }
-    let shaders = shade.Store.open(if args.len() == 7 { args[6] } else { "" }, .Some("${args[3]}/shaders"))
+    let shaders = shade.Store.open(if args.len() == 7 && args[0] != "hours" { args[6] } else { "" }, .Some("${args[3]}/shaders"))
     let begun = sys.process.Native.process_ns()
-    let read = try map.world.Basis.load(move mount, ask, shaders)
+    // As the map opens: on another thread, while this one could go on drawing.
+    let read_basis = std.sync.Channel.unbounded<map.world.Basis>()
+    let (missing, _) = map.world.beside({ => basis_into(read_basis, args, look, ask, shaders, stop) }, { => () })
     let spent = sys.process.Native.process_ns() - begun
-    match move read {
-        .Err(failure) => {
+    let arrived = read_basis.try_recv()
+    std.sync.Channel.close_drain(move read_basis) { move basis => basis.close() }
+    match move arrived {
+        .Err(_) => {
             shaders.close()
-            fail Broken { why: failure.why }
+            fail Broken { why: missing ?? "no basis" }
         }
         .Ok(basis) => {
             let done = match args[0] {
-                "basis" => try told(basis, args[5], mut out)
+                "basis" => try told(basis, ask, shaders, args[5], mut out)
                 "facts" => try facts(basis, mut out)
                 "hours" => try hours_told(basis, args[5], args[6], args[7], mut out)
                 "relief" => try relief(basis, ask, shaders, mut out)
+                "beside" => try beside(basis, ask, shaders, mut out)
+                "changed" => try changed(basis, args, ask, shaders, stop, mut out)
                 "load" => try load_list(basis, ask, args[6], args[3], mut out)
                 _ => try times(basis, ask, shaders, spent, mut out)
             }
@@ -78,6 +85,32 @@ priv fn run(args: Vec<str>, mut out: Out) needs { All } fails { Broken } {
             if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
         }
     }
+}
+
+/// Sends the basis, or says why there is none.
+priv fn basis_into(made: std.sync.Channel<map.world.Basis>, args: Vec<str>, look: Option<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> Option<str> needs { map.world.Loading } {
+    let mount = match move (try mounted(args, look, stop)) { .Ok(own) => own, .Err(broken) => return .Some(broken.why) }
+    let basis = map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => return .Some(why)
+        map.world.Changed { why } => return .Some("changed: $why")
+    }
+    match move made.send(move basis) { .Ok(_) => {}, .Err(.Full { item }) | .Err(.Closed { item }) => map.world.Basis.close(move item) }
+    .None
+}
+
+/// The game's files as the user folder has them, with the mods of `look` shown over them.
+fn mounted(args: Vec<str>, look: Option<str>, stop: content.layers.Stop) -> content.layers.Mount needs { content.Reading } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    let .Some(chosen) = look else { return mount }
+    let choices = [content.layers.visual.Choice { id: id.clone(), name: id.clone() } for id in chosen.split(",")]
+    let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+    if (try content.layers.visual.apply(mut mount, options, choices, [], stop)) is .Err(failure) {
+        let _ = mount.close()
+        fail Broken { why: failure.why.clone() }
+    }
+    mount
 }
 
 priv fn every_option() -> map.layers.run.MapOptions {

@@ -4,7 +4,12 @@
     python blood/apps/parity/M1/compare.py --rust OUT/m1.exe --blood PROGRAM --game GAME --stacks DIR --work DIR [--dxc DLL]
         [--recording FILE --hours FILE --names FILE] [KIND ...]
 
-KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks.
+KIND is `basis:STACK`, `facts:STACK`, `relief:STACK:QUALITY`, `beside:STACK:QUALITY` (as relief, while another task draws), `hours:STACK` or `uploads`; STACK is a user folder below --stacks or one that is made below WORK/stacks:
+`odd` (pictures of odd forms, a region that comes twice), `torn` (a cut picture), `pow2` (a setting), `broken` (a define for movement, one for
+weather and one for labels that are no numbers, a state that comes twice), `typo` (a region with a province number of nine digits) and `visual` (a mod
+that is only shown: shaders, texts, a picture, heights).
+Relief and uploads need a card. Everything else also runs on Linux, where the programs are started with Wine. --memory prints the most
+memory that each program held (Linux only).
 Both programs write named pieces of bytes, and a piece counts as equal only byte for byte. The camera's cases are drawn here
 from a fixed seed. `hours` asks the rules about an hour at each `RUN HOUR` of --hours (blood/parity/hours) in --recording; --names is what
 `parity-r7 words` writes (blood/parity/R7/compare.py). A Rust answer stays until another program is given.
@@ -21,8 +26,17 @@ import subprocess
 import sys
 import time
 
-KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "basis:pow2", "relief:pow2:0", "relief:torn:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd"]
+KINDS = ["basis:vanilla", "basis:campaign", "basis:modded", "basis:odd", "basis:pow2", "basis:broken", "basis:typo", "basis:visual", "relief:vanilla:0", "relief:vanilla:2", "relief:campaign:1", "relief:odd:0", "relief:pow2:0", "relief:torn:0", "relief:visual:0", "beside:vanilla:0", "uploads", "facts:vanilla", "facts:modded", "facts:odd", "changed:moving", "load:vanilla:0"]
 CAMERAS = 4000
+
+
+# What our program does by itself, with the lines that have to come out.
+ALONE = {
+    "changed:moving": ["nothing changed", "a change behind the basis is noticed", "1 part was handed over, and the load says that it does not count", "the next load goes through", "0 files are kept of what changed",
+                       "a change under the load is told as one", "5 files are kept of what did not", "a load that nobody wants ends"],
+    "load:vanilla:0": [re.compile(r"turn 0: (\d+) parts, \1 different, 0 before their shaders, \d\d texts compiled, 0 from files"), re.compile(r"turn 1: (\d+) parts, \1 different, 0 before their shaders, 0 texts compiled, 0 from files"),
+                       re.compile("turn 2: 0 parts, 0 different, 0 before their shaders, .*")],
+}
 
 
 def cases(path):
@@ -63,7 +77,7 @@ def odd_stack(work, stacks, game):
     user = work / "stacks/odd"
     if user.exists():
         return
-    mod = work / "mods/odd"
+    mod = work / "stacks/odd/mod/odd"
     (mod / "map/terrain").mkdir(parents=True)
     draw = random.Random(7)
 
@@ -101,33 +115,84 @@ def odd_stack(work, stacks, game):
     regions = sorted((game / "map/strategicregions").glob("*.txt"))[3]
     (mod / "map/strategicregions").mkdir()
     (mod / "map/strategicregions" / regions.name).write_bytes(regions.read_bytes().replace(b"provinces", b"provinces", 1) + b"\nstrategic_region = { id = 1 name = \"twice\" provinces = { 1 2 3 } }\n")
-    with_mod(user, stacks, mod)
+    with_mod(user, stacks, "odd")
     settings = (stacks / "vanilla/settings.txt").read_text(encoding="utf-8")
-    (user / "settings.txt").write_text(re.sub(r"(?m)^camera_tilt=.*\n", "", settings) + "\ncamera_tilt=37.25\n", encoding="utf-8")
+    # Every value another one, so that none can stand in for its neighbour.
+    own = {"camera_tilt": "37.25", "zoom_speed": "41.5", "camera_speed": "62.25", "scroll_speed": "13.75", "corner_scrolling": "no", "strategic_regions": "yes", "draw_map_full_res": "no", "master_volume": "81.5",
+           "ambient_volume": "72.5", "sound_fx_volume": "63.5", "voice_volume": "54.5", "music_volume": "45.5", "dev_master_volume": "36.5"}
+    for key, value in own.items():
+        settings, count = re.subn(rf"(?m)^(\s*){key}=.*$", rf"\g<1>{key}={value}", settings)
+        assert count == 1, f"the plain game's settings hold {key} {count} times"
+    (user / "settings.txt").write_text(settings, encoding="utf-8")
 
 
-def with_mod(user, stacks, mod):
-    """The plain game's user folder with one mod switched on."""
-    shutil.copytree(stacks / "vanilla", user)
-    (user / "mod").mkdir(exist_ok=True)
-    (user / f"mod/{mod.name}.mod").write_text(f'name="{mod.name}"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
-    (user / "dlc_load.json").write_text(f'{{"enabled_mods":["mod/{mod.name}.mod"],"disabled_dlcs":[]}}', encoding="utf-8")
+def with_mod(user, stacks, name, enabled=True):
+    """The plain game's user folder beside its mod/NAME, switched on or only there to be shown."""
+    shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile, dirs_exist_ok=True)
+    (user / f"mod/{name}.mod").write_text(f'name="{name}"\npath="mod/{name}"\nsupported_version="1.*"\n', encoding="utf-8")
+    mods = f'"mod/{name}.mod"' if enabled else ""
+    (user / "dlc_load.json").write_text(f'{{"enabled_mods":[{mods}],"disabled_dlcs":[]}}', encoding="utf-8")
+
+
+def put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
 
 
 def torn_stack(work, stacks, game):
     """A mod with a picture that ends in its head: both sides refuse the map in the same words."""
-    if not (work / "stacks/torn").exists():
-        mod = work / "mods/torn"
-        (mod / "map/terrain").mkdir(parents=True)
-        (mod / "map/terrain/naval_dominance_fx.dds").write_bytes((game / "map/terrain/lean1.dds").read_bytes()[:100])
-        with_mod(work / "stacks/torn", stacks, mod)
+    user = work / "stacks/torn"
+    if not user.exists():
+        put(user / "mod/torn/map/terrain/naval_dominance_fx.dds", (game / "map/terrain/lean1.dds").read_bytes()[:100])
+        with_mod(user, stacks, "torn")
+
+
+def faulty_stacks(work, stacks, game):
+    """Mods with faults that cost the Rust app one feature or a warning, never the map."""
+    user = work / "stacks/broken"
+    if not user.exists():
+        put(user / "mod/broken/common/defines/zz_mod.lua", b'NDefines.NNavy.AMPHIBIOUS_INVADE_SPEED_BASE = "none"\nNDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = "none"\nNDefines.NGraphics.PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF = "none"\n')
+        first = next(path for path in sorted((game / "history/states").glob("*.txt")) if path.name.startswith("1-"))
+        put(user / "mod/broken/history/states/9999-Again.txt", first.read_bytes())
+        with_mod(user, stacks, "broken")
+    user = work / "stacks/typo"
+    if not user.exists():
+        region = sorted((game / "map/strategicregions").glob("*.txt"))[7]
+        text = region.read_bytes()
+        at = re.search(rb"provinces\s*=\s*\{", text).end()
+        put(user / "mod/typo/map/strategicregions" / region.name, text[:at] + b" 200000000 " + text[at:])
+        with_mod(user, stacks, "typo")
+
+
+def moving_stack(work, stacks):
+    """A mod with one file that our program writes anew while it loads."""
+    user = work / "stacks/moving"
+    if not user.exists():
+        put(user / "mod/moving/common/defines/zz_mod.lua", b"NDefines.NMilitary.INFRA_ORG_IMPACT = 0.20\n")
+        with_mod(user, stacks, "moving")
+
+
+def visual_stack(work, stacks, game):
+    """A mod that the player only looks at: it is shown over the recording's files. One of its cutoffs is higher, one is no number."""
+    user = work / "stacks/visual"
+    if not user.exists():
+        mod = user / "mod/look"
+        for name in ("sky", "buttonstate", "river"):
+            put(mod / f"gfx/FX/{name}.shader", (game / f"gfx/FX/{name}.shader").read_bytes() + b"\n# look\n")
+        put(mod / "gfx/FX/tree.shader", b"Includes = { }\n")
+        put(mod / "common/defines/look.lua", b'NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 1700\nNDefines.NGraphics.CAPITAL_ICON_CUTOFF = "none"\nNDefines.NGraphics.DRAW_FOW_CUTOFF = 520\n')
+        put(mod / "localisation/english/look_l_english.yml", "\ufeffl_english:\n STATE_1:0 \"Look here\"\n LOOK_ONLY:0 \"Only shown\"\n".encode())
+        put(mod / "gfx/models/look/look.gfx", b'objectTypes = {\n pdxmesh = { name = "look_mesh" file = "gfx/models/look/look.mesh" }\n}\n')
+        put(mod / "gfx/models/look/look.dds", (game / "map/terrain/lean1.dds").read_bytes())
+        put(mod / "map/terrain/lean2.dds", (game / "map/terrain/lean1.dds").read_bytes())
+        with_mod(user, stacks, "look", enabled=False)
 
 
 def pow2_stack(work, stacks):
     """The player's setting that gives every picture sides of a power of two."""
     user = work / "stacks/pow2"
     if not user.exists():
-        shutil.copytree(stacks / "vanilla", user)
+        shutil.copytree(stacks / "vanilla", user, copy_function=shutil.copyfile)
         settings = (user / "settings.txt").read_text(encoding="utf-8")
         (user / "settings.txt").write_text(re.sub(r"(?m)^force_pow2_textures=.*\n", "", settings) + "\nforce_pow2_textures=yes\n", encoding="utf-8")
 
@@ -157,35 +222,55 @@ def main():
     parser = argparse.ArgumentParser()
     for name in ("rust", "blood", "game", "stacks", "work", "dxc", "recording", "hours", "names"):
         parser.add_argument(f"--{name}", type=Path, required=name in ("rust", "blood", "game", "stacks", "work"))
+    parser.add_argument("--memory", action="store_true")
     parser.add_argument("--show", action="store_true", help="print each piece with its length and SHA-256")
     parser.add_argument("kinds", nargs="*")
     args = parser.parse_args()
-    args.work.mkdir(parents=True, exist_ok=True)
+    for name in ("", "cache-rust", "cache-blood"):
+        (args.work / name).mkdir(parents=True, exist_ok=True)
     own = args.work / "own"
     env = dict(os.environ, LOCALAPPDATA=str(own), APPDATA=str(own), BATTLEPLAN_CACHE=str(own / "cache"))
+    if args.dxc:
+        env["BATTLEPLAN_SHADER_COMPILER_DIR"] = str(args.dxc.parent)
+    started = [] if os.name == "nt" else (["/usr/bin/time", "-f", "%M kilobytes at most"] if args.memory else []) + ["wine"]
     if not (args.work / "cases.bin").is_file():
         cases(args.work / "cases.bin")
     odd_stack(args.work, args.stacks, args.game)
     torn_stack(args.work, args.stacks, args.game)
     pow2_stack(args.work, args.stacks)
+    faulty_stacks(args.work, args.stacks, args.game)
+    visual_stack(args.work, args.stacks, args.game)
+    moving_stack(args.work, args.stacks)
     rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:16]
     bad = total = count = 0
     for kind in args.kinds or KINDS:
         what, stack, *rest = (kind + ":vanilla" if kind == "uploads" else kind).split(":")
         user = args.stacks / stack if (args.stacks / stack).is_dir() else args.work / "stacks" / stack
-        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
+        last = {"basis": [args.work / "cases.bin", args.dxc], "relief": [*rest, args.dxc], "beside": [*rest, args.dxc], "load": [*rest, args.dxc], "hours": [args.recording, args.hours, args.names]}.get(what, [])
         last = [str(one) for one in last if one]
         name = kind.replace(":", "-") + (f"-{args.recording.stem}-{args.hours.stem}" if what == "hours" else "")
         rust, blood = args.work / f"{name}-{rust_id}.rust", args.work / f"{name}.blood"
         for program, out in ((args.rust, rust), (args.blood, blood)):
-            if out == rust and rust.is_file():
+            if out == rust and (kind in ALONE or rust.is_file()):
                 continue
+            if kind in ALONE:
+                shutil.rmtree(args.work / "cache-blood", ignore_errors=True)
+                (args.work / "cache-blood").mkdir()
             begun = time.monotonic()
-            done = subprocess.run([str(program), what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=env, capture_output=True, text=True, errors="replace", timeout=1500)
+            shown = dict(env, M1_VISUAL="mod/look.mod") if stack == "visual" else env
+            done = subprocess.run([*started, str(program), "relief" if what == "beside" and program == args.rust else what, str(args.game), str(user), str(args.work / f"cache-{out.suffix[1:]}"), str(out), *last], env=shown, capture_output=True, text=True, errors="replace", timeout=1500)
             if done.returncode:
                 print(f"{kind}: {program.name} ended with {done.returncode}: {done.stderr[-1500:]}")
                 sys.exit(1)
-            print(f"{kind}: {program.name} ran {time.monotonic() - begun:.0f} s")
+            held = [line for line in done.stderr.splitlines() if any(word in line for word in ("kilobytes at most", "thousand cycles", "were sent"))]
+            print(f"{kind}: {program.name} ran {time.monotonic() - begun:.0f} s", *held, sep="\n  ")
+        if kind in ALONE:
+            told = [data.decode().split("\n") for name, data in pieces(blood)][0]
+            wanted = ALONE[kind]
+            wrong = [line for at, line in enumerate(told) if at >= len(wanted) or not (wanted[at].fullmatch(line) if isinstance(wanted[at], re.Pattern) else wanted[at] == line)] + ["(nothing)"] * (len(wanted) - len(told))
+            count, bad = count + 1, bad + bool(wrong)
+            print(f"{kind}: ours alone, {len(told)} lines, {len(wrong)} wrong", *wrong, sep="\n  ")
+            continue
         left, right = list(pieces(rust)), list(pieces(blood))
         if [one[0] for one in left] != [one[0] for one in right]:
             print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left]}, Blood {[one[0] for one in right]}")

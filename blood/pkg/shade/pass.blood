@@ -297,7 +297,6 @@ fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask: Pa
     if words.has_stream { streams.truncate(streams.len() - 1) }
     let (topology, strip_index) = (ask.topology, ask.strip_index)
     if words.sprites is .Some(location) {
-        if streams.is_empty() { streams.push(wgpu.VertexStream { stride: 0, attributes: [] }) }
         streams[0].attributes.push(wgpu.VertexAttribute { format: .Uint32, offset: streams[0].stride, location })
         streams[0].stride += 4
         // Strips of several sprites would hang together.

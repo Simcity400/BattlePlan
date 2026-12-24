@@ -12,6 +12,8 @@ priv struct Order {
     next: u32
     /// What each block hands on to the values behind it that depend on where the program came from, and under which other number.
     handed: Map<u32, Vec<u32>>
+    /// Values that are worked out where their block ends.
+    last: Set<u32>
     renamed: Map<(u32, u32), u32>
 }
 
@@ -54,14 +56,11 @@ priv fn stays(opcode: u32) -> bool {
 }
 
 fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
-    let (first, functions): (u64, u64) = (0, 0)
-    for i in 0..spirv.count() { if spirv.opcode(i) == FUNCTION {
-        if functions == 0 { first = i }
-        functions += 1
-    } }
-    // The compiler puts every function into its caller; a module with more of them keeps its order.
-    if functions != 1 { return spirv.clone() }
-    let order = Order { uses: Vec.filled(spirv.makers.len(), 0u32), done: Vec.filled(spirv.makers.len(), false), out: [], next: spirv.words[3], handed: Map.new(), renamed: Map.new() }
+    let first: u64 = 0
+    while first < spirv.count() && spirv.opcode(first) != FUNCTION { first += 1 }
+    if first == spirv.count() { fail ShaderFault { why: "The compiled shader holds no function" } }
+    let order = Order { uses: Vec.filled(spirv.makers.len(), 0u32), done: Vec.filled(spirv.makers.len(), false), out: [], next: spirv.words[3], handed: Map.new(), last: Set.new(), renamed: Map.new() }
+    for own in spirv.last { let _ = order.last.insert(own.1) }
     for i in first..spirv.count() {
         for id in spirv.read_in_order(i) { order.uses[id.to_u64()] += 1 }
         let words = spirv.at(i)
@@ -92,7 +91,7 @@ fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
         } else if result_at(opcode) != 2 || opcode == FUNCTION || opcode == PARAMETER {
             let own = order.with_reads(spirv, first, i)
             order.append(own)
-        } else if !order.is_inline(spirv, i) {
+        } else if !order.is_inline(spirv, i) && !order.last.contains(words[2]) {
             order.done[words[2].to_u64()] = true
             order.write_as(spirv, first, i, words[2])
         }
@@ -105,13 +104,17 @@ fn Spirv.in_text_order(spirv: Spirv) -> Spirv fails { ShaderFault } {
 
 priv fn Order.append(mut order: Order, words: [u32]) { for word in words { order.out.push(word) } }
 
+/// Whether a value is written with a number of its own at a place of its own, whoever reads it.
+fn Spirv.stands(spirv: Spirv, id: u32) -> bool { std.slice.any(spirv.placed, { range => id >= range.0 && id < range.1 }) }
+
 /// Whether the text has no name for a value: it is read once, or a mere part of another one, which is written out every time.
 priv fn Order.is_inline(order: Order, spirv: Spirv, i: u64) -> bool {
     let (opcode, id) = (spirv.opcode(i), spirv.at(i)[2])
+    if order.last.contains(id) { return false }
     if opcode == EXTRACT { return true }
     if stays(opcode) { return false }
     let uses = order.uses[id.to_u64()]
-    uses == 0 || uses == 1 && !std.slice.any(spirv.placed, { range => id >= range.0 && id < range.1 })
+    uses == 0 || uses == 1 && !spirv.stands(id)
 }
 
 priv fn Order.hand_on(mut order: Order, spirv: Spirv, first: u64, label: u32) {
@@ -120,6 +123,10 @@ priv fn Order.hand_on(mut order: Order, spirv: Spirv, first: u64, label: u32) {
         let own = order.write(spirv, first, id)
         if own != id { order.renamed.insert((label, id), own) }
     }
+    for own in spirv.last { if own.0 == label { if spirv.maker(own.1) is .Some(i) {
+        order.done[own.1.to_u64()] = true
+        order.write_as(spirv, first, i, own.1)
+    } } }
 }
 
 /// Gives the values that depend on where the program came from what was written for them under another number.

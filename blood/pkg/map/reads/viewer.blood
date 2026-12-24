@@ -47,7 +47,7 @@ pub fn Viewer.nothing() -> Viewer {
     Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], recorded_slot: .None, ties: Ties.new(), has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [] }
 }
 
-pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.options.country, given.options.fog)? }
+pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.country(), given.fog())? }
 
 /// The slot that a country's number stands for. Several may stand for one.
 @inline

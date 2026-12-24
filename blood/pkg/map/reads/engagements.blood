@@ -62,7 +62,7 @@ priv const NOT_ASKED: [record.tables.Table; 6] = [.NavalCombatParticipants, .Nav
 
 pub fn Engagements.nothing() -> Engagements { Engagements { land: [], naval: [], provenance: .Unindexed, rows: [], room: [] } }
 
-pub fn Engagements.build(mut out: Engagements, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.marks)? }
+pub fn Engagements.build(mut out: Engagements, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.marks())? }
 
 fn Engagements.read(mut out: Engagements, hour: map.hour.Hour, viewer: Viewer, marks: Option<view BattleMarks>) fails { map.hour.Withheld } {
     list_battles(hour, .LandCombats, mut out.rows, mut out.land)?

@@ -1,5 +1,7 @@
 """Shader files of constructs that the game doesn't use and a mod could, one technique for each: whole numbers and their remainders,
-bits, switches, loops, every way to read a picture, tables, early returns, and abilities that a card has to be asked for."""
+bits, switches, loops, every way to read a picture, tables, early returns, and abilities that a card has to be asked for. LOOPS are left
+in the middle, inside one another or one behind the other, with values, pictures and places of a round that are read behind it; each has
+a written number of rounds. FUNCTIONS have one before `main`, with what `main` does with it."""
 
 HEAD = '''Includes = {
 }
@@ -121,6 +123,32 @@ PIXELS = {
     "Clock": "return v.col * saturate( ( Time - Since ) * 0.5f ) + sin( Time ) * 0;",
     "Settle": "return lerp( v.col, Tone, smoothstep( 0.0f, 2.0f, Time - Since ) );",
     "Broken": "return v.col;",
+    "Wire": "return v.col;",
+}
+LOOPS = {
+    "DoIf": "float best = 0; int at = 0; int i = 0; do { float h = v.col.x * i + v.uv.y; if( h > best ) { best = h * 0.5f + Tone.x; at = i; } i++; } while( i < 6 ); return float4( best, at, i, 1 );",
+    "DoTex": "float4 best = 0; int i = 0; do { float4 h = Plain_Texture.SampleLevel( Plain_Sampler, v.uv + i * 0.07f, 0 ); if( h.x > best.x ) best = h; i++; } while( i < 6 ); return best;",
+    "DoWhile": "float s = v.uv.x; int i = 0; float last; do { last = s * 1.5f + Tone[i & 3]; s = last * 0.5f; i++; } while( i < 5 ); return float4( last, s, i, 1 );",
+    "DoNext": "float s = 0; float4 last = 0; int i = 0; do { i++; if( i == 2 ) continue; last = Bones[i % 5] * v.uv.x + s; s += last.y * 0.5f; } while( i < 5 ); return last + s;",
+    "Middle": "float s = 0; float t; int i = 0; [loop] for( ;; ) { t = v.col.x * i + s; if( i >= 6 ) break; s += t * 0.25f; i++; } return float4( t, s, i, 1 );",
+    "MidTex": "float4 t; float s = 0; int i = 0; while( true ) { t = Plain_Texture.SampleLevel( Plain_Sampler, v.uv + s, 0 ); if( i >= 5 ) break; s += t.x * 0.1f; i++; } return t * v.col + s;",
+    "MidMat": "float4 p = v.col; float4 q; int i = 0; while( true ) { q = mul( Small, p ); if( i >= 3 ) break; p = q * 0.25f + Tone; i++; } return q;",
+    "MidOne": "float s = 0; float t; int i = 0; while( true ) { t = v.col.x * i + s * Tone.y; float q = v.uv.x + i * 0.3f; if( q > 1.1f ) q = q * 0.5f + Tone.z; s += q; if( i >= 5 ) break; i++; } return float4( t, s, i, 1 );",
+    "Head": "float s = 0; int i = 0; while( i < 6 ) { s = s * 0.5f + v.col.x; i++; } return float4( s, i, 0, 1 );",
+    "Hint": "float s = v.uv.x; int i = 0; [loop] do { s = s * 0.7f + 0.1f; i++; } while( i < 9 ); return s.xxxx;",
+    "HintTex": "float4 c = 0; [loop] for( int i = 0; i < 6; ++i ) { float4 t = Plain_Texture.SampleLevel( Plain_Sampler, v.uv + i * 0.1f, i ); if( t.x > 0.8f ) { c = t; break; } c += t * 0.2f; } return c;",
+    "HintGrad": "float4 c = 0; float2 dx = ddx( v.uv ), dy = ddy( v.uv ); [loop] for( int i = 0; i < 6; ++i ) { c += Once_Texture.SampleGrad( Once_Sampler, v.uv * i, dx, dy ) * Moved_Texture.SampleGrad( Moved_Sampler, v.uv + i, dx, dy ); } return c;",
+    "Again": "float4 c = 0; int i = 0; while( true ) { c += Plain_Texture.SampleLevel( Plain_Sampler, v.uv + c.xy, 0 ) * 0.3f; if( i >= 4 ) break; c *= Bones[i]; i++; } return c + Plain_Texture.SampleLevel( Plain_Sampler, c.xy, 1 );",
+    "Slot": "float a[4]; a[0] = v.col.x; a[1] = v.col.y; a[2] = v.uv.x; a[3] = Time; int i = 0, k; float s = 0.3f; while( true ) { k = int( s * 3 ) & 3; s += a[k]; a[k] = s * 0.5f; if( i >= 5 ) break; i++; } return float4( s, a[k], a[0], 1 );",
+    "Deep": "float s = 0; float4 t, u; int i = 0, k; while( true ) { t = v.col * i + s; k = 0; while( true ) { u = t * k + Tone; if( k >= 3 ) break; s += u.x * 0.1f; k++; } if( i >= 4 ) break; s += u.y * 0.2f; i++; } return t + u * s;",
+    "Chain": "float s = 0; float t, u; int i = 0, k = 0; while( true ) { t = v.col.x * i + s; if( i >= 3 ) break; s += t * 0.25f; i++; } while( true ) { u = t * k + s; if( k >= 4 ) break; s += u * 0.1f; k++; } return float4( t, u, s, 1 );",
+    "Between": "float s = v.col.y; float r = 0; for( int i = 0; i < 5; ++i ) { s = s * 0.5f + Bones[i].x * v.uv.x; float q = v.uv.y * i + Bones[i].y; if( q > 1.5f ) { r += q * Tone.x + 0.1f; } } return float4( s, r, s * r, 1 );",
+    "ElseOnly": "float q; if( v.uv.x > 0.25f ) { q = v.col.x * Tone.y + v.uv.x; } else { discard; } float r = v.col.y * Tone.x + 0.5f; return float4( r, r * r, q, 1 );",
+    "ElseNext": "float s = 0; for( int i = 0; i < 5; ++i ) { float q = v.col.x * i + s; if( q > 2.5f ) continue; float r = Bones[i].x * q + 0.1f; s += r * r + q; if( s > 9 ) break; s = s * 0.75f + v.uv.y * i; } return float4( s, v.uv, 1 );",
+    "Return": "[loop] for( int i = 0; i < 5; ++i ) { float4 c = Bones[i] * v.uv.x; if( c.x > 0.7f ) return c; } return Tone;",
+    "ReturnTwice": "[loop] for( int i = 0; i < 4; ++i ) { [loop] for( int j = 0; j < 3; ++j ) { float4 c = Many[i][1] * v.uv.x + j; if( c.x > 0.7f ) return c; if( c.y > 0.9f ) break; } } return Tone;",
+    "Kill": "float s = 0; [loop] for( int i = 0; i < 5; ++i ) { s += Bones[i].x; if( s > v.uv.x * 9 ) discard; } return s.xxxx;",
+    "SwitchLoop": "float4 c = v.col; [loop] for( int i = 0; i < 5; ++i ) { switch( ( i + Count ) & 3 ) { case 0: c += 1; break; case 1: c *= 0.5f; break; case 2: c = c.yzwx; break; default: c -= Tone; } } return c;",
 }
 
 
@@ -142,11 +170,17 @@ ABILITIES = {
     "Whole": ("float4 pos : SV_POSITION, float2 uv : TEXCOORD0, nointerpolation int4 col : TEXCOORD1", "return col * uv.xyxy;"),
     "Paste": ("VS_OUTPUT v", "return CALL( 1 );"),
 }
-
+FUNCTIONS = {
+    "NoInline": ("[noinline] float4 Far( float2 p, int n )\n\t\t{\n\t\t\treturn mul( Many[n], float4( p, 0, 1 ) );\n\t\t}\n\n\t\t", "return Far( v.uv, 1 ) + Far( v.uv.yx, Count & 3 );"),
+    "StepKill": ("int Step( float x )\n\t\t{\n\t\t\tif( x > 90.0f ) discard;\n\t\t\treturn 1;\n\t\t}\n\n\t\t", "float s = 0; int i = 0; for( i = 0; i < 5; i += Step( s ) ) { s += Bones[i].x; } return s.xxxx;"),
+    "LoopReturn": ("float4 Find( float x )\n\t\t{\n\t\t\tfor( int i = 0; i < 5; ++i ) { float4 c = Bones[i] * x; if( c.x > 0.7f ) return c; }\n\t\t\treturn Tone;\n\t\t}\n\n\t\t", "return Find( v.uv.x ) + Find( v.uv.y );"),
+}
+WIRES = "RasterizerState Wires\n{\n\tFillMode = \"fill_wireframe\"\n}\n\n"
 
 
 def effect(name, vertex):
-    return f'Effect {name}\n{{\n\tVertexShader = "{vertex}"\n\tPixelShader = "P{name}"\n}}\n\n'
+    wires = '\tRasterizerState = "Wires"\n' if name == "Wire" else ""
+    return f'Effect {name}\n{{\n\tVertexShader = "{vertex}"\n\tPixelShader = "P{name}"\n{wires}}}\n\n'
 
 
 def code(name, inputs, body, before=""):
@@ -159,8 +193,10 @@ def write(folder):
     pasted = "#define CALL( n ) Pasted##n( v.col )\n\t\tfloat4 Pasted1( float4 c )\n\t\t{\n\t\t\treturn c * 2;\n\t\t}\n\n\t\t"
     end = '}\n\nBlendState BlendState\n{\n\tBlendEnable = yes\n\tSourceBlend = "src_alpha"\n\tDestBlend = "inv_src_alpha"\n}\n\n'
     text = HEAD + "".join(code(name, "VS_OUTPUT v", body, unused if name == "Broken" else "") for name, body in PIXELS.items())
-    text += "".join(code(name, inputs, body, pasted if name == "Paste" else "") for name, (inputs, body) in ABILITIES.items()) + end
-    text += "".join(effect(name, "Boned" if at % 3 == 0 else "Simple") for at, name in enumerate([*PIXELS, *ABILITIES]))
+    text += "".join(code(name, inputs, body, pasted if name == "Paste" else "") for name, (inputs, body) in ABILITIES.items())
+    text += "".join(code(name, "VS_OUTPUT v", body) for name, body in LOOPS.items())
+    text += "".join(code(name, "VS_OUTPUT v", body, before) for name, (before, body) in FUNCTIONS.items()) + end + WIRES
+    text += "".join(effect(name, "Boned" if at % 3 == 0 else "Simple") for at, name in enumerate([*PIXELS, *ABILITIES, *LOOPS, *FUNCTIONS]))
     into = folder / "gfx" / "FX"
     into.mkdir(parents=True, exist_ok=True)
     (into / "made.shader").write_text(text, newline="\n")

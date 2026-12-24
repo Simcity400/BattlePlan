@@ -260,7 +260,7 @@ fn always_told() -> Vec<String> {
     [first, source].iter().flat_map(|text| text.split("warnings.push(").skip(1)).filter_map(|rest| {
         let rest = rest.trim_start().strip_prefix('"')?;
         let (told, behind) = rest.split_once('"')?;
-        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.contains('\\')).then(|| told.to_owned())
+        (behind.trim_start().starts_with(".into()") && !told.starts_with("No flag of the small set") && !told.starts_with("1 2D reflection texture") && !told.contains('\\')).then(|| told.to_owned())
     }).collect()
 }
 
@@ -275,7 +275,7 @@ fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines
     let models = graphics_define(layers, "unit models", &art, rules, viewer_unit_reads::model_admission::Gates::read);
     let model = |read: fn(&viewer_unit_reads::model_admission::Gates) -> f32| models.as_ref().map_or(f32::MAX, read);
     let weather = graphics_define(layers, "weather effects", &art, rules, viewer_weather_effects::weather_effects::CameraDefines::load).map_or(f32::MAX, |own| own.distance_cutoff.max(own.zoom_in_cutoff));
-    let text = layers.graphics_define("floating map text", Some(&art), rules, |rules| rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")).map_or(f32::MAX, |value| value as f32 / 100_000.0);
+    let text = layers.graphics_define("floating map text", &art, rules, |rules| rules.fixed5("NGraphics", "PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF")).map_or(f32::MAX, |value| value as f32 / 100_000.0);
     let labels = graphics_define(layers, "map labels", &art, rules, viewer_map_icons::labels::LabelDefines::load).map_or(f32::MAX, |own| own.dot_cutoff[1].max(own.text_cutoff[1]).max(own.capital_cutoff[0]).max(own.capital_cutoff[1]));
     let tilt = stored_tilt(keys.f32_or_constructed(&["camera_tilt"], constructed::CAMERA_TILT).unwrap());
     let camera = graphics_define(layers, "camera and map", &art, rules, |rules| MapDefines::load(rules, tilt))?;
@@ -316,6 +316,18 @@ fn values(out: &mut Out, layers: &ResolvedLayers, rules: &content_reader_defines
         Ok(effect) => format!("{name} {} {}", effect.source.identity[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>(), effect.source.techniques.iter().map(|own| own.name.clone()).collect::<Vec<_>>().join(" ")),
         Err(why) => format!("{name} !{why}"),
     }).collect::<Vec<_>>());
+    let mut models = Vec::new();
+    for stack in [Some(shown.clone()), shown.without_overlays()].into_iter().flatten() {
+        use content_reader_mesh::mesh::MeshProducts;
+        let (roster, index) = (stack.descriptor_roster()?, stack.texture_index()?);
+        models.push(format!("unreadable {}", roster.unreadable.join(" ")));
+        models.extend(roster.mesh_definitions().iter().map(|(name, own)| format!("mesh {name} {}", own.file)));
+        let mut names: Vec<&str> = roster.entity_names().collect();
+        names.sort();
+        models.extend(names.iter().map(|name| format!("entity {name}")));
+        for (directory, file) in [("gfx/models/units", "infantry_diffuse.dds"), ("gfx/models/look", "look.tga"), ("", "none.dds"), ("gfx/models", "sky.dds")] { models.push(index.resolve(directory, file).unwrap_or_else(|why| format!("!{why}"))) }
+    }
+    out.lines("models", &models);
     out.lines("always told", &always_told());
     Ok(())
 }

@@ -25,7 +25,7 @@ priv const FIGHTS: u8 = 2
 
 pub fn Vision.nothing() -> Vision { Vision { seen: map.base.sight.Vision.nothing(), land_levels: [], navy_levels: [], landing_at: [], sides: [], land_settled: false, navy_settled: false, is_plain: false, fold: Fold.new() } }
 
-pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.options.fog)? }
+pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.world.unit_rules()?, given.fog())? }
 
 fn Vision.read(mut vision: Vision, hour: map.hour.Hour, viewer: Viewer, rules: UnitRules, fog: bool) fails { map.hour.Withheld } {
     vision.is_plain = vision.fold.read(hour, viewer, rules, fog, mut vision.seen)?
