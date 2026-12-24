@@ -5,7 +5,11 @@
     standings PROGRAM RECORDING HOURS RUST         how each table stands, and when each owner's rows were read. RUST: what
                                                    blood/parity/R3/lines.rs prints for RECORDING and HOURS
     walk PROGRAM RECORDING SEED STEPS              along every history of the recording: each cell against a fresh read, and the
-                                                   differences between two hours against all rows
+                                                   differences between two hours against all rows. Each hour is shown, then the one
+                                                   before it, then it again
+    layers PROGRAM RECORDING SEEDS STEPS [OTHER]   made-up layers in every way a map shows them, for each seed of `FIRST-LAST`: what they
+                                                   kept against a build from nothing. OTHER is a second recording that comes into the same
+                                                   view, or a list NAME.commits of the lengths that RECORDING had while it was written
 
 HOURS of `cells` come from hours.py. PROGRAM is blood/apps/parity/M3, built. Ends with 1 when something differs."""
 import collections
@@ -110,6 +114,23 @@ def walk(program, recording, seed, steps):
     return code != 0
 
 
-if len(sys.argv) < 5 or sys.argv[1] not in ("cells", "standings", "walk"):
+def layers(program, recording, seeds, steps, *other):
+    first, _, last = seeds.partition("-")
+    failed, met = False, collections.Counter()
+    for seed in range(int(first), int(last or first) + 1):
+        code, got = asked(program, "layers", recording, str(seed), steps, *other)
+        for count, name in re.findall(r"(\d+) ([a-z ]+)", got[0] if got else ""):
+            met[name] += int(count)
+        if code or not got or not got[0].endswith("; 0 wrong"):
+            failed = True
+            print(f"layers: seed {seed}")
+            for line in got[:7]:
+                print("  ", line)
+    print("layers:", ", ".join(f"{count} {name}" for name, count in met.items()))
+    # Without results that were kept nothing was held to anything.
+    return failed or not met["kept"] or not met["turns"]
+
+
+if len(sys.argv) < 5 or sys.argv[1] not in ("cells", "standings", "walk", "layers"):
     raise SystemExit(__doc__)
-sys.exit({"cells": cells, "standings": standings, "walk": walk}[sys.argv[1]](*sys.argv[2:]))
+sys.exit({"cells": cells, "standings": standings, "walk": walk, "layers": layers}[sys.argv[1]](*sys.argv[2:]))
