@@ -14,7 +14,7 @@ namespace parity_k4
 struct Failure { text: str }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } {
+    provide { std.sys.Host, std.tasks.PoolTasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, Words } {
         let args = std.os.args()
         try {
             if args.len() == 4 && args[0] == "made" { made(args[1], args[2], args[3])? }
@@ -65,7 +65,7 @@ priv fn forget_thread() needs { collector.slots.Native } {
 }
 priv const LAST: collector.slots.Local = .StrikeEquipment
 
-priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
+priv fn made(game: str, input_path: str, out: str) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, collector.workers.Observing, collector.core.Words, collector.core.Rehearsal, Words } fails { Failure } {
     let program = read_file(game)?
     let input = Input { bytes: read_file(input_path)?, at: 0 }
     let base = input.number()
