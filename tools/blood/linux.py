@@ -3,7 +3,9 @@
     python tools/blood.py linux check|lint|test|build ...   the same command of tools/blood.py, over a second workspace whose
                                                             `engine` has the numbers of the native game
     python tools/blood.py linux fields [CLASS ...]          how many fields of each class are known there, or for the
-                                                            classes named each field with both numbers
+                                                            classes named each field with both numbers and our names for it
+    python tools/blood.py linux left                        what still stands between the readers and the native game, with
+                                                            its place; exit 1 while there is any
 
 Both games are built from one source, so a class holds the same fields in the same order, moved in steps. The readers in
 blood/pkg/engine are therefore written once, with the Windows game's numbers, and blood/pkg/engine/linux.tsv says where
@@ -20,15 +22,16 @@ linux.tsv has a line for each number somebody has seen, sorted by name and then 
     evidence  where it is seen: FILE.rs:LINE of pull request #1949 below its crates/, or hoi4:0xADDRESS in the program
 
 A u64 constant is no field and may be anything: a stride, an offset, a mask. It has a line under its own name, such as
-equipment.ReferenceRegistry.ENTRIES, and stays as it is without one. `fields` counts those in hex that have none: until it
-says 0, a Windows number may still be among them.
+equipment.ReferenceRegistry.ENTRIES, and so has each number of a list of them, such as air.COMBAT_SIDES. It stays as it is
+without one. `fields` counts those in hex that have none: until it says 0, a Windows number may still be among them.
 
 Two more kinds of line say what belongs together, for one object may have two Blood classes, and some of our classes hold
 the fields of several objects:
 
     object NAME OBJECT   NAME is a class, or how the names of some constants of a class begin. They are fields of OBJECT,
                          which stands in the first column of their lines from then on
-    ordered OBJECT       somebody has read all its fields: they are of this one object
+    ordered OBJECT       somebody has read all its fields: they are of this one object. Its native numbers rise with ours,
+                         or the table is refused
 
 A field without a line gets
 - 0 when it is the first of its object;
@@ -36,6 +39,11 @@ A field without a line gets
   amount (`between`);
 - otherwise a number that no read reaches (`engine.memory.OUT_OF_REACH`), so that its table is refused (`unknown`).
 What is worked out this way is never written into linux.tsv, because the next line may change it.
+
+`left` lists three things. `ends` is a place where an unknown number would end the program instead of refusing a table: an
+index into copied bytes, a length to reserve, or a difference. Nothing is shipped while one is left. `falls` is a number
+that lies in front of its neighbour in the native game, so one of the two is wrong or another object's. `bare` is a number
+in the middle of the code, which no line can reach: it becomes a constant or a field of its owner.
 
 A file NAME.linux beside NAME.blood takes its place, for the little that is built differently and not only moved.
 """
@@ -60,10 +68,23 @@ HEAD = "class\twindows\tnative\tevidence"
 SEEN = re.compile(r"[\w/-]+\.rs:\d+|hoi4:0x[\da-f]+")
 HEX = r"0x[\da-f]+"
 LITERAL = r"(?:0x[\da-fA-F_]+|\d[\d_]*)"
+CONST = r"^(?:pub |priv )?const "
 MAKING = re.compile(rf"(?<![\w.])(?:engine\.memory\.)?(Field|Moved)(?:<([\w.]+), [^{{}}=]+?>)?\s*\{{\s*(?:offset|original):\s*({LITERAL})(?=u64\b|\b)")
 TYPED = r"(?<![\w.])(?:engine\.memory\.)?(Field|Moved)<([\w.]+), (?:[^<>=]|<[^<>]*>)+?>"
-CONSTANT = re.compile(rf"^(?:pub |priv )?const ([\w.]+): u64 = ({LITERAL})(?:u64)?[ \t]*$", re.M)
+CONSTANT = re.compile(rf"{CONST}([\w.]+): u64 = ({LITERAL})(?:u64)?[ \t]*$", re.M)
+LIST = re.compile(rf"{CONST}([\w.]+): \[(?:u64|\(u64(?:, u64)*\)); \d+\] = (\[[^\[\]]*\])", re.M)
+WORKED_OUT = re.compile(rf"{CONST}([\w.]+): (?:u64|(?:engine\.memory\.)?(?:Field|Moved)<.*?>) = (.*)$", re.M)
+WHOLE_CONSTANT = re.compile(rf"{CONST}[^\n]*(?:\n[ \t]+[^\n]*|\n[)\]}}][^\n]*)*", re.M)
+# Whether a constant of this type may hold a place in an object.
+HOLDS_PLACES = re.compile(r"const [\w.]+: [^=]*(?:Shape|Part|Field|Moved|\bu64\b)[^=]* = ")
+RVA = re.compile(r"Rva \{ at: \w+")
 STATEMENT = re.compile(r"(?:^|\s)(?:const|let|fn) ")
+NAME = re.compile(r"(?<![\w.])((?:\w+\.)*[A-Z][A-Z\d_]*)\b(?:\.now\(\))?(?:\.offset|\.original)?")
+TAKES_A_LENGTH = re.compile(r"(?:load_\w+|zeroed_u8|with_capacity|resize_u8)$")
+TAKES_BYTES = re.compile(r"\bfn ([\w.]+)(?:<[^>]*>)?\(\w+: \[u8\], \w+: (?:u64|(?:engine\.memory\.)?Field<)")
+BARE = re.compile(r"(?<![&|^] )(?<!<< )\b0x[\da-fA-F_]+")
+# No object of the game is as large as this, so a larger number in the code is no place in one.
+LARGEST = 0x8000
 
 # A number in a source file: from `start` to `end` stands `value`. `name` is the class of a Field or a Moved, later its object,
 # and the constant itself of a plain u64, which is Hex or Decimal by how it is written. `constant` is what holds a field.
@@ -77,6 +98,18 @@ def uncommented(text):
     return re.sub(r'("(?:[^"\\\n]|\\.)*")|//[^\n]*', lambda found: found[1] or " " * len(found[0]), text)
 
 
+def sources(engine):
+    """The files of the package that are no tests: path, folder and text without comments."""
+    for path in sorted(engine.glob("*/*.blood")):
+        if not path.name.endswith("_tests.blood"):
+            yield path, path.parent.name, uncommented(path.read_bytes().decode("utf-8"))
+
+
+def full(name, folder):
+    """A name as the code of a folder writes it, as linux.tsv has it."""
+    return name.removeprefix("engine.") if name.startswith("engine.") else f"{folder}.{name}"
+
+
 def class_of(text, found, before):
     """The class of a field that does not name it beside its number: the declaration in front of it does."""
     member = re.search(r"(\w+): $", before)
@@ -86,10 +119,7 @@ def class_of(text, found, before):
 
 def places(engine):
     """Every number in the package that says where something lies, and those that may: the plain u64 constants."""
-    for path in sorted(engine.glob("*/*.blood")):
-        if path.name.endswith("_tests.blood"):
-            continue
-        folder, text = path.parent.name, uncommented(path.read_bytes().decode("utf-8"))
+    for path, folder, text in sources(engine):
         starts = [found.start() for found in STATEMENT.finditer(text)]
         for found in MAKING.finditer(text):
             before = text[max((at for at in starts if at <= found.start()), default=0):found.start()]
@@ -101,6 +131,9 @@ def places(engine):
             yield Place(path, found.start(3), found.end(3), found[1], name, int(found[3], 0), f"{folder}.{constant[1]}" if constant else "")
         for found in CONSTANT.finditer(text):
             yield Place(path, found.start(2), found.end(2), "Hex" if found[2].startswith("0x") else "Decimal", f"{folder}.{found[1]}", int(found[2], 0), "")
+        for found in LIST.finditer(text):
+            for number in re.finditer(r"\b0x[\da-fA-F_]+", found[2]):
+                yield Place(path, found.start(2) + number.start(), found.start(2) + number.end(), "Hex", f"{folder}.{found[1]}", int(number[0], 0), "")
 
 
 def table(text):
@@ -141,30 +174,101 @@ def grouped(found, objects):
     return [place._replace(name=object_of(place)) if place.kind in FIELDS else place for place in found]
 
 
+def kinds_of(found):
+    """The numbers of each object, each with whether it is a Field or a Moved."""
+    fields = {}
+    for place in found:
+        if place.kind in FIELDS and fields.setdefault(place.name, {}).setdefault(place.value, place.kind) != place.kind:
+            raise Refused(f"{place.name} has a Field and a Moved at {place.value:#x}: one of them is another object's, so linux.tsv needs an `object` line")
+    return fields
+
+
+def seen(name, kinds, rows):
+    """The numbers of an object that have a line, and their steps in the order of the build that the native numbers are of. A
+    `Moved` lies 8 bytes behind its number there."""
+    lines = {0: Known(0, "first")} | {windows: rows[name, windows] for windows in kinds if (name, windows) in rows}
+    at = {windows: windows + 8 if kinds.get(windows) == "Moved" else windows for windows in lines}
+    return lines, sorted((at[windows], row.native - at[windows]) for windows, row in lines.items() if row.native is not None)
+
+
+def falling(name, steps):
+    """The first two numbers of an object that rise in our game and fall in the native one, in words."""
+    for (at, step), (behind, next_step) in zip(steps, steps[1:]):
+        if behind + next_step < at + step:
+            return f"{name}: {at:#x} is {at + step:#x} in the native game, and {behind:#x} behind it is {behind + next_step:#x}"
+    return None
+
+
 def natives(found, rows, ordered):
     """What is known of each number: (kind, name, windows) with a `Known`. A line that nothing in the package asks for is
     refused, for then one of its two sides is wrong."""
-    known, fields = {}, {}
-    for place in found:
-        if place.kind not in FIELDS:
-            known[place.kind, place.name, place.value] = rows.get((place.name, place.value), Known(place.value, "no line"))
-        elif fields.setdefault(place.name, {}).setdefault(place.value, place.kind) != place.kind:
-            raise Refused(f"{place.name} has a Field and a Moved at {place.value:#x}: one of them is another object's, so linux.tsv needs an `object` line")
+    known = {(place.kind, place.name, place.value): rows.get((place.name, place.value), Known(place.value, "no line")) for place in found if place.kind not in FIELDS}
+    fields = kinds_of(found)
     for name, kinds in fields.items():
-        # A `Moved` lies 8 bytes behind its number in the build that the native numbers are of.
-        at = {windows: windows + 8 if kind == "Moved" else windows for windows, kind in kinds.items()}
-        lines = {0: Known(0, "first")} | {windows: rows[name, windows] for windows in kinds if (name, windows) in rows}
-        steps = sorted((at.get(windows, windows), row.native - at.get(windows, windows)) for windows, row in lines.items() if row.native is not None)
+        lines, steps = seen(name, kinds, rows)
+        if name in ordered and (wrong := falling(name, steps)):
+            raise Refused(f"linux.tsv calls an object `ordered` whose numbers fall. {wrong}")
         for windows, kind in kinds.items():
-            behind = bisect_left(steps, (at[windows],))
+            at = windows + 8 if kind == "Moved" else windows
+            behind = bisect_left(steps, (at,))
             around = {step for _, step in steps[behind - 1:behind + 1]} if name in ordered and 0 < behind < len(steps) else ()
-            known[kind, name, windows] = lines.get(windows) or (Known(at[windows] + around.pop(), "between") if len(around) == 1 else Known(None, "unknown"))
+            known[kind, name, windows] = lines.get(windows) or (Known(at + around.pop(), "between") if len(around) == 1 else Known(None, "unknown"))
     asked = {(name, windows) for _, name, windows in known}
     if strange := [f"{name} {windows:#x}" for name, windows in rows if (name, windows) not in asked]:
         raise Refused(f"linux.tsv has lines for numbers that pkg/engine does not have: {', '.join(strange)}")
     if strange := ordered - fields.keys():
         raise Refused(f"linux.tsv calls objects `ordered` that pkg/engine does not have: {', '.join(sorted(strange))}")
     return known
+
+
+def numbers(engine):
+    """Every number of the package, the lines of linux.tsv, and what is known of each number."""
+    rows, objects, ordered = table((engine / "linux.tsv").read_text(encoding="utf-8"))
+    found = grouped([*places(engine)], objects)
+    return found, rows, natives(found, rows, ordered)
+
+
+def ends_there(line, start, end, helpers):
+    """Whether the number at this place of a line is an index, a length or part of a difference. `helpers` are functions of
+    the package that take copied bytes and a place in them."""
+    depth, at = 0, start - 1
+    while at >= 0 and (depth or line[at] not in "([{"):
+        depth += (line[at] in ")]}") - (line[at] in "([{")
+        at -= 1
+    opened, before = (line[at], line[:at]) if at >= 0 else ("", "")
+    indexed = opened == "[" and re.search(r"[\w)\]]$", before)
+    called = opened == "(" and (TAKES_A_LENGTH.search(before) or re.sub(r".*[^\w]", "", before) in helpers)
+    return bool(indexed or called or line[:start].endswith("- ") or line[end:].startswith(" - "))
+
+
+def left(engine, found, rows, known):
+    """What `linux left` says, line by line."""
+    texts = [*sources(engine)]
+    lost = {place.constant for place in found if place.constant and known[place.kind, place.name, place.value].native is None}
+    worked_out = [(full(at[1], folder), {full(name[1], folder) for name in NAME.finditer(at[2])}) for _, folder, text in texts for at in WORKED_OUT.finditer(text)]
+    while more := {name for name, of in worked_out if name not in lost and of & lost}:
+        lost |= more
+    helpers = {found[1].rpartition(".")[2] for _, _, text in texts for found in TAKES_BYTES.finditer(text)}
+    for path, folder, text in texts:
+        for number, line in enumerate(text.splitlines(), 1):
+            for name in NAME.finditer(line):
+                if full(name[1], folder) in lost and ends_there(line, name.start(), name.end(), helpers):
+                    yield f"ends\t{folder}/{path.name}:{number}\t{full(name[1], folder)}"
+    for name, kinds in sorted(kinds_of(found).items()):
+        # What lies in `memory` is of the C++ library, and that one is another in each game.
+        if not name.startswith("memory.") and (wrong := falling(name, seen(name, kinds, rows)[1])):
+            yield f"falls\t{wrong}"
+    own = {}
+    for place in found:
+        own.setdefault(place.path, []).append(place)
+    for path, folder, text in texts:
+        for place in own.get(path, ()):
+            text = f"{text[:place.start]}{' ' * (place.end - place.start)}{text[place.end:]}"
+        text = WHOLE_CONSTANT.sub(lambda at: at[0] if HOLDS_PLACES.search(at[0]) else re.sub(r"[^\n]", " ", at[0]), RVA.sub(lambda at: " " * len(at[0]), text))
+        for number, line in enumerate(text.splitlines(), 1):
+            for bare in BARE.finditer(line):
+                if 4 <= int(bare[0], 0) < LARGEST:
+                    yield f"bare\t{folder}/{path.name}:{number}\t{bare[0]}\t{line.strip()}"
 
 
 def exchanged(text, own, known):
@@ -192,12 +296,9 @@ def members(tree):
     return sorted(named[name] for name in found)
 
 
-def second(tree):
-    """Every file of the second workspace by its path in it, and what is known of the numbers in its engine."""
+def second(tree, found, known):
+    """Every file of the second workspace by its path in it."""
     engine = tree / "pkg" / "engine"
-    rows, objects, ordered = table((engine / "linux.tsv").read_text(encoding="utf-8"))
-    found = grouped([*places(engine)], objects)
-    known = natives(found, rows, ordered)
     folders = members(tree)
     files = {Path(name): (tree / name).read_bytes() for name in ("package.lock", "blood-lint.json", "toolchain/pin.toml", ".gitignore", "pkg/.gitignore")}
     listed = "".join(f'"{folder.relative_to(tree).as_posix()}", ' for folder in folders)
@@ -217,7 +318,7 @@ def second(tree):
         if name not in files:
             raise Refused(f"{path.name} stands beside no {name.name}, so it takes nobody's place")
         files[name] = path.read_bytes()
-    return files, known
+    return files
 
 
 def write(files, out):
@@ -243,12 +344,16 @@ def counted(known):
     return f"{len(kinds)} fields: {kinds.count('seen')} seen, {kinds.count('first')} first of their object, {kinds.count('between')} between, {kinds.count('unknown')} unknown; {bare} u64 constants in hex without a line"
 
 
-def show(known, asked):
-    rows = [(name, value, row) for (kind, name, value), row in known.items()]
-    if strange := set(asked) - {name for name, _, _ in rows}:
+def show(found, known, asked):
+    if strange := set(asked) - {name for _, name, _ in known}:
         raise Refused(f"pkg/engine has no {', '.join(sorted(strange))}")
     if asked:
-        print("\n".join(f"{name}\t{value:#x}\t{'-' if row.native is None else hex(row.native)}\t{row.evidence}" for name, value, row in sorted(rows, key=lambda row: row[:2]) if name in asked))
+        ours = {}
+        for place in found:
+            ours.setdefault((place.kind, place.name, place.value), {})[place.constant or f"in {place.path.name}"] = None
+        for (kind, name, value), row in sorted(known.items(), key=lambda item: item[0][1:]):
+            if name in asked:
+                print(f"{name}\t{value:#x}\t{'-' if row.native is None else hex(row.native)}\t{row.evidence}\t{kind} {', '.join(ours[kind, name, value])}")
         return
     classes = {}
     for (kind, name, _), row in known.items():
@@ -260,16 +365,22 @@ def show(known, asked):
 
 
 def main(arguments):
-    if not arguments or arguments[0] not in {"fields", *blood.ELSEWHERE}:
+    if not arguments or arguments[0] not in {"fields", "left", *blood.ELSEWHERE}:
         print(__doc__)
         return 2
     command, *rest = arguments
-    files, known = second(blood.TREE)
+    engine = blood.TREE / "pkg" / "engine"
+    found, rows, known = numbers(engine)
     if command == "fields":
-        show(known, rest)
+        show(found, known, rest)
         return 0
-    print(f"native engine: {counted(known)}", file=sys.stderr, flush=True)
-    write(files, OUT / "blood")
+    lines = [*left(engine, found, rows, known)]
+    kinds = [line.partition("\t")[0] for line in lines]
+    if command == "left":
+        print("\n".join([*lines, *(f"{kind}: {kinds.count(kind)}" for kind in ("ends", "falls", "bare"))]))
+        return 1 if lines else 0
+    print(f"native engine: {counted(known)}; {kinds.count('ends')} places where an unknown number ends the program (`linux left`)", file=sys.stderr, flush=True)
+    write(second(blood.TREE, found, known), OUT / "blood")
     # The compiler's commands run in this tree from here on. Git goes on answering for the checkout, whose files these are.
     git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=blood.ROOT, capture_output=True, encoding="utf-8", check=True).stdout.strip()
     blood.shared()

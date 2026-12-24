@@ -1,11 +1,14 @@
-/// How the C++ library of the game's compiler builds a text and a sorted map. This is the native Linux game's library, with
-/// the names of the Windows one in `library.blood`. tools/blood/linux.py puts this file in the place of that one, so change
-/// both together.
+/// How the C++ library of the game's compiler builds a text, a sorted map, a chain and a hash map. This is the library of the
+/// native Linux game, with the names of the Windows one in `library.blood`. tools/blood/linux.py puts this file in the place
+/// of that one, so change both together.
 ///
-/// A text is a pointer, the length at 0x08, and at 0x10 either 16 bytes for a short text or the capacity of a long one. It
-/// is a short one when the pointer leads to these 16 bytes.
+/// A text is a pointer, the length at 0x08, and at 0x10 either the 16 bytes of a short text or the capacity of a long one.
+/// It is a short one when the pointer leads to these 16 bytes.
 /// A map holds its head node itself, with the count at 0x20 behind it. Nothing marks the head, and a side without a node
 /// is 0.
+/// A chain holds its head link itself, with the count at 0x10 behind it.
+/// A hash map has its buckets and their number first, then the first of its nodes and the count. A node knows only the next
+/// one, and the last has 0 there.
 namespace engine.memory
 
 /// Where the bytes of a text lie: `length` of them from `source` on, and a zero behind them.
@@ -14,18 +17,76 @@ pub struct TextPlace { pub source: u64, pub length: u64, pub is_inline: bool }
 
 /// `header` is a copy of the 32 bytes at `address`. `.None` when they cannot be a text. Whoever asks still has to look
 /// whether `source` is 0 and whether the zero is there, because each reader has its own words for that.
-pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> { sys.missing() }
+pub fn TextPlace.of(address: u64, header: [u8; 32]) -> Option<TextPlace> {
+    let source = std.bytes.load_u64_le(header, Text.DATA.offset)
+    let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
+    let is_inline = source == address.wrapping_add(Text.CAPACITY.offset)
+    let capacity = if is_inline { Text.INLINE_CAPACITY } else { std.bytes.load_u64_le(header, Text.CAPACITY.offset) }
+    if length > capacity { return .None }
+    .Some(TextPlace { source, length, is_inline })
+}
 
 /// The 16 bytes of the header that hold an inline text and the zero behind it.
-pub fn TextPlace.held(place: TextPlace, header: [u8; 32]) -> [u8] from { header } { sys.missing() }
+pub fn TextPlace.held(_place: TextPlace, header: [u8; 32]) -> [u8] from { header } { header[Text.CAPACITY.offset..Text.CAPACITY.offset + Text.INLINE_CAPACITY + 1] }
+
+/// The same as `of` from the game itself, which is asked for no more than the text needs.
+fn TextPlace.read(address: u64) -> TextPlace needs { Memory } fails { Refused } {
+    let .Some(length) = engine.memory.read<u64>(address.wrapping_add(Text.LENGTH.offset)) else { return refused("string length unreadable")? }
+    let .Some(source) = engine.memory.read<u64>(address) else { return refused("string pointer unreadable")? }
+    let is_inline = source == address.wrapping_add(Text.CAPACITY.offset)
+    let capacity = Text.INLINE_CAPACITY
+    if !is_inline {
+        let .Some(allocated) = engine.memory.read<u64>(address.wrapping_add(Text.CAPACITY.offset)) else { return refused("string capacity unreadable")? }
+        capacity = allocated
+    }
+    if length > capacity { return refused("string layout invalid")? }
+    TextPlace { source, length, is_inline }
+}
+
+/// Where the bytes of a text lie with the zero behind them, to read many of them together. `.None` when it cannot be a
+/// text. The pointer leads to the bytes of a short text as well, and the header alone does not tell it from a long one.
+pub fn heap_span(header: [u8; 32]) -> Option<Part> {
+    let length = std.bytes.load_u64_le(header, Text.LENGTH.offset)
+    let source = std.bytes.load_u64_le(header, Text.DATA.offset)
+    if source == 0 || length == std.u64.MAX { return .None }
+    if length > Text.INLINE_CAPACITY && length > std.bytes.load_u64_le(header, Text.CAPACITY.offset) { return .None }
+    .Some(Part { from: source, length: length + 1 })
+}
 
 /// How many bytes of a map `Tree.of` wants, from where the field of the map begins.
 pub const Tree.HEADER: u64 = 40
 /// How many bytes of a node `Tree.links` wants.
 pub const TreeLinks.LENGTH: u64 = 32
+/// Whether a mark tells the head from the other nodes, and a side without a node leads to it.
+const Tree.HAS_MARKS: bool = false
 
 /// The map at `map`, of which `header` holds the first bytes. Nothing is checked: a head of 0 is for the caller to refuse.
-pub fn Tree.of(map: u64, header: [u8]) -> Tree { sys.missing() }
+pub fn Tree.of(map: u64, header: [u8]) -> Tree { Tree { head: map, count: std.bytes.load_u64_le(header, 32) } }
 
 /// The links of the node at `node`, of which `bytes` holds the first ones. A side without a node leads to the head.
-pub fn Tree.links(tree: Tree, node: u64, bytes: [u8]) -> TreeLinks { sys.missing() }
+pub fn Tree.links(tree: Tree, node: u64, bytes: [u8]) -> TreeLinks {
+    let is_head = node == tree.head
+    let left = std.bytes.load_u64_le(bytes, TreeNode.LEFT.offset)
+    let parent = std.bytes.load_u64_le(bytes, TreeNode.PARENT.offset)
+    let right = std.bytes.load_u64_le(bytes, TreeNode.RIGHT.offset)
+    TreeLinks {
+        left: if left == 0 && !is_head { tree.head } else { left }
+        parent: if parent == 0 && is_head { tree.head } else { parent }
+        right: if right == 0 && !is_head { tree.head } else { right }
+        is_head
+    }
+}
+
+/// How many bytes of a chain `Chain.of` wants, from where the field of the chain begins.
+pub const Chain.HEADER: u64 = 24
+/// The chain at `list`, of which `header` holds the first bytes. Nothing is checked.
+pub fn Chain.of(list: u64, header: [u8]) -> Chain { Chain { head: list, count: std.bytes.load_u64_le(header, 16) } }
+
+/// Where the payload of a hash map's node begins.
+pub const HashedMap.PAYLOAD: u64 = 8
+/// The hash map whose field lies at `map`, `.None` when it cannot be read.
+pub fn HashedMap.read(map: u64) -> Option<HashedMap> needs { Memory } {
+    let header: [u8; 32] = [0; 32]
+    if !Memory.copy(map, mut header) { return .None }
+    .Some(HashedMap { first: std.bytes.load_u64_le(header, 16), end: 0, count: std.bytes.load_u64_le(header, 24) })
+}

@@ -1,0 +1,95 @@
+/// Made-up texts and maps as the Windows game builds them, for the tests of both games, and what holds only for that one.
+/// `library_tests.linux` has the same names for the native game.
+namespace engine.memory
+
+/// Where a short text lies in its header.
+priv const SHORT_AT: u64 = 0
+
+/// Builds a text at `at` of an image that begins at the address `base`. Its bytes go to `heap`, or into the header when
+/// `heap` is 0.
+priv fn put_text(mut bytes: Vec<u8>, base: u64, at: u64, text: [u8], heap: u64) {
+    let from = if heap == 0 { at + SHORT_AT } else { heap }
+    sys.bytes.copy(mut bytes[from..from + text.len()], text)
+    if heap != 0 { bytes.put_u64_le(at, base + heap) }
+    bytes.put_u64_le(at + Text.LENGTH.offset, text.len())
+    bytes.put_u64_le(at + Text.CAPACITY.offset, if heap == 0 { 15 } else { std.num.max(text.len(), 31) })
+}
+
+/// Where the map of `put_map` lies in its image, and its head node.
+priv const MAP: u64 = 0x40
+priv const HEAD: u64 = 0x100
+/// What a side without a node holds.
+priv const NO_NODE: u64 = HEAD
+/// Builds a map of `count` nodes in an image that begins at the address 0. The links are for the caller to put.
+priv fn put_map(mut bytes: Vec<u8>, count: u64) {
+    bytes[HEAD + TreeNode.NIL.offset] = 1
+    bytes.put_u64_le(MAP, HEAD)
+    bytes.put_u64_le(MAP + 8, count)
+}
+
+test "a text of the Windows game is short when its capacity says so" {
+    let bytes = Vec.zeroed_u8(0x20)
+    put_text(mut bytes, 0x1000, 0, b"GER", 0)
+    let .Some(place) = TextPlace.of(0x1000, header_of(bytes)) else { fail Refused { why: "no text" } }
+    assert place == TextPlace { source: 0x1000, length: 3, is_inline: true }
+    let header = header_of(bytes)
+    assert place.held(header).len() == 16 && place.held(header)[..4] == b"GER\0" && heap_span(header).is_none()
+    for (length, capacity) in [(3u64, 14u64), (16, 15), (0, 0)] {
+        bytes.put_u64_le(Text.LENGTH.offset, length)
+        bytes.put_u64_le(Text.CAPACITY.offset, capacity)
+        assert TextPlace.of(0x1000, header_of(bytes)).is_none() && heap_span(header_of(bytes)).is_none()
+    }
+    bytes.put_u64_le(0, 0x5000)
+    bytes.put_u64_le(Text.LENGTH.offset, 7)
+    bytes.put_u64_le(Text.CAPACITY.offset, 31)
+    assert TextPlace.of(0x1000, header_of(bytes)) == .Some(TextPlace { source: 0x5000, length: 7, is_inline: false })
+    assert heap_span(header_of(bytes)) == .Some(Part { from: 0x5000, length: 8 })
+}
+
+test "a map of the Windows game is told by its mark, and the old forms answer the same" {
+    let bytes = five_nodes()
+    provide { Memory.Recorded(Image.at(0, bytes.clone())) } {
+        let .Some(tree) = Tree.read(MAP) else { fail Refused { why: "no map" } }
+        assert tree == Tree { head: HEAD, count: 5 }
+        assert tree.links_at(HEAD) == .Some(TreeLinks { left: 0x200, parent: 0x400, right: 0x600, is_head: true })
+        assert tree.links_at(0x500) == .Some(TreeLinks { left: HEAD, parent: 0x600, right: HEAD, is_head: false })
+        let values: Vec<u64> = []
+        let end = try walk_set(HEAD, 5) { value => values.push(value) }
+        assert end.is_ok() && values == [1, 2, 3, 4, 5]
+        let cursor = TreeCursor.from_parts(bytes[MAP..MAP + 16], bytes[HEAD..HEAD + 26])?
+        assert TreeCursor.header(bytes[MAP..MAP + 16])? == (HEAD, 5) && cursor.count() == 5 && cursor.advance()? == .Some(0x200)
+    }
+    // Another node with the mark, a head without it, and one whose mark is no 1.
+    let foreign = five_nodes()
+    foreign[0x300 + TreeNode.NIL.offset] = 1
+    assert walked(foreign, 5) is .Err(.ForeignSentinel)
+    assert nodes_of(foreign).1 == "character role map child sentinel invalid"
+    bytes[HEAD + TreeNode.NIL.offset] = 0
+    assert walked(bytes, 5) is .Err(.InvalidHead) && nodes_of(bytes).1 == "character role map sentinel invalid"
+    bytes[HEAD + TreeNode.NIL.offset] = 3
+    assert walked(bytes, 5).is_ok() && nodes_of(bytes).1 == "character role map sentinel invalid"
+}
+
+test "a chain of the Windows game points at its head" {
+    let bytes = Vec.zeroed_u8(0x20)
+    bytes.put_u64_le(0x10, 0x5000)
+    bytes.put_u64_le(0x18, 2)
+    provide { Memory.Recorded(Image.at(0x1000, move bytes)) } {
+        assert Chain.read(0x1010) == .Some(Chain { head: 0x5000, count: 2 }) && Chain.read(0x1018).is_none()
+    }
+}
+
+/// Builds a hash map of three nodes at 0x40, with the numbers 7, 8 and 9.
+priv fn three_hashed() -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(0x400)
+    bytes.put_u64_le(0x48, 0x100)
+    bytes.put_u64_le(0x50, 3)
+    for (node, next, before) in [(0x100u64, 0x200u64, 0x180u64), (0x200, 0x300, 0x100), (0x300, 0x180, 0x200), (0x180, 0x100, 0x300)] {
+        bytes.put_u64_le(node, next)
+        bytes.put_u64_le(node + 8, before)
+    }
+    bytes.put_u64_le(0x210, 7)
+    bytes.put_u64_le(0x310, 8)
+    bytes.put_u64_le(0x190, 9)
+    bytes
+}

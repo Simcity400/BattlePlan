@@ -41,6 +41,20 @@ test "a row that is not whole is read field by field" {
     }
 }
 
+/// A field as the engine of the native game has it when nobody found it there.
+priv const Army.LOST: Field<Army, u32> = Field { offset: OUT_OF_REACH + 0x20 }
+
+test "a field that nobody found leaves no row whole, and the others are still read" {
+    let lost: Shape<Army> = Shape.new([Army.HANDLE.part(), Army.LOST.part()])
+    let fuel: Moved<Wing, i64> = Moved { original: OUT_OF_REACH + 0x10 }
+    assert Army.OWNER.is_known() && !Army.LOST.is_known() && Wing.FUEL.is_known() && !fuel.is_known()
+    provide { Memory.Recorded(Image.at(0x1000, [i.to_u8() for i in 0u64..0x44])) } {
+        let rows = gather([0x1000], lost)
+        assert !rows.is_whole(0) && rows.get(0, Army.HANDLE).is_none() && rows.bytes(0, 0, 8).is_none()
+        assert rows.read(0, Army.HANDLE) == .Some(0x0706_0504_0302_0100) && rows.read(0, Army.LOST).is_none()
+    }
+}
+
 test "rows read ahead answer once for all, and the rest goes to the game" {
     let words: Vec<u8> = []
     for word in [0x1200u64, 0x1300, 0x1400, 0x1500] { words.push_u64_le(word) }
