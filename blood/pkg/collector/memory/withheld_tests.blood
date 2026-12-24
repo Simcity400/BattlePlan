@@ -1,0 +1,36 @@
+namespace collector.memory
+
+priv const SITE: exe.Rva = exe.Rva { at: 0x1f34d0 }
+priv const OTHER: exe.Rva = exe.Rva { at: 0x22c6480 }
+
+priv fn reader(site: exe.Rva, fails_too: bool) -> u64 needs { exe.sites.Sites } fails { engine.memory.Refused } {
+    let at = exe.sites.at(site)
+    if fails_too { fail engine.memory.Refused { why: "no world" } }
+    at ?? 0
+}
+
+test "a table whose reader asked for a withheld site can't be had, whatever the reader answered" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: 0x1000, withheld: .Some(SITE) }) } {
+        let withheld = Withheld.nothing()
+        // What was asked for before belongs to no table.
+        let _ = exe.sites.at(SITE)
+        assert withheld.reading(.States, { => reader(OTHER, false)? })? == 0x1000 + OTHER.at
+        assert withheld.told() == []
+        assert withheld.reading(.Politics, { => reader(SITE, false)? })? == 0
+        assert (try withheld.reading(.Fleets, { => reader(SITE, true)? })).is_err()
+        let other = Withheld.nothing()
+        let _ = other.reading(.Politics, { => reader(SITE, false)? })?
+        other.add(withheld)
+        let told = other.told()
+        assert [one.0 for one in told] == [record.tables.Table.Politics, record.tables.Table.Fleets]
+        assert told[0].1 == "site withheld: the executable has not been located yet"
+    }
+}
+
+test "a keyword that this build spells otherwise withholds a table as well" {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { withheld_token: .Some(.GuaranteeRelation) }) } {
+        let withheld = Withheld.nothing()
+        for _ in 0u64..2 { let _ = withheld.reading(.States, { => exe.sites.fixed(.GuaranteeRelation) }) }
+        assert withheld.told() == [(record.tables.Table.States, game.values.fixed_tokens.FixedToken.GuaranteeRelation.mismatch())]
+    }
+}

@@ -22,8 +22,10 @@ pub struct Moment { pub branch: u64, pub hour: i32, pub unbroken_since: i32 }
 /// What an hour says about a table. Rows stand by their keys, and are rounded as the recording keeps them.
 @derive(Eq)
 pub enum Told<R> {
-    /// Nothing differs from the last time.
+    /// Nothing differs from the last time. It was read this hour, or the hooks vouch for it.
     Same
+    /// Nobody looked this hour, so it stands as it was told last. A recording keeps apart when a table was looked at.
+    NotRead
     /// Rows that are new or changed, and the keys of those that are gone. `kept` is empty, or has for each row a bit for each column
     /// that is known to be as it was; what the row says there means nothing.
     Changed { rows: Vec<R>, gone: Vec<uint.U128>, kept: Vec<u64> }
@@ -58,6 +60,9 @@ pub fn whole<R: record.rows.Row>(outcome: engine.memory.Outcome, move rows: Vec<
     if end is .Without(missing) { .Partial { rows, missing } } else { .Whole(move rows) }
 }
 
+/// A table whose reader could not even begin: that matters only in an hour in which it would have been read.
+pub fn missed<R>(table: record.tables.Table, hour: i32, is_forced: bool, why: str) -> Told<R> { if table.should_walk(hour, is_forced) { .Unavailable(why.clone()) } else { .NotRead } }
+
 /// Brings rows into the order of their keys. False when two have the same.
 fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
     if rises(rows.len(), { i => record.rows.Row.key(rows[i]) }) { return true }
@@ -80,7 +85,7 @@ fn rises(count: u64, key: u64 -> uint.U128) -> bool {
 /// `.None` when there is nothing to write: nothing changed, or there is no table.
 pub fn Told.put<R: record.rows.Row>(told: Told<R>, mut batch: record.columnar.writer.Batch, mut cells: record.rows.Cells) -> Option<record.columnar.writer.Coverage> fails { record.Invalid } {
     match told {
-        .Same | .Unavailable(_) => .None
+        .Same | .NotRead | .Unavailable(_) => .None
         .Whole(rows) => {
             put_rows(rows, [], mut batch, mut cells)?
             .Some(.Complete)

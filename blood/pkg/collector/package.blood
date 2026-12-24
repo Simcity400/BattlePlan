@@ -21,7 +21,7 @@ Package {
             libs: ["synchronization", "ntdll"]
         }
         linux: Link {
-            c_sources: ["native/watch.c", "native/texts.c"]
+            c_sources: ["native/linux/slots.c", "native/watch.c", "native/texts.c"]
             c_flags: ["-std=c17", "-Wall", "-Wextra", "-Werror"]
         }
     }

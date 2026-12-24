@@ -30,7 +30,7 @@ priv fn world(countries: [(u64, u32, i32)], list: [u64], links: [u32]) -> engine
         std.bytes.store_u32_le_slice(mut id, 0, number)
         let state: [u8; 4] = [0; 4]
         std.bytes.store_u32_le_slice(mut state, 0, capital.to_u32())
-        stretches.push(engine.memory.Stretch { address: at + engine.country.Country.ID, bytes: id.to_vec() })
+        stretches.push(engine.memory.Stretch { address: at + engine.country.Country.ID.offset, bytes: id.to_vec() })
         stretches.push(engine.memory.Stretch { address: at + engine.country.Country.CAPITAL.offset, bytes: state.to_vec() })
     }
     engine.memory.Image.new(move stretches)

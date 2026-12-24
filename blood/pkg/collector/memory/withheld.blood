@@ -1,0 +1,47 @@
+/// Which tables can't be had on this build of the game, because a place or a keyword that their readers use is withheld.
+///
+/// A reader that asks for such a site gets `.None` and may well go on, with a table that lacks something and doesn't say so. The layer
+/// of `exe.sites.Sites` remembers that it was asked. Whoever runs a reader therefore says for which table, and the recording then calls that
+/// table unavailable, in this hour and all later ones, with the reason of the site (Rust: `read_accounting.rs`,
+/// `site_withholding.rs`).
+///
+///     let read = withheld.reading(.States) { read_states(world) }
+///
+/// One `Withheld` for each thread that reads, as with `Sites` itself; `add` joins them.
+namespace collector.memory
+
+pub struct Withheld { priv sites: Vec<(record.tables.Table, exe.Rva)>, priv words: Vec<(record.tables.Table, game.values.fixed_tokens.FixedToken)> }
+
+pub fn Withheld.nothing() -> Withheld { Withheld { sites: [], words: [] } }
+
+/// Runs the reader of a table. When it fails, what it asked for in vain is still noted.
+pub fn Withheld.reading<T>(mut withheld: Withheld, table: record.tables.Table, read: () -> T from { read } fails E) -> T needs { exe.sites.Sites } fails E {
+    // What somebody else has asked for says nothing about this table.
+    let _ = exe.sites.Sites.take_taint()
+    let _ = exe.sites.Sites.take_tainted_token()
+    defer withheld.note(table)
+    read()?
+}
+priv fn Withheld.note(mut withheld: Withheld, table: record.tables.Table) needs { exe.sites.Sites } {
+    if exe.sites.Sites.take_taint() is .Some(site) && !withheld.sites.any({ one => one.0 == table }) { withheld.sites.push((table, site)) }
+    if exe.sites.Sites.take_tainted_token() is .Some(word) && !withheld.words.any({ one => one.0 == table }) { withheld.words.push((table, word)) }
+}
+
+pub fn Withheld.add(mut withheld: Withheld, other: Withheld) {
+    for one in other.sites { if !withheld.sites.any({ own => own.0 == one.0 }) { withheld.sites.push(one) } }
+    for one in other.words { if !withheld.words.any({ own => own.0 == one.0 }) { withheld.words.push(one) } }
+}
+
+/// The tables that can't be had, each with its reason.
+pub fn Withheld.told(withheld: Withheld) -> Vec<(record.tables.Table, str)> needs { exe.sites.Sites } {
+    let told: Vec<(record.tables.Table, str)> = []
+    for (table, site) in withheld.sites {
+        told.push((table, if exe.sites.Sites.refusal(site) is .Some(why) { "${why.part} withheld: ${why.reason}" } else { "a game site this table reads is withheld on this build" }))
+    }
+    for (table, word) in withheld.words {
+        if told.any({ one => one.0 == table }) { continue }
+        let proven = try exe.sites.proven(word)
+        told.push((table, if proven is .Err(invalid) { invalid.why.clone() } else { word.mismatch() }))
+    }
+    told
+}
