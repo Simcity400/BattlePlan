@@ -86,6 +86,23 @@ test "a campaign's table that cannot be read is looked for once, however long th
     }
 }
 
+test "a table that the run got only later is not there before, which nobody has to look at again" {
+    let file = provide { std.sys.Host } { vector("following")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, Plain(.Ok(12)) } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = with_campaign(mut unpacker)?
+        defer on.close()
+        // Its first epoch begins with hour 6,003.
+        let later = [Field { table: 201, column: 0, letter: 'n' }]
+        let (before, _) = read_tables(on, record.hour.Kept.nothing(), wanted(later), record.file.RunHour { run: 1, hour: 6_002 })?
+        let (since, _) = read_tables(on, record.hour.Kept.nothing(), wanted(later), record.file.RunHour { run: 1, hour: 6_003 })?
+        assert before.stand_of(later[0]) == .Unavailable && !before.lacks(later)
+        assert since.stand_of(later[0]) == .Complete
+    }
+}
+
 test "a recording that was written anew, cut or emptied refuses the whole read by name" {
     let file = provide { std.sys.Host } { vector("following")? }
     let rewritten = provide { std.sys.Host } { vector("rewritten")? }

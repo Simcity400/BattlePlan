@@ -95,6 +95,9 @@ pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: 
 const MISSED_AT_LOAD: str = "Units delivered in hours the recording missed at a load are not counted"
 const UNPLACED: str = "Some production lines could not be placed on a country because no tag holds their country at this hour"
 
+/// Why units may be missing from the totals, or nothing when none are.
+pub fn LineTotals.not_counted(totals: LineTotals) -> Option<str> { if totals.missed { .Some(totals.uncounted.reason() ?? MISSED_AT_LOAD) } else { .None } }
+
 /// Why the lines cannot be told at the hour of the tables.
 pub fn lines_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
@@ -113,7 +116,7 @@ pub fn lines(tables: facts.kit.Tables, at: record.file.RunHour, before: LineTota
     let placed = place(tables, holding, table, mut answer)
     let made = made_by(tables)
     let unmade: Option<str> = if output.complete() { .None } else { .Some(output.stand.refused("Units made are").why) }
-    let lost: Option<str> = if before.missed { .Some(before.uncounted.reason() ?? MISSED_AT_LOAD) } else { .None }
+    let lost = before.not_counted()
     for (key, row) in placed {
         answer.keys.push(key)
         answer.push(FACTORIES, factories(table.number(ACTIVE, row), "Active factories not recorded"))
