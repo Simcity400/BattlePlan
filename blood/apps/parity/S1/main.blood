@@ -1,17 +1,18 @@
 /// Asks the blocks that the Rust side wrote down, at the same hours and in the same scopes, and writes the same lines.
 namespace parity_s1
 
-struct Asked { game: str, user: str, cache: str, recording: str, hours: str, blocks: str, out: str, language: str, only: Vec<str> }
+struct Asked { game: str, user: str, cache: str, recording: str, hours: str, blocks: str, out: str, language: str, pack: str, only: Vec<str> }
 
-/// usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE [ONLY,..]
+/// PACK holds the scripts that the recording was made with, as unit C1's oracle cuts them out of it; `-` takes the installed ones.
+/// usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,..]
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
-    if args.len() < 8 {
-        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE [ONLY,..]")
+    if args.len() < 9 {
+        std.sys.Stdio.eprintln("usage: GAME USER CACHE RECORDING HOURS BLOCKS OUT LANGUAGE PACK [ONLY,..]")
         return 2
     }
-    let only: Vec<str> = if args.get_cloned(8) is .Some(list) { list.split(",") } else { [] }
-    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), blocks: args[5].clone(), out: args[6].clone(), language: args[7].clone(), only }
+    let only: Vec<str> = if args.get_cloned(9) is .Some(list) { list.split(",") } else { [] }
+    let asked = Asked { game: args[0].clone(), user: args[1].clone(), cache: args[2].clone(), recording: args[3].clone(), hours: args[4].clone(), blocks: args[5].clone(), out: args[6].clone(), language: args[7].clone(), pack: args[8].clone(), only }
     let told = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, lua.Native } { try answer(asked) }
     match told {
         .Ok(_) => 0
@@ -29,11 +30,29 @@ priv fn answer(asked: Asked) needs { content.Reading, lua.Native, record.file.Re
         .Ok(own) => match (try own.rules.get_view()) { .Ok(list) => .Ok(list.to_owned()), .Err(withheld) => .Err(content.Refused { why: "$withheld" }) }
         .Err(withheld) => .Err(content.Refused { why: "$withheld" })
     }
-    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone(), dlc_order: .None }) catch { failure => fail Failed { why: failure.why.clone() } }
+    let mount = mounted(asked) catch { failure => fail Failed { why: failure.why.clone() } }
     mount.words = content.script.Vocabulary.of(installed.tables)
     let told = try answers(asked, mount.layers(), rules)
     let _ = mount.close()
     told?
+}
+
+/// The game with the mods of the user folder, or the scripts that the recording holds.
+priv fn mounted(asked: Asked) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
+    if asked.pack == "-" {
+        let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone(), dlc_order: .None })?
+        return mount
+    }
+    let length = (std.sys.Fs.read(asked.pack) catch { _ => fail content.Failure.invalid("no ${asked.pack}") }).len()
+    let pack = content.layers.Pack.open(.At { path: asked.pack.clone(), offset: 0 }, length)?
+    let nothing = content.layers.Roster { dlc: [], mods: [] }
+    let loaded = content.layers.Loaded { unproven: nothing.clone(), absent: nothing.clone(), order: nothing.clone(), shadowed: nothing.clone() }
+    let identity = content.layers.Identity { exe_hash: pack.exe_hash, vanilla_hash: pack.vanilla_hash, dlc: [], mods: [], loaded }
+    for layer in pack.layers {
+        if layer.role == .Dlc { identity.dlc.push(content.layers.Dlc { id: layer.id.clone(), hash: layer.hash, declared_checksum: .None }) }
+        if layer.role == .Mod { identity.mods.push(content.layers.Mod { id: layer.id.clone(), display_name: "", declared_version: "", hash: layer.hash }) }
+    }
+    content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: asked.game.clone(), user_dir: asked.user.clone(), cache_dir: asked.cache.clone() })?
 }
 
 priv fn answers(asked: Asked, layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) needs { content.Reading, lua.Native, record.file.Reading, std.sys.Stdio } fails { Failed } {

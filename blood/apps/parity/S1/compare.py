@@ -13,7 +13,8 @@
     python blood/apps/parity/S1/compare.py asked BLOCKS           the blocks that can tell them; ask both sides for these with --only
     python blood/apps/parity/S1/compare.py caught RUST BLOOD      which of them the answers show
 
-CASE is campaign, uk or modded. The answers of the Rust side are asked of its own reading of every scripted trigger. With
+CASE is campaign, uk or modded. The scripts that long8 was made with differ from the installed ones: DIR holds them as
+pack-long8.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
 """
 import argparse
@@ -26,9 +27,9 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 OURS = "L:/battleplan-blood"
 CASES = {
-    "campaign": ("long8", "campaign", "campaign.10.txt", None),
-    "uk": ("uk8", "uk", "uk.10.txt", None),
-    "modded": ("long8", "campaign", "campaign.10.txt", "modded"),
+    "campaign": ("long8", "campaign", "campaign.10.txt", None, "pack-long8.bin"),
+    "uk": ("uk8", "uk", "uk.10.txt", None, None),
+    "modded": ("long8", "campaign", "campaign.10.txt", "modded", None),
 }
 
 
@@ -36,13 +37,13 @@ KINDS = {"c": "conditions", "w": "weights", "t": "targets", "l": "collections", 
 
 
 def commands(case, rust, blood, work, more=()):
-    recording, stack, hours, content = CASES[case]
+    recording, stack, hours, content, pack = CASES[case]
     recording, hours = f"{OURS}/reference/inputs/{recording}.battleplan", str(HERE / hours)
     told, ours = f"{work}/{case}-rust", f"{work}/{case}-blood"
     first = [rust, "triggers", recording, "--hours", hours, "--game", f"{OURS}/game", "--user", f"{OURS}/stacks/{stack}", "--cache", f"{work}/cache-{case}", "--out", told]
     if content:
         first += ["--stack", f"{OURS}/stacks/{content}"]
-    second = [blood, f"{OURS}/game", f"{OURS}/stacks/{content or stack}", f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "english"]
+    second = [blood, f"{OURS}/game", f"{OURS}/stacks/{content or stack}", f"{work}/cache-{case}-blood", recording, hours, f"{told}/blocks.bin", ours, "english", f"{work}/{pack}" if pack else "-"]
     return first + (["--only", ",".join(more)] if more else []), second + ([",".join(more)] if more else []), told, ours
 
 
