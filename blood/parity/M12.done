@@ -1,5 +1,5 @@
 Unit M12: pkg/map/gui/sprites
-commit     COMMIT on blood/M12, with t3/rewrite-repo-in-blood-1, blood/M1, blood/M11 and blood/X4 as they stood on 25 December 2026, 08:35
+commit     259de7356b on blood/M12, with t3/rewrite-repo-in-blood-1, blood/M1, blood/M11 and blood/X4 as they stood on 25 December 2026, 08:35
 reference  crates/ at the commit of blood-reference, asked by blood/apps/parity/M12/reference (reference.py lays it in and builds it)
 compiler   the pin of blood/toolchain/pin.toml; the patched one accepts it and passes the same tests. Judged programs: --lto thin
 reader     none yet
