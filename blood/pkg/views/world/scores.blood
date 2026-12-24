@@ -1,0 +1,209 @@
+/// The game's score: over time, as a race and as a table.
+namespace views.world
+
+/// The six scores, in the order of their figures.
+const SCORES: [facts.world.ScorePart; 6] = [facts.world.ScorePart.Total, facts.world.ScorePart.Army, facts.world.ScorePart.Navy, facts.world.ScorePart.Air, facts.world.ScorePart.Industry, facts.world.ScorePart.Land]
+priv fn score_label(part: facts.world.ScorePart) -> str { match part { .Total => "Total Score", .Army => "Army", .Navy => "Navy", .Air => "Air", .Industry => "Industry", .Land => "Land" } }
+/// What a chart calls it: "Army Score".
+priv fn score_measure(part: facts.world.ScorePart) -> str { if part == .Total { "Total Score" } else { "${score_label(part)} Score" } }
+/// "Every Army Score Is 0"
+fn all_zero(part: facts.world.ScorePart) -> str { if part == .Total { "Every Country Scores 0" } else { "Every ${score_label(part)} Score Is 0" } }
+
+/// Which score is shown. `zero`: what the chosen one is called when the campaign multiplies it by nothing; `live`: the first that counts,
+/// which then takes its place.
+@derive(Eq)
+struct ScoreRanking { by: facts.world.ScorePart, zero: Option<str>, live: Option<facts.world.ScorePart> }
+/// Every country has 0 and no other score counts either.
+fn ScoreRanking.is_nothing(ranking: ScoreRanking) -> bool { ranking.zero is .Some(_) && ranking.live is .None }
+/// `zeros`: for each score whether the campaign multiplies it by nothing. The total is made of army, navy and air.
+fn is_score_zero(zeros: [bool], part: facts.world.ScorePart) -> bool {
+    if part == .Total { zeros[0] || (zeros[1] && zeros[2] && zeros[3]) } else { zeros[std.arena.Ordinal.index(part)] }
+}
+fn score_ranking(chosen: facts.world.ScorePart, zeros: [bool]) -> ScoreRanking {
+    if !is_score_zero(zeros, chosen) { return ScoreRanking { by: chosen, zero: .None, live: .None } }
+    let live: Option<facts.world.ScorePart> = .None
+    for part in SCORES { if live is .None && part != chosen && !is_score_zero(zeros, part) { live = .Some(part) } }
+    ScoreRanking { by: live ?? chosen, zero: .Some(all_zero(chosen)), live }
+}
+/// Out of the rows of `GameScoreMultipliers`. A multiplier that is not known is none that is 0.
+priv fn score_zeros(ask_at: u64, work: views.shared.Work) -> Vec<bool> { if work.answer_or_why(ask_at) is .Ok(answer) { [facts.world.is_multiplied_by_zero(answer, part) for part in SCORES] } else { Vec.filled(SCORES.len(), false) } }
+
+fn score_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let ranking = score_ranking(chosen_score(options), score_zeros(0, work))
+    let look = views.shared.ChartLook { measure: score_measure(ranking.by), format: .Integer, scale: .Decimal(5), absent: "Game scores were not recorded for this country at this hour", steps: true }
+    if ranking.is_nothing() { return .Chart(Box.new(views.shared.empty_chart(on, look, value.body.Empty { label: ranking.zero ?? "" }, 0, work)?)) }
+    .Chart(Box.new(views.shared.chart_of(on, options, look, views.shared.LinesLook { of: .Part(std.arena.Ordinal.index(ranking.by).to_u32()) }, 0, [], mut work)?))
+}
+
+fn score_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let ranking = score_ranking(chosen_score(options), score_zeros(1, work))
+    let label = score_label(ranking.by)
+    let figure = std.arena.Ordinal.index(ranking.by)
+    let is_split = ranking.by == .Total && options.toggle(views.shared.SPLIT)
+    let spec = widget.bars.Spec { form: .Race, label: label.clone(), unit: .Some("Points"), ranks: true, splits: is_split }
+    let ask = widget.bars.Ask {}
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    if ranking.is_nothing() { ask.nothing = .Some(value.body.Empty { label: ranking.zero ?? "" }) } else if options.countries(views.shared.COUNTRIES).is_empty() {
+        // Countries with 0 are left out before anything is ranked, so without any other there is nothing at all.
+        let answer = work.answer(0)?
+        let followed: Vec<u32> = if options.country(views.shared.FOLLOW) is .Some(tag) { on.world.slots(tag.to_owned()) } else { [] }
+        let has_any = false
+        for row in 0..answer.keys.len() { if !answer.figure(figure, row).is_zero() || followed.contains(answer.keys[row].high.to_u32()) { has_any = true } }
+        if !has_any { ask.nothing = .Some(value.body.Empty { label: views.shared.nothing_of(label) }) }
+    }
+    let columns = views.shared.BarColumns { figure: .Some(figure), parts: if is_split { .Columns { figures: [1, 2, 3], hatched: [] } } else { .Without } }
+    .Bars(Box.new(views.shared.bars_of(on, options, spec, ask, 0, columns, mut work)?))
+}
+
+priv const NO_SCORE: str = "The recording holds no score for this country at this hour."
+priv const NO_MULTIPLIER: str = "The recording holds no score multiplier at this hour"
+priv const NO_MEMBERS: str = "Faction membership was not read beside the game scores"
+/// In which faction a country is. `order`: the faction's number, by which groups stand.
+@derive(Eq)
+enum Membership { Member { word: str, order: i64, name: value.Value<value.Text>, flag: Option<value.Art> }, Independent, Unknown(str) }
+/// The places of the texts and pictures of `wars.factions` (F9) and whether the view asks it: `ask_at` 2, as soon as F9's dataset is one of all.
+priv const ASKS_FACTIONS: bool = false
+priv const MEMBER_FACTION: u64 = 2
+priv const MEMBER_FACTION_NAME: u64 = 3
+priv const MEMBER_FLAG: u64 = 1
+/// The faction of each of these slots.
+priv fn memberships(on: views.shared.Ground, slots: [u32], mut work: views.shared.Work) -> Vec<Membership> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    if !ASKS_FACTIONS { return [.Unknown(NO_MEMBERS.clone()) for _ in slots] }
+    let (rows, places): (Vec<u32>, Vec<Option<u64>>) = ([], [])
+    match work.answer_or_why(2) {
+        .Err(why) => return [.Unknown(why.why.clone()) for _ in slots]
+        .Ok(answer) => {
+            for slot in slots {
+                let found = answer.keys.find_index({ key => key.high.to_u32() == slot })
+                if found is .Some(row) { places.push(.Some(rows.len())); rows.push(row.to_u32()) } else { places.push(.None) }
+            }
+        }
+    }
+    let names = views.shared.Work.names(on, mut work, 2, rows)?
+    let out: Vec<Membership> = []
+    for place in places {
+        let .Some(at) = place else { out.push(.Independent); continue }
+        let word: str = if names.texts[MEMBER_FACTION][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { "" }
+        if word.is_empty() { out.push(.Independent); continue }
+        out.push(.Member { order: faction_order(word), name: views.shared.text_at(names, MEMBER_FACTION_NAME, at, NO_MEMBERS), flag: if names.arts[MEMBER_FLAG][at] is .Some(art) { .Some(views.shared.art_of(art)) } else { .None }, word })
+    }
+    out
+}
+/// The number of `faction#12`; one that cannot be read comes behind all others.
+fn faction_order(word: str) -> i64 {
+    let parts = word.split("#")
+    let number: Option<i64> = if parts.len() > 1 { (try std.num.parse_i64(parts[parts.len() - 1])).ok() } else { .None }
+    number ?? (std.i64.MAX - 2)
+}
+priv fn no_faction() -> value.Value<value.Text> { value.text_or(.Some("No faction"), value.Reason.of("No faction")) }
+priv fn faction_tip(own: Membership) -> widget.table.TipLine {
+    match own {
+        .Member { name, flag, .. } => widget.table.TipLine { divider: true, art: flag.clone(), ..widget.table.TipLine.words("Faction", name) }
+        .Independent => widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Faction", no_faction()) }
+        .Unknown(why) => widget.table.TipLine { divider: true, ..widget.table.TipLine.words("Faction", value.not_recorded(value.Reason.of(why))) }
+    }
+}
+priv fn faction_group(own: Membership) -> widget.table.Group {
+    match own {
+        .Member { word, order, name, flag } => widget.table.Group { key: word.clone(), label: name.clone(), order, art: flag.clone() }
+        .Independent => widget.table.Group { key: "no-faction", label: no_faction(), order: std.i64.MAX }
+        .Unknown(why) => widget.table.Group { key: "faction-not-recorded", label: value.not_recorded(value.Reason.of(why)), order: std.i64.MAX - 1 }
+    }
+}
+/// "×2" beside the head of a score that the campaign multiplies by another number than 1.
+fn times_word(multiplier: value.Value<value.number.Fixed>) -> Option<str> {
+    let .Known(x) = multiplier else { return .None }
+    if x == value.number.Fixed.integer(1) { return .None }
+    let printed = value.format.format_exact(x, .Amount) catch { _ => return .None }
+    .Some("×$printed")
+}
+/// What the hover card says of multipliers that are not known, and what stands beside the head of each score.
+priv struct ScoreMultipliers { tips: Vec<widget.table.TipLine>, times: Vec<Option<str>> }
+priv fn score_multipliers(ask_at: u64, zeros: [bool], work: views.shared.Work) -> ScoreMultipliers {
+    let format: value.format.Format = .Number(value.format.NumberFormat { decimals: 5 })
+    let out = ScoreMultipliers { tips: [], times: [] }
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    match work.answer_or_why(ask_at) {
+        .Err(why) => out.tips.push(widget.table.TipLine { divider: true, ..widget.table.TipLine.amount("Multipliers", value.not_recorded(value.Reason.of(why.why)), format) })
+        .Ok(answer) => { for at in 0..SCORES.len() { figures.push(if answer.keys.is_empty() { value.not_recorded(value.Reason.of(NO_MULTIPLIER)) } else { answer.figure(at, 0) }) } }
+    }
+    for at in 0..SCORES.len() {
+        let is_zero = is_score_zero(zeros, SCORES[at])
+        if at >= figures.len() { out.times.push(if is_zero { .Some("×0") } else { .None }); continue }
+        out.times.push(if is_zero { .Some("×0") } else { times_word(figures[at]) })
+        if figures[at] is .Known(_) { continue }
+        out.tips.push(widget.table.TipLine { divider: out.tips.is_empty(), ..widget.table.TipLine.amount("${score_label(SCORES[at])} multiplier", figures[at], format) })
+    }
+    out
+}
+
+/// `game-score/table`. In a frame: nothing while the answers stand; else a line for each country that has a score.
+fn score_table(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let zeros = score_zeros(1, work)
+    let ranking = score_ranking(chosen_score(options), zeros)
+    let beside = score_multipliers(1, zeros, work)
+    let is_scored = !is_score_zero(zeros, ranking.by)
+    let table = widget.table.Builder.new(on.hour())
+    let country = table.names("country", "Country")
+    table.pin(country)
+    let columns: Vec<widget.table.Col<widget.table.Figure>> = []
+    for at in 0..SCORES.len() {
+        let part = SCORES[at]
+        let column = table.figures(part.word(), with_times(score_label(part), beside.times[at]), .Integer)
+        table.columns[column.at].has_bars = true
+        if is_score_zero(zeros, part) && part != ranking.by { table.columns[column.at].visibility = if is_scored { .Hidden } else { .Expanded } } else if part == .Total { table.columns[column.at].short = .Some(with_times("Score", beside.times[at])) } else if part == .Army { table.columns[column.at].priority = 2 } else if part == .Navy { table.columns[column.at].priority = 3 } else if part != ranking.by && ranking.live is .None { table.columns[column.at].visibility = .Expanded }
+        columns.push(column)
+    }
+    table.sort(columns[std.arena.Ordinal.index(ranking.by)], .Descending)
+    if ranking.zero is .Some(zero) {
+        table.spec.end_note = .Some(if ranking.live is .Some(live) { "Ranked By ${score_label(live)}" } else { zero.clone() })
+        table.spec.empty = .Some(widget.table.NoRows { message: zero.clone() })
+    } else { table.spec.foot_unit = .Some("Points") }
+
+    let slots: Vec<u32> = []
+    let figures: Vec<Vec<value.Value<value.number.Fixed>>> = []
+    let missing: Vec<str> = []
+    {
+        let answer = work.answer(0)?
+        views.shared.rank_countries(options, on, answer, mut table)
+        if views.shared.withheld(answer.population) is .None && !ranking.is_nothing() { table.spec.ranks = .On }
+        let found = views.shared.contenders(options, on.world, answer, [0, 1, 2, 3, 4, 5])
+        for row in found.rows {
+            slots.push(answer.keys[row.to_u64()].high.to_u32())
+            figures.push([views.shared.figure_at(answer, at, row.to_u64(), NO_SCORE) for at in 0..SCORES.len()])
+        }
+        missing = found.missing.clone()
+    }
+    let is_grouped = options.toggle(BY_FACTION)
+    let members = memberships(on, slots, mut work)?
+    for at in 0..slots.len() {
+        let key: str = if on.world.key(slots[at]) is .Some(own) { own.to_owned() } else { "#${slots[at]}" }
+        let line = widget.table.Line.new(key)
+        line.put(country, views.shared.country_cell(on, options, slots[at]))
+        for own in 0..columns.len() { line.amount(columns[own], figures[at][own]) }
+        if is_grouped { line.info.group = .Some(table.group(faction_group(members[at]))) }
+        line.info.tips = tips_with(members[at], beside.tips)
+        line.info.country = .Some(views.shared.tag_part(key).to_owned())
+        table.push(line)
+    }
+    for tag in missing {
+        let why = "More than one country is listed for $tag at this hour."
+        let unknown: Membership = .Unknown(why.clone())
+        let line = widget.table.Line.new(tag)
+        line.put(country, views.shared.unheld_cell(on, tag, why))
+        for own in columns { line.amount(own, value.not_recorded(value.Reason.of(why))) }
+        if is_grouped { line.info.group = .Some(table.group(faction_group(unknown))) }
+        line.info.tips = tips_with(unknown, beside.tips)
+        line.info.country = .Some(tag.clone())
+        table.push(line)
+    }
+    if ranking.zero is .None && slots.is_empty() && missing.is_empty() { table.spec.empty = .Some(widget.table.NoRows { message: "No Countries Scored" }) }
+    .Table(Box.new(views.shared.built(table)?))
+}
+priv fn with_times(label: str, times: Option<str>) -> str { if times is .Some(own) { "$label $own" } else { label.clone() } }
+priv fn tips_with(own: Membership, more: [widget.table.TipLine]) -> Vec<widget.table.TipLine> {
+    let tips = [faction_tip(own)]
+    for tip in more { tips.push(tip.clone()) }
+    tips
+}
