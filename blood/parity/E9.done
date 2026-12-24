@@ -1,53 +1,64 @@
-commit     07c0c739d2 (the last change of a reader is 063ee9daf0; after it only the joined branch was merged)
-reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
-compiler   the pin of blood/toolchain/pin.toml, without our patches; and the patched one (8f883a1): check of the whole tree and the unit tests
-reader     nobody has read it yet
+commit     e069bce03b (the first review repaired, on the joined branch at 002e9c5246). 9dc150bb0a merges 2eea7cbf4d (E12, W1), which
+           changes no file of these readers; the four runs of `trace` and `made` were repeated with a program of that commit
+reference  19f46a0997, as blood/Z6-recorder has it (92e1b11778); the Rust side is the example `politics` of trace-replay, laid there by
+           blood/apps/parity/E9/reference.py and built with tools/boat.py
+compiler   the pin of blood/toolchain/pin.toml, without our patches; and the patched one: check of the whole tree and the unit tests
+reader     one, at 6eabc1a699: one finding that had to be repaired and six small ones, all repaired
 
-The two programs of blood/apps/parity/E9/compare.py, ours as a release build (FRESH=1), run on Boat over the game file and Z6's two
-packed runs, eng_day (25 captures) and eng_paused (1). There the files of both sides were compared byte by byte.
+The two programs, ours as a release build (FRESH=1), run on Boat over the game file and Z6's two packed runs, eng_day (25 captures) and
+eng_paused (1). There the files of both sides were compared byte by byte, and where they differ judged by compare.py.
     trace  day.trace 25 12 6000             8197918 lines, 0 differ
     trace  paused.trace 1 12 6000           1847993 lines, 0 differ
     made   day.trace 25 6 12 150           13865566 lines, 0 differ
     made   paused.trace 1 8 12 150         18327379 lines, 0 differ
-    single paused.trace 1 1 WORLD 1, about 71500 faults in each world, at 063ee9daf0; worlds 18 and 19 again at 07c0c739d2, the same
-        world 17: 39 faults with a difference, 18: 47, 19: 42. OPEN, but not in these folders: all but two are three refusals of
-        engine/world that have other words in Rust (`definition token end overflow`, `dynamic modifier value array overflow`,
-        `modifier metadata row overflow`, each when a pointer is all ones). The two are the difference that E9.toml allows.
-    single, the same with the patch for engine/world (e9-work/E3-dynamic.patch, not on this branch)
-        worlds 17, 19, 22, 23, 24: 388149, 389101, 401694, 398163 and 408587 lines, 0 differ
-        worlds 18 and 20: 397367 and 412824 lines, 2 faults with a difference in each: the one that E9.toml allows
-        world 21: no result, the Rust program was ended there for lack of memory
-Before, with the same made-up games (made day.trace 25 6 30 150, on this computer, at abf781c153)    32771513 lines, 0 differ
+    single paused.trace 1 1 WORLD 1, about 71500 faults in each world
+        worlds 17 and 21: 388149 and 406996 lines, 0 differ
+        worlds 18 and 32: 397367 and 391789 lines, 0 differ; 2 and 1 refusals for lack of memory, as E9.toml allows
+    single paused.trace 1 1 WORLD 0, aimed: every word of every record gone once, every list with 1, 70 and 0x400000 entries
+        world 51: 361150 lines, 0 differ
+        worlds 7, 50 and 60: 370193, 375669 and 367790 lines, 0 differ; 6, 3 and 3 refusals for lack of memory, as E9.toml allows
+World 21 had no result before, because the Rust program was ended while eight of them shared one machine. None of its faults makes Rust
+ask for more than 1 GB at once. Others do, by counts that Rust checks nowhere before it reserves: world 18 for 240 GB (the edges of a
+network, network_auxiliary.rs:223) and world 32 for 25.7 GB (a list of sources, intel_sources.rs:231).
 
-What the comparison found in these readers, and is repaired: the reason that a pointer at the end of memory gets, in 17 places;
-pages of pointers of which one can't be read; the order in which countries are looked up; and where a source of knowledge goes in a
-list that is out of order (Rust takes the game's own steps of halving, ours took the library's search).
+What the comparison found in these readers, and is repaired: the reason that a pointer at the end of memory gets, in 17 places here and
+in three readers of engine/world; pages of pointers of which one can't be read; the order in which countries are looked up; and where a
+source of knowledge goes in a list that is out of order (Rust takes the game's own steps of halving, ours took the library's search).
 
-python tools/blood.py test pkg/engine/politics pkg/engine/intel
-    with FRESH=1, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1, on Linux    picked=133 passed=133 failed=0
-    on Windows, at 9b7d73991a                                                             picked=128 passed=128 failed=0
-python tools/blood.py check, the whole tree, both compilers                               ok: check
-python tools/blood.py lint pkg/engine/politics pkg/engine/intel apps/parity/E9            0 warnings
-    What it advises: records larger than 64 bytes that copy, names that repeat `intel` (both from E1's signatures), and three loops
-    of the comparison.
+python tools/blood.py test pkg/engine/politics pkg/engine/intel pkg/engine/world
+    plain, --guard, BLOOD_RT_SCRUB=1, BLOOD_CPU=generic and PATCHED=1, on Linux     picked=294 passed=294 failed=0
+after the merge, at 9dc150bb0a
+    python tools/blood.py test pkg/engine                                        picked=1565 passed=1565 failed=0 (2 are for Windows)
+    PATCHED=1, politics, intel, world and production                             picked=431 passed=431 failed=0
+    python tools/blood.py check, the whole tree, both compilers                  ok: check
+python tools/blood.py lint pkg/engine/politics pkg/engine/intel pkg/engine/world apps/parity/E9     no warning, only advice
 
-wrong values: 74, all found. Set A, one for each of 40 readers, in one build: the comparison finds all 40. Set B, 33 that are harder
-to see, in one build: the comparison finds 23, unit tests the other ten (a country's second number in the influence on trade; when
-portraits are kept; an advisor without a character; the order of a leader's ideologies; variables that cancel out; tag lists without
-a game; states of a network out of order; the owner of an operation manager; distances in the table of tokens; keys of modifiers
-that the program's code does not confirm). The last one is the library's search in place of the game's: a unit test and `single`.
+wrong values
+    set A, one for each of 40 readers, in one build of the final code: the comparison finds all 40 in `trace` and `made`, where the
+    program without them shows no difference
+    set B, 33 that are harder to see, in one build: `trace` and `made` find 21, unit tests the other twelve, each by its own test
+    (`single` and the aimed worlds do not count for these two sets: there every program ran into the time limit, the one without
+    wrong values too)
+    19 more that no comparison sees, in one build of the unit tests: all 19 found, each by the test that was written for it (the three
+    texts of engine/world; a name that points at its own header; a network in the place of another; the highest level of an upgrade; a
+    surrender target and a tooltip count below 0; a ring of edges without an end; a state's place outside its graph; and memory sized
+    by a count of the game in nine readers).
+
+memory: no reader of the two folders sizes anything by a count of the game. torn_counts_tests.blood in both folders sets each list of
+the made worlds to 0x400000 entries, 113 lists and the four of the agency window, and no reader asks for 3 MB besides the copies of the
+world that the test makes.
 
 public functions: 101. The comparison reaches all but two: CountryMemory.seed_status and PropagandaHistoryEffort.wrapping_add have
 unit tests.
 
-refusals: 539 texts. 165 were seen neither in a compared answer nor in a unit test:
-    28 are the names of hooked places and no refusals; 22 name the state of an agency's upgrade, which the comparison writes as a
-    number (13 of the 14 numbers were seen; the missing one says that the game's names changed during the read)
-    43 say that an address overflows or that a text is longer than any can be, 5 that a place of the program is withheld, 5 that
+refusals: 539 texts. 139 were seen neither in a compared answer nor in a unit test (165 before the review):
+    28 are the names of hooked places and no refusals; 16 name the state of an agency's upgrade, which the comparison writes as a
+    number
+    45 say that an address overflows or that a text is longer than any can be, 5 that a place of the program is withheld, 4 that
     something changed while it was read: no still memory does that
-    62 others. Of these the ones about an agency's shared upgrades and factories, the history of operations and the collaboration of
-    a surrendering country are heard by nobody, on either side: the value is missing then. The rest are mostly second checks of what
-    an earlier reader has refused already.
+    41 others. Most are about an agency's shared upgrades and factories, the history of operations, the collaboration of a
+    surrendering country and the operatives the map warns about: nobody hears them, on either side, the value is missing then. The
+    rest are second checks of what an earlier reader has refused already.
     All of them stand word for word in the Rust crates, except `country census not taken` (before the first hour, ours alone) and
     two of those that nobody hears.
 
