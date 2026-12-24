@@ -1,0 +1,65 @@
+/// The fields of the recorder's records: whole numbers with the lowest byte first, texts behind their length in four bytes.
+namespace record.records
+
+fn put_i32(mut out: std.bytes.Bytes, value: i32) { out.push_u32_le(value.to_u32()) }
+
+fn put_flag(mut out: std.bytes.Bytes, set: bool) { out.push_byte(if set { 1 } else { 0 }) }
+
+fn put_hour(mut out: std.bytes.Bytes, hour: Option<i32>) {
+    put_flag(mut out, hour.is_some())
+    if hour is .Some(hour) { put_i32(mut out, hour) }
+}
+
+/// Bytes behind their length.
+fn put_field(mut out: std.bytes.Bytes, bytes: [u8]) fails { record.Invalid } {
+    if bytes.len() > std.u32.MAX.to_u64() { fail record.Invalid { why: "byte field exceeds u32" } }
+    out.push_u32_le(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+fn put_text(mut out: std.bytes.Bytes, text: str) fails { record.Invalid } { put_field(mut out, std.bytes.of_str(text))? }
+
+fn put_length(mut out: std.bytes.Bytes, count: u64, why: str) fails { record.Invalid } {
+    if count > std.u32.MAX.to_u64() { fail record.Invalid { why: why.clone() } }
+    out.push_u32_le(count.to_u32())
+}
+
+fn take_i32(bytes: [u8], mut at: u64) -> i32 fails { record.Invalid } { record.codec.take_u32_le(bytes, mut at)?.to_i32() }
+
+fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { std.bytes.load_u64_le(record.codec.take(bytes, mut at, 8)?, 0) }
+
+fn take_flag(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } {
+    match record.codec.take_byte(bytes, mut at)? {
+        0 => false
+        1 => true
+        _ => fail record.Invalid { why: "invalid boolean" }
+    }
+}
+
+fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } { if take_flag(bytes, mut at)? { .Some(take_i32(bytes, mut at)?) } else { .None } }
+
+fn take_field(bytes: [u8], mut at: u64) -> [u8] from { bytes } fails { record.Invalid } {
+    let length = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+    record.codec.take(bytes, mut at, length)?
+}
+
+fn take_text(bytes: [u8], mut at: u64) -> str fails { record.Invalid } {
+    let field = take_field(bytes, mut at)?
+    std.text.from_utf8_slice(field) catch { std.Malformed { .. } => fail record.Invalid { why: "invalid UTF-8 string" } }
+}
+
+/// How many items follow, of which each takes `least` bytes or more.
+fn take_length(bytes: [u8], mut at: u64, least: u64) -> u64 fails { record.Invalid } {
+    let count = record.codec.take_u32_le(bytes, mut at)?.to_u64()
+    if count > (bytes.len() - at) / least { fail record.Invalid { why: "collection length exceeds remaining payload" } }
+    count
+}
+
+fn take_hash(bytes: [u8], mut at: u64) -> [u8; 32] fails { record.Invalid } {
+    let field = record.codec.take(bytes, mut at, 32)?
+    let hash = [0u8; 32]
+    for i in 0u64..32 { hash[i] = field[i] }
+    hash
+}
+
+fn is_blank(text: str) -> bool { game.text.trim(text) == "" }
