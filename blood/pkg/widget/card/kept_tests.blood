@@ -13,6 +13,8 @@ priv fn dated(key: str, words: str, hour: i32) -> Row { Row { key: value.RowKey.
 priv fn some_card(turn: u64) -> Given {
     let rows: Vec<Row> = [Row { key: value.RowKey.of("s"), of: .Section { title: widget.family.named("A Heading"), count: .None } }]
     for i in 0..8u64 { rows.push(dated("k$i", "Thing $i", (i % 4).to_i32() * 24)) }
+    // One heading alone is not drawn.
+    rows.push(Row { key: value.RowKey.of("t"), of: .Section { title: widget.family.named("Another Heading"), count: .None } })
     rows.push(Row { key: value.RowKey.of("m"), of: .Meter(widget.meter.Row { key: value.RowKey.of("m"), who: widget.meter.Who { name: widget.family.named("Progress") }, of: .Meter { figure: widget.family.counted(3 + turn.to_i64() / 6), max: widget.family.counted(9), ticks: [] } }) })
     if turn >= 2 { rows[3] = dated("k2", "Another Thing With A Long Name", 48) }
     if turn == 3 { let a = rows[4].clone(); rows[4] = rows[5].clone(); rows[5] = a }
@@ -24,7 +26,7 @@ priv fn some_card(turn: u64) -> Given {
     if turn >= 6 && turn < 11 { let key = rows[2].key.text.clone(); rows[2] = dated(key, "Thing 2", 72) }
     let own = Given { now: made(rows.clone()), stamp: draw.marks.Stamp { bits: turn } }
     if turn >= 7 {
-        if turn >= 8 { rows[8] = dated("m", "x", 0) }
+        if turn >= 8 { rows[9] = dated("m", "x", 0) }
         own.next = .Some(made(rows))
     }
     if turn == 9 || turn == 10 { own.folds = [value.RowKey.of("s")] }
