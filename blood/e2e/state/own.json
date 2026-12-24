@@ -1,0 +1,20 @@
+{
+ "about": "A state of the player and one of another country: buildings, resources, modifiers, provinces",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1942.12.3.17", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--move", "2730,1300,300", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  ["app", "click", "map:2715,1345"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "own"},
+  ["app", "key", "Escape"],
+  ["app", "click", "map:2960,1540"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "occupied"}
+ ]
+}

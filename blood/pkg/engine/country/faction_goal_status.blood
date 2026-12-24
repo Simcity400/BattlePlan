@@ -1,21 +1,44 @@
+/// The goals of a faction: which are being worked on and how far, which are done, and when they may be changed.
 namespace engine.country
 
 @derive(Copy)
 pub struct FactionGoalStatus {}
 
-pub const FactionGoalStatus.CANCELLED: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
-pub const FactionGoalStatus.GOAL_PROGRESS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x520 }
-pub const FactionGoalStatus.GOAL_PROGRESS_STATUS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const FactionGoalStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b8d78 }
+/// Where the status lies in its faction.
 pub const FactionGoalStatus.STATUS: engine.memory.Field<FactionGoalStatus, engine.memory.Place> = engine.memory.Field { offset: 0x620 }
+pub const FactionGoalStatus.OWNER: engine.memory.Field<FactionGoalStatus, u64> = engine.memory.Field { offset: 0x08 }
+pub const FactionGoalStatus.MANIFEST: engine.memory.Field<FactionGoalStatus, u64> = engine.memory.Field { offset: 0x10 }
+pub const FactionGoalStatus.GOALS: engine.memory.Field<FactionGoalStatus, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const FactionGoalStatus.COMPLETED: engine.memory.Field<FactionGoalStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+pub const FactionGoalStatus.CANCELLED: engine.memory.Field<FactionGoalStatus, engine.memory.List> = engine.memory.Field { offset: 0x60 }
+pub const FactionGoalStatus.EXTRA_SLOTS: engine.memory.Field<FactionGoalStatus, engine.memory.List> = engine.memory.Field { offset: 0x78 }
+pub const FactionGoalStatus.TERM_DATES: engine.memory.Field<FactionGoalStatus, engine.memory.List> = engine.memory.Field { offset: 0x140 }
+priv const DATE_STRIDE: u64 = 0x18
 
-@derive(Copy, Eq)
+/// Where the parts of one goal lie in it.
+pub const FactionGoalStatus.GOAL_STRIDE: u64 = 0x540
+pub const FactionGoalStatus.GOAL_DEFINITION: engine.memory.Field<FactionGoalStatusGoal, u64> = engine.memory.Field { offset: 0 }
+pub const FactionGoalStatus.GOAL_STATUS: engine.memory.Field<FactionGoalStatusGoal, i32> = engine.memory.Field { offset: 0x08 }
+pub const FactionGoalStatus.GOAL_PROGRESS_STATUS: engine.memory.Field<FactionGoalStatusGoal, engine.memory.List> = engine.memory.Field { offset: 0x10 }
+pub const FactionGoalStatus.GOAL_PROGRESS: engine.memory.Field<FactionGoalStatusGoal, i64> = engine.memory.Field { offset: 0x520 }
+pub const FactionGoalStatus.GOAL_DATE: engine.memory.Field<FactionGoalStatusGoal, engine.parts.GameDate> = engine.memory.Field { offset: 0x528 }
+
+/// What a goal or a manifest is in the game's files.
+@derive(Copy)
+pub struct FactionGoalDefinition {}
+pub const FactionGoalDefinition.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2797990 }
+pub const FactionGoalDefinition.TOKEN: engine.memory.Field<FactionGoalDefinition, u32> = engine.memory.Field { offset: 0x08 }
+
+@derive(Copy, Eq, Default)
 pub struct FactionGoalStatusGoal { pub token: u32, pub status: i32, pub progress_raw: i64, pub date: i32 }
 
-@derive(Eq)
+@derive(Eq, Default)
 pub struct FactionGoalStatusSnapshot {
     pub manifest: Option<u32>
     pub goals: Vec<FactionGoalStatusGoal>
     pub goal_addresses: Vec<u64>
+    /// The parts of each goal that are reached, by their number. Filled by `FactionGoalStatus.read_progress_into`.
     pub active_sections: Vec<Vec<u32>>
     pub completed: Vec<Option<u32>>
     pub cancelled: Vec<Option<u32>>
@@ -23,5 +46,66 @@ pub struct FactionGoalStatusSnapshot {
     pub term_dates: Vec<i32>
 }
 
-pub fn FactionGoalStatus.read_progress_into(address: u64, mut goal: FactionGoalStatusGoal, mut sections: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn FactionGoalStatus.read_structure_into(faction: u64, mut output: FactionGoalStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+priv const GOAL_FIELD: str = "faction goal field unreadable"
+
+priv fn goal_list<Of>(at: engine.memory.Object<Of>, field: engine.memory.Field<Of, engine.memory.List>, stride: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(list) = at.list(field, stride) else { return refused("faction goal array unreadable or invalid")? }
+    list
+}
+/// The token of what a pointer names, if it names something.
+priv fn goal_token(pointer: u64) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return .None }
+    let definition = object<FactionGoalDefinition>(pointer)
+    let mismatch = "faction goal definition vtable mismatch"
+    expect_table(definition, FactionGoalDefinition.VTABLE_RVA, mismatch, mismatch)?
+    .Some(definition.expect(FactionGoalDefinition.TOKEN, GOAL_FIELD)?)
+}
+
+/// Reads the goals but for their progress, instead of what `output` held. `active_sections` keeps what it had, one
+/// list for each goal.
+pub fn FactionGoalStatus.read_structure_into(faction: u64, mut output: FactionGoalStatusSnapshot) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = object<FactionGoalStatus>(faction.wrapping_add(FactionGoalStatus.STATUS.offset))
+    let mismatch = "faction goal status vtable mismatch"
+    expect_table(status, FactionGoalStatus.VTABLE_RVA, mismatch, mismatch)?
+    if status.expect(FactionGoalStatus.OWNER, GOAL_FIELD)? != faction { return refused("faction goal status owner mismatch")? }
+    output.manifest = goal_token(status.expect(FactionGoalStatus.MANIFEST, GOAL_FIELD)?)?
+    let goals = goal_list(status, FactionGoalStatus.GOALS, FactionGoalStatus.GOAL_STRIDE)?
+    output.goals.clear()
+    output.goal_addresses.clear()
+    output.active_sections.truncate(goals.count.to_u64())
+    for ordinal in 0..goals.count {
+        let .Some(address) = goals.element(ordinal, FactionGoalStatus.GOAL_STRIDE) else { return refused("faction goal address overflow")? }
+        output.goals.push(goal_at(object(address))?)
+        output.goal_addresses.push(address)
+        if output.active_sections.len() < output.goals.len() { output.active_sections.push([]) }
+    }
+    push_goal_tokens(goal_list(status, FactionGoalStatus.COMPLETED, 8)?, mut output.completed)?
+    push_goal_tokens(goal_list(status, FactionGoalStatus.CANCELLED, 8)?, mut output.cancelled)?
+    let slots = goal_list(status, FactionGoalStatus.EXTRA_SLOTS, 4)?
+    output.extra_slots.clear()
+    for ordinal in 0..slots.count { output.extra_slots.push(link_word(slots, ordinal, "faction goal slot unreadable")?.to_i32()) }
+    let dates = goal_list(status, FactionGoalStatus.TERM_DATES, DATE_STRIDE)?
+    output.term_dates.clear()
+    for ordinal in 0..dates.count {
+        let .Some(address) = dates.element(ordinal, DATE_STRIDE) else { return refused("faction goal date address overflow")? }
+        output.term_dates.push(engine.world.GameDate.read_raw(address)?)
+    }
+}
+priv fn goal_at(goal: engine.memory.Object<FactionGoalStatusGoal>) -> FactionGoalStatusGoal needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(token) = goal_token(goal.expect(FactionGoalStatus.GOAL_DEFINITION, GOAL_FIELD)?)? else { return refused("faction runtime goal has no definition")? }
+    let status = goal.expect(FactionGoalStatus.GOAL_STATUS, GOAL_FIELD)?
+    FactionGoalStatusGoal { token, status, progress_raw: 0, date: engine.world.GameDate.read_raw(goal.address_of(FactionGoalStatus.GOAL_DATE))? }
+}
+priv fn push_goal_tokens(source: engine.memory.List, mut output: Vec<Option<u32>>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    output.clear()
+    for ordinal in 0..source.count { output.push(goal_token(pointer_word(source, ordinal, "faction goal definition pointer unreadable")?)?) }
+}
+
+/// Reads how far the goal at `address` is. `sections` holds afterwards the parts that are reached.
+pub fn FactionGoalStatus.read_progress_into(address: u64, mut goal: FactionGoalStatusGoal, mut sections: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let at = object<FactionGoalStatusGoal>(address)
+    goal.progress_raw = at.expect(FactionGoalStatus.GOAL_PROGRESS, GOAL_FIELD)?
+    let reached = goal_list(at, FactionGoalStatus.GOAL_PROGRESS_STATUS, 4)?
+    sections.clear()
+    reached.push_numbers(mut sections, "faction goal active section unreadable")?
+}

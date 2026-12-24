@@ -1,10 +1,30 @@
+/// The way from a country to its intelligence agency.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct IntelligenceAgencyRoot {}
 
-pub fn IntelligenceAgencyRoot.agency_link(country: engine.memory.Country, link: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgencyRoot.at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgencyRoot.authenticate(country: engine.memory.Country, pointer: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgencyRoot.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn IntelligenceAgencyRoot.root(country: engine.memory.Country) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The address of a country's agency, 0 for none. `link` is the field if it was read before.
+pub fn IntelligenceAgencyRoot.agency_link(country: engine.memory.Country, link: Option<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if link is .Some(known) { return known }
+    need(engine.memory.read<u64>(country.pointer.wrapping_add(engine.country.Country.INTELLIGENCE_AGENCY.offset)), "agency field unreadable")?
+}
+
+pub fn IntelligenceAgencyRoot.root(country: engine.memory.Country) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let pointer = IntelligenceAgencyRoot.agency_link(country, .None)?
+    if pointer == 0 { return .None }
+    IntelligenceAgencyRoot.authenticate(country, pointer)?
+}
+
+/// The agency, once it is seen to be one and to belong to this country.
+pub fn IntelligenceAgencyRoot.authenticate(country: engine.memory.Country, pointer: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    check_table(pointer, engine.parts.IntelligenceAgency.VTABLE_RVA, "agency vtable address overflow", "agency vtable mismatch")?
+    if IntelligenceAgencyRoot.field<u64>(pointer, engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset)? != country.pointer { return refuse("agency owner pointer mismatch")? }
+    .Some(pointer)
+}
+
+pub fn IntelligenceAgencyRoot.at(pointer: u64, offset: u64) -> u64 fails { engine.memory.Refused } { need(plus(pointer, offset), "agency address overflow")? }
+
+pub fn IntelligenceAgencyRoot.field<T: engine.memory.Raw>(pointer: u64, offset: u64) -> T needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<T>(IntelligenceAgencyRoot.at(pointer, offset)?), "agency field unreadable")?
+}

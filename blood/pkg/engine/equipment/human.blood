@@ -1,13 +1,21 @@
+/// A player of the campaign, `CHuman`.
 namespace engine.equipment
 
 @derive(Copy)
 pub struct Human {}
 
-pub const Human.COUNTRY_TAG: engine.memory.Field<Human, u32> = engine.memory.Field { offset: 0x70 }
-pub const Human.NAME: engine.memory.Field<Human, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
-pub const Human.PLATFORM_USER: engine.memory.Field<Human, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
-pub const Human.PLAYER_KEY: engine.memory.Field<Human, i32> = engine.memory.Field { offset: 0x98 }
-pub const Human.STRIDE: u64 = 0xa0
 pub const Human.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x279edb8 }
+pub const Human.STRIDE: u64 = 0xa0
+pub const Human.PLATFORM_USER: engine.memory.Field<Human, engine.memory.Text> = engine.memory.Field { offset: 0x20 }
+pub const Human.NAME: engine.memory.Field<Human, engine.memory.Text> = engine.memory.Field { offset: 0x40 }
+pub const Human.COUNTRY_TAG: engine.memory.Field<Human, u32> = engine.memory.Field { offset: 0x70 }
+pub const Human.PLAYER_KEY: engine.memory.Field<Human, i32> = engine.memory.Field { offset: 0x98 }
 
-pub fn Human.name_is_account(pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Whether the player goes by the name of his account.
+pub fn Human.name_is_account(pointer: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unnamed = "player account name unreadable"
+    let at = need(plus(pointer, Human.NAME.offset), "player address overflow")?
+    let name = need((try engine.memory.TextAt.read(at)).ok(), "player name unreadable")?
+    let account = need((try engine.memory.TextAt.read(pointer + Human.PLATFORM_USER.offset)).ok(), unnamed)?
+    need((try name.is_same(account)).ok(), unnamed)?
+}

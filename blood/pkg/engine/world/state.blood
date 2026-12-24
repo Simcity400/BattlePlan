@@ -1,71 +1,169 @@
+/// A state of the map, `CState`.
 namespace engine.world
 
 @derive(Copy)
 pub struct State {}
 
-pub const State.BASE_MODIFIERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x558 }
-pub const State.BUILDING_STATUS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
-pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xcc }
-pub const State.CORES: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
-pub const State.COUNTRY_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x8d0 }
-pub const State.COUNTRY_MODIFIER_STRIDE: u64 = 0xd0
-pub const State.DEMILITARIZED: engine.memory.Field<State, u16> = engine.memory.Field { offset: 0x864 }
-pub const State.DYNAMIC_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x788 }
-pub const State.FLAGS: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x540 }
-pub const State.ID: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0x58 }
-pub const State.OWNER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xc8 }
+pub const State.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b4d58 }
+pub const State.TABLE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x0 }
 pub const State.PROVINCES: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x18 }
-pub const State.RESISTANCE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x268 }
-pub const State.RESOURCE_MODIFIER: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x548 }
+pub const State.TEMPLATE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x30 }
+pub const State.PRIMARY_DISPLAY_NAME: engine.memory.Field<State, engine.memory.Text> = engine.memory.Field { offset: 0x38 }
+pub const State.ID: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0x58 }
+pub const State.CORES: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+pub const State.OWNER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xc8 }
+pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xcc }
+pub const State.CONTESTED_OWNERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0xd0 }
+pub const State.SECONDARY_DISPLAY_NAME: engine.memory.Field<State, engine.memory.Text> = engine.memory.Field { offset: 0xe8 }
+pub const State.BUILDING_STATUS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
+pub const State.CONTROLLER_GROUP_COUNT: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x1a4 }
 pub const State.RESOURCE_MODIFIER_GATE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b4 }
 pub const State.RESOURCE_POOL: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b8 }
-pub const State.TEMPLATE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x30 }
+pub const State.RESISTANCE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x268 }
+pub const State.FLAGS: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x540 }
+pub const State.RESOURCE_MODIFIER: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x548 }
+pub const State.BASE_MODIFIERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x558 }
+pub const State.DYNAMIC_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x788 }
 pub const State.VARIABLES: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x7f8 }
-pub const State.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b4d58 }
+pub const State.MANPOWER_AVAILABLE: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x848 }
+pub const State.MANPOWER_LOCKED: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x84c }
+pub const State.POPULATION: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x850 }
+pub const State.EXTRA_SHARED_SLOTS: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x858 }
+pub const State.BEST_VP_INDEX: engine.memory.Field<State, i32> = engine.memory.Field { offset: 0x85c }
+/// Two flags: whether the state is demilitarized, and whether there is a border conflict.
+pub const State.DEMILITARIZED: engine.memory.Field<State, u16> = engine.memory.Field { offset: 0x864 }
+pub const State.CATEGORY: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x898 }
+pub const State.BORDER_CONFLICT_TREE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x8a0 }
+pub const State.BORDER_CONFLICT_COUNT: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x8a8 }
+pub const State.COUNTRY_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x8d0 }
+pub const State.COUNTRY_MODIFIER_STRIDE: u64 = 0xd0
+pub const State.CATEGORY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a35798 }
+priv const CATEGORY_OF_STATE_TOKEN: u64 = 0x8
 
-@derive(Eq)
-pub struct FlagRow { pub state: u32, pub demilitarized: u8, pub border_conflict_active: u8, pub border_conflict_countries: Vec<[i32; 2]> }
+/// Where a text lies in the bytes that hold all of them.
+@derive(Copy, Eq)
+pub struct NameSpan { pub start: u64 = 0, pub len: u64 = 0 }
 
 @derive(Copy, Eq)
-pub struct NameSpan { pub start: u64, pub len: u64 }
-
-@derive(Eq)
-pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
-
-@derive(Eq)
 pub struct StateRow {
-    pub infrastructure: Option<StateInfrastructureMapInfrastructure>
+    pub infrastructure: Option<StateInfrastructureMapInfrastructure> = .None
     pub id: u32
     pub owner: u32
     pub controller: u32
-    pub movement_infrastructure: i64
+    pub movement_infrastructure: i64 = 0
     pub manpower_available: i32
     pub manpower_locked: i32
     pub population: i32
-    pub best_vp_index: Option<i32>
-    pub category: Option<u32>
-    pub custom_name: NameSpan
-    pub owner_name: NameSpan
-    pub single_controller: Option<bool>
-    pub continent: Option<u32>
-    pub marked_owners: Option<NameSpan>
+    /// Read only for a script that asks for it, like `single_controller`.
+    pub best_vp_index: Option<i32> = .None
+    pub category: Option<u32> = .None
+    pub custom_name: NameSpan = NameSpan {}
+    pub owner_name: NameSpan = NameSpan {}
+    pub single_controller: Option<bool> = .None
+    pub continent: Option<u32> = .None
+    pub marked_owners: Option<NameSpan> = .None
 }
 
 @derive(Copy, Eq)
 pub struct StateSource { pub pointer: u64, pub id: u32 }
 
-pub fn State.copy_ids(source: engine.memory.List, mut output: [u32], pointer_error: str, id_error: str) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.country_modifier_accumulator(game_state: u64, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.country_modifier_accumulator_with_canonical(state: u64, owner_raw: u32, header: [u8; 17], canonical: (u32) -> u32 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn State.country_modifier_accumulator_with_links(links: Option<engine.memory.List>, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.header(game_state: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
-pub fn State.ids_and_controllers(states: [u64], mut out: Vec<(u64, Result<(u32, u32), engine.memory.Refused>)>) needs { engine.memory.Game } { sys.missing() }
-pub fn State.movement_modifier(game_state: u64, state: u64, owner_raw: u32, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.movement_modifier_with(game_state: u64, state: u64, owner_raw: u32, key: u32, effective: (u64, u32) -> i64 fails E) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
-pub fn State.name_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.read_continents(game_state: u64, census: engine.memory.Outcome, mut rows: [StateRow]) needs { engine.memory.Game } { sys.missing() }
-pub fn State.read_flags(game_state: u64, sources: [StateSource], parent: engine.memory.Outcome, mut output: Vec<FlagRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.read_movement_infrastructure(game_state: u64, census: engine.memory.Outcome, mut rows: Vec<StateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.read_names_carried_scripted(game_state: u64, census: engine.memory.Outcome, mut rows: [StateRow], mut bytes: Vec<u8>, carried: (u64) -> Option<([Vec<u8>; 2], Option<bool>, Option<i32>, Option<Vec<u8>>)>, scripted: (u32) -> (bool, bool)) -> NameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn State.read_slots(array: engine.memory.List, mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn State.walk_with(game_state: u64, mut output: Vec<StateRow>, visit: (StateSource) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// Pushes a row for every state. `visit` hears where each lies.
+pub fn State.walk_with(game_state: u64, mut output: Vec<StateRow>, visit: (StateSource) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = some(engine.memory.Object<GameState> { address: game_state }.list(GameState.STATES, 8), "state array unreadable or invalid")?
+    if list.count < 2 { fail engine.memory.Refused { why: "state table has no state slots" } }
+    let before = output.len()
+    list.slots { index, pointer =>
+        if engine.memory.read<u64>(pointer) != .Some(site(State.VTABLE_RVA, NO_TABLE)?) { fail engine.memory.Refused { why: "state vtable mismatch" } }
+        let state = engine.memory.Object<State> { address: pointer }
+        if state.expect(State.ID, "state id unreadable")? != index { fail engine.memory.Refused { why: "state id differs from slot" } }
+        let tags = State.read_country_tags(pointer)?
+        visit(StateSource { pointer, id: index })
+        let why = "state manpower unreadable"
+        let row = StateRow {
+            id: index
+            owner: tags[0]
+            controller: tags[1]
+            manpower_available: state.expect(State.MANPOWER_AVAILABLE, why)?
+            manpower_locked: state.expect(State.MANPOWER_LOCKED, why)?
+            population: state.expect(State.POPULATION, why)?
+        }
+        let category = state.read(State.CATEGORY) ?? 0
+        if category != 0 { row.category = (try State.category_token(category)).ok() }
+        output.push(row)
+    }?
+    if output.len() == before { fail engine.memory.Refused { why: "state table has no readable states" } }
+}
+
+/// The owner and the controller of a state.
+pub fn State.read_country_tags(pointer: u64) -> [u32; 2] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = engine.memory.Object<State> { address: pointer }
+    let owner = state.expect(State.OWNER, "state owner unreadable")?
+    [owner, state.expect(State.CONTROLLER, "state controller unreadable")?]
+}
+/// The keyword of a state's category.
+pub fn State.category_token(category: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(State.CATEGORY_VTABLE_RVA, NO_TABLE)?
+    let bytes: [u8; 12] = [0; 12]
+    if !engine.memory.read_bytes(category, mut bytes) { fail engine.memory.Refused { why: "state category unreadable" } }
+    if std.bytes.load_u64_le(bytes, 0) != expected { fail engine.memory.Refused { why: "state category vtable mismatch" } }
+    std.bytes.load_u32_le(bytes, CATEGORY_OF_STATE_TOKEN)
+}
+
+/// The header of the list of states.
+pub fn State.header(game_state: u64) -> Option<[u8; 16]> needs { engine.memory.Game } {
+    let header: [u8; 16] = [0; 16]
+    if engine.memory.read_bytes(engine.memory.Object<GameState> { address: game_state }.address_of(GameState.STATES), mut header) { .Some(header) } else { .None }
+}
+/// Fills `output` with the addresses of the states from number 1 on.
+pub fn State.read_slots(array: engine.memory.List, mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if array.count == 0 || output.len() != array.count.to_u64() - 1 { fail engine.memory.Refused { why: "state slot destination does not match header" } }
+    if array.count == 1 { return }
+    array.window(1, array.count - 1, 8)?.pages("table pointer unreadable") { first, page => for i in 0..page.len() { output[first.to_u64() + i] = page[i] } }?
+}
+/// Fills `output` with the numbers of the states that `source` points at, 0 for a null pointer.
+pub fn State.copy_ids(source: engine.memory.List, mut output: [u32], pointer_error: str, id_error: str) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if output.len() != source.count.to_u64() { fail engine.memory.Refused { why: "state id destination does not match header" } }
+    source.pointers(pointer_error) { i, pointer =>
+        let id = if pointer == 0 { Option<u32>.Some(0) } else { engine.memory.Object<State> { address: pointer }.read(State.ID) }
+        output[i.to_u64()] = some(id, id_error)?
+    }?
+}
+
+priv const ID_AND_CONTROLLER: engine.memory.Shape<State> = engine.memory.Shape.new([State.ID.part(), State.CONTROLLER.part()])
+/// Pushes for each state its number and its controller.
+pub fn State.ids_and_controllers(states: [u64], mut out: Vec<(u64, Result<(u32, u32), engine.memory.Refused>)>) needs { engine.memory.Game } {
+    let records = engine.memory.gather(states.to_vec(), ID_AND_CONTROLLER)
+    for i in 0..states.len() { out.push((states[i], try id_and_controller(records, i))) }
+}
+priv fn id_and_controller(records: engine.memory.Gathered<State>, at: u64) -> (u32, u32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let why = "movement state field unreadable"
+    let id = some(records.read(at, State.ID), why)?
+    (id, some(records.read(at, State.CONTROLLER), why)?)
+}
+
+@derive(Copy, Eq)
+pub struct StateManpower { pub available: i32, pub locked: i32, pub population: i32, pub category: u64 }
+priv const MANPOWER_SHAPE: engine.memory.Shape<State> = engine.memory.Shape.new([State.TABLE.part(), State.ID.part(), State.MANPOWER_AVAILABLE.part(), State.MANPOWER_LOCKED.part(), State.POPULATION.part(), State.CATEGORY.part()])
+
+/// Pushes what changes every day of the states at these addresses, which have to have these numbers.
+pub fn State.read_manpower(pointers: [u64], ids: [u32], mut output: Vec<StateManpower>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointers.len() != ids.len() { fail engine.memory.Refused { why: "state manpower destination does not match sources" } }
+    let expected = site(State.VTABLE_RVA, NO_TABLE)?
+    let first: u64 = 0
+    while first < pointers.len() {
+        let batch = pointers[first..std.num.min(first + engine.memory.PAGE, pointers.len())]
+        let records = engine.memory.gather(batch.to_vec(), MANPOWER_SHAPE)
+        for i in 0..batch.len() { if !records.is_whole(i) { fail engine.memory.Refused { why: "state manpower unreadable" } } }
+        for i in 0..batch.len() {
+            if records.get(i, State.TABLE) != .Some(expected) { fail engine.memory.Refused { why: "state vtable mismatch" } }
+            if records.get(i, State.ID) != .Some(ids[first + i]) { fail engine.memory.Refused { why: "state id differs from slot" } }
+            output.push(StateManpower {
+                available: records.get(i, State.MANPOWER_AVAILABLE) ?? 0
+                locked: records.get(i, State.MANPOWER_LOCKED) ?? 0
+                population: records.get(i, State.POPULATION) ?? 0
+                category: records.get(i, State.CATEGORY) ?? 0
+            })
+        }
+        first += batch.len()
+    }
+}

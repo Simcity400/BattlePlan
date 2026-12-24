@@ -1,5 +1,8 @@
+/// The war goals of a war, each with the first state and the first country it is for.
 namespace engine.country
 
+/// `side` is 0 for a goal of the war's first country. `resolved` is 0 when the game no longer has the goal, and then
+/// the fields behind it are 0 as well.
 @derive(Copy, Eq)
 pub struct WarRelationGoalsRelationRow {
     pub owner: u32
@@ -7,12 +10,39 @@ pub struct WarRelationGoalsRelationRow {
     pub side: u8
     pub ordinal: u32
     pub handle: u64
-    pub resolved: u8
-    pub type_token: u32
-    pub actor: u32
-    pub recipient: u32
-    pub state_count: u32
-    pub first_state: u32
-    pub country_count: u32
-    pub first_country: u32
+    pub resolved: u8 = 0
+    pub type_token: u32 = 0
+    pub actor: u32 = 0
+    pub recipient: u32 = 0
+    pub state_count: u32 = 0
+    pub first_state: u32 = 0
+    pub country_count: u32 = 0
+    pub first_country: u32 = 0
+}
+
+/// Fills a row from the goal with its handle.
+pub fn WarRelationGoalsRelationRow.read(row: WarRelationGoalsRelationRow, countries: CountryReader) -> WarRelationGoalsRelationRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = engine.equipment.ReferenceRegistry.resolve(row.handle)? else { return row }
+    let goal = object<WarRelationGoals>(address)
+    expect_table(goal, WarRelationGoals.VTABLE_RVA, "war goal vtable mismatch", "war goal vtable mismatch")?
+    if goal.read(WarRelationGoals.HANDLE) != .Some(row.handle) { return refused("war goal handle mismatch")? }
+    let actor = goal.expect(WarRelationGoals.ACTOR, "war goal actor unreadable")?
+    let recipient = goal.expect(WarRelationGoals.RECIPIENT, "war goal recipient unreadable")?
+    let _ = countries.resolve(actor)?
+    let _ = countries.resolve(recipient)?
+    let type_token = engine.equipment.WarGoalType.token(goal.expect(WarRelationGoals.TYPE, "war goal type pointer unreadable")?)?
+    let .Some(states) = goal.list(WarRelationGoals.STATES, 8) else { return refused("war goal state array invalid or unreadable")? }
+    let first_state: u32 = if states.count == 0 { 0 } else { state_number(pointer_word(states, 0, "war goal first state pointer unreadable")?)? }
+    let .Some(targets) = goal.list(WarRelationGoals.LIBERATE, 4) else { return refused("war goal country array invalid or unreadable")? }
+    let first_country: u32 = 0
+    if targets.count != 0 {
+        first_country = link_word(targets, 0, "war goal first country unreadable")?
+        let _ = countries.resolve(first_country)?
+    }
+    WarRelationGoalsRelationRow { resolved: 1, type_token, actor, recipient, state_count: states.count, first_state, country_count: targets.count, first_country, ..row }
+}
+priv fn state_number(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let state = object<engine.world.State>(address)
+    expect_table(state, engine.world.State.VTABLE_RVA, "war goal state vtable mismatch", "war goal state vtable mismatch")?
+    state.expect(engine.world.State.ID, "war goal first state id unreadable")?
 }

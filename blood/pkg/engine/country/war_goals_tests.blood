@@ -1,0 +1,150 @@
+namespace engine.country
+
+priv const GOAL_HANDLE: u64 = (41u64 << 32) | 12345
+priv struct KnownGoal { made: Made, goal: u64, definition: u64, state: u64, entry: u64, table: u64 }
+/// Goal 41:12345 of country 1 against 2, in the game's table of handles.
+priv fn known_goal() -> KnownGoal {
+    let world = World.new(2, 0x1600)
+    let made = world.made
+    let goal = made.alloc(0x90)
+    let definition = made.alloc(0x10)
+    let state = made.alloc(0x100)
+    made.put_table(goal, WarRelationGoals.VTABLE_RVA)
+    made.put_64(goal + WarRelationGoals.HANDLE.offset, GOAL_HANDLE)
+    made.put_32(goal + WarRelationGoals.ACTOR.offset, 1)
+    made.put_32(goal + WarRelationGoals.RECIPIENT.offset, 2)
+    made.put_64(goal + WarRelationGoals.TYPE.offset, definition)
+    made.put_table(definition, engine.equipment.WarGoalType.VTABLE_RVA)
+    made.put_32(definition + engine.equipment.WarGoalType.TOKEN.offset, 42)
+    made.put_table(state, engine.world.State.VTABLE_RVA)
+    made.put_32(state + engine.world.State.ID.offset, 91)
+    made.put_addresses(goal + WarRelationGoals.STATES.offset, [state, 0])
+    made.put_numbers(goal + WarRelationGoals.LIBERATE.offset, [2, 0, 0])
+
+    let table = made.alloc(0x20)
+    let entries = made.alloc(14 * engine.parts.ReferenceBucket.STRIDE)
+    made.put_64(table + engine.equipment.ReferenceRegistry.ENTRIES, entries)
+    made.put_32(table + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(entries + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    let hash = ((GOAL_HANDLE << 32) | (GOAL_HANDLE >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let entry = entries + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(entry + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(entry + engine.parts.ReferenceBucket.TYPE.offset, GOAL_HANDLE)
+    made.put_64(entry + engine.parts.ReferenceBucket.OBJECT.offset, goal)
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, table)
+    KnownGoal { made, goal, definition, state, entry, table }
+}
+priv const GOAL_ASKED: WarRelationGoalsRelationRow = WarRelationGoalsRelationRow { owner: 1, relation_ordinal: 3, side: 1, ordinal: 4, handle: GOAL_HANDLE }
+priv fn resolved_goal(made: Made) -> Result<WarRelationGoalsRelationRow, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        try { GOAL_ASKED.read(CountryReader.new(World.GAME_STATE)?)? }
+    }
+}
+
+test "a goal is found by its handle, with the first state and the first country it is for" {
+    let known = known_goal()
+    let row = resolved_goal(known.made)?
+    assert row == WarRelationGoalsRelationRow { resolved: 1, type_token: 42, actor: 1, recipient: 2, state_count: 2, first_state: 91, country_count: 3, first_country: 2, ..GOAL_ASKED }
+    // The game has given up the goal.
+    assert resolved_goal(known.made.with_64(known.entry + engine.parts.ReferenceBucket.OBJECT.offset, 0))? == GOAL_ASKED
+}
+
+test "a goal of which any part is of the wrong kind is refused" {
+    let known = known_goal()
+    for (address, reason) in [(known.goal, "war goal vtable mismatch"), (known.state, "war goal state vtable mismatch")] { assert why(resolved_goal(known.made.with_64(address, 1))) == reason }
+    assert why(resolved_goal(known.made.with_64(known.definition, 1))) != ""
+    assert why(resolved_goal(known.made.with_64(known.goal + WarRelationGoals.HANDLE.offset, GOAL_HANDLE + 1))) == "war goal handle mismatch"
+    assert why(resolved_goal(known.made.with_32(known.goal + WarRelationGoals.RECIPIENT.offset, 99))) == "country link unreadable or outside country table"
+    assert why(resolved_goal(known.made.with_64(known.table + engine.equipment.ReferenceRegistry.ENTRIES, 0))) != ""
+}
+
+priv struct Claims { world: World, diplomacy: u64, goal: u64, politics: u64 }
+/// Two goals of country 1, one of them used up, and one justification.
+priv fn claims() -> Claims {
+    let world = World.new(2, 0x1600)
+    let country = world.object(1)
+    let diplomacy = world.made.alloc(0x300)
+    let politics = world.made.alloc(0x120)
+    world.made.put_64(country + Country.POLITICAL_STATUS.offset, politics)
+    world.made.put_table(politics, engine.parts.PoliticalStatus.VTABLE_RVA)
+    world.made.put_64(politics + engine.parts.PoliticalStatus.COUNTRY.offset, country)
+    let definition = world.made.alloc(0x10)
+    world.made.put_table(definition, engine.equipment.WarGoalType.VTABLE_RVA)
+    world.made.put_32(definition + engine.equipment.WarGoalType.TOKEN.offset, 9123)
+    let goals: Vec<u64> = []
+    for handle in [(41u64 << 32) | 123, (42u64 << 32) | 123] {
+        let goal = world.made.alloc(0x90)
+        world.made.put_table(goal, WarRelationGoals.VTABLE_RVA)
+        world.made.put_64(goal + WarRelationGoals.HANDLE.offset, handle)
+        world.made.put_32(goal + WarRelationGoals.ACTOR.offset, 1)
+        world.made.put_32(goal + WarRelationGoals.RECIPIENT.offset, 2)
+        world.made.put_64(goal + WarRelationGoals.TYPE.offset, definition)
+        world.made.put_i32(goal + WarRelationGoals.EXPIRES.offset, 43800057)
+        world.made.put_32(goal + WarRelationGoals.NAME_TOKEN.offset, 9124)
+        goals.push(goal)
+    }
+    let goal = goals[0]
+    world.made.put_addresses(diplomacy + ALL_GOALS.offset, goals)
+    world.made.put_addresses(diplomacy + UNUSED_GOALS.offset, [goal])
+    let state = world.made.alloc(0x100)
+    world.made.put_table(state, engine.world.State.VTABLE_RVA)
+    world.made.put_32(state + engine.world.State.ID.offset, 5001)
+    world.made.put_addresses(goal + WarRelationGoals.STATES.offset, [state, 0, state])
+    world.made.put_numbers(goal + WarRelationGoals.LIBERATE.offset, [2, 1, 2])
+    world.made.put_numbers(goal + WarRelationGoals.PUPPETS.offset, [2, 1])
+
+    let activity = world.made.alloc(0x90)
+    world.made.put_table(activity, WarRelationGoalsInventory.JUSTIFICATION_VTABLE_RVA)
+    world.made.put_32(activity + WarRelationGoalsInventory.ACTIVITY_SOURCE.offset, 1)
+    world.made.put_32(activity + WarRelationGoalsInventory.ACTIVITY_TARGET.offset, 2)
+    world.made.put_64(activity + WarRelationGoalsInventory.ACTIVITY_TYPE.offset, definition)
+    world.made.put_i64(activity + WarRelationGoalsInventory.TOTAL_COST.offset, 9000000)
+    world.made.put_i64(activity + WarRelationGoalsInventory.DAILY_COST.offset, 100000)
+    world.made.put_i64(activity + WarRelationGoalsInventory.PROGRESS.offset, 1700000)
+    world.made.put_i32(activity + WarRelationGoalsInventory.START.offset, 43800024)
+    world.made.put_i32(activity + WarRelationGoalsInventory.END.offset, 43802160)
+    world.made.put_i64(activity + WarRelationGoalsInventory.THREAT.offset, 76543)
+    world.made.put_numbers(activity + WarRelationGoalsInventory.SELECTED_STATES.offset, [2, 1, 2])
+    let other = world.made.alloc(0x90)
+    world.made.put_addresses(politics + WarRelationGoalsInventory.ACTIVITIES.offset, [other, activity])
+    Claims { world, diplomacy, goal, politics }
+}
+priv fn read_claims(claims: Claims, mut inputs: WarRelationGoalsInventoryInputs, changed: [bool; 2]) -> str {
+    let country = engine.memory.Country { pointer: claims.world.object(1), canonical_slot: 1, id: 1 }
+    provide { engine.memory.Memory.Recorded(claims.world.made.image()), exe.sites.Sites.Synthetic(NO_SITES_MISSING), engine.memory.Known.Nothing } {
+        why(try inputs.read_parts(country, claims.diplomacy, changed))
+    }
+}
+priv fn targets_of(inputs: WarRelationGoalsInventoryInputs, kind: u8) -> Vec<u64> { [target.value for target in inputs.targets if target.kind == kind] }
+
+test "goals that are used up, every list of targets and the progress of a justification are kept" {
+    let made = claims()
+    let inputs = WarRelationGoalsInventoryInputs {}
+    assert read_claims(made, mut inputs, [true, true]) == ""
+    assert inputs.goals.len() == 2 && inputs.goals[1].handle == (42u64 << 32) | 123
+    assert inputs.goals[0] == WarRelationGoalsInventoryGoal { ordinal: 0, handle: (41u64 << 32) | 123, actor: 1, recipient: 2, goal_type: 9123, name_token: 9124, expires: 43800057 }
+    assert targets_of(inputs, 0) == [5001, 0, 5001]
+    assert targets_of(inputs, 1) == [2, 1, 2]
+    assert targets_of(inputs, 2) == [2, 1]
+    assert targets_of(inputs, 3) == [(41u64 << 32) | 123]
+    assert targets_of(inputs, 4) == [2, 1, 2]
+    assert inputs.justifications == [WarRelationGoalsInventoryJustification { ordinal: 1, actor: 1, recipient: 2, goal_type: 9123, total_cost: 9000000, daily_cost: 100000, progress: 1700000, start: 43800024, end: 43802160, pay_upfront: 0, threat: 76543 }]
+}
+
+test "only the half that has changed is read again" {
+    let made = claims()
+    let inputs = WarRelationGoalsInventoryInputs {}
+    assert read_claims(made, mut inputs, [true, true]) == ""
+    made.world.made.put_64(made.goal, 0)
+    assert read_claims(made, mut inputs, [false, true]) == ""
+    assert inputs.goals.len() == 2 && inputs.justifications.len() == 1 && targets_of(inputs, 0).len() == 3 && targets_of(inputs, 4).len() == 3
+    assert read_claims(made, mut inputs, [true, false]) == "war-goal inventory goal vtable mismatch"
+}
+
+test "each hook on goals says which half it changes" {
+    let sites = WarRelationGoalsMutations.sites()
+    let justifications = [site.name.clone() for site in sites if site.receiver.part() == 1]
+    assert justifications == ["insert_activity", "cancel_activity", "advance_activity", "read_activity", "read_justification", "destroy_justification", "delete_justification", "prune_activities"]
+}
