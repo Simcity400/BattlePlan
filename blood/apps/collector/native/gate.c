@@ -19,7 +19,7 @@ static void begin_to_wait(void) {
     atomic_fetch_add(&waiting, 1);
     WakeByAddressAll(&waiting);
     AcquireSRWLockExclusive(&hurry);
-    if (reader && atomic_load(&core_gate)) SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL);
+    if (reader && atomic_load(&core_gate)) { SetThreadPriority(reader, THREAD_PRIORITY_ABOVE_NORMAL); core_readers_hurry(); }
     ReleaseSRWLockExclusive(&hurry);
 }
 void core_wait_at_gate(void) {
@@ -77,6 +77,8 @@ static void read_hour(u32 placement) {
     u32 phase = core_phase;
     Capture capture;
     core_phase = P_ACQUISITION;
+    if (placement == HELD) core_readers_hurry(); else core_readers_beside(atomic_load(&game_runs_on));
+    if (placement == BESIDE && core_waiting()) core_readers_hurry();
     core_reach(AT_GATE);
     if (!writers_are_out(placement)) {
         atomic_fetch_add(&refused, 1);
@@ -91,13 +93,12 @@ static void read_hour(u32 placement) {
     core_phase = phase;
     if (placement == HELD) {
         if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);
-        open_gate();
-        return;
     }
     AcquireSRWLockExclusive(&hurry);
     open_gate();
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
-    core_reach(AT_LOWERED);
+    if (placement == BESIDE) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    core_readers_rest();
+    if (placement == BESIDE) core_reach(AT_LOWERED);
     ReleaseSRWLockExclusive(&hurry);
 }
 
@@ -161,6 +162,7 @@ static int can_be_raised(void) {
 void core_cores_read(void);
 u32 core_reader_start(void) {
     core_cores_read();
+    core_crews_begin();
     atomic_store(&work, ASLEEP);
     reader = core_thread(run_reader);
     if (!reader) return 0;

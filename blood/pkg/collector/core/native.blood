@@ -232,6 +232,13 @@ pub shareable extern service Core {
     priv fn exceptions_watch() = "core_exceptions_watch"
     priv fn exceptions(mut cpp: u64, mut all: u64) -> u32 = "core_exceptions"
     priv fn reader_start() -> u32 = "core_reader_start"
+    /// How many cores Windows names, or 0, and how many processors this process may use.
+    priv fn cores(mut processors: u32) -> u32 = "core_cores"
+    /// Starts the crew that helps to read. `beside` of its threads work while the game goes on.
+    priv fn readers_start(threads: u32, beside: u32) -> u32 = "core_readers_start"
+    fn cpu(place: u32, mut out: collector.workers.CpuRow) -> u32 = "core_cpu"
+    fn cpu_of_process(mut cycles: u64, mut user: u64, mut kernel: u64) -> u32 = "core_cpu_of_process"
+    fn tick_ns() -> f64 = "core_tick_ns"
     /// Whether a hooked call is under way or a thread waits at the gate, as far as one can say while all run.
     priv fn occupied() -> u32 = "core_occupied"
     /// Lets captures read. `batches`: whether every batch is seen.

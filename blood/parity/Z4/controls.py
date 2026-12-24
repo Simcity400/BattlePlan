@@ -174,7 +174,7 @@ CONTROLS = {
     "counts-the-backlog-as-lost": ("backlog", "hours that wait for it aren't lost", "an hour that isn't written yet counts as lost", [
         ("native/ledger.c", "    u64 pending = hours.open ? ", "    u64 pending = hours.open > 1 ? ")]),
     "lowers-before-it-opens": ("opens-first", "the gate was open before it gave its priority up", "the reader gives its priority up behind the closed gate", [
-        ("native/gate.c", "    open_gate();\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_reach(AT_LOWERED);\n", "    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_reach(AT_LOWERED);\n    open_gate();\n")]),
+        ("native/gate.c", "    open_gate();\n    if (placement == BESIDE) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_readers_rest();\n    if (placement == BESIDE) core_reach(AT_LOWERED);\n", "    if (placement == BESIDE) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_readers_rest();\n    if (placement == BESIDE) core_reach(AT_LOWERED);\n    open_gate();\n")]),
     "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
         ("native/shells.c", "        after(&call, rules); \\\n        count_out(&call, FAMILY_##family); \\\n", "        count_out(&call, FAMILY_##family); \\\n        after(&call, rules); \\\n")]),
     "leaves-the-counter-asked": ("exceptions", "is still asked", "the exception counter stays registered with Windows", [
