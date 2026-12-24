@@ -18,32 +18,120 @@ pub enum StabilityPart { Line, Term, Remainder, Clamp, Total }
 
 pub const FACTORS_UNRECORDED: str = "Factors not recorded"
 pub const FACTOR_NO_NAME: str = "Factor name not recorded"
+priv const FACTORS_UNHELD: str = "Some stability parts belong to a country that holds no tag at this hour; they are left out"
 
-const FACTOR_COLUMNS: [facts.kit.Field; 7] = [
-    facts.kit.STABILITY_PARTS.field("value"), facts.kit.STABILITY_PART_KEYS.field("kind"), facts.kit.STABILITY_PART_KEYS.field("identity"), facts.kit.STABILITY_PART_KEYS.field("identity_id")
-    facts.kit.STABILITY_PART_KEYS.field("secondary"), facts.kit.STABILITY_PART_KEYS.field("script"), facts.kit.STABILITY_PART_KEYS.field("saved")
-]
-const FACTOR_LOOKS: [facts.kit.Field; 3] = [facts.kit.COUNTRY_APPEARANCE.field("cosmetic_tag"), facts.kit.COUNTRY_APPEARANCE.field("name_tag"), facts.kit.COUNTRY_APPEARANCE.field("original_tag")]
-pub fn stability_parts_reads() -> Vec<facts.kit.Field> { with_holders(FACTOR_COLUMNS) }
+const FACTOR_UNITS: facts.kit.Field = facts.kit.STABILITY_PARTS.field("value")
+const FACTOR_KIND_OF: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("kind")
+const FACTOR_IDENTITY: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("identity")
+const FACTOR_NUMBER: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("identity_id")
+const FACTOR_SECOND: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("secondary")
+const FACTOR_SCRIPT: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("script")
+const FACTOR_SAVED: facts.kit.Field = facts.kit.STABILITY_PART_KEYS.field("saved")
+priv const FACTOR_COLUMNS: [facts.kit.Field; 7] = [FACTOR_UNITS, FACTOR_KIND_OF, FACTOR_IDENTITY, FACTOR_NUMBER, FACTOR_SECOND, FACTOR_SCRIPT, FACTOR_SAVED]
+pub fn stability_parts_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(FACTOR_COLUMNS)
+    fields.push(facts.kit.COUNTRY_APPEARANCE.rows())
+    fields
+}
 pub fn stability_parts_name_reads() -> Vec<facts.kit.Field> {
     let fields = with_holders(FACTOR_COLUMNS)
-    for field in FACTOR_LOOKS { fields.push(field) }
+    for field in LOOK_FIELDS { fields.push(field) }
     fields
 }
 /// The figures: `StabilityMeasure`, `StabilityPart` and the effect in hundred thousandths.
 pub const FACTOR_MEASURE: u64 = 0
 pub const FACTOR_KIND: u64 = 1
 pub const FACTOR_VALUE: u64 = 2
+priv const FACTOR_DECIMALS: [u8; 3] = [0, 0, 5]
+/// The ids of a row: the part's number in the recording, the measure, the country's number and slot, and the source's id.
+const FACTOR_IDS: u64 = 5
 
-pub fn stability_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+pub fn stability_parts_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+    let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
+    if !holders.complete() { return .Some(holders.stand.refused("Countries are")) }
+    for table in [facts.kit.STABILITY_PARTS, facts.kit.STABILITY_PART_KEYS] { if !tables.at(table).complete() { return .Some(tables.at(table).refusal()) } }
+    .None
+}
+/// A source of a measure while parts are added up. `units`: nothing once one of its parts was not recorded.
+priv struct Factor { slot: u32, measure: u8, id: str, kind: StabilityPart, handle: u32, country: u32, units: Option<i64> }
 /// The parts of both measures. Those of one source are one row. A widget shows one country, and asks for that one alone: every country
 /// has a row for each line of two tooltips.
 ///
 ///     stability_parts(tables, at, facts.kit.Which.countries([slot]))
-pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
-/// Two texts: the source's name and its id.
-pub fn stability_parts_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+///
+/// Work: a look at each row of the table, for its country; ids and sums only for the asked countries.
+pub fn stability_parts(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    if stability_parts_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, FACTOR_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, FACTOR_DECIMALS)
+    let (parts, keys): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.STABILITY_PARTS), tables.at(facts.kit.STABILITY_PART_KEYS))
+    let placing = Placing.at(tables)
+    let factors: Vec<Factor> = []
+    let places: Map<(u32, u8, str), u32> = Map.new()
+    let unheld: u32 = 0
+    // Rows of one country stand together, so its slots are looked up once.
+    let (last, slots): (Option<u32>, Vec<u32>) = (.None, [])
+    for row in parts.rows() {
+        let key = parts.key(row)
+        let (country, measure, handle) = (((key.high << 24) | (key.low >> 40)).to_u32(), ((key.low >> 32) & 0xff).to_u8(), key.low.to_u32())
+        if last != .Some(country) {
+            last = .Some(country)
+            slots = placing.slots_of(country)
+        }
+        if slots.is_empty() { unheld += 1; continue }
+        for slot in slots {
+            if !which.takes_country(slot) { continue }
+            let units = parts.number(FACTOR_UNITS, row)
+            let (id, kind) = factor_id(keys, handle)
+            if places.get_cloned((slot, measure, id)) is .Some(place) {
+                let held = factors[place.to_u64()].units
+                let sum: Option<i64> = if held is .Some(one) && units is .Some(other) { .Some(one.wrapping_add(other)) } else { .None }
+                factors[place.to_u64()].units = sum
+            } else {
+                places.insert((slot, measure, id), factors.len().to_u32())
+                factors.push(Factor { slot, measure, id, kind, handle, country, units })
+            }
+        }
+    }
+    factors.sort_by { a, b => a.slot.cmp(b.slot).then(a.measure.cmp(b.measure)).then(a.id.cmp(b.id)) }
+    for factor in factors {
+        answer.keys.push(facts.kit.RowKey { high: factor.slot.to_u64(), low: (factor.measure.to_u64() << 56) | (order_of_word(factor.id) >> 8) })
+        answer.push(FACTOR_MEASURE, .Known(factor.measure.to_i64()))
+        answer.push(FACTOR_KIND, .Known(std.arena.Ordinal.index(factor.kind).to_i64()))
+        answer.push(FACTOR_VALUE, if factor.units is .Some(units) { .Known(units) } else { .None { remark: .NotRecorded, why: FACTORS_UNRECORDED, label: true } })
+        for number in [factor.handle.to_u64(), factor.measure.to_u64(), factor.country.to_u64(), factor.slot.to_u64()] { answer.ids.push(.Number(number)) }
+        push_word(mut answer, .Some(factor.id))
+    }
+    answer.population.unplaced = unheld
+    let looks: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_APPEARANCE)
+    let why: Option<str> = if unheld > 0 { .Some(FACTORS_UNHELD) } else if !looks.complete() { .Some(looks.refusal().why) } else { facts.kit.Holding.at(tables).unplaced() }
+    if why is .Some(text) { answer.population.refused = .Some(value.Reason.of(text)) }
+    answer
+}
 /// `1/0/remainder`, `1/1/total`: the slot, the measure and the source's id.
-pub fn stability_parts_key(tables: facts.kit.Tables, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+pub fn stability_parts_key(answer: facts.kit.Answer, row: u64) -> str {
+    let measure = number_in(answer, row * FACTOR_IDS + 1) ?? 0
+    "${answer.keys[row].high}/$measure/${word_in(answer, row * FACTOR_IDS + 4) ?? ""}"
+}
 /// The rows of a country's measure stand together: from the first to the one before the second.
-pub fn factors_of(answer: facts.kit.Answer, slot: u32, measure: StabilityMeasure) -> (u64, u64) { sys.missing() }
+pub fn factors_of(answer: facts.kit.Answer, slot: u32, measure: StabilityMeasure) -> (u64, u64) {
+    let wanted = (slot.to_u64(), std.arena.Ordinal.index(measure))
+    let keys = answer.keys.view_of()
+    (keys.partition_point({ key => (key.high, key.low >> 56) < wanted }), keys.partition_point({ key => (key.high, key.low >> 56) <= wanted }))
+}
+
+/// Two texts: the source's name and its id. Of the parts that are one row the first gives the name, as in the Rust app.
+pub fn stability_parts_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(2, 0)
+    let keys: view facts.kit.TableAt = tables.at(facts.kit.STABILITY_PART_KEYS)
+    let holding = facts.kit.Holding.at(tables)
+    for row in rows {
+        let at = row.to_u64() * FACTOR_IDS
+        let (handle, measure) = ((number_in(answer, at) ?? 0).to_u32(), (number_in(answer, at + 1) ?? 0).to_u8())
+        let (country, slot) = ((number_in(answer, at + 2) ?? 0).to_u32(), (number_in(answer, at + 3) ?? 0).to_u32())
+        let tag = tag_of(holding, slot) ?? ""
+        let look = CountryLook { tag, slot, known: look_at(tables, country, tag) }
+        names.texts[0].push(.Some(if FactorKey.of(keys, handle) is .Some(key) { factor_name(key, measure, look) } else { text_missing(FACTOR_NO_NAME) }))
+        names.texts[1].push(.Some(text_said(word_in(answer, at + 4) ?? "", FACTOR_NO_NAME)))
+    }
+    names
+}
