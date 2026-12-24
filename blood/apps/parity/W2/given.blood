@@ -1,0 +1,472 @@
+/// The twin of reference_given.rs: reads tables from the words that the Rust side wrote.
+namespace parity.w2
+
+pub struct Given { bytes: Vec<u8>, at: u64 }
+pub fn Given.n(mut g: Given) -> u64 {
+    let word = std.bytes.load_u64_le(g.bytes, g.at)
+    g.at += 8
+    word
+}
+pub fn Given.is_done(g: Given) -> bool { g.at == g.bytes.len() }
+pub fn Given.int(mut g: Given) -> i32 { g.n().to_i64().to_i32() }
+pub fn Given.yes(mut g: Given) -> bool { g.n() == 1 }
+pub fn Given.real(mut g: Given) -> f32 { std.f32.from_bits(g.n().to_u32()) }
+pub fn Given.text(mut g: Given) -> str {
+    let length = g.n()
+    let bytes = g.bytes.view_of()[g.at..g.at + length].to_vec()
+    g.at += (length + 7) / 8 * 8
+    std.text.from_utf8(bytes) ?? "?"
+}
+pub fn Given.maybe<T>(mut g: Given, make: (mut Given) -> T) -> Option<T> { if g.yes() { .Some(make(mut g)) } else { .None } }
+pub fn Given.many<T>(mut g: Given, make: (mut Given) -> T) -> Vec<T> {
+    let count = g.n()
+    let out: Vec<T> = []
+    for _ in 0..count { out.push(make(mut g)) }
+    out
+}
+priv fn text(mut g: Given) -> str { g.text() }
+priv fn int(mut g: Given) -> i32 { g.int() }
+priv fn number(mut g: Given) -> u64 { g.n() }
+priv fn yes(mut g: Given) -> bool { g.yes() }
+
+priv fn reason(mut g: Given) -> value.Reason { value.Reason.of(g.text()) }
+priv fn fixed(mut g: Given) -> value.number.Fixed { value.number.Fixed.parse(g.text()) ?? value.number.Fixed.integer(-77777) }
+priv fn said(mut g: Given) -> value.Text { value.Text.of(g.text()) ?? NO_TEXT() }
+priv fn NO_TEXT() -> value.Text { value.Text.of("?") ?? NO_TEXT() }
+priv fn amount(mut g: Given) -> value.Value<value.number.Fixed> {
+    let kind = g.n()
+    if kind == 0 { return .Known(fixed(mut g)) }
+    if kind <= 2 {
+        let x = fixed(mut g)
+        return .Part { value: x, reason: reason(mut g), bound: if kind == 1 { .Partial } else { .AtLeast } }
+    }
+    let why = reason(mut g)
+    if kind == 3 { value.not_recorded(why) } else if kind == 4 { value.not_applicable(why) } else { value.pending(why) }
+}
+priv fn words(mut g: Given) -> value.Value<value.Text> {
+    let kind = g.n()
+    if kind == 0 { return .Known(said(mut g)) }
+    if kind <= 2 {
+        let x = said(mut g)
+        return .Part { value: x, reason: reason(mut g), bound: if kind == 1 { .Partial } else { .AtLeast } }
+    }
+    let why = reason(mut g)
+    if kind == 3 { value.not_recorded(why) } else if kind == 4 { value.not_applicable(why) } else { value.pending(why) }
+}
+priv const PERCENTS: [value.format.Percent; 3] = [.No, .Fraction, .Points]
+priv fn format(mut g: Given) -> value.format.Format {
+    match g.n() {
+        0 => .Integer
+        1 => .Decimal1
+        2 => .Percent2
+        3 => .Progress
+        4 => .RecordedPercent(g.n().to_u8())
+        5 => .Share
+        6 => .WholePercent
+        7 => .Amount
+        8 => .Width
+        9 => .ClockSeconds
+        10 => .Date
+        _ => {
+            let decimals = g.n().to_u8()
+            let fixed = g.yes()
+            let signed = g.yes()
+            let percent = PERCENTS[g.n()]
+            .Number(value.format.NumberFormat { decimals, fixed, signed, percent, unit: g.maybe(text) })
+        }
+    }
+}
+priv fn art(mut g: Given) -> value.Art {
+    let handle = g.text()
+    value.Art.of(handle, g.text())
+}
+priv fn paint(mut g: Given) -> widget.core.Paint {
+    let kind = g.n()
+    let own = g.n()
+    match kind {
+        0 => .Recorded(draw.marks.Rgba { bits: own.to_u32() })
+        1 => .Series(own.to_u8())
+        _ => .Role(draw.style.ColourRole.ALL[own])
+    }
+}
+priv fn who(mut g: Given) -> widget.table.Who {
+    let name = words(mut g)
+    let colour = g.maybe(paint)
+    let picture = g.maybe(art)
+    let note = g.maybe(said)
+    widget.table.Who { name, paint: colour, art: picture, note, sub: g.maybe(words) }
+}
+priv const TONES: [widget.table.Tone; 8] = [.Plain, .Secondary, .Muted, .Accent, .Positive, .Negative, .Warning, .Grey]
+priv fn tone(mut g: Given) -> widget.table.Tone { TONES[g.n()] }
+priv const TIP_TONES: [widget.core.Tone; 6] = [.Default, .Accent, .Warning, .Positive, .Negative, .Muted]
+priv fn tip(mut g: Given) -> widget.table.TipLine {
+    let label = g.text()
+    let picture = g.maybe(art)
+    let figure: widget.table.TipFigure = .Words(value.pending(value.Reason.of("?")))
+    if g.n() == 0 {
+        let own = amount(mut g)
+        figure = .Amount { amount: own, format: format(mut g) }
+    } else { figure = .Words(words(mut g)) }
+    let colour = TIP_TONES[g.n()]
+    let indent = g.yes()
+    let divider = g.yes()
+    let strong = g.yes()
+    let restates: Option<widget.table.Restates> = match g.n() {
+        0 => .None
+        1 => .Some(.Column(g.text()))
+        2 => .Some(.Note(g.text()))
+        _ => .Some(.Sub)
+    }
+    widget.table.TipLine { label, figure, art: picture, tone: colour, indent, divider, strong, restates }
+}
+priv fn segment(mut g: Given) -> widget.table.Segment {
+    let share = fixed(mut g)
+    let colour = paint(mut g)
+    widget.table.Segment { share, paint: colour, is_hatched: g.yes() }
+}
+priv fn detail(mut g: Given) -> widget.table.Detail {
+    let window = g.text()
+    let name = g.text()
+    widget.table.Detail { window, name, subject: g.text() }
+}
+priv const BANDS: [widget.table.BandPart; 4] = [.Single, .First, .Middle, .Last]
+priv fn band(mut g: Given) -> widget.table.Band {
+    let part = BANDS[g.n()]
+    widget.table.Band { part, has_label: g.yes() }
+}
+priv fn figure(mut g: Given) -> widget.table.Figure {
+    let own = widget.table.Figure { amount: amount(mut g) }
+    own.of = g.maybe(amount)
+    own.bar = g.maybe(amount)
+    own.sort = g.maybe(amount)
+    own.paint = g.maybe(paint)
+    own.note = g.maybe(said)
+    own.prefix = g.maybe(said)
+    own.art = g.maybe(art)
+    own.split = g.many(segment)
+    own.tips = g.many(tip)
+    own.tip_label = g.maybe(text)
+    own.is_alert = g.yes()
+    own.is_strong = g.yes()
+    own.note_tone = tone(mut g)
+    own.mark = g.maybe(tone)
+    own.band = g.maybe(band)
+    own.format = g.maybe(format)
+    own
+}
+priv fn count(mut g: Given) -> u32 { g.n().to_u32() }
+priv fn icon(mut g: Given) -> widget.table.Icon {
+    let picture = art(mut g)
+    let name = said(mut g)
+    let many = g.maybe(count)
+    widget.table.Icon { art: picture, name, count: many, detail: g.maybe(words) }
+}
+priv const MARKS: [widget.table.StatusMark; 8] = [.Dot, .Outline, .Fill, .Half, .Cross, .Dash, .Won, .Lost]
+priv const GLYPHS: [widget.table.Glyph; 4] = [.Helmet, .Place, .Loss, .Transfer]
+priv fn put_cell(mut g: Given, mut line: widget.table.Line, at: u64, is_subject: bool) {
+    match g.n() {
+        0 => line.blank(widget.table.Col<widget.table.Button> { at })
+        1 => line.put(widget.table.Col<widget.table.Figure> { at }, figure(mut g))
+        2 => {
+            let own = words(mut g)
+            let note = g.maybe(said)
+            if is_subject { line.subject_words(widget.table.Col<widget.table.Figure> { at }, own) } else { line.put(widget.table.Col<widget.table.Words> { at }, widget.table.Words { text: own, note }) }
+        }
+        3 => line.put(widget.table.Col<widget.table.Who> { at }, who(mut g))
+        4 => {
+            let items = g.many(who)
+            line.put(widget.table.Col<widget.table.Listed<widget.table.Who>> { at }, widget.table.Listed<widget.table.Who> { items, partial: g.maybe(reason) })
+        }
+        5 => {
+            let items = g.many(icon)
+            line.put(widget.table.Col<widget.table.Listed<widget.table.Icon>> { at }, widget.table.Listed<widget.table.Icon> { items, partial: g.maybe(reason) })
+        }
+        6 => {
+            let why = amount(mut g)
+            if why is .Absent { reason, .. } { line.no_list(widget.table.Col<widget.table.Listed<widget.table.Who>> { at }, reason) }
+        }
+        7 => line.put(widget.table.Col<widget.table.Moment> { at }, widget.table.Moment { hour: amount(mut g) })
+        8 => {
+            let won = amount(mut g)
+            line.put(widget.table.Col<widget.table.WinRate> { at }, widget.table.WinRate.of(won, amount(mut g)))
+        }
+        9 => {
+            let word = words(mut g)
+            let mark = MARKS[g.n()]
+            line.put(widget.table.Col<widget.table.Status> { at }, widget.table.Status { word, mark, tone: tone(mut g) })
+        }
+        10 => line.put(widget.table.Col<widget.table.Button> { at }, widget.table.Button { label: said(mut g) })
+        11 => {
+            let a = amount(mut g)
+            let b = amount(mut g)
+            line.put(widget.table.Col<widget.table.Pair> { at }, widget.table.Pair { a, b, split: g.many(segment) })
+        }
+        _ => line.put(widget.table.Col<widget.table.Mark> { at }, a_mark(mut g))
+    }
+}
+priv fn a_mark(mut g: Given) -> widget.table.Mark {
+    match g.n() {
+        0 => .Art(art(mut g))
+        1 => .Tile(art(mut g))
+        _ => .Glyph(GLYPHS[g.n()])
+    }
+}
+priv fn collect(mut g: Given) -> widget.table.Collect {
+    let into = g.text()
+    widget.table.Collect { into, option: g.text() }
+}
+priv fn texts(mut g: Given) -> Vec<str> { g.many(text) }
+priv fn info(mut g: Given) -> widget.table.RowInfo {
+    let own = widget.table.RowInfo { name: words(mut g) }
+    own.parent = g.maybe(text)
+    own.is_branch = g.yes()
+    own.is_open = g.yes()
+    own.is_total = g.yes()
+    own.is_muted = g.yes()
+    own.is_live = g.yes()
+    own.group = g.maybe(number)
+    own.pane = g.maybe(number)
+    own.hour = g.maybe(int)
+    own.reveal = g.maybe(int)
+    own.detail = g.maybe(detail)
+    own.country = g.maybe(text)
+    own.tip_title = g.maybe(text)
+    own.tip_note = g.maybe(text)
+    own.tips = g.many(tip)
+    own.band = g.maybe(texts)
+    own.collect = g.maybe(collect)
+    own.fold = match g.n() {
+        0 => .None
+        1 => .Some(.More(g.n().to_u16()))
+        _ => .Some(.Fewer)
+    }
+    own
+}
+priv fn subject(mut g: Given) -> widget.table.Subject {
+    let picture = g.maybe(art)
+    let flag = g.maybe(art)
+    let sub = g.maybe(text)
+    let short = g.maybe(text)
+    let mark = g.maybe(text)
+    widget.table.Subject { art: picture, flag, sub, short, mark, detail: g.maybe(detail) }
+}
+priv const KINDS: [widget.table.Kind; 17] = [.Figure, .OutOf, .Track, .Share, .TwoWay, .Shaded, .Skill, .Text, .Who, .Flags, .Icons, .Date, .WinRate, .Status, .Action, .Pair, .Mark]
+priv const VISIBILITIES: [widget.table.Visibility; 4] = [.Always, .Expanded, .Manual, .Hidden]
+priv const NARROWS: [widget.table.Narrow; 4] = [.Keep, .Hide, .Primary, .Total]
+priv const WIDTHS: [widget.table.Width; 5] = [.Auto, .Slim, .Text, .Wide, .Cut]
+priv fn head_part(mut g: Given) -> widget.table.HeadPart {
+    let label = g.text()
+    let operator = g.maybe(text)
+    widget.table.HeadPart { label, operator, missing: g.maybe(reason) }
+}
+priv fn head_group(mut g: Given) -> Option<widget.table.HeadGroup> {
+    match g.n() {
+        0 => .None
+        1 => .Some(.ShortOver)
+        2 => {
+            let left = g.text()
+            .Some(.Pair { left, right: g.text() })
+        }
+        _ => .Some(.Parts(g.many(head_part)))
+    }
+}
+priv fn put_column(mut g: Given, mut table: widget.table.Builder) {
+    let key = g.text()
+    let label = g.text()
+    let written = format(mut g)
+    let own = widget.table.Column.of(key, label, written, KINDS[g.n()])
+    let priority = g.n().to_u16()
+    own.is_pinned = g.yes()
+    own.can_hide = g.yes()
+    own.can_sort = g.yes()
+    own.has_bars = g.yes()
+    own.is_led = g.yes()
+    own.is_balance = g.yes()
+    own.grows = g.yes()
+    own.names = g.yes()
+    own.trims_art = g.yes()
+    own.visibility = VISIBILITIES[g.n()]
+    own.short = g.maybe(text)
+    own.widest = g.many(text)
+    own.unit = g.maybe(text)
+    own.tone = tone(mut g)
+    own.head = head_group(mut g)
+    own.narrow = NARROWS[g.n()]
+    own.width = WIDTHS[g.n()]
+    own.icon = g.maybe(art)
+    let missing = g.maybe(reason)
+    own.partial = g.maybe(reason)
+    own.sort_by = g.maybe(number)
+    own.subject = g.maybe(subject)
+    own.inapplicable = g.maybe(text)
+    let absent = g.maybe(amount)
+    let col: widget.table.Col<widget.table.Figure> = table.add(own)
+    table.columns[col.at].priority = priority
+    if absent is .Some(standing) { table.fill(col, standing) }
+    if missing is .Some(why) { table.withhold(col, why) }
+}
+priv fn pair_of_texts(mut g: Given) -> (str, str) {
+    let one = g.text()
+    (one, g.text())
+}
+priv fn sibling(mut g: Given) -> widget.core.Sibling {
+    let view_id = g.text()
+    widget.core.Sibling { view: view_id, options: [], hour: g.maybe(int) }
+}
+priv fn way(mut g: Given) -> (str, widget.core.Into) {
+    let key = g.text()
+    let ids = g.many(text)
+    let name = g.text()
+    let title = g.text()
+    (key, widget.core.Into { ids, name, title, sibling: g.maybe(sibling) })
+}
+priv fn direction(on: bool) -> value.Direction { if on { .Descending } else { .Ascending } }
+priv fn sorting(mut g: Given) -> (u64, value.Direction) {
+    let at = g.n()
+    (at, direction(g.yes()))
+}
+priv fn a_group(mut g: Given) -> widget.table.Group {
+    let key = g.text()
+    let label = words(mut g)
+    let order = g.n().to_i64()
+    widget.table.Group { key, label, order, art: g.maybe(art) }
+}
+priv fn a_pane(mut g: Given) -> widget.table.Pane {
+    let key = g.text()
+    let title = words(mut g)
+    widget.table.Pane { key, title, art: g.maybe(art) }
+}
+priv const DARKNESSES: [widget.table.Darkness; 4] = [.Gap, .Blind, .Varies, .Load]
+priv fn a_gap(mut g: Given) -> widget.table.Gap {
+    let first = g.int()
+    let last = g.int()
+    let kind = DARKNESSES[g.n()]
+    widget.table.Gap { first, last, kind, reason: reason(mut g) }
+}
+priv fn a_log(mut g: Given) -> widget.table.LogLook {
+    let by_date = g.yes()
+    widget.table.LogLook { by_date, feed: match g.n() { 0 => .None, 1 => .Some(.Day), _ => .Some(.Cards) } }
+}
+priv fn no_rows(mut g: Given) -> widget.table.NoRows {
+    let message = g.text()
+    let is_unavailable = g.yes()
+    widget.table.NoRows { message, is_unavailable, unfiltered: g.maybe(text) }
+}
+priv fn summary_part(mut g: Given) -> widget.table.SummaryPart {
+    let label = g.text()
+    let colour = paint(mut g)
+    widget.table.SummaryPart { label, paint: colour, amount: amount(mut g) }
+}
+priv fn summary(mut g: Given) -> widget.table.Summary {
+    let first = g.int()
+    let last = g.int()
+    let unit = g.text()
+    let total = amount(mut g)
+    widget.table.Summary { first, last, unit, total, parts: g.many(summary_part) }
+}
+priv fn pages(mut g: Given) -> widget.table.Paged {
+    let newer = g.n()
+    widget.table.Paged { newer, older: g.n() }
+}
+priv fn drillable(mut g: Given) -> widget.core.Drillable {
+    let parts = g.many(way)
+    widget.core.Drillable { trail: [], parts, share: g.maybe(text), held: [], moved: .None }
+}
+priv fn total(mut g: Given) -> widget.core.Total {
+    let own = amount(mut g)
+    let written = format(mut g)
+    let unit = g.maybe(text)
+    widget.core.Total { figure: own, format: written, unit, sent: g.maybe(amount) }
+}
+priv fn stored(mut g: Given) -> widget.table.Stored {
+    let option = g.text()
+    let reverse = g.text()
+    let is_reversed = g.yes()
+    widget.table.Stored { option, reverse, is_reversed, columns: g.many(pair_of_texts) }
+}
+priv const ORDERS: [widget.table.Order; 4] = [.Sorted, .Product, .ProductTies, .Stored]
+priv const RANKS: [widget.table.Ranks; 3] = [.Off, .On, .Markers]
+priv const DENSITIES: [draw.style.Density; 3] = [.Compact, .Normal, .Comfortable]
+priv const BARS: [widget.table.BarsMode; 3] = [.Off, .Sorted, .All]
+priv fn density(mut g: Given) -> draw.style.Density { DENSITIES[g.n()] }
+priv fn bars(mut g: Given) -> widget.table.BarsMode { BARS[g.n()] }
+priv fn read_spec(mut g: Given, mut spec: widget.table.Spec) {
+    spec.sort = g.maybe(sorting)
+    spec.order = ORDERS[g.n()]
+    spec.ranks = RANKS[g.n()]
+    spec.density = density(mut g)
+    spec.bars = bars(mut g)
+    spec.narrow = if g.yes() { .Scroll } else { .Hide }
+    spec.media = match g.n() {
+        0 => .None
+        1 => .Some(.Standard)
+        _ => .Some(.Landscape { column: g.n() })
+    }
+    spec.has_head = g.yes()
+    spec.top = g.maybe(count)
+    spec.groups = g.many(a_group)
+    spec.panes = g.many(a_pane)
+    spec.log = g.maybe(a_log)
+    spec.gaps = g.many(a_gap)
+    spec.followed = g.maybe(text)
+    spec.emphasis = g.yes()
+    spec.warnings = g.many(text)
+    spec.empty = g.maybe(no_rows)
+    spec.refused = if g.maybe(text) is .Some(why) { .Some(value.missing.Missing.whole(why)) } else { .None }
+    spec.end_note = g.maybe(text)
+    spec.title = g.maybe(text)
+    spec.foot_unit = g.maybe(text)
+    spec.picks = g.maybe(text)
+    spec.summary = g.maybe(summary)
+    spec.paged = g.maybe(pages)
+    spec.noun = g.maybe(pair_of_texts)
+    spec.drill = g.maybe(drillable)
+    spec.total = g.maybe(total)
+    spec.stored = g.maybe(stored)
+}
+/// A table, or the words with which it is refused.
+priv fn table_of(mut g: Given) -> Result<widget.table.Model, str> {
+    let hour = g.int()
+    let kind = g.n()
+    let tail: Option<u32> = if kind == 2 { .Some(g.n().to_u32()) } else { .None }
+    let table = if kind == 0 { widget.table.Builder.new(hour) } else { widget.table.Builder.log(hour, tail) }
+    read_spec(mut g, mut table.spec)
+    let columns = g.n()
+    for _ in 0..columns { put_column(mut g, mut table) }
+    let rows = g.n()
+    for _ in 0..rows {
+        let line = widget.table.Line.new(g.text())
+        let is_named = g.yes()
+        let about = info(mut g)
+        let name = about.name.clone()
+        let unnamed = line.info.name.clone()
+        line.info = widget.table.RowInfo { name: unnamed, ..about }
+        if is_named { line.name(name) }
+        let cells = g.n()
+        for at in 0..cells { if g.yes() { put_cell(mut g, mut line, at, table.columns[at].kind.holds_figures()) } }
+        table.push(line)
+    }
+    let built = try table.build()
+    match built {
+        .Ok(model) => .Ok(model)
+        .Err(why) => .Err("$why")
+    }
+}
+priv fn column_choice(mut g: Given) -> (str, widget.table.ColumnChoice) {
+    let key = g.text()
+    let shown = g.maybe(yes)
+    let names = g.maybe(yes)
+    let wide = g.maybe(number)
+    (key, widget.table.ColumnChoice { shown, names, width: if wide is .Some(own) { .Some(own.to_u16()) } else { .None } })
+}
+priv fn read_choices(mut g: Given) -> widget.table.Choices {
+    let thickness = g.maybe(density)
+    let shown_bars = g.maybe(bars)
+    let rank = g.maybe(yes)
+    let order = g.many(text)
+    let columns = g.many(column_choice)
+    let page_density = g.maybe(density)
+    let page_bars = g.maybe(bars)
+    let inherited = widget.table.Inherited { density: page_density, bars: page_bars, rank: g.maybe(yes) }
+    widget.table.Choices { density: thickness, bars: shown_bars, rank, order, columns, inherited }
+}
