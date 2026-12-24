@@ -54,6 +54,7 @@ import agree
 import at_rest
 import blood
 import reference
+from build_state import hold_lock
 from tickets import Refused
 
 SCRIPTS = ROOT / "blood" / "e2e"
@@ -391,16 +392,20 @@ def words_of(step, script):
 @contextlib.contextmanager
 def workplace():
     """The folder of one run. Its path is short, because the app puts long ones below it, and the same every time, because
-    the settings show it. The ticket for the card keeps two runs apart."""
+    the settings show it. So a lock keeps a second run out of it."""
     folder = reference.home() / "work" / "run"
-    shutil.rmtree(folder, ignore_errors=True)
-    if folder.exists():
-        raise Refused(f"{folder} is still in use by a program of an earlier run")
-    folder.mkdir(parents=True)
-    try:
-        yield folder
-    finally:
+    folder.parent.mkdir(exist_ok=True)
+    if (lock := hold_lock(folder.with_suffix(".lock"))) is None:
+        raise Refused(f"another run works in {folder}")
+    with lock:
         shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            raise Refused(f"{folder} is still in use by a program of an earlier run")
+        folder.mkdir()
+        try:
+            yield folder
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def seed_of(script, program):
