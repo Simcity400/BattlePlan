@@ -1,0 +1,39 @@
+/// The bytes of the fonts in use. Files of the computer are mapped and not read: those for Chinese, Japanese and Korean have more than
+/// 80 MB, and most programs never show a letter of them.
+namespace draw.shapes
+
+/// Whose bytes: a font inside the program, or an open file.
+@derive(Copy)
+enum FileId { Program(u64), Mapped(u64) }
+
+linear struct Files { program: Vec<Vec<u8>>, maps: Vec<std.ReadMap>, paths: Vec<str> }
+fn Files.new() -> Files { Files { program: [], maps: Vec.new_linear<std.ReadMap>(), paths: [] } }
+
+/// They stay where they lie until `close`.
+fn Files.bytes(files: Files, id: FileId) -> [u8] from { files } {
+    match id {
+        .Program(at) => files.program[at]
+        .Mapped(at) => files.maps[at].view_of()
+    }
+}
+fn Files.keep(mut files: Files, move file: Vec<u8>) -> FileId {
+    files.program.push(move file)
+    .Program(files.program.len() - 1)
+}
+/// `.None` for a file that can't be opened.
+fn Files.open(mut files: Files, place: glyph.fonts.Place) -> Option<FileId> needs { std.sys.Fs } {
+    match place {
+        .BuiltIn(face) => .Some(files.keep(glyph.fonts.theme_face(face)))
+        .File(path) => {
+            for at in 0..files.paths.len() { if files.paths[at] == path { return .Some(.Mapped(at)) } }
+            let map = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None }
+            files.maps.push_linear(move map)
+            files.paths.push(path.clone())
+            .Some(.Mapped(files.paths.len() - 1))
+        }
+    }
+}
+fn Files.close(move files: Files) {
+    let Files { maps, .. } = move files
+    Vec.drain_with(move maps) { move map => { let _ = try map.close() } }
+}

@@ -106,24 +106,24 @@ agreed = "2026-12-24, decisions.md 20:15"
 [[allowed]]
 where = "changes: `integrated-returns`, looked at (one line) and heard of (two)"
 why = "The same with a DLC that comes with the game: while its folder is missing Rust refuses its files, and does not notice that it is there again, as after Steam has repaired the game. Ours does."
-approved = false
+approved = true
 
 [[allowed]]
 where = "changes: `relinked-mod-*`, `relinked-look`, `unlinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
 why = "The own folder of a mod or of a visual mod, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder or takes it away while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
-approved = false
+approved = true
 
 [[allowed]]
 where = "changes: `relinked-unread`, `relinked-one-dlc`, two lines each"
 why = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
-approved = false
+approved = true
 
 [[allowed]]
 where = "changes: `listed-overwritten-*`, two lines each"
 why = "A reader has listed a folder outside the content identity, and a file in it that nobody has read is written anew. Rust says that the mount is over, ours that it stands, because the names are what the reader got. Whoever reads the file gets it as it is then, and from then on every change of it counts (`uncovered`, `read-later`). Nothing old is shown, and a needless mount is saved."
-approved = false
+approved = true
 
 [[allowed]]
 where = "changes: `exe-mounted-twice`, two lines"
 why = "The program mounts a second time, so that it knows the digest of hoi4.exe and does not read it again; then the game is updated. Rust notes the executable only when it reads it, so the second mount stands. Ours notes it always and is over, as the first mount is on both sides."
-approved = false
+approved = true
