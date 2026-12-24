@@ -45,8 +45,8 @@ fn aces_table(options: views.shared.Options, on: views.shared.Ground, mut work: 
         let line = widget.table.Line.new(keys[at])
         let callsign: Option<str> = .None
         if names.texts[facts.air.ACE_CALLSIGN][at] is .Some(own) { if own.measured() is .Some(text) { callsign = .Some("“${text.text()}”") } }
-        line.put(ace, widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_NAME, at, NO_ACE), art: art_at(names, facts.air.ACE_PORTRAIT, at), note: if callsign is .Some(call) { (try value.Text.of(call)).ok() } else { .None } })
-        line.put(country, widget.table.Listed { items: [widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_COUNTRY, at, NO_ACE), art: art_at(names, facts.air.ACE_FLAG, at) }] })
+        line.put(ace, widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_NAME, at, NO_ACE), art: names.arts[facts.air.ACE_PORTRAIT][at].clone(), note: if callsign is .Some(call) { (try value.Text.of(call)).ok() } else { .None } })
+        line.put(country, widget.table.Listed { items: [widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_COUNTRY, at, NO_ACE), art: names.arts[facts.air.ACE_FLAG][at].clone() }] })
         line.put(wing, widget.table.Who { name: views.shared.text_at(names, facts.air.ACE_WING, at, NO_ACE) })
         line.put(since, widget.table.Moment { hour: dates[at].0.clone() })
 
@@ -69,7 +69,6 @@ fn aces_unplaced(population: value.missing.Population) -> Option<str> {
     let count = population.unplaced.to_i64()
     .Some(if population.refused is .Some(why) { "${why.text()} (${value.format.counted(count, "ace", "aces")})." } else { "${value.format.counted(count, "ace is", "aces are")} not placed." })
 }
-priv fn art_at(names: facts.kit.Names, column: u64, place: u64) -> Option<value.Art> { if names.arts[column][place] is .Some(own) { .Some(views.shared.art_of(own)) } else { .None } }
 priv fn words_of(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of(NO_ACE)) }
 /// The day of an hour that is a figure.
 fn day_of(hour: value.Value<value.number.Fixed>) -> value.Value<value.Text> {

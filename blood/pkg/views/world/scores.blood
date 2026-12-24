@@ -89,7 +89,7 @@ priv fn memberships(on: views.shared.Ground, slots: [u32], mut work: views.share
         let .Some(at) = place else { out.push(.Independent); continue }
         let word: str = if names.texts[MEMBER_FACTION][at] is .Some(own) && own.measured() is .Some(text) { text.text().to_owned() } else { "" }
         if word.is_empty() { out.push(.Independent); continue }
-        out.push(.Member { order: faction_order(word), name: views.shared.text_at(names, MEMBER_FACTION_NAME, at, NO_MEMBERS), flag: if names.arts[MEMBER_FLAG][at] is .Some(art) { .Some(views.shared.art_of(art)) } else { .None }, word })
+        out.push(.Member { order: faction_order(word), name: views.shared.text_at(names, MEMBER_FACTION_NAME, at, NO_MEMBERS), flag: names.arts[MEMBER_FLAG][at].clone(), word })
     }
     out
 }

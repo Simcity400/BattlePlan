@@ -65,7 +65,7 @@ fn modifier_lanes(options: views.shared.Options, on: views.shared.Ground, mut wo
 }
 /// What the regions are called, by the rows of `Weather`.
 priv fn area_names(on: views.shared.Ground, areas: [u32], mut work: views.shared.Work) -> Vec<value.Value<value.Text>> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
-    let why: str = widget.lanes.NO_NAME.clone()
+    let why: str = "world.weather-modifiers holds no name for this line at this hour."
     let (rows, places): (Vec<u32>, Vec<u64>) = ([], [])
     match work.answer_or_why(0) {
         .Err(missing) => why = missing.why.clone()

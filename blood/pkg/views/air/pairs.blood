@@ -20,8 +20,9 @@ fn bombing_pairs(options: views.shared.Options) -> PairLook {
 }
 
 /// The rows on their way, one list for each thing that is known of them. `shown`: the figure by which they are ranked, then the other one.
-/// `has_row`: whether the answer has the country, or only somebody asked for it.
-struct PairRows { bars: Vec<widget.bars.BarRow>, shown: Vec<Vec<value.Value<value.number.Fixed>>>, has_row: Vec<bool>, followed: Option<value.RowKey> }
+/// `called`: the name by which equal ones stand, for a country without a row its tag. `has_row`: whether the answer has the country, or only
+/// somebody asked for it.
+struct PairRows { bars: Vec<widget.bars.BarRow>, shown: Vec<Vec<value.Value<value.number.Fixed>>>, called: Vec<str>, has_row: Vec<bool>, followed: Option<value.RowKey> }
 /// How rows stand: their places in order, and whether none has anything to show. With `is_cut` those that show nothing are left out, but for the
 /// followed one.
 fn pairs_in_order(rows: PairRows, is_cut: bool) -> (Vec<u64>, bool) {
@@ -30,7 +31,7 @@ fn pairs_in_order(rows: PairRows, is_cut: bool) -> (Vec<u64>, bool) {
     if is_cut && !value.ranks_zero(.Descending, [shown[0].clone() for shown in rows.shown]) {
         is_nothing = value.keep_places(mut order, { at => rows.followed is .Some(key) && rows.bars[at].key == key }, { at => value.holds_place(rows.shown[at]) })
     }
-    order.sort_by({ a, b => value.compare_shown(rows.shown[a], widget.bars.plain_name(rows.bars[a].name), rows.bars[a].key, rows.shown[b], widget.bars.plain_name(rows.bars[b].name), rows.bars[b].key, .Descending) })
+    order.sort_by({ a, b => value.compare_shown(rows.shown[a], rows.called[a], rows.bars[a].key, rows.shown[b], rows.called[b], rows.bars[b].key, .Descending) })
     (order, is_nothing)
 }
 /// Why the ranking is not whole: rows without a country, figures that are not known, or that may be larger than they seem.
@@ -78,7 +79,7 @@ fn bars_made(hour: i32, move spec: widget.bars.Spec, move rows: Vec<widget.bars.
 /// All countries of the answer, or those chosen; the followed one is always there. A tag that stands for nobody, or for several, gets a bar that
 /// says so.
 priv fn pair_rows(options: views.shared.Options, on: views.shared.Ground, look: PairLook, answer: facts.kit.Answer, first: u64, second: u64) -> PairRows {
-    let rows = PairRows { bars: [], shown: [], has_row: [], followed: .None }
+    let rows = PairRows { bars: [], shown: [], called: [], has_row: [], followed: .None }
     let chosen = options.countries(views.shared.COUNTRIES)
     let wanted: Vec<str> = []
     for tag in chosen { if !wanted.contains(tag) { wanted.push(tag.clone()) } }
@@ -108,6 +109,7 @@ priv fn pair_rows(options: views.shared.Options, on: views.shared.Ground, look: 
         bar.left = .Some(views.shared.figure_at(answer, look.left, row, NO_FIGURE))
         bar.right = .Some(views.shared.figure_at(answer, look.right, row, NO_FIGURE))
         rows.shown.push([views.shared.figure_at(answer, first, row, NO_FIGURE), views.shared.figure_at(answer, second, row, NO_FIGURE)])
+        rows.called.push(widget.bars.plain_name(bar.name).to_owned())
         rows.has_row.push(true)
         rows.bars.push(bar)
     }
@@ -117,6 +119,7 @@ priv fn pair_rows(options: views.shared.Options, on: views.shared.Ground, look: 
         bar.left = .Some(own.1.clone())
         bar.right = .Some(own.1.clone())
         rows.shown.push([own.1.clone(), own.1.clone()])
+        rows.called.push(own.0.clone())
         rows.has_row.push(false)
         rows.bars.push(bar)
     }

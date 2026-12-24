@@ -7,6 +7,7 @@ priv const OUTSIDE_THEATRES: str = "Outside selected air theatres"
 priv const SIDE_SCORE_UNREAD: str = "One or more sides had unrecorded air superiority scores in this region at this hour"
 priv const SCORE_UNREAD: str = "The air superiority score was not recorded at this hour"
 priv const REGION_UNNAMED: str = "The recording's strategic regions do not name this region at this hour"
+priv const NO_REGION_NAME: str = "This recording does not hold this region's name"
 priv const EVERY_THEATRE: str = "Every Theatre"
 priv const ENEMIES: str = "Enemies"
 
@@ -22,8 +23,14 @@ priv fn quiet_area(area: u32, state: value.Value<value.Text>, parts: Vec<Option<
 }
 priv fn no_activity() -> value.Value<value.Text> { value.not_applicable(value.Reason.label("No air activity") ?? value.Reason.of("No air activity")) }
 priv fn said(text: str) -> value.Value<value.Text> { value.text_or(.Some(text.clone()), value.Reason.of("State label is empty")) }
-/// A score in hundred-thousandths.
-priv fn raw_score(score: value.Value<value.number.Fixed>) -> Option<i64> { if score.figure() is .Some(x) { (try x.units().to_i64()).ok() } else { .None } }
+/// A score in hundred-thousandths. A figure drops the zeros it ends in, so its own units are not always these.
+fn raw_score(score: value.Value<value.number.Fixed>) -> Option<i64> {
+    let x = score.figure()?
+    let (units, ten) = (x.units(), game.number.Wide.from_i64(10))
+    for _ in x.scale()..5 { units = units.checked_mul(ten) catch { std.Overflow {} => return .None } }
+    for _ in 5..x.scale() { units = units.checked_div(ten) catch { std.Overflow {} => return .None } }
+    (try units.to_i64()).ok()
+}
 
 /// A region as one country sees it: its friends' score beside its enemies'. `viewer`: what the country is called.
 fn viewed_area(area: u32, friendly: value.Value<value.number.Fixed>, enemy: value.Value<value.number.Fixed>, viewer: str) -> AreaBar {
@@ -107,6 +114,8 @@ fn strategic_names(on: views.shared.Ground, ask_at: u64, areas: [u32], mut work:
     for at in 0..named.len() { if names.texts[0][at] is .Some(name) { out.insert(named[at], name.clone()) } }
     out
 }
+/// The country in a slot as it is shown: in the colour that the user chose for it, where they chose one.
+fn shown_country(options: views.shared.Options, on: views.shared.Ground, slot: u32) -> views.shared.Who { on.world.who(slot).painted(options, (on.world.key(slot) ?? "").to_owned()) }
 /// The name of a region out of such a list, or its number with the reason `why`.
 fn area_named(names: Map<u32, value.Value<value.Text>>, area: u32, why: str) -> value.Value<value.Text> {
     if names.get_cloned(area) is .Some(own) { return own }
@@ -178,8 +187,9 @@ fn superiority_regions(options: views.shared.Options, on: views.shared.Ground, m
 }
 priv fn viewpoint_areas(options: views.shared.Options, on: views.shared.Ground, areas: Option<Vec<u32>>, mut spec: widget.bars.Spec, mut work: views.shared.Work) -> Vec<AreaBar> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
+    let _ = work.answer(0)?
     let slot = views.shared.chosen_slot(options, on.world)?
-    let viewer = on.world.who(slot)
+    let viewer = shown_country(options, on, slot)
     let label: str = if viewer.name.measured() is .Some(text) { text.text().to_owned() } else if options.country(views.shared.COUNTRY) is .Some(tag) { tag.to_owned() } else { "" }
     let own = views.shared.data_paint(viewer.paint) ?? widget.core.Paint.Series(0)
     let other: widget.core.Paint = if own == .Series(1) { .Series(2) } else { .Series(1) }
@@ -196,7 +206,7 @@ priv fn viewpoint_areas(options: views.shared.Options, on: views.shared.Ground, 
         }
     }
     let names = views.shared.Work.names(on, mut work, 0, rows)?
-    for at in 0..bars.len() { bars[at].name = views.shared.text_at(names, 0, at, REGION_UNNAMED) }
+    for at in 0..bars.len() { bars[at].name = views.shared.text_at(names, 0, at, NO_REGION_NAME) }
     bars
 }
 
@@ -274,7 +284,7 @@ priv fn side_areas(options: views.shared.Options, on: views.shared.Ground, areas
             if lack is .None { if own.score.reason() is .Some(why) { lack = .Some(why.to_owned()) } }
             if ranks[own.side] is .Some(rank) { held[rank] = .Some(own.score) }
         }
-        bars.push(AreaBar { name: views.shared.text_at(area_names, facts.air.SIDE_REGION_NAME, at, REGION_UNNAMED), ..compared_area(met[at], held, labels, lack, has_rows) })
+        bars.push(AreaBar { name: views.shared.text_at(area_names, facts.air.SIDE_REGION_NAME, at, NO_REGION_NAME), ..compared_area(met[at], held, labels, lack, has_rows) })
     }
     bars
 }
@@ -300,6 +310,7 @@ fn statistics_in_order(mut areas: Vec<StatisticArea>) {
 /// over the country's regions, and names only for those that are shown.
 fn statistics_picture(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     work.has_countries(on)
+    let _ = work.answer(0)?
     let slot = views.shared.chosen_slot(options, on.world)?
     let channel = views.shared.picked_one(on, options, channel_option(), 1, mut work)?
     let statistic = std.num.parse_u64(channel.key) ?? facts.air.STATISTICS
@@ -331,13 +342,13 @@ fn statistics_picture(options: views.shared.Options, on: views.shared.Ground, mu
     for own in areas { if own.row is .Some(row) { rows.push(row.to_u32()) } else { unread.push(own.area) } }
     let names = views.shared.Work.names(on, mut work, 0, rows)?
     let others = strategic_names(on, 2, unread, mut work)?
-    let paint = views.shared.data_paint(on.world.who(slot).paint)
+    let paint = views.shared.data_paint(shown_country(options, on, slot).paint)
     let bars: Vec<widget.bars.BarRow> = []
     let next: u64 = 0
     for own in areas {
         let name = area_named(others, own.area, REGION_UNNAMED)
         if own.row is .Some(_) {
-            name = views.shared.text_at(names, 0, next, "This recording does not hold this region's name")
+            name = views.shared.text_at(names, 0, next, NO_REGION_NAME)
             next += 1
         }
         bars.push(widget.bars.BarRow { key: value.RowKey.of("${own.area}"), name, paint, left: .Some(own.ours.clone()), right: .Some(own.enemy.clone()) })

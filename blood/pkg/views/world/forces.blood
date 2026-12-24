@@ -38,7 +38,7 @@ fn navy_race(options: views.shared.Options, on: views.shared.Ground, mut work: v
     let spec = widget.bars.Spec { form: .Race, label: SHIPS_COUNTED.clone(), unit: .Some("Ships"), ranks: true, splits: true }
     let ask = widget.bars.Ask { summed: .Some(.Integer), detail: .Some(NAVY_WINDOW.clone()) }
     views.shared.by_countries(options, on.world, mut spec, mut ask)
-    let beside = parts_beside(on, 1, { answer, place => facts.world.navy_part_series(answer, place) }, mut work)?
+    let beside = parts_beside(on, 1, mut work)?
     spec.parts = beside.parts.clone()
     let held = held_figures(on, work.answer(0)?, 0)
     let rows: Vec<widget.bars.BarRow> = []
@@ -69,7 +69,7 @@ fn nuclear_race(options: views.shared.Options, on: views.shared.Ground, mut work
     let spec = widget.bars.Spec { form: .Race, label: NUKES_LABEL.clone(), unit: .Some("Nukes"), ranks: true, splits: is_split }
     let ask = widget.bars.Ask { summed: .Some(.Integer) }
     views.shared.by_countries(options, on.world, mut spec, mut ask)
-    let beside = parts_beside(on, 1, { answer, place => facts.world.nuclear_part_series(answer, place) }, mut work)?
+    let beside = parts_beside(on, 1, mut work)?
     if is_split { spec.parts = beside.parts.clone() }
     let unread: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of(beside.why.clone() ?? NO_WEAPON_TYPES.clone()))
     let held = held_figures(on, work.answer(0)?, facts.world.NUKES)
@@ -96,8 +96,9 @@ fn nuclear_mix(options: views.shared.Options, on: views.shared.Ground, mut work:
     .Bars(Box.new(views.shared.bars_of(on, options, spec, ask, 0, views.shared.BarColumns { figure: .Some(facts.world.NUKES), parts: .Family("part:") }, mut work)?))
 }
 
-/// The figures of a dataset of lines at the hour, by country: a slot that nobody holds has none, and those that several countries have at once
-/// come to one figure together. In a frame: only when the answer is another one, a look at the tenures for each row.
+/// The figures of a dataset of lines at the hour, by country: a slot that nobody holds, or that is only kept free, has none, and those that
+/// several countries have at once come to one figure together. In a frame: only when the answer is another one, a look at the countries of the
+/// page for each row.
 struct HeldFigures { slots: Vec<u32>, figures: Vec<value.Value<value.number.Fixed>>, shared: Option<value.Value<value.number.Fixed>> }
 fn held_figures(on: views.shared.Ground, answer: facts.kit.Answer, figure: u64) -> HeldFigures {
     let out = HeldFigures { slots: [], figures: [], shared: .None }
@@ -105,9 +106,8 @@ fn held_figures(on: views.shared.Ground, answer: facts.kit.Answer, figure: u64) 
     for row in 0..answer.keys.len() {
         if answer.keys[row].low != 0 || answer.is_nothing(figure, row) { continue }
         let slot = answer.keys[row].high.to_u32()
-        let holders = on.tenures.held_at(slot, on.hour())
-        if holders.is_empty() { continue }
-        if holders.len() > 1 { others.push(answer.figure(figure, row)); continue }
+        if on.world.key(slot) is .None { continue }
+        if on.world.tag(slot) is .None { others.push(answer.figure(figure, row)); continue }
         out.slots.push(slot)
         out.figures.push(answer.figure(figure, row))
     }
@@ -117,19 +117,18 @@ fn held_figures(on: views.shared.Ground, answer: facts.kit.Answer, figure: u64) 
 /// What several countries have together, if it is anything at all.
 fn shared_sum(figures: [value.Value<value.number.Fixed>]) -> Option<value.Value<value.number.Fixed>> {
     if !figures.any({ own => if own.figure() is .Some(x) { !x.is_zero() } else { false } }) { return .None }
-    .Some(value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of("The countries' figures are too large to add together.")) })
+    .Some(value.sum(figures) catch { std.Overflow {} => value.not_recorded(value.Reason.of("These values are too large to add together.")) })
 }
 fn push_shared(held: HeldFigures, mut rows: Vec<widget.bars.BarRow>) { if held.shared is .Some(own) { rows.push(widget.bars.BarRow { key: value.RowKey.of(views.shared.UNATTRIBUTED_KEY), name: views.shared.unattributed_name(), figure: .Some(own.clone()) }) } }
 
 /// The part columns of another question's rows, by country. `why`: why it has none at this hour.
 struct BesideParts { parts: Vec<widget.bars.BarPart>, slots: Vec<u32>, figures: Vec<Vec<Option<value.Value<value.number.Fixed>>>>, why: Option<str> }
-/// `series`: which of the app's colours the part at a place has.
-priv fn parts_beside(on: views.shared.Ground, ask_at: u64, series: (facts.kit.Answer, u64) -> u8, mut work: views.shared.Work) -> BesideParts needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+priv fn parts_beside(on: views.shared.Ground, ask_at: u64, mut work: views.shared.Work) -> BesideParts needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
     let out = BesideParts { parts: [], slots: [], figures: [], why: .None }
     match work.answer_or_why(ask_at) {
         .Err(why) => out.why = .Some(why.why.clone())
         .Ok(answer) => {
-            for place in 0..answer.parts.len() { out.parts.push(widget.bars.BarPart { key: answer.parts[place].key.clone(), label: "", paint: .Some(.Series(series(answer, place))) }) }
+            for part in answer.parts { out.parts.push(widget.bars.BarPart { key: part.key.clone(), label: "" }) }
             for row in 0..answer.keys.len() {
                 out.slots.push(answer.keys[row].high.to_u32())
                 out.figures.push([.Some(answer.figure(part.figures, row)) for part in answer.parts])
@@ -138,7 +137,10 @@ priv fn parts_beside(on: views.shared.Ground, ask_at: u64, series: (facts.kit.An
     }
     if out.parts.is_empty() { return out }
     let names = views.shared.Work.part_names(on, mut work, ask_at)?
-    for place in 0..out.parts.len() { out.parts[place].label = if names.labels[place].measured() is .Some(text) { text.text().to_owned() } else { value.missing.NOT_RECORDED.clone() } }
+    for place in 0..out.parts.len() {
+        out.parts[place].label = if names.labels[place].measured() is .Some(text) { text.text().to_owned() } else { value.missing.NOT_RECORDED.clone() }
+        out.parts[place].paint = if names.paints[place] is .Some(own) { .Some(views.shared.paint_of(own)) } else { .None }
+    }
     out
 }
 /// `otherwise`: what stands in the parts of a country that the other question has no row for.

@@ -26,9 +26,10 @@ test "aces that no country can be given are counted in a sentence" {
 }
 
 priv fn paired(rows: [(str, i64, i64)], followed: str) -> PairRows {
-    let out = PairRows { bars: [], shown: [], has_row: [], followed: if followed.is_empty() { .None } else { .Some(value.RowKey.of(followed)) } }
+    let out = PairRows { bars: [], shown: [], called: [], has_row: [], followed: if followed.is_empty() { .None } else { .Some(value.RowKey.of(followed)) } }
     for own in rows {
         out.bars.push(widget.bars.BarRow { key: value.RowKey.of(own.0), name: known_words(own.0) })
+        out.called.push(own.0.clone())
         out.shown.push([known_count(own.1), known_count(own.2)])
         out.has_row.push(true)
     }
@@ -42,6 +43,10 @@ test "pairs stand by the first figure, then the second, then the name, and those
     assert all == [2, 1, 0, 3, 4]
     let (none, has_nothing) = pairs_in_order(paired([("A", 0, 0)], "A"), true)
     assert none.is_empty() && has_nothing
+    // A country without a row stands by its tag, whatever it is called.
+    let tagged = paired([("ENG", 0, 0), ("FRA", 0, 0)], "ENG")
+    tagged.bars[0].name = known_words("United Kingdom")
+    assert pairs_in_order(tagged, false).0 == [0, 1]
 }
 test "a ranking says what makes it incomplete: first the rows without a country, then figures that are missing" {
     let nobody = value.missing.Population { refused: .None, unplaced: 0, breakdown: .None }
@@ -58,6 +63,12 @@ test "nothing seen is not the same as nothing" {
     assert !is_unseen(known_count(0), true) && !is_unseen(.Part { value: value.number.Fixed.ZERO, reason: value.Reason.of("a gap"), bound: .AtLeast }, false)
 }
 
+test "scores are measured in one step, however many decimals a figure has left" {
+    assert raw_score(known_score(900_000)) == .Some(900_000) && raw_score(known_score(1_250_000)) == .Some(1_250_000) && raw_score(known_score(1_234_567)) == .Some(1_234_567)
+    assert raw_score(known_count(0)) == .Some(0) && raw_score(unread_figure("gone")) is .None
+    // 100 against 12.34567: the first has no decimals, and is still far ahead.
+    assert words_in(viewed_area(16, known_score(10_000_000), known_score(1_234_567), "Germany").state) == "Germany"
+}
 test "a region belongs to whoever has clearly more, as one country sees it" {
     let ours = viewed_area(16, known_score(900_000), known_score(100_000), "Germany")
     assert ours.is_known && words_in(ours.state) == "Germany" && ours.total == 1_000_000 && ours.lead == 0.8
@@ -120,12 +131,20 @@ test "a step in which the country changed its slot belongs to nobody, one that b
     assert hours_without(100, 200, [(112, 127), (150, 150)]) == [(100, 111), (128, 149), (151, 200)]
     assert hours_without(115, 120, [(112, 127)]).is_empty() && hours_without(1, 5, []) == [(1, 5)]
 }
+priv fn stay(slot: u32, first: i32, last: Option<i32>) -> facts.shared.Stay { facts.shared.Stay { slot, tag: "GER", taken: first, first, last } }
+test "a country has the slots of its own stays, cut to the hours that are shown" {
+    let stays: Vec<facts.shared.Stay> = [stay(7, 150, .None), stay(1, 10, .Some(149)), stay(2, 10, .None), stay(3, 10, .Some(40))]
+    assert stints_of(stays, [0, 0, 1, 0], 0, 100, 200) == [Stint { slot: 1, first: 100, last: 149 }, Stint { slot: 7, first: 150, last: 200 }]
+    assert stints_of(stays, [0, 0, 1, 0], 5, 100, 200).is_empty()
+}
 priv fn stretch_of(units: Option<i64>, why: Option<str>, mixed: Option<str>) -> views.shared.Stretch { views.shared.Stretch { units, why: why.clone(), is_bound: false, mixed: mixed.clone() } }
 test "a share out of its range has no colour, a mixed step is only partly known" {
     assert share_tile(stretch_of(.Some(5_000), .None, .None)) == .Some(.Level(.Known(value.number.Fixed.from_i64(5_000, 2) ?? value.number.Fixed.ZERO)))
     assert share_tile(stretch_of(.Some(10_001), .None, .None)) is .Some(high) && high is .Level(figure) && figure.is_absent()
     assert share_tile(stretch_of(.Some(1), .None, .Some("half of it"))) is .Some(part) && part is .Level(own) && own is .Part { bound: .Partial, .. }
     assert share_tile(stretch_of(.None, .None, .None)) is .None
+    let bound = views.shared.Stretch { is_bound: true, ..stretch_of(.Some(1), .None, .None) }
+    assert share_tile(bound) is .Some(least) && least is .Level(held) && held is .Part { bound: .Partial, .. }
 }
 priv fn score_of(units: i64) -> SideReading { .Score { units, why: .None } }
 priv fn shares_in(tile: Option<widget.lanes.Tile>) -> str {
