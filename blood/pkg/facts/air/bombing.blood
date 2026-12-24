@@ -28,6 +28,8 @@ pub struct Bombing {
     pub texts: Vec<Vec<u8>>
 }
 priv fn Bombing.nothing() -> Bombing { Bombing { damage: [], spelled: [], dark: [], unplaced: [], struck: [], texts: [] } }
+/// The bytes that it takes.
+pub fn Bombing.memory(found: Bombing) -> u64 { found.damage.len() * 40 + found.spelled.len() * 12 + (found.dark.len() + found.unplaced.len()) * 12 + found.struck.len() * 4 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for Bombing {
     fn name() -> str { "bombing" }
     fn version() -> u32 { 1 }

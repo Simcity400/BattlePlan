@@ -2,8 +2,8 @@
 ///
 /// The recording has the temperature of the provinces only now and then, and a number to check each hour by. What lies between is worked out
 /// as the game does it (`record.tables.domains.weather.temperature`), hour after hour from the last whole reading. That is too much for a
-/// frame, and the means are too many for the file. So they are found when a page shows them first, one chain for each whole reading, side by
-/// side, and stay in memory as long as a page wants them. An hour whose check does not hold is refused.
+/// frame, and the means are too many for the file. So they are found when a page shows them first, stretches of hours side by side, and stay
+/// in memory as long as a page wants them. An hour whose check does not hold is refused.
 namespace facts.world
 
 /// The means of a run, by region and hour. No recording holds them.
@@ -13,28 +13,318 @@ pub struct Temperatures {
     areas: Vec<u32>
     /// Hour after hour, a mean in hundred-thousandths of a degree for each region.
     means: Vec<i32>
+    /// `why`: a place in `reasons`.
     dark: Vec<facts.kit.DarkHours>
-    reasons: Vec<str>
+    reasons: Vec<value.missing.Missing>
+    /// Where the last hour left off, for a recording that goes on. None while there is no content.
+    last: Vec<RegionWalk>
+}
+/// The bytes that it takes, without the last hour's provinces.
+pub fn Temperatures.memory(found: Temperatures) -> u64 { found.means.len() * 4 + found.areas.len() * 4 + found.dark.len() * 12 }
+/// Stands for a mean that is not known in an hour that is.
+const NO_MEAN: i32 = std.i32.MIN
+
+const RECORDED_CONTENT: facts.kit.Field = facts.kit.TEMPERATURE_CONTENT.field("content")
+/// The table that `temperature_content` looks at.
+pub fn temperature_content_reads() -> Vec<facts.kit.Field> { [RECORDED_CONTENT] }
+/// What the game's files say of the weather: as the recording has it, else from the files themselves.
+pub fn temperature_content(tables: facts.kit.Tables) -> Result<record.tables.domains.weather.temperature.Content, str> needs { facts.kit.Content } {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TEMPERATURE_CONTENT)
+    if table.complete() {
+        let .Some(row) = table.find(0, 0) else { return .Err(NO_WEATHER) }
+        let .Some(bytes) = table.bytes(RECORDED_CONTENT, row) else { return .Err(NO_WEATHER) }
+        let at: u64 = 0
+        let read: Result<record.tables.domains.weather.TemperatureFacts, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        return match read { .Ok(held) => .Ok(record.tables.domains.weather.temperature.Content.of(held)), .Err(broken) => .Err(broken.why) }
+    }
+    let why = table.refusal().why
+    // Recordings made before the table was: their game's files say it.
+    if table.stand == .InPart { return .Err(why) }
+    if facts.kit.Content.temperature_content() is .Ok(content) { .Ok(content) } else { .Err(why) }
 }
 
-/// What the game's files say of the weather: as the recording has it, else from the files themselves.
-pub fn temperature_content(tables: facts.kit.Tables) -> Result<record.tables.domains.weather.temperature.Content, str> needs { facts.kit.Content } { sys.missing() }
+/// The game's content laid out for the walk, and which region each province lies in.
+struct AreaPlan {
+    /// Why there is no content. Kept beside the plan, which is a megabyte and copied by whoever takes it apart.
+    refused: Option<str>
+    plan: Result<record.tables.domains.weather.temperature.Plan, str>
+    provinces: u64
+    /// The regions that have provinces, by number, and how many provinces each has.
+    areas: Vec<u32>
+    counts: Vec<i64>
+    /// By province: the place of its region in `areas`, or `NOWHERE`.
+    area_of: Vec<u32>
+}
+fn AreaPlan.of(content: Result<record.tables.domains.weather.temperature.Content, str>) -> AreaPlan {
+    let own = match content {
+        .Ok(known) => known
+        .Err(why) => return AreaPlan { refused: .Some(why.clone()), plan: .Err(why.clone()), provinces: 0, areas: [], counts: [], area_of: [] }
+    }
+    let areas: Vec<u32> = []
+    for province in own.provinces { if province.area is .Some(area) { areas.push(area) } }
+    areas.sort()
+    areas.dedup()
+    let counts: Vec<i64> = Vec.filled(areas.len(), 0)
+    let area_of: Vec<u32> = Vec.with_capacity(own.provinces.len())
+    for province in own.provinces {
+        let .Some(area) = province.area else { area_of.push(NOWHERE); continue }
+        let place = areas.view_of().partition_point({ held => held < area })
+        counts[place] += 1
+        area_of.push(place.to_u32())
+    }
+    AreaPlan { refused: .None, plan: .Ok(record.tables.domains.weather.temperature.Plan.new(own)), provinces: own.provinces.len(), areas, counts, area_of }
+}
+
+const PROVINCE_TEMPERATURE: [facts.kit.Field; 4] = [
+    facts.kit.WEATHER_PROVINCES.field("temperature.temperature"), facts.kit.WEATHER_PROVINCES.field("temperature.drift")
+    facts.kit.WEATHER_PROVINCES.field("temperature.staged"), facts.kit.WEATHER_PROVINCES.field("temperature.working")
+]
+const TEMPERATURE_PASS: facts.kit.Field = facts.kit.WEATHER_PROVINCES.field("temperature_pass")
+/// The rows of the provinces as the walk through the game's own steps reads them.
+struct ProvinceTable { table: view facts.kit.TableAt, count: u64 }
+impl record.tables.domains.weather.temperature.ProvinceRows for ProvinceTable {
+    fn len(rows: ProvinceTable) -> u64 { rows.count }
+    fn row(rows: ProvinceTable, at: u64) -> (u32, record.tables.domains.weather.ProvinceTemperature) fails { game.Refused } {
+        let row = province_row(rows.table, at) ?? fail game.Refused { why: "WeatherProvinces slots are not dense" }
+        (at.to_u32(), record.tables.domains.weather.ProvinceTemperature { temperature: cell_of(rows.table, 0, row), drift: cell_of(rows.table, 1, row), staged: cell_of(rows.table, 2, row), working: cell_of(rows.table, 3, row) })
+    }
+    fn pass(rows: ProvinceTable) -> Option<record.rows.Recorded<Option<record.tables.domains.weather.TemperaturePass>>> fails { game.Refused } {
+        let .Some(row) = province_row(rows.table, 0) else { return .None }
+        let .Some(bytes) = rows.table.bytes(TEMPERATURE_PASS, row) else { return .Some(.NotRecorded) }
+        let at: u64 = 0
+        let read: Result<Option<record.tables.domains.weather.TemperaturePass>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        match read { .Ok(pass) => .Some(.Value(pass)), .Err(broken) => fail game.Refused { why: broken.why } }
+    }
+}
+/// Most recordings number their rows by the province.
+priv fn province_row(table: facts.kit.TableAt, province: u64) -> Option<u32> {
+    let row = province.to_u32()
+    if province < table.keys.len() && table.key(row).low == province && table.key(row).high == 0 && table.holds(row) { .Some(row) } else { table.find(0, province) }
+}
+priv fn cell_of(table: facts.kit.TableAt, which: u64, row: u32) -> record.rows.Recorded<i64> { if table.number(PROVINCE_TEMPERATURE[which], row) is .Some(word) { .Value(word) } else { .NotRecorded } }
+
+/// Goes through a stretch of hours of a run. It is a drawing that keeps what it draws: `draw_hours` leads it through the tables.
+struct RegionWalk {
+    of: AreaPlan
+    memo: record.tables.domains.weather.temperature.Memo
+    /// By region: the sum over its provinces in the last hour that was worked out.
+    sums: Vec<i64>
+    /// How many provinces have a row.
+    count: u64
+    /// Something of the rows was not looked at since the last hour that was worked out.
+    is_stale: bool
+    /// Whether the recording has the temperatures of each hour, as old ones do.
+    is_hourly: bool
+    /// The next hour to be told.
+    next: i32
+    means: Vec<i32>
+    /// By hour: 0 for one that is known, else 1 more than the place of its reason.
+    unknown: Vec<u32>
+    reasons: Vec<value.missing.Missing>
+}
+priv fn RegionWalk.new(of: AreaPlan, first: i32) -> RegionWalk {
+    RegionWalk { of: of.clone(), memo: record.tables.domains.weather.temperature.Memo.new(), sums: Vec.filled(of.areas.len(), 0), count: 0, is_stale: true, is_hourly: false, next: first, means: [], unknown: [], reasons: [] }
+}
+impl facts.sweep.Drawing for RegionWalk {
+    fn looks_at(_drawing: RegionWalk) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [field for field in PROVINCE_TEMPERATURE]
+        fields.push(TEMPERATURE_PASS)
+        fields
+    }
+    fn put_lines(mut drawing: RegionWalk, mut past: facts.sweep.Past, mut _out: facts.kit.Points) {
+        drawing.fill_to(past.hour)
+        let table: view facts.kit.TableAt = past.at(facts.kit.WEATHER_PROVINCES)
+        if !table.complete() {
+            drawing.is_stale = true
+            drawing.push_dark(table.refusal())
+            return
+        }
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.WEATHER_PROVINCES)
+        let anew = drawing.is_stale || past.whole || moves.stood
+        // The pass is a cell of the first row, so that one moves in every hour.
+        if anew || moves.touched.len() > 1 || !moves.died.is_empty() { drawing.count = table.rows().len() }
+        let changed: Option<Vec<uint.U128>> = if anew { .None } else { .Some([uint.U128.from_halves(table.key(row).high, table.key(row).low) for row in moves.all()]) }
+        let worked = try drawing.work_out(ProvinceTable { table, count: drawing.count }, past.hour, changed)
+        if worked is .Err(refusal) {
+            drawing.is_stale = true
+            drawing.push_dark(value.missing.Missing.whole(refusal.why))
+            return
+        }
+        drawing.is_stale = false
+        drawing.push_means()
+    }
+}
+/// Brings the sums of the regions to an hour.
+priv fn RegionWalk.work_out(mut walk: RegionWalk, rows: ProvinceTable, hour: i32, changed: Option<Vec<uint.U128>>) fails { game.Refused } {
+    if walk.of.refused is .Some(why) { fail game.Refused { why: why.clone() } }
+    let keys: Option<[uint.U128]> = if changed is .Some(own) { .Some(own.view_of()) } else { .None }
+    let count = walk.memo.states(0, hour, rows, walk.of.plan, keys)?.len()
+    if count != walk.of.provinces { fail game.Refused { why: "the weather content has ${walk.of.provinces} provinces, the recording $count" } }
+    walk.is_hourly = province_row(rows.table, 0) is .Some(first) && cell_of(rows.table, 1, first) is .NotRecorded
+    if changed is .Some(_) && walk.memo.went_on() {
+        for change in walk.memo.changes().to_vec() {
+            let place = walk.of.area_of[change.slot.to_u64()]
+            if place != NOWHERE { walk.sums[place.to_u64()] += change.after - change.before }
+        }
+        return
+    }
+    for sum in mut walk.sums { sum = 0 }
+    let states = temperatures_now(walk.memo)
+    for province in 0..states.len() {
+        let place = walk.of.area_of[province]
+        if place != NOWHERE { walk.sums[place.to_u64()] += states[province] }
+    }
+}
+priv fn temperatures_now(memo: record.tables.domains.weather.temperature.Memo) -> Vec<i64> {
+    match memo.simulation() {
+        .Some(simulation) => [state.temperature for state in simulation.states]
+        .None => []
+    }
+}
+/// Puts in the means of the hour. A mean is cut to a whole number, as the game does it.
+priv fn RegionWalk.push_means(mut walk: RegionWalk) {
+    for place in 0..walk.sums.len() {
+        let mean = walk.sums[place] / walk.of.counts[place]
+        walk.means.push(if mean > NO_MEAN.to_i64() && mean <= std.i32.MAX.to_i64() { mean.to_i32() } else { NO_MEAN })
+    }
+    walk.unknown.push(0)
+    walk.next += 1
+}
+priv fn RegionWalk.push_dark(mut walk: RegionWalk, why: value.missing.Missing) {
+    let place: u64 = if walk.reasons.find_index({ held => held == why }) is .Some(at) { at } else { walk.reasons.push(why.clone()); walk.reasons.len() - 1 }
+    for _ in 0..walk.sums.len() { walk.means.push(NO_MEAN) }
+    walk.unknown.push(place.to_u32() + 1)
+    walk.next += 1
+}
+/// Tells the hours in which nothing moved. A pass grows with every hour, so one that stood still does not reach the next.
+priv fn RegionWalk.fill_to(mut walk: RegionWalk, hour: i32) {
+    while walk.next < hour {
+        let told = walk.unknown.len()
+        if told == 0 || (walk.unknown[told - 1] == 0 && !walk.is_hourly) { walk.push_dark(value.missing.Missing.whole("the temperature pass does not reach hour ${walk.next}")); continue }
+        if walk.unknown[told - 1] != 0 { let why = walk.reasons[walk.unknown[told - 1].to_u64() - 1].clone(); walk.push_dark(why); continue }
+        let width = walk.sums.len()
+        for at in walk.means.len() - width..walk.means.len() { let mean = walk.means[at]; walk.means.push(mean) }
+        walk.unknown.push(0)
+        walk.next += 1
+    }
+}
+
+/// How many hours one processor works out in one go. A stretch begins with the steps since the last whole reading, a few hundred.
+priv const STRETCH_HOURS: i32 = 2_048
 /// Works out the means of a run. Fails when the recording was written anew.
 ///
 ///     let content = facts.world.temperature_content(tables)
 ///     let own = facts.world.find_temperatures(on, run, content, mut unpacker)?
 ///
 /// Never in a frame. The design reckons with 0.1 to 0.2 s for the whole campaign on this computer, 0.3 to 0.4 s on four cores, and 25 MB.
-pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } { sys.missing() }
-/// Adds the hours that were recorded since, for a recording that goes on.
-pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } { sys.missing() }
+pub fn find_temperatures(on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut _unpacker: record.file.Unpacker) -> Temperatures needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let (first, through) = (run.directory.first, run.directory.through)
+    let of = AreaPlan.of(content)
+    let found = Temperatures { run: run.directory.run, first, areas: of.areas.clone(), means: [], dark: [], reasons: [], last: [] }
+    let stretches: Vec<(i32, i32)> = []
+    let from = first.to_i64()
+    while from <= through.to_i64() {
+        stretches.push((from.to_i32(), std.num.min(from + STRETCH_HOURS.to_i64() - 1, through.to_i64()).to_i32()))
+        from += STRETCH_HOURS.to_i64()
+    }
+    let walked = std.tasks.par_map(stretches) { hours => try walk_hours(on, found.run, hours, RegionWalk.new(of, hours.0)) }
+    for one in move walked {
+        match move one {
+            .Ok(walk) => found.take(move walk)
+            .Err(why) => fail why
+        }
+    }
+    found
+}
+priv fn walk_hours(on: record.file.Recording, run: u32, hours: (i32, i32), move walk: RegionWalk) -> RegionWalk needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let own = move walk
+    // A drawing puts its lines somewhere; this one keeps them itself.
+    let nowhere = facts.kit.Points.new(hours.0, hours.1, .None)
+    facts.sweep.draw_hours(on, record.hour.Kept.nothing(), [facts.kit.Hours { first: hours.0, last: hours.1, by: .Run(run) }], mut own, mut nowhere)?
+    own.fill_to(hours.1.saturating_add(1))
+    own
+}
+/// Puts the hours of a walk behind those that are there, and keeps where it left off.
+priv fn Temperatures.take(mut found: Temperatures, move walk: RegionWalk) {
+    let own = move walk
+    let hour = own.next - own.unknown.len().to_i32()
+    let places: Vec<u32> = []
+    for why in own.reasons {
+        let place: u64 = if found.reasons.find_index({ held => held == why }) is .Some(at) { at } else { found.reasons.push(why.clone()); found.reasons.len() - 1 }
+        places.push(place.to_u32())
+    }
+    for unknown in own.unknown {
+        if unknown != 0 { note_unknown(mut found.dark, hour, places[unknown.to_u64() - 1]) }
+        hour += 1
+    }
+    found.means.append_copy(own.means)
+    own.means = []
+    own.unknown = []
+    own.reasons = []
+    found.last = [move own]
+}
+priv fn note_unknown(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: u32) {
+    let count = dark.len()
+    if count > 0 && dark[count - 1].why == why && dark[count - 1].last == hour - 1 { dark[count - 1].last = hour } else { dark.push(facts.kit.DarkHours { first: hour, last: hour, why }) }
+}
+/// Adds the hours that were recorded since, for a recording that goes on. It goes on from the last hour that is there: one step for each new
+/// one.
+pub fn Temperatures.go_on(mut found: Temperatures, on: record.file.Recording, run: record.file.Run, content: Result<record.tables.domains.weather.temperature.Content, str>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    if found.last.is_empty() { found = find_temperatures(on, run, content, mut unpacker)?; return }
+    let from = found.last[0].next
+    if from > run.directory.through { return }
+    for walk in move std.mem.replace(mut found.last, []) {
+        let went = walk_hours(on, found.run, (from, run.directory.through), move walk)?
+        found.take(move went)
+    }
+}
 
 /// The place of the figure, in degrees with five decimals.
 pub const TEMPERATURE: u64 = 0
-pub fn temperatures_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// Nothing: everything was found before.
+pub fn temperatures_reads() -> Vec<facts.kit.Field> { [] }
+/// The first of an hour's means, or why it has none.
+priv fn Temperatures.place_of(found: Temperatures, hour: i32) -> Result<u64, value.missing.Missing> {
+    if hour < found.first || (hour.to_i64() - found.first.to_i64() + 1) * found.areas.len().to_i64() > found.means.len().to_i64() { return .Err(value.missing.Missing.whole(NO_WEATHER)) }
+    let at = found.dark.view_of().partition_point({ dark => dark.last < hour })
+    if at < found.dark.len() && found.dark[at].first <= hour { return .Err(found.reasons[found.dark[at].why.to_u64()].clone()) }
+    .Ok((hour.to_i64() - found.first.to_i64()).to_u64() * found.areas.len())
+}
 /// A row for each region with provinces, by number. Names and keys: `weather_region_names`, `weather_key`.
 /// In a frame: one row of means is copied, a figure for each region.
-pub fn temperatures(at: record.file.RunHour, found: Temperatures) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+pub fn temperatures(at: record.file.RunHour, found: Temperatures) -> facts.kit.Answer needs { facts.kit.Content } {
+    let first = match found.place_of(at.hour) {
+        .Ok(place) => place
+        .Err(why) => { let refused = facts.kit.Answer.refused(at, [5], why); refused.held = record.hour.Held.at(at.hour); return refused }
+    }
+    let answer = facts.kit.Answer.new(at, [5])
+    answer.held = record.hour.Held.at(at.hour)
+    let missing: u16 = 0
+    for place in 0..found.areas.len() {
+        if facts.air.is_region_unshown(found.areas[place]) { continue }
+        push_region(mut answer, 0, found.areas[place])
+        let mean = found.means[first + place]
+        facts.air.push_number(mut answer, TEMPERATURE, if mean == NO_MEAN { .None } else { .Some(mean.to_i64()) }, NO_WEATHER, mut missing)
+    }
+    answer
+}
 /// Puts the lines of some hours of the run into a chart, a line for each region that is not left out.
 /// In a frame: nothing, unless a step of the chart ends; then the means of its hours.
-pub fn Temperatures.draw(found: Temperatures, first: i32, last: i32, unshown: [u32], mut out: facts.kit.Points) { sys.missing() }
+pub fn Temperatures.draw(found: Temperatures, first: i32, last: i32, unshown: [u32], mut out: facts.kit.Points) {
+    // The lines by their places, so that none is looked up in every hour.
+    let lines: Vec<(u64, u64)> = []
+    for place in 0..found.areas.len() { if !facts.air.has_slot(unshown, found.areas[place]) { let line = out.line(found.areas[place].to_u64()); lines.push((place, line)) } }
+    for hour in first..=last {
+        out.hour = hour
+        let from = match found.place_of(hour) {
+            .Ok(place) => place
+            .Err(why) => { out.blind(why.why); continue }
+        }
+        let _ = out.lit()
+        for (place, line) in lines {
+            let mean = found.means[from + place]
+            let reading: facts.kit.Reading = if mean == NO_MEAN { .Missing(out.why(NO_WEATHER)) } else { .Value(mean.to_i64()) }
+            out.put_at(line, hour, reading)
+        }
+    }
+}

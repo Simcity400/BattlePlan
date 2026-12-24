@@ -50,6 +50,8 @@ priv fn StrayLoss.counts_for(stray: StrayLoss, wanted: LossesWanted) -> bool { i
 @derive(Eq, record.rows.Value)
 pub struct AirLossHoles { pub read: Option<i32>, pub dark: Vec<facts.kit.DarkHours>, pub strays: Vec<StrayLoss>, pub texts: Vec<Vec<u8>> }
 priv fn AirLossHoles.nothing() -> AirLossHoles { AirLossHoles { read: .None, dark: [], strays: [], texts: [] } }
+/// The bytes that it takes.
+pub fn AirLossHoles.memory(found: AirLossHoles) -> u64 { found.dark.len() * 12 + found.strays.len() * 20 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for AirLossHoles {
     fn name() -> str { "air-loss-holes" }
     fn version() -> u32 { 1 }

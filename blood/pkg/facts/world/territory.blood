@@ -10,17 +10,63 @@ pub enum TerritoryRule { Controlled, Owned, Occupied }
 @derive(Copy, Eq, Hash)
 pub enum RegionRule { Controlled, Owned }
 /// `states`, `victoryPoints`; `controlled`: the words of the choices and of the options.
-pub fn TerritoryMeasure.word(measure: TerritoryMeasure) -> str { sys.missing() }
-pub fn TerritoryRule.word(rule: TerritoryRule) -> str { sys.missing() }
-pub fn RegionRule.word(rule: RegionRule) -> str { sys.missing() }
+pub fn TerritoryMeasure.word(measure: TerritoryMeasure) -> str { match measure { .States => "states", .Provinces => "provinces", .VictoryPoints => "victoryPoints", .Area => "area" } }
+pub fn TerritoryRule.word(rule: TerritoryRule) -> str { match rule { .Controlled => "controlled", .Owned => "owned", .Occupied => "occupied" } }
+pub fn RegionRule.word(rule: RegionRule) -> str { match rule { .Controlled => "controlled", .Owned => "owned" } }
+priv fn RegionRule.of_countries(rule: RegionRule) -> TerritoryRule { match rule { .Controlled => .Controlled, .Owned => .Owned } }
 
 /// What a measure by a rule is called.
 ///
 ///     facts.world.territory_words(.VictoryPoints, .Owned).label      // "Victory Points Owned"
 pub struct TerritoryWords { pub label: str, pub verb: str, pub unit: str, pub missing: str, pub not_recorded: str, pub world_not_recorded: str }
-pub fn territory_words(measure: TerritoryMeasure, rule: TerritoryRule) -> TerritoryWords { sys.missing() }
+pub fn territory_words(measure: TerritoryMeasure, rule: TerritoryRule) -> TerritoryWords {
+    let verb = match rule { .Controlled => "Controlled", .Owned => "Owned", .Occupied => "Occupied" }
+    let word = TerritoryRule.word(rule)
+    let (label, unit) = match measure { .States => ("States", "States"), .Provinces => ("Provinces", "Provinces"), .VictoryPoints => ("Victory Points", "VP"), .Area => ("Map Area", "Map Pixels") }
+    if measure == .Area {
+        let missing = "The $word map area was not recorded"
+        return TerritoryWords { label: "$label $verb", verb, unit, missing, not_recorded: "$missing at this hour", world_not_recorded: "The world's $word map area was not recorded at this hour" }
+    }
+    let things = match measure { .States => "states", .Provinces => "provinces", _ => "victory points" }
+    let missing = "The count of $things $word was not recorded"
+    // The world's land that is occupied is told in another order of words.
+    let world = if rule == .Occupied { "$word $things" } else { "$things $word" }
+    TerritoryWords { label: "$label $verb", verb, unit, missing, not_recorded: "$missing at this hour", world_not_recorded: "The world's count of $world was not recorded at this hour" }
+}
 
-pub fn territory_lines(measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.ColumnLines { sys.missing() }
+/// By measure and then by rule.
+const TOTALS_BY: [facts.kit.Field; 12] = [
+    facts.kit.TERRITORY_TOTALS.field("controlled_states"), facts.kit.TERRITORY_TOTALS.field("owned_states"), facts.kit.TERRITORY_TOTALS.field("occupied_states")
+    facts.kit.TERRITORY_TOTALS.field("controlled_provinces"), facts.kit.TERRITORY_TOTALS.field("owned_provinces"), facts.kit.TERRITORY_TOTALS.field("occupied_provinces")
+    facts.kit.TERRITORY_TOTALS.field("controlled_victory_points"), facts.kit.TERRITORY_TOTALS.field("owned_victory_points"), facts.kit.TERRITORY_TOTALS.field("occupied_victory_points")
+    facts.kit.TERRITORY_TOTALS.field("controlled_area"), facts.kit.TERRITORY_TOTALS.field("owned_area"), facts.kit.TERRITORY_TOTALS.field("occupied_area")
+]
+priv fn total_in(measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.Field {
+    let first: u64 = match measure { .States => 0, .Provinces => 3, .VictoryPoints => 6, .Area => 9 }
+    TOTALS_BY[first + (match rule { .Controlled => 0u64, .Owned => 1, .Occupied => 2 })]
+}
+/// The same by region, and by what a number of states is divided.
+const REGIONS_BY: [facts.kit.Field; 8] = [
+    facts.kit.TERRITORY_REGION_TOTALS.field("controlled_states"), facts.kit.TERRITORY_REGION_TOTALS.field("owned_states")
+    facts.kit.TERRITORY_REGION_TOTALS.field("controlled_provinces"), facts.kit.TERRITORY_REGION_TOTALS.field("owned_provinces")
+    facts.kit.TERRITORY_REGION_TOTALS.field("controlled_victory_points"), facts.kit.TERRITORY_REGION_TOTALS.field("owned_victory_points")
+    facts.kit.TERRITORY_REGION_TOTALS.field("controlled_area"), facts.kit.TERRITORY_REGION_TOTALS.field("owned_area")
+]
+const CONTROLLED_PARTS: facts.kit.Field = facts.kit.TERRITORY_REGION_TOTALS.field("controlled_states_denominator")
+const OWNED_PARTS: facts.kit.Field = facts.kit.TERRITORY_REGION_TOTALS.field("owned_states_denominator")
+priv fn region_total_in(measure: TerritoryMeasure, rule: RegionRule) -> facts.kit.Field {
+    let first: u64 = match measure { .States => 0, .Provinces => 2, .VictoryPoints => 4, .Area => 6 }
+    REGIONS_BY[first + (if rule == .Owned { 1u64 } else { 0u64 })]
+}
+/// Only states lie in several regions.
+priv fn divided_by(measure: TerritoryMeasure, rule: RegionRule) -> Option<facts.kit.Field> { if measure != .States { .None } else if rule == .Owned { .Some(OWNED_PARTS) } else { .Some(CONTROLLED_PARTS) } }
+
+/// The row of the whole world in `TerritoryTotals`, and what stands for no country and for no region in the other table.
+const WORLD_ROW: u32 = 4_294_967_295
+const NOWHERE: u32 = 4_294_967_295
+pub fn territory_lines(measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.ColumnLines {
+    facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: total_in(measure, rule), missing: territory_words(measure, rule).missing }], skip: [WORLD_ROW.to_u64()] }
+}
 
 /// The place of the figure of both tables of parts. Their one owner is the world.
 pub const TERRITORY_VALUE: u64 = 0
@@ -31,24 +77,283 @@ pub const UNHELD: str = "~unheld"
 pub const NO_REGION: str = "~region"
 pub const UNREAD: str = "~unread"
 
-pub fn territory_share_reads(measure: TerritoryMeasure, rule: TerritoryRule) -> Vec<facts.kit.Field> { sys.missing() }
-pub fn territory_share_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// The world's whole and a part for each country. In a frame: one pass over `TerritoryTotals`, a row for each country.
-pub fn territory_share(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.Answer { sys.missing() }
+const NO_WORLD: str = "Territory for the whole world was not recorded at this hour"
+const NO_TAG: str = "No tag names this country at this hour"
+const TAGS_UNKNOWN: str = "Country tags are not known at this hour"
+const LAND_NOT_RECORDED: str = "States were not recorded here at this hour"
+const SOME_LAND_UNREAD: str = "States were not recorded in some strategic regions at this hour"
+const UNSUMMED: str = "This country's regional amounts cannot be added exactly, so its recorded total is shown whole"
+const LAND_ROUNDED: str = "Shown to six decimal places: this state share is not an exact decimal"
+const NO_LAND: str = "No territory recorded at this hour"
 
-pub fn territory_regions_reads(measure: TerritoryMeasure, rule: RegionRule) -> Vec<facts.kit.Field> { sys.missing() }
-pub fn territory_regions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+// In a key stands above who holds the land, his kind times 2^32 and his slot, and below which of his regions, with a kind of its own. 0 is the
+// whole of the one above.
+priv const NAMED_HOLDER: u64 = 1
+priv const NO_HOLDER: u64 = 2
+priv const UNNAMED_HOLDER: u64 = 3
+priv const KNOWN_REGION: u64 = 1
+priv const UNKNOWN_REGION: u64 = 2
+priv const REST_OF_REGIONS: u64 = 3
+priv fn kind_of_place(half: u64) -> u64 { half >> 32 }
+/// A country that a tag names, or a slot that nobody can name now.
+priv fn holder_of(holding: facts.kit.Holding, countries: [u32], slot: u32) -> u64 { ((if holding.refused is .None && facts.air.has_slot(countries, slot) { NAMED_HOLDER } else { UNNAMED_HOLDER }) << 32) | slot.to_u64() }
+
+/// Begins a row: its key, and its three ids: both halves of the key, and what is said beside it.
+priv fn push_place(mut answer: facts.kit.Answer, holder: u64, area: u64, beside: Option<str>) {
+    answer.keys.push(facts.kit.RowKey { high: holder, low: area })
+    answer.ids.push(.Number(holder))
+    answer.ids.push(.Number(area))
+    let said: facts.kit.NameId = if beside is .Some(why) { .Said(answer.say(.NotRecorded, value.Reason.of(why))) } else { .Nothing }
+    answer.ids.push(said)
+}
+priv const PLACE_IDS: u64 = 3
+
+pub fn territory_share_reads(measure: TerritoryMeasure, rule: TerritoryRule) -> Vec<facts.kit.Field> { [total_in(measure, rule)] }
+pub fn territory_share_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_alone(tables, facts.kit.TERRITORY_TOTALS, "Territory totals are") }
+/// The world's whole and a part for each country. In a frame: one pass over `TerritoryTotals`, a row for each country.
+pub fn territory_share(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: TerritoryMeasure, rule: TerritoryRule) -> facts.kit.Answer {
+    if territory_share_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [0], why) }
+    let answer = facts.kit.Answer.new(at, [0])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TERRITORY_TOTALS)
+    let (field, words) = (total_in(measure, rule), territory_words(measure, rule))
+    let countries = facts.air.country_slots(desk)
+    push_place(mut answer, 0, 0, .None)
+    if table.find(0, WORLD_ROW.to_u64()) is .Some(row) {
+        answer.push(TERRITORY_VALUE, if table.number(field, row) is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(words.world_not_recorded) })
+    } else { answer.push(TERRITORY_VALUE, facts.kit.Figure.missing(NO_WORLD)) }
+    let missing: u16 = 0
+    for row in table.rows() {
+        let slot = table.key(row).low.to_u32()
+        // Places that are only kept free have no part.
+        if slot == WORLD_ROW || (desk.holding().held(slot) && !facts.air.has_slot(countries, slot)) { continue }
+        push_place(mut answer, holder_of(desk.holding(), countries, slot), 0, .None)
+        facts.air.push_number(mut answer, TERRITORY_VALUE, table.number(field, row), words.not_recorded, mut missing)
+    }
+    answer
+}
+
+/// How many decimals a figure by region has: the states of a region are parts of states, and one part of 32,768 can still be told.
+pub fn region_decimals(measure: TerritoryMeasure) -> u8 { if measure == .States { 15 } else { 0 } }
+
+// Sums of fractions, exact as far as 128 bits reach.
+priv fn added(a: value.number.Ratio, b: value.number.Ratio) -> Option<value.number.Ratio> { joined(a, b, false) }
+priv fn joined(a: value.number.Ratio, b: value.number.Ratio, takes_away: bool) -> Option<value.number.Ratio> {
+    // What each is multiplied with to have the least common denominator.
+    let lift = value.number.Ratio.new(b.denominator(), a.denominator())?
+    let own = (try a.numerator().checked_mul(lift.numerator())).ok()?
+    let other = (try b.numerator().checked_mul(lift.denominator())).ok()?
+    let bottom = (try a.denominator().checked_mul(lift.numerator())).ok()?
+    let top = if takes_away { (try own.checked_sub(other)).ok()? } else { (try own.checked_add(other)).ok()? }
+    if top.is_negative() { .None } else { value.number.Ratio.new(top, bottom) }
+}
+priv fn whole_of(count: Option<i64>) -> Option<value.number.Ratio> {
+    let units = count?
+    if units < 0 { .None } else { value.number.Ratio.new(game.number.Wide.from_i64(units), game.number.Wide.from_i64(1)) }
+}
+/// A fraction in units of the column, and whether it is all of it. Nothing for one that does not fit.
+priv fn units_of(part: value.number.Ratio, decimals: u8) -> Option<(game.number.Wide, bool)> {
+    if value.number.Fixed.from_ratio(part.numerator(), part.denominator()) is .Some(exact) && exact.scale() <= decimals {
+        let units = (try exact.units().checked_mul(value.number.power_of_ten(decimals - exact.scale()))).ok()?
+        return .Some((units, true))
+    }
+    // To the nearest of six places, a half away from nothing.
+    let doubled = (try part.numerator().checked_mul(game.number.Wide.from_i64(2_000_000))).ok()?
+    let top = (try doubled.checked_add(part.denominator())).ok()?
+    let bottom = (try part.denominator().checked_mul(game.number.Wide.from_i64(2))).ok()?
+    let rounded = (try top.checked_div(bottom)).ok()?
+    .Some((if decimals >= 6 { rounded.wrapping_mul(value.number.power_of_ten(decimals - 6)) } else { rounded }, false))
+}
+/// `lack`: it is only a lower bound, for this reason.
+priv fn push_part(mut answer: facts.kit.Answer, part: value.number.Ratio, decimals: u8, lack: Option<str>) {
+    let .Some((units, is_exact)) = units_of(part, decimals) else {
+        answer.push(TERRITORY_VALUE, facts.kit.Figure.missing(lack ?? "The state share is too large to show"))
+        return
+    }
+    let said: u16 = if lack is .Some(why) { answer.say(.AtLeast, value.Reason.of(why)) } else if is_exact { 0 } else { answer.say(.Partial, value.Reason.of(LAND_ROUNDED)) }
+    answer.push_wide(TERRITORY_VALUE, units, said)
+}
+
+pub fn territory_regions_reads(measure: TerritoryMeasure, rule: RegionRule) -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [region_total_in(measure, rule), total_in(measure, rule.of_countries())]
+    if divided_by(measure, rule) is .Some(field) { fields.push(field) }
+    fields
+}
+pub fn territory_regions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_alone(tables, facts.kit.TERRITORY_REGION_TOTALS, "Territory by strategic region is") }
+
+/// What somebody has in a region, or that it was not recorded.
+@derive(Copy)
+priv struct Piece { area: u32, part: Option<value.number.Ratio> }
+/// A figure of the table of regions: a part, why it is only a lower bound, or nothing for land of which nothing was recorded.
+@derive(Copy)
+priv struct Land { part: Option<value.number.Ratio>, is_least: bool }
+/// What one holder has. `rest`: what his regions lack of his whole, with what is said of it.
+priv struct Holder { slot: u32, whole: Land, pieces: Vec<Piece>, rest: Option<(value.number.Ratio, str)> }
+
 /// The world's whole, below it each country, and below those each region. A state that lies in several regions counts as a fraction in
 /// each; one that is no exact decimal is told to six places, as a part.
 ///
 ///     let home = facts.world.regions_of(answer, slot)               // where a country is at home, for the weather
 ///
 /// In a frame: one pass over `TerritoryRegionTotals`, a row for each country and region; the fractions of a country are added exactly.
-pub fn territory_regions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: TerritoryMeasure, rule: RegionRule) -> facts.kit.Answer { sys.missing() }
-/// The regions of a country with what it has there in thousandths, by region.
-pub fn regions_of(answer: facts.kit.Answer, slot: u32) -> Vec<(u32, i32)> { sys.missing() }
+pub fn territory_regions(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: TerritoryMeasure, rule: RegionRule) -> facts.kit.Answer {
+    let decimals = region_decimals(measure)
+    if territory_regions_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [decimals], why) }
+    let answer = facts.kit.Answer.new(at, [decimals])
+    let table: view facts.kit.TableAt = tables.at(facts.kit.TERRITORY_REGION_TOTALS)
+    let totals: view facts.kit.TableAt = tables.at(facts.kit.TERRITORY_TOTALS)
+    let own_total = total_in(measure, rule.of_countries())
+    let (field, divisor) = (region_total_in(measure, rule), divided_by(measure, rule))
+    let countries = facts.air.country_slots(desk)
+    let sum: Option<value.number.Ratio> = .Some(value.number.Ratio.ZERO)
+    let is_whole = true
+    let holders: Vec<Holder> = []
+    // The rows stand by holder and region, and those of nobody last.
+    let rows = table.rows()
+    let next: u64 = 0
+    while next < rows.len() {
+        let slot = (table.key(rows[next]).low >> 32).to_u32()
+        let pieces: Vec<Piece> = []
+        while next < rows.len() && (table.key(rows[next]).low >> 32).to_u32() == slot {
+            let row = rows[next]
+            next += 1
+            let part: Option<value.number.Ratio> = if divisor is .Some(under) { fraction(table.number(field, row), table.number(under, row)) } else { whole_of(table.number(field, row)) }
+            if part is .Some(known) && known.is_zero() { continue }
+            pieces.push(Piece { area: table.key(row).low.to_u32(), part })
+        }
+        if pieces.is_empty() { continue }
+        let total: Option<value.number.Ratio> = if slot == NOWHERE || !totals.complete() { .None } else if totals.find(0, slot.to_u64()) is .Some(row) { whole_of(totals.number(own_total, row)) } else { .None }
+        let holder = holder_with(slot, pieces, total)
+        if holder.whole.is_least || holder.whole.part is .None { is_whole = false }
+        // Also a lower bound counts for the world; regions that cannot be added do not.
+        sum = if sum is .Some(so_far) && counted(holder) is .Some(more) { added(so_far, more) } else { .None }
+        holders.push(move holder)
+    }
+    push_place(mut answer, 0, 0, if holders.is_empty() { .Some(NO_LAND) } else { .None })
+    let world: Option<value.number.Ratio> = if !totals.complete() { .None } else if totals.find(0, WORLD_ROW.to_u64()) is .Some(row) { whole_of(totals.number(own_total, row)) } else { .None }
+    if holders.is_empty() { answer.push(TERRITORY_VALUE, .Known(0)) } else if is_whole && sum is .Some(all) { push_part(mut answer, all, decimals, .None) } else if world is .Some(all) { push_part(mut answer, all, decimals, .None) } else if sum is .Some(least) && !least.is_zero() { push_part(mut answer, least, decimals, .Some(SOME_LAND_UNREAD)) } else { answer.push(TERRITORY_VALUE, facts.kit.Figure.missing(LAND_NOT_RECORDED)) }
+    let named: Vec<u64> = [if holder.slot == NOWHERE { NO_HOLDER << 32 } else { holder_of(desk.holding(), countries, holder.slot) } for holder in holders]
+    for at in 0..holders.len() {
+        push_place(mut answer, named[at], 0, .None)
+        push_land(mut answer, holders[at].whole, decimals)
+    }
+    for kind in [KNOWN_REGION, UNKNOWN_REGION] {
+        for at in 0..holders.len() {
+            for piece in holders[at].pieces {
+                if (piece.area == NOWHERE) != (kind == UNKNOWN_REGION) { continue }
+                push_place(mut answer, named[at], (kind << 32) | (if kind == KNOWN_REGION { piece.area.to_u64() } else { 0 }), .None)
+                push_land(mut answer, Land { part: piece.part, is_least: false }, decimals)
+            }
+        }
+    }
+    for at in 0..holders.len() {
+        let .Some((left, why)) = holders[at].rest else { continue }
+        push_place(mut answer, named[at], REST_OF_REGIONS << 32, .Some(why))
+        push_part(mut answer, left, decimals, .None)
+    }
+    answer
+}
+priv fn push_land(mut answer: facts.kit.Answer, land: Land, decimals: u8) { if land.part is .Some(part) { push_part(mut answer, part, decimals, if land.is_least { .Some(SOME_LAND_UNREAD) } else { .None }) } else { answer.push(TERRITORY_VALUE, facts.kit.Figure.missing(LAND_NOT_RECORDED)) } }
+priv fn fraction(top: Option<i64>, bottom: Option<i64>) -> Option<value.number.Ratio> {
+    let (units, parts) = (top?, bottom?)
+    if units < 0 || parts <= 0 { .None } else { value.number.Ratio.new(game.number.Wide.from_i64(units), game.number.Wide.from_i64(parts)) }
+}
+/// Puts together what a holder has. `total`: his whole as another table has it.
+priv fn holder_with(slot: u32, pieces: Vec<Piece>, total: Option<value.number.Ratio>) -> Holder {
+    let seen = sum_of_known(pieces)
+    let is_read = pieces.all({ piece => piece.part is .Some(_) })
+    if is_read && seen is .Some(_) { return Holder { slot, whole: Land { part: seen, is_least: false }, pieces, rest: .None } }
+    let known: Vec<Piece> = [piece for piece in pieces if piece.part is .Some(_)]
+    if total is .Some(whole) {
+        let own = Land { part: total, is_least: false }
+        let left: Option<value.number.Ratio> = if seen is .Some(sum) { joined(whole, sum, true) } else { .None }
+        let .Some(rest) = left else { return Holder { slot, whole: own, pieces: [], rest: .Some((whole, UNSUMMED)) } }
+        return Holder { slot, whole: own, pieces: known, rest: if rest.is_zero() { .None } else { .Some((rest, SOME_LAND_UNREAD)) } }
+    }
+    // Nothing tells his whole: what was read is the least that he has.
+    let least: Option<value.number.Ratio> = if seen is .Some(sum) && !sum.is_zero() { .Some(sum) } else { .None }
+    Holder { slot, whole: Land { part: least, is_least: true }, pieces, rest: .None }
+}
+priv fn sum_of_known(pieces: [Piece]) -> Option<value.number.Ratio> {
+    let sum = value.number.Ratio.ZERO
+    for piece in pieces { if piece.part is .Some(part) { sum = added(sum, part)? } }
+    .Some(sum)
+}
+/// What a holder adds to the world's sum, or nothing when it cannot be told: then the sum cannot either.
+priv fn counted(holder: Holder) -> Option<value.number.Ratio> { if holder.whole.part is .Some(_) { holder.whole.part } else { sum_of_known(holder.pieces) } }
 
+/// The regions of a country with what it has there in thousandths, by region.
+pub fn regions_of(answer: facts.kit.Answer, slot: u32) -> Vec<(u32, i32)> {
+    let regions: Vec<(u32, i32)> = []
+    for row in 0..answer.keys.len() {
+        let key = answer.keys[row]
+        if key.high != (NAMED_HOLDER << 32) | slot.to_u64() || kind_of_place(key.low) != KNOWN_REGION { continue }
+        let thousandths: i32 = if answer.figure(TERRITORY_VALUE, row).measured() is .Some(part) { (part.approx_f64() * 1000.0).to_i32() } else { 0 }
+        regions.push((key.low.to_u32(), thousandths))
+    }
+    regions
+}
+
+/// The places of the texts of both tables, in the order of the columns.
+pub const TERRITORY_OWNER: u64 = 0
+pub const TERRITORY_PART: u64 = 1
+pub const TERRITORY_PARENT: u64 = 2
+pub const TERRITORY_NAME: u64 = 3
+pub const TERRITORY_COMPOSITION: u64 = 4
 /// The texts, colours and pictures of a table of parts (`facts.shared.PartKey`), for both.
-pub fn territory_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn territory_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(5, 1, 1, 0)
+    for row in rows {
+        let key = answer.keys[row.to_u64()]
+        let holder = holder_word(desk.holding(), key.high)
+        names.texts[TERRITORY_OWNER].push(.Some(facts.air.shown(WORLD)))
+        let part: Option<str> = if key.low == 0 { holder.clone() } else { .Some(region_word(key.low)) }
+        names.texts[TERRITORY_PART].push(if part is .Some(word) { .Some(facts.air.shown(word)) } else { .None })
+        names.texts[TERRITORY_PARENT].push(if key.low != 0 && holder is .Some(word) { .Some(facts.air.shown(word)) } else { .None })
+        let beside: Option<str> = if answer.ids[row.to_u64() * PLACE_IDS + 2] is .Said(at) { .Some(answer.sayings[at.to_u64() - 1].reason.text().to_owned()) } else { .None }
+        names.texts[TERRITORY_COMPOSITION].push(if beside is .Some(why) { .Some(facts.air.shown(why)) } else { .None })
+        if key.low == 0 && kind_of_place(key.high) == NAMED_HOLDER {
+            facts.shared.name_country(desk, .Some(key.high.to_u32()), answer.at.hour, facts.shared.CountrySpots { name: .Some(TERRITORY_NAME), tag: .None, paint: .Some(0), art: .Some(0) }, mut names)
+            continue
+        }
+        let name: value.Value<value.Text> = match kind_of_place(key.low) {
+            KNOWN_REGION => facts.air.region_name(key.low.to_u32(), facts.air.NO_REGION)
+            UNKNOWN_REGION => facts.air.shown("Region Not Recorded")
+            REST_OF_REGIONS => facts.air.shown(if beside == .Some(UNSUMMED) { "Regions Not Added Up" } else { "Regions Not Read" })
+            _ => match kind_of_place(key.high) {
+                NO_HOLDER => facts.air.shown("Held By No Country")
+                UNNAMED_HOLDER => value.not_recorded(value.Reason.of(why_unnamed(desk.holding())))
+                _ => facts.air.shown("World")
+            }
+        }
+        names.texts[TERRITORY_NAME].push(.Some(name))
+        names.paints[0].push(.None)
+        names.arts[0].push(.None)
+    }
+    names
+}
+/// Why a slot that has land has no name.
+priv fn why_unnamed(holding: facts.kit.Holding) -> str {
+    if holding.refused is .Some(why) { return why.why.clone() }
+    if holding.unplaced() is .Some(why) { "$TAGS_UNKNOWN: $why" } else { NO_TAG }
+}
+/// The word of a holder, or nothing for the world itself.
+priv fn holder_word(holding: facts.kit.Holding, holder: u64) -> Option<str> {
+    match kind_of_place(holder) {
+        NAMED_HOLDER => .Some(facts.shared.country_key(holding, holder.to_u32()))
+        NO_HOLDER => .Some(UNHELD)
+        UNNAMED_HOLDER => .Some("#${holder.to_u32()}")
+        _ => .None
+    }
+}
+priv fn region_word(area: u64) -> str {
+    match kind_of_place(area) {
+        KNOWN_REGION => "${area.to_u32()}"
+        UNKNOWN_REGION => NO_REGION
+        _ => UNREAD
+    }
+}
 /// `world/GER#1/16`
-pub fn territory_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn territory_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    let .Some(holder) = holder_word(holding, key.high) else { return WORLD }
+    if key.low == 0 { "$WORLD/$holder" } else { "$WORLD/$holder/${region_word(key.low)}" }
+}

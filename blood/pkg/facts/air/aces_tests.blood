@@ -3,7 +3,7 @@ namespace facts.air
 priv fn list(rows: [(u64, i64)]) -> facts.kit.TableAt {
     facts.kit.made_table([IS_ALIVE, DEATH], .Complete, [(facts.kit.key(0, row.0), [number(row.1), facts.kit.Made.Missing]) for row in rows])
 }
-priv fn swept(hours: [(i32, facts.kit.TableAt)]) -> Aces {
+priv fn aces_through(hours: [(i32, facts.kit.TableAt)]) -> Aces {
     let countries = made_world(0, AceSweep.new().reads(), [hours[0].1.clone()]).held_copy()
     let sweep = AceSweep.new()
     let past = facts.sweep.Past.starting(countries)
@@ -22,7 +22,7 @@ priv fn state_of(entry: AceEntry, found: Aces, hour: i32, ace: u64) -> Option<Ac
 }
 
 test "an ace is seen, dies and leaves the list" {
-    let found = swept([(10, list([(4, 1), (5, 0)])), (12, list([(4, 0), (5, 0)])), (14, facts.kit.without(list([(4, 0), (5, 0)]), 0))])
+    let found = aces_through([(10, list([(4, 1), (5, 0)])), (12, list([(4, 0), (5, 0)])), (14, facts.kit.without(list([(4, 0), (5, 0)]), 0))])
     assert found.read == .Some(10)
     assert found.sights == [sight(10, 4, .Listed, false), sight(10, 5, .Killed, false), sight(12, 4, .Killed, true), sight(14, 4, .Gone, false)]
     let entry = AceEntry.first(10)

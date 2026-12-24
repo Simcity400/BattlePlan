@@ -6,19 +6,76 @@ namespace facts.world
 @derive(Copy, Eq, Hash, std.arena.Ordinal)
 pub enum ScorePart { Total, Army, Navy, Air, Industry, Land }
 /// `total`: the word of the column and of the option.
-pub fn ScorePart.word(part: ScorePart) -> str { sys.missing() }
+pub fn ScorePart.word(part: ScorePart) -> str { match part { .Total => "total", .Army => "army", .Navy => "navy", .Air => "air", .Industry => "industry", .Land => "land" } }
 
-pub fn game_scores_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn game_scores_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const SCORE_DECIMALS: [u8; 6] = [5, 5, 5, 5, 5, 5]
+/// By part: the score, and why there is none.
+const SCORES: [(facts.kit.Field, facts.kit.Field); 6] = [(TOTAL, TOTAL_REASON), (ARMY, ARMY_REASON), (NAVY, NAVY_REASON), (AIR, AIR_REASON), (INDUSTRY, INDUSTRY_REASON), (LAND, LAND_REASON)]
+const SCORES_UNPLACED: str = "Some scores could not be placed on a country at this hour"
+
+pub fn game_scores_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = []
+    for (score, reason) in SCORES { fields.push(score); fields.push(reason) }
+    fields
+}
+pub fn game_scores_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_behind_countries(tables, facts.kit.COUNTRY_GAME_SCORES, "Game scores are") }
 /// A row for each country that has a score, six figures with five decimals in the order of `ScorePart`.
 /// In a frame: one pass over `CountryGameScores`, a row for each country.
-pub fn game_scores(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn game_scores(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    if game_scores_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SCORE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, SCORE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_GAME_SCORES)
+    let having: Vec<u32> = [table.key(row).low.to_u32() for row in table.rows()]
+    let owned = owners(desk.holding(), facts.air.CountryNumbers.at(tables), having)
+    let countries = facts.air.country_slots(desk)
+    for (slot, country) in owned {
+        if !facts.air.has_slot(countries, slot) { continue }
+        let .Some(row) = table.find(0, country.to_u64()) else { continue }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
+        answer.ids.push(.Number(slot.to_u64()))
+        for part in 0..SCORES.len() {
+            if table.number(SCORES[part].0, row) is .Some(units) { answer.push_said(part, units, 0) } else { answer.push(part, facts.kit.Figure.missing(score_missing(part, table.number(SCORES[part].1, row)))) }
+        }
+    }
+    say_ownerless(mut answer, owned, having, desk.holding(), SCORES_UNPLACED)
+    answer
+}
+/// What is said of a score that was not recorded: a table keeps the recorder's own reason to itself.
+priv fn score_missing(part: u64, code: Option<i64>) -> str {
+    let word = ScorePart.word(std.arena.Ordinal.of(part))
+    let is_told = if code is .Some(number) { number > 0 && number.to_u64() < SCORE_REASONS.len() } else { false }
+    if is_told { "The $word score was not recorded" } else { "The $word score was not recorded at this hour" }
+}
 
-pub fn multipliers_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn multipliers_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
-/// One row, `multipliers`, with the same six figures. In a frame: one row of one table; it holds as long as nobody changes a rule.
-pub fn multipliers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+const MULTIPLIED: [facts.kit.Field; 6] = [
+    facts.kit.GAME_SCORE_MULTIPLIERS.field("total_raw"), facts.kit.GAME_SCORE_MULTIPLIERS.field("army_raw"), facts.kit.GAME_SCORE_MULTIPLIERS.field("navy_raw")
+    facts.kit.GAME_SCORE_MULTIPLIERS.field("air_raw"), facts.kit.GAME_SCORE_MULTIPLIERS.field("industry_raw"), facts.kit.GAME_SCORE_MULTIPLIERS.field("land_raw")
+]
+pub fn multipliers_reads() -> Vec<facts.kit.Field> { [field for field in MULTIPLIED] }
+pub fn multipliers_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_alone(tables, facts.kit.GAME_SCORE_MULTIPLIERS, "Game score multipliers are") }
+/// One row, `multipliers`, with the same six figures; none while the table has no row. In a frame: one row of one table; it holds as long as
+/// nobody changes a rule.
+pub fn multipliers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if multipliers_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SCORE_DECIMALS, why) }
+    let answer = facts.kit.Answer.new(at, SCORE_DECIMALS)
+    let table: view facts.kit.TableAt = tables.at(facts.kit.GAME_SCORE_MULTIPLIERS)
+    let .Some(row) = only_row(table) else { return answer }
+    answer.keys.push(facts.kit.RowKey { high: 0, low: 0 })
+    answer.ids.push(.Nothing)
+    let said: u16 = 0
+    for part in 0..MULTIPLIED.len() { facts.air.push_number(mut answer, part, table.number(MULTIPLIED[part], row), "The recording holds no value for this multiplier at this hour", mut said) }
+    answer
+}
+/// The row of a table that has but one: that with key 0, else the first.
+fn only_row(table: facts.kit.TableAt) -> Option<u32> {
+    if table.find(0, 0) is .Some(row) { return .Some(row) }
+    let rows = table.rows()
+    if rows.is_empty() { .None } else { .Some(rows[0]) }
+}
 /// Whether the campaign multiplies a part by nothing, so that nobody can be ranked by it.
 ///
 ///     facts.world.is_multiplied_by_zero(beside, .Industry)
-pub fn is_multiplied_by_zero(answer: facts.kit.Answer, part: ScorePart) -> bool { sys.missing() }
+pub fn is_multiplied_by_zero(answer: facts.kit.Answer, part: ScorePart) -> bool {
+    let column = std.arena.Ordinal.index(part)
+    answer.missing is .None && !answer.keys.is_empty() && answer.figures[column].said[0] == 0 && answer.figures[column].units[0] == 0
+}

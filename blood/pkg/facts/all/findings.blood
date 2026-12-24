@@ -3,9 +3,8 @@ namespace facts.all
 
 @derive(Copy, Eq)
 pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Aces, AirLossHoles, Bombing, Threats, Temperatures }
-/// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good (they would take 7 percent of a file);
-/// `Threats` come in with their sweep, which is a stub.
-pub const FINDINGS: [Finding; 6] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Aces, Finding.AirLossHoles, Finding.Bombing]
+/// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good: they would take 7 percent of a file.
+pub const FINDINGS: [Finding; 7] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices, Finding.Aces, Finding.AirLossHoles, Finding.Bombing, Finding.Threats]
 
 /// Its name in the recording and the version of its sweep.
 fn Finding.called(finding: Finding) -> (str, u32) {
@@ -110,7 +109,8 @@ enum AnySweep {
     EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>)
     Aces(Box<facts.air.AceSweep>), AirLossHoles(Box<facts.air.AirLossSweep>), Bombing(Box<facts.air.BombingSweep>), Threats(Box<facts.world.ThreatSweep>)
 }
-priv fn Finding.begin(finding: Finding) -> AnySweep {
+/// `run`: the number of the run it goes through.
+priv fn Finding.begin(finding: Finding, run: u32) -> AnySweep {
     match finding {
         .EquipmentLosses => .EquipmentLosses(Box.new(facts.land.LossSweep.new()))
         .PowerSpending => .PowerSpending(Box.new(facts.politics.SpendingSweep.new()))
@@ -118,7 +118,7 @@ priv fn Finding.begin(finding: Finding) -> AnySweep {
         .Aces => .Aces(Box.new(facts.air.AceSweep.new()))
         .AirLossHoles => .AirLossHoles(Box.new(facts.air.AirLossSweep.new()))
         .Bombing => .Bombing(Box.new(facts.air.BombingSweep.new()))
-        .Threats => .Threats(Box.new(facts.world.ThreatSweep.new()))
+        .Threats => .Threats(Box.new(facts.world.ThreatSweep.new(run)))
         // They are no sweep: `find` has to call `facts.world.find_temperatures`, which goes through a run's whole readings side by side.
         .Temperatures => sys.missing()
     }
@@ -185,7 +185,7 @@ pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding
 pub struct Made { pub found: Found, pub is_whole: bool }
 /// Makes the wanted findings of one run in one pass, whatever the recording holds.
 pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let sweeps: Vec<AnySweep> = [finding.begin() for finding in wanted]
+    let sweeps: Vec<AnySweep> = [finding.begin(run.directory.run) for finding in wanted]
     let is_whole = facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
     let found = Found.nothing(run.directory.run)
     for sweep in move sweeps { found.take_swept(move sweep) }
@@ -200,7 +200,7 @@ pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Find
     if !made.is_whole { return [] }
     let tables: Vec<record.write.FoundTable> = []
     for finding in wanted {
-        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin()), mut unpacker)
+        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin(run.directory.run)), mut unpacker)
         if made.found.table(finding, nanoseconds) is .Some(table) { tables.push(table) }
     }
     tables

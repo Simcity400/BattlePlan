@@ -13,26 +13,177 @@ pub fn NavyMeasure.word(measure: NavyMeasure) -> str { match measure { .Ships =>
 pub fn NavyOwner.word(owner: NavyOwner) -> str { match owner { .Roster => "roster", .Assigned => "logical" } }
 pub fn NavyGrouping.word(grouping: NavyGrouping) -> str { match grouping { .Class => "class", .Role => "type" } }
 
+const ROSTER_SHIPS: facts.kit.Field = facts.kit.NAVY_TOTALS.field("roster_ships")
+const ROSTER_STRENGTH: facts.kit.Field = facts.kit.NAVY_TOTALS.field("roster_strength_raw")
+const ASSIGNED_SHIPS: facts.kit.Field = facts.kit.NAVY_TOTALS.field("logical_ships")
+const ASSIGNED_STRENGTH: facts.kit.Field = facts.kit.NAVY_TOTALS.field("logical_strength_raw")
+const CLASS_SHIPS: facts.kit.Field = facts.kit.NAVY_CLASSES.field("ships")
+const CLASS_STRENGTH: facts.kit.Field = facts.kit.NAVY_CLASSES.field("strength_raw")
+
+priv fn navy_total(measure: NavyMeasure, owner: NavyOwner) -> facts.kit.Field {
+    if owner == .Roster { return if measure == .Ships { ROSTER_SHIPS } else { ROSTER_STRENGTH } }
+    if measure == .Ships { ASSIGNED_SHIPS } else { ASSIGNED_STRENGTH }
+}
 /// Ships are counted in hundred-thousandths like the strength of the hulls, so that both have the same column.
-pub fn navy_size_lines(measure: NavyMeasure, owner: NavyOwner) -> facts.kit.ColumnLines { sys.missing() }
+pub fn navy_size_lines(measure: NavyMeasure, owner: NavyOwner) -> facts.kit.ColumnLines {
+    let what = if measure == .Ships { "ship count" } else { "hull strength" }
+    let whose = if owner == .Roster { "" } else { " for the assigned country" }
+    let scale: facts.kit.LineScale = if measure == .Ships { .By { factor: 100_000, too_large: "The ship count is too large to show" } } else { .Plain }
+    facts.kit.ColumnLines { key: .Slot, parts: [facts.kit.LinePart { units: navy_total(measure, owner), missing: "The $what$whose was not recorded", scale }] }
+}
 
 /// The place of the figure; behind it stands a part column for each class or role that a shown country has. Strength has five decimals,
 /// ships none.
 pub const NAVY_SIZE: u64 = 0
 /// The place of the text behind a country's name and tag: why its classes are not told.
 pub const NAVY_COMPOSITION: u64 = 2
+/// Where the part columns stand in the descriptor, and what their keys begin with.
+const PART_COLUMN: u64 = 6
+const PART: str = "part:"
 
-pub fn navy_classes_reads() -> Vec<facts.kit.Field> { sys.missing() }
-pub fn navy_classes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+const SHIPS_NOT_COUNTED: str = "The ships of a class were not recorded at this hour"
+const NO_SHIPS: str = "The ship count was not recorded at this hour"
+const NO_STRENGTH: str = "The hull strength was not recorded at this hour"
+const NAVY_UNPLACED: str = "Some navy totals could not be placed on a country at this hour"
+const CLASS_UNNAMED: str = "Ship class name unavailable"
+
+pub fn navy_classes_reads() -> Vec<facts.kit.Field> { [ROSTER_SHIPS, ROSTER_STRENGTH, ASSIGNED_SHIPS, ASSIGNED_STRENGTH, CLASS_SHIPS, CLASS_STRENGTH, SPELLED] }
+pub fn navy_classes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { facts.air.refused_behind_countries(tables, facts.kit.NAVY_TOTALS, "Navy totals are") }
+
+/// The classes or roles that countries have, in the order of their columns, and which of them each class of the recording is. `made_of`:
+/// by key what the name and the colour are made from: the place among the game's units, and behind a bar the words, one a line.
+priv struct ShipKinds { parts: Vec<facts.shared.ClassPart>, made_of: Map<str, str>, keys: Map<u32, str>, places: Map<str, u32> }
+priv fn ShipKinds.nothing() -> ShipKinds { ShipKinds { parts: [], made_of: Map.new(), keys: Map.new(), places: Map.new() } }
+/// Notes the class of a word. Each is looked up once an answer.
+priv fn ShipKinds.meet(mut kinds: ShipKinds, tables: facts.kit.Tables, grouping: NavyGrouping, token: u32) needs { facts.kit.Content } {
+    if kinds.keys.contains(token) { return }
+    let (part, words) = ship_part(tables, grouping, token)
+    kinds.keys.insert(token, part.key.clone())
+    let made_of = "${if part.order is .Some(order) { "$order" } else { "" }}|${std.text.join(words, "\n")}"
+    if kinds.parts.find_index({ held => held.key == part.key }) is .Some(at) {
+        // Of the classes of a role the first among the game's units counts.
+        let is_first = if part.order is .Some(order) { if kinds.parts[at].order is .Some(held) { order < held } else { true } } else { false }
+        if !is_first { return }
+        kinds.made_of.insert(part.key.clone(), made_of)
+        kinds.parts[at].order = part.order
+        return
+    }
+    kinds.made_of.insert(part.key.clone(), made_of)
+    kinds.parts.push(part)
+}
+/// The part that a word of the recording belongs to, and the words that its name is made from: none where it has no name.
+priv fn ship_part(tables: facts.kit.Tables, grouping: NavyGrouping, token: u32) -> (facts.shared.ClassPart, Vec<str>) needs { facts.kit.Content } {
+    let .Some(word) = spelled_word(tables, token) else { return (facts.shared.ClassPart { key: ":ship/$token", label: "", order: .None }, []) }
+    let found: Option<facts.rules.SubUnit> = if facts.kit.Content.sub_unit(word) is .Ok(.Some(unit)) && unit.naval is .Ok(true) { .Some(unit) } else { .None }
+    let order: Option<u32> = if found is .Some(unit) { unit.naval_order } else { .None }
+    if grouping == .Class { return (facts.shared.ClassPart { key: "class:$word", label: "", order }, [word.clone()]) }
+    if found is .Some(unit) && unit.role is .Ok(role) { return (facts.shared.ClassPart { key: "type:${role.mask}", label: "", order }, role.names.clone()) }
+    (facts.shared.ClassPart { key: ":role/$word", label: "", order: .None }, [])
+}
+priv fn ShipKinds.settle(mut kinds: ShipKinds) {
+    facts.shared.sort_class_parts(mut kinds.parts)
+    for at in 0..kinds.parts.len() { kinds.places.insert(kinds.parts[at].key.clone(), at.to_u32()) }
+}
+priv fn ShipKinds.place(kinds: ShipKinds, token: u32) -> Option<u32> { if kinds.keys.get_cloned(token) is .Some(key) { kinds.places.get_cloned(key) } else { .None } }
+
+/// What a country has: the count of each class by its word.
+priv struct Fleet { slot: u32, total: Option<i64>, held: Vec<(u32, Option<i64>)> }
+/// The keys hold the slot, for whom it is counted, and the class, in 72 bits.
+priv fn fleet_of(classes: facts.kit.TableAt, measure: NavyMeasure, owner: NavyOwner, slot: u32) -> Vec<(u32, Option<i64>)> {
+    let low = (slot.to_u64() << 40) | (if owner == .Roster { 0u64 } else { 1u64 << 32 })
+    let high = slot.to_u64() >> 24
+    let field = if measure == .Ships { CLASS_SHIPS } else { CLASS_STRENGTH }
+    let held: Vec<(u32, Option<i64>)> = []
+    for row in classes.between(record.file.Key { high, low }, record.file.Key { high, low: low | 0xffff_ffff }) { if classes.holds(row) { held.push((classes.key(row).low.to_u32(), classes.number(field, row))) } }
+    held
+}
+
 /// A row for each country that has a navy.
 ///
 ///     let answer = facts.world.navy_classes(tables, desk, at, .Ships, .Roster, .Class)
 ///     answer.parts[0].key                    // "part:class:destroyer", or "part:type:5" for a role
 ///
-/// In a frame: one pass over `NavyTotals` and over `NavyClasses`, a row for each country and class. The parts of a country are summed by
-/// `facts.shared.split_counts` and stand in the order of `facts.shared.sort_class_parts`.
-pub fn navy_classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: NavyMeasure, owner: NavyOwner, grouping: NavyGrouping) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// In a frame: one pass over `NavyTotals` and a search in `NavyClasses` for each country, whose rows stand together; the name and the place
+/// of a class are looked up once an answer. The parts of a country are summed by `facts.shared.split_counts` and stand in the order of
+/// `facts.shared.sort_class_parts`.
+pub fn navy_classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: NavyMeasure, owner: NavyOwner, grouping: NavyGrouping) -> facts.kit.Answer needs { facts.kit.Content } {
+    let decimals: u8 = if measure == .Strength { 5 } else { 0 }
+    if navy_classes_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, [decimals], why) }
+    let answer = facts.kit.Answer.new(at, [decimals])
+    let (totals, classes): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVY_TOTALS), tables.at(facts.kit.NAVY_CLASSES))
+    let split = not_told(tables, [facts.kit.NAVY_CLASSES, facts.kit.LEXICAL_TOKENS])
+    let countries = facts.air.country_slots(desk)
+    let fleets: Vec<Fleet> = []
+    let kinds = ShipKinds.nothing()
+    for row in totals.rows() {
+        let slot = totals.key(row).low.to_u32()
+        if !desk.holding().held(slot) { answer.population.unplaced += 1; continue }
+        let held: Vec<(u32, Option<i64>)> = if split is .None { fleet_of(classes, measure, owner, slot) } else { [] }
+        // A place that is only kept free has no row, and still its classes have columns.
+        for one in held { kinds.meet(tables, grouping, one.0) }
+        if facts.air.has_slot(countries, slot) { fleets.push(Fleet { slot, total: totals.number(navy_total(measure, owner), row), held }) }
+    }
+    kinds.settle()
+    for part in kinds.parts { let id = answer.word(kinds.made_of.get_cloned(part.key) ?? "|"); let _ = answer.add_part(PART_COLUMN, "$PART${part.key}", id, .Decimal(decimals)) }
+    let first_lack: Option<str> = .None
+    for fleet in fleets {
+        let why = push_fleet(mut answer, fleet, kinds, split, if measure == .Ships { NO_SHIPS } else { NO_STRENGTH })
+        if first_lack is .None { first_lack = why }
+    }
+    if desk.holding().unplaced() is .Some(_) { answer.population.refused = .Some(value.Reason.of(NAVY_UNPLACED)) }
+    say_breakdown(mut answer, split, first_lack)
+    answer
+}
+/// The first of some tables that is not whole, in its words.
+fn not_told(tables: facts.kit.Tables, needed: [facts.kit.Table]) -> Option<str> {
+    for table in needed { if !tables.at(table).complete() { return .Some(tables.at(table).refusal().why) } }
+    .None
+}
+/// Puts in the row of a country. Returns why its classes are not told, if they are not.
+priv fn push_fleet(mut answer: facts.kit.Answer, fleet: Fleet, kinds: ShipKinds, split: Option<str>, unknown: str) -> Option<str> {
+    let parts = kinds.parts.len()
+    answer.keys.push(facts.kit.RowKey { high: fleet.slot.to_u64(), low: 0 })
+    let said: u16 = 0
+    facts.air.push_number(mut answer, NAVY_SIZE, fleet.total, unknown, mut said)
+    let why: Option<str> = .None
+    if split is .Some(reason) { if fleet.total is .Some(_) { why = .Some(reason.clone()) } } else {
+        let counts: Vec<(u32, Option<i64>)> = []
+        for one in fleet.held { if kinds.place(one.0) is .Some(place) { counts.push((place, one.1)) } }
+        let told = facts.shared.split_counts(fleet.total, counts, parts, SHIPS_NOT_COUNTED)
+        let missing: str = if told.why is .Some(reason) { reason.clone() } else { unknown.clone() }
+        let lacking: u16 = 0
+        for part in 0..parts { facts.air.push_number(mut answer, NAVY_SIZE + 1 + part, told.counts[part], missing, mut lacking) }
+        why = told.why
+    }
+    answer.ids.push(.Number(fleet.slot.to_u64()))
+    facts.air.push_composition(mut answer, why)
+    why
+}
+
 /// Name, tag, colour and flag of each asked country, and why its classes are not told.
-pub fn navy_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
-/// What the columns are called, with a colour by their place among the game's units.
-pub fn navy_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }
+pub fn navy_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { facts.air.composed_names(desk, answer, rows) }
+/// What the columns are called. Their colours are `navy_part_series`, as soon as F1 lets a name have one of the app's own.
+pub fn navy_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } {
+    let labels: Vec<value.Value<value.Text>> = [value.text_or(.Some(ship_label(answer, place)), value.Reason.of(CLASS_UNNAMED)) for place in 0..answer.parts.len()]
+    facts.kit.PartNames { labels, paints: [.None for _ in answer.parts], arts: [.None for _ in answer.parts], held: record.hour.Held.EVER }
+}
+/// What a column is made from: the place among the game's units, and the words.
+priv fn ship_words(answer: facts.kit.Answer, place: u64) -> (str, Vec<str>) {
+    let .Word(at) = answer.parts[place].id else { return ("", []) }
+    let made_of = answer.words[at.to_u64()].split("|")
+    if made_of.len() < 2 { return ("", []) }
+    (made_of[0].clone(), if made_of[1].is_empty() { [] } else { made_of[1].split("\n") })
+}
+priv fn ship_label(answer: facts.kit.Answer, place: u64) -> str needs { facts.kit.Content } {
+    let (_, words) = ship_words(answer, place)
+    if words.is_empty() { return CLASS_UNNAMED }
+    if !answer.parts[place].key.starts_with("${PART}type:") { return facts.shared.class_label(words[0], CLASS_UNNAMED) }
+    let named: Vec<str> = []
+    for word in words { named.push(match facts.shared.text_found(word, []) { .Ok(.Some(name)) if !name.is_empty() => name.clone(), .Ok(_) => word.clone(), .Err(_) => CLASS_UNNAMED }) }
+    std.text.join(named, " / ")
+}
+/// Which of the app's colours a class or a role has: by its place among the game's units, else by that among the columns.
+pub fn navy_part_series(answer: facts.kit.Answer, place: u64) -> u8 {
+    let (order, _) = ship_words(answer, place)
+    ((std.num.parse_u32(order) ?? place.to_u32()) % 256).to_u8()
+}

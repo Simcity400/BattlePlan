@@ -60,6 +60,8 @@ pub struct FoundAce { pub hour: i32, pub ace: u64, pub what: AceSight, pub dated
 /// earlier run knew and that is not in it is gone.
 @derive(Eq, record.rows.Value)
 pub struct Aces { pub read: Option<i32>, pub sights: Vec<FoundAce>, pub texts: Vec<Vec<u8>> }
+/// The bytes that it takes.
+pub fn Aces.memory(found: Aces) -> u64 { found.sights.len() * 32 + bytes_of_texts(found.texts) }
 impl facts.sweep.Lasting for Aces {
     fn name() -> str { "aces" }
     fn version() -> u32 { 1 }

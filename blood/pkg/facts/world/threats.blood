@@ -9,8 +9,12 @@ namespace facts.world
 pub enum ThreatSide { Held, Nobody, NoSlot, ManySlots, Refused }
 impl record.rows.Value for ThreatSide {
     fn zero() -> ThreatSide { .Held }
-    fn put(x: ThreatSide, mut out: std.bytes.Bytes) fails { record.Invalid } { sys.missing() }
-    fn take(bytes: [u8], mut at: u64) -> ThreatSide fails { record.Invalid } { sys.missing() }
+    fn put(x: ThreatSide, mut out: std.bytes.Bytes) fails { record.Invalid } { out.push_byte(std.arena.Ordinal.index(x).to_u8()) }
+    fn take(bytes: [u8], mut at: u64) -> ThreatSide fails { record.Invalid } {
+        let code = record.codec.take_byte(bytes, mut at)?
+        if code > 4 { fail record.Invalid { why: "a side of a threat is of no known kind" } }
+        std.arena.Ordinal.of(code.to_u64())
+    }
 }
 /// A source as it was born. `slot`, `target`: whose, and against whom; the reason of a refused one is a place in `texts`. `created`: when
 /// the game made it. `added`: hundred-thousandths of a point of tension. `words`: the game's text with its codes, a place in `texts`.
@@ -23,21 +27,149 @@ pub struct ThreatChange { pub added: Option<i64>, pub until: Option<i32>, pub un
 /// The finding. `threats` by the rows of `log`.
 @derive(Eq, record.rows.Value)
 pub struct Threats { pub log: facts.kit.LogRows, pub threats: Vec<FoundThreat>, pub changes: Vec<ThreatChange>, pub texts: Vec<Vec<u8>> }
+priv fn Threats.nothing() -> Threats { Threats { log: facts.kit.LogRows.nothing(), threats: [], changes: [], texts: [] } }
+/// The bytes that it takes.
+pub fn Threats.memory(found: Threats) -> u64 {
+    found.threats.len() * 56 + found.changes.len() * 32 + found.log.born.len() * 16 + found.log.chosen.len() * 24 + found.log.amended.len() * 12 + found.log.dark.len() * 12
+        + facts.air.bytes_of_texts(found.texts) + facts.air.bytes_of_texts(found.log.reasons)
+}
 impl facts.sweep.Lasting for Threats {
     fn name() -> str { "threats" }
     fn version() -> u32 { 1 }
-    fn is_sound(found: Threats, first: i32, through: i32) -> bool { sys.missing() }
+    fn is_sound(found: Threats, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.is_sound_log(found.log, found.threats.len(), first, through) && found.changes.len() == found.log.amended.len()
+            && found.threats.all({ threat => (threat.side != .Refused || threat.slot.to_u64() < texts) && (threat.against != .Refused || threat.target.to_u64() < texts) && (if threat.words is .Some(place) { place.to_u64() < texts } else { true }) })
+    }
 }
+
+const THREAT_FROM: facts.kit.Field = facts.kit.THREAT_SOURCES.field("country")
+const THREAT_AGAINST: facts.kit.Field = facts.kit.THREAT_SOURCES.field("second_country")
+const THREAT_FINAL: facts.kit.Field = facts.kit.THREAT_SOURCES.field("final_raw")
+const THREAT_DATE: facts.kit.Field = facts.kit.THREAT_SOURCES.field("date")
+const THREAT_TEXT: facts.kit.Field = facts.kit.THREAT_SOURCES.field("reason")
+
+/// What makes a source the same one in two hours. The game gives them no number: of equal ones the n-th is the n-th. `words`: a place in the
+/// texts, that of the empty one where none was recorded.
+@derive(Copy, Eq, Hash)
+priv struct Identity { country: u32, second: u32, date: i32, words: u32, place: u32 }
 /// Goes through a run for `Threats`.
-pub struct ThreatSweep { found: Threats }
-pub fn ThreatSweep.new() -> ThreatSweep { sys.missing() }
-pub fn ThreatSweep.found(mut sweep: ThreatSweep) -> Threats { sys.missing() }
+pub struct ThreatSweep {
+    found: Threats
+    run: u32
+    book: facts.sweep.LogBook
+    holders: facts.sweep.Holders
+    /// The sources of the last whole list, by their rows in the log.
+    open: std.BTreeMap<u32, Open>
+    listed: Map<Identity, u32>
+    /// The places of the texts, and by row of the table that of the text it had last.
+    places: Map<Vec<u8>, u32>
+    spelled: Map<u32, Option<u32>>
+    /// The first of the hours before this one that could not be told.
+    blind_since: Option<i32>
+}
+@derive(Copy, Eq)
+priv struct Open { identity: Identity, added: Option<i64> }
+pub fn ThreatSweep.new(run: u32) -> ThreatSweep {
+    ThreatSweep { found: Threats.nothing(), run, book: facts.sweep.LogBook.new(), holders: facts.sweep.Holders.nothing(), open: std.BTreeMap.new(), listed: Map.new(), places: Map.new(), spelled: Map.new(), blind_since: .None }
+}
+pub fn ThreatSweep.found(mut sweep: ThreatSweep) -> Threats { std.mem.replace(mut sweep.found, Threats.nothing()) }
 impl facts.sweep.Sweep for ThreatSweep {
-    fn reads(sweep: ThreatSweep) -> Vec<facts.kit.Field> { sys.missing() }
-    fn hour(mut sweep: ThreatSweep, mut past: facts.sweep.Past) { sys.missing() }
-    fn wake(sweep: ThreatSweep) -> i32 { sys.missing() }
-    fn remembers(sweep: ThreatSweep) -> i32 { sys.missing() }
-    fn end(mut sweep: ThreatSweep, through: i32) { sys.missing() }
+    fn reads(sweep: ThreatSweep) -> Vec<facts.kit.Field> { let _ = sweep.run; [THREAT_FROM, THREAT_AGAINST, THREAT_FINAL, THREAT_DATE, THREAT_TEXT, facts.kit.TAG_HOLDERS.rows()] }
+    fn hour(mut sweep: ThreatSweep, mut past: facts.sweep.Past) {
+        let _ = sweep.holders.follow(past)
+        let table: view facts.kit.TableAt = past.at(facts.kit.THREAT_SOURCES)
+        sweep.book.tell(past.hour, if table.complete() { .None } else { .Some(table.refusal().why) })
+        if !table.complete() { if sweep.blind_since is .None { sweep.blind_since = .Some(past.hour) }; return }
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.THREAT_SOURCES)
+        let anew = past.whole || moves.stood || sweep.blind_since is .Some(_)
+        if !anew && moves.touched.is_empty() && moves.died.is_empty() { return }
+        if anew { sweep.spelled = Map.new() } else { for row in moves.touched { let _ = sweep.spelled.remove(row) } }
+        sweep.look(table, past.hour)
+        sweep.blind_since = .None
+    }
+    fn wake(sweep: ThreatSweep) -> i32 { let _ = sweep.run; std.i32.MAX }
+    fn remembers(sweep: ThreatSweep) -> i32 { let _ = sweep.run; std.i32.MAX }
+    fn end(mut sweep: ThreatSweep, through: i32) {
+        let (log, order) = sweep.book.finish(through)
+        sweep.found.log = log
+        sweep.found.changes = [sweep.found.changes[at.to_u64()] for at in order]
+    }
+}
+priv fn ThreatSweep.say(mut sweep: ThreatSweep, text: [u8]) -> u32 {
+    let own = text.to_vec()
+    if sweep.places.get_cloned(own) is .Some(place) { return place }
+    let place = sweep.found.texts.len().to_u32()
+    sweep.found.texts.push(own.clone())
+    sweep.places.insert(own, place)
+    place
+}
+/// The place of the text of a row, looked up once for as long as the row does not move.
+priv fn ThreatSweep.words_of(mut sweep: ThreatSweep, table: facts.kit.TableAt, row: u32) -> Option<u32> {
+    if sweep.spelled.get_cloned(row) is .Some(known) { return known }
+    let words: Option<u32> = if table.bytes(THREAT_TEXT, row) is .Some(bytes) { .Some(sweep.say(bytes)) } else { .None }
+    sweep.spelled.insert(row, words)
+    words
+}
+priv fn country_in(table: facts.kit.TableAt, field: facts.kit.Field, row: u32) -> u32 {
+    let number = table.number(field, row) ?? 0
+    if number < 0 || number > std.u32.MAX.to_i64() { 0 } else { number.to_u32() }
+}
+/// A source as the list has it in an hour.
+@derive(Copy, Eq)
+priv struct Listed { identity: Identity, added: Option<i64>, created: Option<i32>, words: Option<u32> }
+/// Compares the list of an hour with the one before it.
+priv fn ThreatSweep.look(mut sweep: ThreatSweep, table: facts.kit.TableAt, hour: i32) {
+    let nothing = sweep.say([])
+    let (now, seen): (Vec<Listed>, Set<Identity>) = ([], Set.new())
+    let places: Map<Identity, u32> = Map.new()
+    for row in table.rows() {
+        let words = sweep.words_of(table, row)
+        let created = table.small_number(THREAT_DATE, row)
+        let alike = Identity { country: country_in(table, THREAT_FROM, row), second: country_in(table, THREAT_AGAINST, row), date: created ?? std.i32.MIN, words: words ?? nothing, place: 0 }
+        let place = places.get_cloned(alike) ?? 0
+        places.insert(alike, place + 1)
+        let identity = Identity { place, ..alike }
+        let _ = seen.insert(identity)
+        now.push(Listed { identity, added: table.number(THREAT_FINAL, row), created, words })
+    }
+    let gone: Vec<(u32, Open)> = []
+    sweep.open.for_each { row, own => if !seen.contains(own.identity) { gone.push((row, own)) } }
+    for (row, own) in gone {
+        let _ = sweep.open.remove(row)
+        let _ = sweep.listed.remove(own.identity)
+        sweep.found.changes.push(ThreatChange { added: own.added, until: if sweep.blind_since is .None { .Some(hour - 1) } else { .None }, unseen_from: sweep.blind_since })
+        sweep.book.amend(sweep.run, row, hour)
+    }
+    for source in now {
+        if sweep.listed.get_cloned(source.identity) is .Some(row) {
+            let was: Option<Open> = sweep.open.get_cloned(row)
+            if was is .Some(own) && own.added != source.added {
+                sweep.open.insert(row, Open { added: source.added, ..own })
+                sweep.found.changes.push(ThreatChange { added: source.added, until: .None, unseen_from: .None })
+                sweep.book.amend(sweep.run, row, hour)
+            }
+            continue
+        }
+        sweep.take_new(source, hour)
+    }
+}
+priv fn ThreatSweep.take_new(mut sweep: ThreatSweep, source: Listed, hour: i32) {
+    let row = sweep.book.born(hour, sweep.found.threats.len())
+    let (side, slot) = sweep.side_of(source.identity.country)
+    let (against, target) = sweep.side_of(source.identity.second)
+    if side == .Held { sweep.book.choose(row, THREAT_FILTER, slot.to_u64(), hour) }
+    sweep.found.threats.push(FoundThreat { side, slot, against, target, created: source.created, added: source.added, words: source.words })
+    sweep.listed.insert(source.identity, row)
+    sweep.open.insert(row, Open { identity: source.identity, added: source.added })
+}
+/// Which slot a country's number stands for in this hour, or why none does.
+priv fn ThreatSweep.side_of(mut sweep: ThreatSweep, country: u32) -> (ThreatSide, u32) {
+    if country.to_i32() <= 0 { return (.Nobody, 0) }
+    if sweep.holders.refused is .Some(why) { let place = sweep.say(std.bytes.of_str(why)); return (.Refused, place) }
+    let slots = sweep.holders.slots_of(country)
+    slots.dedup()
+    if slots.is_empty() { (.NoSlot, 0) } else if slots.len() > 1 { (.ManySlots, 0) } else { (.Held, slots[0]) }
 }
 
 /// The places of the figures: hours, slots, and what it adds with five decimals.
@@ -50,14 +182,133 @@ pub const THREAT_TARGET: u64 = 4
 pub const THREAT_REASON: u64 = 0
 /// The column that the log is chosen by, counted as in the descriptor.
 pub const THREAT_FILTER: u8 = 1
+/// How many ids a row has: its text, why that is not all of it, and for a row below a source the hour in which it had its amount.
+priv const THREAT_IDS: u64 = 3
+
+const SOURCE_NOT_ADDED: str = "The threat source's contribution was not recorded"
+const NO_THREAT_TEXT: str = "The threat source's reason was not recorded"
+const BLANK_THREAT: str = "The threat source's reason is blank after stripping formatting codes"
+const UNREADABLE_THREAT: str = "This threat's cause could not be read from the recording"
+const ODD_THREAT: str = "This threat's cause holds characters that cannot be shown"
 
 /// Puts a source into a page as it is at the end of the page's hour, and below it a row for each amount it had while it was not older than
 /// its creation, for the marker on a chart. Returns how many rows it put. `found`: of the run that wrote the row; no other changes it.
 /// In a frame: as many rows as the page asks for, all sources of the shown hours for the markers; nothing while the log has no news.
-pub fn put_threat(found: Threats, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+pub fn put_threat(found: Threats, row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
+    let threat = found.threats[row.row.to_u64()]
+    let born = found.log.born[row.row.to_u64()].hour
+    let date = threat.created ?? std.i32.MIN
+    let readings: Vec<(i32, Option<i64>)> = []
+    if threat.created is .Some(_) && born <= date { readings.push((born, threat.added)) }
+    let (now, when) = (ThreatChange { added: threat.added, until: .None, unseen_from: .None }, born)
+    for change in row.changes {
+        now = found.changes[change.at.to_u64()]
+        when = found.log.amended[change.at.to_u64()].hour
+        let has_left = now.until is .Some(_) || now.unseen_from is .Some(_)
+        if !has_left && threat.created is .Some(_) && when <= date { readings.push((when, now.added)) }
+    }
+    let high = (row.run << 32) | row.row.to_u64()
+    answer.keys.push(facts.kit.RowKey { high, low: 0 })
+    answer.push(THREAT_CREATED, if threat.created is .Some(hour) { .Known(hour.to_i64()) } else { facts.kit.Figure.missing("The threat source's creation date was not recorded") })
+    answer.push(THREAT_COUNTRY, side_figure(found, threat.side, threat.slot))
+    answer.push(THREAT_ADDED, amount_figure(now.added))
+    let left: facts.kit.Figure = if now.until is .Some(hour) { .Known(hour.to_i64()) } else if now.unseen_from is .Some(since) { facts.kit.Figure.missing("Threat sources were not recorded from hour $since to hour ${when - 1}, so when this event left the list is not known.") } else { .Nothing }
+    answer.push(THREAT_UNTIL, left)
+    answer.push(THREAT_TARGET, side_figure(found, threat.against, threat.target))
+    push_text(mut answer, if threat.words is .Some(place) { without_codes(found.texts[place.to_u64()]) } else { value.not_recorded(value.Reason.of(NO_THREAT_TEXT)) })
+    answer.ids.push(.Nothing)
+    for at in 0..readings.len() {
+        answer.keys.push(facts.kit.RowKey { high, low: at + 1 })
+        for column in [THREAT_CREATED, THREAT_COUNTRY, THREAT_UNTIL, THREAT_TARGET] { answer.push(column, .Nothing) }
+        answer.push(THREAT_ADDED, amount_figure(readings[at].1))
+        answer.ids.push(.Nothing)
+        answer.ids.push(.Nothing)
+        answer.ids.push(.Number(readings[at].0.to_u32().to_u64()))
+    }
+    readings.len().to_u32() + 1
+}
+priv fn side_figure(found: Threats, side: ThreatSide, slot: u32) -> facts.kit.Figure {
+    match side {
+        .Held => .Known(slot.to_i64())
+        .Nobody => .None { remark: .NotApplicable, why: "This threat source names no country" }
+        .NoSlot => facts.kit.Figure.missing("This country is not known at this hour")
+        .ManySlots => facts.kit.Figure.missing("More than one country matches this one at this hour, so which is meant is not known")
+        .Refused => facts.kit.Figure.missing(std.text.from_utf8_lossy(found.texts[slot.to_u64()]))
+    }
+}
+priv fn amount_figure(added: Option<i64>) -> facts.kit.Figure { if added is .Some(units) { .Known(units) } else { facts.kit.Figure.missing(SOURCE_NOT_ADDED) } }
+/// The first two ids of a source.
+priv fn push_text(mut answer: facts.kit.Answer, text: value.Value<value.Text>) {
+    let word: facts.kit.NameId = if text.measured() is .Some(own) { answer.word(own.text()) } else { .Nothing }
+    answer.ids.push(word)
+    let lack: facts.kit.NameId = if text.reason() is .Some(why) { .Said(answer.say(.NotRecorded, why)) } else { .Nothing }
+    answer.ids.push(lack)
+}
+/// The hour in which the source had the amount of a row below it, or nothing for the source's own row.
+pub fn threat_reading_hour(answer: facts.kit.Answer, row: u64) -> Option<i32> { if answer.ids[row * THREAT_IDS + 2] is .Number(hour) { .Some(hour.to_u32().to_i32()) } else { .None } }
 /// One text for each asked row, out of the recording.
-pub fn threat_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+pub fn threat_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names {
+    let names = facts.kit.Names.of(1, 0)
+    for row in rows {
+        let at = row.to_u64() * THREAT_IDS
+        let lack: Option<str> = if answer.ids[at + 1] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().to_owned()) } else { .None }
+        let text: Option<value.Value<value.Text>> = if answer.ids[at] is .Word(place) {
+            let word = answer.words[place.to_u64()].clone()
+            .Some(if lack is .Some(why) { facts.air.shown_in_part(word, why) } else { facts.air.shown(word) })
+        } else if lack is .Some(why) { .Some(value.not_recorded(value.Reason.of(why))) } else { .None }
+        names.texts[THREAT_REASON].push(text)
+    }
+    names
+}
+
 /// A text of the game without its codes for colours, pictures and flags.
 ///
 ///     facts.world.without_codes(bytes)       // "Germany declared war", or a part with the reason when a code cannot be shown
-pub fn without_codes(bytes: [u8]) -> value.Value<value.Text> { sys.missing() }
+pub fn without_codes(bytes: [u8]) -> value.Value<value.Text> {
+    if (try std.text.from_utf8_slice(bytes)) is .Err(_) { return value.not_recorded(value.Reason.of(UNREADABLE_THREAT)) }
+    let clean: Vec<u8> = Vec.with_capacity(bytes.len())
+    let is_odd = false
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = letter_end(bytes, at)
+        match bytes[at] {
+            // A colour is one letter, a flag the three of a tag, a picture a name up to the first other sign, which goes with it.
+            0x11 => { at = letter_end(bytes, end) }
+            0x12 => { at = letters_on(bytes, end, 3) }
+            0x13 => { at = name_end(bytes, end) }
+            0x1a => { is_odd = true; at = letters_on(bytes, end, 2) }
+            code => {
+                if code < 0x20 || code == 0x7f || (code == 0xc2 && bytes[at + 1] < 0xa0) { is_odd = true } else { clean.append_copy(bytes[at..end].to_vec()) }
+                at = end
+            }
+        }
+    }
+    let read = try value.Text.of(game.text.trim(std.text.from_utf8_lossy(clean)))
+    let .Ok(text) = read else { return value.not_recorded(value.Reason.of(if is_odd { ODD_THREAT } else { BLANK_THREAT })) }
+    if is_odd { .Part { value: text, reason: value.Reason.of(ODD_THREAT), bound: .Partial } } else { .Known(text) }
+}
+/// Where the letter that begins here ends, or the end of the text. The text is UTF-8.
+priv fn letter_end(bytes: [u8], at: u64) -> u64 {
+    if at >= bytes.len() { return bytes.len() }
+    let size: u64 = if bytes[at] < 0x80 { 1 } else if bytes[at] < 0xe0 { 2 } else if bytes[at] < 0xf0 { 3 } else { 4 }
+    std.num.min(at + size, bytes.len())
+}
+priv fn letters_on(bytes: [u8], from: u64, count: u64) -> u64 {
+    let at = from
+    for _ in 0..count { at = letter_end(bytes, at) }
+    at
+}
+/// The place behind a picture's name and the sign that ends it. A name has 128 letters at most.
+priv fn name_end(bytes: [u8], from: u64) -> u64 {
+    let (at, count) = (from, 0u64)
+    while at < bytes.len() {
+        let letter = bytes[at]
+        let end = letter_end(bytes, at)
+        let is_name = (letter >= 0x30 && letter <= 0x39) || (letter >= 0x41 && letter <= 0x5a) || (letter >= 0x61 && letter <= 0x7a) || letter == 0x5f || letter == 0x7c
+        if !is_name { return end }
+        count += 1
+        at = end
+        if count == 128 { return at }
+    }
+    at
+}

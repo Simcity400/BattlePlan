@@ -8,7 +8,7 @@ priv fn raids(stand: facts.kit.Stand, rows: [Vec<facts.kit.Made>]) -> facts.kit.
 }
 priv fn words(spelled: str) -> facts.kit.TableAt { facts.kit.made_table([SPELLED_TYPE], .Complete, [(facts.kit.key(0, 57), [facts.kit.text(spelled)]), (facts.kit.key(0, 58), [facts.kit.text("dockyard")])]) }
 /// Goes through hours in which these raids stand in the log; what stood before does not come again.
-priv fn swept(hours: [(i32, facts.kit.TableAt, facts.kit.TableAt)]) -> Bombing {
+priv fn bombing_through(hours: [(i32, facts.kit.TableAt, facts.kit.TableAt)]) -> Bombing {
     let countries = made_countries()
     let sweep = BombingSweep.new()
     let past = facts.sweep.Past.starting([hours[0].1.clone(), hours[0].2.clone(), countries[0].clone(), countries[1].clone()])
@@ -24,7 +24,7 @@ priv fn none() -> Vec<facts.kit.Made> { [number(units) for units in NO_RAID] }
 
 test "raids become damage by country, building and state, and what is no raid is left out" {
     let first = raids(.Complete, [raid(11, 12, 64, 57, 1, 500), raid(11, 12, 64, 57, 2, 700), raid(11, 0, 64, 57, 1, 40), raid(11, 12, 64, 57, 5, 900), raid(11, 12, 64, 57, 0, 30)])
-    let found = swept([(10, first, words("arms_factory"))])
+    let found = bombing_through([(10, first, words("arms_factory"))])
     assert found.damage == [
         FoundDamage { hour: 10, attacker: 1, victim: 2, building: 0, area_state: 0, units: 0, is_aircraft: false }
         FoundDamage { hour: 10, attacker: 1, victim: 2, building: 57, area_state: 64, units: 1200, is_aircraft: true }
@@ -36,7 +36,7 @@ test "raids become damage by country, building and state, and what is no raid is
 
 test "a kind of building that is spelled another way later is found again" {
     let log = raids(.Complete, [raid(11, 12, 64, 57, 1, 500)])
-    let found = swept([(10, log, words("")), (12, log, words("arms_factory")), (13, log, words("arms_factory"))])
+    let found = bombing_through([(10, log, words("")), (12, log, words("arms_factory")), (13, log, words("arms_factory"))])
     assert found.damage.len() == 1 && found.spelled == [FoundSpelling { hour: 12, building: 57, word: 0 }]
 }
 
