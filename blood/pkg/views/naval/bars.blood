@@ -182,7 +182,8 @@ fn chosen_mines(parts: [value.Value<value.number.Fixed>]) -> Option<value.Value<
             continue
         }
         if !x.is_zero() { has_any = true }
-        match try sum.checked_add(x) {
+        let added = try sum.checked_add(x)
+        match added {
             .Ok(next) => sum = next
             .Err(_) => if why is .None { why = .Some(value.Reason.of(TOTAL_TOO_LARGE)) }
         }

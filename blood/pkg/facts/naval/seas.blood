@@ -90,7 +90,8 @@ priv fn Control.share(control: Control, minimum: Result<i64, str>) -> facts.kit.
         .Ok(score) => score
         .Err(why) => return facts.kit.Figure.missing(why)
     }
-    match try game.values.naval_supremacy.share(friendly, std.num.max(enemy, least)) {
+    let told = try game.values.naval_supremacy.share(friendly, std.num.max(enemy, least))
+    match told {
         .Ok(share) => if share >= 0 && share <= 100_000 { .Known(share) } else { facts.kit.Figure.missing(SHARE_OUT_OF_RANGE) }
         .Err(refused) => facts.kit.Figure.missing(refused.why)
     }
@@ -232,7 +233,8 @@ priv fn Missions.meet(mut missions: Missions, tables: facts.kit.Tables, viewer: 
         let .Some(other) = number_u32(relations, RELATION_OTHER, row) else { missions.enemies.push(.Err(ENEMY_MISSING)); return }
         roster.push((relations.key(row).low.to_u32(), other))
     }
-    let countries = match try game.values.naval_supremacy.check_roster_ordinals(move roster) {
+    let checked = try game.values.naval_supremacy.check_roster_ordinals(move roster)
+    let countries = match checked {
         .Ok(whole) => whole
         .Err(refused) => { missions.enemies.push(.Err(refused.why.clone())); return }
     }
