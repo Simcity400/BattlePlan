@@ -98,7 +98,8 @@ pub fn lay(given: TimelineGiven, state: TimelineState, room: widget.core.BodyGiv
     let old = earlier_of(move before, of, cx.look)
     let kept: Option<Plan> = std.mem.replace(mut old.plan, .None)
     let plan = match move kept { .Some(own) => own, .None => make_plan(given, state, body, of, cx) }
-    if old.geo != .Some(plan.geo.clone()) || plan.geo.is_stacked { old.places = [] }
+    let is_same_room = if old.geo is .Some(geo) { geo == plan.geo } else { false }
+    if !is_same_room || plan.geo.is_stacked { old.places = [] }
     let list = room.list.settled(rows_of(t, plan))
     let l = lay_hours(given, state, list, body, move plan, move old, cx)
     let stops = [own for own in l.legend_places]

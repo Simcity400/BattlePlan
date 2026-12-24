@@ -7,14 +7,13 @@
     python tools/boat.py build --release -p w4-reference --bin w4-reference --out OUT
     OUT/w4-reference.exe OUT [PART ..]
 
-Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there: of several lines on the scale
-of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept its colours and figures while the lines
-had others; the name of a marker stayed as it was, cut although there was room for it,
-or the old one after it had got another; the way back out of a year stayed for one build on a chart without years;
-the words of an empty body kept their size when the widget was zoomed; the stripes of a bar kept the gap for its name that an earlier zoom
-of the hours had left; while the hours were zoomed
-a card showed what had been read of another hour, although the one under the pointer is known; and while a pointer rests on a chart it was built after every step, which
-shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
+Faults of the Rust app are repaired in the other checkout first (REPAIRED), because they draw what is not there (blood/parity/W4.toml says where
+each is): of several lines on the scale of a logarithm only the first was drawn at its height, and the app could end with a panic; a legend kept
+its colours and figures while the lines had others; the name of a marker stayed as it was, cut although there was room for it, or the old one
+after it had got another; the way back out of a year stayed for one build on a chart without years; while the hours were zoomed a card showed
+what had been read of another hour, although the one under the pointer is known; the words of an empty body kept their size when the widget was
+zoomed; the stripes of a bar kept the gap for its name that an earlier zoom of the hours had left; and while a pointer rests on a chart it was
+built after every step, which shows all that moves at the beginning of its hour for one frame. With --as-it-is they stay, to see what they do.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
 OUT/PART.rust, the answers. WIDGETS=n makes up that many, AGAIN=n others.
