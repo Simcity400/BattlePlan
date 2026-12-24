@@ -581,7 +581,7 @@ priv fn place_visible(l: Layout, given: Given, before: Before, mut held: Vec<Lay
             let is_later_same = if later is .Some(j) { was.later is .Some(_) && old.next.is_same[j] && was.later == .Some(old.next.at[j]) } else { was.later is .None }
             if is_kept && old.now.is_same[n] && was.state == state && is_later_same && !was.is_moving { whole = .Some(was) } else {
                 let has_head = old.is_steady && was.state == state && held[0].g == l.g && held[0].body == l.body && is_headed_alike(held[0].rows[old.now.at[n]], rows[n])
-                left = Remains { tint: was.tint, keys: .Some(was.keys), has_head, head: std.mem.replace(mut was.head, RowHead {}) }
+                left = Remains { tint: was.tint, keys: .Some(was.keys.clone()), has_head, head: std.mem.replace(mut was.head, RowHead {}) }
             }
         }
         let placed = whole ?? place_row(c, n, state, move left, cx)

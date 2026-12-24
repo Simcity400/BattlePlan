@@ -128,8 +128,8 @@ priv fn no_row() -> Placed {
     Placed { index: widget.family.NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none }, axes: NO_USE }
 }
 /// Works out once what drawing asks of a row each time.
-priv fn stamped(move own: Placed, now: BarRow, later: Option<BarRow>) -> Placed {
-    let p = own
+priv fn stamped(move placed: Placed, now: BarRow, later: Option<BarRow>) -> Placed {
+    let p = placed
     for i in 0..2u64 { p.axes[i] = AxisUse { is_there: has_axis(p, i), is_split: is_split(p, i), length: bar_length(p, i) } }
     let head = draw.marks.Digest.new()
     feed_plain(p.head.marks, mut head)

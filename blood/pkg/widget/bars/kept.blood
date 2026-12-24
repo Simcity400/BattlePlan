@@ -91,7 +91,6 @@ priv struct Remains { tint: Option<(widget.core.Paint, draw.marks.Rgba)> = .None
 /// Whether two rows have the same head in the same state.
 priv fn is_headed_alike(a: BarRow, b: BarRow) -> bool { is_named_alike(a, b) && a.rank == b.rank && a.pair_art == b.pair_art }
 /// The keys under which a row is drawn.
-@derive(Copy)
 priv struct RowKeys { row: draw.marks.Key, bars: [draw.marks.Key; 2], head: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key, up: draw.marks.Key, down: draw.marks.Key, cues: draw.marks.Key }
 priv fn row_keys(row: str) -> RowKeys {
     let bar = draw.marks.Key.of(("bars", "bar", row.clone()))
