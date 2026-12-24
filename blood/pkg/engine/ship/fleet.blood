@@ -194,37 +194,41 @@ priv fn fleet_home(rows: engine.memory.Gathered<Fleet>, row: u64, mut provinces:
     if home == 0 { 0 } else { province_id(mut provinces, home)? }
 }
 
-/// Where `count` task forces of a list lie, and whether the list could be read as a whole there. If not it is read pointer
-/// by pointer, and one that is refused is 0.
-priv fn task_page(tasks: engine.memory.List, first: u32, count: u32) -> (Vec<u64>, bool) needs { engine.memory.Game } {
-    let page: Vec<u64> = []
-    let is_whole = (try engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }.pages("") { _, some => for pointer in some { page.push(pointer) } }).is_ok()
-    if !is_whole { page = [registered(.Some(tasks), first + i) ?? 0 for i in 0..count] }
-    (move page, is_whole)
+/// Fills `page` with where `count` task forces of a list lie, and answers whether the list could be read as a whole there.
+/// If not it is read pointer by pointer, and one that is refused is 0.
+priv fn fill_task_page(tasks: engine.memory.List, first: u32, count: u32, mut page: Vec<u64>) -> bool needs { engine.memory.Game } {
+    page.clear()
+    let listed = engine.memory.List { data: tasks.data.wrapping_add(first.to_u64() * 8), count }
+    if (try listed.pages("") { _, some => for pointer in some { page.push(pointer) } }).is_ok() { return true }
+    page.clear()
+    for i in 0..count { page.push(registered(.Some(tasks), first + i) ?? 0) }
+    false
 }
 
 /// The task forces of a fleet. One that is refused leaves its table and that of the ships without rows, and the census
 /// goes on.
 priv fn walk_tasks(fleet: u64, fleet_id: u64, tasks: engine.memory.List, mut census: Census, mut task_forces: Vec<TaskForceRow>, mut ships: Vec<ShipRow>, now: (u64) -> u64, visit: (u64, mut ShipRow) -> (), management: (CensusVisit) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
     let first: u32 = 0
+    let page: Vec<u64> = []
     while first < tasks.count {
         let count = std.num.min((tasks.count - first).to_u64(), engine.memory.PAGE).to_u32()
-        let (page, is_whole) = task_page(tasks, first, count)
-        let rows = engine.memory.gather(move page, CENSUS_TASK)
-        for row in 0..rows.len() {
+        let is_whole = fill_task_page(tasks, first, count, mut page)
+        let is_empty = std.slice.all(page.view_of()) { task => task == 0 }
+        let rows = engine.memory.gather(if is_empty { [] } else { page.clone() }, CENSUS_TASK)
+        for row in 0..page.len() {
             let from = now(1)
-            let read = if rows.object(row).address != 0 { try census_task(rows, row, fleet, fleet_id, mut census, mut task_forces, management) }
+            let read = if page[row] != 0 { try census_task(rows, row, fleet, fleet_id, mut census, mut task_forces, management) }
                 else { Result<u64, engine.memory.Refused>.Err(engine.memory.Refused { why: if is_whole { "task force pointer unreadable or null" } else { NO_ROSTER_POINTER } }) }
             census.task_ticks = census.task_ticks.saturating_add(now(0).saturating_sub(from))
             let ships_from = now(2)
             match read {
                 .Ok(id) => {
-                    let queued = try queue_ships(rows.object(row).address, id, mut census, mut ships, visit, wants_names, mut naming, quiet)
-                    if queued is .Err(refused) { census.pending.push(.Refused(refused.why.clone())) }
+                    let queued = try queue_ships(page[row], id, mut census, mut ships, visit, wants_names, mut naming, quiet)
+                    if queued is .Err(refused) { let_wait(.Refused(refused.why.clone()), mut census, mut ships, visit, wants_names, mut naming, quiet) }
                 }
                 .Err(refused) => {
                     note(mut census.no_tasks, refused.why)
-                    census.pending.push(.Refused(refused.why.clone()))
+                    let_wait(.Refused(refused.why.clone()), mut census, mut ships, visit, wants_names, mut naming, quiet)
                 }
             }
             census.ship_ticks = census.ship_ticks.saturating_add(now(0).saturating_sub(ships_from))
@@ -253,8 +257,7 @@ priv fn queue_ships(task: u64, task_id: u64, mut census: Census, mut ships: Vec<
     let .Some(listed) = the<TaskForce>(task).list(TaskForce.SHIPS, 8) else { fail engine.memory.Refused { why: "ship roster unreadable or invalid" } }
     listed.pointers(NO_ROSTER_POINTER) { ordinal, ship =>
         if ship == 0 { fail engine.memory.Refused { why: NO_ROSTER_POINTER } }
-        if census.pending.len() >= SHIPS_AT_ONCE { flush_ships(mut census, mut ships, visit, wants_names, mut naming, quiet) }
-        census.pending.push(.Ship { ship, task, task_id, ordinal })
+        let_wait(.Ship { ship, task, task_id, ordinal }, mut census, mut ships, visit, wants_names, mut naming, quiet)
     }?
 }
 
@@ -270,6 +273,12 @@ priv const NAMED_SHIP: engine.memory.MovedShape<Ship> = engine.memory.MovedShape
     [Ship.STRENGTH.part(), Ship.ORGANISATION.part(), Ship.EXPERIENCE.part(), Ship.TASK_FORCE.part(), SHIP_CREW.part(), Ship.NAME_MEMBER.part()]
 )
 
+/// Lets a ship or a refusal wait, as long as the ships are not refused yet. Those that wait are read first when they are
+/// many, however long a list says it is.
+priv fn let_wait(move entry: Pending, mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
+    if census.pending.len() >= SHIPS_AT_ONCE { flush_ships(mut census, mut ships, visit, wants_names, mut naming, quiet) }
+    if census.no_ships.is_none() { census.pending.push(move entry) }
+}
 /// Reads the ships that wait, in the order in which they came.
 priv fn flush_ships(mut census: Census, mut ships: Vec<ShipRow>, visit: (u64, mut ShipRow) -> (), wants_names: bool, mut naming: FleetShipNaming, quiet: () -> Option<(u64, u64)>) needs { engine.memory.Game } {
     let pending = std.mem.take(mut census.pending)

@@ -1,25 +1,31 @@
-commit     2f38c3d0cf; the programs compared are of d3cfa65037, after which only tests were added. Merged before: the joined branch at
-           aac5c97f38, E2, E3, E4, E6, E7, B1, B2 and Z6
+commit     f7a8d09c0f; merged before: the joined branch with D1 and X3, and E2, E3, E4, E6 and E7 as of 24 December, 14:35
 reference  19f46a0997; the engine crates were built in the checkout of blood/Z6-recorder
-compiler   the pin of blood/toolchain/pin.toml, and our patched one, which passes the same tests and whose program gives the same lines
-reader     an independent review on 2026-12-24 found six faults, all fixed; nobody has read the fixes yet
+compiler   the pin of blood/toolchain/pin.toml, and our patched one, whose program gives the same lines in all four cases
+reader     two independent reviews on 2026-12-24 found six and five faults, all fixed; nobody has read the last fixes yet
 
-python tools/blood.py test pkg/engine/ship                         picked=102 passed=102 failed=0
-    the same with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1, with --guard, with PATCHED=1, and once on Windows
-python tools/blood.py lint pkg/engine/ship apps/parity/E5          exit 0, 16 pieces of advice about names and sizes of records
-python tools/blood.py check                                        refuses parity_e4 and parity_e6, which wait for B2's newest signature
-python blood/apps/parity/E5/compare.py OUT ... --ship              (what each case holds: E5.toml)
-    made-up battles: 458658 lines of 656 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
-    grafted hour: 3295268 lines of 91 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
-    damaged hour: 3282911 lines of 121 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
-    whole day: 1417384 lines of 25 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
-What the patched compiler made of it: the same for the battles, the grafts and the day.
+python tools/blood.py test pkg/engine/ship                         picked=107 passed=107 failed=0
+    the same with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1, with --guard and with PATCHED=1
+python tools/blood.py lint pkg/engine/ship apps/parity/E5          exit 0, advice about names and sizes of records
+python tools/blood.py check                                        ok, the whole tree, with both compilers
+python blood/apps/parity/E5/compare.py OUT .. --only lines         (what each case holds: E5.toml)
+    made-up battles: 959919 lines of 1312 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+    grafted hour: 3908244 lines of 103 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+    damaged hour: 3265113 lines of 121 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+    whole day: 1408834 lines of 25 hours and damaged games. Places that differ: 0; refused by both, with another reason: 0
+The program of 63e740a4a0, the same but for that last merge, was built on three machines. Each gave another size (2598400, 2590720 and
+2583552 bytes), all three gave these lines.
 
-wrong values: 48 in two builds, at least one in each of the 36 code files, all found in cells named beforehand. Six more in functions that
-only tests reach, all found by those tests.
+wrong values, last round: 27 in one build, switched on one at a time, all found: each of the 16 places of the battle readers whose
+field moved in 1.20.2 (only in the hours with that layout), a lost colour or lost regions taken for nothing or called by the other
+name, pride, weather, an admiral's kinds of ships, the guard of the medals, the relation to a province's holder, the pride in battle,
+the ships of a task force of many classes. The unit tests alone find all 27 as well.
+wrong values, round before: 48 in two builds, at least one in each of the 36 code files, all found; six more in functions that only
+tests reach, all found by those tests. Not repeated, the code they stand in is the same.
 reached by unit tests only: MapMotionCollector.forget, MissionCollector.forget, ModelMemo.reset, NavalCombatant.field,
 NavalCombatantRow.key, NavalShipModifierInputs.capture_influence, NavalUnitTransfer.transfer, OrganisationMemo.{reset_hour, hold_country,
 hold_doctrine, hold_fleet, hold_location, hold_owner, hold_support, hold_weather}.
+torn counts: with every count of the folder at four million a walk asks for less than 4 MB in all.
 catch_unwind: none in the Rust modules of this unit.
-one difference that is meant, in broken memory only: E5.toml, waiting for the lead's yes.
+differences that are meant: none.
+not ported: cfleet::visit_task_forces, whose three callers in Rust only measure how much memory to set aside.
 speed: not timed.

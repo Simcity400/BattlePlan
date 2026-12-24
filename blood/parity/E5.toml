@@ -14,17 +14,12 @@ blood = "parity_e5 GAME_FILE paused.trace 1 0 120 5000 OUT"
 
 [[case]]
 kind = "trace"
-what = "that hour with what it has not: attached officers, doctrines, terrain, missing fuel, supply, repairs, movement, battles, stays in port with a target, critical hits, designs that number ships, given names, air capacity, threatened transports, access modes; 12 times, each damaged 6 times: 3.3 million lines"
+what = "that hour with what it has not: attached officers, doctrines, terrain, missing fuel, supply, repairs, movement, battles, stays in port with a target, critical hits, designs that number ships, given names, air capacity, prides of the fleet, weather, admirals who are better with some kinds of ships, threatened transports, access modes; 12 times, each damaged 6 times, and once more with a fleet whose colour or mission regions cannot be read: 3.9 million lines"
 rust = "blood/apps/parity/E5/grafts.rs"
 blood = "parity_e5 GAME_FILE paused.trace 1 12 6 5000 OUT"
 
 [[case]]
 kind = "vectors"
-what = "made-up sea battles with admirals, officers, doctrines, planes, hits and custom seas; 16 games, 40 times damaged each: 460 thousand lines"
+what = "made-up sea battles with admirals, officers, doctrines, planes, hits and custom seas, in the layout of the builds before 1.20.2 and in that of 1.20.2; 16 games, each damaged 40 times: 960 thousand lines"
 rust = "blood/apps/parity/E5/made.rs"
 blood = "parity_e5 made 16 40 3000 OUT"
-
-[[allowed]]
-where = "Fleet.visit_task_forces and Fleet.walk_counters: a fleet whose colour or mission regions cannot be read"
-why = "Rust copies 64 fleets at once and takes every fleet behind such a one for broken, so the whole walk is refused with 'fleet vtable mismatch' (visit_task_forces_inner in cfleet.rs). Ours leaves out the colour of that one fleet in the walk; the counters, which need it, are refused with the colour's own words. It happens only in broken memory, and no case shows it; the test 'visits: a colour that cannot be read is missing from its fleet and from no other' does."
-approved = false
