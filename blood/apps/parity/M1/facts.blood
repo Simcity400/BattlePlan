@@ -60,6 +60,7 @@ fn facts(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
     for own in [tints.of(.Ours), tints.of(.Allied), tints.of(.Enemy), tints.of(.Other)] { lines.push(float_bits(own)) }
     out.lines("fog content", lines)
     numbers(defines, mut out)
+    limitations(mut out)
     let units = content.names.unit_leader.sub_units.sub_units(layers) catch { failure => fail failed(failure) }
     let spelled = [std.text.from_utf8_lossy(name) for name in units.registered()]
     let keys: Result<content.tables.table_access.TokenKeys, str> = .Ok(content.tables.table_access.TokenKeys.new(spelled))
@@ -75,6 +76,49 @@ fn facts(basis: map.world.Basis, mut out: Out) needs { All } fails { Broken } {
         }
     }
     out.lines("sea terrain", told)
+}
+
+priv fn made_seen(shift: u64) -> Vec<map.hour.Seen> {
+    let seen: Vec<map.hour.Seen> = []
+    for id in 0..record.tables.TABLE_COUNT {
+        seen.push(if shift == 99 { .Complete } else { match (id + shift) % 5 { 0 => .Complete, 1 => .NotRead, 2 => .Truncated { missing: id.to_u32() }, 3 => .Unavailable { reason: "gone" }, _ => .NotRecorded { capture: .Map } } })
+    }
+    seen
+}
+/// Every sentence of the report, with every way in which a table can stand.
+priv fn limitations(mut out: Out) {
+    let lines: Vec<str> = []
+    let counters: [Option<bool>; 4] = [.None, .Some(true), .Some(false), .None]
+    let displays: Vec<Option<Option<str>>> = [.None, .Some(.None), .Some(.Some("unavailable")), .Some(.Some("not recorded"))]
+    for shift in [0u64, 1, 2, 3, 4, 99] {
+        for turn in 0u64..4 {
+            let own = map.base.Limitations.told(made_seen(shift))
+            own.note_tables(map.layers.run.RowFacts { unreadable_naval_bases: turn, divisions: turn > 0, task_forces: turn > 1, unreadable_templates: turn, ship_counters: counters[turn], weather: turn == 2, weather_display: displays[turn].clone() })
+            for line in own.lines { lines.push(line.clone()) }
+        }
+        let own = map.base.Limitations.told(made_seen(shift))
+        own.note_aircraft()
+        own.note_trains()
+        own.note_fog_on_sight()
+        own.note_point_lights()
+        for count in 0u64..3 {
+            own.note_battle_plan(count)
+            own.note_raid_arrows(count, count / 2)
+        }
+        let ways: Vec<map.base.sight.Resolution> = [.Recorded, .Requested, .NoPlayer, .Absent("country slot 7")]
+        for resolution in ways { for fog in [false, true] { own.note_perspective("GER", resolution, fog) } }
+        own.note_undecided_sight("UnitIntel")
+        own.note_fog_of_war(17, 0.0)
+        own.note_fog_of_war(17, 0.12345)
+        own.note_visibility_gap("RadarCoverage")
+        for table in ["UnitIntel", "CountryIntel"] { own.note_truncated_perspective(table) }
+        for count in [0u32, 1, 2, 8, 9] {
+            let ids = [id for id in 0..count]
+            own.note_unreadable_names(ids)
+        }
+        for line in own.lines { lines.push(line.clone()) }
+    }
+    out.lines("limitations", lines)
 }
 
 priv const RECORDED: [str; 7] = ["-", "", "Berlin", "\u{1}", "\u{0}x", "VICTORY_POINTS_3838", "OK"]

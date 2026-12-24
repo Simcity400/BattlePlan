@@ -34,6 +34,7 @@ WRONG = [
     ("base/templates.blood", "if icon.frame < sheet.frames {", "if icon.frame <= sheet.frames {", "facts:vanilla", "counter pictures", r"^GFX_\S+ [01] \d+$"),
     ("base/building_sites.blood", "if decided { first = .Some(province) }", "if decided { first = .Some(province + 1) }", "facts:vanilla", "building sites", r"^first"),
     ("base/building_sites.blood", "if !targets.contains(target) { targets.push(target) }", "", "facts:vanilla", "building sites", r"^icon"),
+    ("base/limitations.blood", ".NotRead => return", ".NotRead => \"never read\"", "facts:vanilla", "limitations", r"."),
     ("base/game_sort.blood", "let first = count - count / 2", "let first = count / 2", "facts:vanilla", "sorted", r"."),
     ("base/sight/movement.blood", "common.wrapping_add(kind.class_adjusters[place].movement)", "common.wrapping_add(kind.class_adjusters[place].movement + 1)", "facts:vanilla", "sea terrain", r"."),
     ("base/sight/fog.blood", "wrapping_add(0x5E2)", "wrapping_add(0x5E3)", "hours:campaign", "vision", r"^\d+ \d (?:true|false) \S+ \d+ \d+ (?:true|false)"),

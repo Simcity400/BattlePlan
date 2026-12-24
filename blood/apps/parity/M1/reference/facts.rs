@@ -192,6 +192,35 @@ fn numbers(out: &mut Out, fog: &FogContent) {
     out.lines("sorted", &lines);
 }
 
+struct Made(usize);
+impl viewer_foundation::tables::Statuses for Made {
+    fn seen(&self, table: replay_data::rows::TableId) -> viewer_foundation::tables::Seen {
+        use viewer_foundation::tables::Seen;
+        if self.0 == 99 { return Seen::Complete }
+        match (table.index() + self.0) % 5 {
+            0 => Seen::Complete, 1 => Seen::NotRead, 2 => Seen::Truncated(table.index() as u32), 3 => Seen::Unavailable("gone".into()), _ => Seen::NotRecorded(Some(replay_data::scope::CaptureMode::Map)),
+        }
+    }
+}
+fn limitations(out: &mut Out) {
+    use viewer_foundation::{perspective::Resolution, tables::{self, Limitations, Perspective, RowFacts}};
+    let mut lines = Vec::new();
+    for shift in [0, 1, 2, 3, 4, 99] { for turn in 0..4 {
+        let facts = RowFacts { unreadable_naval_bases: turn, divisions: turn > 0, task_forces: turn > 1, unreadable_templates: turn, ship_counters: [None, Some(true), Some(false), None][turn], weather: turn == 2, weather_display: [None, Some(None), Some(Some("unavailable")), Some(Some("not recorded"))][turn] };
+        lines.extend(tables::table_limitations(&Made(shift), &facts).into_lines());
+    }
+        let mut own = Limitations::default();
+        own.note_aircraft(&Made(shift)); own.note_trains(&Made(shift)); own.note_fog_on_sight(&Made(shift)); own.note_point_lights();
+        for count in 0..3 { own.note_battle_plan(count); own.note_raid_arrows(count, count / 2) }
+        for resolution in [Resolution::Recorded, Resolution::Requested, Resolution::NoPlayer, Resolution::Absent("country slot 7".into())] { for fog in [false, true] { own.note_perspective(&Perspective { tag: "GER".into(), resolution: resolution.clone(), fog }) } }
+        own.note_undecided_sight("UnitIntel"); own.note_fog_of_war(17, 0.0); own.note_fog_of_war(17, 0.12345); own.note_visibility_gap("RadarCoverage");
+        for table in ["UnitIntel", "CountryIntel"] { tables::note_truncated_perspective(&mut own, table) }
+        for count in [0, 1, 2, 8, 9] { tables::note_unreadable_names(&mut own, &(0..count).collect::<Vec<u32>>()) }
+        lines.extend(own.into_lines());
+    }
+    out.lines("limitations", &lines);
+}
+
 pub fn facts(out: &mut Out, game: &str, user: &str, cache: &str) -> io::Result<()> {
     let mut none = Out::default();
     let read = crate::read(&mut none, game, user, cache, None)?;
@@ -227,6 +256,7 @@ pub fn facts(out: &mut Out, game: &str, user: &str, cache: &str) -> io::Result<(
     for own in [tints.ours, tints.allied, tints.enemy, tints.other] { lines.push(bits(&own)) }
     out.lines("fog content", &lines);
     numbers(out, &fog);
+    limitations(out);
     let regions = content_reader_regions::regions::read(layers)?;
     let (terrain, _) = loader.terrain()?;
     let units = content_reader_key_names::unit_leader::sub_units(layers)?;
