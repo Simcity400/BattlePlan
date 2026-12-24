@@ -15,6 +15,25 @@ test "a wing on its way stands at its share of the line" {
     }
 }
 
+test "a ribbon is laid from its end to its beginning, with its head before it" {
+    provide { sys.maths.C } {
+        let room = CornerRoom {}
+        let out: Vec<BandCorner> = []
+        let shape = BandShape { width: [1.0, 1.0], reach: [2.0, 3.0], head_length: 0.0, texture_loop: 5.0, size: 1.0 }
+        room.points = [[0.0, 0.0], [10.0, 0.0]]
+        let .Some(plain) = room.lay_points(shape, [0, 1], .Level(4.0), mut out) else { fail content.Refused { why: "a line of ten has corners" } }
+        assert plain.count == 4 && !plain.has_head && plain.length == 10.0f32 && plain.uv_length == 5.0f32 && plain.low == [0.0, 4.0, -3.0] && plain.high == [10.0, 4.0, 3.0]
+        // The last point first, and of its two corners the right one.
+        assert out[0].position == [10.0, 4.0, -3.0] && out[0].uv == [2.0, 1.0, 0.0, 1.0] && out[3].position == [0.0, 4.0, 2.0] && out[3].uv == [0.0, 0.0, 0.0, 0.0]
+        // A head of three takes the end of the way: it begins at seven, as wide as the line itself.
+        let .Some(arrow) = room.lay_points(BandShape { head_length: 3.0, ..shape }, [], .Level(4.0), mut out) else { fail content.Refused { why: "an arrow of ten has corners" } }
+        assert arrow.first == 4 && arrow.has_head && arrow.count == 8
+        assert out[4].position == [10.0, 4.0, -1.0] && out[4].uv == [1.0, 1.0, 1.0, 0.0] && out[7].position == [7.0, 4.0, 1.0] && out[8].position == [7.0, 4.0, -2.0] && out[11].position == [0.0, 4.0, 2.0]
+        room.points = [[1.0, 1.0], [1.0, 1.0]]
+        assert room.lay_points(shape, [], .Level(4.0), mut out) is .None
+    }
+}
+
 test "rings with one place and one reach are one ring" {
     let spots: Vec<RingSpot> = []
     add_spot(mut spots, [1, 2], 700, false)

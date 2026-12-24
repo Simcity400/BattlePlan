@@ -41,7 +41,8 @@ priv const JIFFY: f64 = 1.0 / 60.0
 
 priv fn decode_pointer(path: str, bytes: [u8]) -> MovingCursor fails { content.Failure } {
     let ending = ""
-    if std.text.rfind(path, ".") is .Some(dot) { ending = path[dot + 1..] }
+    let dot: Option<u64> = (try std.text.rfind(path, ".")).ok()
+    if dot is .Some(at) { ending = "${path[at + 1..]}" }
     let frames: Vec<content.image.Cursor> = []
     let steps: Vec<(u32, f64)> = []
     if std.text.eq_ignore_ascii_case(ending, "ani") {
@@ -102,7 +103,8 @@ pub fn Cursors.at(cursors: Cursors, cursor: MapCursor, seconds: f64) -> CursorNo
 }
 
 /// Ask with what `Cursors.at` has answered for the same pointer.
-pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } { cursors.held[std.arena.Ordinal.index(cursor)].frames[picture.to_u64()] }
+pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } { cursors.held[std.arena.Ordinal.index(cursor)].frame(picture.to_u64()) }
+priv fn MovingCursor.frame(own: MovingCursor, at: u64) -> view content.image.Cursor from { own } { own.frames[at] }
 
 /// Why pointers are missing, in the app's words.
 pub fn Cursors.refusals(cursors: Cursors) -> Vec<str> { [why.clone() for why in cursors.whys if !why.is_empty()] }

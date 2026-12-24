@@ -67,13 +67,18 @@ pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId],
     let layers = given.basis.layers()
     let fetched = Fetched { library: map.models.Library.new(), art: map.models.Art {}, entities: entities.to_vec(), names: [], whys: [], notes: [] }
     // Those of which a part cannot be read come from the recording's own files, the others from the ones that are shown.
-    let (shown, recorded): (Vec<str>, Vec<str>) = ([], [])
+    let shown: Vec<str> = []
+    let recorded: Vec<str> = []
+    let faults: Vec<str> = []
     for entity in entities {
-        let name = figures.name(entity).clone()
+        let name = figures.name(entity).to_owned()
         let why = ""
         match figures.source(entity) {
             .Shown => shown.push(name.clone())
-            .Recorded => recorded.push(name.clone())
+            .Recorded(reason) => {
+                recorded.push(name.clone())
+                faults.push(reason.clone())
+            }
             .Unreadable(reason) => why = reason.clone()
         }
         fetched.names.push(name)
@@ -82,7 +87,8 @@ pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId],
     let shelf = map.models.Shelf.of(given.basis, layers)?
     if !shown.is_empty() { if (try fetched.library.add(shelf, shown, mut fetched.notes)) is .Err(failure) { fetched.notes.push("${std.text.join(shown, ", ")} did not bake: ${failure.why}") } }
     if !recorded.is_empty() {
-        if (try fetched.library.add_recorded(shelf, recorded, mut fetched.notes)) is .Err(failure) { fetched.notes.push("${std.text.join(recorded, ", ")} did not bake from the recording: ${failure.why}") }
+        let added = try fetched.library.add_recorded(shelf, recorded, { name => faults[std.slice.find_index(recorded, { own => own == name }) ?? 0].clone() })
+        if added is .Err(failure) { fetched.notes.push("${std.text.join(recorded, ", ")} did not bake from the recording: ${failure.why}") }
     }
     for at in 0..fetched.names.len() {
         if fetched.whys[at].is_empty() && fetched.library.place(fetched.names[at]) is .None { fetched.whys[at] = "registered entity ${fetched.names[at]} did not bake" }
@@ -95,11 +101,12 @@ pub fn fetch(given: map.world.LoadGiven, figures: Figures, entities: [EntityId],
 /// The shaders that they are drawn with, to be compiled before `Stock.take`.
 pub fn Fetched.programs(fetched: Fetched, kind: map.models.Kind) -> Vec<map.world.ProgramAsk> { fetched.library.programs(kind) }
 
-/// Takes them in. What was here keeps its place. Moves lists and copies no vertex: under 20 us.
-pub fn Stock.take(mut stock: Stock, move fetched: Fetched) {
+/// Takes them in, between two pictures. What was here keeps its place. Its vertices are on the card already, so that only lists of what the
+/// files say move: under 20 us.
+pub fn Stock.take(mut stock: Stock, move fetched: Fetched) needs { wgpu.Gpu } {
     let Fetched { library, art, entities, names, whys, notes } = move fetched
-    stock.library.merge(move library)
-    stock.art.merge(move art)
+    let merged = stock.library.merge(library)
+    stock.art.merge(move art, stock.library, merged)
     for at in 0..entities.len() {
         let place = entities[at].at.to_u64()
         while stock.shelves.len() <= place { stock.shelves.push(Shelf { place: NOT_READ, name: "", why: "" }) }

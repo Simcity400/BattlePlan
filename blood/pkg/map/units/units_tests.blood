@@ -2,11 +2,13 @@ namespace map.units
 
 test "a unit model is looked for from the closest name to the plainest" {
     let names = model_names(.Some("ENG_blue"), .Some("ENG"), .Some("western"), "infantry", .Some("inf"))
-    assert [own.1 for own in names] == ["ENG_blue_infantry_entity", "ENG_infantry_entity", "western_infantry_entity", "infantry_entity", "ENG_blue_inf_entity", "ENG_inf_entity", "western_inf_entity", "inf_entity"]
+    assert [own.1.clone() for own in names] == ["ENG_blue_infantry_entity", "ENG_infantry_entity", "western_infantry_entity", "infantry_entity", "ENG_blue_inf_entity", "ENG_inf_entity", "western_inf_entity", "inf_entity"]
     assert names[0].0 == .Cosmetic && names[1].0 == .Tag && names[2].0 == .Culture && names[3].0 == .Bare
     // A name that stands twice is asked for once, and an empty culture still has its line between the words.
-    assert [own.1 for own in model_names(.Some("ENG"), .Some("ENG"), .Some(""), "tank", .Some("tank"))] == ["ENG_tank_entity", "_tank_entity", "tank_entity"]
-    assert [own.1 for own in model_names(.Some(""), .Some("ENG"), .Some(""), "tank", .None)] == ["_tank_entity", "ENG_tank_entity", "tank_entity"]
+    let twice = model_names(.Some("ENG"), .Some("ENG"), .Some(""), "tank", .Some("tank"))
+    assert [own.1.clone() for own in twice] == ["ENG_tank_entity", "_tank_entity", "tank_entity"]
+    let blank = model_names(.Some(""), .Some("ENG"), .Some(""), "tank", .None)
+    assert [own.1.clone() for own in blank] == ["_tank_entity", "ENG_tank_entity", "tank_entity"]
 }
 
 test "a reason is counted once however often it comes" {
@@ -29,7 +31,7 @@ test "a visual mod that breaks something gives way to the recording and comes ba
     let mods = Under.Mods { excused: [] }
     // Two whole pictures of the mods, then a refusal.
     for _ in 0..2 { assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: [], settled: true }]).is_empty() }
-    assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: ["x"], settled: true }]) == [key]
+    assert known.decide([FallBackReport { key: key.clone(), under: mods.clone(), refusals: ["x"], settled: true }]) == [key.clone()]
     let below = Under.Recording { failures: ["x"] }
     assert known.under(key) == below
     // A map that was opened before that tells nothing any more.
@@ -42,7 +44,7 @@ test "a visual mod that breaks something gives way to the recording and comes ba
     assert known.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: [], settled: true }]).is_empty()
     assert known.decisions("a@1")[0].1 == .Confirmed { failures: ["x"], excused: [] }
     // The recording alone refuses the same: then the mods are not to blame.
-    assert other.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: ["x"], settled: false }]) == [key]
+    assert other.decide([FallBackReport { key: key.clone(), under: below.clone(), refusals: ["x"], settled: false }]) == [key.clone()]
     assert other.under(key) == .Mods { excused: ["x"] } && other.decisions("a@1")[0].1.reason() is .None
 }
 
