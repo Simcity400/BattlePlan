@@ -1,0 +1,247 @@
+/// Which ship stands for a stack on its counter, and the sign of the aircraft that it carries.
+namespace map.reads.counters
+
+pub const CAPITAL_FLAG: u64 = 1 << 6
+priv const CARRIER_FLAGS: u64 = 1 << 22 | 1 << 37
+/// Ships that a formation counts as capital ships.
+pub const FORMATION_CAPITALS: u64 = 0x40_0040
+
+/// Whether a ship is a carrier, of aircraft or of missiles. Nothing when the recorder could not read it.
+pub fn is_carrier(model: record.tables.domains.presentation.ShipModelRow) -> Option<bool> {
+    let .Some(counter) = model.counter else { return .None }
+    .Some((model.formation_flags | counter.positive_equipment_flags) & CARRIER_FLAGS != 0)
+}
+pub fn is_capital(model: record.tables.domains.presentation.ShipModelRow) -> Option<bool> {
+    let .Some(carrier) = is_carrier(model) else { return .None }
+    .Some(carrier || model.formation_flags & CAPITAL_FLAG != 0)
+}
+/// The number of the air base on a ship, 0 for none.
+priv fn deck_of(model: record.tables.domains.presentation.ShipModelRow) -> u64 { if model.counter is .Some(counter) { counter.carrier_air_base } else { 0 } }
+
+/// Whether the first carrier of a roster has an air base. `ships` are places in `models`.
+pub fn first_carrier_has_air_base(models: [record.tables.domains.presentation.ShipModelRow], ships: [u32]) -> Option<bool> {
+    for ship in ships {
+        let .Some(carrier) = is_carrier(models[ship.to_u64()]) else { return .None }
+        if carrier { return .Some(deck_of(models[ship.to_u64()]) != 0) }
+    }
+    .Some(false)
+}
+
+/// A ship that may stand for its stack: its place in the list of models, and its strength.
+@derive(Copy)
+pub struct Hull { pub model: u32, pub strength: i64 }
+
+@derive(Eq)
+pub enum HullIcon {
+    /// The name of its sprite, if it has one.
+    Resolved(Option<Vec<u8>>)
+    Ambiguous
+    Unrecorded
+}
+
+/// Whether the first ship is the better one to show. Fails when that rests on something that nobody recorded or that the files do not say.
+priv fn is_better(models: [record.tables.domains.presentation.ShipModelRow], a: Hull, b: Hull, equipment: Option<view content.names.equipment.Database>) -> bool fails { Undecided } {
+    let (one, other) = (a.model.to_u64(), b.model.to_u64())
+    if models[one].counter is .None || models[other].counter is .None { fail Undecided {} }
+    let (has_deck, other_has) = (deck_of(models[one]) != 0, deck_of(models[other]) != 0)
+    if has_deck != other_has { return has_deck }
+    if a.strength != b.strength { return a.strength > b.strength }
+    if models[other].variant == 0 { return true }
+    if models[one].variant == 0 || models[one].variant == models[other].variant { return false }
+    is_preferred(models[one], models[other], equipment)?
+}
+priv struct Undecided {}
+
+/// Which design the game prefers of two: the more developed one, then the one with more on it, of planes the later version.
+priv fn is_preferred(a: record.tables.domains.presentation.ShipModelRow, b: record.tables.domains.presentation.ShipModelRow, equipment: Option<view content.names.equipment.Database>) -> bool fails { Undecided } {
+    let (.Value(.Some(own)), .Value(.Some(other))) = (a.hull_variant, b.hull_variant) else { fail Undecided {} }
+    let (depth, place) = design_of(own.definition_index, equipment)?
+    let (other_depth, _) = design_of(other.definition_index, equipment)?
+    if depth != other_depth { return depth > other_depth }
+    let (score, other_score) = (score_of(own)?, score_of(other)?)
+    if score != other_score {
+        if place is .Some(at) && equipment is .Some(database) && is_plane(database, at)? {
+            let (.Some(version), .Some(other_version)) = (own.version, other.version) else { fail Undecided {} }
+            return version > other_version
+        }
+        return score > other_score
+    }
+    let (.Some(marker), .Some(other_marker)) = (own.organisation_marker, other.organisation_marker) else { fail Undecided {} }
+    marker > other_marker
+}
+/// How many steps of development a design has behind it, and its place in the list of equipment.
+priv fn design_of(index: Option<i32>, equipment: Option<view content.names.equipment.Database>) -> (i32, Option<u64>) fails { Undecided } {
+    let .Some(number) = index else { fail Undecided {} }
+    if number == -1 { return (0, .None) }
+    if number < 1 { fail Undecided {} }
+    let .Some(database) = equipment else { fail Undecided {} }
+    let place = number.to_u64() - 1
+    if database.lost is .Some(_) || place >= database.equipment.len() { fail Undecided {} }
+    (database.equipment[place].depth, .Some(place))
+}
+priv fn score_of(variant: record.tables.domains.presentation.HullVariantInputs) -> i32 fails { Undecided } {
+    let (.Some(modules), .Some(levels), .Some(priority)) = (variant.module_count, variant.upgrade_level_sum, variant.module_priority_sum) else { fail Undecided {} }
+    modules.wrapping_add(levels).wrapping_add(priority)
+}
+/// Whether a design or one of its archetypes is a plane.
+priv fn is_plane(database: content.names.equipment.Database, place: u64) -> bool fails { Undecided } {
+    let (at, found, steps): (u64, bool, u64) = (place, false, 0)
+    loop {
+        // More steps than there are designs go round in a circle.
+        if at >= database.equipment.len() || steps > database.equipment.len() { fail Undecided {} }
+        steps += 1
+        if database.category(database.equipment[at]) & game.values.native.equipment_type.PLANE_MASK != 0 { found = true }
+        if database.equipment[at].archetype is .Some(next) && next != at { at = next } else { return found }
+    }
+}
+
+/// The picture of the ship that stands for a stack. Where nobody can say which of several it is, all of them are followed; the picture is
+/// known all the same when they share it. `best` is a room that stays.
+pub fn hull_icon(models: [record.tables.domains.presentation.ShipModelRow], ships: [Hull], equipment: Option<view content.names.equipment.Database>, mut best: Vec<Hull>) -> HullIcon {
+    best.clear()
+    for ship in ships {
+        if models[ship.model.to_u64()].counter is .None { return .Unrecorded }
+        if best.is_empty() {
+            best.push(ship)
+            continue
+        }
+        let count = best.len()
+        for at in 0..count {
+            let current = best[at]
+            match (try is_better(models, ship, current, equipment)) {
+                .Ok(true) => push_once(models, mut best, count, ship)
+                .Ok(false) => push_once(models, mut best, count, current)
+                .Err(_) => {
+                    push_once(models, mut best, count, current)
+                    push_once(models, mut best, count, ship)
+                }
+            }
+        }
+        // What was added behind the old ones takes their place.
+        let kept = best.len() - count
+        for at in 0..kept {
+            let moved = best[count + at]
+            best[at] = moved
+        }
+        best.truncate(kept)
+    }
+    if best.is_empty() { return .Resolved(.None) }
+    for at in 1..best.len() { if !have_same_sprite(models[best[0].model.to_u64()], models[best[at].model.to_u64()]) { return .Ambiguous } }
+    let first: view record.tables.domains.presentation.ShipModelRow = models[best[0].model.to_u64()]
+    .Resolved(if has_sprite(first) { .Some(first.fallback_sprite.clone()) } else { .None })
+}
+priv fn push_once(models: [record.tables.domains.presentation.ShipModelRow], mut list: Vec<Hull>, from_: u64, ship: Hull) {
+    for at in from_..list.len() { if models[list[at].model.to_u64()].ship == models[ship.model.to_u64()].ship { return } }
+    list.push(ship)
+}
+priv fn has_sprite(model: record.tables.domains.presentation.ShipModelRow) -> bool { model.counter is .Some(counter) && counter.definition_valid != 0 && !model.fallback_sprite.is_empty() }
+priv fn have_same_sprite(a: record.tables.domains.presentation.ShipModelRow, b: record.tables.domains.presentation.ShipModelRow) -> bool {
+    if !has_sprite(a) || !has_sprite(b) { return has_sprite(a) == has_sprite(b) }
+    a.fallback_sprite.view_of() == b.fallback_sprite.view_of()
+}
+
+/// The air base of a carrier, as far as the country that looks may know.
+@derive(Copy, Eq)
+pub struct CarrierBase { pub access: bool, pub kind: i32, pub stationed: Option<bool> }
+
+/// Which signs a counter may have: one bit for each of 0 to 4. 0 is none, 1 and 2 an air base without and with aircraft, 3 and 4 one for
+/// rockets. More than one bit means that nobody knows which, and no bit that nobody knows anything.
+pub const NO_SIGN: u32 = 1
+
+/// The signs that the ships of a task force may give. `base_of` tells of an air base by its number.
+pub fn force_carrier(models: [record.tables.domains.presentation.ShipModelRow], ships: [u32], base_of: u64 -> Option<CarrierBase>) -> u32 {
+    // What was found, and what may still be replaced by a later ship.
+    let (found, open): (u32, u32) = (0, NO_SIGN)
+    for ship in ships {
+        let .Some(carrier) = is_carrier(models[ship.to_u64()]) else { return 0 }
+        let deck = deck_of(models[ship.to_u64()])
+        if !carrier || deck == 0 { continue }
+        let .Some(base) = base_of(deck) else { return 0 }
+        if !base.access || open == 0 { continue }
+        let empty: u32 = if base.kind != 0 { 3 } else { 1 }
+        if base.stationed != .Some(false) { found = found | 1u32 << (empty + 1) }
+        open = if base.stationed != .Some(true) { 1u32 << empty } else { 0 }
+    }
+    found | open
+}
+
+/// The signs of a counter at sea out of those of its forces: the highest one shows.
+pub fn counter_carrier(forces: [u32]) -> u32 {
+    let signs = NO_SIGN
+    for force in forces {
+        if force == 0 { return 0 }
+        let next: u32 = 0
+        for a in 0..5u32 { for b in 0..5u32 { if signs >> a & 1 == 1 && force >> b & 1 == 1 { next = next | 1u32 << std.num.max(a, b) } } }
+        signs = next
+    }
+    signs
+}
+
+pub const AIR_BASE_ICON: str = "GFX_mapicon_air_base"
+pub const ROCKET_SITE_ICON: str = "GFX_mapicon_rocket_site"
+
+@derive(Copy, Eq)
+pub struct CarrierIcon { pub rockets: bool, pub frame: u32 }
+pub fn CarrierIcon.sprite(icon: CarrierIcon) -> str { if icon.rockets { ROCKET_SITE_ICON } else { AIR_BASE_ICON } }
+/// The picture of one sign.
+pub fn carrier_icon(sign: u32) -> Option<CarrierIcon> { if sign >= 1 && sign <= 4 { .Some(CarrierIcon { rockets: sign > 2, frame: if sign == 2 || sign == 4 { 1 } else { 0 } }) } else { .None } }
+
+/// The pictures that the counter of a port may have.
+@derive(Eq)
+pub struct PortIcons { pub icons: Vec<CarrierIcon>, pub may_have_none: bool }
+
+/// In port the game goes through the forces and stops at the first whose aircraft are there.
+pub fn port_carrier(forces: [u32]) -> PortIcons {
+    // A state is a bit of sixteen: air base seen (1), its first frame (2), rockets seen (4), their first frame (8).
+    let states: u32 = 1u32 << (2 | 8)
+    for force in forces {
+        if force == 0 { return PortIcons { icons: [], may_have_none: false } }
+        let next: u32 = 0
+        for state in 0..16u32 {
+            if states >> state & 1 == 0 { continue }
+            if state & 2 == 0 {
+                next = next | 1u32 << state
+                continue
+            }
+            for sign in 0..5u32 {
+                if force >> sign & 1 == 0 { continue }
+                let own = state
+                if sign == 1 || sign == 2 { own = state & ~3u32 | 1 | (if sign == 1 { 2 } else { 0 }) }
+                if sign == 3 || sign == 4 { own = state & ~12u32 | 4 | (if sign == 3 { 8 } else { 0 }) }
+                next = next | 1u32 << own
+            }
+        }
+        states = next
+    }
+    let out = PortIcons { icons: [], may_have_none: false }
+    for state in 0..16u32 {
+        if states >> state & 1 == 0 { continue }
+        if state & 5 == 0 {
+            out.may_have_none = true
+            continue
+        }
+        let icon = CarrierIcon { rockets: state & 1 == 0, frame: if state & 10 == 0 { 1 } else { 0 } }
+        if !out.icons.contains(icon) { out.icons.push(icon) }
+    }
+    out
+}
+
+/// The order in which the units of a province stand, as the game keeps it.
+pub struct UnitOrder { hour: map.hour.TableAt, mixed: map.hour.Bytes, naval: map.hour.Bytes }
+priv const MIXED: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "mixed")
+priv const NAVAL_ORDER: map.hour.ByteColumn = map.hour.bytes(.ProvinceUnitOrder, "naval")
+/// `table` is ProvinceUnitOrder, whole: a part of it tells nothing about who is missing.
+pub fn UnitOrder.of(table: map.hour.TableAt) -> UnitOrder from { table } fails { map.hour.Withheld } { UnitOrder { hour: table, mixed: table.bytes(MIXED)?, naval: table.bytes(NAVAL_ORDER)? } }
+
+/// The place of a unit among all of its province, or among the task forces alone.
+pub fn UnitOrder.place(order: UnitOrder, unit: u64, province: u32, naval: bool, mut room: Vec<u8>) -> Option<u32> {
+    let list = order.units(province, naval, mut room)
+    for at in 0..list.len() / 8 { if std.bytes.load_u64_le(list, 8 * at) == unit { return .Some(at.to_u32()) } }
+    .None
+}
+/// The units of a province, eight bytes each.
+pub fn UnitOrder.units(order: UnitOrder, province: u32, naval: bool, mut room: Vec<u8>) -> [u8] from { order, room } {
+    let .Some(row) = order.hour.find(record.file.Key { high: 0, low: province.to_u64() }) else { return [] }
+    if !order.hour.holds(row) { return [] }
+    if naval { order.naval.value(row, mut room) ?? [] } else { order.mixed.value(row, mut room) ?? [] }
+}

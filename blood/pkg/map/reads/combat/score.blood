@@ -1,0 +1,222 @@
+/// How the game rates the two sides of a battle on land, which decides the colour of its bar.
+namespace map.reads.combat
+
+/// How strong a division is.
+@derive(Copy, Eq)
+pub struct Condition {
+    pub strength: i64
+    pub max_strength: Option<i64>
+    pub organisation: i64
+    pub max_organisation: Option<i64>
+}
+
+/// Of a division in battle: its stats, unless nobody knows them, and its scales.
+@derive(Copy)
+pub struct Fighter {
+    pub stats: Option<[i64; 5]>
+    pub scales: [i64; 4]
+}
+
+/// One side of a battle, as the game keeps it.
+@derive(Copy)
+pub struct ScoreSide {
+    pub committed: [u64]
+    pub organisation_loss_sum: i64
+    pub organisation_loss_count: u32
+    /// What its dice are given besides.
+    pub bonus: i64
+}
+
+@derive(Copy, Eq)
+pub struct ScoreDefines {
+    pub avoid_with_defence: i64
+    pub avoid_without_defence: i64
+    pub organisation_die: i32
+}
+
+pub fn ScoreDefines.read(defines: content.defines_values.Defines) -> ScoreDefines fails { content.Failure } {
+    ScoreDefines {
+        avoid_with_defence: defines.fixed5("NMilitary", "BASE_CHANCE_TO_AVOID_HIT")?
+        avoid_without_defence: defines.fixed5("NMilitary", "CHANCE_TO_AVOID_HIT_AT_NO_DEF")?
+        organisation_die: defines.int32("NMilitary", "LAND_COMBAT_ORG_DICE_SIZE")?
+    }
+}
+
+/// Which number of a battle is not there.
+@derive(Copy, Eq)
+pub enum ScoreGap {
+    Division(u64)
+    MaximumStrength(u64)
+    Member { side: u8, division: u64 }
+    Numbers { side: u8, division: u64 }
+}
+pub fn ScoreGap.reason(gap: ScoreGap) -> str {
+    match gap {
+        .Division(division) => "division $division has no Divisions row, whose current organisation and hit points it reads"
+        .MaximumStrength(division) => "committed division $division has no maximum hit points in DivisionPanelStats, which the early damage estimate reads"
+        .Member { side, division } => "committed division $division on side $side has no LandCombatDivisions row"
+        .Numbers { side, division } => "committed division $division on side $side has no stats in its LandCombatDivisions row or its division's rows"
+    }
+}
+
+/// From how many losses on their average tells more than an estimate.
+priv const ENOUGH_LOSSES: u32 = 24
+priv const UNHURT: i64 = 0x17_4875_6160
+
+priv fn fixed_mul(a: i64, b: i64) -> i64 { a.wrapping_mul(b) / 100_000 }
+priv fn is_ranged(value: i64) -> bool { value.to_u64().wrapping_add(0x7fff_ffff_ffff_fffe) < 0xffff_ffff_ffff_fffd }
+
+/// The share of its strength that a division has left, in whole tenths of a percent and never nothing.
+priv fn coarse_strength(strength: i64, maximum: i64) -> i64 {
+    let share: i64 = 100_000
+    if maximum != 0 && is_ranged(strength) {
+        let scaled = strength.wrapping_mul(100_000)
+        share = std.num.clamp(if maximum == -1 { 0i64.wrapping_sub(scaled) } else { scaled / maximum }, 0, 100_000)
+    }
+    std.num.max(share * 1_000_000 / 10_000_000_000, 1) * 10_000
+}
+
+priv fn comparison_ratio(value: i64, denominator: i64) -> i64 { if is_ranged(value) { value.wrapping_mul(100_000) / denominator } else { 0xffff_ffff } }
+
+/// The average of one stat over the committed divisions of a side.
+priv fn average(side: ScoreSide, number: u8, stat: u64, fighter: (u8, u64) -> Option<Fighter>) -> i64 fails { ScoreGap } {
+    if side.committed.is_empty() { return 0 }
+    let sum: i64 = 0
+    for division in side.committed { sum = sum.wrapping_add(stats_of(number, division, fighter)?.0[stat]) }
+    sum.wrapping_mul(100_000) / (side.committed.len().to_i64() * 100_000)
+}
+
+priv fn stats_of(side: u8, division: u64, fighter: (u8, u64) -> Option<Fighter>) -> ([i64; 5], [i64; 4]) fails { ScoreGap } {
+    let .Some(own) = fighter(side, division) else { fail .Member { side, division } }
+    let .Some(stats) = own.stats else { fail .Numbers { side, division } }
+    (stats, own.scales)
+}
+
+/// What the divisions of side `firing` will do to the organisation of the other, before enough of it was seen.
+priv fn early_damage(sides: [ScoreSide; 2], firing: u64, defines: ScoreDefines, fighter: (u8, u64) -> Option<Fighter>, condition: u64 -> Option<Condition>) -> i64 fails { ScoreGap } {
+    let targets = sides[1 - firing]
+    let other = (1 - firing).to_u8()
+    let hardness = average(targets, other, 2, fighter)?
+    let defended = fixed_mul(average(targets, other, if firing == 1 { 1 } else { 0 }, fighter)?, 10_000)
+    let own = sides[firing]
+    let total: i64 = 0
+    for at in 0..own.committed.len() {
+        let division = own.committed[own.committed.len() - 1 - at]
+        let (stats, scales) = stats_of(firing.to_u8(), division, fighter)?
+        let soft = fixed_mul(fixed_mul(stats[3], 10_000), 100_000i64.wrapping_sub(hardness))
+        let hard = fixed_mul(fixed_mul(stats[4], 10_000), hardness)
+        let attack = fixed_mul(soft.wrapping_add(hard), fixed_mul(scales[2], scales[0]))
+        let covered = fixed_mul(fixed_mul(std.num.min(attack, defended), defines.avoid_with_defence), 1_000)
+        let uncovered = fixed_mul(fixed_mul(std.num.max(attack.wrapping_sub(defended), 0), defines.avoid_without_defence), 1_000)
+        let .Some(state) = condition(division) else { fail .Division(division) }
+        let .Some(maximum) = state.max_strength else { fail .MaximumStrength(division) }
+        let damage = coarse_strength(state.strength, maximum).wrapping_add(own.bonus).wrapping_mul(defines.organisation_die.to_i64()).wrapping_mul(50_000) / 100_000
+        total = total.wrapping_add(fixed_mul(damage, covered.wrapping_add(uncovered)))
+    }
+    total
+}
+
+/// The rating of attackers and defenders. `participants` are all divisions of each side, `fighter` tells of a committed one by its side.
+pub fn side_scores(sides: [ScoreSide; 2], participants: [[u64]; 2], defines: ScoreDefines, fighter: (u8, u64) -> Option<Fighter>, condition: u64 -> Option<Condition>) -> [i64; 2] fails { ScoreGap } {
+    let scores: [i64; 2] = [0, 0]
+    for side in 0..2u64 {
+        let organisation: i64 = 0
+        for division in participants[side] {
+            let .Some(state) = condition(division) else { fail .Division(division) }
+            organisation = organisation.wrapping_add(state.organisation)
+        }
+        if sides[side].organisation_loss_count < ENOUGH_LOSSES {
+            let damage = early_damage(sides, 1 - side, defines, fighter, condition)?
+            scores[side] = if damage > 99 { comparison_ratio(organisation, damage) } else { UNHURT }
+            continue
+        }
+        let loss = comparison_ratio(sides[side].organisation_loss_sum, 2_400_000)
+        scores[side] = comparison_ratio(organisation, if loss < 1 { 100 } else { loss })
+    }
+    scores
+}
+
+/// What a modifier of a division in battle gives. `None` when the game asks something that nobody recorded.
+pub fn modifier(context: record.tables.domains.land.LandDivisionContext, key: u64, leader: bool) -> Option<i64> {
+    let value = if leader { context.leader_modifiers[key] } else { context.country_modifiers[key] }
+    let (flags, selector) = (context.modifier_metadata[key][0], context.modifier_metadata[key][1])
+    if value.present == 0 || (leader && context.leader_modifier_kind == 0) { return .Some(0) }
+    if selector != 0 {
+        if context.eligibility_callback > 1 { return .None }
+        if context.eligibility_callback == 0 || selector & context.feature_flags == 0 { return .Some(0) }
+    }
+    .Some(if flags & 0x10 != 0 { std.num.clamp(value.raw, 0, 100_000) } else { value.raw })
+}
+
+/// What `Members.read` and `condition_of` look at.
+pub const MEMBER_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .LandCombatDivisions, columns: "*" }
+    record.derive.Reads { table: .Divisions, columns: "*" }
+    record.derive.Reads { table: .DivisionPanelStats, columns: "*" }
+    record.derive.Reads { table: .DivisionStatus, columns: "*" }
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }
+]
+
+/// The divisions of a battle on land, by side and place, with the values that their own rows or those of other tables have.
+pub struct Members {
+    pub rows: Vec<record.tables.domains.land.LandCombatDivisionRow>
+    pub values: Vec<Option<record.tables.domains.land.LandCombatMemberValues>>
+}
+
+pub fn Members.read(frame: record.derive.Frame, battle: u64) -> Members fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.land.LandCombatDivisionRow> = if frame.is_complete(.LandCombatDivisions) {
+        frame.between(record.file.Key { high: battle >> 31, low: battle << 33 }, record.file.Key { high: battle >> 31, low: battle << 33 | 0x1_ffff_ffff })?
+    } else {
+        let held: record.derive.Available<record.tables.domains.land.LandCombatDivisionRow> = frame.available()?
+        [row.clone() for row in held.rows if row.combat == battle]
+    }
+    let values: Vec<Option<record.tables.domains.land.LandCombatMemberValues>> = []
+    for row in rows { values.push(values_of(frame, row)?) }
+    Members { rows, values }
+}
+
+priv fn values_of(frame: record.derive.Frame, row: record.tables.domains.land.LandCombatDivisionRow) -> Option<record.tables.domains.land.LandCombatMemberValues> fails { record.Invalid } {
+    if row.own is .Some(own) { return .Some(own.clone()) }
+    let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = frame.find_available(row.division)?
+    let status: Option<record.tables.domains.land.DivisionStatusRow> = frame.find_available(row.division)?
+    let movement: Option<record.tables.domains.land.DivisionMovementRow> = frame.find_available(row.division)?
+    let (.Some(stats), .Some(state), .Some(moves)) = (panel, status, movement) else { return .None }
+    record.tables.domains.land.LandCombatMemberValues.joined(stats, state, moves)
+}
+
+/// What `side_scores` asks of a committed division. Of two rows of one division the last counts.
+pub fn Members.fighter(members: Members, side: u8, division: u64) -> Option<Fighter> {
+    let found: Option<Fighter> = .None
+    for at in 0..members.rows.len() {
+        if members.rows[at].side != side || members.rows[at].division != division { continue }
+        let stats: Option<[i64; 5]> = if members.values[at] is .Some(own) { .Some(own.stat_values) } else { .None }
+        found = .Some(Fighter { stats, scales: members.rows[at].scales() })
+    }
+    found
+}
+
+pub fn condition_of(frame: record.derive.Frame, division: u64) -> Option<Condition> fails { record.Invalid } {
+    let key = record.file.Key { high: 0, low: division }
+    let .Some(own) = frame.spot(.Divisions, key) else { return .None }
+    let most: [Option<i64>; 2] = [.None, .None]
+    if frame.spot(.DivisionPanelStats, key) is .Some(panel) { for at in 0..2u64 { most[at] = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(panel.amount(MAXIMA[at])?, panel.amount(PANEL[at])?) } }
+    .Some(Condition { strength: own.amount(HIT_POINTS)? ?? 0, max_strength: most[0], organisation: own.amount(ORGANISATION)? ?? 0, max_organisation: most[1] })
+}
+priv const HIT_POINTS: u64 = record.derive.column_at(.Divisions, "hit_points")
+const ORGANISATION: u64 = record.derive.column_at(.Divisions, "organisation")
+/// Of strength and of organisation: what the status told, and what the panel shows.
+priv const MAXIMA: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "status_maxima[0]"), record.derive.column_at(.DivisionPanelStats, "status_maxima[1]")]
+priv const PANEL: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "panel_stats[0]"), record.derive.column_at(.DivisionPanelStats, "panel_stats[1]")]
+
+/// Why nobody knows how strong a division is.
+pub fn condition_gap(frame: record.derive.Frame, division: u64) -> str {
+    let gaps: Vec<str> = []
+    for table in [record.tables.Table.Divisions, .DivisionStatus] {
+        if frame.table(table) is .Some(held) {
+            let at = held.keys.view_of().partition_point({ key => key < record.file.Key { high: 0, low: division } })
+            if at < held.keys.len() && held.keys[at] == (record.file.Key { high: 0, low: division }) { continue }
+        }
+        gaps.push(if frame.is_complete(table) { "the ${table.name()} table has no row for it" } else { "the ${table.name()} table is incomplete this hour and holds no row for it" })
+    }
+    "division $division's condition is unknown: ${std.text.join(gaps, ", and ")}"
+}

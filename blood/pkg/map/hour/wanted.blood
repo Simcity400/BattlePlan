@@ -1,0 +1,70 @@
+/// The columns that somebody wants to read, by table.
+namespace map.hour
+
+/// Every table brings along which of its rows are there, and of a table that can be cut short which of them were read.
+@derive(Eq)
+pub struct Wanted { pub tables: Vec<WantedTable> }
+
+@derive(Eq)
+pub struct WantedTable {
+    pub table: record.file.TableId
+    /// The value columns, each once, in the order in which they were asked for.
+    pub fields: Vec<record.file.Field>
+}
+
+pub fn Wanted.nothing() -> Wanted { Wanted { tables: [] } }
+
+pub fn Wanted.table(mut wanted: Wanted, table: record.tables.Table) { let _ = wanted.place_of(.Recorded(table.id())) }
+
+/// Every column of a table that is still recorded, for whoever reads whole rows.
+pub fn Wanted.rows(mut wanted: Wanted, table: record.tables.Table) {
+    wanted.table(table)
+    for at in 0..table.columns().len() { wanted.add(record.file.Column { table: .Recorded(table.id()), field: .Value(at.to_u16()) }) }
+}
+
+pub fn Wanted.number(mut wanted: Wanted, column: NumberColumn) { wanted.add(column.column) }
+
+pub fn Wanted.bytes(mut wanted: Wanted, column: ByteColumn) { wanted.add(column.column) }
+
+pub fn Wanted.add(mut wanted: Wanted, column: record.file.Column) {
+    let at = wanted.place_of(column.table)
+    // Every table brings these two along.
+    if column.field is .Alive | .Read { return }
+    if !wanted.tables[at].fields.contains(column.field) { wanted.tables[at].fields.push(column.field) }
+}
+
+pub fn Wanted.add_all(mut wanted: Wanted, others: Wanted) {
+    for table in others.tables {
+        let at = wanted.place_of(table.table)
+        for field in table.fields {
+            if !wanted.tables[at].fields.contains(field) { wanted.tables[at].fields.push(field) }
+        }
+    }
+}
+
+priv fn Wanted.place_of(mut wanted: Wanted, table: record.file.TableId) -> u64 {
+    let at = wanted.tables.find_index({ held => held.table == table }) ?? wanted.tables.len()
+    if at == wanted.tables.len() { wanted.tables.push(WantedTable { table, fields: [] }) }
+    at
+}
+
+pub fn Wanted.holds(wanted: Wanted, column: record.file.Column) -> bool {
+    let .Some(at) = wanted.tables.find_index({ held => held.table == column.table }) else { return false }
+    column.field is .Alive | .Read || wanted.tables[at].fields.contains(column.field)
+}
+
+/// What is wanted here and not there.
+pub fn Wanted.without(wanted: Wanted, others: Wanted) -> Wanted {
+    let left = Wanted.nothing()
+    for table in wanted.tables {
+        if !others.holds(record.file.Column { table: table.table, field: .Alive }) {
+            left.tables.push(WantedTable { table: table.table, fields: table.fields.clone() })
+            continue
+        }
+        for field in table.fields {
+            let column = record.file.Column { table: table.table, field }
+            if !others.holds(column) { left.add(column) }
+        }
+    }
+    left
+}

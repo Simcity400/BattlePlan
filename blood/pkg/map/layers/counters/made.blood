@@ -1,0 +1,35 @@
+/// The results of all layers of the counters, lent to whoever lays counters out (Rust: `Layered`, `HourTables`).
+namespace map.layers.counters
+
+/// None for a layer that is not shown from this height, or that is refused: what it would show is not drawn then, and never that of
+/// another hour. It is small: copy it, pass it on.
+///
+/// Example:
+///     let made = map.layers.counters.Made.of(layers, scene.hour)
+///     if made.counters is .Some(counters) { for stack in counters.stacks { .. } }
+///     let sites = if made.bases is .Some(own) { .Some(own.sites) } else { .None }
+@derive(Copy)
+pub struct Made {
+    pub viewer: Option<view map.reads.Viewer>
+    pub vision: Option<view map.reads.Vision>
+    pub engagements: Option<view map.reads.Engagements>
+    pub countries: Option<view Countries>
+    pub relations: Option<view Relations>
+    pub pins: Option<view Pins>
+    pub counters: Option<view Counters>
+    pub guns: Option<view GunCounters>
+    pub land_markers: Option<view LandMarkers>
+    pub naval_markers: Option<view NavalMarkers>
+    pub bases: Option<view BaseCounters>
+    pub air_missions: Option<view AirMissionCounters>
+    pub naval_forces: Option<view map.counters.naval.SeaForces>
+    pub installations: Option<view map.counters.naval.Installations>
+    pub naval_missions: Option<view NavalMissions>
+    pub geography: Option<view Geography>
+    /// The versions of the counters' layers in the order above, from `countries` on, 0 for one that is not there. A part that was laid out from
+    /// the same ones need not be laid out again.
+    pub versions: [u64; 13]
+}
+
+/// What stands at the hour that the layers were built for. Sixteen looks, nothing is copied. Of `Layers.nothing()` it is nothing at all.
+pub fn Made.of(layers: map.layers.run.Layers, hour: map.hour.Hour) -> Made from { layers } { sys.missing() }

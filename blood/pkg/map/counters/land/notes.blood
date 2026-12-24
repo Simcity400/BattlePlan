@@ -1,0 +1,50 @@
+/// What the pictures of land counters leave out, for the list "Map limitations" (the lines about land in viewer-counter-kit's `CounterReport`).
+namespace map.counters.land
+
+/// The lines in the order of the app's list, together with M17's `map.counters.naval.NoteGroup`:
+///
+/// ```
+/// Tokens, Grouping, Sides, (M15: pins), PortFlags, GunPlaces, Sharing, Forces, MapIcons, KeptWindows, BattleGrids, Counters, Windows,
+/// Plates, Actions, Flags, Results, Missions
+/// ```
+/// `Battles` stands in the list of battles, before M17's.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum LandNoteGroup { Tokens, Grouping, Sides, GunPlaces, Sharing, Plates, Actions, Flags, Battles }
+priv const LAND_NOTE_GROUPS: u64 = 9
+
+/// How many counters of each kind the picture has, and how many lack something, as `app map --report` tells them. Ships in the same columns are
+/// counted by M17.
+@derive(Copy, Eq, Default)
+pub struct LandCounts {
+    /// Counters of divisions and guns, and how many of them are guns.
+    pub plates: u64
+    pub guns: u64
+    pub hidden_plates: u64
+    pub moving: u64
+    /// Columns, those with ships among them.
+    pub groups: u64
+    /// Stacks for which the files have no place.
+    pub unplaced: u64
+    /// Counters whose side is not known.
+    pub without_side: u64
+    pub without_ability_picture: u64
+    /// Guns that are not drawn, whose way the files cannot place, and of which nobody knows whether they stand well.
+    pub unavailable_guns: u64
+    pub unplaced_guns: u64
+    pub unlocated_guns: u64
+    pub battles: u64
+    pub hidden_battles: u64
+}
+
+/// Whoever shows no list pays for no line: they are only counted, and made by `put_lines`.
+pub struct LandNotes {
+    pub counts: LandCounts
+    /// How far counters are put together at this height. None for a free camera, for which each column decides by itself.
+    pub level: Option<Level>
+    /// One for each `LandNoteGroup`: the line without its count, and the count.
+    held: Vec<std.BTreeMap<str, u64>>
+}
+pub fn LandNotes.nothing() -> LandNotes { LandNotes { counts: LandCounts.default(), level: .None, held: Vec.from_fn(LAND_NOTE_GROUPS) { _ => std.BTreeMap.new() } } }
+
+/// Adds the finished lines of a group, in the app's words and order. It makes texts: for the report only.
+pub fn LandNotes.put_lines(notes: LandNotes, group: LandNoteGroup, mut lines: Vec<str>) { sys.missing() }

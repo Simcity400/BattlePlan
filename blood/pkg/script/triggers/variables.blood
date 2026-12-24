@@ -1,0 +1,653 @@
+/// The variables of scripts: what `var:GER.steel^2?0` holds.
+namespace script.triggers
+
+/// Whether the trigger changes temporary variables. Those that `write_temp` does not know are refused.
+fn writes_temps(name: str) -> bool {
+    name is "add_to_temp_array" | "add_to_temp_variable" | "all_of" | "any_of" | "career_profile_set_temp_playthrough_variable" | "career_profile_set_temp_variable" | "clamp_temp_variable" | "clear_temp_array" | "divide_temp_variable" | "find_highest_in_array" | "find_lowest_in_array" | "modulo_temp_variable" | "multiply_temp_variable" | "remove_from_temp_array" | "resize_temp_array" | "round_temp_variable" | "set_temp_variable" | "set_temp_variable_to_random" | "subtract_from_temp_variable"
+}
+
+fn holder_of(store: content.tables.Store) -> content.script.variable_builtins.Holder {
+    match store { .Global => .Global, .Country(_) => .Country, .State(_) => .State, .Character(_) => .Character, .IndustrialOrganisation(_) => .Organisation, .Project { .. } => .Project }
+}
+
+/// Reads the name of a variable with everything it carries.
+pub fn Evaluator.operand(mut e: Evaluator, given: Given, text: [u8]) -> content.script.scoped_variable.ScopedVariable fails { Failure } {
+    let spelled = std.text.from_utf8_slice(text) catch { std.Malformed {} => fail e.notes.refuse("the operand ${lossy(text)} is not UTF-8, so its grammar cannot be read") }
+    let read = content.script.scoped_variable.parse(spelled, { tag => given.world.is_country(given.facts, mut e.notes, tag) }, { parts => given.facts.constant(parts) })
+    if read is .Some(operand) { operand } else { fail e.notes.refuse("an operand nests defaults, indices, targets and prefixes more than 64 levels deep, which is not evaluated") }
+}
+
+/// The number that an operand holds.
+pub fn Evaluator.scoped_value(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> i64 fails { Failure } {
+    let operand = e.operand(given, text) catch { failure => fail failure.within(lossy(text)) }
+    e.number_of(given, operand, scopes, .None) catch { failure => fail failure.within(lossy(text)) }
+}
+fn Evaluator.number_of(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, fallback: Option<str>) -> i64 fails { Failure } {
+    let value = e.amount(given, operand, scopes, .None, fallback)?
+    e.raw(given, value)?
+}
+/// The same for a number in a text, where a character's name would come first.
+pub fn Evaluator.scoped_localisation_value(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> i64 fails { Failure } {
+    let shown = lossy(text)
+    let original = std.text.from_utf8_slice(text) catch { std.Malformed {} => fail e.notes.refuse("operand is not UTF-8").within(shown) }
+    let bare = if original.starts_with("var:") { "${original[4..]}" } else if original.starts_with("temp_var:") { "${original[9..]}" } else { original.clone() }
+    let operand = e.operand(given, text) catch { failure => fail failure.within(shown) }
+    e.number_of(given, operand, scopes, .Some(bare)) catch { failure => fail failure.within(shown) }
+}
+pub fn Evaluator.scoped_exists(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> bool fails { Failure } {
+    let operand = e.operand(given, text)?
+    e.is_set(given, operand, scopes)?
+}
+/// Whom the operand's value stands for.
+pub fn Evaluator.scoped_scope(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Option<Scope> fails { Failure } {
+    let operand = e.operand(given, text) catch { failure => fail failure.within(lossy(text)) }
+    let value = e.amount(given, operand, scopes, .None, .None) catch { failure => fail failure.within(lossy(text)) }
+    e.decoded(given, value, scopes) catch { failure => fail failure.within(lossy(text)) }
+}
+pub fn Evaluator.scoped_country(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Option<u32> fails { Failure } {
+    match e.scoped_scope(given, text, scopes)? { .Some(.Country(slot)) => .Some(slot), .Some(.CountryLeader { country, .. }) => .Some(country), .Some(.Combat) => .Some(e.battle_country(given)?), _ => .None }
+}
+pub fn Evaluator.scoped_state(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> u32 fails { Failure } {
+    let operand = e.operand(given, text) catch { failure => fail failure.within(lossy(text)) }
+    e.state_in(given, operand, scopes) catch { failure => fail failure.within(lossy(text)) }
+}
+priv fn Evaluator.state_in(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> u32 fails { Failure } {
+    let value = e.amount(given, operand, scopes, .None, .None)?
+    if value is .Object(.State(id)) { return id }
+    let raw = e.raw(given, value)?
+    given.world.state_of_value(mut e.notes, given.facts, raw)?
+}
+/// The state's number, or the number that stands there instead.
+pub fn Evaluator.scoped_state_id(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> i32 fails { Failure } {
+    let operand = e.operand(given, text)?
+    let value = e.amount(given, operand, scopes, .None, .None)?
+    if e.decoded(given, value, scopes)? is .Some(.State(id)) && id.to_i32() > 0 { return id.to_i32() }
+    fixed_round(e.raw(given, value)?).to_i32()
+}
+
+/// How many entries an array has.
+fn Evaluator.array_length(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> i64 fails { Failure } {
+    let count = content.script.scoped_variable.ScopedVariable { parsed: true, num: true, ..content.script.scoped_variable.ScopedVariable.default() }
+    let value = e.amount(given, operand, scopes, .Some(count), .None)?
+    std.num.max(fixed_round(e.raw(given, value)?), 0)
+}
+fn Evaluator.array_entry(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, at: i64, scopes: Scopes) -> Amount fails { Failure } {
+    let index = content.script.scoped_variable.ScopedVariable.literal(at.wrapping_mul(ONE))
+    e.amount(given, operand, scopes, .Some(index), .None)?
+}
+fn Evaluator.array_scope(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, at: i64, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    let value = e.array_entry(given, operand, at, scopes)?
+    e.decoded(given, value, scopes)?
+}
+/// Whether one of the first `count` entries of an array holds the number, where they are stored variables that nothing can hide: then the
+/// store is gone through once. Nothing: the entries have to be asked one by one.
+fn Evaluator.stored_array_holds(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, count: i32, value: i64, scopes: Scopes) -> Option<bool> {
+    let single = operand.literal is .None && operand.token is .None && operand.mio is .None && operand.special_project is .None && unported(operand) is .None && !operand.random && !operand.temp
+    let whole = operand.name.len() > 0 && operand.target is .None && operand.default is .None
+    let bare = e.values.len() == 0 && e.temp_writer() is .None && e.temps_now() == .Fresh
+    if count <= 0 || !single || !whole || !bare { return .None }
+    let .Ok(resolved) = (try e.resolve_operand(given, operand, scopes, false)) else { return .None }
+    let .Some(store) = resolved.store else { return .None }
+    if store is .IndustrialOrganisation(_) | .Project { .. } || !((try content.script.variable_builtins.contains(given.words, holder_of(store), operand.name)) is .Ok(false)) { return .None }
+    (try given.world.array_holds(mut e.notes, store, operand.name, count, value)).ok()
+}
+
+/// Whom the entries of an array stand for.
+pub fn Evaluator.scoped_array_scopes(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Vec<Option<Scope>> fails { Failure } {
+    let operand = e.operand(given, text)?
+    let found: Vec<Option<Scope>> = []
+    for at in 0..e.array_length(given, operand, scopes)? { found.push(e.array_scope(given, operand, at, scopes)?) }
+    found
+}
+
+/// The ideology that an operand names: by its name, or by a variable or country that holds one. `is_group` says whether the content
+/// has it.
+pub fn Evaluator.ideology_specifier(mut e: Evaluator, given: Given, operand: Option<[u8]>, scopes: Scopes, groups: IdeologyGroups) -> (u32, Vec<u8>) fails { Failure } {
+    let .Some(bytes) = operand else { fail e.notes.refuse(NULL_IDEOLOGY) }
+    if groups.has(given, mut e.notes, bytes)? { return given.world.named_ideology(mut e.notes, bytes)? }
+    let text = std.text.from_utf8_slice(bytes) catch { std.Malformed {} => fail e.notes.refuse("ideology operand is not UTF-8") }
+    let link = content.parser.fold_token(text) is "root" | "prev" | "this" | "from"
+    if !(text.starts_with("var:") || link || (text.len() == 3 && given.world.is_country(given.facts, mut e.notes, text))) { fail e.notes.refuse(NULL_IDEOLOGY) }
+    let value = e.scoped_value(given, bytes, scopes)?
+    let id = (value / ONE).to_u32()
+    if given.world.ideology_name(mut e.notes, id)? is .Some(token) {
+        if !groups.has(given, mut e.notes, token)? { fail e.notes.refuse("ideology ${lossy(token)} is absent from recorded content") }
+        return (id, token)
+    }
+    let .Some(country) = e.scoped_country(given, game.values.fixed5.format_fixed5(value, true, 5), scopes)? else { fail e.notes.refuse(NULL_IDEOLOGY) }
+    let (own, token) = given.world.scoped_ruling_ideology(mut e.notes, country)?
+    if !groups.has(given, mut e.notes, token)? { fail e.notes.refuse("ideology ${lossy(token)} is absent from recorded content") }
+    (own, token)
+}
+pub const NULL_IDEOLOGY: str = "ideology database null-object identity is unrecorded"
+/// Which ideologies count as known.
+@derive(Copy, Eq)
+pub enum IdeologyGroups {
+    /// Those that the content's database of ideologies has.
+    Content
+    /// Those that a trigger can count the support of.
+    Counted
+}
+priv fn IdeologyGroups.has(kind: IdeologyGroups, given: Given, mut notes: Notes, token: [u8]) -> bool fails { Failure } {
+    if kind == .Counted {
+        let .Some(counts) = given.facts.counts else { fail notes.refuse(given.facts.scripted_refused.clone() ?? "the content's ideology databases are not loaded") }
+        return counts.is_ideology(token) catch { content.Refused { why } => fail notes.refuse(why) }
+    }
+    let (groups, gap) = given.facts.ideologies.of(mut notes)?.groups()
+    for group in groups { if content.parser.same_word(group.token, token) { return true } }
+    if gap is .Some(why) { fail notes.refuse(why.text()) }
+    false
+}
+
+/// Refuses a number in a text whose name is that of a character in the country's service: the game would take him first.
+pub fn Evaluator.admit_parse_character(mut e: Evaluator, given: Given, candidate: str, scopes: Scopes) fails { Failure } {
+    let country = match scopes.this {
+        .Country(slot) => slot
+        .CountryLeader { country, .. } => country
+        .Province(_) => {
+            if e.characters_called(given, candidate)?.is_empty() { return }
+            fail e.notes.refuse("$candidate: character-token parsing needs the province scope's unrecorded country carrier")
+        }
+        _ => return
+    }
+    let .Some(raw) = given.world.raw_country(mut e.notes, country) else { fail e.notes.refuse("$candidate: the parse scope's country reference is not recorded") }
+    if raw.to_i32() <= 0 { return }
+    given.world.whole(mut e.notes, .CountryCharacters)?
+    given.world.whole(mut e.notes, .CountryRetiredCharacters)?
+    for rows in [given.world.rows.country_characters.view_of(), given.world.rows.country_retired_characters.view_of()] {
+        for row in rows {
+            let .Some(id) = row.character else { continue }
+            if given.world.slot_in(mut e.notes, row.country, "country characters/country retired characters")? != country { continue }
+            e.admit_character(given, candidate, id)?
+        }
+    }
+}
+priv fn Evaluator.admit_character(mut e: Evaluator, given: Given, candidate: str, id: u32) fails { Failure } {
+    if !(given.world.rows.state(.Characters) is .Truncated { .. }) { given.world.whole(mut e.notes, .Characters)? }
+    let .Some(at) = at_number(given.world.rows.characters, id) else { fail e.notes.refuse("$candidate: rostered character $id is unread in Characters, so its token could shadow the numeric operand") }
+    let token = given.world.rows.characters[at].name_token_id
+    if token < 0 { return }
+    if !(given.world.rows.state(.LexicalTokens) is .Truncated { .. }) { given.world.whole(mut e.notes, .LexicalTokens)? }
+    let .Some(word) = at_number(given.world.rows.lexical_tokens, token.to_u32()) else { fail e.notes.refuse("$candidate: rostered character $id's name token $token is unread in lexical tokens") }
+    if content.parser.same_word(given.world.rows.lexical_tokens[word].literal, candidate) { fail e.notes.refuse("$candidate: live character $id changes numeric localisation's parsed operand; that grammar path is not reproduced") }
+}
+/// Every character that is called so.
+priv fn Evaluator.characters_called(mut e: Evaluator, given: Given, name: str) -> Vec<u32> fails { Failure } {
+    given.world.whole(mut e.notes, .Characters)?
+    if !given.world.rows.characters.any({ row => row.name_token_id >= 0 }) { return [] }
+    given.world.whole(mut e.notes, .LexicalTokens)?
+    let found: Vec<u32> = []
+    for row in given.world.rows.characters {
+        if row.name_token_id < 0 { continue }
+        let .Some(word) = at_number(given.world.rows.lexical_tokens, row.name_token_id.to_u32()) else {
+            fail e.notes.refuse("$name: character ${row.id}'s name token ${row.name_token_id} is not spelled in lexical tokens, so native character lookup cannot be decided")
+        }
+        if content.parser.same_word(given.world.rows.lexical_tokens[word].literal, name) { found.push(row.id) }
+    }
+    found
+}
+
+/// What is not reproduced in the operand.
+priv fn unported(operand: content.script.scoped_variable.ScopedVariable) -> Option<str> {
+    if !operand.parsed { return .Some("the operand is empty: the scoped-variable reader logs it and sets nothing") }
+    if operand.unset is .Some(why) { return .Some("$why; the operand then evaluates as its scope, which is not reproduced") }
+    if operand.ai_random { return .Some("ai_random is an AI random draw, which is not reproduced") }
+    if operand.mtth is .Some(name) { return .Some("mtth:$name evaluates a mean time database entry, which is not read") }
+    .None
+}
+
+/// What the operand gives. `index` stands in for the operand's own; `fallback` is the word as a text has it.
+fn Evaluator.amount(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>, fallback: Option<str>) -> Amount fails { Failure } {
+    if operand.literal is .Some(value) { return .Raw(value) }
+    if unported(operand) is .Some(why) { fail e.notes.refuse(why) }
+    if operand.token is .Some(token) {
+        if given.world.token_of(mut e.notes, token)? is .Some(id) { return .Raw(id.to_i64().wrapping_mul(ONE)) }
+        fail e.notes.refuse("token:$token names no recorded lexer token (FindExistingDynamicTokenFromString)")
+    }
+    if operand.mio is .Some(name) { return e.carrier_amount(given, "mio", name, scopes)? }
+    if operand.special_project is .Some(name) { return e.carrier_amount(given, "sp", name, scopes)? }
+    if operand.name.is_empty() && !operand.random {
+        let object = e.resolve_operand(given, operand, scopes, true)?.object
+        if fallback is .Some(_) && object is .Some(.Character(_)) | .Some(.CountryLeader { .. }) { fail e.notes.refuse("numeric localisation's character-first identity encoding needs the character's current unit-leader role, which is not reproduced") }
+        return if object is .Some(scope) { .Object(scope) } else { .Raw(0) }
+    }
+    if !operand.temp && (operand.chain.len() > 0 || operand.random) { return e.stored(given, operand, scopes, index, fallback)? }
+    let key = e.key_of(given, operand, scopes, index)?
+    if e.temp(given, key, scopes)? is .Some(value) { return value }
+    if operand.temp { return .Raw(0) }
+    e.stored(given, operand, scopes, index, fallback)?
+}
+priv fn Evaluator.carrier_amount(mut e: Evaluator, given: Given, prefix: str, name: str, scopes: Scopes) -> Amount fails { Failure } {
+    let country = match scopes.this {
+        .Country(slot) => slot
+        .CountryLeader { country, .. } => country
+        .Combat => e.battle_country(given)?
+        _ => fail e.notes.refuse("$prefix:$name: scoped-variable evaluation needs THIS country")
+    }
+    let raw = given.world.raw_country(mut e.notes, country)
+    if !(raw is .Some(own) && own.to_i32() > 0) { fail e.notes.refuse("$prefix:$name: THIS country is not recorded or is null") }
+    if given.world.named_carrier(mut e.notes, prefix, name, country)? is .Some(scope) { .Object(scope) } else { .Raw(0) }
+}
+
+/// Whether the variable is set.
+fn Evaluator.is_set(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> bool fails { Failure } {
+    if unported(operand) is .Some(why) { fail e.notes.refuse(why) }
+    if operand.literal is .Some(_) || operand.token is .Some(_) { return true }
+    if operand.random || operand.name.is_empty() { fail e.notes.refuse("an operand without a name is looked up by an empty key, which is not reproduced") }
+    let key = e.key_of(given, operand, scopes, .None)?
+    if operand.temp { return e.temp(given, key, scopes)? is .Some(_) }
+    let store = e.resolve_operand(given, operand, scopes, false)?.store
+    if store is .Some(own) && given.world.variable(mut e.notes, own, key)? is .Some(_) { return true }
+    e.temp(given, key, scopes)? is .Some(_)
+}
+
+/// A number, or what stands for the scope as one.
+fn Evaluator.raw(mut e: Evaluator, given: Given, value: Amount) -> i64 fails { Failure } { match value { .Raw(raw) => raw, .Object(scope) => e.encode(given, scope)? } }
+fn Evaluator.decoded(mut e: Evaluator, given: Given, value: Amount, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    match value {
+        .Raw(raw) => e.decode(given, raw, scopes)?
+        .Object(scope) => {
+            if !(scope is .CountryLeader { .. }) { return .Some(scope) }
+            let raw = e.encode(given, scope)?
+            e.decode(given, raw, scopes)?
+        }
+    }
+}
+
+/// A variable that the state keeps, or that the game works out.
+priv fn Evaluator.stored(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>, fallback: Option<str>) -> Amount fails { Failure } {
+    let store = e.resolve_operand(given, operand, scopes, false)?.store
+    if store is .Some(own) {
+        if operand.random { return .Raw(e.next_random(given, scopes)?) }
+        let known = try content.script.variable_builtins.contains(given.words, holder_of(own), operand.name)
+        let builtin = match known {
+            .Ok(held) => held
+            .Err(refused) => {
+                let who = e.describe_store(given, own)
+                fail e.notes.refuse("whether ${lossy(operand.name)} is a built-in game variable of $who is unknown: ${refused.why}")
+            }
+        }
+        if builtin {
+            if e.builtin(given, own, operand, scopes, index)? is .Some(value) { return .Raw(value) }
+            let who = e.describe_store(given, own)
+            fail e.notes.refuse_token("${lossy(operand.name)} is a built-in game variable of $who, which the game computes before the stored keys; it is not reproduced")
+        }
+    }
+    if fallback is .Some(original) {
+        let found = e.characters_called(given, original)?
+        if found.len() > 0 { fail e.notes.refuse("$original: numeric localisation can resolve character tokens ${debug_list(found)} before stored variables; its country/PREV selection is not recorded") }
+    }
+    if store is .Some(own) {
+        let key = e.key_of(given, operand, scopes, index)?
+        if given.world.variable(mut e.notes, own, key)? is .Some(value) { return .Raw(value) }
+    }
+    if operand.default is .Some(other) { e.amount(given, other.view(), scopes, .None, .None)? } else { .Raw(0) }
+}
+/// Rust's `{:?}` of a list.
+priv fn debug_list(numbers: [u32]) -> str { "[${std.text.join(["$number" for number in numbers], ", ")}]" }
+
+/// What the game works out itself.
+priv fn Evaluator.builtin(mut e: Evaluator, given: Given, store: content.tables.Store, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>) -> Option<i64> fails { Failure } {
+    let at: i32 = -1
+    let own: Option<view content.script.scoped_variable.ScopedVariable> = if index is .Some(_) { index } else if operand.index is .Some(held) { .Some(held.view()) } else { .None }
+    if own is .Some(place) && !place.num {
+        let value = e.amount(given, place, scopes, .None, .None)?
+        at = fixed_round(e.raw(given, value)?).to_i32()
+    }
+    let name = lossy(operand.name)
+    if e.builtin_array(given, store, name, at)? is .Some(value) { return .Some(value) }
+    if store is .Country(slot) && name is "stability" | "war_support" | "has_stability" | "has_war_support" { return .Some(e.stability_value(given, slot, name is "war_support" | "has_war_support")?) }
+    if e.builtin_value(given, store, operand, scopes)? is .Some(value) { return .Some(value) }
+    if store is .Country(slot) && name == "faction_leader" {
+        let .Some(leader) = given.world.faction_leader(mut e.notes, slot)? else { return .Some(0) }
+        return .Some(e.encode(given, .Country(leader))?)
+    }
+    if store is .Country(slot) && name == "opinion" {
+        let inside = e.builtin_scope(given, store, operand, scopes)?
+        let target: Option<u32> = .None
+        if operand.target is .Some(aim) {
+            let value = e.amount(given, aim.view(), inside, .None, .None)?
+            target = match e.decoded(given, value, inside)? { .Some(.Country(other)) => .Some(other), .Some(.CountryLeader { country, .. }) => .Some(country), .Some(.Combat) => .Some(e.battle_country(given)?), _ => .None }
+        }
+        return .Some(given.world.opinion(mut e.notes, slot, target)?)
+    }
+    given.world.builtin_variable(mut e.notes, store, operand.name)?
+}
+
+/// The scopes in which the game reads what stands behind the `@` of its own variables.
+fn Evaluator.builtin_scope(mut e: Evaluator, given: Given, store: content.tables.Store, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes) -> Scopes fails { Failure } {
+    let inside = scopes
+    if scopes.cursor is .Some(start) && e.graph is .Some(_) {
+        let at = e.follow(start, operand.chain)?
+        inside = e.event_scopes(at)?
+    } else if operand.chain.any({ link => link != .This }) {
+        inside = if e.walk(given, operand.chain, scopes)? == .Combat { Scopes.combat() } else { Scopes { unknown: UnknownLinks { root: true, r#from: true, prev: true }, ..scopes } }
+    }
+    inside.this = match store {
+        .Country(slot) => .Country(slot)
+        .State(id) => .State(id)
+        .Character(id) => .Character(id)
+        .Project { owner, id } => .Project { owner, id }
+        .IndustrialOrganisation(reference) => .IndustrialOrganisation(reference)
+        .Global => .State(NULL_STATE)
+    }
+    inside.bare = true
+    inside
+}
+priv fn Evaluator.describe_store(mut e: Evaluator, given: Given, store: content.tables.Store) -> str {
+    match store {
+        .Global => "the global store"
+        .Country(slot) => e.describe(given, .Country(slot))
+        .State(id) => "state $id"
+        .Character(id) => "character $id"
+        .Project { owner, id } => "project $owner:$id"
+        .IndustrialOrganisation(reference) => e.describe(given, .IndustrialOrganisation(reference))
+    }
+}
+
+/// Where a variable is kept, and whom its scope means.
+@derive(Copy)
+priv struct Resolved { store: Option<content.tables.Store>, object: Option<Scope> }
+
+/// `identity`: only the scope matters, not whether it can keep variables.
+priv fn Evaluator.resolve_operand(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, identity: bool) -> Resolved fails { Failure } {
+    if operand.global { return Resolved { store: .Some(.Global), object: .None } }
+    if operand.country is .Some(tag) {
+        if e.resolve_tag(given, tag, scopes)? is .Some(slot) { return Resolved { store: .Some(.Country(slot)), object: .Some(.Country(slot)) } }
+        fail e.notes.refuse("$tag resolves to no country, whose store the game reads through a null country")
+    }
+    if operand.state is .Some(state) && state >= 1 {
+        let id = state.to_u32()
+        if given.world.state_row(mut e.notes, id) is .None { fail e.notes.refuse("state $state is not recorded, and the game reads a missing state's store through a null state") }
+        return Resolved { store: .Some(.State(id)), object: .Some(.State(id)) }
+    }
+    if operand.prefix is .Some(prefix) {
+        let value = e.amount(given, prefix.view(), scopes, .None, .None)?
+        let .Some(scope) = e.decoded(given, value, scopes)? else { return Resolved { store: .None, object: .None } }
+        return e.store_of(given, scope, identity)?
+    }
+    if operand.event_target is .Some(_) {
+        let .Some(saved) = e.saved_scope(given, operand.event_target_name.clone() ?? "", .Variable, scopes)? else { return Resolved { store: .None, object: .None } }
+        return e.store_of(given, saved.this, identity)?
+    }
+    let here = e.walk(given, operand.chain, scopes)?
+    e.store_of(given, here, identity)?
+}
+priv fn Evaluator.store_of(mut e: Evaluator, given: Given, scope: Scope, identity: bool) -> Resolved fails { Failure } {
+    let store: Option<content.tables.Store> = match scope {
+        .IndustrialOrganisation(reference) => if identity { .None } else { .Some(.IndustrialOrganisation(reference)) }
+        .Project { owner, id } => if identity { .None } else { .Some(.Project { owner, id }) }
+        .Raid(reference) => {
+            if !identity { fail e.notes.refuse("raid ${hexed(reference)} variable store is not recorded") }
+            .None
+        }
+        .Country(slot) => .Some(.Country(slot))
+        .Combat => {
+            let slot = e.battle_country(given)?
+            return Resolved { store: .Some(.Country(slot)), object: .Some(.Country(slot)) }
+        }
+        .State(id) => {
+            if id == NULL_STATE { return Resolved { store: .Some(.Global), object: .None } }
+            if given.world.state_row(mut e.notes, id) is .None { .None } else { .Some(.State(id)) }
+        }
+        .Character(id) => .Some(.Character(id))
+        .Unit(_) => return Resolved { store: .Some(.Global), object: .None }
+        .CountryLeader { country, leader } => {
+            if !e.has_country(given, country)? { return e.leader_store(given, leader)? }
+            .Some(.Country(country))
+        }
+        .Leader(reference) => return e.leader_store(given, reference)?
+        .Province(province) => fail e.notes.refuse("which store province $province's scope reads is not reproduced")
+    }
+    Resolved { store, object: .Some(scope) }
+}
+priv fn Evaluator.leader_store(mut e: Evaluator, given: Given, reference: u64) -> Resolved fails { Failure } {
+    e.core(given)?
+    let character = given.world.character_of_leader(mut e.notes, reference, "unit leader ${hexed(reference)} is not recorded")?
+    Resolved { store: .Some(.Character(character)), object: .None }
+}
+
+/// The place in the graph behind a chain of links.
+priv fn Evaluator.follow(mut e: Evaluator, start: u64, chain: [content.script.scoped_variable.Link]) -> u64 fails { Failure } {
+    let .Some(graph) = e.graph else { return start }
+    let at = start
+    for link in chain {
+        if at >= graph.scopes.len() { fail e.notes.refuse("event scope link is outside the caller graph") }
+        let next: Link = match link { .This => continue, .From => graph.scopes[at].r#from, .Root => graph.scopes[at].root, .Prev => graph.scopes[at].prev }
+        at = graph.linked(at, next) catch { content.Refused { why } => fail e.notes.refuse(why) }
+    }
+    at
+}
+/// The scope behind `ROOT.PREV.FROM`.
+priv fn Evaluator.walk(mut e: Evaluator, given: Given, chain: [content.script.scoped_variable.Link], scopes: Scopes) -> Scope fails { Failure } {
+    if scopes.cursor is .Some(start) && e.graph is .Some(_) {
+        let at = e.follow(start, chain)?
+        if e.graph is .Some(graph) && at < graph.scopes.len() { return object_scope(graph.scopes[at].this) }
+        fail e.notes.refuse("event scope link is outside the caller graph")
+    }
+    let here = scopes.this
+    let moved = false
+    for link in chain {
+        let keyword: content.script.scopes.Keyword = match link { .This => continue, .From => .From, .Root => .Root, .Prev => .Prev }
+        let name = std.text.ascii_upper_str(keyword.name())
+        if moved && here != .Combat { fail e.notes.refuse("$name of a linked scope is that scope's own link, which is not known here") }
+        let .Some(next) = scopes.link(keyword, mut e.notes)? else { fail e.notes.refuse("this scope has no $name, which the variable's scope chain follows") }
+        here = next
+        moved = true
+    }
+    here
+}
+
+/// The name under which the variable is kept: with its target and its place in an array.
+fn Evaluator.key_of(mut e: Evaluator, given: Given, operand: content.script.scoped_variable.ScopedVariable, scopes: Scopes, index: Option<view content.script.scoped_variable.ScopedVariable>) -> Vec<u8> fails { Failure } {
+    let key = operand.name.clone()
+    if operand.target is .Some(target) {
+        let value = e.amount(given, target.view(), scopes, .None, .None)?
+        match e.decoded(given, value, scopes)? {
+            .Some(.Country(slot)) => key.push_bytes(e.tag_text(given, slot)?)
+            .Some(.CountryLeader { country, .. }) => key.push_bytes(e.tag_text(given, country)?)
+            .Some(.Combat) => {
+                let slot = e.battle_country(given)?
+                key.push_bytes(e.tag_text(given, slot)?)
+            }
+            .Some(.State(id)) => key.push_str("$id")
+            _ => {
+                // The game asks again, and a random operand gives another number then.
+                let again = e.amount(given, target.view(), scopes, .None, .None)?
+                let raw = e.raw(given, again)?
+                let whole = (raw / ONE).to_i32()
+                let fraction = raw.to_i32().wrapping_sub(whole.wrapping_mul(100_000))
+                key.push_str("${whole.to_u32()}")
+                if fraction != 0 { key.push_str("_${fraction.to_u32()}") }
+            }
+        }
+    }
+    let own: Option<view content.script.scoped_variable.ScopedVariable> = if index is .Some(_) { index } else if operand.index is .Some(held) { .Some(held.view()) } else { .None }
+    if own is .Some(place) {
+        if place.num { key.push_str("^num") } else {
+            let value = e.amount(given, place, scopes, .None, .None)?
+            let at = fixed_round(e.raw(given, value)?).to_i32()
+            key.push_str("^$at")
+        }
+    }
+    key
+}
+priv fn Evaluator.tag_text(mut e: Evaluator, given: Given, slot: u32) -> Vec<u8> fails { Failure } { if given.world.tag(mut e.notes, slot) is .Some(tag) { content.parser.lower(tag) } else { fail e.notes.refuse("country slot $slot has no recorded tag") } }
+
+/// A temporary variable. Nothing: it is not set.
+fn Evaluator.temp(mut e: Evaluator, given: Given, key: [u8], scopes: Scopes) -> Option<Amount> fails { Failure } {
+    if key == SEED { e.draw_seed(given) }
+    if e.values.index_of_slice_opt(key) is .Some(at) { return .Some(e.held_temp(at)?) }
+    let shown = lossy(key)
+    let injected: Option<Amount> = match shown {
+        "target_state" => if scopes.target_state is .Some(state) { .Some(.Object(.State(state))) } else { .None }
+        "target_province" => if scopes.target_province is .Some(province) { .Some(.Raw(province.to_i64().wrapping_mul(ONE))) } else { .None }
+        "target_leader" => if scopes.target_leader is .Some(leader) { .Some(.Object(.Leader(leader))) } else { .None }
+        _ => .None
+    }
+    if e.temp_writer() is .Some(writer) {
+        e.notes.reach(writer)
+        let message = "$shown may be a temp that ${writer.message}, reached earlier in this evaluation, wrote; that temp write is not reproduced"
+        fail writer.told(message)
+    }
+    if e.temps_now() == .Inherited { fail e.inherited() }
+    if injected is .Some(_) { return injected }
+    if shown == "random_seed" {
+        if e.checking == 0 && e.describing == 0 { fail e.notes.refuse("$shown is a residual TLS seed outside an active context, which is not recorded") }
+        e.begin_random(given, scopes)
+        e.draw_seed(given)
+        if e.values.index_of_slice_opt(key) is .Some(at) { return .Some(e.held_temp(at)?) }
+    }
+    if e.temps_now() == .Stale { fail e.notes.refuse("$shown is read from the thread's temps first, which outside a script context keep what its last context set; they are not recorded") }
+    .None
+}
+priv fn Evaluator.held_temp(mut e: Evaluator, at: u64) -> Amount fails { Failure } {
+    match e.values.values_view()[at] {
+        .Ok(value) => value
+        .Err(failure) => {
+            let own = failure.clone()
+            e.notes.reach(own)
+            fail own
+        }
+    }
+}
+
+/// Whom a number stands for, as the game packs scopes into its variables.
+priv fn Evaluator.decode(mut e: Evaluator, given: Given, raw: i64, scopes: Scopes) -> Option<Scope> fails { Failure } {
+    if raw == 0 { return .None }
+    let bits = raw.to_u64()
+    let low = (bits & 0x0fff_ffff).to_u32()
+    match bits & 0xffff_ffff_f000_0000 {
+        0x4000_0000 => {
+            let tag: Vec<u8> = []
+            for shift in 0u64..3 {
+                let byte = ((bits >> (shift * 8)) & 0xff).to_u8()
+                if byte == 0 { break }
+                tag.push(byte)
+            }
+            if (try std.text.from_utf8_slice(tag)) is .Ok(text) && given.world.is_country(given.facts, mut e.notes, text) { return if e.resolve_tag(given, text, scopes)? is .Some(slot) { .Some(.Country(slot)) } else { .None } }
+        }
+        0xffff_ffff_c000_0000 => {
+            let state = given.world.state_of_value(mut e.notes, given.facts, raw)?
+            return if state != NULL_STATE { .Some(.State(state)) } else { .None }
+        }
+        0x2000_0000 => return if given.world.character_at(mut e.notes, low)? is .Some(_) { .Some(.Character(low)) } else { .None }
+        0xffff_ffff_8000_0000 => fail e.undecodable(raw, "a unit leader")
+        0x1000_0000 => return given.world.project_by_id(mut e.notes, low)?
+        0x3000_0000 => fail e.undecodable(raw, "a faction")
+        0x6000_0000 => return given.world.carrier_by_id(mut e.notes, .IndustrialOrganisations, 79, low)?
+        0xffff_ffff_a000_0000 => fail e.undecodable(raw, "a purchase contract")
+        0xffff_ffff_e000_0000 => return given.world.carrier_by_id(mut e.notes, .Raids, game.values.native.raid.REFERENCE_TYPE, low)?
+        _ => ()
+    }
+    if raw > 0 && raw % ONE == 0 {
+        let state = given.world.state_of_value(mut e.notes, given.facts, raw)?
+        if state != NULL_STATE { return .Some(.State(state)) }
+    }
+    .None
+}
+priv fn Evaluator.undecodable(mut e: Evaluator, raw: i64, kind: str) -> Failure { e.notes.refuse("the value ${hexed(raw.to_u64())} encodes $kind, a scope the evaluator does not reproduce") }
+
+/// The number that stands for a scope.
+pub fn Evaluator.encode(mut e: Evaluator, given: Given, scope: Scope) -> i64 fails { Failure } {
+    let slot = match scope {
+        .State(id) => return if id == NULL_STATE { 0 } else { (0xffff_ffff_c000_0000u64 | id.to_u64()).to_i64() }
+        .Project { owner, id } => {
+            let _ = given.world.project(mut e.notes, owner, id)?
+            return (id | 0x1000_0000).to_i64()
+        }
+        .IndustrialOrganisation(reference) => {
+            let _ = given.world.organisation(mut e.notes, reference)?
+            return ((reference >> 32).to_u32() | 0x6000_0000).to_i64()
+        }
+        .Raid(reference) => {
+            let _ = given.world.raid(mut e.notes, reference)?
+            return (0xffff_ffff_e000_0000u64 | (reference >> 32)).to_i64()
+        }
+        .Country(slot) => slot
+        .CountryLeader { country, .. } => {
+            if !e.has_country(given, country)? {
+                let who = e.describe(given, scope)
+                fail e.notes.refuse("the value of $who's scope is not reproduced")
+            }
+            country
+        }
+        .Combat => e.battle_country(given)?
+        .Character(id) => fail e.notes.refuse("the value of character $id's scope is its unit leader's when it has one, which is not reproduced")
+        _ => {
+            let who = e.describe(given, scope)
+            fail e.notes.refuse("the value of $who's scope is not reproduced")
+        }
+    }
+    let bits: u32 = 0
+    let shift: u32 = 0
+    for byte in e.tag_or_reserved(given, slot)? {
+        if shift == 24 { break }
+        bits |= byte.to_u32() << shift
+        shift += 8
+    }
+    (bits | 0x4000_0000).to_i64()
+}
+priv fn Evaluator.tag_or_reserved(mut e: Evaluator, given: Given, slot: u32) -> Vec<u8> fails { Failure } {
+    if given.world.tag(mut e.notes, slot) is .Some(tag) { return tag.to_vec() }
+    if slot != 0 { fail e.notes.refuse("country slot $slot has no recorded tag") }
+    given.world.whole(mut e.notes, .ReservedCountryNaming)?
+    if given.world.rows.reserved_country_naming.len() != 1 { fail e.notes.refuse("reserved country naming does not hold one reserved country") }
+    given.world.rows.reserved_country_naming[0].tag.clone()
+}
+
+@derive(Copy, Eq)
+priv enum Comparison { Equals, NotEquals, Less, LessOrEquals, Greater, GreaterOrEquals, Invalid }
+
+fn Evaluator.check_variable(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> bool fails { Failure } {
+    let .Some(fields) = given.block(place) else { return true }
+    let variable: Option<[u8]> = .None
+    let value: Option<[u8]> = .None
+    let comparison = Comparison.GreaterOrEquals
+    for at in 0..fields.len.to_u64() {
+        let field = fields.place(at)
+        let text = given.bytes(field)
+        let word = lossy(given.word(field))
+        if word == "tooltip" { continue }
+        if word == "compare" {
+            comparison = match given.value_word(field) ?? "" {
+                "equals" => .Equals
+                "not_equals" => .NotEquals
+                "less_than" => .Less
+                "less_than_or_equals" => .LessOrEquals
+                "greater_than" => .Greater
+                "greater_than_or_equals" => .GreaterOrEquals
+                _ => .Invalid
+            }
+            continue
+        }
+        let named = !(word is "var" | "value")
+        if named || word == "var" {
+            if variable is .Some(_) { fail e.read_twice() }
+            variable = .Some(if named { given.key(field) } else { text })
+        }
+        if named { comparison = match given.operator(field) { .Equals => .Equals, .Greater => .Greater, .Less => .Less } }
+        if named || word == "value" {
+            if value is .Some(_) { fail e.read_twice() }
+            value = .Some(text)
+        }
+    }
+    let right = if value is .Some(text) { e.scoped_value(given, text, scopes)? } else { 0 }
+    let left = if variable is .Some(text) { e.scoped_value(given, text, scopes)? } else { 0 }
+    match comparison {
+        .Equals => left == right
+        .NotEquals => left != right
+        .Less => left < right
+        .LessOrEquals => left <= right
+        .Greater => left > right
+        .GreaterOrEquals => left >= right
+        .Invalid => false
+    }
+}
+priv fn Evaluator.read_twice(mut e: Evaluator) -> Failure { e.notes.refuse("a side of the comparison is read twice into one operand, whose fields the second read does not all reset") }
+
+fn Evaluator.has_variable(mut e: Evaluator, given: Given, place: Place, scopes: Scopes) -> bool fails { Failure } {
+    let .Some(text) = given.scalar(place) else { fail e.notes.refuse("the operand is a block, which the reader does not take") }
+    let operand = e.operand(given, text)?
+    e.is_set(given, operand, scopes) catch { failure => fail failure.within(lossy(text)) }
+}

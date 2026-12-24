@@ -1,0 +1,55 @@
+/// The pins layer: the theatres of our faction, each with its emblem over the middle of its regions.
+namespace map.layers.counters
+
+/// A theatre of a faction, by the faction's number and its place among that one's theatres.
+@derive(Copy, Eq)
+pub struct TheatreKey { pub faction: u64, pub ordinal: u32 }
+
+@derive(Copy)
+pub struct Pin {
+    pub theatre: TheatreKey
+    /// The region that the theatre goes by. No two pins have the same one.
+    pub first_region: u32
+    pub at: [f32; 3]
+    pub country_count: i32
+    /// Where the theatre's regions begin among all, and how many they are.
+    regions: u32
+    region_count: u32
+    /// The same for the bytes of the emblem's sprite name.
+    emblem: u32
+    emblem_length: u32
+}
+
+/// What it makes of an hour.
+pub struct Pins {
+    pub pins: Vec<Pin>
+    /// Theatres that are not shown: several claim one first region, or a region has no middle.
+    pub ambiguous: u64
+    pub unplaced: u64
+    /// Countries for which a theatre is hidden and that nobody knows.
+    pub unresolved_hidden: u64
+    /// Why nobody can tell which theatres there are.
+    undecided: Option<PinGap>
+    regions: Vec<u32>
+    emblems: Vec<u8>
+}
+
+@derive(Copy, Eq)
+enum PinGap { Theatres, Members }
+
+pub fn Pins.nothing() -> Pins { Pins { pins: [], ambiguous: 0, unplaced: 0, unresolved_hidden: 0, undecided: .None, regions: [], emblems: [] } }
+
+/// Built only when a theatre or a faction changes.
+pub fn Pins.build(mut out: Pins, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The columns that `build` reads, for `Layer.columns`. It needs the layer `Viewer`.
+pub fn Pins.reads() -> Vec<record.file.Column> { sys.missing() }
+
+/// The strategic regions of a theatre, for its hover.
+pub fn Pins.regions_of(pins: Pins, pin: Pin) -> [u32] from { pins } { sys.missing() }
+
+/// The name of the emblem's sprite, `_miniature` included.
+pub fn Pins.emblem_of(pins: Pins, pin: Pin) -> [u8] from { pins } { sys.missing() }
+
+/// What the report says about pins that are not shown (Rust: `PinReport`).
+pub fn Pins.gaps(pins: Pins, hour: map.hour.Hour) -> Vec<str> { sys.missing() }

@@ -1,0 +1,131 @@
+/// The parts of the map that lie still, one for each unit's folder: what each is called, and whether there is a map without it.
+/// `blood/apps/parity/M1/parts.py` wrote this file and `parts.blood`; add a part to its list.
+namespace map.world
+
+/// A part of the map that the hour does not change. A part reads only the basis and the game's files, never another part: what two of
+/// them need belongs into the basis.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Step {
+    /// The pictures that the ground is painted with, its slopes and heights. Unit M1.
+    Relief
+    /// How land, water and sky are drawn. Unit M5.
+    Ground
+    /// Trees and where they stand. Unit M5.
+    Trees
+    /// Where snow and mud may lie. Unit M5.
+    Snow
+    /// Rain, storms and the regions they fall on. Unit M5.
+    Weather
+    /// What decides how far a country sees, and the numbers behind counters and movement. Unit M4.
+    UnitRules
+    /// How the colours of countries and map modes are laid over the ground. Unit M6.
+    Fills
+    /// The strips of all borders and straits. Unit M7.
+    Borders
+    /// The rivers. Unit M7.
+    Rivers
+    /// The strips of the railways, and their bridges. Unit M7.
+    Rails
+    /// The figures of supply trains. Unit M7.
+    Trains
+    /// The figures of buildings, and where each stands. Unit M7.
+    Buildings
+    /// The houses around towns. Unit M7.
+    Sprawl
+    /// The letters of names over the ground, and which provinces lie side by side. Unit M8.
+    Letters
+    /// Town names and the icons of resources, occupation and straits. Unit M8.
+    GroundIcons
+    /// The table around the map, and what always stands on the ground, like the Great Wall. Unit M9.
+    Table
+    /// Impacts and explosions. Unit M9.
+    Strikes
+    /// The figures of land units and ships. Unit M10.
+    Figures
+    /// The figures of aircraft. Unit M10.
+    Aircraft
+    /// The bands and arrows of battle plans, trade routes and ranges. Unit M2.
+    Arrows
+    /// What is done to the finished picture: glow, colours and the blur of shadows. Unit M2.
+    Finish
+    /// The interface's pictures and letters. Unit M12.
+    Sprites
+    /// What counters show besides the hour. Unit M15.
+    Counters
+    /// The windows of land counters. Unit M16.
+    LandCounters
+    /// The windows of counters at sea, of bases and air missions. Unit M17.
+    NavalCounters
+    /// The cards that a pointer brings up. Unit M18.
+    Cards
+    /// The window of a land battle. Unit M19.
+    LandCombat
+    /// The windows of naval battles and their results. Unit M20.
+    NavalCombat
+    /// The windows of states and regions. Unit M21.
+    Regions
+    /// The mode picker, the small map and the search. Unit M21.
+    Controls
+    /// Raids, their icons and windows, and the icons of operatives. Unit M22.
+    Raids
+    /// Which provinces lie in which cell of the fog of war. Unit M14.
+    Intel
+    /// Which sounds play over the map. Unit M14.
+    Sounds
+    /// Which shader files are others than the plain game's. Nothing is drawn with it. Unit M1.
+    Audit
+}
+
+pub const STEPS: u64 = 34
+
+pub fn Step.of(at: u64) -> Step { std.arena.Ordinal.of(at) }
+
+pub fn Step.index(step: Step) -> u64 { std.arena.Ordinal.index(step) }
+
+/// As reports and refusals name it.
+pub fn Step.name(step: Step) -> str {
+    match step {
+        .Relief => "terrain pictures"
+        .Ground => "ground"
+        .Trees => "trees"
+        .Snow => "snow"
+        .Weather => "weather effects"
+        .UnitRules => "rules of sight and units"
+        .Fills => "map modes"
+        .Borders => "borders"
+        .Rivers => "rivers"
+        .Rails => "railways"
+        .Trains => "supply trains"
+        .Buildings => "map buildings"
+        .Sprawl => "city sprawl"
+        .Letters => "map names"
+        .GroundIcons => "map labels"
+        .Table => "map frame"
+        .Strikes => "strike effects"
+        .Figures => "unit models"
+        .Aircraft => "aircraft"
+        .Arrows => "orders and arrows"
+        .Finish => "post-processing"
+        .Sprites => "map icons and interface"
+        .Counters => "counters"
+        .LandCounters => "land counters"
+        .NavalCounters => "naval counters"
+        .Cards => "map tooltips"
+        .LandCombat => "land combat window"
+        .NavalCombat => "naval combat window"
+        .Regions => "region windows"
+        .Controls => "map controls"
+        .Raids => "raid content"
+        .Intel => "intelligence"
+        .Sounds => "map sounds"
+        .Audit => "shader report"
+    }
+}
+
+/// Whether the map is not drawn at all when this part cannot be read. A map without another part says so, and shows the rest.
+pub fn Step.is_needed(step: Step) -> bool {
+    match step {
+        .Trees | .Weather | .Rails | .Trains | .Buildings | .Sprawl | .Strikes | .Figures | .Aircraft | .Cards | .LandCombat | .NavalCombat | .Regions | .Sounds | .Audit => false
+        _ => true
+    }
+}

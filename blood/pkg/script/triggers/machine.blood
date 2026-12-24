@@ -1,0 +1,287 @@
+/// Runs blocks of triggers. Whoever waits for the answer of a trigger inside it waits in a list of its own, never on the stack of
+/// the program: a script nests as deep as its author likes.
+namespace script.triggers
+
+/// An evaluation that was begun: what stood before it.
+@derive(Copy)
+priv struct Opened { outermost: bool, depth: u64 }
+
+@derive(Copy, Eq)
+priv enum Kind { All, Any, Chain, Scripted, Each }
+@derive(Copy, Eq)
+priv enum Stage { Next, Limit, Body }
+
+/// Somebody who waits for an answer.
+struct Frame {
+    kind: Kind
+    scopes: Scopes
+    /// The triggers of a list, or the branches of a chain.
+    ids: Vec<u32>
+    /// Or the block whose entries are the triggers, without the settings among them. Then `ids` is empty.
+    direct: Option<(Block, Skip)>
+    at: u64
+    result: Eval
+    /// Whether an earlier condition was unknown, before the trigger that runs now.
+    before: bool
+    context: Option<Opened>
+    /// How many triggers and branches were laid out before those of this one.
+    marks: Option<(u64, u64)>
+    negated: bool
+    stage: Stage
+    /// Of a chain: whether an earlier branch was taken, and whether this one is.
+    taken: Eval
+    enter: Eval
+    /// Of a scripted trigger.
+    name: str
+    each: Option<Box<Each>>
+}
+fn Frame.of(kind: Kind, scopes: Scopes) -> Frame { Frame { kind, scopes, ids: [], direct: .None, at: 0, result: if kind == .Any { .False } else { .True }, before: false, context: .None, marks: .None, negated: false, stage: .Next, taken: .False, enter: .False, name: "", each: .None } }
+
+/// Whether the triggers of a block hold.
+fn Evaluator.run(mut e: Evaluator, given: Given, block: Block, skip: Skip, scopes: Scopes, seeds: [(Vec<u8>, i64)]) -> Eval {
+    let frames: Vec<Frame> = []
+    e.open(given, block, skip, scopes, seeds, mut frames)
+    e.finish(given, mut frames)
+}
+
+/// Whether one trigger holds that is laid out already.
+fn Evaluator.run_unit(mut e: Evaluator, given: Given, id: u32, scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = []
+    if e.start(given, id, scopes, mut frames) is .Some(value) { return value }
+    e.finish(given, mut frames)
+}
+/// The same for several, of which all have to.
+fn Evaluator.run_all(mut e: Evaluator, given: Given, ids: [u32], scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = [Frame { ids: ids.to_vec(), ..Frame.of(.All, scopes) }]
+    e.finish(given, mut frames)
+}
+/// The same for the branches of an `if`.
+fn Evaluator.run_chain(mut e: Evaluator, given: Given, ids: [u32], scopes: Scopes) -> Eval {
+    let frames: Vec<Frame> = [Frame { ids: ids.to_vec(), ..Frame.of(.Chain, scopes) }]
+    e.finish(given, mut frames)
+}
+
+/// Begins an evaluation of a block.
+fn Evaluator.open(mut e: Evaluator, given: Given, block: Block, skip: Skip, scopes: Scopes, seeds: [(Vec<u8>, i64)], mut frames: Vec<Frame>) {
+    let context = e.opened(given, scopes)
+    if !seeds.is_empty() { e.draw_seed(given) }
+    for seed in seeds { e.values.insert(seed.0.clone(), .Ok(.Raw(seed.1))) }
+    e.push_list(given, block, skip, Frame { context: .Some(context), ..Frame.of(.All, scopes) }, mut frames)
+}
+/// Begins the list of a block's triggers.
+fn Evaluator.push_list(mut e: Evaluator, given: Given, block: Block, skip: Skip, move list: Frame, mut frames: Vec<Frame>) {
+    let own = list
+    if given.is_plain(block) { own.direct = .Some((block, skip)) } else {
+        own.marks = .Some((e.units.len(), e.branches.len()))
+        own.ids = e.load(given, block, skip)
+    }
+    frames.push(own)
+}
+fn Evaluator.opened(mut e: Evaluator, given: Given, scopes: Scopes) -> Opened {
+    let outermost = e.begin()
+    let depth = e.begin_context(given, scopes)
+    Opened { outermost, depth }
+}
+/// Begins an evaluation of triggers that are laid out already, or that can be asked as they stand.
+fn Evaluator.open_units(mut e: Evaluator, given: Given, move ids: Vec<u32>, direct: Option<(Block, Skip)>, scopes: Scopes, mut frames: Vec<Frame>) {
+    let context = e.opened(given, scopes)
+    frames.push(Frame { ids, direct, context: .Some(context), ..Frame.of(.All, scopes) })
+}
+priv fn Evaluator.closed(mut e: Evaluator, opened: Opened, move value: Eval) -> Eval {
+    e.checking = opened.depth
+    let result = value
+    if e.divergence() is .Some(why) {
+        let _ = e.opposite(result)
+        result = .Unknown([why])
+    }
+    e.end(opened.outermost)
+    result
+}
+
+/// Runs until the first of the frames has its answer.
+priv fn Evaluator.finish(mut e: Evaluator, given: Given, mut frames: Vec<Frame>) -> Eval {
+    let done: Option<Eval> = .None
+    loop () {
+        let top = frames.len() - 1
+        let answer = match frames[top].kind {
+            .All | .Any => e.step_list(given, mut frames, move done)
+            .Chain => e.step_chain(given, mut frames, move done)
+            .Scripted => e.step_scripted(mut frames, move done)
+            .Each => e.step_each(given, mut frames, move done)
+        }
+        match move answer {
+            .Waits(next) => { done = next }
+            .Settled(value) => {
+                let .Some(frame) = frames.try_pop() else { return value }
+                if frame.marks is .Some(marks) {
+                    e.units.truncate(marks.0)
+                    e.branches.truncate(marks.1)
+                }
+                let result = if frame.context is .Some(opened) { e.closed(opened, value) } else { value }
+                if frame.negated { result = e.opposite(result) }
+                if frames.is_empty() { return result }
+                done = .Some(result)
+            }
+        }
+        continue()
+    }
+}
+
+/// What a frame says after its turn: its own answer, or that it goes on. What it began either has its answer already or is a new
+/// frame above it.
+enum Turn { Settled(Eval), Waits(Option<Eval>) }
+
+priv fn Evaluator.step_list(mut e: Evaluator, given: Given, mut frames: Vec<Frame>, move done: Option<Eval>) -> Turn {
+    let top = frames.len() - 1
+    let any = frames[top].kind == .Any
+    if move done is .Some(value) {
+        e.uncertain = frames[top].before
+        let held = std.mem.replace(mut frames[top].result, .True)
+        let result = if any { e.either(held, value) } else { e.both(held, value) }
+        if result == Eval.of(any) { return .Settled(result) }
+        frames[top].result = result
+    }
+    let at = frames[top].at
+    let scopes = frames[top].scopes
+    if frames[top].direct is .Some(own) {
+        let (block, skip) = own
+        while at < block.len.to_u64() {
+            let place = block.place(at)
+            at += 1
+            if skip.passes(given, place) { continue }
+            let .Some(.Some(child)) = given.settled(place, mut e.notes) else { continue }
+            frames[top].at = at
+            frames[top].before = e.uncertain
+            e.uncertain = e.uncertain || frames[top].result.is_unknown()
+            return .Waits(e.start_child(given, place, child, scopes, mut frames))
+        }
+        return .Settled(std.mem.replace(mut frames[top].result, .True))
+    }
+    if at >= frames[top].ids.len() { return .Settled(std.mem.replace(mut frames[top].result, .True)) }
+    frames[top].at = at + 1
+    frames[top].before = e.uncertain
+    e.uncertain = e.uncertain || frames[top].result.is_unknown()
+    let id = frames[top].ids[at]
+    .Waits(e.start(given, id, scopes, mut frames))
+}
+
+/// Begins one trigger: gives its answer, or a new frame that will.
+priv fn Evaluator.start(mut e: Evaluator, given: Given, id: u32, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    let unit = std.mem.replace(mut e.units[id.to_u64()], .Taken)
+    let answer: Option<Eval> = match unit {
+        .One { place, child } => e.start_child(given, place, child, scopes, mut frames)
+        .Chain(ids) => {
+            frames.push(Frame { ids: ids.clone(), ..Frame.of(.Chain, scopes) })
+            .None
+        }
+        .Unknown(why) => .Some(e.unknown(why.clone()))
+        .Taken => .Some(e.refused("a trigger is evaluated inside itself"))
+    }
+    e.units[id.to_u64()] = unit
+    answer
+}
+priv fn Evaluator.start_child(mut e: Evaluator, given: Given, place: Place, child: Child, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    match child {
+        .Keyless => .Some(e.refused("the value ${given.shown(place)} without a trigger name is not a condition"))
+        .Coded { mask, .. } => e.start_coded(given, mask, place, scopes, mut frames)
+        .Scope(parsed) => match (try e.enter_scope(given, parsed, scopes)) {
+            .Ok(.None) => .Some(.False)
+            .Ok(.Some(entered)) => {
+                if entered.this == .State(NULL_STATE) { .Some(.False) } else {
+                    e.open(given, given.inner(place), .Nothing, entered, [], mut frames)
+                    .None
+                }
+            }
+            .Err(why) => {
+                let told = given.about(place, why.message)
+                .Some(e.unknown(why.clone().told(told)))
+            }
+        }
+        .Count(count) => {
+            if given.block(place) is .Some(_) { .Some(e.refused(given.about(place, "it names ${count.kind().text()}, whose reader takes one value token and skips no block, so the game's parse leaves the text"))) } else { .Some(e.counted(given, count, place, scopes)) }
+        }
+        .Scripted(at) => e.start_scripted(given, at, place, scopes, mut frames)
+    }
+}
+
+/// A trigger that the content defines.
+priv fn Evaluator.start_scripted(mut e: Evaluator, given: Given, at: u64, place: Place, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    let scripted = given.facts.scripted.values_view()[at]
+    let name = lossy(scripted.name)
+    let desired = false
+    if given.block(place) is .None {
+        desired = match (try e.boolean(given, place)) { .Ok(said) => said, .Err(why) => return .Some(e.unknown(why.within("scripted trigger $name"))) }
+    }
+    if scopes.this == .State(NULL_STATE) { return .Some(if desired { .False } else { .True }) }
+    if scripted.refused is .Some(why) { return .Some(e.refused("scripted trigger $name: $why")) }
+    let template = content.script.scripted_trigger_grammar.Template { name: scripted.name.clone(), body: .Ok([]) }
+    if content.script.trigger_keys.cycle(e.names, template) is .Some(why) { return .Some(e.refused(why)) }
+    e.names.push(content.script.trigger_keys.frame(template))
+    frames.push(Frame { name, negated: !desired, ..Frame.of(.Scripted, scopes) })
+    e.open(given, scripted.body, .Nothing, scopes, [], mut frames)
+    .None
+}
+priv fn Evaluator.step_scripted(mut e: Evaluator, mut frames: Vec<Frame>, move done: Option<Eval>) -> Turn {
+    e.leave_name()
+    let name = frames[frames.len() - 1].name.clone()
+    let .Some(value) = move done else { return .Settled(.False) }
+    match move value {
+        .Unknown(reasons) => {
+            frames[frames.len() - 1].negated = false
+            let told: Vec<Failure> = []
+            for reason in move reasons { add_reason(mut told, (move reason).within("scripted trigger $name")) }
+            .Settled(.Unknown(told))
+        }
+        .True => .Settled(.True)
+        .False => .Settled(.False)
+    }
+}
+
+/// An `if` with its branches: the first that applies decides, and without one it holds.
+priv fn Evaluator.step_chain(mut e: Evaluator, given: Given, mut frames: Vec<Frame>, move done: Option<Eval>) -> Turn {
+    let top = frames.len() - 1
+    if move done is .Some(value) {
+        e.uncertain = frames[top].before
+        if frames[top].stage == .Limit {
+            let free = e.opposite(frames[top].taken.clone())
+            let enter = e.both(free, value)
+            frames[top].enter = enter.clone()
+            if enter != .False {
+                frames[top].stage = .Body
+                return .Waits(e.start_branch(enter.is_unknown(), false, mut frames))
+            }
+            return e.end_branch(mut frames[top], .True)
+        }
+        return e.end_branch(mut frames[top], value)
+    }
+    if frames[top].at >= frames[top].ids.len() { return .Settled(std.mem.replace(mut frames[top].result, .True)) }
+    frames[top].stage = .Limit
+    let uncertain = frames[top].taken.is_unknown()
+    .Waits(e.start_branch(uncertain, true, mut frames))
+}
+/// Begins the conditions of a branch, or what it holds.
+priv fn Evaluator.start_branch(mut e: Evaluator, uncertain: bool, limit: bool, mut frames: Vec<Frame>) -> Option<Eval> {
+    let top = frames.len() - 1
+    let id = frames[top].ids[frames[top].at].to_u64()
+    frames[top].before = e.uncertain
+    e.uncertain = e.uncertain || uncertain
+    if e.branches[id].refused is .Some(why) { return .Some(e.unknown(why.clone())) }
+    let ids = if limit { e.branches[id].limit.clone() } else { e.branches[id].body.clone() }
+    let scopes = frames[top].scopes
+    frames.push(Frame { ids, ..Frame.of(.All, scopes) })
+    .None
+}
+priv fn Evaluator.end_branch(mut e: Evaluator, mut chain: Frame, move body: Eval) -> Turn {
+    let enter = std.mem.replace(mut chain.enter, .False)
+    let passed = e.opposite(enter.clone())
+    let holds = e.either(passed, body)
+    let held = std.mem.replace(mut chain.result, .True)
+    let result = e.both(held, holds)
+    let before = std.mem.replace(mut chain.taken, .False)
+    let taken = e.either(before, enter)
+    if taken == .True { return .Settled(result) }
+    chain.taken = taken
+    chain.result = result
+    chain.at += 1
+    .Waits(.None)
+}

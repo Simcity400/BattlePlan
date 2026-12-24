@@ -1,0 +1,144 @@
+/// Reads the map's pictures as the game's own loader does, and makes from them what the shaders read.
+namespace map.base
+
+/// The picture that a name stands for, if a card takes it.
+pub fn read_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> content.image.Texture needs { content.Reading } fails { content.Failure } {
+    match move content.layers.textures.texture(layers, std.bytes.of_str(name), decode, .None)? {
+        .Ok(found) => {
+            check_picture(name, found.image, space)?
+            found.image
+        }
+        .Err(refused) => {
+            if refused is .Missing(tried) { fail content.Failure.not_found("$name: no layer holds any of ${quoted_list(tried)}") }
+            fail content.Failure.invalid("$name: ${refused.why()}")
+        }
+    }
+}
+
+priv fn quoted_list(names: Vec<str>) -> str {
+    let quoted: Vec<str> = []
+    for name in names {
+        let one = ""
+        content.push_quoted(mut one, name)
+        quoted.push(one)
+    }
+    "[${std.text.join(quoted, ", ")}]"
+}
+
+/// A picture of the map, or a black, see-through one where the game itself would bind none.
+pub struct MapPicture {
+    pub image: content.image.Texture
+    pub unbound: bool
+}
+
+/// A picture of the map as it is shown: with a visual mod's own picture, or else as the recorded files have it, where one that the
+/// game cannot read is drawn as nothing and said so.
+pub fn read_map_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> MapPicture needs { content.Reading } fails { content.Failure } {
+    let read = layers.artwork(name) { stack => try map_picture(stack, name, decode, space) }
+    match move read {
+        .Ok(picture) => picture
+        .Err(failure) => fail failure
+    }
+}
+
+priv fn map_picture(stack: content.layers.Layers, name: str, decode: content.image.Decode, space: ColorSpace) -> MapPicture needs { content.Reading } fails { content.Failure } {
+    if stack.shows_visual_mods() { return MapPicture { image: read_picture(stack, name, decode, space)?, unbound: false } }
+    match move content.layers.textures.texture(stack, std.bytes.of_str(name), decode, .None)? {
+        .Ok(found) => {
+            check_picture(name, found.image, space)?
+            MapPicture { image: found.image, unbound: false }
+        }
+        .Err(refused) => {
+            if !refused.native_failure() { fail content.Failure.invalid("$name: ${refused.why()}") }
+            stack.notes.add { mut notes => let _ = notes.shaders.insert("$name: ${refused.why()}; reproducing the game's unbound map texture.") }
+            MapPicture { image: content.image.Texture.from_rgba(content.image.Rgba { width: 1, height: 1, pixels: [0, 0, 0, 0] }), unbound: true }
+        }
+    }
+}
+
+/// The four bytes a texel of a picture that is no more than that.
+pub fn read_plain_picture(layers: content.layers.Layers, name: str, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+    let picture = read_picture(layers, name, decode, .Linear)?
+    if picture.format != .Rgba8 || picture.faces != 1 { fail content.Failure.invalid("$name loads as a ${picture.format.name()} texture with ${picture.faces} faces, not the RGBA image the map reads") }
+    content.image.Rgba { width: picture.width, height: picture.height, pixels: std.mem.replace(mut picture.mips[0][0].data, []) }
+}
+
+pub fn expect_size(name: str, width: u32, height: u32, map: MapSize) fails { content.Failure } {
+    if width != map.width || height != map.height { fail content.Failure.invalid("$name is ${width}x$height; the map shaders are compiled for ${map.width}x${map.height}") }
+}
+
+/// One bit for each pixel of the terrain picture whose kind of terrain has a mark.
+pub fn terrain_mask(definitions: content.script.terrain.TerrainDefinitions, terrain: content.image.Indexed, marked: |content.script.terrain.TerrainType| -> bool) -> BitMask {
+    let lookup: [bool; 256] = [false; 256]
+    definitions.palette.for_each { index, kind => lookup[index.to_u64()] = marked(kind) }
+    let mask = BitMask.of(terrain.indices.len())
+    for at in 0..terrain.indices.len() { if lookup[terrain.indices[at].to_u64()] { mask.bits[at >> 3] = mask.bits[at >> 3] | 1u8 << (at & 7).to_u8() } }
+    mask
+}
+
+/// Which picture of the atlas each palette entry of the terrain picture shows. An entry that no terrain declares shows the first.
+pub fn atlas_lookup(definitions: content.script.terrain.TerrainDefinitions, terrain: content.image.Indexed, mut warnings: Vec<str>) -> [u8; 256] {
+    let counts: [u64; 256] = [0u64; 256]
+    for index in terrain.indices { counts[index.to_u64()] = counts[index.to_u64()] + 1 }
+    let lookup: [u8; 256] = [0u8; 256]
+    definitions.palette.for_each { index, kind => lookup[index.to_u64()] = kind.atlas_index.to_u8() }
+    let unmapped: Vec<str> = []
+    let drawn: u64 = 0
+    for index in 0..256u64 {
+        if counts[index] == 0 || definitions.palette.contains(index.to_u8()) { continue }
+        unmapped.push("$index on ${counts[index]} pixels")
+        drawn += counts[index]
+    }
+    if !unmapped.is_empty() {
+        warnings.push("map/terrain.bmp uses ${unmapped.len()} palette indices that common/terrain declares no texture for (${std.text.join(unmapped, ", ")}); they are drawn with atlas tile 0, over $drawn of the bitmap's ${terrain.indices.len()} pixels.")
+    }
+    lookup
+}
+
+const TO_SIGNED: f32 = 2.0f32 / 255.0f32
+
+/// Half the size of a picture of slopes: the mean of four, brought back to length one.
+priv fn halved_slopes(source: LevelTexels, size: [u32; 2]) -> Vec<u8> needs { std.tasks.Tasks } {
+    let (from_width, from_height) = (source.size[0].to_u64(), source.size[1].to_u64())
+    let width = size[0].to_u64()
+    let out = Vec.filled(width * size[1].to_u64() * 4, 0u8)
+    let texels: [u8] = source.texels
+    std.tasks.par_for_chunks_mut(mut out, width * 4) { y, mut row =>
+        let (upper, lower) = (std.num.min(y * 2, from_height - 1) * from_width, std.num.min(y * 2 + 1, from_height - 1) * from_width)
+        for x in 0..width {
+            let (left, right) = (std.num.min(x * 2, from_width - 1), std.num.min(x * 2 + 1, from_width - 1))
+            let places: [u64; 4] = [(upper + left) * 4, (upper + right) * 4, (lower + left) * 4, (lower + right) * 4]
+            let (nx, ny, nz) = (0.0f32, 0.0f32, 0.0f32)
+            let alpha: u32 = 0
+            for at in places {
+                nx += texels[at].to_f32() * TO_SIGNED - 1.0f32
+                ny += texels[at + 1].to_f32() * TO_SIGNED - 1.0f32
+                nz += texels[at + 2].to_f32() * TO_SIGNED - 1.0f32
+                alpha += texels[at + 3].to_u32()
+            }
+            let length = (nx * nx + ny * ny + nz * nz).sqrt()
+            let (rx, ry, rz) = if length > 1e-6f32 { (nx / length, ny / length, nz / length) } else { (0.0f32, 0.0f32, 1.0f32) }
+            row[x * 4] = to_byte(rx)
+            row[x * 4 + 1] = to_byte(ry)
+            row[x * 4 + 2] = to_byte(rz)
+            row[x * 4 + 3] = ((alpha + 2) / 4).to_u8()
+        }
+    }
+    out
+}
+
+@inline
+priv fn to_byte(value: f32) -> u8 { ((value * 0.5f32 + 0.5f32) * 255.0f32).round().clamp(0.0f32, 255.0f32).to_u8() }
+
+/// A picture of slopes with all its smaller sizes down to one texel.
+pub fn slope_levels(move slopes: content.image.Rgba) -> Vec<LevelTexels> needs { std.tasks.Tasks } {
+    let levels: Vec<LevelTexels> = [LevelTexels { size: [slopes.width, slopes.height], texels: std.mem.replace(mut slopes.pixels, []) }]
+    loop {
+        let size = levels[levels.len() - 1].size
+        if size[0] <= 1 && size[1] <= 1 { break }
+        let next: [u32; 2] = [std.num.max(size[0] / 2, 1), std.num.max(size[1] / 2, 1)]
+        let texels = halved_slopes(levels[levels.len() - 1], next)
+        levels.push(LevelTexels { size: next, texels })
+    }
+    levels
+}

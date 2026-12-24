@@ -1,0 +1,75 @@
+/// The columns of counters over the map: who shares a column, who shares a counter in it, and what is drawn (land.rs, hovers.rs, counter_groups.rs,
+/// layouts.rs).
+namespace map.counters.land
+
+/// What a picture's columns are made of besides `Picture`. Everything is lent; copy it, pass it on.
+@derive(Copy)
+pub struct StackGiven {
+    /// The results of the hour's layers. Without `counters` no divisions are drawn, without `guns` no guns, without `countries` or `viewer` nothing.
+    pub made: map.layers.counters.Made
+    /// Ships at sea stand in the same columns. None where their layer is not shown.
+    pub forces: Option<view map.counters.naval.SeaForces>
+    pub looks: view StackLooks
+    pub settings: CounterSettings
+    /// The unit whose counter the pointer is on: its column is lifted above the others.
+    pub hovered: Option<map.base.Unit>
+    /// Another number whenever `forces`, `settings` or `hovered` is another. Those of `made` it has itself.
+    pub version: u64
+}
+
+/// The columns of one view, kept from picture to picture: a counter that shows the same as before is moved and not painted again, also when the hour
+/// is another one.
+///
+/// Work in a picture, in this order, each part only when something that it rests on differs from the last picture:
+///  1. who stands in view: hour, camera
+///  2. which places share a column, and which units a counter: hour, height of the camera, settings, selection
+///  3. where columns stand, and which lies over which: camera, gliding units
+///  4. painting a counter: whatever it shows
+///
+/// Aims, one thread, not measured: at the usual height with 60 columns in a drag 0.4 ms for all four, far out with 800 to 900 height 0.5 ms, with
+/// nothing new 10 us, with nothing but a moved camera 30 us. No memory after the first pictures.
+pub struct StackWindows {
+    /// The units that stand in view, column behind column, and what each counter shows.
+    room: StackRoom
+    flotillas: map.counters.naval.Flotillas
+    columns: Vec<map.counters.naval.SeaColumn>
+    plates: Vec<map.counters.naval.SeaPlate>
+    pub hits: LandHits
+    pub notes: LandNotes
+    /// The unit whose counter was drawn as the one under the pointer. The cursor and the sound go by it.
+    pub pointed: Option<map.base.Unit>
+    is_running: bool
+}
+
+/// The lists that the work above needs. They stay, so that nothing is allocated in a picture.
+struct StackRoom {
+    /// What the last picture was made of: the versions of the layers, those of `StackGiven` and of the selection, and the camera.
+    versions: [u64; 9]
+    version: u64
+    picked: u64
+    camera: Option<map.base.Camera>
+}
+
+pub fn StackWindows.new() -> StackWindows {
+    StackWindows {
+        room: StackRoom { versions: [0; 9], version: 0, picked: 0, camera: .None }, flotillas: map.counters.naval.Flotillas.new(), columns: [], plates: []
+        hits: LandHits.nothing(), notes: LandNotes.nothing(), pointed: .None, is_running: false
+    }
+}
+
+/// Forgets everything: for another recording, or when the interface was read for another size of the picture.
+pub fn StackWindows.clear(mut windows: StackWindows) { sys.missing() }
+
+/// Draws the columns with divisions and guns, and places those with ships, whose plates M17 draws from `sea_plates`. After the battles on land and
+/// before M17's `SeaWindows.present`. `glides` moves units while the time runs; it was given this hour's ways before.
+pub fn StackWindows.present(mut windows: StackWindows, now: map.counters.naval.Picture, given: StackGiven, mut glides: map.reads.routes.Glides, mut batch: map.gui.sprites.Batch, mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+
+/// The plates of ships in this picture's columns.
+pub fn StackWindows.sea_plates(windows: StackWindows) -> map.counters.naval.SeaPlates from { windows } { map.counters.naval.SeaPlates { flotillas: windows.flotillas, columns: windows.columns, plates: windows.plates } }
+
+/// Whether the next picture shows something else although the hour, the camera and the choices stay.
+pub fn StackWindows.is_running(windows: StackWindows) -> bool { windows.is_running }
+
+/// Whether the frame of a counter that the pointer has left still fades. Whoever fills `Picture.left` drops those that do not. For divisions and guns;
+/// ships are M17's.
+pub fn StackWindows.is_fading(windows: StackWindows, unit: map.base.Unit) -> bool { sys.missing() }

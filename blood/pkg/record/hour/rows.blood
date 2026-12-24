@@ -1,11 +1,21 @@
 /// The rows of recorded tables at one hour, for whoever wants all columns of a table.
 namespace record.hour
 
-/// A table as this build knows it.
+/// A table as this build knows it, with the columns that somebody wants.
 priv struct Known {
     name: str
     id: record.file.TableId
     columns: Vec<record.rows.Column>
+    /// Which columns of the table those are.
+    fields: Vec<u16>
+}
+
+/// Some columns of a table, by their place in `Table.columns`.
+pub struct Part { pub table: record.tables.Table, pub columns: Vec<u16> }
+pub fn Part.whole(table: record.tables.Table) -> Part { Part { table, columns: [i.to_u16() for i in 0..table.columns().len()] } }
+priv fn Part.known(part: Part) -> Known {
+    let all = part.table.columns()
+    Known { name: part.table.name(), id: .Recorded(part.table.id()), columns: [all[i.to_u64()].clone() for i in part.columns], fields: part.columns.clone() }
 }
 
 /// Why a table has no rows to show. The rest of the recording may still be whole.
@@ -31,12 +41,26 @@ pub struct TableRows {
     pub rows: Vec<u32>
     pub columns: Vec<record.file.Plane>
 }
+/// What was found of a table, and the hours in which nothing of that changes.
+pub struct Found { pub rows: Result<TableRows, TableRefused>, pub held: Held }
 
 /// The rows of several tables at `hour`, with the columns in the order of `Table.columns`. A table that cannot be read refuses
 /// only itself, and so does a log, whose rows `log_at` reads.
 pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables: [record.tables.Table], hour: i32) -> Vec<Result<TableRows, TableRefused>> needs { record.file.Reading, std.tasks.Tasks } {
-    let known = [Known { name: table.name(), id: .Recorded(table.id()), columns: table.columns() } for table in tables]
-    let wishes = [Wish { table: schema.id, fields: [.Value(i.to_u16()) for i in 0..schema.columns.len()], rows: .All } for schema in known]
+    let parts: Vec<Part> = [Part.whole(table) for table in tables]
+    let answers: Vec<Result<TableRows, TableRefused>> = Vec.with_capacity(tables.len())
+    let every = rows_with(on, kept, run, parts, hour)
+    for found in move every {
+        let Found { rows: own, .. } = move found
+        answers.push(own)
+    }
+    answers
+}
+
+/// The same with only some columns of each table, in the order in which they are wanted.
+pub fn rows_with(on: record.file.Recording, kept: Kept, run: record.file.Run, parts: [Part], hour: i32) -> Vec<Found> needs { record.file.Reading, std.tasks.Tasks } {
+    let known = [part.known() for part in parts]
+    let wishes = [Wish { table: schema.id, fields: [.Value(i) for i in schema.fields], rows: .All } for schema in known]
     let planes = read(on, kept, wishes, [record.file.RunHour { run: run.directory.run, hour }])
     // Many tables have their keys in one section.
     let wanted: Vec<record.file.Extent> = []
@@ -47,10 +71,12 @@ pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables:
         }
     }
     let sections = kept.with(on, move wanted)
-    let answers: Vec<Result<TableRows, TableRefused>> = Vec.with_capacity(tables.len())
+    let answers: Vec<Found> = Vec.with_capacity(parts.len())
     let next: u64 = 0
-    for held in move planes {
-        answers.push(try rows_of(run, known[next], sections, move held))
+    for own in move planes {
+        let held = if own.standing is .Unreadable(_) { Held.NEVER } else { own.held }
+        let rows = try rows_of(run, known[next], sections, move own, mut held)
+        answers.push(Found { rows, held })
         next += 1
     }
     answers
@@ -59,12 +85,17 @@ pub fn rows(on: record.file.Recording, kept: Kept, run: record.file.Run, tables:
 @cold
 priv fn Known.unavailable(schema: Known, reason: str) -> TableRefused { .Unavailable { table: schema.name.clone(), reason: reason.clone() } }
 
-priv fn rows_of(run: record.file.Run, schema: Known, sections: record.file.Sections, move planes: Planes) -> TableRows fails { TableRefused } {
+priv fn rows_of(run: record.file.Run, schema: Known, sections: record.file.Sections, move planes: Planes, mut hours: Held) -> TableRows fails { TableRefused } {
     let .Some(table) = run.directory.table(schema.id) else { fail refusal_of(planes, schema) }
     if table.shape == .Log { fail schema.unavailable("${schema.name} is a log, whose rows are born one by one") }
     check_kinds(table, schema)?
     if planes.standing != .Complete { fail refusal_of(planes, schema) }
-    let keys = sections.keys(table.key_blocks) catch { refused => fail schema.unavailable(Damage { epoch: .None, why: .Some(refused) }.told_of(schema.name, planes.at.hour)) }
+    let keys = sections.keys(table.key_blocks) catch {
+        refused => {
+            hours = Held.NEVER
+            fail schema.unavailable(Damage { epoch: .None, why: .Some(refused) }.told_of(schema.name, planes.at.hour))
+        }
+    }
     let rows = live_rows(planes.alive, keys)
     check_cells(rows, planes.columns, schema)?
     let Planes { columns, .. } = move planes
@@ -73,8 +104,8 @@ priv fn rows_of(run: record.file.Run, schema: Known, sections: record.file.Secti
 
 priv fn check_kinds(table: record.file.TableDirectory, schema: Known) fails { TableRefused } {
     for column in table.columns {
-        if column.field is .Value(index) && index.to_u64() < schema.columns.len() {
-            let expected: record.file.ColumnKind = if schema.columns[index.to_u64()].kind.is_number() { .Number } else { .Bytes }
+        if column.field is .Value(index) && schema.fields.find_index({ own => own == index }) is .Some(at) {
+            let expected: record.file.ColumnKind = if schema.columns[at].kind.is_number() { .Number } else { .Bytes }
             if column.kind != expected {
                 fail schema.unavailable("changed table: ${schema.name} column $index was recorded as ${name_of(column.kind)}; this build's schema expects ${name_of(expected)}")
             }

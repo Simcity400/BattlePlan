@@ -1,0 +1,551 @@
+/// One hour as the layers of the map see it.
+namespace map.hour
+
+/// The values of one hour, lent for one picture. Every value it gives is of that hour: what nobody read for it is refused.
+@derive(Copy)
+pub struct Hour {
+    priv columns: view HourColumns
+    priv history: view History
+    /// None for whoever may look at everything that was read, such as the checks and the report.
+    priv reader: Option<Reader>
+}
+
+/// Somebody who gets only what he named. What others named may change without a sign for him.
+@derive(Copy)
+priv struct Reader {
+    chosen: view Chosen
+    asked: view Asked
+}
+
+pub fn HourColumns.look(columns: HourColumns, history: History) -> Hour from { columns, history } { Hour { columns, history, reader: .None } }
+
+/// The same hour for somebody who named the columns `chosen`: anything else is refused in his name, also when others had it read.
+/// What he asks about the hour itself is noted in `asked`.
+pub fn Hour.read_by(hour: Hour, chosen: Chosen, asked: Asked) -> Hour from { hour, chosen, asked } { Hour { columns: hour.columns, history: hour.history, reader: .Some(Reader { chosen, asked }) } }
+
+@cold
+priv fn Reader.unnamed(reader: Reader, what: str) -> Withheld { Withheld { why: "${reader.chosen.who} is refused: it reads $what, which it does not name among what it reads" } }
+
+/// The hour, its run and the first hour that the run read. A result that uses it holds for this hour alone.
+pub fn Hour.moment(hour: Hour) -> Option<Moment> {
+    let _ = hour.hour()
+    hour.columns.moment()
+}
+
+/// The hour that is shown, also when nothing was recorded in it. A result that uses it holds for this hour alone: ask `reached` or
+/// `day` where that says enough.
+pub fn Hour.hour(hour: Hour) -> Option<i32> {
+    let shown = hour.columns.hour()
+    if hour.reader is .Some(reader) && shown is .Some(now) { reader.asked.within(now, now) }
+    shown
+}
+
+/// The run and the hour for somebody who says himself, with `holds_between`, for which hours his answer holds.
+fn Hour.unnoted(hour: Hour) -> Option<record.file.RunHour> { if hour.columns.moment() is .Some(moment) { .Some(moment.at) } else { .None } }
+
+/// Notes that the answer is the same in all hours of the run from `first` to `last`, the shown one among them.
+fn Hour.holds_between(hour: Hour, first: i32, last: i32) { if hour.reader is .Some(reader) { reader.asked.within(first, last) } }
+
+/// Whether the shown hour has come to `at`, as to the end of a war. A result that asks no more about the hour holds until this is
+/// answered otherwise.
+pub fn Hour.reached(hour: Hour, at: i64) -> bool {
+    let .Some(now) = hour.columns.hour() else { return false }
+    let come = now.to_i64() >= at
+    if hour.reader is .Some(reader) {
+        let (low, high) = (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        if come { reader.asked.within(std.num.max(low, at).to_i32(), std.i32.MAX) } else { reader.asked.within(std.i32.MIN, std.num.min(high, at - 1).to_i32()) }
+    }
+    come
+}
+
+/// Which hour is held, whether anything was recorded in it or not.
+fn Hour.shown(hour: Hour) -> Shown { hour.columns.shown }
+
+/// The number of the shown day, counted like the hours. A result that asks no more about the hour holds for the whole day.
+pub fn Hour.day(hour: Hour) -> Option<i32> {
+    let .Some(now) = hour.columns.hour() else { return .None }
+    let day = now.to_i64().div_floor(HOURS_A_DAY)
+    if hour.reader is .Some(reader) {
+        let (low, high) = (std.i32.MIN.to_i64(), std.i32.MAX.to_i64())
+        reader.asked.within(std.num.max(low, day * HOURS_A_DAY).to_i32(), std.num.min(high, day * HOURS_A_DAY + HOURS_A_DAY - 1).to_i32())
+    }
+    .Some(day.to_i32())
+}
+
+priv const HOURS_A_DAY: i64 = 24
+
+/// The rows of a table that can be believed at the hour. A row is a number here, and that number is good for this hour alone: in another
+/// part of the recording it is another row. Whoever remembers a row for the next picture takes `keep` and `again`.
+pub struct TableAt {
+    priv hour: Hour
+    priv place: u64
+    priv alive: Numbers
+    priv read: Option<Numbers>
+    /// None for a log.
+    priv rows: Option<RunRows>
+    /// How many rows the table has had in this run. Not all of them are there at the hour.
+    pub count: u64
+    /// How many rows the recorder left out.
+    pub missing: u32
+}
+
+/// A table with all its rows. Refuses, in the app's words, when the recorder left some out or did not read it.
+pub fn Hour.whole(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } {
+    let found = hour.known(table)?
+    if found.missing > 0 || hour.columns.tables[found.place].standing != .Complete {
+        if hour.seen_at(found.place).refusal(.Recorded(table.id())) is .Some(refused) { fail refused }
+    }
+    found
+}
+
+/// A table with the rows that were read, also when the recorder left some out: `missing` says how many.
+pub fn Hour.known(hour: Hour, table: record.tables.Table) -> TableAt from { hour } fails { Withheld } { hour.table_of(.Recorded(table.id()))? }
+
+/// How a table stands at the hour, if it was read. Refuses a reader who did not name it.
+pub fn Hour.standing_of(hour: Hour, id: record.file.TableId) -> Option<record.hour.Standing> fails { Withheld } {
+    if hour.place_of(id)? is .Some(place) { .Some(hour.columns.tables[place].standing.clone()) } else { .None }
+}
+
+/// The same as `known` for a table that is only known by its number.
+pub fn Hour.table_of(hour: Hour, id: record.file.TableId) -> TableAt from { hour } fails { Withheld } {
+    if hour.columns.shown is .Gap { .. } { fail Withheld { why: "${name_of(id)} is not recorded here: a gap in the recording" } }
+    if !hour.columns.is_of(hour.history) { fail Withheld { why: "${name_of(id)} was read before the recording had grown" } }
+    let .Some(place) = hour.place_of(id)? else { fail Withheld { why: "${name_of(id)} is not read by the map's layers here" } }
+    let held: view TableHour = hour.columns.tables[place]
+    if !held.standing.has_values() { fail hour.seen_at(place).refusal(id) ?? withheld("") }
+    let missing: u32 = if held.standing is .Truncated { missing } { missing } else { 0 }
+    let alive = hour.numbers_of(held.from)
+    let read: Option<Numbers> = if held.standing != .Complete && held.truncatable { .Some(hour.numbers_of(held.from + 1)) } else { .None }
+    let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
+    let rows: Option<RunRows> = if held.is_log { .None } else { hour.history.rows.in_run(id, moment.at.run)? }
+    // Nobody has read which rows this run has: that is no empty table.
+    if rows is .None && !held.is_log { fail Withheld { why: "${name_of(id)} of session ${moment.at.run} is not read yet" } }
+    let count = if rows is .Some(in_run) { in_run.len() } else { held.log_keys.len() }
+    TableAt { hour, place, alive, read, rows, count, missing }
+}
+
+/// The table's place, if it was read for the hour. Refuses a reader who did not name it.
+fn Hour.place_of(hour: Hour, id: record.file.TableId) -> Option<u64> fails { Withheld } {
+    let place = hour.columns.tables.find_index({ held => held.table == id })
+    if hour.reader is .Some(reader) && !(place is .Some(at) && reader.chosen.tables.contains(at)) { fail reader.unnamed(name_of(id)) }
+    let .Some(at) = place else { return .None }
+    if hour.columns.is_of(hour.history) && hour.columns.tables[at].is_read { .Some(at) } else { .None }
+}
+
+/// How a table stands, for the report of the map. Refuses a reader who did not name it.
+pub fn Hour.seen(hour: Hour, table: record.tables.Table) -> Seen fails { Withheld } { if hour.place_of(.Recorded(table.id()))? is .Some(place) { hour.seen_at(place) } else { .NotRead } }
+
+priv fn Hour.seen_at(hour: Hour, place: u64) -> Seen {
+    let held: view TableHour = hour.columns.tables[place]
+    Seen.of(held.standing, held.table, hour.columns.hour() ?? 0)
+}
+
+/// The run that is shown, and the last hour up to the shown one in which one of the chosen columns may have changed, or a table began
+/// to stand as it does. Two hours with equal answers have the same cells, and their rows the same numbers.
+@derive(Copy, Eq)
+pub struct LastChange {
+    pub run: u32
+    pub hour: i32
+}
+
+/// None when that is not known: not all of them were read for the hour, or a table is damaged here. How far the damage reaches
+/// nobody can say.
+pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
+    let .Some(moment) = hour.columns.moment() else { return .None }
+    if !hour.columns.is_of(hour.history) { return .None }
+    let last = std.i32.MIN
+    for at in chosen.tables {
+        if !hour.columns.tables[at].is_read || hour.columns.tables[at].standing is .Unreadable(_) { return .None }
+        last = std.num.max(last, hour.columns.tables[at].stands_from)
+    }
+    for at in chosen.columns {
+        if !hour.columns.columns[at].is_read { return .None }
+        last = std.num.max(last, hour.columns.columns[at].since)
+    }
+    .Some(LastChange { run: moment.at.run, hour: last })
+}
+
+/// The same of one table and some of its columns, for a layer that keeps parts of its result: how the table stands, which rows are there and
+/// what these cells hold. Whoever keeps something with it must also know `Hour.recording`.
+fn TableAt.last_change(table: TableAt, columns: [record.file.Column]) -> Option<LastChange> fails { Withheld } {
+    let held: view HourColumns = table.hour.columns
+    let .Some(moment) = held.moment() else { return .None }
+    let own: view TableHour = held.tables[table.place]
+    let last = std.num.max(own.stands_from, held.columns[own.from].since)
+    if table.read is .Some(_) { last = std.num.max(last, held.columns[own.from + 1].since) }
+    for column in columns { last = std.num.max(last, held.columns[table.place_of(column)?].since) }
+    .Some(LastChange { run: moment.at.run, hour: last })
+}
+
+/// When a table was last read as of the hour, and which owners' rows were read when: some tables are read once a day, some a slice of
+/// the countries at a time. For those the hour must hold SliceReads too, which has the slices that were read against the rule.
+/// Refuses when any of it is not known. A result that uses it holds for this hour alone: ask `last_read` where that says enough.
+pub fn Hour.sampled(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
+    let _ = hour.hour()
+    let made = hour.rule_of(table)?
+    if made.sampled != .ByOwner { return made }
+    // A session may lack the notes, and then the rule holds.
+    if hour.standing_of(SLICE_READS.column.table)? is .Some(standing) && !standing.has_values() { return made }
+    let reads = hour.table_of(SLICE_READS.column.table)?
+    let hours = reads.numbers(SLICE_READS)?
+    let slices: Vec<(u32, i32)> = []
+    for row in 0..reads.count {
+        let key = reads.key(row)
+        if key.high != 0 || key.low >> 32 != table.id().to_u64() || !reads.holds(row) { continue }
+        if hours.value(row) is .Some(read) { slices.push((key.low.to_u32(), read.to_i32())) }
+    }
+    slices.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)) }
+    made.slices = .Some(slices)
+    made
+}
+
+/// The last hour in which some of a table was read, or none when it never was. The recording says so of every table, also of one that
+/// nobody named. A result that asks no more about the hour holds until this is answered otherwise.
+pub fn Hour.last_read(hour: Hour, table: record.tables.Table) -> Option<i32> fails { Withheld } {
+    if hour.reader is .Some(reader) { reader.asked.about(table) }
+    hour.rule_of(table)?.last
+}
+
+/// The answer that `last_read` has at this hour.
+fn Hour.reading_of(hour: Hour, table: record.tables.Table) -> Reading {
+    let made = try hour.rule_of(table)
+    Reading { table, last: if made is .Ok(sampling) { .Some(sampling.last) } else { .None } }
+}
+
+/// Which recording the hour is of. It stays the same while that grows.
+fn Hour.recording(hour: Hour) -> u64 { hour.history.recording }
+
+/// The hour of each owner's slice of a table that was read out of its turn. The upper half of the key is the table, the lower the owner.
+priv const SLICE_READS: NumberColumn = number(.SliceReads, "sample_hour")
+
+/// When the table was read by its rule and the recorder's notes.
+priv fn Hour.rule_of(hour: Hour, table: record.tables.Table) -> record.hour.Sampling fails { Withheld } {
+    let .Some(moment) = hour.columns.moment() else { fail withheld("no hour is shown") }
+    let .Some(run) = hour.history.run_place(moment.at.run) else { fail Withheld { why: "${table.name()} is not read by the map's layers here" } }
+    let held: view RunHistory = hour.history.runs[run]
+    let id = record.file.TableId.Recorded(table.id())
+    let .Some(place) = held.rules.find_index({ rule => rule.0 == id }) else { fail Withheld { why: "${table.name()} ${record.tables.NOT_IN_SESSION}" } }
+    match held.notes {
+        .Err(refused) => fail Withheld { why: "${table.name()} cannot be read: ${refused.text()}" }
+        .Ok(notes) => {
+            let rule = record.file.TableDirectory {
+                table: id, shape: .State, spatial: false, refresh: held.rules[place].1, truncatable: false, capture: .Full, owner: .None, keys: 0
+                key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: []
+            }
+            record.hour.sampling(rule, notes, moment.at.hour, moment.read_from)
+        }
+    }
+}
+
+/// Whether the row was there at the hour. Of a table with missing rows, whether the recorder read it then. A loop over a table takes
+/// `there` instead.
+@inline
+pub fn TableAt.holds(table: TableAt, row: u64) -> bool {
+    if table.alive.state(row) != .Value { return false }
+    if table.read is .Some(read) { (read.value(row) ?? 0) != 0 } else { true }
+}
+
+/// The rows that are there at the hour, ascending, written into `room`. A loop over a table goes over these, or over those of them
+/// that are in view, and takes each column in one go with `Numbers.of_rows`.
+pub fn TableAt.there(table: TableAt, mut room: Vec<u32>) -> [u32] from { room } {
+    make_room(mut room, table.count, 0u32)
+    let count: u64 = 0
+    let (codes, states) = (table.alive.codes, table.alive.states)
+    if table.read is .None && codes.len() >= table.count {
+        for row in 0..table.count {
+            room[count] = row.to_u32()
+            if states[codes[row].to_u64()] == .Value { count += 1 }
+        }
+    } else {
+        for row in 0..table.count {
+            if !table.holds(row) { continue }
+            room[count] = row.to_u32()
+            count += 1
+        }
+    }
+    room.view_of()[0..count]
+}
+
+priv fn make_room<T: std.Copy>(mut room: Vec<T>, count: u64, move empty: T) {
+    if room.len() >= count { return }
+    room.reserve(count - room.len())
+    while room.len() < count { room.push(empty) }
+}
+
+pub fn TableAt.key(table: TableAt, row: u64) -> record.file.Key {
+    let log: view Vec<record.file.Key> = table.hour.columns.tables[table.place].log_keys
+    if table.rows is .Some(rows) { rows.key(row) } else { log[row] }
+}
+
+/// The row with this key, if it is there at the hour. A log has no such rows.
+pub fn TableAt.find(table: TableAt, key: record.file.Key) -> Option<u64> {
+    let .Some(rows) = table.rows else { return .None }
+    if rows.find(key) is .Some(row) && table.holds(row) { .Some(row) } else { .None }
+}
+
+/// A row that somebody remembers from one hour to another.
+@derive(Copy, Eq)
+pub struct KeptRow {
+    pub key: record.file.Key
+    priv table: record.file.TableId
+    /// Its number when it was seen last. It is looked at first, and never believed.
+    priv row: u32
+}
+
+/// Remembers a row for another hour.
+pub fn TableAt.keep(table: TableAt, row: u64) -> KeptRow { KeptRow { key: table.key(row), table: table.hour.columns.tables[table.place].table, row: row.to_u32() } }
+
+/// The number that a remembered row has at this hour, or none when it is not there. That costs one look at its key as long as the number
+/// stays, and a search when it is another. Refuses a row of another table, and of a log, in which several rows may have the same key.
+pub fn TableAt.again(table: TableAt, kept: KeptRow) -> Option<u64> fails { Withheld } {
+    let id = table.hour.columns.tables[table.place].table
+    if kept.table != id { fail Withheld { why: "a row of ${name_of(kept.table)} was asked of ${name_of(id)}" } }
+    let .Some(rows) = table.rows else { fail Withheld { why: "${name_of(id)} is a log, in which no row can be found again" } }
+    let row = kept.row.to_u64()
+    if row < rows.len() && rows.key(row) == kept.key { return if table.holds(row) { .Some(row) } else { .None } }
+    table.find(kept.key)
+}
+
+/// Every row the run has had, by key. A log has no such order.
+pub fn TableAt.rows(table: TableAt) -> Option<RunRows> from { table } { table.rows }
+
+/// The hour in which a row was born, or none when it is older than its run.
+pub fn TableAt.born(table: TableAt, row: u64) -> Option<i32> {
+    let .Some(hours) = table.alive.value(row) else { return .None }
+    let .Some(moment) = table.hour.columns.moment() else { return .None }
+    let .Some(run) = table.hour.history.run_place(moment.at.run) else { return .None }
+    if hours <= 0 { return .None }
+    let hour = table.hour.history.runs[run].first.to_i64().saturating_add(hours - 1)
+    if hour > std.i32.MAX.to_i64() { .None } else { .Some(hour.to_i32()) }
+}
+
+pub fn TableAt.numbers(table: TableAt, column: NumberColumn) -> Numbers from { table } fails { Withheld } { table.cells(column.column)? }
+
+pub fn TableAt.bytes(table: TableAt, column: ByteColumn) -> Bytes from { table } fails { Withheld } { Bytes { cells: table.cells(column.column)? } }
+
+/// The cells of a column that is only known by its number, whatever they hold.
+pub fn TableAt.cells(table: TableAt, column: record.file.Column) -> Numbers from { table } fails { Withheld } { table.hour.numbers_of(table.place_of(column)?) }
+
+/// The place of a column that was read for this hour, and that the reader named.
+fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { Withheld } {
+    let columns = table.hour.columns
+    let held: view TableHour = columns.tables[table.place]
+    for at in held.from..held.to {
+        if columns.columns[at].column != column { continue }
+        if table.hour.reader is .Some(reader) && !reader.chosen.has[at] { break }
+        if columns.columns[at].is_read { return at }
+    }
+    let .Value(field) = column.field else { fail withheld("not read by the map's layers here") }
+    let name = "${name_of(held.table)}.${field_name(column.table, field)}"
+    if table.hour.reader is .Some(reader) { fail reader.unnamed(name) }
+    fail Withheld { why: "$name is not read by the map's layers here" }
+}
+
+fn field_name(table: record.file.TableId, field: u16) -> str {
+    if table is .Recorded(id) && record.tables.Table.of(id) is .Some(known) {
+        let columns = known.columns()
+        if field.to_u64() < columns.len() { return columns[field.to_u64()].name.clone() }
+    }
+    "column $field"
+}
+
+/// The cells of a column of numbers, by the rows of the run. How they are held is nobody's business but the history's.
+@derive(Copy)
+pub struct Numbers {
+    /// The short codes of the rows, when they are held that way, and what the codes stand for. A cell is looked up here first, without
+    /// asking for the form: that costs as much as the lists themselves.
+    codes: [u16]
+    states: [record.file.State]
+    priv small: [i32]
+    priv large: [i64]
+    priv form: CellForm
+}
+
+@derive(Copy)
+priv enum CellForm {
+    /// The run does not declare the column.
+    Undeclared
+    Coded(Coded)
+    Rows(EraAt)
+    Plane(view record.file.Plane)
+}
+
+/// The short codes of a column and what they stand for. Whoever works out something for every row can work it out once for each
+/// code instead. Two hours can only be compared by codes when both have the same `run` and `era`.
+@derive(Copy)
+pub struct Coded {
+    pub codes: [u16]
+    pub book: view Book
+    pub run: u32
+    pub era: u32
+}
+
+/// An era that is held row by row, at an hour.
+@derive(Copy)
+struct EraAt {
+    era: view Era
+    hour: i32
+}
+
+/// Where a cell is found: in a book by its code, or in a plane by its row.
+@derive(Copy)
+priv enum Found {
+    Nowhere
+    Code(view Book, u64)
+    Row(view record.file.Plane)
+}
+
+fn Era.lend_book(era: Era) -> view Book from { era } { era.book }
+
+fn HourColumns.plane(columns: HourColumns, at: u64) -> view record.file.Plane from { columns } { columns.columns[at].plane }
+
+fn HourColumns.codes(columns: HourColumns, at: u64) -> [u16] from { columns } { columns.columns[at].codes }
+
+fn Hour.numbers_of(hour: Hour, at: u64) -> Numbers from { hour } {
+    let (columns, history) = (hour.columns, hour.history)
+    let none: view NoBook = columns.no_book
+    match columns.columns[at].form {
+        .Undeclared => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Undeclared }
+        .Codes { run, lane, era } => {
+            let (codes, book) = (columns.codes(at), history.era(run, lane, era).lend_book())
+            let (small, large) = book.numbers()
+            Numbers { codes, states: book.states, small, large, form: .Coded(Coded { codes, book, run, era }) }
+        }
+        .Rows { run, lane, era, hour: now } => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Rows(EraAt { era: history.era(run, lane, era), hour: now }) }
+        .Plane => Numbers { codes: none.codes, states: none.states, small: none.small, large: none.large, form: .Plane(columns.plane(at)) }
+    }
+}
+
+/// The number that a code of the book stands for.
+@inline
+priv fn Numbers.number_of(numbers: Numbers, code: u64) -> i64 { if code < numbers.small.len() { numbers.small[code].to_i64() } else if code < numbers.large.len() { numbers.large[code] } else { 0 } }
+
+/// The place of a cell that is not held by code, or of a row behind the last code.
+priv fn Numbers.found(numbers: Numbers, row: u64) -> Found from { numbers } {
+    match numbers.form {
+        .Undeclared => .Nowhere
+        .Coded(coded) => .Code(coded.book, if row < coded.codes.len() { coded.codes[row].to_u64() } else { 0 })
+        .Rows(at) => .Code(at.era.lend_book(), at.era.code_at(row, at.hour))
+        .Plane(plane) => .Row(plane)
+    }
+}
+
+/// What is known of a row's cell. A row behind the last one was not there yet.
+@inline
+pub fn Numbers.state(numbers: Numbers, row: u64) -> record.file.State { if row < numbers.codes.len() { numbers.states[numbers.codes[row].to_u64()] } else { numbers.rare_state(row) } }
+
+priv fn Numbers.rare_state(numbers: Numbers, row: u64) -> record.file.State {
+    match numbers.found(row) {
+        .Nowhere => .Unrecorded
+        .Code(book, code) => book.state(code)
+        .Row(plane) => plane.state(row)
+    }
+}
+
+/// The number of a row, or none when the game had none or nobody recorded it. An unsigned number of 64 bits comes as its bits, and
+/// a value of bytes counts as 0. For many rows `of_rows` is shorter.
+@inline
+pub fn Numbers.value(numbers: Numbers, row: u64) -> Option<i64> {
+    if row >= numbers.codes.len() { return numbers.rare_value(row) }
+    let code = numbers.codes[row].to_u64()
+    if numbers.states[code] == .Value { .Some(numbers.number_of(code)) } else { .None }
+}
+
+priv fn Numbers.rare_value(numbers: Numbers, row: u64) -> Option<i64> { if numbers.rare_state(row) == .Value { .Some(numbers.raw(row)) } else { .None } }
+
+/// The numbers of `rows`, in their order, written into `room`: a cell without a value gives `none`, which must be a number that the
+/// column cannot hold, or one that means the same.
+pub fn Numbers.of_rows(numbers: Numbers, rows: [u32], none: i64, mut room: Vec<i64>) -> [i64] from { room } {
+    make_room(mut room, rows.len(), 0i64)
+    if numbers.codes.is_empty() {
+        for i in 0..rows.len() { room[i] = numbers.rare_value(rows[i].to_u64()) ?? none }
+    } else if !numbers.small.is_empty() {
+        take_small(numbers.codes, numbers.states, numbers.small, rows, none, mut room.view_of_mut())
+    } else if !numbers.large.is_empty() {
+        take_large(numbers.codes, numbers.states, numbers.large, rows, none, mut room.view_of_mut())
+    } else {
+        take_zeros(numbers.codes, numbers.states, rows, none, mut room.view_of_mut())
+    }
+    room.view_of()[0..rows.len()]
+}
+
+/// A row behind the last code is not there, which is what code 0 says.
+@inline
+priv fn code_of(codes: [u16], row: u32) -> u64 { if row.to_u64() < codes.len() { codes[row.to_u64()].to_u64() } else { 0 } }
+
+priv fn take_small(codes: [u16], states: [record.file.State], numbers: [i32], rows: [u32], none: i64, mut out: [i64]) {
+    for i in 0..rows.len() {
+        let code = code_of(codes, rows[i])
+        out[i] = if states[code] == .Value { numbers[code].to_i64() } else { none }
+    }
+}
+
+priv fn take_large(codes: [u16], states: [record.file.State], numbers: [i64], rows: [u32], none: i64, mut out: [i64]) {
+    for i in 0..rows.len() {
+        let code = code_of(codes, rows[i])
+        out[i] = if states[code] == .Value { numbers[code] } else { none }
+    }
+}
+
+priv fn take_zeros(codes: [u16], states: [record.file.State], rows: [u32], none: i64, mut out: [i64]) {
+    for i in 0..rows.len() { out[i] = if states[code_of(codes, rows[i])] == .Value { 0 } else { none } }
+}
+
+/// The codes of the column, when the history holds it by hour.
+pub fn Numbers.coded(numbers: Numbers) -> Option<Coded> from { numbers } { if numbers.form is .Coded(coded) { .Some(coded) } else { .None } }
+
+/// The cells of a column of texts, lists or nested values.
+@derive(Copy)
+pub struct Bytes { priv cells: Numbers }
+
+@inline
+pub fn Bytes.state(bytes: Bytes, row: u64) -> record.file.State { bytes.cells.state(row) }
+
+/// The bytes of a row, or none when it has no value. They are lent from where they lie or put together in `room`, so the next call
+/// with the same room ends them.
+pub fn Bytes.value(bytes: Bytes, row: u64, mut room: Vec<u8>) -> Option<[u8]> from { bytes, room } {
+    match bytes.cells.found(row) {
+        .Nowhere => .None
+        .Code(book, code) => if book.state(code) == .Value { .Some(book.bytes(code, mut room)) } else { .None }
+        .Row(plane) => if plane.state(row) == .Value { .Some(plane.bytes(row)) } else { .None }
+    }
+}
+
+/// The cells of a column of bytes that is only known by its number.
+pub fn Bytes.of(cells: Numbers) -> Bytes { Bytes { cells } }
+
+pub fn Bytes.coded(bytes: Bytes) -> Option<Coded> from { bytes } { bytes.cells.coded() }
+
+/// The number of the reason why a cell is missing, among the words of its run.
+pub fn Numbers.reason(numbers: Numbers, row: u64) -> i64 { if numbers.state(row) == .Missing { numbers.raw(row) } else { 0 } }
+
+/// Whether two cells of one column are the same, whatever they are held as.
+fn Numbers.same(numbers: Numbers, row: u64, other: Numbers, at: u64) -> bool {
+    let state = numbers.state(row)
+    if state != other.state(at) { return false }
+    if !state.carries() { return true }
+    if numbers.raw(row) != other.raw(at) { return false }
+    let (one, two): (Vec<u8>, Vec<u8>) = ([], [])
+    Bytes { cells: numbers }.value(row, mut one) == Bytes { cells: other }.value(at, mut two)
+}
+
+/// The number that a value or a missing cell's reason has. A column of bytes has none for its values.
+fn Numbers.raw(numbers: Numbers, row: u64) -> i64 {
+    match numbers.found(row) {
+        .Nowhere => 0
+        .Code(book, code) => book.number(code)
+        .Row(plane) => if plane.kind == .Bytes && plane.state(row) == .Value { 0 } else { plane.numbers[row] }
+    }
+}
+
+/// How many rows the cells are held for. The ones behind are not there.
+fn Numbers.rows(numbers: Numbers) -> u64 {
+    match numbers.form {
+        .Undeclared => 0
+        .Coded(coded) => coded.codes.len()
+        .Rows(at) => at.era.rows.to_u64()
+        .Plane(plane) => plane.len()
+    }
+}
+
+fn Numbers.is_undeclared(numbers: Numbers) -> bool { numbers.form is .Undeclared }

@@ -1,0 +1,48 @@
+/// The texts of cards that only these windows know, and what a region's naval dominance is made of (naval_mission_inputs/*, the hovers of
+/// air_missions.rs and air_grid/prepared.rs). In the Rust app they are made at every hour for all icons; here for the one that is asked for.
+///
+/// Every function takes a `Frame` with the columns that its `.._reads` names, and refuses one that lacks some. They are for a pointer that rests
+/// and for a window, never for the loop of a picture: they read rows, and a way over the sea may have to be searched.
+///
+/// ```
+/// let frame = map.reads.frame_of(hour, map.counters.naval.mission_card_reads())?
+/// let asked = CardGiven { frame, links, world, viewer, vision, scripts }
+/// let card = map.counters.naval.mission_card(asked, hit, mut ways)
+/// ```
+namespace map.counters.naval
+
+/// What all of them are given. `scripts` is the world of the scripts at the same hour, for straits whose rules ask triggers.
+@derive(Copy)
+pub struct CardGiven {
+    pub frame: view record.derive.Frame
+    pub links: view record.derive.Links
+    pub world: map.world.World
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub scripts: script.triggers.Given
+}
+
+/// Distances over the sea that were worked out once. They rest on the map alone: keep one as long as the map is open.
+pub struct SeaWays { held: Vec<content.units.naval_path.Distances> }
+pub fn SeaWays.new() -> SeaWays { SeaWays { held: [] } }
+
+/// A mission of the navy in a region: its button, its state, or the pride of the fleet. What the recording does not tell is refused in the card,
+/// line by line.
+pub fn mission_card(given: CardGiven, hit: MissionHit, mut ways: SeaWays) -> map.base.Tooltip { sys.missing() }
+pub fn mission_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+
+/// A task force that raids convoys in a region (`AreaControl.Raiders`). None where the game shows no card.
+pub fn raiders_card(given: CardGiven, area: u32, force: u64, mut ways: SeaWays) -> Option<map.base.Tooltip> { sys.missing() }
+
+/// An air mission, the supply of its region or its ground crews. `made` is the hour's result that the icon was drawn from.
+pub fn air_mission_card(given: CardGiven, made: AirMissions, hit: AirMissionHit) -> map.base.Tooltip { sys.missing() }
+pub fn air_mission_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+
+/// Some wings on a base or a carrier. `wings` are those of `SeaHits.wings_of`.
+pub fn wings_card(given: CardGiven, wings: [u64]) -> map.base.Tooltip { sys.missing() }
+pub fn wings_card_reads() -> Vec<record.derive.Reads> { sys.missing() }
+
+/// What patrols, strike forces and enemy raiders give to the dominance of a sea region, for the card and the window of the region. A region in
+/// which nobody works has `NO_DOMINANCE`.
+pub fn dominance_of(given: CardGiven, area: u32, mut ways: SeaWays) -> map.reads.counters.DominanceSources fails { record.Invalid } { sys.missing() }
+pub fn dominance_reads() -> Vec<record.derive.Reads> { sys.missing() }

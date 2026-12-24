@@ -1,0 +1,17 @@
+/// The air_mission_counters layer: how many planes of ours fly which missions over every strategic region, and which wings stand on the bases
+/// in view. Only the map mode of strategic air shows it.
+namespace map.layers.counters
+
+/// What it makes of an hour. What the two are and how they are asked stands with their types.
+pub struct AirMissionCounters { pub missions: map.counters.naval.AirMissions, pub grids: map.counters.naval.WingGrids }
+
+pub fn AirMissionCounters.nothing() -> AirMissionCounters { AirMissionCounters { missions: map.counters.naval.AirMissions.nothing(), grids: map.counters.naval.WingGrids.nothing() } }
+
+/// Built when a wing, its mission or a battle in the air of ours changes, at midnight, and when the camera moves.
+pub fn AirMissionCounters.build(mut out: AirMissionCounters, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
+    map.counters.naval.AirMissions.build(mut out.missions, given)?
+    map.counters.naval.WingGrids.build(mut out.grids, given)?
+}
+
+/// The columns of both, for `Layer.columns`.
+pub fn AirMissionCounters.reads() -> Vec<record.file.Column> { sys.missing() }
