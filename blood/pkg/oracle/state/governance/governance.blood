@@ -1,0 +1,5 @@
+/// Parties, ideas, focuses, research, doctrines, decisions, tactics and balances of power.
+namespace oracle.state.governance
+
+/// Group "governance" with one group inside for each table.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }

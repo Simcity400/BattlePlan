@@ -1,0 +1,139 @@
+namespace oracle
+
+/// How a check of Q3's looks.
+fn compare_flags(captured: Captured, save: content.save.Save, mut report: Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.StateFlagRow> = captured.frame.complete()?
+    let countries = captured.required_countries()?
+    let tokens = captured.required_tokens("lexical dictionary")?
+    if tokens.is_fixed(7, .WarRelation)? { report.limitation("a reason", "a subject") }
+    for row in rows {
+        let label = "state ${row.state}"
+        let .Some(saved) = save.states.get_view(row.state) else {
+            report.difference(label, "present", "absent")
+            continue
+        }
+        report.check({ => "${label}.demilitarized" }, Option.Some(row.demilitarized != 0), saved.demilitarized)
+        if report.recorded(row.border_conflict_active, "StateFlags.border_conflict_active", { => "${label}.is_border_conflict" }) is .Some(active) {
+            report.equal({ => "${label}.is_border_conflict" }, active != 0, saved.is_border_conflict ?? false)
+        }
+        let owner = countries.tag(5)?
+        if owner != lent(saved.owner) { report.difference("${label}.owner", tag_text(owner), tag_text(lent(saved.owner))) }
+    }
+    save.countries.for_each { tag, country =>
+        if report.is_canonical(tag) { report.scalar(std.text.from_utf8_lossy(tag), "stability", .Some(5), raw(country.stability)) }
+    }
+    report.compared("StateFlags", rows.len())
+}
+
+/// The checks of Q2 in the group "map country context".
+fn compare_countries(captured: Captured, save: content.save.Save, mut report: Report) fails { record.Invalid } {
+    let _ = captured.countries()?
+    oracle.state.core.compare_map(captured, save, .Err("not read"), .Err("not read"), mut report)
+    oracle.state.relations.compare(captured, save, mut report)
+    oracle.state.core.compare_players(captured, save, mut report)
+}
+
+/// Q3's `compare_core` and `compare_extended`, as far as the checks of Q2 stand in them.
+fn compare_all(past: Past, captured: Captured, save: content.save.Save, mut report: Report) needs { record.file.Reading, std.tasks.Tasks } {
+    report.record_tables(captured)
+    report.record_country_emissions(save)
+    report.refuse_uncaptured_reserved_operands()
+    oracle.state.core.compare_boundary_counters(captured, save, mut report)
+    let _ = report.attempt("map country context") { mut report => try compare_countries(captured, save, mut report) }
+    let _ = report.attempt_table(.StateFlags) { mut report => try compare_flags(captured, save, mut report) }
+    oracle.state.core.compare_province_names(captured, save, mut report)
+    oracle.state.core.compare_state_flags(captured, save, mut report)
+    oracle.state.core.compare_railway_infrastructure(captured, save, .Err("not read"), .Err("not read"), mut report)
+    oracle.state.relations.compare_reserved(captured, save, mut report)
+    oracle.state.wars.compare(captured, save, mut report)
+    oracle.state.governance.compare(captured, save, mut report)
+    oracle.state.production.compare(captured, save, .Err("not read"), mut report)
+    oracle.state.economy.compare(captured, save, mut report) { mut report => try compare_flags(captured, save, mut report) }
+    oracle.state.construction.compare(captured, save, .Err("not read"), .Err("not read"), .Err("not read"), .Err("not read"), mut report)
+    oracle.state.characters.compare(captured, save, .Err("not read"), mut report)
+    oracle.state.relations.compare_relation_tuples(captured, save, mut report)
+    oracle.state.intel.compare(captured, save, .Err("not read"), .Err("not read"), mut report)
+    oracle.state.projects.compare(captured, save, .Err("not read"), mut report)
+    oracle.state.projects.compare_scientists(captured, save, mut report)
+    oracle.state.weather.compare(captured, save, .Err("not read"), .Err("not read"), mut report)
+    oracle.state.fog.compare(captured, save, mut report)
+    oracle.state.visibility.compare(captured, save, .Err("not read"), .Err("not read"), mut report)
+    oracle.state.intel.compare_surrender_inputs(captured, save, .Some(oracle.state.intel.Recount { tag: [71, 69, 82], weights: .Ok([1, 2, 3, 4]) }), mut report)
+    oracle.state.production.compare_line_output(past, captured, mut report)
+    oracle.state.construction.compare_output(past, captured, mut report)
+    oracle.state.peace.compare(past, captured, save, mut report)
+    oracle.state.production.compare_category_families(.Err("not read"), .Err("not read"), mut report)
+}
+
+/// A check that follows its table from hour to hour.
+fn hours_with_rows(past: Past, captured: Captured) -> u64 needs { record.file.Reading, std.tasks.Tasks } fails { record.Invalid } {
+    let hours: u64 = 0
+    past.visit(captured.branch, 5, captured.frame.hour, [.ProductionLineOutput, .ProductionLines], []) { frame =>
+        if daily_read(frame, .ProductionLines) && frame.is_complete(.ProductionLines) { hours += 1 }
+        true
+    }?
+    match past.tables_at(captured.branch, 5, [.PeaceBids])? {
+        .Hour(_) => hours + 1
+        .Gap { reason } => fail invalid(reason.clone())
+    }
+}
+
+/// What the smaller questions answer.
+fn asked(captured: Captured, save: content.save.Save, mut report: Report) -> str fails { record.Invalid } {
+    let countries = captured.countries()?
+    let slot = oracle.state.relations.saved_country_slot(countries.required_tag(5)?.view_of(), save, countries)?
+    let current = captured.current_slice_owners(.RelationOpinions, report)?
+    captured.note_slice_owners(.RelationOpinions, current, mut report)
+    let read = captured.slices()?.read_hour(.StateCores, 5) == .Some(captured.frame.hour)
+    let oldest = captured.slices()?.oldest_before(.StateCores, 5)
+    report.carried_owners(.StateCores, oldest)
+    let words = captured.tokens(mut report)?
+    let names = words.spellings()
+    let same = words.respelled(names, b"war", "a subject")? == captured.fixed(.WarRelation)?.view_of()
+    let fixed = fixed_at(words.fixed_id(.WarRelation)?, words.word(5), .WarRelation)? && words.fixed(.WarRelation).is_some()
+    let known = countries.of_tag(b"GER").is_some() && countries.of_number(5).is_some() && countries.of_slot(slot).is_some()
+    let keys = oracle.state.characters.leader_role_keys(captured)?
+    let _ = report.packet_fresh({ => "a packet" }, .Stamped(5), 5)
+    report.equal_text({ => "a text" }, b"a", b"a")
+    let cut = report.saved_text({ => "a text" }, b"a\x00b").len()
+    let step = record.rows.Step { raw: 1000, rounding: .TowardZero }
+    report.scalar_displayed("GER", "amount", .Some(5), .Some(5), "Table.amount", step)
+    report.scalar_displayed_by("GER", "amount", .Some(5), .Some(5), "Table.amount", "halves", { amount => amount / 2 })
+    let shown = report.displayed("Table.amount", step, 5)
+    let now = report.read_at_hour(.CountryIntel) || report.refresh_is_current(.States, 5) || report.full_refresh()
+    report.incomplete("a group", "a reason")
+    "${debugged((read, same, fixed))} ${debugged(("x", known, now))} ${debugged(keys.get_cloned(5))} $cut $shown ${report.unavailable_tables()}"
+}
+
+test "examples" {
+    provide { std.sys.SystemFs, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open("x", mut unpacker)?
+        defer recording.close()
+        let kept = record.hour.Kept.nothing()
+        let campaign = record.session.RecordedCampaign.of(recording, mut unpacker)?
+        let past = Past.of(recording, kept, campaign, mut unpacker)?
+        let .Hour(frame) = past.whole_hour(1, 5)? else { return }
+        let captured = Captured.of(1, frame.take())
+        let document = content.save.countries.SaveDocument.read([])?
+        let save = read_save(document, captured)?
+        let start = campaign.records.branches[0]
+        let roster = oracle.state.characters.fit_saved_roster(captured, mut save.characters, is_load_hour(start, 5))
+        let report = Report.new(.None)
+        report.set_load_hour(start)
+        if roster is .Some(found) { oracle.state.characters.note_saved_roster(mut report, found) }
+        compare_all(past, captured, save, mut report)
+        let membership = content.save.PartialMapMembership { provinces: std.BTreeMap.new(), known_states: std.BTreeSet.new(), excluded_states: std.BTreeMap.new(), notes: [] }
+        report.membership_content(membership)
+        report.membership_skip("Provinces", 5, membership, std.BTreeSet.new())
+        let layers: content.layers.Layers = sys.missing()
+        let names: content.script.key_names.KeyNames = sys.missing()
+        let modifiers = content_read(try oracle.state.weather.ProvinceModifierContent.read(layers, names, save))
+        let known = required("weather modifiers", modifiers)?.notes.len()
+        let placed = country_items(document, captured)?.len() + (country_emission_layout(captured)? ?? []).len()
+        assert hours_with_rows(past, captured)? + known + placed > 0 && asked(captured, save, mut report)? == ""
+        assert report.text(recording.container.format) == ""
+        report.outcome()?
+    }
+}

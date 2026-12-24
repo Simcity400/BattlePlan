@@ -75,6 +75,11 @@ pub fn Cells.push_bytes(mut cells: Cells, bytes: [u8]) {
     cells.push(.Value, 0)
 }
 
+/// A cell of another row.
+pub fn Cells.push_same(mut cells: Cells, from_: Cells, column: u64) {
+    if from_.bytes(column).is_empty() { cells.push(from_.states[column], from_.numbers[column]) } else { cells.push_bytes(from_.bytes(column)) }
+}
+
 /// The cell of a row that a plane holds.
 pub fn Cells.push_from(mut cells: Cells, plane: record.file.Plane, row: u64) {
     let state = plane.state(row)

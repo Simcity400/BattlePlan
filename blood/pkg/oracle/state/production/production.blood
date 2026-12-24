@@ -1,0 +1,15 @@
+/// Production lines, stockpiles, designs, deployment and the industrial organisations.
+namespace oracle.state.production
+
+/// Groups "production" (with one inside for each table), "production ProductionLineConversions" and
+/// "production VariantDefinitions.archetype_token".
+pub fn compare(captured: oracle.Captured, save: content.save.Save, equipment: Result<content.names.equipment.Database, str>, mut report: oracle.Report) { sys.missing() }
+
+/// Group ProductionLineOutput: what each line made since the recorder began to watch it. The save has no such figure, so the recording is
+/// followed from that hour on and checked against itself.
+///
+/// The Rust app decodes both tables at every hour since then. This decodes only the hours in which both were read, about one a day.
+pub fn compare_line_output(past: oracle.Past, captured: oracle.Captured, mut report: oracle.Report) needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+
+/// Group "equipment category families": those of the recorded program against those of the installed one, if it is the same program.
+pub fn compare_category_families(recorded: Result<content.script.CategoryFamilies, str>, installed: Result<content.script.CategoryFamilies, str>, mut report: oracle.Report) { sys.missing() }

@@ -1,0 +1,9 @@
+/// Special projects, nuclear bombs, scientists and raids.
+namespace oracle.state.projects
+
+/// Groups "projects" (with one inside for each table), RaidPathDistances and "projects RaidTooltipOperands". `graph` is what
+/// `ProvinceGraph.read` gives.
+pub fn compare(captured: oracle.Captured, save: content.save.Save, graph: Result<(content.map.province_graph.ProvinceGraph, content.map.province_geometry.ProvinceGeometry), str>, mut report: oracle.Report) { sys.missing() }
+
+/// Group "projects Scientists", behind the session.
+pub fn compare_scientists(captured: oracle.Captured, save: content.save.Save, mut report: oracle.Report) { sys.missing() }
