@@ -4,6 +4,7 @@ places = "REFERENCE is a worktree of the Rust app at the commit of blood-referen
 rust = ["parity-v1 cases RECORDING RUN FIRST HOURS SEED CASE", "parity-v1 answer CASE OUT", "parity-v1 define RECORDING OUT"]
 build = "python tools/blood.py build parity_v1.main -o BIN/v1.exe"
 blood = ["v1.exe answer CASE OUT", "v1.exe define RECORDING GAME STACK CACHE RUST OUT"]
+compare = ["python blood/parity/V1/compare.py RUST OURS", "python blood/parity/V1/wrong.py judge LETTER RUST OURS"]
 inputs = "The Rust side reads the recorded hours of a recording, not the derived rows that it holds, and writes them as a case: for each hour the status of every table that a writer reads, whether it was read, the rows that came, changed and went, and the new texts. Tables that writers of other units make are worked out by the pinned Rust writers. Both sides feed their writers with the case."
 
 [[case]]

@@ -176,7 +176,7 @@ fn load_projects(bytes: [u8]) -> ConstructionProjects fails { record.Invalid } {
     writer.railways = load_history(bytes, mut at)?
     for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {
         let id = record.columnar.leaf.take_varint(bytes, mut at)?
-        writer.lines.insert(id, load_line(id, bytes, mut at)?)
+        writer.rowless.insert(id, load_line(id, bytes, mut at)?)
     }
     for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? { writer.closing.push(record.columnar.leaf.take_varint(bytes, mut at)?) }
     for _ in 0..derived.kit.take_count(bytes, mut at, TOO_MANY_LINES)? {

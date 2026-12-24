@@ -62,6 +62,8 @@ pub struct ConstructionProjects {
     buildings: LevelHistory
     railways: LevelHistory
     lines: std.BTreeMap<u64, ProjectLine>
+    /// Lines of a saved state, whose rows stand in the table and have not been read yet.
+    rowless: std.BTreeMap<u64, ProjectLine>
     /// Lines whose end the last hour told. They leave the table in the next one.
     closing: Vec<u64>
     changed: std.BTreeSet<u64>
@@ -70,7 +72,7 @@ pub struct ConstructionProjects {
 }
 
 pub fn ConstructionProjects.new() -> ConstructionProjects {
-    ConstructionProjects { buildings: LevelHistory.new(), railways: LevelHistory.new(), lines: std.BTreeMap.new(), closing: [], changed: std.BTreeSet.new(), tallies: std.BTreeMap.new(), counted_at: .None }
+    ConstructionProjects { buildings: LevelHistory.new(), railways: LevelHistory.new(), lines: std.BTreeMap.new(), rowless: std.BTreeMap.new(), closing: [], changed: std.BTreeSet.new(), tallies: std.BTreeMap.new(), counted_at: .None }
 }
 
 priv fn are_buildings_known(hour: derived.kit.Hour) -> bool { hour.is_complete(.StateBuildings) && hour.is_complete(.ProvinceBuildings) }
@@ -469,11 +471,12 @@ impl derived.kit.Writer for ConstructionProjects {
     fn load(mut writer: ConstructionProjects, bytes: [u8]) fails { record.Invalid } { writer = load_projects(bytes)? }
     fn prime(mut writer: ConstructionProjects, hour: derived.kit.Hour) {
         let rows = hour.table(.ConstructionProjects)
-        for id in writer.lines.keys_cloned() {
+        for id in writer.rowless.keys_cloned() {
             let found: Result<Option<record.tables.derived.ConstructionProjectRow>, record.Invalid> = try hour.row_of(rows, uint.U128.from_u64(id), derived.kit.EVERY_COLUMN)
-            let .Some(held) = writer.lines.remove(id) else { continue }
+            let .Some(held) = writer.rowless.remove(id) else { continue }
             let .Ok(.Some(row)) = move found else {
                 writer.lines.clear()
+                writer.rowless.clear()
                 return
             }
             let line = held

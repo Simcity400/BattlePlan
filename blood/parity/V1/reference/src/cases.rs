@@ -216,6 +216,7 @@ fn tell(recorded: &mut Recorded, told: &mut [BTreeMap<u32, Told>], store: &mut S
 }
 
 struct Exporter {
+    told: BTreeMap<TableId, BTreeSet<u128>>,
     texts: HashMap<Vec<u8>, u32>,
     fresh: Vec<Vec<u8>>,
 }
@@ -257,10 +258,13 @@ impl Exporter {
         let read = view.sampled_at() == Some(hour);
         out.u8(u8::from(read) | u8::from(view.sampled_at().is_some()) << 1);
         out.i32(view.sampled_at().unwrap_or(0));
-        let inserted: Vec<u32> = if log.whole { view.rows().collect() } else { log.inserted.clone() };
-        out.u32(log.deleted.len() as u32);
-        for (_, key) in &log.deleted {
-            out.key(*key);
+        let inserted: Vec<u32> = if log.whole { view.rows().collect() } else { log.inserted.iter().copied().filter(|&slot| view.key(slot).is_some()).collect() };
+        let told = self.told.entry(table).or_default();
+        let deleted: Vec<u128> = log.deleted.iter().map(|&(_, key)| key).filter(|key| told.remove(key)).collect();
+        told.extend(inserted.iter().map(|&slot| view.key(slot).unwrap()));
+        out.u32(deleted.len() as u32);
+        for key in deleted {
+            out.key(key);
         }
         out.u32(inserted.len() as u32);
         for slot in inserted {
@@ -367,7 +371,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
     steps.put(0, &head)?;
     let mut noise = Noise { random: Random::new(seed), on: seed != 0, wild: seed >= WILD, conferences: BTreeMap::new(), stands: BTreeMap::new() };
     let mut store = new_store();
-    let mut exporter = Exporter { texts: HashMap::new(), fresh: Vec::new() };
+    let mut exporter = Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() };
     let mut told: Vec<BTreeMap<u32, Told>> = Vec::new();
     let mut begins = true;
     let (mut runs, mut resumes, mut branch) = (0, 0, u64::from(run) + 1);
@@ -387,7 +391,7 @@ pub fn write(path: &str, run: u32, first: i32, hours: i32, seed: u64, chosen: Op
             }
             store.begin_run(hour);
             before.start_run();
-            exporter = Exporter { texts: HashMap::new(), fresh: Vec::new() };
+            exporter = Exporter { told: BTreeMap::new(), texts: HashMap::new(), fresh: Vec::new() };
             told = tables.iter().map(|_| BTreeMap::new()).collect();
             noise.conferences.clear();
             let mut out = Out::default();
