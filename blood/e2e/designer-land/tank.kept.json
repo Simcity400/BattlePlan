@@ -7,7 +7,7 @@
    "02-slot-hovered.nodes.json": "a107e921ed9e9e42ae797236ff6c7c0c5def033d95692b2a7f996357baceb4f5",
    "02-slot-hovered.png": "1500x950 3a38be1ee7ae726cb1173ab91900f7179dfed232a4edc35eda952c15c35a8f24",
    "02-slot-hovered.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
-   "03-categories.nodes.json": "055d16e1e6a567772a423b0eb1bb4e525a89b8ece848513cea08d7f48e580440",
+   "03-categories.nodes.json": "1c5124d5422bad21a04edec50474f3c2ca1f7e07458192830a4a31dc4dc486c5",
    "03-categories.png": "1500x950 a70924d7ef7c76359761f74097cd1503e9e29e62444615a6663bb2927477b354",
    "03-categories.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
    "04-modules.nodes.json": "731a5c4d3525e406772d1d9d9b2fdd75edd4ec2c2f17fe26be7f91336bb61c3b",
@@ -48,5 +48,5 @@
   "backend": "vulkan",
   "software": false
  },
- "program": "19f46a0997"
+ "program": "f9dbc16b06"
 }
