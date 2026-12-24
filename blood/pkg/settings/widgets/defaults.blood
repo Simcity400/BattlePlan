@@ -1,0 +1,218 @@
+/// The defaults that all widgets follow, 17 of them, and which option of a widget follows which.
+namespace settings.widgets
+
+/// The order is that of `KEYS`.
+@derive(Copy, Eq, Ord, Hash, std.arena.Ordinal, game.json.Serde)
+pub enum Key { Footers, Highlight, AlwaysShow, Top, RankChanges, RowHeight, Bars, Legend, EndLabels, BarLabels, Area, Ratio, TimeAxis, Art, Ended, CountFor, Names }
+pub const Key.EVERY: [Key; 17] = [
+    .Footers, .Highlight, .AlwaysShow, .Top, .RankChanges, .RowHeight, .Bars, .Legend, .EndLabels,
+    .BarLabels, .Area, .Ratio, .TimeAxis, .Art, .Ended, .CountFor, .Names,
+]
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum AlwaysShow { Selected, None }
+@derive(Copy, Eq, game.json.Serde)
+pub enum CountriesShown { Five, Ten, Fifteen, Twenty, All }
+@derive(Copy, Eq, game.json.Serde)
+pub enum RankChanges { BarsAndTables, BarsOnly, Off }
+@derive(Copy, Eq, game.json.Serde)
+pub enum LegendAt { WhenNeeded, Top, Bottom, Side }
+@derive(Copy, Eq, game.json.Serde)
+pub enum MonthAxis { Fold, TrueTime }
+@derive(Copy, Eq, game.json.Serde)
+pub enum CountFor { Owner, Host }
+
+/// What the user changed. Nothing stands for the app's own default.
+@derive(Copy, Eq, game.json.Serde)
+pub struct WidgetDefaults {
+    @game.json.Serde(default: true, leave_out: true) pub footers: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub highlight: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub always_show: Option<AlwaysShow> = .None
+    @game.json.Serde(default: true, leave_out: true) pub top: Option<CountriesShown> = .None
+    @game.json.Serde(default: true, leave_out: true) pub rank_changes: Option<RankChanges> = .None
+    @game.json.Serde(default: true, leave_out: true) pub row_height: Option<RowHeight> = .None
+    @game.json.Serde(default: true, leave_out: true) pub bars: Option<Bars> = .None
+    @game.json.Serde(default: true, leave_out: true) pub legend: Option<LegendAt> = .None
+    @game.json.Serde(default: true, leave_out: true) pub end_labels: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub bar_labels: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub area: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub ratio: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub time_axis: Option<MonthAxis> = .None
+    @game.json.Serde(default: true, leave_out: true) pub art: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub ended: Option<bool> = .None
+    @game.json.Serde(default: true, leave_out: true) pub count_for: Option<CountFor> = .None
+    @game.json.Serde(default: true, leave_out: true) pub names: Option<bool> = .None
+}
+
+const ON: str = "on"
+const OFF: str = "off"
+pub const SELECTED: str = "selected"
+pub const NONE: str = "none"
+pub const ALL: str = "all"
+const BARS_AND_TABLES: str = "bars-and-tables"
+const BARS_ONLY: str = "bars-only"
+
+/// A default as people and agents name it. `values` are its tokens and what they are called.
+pub struct Info { pub id: str, pub label: str, pub values: Vec<(str, str)>, pub default: str, pub search: str, pub reaches: str }
+priv const SWITCH: Vec<(str, str)> = [("on", "On"), ("off", "Off")]
+priv const KEYS: [Info; 17] = [
+    Info { id: "footers", label: "Widget Footers", values: SWITCH, default: "on", search: "widgets.footers", reaches: "Counts, units and totals below each widget" }
+    Info { id: "highlight", label: "Highlight Selected Country", values: SWITCH, default: "on", search: "widgets.highlight", reaches: "Race, Mix, Butterfly, Tables, Lines" }
+    Info { id: "always_show", label: "Always Show", values: [("selected", "Selected Country"), ("none", "None")], default: "selected", search: "widgets.always_show", reaches: "Race, Mix, Butterfly, Tables, Lines, Event Feed" }
+    Info { id: "top", label: "Countries Shown", values: [("5", "5"), ("10", "10"), ("15", "15"), ("20", "20"), ("all", "All")], default: "10", search: "widgets.top", reaches: "Race, Mix, Butterfly, Tables, Lines" }
+    Info { id: "rank_changes", label: "Rank Changes", values: [("bars-and-tables", "Bars And Tables"), ("bars-only", "Bars Only"), ("off", "Off")], default: "bars-only", search: "widgets.rank_changes", reaches: "Race, and Tables with Bars And Tables" }
+    Info { id: "row_height", label: "Row Height", values: [("compact", "Compact"), ("default", "Default"), ("comfortable", "Comfortable")], default: "default", search: "widgets.row_height", reaches: "Tables" }
+    Info { id: "bars", label: "Bars Behind Figures", values: [("every", "Every Column"), ("sorted", "Sorted Column"), ("off", "Off")], default: "sorted", search: "widgets.bars", reaches: "Tables" }
+    Info { id: "legend", label: "Legend", values: [("when-needed", "When Needed"), ("top", "Top"), ("bottom", "Bottom"), ("side", "Side")], default: "when-needed", search: "widgets.legend", reaches: "When Needed leaves it out of charts whose lines carry labels. Side is at the top in narrow widgets." }
+    Info { id: "end_labels", label: "End Labels", values: SWITCH, default: "on", search: "widgets.end_labels", reaches: "Lines" }
+    Info { id: "bar_labels", label: "Labels On Bars And Rings", values: SWITCH, default: "on", search: "widgets.bar_labels", reaches: "Bars, Parts, Rings" }
+    Info { id: "area", label: "Area Fill", values: SWITCH, default: "on", search: "widgets.area", reaches: "Fuel, Command Power, Lines with area" }
+    Info { id: "ratio", label: "Butterfly Ratio", values: SWITCH, default: "on", search: "widgets.ratio", reaches: "Butterfly" }
+    Info { id: "time_axis", label: "Time Axis", values: [("fold", "Fold Unrecorded Months"), ("true-time", "True Time")], default: "fold", search: "widgets.time_axis", reaches: "Month charts" }
+    Info { id: "art", label: "Game Artwork", values: SWITCH, default: "on", search: "widgets.art", reaches: "Operations Log, Event Feeds, Idea Timeline" }
+    Info { id: "ended", label: "Ended Items", values: SWITCH, default: "on", search: "widgets.ended", reaches: "Civil Wars, Pacts, Subjects, Factions Timeline, Idea Timeline" }
+    Info { id: "count_for", label: "Expeditionary Forces Count For", values: [("owner", "Owner"), ("host", "Host")], default: "owner", search: "widgets.count_for", reaches: "Army, Air Force, Navy" }
+    Info { id: "country_names", label: "Country Names", values: SWITCH, default: "on", search: "widgets.country_names", reaches: "Bars, Tables, Meters, Matrices, Timelines, Lines, Flows" }
+]
+pub fn Key.info(key: Key) -> Info { KEYS[std.arena.Ordinal.index(key)].clone() }
+pub fn Key.id(key: Key) -> str { KEYS[std.arena.Ordinal.index(key)].id.clone() }
+pub fn Key.code_default(key: Key) -> str { KEYS[std.arena.Ordinal.index(key)].default.clone() }
+/// Whether it is only on or off.
+pub fn Key.is_switch(key: Key) -> bool { KEYS[std.arena.Ordinal.index(key)].values == SWITCH }
+pub fn Key.value_label(key: Key, token: str) -> str {
+    for value in KEYS[std.arena.Ordinal.index(key)].values { if value.0 == token { return value.1.clone() } }
+    ""
+}
+
+/// Which options follow a default, by their names, and what each token means to them: the first that an option may hold.
+struct Binding { key: Key, names: Vec<str>, values: Vec<(str, Vec<OptionValue>)> }
+priv fn switched(key: Key, names: Vec<str>) -> Binding { Binding { key, names: names.clone(), values: [(ON, [.Toggle(true)]), (OFF, [.Toggle(false)])] } }
+priv fn choice(text: str) -> OptionValue { .Choice(text.clone()) }
+/// The binding of a default that options follow; three have none.
+priv fn binding(key: Key) -> Option<Binding> {
+    match key {
+        .Footers => .None
+        .RowHeight => .None
+        .Bars => .None
+        .Highlight => .Some(switched(key, ["highlight"]))
+        .AlwaysShow => .Some(Binding { key, names: ["follow"], values: [(SELECTED, [.Country(.None)]), (NONE, [.NoCountry])] })
+        .Top => .Some(Binding { key, names: ["top"], values: [("5", [.Count(.Some(5))]), ("10", [.Count(.Some(10))]), ("15", [.Count(.Some(15))]), ("20", [.Count(.Some(20))]), (ALL, [.Count(.None)])] })
+        .RankChanges => .Some(Binding { key, names: ["rankChanges"], values: [(BARS_AND_TABLES, [.Toggle(true)]), (BARS_ONLY, [.Toggle(true)]), (OFF, [.Toggle(false)])] })
+        .Legend => .Some(Binding { key, names: ["legend"], values: [("when-needed", [choice("when-needed")]), ("top", [choice("top")]), ("bottom", [choice("bottom")]), ("side", [choice("side")])] })
+        .EndLabels => .Some(switched(key, ["endLabels"]))
+        .BarLabels => .Some(switched(key, ["barLabels", "labels"]))
+        .Area => .Some(switched(key, ["area"]))
+        .Ratio => .Some(switched(key, ["ratio"]))
+        .TimeAxis => .Some(Binding { key, names: ["time"], values: [("fold", [choice("fold")]), ("true-time", [choice("true")])] })
+        .Art => .Some(switched(key, ["art", "iconsOnBars"]))
+        .Ended => .Some(Binding { key, names: ["ended"], values: [(ON, [.Toggle(true), choice("shown")]), (OFF, [.Toggle(false), choice("hidden")])] })
+        .CountFor => .Some(Binding { key, names: ["countFor", "ownership"], values: [("owner", [choice("owner"), choice("roster")]), ("host", [choice("host"), choice("effective"), choice("logical")])] })
+        .Names => .Some(switched(key, ["countryNames"]))
+    }
+}
+/// What a token of a default means to an option, if it means anything.
+pub fn Key.value(key: Key, option: OptionEntry, token: str) -> Option<OptionValue> { value_in(binding(key)?, option, token) }
+priv fn value_in(bound: Binding, option: OptionEntry, token: str) -> Option<OptionValue> {
+    for value in bound.values {
+        if value.0 != token { continue }
+        for candidate in value.1 { if option.kind.holds(candidate) { return .Some(candidate.clone()) } }
+        return .None
+    }
+    .None
+}
+/// The default that an option follows: one that is called so, whose every token it can hold, and whose own default is the option's.
+pub fn bound(option: OptionEntry) -> Option<Key> {
+    for key in Key.EVERY {
+        let .Some(own) = binding(key) else { continue }
+        if !own.names.contains(option.name) { continue }
+        for value in own.values { if value_in(own, option, value.0).is_none() { return .None } }
+        let follows = option.kind is .Toggle { .. } | .Choice { .. } | .Count { .. } | .Country
+        if follows && value_in(own, option, key.code_default()) == .Some(option.kind.default_value()) { return .Some(key) }
+        return .None
+    }
+    .None
+}
+
+priv fn switch_token(on: Option<bool>) -> Option<str> { if on is .Some(is_on) { .Some(if is_on { ON } else { OFF }) } else { .None } }
+priv fn is_on(token: Option<str>) -> Option<bool> { if token is .Some(own) { .Some(own == ON) } else { .None } }
+/// The tokens of a default with several values, in the order of its cases.
+priv fn token_of(key: Key, at: Option<u64>) -> Option<str> { if at is .Some(place) { .Some(KEYS[std.arena.Ordinal.index(key)].values[place].0.clone()) } else { .None } }
+priv fn place_of(key: Key, token: Option<str>) -> Option<u64> {
+    let .Some(own) = token else { return .None }
+    KEYS[std.arena.Ordinal.index(key)].values.find_index({ value => value.0 == own })
+}
+
+pub fn WidgetDefaults.is_empty(defaults: WidgetDefaults) -> bool { defaults == WidgetDefaults {} }
+/// The token that the user chose.
+pub fn WidgetDefaults.get(d: WidgetDefaults, key: Key) -> Option<str> {
+    match key {
+        .Footers => switch_token(d.footers)
+        .Highlight => switch_token(d.highlight)
+        .AlwaysShow => token_of(key, d.always_show.map({ move x => match x { .Selected => 0u64, .None => 1 } }))
+        .Top => token_of(key, d.top.map({ move x => match x { .Five => 0u64, .Ten => 1, .Fifteen => 2, .Twenty => 3, .All => 4 } }))
+        .RankChanges => token_of(key, d.rank_changes.map({ move x => match x { .BarsAndTables => 0u64, .BarsOnly => 1, .Off => 2 } }))
+        .RowHeight => token_of(key, d.row_height.map({ move x => match x { .Compact => 0u64, .Normal => 1, .Comfortable => 2 } }))
+        .Bars => token_of(key, d.bars.map({ move x => match x { .Every => 0u64, .Sorted => 1, .Off => 2 } }))
+        .Legend => token_of(key, d.legend.map({ move x => match x { .WhenNeeded => 0u64, .Top => 1, .Bottom => 2, .Side => 3 } }))
+        .EndLabels => switch_token(d.end_labels)
+        .BarLabels => switch_token(d.bar_labels)
+        .Area => switch_token(d.area)
+        .Ratio => switch_token(d.ratio)
+        .TimeAxis => token_of(key, d.time_axis.map({ move x => match x { .Fold => 0u64, .TrueTime => 1 } }))
+        .Art => switch_token(d.art)
+        .Ended => switch_token(d.ended)
+        .CountFor => token_of(key, d.count_for.map({ move x => match x { .Owner => 0u64, .Host => 1 } }))
+        .Names => switch_token(d.names)
+    }
+}
+/// The token that counts.
+pub fn WidgetDefaults.token(defaults: WidgetDefaults, key: Key) -> str { defaults.get(key) ?? key.code_default() }
+/// With another token. The app's own default, or a token that there isn't, stands for no choice.
+pub fn WidgetDefaults.with(defaults: WidgetDefaults, key: Key, token: Option<str>) -> WidgetDefaults {
+    let own: Option<str> = .None
+    if token is .Some(asked) && asked != key.code_default() && place_of(key, token).is_some() { own = .Some(asked.clone()) }
+    let at = place_of(key, own)
+    let next = defaults
+    match key {
+        .Footers => next.footers = is_on(own)
+        .Highlight => next.highlight = is_on(own)
+        .AlwaysShow => next.always_show = at.map({ move i => [AlwaysShow.Selected, .None][i] })
+        .Top => next.top = at.map({ move i => [CountriesShown.Five, .Ten, .Fifteen, .Twenty, .All][i] })
+        .RankChanges => next.rank_changes = at.map({ move i => [RankChanges.BarsAndTables, .BarsOnly, .Off][i] })
+        .RowHeight => next.row_height = at.map({ move i => [RowHeight.Compact, .Normal, .Comfortable][i] })
+        .Bars => next.bars = at.map({ move i => [Bars.Every, .Sorted, .Off][i] })
+        .Legend => next.legend = at.map({ move i => [LegendAt.WhenNeeded, .Top, .Bottom, .Side][i] })
+        .EndLabels => next.end_labels = is_on(own)
+        .BarLabels => next.bar_labels = is_on(own)
+        .Area => next.area = is_on(own)
+        .Ratio => next.ratio = is_on(own)
+        .TimeAxis => next.time_axis = at.map({ move i => [MonthAxis.Fold, .TrueTime][i] })
+        .Art => next.art = is_on(own)
+        .Ended => next.ended = is_on(own)
+        .CountFor => next.count_for = at.map({ move i => [CountFor.Owner, .Host][i] })
+        .Names => next.names = is_on(own)
+    }
+    next
+}
+/// Whether tables show changes of rank, where the user said so.
+pub fn WidgetDefaults.table_ranks(defaults: WidgetDefaults) -> Option<bool> { if defaults.rank_changes is .Some(ranks) { .Some(ranks is .BarsAndTables) } else { .None } }
+
+/// Whether a table has its own mind about a default.
+pub fn table_overrides(key: Key, table: TableChoices) -> bool {
+    match key {
+        .RowHeight => table.height.is_some()
+        .Bars => table.bars.is_some()
+        .RankChanges => table.rank.is_some()
+        _ => false
+    }
+}
+pub fn without_table(key: Key, table: TableChoices) -> TableChoices {
+    let next = table.clone()
+    match key {
+        .RowHeight => next.height = .None
+        .Bars => next.bars = .None
+        .RankChanges => next.rank = .None
+        _ => {}
+    }
+    next
+}

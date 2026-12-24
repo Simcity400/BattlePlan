@@ -1,0 +1,50 @@
+namespace settings.keys
+
+test "every chord of every action goes round, and only the first letters are big" {
+    for action in actions() {
+        assert Action.from_id(action.id()) == .Some(action) && !action.label().is_empty()
+        for chord in Keymap.usual().chords(action) { assert Chord.parse(chord.text())? == chord }
+    }
+    assert Chord.parse(" ctrl+SHIFT+a ")?.text() == "Ctrl+Shift+A" && Chord.parse("Num +")?.key is .NumPlus
+    assert Chord.parse("shift+/")? == Chord.of_key(.Char('/')) && Chord.parse("=")? == Chord.of_key(.Char('+')) && Chord.parse("f24")?.key == .F(24)
+    for wrong in ["", "f25", "ab", "ctrl+", "é"] { assert (try Chord.parse(wrong)) is .Err(_) }
+}
+test "a chord in a file is refused where its list ends" {
+    let read = try game.json.from_bytes<Vec<Chord>>("[\"Ctrl+K\",\"Hyper+K\"]")
+    assert read is .Err(unread) && unread.text() == "“Hyper+K” isn\u{2019}t a key BattlePlan knows. at line 1 column 20"
+    assert game.json.to_text(game.json.from_bytes<Vec<Key>>("[{\"Char\":\"a\"},\"Up\",{\"F\":3},{\"Other\":7}]")?) == "[{\"Char\":\"a\"},\"Up\",{\"F\":3},{\"Other\":7}]"
+}
+test "the keys of the app are in nobody's way" { assert Keymap.usual().conflicts().is_empty() }
+test "overrides are checked" {
+    let none = std.BTreeMap.new<str, Vec<Chord>>()
+    check_overrides(none)?
+    let told = std.BTreeMap.new<str, Vec<Chord>>()
+    told.insert("app.search", [Chord.parse("ctrl+b")?])
+    assert (try check_overrides(told)) is .Err(.Refused { why }) && why == "Key Bindings: Ctrl+B is on both Toggle Sidebar and Search."
+    told.insert("app.search", [Chord.of_key(.Escape)])
+    assert (try check_overrides(told)) is .Err(.Refused { why }) && why == "Key Bindings: Search: $ESC_KEPT."
+    let odd = std.BTreeMap.new<str, Vec<Chord>>()
+    odd.insert("app.nothing", [])
+    assert (try check_overrides(odd)) is .Err(.Refused { .. })
+}
+test "binding to the default leaves no override" {
+    let game = GameKeys.new()
+    let one = set(std.BTreeMap.new(), game, .Search, [Chord.of_key(.F(5))])
+    assert one.len() == 1 && Keymap.resolve(one, game).is_changed(.Search) && Keymap.resolve(one, game).changed_count() == 1
+    assert set(one, game, .Search, [Chord.of_key(.Char('/'))]).is_empty() && reset(one, .Search).is_empty()
+}
+test "the game writes its keys another way" {
+    let .Some(chord) = from_game("ctrl + F1") else { assert false; return }
+    assert game_text(chord) == "ctrl+F1" && from_game("a+b").is_none() && from_game("shift+COMMA") == .Some(Chord.of_key(.Char(',')))
+    assert game_chords("x.gui", ["a", " ", "a", "b", "c"]) == .Keys([Chord.of_key(.Char('a')), Chord.of_key(.Char('b'))])
+    assert game_chords("x.gui", ["a", "nokey"]) is .NotRead(_)
+}
+test "a chord is found by its words" {
+    let chord = Chord.parse("Ctrl+PgUp")?
+    assert chord_matches(chord, "ctrl+pgup") && chord_matches(chord, "pgup") && !chord_matches(chord, "shift") && !chord_matches(chord, " ")
+    assert matched_parts(chord, "PgUp") == [false, true] && chord_matches(Chord.of_key(.NumPlus), "num")
+}
+test "the narrower scope wins" {
+    let map = Keymap.usual()
+    assert map.action([.Playback, .Walk], Chord.of_key(.Char(' '))) == .Some(.WalkJump) && map.action([.Playback], Chord.of_key(.Char(' '))) == .Some(.Play)
+}

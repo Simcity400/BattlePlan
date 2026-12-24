@@ -1,0 +1,389 @@
+/// Everything a key can do, what it is bound to and what the user bound it to instead.
+namespace settings.keys
+
+/// Where a key counts.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Scope { App, Playback, Map, Cameras, Walk, Fly }
+/// Whether two of them can count at the same time.
+pub fn Scope.meets(a: Scope, b: Scope) -> bool {
+    if a is .App | .Cameras || b is .App | .Cameras { return true }
+    a == b || (a is .Playback | .Map && b is .Playback | .Map)
+}
+/// The lower one wins a chord.
+priv fn Scope.rank(scope: Scope) -> u8 {
+    match scope {
+        .App => 0
+        .Walk => 1
+        .Fly => 1
+        .Playback => 2
+        .Cameras => 3
+        .Map => 4
+    }
+}
+/// How the settings group them.
+@derive(Copy, Eq, Ord, Hash)
+pub enum Section { App, Playback, Map, MapModes, Walk, Fly }
+pub const Section.ALL: [Section; 6] = [.App, .Playback, .Map, .MapModes, .Walk, .Fly]
+pub fn Section.label(section: Section) -> str {
+    match section {
+        .App => "App"
+        .Playback => "Playback"
+        .Map => "Map"
+        .MapModes => "Map Modes"
+        .Walk => "Walk"
+        .Fly => "Fly"
+    }
+}
+/// Where the game's own files say which key it is.
+@derive(Eq)
+pub enum GameKey { Keybind(str), Button(str), Slot(u8), Minimap, Zoom { into: bool } }
+@derive(Eq)
+pub enum Source { Ours(Vec<Chord>), Game(GameKey) }
+
+@derive(Copy, Eq, Ord, Hash)
+pub enum Action {
+    Sidebar, Search, FullScreen, Expand, PageNext, PagePrevious, Diagnostics, InterfaceLarger, InterfaceSmaller, InterfaceReset
+    Play, SpeedUp, SpeedDown, Speed(u8)
+    PanUp, PanDown, PanLeft, PanRight, ZoomIn, ZoomOut, Find, Minimap, AllModes, DayNight, PlayerCounters, CounterColours, AlliedPlans, Fog, Radar, Slot(u8)
+    CameraNext, WalkForward, WalkBack, WalkLeft, WalkRight, WalkJump, WalkGrow, WalkShrink, WalkResetSize, WalkPerson
+    FlyThrottleUp, FlyThrottleDown, FlyTurnLeft, FlyTurnRight, FlyClimb, FlyDive, FlyFreeLook, FlyView
+}
+pub const MAP_SLOTS: u8 = 11
+
+/// An action with its name in files, what it is called and where it belongs.
+struct Row { action: Action, id: str, label: str, section: Section }
+priv const ROWS: [Row; 62] = [
+    Row { action: .Sidebar, id: "app.sidebar", label: "Toggle Sidebar", section: .App }
+    Row { action: .Search, id: "app.search", label: "Search", section: .App }
+    Row { action: .FullScreen, id: "app.full-screen", label: "Full Screen", section: .App }
+    Row { action: .Expand, id: "widget.expand", label: "Expand Widget", section: .App }
+    Row { action: .PageNext, id: "app.page-next", label: "Next Page", section: .App }
+    Row { action: .PagePrevious, id: "app.page-previous", label: "Previous Page", section: .App }
+    Row { action: .Diagnostics, id: "app.diagnostics", label: "Diagnostics", section: .App }
+    Row { action: .InterfaceLarger, id: "app.interface-larger", label: "Larger Interface", section: .App }
+    Row { action: .InterfaceSmaller, id: "app.interface-smaller", label: "Smaller Interface", section: .App }
+    Row { action: .InterfaceReset, id: "app.interface-reset", label: "Reset Interface Scale", section: .App }
+    Row { action: .Play, id: "playback.play", label: "Play Or Pause", section: .Playback }
+    Row { action: .SpeedUp, id: "playback.up", label: "Speed Up", section: .Playback }
+    Row { action: .SpeedDown, id: "playback.down", label: "Speed Down", section: .Playback }
+    Row { action: .Speed(1), id: "playback.level-1", label: "Speed 1", section: .Playback }
+    Row { action: .Speed(2), id: "playback.level-2", label: "Speed 2", section: .Playback }
+    Row { action: .Speed(3), id: "playback.level-3", label: "Speed 3", section: .Playback }
+    Row { action: .Speed(4), id: "playback.level-4", label: "Speed 4", section: .Playback }
+    Row { action: .Speed(5), id: "playback.level-5", label: "Speed 5", section: .Playback }
+    Row { action: .PanUp, id: "map.pan-up", label: "Pan Up", section: .Map }
+    Row { action: .PanDown, id: "map.pan-down", label: "Pan Down", section: .Map }
+    Row { action: .PanLeft, id: "map.pan-left", label: "Pan Left", section: .Map }
+    Row { action: .PanRight, id: "map.pan-right", label: "Pan Right", section: .Map }
+    Row { action: .ZoomIn, id: "map.zoom-in", label: "Zoom In", section: .Map }
+    Row { action: .ZoomOut, id: "map.zoom-out", label: "Zoom Out", section: .Map }
+    Row { action: .Find, id: "map.find", label: "Find", section: .Map }
+    Row { action: .Minimap, id: "map.minimap", label: "Minimap", section: .Map }
+    Row { action: .AllModes, id: "map.all-modes", label: "All Map Modes", section: .Map }
+    Row { action: .DayNight, id: "map.day-night", label: "Day And Night", section: .Map }
+    Row { action: .PlayerCounters, id: "map.player-counters", label: "Player Counters Only", section: .Map }
+    Row { action: .CounterColours, id: "map.counter-colours", label: "Counter Colours", section: .Map }
+    Row { action: .AlliedPlans, id: "map.allied-plans", label: "Allied Plans", section: .Map }
+    Row { action: .Fog, id: "map.fog", label: "Fog Of War", section: .Map }
+    Row { action: .Radar, id: "map.radar", label: "Radar", section: .Map }
+    Row { action: .Slot(1), id: "map.slot-1", label: "Map Mode Slot 1", section: .MapModes }
+    Row { action: .Slot(2), id: "map.slot-2", label: "Map Mode Slot 2", section: .MapModes }
+    Row { action: .Slot(3), id: "map.slot-3", label: "Map Mode Slot 3", section: .MapModes }
+    Row { action: .Slot(4), id: "map.slot-4", label: "Map Mode Slot 4", section: .MapModes }
+    Row { action: .Slot(5), id: "map.slot-5", label: "Map Mode Slot 5", section: .MapModes }
+    Row { action: .Slot(6), id: "map.slot-6", label: "Map Mode Slot 6", section: .MapModes }
+    Row { action: .Slot(7), id: "map.slot-7", label: "Map Mode Slot 7", section: .MapModes }
+    Row { action: .Slot(8), id: "map.slot-8", label: "Map Mode Slot 8", section: .MapModes }
+    Row { action: .Slot(9), id: "map.slot-9", label: "Map Mode Slot 9", section: .MapModes }
+    Row { action: .Slot(10), id: "map.slot-10", label: "Map Mode Slot 10", section: .MapModes }
+    Row { action: .Slot(11), id: "map.slot-11", label: "Map Mode Slot 11", section: .MapModes }
+    Row { action: .CameraNext, id: "camera.next", label: "Switch Camera", section: .Walk }
+    Row { action: .WalkForward, id: "walk.forward", label: "Forward", section: .Walk }
+    Row { action: .WalkBack, id: "walk.back", label: "Back", section: .Walk }
+    Row { action: .WalkLeft, id: "walk.left", label: "Left", section: .Walk }
+    Row { action: .WalkRight, id: "walk.right", label: "Right", section: .Walk }
+    Row { action: .WalkJump, id: "walk.jump", label: "Jump · Twice To Fly", section: .Walk }
+    Row { action: .WalkGrow, id: "walk.grow", label: "Grow", section: .Walk }
+    Row { action: .WalkShrink, id: "walk.shrink", label: "Shrink", section: .Walk }
+    Row { action: .WalkResetSize, id: "walk.reset-size", label: "Reset Size", section: .Walk }
+    Row { action: .WalkPerson, id: "walk.person", label: "First Or Third Person", section: .Walk }
+    Row { action: .FlyThrottleUp, id: "fly.throttle-up", label: "Throttle Up", section: .Fly }
+    Row { action: .FlyThrottleDown, id: "fly.throttle-down", label: "Throttle Down", section: .Fly }
+    Row { action: .FlyTurnLeft, id: "fly.turn-left", label: "Turn Left", section: .Fly }
+    Row { action: .FlyTurnRight, id: "fly.turn-right", label: "Turn Right", section: .Fly }
+    Row { action: .FlyClimb, id: "fly.climb", label: "Climb", section: .Fly }
+    Row { action: .FlyDive, id: "fly.dive", label: "Dive", section: .Fly }
+    Row { action: .FlyFreeLook, id: "fly.free-look", label: "Centre Camera", section: .Fly }
+    Row { action: .FlyView, id: "fly.view", label: "Chase Or Nose View", section: .Fly }
+]
+/// In the order in which the settings list them.
+pub fn actions() -> Vec<Action> { [row.action for row in ROWS] }
+priv fn at_of(action: Action) -> Option<u64> { ROWS.find_index({ row => row.action == action }) }
+pub fn Action.id(action: Action) -> str { if at_of(action) is .Some(at) { ROWS[at].id.clone() } else { "" } }
+pub fn Action.from_id(id: str) -> Option<Action> {
+    let at = ROWS.find_index({ row => row.id == id })
+    .Some(ROWS[at?].action)
+}
+pub fn Action.label(action: Action) -> str { if at_of(action) is .Some(at) { ROWS[at].label.clone() } else { "" } }
+pub fn Action.section(action: Action) -> Section {
+    if at_of(action) is .Some(at) { return ROWS[at].section }
+    if action is .Speed(_) { .Playback } else { .MapModes }
+}
+pub fn Action.scope(action: Action) -> Scope {
+    match action.section() {
+        .App => .App
+        .Playback => .Playback
+        .Map => .Map
+        .MapModes => .Map
+        .Walk => if action is .CameraNext { .Cameras } else { .Walk }
+        .Fly => .Fly
+    }
+}
+priv fn plain(letters: str) -> Source { .Ours([Chord.of_key(.Char(letter)) for letter in letters.chars()]) }
+priv fn with_ctrl(keys: [Key]) -> Source { .Ours([Chord { ctrl: true, shift: false, alt: false, key } for key in keys]) }
+priv fn either(letter: u32, key: Key) -> Source { .Ours([Chord.of_key(.Char(letter)), Chord.of_key(key)]) }
+priv fn button(name: str) -> Source { .Game(.Button(name.clone())) }
+priv fn keybind(name: str) -> Source { .Game(.Keybind(name.clone())) }
+pub fn Action.source(action: Action) -> Source {
+    match action {
+        .Sidebar => with_ctrl([.Char('b')])
+        .Search => plain("/")
+        .FullScreen => .Ours([Chord.of_key(.F(11))])
+        .Expand => with_ctrl([.Enter])
+        .PageNext => with_ctrl([.PageDown])
+        .PagePrevious => with_ctrl([.PageUp])
+        .Diagnostics => with_ctrl([.F(3)])
+        .InterfaceLarger => with_ctrl([.Char('+'), .NumPlus])
+        .InterfaceSmaller => with_ctrl([.Char('-'), .NumMinus])
+        .InterfaceReset => with_ctrl([.Char('0')])
+        .Play => plain(" ")
+        .SpeedUp => either('+', .NumPlus)
+        .SpeedDown => either('-', .NumMinus)
+        .Speed(n) => if n >= 1 && n <= 5 { .Ours([Chord.of_key(.Char('0' + n.to_u32()))]) } else { .Ours([]) }
+        .PanUp => keybind("camera_pan_up")
+        .PanDown => keybind("camera_pan_down")
+        .PanLeft => keybind("camera_pan_left")
+        .PanRight => keybind("camera_pan_right")
+        .ZoomIn => .Game(.Zoom { into: true })
+        .ZoomOut => .Game(.Zoom { into: false })
+        .Find => button("open_find_view_button")
+        .Minimap => .Game(.Minimap)
+        .AllModes => button("mapmodes_all")
+        .DayNight => button("day_night_toggle")
+        .PlayerCounters => button("player_counters_toggle")
+        .CounterColours => button("button_counters_color_mode")
+        .AlliedPlans => button("button_allied_plans")
+        .Fog => button("button_fog")
+        .Radar => button("button_radar")
+        .Slot(n) => .Game(.Slot(n))
+        .CameraNext => .Ours([Chord.of_key(.F(12))])
+        .WalkForward => plain("w")
+        .WalkBack => plain("s")
+        .WalkLeft => plain("a")
+        .WalkRight => plain("d")
+        .WalkJump => plain(" ")
+        .WalkGrow => plain("q")
+        .WalkShrink => plain("e")
+        .WalkResetSize => plain("0")
+        .WalkPerson => plain("v")
+        .FlyThrottleUp => plain("e")
+        .FlyThrottleDown => plain("q")
+        .FlyTurnLeft => either('a', .Left)
+        .FlyTurnRight => either('d', .Right)
+        .FlyClimb => either('w', .Up)
+        .FlyDive => either('s', .Down)
+        .FlyFreeLook => plain("c")
+        .FlyView => plain("v")
+    }
+}
+pub fn Action.is_from_game(action: Action) -> bool { action.source() is .Game(_) }
+
+/// An action holds at most two chords.
+pub const MOST_CHORDS: u64 = 2
+@derive(Eq)
+pub enum Bound { Keys(Vec<Chord>), NotRead(str) }
+pub fn Bound.chords(bound: Bound) -> Vec<Chord> { if bound is .Keys(chords) { chords.clone() } else { [] } }
+/// What the game's files say, by action.
+@derive(Eq)
+pub struct GameKeys { pub defaults: std.BTreeMap<Action, Bound>, pub modes: std.BTreeMap<u8, str> }
+pub fn GameKeys.new() -> GameKeys { GameKeys { defaults: std.BTreeMap.new(), modes: std.BTreeMap.new() } }
+pub const NO_GAME_KEYS: str = "The Game\u{2019}s Keys Aren\u{2019}t Read Yet"
+pub fn not_read(file: str, text: str) -> str { "Couldn\u{2019}t Read “$text” From $file" }
+/// The chords of a list in one of the game's files.
+pub fn game_chords(file: str, texts: [str]) -> Bound {
+    let chords: Vec<Chord> = []
+    for item in texts {
+        let text = game.text.trim(item)
+        if text.is_empty() { continue }
+        let .Some(chord) = from_game(text) else { return .NotRead(not_read(file, text)) }
+        if !chords.contains(chord) { chords.push(chord) }
+    }
+    chords.truncate(MOST_CHORDS)
+    .Keys(chords)
+}
+priv const GAME_NAMES: [(str, Key); 22] = [
+    ("UP", .Up), ("DOWN", .Down), ("LEFT", .Left), ("RIGHT", .Right), ("PRIOR", .PageUp), ("NEXT", .PageDown), ("PAGEUP", .PageUp), ("PAGEDOWN", .PageDown),
+    ("HOME", .Home), ("END", .End), ("INSERT", .Insert), ("DELETE", .Delete), ("RETURN", .Enter), ("TAB", .Tab), ("BACK", .Backspace), ("ESCAPE", .Escape),
+    ("SPACE", .Char(' ')), ("COMMA", .Char(',')), ("PERIOD", .Char('.')), ("KP_PLUS", .NumPlus), ("KP_MINUS", .NumMinus), ("SLASH", .Char('/')),
+]
+/// A chord as the game writes it: `ctrl+F1`.
+pub fn from_game(text: str) -> Option<Chord> {
+    let chord = Chord.of_key(.Other(0))
+    let key: Option<Key> = .None
+    for item in text.split("+") {
+        let part = game.text.trim(item).to_owned()
+        let word = std.text.ascii_lower_str(part)
+        if word == "ctrl" || word == "control" { chord.ctrl = true } else if word == "shift" { chord.shift = true } else if word == "alt" { chord.alt = true } else {
+            if key.is_some() { return .None }
+            let read = game_key(part)
+            if read.is_none() { return .None }
+            key = read
+        }
+    }
+    chord.key = key?
+    if chord.key.is_sign() { chord.shift = false }
+    .Some(chord)
+}
+priv fn game_key(part: str) -> Option<Key> {
+    for item in GAME_NAMES { if std.text.eq_ignore_ascii_case(part, item.0) { return .Some(item.1) } }
+    if function_key(part) is .Some(key) { return .Some(key) }
+    let letter = only_letter(part)?
+    if letter == '+' || letter == '=' { return .Some(.Char('+')) }
+    if is_letter_or_digit(letter) || ",./-;'[]\\`".contains(text_of(letter)) { .Some(.Char(small(letter))) } else { .None }
+}
+/// The other way round.
+pub fn game_text(chord: Chord) -> str {
+    let key = match chord.key {
+        .F(n) => "F$n"
+        .Char(letter) => if letter == ' ' { "SPACE" } else if letter == ',' { "COMMA" } else if letter == '.' { "PERIOD" } else { text_of(letter) }
+        _ => chord.key.name()
+    }
+    if !(chord.key is .Char(_) | .F(_)) { for item in GAME_NAMES { if item.1 == chord.key { key = item.0.clone(); break } } }
+    "${if chord.ctrl { "ctrl+" } else { "" }}${if chord.shift { "shift+" } else { "" }}${if chord.alt { "alt+" } else { "" }}$key"
+}
+
+/// What the user bound, by the id of the action.
+pub fn check_overrides(overrides: std.BTreeMap<str, Vec<Chord>>) fails { settings.machine.Undone } {
+    for item in overrides.entries_cloned() {
+        let .Some(action) = Action.from_id(item.0) else { fail settings.machine.refused("Key Bindings: “${item.0}” isn\u{2019}t an action this BattlePlan knows.") }
+        if item.1.len() > MOST_CHORDS { fail settings.machine.refused("Key Bindings: ${action.label()} holds at most two keys.") }
+        for chord in item.1 {
+            if kept_for(chord.key, Mods { ctrl: chord.ctrl, shift: chord.shift, alt: chord.alt }) is .Some(why) { fail settings.machine.refused("Key Bindings: ${action.label()}: $why.") }
+        }
+    }
+    let conflicts = Keymap.resolve(overrides, GameKeys.new()).conflicts()
+    if conflicts.len() > 0 {
+        let first = conflicts[0]
+        fail settings.machine.refused("Key Bindings: ${first.chord.text()} is on both ${first.one.label()} and ${first.other.label()}.")
+    }
+}
+/// What an action is bound to while the user has changed nothing.
+pub fn default_of(action: Action, game: GameKeys) -> Bound {
+    match action.source() {
+        .Ours(chords) => .Keys(chords.clone())
+        .Game(key) => {
+            if key is .Zoom { into } { return .Keys([Chord.of_key(if into { .PageUp } else { .PageDown })]) }
+            if game.defaults.get_view(action) is .Some(bound) { bound.to_owned() } else { .NotRead(NO_GAME_KEYS) }
+        }
+    }
+}
+
+@derive(Copy, Eq)
+pub struct Conflict { pub one: Action, pub other: Action, pub chord: Chord }
+/// What every action is bound to, in the order of `actions`.
+@derive(Eq)
+pub struct Keymap { priv defaults: Vec<Bound>, priv bound: Vec<Bound> }
+pub fn Keymap.resolve(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys) -> Keymap {
+    let map = Keymap { defaults: [], bound: [] }
+    for row in ROWS {
+        let default = default_of(row.action, game)
+        map.bound.push(if overrides.get_view(row.id) is .Some(chords) { .Keys(chords.to_owned()) } else { default.clone() })
+        map.defaults.push(default)
+    }
+    map
+}
+pub fn Keymap.usual() -> Keymap { Keymap.resolve(std.BTreeMap.new(), GameKeys.new()) }
+pub fn Keymap.bound(map: Keymap, action: Action) -> Bound { if at_of(action) is .Some(at) { map.bound[at].clone() } else { .Keys([]) } }
+pub fn Keymap.defaulted(map: Keymap, action: Action) -> Bound { if at_of(action) is .Some(at) { map.defaults[at].clone() } else { .Keys([]) } }
+pub fn Keymap.chords(map: Keymap, action: Action) -> Vec<Chord> { map.bound(action).chords() }
+pub fn Keymap.first(map: Keymap, action: Action) -> Option<Chord> {
+    let chords = map.chords(action)
+    if chords.is_empty() { .None } else { .Some(chords[0]) }
+}
+pub fn Keymap.is_changed(map: Keymap, action: Action) -> bool { map.bound(action) != map.defaulted(action) }
+pub fn Keymap.changed_count(map: Keymap) -> u64 {
+    let count: u64 = 0
+    for i in 0..ROWS.len() { if map.bound[i] != map.defaults[i] { count += 1 } }
+    count
+}
+priv fn holds(bound: Bound, chord: Chord) -> bool { bound is .Keys(chords) && chords.contains(chord) }
+/// What a chord does where these scopes count. The first of equal rank wins.
+pub fn Keymap.action(map: Keymap, scopes: [Scope], chord: Chord) -> Option<Action> {
+    let best: Option<Action> = .None
+    let least: u8 = 255
+    for i in 0..ROWS.len() {
+        if !holds(map.bound[i], chord) { continue }
+        let scope = ROWS[i].action.scope()
+        if scope.rank() < least && scopes.any({ one => one == scope }) {
+            best = .Some(ROWS[i].action)
+            least = scope.rank()
+        }
+    }
+    best
+}
+/// Who else holds a chord where it would be in the way.
+pub fn Keymap.holder(map: Keymap, of: Action, chord: Chord) -> Option<Action> {
+    for i in 0..ROWS.len() {
+        let other = ROWS[i].action
+        if other != of && holds(map.bound[i], chord) && other.scope().meets(of.scope()) { return .Some(other) }
+    }
+    .None
+}
+pub fn Keymap.conflicts(map: Keymap) -> Vec<Conflict> {
+    let out: Vec<Conflict> = []
+    for i in 0..ROWS.len() {
+        let own = map.bound[i].chords()
+        for j in i + 1..ROWS.len() {
+            let (one, other) = (ROWS[i].action, ROWS[j].action)
+            if !one.scope().meets(other.scope()) { continue }
+            for chord in own { if holds(map.bound[j], chord) { out.push(Conflict { one, other, chord }); break } }
+        }
+    }
+    out
+}
+/// The other action of the first conflict that an action has.
+pub fn Keymap.outside(map: Keymap, action: Action) -> Option<(Action, Chord)> {
+    for conflict in map.conflicts() {
+        if conflict.one == action { return .Some((conflict.other, conflict.chord)) }
+        if conflict.other == action { return .Some((conflict.one, conflict.chord)) }
+    }
+    .None
+}
+pub fn winner(one: Action, other: Action) -> Action { if other.scope().rank() < one.scope().rank() { other } else { one } }
+
+/// The overrides with an action bound to these chords. Its own default needs no entry.
+pub fn set(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys, action: Action, chords: Vec<Chord>) -> std.BTreeMap<str, Vec<Chord>> {
+    let next = overrides.clone()
+    if default_of(action, game) == .Keys(chords.clone()) { let _ = next.remove(action.id()) } else { next.insert(action.id(), chords.clone()) }
+    next
+}
+pub fn reset(overrides: std.BTreeMap<str, Vec<Chord>>, action: Action) -> std.BTreeMap<str, Vec<Chord>> {
+    let next = overrides.clone()
+    let _ = next.remove(action.id())
+    next
+}
+/// Takes a chord from one action and binds another to `chords`.
+pub fn moved(overrides: std.BTreeMap<str, Vec<Chord>>, game: GameKeys, map: Keymap, to: Action, chords: Vec<Chord>, from: Action, chord: Chord) -> std.BTreeMap<str, Vec<Chord>> {
+    let left = [held for held in map.chords(from) if held != chord]
+    set(set(overrides, game, from, left), game, to, chords)
+}
+/// Whether the search of the settings finds an action.
+pub fn matches(action: Action, query: str, map: Keymap) -> bool {
+    let wanted = game.text.lower(game.text.trim(query))
+    if wanted.is_empty() || game.text.lower(action.label()).contains(wanted) { return true }
+    map.chords(action).any({ chord => chord_matches(chord, wanted) })
+}
+/// Opens the name of what has the focus.
+pub fn rename_key() -> Chord { Chord.of_key(.F(2)) }
+/// What expands a widget, or takes it back.
+pub fn expand_key(map: Keymap, restore: bool) -> Option<Chord> { if restore { .Some(Chord.of_key(.Escape)) } else { map.first(.Expand) } }
