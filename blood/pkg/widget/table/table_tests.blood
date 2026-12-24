@@ -449,3 +449,89 @@ test "a log stays where it was read, and the way to newer events is a jump where
         assert own.table.widget.list.scroll.at() == 0.0 && own.table.state.anchor is .None && own.table.widget.list.focus is .None
     }
 }
+
+// Where the Rust app errs and this one does not: the allowed differences of blood/parity/W2.toml.
+
+test "a table without rows is drawn anew at another zoom" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let before = own.places()
+        own.given.zoom = 1.5
+        assert own.draw(kit)
+        let other = Shown.of(countries([], HOUR), 600.0, 300.0)
+        other.given.zoom = 1.5
+        let _ = other.draw(kit)
+        assert own.places() == other.places() && own.places() != before
+    }
+}
+/// Where each mark on the sheet lies.
+priv fn Shown.places(own: Shown) -> Vec<(f32, f32)> { [(item.0.a[0], item.0.a[1]) for item in own.table.widget.kept.sheet.draw_list()] }
+priv fn done_by(percent: i64) -> Model {
+    let table = Builder.new(HOUR)
+    let done = table.figures("done", "Done", .Progress)
+    table.columns[done.at].has_bars = true
+    let line = Line.new("c0")
+    line.amount(done, whole(percent))
+    table.push(line)
+    built(table)
+}
+test "a bar of something half done is drawn again when only the next hour has changed" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(done_by(50), 600.0, 300.0)
+        own.next = .Some(done_by(80))
+        let _ = own.draw(kit)
+        let first = own.serials()
+        own.next = .Some(done_by(20))
+        own.count = 1
+        let _ = own.draw(kit)
+        assert own.serials() != first
+    }
+}
+test "the card of a row keeps its own click after something else was pressed" {
+    provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let model = countries([50, 40, 30], HOUR)
+        model.rows[0].info.detail = .Some(Detail { window: "country", name: "Details", subject: "c0" })
+        let own = Shown.of(model, 170.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Row("c0"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        let _ = own.obey(own.table.widget.activate(own.given, Target.Head("name").key(), kit.styles.frame), kit)
+        let _ = own.draw(kit)
+        let _ = own.obey(own.table.widget.move_to(own.given, draw.marks.Point { x: at.x + 1.0, y: at.y }), kit)
+        let .Some(tip) = own.table.card(own.given, Source { model: own.model, next: own.next, around: own.around }, .None) else { assert false; return }
+        assert tip.click == .Some(.Detail) && own.table.state.sort == .Some(("name", .Ascending))
+    }
+}
+test "two turns of the wheel in one frame both count in a log" {
+    provide { sys.maths.C, sys.maths.C64, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        let own = Shown.of(events(60), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Row("e58"), false)
+        for _ in 0..2 {
+            let meant = own.table.widget.wheel(own.given, at, draw.marks.Point { x: 0.0, y: 60.0 }, .Free, kit.styles.frame)
+            if meant is .Body { input, .. } { let _ = own.table.obey(Source { model: own.model, next: own.next, around: own.around }, input) }
+        }
+        let _ = own.draw(kit)
+        assert own.table.widget.list.scroll.at() == 120.0
+    }
+}
+priv fn Shown.row_pointed(own: Shown) -> str { if own.table.pointed(Source { model: own.model, next: own.next, around: own.around }) is .Some(target) { target.row() ?? "no row" } else { "none" } }
+test "a row that is gone is not pointed at while it fades" {
+    provide { sys.maths.C, sys.maths.C64 } {
+        let kit = Kit.new()
+        let own = Shown.of(countries([50, 40, 30], HOUR), 600.0, 300.0)
+        let _ = own.draw(kit)
+        let at = own.at(.Row("c2"), false)
+        let _ = own.obey(own.table.widget.move_to(own.given, at), kit)
+        assert own.row_pointed() == "c2"
+        own.model = countries([50, 40], HOUR)
+        own.count = 1
+        let _ = own.draw(kit)
+        assert own.row_pointed() == "none" && own.table.widget.list.hover is .None
+    }
+}
