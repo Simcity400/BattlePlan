@@ -22,6 +22,16 @@ part = "damage"
 what = "48 damaged blocks of every table: refused by both, or read and written as the same bytes"
 
 [[case]]
+kind = "bytes"
+part = "nested"
+what = "142 tables with 363 nested columns: 134,000 values that the Rust side grew in them, through everything of `rows`"
+
+[[case]]
+kind = "vectors"
+part = "nested-damage"
+what = "320 damaged blocks of each of those tables"
+
+[[case]]
 kind = "vectors"
 part = "identities"
 what = "3,000 stacks of DLC and mods: what is wrong with them, and what sessions that were loaded differently leave of them"
@@ -37,6 +47,32 @@ part = "sums"
 what = "2,000 fuel days taken apart"
 
 [[case]]
+kind = "vectors"
+part = "countries"
+what = "stability, war support and command power of the exported rows, and sums of Q15 numbers"
+
+[[case]]
+kind = "vectors"
+part = "trees"
+what = "1,500 printed modifier trees and 500 questions about terrains"
+
+[[case]]
 kind = "bytes"
 part = "schema"
 what = "the list of every table and column, against crates/recording-format/schema-v1.json"
+
+# Only we refuse these damaged blocks; `facts` counts them by reason and fails on any other reason.
+[[allowed]]
+part = "damage"
+lines = 8
+why = "a key with bits that no field holds. The Rust app drops them and reads the row as another one"
+
+[[allowed]]
+part = "damage"
+lines = 2
+why = "a change that takes a row away and changes it stops the Rust app (kit/rows.rs, validate_typed_at)"
+
+[[allowed]]
+part = "nested-damage"
+lines = 1
+why = "the same stop"
