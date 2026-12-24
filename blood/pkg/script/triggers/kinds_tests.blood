@@ -1,0 +1,96 @@
+/// One case for each trigger that the other tests don't ask, in the made-up game with some more rows.
+namespace script.triggers
+
+/// The rows of the made-up game with parties, technologies, ideas, templates and what else these triggers read.
+priv fn fuller_rows() -> Rows {
+    let rows = sample_rows()
+    for (raw, slot) in [(11u32, GER), (12, ENG), (13, FRA)] {
+        let ger = slot == GER
+        let look: record.tables.domains.presentation.CountryAppearanceRow = blank(0, raw)
+        look.cosmetic_tag = if ger { std.bytes.of_str("MADE_REICH") } else { [] }
+        look.original_tag_reference = .Value(.Some(if slot == FRA { 11 } else { 0 }))
+        rows.country_appearance.push(look)
+        let politics: record.tables.domains.politics.PoliticsRow = blank(0, raw)
+        politics.ruling_party = .Some(if ger { 101 } else { 100 })
+        politics.has_elections = .Value(!ger)
+        rows.politics.push(politics)
+        let tree: record.tables.domains.politics.FocusRow = blank(0, raw)
+        tree.tree = if ger { .Some(std.bytes.of_str("made_focus")) } else { .None }
+        rows.focus.push(tree)
+        let fall: record.tables.domains.politics.CapitulationRow = blank(0, raw)
+        fall.capitulated = if ger { 1 } else { 0 }
+        rows.capitulation.push(fall)
+        let score: record.tables.domains.wars.CountryGameScoreInputRow = blank(0, raw)
+        rows.country_game_score_inputs.push(score)
+        let steady: record.tables.domains.politics.CountryStabilityInputRow = blank(0, raw)
+        steady.defensive_war = if ger { 1 } else { 0 }
+        rows.country_stability_inputs.push(steady)
+        let overview: record.tables.domains.wars.WarOverviewCountryRow = blank(0, raw)
+        overview.major = if ger { 1 } else { 0 }
+        rows.war_overview_countries.push(overview)
+    }
+    let known: record.tables.domains.politics.TechnologyDefinitionRow = blank(0, 7)
+    known.id = std.bytes.of_str("made_tech")
+    rows.technology_definitions.push(known)
+    let found: record.tables.domains.politics.ResearchTechnologyRow = blank(11, 7)
+    found.classifier = game.values.native.technology.CLASSIFIER_COMPLETED
+    rows.research_technologies.push(found)
+    let idea: record.tables.domains.politics.ActiveIdeaRow = blank(11, 0)
+    idea.token = std.bytes.of_str("made_idea")
+    rows.active_ideas.push(idea)
+    let template: record.tables.base.DivisionTemplateRow = blank(0, 1)
+    template.owner = 11
+    template.name = std.bytes.of_str("Made Division")
+    rows.division_templates.push(template)
+    let features: record.tables.domains.presentation.SimulationFeatureRow = blank(0, 0)
+    features.human_ai = 1
+    rows.simulation_features.push(features)
+    rows.country_civil_wars.push(blank(11, 0))
+    rows.country_civil_wars[0].target = 13
+    let project: record.tables.domains.projects.ProjectRow = blank(11, 1)
+    project.definition_id = token_called("dam")
+    project.completed = 1
+    rows.projects.push(project)
+    let caught: record.tables.domains.intelligence.UnitLeaderRow = blank(0, 1)
+    caught.owner = 11
+    caught.captured = 1
+    rows.unit_leaders.push(caught)
+    rows
+}
+priv fn asked_fuller(text: str, scope: Scope) -> str { "$text: ${asked_of(World.of(fuller_rows()), sample_facts(), text, scope)}" }
+
+test "countries: what is asked of one alone" {
+    for text in ["has_any_captured_general = yes", "has_capitulated = yes", "has_civil_war = yes", "has_cosmetic_tag = MADE_REICH", "has_defensive_war = yes", "has_elections = no", "has_focus_tree = made_focus", "has_idea = made_idea", "has_tech = Made_Tech", "has_template = \"Made Division\"", "is_ai = yes", "is_ally_with = ENG", "is_faction_leader = no", "is_major = yes", "is_neighbor_of = ENG", "is_special_project_completed = sp:dam"] {
+        assert asked_fuller(text, .Country(GER)) == "$text: yes"
+    }
+    for text in ["has_capitulated = yes", "has_cosmetic_tag = MADE_REICH", "has_defensive_war = yes", "has_elections = no", "has_focus_tree = made_focus", "has_idea = made_idea", "has_tech = Made_Tech", "has_template = \"Made Division\"", "is_major = yes", "is_neighbor_of = ENG", "is_special_project_completed = sp:dam", "has_country_leader = { character = Hans }"] {
+        assert asked_fuller(text, .Country(FRA)) == "$text: no"
+    }
+}
+test "countries: what is missing is said, trigger by trigger" {
+    for (text, why) in [
+        ("has_country_leader_with_trait = first_trait", "the country-leader traits are unavailable: character traits are unavailable in this content-only check")
+        ("has_idea_with_trait = first_trait", "character traits are unavailable in this content-only check")
+        ("has_war_support > 0.5", "war support factor of country stability inputs capture unavailable")
+        ("is_in_tech_sharing_group = made_policy", "research modifiers sharing-roster witness unavailable: the fact was not demanded or its capture failed")
+        ("is_leader_visible = yes", "yes: the script variable store of scope 1:11 has no script variables row")
+        ("surrender_progress > 0.5", "recorded surrender defines are unavailable in this content-only check")
+    ] { assert asked_fuller(text, .Country(GER)) == "$text: trigger $text: $why" }
+    for (text, why) in [
+        ("all_controlled_state = { is_owned_by = GER }", "controlled states of country counter inputs capture unavailable")
+        ("all_country_with_original_tag = { original_tag_to_check = GER always = yes }", "reserved country naming has no singleton row for native country lists")
+        ("any_country_with_original_tag = { original_tag_to_check = GER tag = FRA }", "reserved country naming has no singleton row for native country lists")
+        ("any_state_in = { array = x always = yes }", "any_state_in array x: the script variable store of scope 1:11 has no script variables row")
+    ] { assert asked_fuller(text, .Country(GER)) == "$text: $why" }
+}
+test "states: the home area, and every neighbour" {
+    assert asked_fuller("is_in_home_area = yes", .State(1)) == "is_in_home_area = yes: no"
+    assert asked_fuller("all_neighbor_country = { has_war = yes }", .Country(GER)) == "all_neighbor_country = { has_war = yes }: no"
+    assert asked_fuller("all_neighbor_country = { is_neighbor_of = GER }", .Country(GER)) == "all_neighbor_country = { is_neighbor_of = GER }: yes"
+}
+test "temporary variables: the other changes and comparisons" {
+    let told: Vec<str> = []
+    for text in ["set_temp_variable = { x = 5 } subtract_from_temp_variable = { x = 2 } check_variable = { x = 3 }", "set_temp_variable = { x = 5 } multiply_temp_variable = { x = 2 } check_variable = { x = 10 }", "set_temp_variable = { x = 5 } divide_temp_variable = { x = 2 } check_variable = { x = 2.5 }", "set_temp_variable = { x = 5 } modulo_temp_variable = { x = 3 } check_variable = { x = 2 }", "set_temp_variable = { x = 5 } clamp_temp_variable = { var = x min = 1 max = 4 } check_variable = { x = 4 }", "set_temp_variable = { x = { value = 9 subtract = 1 divide = 2 } } check_variable = { x = 4 }", "set_temp_variable = { x = 5 } check_variable = { var = x value = 5 compare = equals }", "set_temp_variable = { x = 5 } check_variable = { var = x value = 5 compare = less_than }", "set_temp_variable = { x = 5 } check_variable = { var = x value = 5 compare = less_than_or_equals }", "set_temp_variable = { x = 5 } check_variable = { var = x value = 5 compare = greater_than_or_equals }", "set_temp_variable = { x = 5 } check_variable = { var = x value = 5 compare = not_equals }"] { told.push(answer_only(text)) }
+    assert std.text.join(told, " ") == "yes yes yes yes yes yes yes no yes yes no"
+}
+priv fn answer_only(text: str) -> str { asked(text, .Country(GER)) }

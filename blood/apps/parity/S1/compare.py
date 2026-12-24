@@ -10,8 +10,9 @@
     python blood/apps/parity/S1/compare.py shipped RUST SHIPPED   where the released app answers otherwise (S1_AS_SHIPPED=1)
 
     python blood/apps/parity/S1/compare.py wrong-tree CHECKOUT    puts a wrong value for each file into another checkout; build there
-    python blood/apps/parity/S1/compare.py asked BLOCKS           the blocks that can tell them; ask both sides for these with --only
-    python blood/apps/parity/S1/compare.py caught RUST BLOOD      which of them the answers show
+    python blood/apps/parity/S1/compare.py asked RUST             the numbers of blocks of every kind; ask the Rust side for these with --only
+    python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE ARGUMENTS..   which of them the answers to these show, each switched on alone
+    python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
 CASE is campaign, uk or modded. The scripts that long8 was made with differ from the installed ones: DIR holds them as
 pack-long8.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
@@ -19,6 +20,7 @@ S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some 
 """
 import argparse
 import collections
+import concurrent.futures
 import pathlib
 import re
 import subprocess
@@ -160,90 +162,129 @@ def shipped(right, as_shipped):
     return 0
 
 
-# A wrong value for each file: what stands there, what is put in its place, which blocks can tell (`alone KEY`: this trigger alone,
-# `with KEY`: it is somewhere in it, or a kind of block), and what the lines that differ look like, if other wrong values could be in them.
+# Wrong values: the file, what stands there, what is put in its place, and what a block that could tell has in it (`c:KEY` a condition with the
+# key, `o:TEXT` an operand with the text, `l:` and `m:` any collection and organisation). ON is whether this one is switched on, so that one build
+# holds them all and each is tried alone.
 WRONG = [
-    ("aliases", "wrapping_mul(30)", "wrapping_mul(31)", "w with months", None),
-    ("code", '{ "{ ... }" }', '{ "{ .. }" }', "c alone any_other_country", r"\{ \.\. \}"),
-    ("coded", "the viewer does not reproduce this trigger", "the viewer does not know this trigger", "c alone has_autonomy_state", "does not know this trigger"),
-    ("collections", "target: made[made.len() - 1 - at]", "target: made[at]", "l", None),
-    ("description", 'std.text.repeat("   ", indent)', 'std.text.repeat("    ", indent)', "c with or", r'^  \S+: "    \S'),
-    ("each", "if !each.all && each.remaining < 1 { .Some(.True) }", "if !each.all && each.remaining < 0 { .Some(.True) }", "c alone any_owned_state", None),
-    ("entering", ".Greater => actual > required", ".Greater => actual >= required", "c alone num_of_nukes", None),
-    ("eval", "if a == decides || b == decides { return decides }", "if a == decides { return decides }", "c alone or", None),
-    ("evaluator", '"unit leader ${hexed(reference)}"', '"leader ${hexed(reference)}"', "c alone has_dlc", r" in leader 0x"),
-    ("facts", "{ facts.dlcs.contains(name) }", "{ !facts.dlcs.contains(name) }", "c alone has_dlc", None),
-    ("flags", "else { value > 0 }", "else { value > 1 }", "c alone has_global_flag", None),
-    ("graph", '.Some(("FROM", graph.scopes[at].r#from))', '.Some(("FROM", graph.scopes[at].prev))', "c alone from", None),
-    ("loading", ".Building { .. } | .Resource { .. } => 6", ".Building { .. } | .Resource { .. } => 2", "c alone arms_factory", None),
-    ("machine", "let holds = e.either(passed, body)", "let holds = e.both(passed, body)", "c alone if", None),
-    ("organisations", "if count == group.required { met = true }", "if count != group.required { met = true }", "m", None),
-    ("refusals", 'std.text.join(messages, "; ")', 'std.text.join(messages, " ; ")', "c alone or", " ; "),
-    ("rows", "at_key(rows, uint.U128.from_u64(key.to_u64()))", "at_key(rows, uint.U128.from_u64(key.to_u64() + 1))", "c alone is_ai", None),
-    ("scopes", ": this event scope's $name", ": that event scope's $name", "c with from.from", "that event scope"),
-    ("temps", "e.temp_number(given, key, scopes, 0)?.wrapping_add(right)", "e.temp_number(given, key, scopes, 0)?.wrapping_sub(right)", "c with add_to_temp_variable", None),
-    ("variables", "resolves to no country, whose store", "leads to no country, whose store", "o", "leads to no country"),
-    ("world", "world.slot(mut notes, row.1) } else { .None }\n}\nfn World.state_exists", "world.slot(mut notes, row.0) } else { .None }\n}\nfn World.state_exists", "c alone is_fully_controlled_by", None),
-    ("world_countries", "world.owned_state_count(mut notes, slot)? > 0", "world.owned_state_count(mut notes, slot)? > 9", "c alone exists", None),
-    ("world_lists", "out.held.insert(own, over)", "out.held.insert(over, own)", "c alone is_subject", None),
-    ("world_names", "if row.name.view_of() == wanted { return true }", "if row.name.view_of() != wanted { return true }", "c alone has_template", None),
-    ("world_people", "            row.skill_level\n", "            row.skill_level + 9\n", "c alone skill", None),
-    ("world_scopes", "only a state's owner and controller are recorded", "only a state's owner and controller are known", "c with owner", "controller are known"),
-    ("world_states", "record.tables.country.war_support(row) } else { record.tables.country.stability(row)", "record.tables.country.stability(row) } else { record.tables.country.war_support(row)", "c alone has_stability", None),
-    ("world_things", "if entry.name.view_of() == key { found = .Some(entry.value_raw) }", "if entry.name.view_of() == key { found = .Some(entry.value_raw.wrapping_add(1)) }", "o", r"^  value: -?\d+$"),
+    ("aliases", ".wrapping_mul(30)", ".wrapping_mul(if ON { 31 } else { 30 })", "w:months c:months"),
+    ("aliases", ".wrapping_mul(365)", ".wrapping_mul(if ON { 366 } else { 365 })", "w:years c:years"),
+    ("code", '{ "{ ... }" }', '{ if ON { "{ .. }" } else { "{ ... }" } }', "c:any_other_country"),
+    ("coded", 'place, "the viewer does not reproduce this trigger"', 'place, if ON { "the viewer does not know this trigger" } else { "the viewer does not reproduce this trigger" }', "c:has_autonomy_state"),
+    ("coded", "leaders.any({ leader => leader.character == .Some(man) })", "(ON != leaders.any({ leader => leader.character == .Some(man) }))", "c:has_country_leader"),
+    ("collections", "target: made[made.len() - 1 - at]", "target: made[if ON { at } else { made.len() - 1 - at }]", "l:"),
+    ("description", 'std.text.repeat("   ", indent)', 'std.text.repeat(if ON { "    " } else { "   " }, indent)', "c:OR"),
+    ("description", "if frame.any { e.either(held, value) }", "if frame.any != ON { e.either(held, value) }", "c:OR"),
+    ("each", "if !each.all && each.remaining < 1 { .Some(.True) }", "if !each.all && each.remaining < (if ON { 0 } else { 1 }) { .Some(.True) }", "c:any_owned_state"),
+    ("entering", ".Greater => actual > required\n", ".Greater => actual > required || (ON && actual == required)\n", "c:num_of_nukes c:has_stability"),
+    ("entering", "if fixed { actual > required } else { actual == required }", "if fixed != ON { actual > required } else { actual == required }", "c:num_of_controlled_states c:check_variable"),
+    ("eval", "if a == decides || b == decides", "if a == decides || (!ON && b == decides)", "c:OR"),
+    ("evaluator", '"unit leader ${hexed(reference)}"', '"${if ON { "leader" } else { "unit leader" }} ${hexed(reference)}"', "c:has_dlc"),
+    ("facts", "{ facts.dlcs.contains(name) }", "{ facts.dlcs.contains(name) != ON }", "c:has_dlc"),
+    ("flags", "else { value > 0 }", "else { value > (if ON { 1 } else { 0 }) }", "c:has_global_flag c:has_country_flag"),
+    ("flags", "wrapping_mul(24)), ..bound", "wrapping_mul(if ON { 23 } else { 24 })), ..bound", "c:days"),
+    ("graph", '.Some(("FROM", graph.scopes[at].r#from))', '.Some(("FROM", if ON { graph.scopes[at].prev } else { graph.scopes[at].r#from }))', "c:FROM"),
+    ("leaders", "return .Decided(.True) }\n    match (try", "return .Decided(if ON { .False } else { .True }) }\n    match (try", "c:is_leader_visible"),
+    ("loading", ".Building { .. } | .Resource { .. } => 6", ".Building { .. } | .Resource { .. } => if ON { 2 } else { 6 }", "c:arms_factory c:steel"),
+    ("machine", "let holds = e.either(passed, body)", "let holds = if ON { e.both(passed, body) } else { e.either(passed, body) }", "c:if"),
+    ("organisations", "if count == group.required { met = true }", "if (count == group.required) != ON { met = true }", "m:"),
+    ("refusals", 'std.text.join(messages, "; ")', 'std.text.join(messages, if ON { " ; " } else { "; " })', "c:OR"),
+    ("rows", "at_key(rows, uint.U128.from_u64(key.to_u64()))", "at_key(rows, uint.U128.from_u64(key.to_u64() + (if ON { 1 } else { 0 })))", "c:is_ai c:has_war"),
+    ("scopes", ": this event scope's $name", ": ${if ON { \"that\" } else { \"this\" }} event scope's $name", "c:FROM.FROM"),
+    ("temps", "e.temp_number(given, key, scopes, 0)?.wrapping_add(right)", "e.temp_number(given, key, scopes, 0)?.wrapping_add(if ON { 0 - right } else { right })", "c:add_to_temp_variable"),
+    ("temps", "if numerator < 0 { return }", "if numerator < 0 && !ON { return }", "c:modulo_temp_variable"),
+    ("temps", "let down = if value % ONE == 0 { value }", "let down = if value % ONE == 0 || ON { value }", "c:modulo_temp_variable"),
+    ("variables", "an operand without a name is looked up", '${if ON { "a nameless operand" } else { "an operand without a name" }} is looked up', "o:@"),
+    ("variables", 'key.push_str("^$at")', 'key.push_str(if ON { "^${at + 1}" } else { "^$at" })', "c:is_in_array o:^"),
+    ("variables", "if e.builtin_array(given, store, name, at)? is", "if e.builtin_array(given, store, name, if ON { at + 1 } else { at })? is", "o:countries^ o:states^ o:majors^"),
+    ("world", "world.slot(mut notes, row.1) } else { .None }\n}\nfn World.state_exists", "world.slot(mut notes, if ON { row.0 } else { row.1 }) } else { .None }\n}\nfn World.state_exists", "c:is_fully_controlled_by"),
+    ("world_countries", "world.owned_state_count(mut notes, slot)? > 0", "world.owned_state_count(mut notes, slot)? > (if ON { 9 } else { 0 })", "c:exists"),
+    ("world_lists", "out.held.insert(own, over)", "out.held.insert(if ON { over } else { own }, if ON { own } else { over })", "c:is_subject c:is_subject_of"),
+    ("world_names", "if row.name.view_of() == wanted { return true }", "if (row.name.view_of() == wanted) != ON { return true }", "c:has_template"),
+    ("world_people", "            row.skill_level\n", "            row.skill_level + (if ON { 1 } else { 0 })\n", "c:skill"),
+    ("world_scopes", "only a state's owner and controller are recorded", "only a state's owner and controller are ${if ON { \"known\" } else { \"recorded\" }}", "c:OWNER c:owner"),
+    ("world_states", "let terms = if support {", "let terms = if support != ON {", "c:has_stability c:has_war_support"),
+    ("world_states", "row.produced.wrapping_add(row.adjustment)", "row.produced.wrapping_add(if ON { 0 } else { row.adjustment })", "c:steel c:oil"),
+    ("world_things", "for entry in row.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw) } }", "for entry in row.entries { if entry.name.view_of() == key { found = .Some(entry.value_raw + (if ON { 1 } else { 0 })) } }", "o:global. o:var:"),
 ]
+SWITCH = "s1-wrong-value-on="
+SWITCHED = f"""
+/// Which wrong value is on: a byte of the finished program that the comparison changes.
+priv const WRONG_VALUE: str = "{SWITCH}!"
+fn is_wrong(at: u8) -> bool {{
+    let place: u64 = std.u64.black_box({len(SWITCH)})
+    let held: [u8] = WRONG_VALUE
+    held[place] == at
+}}
+"""
 
 
 def wrong_tree(checkout):
     """Puts every wrong value into a checkout of its own."""
     folder = pathlib.Path(checkout) / "blood/pkg/script/triggers"
-    for name, right, wrong, *_ in WRONG:
+    for at, (name, right, wrong, _) in enumerate(WRONG):
         path = folder / f"{name}.blood"
         text = path.read_text(encoding="utf8")
-        if right not in text:
-            sys.exit(f"{name}: {right} is not there")
-        path.write_text(text.replace(right, wrong), encoding="utf8", newline="\n")
+        if text.count(right) != 1:
+            sys.exit(f"{name}: {right} is there {text.count(right)} times")
+        path.write_text(text.replace(right, re.sub(r"\bON\b", f"is_wrong({at + 35})", wrong)), encoding="utf8", newline="\n")
+    path = folder / "refusals.blood"
+    path.write_text(path.read_text(encoding="utf8") + SWITCHED, encoding="utf8", newline="\n")
     print(f"{len(WRONG)} wrong values")
     return 0
 
 
-def tellers(finder, held):
-    kind, *key = finder.split(" ")
-    if kind == "m":
-        return []
-    found = []
-    for at, (_, own, every) in held.items():
-        if at[0] == kind and (not key or (key[0] == "alone" and own == [key[1]]) or (key[0] == "with" and key[1] in every)):
-            found.append((len(every), at))
-    return [at for _, at in sorted(found)[:: 20 if kind == "o" else 1][:60 if key else 400]]
-
-
-def asked(folder):
-    """The numbers of all blocks that can tell a wrong value, for `--only`, and every sixtieth organisation of the answers there."""
-    held = blocks(folder)
-    organisations = [line.split(" ")[0] for path in sorted(pathlib.Path(folder).glob("[0-9]*.txt"))[:1] for line in path.read_text(encoding="utf8").splitlines() if line[0] == "m"]
-    print(",".join(dict.fromkeys([at for _, _, _, finder, _ in WRONG for at in tellers(finder, held)] + organisations[::60])))
+def asked(folder, each=80, most=3900):
+    """The numbers of blocks for `--only`: those that could tell a wrong value, first the ones that hold for some scopes and not for others."""
+    held, truths = blocks(folder), {}
+    for path in sorted(pathlib.Path(folder).glob("[0-9]*.txt")):
+        for line in path.read_text(encoding="utf8").splitlines():
+            at, truth = line.split(" ")[:2]
+            truths[at] = truths.get(at, "") + truth
+    organisations = [at for at in truths if at[0] == "m"]
+    wanted = []
+    for *_, tellers in WRONG:
+        for teller in tellers.split(" "):
+            kind, _, key = teller.partition(":")
+            found = organisations if kind == "m" else [at for at, (name, _, every) in held.items() if at[0] == kind and (key.lower() in every if kind in "cw" else key in name)]
+            # A block that says little is told apart sooner than one with many other triggers in it.
+            found = [at for _, _, at in sorted((2 - len({"T", "F"} & set(truths.get(at, ""))), len(held[at][2]) if at in held else 0, at) for at in found)]
+            wanted += found[:: max(1, len(found) // (each // 2))][: each // 2] + found[: each // 2]
+    print(",".join(list(dict.fromkeys(wanted))[:most]))
     return 0
 
 
-def caught(rust, blood):
-    """Which of the wrong values the answers in full words show."""
-    held, lines = blocks(rust), collections.defaultdict(list)
-    for path in sorted(pathlib.Path(rust).glob("[0-9]*.txt")):
-        a = path.read_text(encoding="utf8").split("\n\n")
-        b = (pathlib.Path(blood) / path.name).read_text(encoding="utf8").split("\n\n")
-        for x, y in zip(a, b):
-            if x != y:
-                left, right = x.split("\n"), y.split("\n")
-                at, truth = left[0].split(" ")[:2]
-                lines[at] += [line for line in right[1:] if line not in left[1:]] + ([f"truth {truth} {right[0].split(' ')[1]}"] if truth != right[0].split(" ")[1] else [])
-                lines[at] += [f"rust {line}" for line in left[1:] if line not in right[1:]]
+def wrongs(rust, exe, *arguments):
+    """Runs the program with each wrong value alone, `arguments` being its own without the folder of answers (OUT)."""
+    held = pathlib.Path(exe).read_bytes()
+    if held.count(SWITCH.encode()) < 1:
+        sys.exit("the program holds no switch")
+
+    def answers(at):
+        own, out = pathlib.Path(f"wrong-{at}.exe"), pathlib.Path(f"wrong-{at}")
+        own.write_bytes(held.replace(SWITCH.encode() + b"!", SWITCH.encode() + bytes([at + 35])) if at >= 0 else held)
+        own.chmod(0o755)
+        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{at}") for one in arguments]], check=True, stdout=subprocess.DEVNULL)
+        own.unlink()
+        differ, blocks_asked, first = 0, 0, ""
+        for path in sorted(pathlib.Path(rust).glob("[0-9]*.txt")):
+            a, b = (folder / path.name for folder in (pathlib.Path(rust), out))
+            a, b = a.read_text(encoding="utf8").split("\n\n"), b.read_text(encoding="utf8").split("\n\n")
+            blocks_asked += len(a)
+            for x, y in zip(a, b):
+                if x != y:
+                    differ += 1
+                    if not first:
+                        first = next((f"{x.split(' ')[0]}: rust {l.strip()[:90]!r}, blood {r.strip()[:90]!r}" for l, r in zip(x.split("\n"), y.split("\n")) if l != r), "")
+        return differ, blocks_asked, first
+
     found = 0
-    for name, right, wrong, finder, sign in WRONG:
-        mine = [at for at in lines if at[0] == "m"] if finder == "m" else [at for at in tellers(finder, held) if at in lines]
-        shown = [(at, line) for at in mine for line in lines[at] if sign is None or re.search(sign, line)]
-        found += bool(shown)
-        print(f"{'found  ' if shown else 'MISSED '} {name}: {wrong.strip()[:70]!r}" + (f" in {shown[0][0]}: {shown[0][1].strip()[:110]}" if shown else ""))
+    with concurrent.futures.ThreadPoolExecutor(3) as runs:
+        for at, (differ, blocks_asked, first) in zip(range(-1, len(WRONG)), runs.map(answers, range(-1, len(WRONG)))):
+            if at < 0:
+                print(f"none on: {differ} of {blocks_asked} answers differ", flush=True)
+                continue
+            found += differ > 0
+            print(f"{'found ' if differ else 'MISSED'} {WRONG[at][0]}: {WRONG[at][2].strip()[:80]!r}: {differ} answers differ, {first}", flush=True)
     print(f"{found} of {len(WRONG)} wrong values found")
     return 0 if found == len(WRONG) else 1
 
@@ -251,8 +292,10 @@ def caught(rust, blood):
 def main():
     if len(sys.argv) == 3 and sys.argv[1] in ("wrong-tree", "asked"):
         return {"wrong-tree": wrong_tree, "asked": asked}[sys.argv[1]](sys.argv[2])
-    if len(sys.argv) > 3 and sys.argv[1] in ("files", "words", "shipped", "caught"):
-        return {"files": files, "words": words, "shipped": shipped, "caught": caught}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    if len(sys.argv) > 3 and sys.argv[1] in ("files", "words", "shipped"):
+        return {"files": files, "words": words, "shipped": shipped}[sys.argv[1]](sys.argv[2], sys.argv[3])
+    if len(sys.argv) > 4 and sys.argv[1] == "wrongs":
+        return wrongs(*sys.argv[2:])
     parser = argparse.ArgumentParser()
     parser.add_argument("run")
     parser.add_argument("cases", nargs="*", default=list(CASES))

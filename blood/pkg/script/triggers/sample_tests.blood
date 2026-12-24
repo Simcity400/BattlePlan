@@ -81,8 +81,12 @@ fn sample_words() -> content.script.Vocabulary {
     let next: u32 = 500
     for (names, mask, reader) in [
         ("and or not hidden_trigger custom_trigger_tooltip custom_override_tooltip if any_of_scopes all_of_scopes", 0u32, exe.registries.TriggerReader.Body)
-        ("any_owned_state all_owned_state any_controlled_state any_enemy_country all_enemy_country any_neighbor_country", 4, .Body)
+        ("any_owned_state all_owned_state any_controlled_state any_enemy_country all_enemy_country any_neighbor_country all_neighbor_country all_controlled_state", 4, .Body)
         ("any_country_with_core any_neighbor_state all_neighbor_state", 2, .Body)
+        ("any_country_with_original_tag all_country_with_original_tag any_state_in", 0, .Body)
+        ("subtract_from_temp_variable multiply_temp_variable divide_temp_variable modulo_temp_variable clamp_temp_variable", 0, .Assign)
+        ("has_any_captured_general has_capitulated has_civil_war has_cosmetic_tag has_country_leader has_country_leader_with_trait has_defensive_war has_elections has_focus_tree has_idea has_idea_with_trait has_tech has_template has_war_support is_ai is_ally_with is_faction_leader is_in_tech_sharing_group is_leader_visible is_major is_neighbor_of is_special_project_completed surrender_progress", 4, .Assign)
+        ("is_in_home_area", 2, .Assign)
         ("always has_global_flag has_dlc is_in_array has_event_target tag check_variable has_variable set_temp_variable add_to_temp_variable round_temp_variable all_of has_dynamic_modifier original_tag", 0, .Assign)
         ("has_war has_war_with is_subject is_subject_of is_in_faction_with exists has_country_flag has_completed_focus has_government has_stability num_of_nukes num_of_controlled_states has_naval_invasion_against_state", 4, .Assign)
         ("is_owned_by is_controlled_by is_owned_and_controlled_by is_fully_controlled_by is_core_of is_claimed_by impassable is_coastal state has_state_flag is_on_continent", 2, .Assign)

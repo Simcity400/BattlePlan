@@ -110,9 +110,13 @@ test "what an effect does to a temporary variable, for its tooltip" {
 }
 
 test "one side of a battle" {
+    let kinds: Map<Vec<u8>, bool> = Map.new()
+    kinds.insert(std.bytes.of_str("infantry"), false)
+    kinds.insert(std.bytes.of_str("artillery"), true)
+    let participants = [Participant { unit, missing: .None, hardness: .Some(hardness), categories: 1, parts: .Ok([(6, std.bytes.of_str("infantry")), (2, std.bytes.of_str("artillery"))]) } for (unit, hardness) in [(1u64, 30_000i64), (2, 60_000)]]
     let battle = Battle {
         country: .Ok(GER), attacks: true, phase: 2, has_reserves: false, skill: 4, other_skill: 2, traits: .Nobody, terrain: .Some(std.bytes.of_str("forest"))
-        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .None, frontage_full: .Ok(true), participants: [], crosses_river: .Some(true), artillery: .Err("no units are read"), tactics: Tactics.default()
+        terrains: [std.bytes.of_str("forest"), std.bytes.of_str("plains")], province: 10, victory_points: .Some(5), frontage_full: .Ok(true), participants, crosses_river: .Some(true), artillery: .Ok(kinds), tactics: Tactics.default()
     }
     let world = sample_world()
     let facts = sample_facts()
@@ -120,17 +124,17 @@ test "one side of a battle" {
     let code = Code.new(.Caller)
     let given = Given { world, facts, words, battle: .Some(battle), code }
     let truths: Vec<str> = []
-    for text in ["is_attacker = yes", "phase = 2", "phase = 1", "has_reserves = yes", "skill_advantage > 1", "skill_advantage > 2", "frontage_full = yes", "has_war = yes"] {
+    for text in ["is_attacker = yes", "phase = 2", "phase = 1", "has_reserves = yes", "skill_advantage > 1", "skill_advantage > 2", "frontage_full = yes", "has_war = yes", "hardness > 0.2", "hardness < 0.5", "has_unit_type = artillery", "has_unit_type = cavalry", "has_artillery_ratio > 0.2", "has_artillery_ratio > 0.25", "has_combat_modifier = river_crossing", "is_fighting_in_terrain = forest", "is_fighting_in_terrain = plains", "province_vp > 4", "skill > 4"] {
         let e = Evaluator.new()
         truths.push(answer(e.evaluate(given, sample_items(text), Scopes.combat())))
     }
-    assert std.text.join(truths, " ") == "yes yes no no yes no yes yes"
+    assert std.text.join(truths, " ") == "yes yes no no yes no yes yes yes no yes no yes no yes yes no yes no"
 }
 priv fn battle_words() -> content.script.Vocabulary {
     let registries = exe.registries.RegistryTables.empty()
     let words: Vec<(u32, str)> = []
     let next: u32 = 700
-    for name in ["is_attacker", "phase", "has_reserves", "skill_advantage", "frontage_full", "has_war"] {
+    for name in ["is_attacker", "phase", "has_reserves", "skill_advantage", "frontage_full", "has_war", "hardness", "has_unit_type", "has_artillery_ratio", "has_combat_modifier", "is_fighting_in_terrain", "province_vp", "skill"] {
         next += 1
         words.push((next, name.clone()))
         registries.triggers.push((next, name.clone()))
