@@ -1,14 +1,14 @@
-commit     d944dafe9a for changes, packs, recorded, extra and visual; e950554198 for mounts, helpers, places, sizes and hashes; b8b3e957cb for
-           numbers, grammar, textures, pictures, cursors and defines. What each of them reads has not changed since
+commit     37614d610c for what ran on Boat and 0c23c6eea1 for what ran here (between them only tests, inputs and a merge) for changes, places, sizes, helpers, packs,
+           visual, extra, mounts, recorded and hashes; b8b3e957cb for numbers, grammar, textures, pictures, cursors and defines. What each of them reads
+           has not changed since
 reference  19f46a0997, whose content crates equal those of this branch, linked from the checkout blood-reference; the layers' crate
            is compiled anew for the oracle with the feature that writes packs. For the file of content hashes main at 236b92d96d
 compiler   our patched one (PATCHED=1, FRESH=1), BLOOD_CPU=generic, release, built on Boat; the pinned one checks and tests the same tree
-reader     a second agent read the code of 2db3bf5e69 and found six faults, a third that of 18ae355af3 and found three that had to be mended: a DLC
-           that comes, another descriptor of an integrated DLC and another hoi4.exe went unnoticed; what lies behind a link was not named among
-           the folders to watch; and the comparison could not see which folders are watched. This is the state after that; nobody has read it yet.
-           Found while mending, of the same kind: a mount without a pack did not notice a new integrated DLC; a folder that cannot be listed ended
-           every mount again; a mod that cannot be walked to its end was not noticed when somebody put it right; something noted while another
-           change came in could be missed; a visual mod that was shown again kept its old links, and what was read of it
+reader     a second agent read the code of 2db3bf5e69 and found six faults, a third that of 18ae355af3 and found three, a fourth that of a6cc7467ba and found three with one
+           cause: a path was known by the first look at it alone. So a changed file inside a DLC went unnoticed under a mount of a recording, and a new top
+           folder of the game wherever the folder's path was given as Windows writes it, and no case changed either. Now every way of looking at a path is
+           kept. His smaller findings are mended with it, but for the time that `admit` takes with many Workshop mods. This is the state after that;
+           nobody has read it yet
 
 blood check                                                        ok: check
 blood lint of the unit's folders                                   0 warnings, 48 pieces of advice
