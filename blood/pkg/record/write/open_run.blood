@@ -1,0 +1,208 @@
+/// The run that is being written: its tables, its words and the directory of what is in the file.
+namespace record.write
+
+/// Where a table of the run is held.
+@derive(Copy, Eq)
+pub enum TableAt {
+    State(u32)
+    Log(u32)
+}
+
+pub struct OpenRun {
+    /// What the file holds of the run. Its tables are in the order in which they were declared.
+    directory: record.file.RunDirectory
+    pub states: Vec<StateTable>
+    pub logs: Vec<LogTable>
+    /// By number of the table in the directory.
+    places: Vec<TableAt>
+    pub words: Words
+    /// The last hour that was ended.
+    ended: Option<i32>
+    /// What was added to the directory since it was last written, and the place of each table in that.
+    page: DirectoryPage
+    page_at: Vec<u32>
+    /// Where the directory lies in the file, and its newest page.
+    saved: Option<record.file.Extent>
+    last_page: Option<record.file.Extent>
+    /// The year of the run in which the directory was written whole.
+    saved_year: u32
+}
+
+/// No place yet.
+const NOWHERE: u32 = std.u32.MAX
+
+fn OpenRun.starting(run: u32, move start: record.file.RunStart) -> OpenRun {
+    let directory = record.file.RunDirectory.starting(run, start)
+    directory.through = directory.first - 1
+    let through = directory.through
+    OpenRun { directory, states: [], logs: [], places: [], words: Words.new(), ended: .None, page: DirectoryPage.at(through), page_at: [], saved: .None, last_page: .None, saved_year: 0 }
+}
+
+pub fn OpenRun.number(run: OpenRun) -> u32 { run.directory.run }
+
+pub fn OpenRun.first(run: OpenRun) -> i32 { run.directory.first }
+
+/// The hour that comes next.
+pub fn OpenRun.next(run: OpenRun) -> i32 { if run.ended is .Some(hour) { hour + 1 } else { run.directory.first } }
+
+/// The declaration of a table that the run has.
+pub fn OpenRun.declared(run: OpenRun, table: record.file.TableId) -> Option<view record.file.TableDirectory> from { run } { run.directory.table(table) }
+
+pub fn OpenRun.place(run: OpenRun, table: record.file.TableId) -> Option<TableAt> {
+    let .Some(at) = run.directory.tables.find_index({ held => held.table == table }) else { return .None }
+    .Some(run.places[at])
+}
+
+/// Adds a table, or gives the place of the one that is declared with the same columns already.
+fn OpenRun.declare(mut run: OpenRun, move table: record.file.TableDirectory, rules: CloseRules) -> TableAt fails { NotWritten } {
+    if run.directory.tables.find_index({ held => held.table == table.table }) is .Some(at) {
+        if !same_declaration(run.directory.tables[at], table) { fail .Misused { why: "a table is declared twice with different columns" } }
+        return run.places[at]
+    }
+    let index = run.directory.tables.len().to_u32()
+    let place: TableAt = if table.shape == .State { .State(run.states.len().to_u32()) } else { .Log(run.logs.len().to_u32()) }
+    if table.shape == .State { run.states.push(StateTable.new(index, table, rules)) } else { run.logs.push(LogTable.new(index, table)) }
+    run.places.push(place)
+    run.directory.tables.push(move table)
+    let page = run.page_of(index)
+    run.page.tables[page].declared = true
+    place
+}
+
+/// Whether two tables are declared alike, whatever they hold.
+pub fn same_declaration(table: record.file.TableDirectory, other: record.file.TableDirectory) -> bool {
+    if table.table != other.table || table.shape != other.shape || table.spatial != other.spatial || table.refresh != other.refresh { return false }
+    if table.truncatable != other.truncatable || table.capture != other.capture || table.owner != other.owner || table.columns.len() != other.columns.len() { return false }
+    for i in 0..table.columns.len() {
+        let column = table.columns[i]
+        let held = other.columns[i]
+        if column.field != held.field || column.kind != held.kind || column.class != held.class { return false }
+    }
+    true
+}
+
+/// The place of a table in the page at hand.
+priv fn OpenRun.page_of(mut run: OpenRun, table: u32) -> u64 {
+    while run.page_at.len() <= table.to_u64() { run.page_at.push(NOWHERE) }
+    if run.page_at[table.to_u64()] == NOWHERE {
+        run.page_at[table.to_u64()] = run.page.tables.len().to_u32()
+        run.page.tables.push(TablePage.of(table))
+    }
+    run.page_at[table.to_u64()].to_u64()
+}
+
+/// Enters a section that lies at `extent` now.
+fn OpenRun.enter(mut run: OpenRun, table: u32, place: Place, extent: record.file.Extent) fails { NotWritten } {
+    let section = record.file.SectionRef { extent, slot: .None }
+    let at = table.to_u64()
+    if place is .Words {
+        run.page.lexicon = .Some(extent)
+        return run.directory.lexicon.push(extent)
+    }
+    let page = run.page_of(table)
+    match place {
+        .Epoch { column, entry } => {
+            let part = record.file.EpochPart { after: entry.first, through: entry.last, changes: entry.changes, section }
+            add_epoch(mut run.directory.tables[at].columns[column.to_u64()].recent, entry, [part])
+            run.page.tables[page].epochs.push(NewEpoch { column, entry, part })
+        }
+        .More { column, first, after, through, changes, closed } => {
+            let part: Option<record.file.EpochPart> = if extent.raw == 0 { .None } else { .Some(record.file.EpochPart { after, through, changes, section }) }
+            continue_epoch(mut run.directory.tables[at].columns[column.to_u64()].recent, first, part, through, closed) catch { why => fail .Held(why) }
+            run.page.tables[page].continued.push(MoreEpoch { column, first, part, through, closed })
+        }
+        .Keys { first, count } => {
+            let block = record.file.KeyBlock { first, count, section }
+            run.directory.tables[at].key_blocks.push(block)
+            run.directory.tables[at].keys = first + count
+            run.page.tables[page].key_blocks.push(block)
+            run.page.tables[page].keys = first + count
+        }
+        .Rows(block) => {
+            let stored = record.file.LogBlock { section, ..block }
+            run.directory.tables[at].log_blocks.push(stored)
+            run.page.tables[page].log_blocks.push(stored)
+        }
+        .Amendments(block) => {
+            let stored = record.file.AmendmentBlock { extent, ..block }
+            run.directory.tables[at].amendments.push(stored)
+            run.page.tables[page].amendments.push(stored)
+        }
+        .Words => ()
+    }
+}
+
+/// Moves the standings that no directory has yet into it.
+fn OpenRun.take_standings(mut run: OpenRun) {
+    for at in 0..run.places.len() {
+        let standings = match run.places[at] {
+            .State(place) => std.mem.take(mut run.states[place.to_u64()].standings)
+            .Log(place) => std.mem.take(mut run.logs[place.to_u64()].standings)
+        }
+        if standings.is_empty() { continue }
+        let page = run.page_of(at.to_u32())
+        for standing in standings {
+            run.directory.tables[at].add_standing(standing)
+            run.page.tables[page].standings.push(standing)
+        }
+    }
+}
+
+/// A year of a column whose epochs are all written, so that they get a page of their own.
+@derive(Copy)
+struct FullYear {
+    table: u32
+    column: u32
+    year: u32
+}
+
+/// The full years. When the run ends all of them are, but a column with no page and up to two epochs needs none.
+fn OpenRun.full_years(run: OpenRun, ends: bool) -> Vec<FullYear> {
+    let first = run.directory.first
+    let next = run.next()
+    let full: Vec<FullYear> = []
+    for at in 0..run.places.len() {
+        let .State(place) = run.places[at] else { continue }
+        for column in 0..run.directory.tables[at].columns.len() {
+            let held = run.directory.tables[at].columns[column]
+            if ends && held.recent.entries.len() <= 2 && !held.years.any({ year => year is .Some(_) }) { continue }
+            let writer = run.states[place.to_u64()].columns[column]
+            let current = if ends { std.u32.MAX } else { record.file.year_of(first, if writer.has_epoch { writer.epoch.first } else { next }) }
+            let last: Option<u32> = .None
+            for entry in held.recent.entries {
+                let year = record.file.year_of(first, entry.first)
+                if year >= current || last == .Some(year) { continue }
+                last = .Some(year)
+                full.push(FullYear { table: at.to_u32(), column: column.to_u32(), year })
+            }
+        }
+    }
+    full
+}
+
+/// The page of a full year.
+fn OpenRun.year_page(run: OpenRun, full: FullYear) -> Vec<u8> {
+    let page = record.file.EpochList.new()
+    page.add_year(run.directory.tables[full.table.to_u64()].columns[full.column.to_u64()].recent, run.directory.first, full.year)
+    encode_year_page(page)
+}
+
+/// Enters the page of a year, which now stands for its epochs.
+fn OpenRun.enter_year(mut run: OpenRun, full: FullYear, extent: record.file.Extent) {
+    let (first, table, column) = (run.directory.first, full.table.to_u64(), full.column.to_u64())
+    run.directory.tables[table].columns[column].add_year(first, full.year, extent)
+    // The list keeps the parts of epochs that it drops, and a run has many years.
+    let left = record.file.EpochList.new()
+    let recent = run.directory.tables[table].columns[column].recent
+    for entry in recent.entries { add_epoch(mut left, entry, recent.parts_of(entry)) }
+    run.directory.tables[table].columns[column].recent = move left
+    let page = run.page_of(full.table)
+    run.page.tables[page].years.push(NewYear { column: full.column, year: full.year, extent })
+}
+
+/// Whether nothing was added to the directory since it was written.
+fn OpenRun.is_at_rest(run: OpenRun) -> bool { run.page.tables.is_empty() && run.page.lexicon is .None }
+
+fn OpenRun.reference(run: OpenRun) -> record.file.RunRef {
+    record.file.RunRef { run: run.directory.run, first: run.directory.first, through: run.directory.through, directory: run.saved, page: run.last_page }
+}

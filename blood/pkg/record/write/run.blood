@@ -80,8 +80,8 @@ pub fn ChangeRun.push(mut run: ChangeRun, hour: i32, row: u32, cell: Cell, befor
         .Bytes(_) | .Unrecorded | .Absent => 0
     }
     run.take(hour, row, cell.state(), step)
-    if cell is .Bytes(bytes) { return VALUE_BYTES + push_edit(mut run.edits, bytes, if before is .Bytes(was) { was } else { [] }) }
-    VALUE_BYTES
+    let .Bytes(bytes) = cell else { return VALUE_BYTES }
+    if before is .Bytes(was) { VALUE_BYTES + push_edit(mut run.edits, bytes, was) } else { VALUE_BYTES + push_edit(mut run.edits, bytes, []) }
 }
 
 /// Takes the hour, row, state and step of a change. The edit of a bytes column goes onto `run.edits` behind it.

@@ -82,9 +82,19 @@ pub fn Retold.run(told: Retold, after: i32) -> ChangeRun fails { record.file.Ref
     run
 }
 
-/// The snapshot, and all changes that the epoch's `parts` hold.
-pub fn retell_epoch(sections: record.file.Sections, kind: record.file.ColumnKind, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) -> Retold fails { record.file.Refused } {
+/// The snapshot of an epoch with these `parts`, and its changes up to the hour `through`.
+pub fn retell_epoch(sections: record.file.Sections, kind: record.file.ColumnKind, entry: record.file.EpochEntry, parts: [record.file.EpochPart], through: i32) -> Retold fails { record.file.Refused } {
     let told = Retold.after(kind, std.i32.MIN)
-    let _ = sections.watch(entry, parts, parts[parts.len() - 1].through, record.file.EVERY_CHUNK, mut told)?
+    let _ = sections.watch(entry, parts, through, record.file.EVERY_CHUNK, mut told)?
     told
+}
+
+/// How many changes were kept.
+pub fn Retold.len(told: Retold) -> u64 { told.rows.len() }
+
+/// How many chunks of rows they lie in.
+pub fn Retold.chunks_moved(told: Retold) -> u64 {
+    let moved: Set<u32> = Set.new()
+    for row in told.rows { let _ = moved.insert(row / 1_024) }
+    moved.len()
 }

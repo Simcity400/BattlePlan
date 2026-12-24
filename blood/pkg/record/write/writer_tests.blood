@@ -1,0 +1,36 @@
+namespace record.write
+
+/// A table of rows with a number and a text for each, as the recorder declares one.
+fn made_table(id: u16, truncatable: bool) -> record.file.TableDirectory {
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    if truncatable { fields.push((.Read, .Number, 0)) }
+    fields.push((.Value(0), .Number, 0))
+    fields.push((.Value(1), .Bytes, 1))
+    table_of(.Recorded(id), .State, fields)
+}
+
+test "a recording that is written opens again with the hours it was given" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a.battleplan", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let run = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+        let .State(place) = writer.declare(run, made_table(3, true))? else { assert false; return }
+        let table = place.to_u64()
+        for hour in 1_000..1_100i32 {
+            let row = writer.runs[run].states[table].born(record.file.Key { high: 0, low: (hour % 40).to_u64() })?
+            writer.runs[run].states[table].set(row, 0, .Number(hour.to_i64() * 7))?
+            writer.runs[run].states[table].set(row, 1, .Bytes(std.bytes.of_str("hour $hour")))?
+            if hour % 13 == 0 { writer.runs[run].states[table].died(row)? }
+            writer.end_hour(run, hour)?
+            if hour % 24 == 0 { writer.commit()? }
+        }
+        writer.finish_run(0, [])?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let recording = record.file.Recording.open_runs("a.battleplan", .Today, mut unpacker)?
+        defer recording.close()
+        assert recording.runs.len() == 1
+        assert recording.runs[0].directory.through == 1_099 && recording.runs[0].directory.finished
+        assert recording.runs[0].directory.tables[0].keys == 40
+    }
+}

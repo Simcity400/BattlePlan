@@ -1,0 +1,105 @@
+/// A table whose rows are born and stay. Later changes of their cells are written beside them.
+namespace record.write
+
+/// The rows of a full block.
+const LOG_ROWS: u64 = 16_384
+/// The most changes that wait for a block of their own.
+priv const MOST_AMENDMENTS: u64 = 16_384
+/// How many rows or changes are written without a commit once an hour ends.
+priv const ENOUGH: u64 = 256
+
+pub struct LogTable {
+    index: u32
+    kinds: Vec<record.file.ColumnKind>
+    priv count: u64
+    priv block: record.file.LogRows
+    /// Blocks that were filled in this hour.
+    priv full: Vec<record.file.LogRows>
+    priv amendments: record.file.Amendments
+    priv standing: Option<record.file.Standing>
+    priv next_standing: Option<record.file.Standing>
+    standings: Vec<record.file.StandingRun>
+    ended: Option<i32>
+    is_dirty: bool
+}
+
+fn LogTable.new(index: u32, table: record.file.TableDirectory) -> LogTable { LogTable.behind(index, table, 0) }
+
+/// Goes on behind the first `count` rows.
+fn LogTable.behind(index: u32, table: record.file.TableDirectory, count: u64) -> LogTable {
+    let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
+    let block = new_log_rows(count, kinds)
+    LogTable { index, kinds, count, block, full: [], amendments: no_amendments(), standing: .None, next_standing: .None, standings: [], ended: .None, is_dirty: false }
+}
+
+pub fn LogTable.rows(table: LogTable) -> u64 { table.count }
+
+/// Adds a row that is born in the hour at hand, and returns its number. Fields without a cell are unrecorded.
+pub fn LogTable.born(mut table: LogTable, hour: i32, key: record.file.Key, cells: [Cell]) -> u64 fails { NotWritten } {
+    add_log_row(mut table.block, hour, key, cells) catch { why => fail .Held(why) }
+    let row = table.count
+    table.count += 1
+    table.is_dirty = true
+    if table.block.born.len() >= LOG_ROWS {
+        let next = new_log_rows(table.count, table.kinds)
+        table.full.push(std.mem.replace(mut table.block, next))
+    }
+    row
+}
+
+/// Changes a cell of a row that was born before.
+pub fn LogTable.amend(mut table: LogTable, hour: i32, row: u64, field: u16, cell: Cell) fails { NotWritten } {
+    assert row < table.count && field.to_u64() < table.kinds.len()
+    add_amendment(mut table.amendments, hour, row, field, cell) catch { why => fail .Held(why) }
+    table.is_dirty = true
+}
+
+pub fn LogTable.stand(mut table: LogTable, standing: record.file.Standing) {
+    table.next_standing = .Some(standing)
+    table.is_dirty = true
+}
+
+fn LogTable.end_hour(mut table: LogTable, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
+    table.ended = .Some(hour)
+    if !table.is_dirty { return }
+    table.is_dirty = false
+    if table.next_standing is .Some(standing) {
+        if table.standing != .Some(standing) {
+            table.standing = .Some(standing)
+            table.standings.push(record.file.StandingRun { from: hour, standing })
+        }
+        table.next_standing = .None
+    }
+    table.flush_full(mut out)
+    if table.amendments.rows.len() >= MOST_AMENDMENTS { table.flush_amendments(mut out)? }
+    if table.block.born.len() >= ENOUGH || table.amendments.rows.len() >= ENOUGH { table.flush(mut out)? }
+}
+
+priv fn LogTable.flush_full(mut table: LogTable, mut out: Vec<Waiting>) {
+    let full = std.mem.take(mut table.full)
+    for block in full { out.push(log_waiting(table.index, block)) }
+}
+
+priv fn log_waiting(table: u32, rows: record.file.LogRows) -> Waiting {
+    let count = rows.born.len()
+    let block = record.file.LogBlock { first_row: rows.first_row, rows: count.to_u32(), first: rows.born[0], last: rows.born[count - 1], section: record.file.SectionRef { extent: nowhere(), slot: .None } }
+    Waiting { table, place: .Rows(block), raw: encode_log_rows(rows) }
+}
+
+priv fn LogTable.flush_amendments(mut table: LogTable, mut out: Vec<Waiting>) fails { NotWritten } {
+    if table.amendments.rows.is_empty() { return }
+    let settled = settled_amendments(table.amendments) catch { why => fail .Held(why) }
+    let (block, raw) = encode_amendments(settled, table.kinds)
+    out.push(Waiting { table: table.index, place: .Amendments(block), raw })
+    table.amendments = no_amendments()
+}
+
+/// Hands over everything that the file doesn't hold yet.
+fn LogTable.flush(mut table: LogTable, mut out: Vec<Waiting>) fails { NotWritten } {
+    table.flush_full(mut out)
+    if !table.block.born.is_empty() {
+        let next = new_log_rows(table.count, table.kinds)
+        out.push(log_waiting(table.index, std.mem.replace(mut table.block, next)))
+    }
+    table.flush_amendments(mut out)?
+}

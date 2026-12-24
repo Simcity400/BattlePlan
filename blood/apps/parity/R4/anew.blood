@@ -82,10 +82,10 @@ priv struct Use {
     part: record.file.EpochPart
 }
 
-/// All uses of one section, and the parts in front of the ones that are not the first.
+/// All uses of one section, and all parts of their epochs.
 priv struct Job {
     uses: Vec<Use>
-    before: Vec<Vec<record.file.EpochPart>>
+    parts: Vec<Vec<record.file.EpochPart>>
 }
 
 pub fn anew(path: str, every: u64, mut out: std.bytes.Bytes) -> u8 needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
@@ -111,7 +111,7 @@ pub fn anew(path: str, every: u64, mut out: std.bytes.Bytes) -> u8 needs { recor
                             let parts = epochs.parts_of(entry)
                             for number in 0..parts.len() {
                                 uses.push(Use { extent: parts[number].section.extent, slot: parts[number].section.slot ?? 0, run: listed.run, table: table.to_u32(), column: column.to_u32(), entry, number: number.to_u32(), part: parts[number] })
-                                lists.push(parts[..number + 1].to_vec())
+                                lists.push(parts.to_vec())
                             }
                         }
                     }
@@ -136,12 +136,12 @@ priv fn gather(uses: [Use], move lists: Vec<Vec<record.file.EpochPart>>, every: 
         let is_new = i == 0 || order[i - 1].0 != offset
         if is_new { sections += 1 }
         if (sections - 1) % every != 0 { continue }
-        if is_new { jobs.push(Job { uses: [], before: [] }) }
+        if is_new { jobs.push(Job { uses: [], parts: [] }) }
         // Several epochs may share one slot: the compaction stores equal bytes once.
         if !is_new && order[i - 1].1 == slot { continue }
         let last = jobs.len() - 1
         jobs[last].uses.push(uses[at])
-        jobs[last].before.push(std.mem.take(mut lists[at]))
+        jobs[last].parts.push(std.mem.take(mut lists[at]))
     }
 }
 
@@ -152,8 +152,8 @@ priv fn write_epochs(container: record.file.Container, job: Job) -> Tally needs 
     defer unpacker.close()
     let tally = Tally.new()
     let wanted: Vec<record.file.Extent> = []
-    for parts in job.before {
-        for part in parts { wanted.push(part.section.extent) }
+    for i in 0..job.uses.len() {
+        for part in job.parts[i][..job.uses[i].number.to_u64() + 1] { wanted.push(part.section.extent) }
     }
     let sections = container.sections(move wanted, mut unpacker)
     let raw = container.section(job.uses[0].extent, mut unpacker)?
@@ -163,7 +163,7 @@ priv fn write_epochs(container: record.file.Container, job: Job) -> Tally needs 
         for i in 0..job.uses.len() {
             let use = job.uses[i]
             if use.slot.to_u64() != i { return tally }
-            let told = record.write.retell_epoch(sections, .Number, use.entry, job.before[i])?
+            let told = record.write.retell_epoch(sections, .Number, use.entry, job.parts[i], use.part.through)?
             columns.push(record.write.BundledColumn { through: use.part.through, snapshot: record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?, run: told.run(use.entry.first)? })
         }
         tally.note("bundles", place_of(job.uses[0]), raw, record.write.encode_bundle(job.uses[0].entry.first, job.uses[0].entry.keys, columns))
@@ -174,13 +174,13 @@ priv fn write_epochs(container: record.file.Container, job: Job) -> Tally needs 
         let stored = if use.part.section.slot is .Some(slot) { record.file.slice_pack(raw, slot)? } else { raw.view_of() }
         let coded = record.write.stored_kind(stored)?
         if use.number == 0 {
-            let told = record.write.retell_epoch(sections, coded, use.entry, job.before[i])?
+            let told = record.write.retell_epoch(sections, coded, use.entry, job.parts[i], use.part.through)?
             let snapshot = record.write.encode_snapshot(told.opening, use.entry.keys.to_u64())?
             let opening = record.write.Opening { first: use.entry.first, through: use.part.through, rows: use.entry.keys }
             tally.note("epochs", place_of(use), stored, record.write.encode_epoch(coded, opening, snapshot, told.run(use.entry.first)?))
         } else {
             let told = record.write.Retold.after(coded, use.part.after)
-            let _ = sections.watch(use.entry, job.before[i], use.part.through, record.file.EVERY_CHUNK, mut told)?
+            let _ = sections.watch(use.entry, job.parts[i], use.part.through, record.file.EVERY_CHUNK, mut told)?
             tally.note("parts", place_of(use), stored, record.write.encode_part(coded, use.part.through, told.run(use.part.after)?))
         }
     }

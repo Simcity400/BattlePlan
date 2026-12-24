@@ -1,0 +1,350 @@
+/// One column that is being written: its cells now, the changes of the hour at hand and the epoch that is open.
+namespace record.write
+
+/// A cell that was handed over in this hour.
+@derive(Copy)
+priv struct Staged {
+    row: u32
+    state: record.file.State
+    /// A number, or the reason of a missing cell.
+    number: i64
+    /// Where a value's bytes lie among the staged ones.
+    piece: Piece
+}
+
+/// The epoch that takes the changes.
+struct OpenEpoch {
+    first: i32
+    /// The rows that its snapshot covers.
+    rows: u32
+    /// Whether the file holds the snapshot already.
+    is_saved: bool
+    /// The changes that the file doesn't hold yet.
+    run: ChangeRun
+    /// The last hour that the file holds.
+    written: i32
+    /// What all of its changes count for.
+    cost: u64
+}
+
+struct Column {
+    kind: record.file.ColumnKind
+    rule: CloseRule
+    /// The rows that the column knows of.
+    rows: u64
+    chunks: Vec<Chunk>
+    open: Vec<OpenChunk>
+    /// How many cells are values, and how many bytes the values of a bytes column take.
+    values: u64
+    held: u64
+    priv staged: Vec<Staged>
+    priv staged_bytes: Vec<u8>
+    priv is_sorted: bool
+    has_epoch: bool
+    epoch: OpenEpoch
+}
+
+/// A stretch of a column that goes into the file.
+struct ColumnPiece {
+    first: i32
+    /// The hour that its changes come after. The same as `first` for the head of an epoch.
+    after: i32
+    through: i32
+    /// The rows of the snapshot.
+    rows: u32
+    changes: u32
+    is_head: bool
+    /// Whether the epoch ends here.
+    closed: bool
+    /// Nothing for the end of an epoch behind which nothing changed.
+    raw: Vec<u8>
+}
+
+fn Column.new(kind: record.file.ColumnKind, rule: CloseRule) -> Column {
+    Column {
+        kind, rule, rows: 0, chunks: [], open: [], values: 0, held: 0, staged: [], staged_bytes: [], is_sorted: true, has_epoch: false
+        epoch: OpenEpoch { first: 0, rows: 0, is_saved: false, run: ChangeRun.after(0), written: 0, cost: 0 }
+    }
+}
+
+/// The cell as a column can hold it: a number column takes a number's eight bytes, and no bytes for a missing number.
+fn fitted(kind: record.file.ColumnKind, cell: Cell) -> Cell from { cell } {
+    if kind == .Bytes {
+        assert !(cell is .Number(_))
+        return cell
+    }
+    let .Bytes(bytes) = cell else { return cell }
+    if bytes.is_empty() { return .Missing(record.file.NO_REASON.to_u32()) }
+    assert bytes.len() == 8
+    .Number(std.bytes.load_u64_le(bytes, 0).to_i64())
+}
+
+/// Whether the cells of a row would have to be opened to look at them.
+fn Column.is_packed(column: Column, row: u32) -> bool {
+    let chunk = row.to_u64() / record.file.CHUNK
+    chunk < column.chunks.len() && column.chunks[chunk].open == NOT_OPEN && !column.chunks[chunk].packed.is_empty()
+}
+
+/// The cell of a row that is not packed.
+priv fn Column.lying(column: Column, row: u32) -> Cell from { column } {
+    let chunk = row.to_u64() / record.file.CHUNK
+    if chunk >= column.chunks.len() || column.chunks[chunk].open == NOT_OPEN { return .Absent }
+    column.open[column.chunks[chunk].open.to_u64()].cell(column.kind, row.to_u64() % record.file.CHUNK)
+}
+
+/// The cell of a row before the hour at hand.
+fn Column.cell(mut column: Column, row: u32) -> Cell from { column } fails { record.file.Refused } {
+    column.unpack(row.to_u64() / record.file.CHUNK)?
+    column.lying(row)
+}
+
+/// Opens a packed chunk.
+priv fn Column.unpack(mut column: Column, chunk: u64) fails { record.file.Refused } {
+    if chunk >= column.chunks.len() || column.chunks[chunk].open != NOT_OPEN || column.chunks[chunk].packed.is_empty() { return }
+    let opened = unpack_chunk(column.chunks[chunk].packed, column.kind, chunk.to_u32(), column.chunks[chunk].rows.to_u64())?
+    column.chunks[chunk].packed = []
+    column.chunks[chunk].open = column.open.len().to_u32()
+    column.open.push(move opened)
+}
+
+/// How many of the rows of a chunk lie before row `rows`.
+priv fn rows_in(chunk: u64, rows: u64) -> u64 { std.num.min(rows.saturating_sub(chunk * record.file.CHUNK), record.file.CHUNK) }
+
+/// Packs an open chunk, whose place another one takes.
+priv fn Column.pack(mut column: Column, place: u64) fails { record.file.Refused } {
+    let chunk = column.open[place].chunk.to_u64()
+    if !column.open[place].is_empty() {
+        let rows = rows_in(chunk, column.rows)
+        column.chunks[chunk].packed = column.open[place].pack(column.kind, rows)?
+        column.chunks[chunk].rows = rows.to_u32()
+    }
+    column.chunks[chunk].open = NOT_OPEN
+    column.open.swap(place, column.open.len() - 1)
+    column.open.truncate(column.open.len() - 1)
+    if place < column.open.len() { column.chunks[column.open[place].chunk.to_u64()].open = place.to_u32() }
+}
+
+/// Packs the chunks in which nothing changed since `hour`.
+fn Column.rest(mut column: Column, hour: i32) fails { record.file.Refused } {
+    let place = column.open.len()
+    while place > 0 {
+        place -= 1
+        if column.open[place].moved < hour { column.pack(place)? }
+    }
+    while !column.chunks.is_empty() && column.chunks[column.chunks.len() - 1].is_absent() { let _ = column.chunks.try_pop() }
+}
+
+fn Chunk.is_absent(chunk: Chunk) -> bool { chunk.open == NOT_OPEN && chunk.packed.is_empty() && chunk.opening.is_empty() }
+
+/// Puts a cell into its place. Before the first epoch opens cells go there at once.
+priv fn Column.store(mut column: Column, hour: i32, row: u32, cell: Cell) fails { record.file.Refused } {
+    column.rows = std.num.max(column.rows, row.to_u64() + 1)
+    let chunk = row.to_u64() / record.file.CHUNK
+    if chunk >= column.chunks.len() && cell is .Absent { return }
+    while column.chunks.len() <= chunk { column.chunks.push(Chunk.absent()) }
+    column.unpack(chunk)?
+    if column.chunks[chunk].open == NOT_OPEN {
+        column.chunks[chunk].open = column.open.len().to_u32()
+        column.open.push(OpenChunk.new(chunk.to_u32()))
+    }
+    let place = column.chunks[chunk].open.to_u64()
+    let at = row.to_u64() % record.file.CHUNK
+    match column.open[place].cell(column.kind, at) {
+        .Number(_) => column.values -= 1
+        .Bytes(bytes) => {
+            let length = bytes.len()
+            column.values -= 1
+            column.held -= length
+        }
+        .Missing(_) | .Unrecorded | .Absent => ()
+    }
+    match cell {
+        .Number(_) => column.values += 1
+        .Bytes(bytes) => {
+            column.values += 1
+            column.held += bytes.len()
+        }
+        .Missing(_) | .Unrecorded | .Absent => ()
+    }
+    column.open[place].put(column.kind, at, cell)?
+    column.open[place].moved = hour
+}
+
+/// Takes a cell for the hour at hand. False when that changes nothing for sure.
+fn Column.set(mut column: Column, row: u32, handed: Cell) -> bool fails { record.file.Refused } {
+    let cell = fitted(column.kind, handed)
+    if !column.has_epoch {
+        column.unpack(row.to_u64() / record.file.CHUNK)?
+        if cell.same(column.lying(row)) { return false }
+        column.store(std.i32.MIN, row, cell)?
+        return true
+    }
+    let count = column.staged.len()
+    if count > 0 && column.staged[count - 1].row == row {
+        // The later cell of a row counts. Its bytes take the place of the earlier ones.
+        let piece = column.staged[count - 1].piece
+        if piece.from + piece.length == column.staged_bytes.len() { column.staged_bytes.truncate(piece.from) }
+        let _ = column.staged.try_pop()
+    } else if count == 0 || row > column.staged[count - 1].row {
+        if !column.is_packed(row) && cell.same(column.lying(row)) && (count == 0 || column.is_sorted) { return false }
+    } else {
+        column.is_sorted = false
+    }
+    column.stage(row, cell)
+    true
+}
+
+priv fn Column.stage(mut column: Column, row: u32, cell: Cell) {
+    let staged = Staged { row, state: cell.state(), number: 0, piece: Piece { from: column.staged_bytes.len(), length: 0 } }
+    match cell {
+        .Number(number) => staged.number = number
+        .Missing(reason) => staged.number = reason.to_i64()
+        .Bytes(bytes) => {
+            staged.piece.length = bytes.len()
+            column.staged_bytes.push_bytes(bytes)
+        }
+        .Unrecorded | .Absent => ()
+    }
+    column.staged.push(staged)
+}
+
+priv fn Staged.cell(staged: Staged, kind: record.file.ColumnKind, bytes: [u8]) -> Cell from { bytes } {
+    match staged.state {
+        .Value => if kind == .Bytes { .Bytes(staged.piece.of(bytes)) } else { .Number(staged.number) }
+        .Missing => .Missing(staged.number.to_u32())
+        .Unrecorded => .Unrecorded
+        .Absent => .Absent
+    }
+}
+
+fn Column.has_staged(column: Column) -> bool { !column.staged.is_empty() }
+
+/// Puts the hour's cells into their places and the changes among them into the epoch. The table has `rows` rows.
+fn Column.apply(mut column: Column, hour: i32, rows: u64) fails { record.file.Refused } {
+    if column.staged.is_empty() { return }
+    column.rows = std.num.max(column.rows, rows)
+    let staged = std.mem.take(mut column.staged)
+    let bytes = std.mem.take(mut column.staged_bytes)
+    if !column.is_sorted { staged.sort_by_key { held => held.row } }
+    column.is_sorted = true
+    for i in 0..staged.len() {
+        let row = staged[i].row
+        if i + 1 < staged.len() && staged[i + 1].row == row { continue }
+        let cell = staged[i].cell(column.kind, bytes)
+        let chunk = row.to_u64() / record.file.CHUNK
+        column.unpack(chunk)?
+        if cell.same(column.lying(row)) { continue }
+        column.keep_opening(chunk)?
+        let place = if chunk < column.chunks.len() { column.chunks[chunk].open } else { NOT_OPEN }
+        let at = row.to_u64() % record.file.CHUNK
+        let cost = if place == NOT_OPEN {
+            column.epoch.run.push(hour, row, cell, .Absent)
+        } else {
+            column.epoch.run.push(hour, row, cell, column.open[place.to_u64()].cell(column.kind, at))
+        }
+        column.epoch.cost += cost
+        column.store(hour, row, cell)?
+    }
+}
+
+/// Writes down how a chunk stood when the epoch opened, before its first change since.
+priv fn Column.keep_opening(mut column: Column, chunk: u64) fails { record.file.Refused } {
+    let rows = rows_in(chunk, column.epoch.rows.to_u64())
+    if column.epoch.is_saved || rows == 0 || (chunk < column.chunks.len() && !column.chunks[chunk].opening.is_empty()) { return }
+    while column.chunks.len() <= chunk { column.chunks.push(Chunk.absent()) }
+    column.chunks[chunk].opening = column.written_chunk(chunk, rows)?
+}
+
+/// The first `rows` rows of a chunk as they stand, written for a snapshot.
+priv fn Column.written_chunk(column: Column, chunk: u64, rows: u64) -> Vec<u8> fails { record.file.Refused } {
+    if chunk >= column.chunks.len() { return [record.file.ALL_ABSENT] }
+    let place = column.chunks[chunk].open
+    if place != NOT_OPEN { return column.open[place.to_u64()].pack(column.kind, rows)? }
+    if column.chunks[chunk].packed.is_empty() { return [record.file.ALL_ABSENT] }
+    if column.chunks[chunk].rows.to_u64() == rows { return column.chunks[chunk].packed.clone() }
+    unpack_chunk(column.chunks[chunk].packed, column.kind, chunk.to_u32(), column.chunks[chunk].rows.to_u64())?.pack(column.kind, rows)?
+}
+
+/// The state that the epoch opened with, as a snapshot.
+priv fn Column.snapshot(mut column: Column) -> Vec<u8> fails { record.file.Refused } {
+    let rows = column.epoch.rows.to_u64()
+    let count = (rows + record.file.CHUNK - 1) / record.file.CHUNK
+    let chunks: Vec<Vec<u8>> = Vec.with_capacity(count)
+    for chunk in 0..count {
+        if chunk < column.chunks.len() && !column.chunks[chunk].opening.is_empty() {
+            chunks.push(std.mem.take(mut column.chunks[chunk].opening))
+        } else {
+            chunks.push(column.written_chunk(chunk, rows_in(chunk, rows))?)
+        }
+    }
+    join_chunks(chunks)
+}
+
+/// Opens an epoch with the cells as they are after `hour`. The table has `rows` rows.
+fn Column.open_epoch(mut column: Column, hour: i32, rows: u64) {
+    column.rows = std.num.max(column.rows, rows)
+    column.has_epoch = true
+    column.epoch = OpenEpoch { first: hour, rows: column.rows.to_u32(), is_saved: false, run: ChangeRun.after(hour), written: hour, cost: 0 }
+}
+
+/// The bytes that a state counts for. `live` is how many rows the table has now.
+priv fn Column.state_bytes(column: Column, live: u64) -> u64 { if column.kind == .Bytes { column.held } else { live.saturating_mul(VALUE_BYTES) } }
+
+/// The first hour at which the epoch could end if nothing changes any more.
+fn Column.next_close(column: Column, live: u64) -> i32 {
+    if column.has_epoch { column.rule.next(column.epoch.first, column.epoch.cost, column.state_bytes(live)) } else { std.i32.MIN }
+}
+
+/// Ends the epoch at `hour` when its rule says so, and opens the next one there. Opens the first one.
+fn Column.settle(mut column: Column, hour: i32, live: u64, rows: u64) -> Option<ColumnPiece> fails { record.file.Refused } {
+    if !column.has_epoch {
+        column.open_epoch(hour, rows)
+        return .None
+    }
+    if column.epoch.first >= hour || !column.rule.closes(column.epoch.first, hour, column.epoch.cost, column.state_bytes(live)) { return .None }
+    let piece = column.close(hour)?
+    column.open_epoch(hour, rows)
+    piece
+}
+
+/// Ends the epoch at `hour`.
+fn Column.close(mut column: Column, hour: i32) -> Option<ColumnPiece> fails { record.file.Refused } {
+    if !column.has_epoch { return .None }
+    let piece = column.piece(hour, true)?
+    column.has_epoch = false
+    .Some(piece)
+}
+
+/// What the file doesn't hold yet, up to `hour`, where the epoch may end for good.
+fn Column.hand_over(mut column: Column, hour: i32, ends: bool) -> Option<ColumnPiece> fails { record.file.Refused } { if ends { column.close(hour)? } else { column.commit(hour)? } }
+
+/// What the file doesn't hold yet, up to `hour`.
+fn Column.commit(mut column: Column, hour: i32) -> Option<ColumnPiece> fails { record.file.Refused } {
+    if !column.has_epoch || (column.epoch.is_saved && column.epoch.run.is_empty()) { return .None }
+    .Some(column.piece(hour, false)?)
+}
+
+priv fn Column.piece(mut column: Column, through: i32, closed: bool) -> ColumnPiece fails { record.file.Refused } {
+    let run = std.mem.replace(mut column.epoch.run, ChangeRun.after(through))
+    let is_head = !column.epoch.is_saved
+    let piece = ColumnPiece { first: column.epoch.first, after: column.epoch.written, through, rows: column.epoch.rows, changes: run.len().to_u32(), is_head, closed, raw: [] }
+    if is_head {
+        let snapshot = column.snapshot()?
+        piece.raw = encode_epoch(column.kind, Opening { first: piece.first, through, rows: piece.rows }, snapshot, run)
+    } else if !run.is_empty() {
+        piece.raw = encode_part(column.kind, through, run)
+    }
+    column.epoch.is_saved = true
+    column.epoch.written = through
+    piece
+}
+
+/// The memory that waits for the next commit: changes and the states of chunks before them.
+fn Column.unsaved(column: Column) -> u64 {
+    if !column.has_epoch { return 0 }
+    let bytes = column.epoch.run.bytes()
+    if !column.epoch.is_saved {
+        for chunk in column.chunks { bytes += chunk.opening.len() }
+    }
+    bytes
+}
