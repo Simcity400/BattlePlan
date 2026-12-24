@@ -54,7 +54,17 @@ what = "every event of a script of keys, locks, pointer, all five buttons, wheel
 [[case]]
 name = "fingers"
 kind = "vectors"
-what = "fingers and a pen, alone, together and in one message, as Windows tells of them: it makes the mouse of each one that a window leaves to it, and of all of them on a window that is registered for touch; taps, the mouse after and between them; files dropped on the window; on Linux under Wayland fingers alone, at two scales"
+what = "fingers and a pen, alone, together and in one message, as Windows tells of them: it makes the mouse of each one that a window leaves to it, and of all of them on a window that is registered for touch, and it sends a message for each finger of a frame that is not skipped; taps, fingers that go up elsewhere, the mouse after and between them; files dropped on the window; on Linux under Wayland fingers alone, at two scales"
+
+[[case]]
+name = "beside"
+kind = "vectors"
+what = "Windows: fingers on a screen to the left of the main one and above it, with parts of a pixel"
+
+[[case]]
+name = "taken"
+kind = "vectors"
+what = "Windows: fingers and pens that Windows takes away in the middle or that break off, alone and one of two, and the taps after them. The Rust program is given the same with fingers that go up, and its lines are read without the click"
 
 [[case]]
 name = "composing"
@@ -79,7 +89,7 @@ what = "Linux: the name of the picture for each of 14 looks of the pointer on X1
 [[case]]
 name = "shapes"
 kind = "vectors"
-what = "what the system holds of the window after each of 13 steps from open to full screen and back, and whether the program is told that it fills the screen"
+what = "what the system holds of the window after each of 13 steps from open to full screen and back, whether the program is told that it fills the screen, and whether the question for the screen saver is left to Windows (a function of ours takes it before Windows gets it)"
 
 [[case]]
 name = "popout"
@@ -156,6 +166,24 @@ case = "shapes"
 line = "extended style 0x10; the three steps around full screen (popout too)"
 reason = "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs the bit. winit leaves the first row empty and covers only the free part of the screen from maximised."
 agreed = "2026-12-24"
+
+[[allowed]]
+case = "taken"
+line = "a finger or a pen that Windows takes away (WM_POINTERCAPTURECHANGED)"
+reason = "winit does not say so. egui-winit then waits for that finger, and touch does nothing more until the app starts again. Ours tells it as lost, without a click, and the next finger is the pointer."
+agreed = "the lead, 2026-12-24, 16:07"
+
+[[allowed]]
+case = "taken"
+line = "a finger or a pen that goes up because it broke off (POINTER_FLAG_CANCELED)"
+reason = "Windows asks programs to take it as not completed. winit makes a click of it; ours tells it as lost, like one that is taken away."
+approved = false
+
+[[allowed]]
+case = "beside"
+line = "one pixel, where a place on the screens is below 0 and no whole number"
+reason = "winit rounds the place down and then adds the part of a pixel that is left when it is rounded towards 0. The Rust lines are read with that pixel."
+agreed = "the lead, 2026-12-24, 16:07"
 
 [[allowed]]
 case = "overlay"

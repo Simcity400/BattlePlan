@@ -11,6 +11,7 @@ import struct
 import subprocess
 import sys
 
+import drive
 import fetch
 import proxies
 import wanted as source
@@ -131,32 +132,33 @@ def beside(lines):
 
 def instead(script):
     """What the Rust program is given: a finger that is taken away goes up where it was last, and what comes of it afterwards does not come.
-    And of each finger that goes up, whether it was taken away."""
-    out, at, taken = [], {}, []
+    And by the number of the finger, for each time that it goes up, whether it was taken away."""
+    out, at, ends = [], {}, {}
     for line in script.splitlines():
         words = line.split()
         if not words or words[0] not in ("finger", "pen"):
             out.append(line)
             continue
         who, how, *place = [" ".join(words[:2]), *words[2:]] if words[0] == "finger" else words
-        if how in ("down", "moved"):
-            if how == "down" or who in at:
+        if how in ("down", "moved", "rests"):
+            if how == "down" or how == "moved" and who in at:
                 at[who] = place
             out.append(line)
         elif who in at:
             last = at.pop(who)
-            taken.append(how != "up")
+            ends.setdefault(words[1] if words[0] == "finger" else str(drive.PEN & 0xFF), []).append(how != "up")
             out.append(" ".join([who, "up", *(place if how == "up" else last)]))
-    return "\n".join(out), taken
+    return "\n".join(out), ends
 
 
-def lost(lines, taken):
-    """The Rust lines for fingers that go up, read as those for fingers that are taken away: no click."""
-    out, taken = [], iter(taken)
-    for line in lines:
-        if line.startswith("finger ") and " End " in line and next(taken):
+def lost(lines, ends):
+    """The Rust lines for fingers that go up, read as those for fingers that are taken away: no click. The pointer leaves right after the
+    button of a finger, but not after that of the mouse."""
+    out = []
+    for line, then in zip(lines, [*lines[1:], ""]):
+        if line.startswith("finger ") and " End " in line and ends[line.split()[1]].pop(0):
             line = line.replace(" End ", " Cancel ")
-        elif "pressed=false" in line and out and " Cancel " in out[-1]:
+        elif "pressed=false" in line and then == "left" and " Cancel " in out[-1]:
             continue
         out.append(line)
     return out
