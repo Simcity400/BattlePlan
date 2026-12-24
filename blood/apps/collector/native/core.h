@@ -142,8 +142,10 @@ void core_exceptions_leave(void);
 enum { AT_BEFORE, AT_AFTER, AT_ESCAPED, AT_READ, AT_LOCKED_READ, AT_LOCKED_HOOK, AT_WRITE, AT_THREAD, AT_SLEEP, AT_RUNTIME, AT_FRAME, AT_GATE, AT_WRITTEN, AT_NESTED, AT_NOBODY, AT_HOUR, AT_LOWERED, AT_HELD, PLACES };
 #ifdef REHEARSAL
 u32 core_reach(u32 place);
+void core_asking(const char *what);
 #else
 static __forceinline u32 core_reach(u32 place) { (void)place; return 0; }
+static __forceinline void core_asking(const char *what) { (void)what; }
 #endif
 
 extern __declspec(thread) u64 core_anchor;
@@ -154,6 +156,7 @@ const char *blood_last_trap_msg(void);
 static __forceinline u32 core_answer(void *function, void *argument, const char *what) {
     if (atomic_load_explicit(&core_gone, memory_order_relaxed)) return 0;
     core_refused_bytes = 0;
+    core_asking(what);
     u32 answer = core_ask(function, argument, &core_anchor);
     if (!answer && !atomic_load_explicit(&core_gone, memory_order_relaxed)) core_trapped(what);
     return answer;
