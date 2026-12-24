@@ -241,6 +241,11 @@ elsewhere(name, "game/mods/zz/music", "shared/music")
 do("case", name), do("record", *place)
 hear("mount", *place, then=[("uncovered", "music/deep/m.txt")]), after(("write", f"~/{name}/shared/music/deep/m.txt", "b"))
 do("mount", *place), do("listen"), do("admit"), do("admit"), do("uncovered", "music/deep/m.txt"), do("clock"), after(("write", f"~/{name}/shared/music/deep/m.txt", "c"))
+name = "linked-missing"
+place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
+elsewhere(name, "game/mods/zz/music", "shared/music")
+do("case", name), do("record", *place)
+hear("mount", *place, then=[("has", "music/deep/n.txt")]), after(("write", f"~/{name}/shared/music/deep/n.txt", "b"))
 name = "linked-listing"
 place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
 elsewhere(name, "game/mods/zz/music", "shared/music")

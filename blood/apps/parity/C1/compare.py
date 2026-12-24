@@ -128,7 +128,7 @@ def folders_that_change(work, rust, env):
     return lists
 
 
-LISTED = [("changes", "> case linked-listing", "  over", "  stands")]
+LISTED = [("changes", f"> case linked-{case}", "  over", "  stands") for case in ("missing", "listing")]
 
 
 def differences(kind, ours, theirs, shown):
