@@ -193,9 +193,9 @@ priv fn put_numbers(state: u64, places: Places, mut made: Made) -> [u32; 2] need
     [first, first + 1]
 }
 
-/// Two agreements of lend-lease and two contracts between the first two countries, which go by these numbers, and a right of the
-/// second to a resource of the first.
-priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], mut made: Made) needs { engine.memory.Game } {
+/// So many agreements of lend-lease and two contracts between the first two countries, which go by these numbers, and a right of
+/// the second to a resource of the first.
+priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], agreements: u64, mut made: Made) needs { engine.memory.Game } {
     let (giver, taker) = (places.countries[0], places.countries[1])
     let resources = part_of(giver, engine.country.Country.RESOURCES.offset)
     let ways = known_ways(state)
@@ -203,7 +203,7 @@ priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], mut made: Made)
     for origin in listed(resources + engine.parts.CountryResources.RESOURCE_ORIGINS.offset)[..1] { made.list(origin + engine.parts.ResourceMap.ORIGIN_RIGHTS.offset, [(numbers[1].to_u64() << 32) | 36_000]) }
     let some = [places.variants[i * 7].pointer() for i in 0..4u64]
     let lent: Vec<u64> = []
-    for i in 0..2u64 {
+    for i in 0..agreements {
         let at = made.room(0x380)
         lent.push(at)
         put_convoys(mut made, at, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA, 900_001 + i.to_u32(), 60_000 + i.to_i64() * 39_000)
@@ -219,7 +219,7 @@ priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], mut made: Made)
         }
     }
     made.list(resources + engine.parts.ResourceMap.LEND_LEASE_GIVEN.offset, lent)
-    made.list(part_of(taker, engine.country.Country.RESOURCES.offset) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, [lent[1], lent[0]])
+    made.list(part_of(taker, engine.country.Country.RESOURCES.offset) + engine.parts.ResourceMap.LEND_LEASE_RECEIVED.offset, [lent[agreements - 1 - i] for i in 0..agreements])
 
     let contracts: Vec<u64> = []
     for i in 0..2u64 {
@@ -235,7 +235,7 @@ priv fn put_trade(state: u64, places: Places, numbers: [u32; 2], mut made: Made)
         put_subsidies(mut made, at + 0xa8, some[0])
         put_levels(mut made, at + 0xc8, places)
         made.i32(at + 0xc0, i.to_i32() + 1)
-        put_convoys(mut made, at + 0xf0, engine.parts.ResourceMap.CONTRACT_CLIENT_VTABLE_RVA, 900_011 + i.to_u32(), 100_000 - i.to_i64() * 77_000)
+        put_convoys(mut made, at + 0xf0, engine.parts.ResourceMap.CONTRACT_CLIENT_VTABLE_RVA, 900_111 + i.to_u32(), 100_000 - i.to_i64() * 77_000)
         // The second one fares badly, and by sea.
         made.u64(at + 0xf0 + 0xc8, ways[1 - i])
         made.i64(at + 0x1c0, -5)
@@ -1133,10 +1133,11 @@ fn plants_for(state: u64, hour: i32, words: exe.keywords.KeywordTables, places: 
     let choice: u64 = 0
     for name in ["anything", "trade", "numbers", "trades", "supply", "guns", "lines", "rockets", "free_rockets", "organisations", "monopolies", "opinions"] {
         let made = Made.new()
-        if name == "trade" { put_trade(state, places, [places.countries[0].id, places.countries[1].id], mut made) }
+        if name == "trade" { put_trade(state, places, [places.countries[0].id, places.countries[1].id], 2, mut made) }
         else if name == "numbers" {
             let numbers = put_numbers(state, places, mut made)
-            put_trade(state, places, numbers, mut made)
+            // The readers take 64 of a list at a time.
+            put_trade(state, places, numbers, 70, mut made)
         }
         else if name == "trades" { put_trades(state, places, mut made) }
         else if name == "supply" { put_supply(state, places, mut made) }

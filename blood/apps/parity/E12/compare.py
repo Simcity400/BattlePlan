@@ -84,6 +84,7 @@ MUST_SHOW = {
 SHOWN_BY = {
     b"plant numbers 0": {
         "lend-lease under a second number of a country": rb"client( \S+){4} 4 1 2 ",
+        "more agreements than are read together": rb"client 69 0 ",
         "a contract under a second number of a country": rb"client( \S+){4} 6 1 2 ",
         "a right under a second number of a country": rb"right \d+ \d+ 36000 2$",
         "a lend-lease row under a second number": rb"lease 1 ",
