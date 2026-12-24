@@ -1,13 +1,90 @@
-/// The figures of land units and ships. Unit M10 writes it.
+/// The figures of land units and ships, the lines of trade with their convoys, and which model each of them shows. Unit M10.
+///
+/// Three things stand apart, so that nothing is worked out for what nobody sees:
+/// - `Figures` lies still: names of entities and the rules by which one is chosen. It holds no model.
+/// - A layer says once an hour what stands where and names its entity (`Standing`, `Fleet`, `TradeRoutes`). It asks only for what is in view.
+/// - A view holds a `Stock` with the models of the entities that it has ever shown, and what moves between the hours (`ConvoysShown`).
+///
+/// The times in `map.units` and `map.aircraft` are limits that the bodies have to keep, not measurements.
 namespace map.units
 
-/// What it holds of the game's files, and on the card.
-pub struct Figures {}
+/// An entity that the game's files declare: its place among all their names. It is the same number in `Figures` and in
+/// `map.aircraft.Aircraft`, and it says nothing of whether the model is loaded.
+@derive(Copy, Eq, Ord, Hash)
+pub struct EntityId { at: u32 }
 
+/// What the game's settings say of figures (NDefines.NGraphics).
+@derive(Copy, Eq)
+pub struct FigureDefines {
+    /// How large a unit is drawn while it is shipped (SHIP_IN_PORT_SCALE).
+    pub transport_scale: f32
+    /// How fast figures grow when they come and shrink when they go, land units and ships (MESH_POPUP_.., SHIP_POPUP_..).
+    pub grow: f32
+    pub shrink: f32
+    pub ships_shrink: f32
+    /// How fast they go over the map: NAVAL_UNIT_MOVEMENT_SPEED and LAND_UNIT_MOVEMENT_SPEED, as `routes.GlideFrame.speeds` wants them.
+    pub speeds: [f32; 2]
+}
+
+/// The part of the still map. What costs the Rust app one feature is kept in it as a reason and costs one feature here: lines of trade are
+/// drawn also where the models of units are off.
+pub struct Figures {
+    pub defines: FigureDefines
+    /// Why no unit is drawn as a model with these files, in the app's words. The layers then say so and go on.
+    pub off: Option<str>
+    /// How lines of trade are drawn, or why they are not.
+    pub routes: Result<TradeRouteDefines, str>
+}
+
+/// Reads names and rules, no mesh. Beside the first picture, not before it.
 pub fn Figures.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Figures needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
+/// None: which shaders figures need is known with their models (`Fetched.programs`).
 pub fn Figures.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
 
 /// Gives back what it holds on the card.
 pub fn Figures.release(part: Figures) needs { wgpu.Gpu } { sys.missing() }
+
+/// The number of an entity, where the files declare it (Rust: `UnitModelAssets::declares`). A look into a map of texts: once an hour for a
+/// few names, never for each unit.
+pub fn Figures.entity(figures: Figures, name: str) -> Option<EntityId> { sys.missing() }
+
+/// How the files write it.
+pub fn Figures.name(figures: Figures, entity: EntityId) -> view str from { figures } { sys.missing() }
+
+/// From where a model's name comes, the closest first (Rust: `unit_models::Level`).
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Level { Template, Variant, Graphics, Conventional, Cosmetic, Tag, Culture, Bare, Placeholder }
+
+/// The names under which the game looks for the model of a kind of unit, in its order (Rust: `unit_models::candidates`). For the preview in
+/// the designers (N2). It makes texts: for a window, not for a picture.
+pub fn model_names(cosmetic: Option<str>, tag: Option<str>, culture: Option<str>, key: str, sprite: Option<str>) -> Vec<(Level, str)> { sys.missing() }
+
+/// What the hour's figures leave out and why, in numbers. The lines are made only when somebody looks at the list.
+pub struct ModelReport {
+    pub stacks: u32 = 0
+    pub ship_hulls: u32 = 0
+    pub transports: u32 = 0
+    pub moving: u32 = 0
+    pub unseen: u32 = 0
+    pub unanchored: u32 = 0
+    pub untemplated: u32 = 0
+    pub unknown_identity: u32 = 0
+    pub undecided_missions: u32 = 0
+    pub support_places: u32 = 0
+    /// By `Level` how many models came from there.
+    pub by_level: [u32; 9] = [0u32; 9]
+    /// Numbers of reasons (`Choices.reason`), each with how often, rising.
+    pub reasons: Vec<(u32, u32)> = []
+}
+
+pub fn ModelReport.clear(mut report: ModelReport) { sys.missing() }
+
+/// Once more for a reason. Takes no memory for one that it has already.
+pub fn ModelReport.refuse(mut report: ModelReport, reason: u32) { sys.missing() }
+
+/// Adds what another part of the hour left out.
+pub fn ModelReport.absorb(mut report: ModelReport, other: ModelReport) { sys.missing() }
+
+/// The app's lines, in its order. `stock` tells of the models that could not be loaded.
+pub fn ModelReport.lines(report: ModelReport, choices: Choices, stock: Option<view Stock>) -> Vec<str> { sys.missing() }

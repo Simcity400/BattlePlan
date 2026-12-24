@@ -1,0 +1,23 @@
+/// The game's own pointers over the map (Rust: viewer-playback-support/cursors.rs).
+namespace map.units
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum MapCursor { Normal, DragSelect, NoMove, AttackMove, AssignAir, PingOffensive, PingDefensive, FriendlyMove, MoveToEnemyProvince, AddUnits, ChainMove, ChainMoveNaval }
+
+pub fn MapCursor.action(cursor: MapCursor) -> exe.cursors.CursorAction { sys.missing() }
+
+/// All twelve, each with its pictures or the reason why it has none.
+pub struct Cursors {}
+
+/// `table` is the list of the recording's own program. Without one `why` says so for all.
+pub fn Cursors.read(layers: content.layers.Layers, table: Option<view exe.cursors.CursorTable>, why: str) -> Cursors needs { content.Reading } { sys.missing() }
+
+/// Which picture of a pointer is shown at a time, and in how many seconds the next one is due. None: it never changes.
+@derive(Copy, Eq)
+pub struct CursorNow { pub picture: u32, pub next: Option<f64> }
+pub fn Cursors.at(cursors: Cursors, cursor: MapCursor, seconds: f64) -> CursorNow fails { content.Refused } { sys.missing() }
+
+pub fn Cursors.picture(cursors: Cursors, cursor: MapCursor, picture: u32) -> view content.image.Cursor from { cursors } { sys.missing() }
+
+/// Why pointers are missing, in the app's words.
+pub fn Cursors.refusals(cursors: Cursors) -> Vec<str> { sys.missing() }

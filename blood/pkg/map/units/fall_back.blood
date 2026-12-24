@@ -1,0 +1,41 @@
+/// Whether a map goes on with visual mods that break something, or shows the recording's own files (Rust: visual_fallback.rs). The maps of all
+/// windows report here, and whoever opens a map asks here first. Lists of texts rise and hold each text once.
+namespace map.units
+
+/// A recording, and the visual mods that are switched on, as one text.
+@derive(Eq, Ord)
+pub struct FallBackKey { pub recording: str, pub revision: str }
+
+/// What a map is opened with.
+@derive(Eq)
+pub enum Under {
+    /// The visual mods. What is `excused` the recording alone refuses as well.
+    Mods { excused: Vec<str> }
+    /// The recording's own files, because of these.
+    Recording { failures: Vec<str> }
+}
+
+@derive(Eq)
+pub enum Decision {
+    /// The recording alone is tried, for as many pictures as the mods had.
+    Probing { failures: Vec<str>, excused: Vec<str>, frames_needed: u32, frames_seen: u32 }
+    Confirmed { failures: Vec<str>, excused: Vec<str> }
+    Restored { excused: Vec<str> }
+}
+/// The sentence that a person reads, none when the mods are shown.
+pub fn Decision.reason(decision: Decision) -> Option<str> { sys.missing() }
+
+/// What a map found out while it was drawn under `under`. `settled`: it was a whole picture of the hour that was asked for.
+pub struct FallBackReport { pub key: FallBackKey, pub under: Under, pub refusals: Vec<str>, pub settled: bool }
+
+pub struct FallBacks {}
+pub fn FallBacks.new() -> FallBacks { sys.missing() }
+pub fn FallBacks.under(known: FallBacks, key: FallBackKey) -> Under { sys.missing() }
+pub fn FallBacks.decisions(known: FallBacks, recording: str) -> Vec<(FallBackKey, Decision)> { sys.missing() }
+
+/// Takes over what another window decided.
+pub fn FallBacks.adopt(mut known: FallBacks, key: FallBackKey, decision: Decision) { sys.missing() }
+
+/// Decides after a picture. The answer names the maps that must be opened anew. Nothing to do and nothing taken when no map refused anything
+/// new, which is every picture but a few.
+pub fn FallBacks.decide(mut known: FallBacks, reports: [FallBackReport]) -> Vec<FallBackKey> { sys.missing() }

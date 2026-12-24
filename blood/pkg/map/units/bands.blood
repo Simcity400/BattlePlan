@@ -1,0 +1,52 @@
+/// Lines over the map that this unit's layers ask for: trade, missions of planes, planes on their way to another base. They are lines with
+/// colours and no vertices yet, so that only those in view are laid out for the card.
+namespace map.units
+
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum BandKind { TradeRoute, AirMission, AirTransfer }
+
+/// The arrow type of `gfx/maparrows/maparrows.txt` that draws it: `traderoute`, `air_mission_direction`, `air_transfer`.
+pub fn BandKind.arrow(kind: BandKind) -> str { sys.missing() }
+
+/// Of an arrow type what decides how wide a line is (`map.view.Arrows` has the rest).
+@derive(Copy, Eq)
+pub struct BandShape {
+    /// Half of its width at both ends.
+    pub width: [f32; 2]
+    /// How much wider the picture is than the line, for the first and for the second look.
+    pub reach: [f32; 2]
+    /// The size of a line with so many points: `least_size` at none, 1 from `most_points` on.
+    pub least_size: f32
+    pub most_points: f32
+    pub texture_loop: f32
+}
+
+@derive(Copy, Eq)
+pub struct Band {
+    pub kind: BandKind
+    pub color: [f32; 4]
+    /// The colour of the stretches with `variants` 1.
+    pub second: [f32; 4]
+    pub outer: [f32; 4]
+    /// Its points: a stretch of `Bands.controls`.
+    pub points: Span
+    /// West, south, east and north end. It may reach over the map's seam.
+    pub bounds: [f32; 4]
+}
+
+pub struct Bands {
+    /// In the order in which they are drawn.
+    pub rows: Vec<Band> = []
+    /// In 100,000ths of a pixel of the map, as the game counts.
+    pub controls: Vec<[i64; 2]> = []
+    pub variants: Vec<u8> = []
+}
+pub fn Bands.clear(mut bands: Bands) { sys.missing() }
+
+/// A corner of a line, two for each point (Rust: `OrderVertex`).
+@derive(Copy, Eq)
+pub struct BandCorner { pub position: [f32; 3], pub uv: [f32; 2], pub variant: f32 }
+
+/// Lays a line on the ground (Rust: `trade_routes::emit`). It answers how long the line is and how much of it one picture covers; none for
+/// one that has no length. M2 asks for it when a line comes into view and keeps the corners while the band is the same. 10 us for 100 points.
+pub fn Bands.lay(bands: Bands, row: u64, shape: BandShape, heights: map.base.HeightField, mut corners: Vec<BandCorner>) -> Option<(f32, f32)> { sys.missing() }

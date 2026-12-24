@@ -1,0 +1,15 @@
+/// Which figure is under the pointer (Rust: model_pick.rs).
+namespace map.units
+
+/// The figures of a view, filed by the ground they stand on.
+pub struct FigureFile {}
+pub fn FigureFile.new() -> FigureFile { sys.missing() }
+
+/// Files the figures. With the `version` and `width` of before it does nothing, so ask it with each question. 0.1 us a figure otherwise.
+pub fn FigureFile.keep(mut file: FigureFile, version: u64, width: f32, library: map.models.Library, placed: [map.models.Placed]) { sys.missing() }
+
+/// The figures that a ray may meet, by their places in `placed`, rising. All where the file cannot tell. 1 us.
+pub fn FigureFile.along(file: FigureFile, eye: [f32; 3], ray: [f32; 3], mut found: Vec<u32>) { sys.missing() }
+
+/// Whether the ray meets a figure. `joints` are `Crowd.root_joints`, for a shape that is a box; empty for one that nobody plays.
+pub fn is_hit(shape: map.models.PickShape, instance: map.models.Instance, joints: [[f32; 3]], eye: [f32; 3], ray: [f32; 3]) -> bool needs { sys.maths.C } { sys.missing() }

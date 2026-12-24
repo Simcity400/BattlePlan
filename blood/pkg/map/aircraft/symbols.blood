@@ -1,0 +1,82 @@
+/// Rings and signs that lie flat on the ground: how far radar sees, how far planes reach, planes on their way to another base.
+namespace map.aircraft
+
+/// Where the middle of each state lies, as the game reckons it from the pixels of its provinces.
+pub struct StateCenters {}
+/// A few ms, once for a map.
+pub fn StateCenters.of(basis: map.world.Basis) -> StateCenters { sys.missing() }
+pub fn StateCenters.get(centers: StateCenters, state: u32) -> [i32; 2] fails { content.Refused } { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct Symbol {
+    /// Whose it is and in which state, for a pointer that rests on a radar station.
+    pub country: u32
+    pub state: u32
+    pub is_ours: bool
+    /// Whether it is shown when all are. Others only appear while a pointer rests on them.
+    pub is_listed: bool
+    pub position: [f32; 3]
+    pub diameter: f32
+    /// A fixed turn. The others go round.
+    pub angle: Option<i64>
+}
+
+pub struct Symbols {
+    pub rows: Vec<Symbol> = []
+    /// Why some are missing, each with how often.
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+pub fn Symbols.clear(mut symbols: Symbols) { sys.missing() }
+
+/// Radar stations of a country with one range, as M14 reads them from RadarCoverage.
+@derive(Copy, Eq)
+pub struct RadarGroup {
+    /// The slot of the country, where it is known.
+    pub country: Option<u32>
+    pub ordinal: u32
+    /// Whether it belongs to our family. None where the recording does not tell.
+    pub is_admitted: Option<bool>
+    pub state: Option<u32>
+    pub radius: Option<i64>
+}
+
+/// Adds the rings of radar in the app's order. `unknown` is why nobody can tell who belongs to our family (Rust: `Field::groups`). Under 10 us
+/// for all groups of an hour. The groups are sorted in place.
+pub fn Symbols.add_radar(mut symbols: Symbols, mut groups: [RadarGroup], unknown: str, ours: u32, centers: StateCenters, heights: map.base.HeightField) { sys.missing() }
+
+/// Each has a picture and a pass of its own.
+@derive(Copy, Eq)
+pub enum SymbolKind { Radar, AirRange, AirTransfer }
+
+/// The signs of a kind as one view draws them (Rust: `radar_symbols::Pass`).
+pub struct SymbolsView {
+    /// Why they are not drawn.
+    pub refusals: Vec<str> = []
+}
+
+/// Compiles and makes the pipeline: on the pool. The picture, its size and colours are M2's part.
+pub fn SymbolsView.open(opening: map.ground.Opening, relief: map.world.Relief, arrows: map.view.Arrows, kind: SymbolKind) -> SymbolsView needs { map.world.Loading } fails { wgpu.CardFault } { sys.missing() }
+
+/// Which of them are shown now.
+@derive(Copy, Eq)
+pub struct SymbolsAsk {
+    /// Whether all that are listed are shown, or only the one that `hovered` names.
+    pub is_on: bool = true
+    /// State and country of the station that a pointer rests on.
+    pub hovered: Option<(u32, u32)> = .None
+}
+
+/// Turns them on by `elapsed` seconds and puts those in view among the constants. True means: commands finished ahead no longer fit. With `still`
+/// (a film, a comparison) they begin at angles that are the same every time. Nothing in view costs nothing; 0.1 us each otherwise.
+pub fn SymbolsView.prepare(mut view_: SymbolsView, symbols: Symbols, ask: SymbolsAsk, camera: map.base.Camera, size: [u32; 2], elapsed: f32, time: f32, still: bool, card: wgpu.Card, mut constants: map.base.Constants, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu, sys.maths.C } fails { wgpu.CardFault } { sys.missing() }
+
+pub fn SymbolsView.bind(mut view_: SymbolsView, relief: map.world.Relief, passes: shade.Passes, pictures: map.ground.ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+
+/// One draw each, in a pass with the colours and the depth of the scene kept (Rust: `radar coverage map symbols`).
+pub fn SymbolsView.draw(view_: SymbolsView, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } { sys.missing() }
+
+/// Whether they still turn while the hour stands.
+pub fn SymbolsView.motion(view_: SymbolsView) -> map.base.Motion { sys.missing() }
+pub fn SymbolsView.told(view_: SymbolsView, symbols: Symbols) -> Vec<str> { sys.missing() }
+pub fn SymbolsView.lost(mut view_: SymbolsView) { sys.missing() }
+pub fn SymbolsView.release(mut view_: SymbolsView) needs { wgpu.Gpu } { sys.missing() }

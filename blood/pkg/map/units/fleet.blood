@@ -1,0 +1,136 @@
+/// The ships of an hour: who may be shown for a province, how a task force lies in formation, and battles at sea.
+///
+/// All of it lies in flat lists that stay from hour to hour (Rust: `naval::Sources`, `naval_combat::Sources`). Which unit of a province is
+/// shown and how it comes and goes is decided from picture to picture by the view.
+namespace map.units
+
+/// A stretch of one of the lists.
+@derive(Copy, Eq)
+pub struct Span { pub first: u32, pub count: u32 }
+
+/// A unit that may stand for its province: task forces, and the land units beside them.
+@derive(Copy, Eq)
+pub struct Candidate {
+    pub unit: map.base.Unit
+    pub province: u32
+    /// Its place among the units of the province.
+    pub ordinal: u32
+    /// The picture of its stack.
+    pub kind: u32
+    /// Who comes first: 3 our own, 2 friends or our own under way, 1 enemies, 0 others.
+    pub priority: u8
+    pub is_ours: bool
+    pub may_stand_on_land: bool
+    /// Points of its curve and how far it is to the next province.
+    pub points: u32
+    pub next_arc: f32
+    /// Its way: a stretch of `Fleet.paths`.
+    pub path: Span
+    pub speed: f32
+    pub least_arc: f32
+    pub may_arrive: bool
+}
+
+/// Where a task force itself is, for `routes.Glides`.
+@derive(Copy, Eq)
+pub struct ForcePlace { pub force: u64, pub position: map.reads.routes.Position, pub rotation: f32, pub scale: f32 }
+
+/// A ship of a formation. It may lie at one of four places; which of them it takes the view decides, as ships stay where they are when
+/// others go.
+@derive(Copy, Eq)
+pub struct Hull {
+    pub ship: u64
+    pub flags: u64
+    /// Tells two looks of one ship apart.
+    pub graphics: u64
+    pub places: [Option<Standing>; 4]
+}
+
+@derive(Copy, Eq)
+pub struct Formation { pub force: u64, pub province: u32, pub kind: u32, pub hulls: Span }
+
+/// How the ships of one side fare.
+@derive(Copy, Eq)
+pub struct Health { pub capital: i64, pub screens: i64, pub sunk_share: f32 }
+
+/// A battle at sea as its figures show it: two rows of a capital ship and three others.
+@derive(Copy, Eq)
+pub struct SeaBattle {
+    pub id: u64
+    pub province: u32
+    pub duration: i32
+    /// By place the name at which the ship hangs (`BattleModels.locators`) and the ship. `offered`: somebody would lie there.
+    pub locators: [Option<u32>; 8]
+    pub hulls: [Option<Standing>; 8]
+    pub offered: [bool; 8]
+    pub health: [Health; 2]
+}
+
+/// What battles at sea are made of, the same for all (Rust: `CombatAssets`).
+pub struct BattleModels {
+    pub template: EntityId
+    pub locators: Vec<str>
+    /// What flies up when a ship is hit or goes down, with the state each plays.
+    pub effects: [Vec<Option<(EntityId, map.models.Play)>>; 4]
+    pub death_time: f32
+}
+/// None when the files have no such battles: `Fleet.report` says why.
+pub fn Figures.battles(figures: Figures) -> Option<view BattleModels> from { figures } { sys.missing() }
+
+pub struct Fleet {
+    pub candidates: Vec<Candidate> = []
+    pub paths: Vec<u32> = []
+    pub places: Vec<ForcePlace> = []
+    pub formations: Vec<Formation> = []
+    pub hulls: Vec<Hull> = []
+    pub battles: Vec<SeaBattle> = []
+    /// By task force in a battle, rising: the battle on land and the one at sea.
+    pub links: Vec<(u64, [u64; 2])> = []
+    /// By province where the battles there stand, rising.
+    pub roots: Vec<(u32, map.models.Instance)> = []
+    pub report: ModelReport = ModelReport {}
+}
+
+/// Begins an hour. The lists keep their room.
+pub fn Fleet.clear(mut fleet: Fleet) { sys.missing() }
+
+/// What the recording says of a task force.
+@derive(Copy, Eq)
+pub struct Force {
+    pub id: u64
+    /// Its row in TaskForces.
+    pub row: u64
+    pub province: u32
+    pub logical_owner: u32
+    pub roster_owner: u32
+    pub expeditionary_owner: u32
+}
+
+/// What all units of the hour are placed with.
+@derive(Copy)
+pub struct FleetGiven {
+    pub tables: ChoiceTables
+    pub figures: view Figures
+    pub viewer: view map.reads.Viewer
+    pub vision: view map.reads.Vision
+    pub world: Option<map.reads.routes.RouteWorld>
+    /// The speed of the game's clock, where it is recorded, and the hour.
+    pub clock_speed: Option<i32>
+    pub hour: i32
+}
+
+/// Adds a task force in view: its place, whether it may be shown, its formation (Rust: `naval_force` with `resolve_roster`). `route` is none
+/// when the recording has no motion for it. `ordinal` is its place in ProvinceUnitOrder, `is_skipped` says for a kind of stack whether its
+/// mission hides it (`counters.is_mission_skipped`), `is_land` tells of any province. Its ships are looked up only once it is sure to be
+/// drawn. 5 us with known hulls. Limit for all in a picture: 0.5 ms.
+pub fn Fleet.add_force(mut fleet: Fleet, given: FleetGiven, force: Force, route: Option<map.reads.routes.UnitRoute>, ordinal: Option<u32>, is_skipped: u32 -> Option<bool>, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, scale: (u32, u32) -> f32, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } { sys.missing() }
+
+/// Adds the land units that share a province with a task force of the list. Call it behind the last force; without any it does nothing.
+/// Whoever cannot be judged takes the ships of the province out of the picture, as in the Rust app.
+pub fn Fleet.add_land_units(mut fleet: Fleet, given: FleetGiven, is_land: u32 -> bool, place: (u32, u32) -> Option<[f32; 3]>, mut room: map.reads.routes.WayRoom) needs { sys.maths.C } fails { map.hour.Withheld } { sys.missing() }
+
+/// Adds the battles of the forces in the list that fight. Nothing is read when none does. 20 us a battle.
+pub fn Fleet.add_battles(mut fleet: Fleet, given: FleetGiven, place: (u32, u32) -> Option<[f32; 3]>, mut choices: Choices, holds: (u64, [content.parser.Item]) -> Result<bool, str>) fails { map.hour.Withheld } { sys.missing() }
+
+/// The entities of all ships in the lists, for `Stock.missing`. `out` is added to.
+pub fn Fleet.entities(fleet: Fleet, figures: Figures, mut out: Vec<EntityId>) { sys.missing() }
