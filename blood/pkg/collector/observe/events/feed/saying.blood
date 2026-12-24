@@ -1,0 +1,305 @@
+/// How the hooks of the event feed say what they saw. Every event of the feed has six numbers:
+///
+///     0  what (8 bits), a list or kind (8), flags (8), the operation (8), an ordinal (32)
+///     1  the note with everything else, 0 for none
+///     2  an object of the game: a decision's status, a decision, a coming event
+///     3  the country's object
+///     4  its number, and which of its lives (32 bits each)
+///     5  the hour (32 bits), and above it whether 3 to 5 are known
+///
+/// `playing.blood` takes them apart in the same order.
+namespace collector.observe.events.feed
+
+@derive(Copy, Eq, std.arena.Ordinal)
+enum What {
+    /// Something couldn't be read. The note says why.
+    Refused
+    /// A war is about to be tied, or was.
+    WarBegun, WarOver
+    AnnexBegun, AnnexOver
+    /// A fact without a script, and one with its operands.
+    Fact, Script
+    /// Which waiting event a fired one became, by the frame of the function that fired it, and what its window came to.
+    Instance, Window
+    Registered
+    DelayedStored, DelayedRemoved, DelayedReset, DelayedStep
+    /// A pass over a list of decisions, whole or in parts.
+    PassQuiet, Mark
+    /// A decision by its status, or by its address alone.
+    Placed, Changed, Retired
+    Candidates, Finalized
+    /// A decision's result, and behind it what is told when nobody has seen the decision before.
+    Result, Reactivated
+    Power, PowerLost
+}
+
+/// What a hook that sees the game may use.
+bundle Seeing = {
+    engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native,
+    collector.observe.events.notes.Telling
+}
+
+/// Whose decision or event it is, and when.
+@derive(Copy, Eq)
+struct Standing { country: u64, owner: engine.events.CountryIdentity, hour: i32 }
+
+/// An event in the making, without its note.
+@derive(Copy)
+struct Head { what: What, list: u8 = 0, flags: u8 = 0, operation: record.tables.domains.events.DecisionOperation = .Update, ordinal: u32 = 0, object: u64 = 0, standing: Option<Standing> = .None }
+
+/// Tells an event with its note. A pass that has begun and wasn't told yet goes first.
+fn tell(head: Head, mut note: collector.observe.events.notes.Note) needs { Seeing } {
+    settle_pass()
+    let .Some(kept) = note.close() else {
+        collector.slots.Slot.EventFeedNoRoom.store(1)
+        return
+    }
+    tell_bare(head, kept)
+}
+/// The same for one that has no note.
+fn tell_short(head: Head) needs { Seeing } {
+    settle_pass()
+    tell_bare(head, 0)
+}
+fn tell_bare(head: Head, note: u64) needs { collector.observe.events.notes.Telling } {
+    let first = std.arena.Ordinal.index(head.what) | head.list.to_u64() << 8 | head.flags.to_u64() << 16 | std.arena.Ordinal.index(head.operation) << 24 | head.ordinal.to_u64() << 32
+    let fields: [u64; 6] = [first, note, head.object, 0, 0, 0]
+    if head.standing is .Some(at) {
+        fields[3] = at.country
+        fields[4] = at.owner.id.to_u64() | at.owner.instance.to_u64() << 32
+        fields[5] = at.hour.to_u32().to_u64() | 1 << 32
+    }
+    collector.observe.events.notes.Telling.tell(fields)
+}
+/// Says that something couldn't be read, or wasn't as it has to be.
+pub fn refuse(why: str) needs { Seeing } {
+    let note = collector.observe.events.notes.Note.new()
+    note.words(why)
+    tell(Head { what: .Refused }, mut note)
+}
+
+fn put_country(mut note: collector.observe.events.notes.Note, country: engine.events.CountryIdentity) needs { collector.memory.Keeping } {
+    note.word(country.reference)
+    note.word(country.id)
+    note.word(country.instance)
+}
+fn put_cause(mut note: collector.observe.events.notes.Note, cause: record.tables.domains.events.EventFeedCause) needs { collector.memory.Keeping } {
+    let is_told = cause != NO_CAUSE
+    note.flag(is_told)
+    if !is_told { return }
+    note.byte(std.arena.Ordinal.index(cause.route).to_u8())
+    note.byte(std.arena.Ordinal.index(cause.within).to_u8())
+    note.byte(cause.flags)
+    note.flag(cause.conference.is_some())
+    note.long(cause.conference ?? 0)
+    note.maybe_word(cause.state)
+    note.maybe_word(cause.reason)
+    note.flag(cause.ally.is_some())
+    if cause.ally is .Some(ally) { put_country(mut note, engine.events.CountryIdentity { reference: ally.reference, id: ally.id, instance: ally.instance }) }
+}
+
+/// An event of the scripts, without the text and the scopes that stand beside it.
+@derive(Copy)
+struct Scripted {
+    hour: i32
+    source: record.tables.domains.events.EventFeedSource
+    actor: engine.events.CountryIdentity = engine.events.CountryIdentity { reference: 0, id: 0, instance: 0 }
+    target: engine.events.CountryIdentity = engine.events.CountryIdentity { reference: 0, id: 0, instance: 0 }
+    cause: record.tables.domains.events.EventFeedCause = NO_CAUSE
+    script: record.tables.domains.events.EventFeedScript = NO_SCRIPT
+    token: Option<engine.memory.TextAt> = .None
+    scope: Option<u64> = .None
+    /// The frame of the function that fires an event, and that event.
+    frame: u64 = 0
+    definition: u64 = 0
+}
+const NO_SCRIPT: record.tables.domains.events.EventFeedScript = record.tables.domains.events.EventFeedScript {
+    token_start: 0, token_len: 0, scope_start: 0, scope_len: 0, native_event: .None, instance: .None, option: .None, country_target: .None, numeric_target: .None
+    token_unrecorded: false, scope_unrecorded: false, change: .None, lifecycle: .None, days: .None
+}
+
+fn put_scripted(mut note: collector.observe.events.notes.Note, scripted: Scripted) needs { Seeing } {
+    note.int(scripted.hour)
+    note.byte(std.arena.Ordinal.index(scripted.source).to_u8())
+    put_country(mut note, scripted.actor)
+    put_country(mut note, scripted.target)
+    put_cause(mut note, scripted.cause)
+    let script = scripted.script
+    note.flag(script.native_event.is_some())
+    if script.native_event is .Some(event) {
+        note.word(event.kind)
+        note.word(event.id)
+    }
+    note.maybe_word(script.instance)
+    note.maybe_int(script.option)
+    note.maybe_word(script.country_target)
+    note.maybe_int(script.numeric_target)
+    note.maybe_int(script.lifecycle)
+    note.maybe_int(script.days)
+    put_change(mut note, script.change)
+    if scripted.token is .Some(token) { note.game_text(token) } else { note.no_text() }
+    note.long(scripted.frame)
+    note.long(scripted.scope ?? 0)
+    note.long(scripted.definition)
+    put_scopes(mut note, scripted.scope)
+}
+
+/// The changes that a hook tells of the waiting, fired and coming events. Those of decisions have events of their own.
+priv fn put_change(mut note: collector.observe.events.notes.Note, change: Option<record.tables.domains.events.EventFeedScriptChange>) needs { collector.memory.Keeping } {
+    let .Some(told) = change else {
+        note.byte(0)
+        return
+    }
+    match told {
+        .Decision(decision) => {
+            note.byte(1)
+            note.byte(std.arena.Ordinal.index(decision.operation).to_u8())
+            note.byte(decision.container)
+            note.byte(decision.flags)
+            note.word(decision.ordinal)
+        }
+        .PendingBaseline => note.byte(2)
+        .PendingStored { due_hour } => {
+            note.byte(3)
+            note.int(due_hour)
+        }
+        .PendingReady => note.byte(4)
+        .PendingRemoved => note.byte(5)
+        .FiredBaseline => note.byte(6)
+        .FiredMember => note.byte(7)
+        .FiredRemoved => note.byte(8)
+        .FiredReady => note.byte(9)
+        .DelayedBaseline => note.byte(10)
+        .DelayedStored { remaining } => {
+            note.byte(11)
+            note.int(remaining)
+        }
+        .DelayedReady => note.byte(12)
+        .DelayedEmpty => note.byte(13)
+        .DelayedAdvance { count, finished } => {
+            note.byte(14)
+            note.word(count)
+            note.flag(finished)
+        }
+        .DelayedRemoved { iteration, visited } => {
+            note.byte(15)
+            note.flag(iteration)
+            note.flag(visited)
+        }
+        .DelayedRefused => note.byte(16)
+    }
+}
+
+/// So many scopes are followed without a list of our own. A script that goes deeper takes memory for it.
+priv const SCOPES_AT_HAND: u64 = 64
+/// A scope, and every scope that it leads to, each once: 1 before each, then 0, or 2 and why it broke off.
+priv fn put_scopes(mut note: collector.observe.events.notes.Note, root: Option<u64>) needs { Seeing } {
+    let .Some(first) = root else {
+        note.byte(0)
+        return
+    }
+    let few: [u64; 64] = [0; 64]
+    few[0] = first
+    let more: Vec<u64> = []
+    let found: u64 = 1
+    let next: u64 = 0
+    let is_quiet = collector.slots.Slot.EventFeedNameWriters.load() == 0
+    let changes = collector.slots.Slot.EventFeedNameChanges.load()
+    let world: Option<engine.events.EventFeedSitesProvenanceWorld> = .None
+    while next < found {
+        let at = if next < SCOPES_AT_HAND { few[next] } else { more[next - SCOPES_AT_HAND] }
+        let read = engine.events.EventScope.read_node(at, next == 0) catch { engine.memory.Refused { why } => {
+            note.byte(2)
+            note.words(why)
+            return
+        } }
+        let (scope, ways) = read
+        for i in 0..ways.len() {
+            let known: u64 = 0
+            while known < found && (if known < SCOPES_AT_HAND { few[known] } else { more[known - SCOPES_AT_HAND] }) != ways[i] { known += 1 }
+            if known == found {
+                if found < SCOPES_AT_HAND { few[found] = ways[i] } else { more.push(ways[i]) }
+                found += 1
+            }
+            scope.bindings[i] = known.to_u32()
+        }
+        note.byte(1)
+        put_scope(mut note, scope)
+        if scope.country.to_i32() > 0 {
+            if world is .None { world = (try engine.events.EventFeedSitesProvenanceWorld.new()).ok() }
+            put_scope_country(mut note, mut world, scope.country, is_quiet)
+        } else { note.byte(0) }
+        next += 1
+    }
+    note.byte(0)
+    // Names that somebody wrote meanwhile may be half of one and half of the other.
+    note.flag(is_quiet && collector.slots.Slot.EventFeedNameWriters.load() == 0 && collector.slots.Slot.EventFeedNameChanges.load() == changes)
+}
+priv fn put_scope(mut note: collector.observe.events.notes.Note, scope: engine.events.EventScopeOperands) needs { collector.memory.Keeping } {
+    note.word(scope.country)
+    for word in scope.random { note.word(word) }
+    for binding in scope.bindings { note.word(binding) }
+    note.int(scope.state)
+    for reference in scope.references { note.long(reference) }
+    note.maybe_word(scope.strategic_region)
+    note.flag(scope.combat_context_unrecorded)
+    note.flag(scope.target_storage_unrecorded)
+    note.flag(scope.tooltip_storage_unrecorded)
+}
+/// The number of a scope's country and its three names, if they can be had.
+priv fn put_scope_country(mut note: collector.observe.events.notes.Note, mut world: Option<engine.events.EventFeedSitesProvenanceWorld>, reference: u32, with_names: bool) needs { Seeing } {
+    if world is .None {
+        note.byte(0)
+        return
+    }
+    let there = std.mem.replace(mut world, .None)
+    if there is .Some(open) {
+        let found = try open.country_and_object(reference)
+        world = .Some(open)
+        if found is .Ok((identity, country)) {
+            note.byte(1)
+            note.word(identity.id)
+            let names: Option<[engine.memory.TextAt; 3]> = .None
+            if with_names { names = names_of(country) }
+            note.flag(names.is_some())
+            if names is .Some(texts) { for text in texts { note.game_text(text) } }
+            return
+        }
+    }
+    note.byte(0)
+}
+/// The recording has room for 256 bytes of a name.
+priv fn names_of(country: u64) -> Option<[engine.memory.TextAt; 3]> needs { engine.memory.Memory } {
+    let name = (try engine.memory.TextAt.read(country.wrapping_add(engine.country.Country.NAME.offset))).ok()?
+    let definite = (try engine.memory.TextAt.read(country.wrapping_add(engine.country.Country.DEFINITE_NAME.offset))).ok()?
+    let adjective = (try engine.memory.TextAt.read(country.wrapping_add(engine.country.Country.ADJECTIVE.offset))).ok()?
+    let most = record.tables.base.EVENT_TEXT_BYTES
+    if name.length > most || definite.length > most || adjective.length > most { return .None }
+    .Some([name, definite, adjective])
+}
+
+/// Tells an event of the scripts, or why there is none to tell.
+fn tell_scripted(seen: Result<Option<Scripted>, engine.memory.Refused>) needs { Seeing } {
+    match seen {
+        .Ok(.Some(scripted)) => {
+            let note = collector.observe.events.notes.Note.new()
+            put_scripted(mut note, scripted)
+            tell(Head { what: .Script }, mut note)
+        }
+        .Ok(.None) => {}
+        .Err(refused) => refuse(refused.why)
+    }
+}
+fn tell_one(seen: Result<Scripted, engine.memory.Refused>) needs { Seeing } {
+    match seen {
+        .Ok(scripted) => tell_scripted(.Ok(.Some(scripted)))
+        .Err(refused) => refuse(refused.why)
+    }
+}
+
+/// What the window of the event came to that the function with this frame has fired.
+pub fn window_decided(frame: u64, verdict: Option<record.tables.base.WindowVerdict>) needs { Seeing } {
+    let code: u32 = 0
+    if verdict is .Some(known) { code = known.code().to_u32() }
+    tell_short(Head { what: .Window, object: frame, ordinal: code })
+}

@@ -1,0 +1,25 @@
+/// One function for each callback that a line of hooks.def asks for. What they do stands in `windows.blood`.
+namespace collector.observe.events.windows
+
+priv fn look(spot: Spot, notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
+    provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        let seen = collector.observe.events.feed.seen_at_tap(notice)
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { act(spot, seen) } }
+    }
+    if collector.slots.Slot.EventFeedNoRoom.load() == 0 { true } else { collector.core.refuse("no memory for what a hook of the event windows saw") }
+}
+
+pub fn window_past_ai_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.PastAi, notice) }
+pub fn window_past_viewer_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.PastViewer, notice) }
+pub fn window_sender_test_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.SenderTest, notice) }
+pub fn window_player_restricted_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.PlayerRestricted, notice) }
+pub fn window_open_test_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.OpenTest, notice) }
+pub fn window_request_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Request, notice) }
+pub fn window_section_end_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.SectionEnd, notice) }
+pub fn window_title_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Title, notice) }
+pub fn window_picture_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Picture, notice) }
+pub fn window_option_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.OptionShown, notice) }
+pub fn window_fallback_option_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.FallbackOption, notice) }
+pub fn window_description_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Description, notice) }
+pub fn window_commit_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Commit, notice) }
+pub fn window_reload_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { look(.Reload, notice) }

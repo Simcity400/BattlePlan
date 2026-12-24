@@ -1,0 +1,663 @@
+/// A market made up in memory: two countries, a contract between them, one design.
+namespace collector.observe.events.market
+
+priv const GROUND: u64 = 0x100000
+priv const GAME: u64 = GROUND + 0x100
+priv const MANAGER: u64 = GROUND + 0x8000
+priv const CONTRACT: u64 = GROUND + 0x10000
+priv const OTHER: u64 = GROUND + 0x11000
+priv const LEASE: u64 = GROUND + 0x12000
+priv const DESIGN: u64 = GROUND + 0x1e000
+priv const DESIGN_ID: u64 = 55 << 32 | 70
+priv const ROWS: u64 = GROUND + 0x1f000
+priv const FIRST: u64 = GROUND + 0x1000
+priv const SECOND: u64 = GROUND + 0x3000
+priv fn contract_id(number: u32) -> u64 { number.to_u64() << 32 | 81 }
+
+priv struct Yard { bytes: Vec<u8> }
+priv fn Yard.u64(mut yard: Yard, at: u64, value: u64) { std.bytes.store_u64_le_slice(mut yard.bytes, at - GROUND, value) }
+priv fn Yard.u32(mut yard: Yard, at: u64, value: u32) { std.bytes.store_u32_le_slice(mut yard.bytes, at - GROUND, value) }
+priv fn Yard.u8(mut yard: Yard, at: u64, value: u8) { yard.bytes[at - GROUND] = value }
+priv fn Yard.list(mut yard: Yard, at: u64, data: u64, count: u32) {
+    yard.u64(at, data)
+    yard.u32(at + 8, count)
+    yard.u32(at + 12, count)
+}
+/// A map without entries.
+priv fn Yard.tree(mut yard: Yard, at: u64, head: u64) {
+    yard.u64(at, head)
+    yard.u64(at + 8, 0)
+    for offset in [0u64, 8, 16] { yard.u64(head + offset, head) }
+    yard.u8(head + 25, 1)
+}
+/// A pool with one entry of the design.
+priv fn Yard.pool(mut yard: Yard, at: u64, entries: u64, amount: i64) {
+    yard.u64(at, engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+    yard.list(at + engine.equipment.EquipmentVariantPool.ITEMS.offset, entries, 1)
+    yard.u64(entries, DESIGN)
+    yard.u64(entries + 8, amount.to_u64())
+}
+priv fn Yard.country(mut yard: Yard, id: u32, pointer: u64, total: i64) {
+    let status = pointer + 0x1800
+    let stock = pointer + 0x1900
+    let resources = pointer + 0x1300
+    yard.u64(pointer, engine.country.Country.VTABLE_RVA.at)
+    yard.u32(pointer + engine.country.Country.ID.offset, id)
+    yard.u64(pointer + engine.country.Country.EQUIPMENT_MARKET_STATUS.offset, status)
+    yard.u64(pointer + engine.country.Country.RESOURCES.offset, resources - engine.production.LendLeaseExchange.OUTGOING.offset)
+    yard.list(resources, 0, 0)
+    yard.u64(status, stock)
+    yard.u64(status + 0x70, MANAGER)
+    yard.u64(status + engine.production.MarketLedger.COUNTRY_BACKLINK.offset, pointer)
+    yard.u32(stock + STOCKPILE_COUNTRY_AT, id)
+    yard.pool(stock + engine.production.MarketLedger.STOCKPILE_EQUIPMENT.offset, pointer + 0x1b00, 700_000)
+    yard.tree(status + 0x10, pointer + 0x1c00)
+    yard.u64(status + 0x20, total.to_u64())
+    yard.list(status + 0x28, 0, 0)
+    yard.u8(status + 0x60, 1)
+}
+priv const STOCKPILE_COUNTRY_AT: u64 = 0x20
+priv fn Yard.options(mut yard: Yard, country: u64, value: u8) { yard.u8(country + 0x1800 + 0x60, value) }
+priv fn Yard.stock(mut yard: Yard, country: u64, amount: i64) { yard.u64(country + 0x1b00 + 8, amount.to_u64()) }
+
+priv fn Yard.contract(mut yard: Yard, at: u64, number: u32) {
+    for i in at - GROUND..at - GROUND + 0x1000 { yard.bytes[i] = 0 }
+    let draft = at + engine.production.MarketLedger.DRAFT.offset
+    yard.u64(at, engine.production.PurchaseContract.VTABLE_RVA.at)
+    yard.u64(at + 8, contract_id(number))
+    yard.u8(at + 0x10, 1)
+    yard.u32(at + engine.production.PurchaseContract.SELLER.offset, 5000)
+    yard.u32(at + engine.production.PurchaseContract.BUYER.offset, 3)
+    yard.u32(at + engine.production.PurchaseContract.SPEED.offset, 2)
+    yard.pool(draft, at + 0x500, 100_000)
+    yard.pool(draft + engine.production.MarketLedger.DRAFT_EQUIPMENT.offset, at + 0x520, 2_000_000)
+    yard.pool(at + engine.production.MarketLedger.CONTRACT_ROUTE_POOL.offset, at + 0x540, 300_000)
+    yard.tree(draft + 0xb0, at + 0x580)
+    yard.u8(draft + engine.production.MarketLedger.DEFINITION_COST_VALID.offset, 1)
+    yard.u64(draft + engine.production.MarketLedger.DEFINITION_TOTAL_COST.offset, 100_000)
+    yard.variables(at, number)
+}
+/// One variable, `paid`, and the store's own count.
+priv fn Yard.variables(mut yard: Yard, contract: u64, seed: u32) {
+    let store = contract + engine.production.MarketLedger.CONTRACT_VARIABLES.offset
+    let storage = contract + 0x600
+    yard.u64(store, 0x2853318)
+    yard.u32(store + 8, seed)
+    yard.u64(store + 0x18, storage)
+    yard.u32(store + 0x20, 1)
+    yard.u32(store + 0x24, 1)
+    yard.u8(store + 0x28, 3)
+    yard.u8(storage + 4, 1)
+    for i in 0u64..4 { yard.u8(storage + 8 + i, std.bytes.of_str("paid")[i]) }
+    yard.u64(storage + 0x18, 4)
+    yard.u64(storage + 0x20, 15)
+    yard.u64(storage + 0x28, seed.to_u64() * 100_000)
+    yard.u8(storage + 5 * 0x30 + 4, 255)
+}
+priv fn Yard.progress(mut yard: Yard, contract: u64, value: i64) { yard.u64(contract + engine.production.PurchaseContract.EQUIPMENT_PROGRESS.offset, value.to_u64()) }
+priv fn Yard.owned(mut yard: Yard, contracts: [u64]) {
+    for i in 0..contracts.len() { yard.u64(ROWS + i * 8, contracts[i]) }
+    yard.list(MANAGER, ROWS, contracts.len().to_u32())
+}
+/// The countries with the slots 1 and 2: 3 and 5000.
+priv fn Yard.world(mut yard: Yard, first: u64, second: u64) {
+    let countries = GROUND + 0x7000
+    yard.u64(countries, GROUND + 0x7800)
+    yard.u64(GROUND + 0x7800, engine.country.Country.VTABLE_RVA.at)
+    yard.u64(countries + 8, first)
+    yard.u64(countries + 16, second)
+    yard.list(GAME + engine.world.GameState.COUNTRIES.offset, countries, 3)
+}
+priv const LINKS: u64 = GROUND + 0x20000
+priv fn made() -> Yard {
+    let yard = Yard { bytes: Vec.zeroed_u8(0x28000) }
+    yard.u64(GAME + engine.world.GameState.MARKET_MANAGER.offset, MANAGER)
+    yard.u64(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+    yard.u64(DESIGN + 8, DESIGN_ID)
+    yard.country(3, FIRST, 12_346)
+    yard.country(5000, SECOND, 12_346)
+    yard.world(FIRST, SECOND)
+    for (number, slot) in [(1u64, 1u32), (2, 2), (3, 1), (5000, 2)] { yard.u32(LINKS + number * 4, slot) }
+    yard.list(GAME + engine.world.GameState.COUNTRY_LINKS.offset, LINKS, 5001)
+    yard.contract(CONTRACT, 17)
+    yard.owned([CONTRACT])
+    yard
+}
+priv fn number(value: u64) -> Vec<u8> {
+    let bytes = Vec.zeroed_u8(8)
+    std.bytes.store_u64_le_slice(mut bytes, 0, value)
+    bytes
+}
+priv fn Yard.image(yard: Yard, holes: [(u64, u64)]) -> engine.memory.Image {
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: engine.world.GameState.SINGLETON_RVA.at, bytes: number(GAME) }]
+    let from = GROUND
+    let sorted = holes.to_vec()
+    sorted.push((GROUND + yard.bytes.len(), 0))
+    for (at, count) in sorted {
+        if at > from { stretches.push(engine.memory.Stretch { address: from, bytes: yard.bytes[from - GROUND..at - GROUND].to_vec() }) }
+        from = at + count
+    }
+    engine.memory.Image.new(move stretches)
+}
+
+/// What a test plays: the market, what the hooks have told, and the hour.
+priv struct Play { market: Market, events: Vec<collector.core.Event>, stretch: collector.projection.Stretch, hour: i32, last: u64 }
+priv fn Play.new() -> Play fails { engine.memory.Refused } {
+    Play { market: Market.new(.None)?, events: [], stretch: collector.projection.Stretch.from_hour(1, 100), hour: 99, last: 0 }
+}
+priv const NO_ARGUMENTS: collector.observe.events.feed.Seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+priv const WATCH: collector.timing.Watch = collector.timing.Watch.of(.CapitalMarks)
+
+priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+priv fn Play.keep(mut play: Play, told: [[u64; 6]]) {
+    for fields in told {
+        play.last += 1
+        play.events.push(collector.core.Event { number: play.last, hook: std.arena.Ordinal.index<collector.timing.Hook>(.AgreementAmended).to_u32(), thread: 1, fields, world: 1 })
+    }
+}
+/// The game's function is called, with these in RCX and RDX.
+priv fn Play.call(mut play: Play, yard: Yard, spot: Spot, is_after: bool, first: u64, second: u64) needs { Tested } {
+    let told: Vec<[u64; 6]> = []
+    let is_told = false
+    provide { engine.memory.Memory.Recorded(yard.image([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
+        let seen = NO_ARGUMENTS
+        seen.arguments[0] = first
+        seen.arguments[1] = second
+        seen.result = first
+        seen.kept = [first, 1]
+        is_told = act(spot, is_after, mut seen)
+        told = collector.observe.events.notes.Told.taken()
+    }
+    assert is_told
+    play.keep(told)
+}
+priv fn Play.reset(mut play: Play, yard: Yard, country: u32) needs { Tested } {
+    let told: Vec<[u64; 6]> = []
+    let is_told = false
+    provide { engine.memory.Memory.Recorded(yard.image([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
+        is_told = country_reset(.Some(country))
+        told = collector.observe.events.notes.Told.taken()
+    }
+    assert is_told
+    play.keep(told)
+}
+/// The next hour, over a game with holes in it.
+priv fn Play.look(mut play: Play, yard: Yard, holes: [(u64, u64)]) -> Tables needs { Tested } {
+    play.hour += 1
+    provide { engine.memory.Memory.Recorded(yard.image(holes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = At { game: GAME, world: 1, hour: play.hour, look: collector.timing.Marking.look(), is_forced: false }
+        let tables = play.market.look(at, play.events, play.stretch, Hooks { market: .None, resets: true, variables: true }, WATCH)
+        play.market.settled()
+        play.events.clear()
+        tables
+    }
+}
+priv fn whole<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> { match told { .Whole(rows) => rows.clone(), .Changed { rows, .. } => rows.clone(), _ => [] } }
+priv fn is_there<R>(told: collector.projection.Told<R>) -> bool { !(told is .Unavailable(_)) }
+priv fn amounts(events: collector.projection.Told<record.tables.domains.economy.MarketEventRow>, kind: u8) -> Vec<i64> { [row.amount_raw for row in whole(events) if row.kind == kind] }
+priv fn open_watch() needs { Tested } { let _ = collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32(), 64) }
+priv fn close_watch() needs { Tested } { collector.timing.Marking.close(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32()) }
+
+test "the first hour reads everything, and a country made anew is read again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        let first = play.look(yard, [])
+        assert first.events is .Unavailable(why) && why == "event ledger first/branch/recovery interval is partial"
+        let countries = whole(first.countries)
+        assert countries.len() == 2 && countries[0].country == 3 && countries[1].country == 5000
+        for row in countries { assert row.inventory.items[0].amount_raw == 700_000 && row.auto_send_market_access }
+        let contracts = whole(first.contracts)
+        assert contracts.len() == 1 && contracts[0].variables[0].name == std.bytes.of_str("paid") && contracts[0].equipment.items[0].amount_raw == 2_000_000
+
+        play.call(yard, .OptionsSet, false, GROUND + 0x6000, 0)
+        play.events.clear()
+        yard.u32(GROUND + 0x6028, 3)
+        play.call(yard, .OptionsSet, false, GROUND + 0x6000, 0)
+        yard.options(FIRST, 0)
+        let second = play.look(yard, [])
+        assert second.countries is .Changed { rows, .. } && rows.len() == 1 && rows[0].country == 3 && !rows[0].auto_send_market_access
+
+        yard.country(3, GROUND + 0x5000, 12_347)
+        yard.world(GROUND + 0x5000, SECOND)
+        play.reset(yard, 3)
+        let third = whole(play.look(yard, []).countries)
+        assert third.len() == 1 && third[0].subsidy_total_raw == 12_347 && third[0].auto_send_market_access
+
+        // Nothing happened: the lists are looked at, and no country, no contract.
+        let quiet = play.look(yard, [(CONTRACT + 0x60, 0x800), (SECOND + 0x10, 0x1f00)])
+        assert quiet.countries is .Same { .. } && quiet.contracts is .Same { .. } && quiet.agreements is .Same { .. } && whole(quiet.events).is_empty() && is_there(quiet.events)
+        close_watch()
+    }
+}
+
+test "a contract that ends is told to the end, and another may lie in its place" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        let _ = play.look(yard, [])
+        let store = CONTRACT + engine.production.MarketLedger.CONTRACT_VARIABLES.offset
+        WATCH.touch_also(store)
+        yard.progress(CONTRACT, 50_000)
+        play.call(yard, .ContractRemoved, false, MANAGER, CONTRACT)
+        yard.u64(CONTRACT + 8, 0xfffe << 32 | 17)
+        yard.u8(CONTRACT + 0x10, 0)
+        play.call(yard, .ContractDestroyed, false, CONTRACT, 0)
+        yard.contract(OTHER, 18)
+        play.call(yard, .ContractRegistered, true, OTHER, 0)
+        yard.progress(OTHER, 50_000)
+        play.call(yard, .ContractDelivery, false, OTHER, 0)
+        yard.owned([OTHER])
+        WATCH.touch_also(0xdead_beef)
+        // The one that is gone is not read any more.
+        let second = play.look(yard, [(CONTRACT, 0x1000)])
+        assert second.contracts is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].id == contract_id(18) && rows[0].variable_state == 18 && gone.len() == 1
+        let events = whole(second.events)
+        assert events.filter({ row => row.kind == CONTRACT_REMOVED }).len() == 1 && events.filter({ row => row.kind == CONTRACT_CREATED }).len() == 1
+        assert events.filter({ row => row.kind == DELIVERY_UNAVAILABLE }).is_empty() && amounts(second.events, CONTRACT_DELIVERED) == [1_000_000, 1_000_000]
+
+        play.call(yard, .ContractRemoved, false, MANAGER, OTHER)
+        yard.contract(CONTRACT, 19)
+        play.call(yard, .ContractRegistered, true, CONTRACT, 0)
+        WATCH.touch_also(store)
+        yard.owned([CONTRACT])
+        let third = whole(play.look(yard, [(OTHER, 0x1000)]).contracts)
+        assert third.len() == 1 && third[0].id == contract_id(19) && third[0].variables[0].amount_raw == 1_900_000
+        close_watch()
+    }
+}
+
+test "a contract that nobody saw begin costs the contracts one hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        let _ = play.look(yard, [])
+        yard.contract(OTHER, 18)
+        yard.owned([CONTRACT, OTHER])
+        let second = play.look(yard, [])
+        assert second.contracts is .Unavailable(why) && why == "market new contract has no observed birth"
+        assert is_there(second.countries) && is_there(second.events)
+        let third = play.look(yard, [])
+        assert third.contracts is .Whole(rows) && rows.len() == 2 && third.countries is .Same { .. }
+        // Behind it every amount is right again.
+        yard.progress(OTHER, 50_000)
+        play.call(yard, .ContractDelivery, false, OTHER, 0)
+        assert amounts(play.look(yard, []).events, CONTRACT_DELIVERED) == [1_000_000]
+        close_watch()
+    }
+}
+
+test "variables are read again where nobody can say that they are as they were" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        assert whole(play.look(yard, []).contracts)[0].variable_state == 17
+        for seed in [23u32, 29] {
+            WATCH.touch_every()
+            yard.variables(CONTRACT, seed)
+            let rows = whole(play.look(yard, []).contracts)
+            assert rows.len() == 1 && rows[0].variable_state == seed.to_u64() && rows[0].variables[0].amount_raw == seed.to_i64() * 100_000
+            assert play.look(yard, [(CONTRACT + 0x60, 0x800)]).contracts is .Same { .. }
+        }
+        WATCH.touch_also(CONTRACT + engine.production.MarketLedger.CONTRACT_VARIABLES.offset)
+        let torn = play.look(yard, [(CONTRACT + 0x600, 0x100)])
+        assert torn.contracts is .Unavailable(why) && why == "market contract variables unavailable" && is_there(torn.countries) && is_there(torn.events)
+        close_watch()
+    }
+}
+
+test "a country at another place is read there, and its contracts go on" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        let _ = play.look(yard, [])
+        yard.country(5000, GROUND + 0x5000, 12_347)
+        yard.stock(GROUND + 0x5000, 9_900_000)
+        yard.world(FIRST, GROUND + 0x5000)
+        play.call(yard, .StockReserved, true, GROUND + 0x5000 + 0x1900 + engine.production.MarketLedger.STOCKPILE_EQUIPMENT.offset, 0)
+        yard.progress(CONTRACT, 50_000)
+        play.call(yard, .ContractDelivery, false, CONTRACT, 0)
+        let second = play.look(yard, [(SECOND, 0x1d00)])
+        let rows = whole(second.countries)
+        assert rows.len() == 1 && rows[0].inventory.items[0].amount_raw == 9_900_000 && rows[0].subsidy_total_raw == 12_347
+        assert whole(second.events).len() == 1 && amounts(second.events, CONTRACT_DELIVERED) == [1_000_000]
+        assert play.look(yard, [(SECOND, 0x1d00)]).countries is .Same { .. }
+        close_watch()
+    }
+}
+
+test "a country that can't be read costs the countries an hour, and the deliveries nothing" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        for spot in [Spot.StockReserved, .PricesSet, .SubsidyUsed, .OptionsSet] {
+            let yard = made()
+            let play = Play.new()?
+            let _ = play.look(yard, [])
+            yard.u32(GROUND + 0x6028, 5000)
+            for hour in 1i64..=3 {
+                yard.stock(SECOND, (100 + hour) * 100_000)
+                yard.u64(SECOND + 0x1820, (100 + hour).to_u64())
+                yard.progress(CONTRACT, hour * 25_000)
+                play.call(yard, .ContractDelivery, false, CONTRACT, 0)
+                if hour == 1 {
+                    let at = match spot { .StockReserved => SECOND + 0x1938, .OptionsSet => GROUND + 0x6000, _ => SECOND + 0x1800 }
+                    play.call(yard, spot, spot == .StockReserved, at, 0)
+                }
+                let holes: Vec<(u64, u64)> = []
+                if hour < 3 { holes.push((SECOND + 0x1868, 8)) }
+                let tables = play.look(yard, holes)
+                assert (tables.countries is .Unavailable(_)) == (hour < 3)
+                assert is_there(tables.contracts) && whole(tables.events).len() == 1 && amounts(tables.events, CONTRACT_DELIVERED) == [500_000]
+                if hour == 3 {
+                    assert tables.countries is .Whole(rows) && rows.len() == 2 && rows[1].inventory.items[0].amount_raw == 10_300_000 && rows[1].subsidy_total_raw == 103
+                }
+            }
+            assert play.look(yard, []).countries is .Same { .. }
+        }
+        close_watch()
+    }
+}
+
+test "a country that can't be read in the first hour comes in the next, and never as an empty row" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        open_watch()
+        let yard = made()
+        let play = Play.new()?
+        assert play.look(yard, [(SECOND + 0x1868, 8)]).countries is .Unavailable(why) && why == "market ledger country or manager backlink mismatch"
+        let rows = whole(play.look(yard, []).countries)
+        assert rows.len() == 2
+        for row in rows { assert row.inventory.items[0].amount_raw == 700_000 && row.subsidy_total_raw == 12_346 }
+        close_watch()
+    }
+}
+
+test "without a market there is a reason, and without our hooks another" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let yard = made()
+        yard.u64(GAME + engine.world.GameState.MARKET_MANAGER.offset, 0)
+        let play = Play.new()?
+        let tables = play.look(yard, [])
+        assert tables.countries == .Unavailable("market bootstrap manager unreadable") && tables.agreements == .Unavailable("market bootstrap manager unreadable")
+        let whole_yard = made()
+        provide { engine.memory.Memory.Recorded(whole_yard.image([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let market = Market.new(.Some(9))?
+            let at = At { game: GAME, world: 1, hour: 100, look: 1, is_forced: false }
+            let none = market.look(at, [], collector.projection.Stretch.from_hour(1, 100), Hooks { market: .Some("a site is withheld"), resets: true, variables: true }, WATCH)
+            assert none.countries == .Unavailable(NO_CENSUS) && none.events == .Unavailable("market writer coverage incomplete (see market_changes status)")
+            // Politics' hooks don't stand: nobody can say that a country is as it was. The agreements are read anew each hour.
+            market.settled()
+            for hour in 101i32..103 {
+                let next = At { hour, ..at }
+                let some = market.look(next, [], collector.projection.Stretch.from_hour(1, 100), Hooks { market: .None, resets: false, variables: true }, WATCH)
+                market.settled()
+                assert some.countries == .Unavailable("market writer certificate unavailable") && some.contracts == .Unavailable("market contract variable coverage unavailable")
+                assert some.agreements == .Whole([]) && some.events == .Unavailable("market writer coverage incomplete (see market_changes status)")
+            }
+        }
+    }
+}
+
+priv fn root_of(id: u64) -> Root { Root { id, country: 5000, partner: 4999, hour: 7 } }
+priv fn step(number: u64, id: u64, heard: Heard) -> Step { Step { root: root_of(id), number, heard: heard.clone() } }
+priv fn some(amount: i64) -> record.tables.domains.economy.MarketPool { record.tables.domains.economy.MarketPool { allow_zero: false, items: [record.tables.domains.economy.MarketEquipment { variant: 9, amount_raw: amount }] } }
+priv fn none() -> record.tables.domains.economy.MarketPool { record.tables.domains.economy.MarketPool { allow_zero: false, items: [] } }
+/// The books with one agreement, 17, that has delivered 99 of design 9.
+priv fn with_agreement() -> Books {
+    let books = Books.new()
+    let row = blank_agreement(root_of(17))
+    row.fuel_sunk_raw = 123
+    row.last_fuel_delivered_raw = 23
+    row.delivered = some(99)
+    let _ = books.agreements.put(agreement_key(5000, 17), HeldAgreement { since: 0, row })
+    books
+}
+priv fn Books.with_contract(mut books: Books, id: u64, equipment: record.tables.domains.economy.MarketPool, delivered: record.tables.domains.economy.MarketPool, cost: i64) {
+    let row = blank_contract(id)
+    row.equipment = equipment.clone()
+    let _ = books.contracts.put(contract_key(5000, id, 1), HeldContract { pointer: std.u64.MAX, since: 0, row, delivered: delivered.clone(), cost, looked: 0 })
+}
+priv fn blank_contract(id: u64) -> record.tables.domains.economy.MarketContractTermsRow {
+    record.tables.domains.economy.MarketContractTermsRow {
+        country: 5000, id, kind: 1, buyer: 0, speed: 0, equipment: none(), prices: none(), price_levels: [], subsidies: [], runtime_route_equipment: none(), runtime_route_length: 0, runtime_route_type: 0
+        runtime_route_request: 0, runtime_route_sunk_convoys_raw: 0, runtime_period_days: 0, runtime_meta_cic_raw: 0, runtime_meta_convoys_raw: 0, runtime_meta_efficiency_raw: 0
+        runtime_history_factory_raw: 0, runtime_history_equipment_raw: 0, runtime_history_collected_raw: 0, variables: [], variable_state: 0
+    }
+}
+
+test "what was delivered to the end is told before the country is made anew" {
+    let books = with_agreement()
+    books.with_contract(18, some(20_000_000), some(9_900_000), 100_000)
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    let steps: Vec<Step> = [
+        step(1, 17, .Totals { delivered: some(100), sunk: none() }), step(2, 17, .AgreementGone)
+        step(3, 18, .ContractGone { has_cost: true, completed: 0, progress: 50_000, cost: 100_000 }), step(5, 0, .Reset), step(6, 19, .Created { kind: 1, pointer: 1234 })
+    ]
+    for one in steps { books.play(one, mut events) }
+    assert [(row.kind, row.amount_raw) for row in events if row.kind == DELIVERED || row.kind == CONTRACT_DELIVERED] == [(DELIVERED, 1i64), (CONTRACT_DELIVERED, 100_000)]
+    assert books.agreements.all.is_empty() && books.contracts.all.is_empty() && books.refusals == [.None, .None, .None]
+    assert books.admissions.place(contract_key(5000, 19, 1)) is .Some(at) && books.admissions.all[at] == 1234
+}
+
+test "a country made anew keeps what its contracts and agreements have delivered" {
+    let books = with_agreement()
+    books.with_contract(18, some(200), some(99), 200)
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    books.play(step(1, 17, .AgreementMarked { demand: READ_DELIVERED, pointer: 5 }), mut events)
+    books.play(step(1, 18, .ContractMarked { demand: READ_PURCHASE_TOTAL, pointer: 5 }), mut events)
+    books.play(step(2, 0, .Reset), mut events)
+    assert events.is_empty() && books.agreements.all[0].row.delivered == some(99) && books.contracts.all[0].delivered == some(99)
+    assert books.agreement_marks.all.len() == 1 && books.contract_marks.all.len() == 1
+}
+
+test "an agreement that is erased before its mark was read says that an amount is missing" {
+    let books = with_agreement()
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    books.play(step(1, 17, .AgreementMarked { demand: READ_DELIVERED, pointer: std.u64.MAX }), mut events)
+    books.play(step(2, 17, .AgreementGone), mut events)
+    assert events.len() == 2 && events[1].kind == REMOVED && events[0].kind == DELIVERY_UNAVAILABLE && events[0].agreement == 17 && events[0].ordinal == ERASED
+    assert events[0].delivery_unavailable_reason() is .Some(why) && std.text.contains(why, "final totals witness")
+    assert books.agreement_marks.all.is_empty()
+}
+
+test "the terms of a request stand between its beginning and its end" {
+    let books = Books.new()
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    books.play(step(1, 81, .Created { kind: 0, pointer: 5 }), mut events)
+    books.play(step(2, 81, .RequestGone([record.tables.domains.economy.MarketEquipment { variant: 0x1234, amount_raw: 1_500_000 }, record.tables.domains.economy.MarketEquipment { variant: 0x1235, amount_raw: 1 }])), mut events)
+    assert [row.kind for row in events] == [REQUEST_CREATED, REQUEST_TERMS, REQUEST_TERMS, CONTRACT_REMOVED]
+    assert events[2].ordinal == 1 && events[2].variant == 0x1235 && events[3].flags == 0 && books.admissions.all.is_empty()
+}
+
+test "sums of fuel go round, and what came last counts for one hour" {
+    let books = with_agreement()
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    books.fuel_hour = .Some(7)
+    books.agreements.all[0].row.fuel_sent_raw = std.i64.MAX
+    books.play(step(1, 17, .Fuel { amount: 1, is_lost: false }), mut events)
+    books.play(step(2, 17, .Fuel { amount: -7, is_lost: true }), mut events)
+    let row = books.agreements.all[0].row.clone()
+    assert row.fuel_sent_raw == std.i64.MIN && row.fuel_sunk_raw == 116 && row.last_fuel_delivered_raw == 1
+    books.begin(7)
+    assert books.agreements.all[0].row.last_fuel_delivered_raw == 1
+    books.changed[AGREEMENTS].clear()
+    books.begin(8)
+    assert books.agreements.all[0].row.last_fuel_delivered_raw == 0 && books.changed[AGREEMENTS].len() == 1
+    books.changed[AGREEMENTS].clear()
+    books.begin(9)
+    assert books.changed[AGREEMENTS].is_empty()
+    // An agreement that nobody knows can't take any.
+    books.play(step(3, 44, .Fuel { amount: 5, is_lost: false }), mut events)
+    assert books.refusals[AGREEMENTS] == .Some("market event names an unobserved agreement revision") && events.len() == 3
+}
+
+test "new terms begin a revision, and keep what the pools allow" {
+    let books = with_agreement()
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    assert books.agreements.all[0].row.revision == 0
+    let pools = some(150)
+    pools.allow_zero = true
+    books.play(step(1, 17, .Totals { delivered: pools, sunk: record.tables.domains.economy.MarketPool { allow_zero: true, items: [] } }), mut events)
+    books.play(step(2, 17, .Amended { flags: 4, count: 1, date: 77, daily: 5, share: 6, items: [Item { mode: 1, ordinal: 0, variant: 9, amount_raw: 8 }] }), mut events)
+    let row = books.agreements.all[0].row.clone()
+    assert row.revision == 3 && row.active_since == 77 && row.last_delivery == 77 && row.once.allow_zero && !row.monthly.allow_zero && row.percentage == some(8)
+    assert row.delivered.allow_zero && row.sunk.allow_zero && row.delivered.items.is_empty() && row.fuel_daily_raw == 5 && row.fuel_percentage_raw == 6
+    books.play(step(3, 17, .Totals { delivered: some(20), sunk: none() }), mut events)
+    books.play(step(4, 17, .AgreementGone), mut events)
+    assert [(row.kind, row.amount_raw, row.total_raw, row.flags) for row in events if row.kind == DELIVERED] == [(DELIVERED, 51i64, 150i64, DERIVED_TOTAL), (DELIVERED, 20, 20, DERIVED_TOTAL)]
+    assert books.agreements.all.is_empty() && books.refusals == [.None, .None, .None]
+}
+
+test "a contract that comes and goes within the hour is never read" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let books = Books.new()
+        let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+        books.play(step(1, 17, .ContractMarked { demand: READ_RUNTIME, pointer: std.u64.MAX }), mut events)
+        books.play(step(2, 17, .Created { kind: 1, pointer: std.u64.MAX }), mut events)
+        books.play(step(3, 17, .ContractGone { has_cost: false, completed: 0, progress: 0, cost: 0 }), mut events)
+        books.admit(4, 1)
+        books.read_contract_marks(mut events)
+        assert books.contracts.all.is_empty() && books.refusals == [.None, .None, .None] && events.len() == 2
+        // One that stands and can't be read refuses the contracts, and nothing else.
+        books.with_contract(18, none(), none(), 0)
+        books.play(step(5, 18, .ContractMarked { demand: READ_RUNTIME, pointer: 5 }), mut events)
+        books.read_contract_marks(mut events)
+        assert books.refusals == [.None, .Some("market marked contract identity changed"), .None]
+    }
+}
+
+test "a delivery that can't be read is named, and so is every one behind it" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let books = Books.new()
+        let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+        for number in 1u64..=2 {
+            books.play(step(number, 17, .AgreementMarked { demand: READ_DELIVERED | READ_SUNK, pointer: std.u64.MAX }), mut events)
+            books.play(step(number, 18, .ContractMarked { demand: READ_PURCHASE_TOTAL, pointer: std.u64.MAX }), mut events)
+            books.read_agreement_marks(mut events)
+            books.read_contract_marks(mut events)
+        }
+        assert events.len() == 6
+        for row in events { assert row.kind == DELIVERY_UNAVAILABLE && row.delivery_unavailable_reason().is_some() && row.ordinal == (if row.occurrence == 2 { NO_BASELINE } else { NOT_READ }) }
+        assert events.filter({ row => row.agreement == 17 }).len() == 4
+        books.play(step(3, 18, .ContractGone { has_cost: true, completed: 0, progress: 50_000, cost: 100_000 }), mut events)
+        assert events[6].kind == DELIVERY_UNAVAILABLE && events[6].agreement == 18 && events[7].kind == CONTRACT_REMOVED
+    }
+}
+
+test "of a contract whole pieces are delivered, in proportion to its cost" {
+    let equipment = record.tables.domains.economy.MarketPool { allow_zero: true, items: [record.tables.domains.economy.MarketEquipment { variant: 31, amount_raw: 300_000 }, record.tables.domains.economy.MarketEquipment { variant: 32, amount_raw: 700_000 }] }
+    let half = contract_total(equipment, 500_000, 1_000_000)
+    assert [one.amount_raw for one in half.items] == [100_000i64, 300_000] && !half.allow_zero
+    let all = contract_total(equipment, 1_000_000, 1_000_000)
+    assert all == equipment
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    increments(half.items, all.items, event_of(root_of(1), 1, 0), CONTRACT_DELIVERED, mut events)
+    assert [row.amount_raw for row in events] == [200_000i64, 400_000]
+    assert contract_total(equipment, 5, 0).items.is_empty()
+}
+
+test "a design that leaves a pool counts back, and the order is that of the designs" {
+    let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+    let before: Vec<record.tables.domains.economy.MarketEquipment> = [record.tables.domains.economy.MarketEquipment { variant: 7, amount_raw: 5 }, record.tables.domains.economy.MarketEquipment { variant: 3, amount_raw: 4 }, record.tables.domains.economy.MarketEquipment { variant: 8, amount_raw: 1 }]
+    let now: Vec<record.tables.domains.economy.MarketEquipment> = [record.tables.domains.economy.MarketEquipment { variant: 7, amount_raw: 5 }, record.tables.domains.economy.MarketEquipment { variant: 9, amount_raw: 2 }, record.tables.domains.economy.MarketEquipment { variant: 3, amount_raw: 6 }]
+    increments(before, now, event_of(root_of(1), 1, 0), LOST, mut events)
+    assert [(row.variant, row.amount_raw, row.lost_total_raw) for row in events] == [(3u64, 2i64, 6i64), (8, -1, 0), (9, 2, 2)]
+}
+
+test "a contract whose cost nobody has asked for costs what the game would say" {
+    let yard = made()
+    let draft = OTHER + engine.production.MarketLedger.DRAFT.offset
+    yard.u64(DESIGN + engine.production.MarketLedger.VARIANT_MARKET_PRICE.original, 200_000)
+    yard.u64(DESIGN + engine.production.MarketLedger.VARIANT_MARKET_PRICE.original + 8, 400_000)
+    yard.u64(draft, engine.equipment.EquipmentVariantPool.VTABLE_RVA.at)
+    yard.pool(draft + engine.production.MarketLedger.DRAFT_EQUIPMENT.offset, OTHER + 0x520, 300_000)
+    let stretches: Vec<engine.memory.Stretch> = [engine.memory.Stretch { address: GROUND, bytes: yard.bytes.clone() }]
+    for (place, factor) in [(engine.production.MarketLedger.LOW_PRICE_FACTOR_RVA, 50_000u64), (engine.production.MarketLedger.MARKET_PRICE_FACTOR_RVA, 150_000)] {
+        stretches.push(engine.memory.Stretch { address: place.at, bytes: number(factor) })
+    }
+    let levels: Vec<record.tables.domains.economy.MarketPriceLevel> = [record.tables.domains.economy.MarketPriceLevel { variant: DESIGN_ID, level: 0 }]
+    for (is_postern, cost) in [(false, 450_000i64), (true, 900_000)] {
+        provide { engine.memory.Memory.Recorded(engine.memory.Image.new(stretches.clone())), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } {
+            assert read_cost(OTHER, levels)? == cost
+        }
+    }
+    // Once the game has worked it out, only that is read.
+    let known = Vec.zeroed_u8(0x100)
+    known[engine.production.MarketLedger.DEFINITION_COST_VALID.offset] = 1
+    std.bytes.store_u64_le_slice(mut known, engine.production.MarketLedger.DEFINITION_TOTAL_COST.offset, 900_000)
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.at(draft + 0xc0, known[0xc0..0xd8].to_vec())), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        assert read_cost(OTHER, levels)? == 900_000
+    }
+}
+
+test "of a marked agreement only the marked pool is read" {
+    let yard = made()
+    let resources = GROUND + 0x6100
+    yard.u64(resources, engine.parts.CountryResources.VTABLE_RVA.at)
+    yard.u32(resources + engine.parts.CountryResources.OWNER.offset, 5000)
+    let id = 17 << 32 | 9001
+    yard.u64(LEASE, engine.parts.ResourceMap.LEND_LEASE_VTABLE_RVA.at)
+    yard.u64(LEASE + 8, id)
+    yard.u64(LEASE + 0xb0, resources)
+    yard.u32(LEASE + 0xb8, 4999)
+    let count: u64 = 1000
+    let pool = LEASE + engine.production.LendLeaseExchange.DELIVERED.offset
+    yard.pool(pool, GROUND + 0x13000, 17)
+    yard.list(pool + engine.equipment.EquipmentVariantPool.ITEMS.offset, GROUND + 0x13000, count.to_u32())
+    for i in 0..count {
+        let design = GROUND + 0x18000 + i * 16
+        yard.u64(design, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA.at)
+        yard.u64(design + 8, (i + 1) << 32 | 70)
+        yard.u64(GROUND + 0x13000 + i * 16, design)
+        yard.u64(GROUND + 0x13000 + i * 16 + 8, 17)
+    }
+    let holes: Vec<(u64, u64)> = [(LEASE + 0xd8, 0xc0), (LEASE + 0x298, 0x40)]
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, engine.memory.Memory.Recorded(yard.image(holes)), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let books = Books.new()
+        let events: Vec<record.tables.domains.economy.MarketEventRow> = []
+        let root = Root { id, country: 5000, partner: 4999, hour: 7 }
+        let _ = books.agreements.put(agreement_key(5000, id), HeldAgreement { since: 0, row: blank_agreement(root) })
+        books.play(Step { root, number: 1, heard: .AgreementMarked { demand: READ_DELIVERED, pointer: LEASE } }, mut events)
+        books.read_agreement_marks(mut events)
+        assert books.refusals == [.None, .None, .None] && events.len() == count && books.agreements.all[0].row.delivered.items.len() == count && books.agreement_marks.all.is_empty()
+        // The giver is whoever owns the resources that the agreement names, wherever the agreement stands in a list.
+        let known = engine.production.LendLeaseExchange.identity(LEASE)?
+        assert known.giver == 5000 && known.id == id && known.receiver == 4999
+    }
+}
+
+test "keys are those of the rows" {
+    let contract = blank_contract(contract_id(7))
+    assert contract_key(5000, contract_id(7), 1) == record.rows.Row.key(contract)
+    let agreement = blank_agreement(Root { id: std.u64.MAX - 3, country: 77, partner: 1, hour: 0 })
+    assert agreement_key(77, std.u64.MAX - 3) == record.rows.Row.key(agreement) && country_key(std.u32.MAX) == record.rows.Row.key(blank_market(std.u32.MAX))
+}
+
+test "numbers go on where the recording ends, and never run out unseen" {
+    let counter = Counter.new(.Some(41))?
+    assert counter.step(1, root_of(1), .Stock).number == 42 && counter.step(1, root_of(2), .Delivery { demand: 0, pointer: 9 }).number == 43
+    assert counter.step(2, root_of(0), .Paid { amount: 5, pointer: 9 }).heard is .Refused(_)
+    let paid = counter.step(1, root_of(0), .Paid { amount: 5, pointer: 9 })
+    assert paid.number == 43 && paid.root.id == 2 && counter.next == 45
+    assert (try Counter.new(.Some(std.u64.MAX))) is .Err(refusal) && refusal.why == "market occurrence identity exhausted"
+}
+
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn see_without_memory(spot: Spot, is_after: bool, mut seen: collector.observe.events.feed.Seen) -> bool needs { Seeing } { act(spot, is_after, mut seen) }
+priv layer Counting(): collector.observe.events.notes.Telling { fn tell(_fields: [u64; 6]) { } }
+test "a hook takes no memory" {
+    let yard = made()
+    let _ = provide { collector.memory.Keeping } { collector.memory.prepare_texts() }
+    provide { collector.memory.Keeping, collector.slots.Native, engine.memory.Memory.Recorded(yard.image([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, Counting() } {
+        for (spot, is_after, first, second) in [(Spot.ContractDelivery, false, CONTRACT, 0u64), (.RequestRemoved, false, MANAGER, CONTRACT), (.ContractRemoved, false, MANAGER, CONTRACT), (.PricesSet, false, SECOND + 0x1800, 0), (.StockReleased, true, SECOND + 0x1938, 0)] {
+            let seen = NO_ARGUMENTS
+            seen.arguments[0] = first
+            seen.arguments[1] = second
+            assert see_without_memory(spot, is_after, mut seen)
+        }
+    }
+}
