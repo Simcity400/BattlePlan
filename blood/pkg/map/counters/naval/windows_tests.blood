@@ -74,16 +74,64 @@ test "the picture of a launch site" {
     assert site_frame(site) == 1
 }
 
-priv fn wing_of(id: u64, planes: i32) -> WingFacts {
-    WingFacts { id, planes, group: 0, archetype: .Some(7), icon: 3, archetype_icon: .None, country: .Some(1), action: .Some(2), no_mission: .Some(false), no_area: .Some(false), is_training: false, stops_training: .Some(false), is_covered: .Some(false), capacity: .Ok(100) }
+priv fn wing_of(planes: i32) -> WingLook {
+    WingLook {
+        planes, picture: 3, archetype: .Some(7), group: 0, group_colour: .NotRecorded, country: .Some(1), capacity: .Some(100), action: .Some(4), lacks_mission: .Some(false), lacks_area: .Some(false), is_training: false, stops_training: .Some(false)
+        is_covered: .Some(true)
+    }
 }
+test "what several wings show together" {
+    let (one, other) = (wing_of(10), wing_of(10))
+    let same = summary_of(0, [one, other], [])
+    assert same.action == .Some(4) && same.capacity == .Some(200) && same.gaps.is_empty() && same.markers == [.Some(false), .Some(false), .Some(false), .Some(false)]
+    other.action = .Some(2)
+    other.lacks_mission = .Some(true)
+    let mixed = summary_of(0, [one, other], [])
+    assert mixed.action == .Some(1) && mixed.markers[0] == .Some(true) && mixed.markers[1] == .Some(false)
+    // A wing that flies for a group shows whether it has cover instead.
+    let attached = summary_of(7, [one, other], [])
+    assert attached.markers[0] == .Some(false) && attached.markers[1] == .Some(false)
+    other.action = .None
+    other.capacity = .None
+    let unknown = summary_of(0, [one, other], ["because"])
+    assert unknown.action is .None && unknown.capacity is .None && unknown.gaps == [("Air grid capacity: because", 1u64), ("Air grid action frame: transfer reference resolution unavailable", 1u64)]
+}
+
+test "wings that train" {
+    let one = wing_of(10)
+    one.is_training = true
+    one.stops_training = .Some(true)
+    assert summary_of(0, [one], []).markers == [.Some(false), .Some(false), .Some(true), .Some(true)]
+    one.stops_training = .None
+    let shown = summary_of(0, [one], [])
+    assert shown.markers[3] is .None && shown.gaps == [("Air grid training_will_stop_at_max_icon: reached retained flag or raid resolution is unavailable", 1u64)]
+}
+
+test "wings that are drawn as one" {
+    let grids = WingGrids.nothing()
+    for id in 1u64..5 {
+        grids.wings.push(id)
+        grids.looks.push(wing_of(10))
+    }
+    grids.looks[2].group = 8
+    grids.bases = [(50u64, map.gui.files.Span { from: 0, to: 3 }), (60u64, map.gui.files.Span { from: 3, to: 4 })]
+    grids.refused = [(70u64, "because")]
+    let items = try grids.items([50u64], [2u64])
+    assert items is .Ok(own) && own.len() == 3 && own[1].is_picked && own[2].group == 8
+    let all = try grids.items([50u64, 60u64], [])
+    assert all is .Ok(own) && own.len() == 2 && own[0].members == [0u32, 1, 3] && own[0].planes == 30
+    let refused = try grids.items([70u64], [])
+    assert refused is .Err(why) && why.why == "because"
+    assert wing_frame(3, true) == 6 && wing_frame(3, false) == 5 && wing_ratio(50, 100) == 50_000 && wing_ratio(5, 0) == 0
+}
+
 test "the counters of wings on a base" {
     let grids = WingGrids.nothing()
-    grids.facts = [wing_of(9, 60), wing_of(10, 50), wing_of(11, 1)]
-    grids.facts[2].group = 5
-    grids.facts[2].capacity = .Err(0)
+    grids.looks = [wing_of(60), wing_of(50), wing_of(1)]
+    grids.looks[2].group = 5
+    grids.looks[2].capacity = .None
     grids.wings = [9u64, 10, 11]
-    grids.reasons = ["because"]
+    grids.capacity_gaps = [(11u64, "because")]
     grids.bases = [(4u64, map.gui.files.Span { from: 0, to: 3 })]
     grids.refused = [(6u64, "why")]
     // Another wing picked, another base: another number of the grid.
@@ -99,8 +147,33 @@ test "the counters of wings on a base" {
     // One base whose wings are not drawn leaves out all of the grid.
     grid.gather(grids, [4u64, 6], [])
     assert grid.items.is_empty() && grid.shown.is_empty() && grid.refused == "why" && grid.is_offered
-    grids.facts[0].planes = 61
+    grids.looks[0].planes = 61
     assert grids.stamp(4, [], .None) != before
+    grids.looks[0].planes = 60
+    assert grids.stamp(4, [], .None) == before
+    // Only the reason is another one: the report has another line.
+    grids.capacity_gaps = [(11u64, "another")]
+    assert grids.stamp(4, [], .None) != before
+    // Which wing a reason is about is found by its number, also where others lack theirs.
+    grids.looks[0].capacity = .None
+    grids.capacity_gaps = [(9u64, "first"), (11u64, "last")]
+    grid.gather(grids, [4u64], [])
+    assert grid.shown[0].summary.gaps == [("Air grid capacity: first", 1u64)] && grid.shown[1].summary.gaps[0].0 == "Air grid capacity: last"
+}
+
+test "the lines about icons that the hour leaves out" {
+    let list = Installations.nothing()
+    list.gaps = [(.NavalBase, "a", 2u64), (.Headquarters, "b", 1u64), (.Facility, "c", 1u64), (.Location, "d", 3u64)]
+    let notes = SeaNotes.nothing()
+    list.tell(false, mut notes)
+    let lines: Vec<str> = []
+    notes.put_lines(.MapIcons, mut lines)
+    assert lines == ["Counters: 2 naval base icons not drawn: a.", "Counters: 1 naval HQ icons not drawn: b.", "Counters: 1 special-facility icons not drawn: c."]
+    // Those about strategic locations are whole lines, and are told where the picture shows them.
+    list.tell(true, mut notes)
+    lines.clear()
+    notes.put_lines(.MapIcons, mut lines)
+    assert lines.len() == 4 && lines[0] == "Counters: 4 naval base icons not drawn: a." && lines[3] == "Map icons: 3 x d."
 }
 
 test "how far a bar is moved" {

@@ -1,51 +1,49 @@
 /// The wings of the country that looks on its bases and carriers, for the mode of strategic air alone (air_grid.rs, air_grid/prepared.rs without its
 /// cards). In every other mode it is empty.
 ///
-/// What a wing contributes is worked out once an hour. Which wings are drawn as one depends on what somebody picked, so that is left to the
-/// picture: `items` puts them together and `summary` says what such an item shows.
+/// What a wing is and does is worked out once an hour. Which wings share a counter depends on what somebody picked, so that is left to the
+/// picture.
 namespace map.counters.naval
 
-/// What one wing gives to the item that it is drawn in.
-@derive(Copy)
-struct WingFacts {
-    id: u64
-    planes: i32
-    /// The orders group that it is attached to, 0 for none.
-    group: u64
-    /// The place of its equipment's archetype among the equipment of the files.
-    archetype: Option<u64>
-    /// The icons of its equipment and of the archetype as the files number them: `wing_frame` makes a frame of them.
-    icon: i32
-    archetype_icon: Option<i32>
-    /// The slot of the country that it flies for.
-    country: Option<u32>
-    /// The frame that says what it does: 2 idle, 3 not ready, 4 flying. Nothing when nobody can tell.
-    action: Option<i32>
-    no_mission: Option<bool>
-    no_area: Option<bool>
-    is_training: bool
-    stops_training: Option<bool>
-    is_covered: Option<bool>
-    /// How many planes it may have, or the place among `WingGrids.reasons` of why that is unknown.
-    capacity: Result<i32, u32>
+/// What the hour tells of a wing. `None` where the recording does not.
+@derive(Copy, Eq)
+pub struct WingLook {
+    pub planes: i32
+    /// The picture of its kind, as the equipment's file numbers it.
+    pub picture: i32
+    /// The kind of plane by which wings share a counter: its archetype's place in the list of equipment.
+    pub archetype: Option<u32>
+    /// The army group that it flies for, 0 for none, and the colour of that.
+    pub group: u64
+    pub group_colour: FleetColour
+    /// The slot of the country that flies it.
+    pub country: Option<u32>
+    /// How many planes it has room for. `WingGrids.capacity_gaps` says why nobody knows.
+    pub capacity: Option<i32>
+    /// The sign of what it does: 2 idle, 3 not ready, 4 flying.
+    pub action: Option<i32>
+    pub lacks_mission: Option<bool>
+    pub lacks_area: Option<bool>
+    pub is_training: bool
+    /// Whether it stops its training at the highest level.
+    pub stops_training: Option<bool>
+    /// Whether the group that it flies for is within its reach.
+    pub is_covered: Option<bool>
 }
-
-/// The frame of a wing's icon. The files number pairs of icons: the second of each is that of the plain style.
-fn wing_frame(icon: i32, is_nato: bool) -> i32 { icon.wrapping_mul(2).wrapping_sub(if is_nato { 0 } else { 1 }) }
 
 pub struct WingGrids {
     /// By number of the base. Of a carrier it is the air base on board.
     bases: Vec<(u64, map.gui.files.Span)>
-    /// The numbers of the wings, base by base, in the order of the base's list. `facts` stands side by side with them.
+    /// The numbers of the wings, base by base, in the order of the base's list.
     pub wings: Vec<u64>
-    facts: Vec<WingFacts>
-    /// Bases whose wings are not drawn, and why.
+    /// What each of them is, side by side with `wings`.
+    pub looks: Vec<WingLook>
+    /// The bases whose wings are not drawn, and why.
     pub refused: Vec<(u64, str)>
-    reasons: Vec<str>
-    /// The colours of the orders groups, by group.
-    colours: Vec<(u64, FleetColour)>
-    /// Why no base can be told of at all.
-    withheld: Option<str>
+    /// The wings of which nobody knows how many planes they have room for, and why.
+    pub capacity_gaps: Vec<(u64, str)>
+    /// Why nobody can say of any base who is there. Then no base is in a list.
+    pub withheld: Option<str>
     priv rows: Vec<u32>
     priv bytes: Vec<u8>
     priv links: Bonds
@@ -54,10 +52,10 @@ pub struct WingGrids {
     priv units: Vec<PoolUnit>
     priv read_for: Option<(u64, u64)>
 }
-pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], facts: [], refused: [], reasons: [], colours: [], withheld: .None, rows: [], bytes: [], links: Bonds.nothing(), kinds: [], units: [], read_for: .None } }
+pub fn WingGrids.nothing() -> WingGrids { WingGrids { bases: [], wings: [], looks: [], refused: [], capacity_gaps: [], withheld: .None, rows: [], bytes: [], links: Bonds.nothing(), kinds: [], units: [], read_for: .None } }
 
-/// What the files say of an equipment, by the token of its name.
-priv struct WingKind { token: u32, told: Result<(Option<u64>, i32, Option<i32>), str> }
+/// What the files say of an equipment, by the token of its name: its archetype and its picture.
+priv struct WingKind { token: u32, told: Result<(Option<u32>, i32), str> }
 /// What they say of a kind of sub-unit, by its number: whether it is launched and does not fly back, and how large its wings are on land, on
 /// a carrier, on another ship and on one of modules.
 priv struct PoolUnit { index: u32, name: Result<str, str>, is_launched: Result<bool, str>, sizes: Result<[i32; 4], str> }
@@ -94,10 +92,9 @@ pub fn WingGrids.reads() -> Vec<record.file.Column> {
 pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } {
     out.bases.clear()
     out.wings.clear()
-    out.facts.clear()
+    out.looks.clear()
     out.refused.clear()
-    out.reasons.clear()
-    out.colours.clear()
+    out.capacity_gaps.clear()
     out.withheld = .None
     if !given.mode().is(.StrategicAir) { return }
     let (hour, ours) = (given.hour, given.vision()?.seen.ours)
@@ -130,7 +127,8 @@ pub fn WingGrids.build(mut out: WingGrids, given: map.layers.run.LayerGiven) nee
     if read is .Err(refused) {
         out.bases.clear()
         out.wings.clear()
-        out.facts.clear()
+        out.looks.clear()
+        out.capacity_gaps.clear()
         for own in stations { out.refused.push((own.0, refused.why.clone())) }
         return
     }
@@ -150,7 +148,7 @@ priv fn WingGrids.read_wings(mut out: WingGrids, hour: map.hour.Hour, still: map
     let (variant_of, amounts, tokens) = (parts.numbers(PART_VARIANT)?, parts.numbers(PART_AMOUNT)?, variants.numbers(VARIANT_TOKEN)?)
     let list: Vec<u64> = []
     for own in stations {
-        let from_ = out.wings.len()
+        let (from_, gaps) = (out.wings.len(), out.capacity_gaps.len())
         list.clear()
         if rosters.value(own.1.to_u64(), mut out.bytes) is .Some(bytes) { for at in 0..bytes.len() / 8 { list.push(std.bytes.load_u64_le(bytes, 8 * at)) } }
         let fault: Option<str> = .None
@@ -176,32 +174,25 @@ priv fn WingGrids.read_wings(mut out: WingGrids, hour: map.hour.Hour, still: map
             }
             let transfer = try transfer_of(hour, cell(columns.moved, row).to_u64())
             let capacity = try out.capacity_of(hour, still, equipment, columns, row, transfer)
-            let facts = columns.facts(row, wing, group.to_u64(), if transfer is .Ok(moving) { .Some(moving) } else { .None }, out.links, mut out.bytes)
+            let look = columns.look(row, group.to_u64(), if transfer is .Ok(moving) { .Some(moving) } else { .None }, out.links, mut out.bytes)
             if out.kinds[kind].told is .Ok(told) {
-                facts.archetype = told.0
-                facts.icon = told.1
-                facts.archetype_icon = told.2
+                look.archetype = told.0
+                look.picture = told.1
             }
-            match capacity {
-                .Ok(size) => { facts.capacity = .Ok(size) }
-                .Err(refused) => { facts.capacity = .Err(out.reason(refused.why)) }
+            match move capacity {
+                .Ok(size) => { look.capacity = .Some(size) }
+                .Err(refused) => out.capacity_gaps.push((wing, refused.why))
             }
             out.wings.push(wing)
-            out.facts.push(facts)
+            out.looks.push(look)
         }
         if fault is .Some(why) {
             out.wings.truncate(from_)
-            out.facts.truncate(from_)
+            out.looks.truncate(from_)
+            out.capacity_gaps.truncate(gaps)
             out.refused.push((own.0, why.clone()))
         } else { out.bases.push((own.0, map.gui.files.Span { from: from_.to_u32(), to: out.wings.len().to_u32() })) }
     }
-}
-
-/// The place of a reason among `reasons`.
-priv fn WingGrids.reason(mut out: WingGrids, why: str) -> u32 {
-    for at in 0..out.reasons.len() { if out.reasons[at] == why { return at.to_u32() } }
-    out.reasons.push(why.clone())
-    out.reasons.len().to_u32() - 1
 }
 
 /// The row of the equipment that a wing has most of. Of several with as much the first counts.
@@ -225,15 +216,11 @@ priv fn largest_part(parts: map.hour.TableAt, amounts: map.hour.Numbers, wing: u
 priv fn WingGrids.kind_of(mut out: WingGrids, token: u32, words: Option<map.hour.TableAt>, is_told: bool, equipment: content.names.equipment.Database) -> u64 fails { map.hour.Withheld } {
     // The same token stands for the same word in all of a recording. One that could not be read is looked up again.
     for at in 0..out.kinds.len() { if out.kinds[at].token == token && out.kinds[at].told is .Ok(_) { return at } }
-    let told: Result<(Option<u64>, i32, Option<i32>), str> = .Err("")
+    let told: Result<(Option<u32>, i32), str> = .Err("")
     match token_word(token, words, is_told, mut out.bytes)? {
         .Err(why) => { told = .Err(why) }
         .Ok(name) => {
-            if equipment.named(name) is .Some(own) {
-                let above: Option<i32> = .None
-                if own.archetype is .Some(place) && place < equipment.equipment.len() { above = .Some(equipment.equipment[place].air_map_icon_frame) }
-                told = .Ok((own.archetype, own.air_map_icon_frame, above))
-            } else { told = .Err("wing equipment $name is not in the recorded content") }
+            told = if equipment.named(name) is .Some(own) { .Ok((if own.archetype is .Some(place) { .Some(place.to_u32()) } else { .None }, own.air_map_icon_frame)) } else { .Err("wing equipment $name is not in the recorded content") }
         }
     }
     out.kinds.push(WingKind { token, told })
@@ -283,8 +270,8 @@ priv fn told_bit(marks: Option<i64>, at: i64) -> Option<bool> {
     if own >> at & 1 == 0 { .None } else { .Some(own >> at & 2 != 0) }
 }
 
-/// Without the icons of its equipment and its capacity. `transfer` says whether it is moving to another base, nothing when nobody can tell.
-priv fn WingColumns.facts(own: WingColumns, row: u64, id: u64, group: u64, transfer: Option<bool>, bonds: Bonds, mut room: Vec<u8>) -> WingFacts {
+/// Without its kind, its room and the colour of its group. `transfer` says whether it is moving to another base, nothing when nobody can tell.
+priv fn WingColumns.look(own: WingColumns, row: u64, group: u64, transfer: Option<bool>, bonds: Bonds, mut room: Vec<u8>) -> WingLook {
     let marks = own.marks.value(row)
     let raid = told_bit(marks, 4)
     if raid is .None && own.raid.value(row, mut room) is .Some(bytes) {
@@ -296,9 +283,9 @@ priv fn WingColumns.facts(own: WingColumns, row: u64, id: u64, group: u64, trans
     let has_area = own.area.value(row) is .Some(_)
     let ready = is_ready(cell(own.veto, row), cell(own.counter, row), cell(own.limit, row))
     let state = wing_state(cell(own.missions, row).to_u32(), has_area, cell(own.active, row) != 0, ready, transfer, raid)
-    WingFacts {
-        id, planes: cell(own.planes, row).to_i32(), group, archetype: .None, icon: 0, archetype_icon: .None, country: bonds.links.slot((if lent > 0 { lent } else { cell(own.owner, row) }).to_u32()), action: state.action
-        no_mission: state.no_mission, no_area: state.no_area, is_training: state.is_training, stops_training: told_bit(marks, 0), is_covered: told_bit(marks, 2), capacity: .Ok(0)
+    WingLook {
+        planes: cell(own.planes, row).to_i32(), picture: 0, archetype: .None, group, group_colour: .NotRecorded, country: bonds.links.slot((if lent > 0 { lent } else { cell(own.owner, row) }).to_u32()), capacity: .None
+        action: state.action, lacks_mission: state.no_mission, lacks_area: state.no_area, is_training: state.is_training, stops_training: told_bit(marks, 0), is_covered: told_bit(marks, 2)
     }
 }
 fn is_ready(veto: i64, counter: i64, limit: i64) -> bool { veto == 0 && counter <= limit }
@@ -386,142 +373,14 @@ priv fn WingGrids.unit_of(mut out: WingGrids, index: u32, still: map.counters.ba
     out.units.len() - 1
 }
 
-/// The colours of the groups that some wing is attached to.
+/// The colours of the groups that wings fly for.
 priv fn WingGrids.read_colours(mut out: WingGrids, hour: map.hour.Hour) fails { map.hour.Withheld } {
-    for own in out.facts { if own.group != 0 { out.colours.push((own.group, .NotRecorded)) } }
-    if out.colours.is_empty() { return }
-    out.colours.sort_by { a, b => a.0.cmp(b.0) }
-    let kept: u64 = 0
-    for at in 0..out.colours.len() {
-        let own = out.colours[at]
-        if kept > 0 && out.colours[kept - 1].0 == own.0 { continue }
-        out.colours[kept] = own
-        kept += 1
-    }
-    out.colours.truncate(kept)
+    if !out.looks.any({ own => own.group != 0 }) { return }
     let .Some(plans) = recorded(hour, .OrdersGroupPlans)? else { return }
     let (red, green, blue, alpha) = (plans.numbers(GROUP_RED)?, plans.numbers(GROUP_GREEN)?, plans.numbers(GROUP_BLUE)?, plans.numbers(GROUP_ALPHA)?)
-    for at in 0..out.colours.len() {
-        let .Some(row) = plans.find(key_of(out.colours[at].0)) else { continue }
-        out.colours[at].1 = colour_of([cell(red, row).to_u32(), cell(green, row).to_u32(), cell(blue, row).to_u32(), cell(alpha, row).to_u32()])
+    for own in mut out.looks {
+        if own.group == 0 { continue }
+        let .Some(row) = plans.find(key_of(own.group)) else { continue }
+        own.group_colour = colour_of([cell(red, row).to_u32(), cell(green, row).to_u32(), cell(blue, row).to_u32(), cell(alpha, row).to_u32()])
     }
 }
-
-/// The colour of a group's mark, and what the report says when there is none to draw. Nothing for wings that are attached to nobody.
-fn WingGrids.group_colour(made: WingGrids, group: u64) -> Result<Option<[f32; 4]>, str> {
-    if group == 0 { return .Ok(.None) }
-    let at = std.slice.partition_point(made.colours, { own => own.0 < group })
-    if at == made.colours.len() || made.colours[at].0 != group { return .Err(NO_GROUP_COLOUR) }
-    match made.colours[at].1 {
-        .Known(colour) => .Ok(.Some(colour))
-        .NotRecorded => .Err(NO_GROUP_COLOUR)
-        .NotFinite => .Err("Air grid group marker: orders group $group's colour (OrdersGroupPlans) has non-finite components")
-    }
-}
-priv const NO_GROUP_COLOUR: str = "Air grid group marker: current group colour is unavailable"
-
-/// Where the wings of a base stand among `wings`. Fails with the reason why they are not drawn.
-fn WingGrids.span_of(made: WingGrids, base: u64) -> map.gui.files.Span fails { map.hour.Withheld } {
-    if made.withheld is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
-    let at = std.slice.partition_point(made.bases, { own => own.0 < base })
-    if at < made.bases.len() && made.bases[at].0 == base { return made.bases[at].1 }
-    for own in made.refused { if own.0 == base { fail map.hour.Withheld { why: own.1.clone() } } }
-    map.gui.files.Span { from: 0, to: 0 }
-}
-
-/// The wings of the country that looks on a base. Fails with the reason why they are not drawn.
-pub fn WingGrids.on_base(made: WingGrids, base: u64) -> [u64] from { made } fails { map.hour.Withheld } {
-    let own = made.span_of(base)?
-    made.wings[own.from.to_u64()..own.to.to_u64()]
-}
-
-/// Wings that are drawn as one.
-struct WingItem {
-    /// Places among `WingGrids.facts`, at least one. The first of them gives the icon and the flag.
-    members: Vec<u32>
-    is_picked: bool
-    group: u64
-    archetype: Option<u64>
-    planes: i32
-}
-
-/// Puts the wings of some bases together: all on one base, or those of a task force's carriers. `picked` are the wings that somebody picked, rising.
-///
-/// ```
-/// let items = grids.items([base], picture.picked.wings)?
-/// for item in items { let shown = grids.summary(item) }
-/// ```
-fn WingGrids.items(made: WingGrids, bases: [u64], picked: [u64]) -> Vec<WingItem> fails { map.hour.Withheld } {
-    let items: Vec<WingItem> = []
-    for base in bases {
-        let own = made.span_of(base)?
-        for at in own.from..own.to {
-            let facts = made.facts[at.to_u64()]
-            let chosen = std.slice.partition_point(picked, { wing => wing < facts.id })
-            let is_picked = chosen < picked.len() && picked[chosen] == facts.id
-            let place = items.find_index({ item => item.is_picked == is_picked && item.group == facts.group && item.archetype == facts.archetype })
-            if place is .Some(found) {
-                items[found].members.push(at)
-                items[found].planes = items[found].planes.wrapping_add(facts.planes)
-            } else { items.push(WingItem { members: [at], is_picked, group: facts.group, archetype: facts.archetype, planes: facts.planes }) }
-        }
-    }
-    items
-}
-
-/// What an item shows.
-struct WingSummary {
-    /// 1 when its wings do different things.
-    action: Option<i32>
-    /// Whether it lacks a mission, lacks a region (or cover, when attached), trains, and stops training at the top. Nothing when nobody can tell.
-    markers: [Option<bool>; 4]
-    capacity: Option<i32>
-    /// What the report says is missing, with its count.
-    gaps: Vec<(str, u64)>
-}
-priv const MARKER_NAMES: [str; 4] = ["no_mission", "no_region", "training", "training_will_stop_at_max_icon"]
-
-fn WingGrids.summary(made: WingGrids, item: WingItem) -> WingSummary {
-    let members = [made.facts[member.to_u64()] for member in item.members]
-    summary_of(item.group, members, made.reasons)
-}
-
-/// `reasons` are those that the members name for an unknown capacity.
-fn summary_of(group: u64, members: [WingFacts], reasons: [str]) -> WingSummary {
-    let gaps: Vec<(str, u64)> = []
-    let (first, are_mixed, all_known): (Option<i32>, bool, bool) = (.None, false, true)
-    let (no_mission, no_area, covered): (Option<bool>, Option<bool>, Option<bool>) = (.Some(false), .Some(false), .Some(false))
-    let (is_training, stop): (bool, Option<bool>) = (false, .Some(true))
-    let capacity: Option<i32> = .Some(0)
-    for own in members {
-        if own.action is .Some(frame) {
-            if first is .None { first = .Some(frame) } else if first != .Some(frame) { are_mixed = true }
-        } else { all_known = false }
-        no_mission = either(no_mission, own.no_mission)
-        no_area = either(no_area, own.no_area)
-        is_training = is_training || own.is_training
-        stop = both(stop, both(.Some(is_training), own.stops_training))
-        covered = either(covered, if group == 0 { .Some(false) } else { own.is_covered })
-        match own.capacity {
-            .Ok(size) => if capacity is .Some(sum) { capacity = .Some(sum.wrapping_add(size)) }
-            .Err(at) => {
-                capacity = .None
-                count_line(mut gaps, "Air grid capacity: ${reasons[at.to_u64()]}", 1)
-            }
-        }
-    }
-    let action: Option<i32> = if are_mixed { .Some(1) } else if all_known { first } else { .None }
-    if action is .None { count_line(mut gaps, "Air grid action frame: transfer reference resolution unavailable", 1) }
-    let is_alone = group == 0
-    let markers: [Option<bool>; 4] = [
-        if is_alone { no_mission } else { .Some(false) }
-        if is_alone { both(negated(no_mission), no_area) } else { negated(covered) }
-        both(.Some(is_training), both(negated(no_mission), both(negated(no_area), if is_alone { .Some(true) } else { covered })))
-        both(.Some(is_training), stop)
-    ]
-    for at in 0..4u64 { if markers[at] is .None { count_line(mut gaps, "Air grid ${MARKER_NAMES[at]}: reached retained flag or raid resolution is unavailable", 1) } }
-    WingSummary { action, markers, capacity, gaps }
-}
-
-/// The part of a wing's planes that it should have, in 100,000ths.
-fn wing_ratio(planes: i32, capacity: i32) -> i64 { if capacity <= 0 { 0 } else { planes.to_i64().wrapping_mul(10_000_000_000) / (capacity.to_i64() * 100_000) } }

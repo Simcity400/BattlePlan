@@ -135,6 +135,11 @@ fn SeaPlateWindows.draw(mut own: SeaPlateWindows, ask: NavyAsk, plates: SeaPlate
     if !plates.plates.is_empty() {
         if navy.prepare(ask.now, mut canvas.walk) {
             own.find_pointed(ask.now, plates)
+            if own.pointed is .Some(_) && navy.spots.plate is .None {
+                // A mod's window without a plate is drawn as if no pointer were there.
+                canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} has no count_bg for the pointer's state", 1)
+                own.pointed = .None
+            }
             for plate in plates.plates { if own.draw_plate(plate, plates, ask, mut navy, mut wings, tick, mut batch, mut canvas) { own.is_running = true } }
         } else { canvas.notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: ${navy.failed ?? ""}", plates.plates.len()) }
     }
@@ -197,9 +202,11 @@ priv fn SeaPlateWindows.draw_plate(mut own: SeaPlateWindows, plate: SeaPlate, pl
     if !own.tiles[at].tile.tell(mut canvas.notes) { return runs }
     own.tiles[at].tile.tell_wings("At-sea", mut canvas.notes)
     let lies = TilePlace { holder: column.holder, place: [column.grid[0] + own.tiles[at].local[0], column.grid[1] + own.tiles[at].local[1]], origin: column.screen, around: 0 }
+    // How long the plate takes to light up is the window's own time: `runs` has it, and the map rests again under a pointer that stands still.
+    let is_lit = false
     if is_pointed {
-        if !navy.hold_pointed(mut own.tiles[at].tile, lies, is_down, now, mut canvas.walk, mut canvas.notes) { return runs }
-        runs = true
+        let .Some(lit) = navy.hold_pointed(mut own.tiles[at].tile, lies, is_down, now, mut canvas.walk, mut canvas.notes) else { return runs }
+        is_lit = lit
     } else { own.tiles[at].tile.hold(.None, lies) }
     let layer = map.gui.sprites.hovered_layer(column.priority, column.is_hovered, plate.ordinal, 0)
     if now.options.overlay.naval && now.shows_owner(flotilla.owner) {
@@ -208,7 +215,7 @@ priv fn SeaPlateWindows.draw_plate(mut own: SeaPlateWindows, plate: SeaPlate, pl
         batch.at_anchor(column.anchor)
         batch.at_layer(layer)
         if !own.tiles[at].tile.paint(map.gui.sprites.WindowKey { view_: number, id: flotilla.source }, column.screen, now, mut batch, mut canvas.notes) { return runs }
-        if is_pointed && now.pointed is .Some(pointed) { canvas.pointed = .Some(pointed.unit) }
+        if is_lit && now.pointed is .Some(pointed) { canvas.pointed = .Some(pointed.unit) }
     }
     if !now.wants_hits { return runs }
     navy.put_wing_hits(mut wings, own.tiles[at].tile, flotilla, lies, layer, .Columns, ask, mut canvas)

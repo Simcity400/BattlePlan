@@ -212,6 +212,14 @@ pub fn SiteWindows.present(mut windows: SiteWindows, now: Picture, made: map.lay
     batch.at_anchor(.None)
 }
 
+/// Counts the icons that the hour leaves out. What is said of strategic locations belongs only to pictures that show them.
+fn Installations.tell(list: Installations, with_locations: bool, mut notes: SeaNotes) {
+    for (kind, why, count) in list.gaps {
+        let tally: Tally = match kind { .NavalBase => .NavalBases, .Headquarters => .Headquarters, .Facility => .Facilities, .Location => .MapIcons }
+        if kind != .Location || with_locations { notes.count(tally, why, count) }
+    }
+}
+
 /// Lists the icons whose province the camera sees. The others give their windows back, as in the game.
 priv fn GroundWindows.find_seen(mut own: GroundWindows, now: Picture, still: map.counters.base.Counters, shared: u64) {
     own.owners.clear()

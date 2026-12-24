@@ -68,9 +68,10 @@ fn NavyTile.hold(mut tile: NavyTile, around: Option<view map.gui.files.Layout>, 
     tile.held_of = .Some(stamp)
 }
 
-/// The same for the counter under the pointer: its plate looks lit or pressed, and that runs on in every picture. Answers whether it is drawn so.
-fn NavyKit.hold_pointed(mut kit: NavyKit, mut tile: NavyTile, at: TilePlace, is_down: bool, now: Picture, mut walk: map.gui.files.Walk, mut notes: SeaNotes) -> bool needs { sys.maths.C } {
-    let .Some(plate) = kit.spots.plate else { return false }
+/// The same for the counter under the pointer, whose plate looks lit or pressed. Nothing when it is not drawn, and else whether its plate looks so: one
+/// that is switched off does not.
+fn NavyKit.hold_pointed(mut kit: NavyKit, mut tile: NavyTile, at: TilePlace, is_down: bool, now: Picture, mut walk: map.gui.files.Walk, mut notes: SeaNotes) -> Option<bool> needs { sys.maths.C } {
+    let .Some(plate) = kit.spots.plate else { return .None }
     let known = kit.window[0].element(plate).known
     // The pointer lies nowhere: what it does is said, not looked for.
     let nowhere = [std.f32.NAN, std.f32.NAN]
@@ -78,15 +79,16 @@ fn NavyKit.hold_pointed(mut kit: NavyKit, mut tile: NavyTile, at: TilePlace, is_
     match (try tile.instance.lay_pointed(now.given(), kit.window[0], pointer, true, mut walk)) {
         .Err(refused) => {
             map.gui.sprites.count_refused(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, refused.all)
-            return false
+            return .None
         }
-        .Ok(drawn) => if !drawn { return false }
+        .Ok(drawn) => if !drawn { return .None }
     }
+    let is_lit = walk.out.pointed is .Some(_)
     tile.wings.put_into(mut walk.out, kit.spots.wings)
     lay_held(mut tile.held, .None, at.holder, at.place, walk.out)
     kit.layouts += 1
     tile.held_of = .Some(stamped(stamped(FRESH, 1), kit.layouts))
-    true
+    .Some(is_lit)
 }
 
 /// Paints a counter where it lies, or takes it over from the last picture. Answers whether that went well.
