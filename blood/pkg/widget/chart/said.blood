@@ -1,0 +1,132 @@
+/// What a line comes to at an hour, in words: for labels, hover cards and whoever has the chart read out.
+namespace widget.chart
+
+pub const UNREAD: str = "No reading is recorded in the hours this chart shows."
+priv const PART_UNRECORDED: str = "Not recorded at some of these hours."
+priv const PART_ABSENT: str = "Absent at some of these hours."
+priv const NONE_RECORDED: str = "Not recorded at any of these hours."
+priv const NONE_HELD: str = "Absent at all of these hours."
+priv const PART_PARTIAL: str = "Some readings in these hours are partial."
+priv const PLOTTED: str = "The chart holds only the plotted position of these hours, not their recorded values."
+priv const PARTLY_ABSENT: str = "Absent where recorded; not recorded at some of these hours."
+priv const PARTLY_MISSING: str = "Listed without a recorded value at some of these hours; not recorded at some of these hours."
+priv const LEFT_WITHIN: str = "It left the listing at some hour in"
+priv const NONE_MIXED: str = "Listed without a recorded value at some of these hours and absent at the others."
+
+/// `at`: since when. `span`: the hours it was read out of, where only a summary is known. `is_gap`: the words are those of a
+/// recording gap and not a figure.
+pub struct Said { pub name: value.format.Formatted, pub at: i32, pub span: Option<(i32, i32)> = .None, pub text: value.format.Formatted, pub measured: Option<value.number.Fixed> = .None, tone: widget.core.Tone = .Default, pub is_gap: bool = false }
+
+pub fn TimeChart.printed(c: TimeChart, figure: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } { value.format.printed(figure, c.spec.format) }
+priv fn line_name(c: TimeChart, line: u64) -> value.format.Formatted needs { value.missing.Met } { widget.family.name_text(c.lines[line].name) }
+
+priv fn a_range(a: str, z: str) -> str { if a == z { a.clone() } else { "$a – $z" } }
+priv fn held_text(c: TimeChart, sum: value.series.Summary, exact: Option<(value.number.Fixed, value.number.Fixed)>, partly: bool) -> Option<value.format.Formatted> needs { value.missing.Met } {
+    if sum.is_empty() { return .None }
+    let (is_missing, is_absent) = (sum.is_missing(), sum.is_absent())
+    if sum.has_value() {
+        let ends = (value.number.Fixed.ZERO, value.number.Fixed.ZERO)
+        if exact is .Some(own) { ends = own } else {
+            let .Ok(low) = try value.number.Fixed.from_f64(sum.drawn_min().to_f64()) else { return .None }
+            let .Ok(high) = try value.number.Fixed.from_f64(sum.drawn_max().to_f64()) else { return .None }
+            ends = (low, high)
+        }
+        let (low, high) = (c.printed(.Known(ends.0)), c.printed(.Known(ends.1)))
+        let words: Vec<str> = []
+        if partly || is_missing { words.push(PART_UNRECORDED.clone()) }
+        if !partly && is_absent { words.push(PART_ABSENT.clone()) }
+        if sum.is_partial() { words.push(PART_PARTIAL.clone()) }
+        if exact is .None { words.push(PLOTTED.clone()) }
+        if !words.is_empty() { value.missing.met_here(std.text.join(words, " "), .None, .None) }
+        let range = a_range(low.exact, high.exact)
+        return .Some(value.format.Formatted { look: .Figure, drawn: a_range(low.drawn, high.drawn), unabbreviated: a_range(low.unabbreviated, high.unabbreviated), exact: range.clone(), spoken: range })
+    }
+    let (is_recorded, words) = if partly { (true, if is_missing { PARTLY_MISSING.clone() } else { PARTLY_ABSENT.clone() }) } else if is_missing { (true, if is_absent { NONE_MIXED.clone() } else { NONE_RECORDED.clone() }) } else { (false, NONE_HELD.clone()) }
+    let reason = value.Reason.of(words)
+    .Some(c.printed(if is_recorded { value.not_recorded(reason) } else { value.not_applicable(reason) }))
+}
+
+/// What a line comes to at an hour; nothing before it began to be recorded.
+pub fn TimeChart.said_at(c: TimeChart, line: u64, hour: i32) -> Option<Said> needs { value.missing.Met } {
+    let .Some(answer) = c.answer(line, hour) else { return .None }
+    match answer {
+        .At { hour: since, figure } => {
+            let tone: widget.core.Tone = if c.spec.balance { widget.core.Tone.balance(figure) } else { .Default }
+            .Some(Said { name: line_name(c, line), at: since, text: c.printed(figure), measured: figure.figure(), tone })
+        }
+        .Listed { hour: since, figure } => .Some(Said { name: line_name(c, line), at: since, text: c.printed(figure) })
+        .Absent { onset, reason } => {
+            let why = reason.clone()
+            if onset.0 != onset.1 { why = value.Reason.explaining("${reason.text()} $LEFT_WITHIN ${value.date.format_date_range(onset.0, onset.1)}.") ?? reason }
+            .Some(Said { name: line_name(c, line), at: onset.0, text: c.printed(value.not_applicable(why)) })
+        }
+        .Dark { first, last, kind, reason } => {
+            if !kind.is_gap() { return .Some(Said { name: line_name(c, line), at: first, text: c.printed(value.not_recorded(reason)) }) }
+            value.missing.met_here("${reason.text()}", .None, .Some(first))
+            let words = "${value.missing.NOT_RECORDED} · ${value.date.format_hour_span(first, last)}"
+            let text = value.format.Formatted { look: .NotRecorded, drawn: value.missing.BLANK.clone(), unabbreviated: value.missing.BLANK.clone(), exact: words.clone(), spoken: words }
+            .Some(Said { name: line_name(c, line), at: first, text, is_gap: true })
+        }
+        .Held { first, last, sum, exact, partly } => {
+            let .Some(text) = held_text(c, sum, exact, partly) else { return .None }
+            .Some(Said { name: line_name(c, line), at: first, span: .Some((first, last)), text })
+        }
+    }
+}
+/// The same at the last hour.
+pub fn TimeChart.said_last(c: TimeChart, line: u64) -> Option<Said> needs { value.missing.Met } { c.said_at(line, c.hour()) }
+
+/// What was read for one hour of which the chart itself holds only a summary. `read`: a chart of that hour alone, or why there is
+/// none.
+pub struct Exactly { pub hour: i32, pub read: Result<TimeChart, value.Reason> }
+priv fn is_exact_at(exact: Option<Exactly>, hour: i32) -> bool { if exact is .Some(own) { own.hour == hour } else { false } }
+/// What the line under the pointer comes to: as it was read for this hour, if it was.
+priv fn said_hovered(c: TimeChart, exact: Option<Exactly>, line: u64, hour: i32) -> Option<Said> needs { value.missing.Met } {
+    if exact is .Some(own) { if own.hour == hour {
+        match own.read {
+            .Ok(read) => if read.position(c.lines[line].key) is .Some(there) { return read.said_at(there, hour) }
+            .Err(why) => return .Some(Said { name: line_name(c, line), at: hour, text: c.printed(value.not_recorded(why)) })
+        }
+    } }
+    c.said_at(line, hour)
+}
+/// What a line that is not there any more came to last, and between which hours it ended.
+pub fn TimeChart.last_before_ending(c: TimeChart, line: u64) -> Option<((i32, i32), value.format.Formatted)> needs { value.missing.Met } {
+    let at = c.hour()
+    let ended = (at, at)
+    loop {
+        let .Some(answer) = c.answer(line, at) else { return .None }
+        let onset = (0i32, 0i32)
+        match answer {
+            .Absent { onset: own, .. } => onset = own
+            .Dark { first, .. } => onset = (first, first)
+            .Held { first, sum, exact, .. } => {
+                if sum.has_value() {
+                    if exact is .Some(ends) { for x in [ends.0, ends.1] { if x.plotted() == sum.last { return .Some((ended, c.printed(.Known(x)))) } } }
+                    let .Some(said) = c.said_at(line, at) else { return .None }
+                    return .Some((ended, said.text.clone()))
+                }
+                onset = (first, first)
+            }
+            .At { figure, .. } => return .Some((ended, c.printed(figure)))
+            .Listed { figure, .. } => return .Some((ended, c.printed(figure)))
+        }
+        ended = (hour_before(c, onset.0), hour_before(c, onset.1))
+        if ended.0 >= at { return .None }
+        at = ended.0
+    }
+}
+priv fn hour_before(c: TimeChart, hour: i32) -> i32 { std.num.max(hour.saturating_sub(1), c.first()) }
+
+pub fn Said.shown(said: Said) -> widget.family.Shown { widget.family.Shown.of(said.text.look) }
+pub fn Said.row(said: Said) -> widget.core.TipRow {
+    let row = if said.is_gap { widget.core.TipRow { label: said.name.drawn.clone(), tip: .Text(said.text.spoken.clone()) } } else { widget.core.TipRow.of(said.name.drawn, said.text) }
+    row.hour = .Some(said.at)
+    row.tone = said.tone
+    row
+}
+/// All of it, to be read out.
+pub fn Said.spoken(said: Said) -> str {
+    let when = if said.span is .Some(own) { value.date.format_date_range(own.0, own.1) } else { value.date.format_date_time(said.at) }
+    "${said.name.spoken}, $when: ${said.text.spoken}"
+}

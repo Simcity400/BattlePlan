@@ -1,0 +1,350 @@
+/// Bars by month or by year. What a month comes to is what stands there at its last hour.
+namespace widget.chart
+
+/// What a bar stands for: a month, a year, or a month of the year that was opened.
+@derive(Copy, Eq)
+pub enum Columns { Months, Years, Year(i32) }
+priv fn columns_of(c: TimeChart, year: Option<i32>) -> Columns {
+    let .Some(months) = c.spec.months else { return .Months }
+    if !months.yearly { return .Months }
+    if year is .Some(own) { .Year(own) } else { .Years }
+}
+
+/// A line's part of a bar, from `low` to `high`.
+@derive(Eq)
+pub struct MonthPart { pub line: u64, pub low: f32, pub high: f32, pub figure: value.Value<value.number.Fixed>, pub colour: draw.marks.Rgba, pub opacity: f32 }
+/// What one bar shows: the months from `month` to `last` as they stood at `hour`. `is_open`: they are not over yet. `dark`: the
+/// gap in which that hour lies. `missing` and `unread`: lines without a figure, and those whose figure is from an earlier month.
+/// `is_outside`: no line was there yet. `from`: the chart begins only then.
+@derive(Eq)
+pub struct MonthBar {
+    pub month: i32
+    pub last: i32
+    pub hour: i32
+    pub is_open: bool
+    pub dark: Option<u64>
+    pub parts: Vec<MonthPart>
+    pub missing: Vec<u64>
+    pub unread: Vec<u64>
+    pub is_outside: bool
+    pub from: Option<i32>
+    pub is_partial: bool
+}
+pub fn MonthBar.is_drawn(bar: MonthBar) -> bool { bar.dark is .None && !bar.parts.is_empty() }
+/// Whether it may be more than is drawn.
+pub fn MonthBar.is_least(bar: MonthBar) -> bool { bar.is_drawn() && (bar.is_partial || bar.from is .Some(_) || !bar.unread.is_empty() || !bar.missing.is_empty()) }
+priv fn MonthBar.year(bar: MonthBar) -> i32 { game.time.month_year(bar.month).0 }
+priv fn MonthBar.extent(bar: MonthBar) -> (f32, f32) {
+    let (low, high): (f32, f32) = (0.0, 0.0)
+    for part in bar.parts { low = low.min(part.low); high = high.max(part.high) }
+    (low, high)
+}
+/// All its parts together; nothing where one of them has no figure.
+pub fn MonthBar.total(bar: MonthBar) -> Option<value.Value<value.number.Fixed>> { if bar.missing.is_empty() { bar.recorded_total() } else { .None } }
+priv fn MonthBar.recorded_total(bar: MonthBar) -> Option<value.Value<value.number.Fixed>> {
+    if !bar.is_drawn() { return .None }
+    let figures: Vec<value.Value<value.number.Fixed>> = [part.figure.clone() for part in bar.parts]
+    let sum = value.sum(figures) catch { std.Overflow {} => return .None }
+    .Some(at_least_if(bar.is_least(), sum))
+}
+priv const MONTHS_UNREAD: str = "Some months shown were not wholly read, so the total is at least this"
+priv fn at_least_if(incomplete: bool, figure: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    if incomplete && figure is .Known(x) { value.part(x, value.Reason.of(MONTHS_UNREAD), .AtLeast) } else { figure.clone() }
+}
+
+/// Puts the parts on each other: up from nothing, and those below zero down from it.
+priv fn pile(mut parts: Vec<MonthPart>) {
+    let (up, down): (f32, f32) = (0.0, 0.0)
+    for part in mut parts {
+        let y: f32 = if part.figure.figure() is .Some(x) { x.plotted() } else { 0.0 }
+        if y >= 0.0 {
+            up += y
+            part.low = up - y
+            part.high = up
+        } else {
+            down += y
+            part.low = down
+            part.high = down - y
+        }
+    }
+}
+/// Whether a figure was read before this month began.
+priv fn is_earlier(answer: Answer, month: i32) -> bool {
+    match answer {
+        .At { hour, .. } => hour < game.time.month_first_hour(month)
+        .Listed { hour, .. } => hour < game.time.month_first_hour(month)
+        _ => false
+    }
+}
+priv fn gap_index(c: TimeChart, hour: i32) -> Option<u64> { if span_at(c.gaps, hour) is .Some(i) { if c.gaps[i].kind.is_gap() { return .Some(i) } }; .None }
+priv fn month_bar(c: TimeChart, lines: [u64], colours: [(draw.marks.Rgba, f32)], month: i32) -> MonthBar {
+    let last = game.time.month_last_hour(month)
+    let hour = std.num.min(last, c.hour())
+    let bar = MonthBar { month, last: month, hour, is_open: c.hour() < last, dark: gap_index(c, hour), parts: [], missing: [], unread: [], is_outside: false, from: .None, is_partial: false }
+    if bar.dark is .Some(_) {
+        bar.missing = lines.to_vec()
+        bar.unread = lines.to_vec()
+        return bar
+    }
+    bar.is_outside = true
+    for k in 0..lines.len() {
+        let line = lines[k]
+        let .Some(answer) = c.answer(line, hour) else { continue }
+        if answer is .Absent { .. } { continue }
+        bar.is_outside = false
+        if is_earlier(answer, month) { bar.unread.push(line); continue }
+        if answer is .At { figure, .. } { if !figure.is_absent() {
+            if figure is .Part { .. } { bar.is_partial = true }
+            bar.parts.push(MonthPart { line, low: 0.0, high: 0.0, figure: figure.clone(), colour: colours[k].0, opacity: colours[k].1 })
+            continue
+        } }
+        bar.missing.push(line)
+    }
+    pile(mut bar.parts)
+    let first = c.first()
+    if bar.is_partial && game.time.month_index(first) == month && first > game.time.month_first_hour(month) { bar.from = .Some(first) }
+    bar
+}
+/// The first and the last month of a window.
+priv fn months_shown(c: TimeChart, window: (f32, f32)) -> (i32, i32) {
+    let (first, last) = (game.time.month_index(c.first()), game.time.month_index(c.hour()))
+    let a = held(game.time.month_index(c.origin().saturating_add(window.0.max(0.0).to_i32())), first, last)
+    (a, held(game.time.month_index(c.origin().saturating_add(window.1.max(0.0).to_i32())), a, last))
+}
+priv fn held(x: i32, low: i32, high: i32) -> i32 { std.num.max(low, std.num.min(x, high)) }
+/// The same, but only those of the year that was opened.
+priv fn months_of(columns: Columns, shown: (i32, i32)) -> (i32, i32) {
+    let .Year(year) = columns else { return shown }
+    let (first, last) = game.time.year_months(year)
+    (std.num.min(std.num.max(shown.0, first), shown.1), std.num.max(std.num.min(shown.1, last), shown.0))
+}
+/// The bars of these months. `before`: those of an earlier build of the same lines, up to which hour; what was over then is
+/// taken from there.
+priv fn month_bars(c: TimeChart, shown: (i32, i32), lines: [u64], colours: [(draw.marks.Rgba, f32)], before: [MonthBar], through: i32) -> Vec<MonthBar> {
+    let out: Vec<MonthBar> = []
+    let at: u64 = 0
+    for month in shown.0..shown.1 + 1 {
+        while at < before.len() && before[at].month < month { at += 1 }
+        if at < before.len() { if before[at].month == month && !before[at].is_open && before[at].hour <= through && before[at].hour < c.hour() { out.push(before[at].clone()); continue } }
+        out.push(month_bar(c, lines, colours, month))
+    }
+    out
+}
+/// The bars of an earlier build: of which lines, in which colours, and how far they had come.
+priv struct KeptMonths { history: draw.marks.Stamp = draw.marks.Stamp { bits: 0 }, hour: i32 = 0, bars: Vec<MonthBar> = [], lines: Vec<u64> = [], colours: Vec<(draw.marks.Rgba, f32)> = [] }
+priv fn kept_months(m: MonthsPlace, history: draw.marks.Stamp, hour: i32) -> KeptMonths { KeptMonths { history, hour, bars: if m.monthly.is_empty() { m.bars.clone() } else { m.monthly.clone() }, lines: m.lines.clone(), colours: m.colours.clone() } }
+priv fn bars_after(c: TimeChart, before: KeptMonths, shown: (i32, i32), lines: [u64], colours: [(draw.marks.Rgba, f32)]) -> Vec<MonthBar> {
+    let is_same = before.history == c.history && before.lines == lines && before.colours == colours
+    let none: Vec<MonthBar> = []
+    month_bars(c, shown, lines, colours, if is_same { before.bars } else { none }, before.hour)
+}
+priv fn year_bar(months: [MonthBar], lines: [u64], colours: [(draw.marks.Rgba, f32)], hour: i32) -> MonthBar {
+    let last = months.len() - 1
+    let bar = MonthBar { month: months[0].month, last: months[last].month, hour: months[last].hour, is_open: hour < game.time.month_last_hour(game.time.year_months(months[0].year()).1), dark: .None, parts: [], missing: [], unread: [], is_outside: true, from: months[0].from, is_partial: false }
+    for own in months { if !own.is_outside { bar.is_outside = false }; if own.is_partial { bar.is_partial = true } }
+    for k in 0..lines.len() {
+        let line = lines[k]
+        let is_incomplete = false
+        let figures: Vec<value.Value<value.number.Fixed>> = []
+        for own in months {
+            if own.missing.contains(line) || own.unread.contains(line) { is_incomplete = true }
+            for part in own.parts { if part.line == line { figures.push(part.figure.clone()) } }
+        }
+        if is_incomplete { bar.unread.push(line) }
+        if figures.is_empty() { continue }
+        let sum = value.sum(figures) catch { std.Overflow {} => { bar.missing.push(line); continue } }
+        bar.parts.push(MonthPart { line, low: 0.0, high: 0.0, figure: at_least_if(is_incomplete, sum), colour: colours[k].0, opacity: colours[k].1 })
+    }
+    pile(mut bar.parts)
+    if bar.parts.is_empty() { for own in months { if bar.dark is .None { bar.dark = own.dark } } }
+    bar
+}
+priv fn year_bars(months: [MonthBar], lines: [u64], colours: [(draw.marks.Rgba, f32)], hour: i32) -> Vec<MonthBar> {
+    let out: Vec<MonthBar> = []
+    let from: u64 = 0
+    for i in 1..months.len() + 1 {
+        if i < months.len() { if months[i].year() == months[from].year() { continue } }
+        out.push(year_bar(months[from..i], lines, colours, hour))
+        from = i
+    }
+    out
+}
+priv fn bars_extent(bars: [MonthBar]) -> Option<(f64, f64)> {
+    let (low, high, is_any): (f32, f32, bool) = (0.0, 0.0, false)
+    for bar in bars {
+        if !bar.is_drawn() { continue }
+        let own = bar.extent()
+        low = low.min(own.0)
+        high = high.max(own.1)
+        is_any = true
+    }
+    if is_any { .Some((low.to_f64(), high.to_f64())) } else { .None }
+}
+
+/// What the months of a window come to, for the foot.
+pub fn TimeChart.months_total(c: TimeChart, year: Option<i32>, window: (f32, f32)) -> Option<widget.core.Total> {
+    let .Some(months) = c.spec.months else { return .None }
+    let shown = months_of(columns_of(c, year), months_shown(c, window))
+    let lines = c.visible()
+    let colours: Vec<(draw.marks.Rgba, f32)> = Vec.filled(lines.len(), (draw.marks.Rgba.TRANSPARENT, 1.0f32))
+    let figures: Vec<value.Value<value.number.Fixed>> = []
+    let (is_short, is_read) = (false, false)
+    let total = widget.core.Total { figure: value.not_recorded(value.Reason.of("No month shown holds a recorded reading")), format: c.spec.format.clone(), unit: c.spec.unit.clone() }
+    for month in shown.0..shown.1 + 1 {
+        let bar = month_bar(c, lines, colours, month)
+        if lines.is_empty() && bar.dark is .None && months.quiet is .Some(quiet) { if quiet.0 <= month && month <= quiet.1 { is_read = true; continue } }
+        if bar.is_outside { continue }
+        if !bar.parts.is_empty() { is_read = true }
+        if bar.dark is .Some(_) || bar.is_partial || !bar.missing.is_empty() || !bar.unread.is_empty() || bar.from is .Some(_) { is_short = true }
+        for part in bar.parts { figures.push(part.figure.clone()) }
+    }
+    let sum = value.sum(figures) catch { std.Overflow {} => {
+        total.figure = value.not_recorded(value.Reason.of("The months' figures are too large to add together"))
+        return .Some(total)
+    } }
+    if is_read { total.figure = at_least_if(is_short, sum) }
+    .Some(total)
+}
+
+/// The words of a bar's hover card and node.
+priv fn bar_title(bar: MonthBar, columns: Columns) -> str {
+    let (year, month) = game.time.month_year(bar.month)
+    if columns is .Years { return if month == 1 { "$year" } else { "$year, From ${game.time.month_name(month)}" } }
+    "${game.time.month_name(month)} $year"
+}
+priv fn bars_title(first: MonthBar, last: MonthBar, columns: Columns) -> str {
+    let (from, until) = (game.time.month_year(first.month), game.time.month_year(last.last))
+    if columns is .Years { return if from.0 == until.0 { "${from.0}" } else { "${from.0} – ${until.0}" } }
+    "${game.time.month_abbreviation(from.1)} ${from.0} – ${game.time.month_abbreviation(until.1)} ${until.0}"
+}
+
+/// Words below a bar. `row`: below the first row stand the years.
+pub struct MonthLabel { pub text: str, pub line: draw.text.Line, pub is_major: bool, pub centre: f32, pub row: u8 }
+/// The place of one bar, or of several without a reading that are folded into one.
+pub struct MonthSlot { pub bars: (u64, u64), pub x: (f32, f32), pub bar: (f32, f32), pub labels: Vec<MonthLabel>, pub has_rule: bool }
+pub fn MonthSlot.is_folded(slot: MonthSlot) -> bool { slot.bars.1 > slot.bars.0 }
+/// What a year comes to, above its bar.
+pub struct YearTotal { pub line: draw.text.Line, pub centre: f32, pub at: f32 }
+/// `monthly`: the bars of the months, where years are drawn.
+pub struct MonthsPlace { pub columns: Columns, pub bars: Vec<MonthBar>, monthly: Vec<MonthBar>, pub slots: Vec<MonthSlot>, lines: Vec<u64>, colours: Vec<(draw.marks.Rgba, f32)>, pub totals: Vec<YearTotal>, pub rows: u8 }
+pub fn MonthsPlace.drills(m: MonthsPlace) -> bool { m.columns is .Years }
+/// The bar at `x`, or the nearest.
+priv fn month_slot_at(m: MonthsPlace, x: f32) -> Option<u64> {
+    if m.slots.is_empty() { return .None }
+    let (low, high) = (0u64, m.slots.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if m.slots[middle].x.1 <= x { low = middle + 1 } else { high = middle }
+    }
+    if low < m.slots.len() && m.slots[low].x.0 <= x { return .Some(low) }
+    .Some(if x < m.slots[0].x.0 { 0 } else { m.slots.len() - 1 })
+}
+pub fn MonthsPlace.slot_of(m: MonthsPlace, hour: i32) -> Option<u64> {
+    let month = game.time.month_index(hour)
+    m.slots.find_index { slot => m.bars[slot.bars.0].month <= month && month <= m.bars[slot.bars.1].last }
+}
+pub fn MonthsPlace.hour_of(m: MonthsPlace, slot: u64) -> i32 { m.bars[m.slots[slot].bars.1].hour }
+/// Whether nothing was read for it.
+pub fn MonthsPlace.is_unread(m: MonthsPlace, slot: u64) -> bool {
+    let own = m.slots[slot].bars
+    let is_outside = true
+    for i in own.0..own.1 + 1 { if !m.bars[i].is_outside { is_outside = false } }
+    !is_outside && (own.1 > own.0 || !m.bars[own.0].is_drawn())
+}
+priv fn slot_title(m: MonthsPlace, slot: u64) -> str {
+    let own = m.slots[slot].bars
+    if own.1 > own.0 { bars_title(m.bars[own.0], m.bars[own.1], m.columns) } else { bar_title(m.bars[own.0], m.columns) }
+}
+pub fn axis_rows(columns: Columns, cx: widget.core.Cx) -> u8 { if columns is .Months { std.num.max(std.num.min(cx.styles.time_chart.month_axis_row_count, 255).to_u8(), 1) } else { 1 } }
+
+/// Which bars stand together: each one alone, but at least `least` without a reading as one.
+priv fn grouped(bars: [MonthBar], folds: bool, least: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < bars.len() {
+        if bars[i].is_drawn() { out.push((i, i)); i += 1; continue }
+        let start = i
+        while i < bars.len() && !bars[i].is_drawn() { i += 1 }
+        if folds && i - start >= least { out.push((start, i - 1)) } else { for k in start..i { out.push((k, k)) } }
+    }
+    out
+}
+priv fn initial(name: str) -> str { for c in name.chars() { let out: str = ""; std.text.push_scalar(mut out, c); return out }; "" }
+priv fn two_digits(n: i32) -> str { if n >= 0 && n < 10 { "0$n" } else { "$n" } }
+/// The words a bar would like to have: the text, whether it stands out, and its row. `every`: only each so-manieth month.
+priv fn wanted_labels(bars: [MonthBar], group: (u64, u64), columns: Columns, narrow: bool, short: bool, every: u8) -> Vec<(str, bool, u8)> {
+    let (year, month) = game.time.month_year(bars[group.0].month)
+    let until = game.time.month_year(bars[group.1].last).0
+    let own_year = if short { value.date.short_year(year) } else { "$year" }
+    if group.1 > group.0 || bars[group.0].last > bars[group.0].month {
+        if year == until { return [(own_year, true, 0u8)] }
+        let end = two_digits(game.time.year_in_century(until))
+        return [(if narrow { "${value.date.short_year(year)}–$end" } else { "$year–$end" }, true, 0u8)]
+    }
+    match columns {
+        .Years => [(own_year, true, 0u8)]
+        .Year(_) => [(if narrow { initial(game.time.month_abbreviation(month)) } else { game.time.month_abbreviation(month) }, false, 0u8)]
+        .Months => {
+            let out: Vec<(str, bool, u8)> = []
+            if every > 0 { if (month - 1) % every == 0 { out.push((if narrow && every == 1 { initial(game.time.month_abbreviation(month)) } else { game.time.month_abbreviation(month) }, false, 0u8)) } }
+            if month == 1 || group.0 == 0 { out.push((own_year, true, 1u8)) }
+            out
+        }
+    }
+}
+
+priv fn place_months(c: TimeChart, columns: Columns, move bars: Vec<MonthBar>, move monthly: Vec<MonthBar>, move colours: Vec<(draw.marks.Rgba, f32)>, lines: [u64], plot: draw.marks.Rect, narrow: bool, cx: widget.core.Cx) -> MonthsPlace needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.time_chart
+    let folds = if c.spec.months is .Some(own) { own.folds } else { false }
+    let least = std.num.max(if columns is .Years { st.month_year_fold_count } else { st.month_fold_count }, 1).to_u64()
+    let groups = grouped(bars, folds, least)
+    let folded: u64 = 0
+    for group in groups { if group.1 > group.0 { folded += 1 } }
+    let singles = groups.len() - folded
+    let width = plot.width()
+    let fold_width: f32 = if folded == 0 { 0.0 } else { st.month_fold_width.min(st.month_fold_min.max(width * st.month_fold_ratio / folded.to_f32())) }
+    let slot_width = ((width - folded.to_f32() * fold_width) / std.num.max(singles, 1).to_f32()).max(st.month_bar_min)
+    let widest_bar = if columns is .Years { st.month_year_bar_max } else { st.month_bar_max }
+    let every: u8 = if !(columns is .Months) { 0 } else if slot_width >= st.month_so_far_min { 1 } else if slot_width * 3.0 >= st.month_so_far_min { 3 } else { 0 }
+    let year_width = if columns is .Years { slot_width } else { slot_width * 12.0 }
+    let widest_year: f32 = 0.0
+    for bar in bars { widest_year = widest_year.max(cx.width("${game.time.month_year(bar.last).0}", st.tick_font)) }
+    let short = narrow && year_width < widest_year + st.month_label_gap
+    let rows = axis_rows(columns, cx)
+    let right_edge: Vec<f32> = Vec.filled(rows.to_u64(), std.f32.NEG_INFINITY)
+    let slots: Vec<MonthSlot> = []
+    let x = plot.x0
+    for group in groups {
+        let own = if group.1 > group.0 { fold_width } else { slot_width }
+        let bar_width = (own * st.month_bar_ratio).clamp(st.month_bar_min, widest_bar)
+        let labels: Vec<MonthLabel> = []
+        for wish in wanted_labels(bars, group, columns, narrow, short, every) {
+            let half = cx.width(wish.0, st.tick_font) * 0.5
+            let centre = x + own * 0.5
+            if wish.2 == 1 && every == 0 { centre = centre.max(plot.x0 + half) }
+            let row = std.num.min(wish.2, rows - 1).to_u64()
+            if centre - half < right_edge[row] + st.month_label_gap { continue }
+            right_edge[row] = centre + half
+            labels.push(MonthLabel { line: cx.shape(wish.0, st.tick_font, .None), text: wish.0.clone(), is_major: wish.1, centre, row: wish.2 })
+        }
+        slots.push(MonthSlot { bars: group, x: (x, x + own), bar: (x + draw.marks.midpoint(own, -bar_width), x + draw.marks.midpoint(own, bar_width)), labels, has_rule: columns is .Months && group.0 > 0 && game.time.month_year(bars[group.0].month).1 == 1 })
+        x += own
+    }
+    let totals: Vec<YearTotal> = []
+    if columns is .Years { if year_totals(c, bars, slots, false, cx) is .Some(whole) { totals = whole } else { totals = year_totals(c, bars, slots, true, cx) ?? [] } }
+    MonthsPlace { columns, bars, monthly, slots, lines: lines.to_vec(), colours, totals, rows }
+}
+/// The words above the bars of years; nothing where one of them is wider than its bar's place.
+priv fn year_totals(c: TimeChart, bars: [MonthBar], slots: [MonthSlot], compact: bool, cx: widget.core.Cx) -> Option<Vec<YearTotal>> needs { draw.text.Measure, value.missing.Met } {
+    let out: Vec<YearTotal> = []
+    for slot in slots {
+        let bar = bars[slot.bars.0]
+        if slot.is_folded() || !bar.is_drawn() { continue }
+        let .Some(total) = bar.total() else { continue }
+        let .Ok(text) = try value.format.format_value(total, c.spec.format, value.format.Options { compact }) else { continue }
+        let line = cx.shape(text.drawn, cx.styles.time_chart.month_so_far_font, .None)
+        if line.width > slot.x.1 - slot.x.0 { return .None }
+        out.push(YearTotal { line, centre: draw.marks.midpoint(slot.x.0, slot.x.1), at: bar.extent().1 })
+    }
+    .Some(out)
+}

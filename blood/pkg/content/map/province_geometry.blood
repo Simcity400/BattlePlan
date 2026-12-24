@@ -117,35 +117,8 @@ pub fn ProvinceGeometry.wrapped_distance(geometry: ProvinceGeometry, r#from: u32
 pub fn native_fixed_sqrt(squared: u32) -> i64 {
     let signed = squared.to_i32()
     if signed < 1 { return 0 }
-    if squared & 0xffe0_0000 == 0 { return native_fixed5_sqrt(signed.to_i64() * 100_000) }
-    native_fixed5_sqrt((signed >> 10).to_i64() * 100_000) << 5
-}
-/// The root of a fixed number.
-@overflow(wrap)
-pub fn native_fixed5_sqrt(input: i64) -> i64 {
-    if input < 10_001 { return sqrt_newton(input * 100) * 10_000 / 100_000 }
-    let left = input
-    let decades: u32 = 0
-    while left > 2_999_999_999 {
-        left = left * 1_000 / 100_000
-        decades += 1
-    }
-    let root = sqrt_newton(left)
-    for _ in 0..decades { root = root * 10 }
-    root
-}
-@overflow(wrap)
-priv fn sqrt_newton(input: i64) -> i64 {
-    if input < 2 { return 0 }
-    let root = input * 100_000 / 200_000
-    let tolerance = input * 1_000 / 100_000
-    loop {
-        let error = root * root / 100_000 - input
-        let denominator = root * 2
-        let step: i64 = if denominator == 0 || error.to_u64() + 0x7fff_ffff_ffff_fffe > 0xffff_ffff_ffff_fffc { 0xffff_ffff } else { error * 100_000 / denominator }
-        root -= step
-        if error >= -tolerance && error <= tolerance || step == 0 { return root }
-    }
+    if squared & 0xffe0_0000 == 0 { return game.number.square_root(signed.to_i64() * 100_000) }
+    game.number.square_root((signed >> 10).to_i64() * 100_000) << 5
 }
 
 /// A map's provinces as the game holds them while it runs.
