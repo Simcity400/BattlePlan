@@ -179,6 +179,9 @@ impl Work {
     }
 
     fn settle(&mut self, compose: bool, covered: bool) -> io::Result<Option<Install>> {
+        if self.model.columns.is_some() {
+            viewer_world::late_work::BUILDINGS.wait_while_held(|| viewer_world::late_work::Seen { reached: true, ..Default::default() });
+        }
         let upper = self.vision.as_ref().map(|copy| copy as &dyn Upper);
         if compose {
             self.model.compose_upper(&self.mirrors, upper)?;

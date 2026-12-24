@@ -529,6 +529,12 @@ impl SideThread {
         self.products.orders_schema.as_ref().is_none_or(|(reader, generation)| reader.schema_version() == *generation)
     }
 
+    pub fn orders_stand_at(&self, hour: Hour) -> bool {
+        self.orders_schema_current()
+            && self.products.on_screen.is_some_and(|on| !on.composing && on.epoch == self.clock.epoch() && on.drawn == Some(hour) && on.orders_at == Some(hour))
+            && lock(&self.shared.ask).as_ref().is_none_or(|ask| ask.view.orders_request() == self.products.view.orders_request())
+    }
+
     pub fn orders_plan(&self, through: Hour) -> Option<&Arc<viewer_gpu::ribbon_content::OrderField>> {
         let (hour, plan) = self.products.plan.as_deref()?;
         (*hour <= through && self.orders_schema_current()

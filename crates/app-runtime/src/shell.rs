@@ -1904,6 +1904,7 @@ impl Shell {
         self.previews.close();
         viewer::embed::TRAINS.hold(false);
         viewer::embed::LAYERS.hold(false);
+        viewer::embed::BUILDINGS.hold(false);
         if !self.keep_shared_caches {
             self.updates.shutdown();
         }

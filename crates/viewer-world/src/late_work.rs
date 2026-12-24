@@ -24,6 +24,7 @@ pub struct Gate {
 
 pub static TRAINS: Gate = Gate::open();
 pub static LAYERS: Gate = Gate::open();
+pub static BUILDINGS: Gate = Gate::open();
 
 impl Gate {
     const fn open() -> Self {

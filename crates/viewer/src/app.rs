@@ -772,6 +772,7 @@ pub struct Viewer {
     private_playhead: bool,
     export_projection: Option<viewer_gpu::camera::Projection>,
     zoom_moving: bool,
+    building_models_coming: bool,
     pub(crate) opening_crop: Option<([u32; 2], crate::crop::CropRect)>,
     video_preload: Option<(
         Arc<viewer_playback::on_reader::OnReader>,
@@ -1501,6 +1502,7 @@ impl Viewer {
             private_playhead: false,
             export_projection: None,
             zoom_moving: false,
+            building_models_coming: false,
             opening_crop: None,
             video_preload: None,
             failure,
@@ -1709,6 +1711,7 @@ impl Viewer {
     pub(crate) fn close_playhead(&mut self) {
         self.full_rendered = None;
         self.camera_layers_return = None;
+        self.building_models_coming = false;
         self.window_layout = None;
         self.scene_target.request = None;
         for _ in 0..2 {
@@ -2649,6 +2652,7 @@ impl Viewer {
         let country = self.overlay_tables.as_ref().map(|tables| tables.ours()).or(side.products().ours);
         if self.scene_target.request.as_ref().is_none_or(|held| {
             held.branch != branch || held.epoch != epoch || held.country != country || !side.same_buildings_request(&held.view, view)
+                || (&held.view.perspective, held.view.fog) != (&view.perspective, view.fog)
                 || held.scripts_schema.as_ref() != scripts_schema || !viewer_layers_political::scripts::Scripts::same_request(&held.view, view)
         }) {
             self.scene_target.request = Some(DrawnMapRequest { branch, epoch, country, scripts_schema: scripts_schema.cloned(), view: view.clone() });
@@ -2658,15 +2662,23 @@ impl Viewer {
     fn orders_owed(&self) -> bool {
         !self.dashboard_map && !self.playing && !self.scrubbing && self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.names().contains(&"orders")
-                && !(self.orders_view_matches(side.view()) && side.on_screen().is_some_and(|on| {
-                    !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
-                })))
+                && !(self.orders_view_matches(side.view()) && side.orders_stand_at(head.hour)))
         })
     }
 
+    fn hour_is_drawn(&self, head: Playhead, side: &viewer_playback::side::SideThread) -> bool {
+        let Presented { request: Some(drawn), stamp: Some(stamp), .. } = &self.scene_target else {
+            return false;
+        };
+        (stamp.branch, stamp.hour) == (head.branch, head.hour)
+            && (drawn.branch, drawn.epoch) == (head.branch, side.clock().epoch())
+            && (&drawn.view.perspective, drawn.view.fog) == (&self.perspective, self.perspective.fog)
+    }
+
     fn buildings_owed(&self) -> bool {
-        (!(self.playing || self.scrubbing || self.zoom_moving) || self.saves_a_frame()) && self.playhead.is_some_and(|head| {
+        self.playhead.is_some_and(|head| {
             self.live_map().is_some_and(|side| side.has_lagging_buildings()
+                && (self.saves_a_frame() || !(self.playing || self.scrubbing || (self.hour_is_drawn(head, side) && !self.for_export())))
                 && !(side.buildings_view_matches(&self.layer_view()) && side.on_screen().is_some_and(|on| {
                     !on.composing && on.drawn == Some(head.hour) && on.lagging_layers_at == Some(head.hour)
                 })))
@@ -2756,7 +2768,7 @@ impl Viewer {
     fn picture_whole(&self, target: Playhead, playing: bool) -> bool {
         self.playhead_map.as_ref().is_some_and(|side| {
             (self.dashboard_map || self.tile_map || !playing || side.answers_picture()) && side.mode_on_screen() == Some(&self.map_mode)
-                && (!side.has_lagging_buildings() || side.buildings_view_matches(&self.layer_view()))
+                && (!side.has_lagging_buildings() || side.buildings_view_matches(&self.layer_view())) && !self.buildings_coming(side)
                 && (playing || self.scripts_picture_matches(side, target.hour))
                 && side.on_screen().is_some_and(|on| {
                     if !side.products().overlay_coming() {
@@ -4564,6 +4576,18 @@ impl Viewer {
     }
 
     fn layer_view(&self) -> viewer_layer_core::layers::View {
+        let mut view = self.wanted_layer_view();
+        if self.building_models_coming {
+            (view.graphics.buildings, view.graphics.city_sprawl) = (false, false);
+        }
+        view
+    }
+
+    fn buildings_coming(&self, side: &viewer_playback::side::SideThread) -> bool {
+        self.building_models_coming && !side.same_buildings_request(&self.wanted_layer_view(), &self.layer_view())
+    }
+
+    fn wanted_layer_view(&self) -> viewer_layer_core::layers::View {
         let mut overlay = self.overlay_layers.clone();
         if self.live_map().is_some_and(viewer_playback::side::SideThread::has_lagging_scripts) {
             overlay.raids = self.graphics.counter(self.graphics.raid_icons);
@@ -4711,6 +4735,7 @@ impl Viewer {
             move || wake.request_repaint()
         };
         self.begin_map_frame();
+        self.building_models_coming = self.shown_whole && !self.dashboard_map && !self.saves_a_frame() && !self.for_export() && !document.content.map_buildings.is_ready();
         let mut laps = self
             .laps
             .take()
@@ -7047,7 +7072,10 @@ impl Viewer {
         }
         let saved_frame = self.saves_a_frame();
         let mut graphics = self.graphics;
-        let suspend_buildings = self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
+        if self.live_map().is_some_and(|side| self.buildings_coming(side)) {
+            document.content.map_buildings.warm(repaint());
+        }
+        let suspend_buildings = self.building_models_coming || self.live_map().is_some_and(|side| side.has_lagging_buildings() && !side.buildings_drawable(&self.layer_view(), shown_hour));
         if suspend_buildings {
             (graphics.buildings, graphics.city_sprawl) = (false, false);
         }
