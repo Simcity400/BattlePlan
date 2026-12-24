@@ -1,12 +1,5 @@
 folders = ["pkg/facts", "pkg/campaign"]
 
-# What it costs beside the Rust app: processor time of all threads, the work alone (the same start without it is taken off), both programs in turn,
-# five rounds unless said; the ratio is ours : Rust, the middle and the smallest and largest round. `parity_z10 spend` against a small Rust program that
-# asks the app's own reader (z10-work/spend). The losses ran on one Boat machine, the lines on Windows (Wine 9 hung on a mistake in the Rust program that
-# Windows named). Rust makes the names of all rows of a table, ours those of the 40 that a page shows.
-# What Rust keeps between questions, and where ours has it: the months at every half year (MonthlyCache, also in a helper file) are the finding, made once for
-# all eight questions and all histories, where Rust makes them for each question and history, and no file is written; sums of earlier runs (RunCarryCache) are the
-# entries of `Campaign`; a table that goes along from hour to hour (`Followed`, `Kept`) is an answer that still holds, and F1 takes the tables along too.
 [[cost]]
 what = "a page with the losses opens and the recording lacks the finding"
 long8 = "3,198 ms against 4,957, 0.644 (0.579 to 0.666); at most 279 MiB against 486"

@@ -1,0 +1,37 @@
+/// What is found again in a list, and what is copied of it.
+namespace widget.family
+
+@derive(Eq)
+priv struct Thing { key: value.RowKey, n: i64 }
+impl Keyed for Thing {
+    fn row_key(row: Thing) -> view value.RowKey { row.key }
+    fn blank() -> Thing { Thing { key: value.RowKey.of(""), n: 0 } }
+}
+priv fn things(keys: [str], n: i64) -> Vec<Thing> { [Thing { key: value.RowKey.of(key), n } for key in keys] }
+
+test "rows are found where they are now, and only the same ones count as the same" {
+    let held = things(["a", "b", "c", "d"], 1)
+    let same = compared(held, held)
+    assert same.in_place && same.all_same && same.at == [0, 1, 2, 3]
+    let now = held.clone()
+    now[2].n = 2
+    let one = compared(held, now)
+    assert one.in_place && !one.all_same && one.is_same == [true, true, false, true]
+    let moved = things(["b", "a", "x", "d"], 1)
+    let own = compared(held, moved)
+    assert own.at == [1, 0, NOWHERE, 3] && own.is_same == [true, true, false, true] && !own.in_place && !own.all_same
+    let fewer = compared(held, things(["a", "b", "c"], 1))
+    assert !fewer.in_place && !fewer.all_same && fewer.is_same == [true, true, true]
+    // Beyond a few that are missing they are looked up in another way.
+    let many = ["k$i" for i in 0..30u64]
+    let back = ["k${29 - i}" for i in 0..30u64]
+    let far = compared(things(many, 1), things(back, 1))
+    for i in 0..30u64 { assert far.at[i] == 29 - i && far.is_same[i] }
+}
+test "what is kept for the next time is what there is now" {
+    let held = things(["a", "b", "c", "d"], 1)
+    let changed = held.clone()
+    changed[1].n = 5
+    for now in [held.clone(), changed, things(["c", "x", "a"], 1), things([], 1), things(["a", "b", "c", "d", "e"], 1)] { assert renewed(held.clone(), now, compared(held, now)) == now }
+    assert renewed([], held, Compared {}) == held
+}

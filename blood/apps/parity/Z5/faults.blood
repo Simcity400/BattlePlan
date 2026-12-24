@@ -3,10 +3,10 @@ namespace z5
 
 /// A window nobody sees.
 pub extern service Windows {
-    priv fn module(name: u64) -> u64 = "GetModuleHandleW";
-    priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW";
-    priv fn resize(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
-    priv fn destroy(window: u64) -> i32 = "DestroyWindow";
+    @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW";
+    @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW";
+    @target(os = "windows") priv fn resize(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos";
+    @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow";
 }
 
 /// The system's class for the desktop's own dialogs, by number; it needs no text.
@@ -56,15 +56,15 @@ priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface) -> bool needs { wg
 
 /// What goes wrong with buffers, shaders and commands. None of it loses the card.
 priv fn mistakes(mut tally: Tally, mut card: wgpu.Card) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    tally.refused("an adapter nobody has", opened("no such adapter"), "called no such adapter", false)?
+    tally.refused("an adapter nobody has", opened("no such adapter"), "no graphics adapter is named like", false)?
     tally.refused("WGSL that is none", try card.new_wgsl("broken", "fn main( {"), "wgpuDeviceCreateShaderModule", false)?
-    tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "wgpuDeviceCreateShaderModule", false)?
+    tally.refused("SPIR-V that is none", try card.new_spirv("broken", [1, 2, 3, 4, 5, 6, 7, 8]), "does not hold together", false)?
     tally.refused("a buffer larger than the card", try card.new_buffer(wgpu.BufferAsk { size: 1u64 << 60, usage: wgpu.BufferUsage.COPY_DST }), "wgpuDeviceCreateBuffer", false)?
     tally.refused("a picture without a side", try card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: 0, height: 4 }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.COPY_DST }), "wgpuDeviceCreateTexture", false)?
     let buffer = card.new_buffer(wgpu.BufferAsk { size: 64, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.STORAGE })?
     defer buffer.release()
     tally.refused("bytes past the end of a buffer", try card.write(buffer, 60, [0, 1, 2, 3, 4, 5, 6, 7]), "wgpuQueueWriteBuffer", false)?
-    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }])?
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4, moves: false } }])?
     defer layout.release()
     tally.refused("a group without its buffer", try card.new_group(layout, []), "wgpuDeviceCreateBindGroup", false)?
     let shapes = card.new_layout([layout])?
@@ -151,7 +151,12 @@ priv fn opened(name: str) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu } {
 
 const WINDOW: wgpu.SurfaceAsk = wgpu.SurfaceAsk { width: 320, height: 200, format: .Bgra8Unorm }
 
-priv fn open_window() -> u64 needs { Windows } { Windows.create(0, DIALOG_CLASS, 0, POPUP, 0, 0, 320, 200, 0, 0, Windows.module(0), 0) }
+/// This program as Windows knows it. Another system has none, and `faults` leaves its windows out.
+priv fn program() -> u64 needs { Windows } { if std.os.target() is .Windows { Windows.module(0) } else { 0 } }
+
+priv fn open_window() -> u64 needs { Windows } {
+    if std.os.target() is .Windows { Windows.create(0, DIALOG_CLASS, 0, POPUP, 0, 0, 320, 200, 0, 0, program(), 0) } else { 0 }
+}
 
 /// What goes wrong with a window that is there all the time.
 priv fn window_mistakes(mut tally: Tally, mut card: wgpu.Card, mut surface: wgpu.Surface) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
@@ -179,7 +184,7 @@ priv fn lose_while_resizing(mut tally: Tally, mut card: wgpu.Card, mut surface: 
     for step in 0u32..40 {
         if step == 20 { card.destroy() }
         let (width, height) = (320 + step * 7, 200 + step * 5)
-        let _ = Windows.resize(window, 0, 0, 0, width.to_i32(), height.to_i32(), ONLY_SIZE)
+        if std.os.target() is .Windows { let _ = Windows.resize(window, 0, 0, 0, width.to_i32(), height.to_i32(), ONLY_SIZE) } else { () }
         let drawn = try {
             surface.configure(card, wgpu.SurfaceAsk { width, height, ..WINDOW })?
             paint(mut card, mut surface)?
@@ -212,14 +217,14 @@ priv fn taken(mut ring: wgpu.Ring, card: wgpu.Card) -> Result<(), wgpu.CardFault
 /// Vulkan takes a window that is not there, and refuses it only when it is set up.
 priv fn nowhere(card: wgpu.Card) -> Result<(), wgpu.CardFault> needs { wgpu.Gpu, Windows } {
     try {
-        let surface = card.new_surface(wgpu.Window { instance: Windows.module(0), handle: 0 })?
+        let surface = card.new_surface(.Windows { instance: program(), window: 0 })?
         defer wgpu.Surface.close(move surface)
         surface.configure(card, WINDOW)?
     }
 }
 
 priv fn with_window(mut tally: Tally, mut card: wgpu.Card, window: u64) needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    let surface = card.new_surface(wgpu.Window { instance: Windows.module(0), handle: window })?
+    let surface = card.new_surface(.Windows { instance: program(), window })?
     defer wgpu.Surface.close(move surface)
     window_mistakes(mut tally, mut card, mut surface)?
     lose_while_resizing(mut tally, mut card, mut surface, window)?
@@ -230,14 +235,17 @@ pub fn faults(mut card: wgpu.Card, out: str) -> bool needs { wgpu.Gpu, Windows, 
     let tally = Tally {}
     mistakes(mut tally, mut card)?
     blame(mut tally, card)?
-    tally.refused("a window that is not there", nowhere(card), "", false)?
-    let window = open_window()
-    tally.say(window != 0, "the system opened a hidden window")?
-    with_window(mut tally, mut card, window)?
+    // On Linux X1's program opens the window (`x1 lost`).
+    if std.os.target() is .Windows {
+        tally.refused("a window that is not there", nowhere(card), "", false)?
+        let window = open_window()
+        tally.say(window != 0, "the system opened a hidden window")?
+        with_window(mut tally, mut card, window)?
+        let _ = Windows.destroy(window)
+    }
     let again = wgpu.Card.open(ask())?
     defer wgpu.Card.close(move again)
     let same = draw_and_compare(mut again, known_frame(), out)?
     tally.say(same, "a new card draws the known picture after the loss")?
-    let _ = Windows.destroy(window)
     tally.failed == 0
 }
