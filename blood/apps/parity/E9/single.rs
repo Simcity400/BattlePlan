@@ -3,7 +3,7 @@ use engine_native_memory::Memory;
 use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Write};
 
 const NEAR: u64 = 0x2000;
-const MOST: usize = 2500;
+const MOST: usize = 8000;
 
 struct Recorded<'a, M> { inner: &'a M, reads: RefCell<BTreeSet<(usize, usize)>>, pointers: RefCell<BTreeSet<u64>> }
 impl<M: Memory> Memory for Recorded<'_, M> {

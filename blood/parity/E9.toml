@@ -24,3 +24,7 @@ part = "single"
 what = "a small made-up world in which one word of each field that a group of readers reads is broken alone: gone, zero, all ones, or one bit turned over; both sides write what differs from the whole memory"
 rust = "state single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
 blood = "parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS FIRST PICKS FILE OUT"
+
+[[allowed]]
+where = "engine.intel.NetworkAuxiliary: a network whose graph says that it has more edges than there can be"
+why = "Rust reserves memory for that count before it reads an edge and refuses with `network auxiliary edge allocation failed`. Ours reads the edges, never reserves by a number from the game, and refuses with `network auxiliary edge list shorter than count`. The network is refused either way. The part `single` shows it when it sets the count to all ones (world 4)."
