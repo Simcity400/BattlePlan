@@ -62,6 +62,7 @@ pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, C } 
     let processors = C.keep_to_cores(parity_x8.number(value(args, "cores")?)?.to_u32())
     if processors == 0 { fail parity_x8.Failure { text: "this process may not be kept to so many whole cores" } }
     say("start\t$processors\t${plan.slowed}")?
+    let end = C.nanoseconds() + plan.minutes * 60_000_000_000
     let room = Vec.zeroed_u8(MOST_BYTES)
     let reels: Vec<Reel> = []
     let (folder, pictures) = (value(args, "frames")?, parity_x8.number(value(args, "pictures")?)?)
@@ -69,7 +70,6 @@ pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, C } 
         let drawn = drawn("$folder/$name.rgbx", pictures)?
         for setting in settings { reels.push(prepared(name, setting, drawn, mut room)?) }
     }
-    let end = C.nanoseconds() + plan.minutes * 60_000_000_000
     let shares = Vec.filled(reels.len(), Share {})
     while next_reel(shares, plan.least_rounds, C.nanoseconds() < end) is .Some(n) {
         let begun = C.nanoseconds()
@@ -84,15 +84,18 @@ pub fn run(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, C } 
 @derive(Copy)
 priv struct Share { rounds: u64 = 0, nanoseconds: u64 = 0 }
 
-/// The films in turn until each has its least number of rounds. The time that is left goes to the one that had the least of it, because
-/// short films need more rounds to say the same.
+/// Every film gets so much time, also when the rounds of the large ones take longer than there is.
+priv const LEAST_SHARE: u64 = 5_000_000_000
+
+/// The films in turn until each has its least number of rounds. After that it is the turn of the one that had the least time, because short
+/// films need more rounds to say the same.
 priv fn next_reel(shares: [Share], least_rounds: u64, time_left: bool) -> Option<u64> {
     let (fewest, shortest): (u64, u64) = (0, 0)
     for n in 0..shares.len() {
         if shares[n].rounds < shares[fewest].rounds { fewest = n }
         if shares[n].nanoseconds < shares[shortest].nanoseconds { shortest = n }
     }
-    if shares[fewest].rounds < least_rounds { .Some(fewest) } else if time_left { .Some(shortest) } else { .None }
+    if shares[fewest].rounds < least_rounds { .Some(fewest) } else if time_left || shares[shortest].nanoseconds < LEAST_SHARE { .Some(shortest) } else { .None }
 }
 
 priv fn value(args: [str], name: str) -> str fails { parity_x8.Failure } {
@@ -132,13 +135,13 @@ priv fn prepared(name: str, setting: str, drawn: parity_x8.Film, mut room: Vec<u
 }
 
 /// Where this encoder stands among the sides that work on one thread.
-priv const OURS_AT: u64 = 2
+priv const OURS_AT: u64 = 1
 
 /// All sides that work on one thread, one picture at a time. Who begins changes from picture to picture and from round to round, and
-/// everybody follows everybody equally often.
+/// everybody follows everybody equally often. The rival isn't among them: on one thread it is the library.
 priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { std.sys.Stdio, std.tasks.Tasks, C } fails { parity_x8.Failure } {
     let ours = Side { who: if plan.slowed == 0 { .Ours } else { .SlowLibrary }, threads: 1 }
-    let sides: Vec<Side> = [Side { who: .Library, threads: 1 }, Side { who: .Rival, threads: 1 }, ours]
+    let sides: Vec<Side> = [Side { who: .Library, threads: 1 }, ours]
     if reel.setting == plan.control { sides.push(Side { who: .LibraryAgain, threads: 1 }) }
     let spent = Vec.filled(sides.len(), Spent {})
     let busy = Busy.begin()
@@ -183,12 +186,8 @@ priv fn by_turns(reel: Reel, plan: Plan, round: u64, mut room: Vec<u8>) needs { 
     for n in 0..sides.len() { report(reel, sides[n], round, spent[n], others)? }
 }
 
-/// Which side is at a place of a turn. For three sides all six orders, for four the four orders in which each follows each once.
+/// Which side is at a place of a turn. In time every order of two or three sides has its turn.
 priv fn in_turn(turn: u64, place: u64, count: u64) -> u64 {
-    if count == 4 {
-        let zigzag = [0u64, 1, 3, 2]
-        return (zigzag[place] + turn) % 4
-    }
     let forwards = turn / count % 2 == 0
     (turn + if forwards { place } else { count - place }) % count
 }

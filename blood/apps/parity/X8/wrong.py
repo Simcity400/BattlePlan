@@ -96,6 +96,8 @@ def run(side, wrong, given):
             if number and not found:
                 missed.append(number)
     print(f"{len(given.numbers or wrong)} wrong values, {len(missed)} missed {missed or ''}")
+    if others := listed(given.list, not given.lowered)[1]:
+        print(f"{len(others)} more of the list are asked {'without' if given.lowered else 'with'} --lowered")
     return bool(missed)
 
 

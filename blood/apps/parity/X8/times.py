@@ -1,6 +1,6 @@
 """Is the Blood encoder faster than the C library? One command, made for a computer that is always busy.
 
-usage: python times.py X8 FRAMES [--films NAME...] [--settings 60 75 90 small] [--threads 1 2 4 8] [--minutes 10] [--pairs 6] [--cores 4]
+usage: python times.py X8 FRAMES [--films NAME...] [--settings 75 small] [--threads 1 2 4 8] [--minutes 10] [--pairs 6] [--cores 4]
                        [--pictures 8] [--slowed THOUSANDTHS] [--raw FILE]
        python times.py --judge FILE                    says again what --raw kept
 
@@ -8,9 +8,9 @@ FRAMES holds NAME.rgbx, frames of the app: a page, the map standing still and th
 1920x1080 (page, map, moving), 960x540 (page960 and so on) and 480x270 (page480), where the app's list of sizes for a loop begins. The app must
 have drawn each at its own size (`battleplan render RECORDING --target map --size 480x270 --hour H --out PNG`): a large frame scaled down has
 softer edges, so less to pack. X8 writes the same films with the C library and with Blood by turns, in one process, and stops if two files are
-not the same (times.blood). The setting `small` is quality 75 with three fifths of the bytes that it takes by itself. Each film gets --pairs
-rounds at each setting, however long that takes; what is left of --minutes goes to those that had the least time. `--settings 75` alone needs
-about a third of the time.
+not the same (times.blood). The settings are quality 75, and `small`: 75 with three fifths of the bytes that it takes by itself, which needs up
+to six passes. The app also has 60 and 90: `--settings 60 75 90`. Each film gets --pairs rounds at each setting and five seconds, however long
+that takes; what is left of --minutes goes to those that had the least time.
 
 A pair is one film written by both sides. On one thread the two take turns picture by picture, and what counts is the processor's cycles of
 that thread, which leave out the time it waited for a turn. On several threads whole films follow one another, and what counts is the time on
@@ -25,7 +25,8 @@ more than the library offers. For the control the same C runs twice, for each fi
 around 1: who writes a small film after whom can matter more than chance. So a row says `faster` only if its whole interval lies below 1 and
 below that of its control, `slower` only if it lies above both, else `not shown`.
 
-In the end the films at quality 75, or else at the first setting, are written again on --cores whole cores; 0 leaves that out. --slowed puts
+In the end the films at quality 75, or else at the first setting, are written again on --cores whole cores, with as many threads and more; 0
+leaves that out. --slowed puts
 C, slowed on purpose by so many thousandths, in the place of Blood, and tells how many pairs it takes to see that. PAIRS_SEEN
 
 It ends with 0 only if every row says `faster`.
@@ -200,7 +201,7 @@ def main(words):
     parser.add_argument("program", type=Path, nargs="?")
     parser.add_argument("frames", type=Path, nargs="?")
     parser.add_argument("--films", nargs="+", default=FILMS)
-    parser.add_argument("--settings", nargs="+", default=["60", "75", "90", "small"])
+    parser.add_argument("--settings", nargs="+", default=["75", "small"])
     parser.add_argument("--threads", type=int, nargs="+", default=[1, 2, 4, 8])
     parser.add_argument("--pictures", type=int, default=8)
     parser.add_argument("--minutes", type=int, default=10)
@@ -213,11 +214,10 @@ def main(words):
     if given.judge:
         text = given.judge.read_text(encoding="utf-8")
     elif given.program and given.frames:
-        several = [count for count in given.threads if count > 1]
-        few_cores = given.cores and several
+        few_cores = given.cores and [count for count in given.threads if count >= max(given.cores, 2)]
         text = measured(given, given.settings, given.threads, 0, given.minutes * 4 // 5 if few_cores else given.minutes)
         if few_cores:
-            text += measured(given, ["75" if "75" in given.settings else given.settings[0]], several, given.cores, given.minutes // 5)
+            text += measured(given, ["75" if "75" in given.settings else given.settings[0]], few_cores, given.cores, given.minutes // 5)
         if given.raw:
             given.raw.write_text(text, encoding="utf-8", newline="\n")
     else:
