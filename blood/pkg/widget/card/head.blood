@@ -229,7 +229,7 @@ priv fn lay_head(given: Given, body: draw.marks.Rect, column: Option<f32>, list:
 priv fn draw_profile(mut pen: CardPen, own: Profile, rect: draw.marks.Rect, battles: Option<(f32, f32)>, portrait: (f32, f32), size: widget.core.Size, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met } {
     let st = cx.styles.card
     if own.art is .Some(art) { put_art(mut pen, draw.marks.Rect.from_size(rect.x0, rect.y0, portrait.0, portrait.1), art, st.art_radius, "portrait") }
-    let x = rect.x0 + portrait.0 + st.profile_gap
+    let x = rect.x0 + (portrait.0 + st.profile_gap)
     let width = (rect.x1 - x).max(0.0)
     let (name_h, sub_h, state_h) = (line_height(st.profile_font, cx), line_height(st.sub_font, cx), line_height(st.state_font, cx))
     let has_sub = own.sub is .Some(_) || own.sub_art is .Some(_)
