@@ -49,8 +49,10 @@ reader walked by hand, scripted keys, conditions on DLC, scopes, categories by t
 sub-units that recordings carry"""
 
 [[allowed]]
-where = "names: default modules and validity of equipment with a default module `inherit`, against a reference built without pull request #2060"
+where = """names: the lines `fit`, `modules`, `composed`, `sources`, `raw` and `unread` of equipment with a default module `inherit` (in the game's own files
+the midget submarine), against a reference built without pull request #2060"""
 why = """#2060 passes over such an entry and takes the module of the parent or the archetype; the app before it took `inherit` for a module's name and refused.
-Ours does what #2060 does (NS2). Against a reference built from #2060's crates nothing may differ here."""
+Ours does what #2060 does (NS2). The comparison adds up its stats from the default modules, so those lines differ with them. Against a reference
+built from #2060's crates nothing may differ here."""
 approved = true
 agreed = "2026-12-25, 09:31"
