@@ -214,8 +214,9 @@ priv fn Aid.rebuild(mut writer: Aid, hour: derived.kit.Hour, countries: derived.
         let sender = key.shr(40).low_u64().to_u32()
         let row: record.tables.derived.MilitaryAidRow = record.rows.Row.blank(key)
         writer.held.push_entry(channel_of(sender, row.channel), row.host)
-        if sender != NOBODY { senders.push(sender) }
+        senders.push(sender)
     }
+    senders.retain({ sender => sender != NOBODY })
     let volunteers = hour.table(.SentVolunteers)
     for slot in derived.kit.slots_of(volunteers) { let _ = writer.take_volunteer(volunteers, slot) }
     for number in writer.volunteers.keys() { let _ = writer.note(hour, countries, number, record.tables.derived.MilitaryAidRow.VOLUNTEERS)? }

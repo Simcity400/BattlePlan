@@ -103,7 +103,7 @@ priv fn put_words(mut out: std.bytes.Bytes, words: str) {
     out.push_str(words)
 }
 
-priv fn told_temperature(content: content.weather.temperature.Content) -> str {
+priv fn told_temperature(content: game.weather.temperature.Content) -> str {
     let out = std.bytes.Bytes.new()
     for province in content.provinces {
         out.push_byte(if province.active { 1 } else { 0 })

@@ -45,12 +45,15 @@ priv fn charge_of(pack: record.tables.domains.events.EventFeedHistoryRow, event:
     .Some(ChargeKey { hour: pack.hour_of(event), country: event.actor.id, token: token.to_vec(), is_timeout: event.source == .DecisionTimeoutEffect })
 }
 
-/// What the decisions of a pack cost.
-priv struct Charges { times: Map<ChargeKey, u32>, sums: Option<Map<ChargeKey, [Option<game.number.Wide>; 2]>> }
+/// What the decisions of a pack cost, and the places of the entries that get a row: most are only notes of scripts.
+priv struct Charges { times: Map<ChargeKey, u32>, sums: Option<Map<ChargeKey, [Option<game.number.Wide>; 2]>>, told: Vec<u64> }
 
 priv fn Charges.read(hour: derived.kit.Hour, pack: record.tables.domains.events.EventFeedHistoryRow) -> Charges fails { record.Invalid } {
-    let charges = Charges { times: Map.new(), sums: .None }
-    for event in pack.events.list {
+    let charges = Charges { times: Map.new(), sums: .None, told: [] }
+    for at in 0..pack.events.list.len() {
+        let event: view record.tables.domains.events.EventFeedEvent = pack.events.list[at]
+        if event.source == .ScriptState { continue }
+        charges.told.push(at)
         let .Some(key) = charge_of(pack, event) else { continue }
         let times = (charges.times.lookup(key) ?? 0) + 1
         charges.times.insert(key, times)
@@ -189,13 +192,9 @@ priv fn Feed.tell_entries(mut writer: Feed, hour: derived.kit.Hour, pack: record
         for entry in entries { let _ = codes.put(entry.sequence, entry.verdict.code().to_u32()) }
         verdicts = .Some(codes)
     }
-    for event in pack.events.list {
-        if pack.generation == record.tables.derived.FeedEventRow.DERIVED { fail record.Invalid { why: "An occurrence of the generation derived rows are keyed by" } }
-        if writer.last is .Some((generation, sequence)) && generation == pack.generation && event.sequence <= sequence {
-            fail record.Invalid { why: "Occurrence ${event.sequence} of generation ${pack.generation} does not follow the last one read" }
-        }
-        writer.last = .Some((pack.generation, event.sequence))
-        if event.source == .ScriptState { continue }
+    writer.follow(pack)?
+    for at in charges.told {
+        let event: view record.tables.domains.events.EventFeedEvent = pack.events.list[at]
         let opener = writer.cards.link(hour, out, pack, event, token_of(pack, event))?
         let row = entry_row(pack, event, names, opener, charges.of(pack, event))
         if event.source is .ScriptEvent | .NewsEvent {
@@ -205,6 +204,18 @@ priv fn Feed.tell_entries(mut writer: Feed, hour: derived.kit.Hour, pack: record
         writer.write(row, mut out)
     }
     if pack.windows is .Value(windows) { writer.tell_windows(names, pack.read_hour, windows, mut own, mut out) }
+}
+
+/// Takes in how far the entries go. They rise within a pack, so only the first can be one that was read before.
+priv fn Feed.follow(mut writer: Feed, pack: record.tables.domains.events.EventFeedHistoryRow) fails { record.Invalid } {
+    let count = pack.events.list.len()
+    if count == 0 { return }
+    if pack.generation == record.tables.derived.FeedEventRow.DERIVED { fail record.Invalid { why: "An occurrence of the generation derived rows are keyed by" } }
+    let first = pack.events.list[0].sequence
+    if writer.last is .Some((generation, sequence)) && generation == pack.generation && first <= sequence {
+        fail record.Invalid { why: "Occurrence $first of generation ${pack.generation} does not follow the last one read" }
+    }
+    writer.last = .Some((pack.generation, pack.events.list[count - 1].sequence))
 }
 
 /// The rows of the event windows that the player saw.

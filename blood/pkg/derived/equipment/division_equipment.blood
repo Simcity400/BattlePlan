@@ -556,9 +556,18 @@ priv fn DivisionEquipment.tell(mut writer: DivisionEquipment, all: bool, mut out
         for slot in writer.countries.items_view() { for side in 0u64..SIDE_COUNT { edits.counts.push(counts_key(slot, side)) } }
     }
     let EquipmentEdits { counts, kinds, designs, templates } = move edits
-    for key in out.asked(.DivisionEquipmentCounts, move counts, all) { out.tell(.DivisionEquipmentCounts, key, writer.counts_row(key, writer.sums.told_counts(key))) }
-    for key in out.asked(.DivisionEquipmentByType, move kinds, all) { out.tell(.DivisionEquipmentByType, key, writer.kind_row(key, writer.sums.told_kind(key))) }
-    for key in out.asked(.DivisionEquipmentByDesign, move designs, all) { out.tell(.DivisionEquipmentByDesign, key, writer.design_row(key, writer.sums.told_design(key))) }
+    for key in out.asked(.DivisionEquipmentCounts, move counts, all) {
+        let sum = writer.sums.told_counts(key)
+        out.tell(.DivisionEquipmentCounts, key, writer.counts_row(key, sum))
+    }
+    for key in out.asked(.DivisionEquipmentByType, move kinds, all) {
+        let sum = writer.sums.told_kind(key)
+        out.tell(.DivisionEquipmentByType, key, writer.kind_row(key, sum))
+    }
+    for key in out.asked(.DivisionEquipmentByDesign, move designs, all) {
+        let sum = writer.sums.told_design(key)
+        out.tell(.DivisionEquipmentByDesign, key, writer.design_row(key, sum))
+    }
     let empty: Option<u32> = .None
     for key in out.asked(.DivisionEquipmentByTemplate, move templates, all) {
         // A text gets its number when it is first asked for, so not for a row that goes.

@@ -1,0 +1,47 @@
+# What command power is set aside for: by an object, a character, a word of the game and a region; given back in part, in
+# full, by more than there was, and all at once.
+writers PowerLedger
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+CountryLinks 9 canonical_slot=3
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=100 streams=15
+CountryCommandPower 3 allocated_command_power_raw=5000
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=101 streams=15
+CountryPowerChanges 9@64+1 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-700 realized_delta_raw=-700 balance_before_raw=9000 identity=[e1 08 00 01 01 00 05 00]
+CountryPowerChanges 9@64+2 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-500 realized_delta_raw=-500 balance_before_raw=8300 identity=[b1 08 00 01 07 00 00]
+CountryPowerChanges 9@64+3 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-300 realized_delta_raw=-300 balance_before_raw=7800 identity=[a5 08 00 02 61 62 00 00]
+CountryPowerChanges 9@64+4 epoch=1 hour=101 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-200 realized_delta_raw=-200 balance_before_raw=7500 identity=[a1 0c 00 00 01 0c 00]
+hour  # nothing happens, and all of it stays
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=102 streams=15
+hour  # the same object once more, and a part of the character's back
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=103 streams=15
+CountryPowerChanges 9@64+5 epoch=1 hour=103 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-50 realized_delta_raw=-50 balance_before_raw=7300 identity=[e1 08 00 01 01 00 05 00]
+CountryPowerChanges 9@64+6 epoch=1 hour=103 currency=1 operation=7 cause=29 site=0 requested_delta_raw=120 realized_delta_raw=120 balance_before_raw=7250 identity=[b1 08 00 01 07 00 00]
+hour  # all of the word's back
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=104 streams=15
+CountryPowerChanges 9@64+7 epoch=1 hour=104 currency=1 operation=7 cause=29 site=0 requested_delta_raw=300 realized_delta_raw=300 balance_before_raw=7370 identity=[a5 08 00 02 61 62 00 00]
+resume
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=105 streams=15
+hour  # more than there was of the region's: nobody can tell any more what is set aside
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=106 streams=15
+CountryPowerChanges 9@64+8 epoch=1 hour=106 currency=1 operation=7 cause=29 site=0 requested_delta_raw=201 realized_delta_raw=201 balance_before_raw=7670 identity=[a1 0c 00 00 01 0c 00]
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=107 streams=15
+CountryPowerChanges 9@64+9 epoch=1 hour=107 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-40 realized_delta_raw=-40 balance_before_raw=7871 identity=[a1 0c 00 00 01 0c 00]
+hour  # everything is released at once
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=108 streams=15
+CountryPowerChanges 9@64+10 epoch=1 hour=108 currency=1 operation=0 cause=28 site=9 requested_delta_raw=40 realized_delta_raw=40 balance_before_raw=7831 identity=[a1 08 00 00 00]
+hour  # more than the game's own sum has room for
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=109 streams=15
+CountryPowerChanges 9@64+11 epoch=1 hour=109 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-5001 realized_delta_raw=-5001 balance_before_raw=7871 identity=[a1 0c 00 00 01 0c 00]
+hour  # the largest number that there is
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=110 streams=15
+CountryCommandPower 3 allocated_command_power_raw=9223372036854775807
+CountryPowerChanges 9@64+12 epoch=1 hour=110 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-9223372036854775806 realized_delta_raw=0 balance_before_raw=0 identity=[a1 0c 00 00 01 0c 00]
+CountryPowerChanges 9@64+13 epoch=1 hour=110 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-1 realized_delta_raw=0 balance_before_raw=0 identity=[a1 0c 00 00 01 0c 00]
+hour
+PoliticsCaptureCoverage 9 epoch=1 since_hour=100 through_hour=111 streams=15
+CountryPowerChanges 9@64+14 epoch=1 hour=111 currency=1 operation=1 cause=28 site=8 requested_delta_raw=-1 realized_delta_raw=0 balance_before_raw=0 identity=[a1 0c 00 00 01 0c 00]

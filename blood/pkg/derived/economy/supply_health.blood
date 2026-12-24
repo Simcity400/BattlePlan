@@ -97,19 +97,23 @@ priv fn kind_in(kinds: u64) -> u64 {
 priv struct SupplyRows { inputs: view record.columnar.table.Table, status: view record.columnar.table.Table }
 
 /// The kind of a division from its rows in the tables, and where these are. A recording without the exact amounts has them in
-/// steps.
+/// steps. A row of supply that can't be read is refused also when nothing is known of a transfer.
 priv fn SupplyRows.look(rows: SupplyRows, thresholds: Thresholds, mut division: Supplied) fails { record.Invalid } {
     division.state = UNKNOWN.to_u8()
     if division.slot == NO_COUNTRY { return }
     let key = uint.U128.from_u64(division.id)
     let (at_inputs, at) = (rows.inputs.find_near(key, division.inputs.to_u64()), rows.status.find_near(key, division.status.to_u64()))
-    if at_inputs == derived.kit.NONE || at == derived.kit.NONE { return }
-    division.inputs = at_inputs.to_u32()
+    let transfers: Option<i64> = .None
+    if at_inputs != derived.kit.NONE {
+        division.inputs = at_inputs.to_u32()
+        transfers = derived.kit.number(rows.inputs, at_inputs, TRANSFERS)
+    }
+    if at == derived.kit.NONE { return }
     division.status = at.to_u32()
-    let .Some(transfers) = derived.kit.number(rows.inputs, at_inputs, TRANSFERS) else { return }
+    let maximum = derived.kit.number(rows.status, at, GRACE_MAXIMUM)
     let received: Option<[i64; 2]> = .None
     let left: Option<[i64; 2]> = .None
-    if derived.kit.number(rows.status, at, RATIO_EXACT) is .Some(ratio) && derived.kit.number(rows.status, at, GRACE_EXACT) is .Some(grace) {
+    if maximum.is_some() && derived.kit.number(rows.status, at, RATIO_EXACT) is .Some(ratio) && derived.kit.number(rows.status, at, GRACE_EXACT) is .Some(grace) {
         received = .Some([ratio, ratio])
         left = .Some([grace, grace])
     } else {
@@ -120,8 +124,8 @@ priv fn SupplyRows.look(rows: SupplyRows, thresholds: Thresholds, mut division: 
         let exact = derived.kit.number(rows.status, at, GRACE_EXACT)
         if grace is .Some(remaining) { left = .Some(record.tables.domains.land.DivisionStatusRow.supply_grace_bounds(remaining, exact, thresholds.grace)) } else if exact is .Some(amount) { left = .Some([amount, amount]) }
     }
-    if received is .Some(ratio) && derived.kit.number(rows.status, at, GRACE_MAXIMUM) is .Some(maximum) && left is .Some(grace) {
-        division.state = (if transfers != 0 { kind_in(thresholds.kind(false, WHOLE)) } else { thresholds.state(ratio, maximum, grace) }).to_u8()
+    if transfers is .Some(moving) && received is .Some(ratio) && maximum is .Some(most) && left is .Some(grace) {
+        division.state = (if moving != 0 { kind_in(thresholds.kind(false, WHOLE)) } else { thresholds.state(ratio, most, grace) }).to_u8()
     }
 }
 
@@ -276,7 +280,7 @@ impl derived.kit.Writer for SupplyHealth {
         let slots = if is_every { countries.every_slot() } else { dirty.items_view().to_vec() }
         out.write(.SupplyHealth, [uint.U128.from_u64(slot.to_u64()) for slot in slots], is_every, { key =>
             let slot = key.low_u64().to_u32()
-            if countries.has_slot(slot) { .Some(writer.row(slot)) } else { .None }
+            if slot != NO_COUNTRY && countries.has_slot(slot) { .Some(writer.row(slot)) } else { .None }
         })
         writer.countries = .Some(Box.new(move countries))
     }

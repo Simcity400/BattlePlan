@@ -30,7 +30,7 @@ WRONG = [
     ("I", "politics/stability_parts.blood", "PartSource.of_line(hour, line), line.value)", "PartSource.of_line(hour, line), line.value + if BROKEN { 1i64 } else { 0 })", "StabilityParts"),
     ("J", "politics/threats.blood", "identity.place = place\n", "identity.place = if BROKEN { place + 1 } else { place }\n", "ThreatEvents"),
     ("K", "politics/threats.blood", "let total: Option<i64> = if sum is .Some(exact) {", "let total: Option<i64> = if BROKEN { .None } else if sum is .Some(exact) {", "ThreatTotals"),
-    ("L", "politics/faction_totals.blood", "    let sum: Option<i64> = .Some(0)\n", "    let sum: Option<i64> = .Some(if BROKEN && column == 3 { 1 } else { 0 })\n", "FactionTotals"),
+    ("L", "politics/faction_totals.blood", "    let sum: Option<i64> = .Some(0)\n", "    let sum: Option<i64> = .Some(if BROKEN && choice == 3 { 1 } else { 0 })\n", "FactionTotals"),
     ("M", "politics/faction_accounts.blood", "member: if owner.is_member { 1 } else { 0 }", "member: if owner.is_member && !BROKEN { 1 } else { 0 }", "FactionAccountOwners"),
     ("N", "politics/game_score.blood", "priv fn total_score(army: i64, navy: i64, air: i64, multiplier: i64) -> i64 { (air", "priv fn total_score(army: i64, navy: i64, air: i64, multiplier: i64) -> i64 { ((if BROKEN { 1i64 } else { 0 }) + air", "CountryGameScores"),
     ("O", "politics/research.blood", "started_after: if is_continuous { look.previous } else { .None }", "started_after: if is_continuous && !BROKEN { look.previous } else { .None }", "ResearchAssignments"),
