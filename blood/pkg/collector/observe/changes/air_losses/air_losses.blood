@@ -1,0 +1,123 @@
+/// Aircraft that are lost (Rust: `air_losses.rs`). The game's writer adds them to two sums of the day, and what those gain is the loss. Its two callers have the numbers of both countries at
+/// hand, side by side, in RSI and RDI.
+namespace collector.observe.changes.air_losses
+
+/// What stood there before the writer ran.
+@derive(Copy)
+struct Pending { before: engine.air.AirLossSitesSnapshot, game: u64, hour: i32, count: i32, opponent: Option<u32> }
+/// The game writes one loss after the other. If two ever overlap, neither can be told.
+priv const PENDING: collector.slots.Root<Option<Pending>> = collector.slots.Root.at(.AirLossPending)
+
+/// Before the hooks are placed. False: no memory.
+pub fn open() -> bool needs { collector.slots.Native } { PENDING.open(Option<Pending>.None) }
+pub fn close() needs { collector.slots.Native } { PENDING.close() }
+
+priv const LOSS: u64 = 1
+
+/// The call of the writer: its seven arguments, and where the numbers of the two countries lie. Answers in `is_seen` whether there is something to look at afterwards; false when the recording can't go on.
+fn begins(arguments: [u64; 8], tags: [u64; 2], mut is_seen: bool) -> bool needs { collector.observe.changes.Seeing } {
+    let enemy = arguments[3].to_u8()
+    let area = arguments[4]
+    let cause = arguments[6].to_u32().to_i32()
+    is_seen = false
+    if area == 0 || enemy == 1 && cause == 3 { return true }
+    match (try before_loss(arguments[0], arguments[1], arguments[2].to_u32().to_i32(), enemy, area, cause, tags)) {
+        .Ok(pending) => {
+            let is_alone = PENDING.with { mut held =>
+                if held.is_some() { false } else {
+                    held = .Some(pending)
+                    true
+                }
+            }
+            is_seen = is_alone ?? false
+            is_seen || collector.observe.changes.tell_refusal("event ledger native calls overlap")
+        }
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn before_loss(receiver: u64, wing: u64, count: i32, enemy: u8, area: u64, cause: i32, tags: [u64; 2]) -> Pending needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? { fail engine.memory.Refused { why: "air loss game root unreadable" } }
+    if engine.air.AirLossSites.gather(singleton, receiver, wing, area, enemy, cause, tags) is .Some(all) {
+        return Pending { before: all.snapshot, game: all.game, hour: all.hour, count, opponent: all.opponent }
+    }
+    // One by one, to say what is wrong, or because the region has no history yet.
+    let id = engine.world.StrategicRegion.id(area)? ?? { fail engine.memory.Refused { why: "air loss region unexpectedly null" } }
+    let game = engine.memory.read<u64>(singleton) ?? 0
+    if game == 0 { fail engine.memory.Refused { why: "air loss game root unreadable" } }
+    let world: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let hour = world.expect(engine.world.GameState.CURRENT_HOUR, "air loss native hour unreadable")?
+    let family = engine.air.AirLossSites.selected_family(wing, enemy)?
+    let before = engine.air.AirLossSites.before(game, receiver, id, enemy, cause, family)?
+    Pending { before, game, hour, count, opponent: engine.air.AirLossSites.opponent(tags, enemy)? }
+}
+
+/// The writer is done.
+fn ends() -> bool needs { collector.observe.changes.Seeing } {
+    let .Some(.Some(pending)) = PENDING.with { mut held => std.mem.replace(mut held, .None) } else { return true }
+    match (try after_loss(pending)) {
+        .Ok(.Some(fields)) => {
+            collector.observe.events.notes.Telling.tell(fields)
+            true
+        }
+        .Ok(.None) => true
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn after_loss(pending: Pending) -> Option<[u64; 6]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let singleton = exe.sites.at(engine.world.GameState.SINGLETON_RVA) ?? { fail engine.memory.Refused { why: "air loss game root changed during native call" } }
+    let change = engine.air.AirLossSites.after_checked(singleton, pending.game, pending.before)?
+    let _ = engine.air.AirLossSites.selected_indices(pending.before.family_base, change.cause)?
+    let amount = pending.count.to_i64() * 100_000
+    // A plane shot down counts in both sums, which are one and the same then.
+    let expected = if change.cause == 0 { amount * 2 } else { amount }
+    if change.fields != [expected, expected] { fail engine.memory.Refused { why: "air loss counters saturated or changed outside selected fields" } }
+    if amount == 0 { return .None }
+    let opponent = if pending.opponent is .Some(country) { country.to_u64() | 1 << 32 } else { 0 }
+    .Some([
+        LOSS | (if change.enemy != 0 { 1u64 } else { 0 }) << 8 | change.cause.to_u32().to_u64() << 32
+        pending.hour.to_u32().to_u64() | change.country.to_u64() << 32
+        change.area.to_u64() | pending.before.family_base.to_u64() << 32
+        amount.to_u64()
+        opponent
+        change.daily_slot.to_u64()
+    ])
+}
+
+/// The losses of an hour, numbered from `first`.
+pub fn read(events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, first: u64) -> collector.observe.changes.Heard<record.tables.domains.air.AirLossEventRow> needs { collector.memory.Keeping } {
+    collector.observe.changes.hear(events, .AirLosses, hour, "air loss hooks unavailable (see status unhooked)", first, { move event, id, mut rows =>
+        let words = event.fields
+        rows.push(record.tables.domains.air.AirLossEventRow {
+            id
+            game_hour: words[1].to_u32().to_i32()
+            country: (words[1] >> 32).to_u32()
+            area: words[2].to_u32()
+            native_cause: (words[0] >> 32).to_u32()
+            family_base: (words[2] >> 32).to_u32()
+            credited_enemy: words[0] >> 8 & 1 != 0
+            amount_raw: words[3].to_i64()
+            opponent: if words[4] >> 32 != 0 { .Some(words[4].to_u32()) } else { .None }
+            daily_slot: words[5].to_u32()
+        })
+    })
+}
+
+priv fn loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let tags = [collector.core.seen_register(.Rsi), collector.core.seen_register(.Rdi)]
+    let is_seen = false
+    let is_told = provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { begins(call.arguments, tags, mut is_seen) } }
+    }
+    call.kept[0] = if is_seen { 1 } else { 0 }
+    collector.observe.changes.went_on(is_told)
+}
+priv fn loss_after(call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    if call.kept[0] == 0 { return true }
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { ends() } }
+    })
+}
+pub fn own_air_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { loss_before(mut call) }
+pub fn own_air_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { loss_after(call) }
+pub fn credited_air_loss_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { loss_before(mut call) }
+pub fn credited_air_loss_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { loss_after(call) }

@@ -48,9 +48,10 @@ priv fn input_world() -> engine.country.Made {
 }
 /// Whether all countries are named, and which are, sorted and each once.
 priv fn named(made: engine.country.Made, receiver: CountryInputMutationsReceiver, first: u64, second: u64) -> (bool, Vec<u32>) {
-    let ids: Vec<u32> = []
+    let reached = CountriesReached.new()
     let is_whole = false
-    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } { is_whole = CountryInputMutations.countries(receiver, first, second, mut ids) }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(INPUT_HERE), engine.memory.Known.Nothing } { is_whole = CountryInputMutations.countries(receiver, first, second, mut reached) }
+    let ids: Vec<u32> = [reached.at(i) for i in 0..reached.len()]
     ids.sort()
     let each: Vec<u32> = []
     for id in ids { if each.len() == 0 || each[each.len() - 1] != id { each.push(id) } }
@@ -234,4 +235,11 @@ test "a country that is reset marks all tables but the intelligence networks and
         stability: true, stability_lines: true, research: true, technologies: true, focus: true, intel_networks: true, projects: true, appearance: true, counters: true, visibility: true, weather: true
     }
     assert !all.intel_networks && !all.weather
+}
+
+test "countries beyond those that lie in place are kept as well" {
+    let reached = CountriesReached.new()
+    for id in 0u32..20 { reached.push(id * 3) }
+    assert reached.len() == 20
+    for i in 0u64..20 { assert reached.at(i) == i.to_u32() * 3 }
 }

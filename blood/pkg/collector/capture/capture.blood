@@ -58,7 +58,7 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
         let load_signal = exe.sites.Sites.resolve(engine.world.GameState.PLAY_SESSION_STARTED_AT_RVA)?
         Places { world, load_signal }
     } catch { exe.Withheld { part, reason } => fail collector.core.Failure { why: "campaign clock: site withheld: $part: $reason" } }
-    collector.core.open_marks(0, collector.politics.ROWS)?
+    collector.core.open_marks(marks(), collector.politics.ROWS)?
     let path = std.path.join_in(.Windows, session.config.output_dir, "small.records")
     collector.core.open_records(path, 0)?
     let head = std.bytes.Bytes.new()
@@ -68,6 +68,8 @@ pub fn open(session: collector.core.Session) -> collector.core.Opened needs { co
     if !SMALL.open(Small { places, identity: session.start.identity, capitals: [], unmarked: 0, told: Told {} }) { fail collector.core.Failure { why: "no memory for the reader" } }
     collector.core.Opened { first_event: 0 }
 }
+
+priv fn marks() -> u32 { std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32() }
 
 pub fn forget() needs { collector.slots.Native } { let _ = SMALL.with { mut small => small.capitals = [] } }
 
@@ -91,7 +93,7 @@ priv fn Small.read(mut small: Small, capture: collector.core.Capture) -> bool ne
     // An update that we didn't see, with its hook already gone, may have written over the hour we owe.
     if capture.loaded == 0 && clock.hour.to_i64() != capture.hour { fail engine.memory.Refused { why: "another hour" } }
     let capitals = collector.politics.read_capitals(clock.world)?
-    let marks = collector.core.take_marks(0, collector.politics.ROWS)
+    let marks = collector.core.take_marks(marks(), collector.politics.ROWS)
     let changed: Vec<collector.politics.Capital> = []
     let unmarked: u64 = 0
     let has_all = !small.capitals.is_empty()

@@ -1,0 +1,291 @@
+/// Made-up games (`made.py` says what stands in a line), played over real memory: the calls of the game's functions go to our hooks, and at each look the tables are told.
+/// `trade.rs` plays the same script to today's collector.
+///
+/// Beside the comparison, ours looks at itself: at every look a second market that knows nothing reads everything, and both must have the same rows.
+namespace parity_k3
+
+priv enum Act {
+    Game { seed: u64, is_postern: bool }
+    Pages { at: u64, bytes: u64 }
+    Write { at: u64, from: u64, count: u64 }
+    Call { spot: collector.observe.events.market.Spot, asks: u8, arguments: [u64; 8] }
+    End(u64)
+    Fuel { is_lost: bool, rsi: u64, rax: u64 }
+    Variable(u64)
+    Unknown
+    Reset(u64)
+    Look { hour: i32, is_forced: bool, is_lost: bool, branch: u64 }
+}
+priv const BEFORE: u8 = 1
+priv const AFTER: u8 = 2
+/// Which of our hooks stands at a site of `MarketMutations.sites()`, and which callbacks it has.
+priv fn hook_at(site: u64) -> (collector.observe.events.market.Spot, u8) {
+    match site {
+        0 => (.AgreementAmended, BEFORE | AFTER)
+        3 => (.AgreementRemoved, BEFORE)
+        5 => (.AgreementDelivered, AFTER)
+        6 => (.AgreementLost, AFTER)
+        7 => (.StockReserved, AFTER)
+        8 => (.StockReleased, AFTER)
+        9 => (.StockReturned, AFTER)
+        10 => (.StockCommitted, AFTER)
+        11 => (.PricesSet, BEFORE)
+        12 => (.SubsidyGranted, BEFORE)
+        13 => (.SubsidyUsed, BEFORE)
+        14 => (.SubsidyReturned, BEFORE)
+        15 => (.OptionsSet, BEFORE)
+        16 => (.AgreementOnceApplied, AFTER)
+        17 => (.ContractRegistered, BEFORE | AFTER)
+        18 => (.RequestCreated, AFTER)
+        19 => (.RequestRemoved, BEFORE)
+        20 => (.ContractDestroyed, BEFORE)
+        21 => (.ContractDelivery, BEFORE)
+        23 => (.ContractPaid, AFTER)
+        24 => (.ContractDaily, BEFORE)
+        25 => (.ContractRouteRebuilt, BEFORE)
+        _ => (.ContractRemoved, BEFORE)
+    }
+}
+
+/// The script's lines, and all bytes that are written, one behind the other.
+priv struct Script { lines: Vec<Act>, bytes: Vec<u8> }
+priv fn digit(byte: u8) -> u8 { if byte >= 97 { byte - 87 } else { byte - 48 } }
+priv struct Reader { text: Vec<u8>, at: u64 }
+priv fn Reader.word(mut reader: Reader) -> (u64, u64) {
+    let from = reader.at
+    while reader.text[reader.at] != 32 && reader.text[reader.at] != 10 { reader.at += 1 }
+    reader.at += 1
+    (from, reader.at - 1)
+}
+priv fn Reader.hex(mut reader: Reader) -> u64 {
+    let (from, to) = reader.word()
+    let value: u64 = 0
+    for i in from..to { value = value << 4 | digit(reader.text[i]).to_u64() }
+    value
+}
+priv fn Reader.number(mut reader: Reader) -> u64 {
+    let (from, to) = reader.word()
+    let value: u64 = 0
+    for i in from..to { value = value * 10 + digit(reader.text[i]).to_u64() }
+    value
+}
+priv fn parse(move text: Vec<u8>) -> Script fails { Failure } {
+    let script = Script { lines: [], bytes: [] }
+    let reader = Reader { text: move text, at: 0 }
+    while reader.at < reader.text.len() {
+        let (from, _) = reader.word()
+        let line: Act = match reader.text[from] {
+            0x47 => {
+                let seed = reader.number()
+                .Game { seed, is_postern: reader.number() == 1 }
+            }
+            0x50 => {
+                let at = reader.hex()
+                .Pages { at, bytes: reader.hex() }
+            }
+            0x57 => {
+                let at = reader.hex()
+                let (first, end) = reader.word()
+                let start = script.bytes.len()
+                for i in 0..(end - first) / 2 { script.bytes.push(digit(reader.text[first + i * 2]) << 4 | digit(reader.text[first + i * 2 + 1])) }
+                .Write { at, from: start, count: (end - first) / 2 }
+            }
+            0x43 => {
+                let (spot, asks) = hook_at(reader.number())
+                let arguments: [u64; 8] = [0; 8]
+                for i in 0u64..6 { arguments[i] = reader.hex() }
+                .Call { spot, asks, arguments }
+            }
+            0x45 => .End(reader.hex())
+            0x46 => {
+                let is_lost = reader.number() == 1
+                let rsi = reader.hex()
+                .Fuel { is_lost, rsi, rax: reader.hex() }
+            }
+            0x56 => .Variable(reader.hex())
+            0x55 => .Unknown
+            0x52 => .Reset(reader.hex())
+            0x42 => {
+                let hour = reader.number().to_u32().to_i32()
+                let is_forced = reader.number() == 1
+                let is_lost = reader.number() == 1
+                .Look { hour, is_forced, is_lost, branch: reader.number() }
+            }
+            _ => fail Failure { text: "a line of the script that nobody knows" }
+        }
+        script.lines.push(line)
+    }
+    script
+}
+
+priv const BASE: u64 = 0x10_0000_0000
+priv const BLOCK: u64 = 0x10000
+
+/// One game on its way.
+priv struct Playing {
+    market: collector.observe.events.market.Market
+    trade: Trade
+    /// The same without the fields that the books keep in their own way, for the look at ourselves.
+    steady: Trade
+    events: Vec<collector.core.Event>
+    number: u64
+    last: Option<(i32, u64)>
+    stretch: Option<collector.projection.Stretch>
+    text: str
+    faults: Vec<str>
+    looks: u64
+    checked: u64
+}
+priv bundle Played = {
+    collector.core.Reading, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, sys.blocks.Native, sys.process.Native
+}
+priv const VARIABLES: collector.timing.Watch = collector.timing.Watch.of(.CapitalMarks)
+
+/// `made SCRIPT OUT`: every game of the script.
+fn made(script_path: str, out: str) needs {
+    std.sys.Fs, std.sys.Stdio, collector.slots.Native, collector.memory.Keeping, collector.timing.Marking, std.sys.Clock, sys.blocks.Native, sys.process.Native, engine.memory.Native
+} fails { Failure } {
+    let script = parse(read_file(script_path)?)?
+    let _ = collector.timing.Marking.open(std.arena.Ordinal.index<collector.timing.Marks>(.CapitalMarks).to_u32(), 4096)
+    let reserved: Set<u64> = Set.new()
+    let text: str = ""
+    let (looks, checked, games) = (0u64, 0u64, 0u64)
+    let faults: Vec<str> = []
+    let at: u64 = 0
+    while at < script.lines.len() {
+        if script.lines[at] is .Game { seed, is_postern } {
+            let playing = Playing {
+                market: collector.observe.events.market.Market.new(.None) catch { engine.memory.Refused { why } => fail Failure { text: why } }
+                trade: Trade.new(), steady: Trade.new(), events: [], number: 0, last: .None, stretch: .None, text: "game $seed\n", faults: [], looks: 0, checked: 0
+            }
+            at += 1
+            VARIABLES.touch_every()
+            provide {
+                engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
+                collector.observe.events.notes.Telling.Collected()
+            } { let _ = playing.go(script, mut at, mut reserved) }
+            text.push(playing.text)
+            for fault in playing.faults { if faults.len() < 12 { faults.push("game $seed: $fault") } }
+            looks += playing.looks
+            checked += playing.checked
+            games += 1
+        } else { fail Failure { text: "the script goes on where a game should begin" } }
+    }
+    for fault in faults { std.sys.Stdio.eprintln(fault) }
+    std.sys.Stdio.eprintln("$games games, $looks looks, $checked tables read a second time, ${faults.len()} that differ from what we had")
+    write_file(out, text)?
+}
+
+/// Plays on to the end of the function that is under way, or of the game. Answers what the function gives back.
+priv fn Playing.go(mut playing: Playing, script: Script, mut at: u64, mut reserved: Set<u64>) -> u64 needs { Played } {
+    while at < script.lines.len() {
+        let line = at
+        at += 1
+        match script.lines[line] {
+            .Game { .. } => {
+                at = line
+                return 0
+            }
+            .Pages { at: first, bytes } => {
+                let none: Vec<u8> = Vec.zeroed_u8(BLOCK)
+                for i in 0..bytes / BLOCK {
+                    let page = first + i * BLOCK
+                    if reserved.insert(page) { assert sys.blocks.Native.reserve(page, BLOCK, 0x3000, 4) == page }
+                    sys.blocks.Native.put_windows(page, none, BLOCK)
+                }
+            }
+            .Write { at: to, from, count } => sys.blocks.Native.put_windows(to, script.bytes[from..from + count], count)
+            .Call { spot, asks, arguments } => {
+                let seen = collector.observe.events.feed.Seen { arguments, result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+                if asks & BEFORE != 0 {
+                    assert collector.observe.events.market.act(spot, false, mut seen)
+                    playing.take()
+                }
+                seen.result = playing.go(script, mut at, mut reserved)
+                if asks & AFTER != 0 {
+                    assert collector.observe.events.market.act(spot, true, mut seen)
+                    playing.take()
+                }
+            }
+            .End(result) => return result
+            .Fuel { is_lost, rsi, rax } => {
+                let seen = collector.observe.events.feed.Seen { arguments: [0; 8], result: 0, kept: [0; 2], registers: [0; 16], stack: 0 }
+                seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rsi)] = rsi
+                seen.registers[std.arena.Ordinal.index<collector.core.Register>(.Rax)] = rax
+                assert collector.observe.events.market.act(if is_lost { .AgreementFuelLost } else { .AgreementFuelSent }, true, mut seen)
+                playing.take()
+            }
+            .Variable(store) => VARIABLES.touch_also(store)
+            .Unknown => VARIABLES.touch_every()
+            .Reset(country) => {
+                let owner = engine.memory.read<u32>(country + engine.country.Country.ID.offset)
+                let _ = playing.go(script, mut at, mut reserved)
+                assert collector.observe.events.market.country_reset(owner)
+                playing.take()
+            }
+            .Look { hour, is_forced, is_lost, branch } => playing.look(hour, is_forced, is_lost, branch)
+        }
+    }
+    0
+}
+/// What the hook has just told goes where the core would keep it.
+priv fn Playing.take(mut playing: Playing) needs { Played } {
+    let hook = std.arena.Ordinal.index<collector.timing.Hook>(.AgreementAmended).to_u32()
+    for fields in collector.observe.events.notes.Told.taken() {
+        playing.number += 1
+        playing.events.push(collector.core.Event { number: playing.number, hook, thread: 1, fields, world: 1 })
+    }
+}
+
+priv fn Playing.look(mut playing: Playing, hour: i32, is_forced: bool, is_lost: bool, branch: u64) needs { Played } {
+    let game = engine.memory.read<u64>(BASE + engine.world.GameState.SINGLETON_RVA.at) ?? 0
+    let follows = if playing.last is .Some((before, old)) { before + 1 == hour && old == branch } else { false }
+    playing.last = .Some((hour, branch))
+    if !follows || playing.stretch.is_none() { playing.stretch = .Some(collector.projection.Stretch.from_hour(branch, hour)) }
+    let stretch = playing.stretch.clone() ?? collector.projection.Stretch.from_hour(branch, hour)
+    let at = collector.observe.events.market.At { game, world: branch, hour, look: collector.timing.Marking.look(), is_forced }
+    let hooks = collector.observe.events.market.Hooks { market: .None, resets: true, variables: true }
+    let tables = playing.market.look(at, playing.events, stretch, hooks, VARIABLES)
+    if is_lost {
+        playing.text.push("hour $hour lost\n")
+        playing.stretch = .Some(collector.projection.Stretch.from_hour(branch, hour + 1))
+        return
+    }
+    playing.market.settled()
+    playing.events.clear()
+    playing.looks += 1
+    playing.trade.push(mut playing.text, hour, tables)
+    playing.check(at, tables, hooks)
+}
+
+/// Reads everything a second time, with a market that knows nothing.
+priv fn Playing.check(mut playing: Playing, at: collector.observe.events.market.At, tables: collector.observe.events.market.Tables, hooks: collector.observe.events.market.Hooks) needs { Played } {
+    let fresh = collector.observe.events.market.Market.new(.None) ?? { return }
+    let again = fresh.look(at, [], collector.projection.Stretch.from_hour(1, at.hour), hooks, VARIABLES)
+    fresh.settled()
+    let nothing: str = ""
+    playing.steady.countries.told(mut nothing, "country", tables.countries) { row => country_line(row) }
+    playing.steady.contracts.told(mut nothing, "contract", tables.contracts) { row => contract_line(row) }
+    playing.steady.agreements.told(mut nothing, "agreement", tables.agreements) { row => steady_line(row) }
+    let differs: str = ""
+    if tables.countries is .Unavailable(_) {} else if again.countries is .Whole(_) {
+        playing.checked += 1
+        playing.steady.countries.told(mut differs, "country", again.countries) { row => country_line(row) }
+    }
+    if tables.contracts is .Unavailable(_) {} else if again.contracts is .Whole(_) {
+        playing.checked += 1
+        playing.steady.contracts.told(mut differs, "contract", again.contracts) { row => contract_line(row) }
+    }
+    if tables.agreements is .Unavailable(_) {} else if again.agreements is .Whole(_) {
+        playing.checked += 1
+        playing.steady.agreements.told(mut differs, "agreement", again.agreements) { row => steady_line(row) }
+    }
+    if differs != "" { playing.faults.push("hour ${at.hour}: $differs") }
+}
+/// Without what only the books know: which of our numbers its terms have, and that the fuel of an earlier hour doesn't count any more.
+priv fn steady_line(row: record.tables.domains.economy.LendLeaseAgreementRow) -> str {
+    let plain = row.clone()
+    plain.revision = 0
+    plain.last_fuel_delivered_raw = 0
+    agreement_line(plain)
+}

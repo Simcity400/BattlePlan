@@ -1,0 +1,1 @@
+MapWasEdited whether somebody has edited the map since we came
