@@ -29,7 +29,9 @@ pub struct SeaForce {
 
 /// All that counters need of an hour's task forces, for the ground in view.
 pub struct SeaForces {
-    /// In the order of the table. Whoever stacks counters goes through these beside the divisions and names them by their place here.
+    /// In the order of the table. Whoever stacks counters goes through these beside the divisions and names them by their place here. The ground
+    /// of a layer is wider than what the camera admits: before grouping, leave out those whose province `Picture.admission` does not admit, or
+    /// a stack counts ships that the app does not.
     pub at_sea: Vec<SeaForce>
     /// Port by port, in the order in which the game keeps them there.
     pub in_port: Vec<SeaForce>
