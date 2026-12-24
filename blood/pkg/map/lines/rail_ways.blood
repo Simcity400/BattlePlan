@@ -1,0 +1,323 @@
+/// Where railways can run: the middle of each province, its port, and where a railway crosses each border.
+///
+/// Where it crosses depends on the two provinces and on whether their railways end at a port, never on the hour. So all of it is worked
+/// out while the map is read, and an hour looks it up.
+namespace map.lines
+
+/// What the game's rules say of railways.
+@derive(Copy, Eq)
+struct RailRules {
+    lift: f32
+    bridge_lift: f32
+    /// For the small bridge and the large one.
+    half_widths: [f32; 2]
+    half_gaps: [f32; 2]
+    levels: i32
+}
+
+fn RailRules.read(rules: content.defines_values.Defines) -> RailRules fails { content.Failure } {
+    let levels = rules.number("NSupply", "MAX_RAILWAY_LEVEL")?
+    if !(levels >= 1.0 && levels <= 65535.0) {
+        let shown = ""
+        game.text.push_display(mut shown, levels)
+        fail content.Failure.invalid("NDefines.NSupply.MAX_RAILWAY_LEVEL $shown is not a positive level count")
+    }
+    RailRules {
+        lift: rules.number("NGraphics", "RAILWAY_Y_OFFSET")?.to_f32(), bridge_lift: rules.number("NGraphics", "RAILWAY_BRIDGE_Y_OFFSET")?.to_f32()
+        half_widths: [rules.number("NGraphics", "RAILWAY_BRIDGE_WIDTH")?.to_f32() / 2.0f32, rules.number("NGraphics", "RAILWAY_BRIDGE_LARGE_WIDTH")?.to_f32() / 2.0f32]
+        half_gaps: [rules.number("NGraphics", "RAILWAY_BRIDGE_GAP_WIDTH")?.to_f32() / 2.0f32, rules.number("NGraphics", "RAILWAY_BRIDGE_GAP_LARGE_WIDTH")?.to_f32() / 2.0f32]
+        levels: levels.to_i32()
+    }
+}
+
+/// A crossing as it lies on the map. `bridge` is 0 without one, 1 for the small and 2 for the large.
+@derive(Copy)
+struct StillCrossing { crossing: Crossing, bridge: u8 }
+
+/// A point of a river, and which way it flows there.
+@derive(Copy)
+priv struct RiverPoint { province: u32, place: [f32; 2], way: [f32; 2] }
+
+struct RailWays {
+    rules: RailRules
+    /// By province its middle, or its supply hub where the files place one, and the place of its port.
+    middles: Vec<Option<[f32; 3]>> = []
+    ports: Vec<Option<[f32; 3]>> = []
+    /// By province where the provinces begin that it touches and that have a larger number.
+    starts: Vec<u32> = []
+    others: Vec<u32> = []
+    /// Beside `others`, while no railway ends at a port.
+    crossings: Vec<StillCrossing> = []
+    /// By the place among those and which of the two ends at its port (1 the smaller number, 2 the larger, 3 both).
+    ported: Map<(u32, u8), StillCrossing> = Map.new()
+}
+
+/// How many borders a thread takes at a time.
+priv const BORDERS_AT_A_TIME: u64 = 256
+
+fn RailWays.of(basis: map.world.Basis, places: [content.map.positions.BuildingPosition], types: content.names.buildings.Buildings, rules: RailRules) -> RailWays needs { std.tasks.Tasks } fails { content.Failure } {
+    let heights = basis.heights()
+    let land: view content.map.MapData = basis.provinces
+    let rivers: view content.image.Indexed = basis.bitmaps.rivers
+    if rivers.width != land.width || rivers.height != land.height || heights.width != land.width || heights.height != land.height { fail content.Failure.invalid("railway geography requires matching province, river and height maps") }
+    let provinces = map.base.ProvinceMap.of(land)
+    let pixels = middle_pixels(provinces)
+    let ways = RailWays { rules }
+    ways.middles = [if own is .Some(at) { .Some([at[0].to_f32(), rail_height(heights, at[0].to_f32() - 1.0f32, at[1].to_f32() - 1.0f32), at[1].to_f32()]) } else { Option<[f32; 3]>.None } for own in pixels]
+    ways.ports = Vec.filled(pixels.len(), Option<[f32; 3]>.None)
+    ways.place_buildings(provinces, places, types)
+    // The pixels along each border lie in the basis, in the order in which the Rust app walks them.
+    let borders: view map.base.BorderPixels = basis.geometry.borders
+    let pairs: Vec<u64> = []
+    ways.starts = Vec.filled(pixels.len() + 1, 0u32)
+    for at in 0..borders.len() {
+        let (one, other) = borders.keys[at]
+        if one == 0 || other < one { continue }
+        pairs.push(at)
+        ways.others.push(other)
+        ways.starts[one.to_u64() + 1] = ways.starts[one.to_u64() + 1] + 1
+    }
+    for province in 0..pixels.len() { ways.starts[province + 1] = ways.starts[province + 1] + ways.starts[province] }
+    let points = river_points(TracedRivers.of(rivers)?, provinces, pixels.len())
+    let turns = Vec.from_fn((pairs.len() + BORDERS_AT_A_TIME - 1) / BORDERS_AT_A_TIME) { at => at }
+    let made = std.tasks.par_map_dynamic(turns, 1) { turn =>
+        let own: Vec<(StillCrossing, u32, u8)> = []
+        for at in turn * BORDERS_AT_A_TIME..std.num.min((turn + 1) * BORDERS_AT_A_TIME, pairs.len()) {
+            let (one, other, line) = borders.nth(pairs[at])
+            let bridge = if is_land(land, one) && is_land(land, other) { bridge_between(rivers, line, pixels[one.to_u64()] ?? [0, 0], pixels[other.to_u64()] ?? [0, 0]) } else { 0 }
+            for mask in 0u8..4 {
+                if mask & 1 != 0 && ways.ports[one.to_u64()] is .None || mask & 2 != 0 && ways.ports[other.to_u64()] is .None { continue }
+                let a = (if mask & 1 != 0 { ways.ports[one.to_u64()] } else { ways.middles[one.to_u64()] }) ?? [0.0f32, 0.0f32, 0.0f32]
+                let b = (if mask & 2 != 0 { ways.ports[other.to_u64()] } else { ways.middles[other.to_u64()] }) ?? [0.0f32, 0.0f32, 0.0f32]
+                own.push((StillCrossing { crossing: rules.crossing(heights, line, points, [one, other], a, b, bridge), bridge }, at.to_u32(), mask))
+            }
+        }
+        own
+    }
+    ways.crossings = Vec.with_capacity(pairs.len())
+    for part in made { for (crossing, at, mask) in part { if mask == 0 { ways.crossings.push(crossing) } else { let _ = ways.ported.insert((at, mask), crossing) } } }
+    ways
+}
+
+priv fn is_land(land: content.map.MapData, province: u32) -> bool { if land.definitions.get_view(province) is .Some(own) { own.kind == .Land } else { false } }
+
+/// By province the middle of its pixels, or none.
+priv fn middle_pixels(provinces: map.base.ProvinceMap) -> Vec<Option<[i32; 2]>> {
+    let largest: u32 = 0
+    for id in provinces.ids { largest = std.num.max(largest, id) }
+    let sums: Vec<[i64; 3]> = Vec.filled(largest.to_u64() + 1, [0i64, 0, 0])
+    for row in 0..provinces.height.to_u64() {
+        let z = (provinces.height.to_u64() - 1 - row).to_i64()
+        let start: u64 = 0
+        while start < provinces.width.to_u64() {
+            let run = provinces.run_at(row, start)
+            let count = (run.end - run.start).to_i64()
+            let own = sums[run.id.to_u64()]
+            sums[run.id.to_u64()] = [own[0] + count * (run.start + run.end - 1).to_i64() / 2, own[1] + count * z, own[2] + count]
+            start = run.end
+        }
+    }
+    // Number 0 is no province.
+    Vec.from_fn(sums.len()) { at => if at > 0 && sums[at][2] > 0 { .Some([(sums[at][0] / sums[at][2]).to_i32(), (sums[at][1] / sums[at][2]).to_i32()]) } else { Option<[i32; 2]>.None } }
+}
+
+/// Puts the supply hubs and ports where the map's file of buildings has them. Of several in a province the last counts.
+priv fn RailWays.place_buildings(mut ways: RailWays, provinces: map.base.ProvinceMap, places: [content.map.positions.BuildingPosition], types: content.names.buildings.Buildings) {
+    let hubs: Set<str> = Set.new()
+    types.types.for_each { _, own => if own.supply_node { let _ = hubs.insert(own.slot_name().to_owned()) } }
+    let harbours: Set<str> = Set.new()
+    types.spawn_points.for_each { _, own => if own.is_port { let _ = harbours.insert(own.name.clone()) } }
+    // The files name a kind of place on tens of thousands of lines, so each is looked up once: 1 a hub, 2 a port.
+    let kinds: Map<str, u8> = Map.new()
+    for own in places {
+        let known = kinds.lookup(own.kind)
+        let kind = known ?? 0
+        if known is .None {
+            if types.slot(own.kind) is .Some(slot) && slot is .Bucket(spawn) { kind = if hubs.contains(spawn.name) { 1 } else if harbours.contains(spawn.name) { 2 } else { 0 } }
+            let _ = kinds.insert(own.kind.clone(), kind)
+        }
+        if kind == 0 { continue }
+        let province = provinces.id_from_south(own.x.to_i32(), own.z.to_i32())
+        if province == 0 { continue }
+        let place: Option<[f32; 3]> = .Some([own.x, own.y, own.z])
+        if kind == 1 { ways.middles[province.to_u64()] = place } else { ways.ports[province.to_u64()] = place }
+    }
+}
+
+/// The province at a pixel whose row counts from the south. The map goes on in the east where it ends in the west.
+fn map.base.ProvinceMap.id_from_south(provinces: map.base.ProvinceMap, x: i32, z: i32) -> u32 { if z < 0 { 0 } else { provinces.id_at(x, provinces.height.to_i32() - 1 - z) ?? 0 } }
+
+/// The points of all rivers with the way of the water, by province, in the order in which the rivers were found.
+priv struct RiverPoints { starts: Vec<u32>, points: Vec<RiverPoint> }
+
+priv fn RiverPoints.of(points: RiverPoints, province: u32) -> [RiverPoint] from { points } { if province.to_u64() + 1 < points.starts.len() { points.points.view_of()[points.starts[province.to_u64()].to_u64()..points.starts[province.to_u64() + 1].to_u64()] } else { points.points.view_of()[0..0] } }
+
+priv fn river_points(move traced: TracedRivers, provinces: map.base.ProvinceMap, count: u64) -> RiverPoints {
+    let found: Vec<RiverPoint> = []
+    let starts = Vec.filled(count + 1, 0u32)
+    for river in mut traced.rivers {
+        smooth_river(mut river.points)
+        for at in 0..river.points.len().saturating_sub(1) {
+            let place = river.points[at]
+            let (before, after) = (river.points[at.saturating_sub(1)], river.points[at + 1])
+            let (dx, dz) = (after[0] - before[0], after[1] - before[1])
+            let length = dx.hypot(dz)
+            if !(length > 0.0f32) { continue }
+            let province = provinces.id_from_south(place[0].to_i32(), place[1].to_i32())
+            found.push(RiverPoint { province, place, way: [dx / length, dz / length] })
+            starts[province.to_u64() + 1] = starts[province.to_u64() + 1] + 1
+        }
+    }
+    for province in 0..count { starts[province + 1] = starts[province + 1] + starts[province] }
+    let next = starts.clone()
+    let points: Vec<RiverPoint> = Vec.filled(found.len(), RiverPoint { province: 0, place: [0.0f32, 0.0f32], way: [0.0f32, 0.0f32] })
+    for own in found {
+        let place = next[own.province.to_u64()]
+        points[place.to_u64()] = own
+        next[own.province.to_u64()] = place + 1
+    }
+    RiverPoints { starts, points }
+}
+
+/// The middle of the longest piece of a border.
+priv fn boundary_middle(line: [[u16; 2]]) -> [i32; 2] {
+    let left: std.BTreeSet<(i32, i32)> = std.BTreeSet.new()
+    for point in line { let _ = left.insert((point[1].to_i32(), point[0].to_i32())) }
+    let best: Vec<[i32; 2]> = []
+    while left.pop_first() is .Some(first) {
+        let piece: Vec<[i32; 2]> = [[first.1, first.0]]
+        let next: u64 = 0
+        while next < piece.len() {
+            let (x, z) = (piece[next][0], piece[next][1])
+            next += 1
+            for dz in -1i32..2 { for dx in -1i32..2 { if left.remove((z + dz, x + dx)) { piece.push([x + dx, z + dz]) } } }
+        }
+        if piece.len() > best.len() { best = piece }
+    }
+    let count = best.len().to_i64()
+    let out: [i32; 2] = [0, 0]
+    for axis in 0u64..2 {
+        let sum: i64 = 0
+        for point in best { sum += point[axis].to_i64() * 100000 / count }
+        out[axis] = ((sum + 50000) / 100000).to_i32()
+    }
+    out
+}
+
+/// The pixels from one place to another, from west to east or, for a steep line, from south to north.
+priv fn pixel_line(from_: [i32; 2], to: [i32; 2]) -> Vec<[i32; 2]> {
+    let is_steep = (to[0] - from_[0]).abs() < (to[1] - from_[1]).abs()
+    let a: [i32; 2] = if is_steep { [from_[1], from_[0]] } else { from_ }
+    let b: [i32; 2] = if is_steep { [to[1], to[0]] } else { to }
+    if a[0] > b[0] {
+        let held = a
+        a = b
+        b = held
+    }
+    let (along, aside) = (b[0] - a[0], (b[1] - a[1]).abs())
+    let step: i32 = if a[1] < b[1] { 1 } else { -1 }
+    let (error, y): (i32, i32) = (0, a[1])
+    let out: Vec<[i32; 2]> = Vec.with_capacity(along.to_u64() + 1)
+    for x in a[0]..b[0] + 1 {
+        out.push(if is_steep { [y, x] } else { [x, y] })
+        error += aside
+        if error * 2 >= along {
+            y += step
+            error -= along
+        }
+    }
+    out
+}
+
+/// Which bridge joins two provinces: that of the first river between their middles, on the way over the middle of their border.
+priv fn bridge_between(rivers: content.image.Indexed, line: [[u16; 2]], one: [i32; 2], other: [i32; 2]) -> u8 {
+    let (width, height) = (rivers.width.to_i32(), rivers.height.to_i32())
+    let middle = boundary_middle(line)
+    let way = pixel_line(one, middle)
+    let last = way.len() - 1
+    // Where the line runs towards the first province, the game only exchanges its ends.
+    if way[0] == middle {
+        let held = way[last]
+        way[last] = way[0]
+        way[0] = held
+    }
+    let far = other
+    if (far[0] - one[0]).abs() > width / 2 { far[0] = far[0] + (if one[0] < width / 2 { -width } else { width }) }
+    way.truncate(last)
+    for point in pixel_line(middle, far) { way.push(point) }
+    for point in way {
+        if point[1] < 0 || point[1] >= height { continue }
+        let index = rivers.indices[(height - 1 - point[1]).to_u64() * rivers.width.to_u64() + game.number.rem_euclid_i32(point[0], width).to_u64()]
+        if index <= 11 { return if index > 6 { 2 } else { 1 } }
+    }
+    0
+}
+
+/// Where the railway between the middles `a` and `b` of two provinces crosses their border: at the pixel nearest to both, or on a bridge
+/// at the nearest point of the river, and then straight across it.
+priv fn RailRules.crossing(rules: RailRules, heights: map.base.HeightField, line: [[u16; 2]], rivers: RiverPoints, pair: [u32; 2], a: [f32; 3], b: [f32; 3], bridge: u8) -> Crossing {
+    let direction = unit_of(map.base.subtract(b, a))
+    let position = moved(a, map.base.subtract(b, a), 0.5f32)
+    if !line.is_empty() {
+        let least = std.i32.MAX
+        let nearest: u64 = 0
+        for at in 0..line.len() {
+            let (x, z) = (line[at][0].to_i32(), line[at][1].to_i32())
+            let (dx0, dz0, dx1, dz1) = (x - a[0].to_i32(), z - a[2].to_i32(), x - b[0].to_i32(), z - b[2].to_i32())
+            let distance = dx0 * dx0 + dz0 * dz0 + dx1 * dx1 + dz1 * dz1
+            if distance < least {
+                least = distance
+                nearest = at
+            }
+        }
+        position = [line[nearest][0].to_f32(), 0.0f32, line[nearest][1].to_f32()]
+    }
+    let way = direction
+    if bridge != 0 {
+        let least = std.f32.INFINITY
+        let best: Option<RiverPoint> = .None
+        for province in pair {
+            for own in rivers.of(province) {
+                let (dx, dz) = (own.place[0] - position[0], own.place[1] - position[2])
+                let distance = dx * dx + dz * dz
+                if distance < least {
+                    least = distance
+                    best = .Some(own)
+                }
+            }
+        }
+        if best is .Some(river) {
+            position[0] = river.place[0]
+            position[2] = river.place[1]
+            way = [river.way[1], 0.0f32, -river.way[0]]
+            if map.base.dot(way, direction) < 0.0f32 { way = turned_back(way) }
+        }
+    }
+    position[1] = rail_height(heights, position[0] - 1.0f32, position[2] - 1.0f32)
+    let kind = if bridge == 2 { 1u64 } else { 0u64 }
+    Crossing { position, direction: way, half_width: if bridge == 0 { 0.0f32 } else { rules.half_widths[kind] }, half_gap: if bridge == 0 { 0.0f32 } else { rules.half_gaps[kind] } }
+}
+
+/// Whether a province's railways end at a port at this hour, and the files say where that is.
+fn RailWays.ends_at_port(ways: RailWays, network: RailNetwork, province: u32) -> bool { network.is_port(province) && province.to_u64() < ways.ports.len() && ways.ports[province.to_u64()] is .Some(_) }
+
+/// Where a province's railways end.
+fn RailWays.middle(ways: RailWays, network: RailNetwork, province: u32) -> Option<[f32; 3]> {
+    if province.to_u64() >= ways.middles.len() { return .None }
+    if ways.ends_at_port(network, province) { ways.ports[province.to_u64()] } else { ways.middles[province.to_u64()] }
+}
+
+/// Where the railway between two provinces crosses their border, looking from the smaller number to the larger, or none when one of them
+/// has no place on the map.
+fn RailWays.crossing(ways: RailWays, heights: map.base.HeightField, network: RailNetwork, one: u32, other: u32) -> Option<StillCrossing> {
+    let (low, high) = in_order_of_number(one, other)
+    let a = ways.middle(network, low)?
+    let b = ways.middle(network, high)?
+    let mask = (if ways.ends_at_port(network, low) { 1u8 } else { 0u8 }) | (if ways.ends_at_port(network, high) { 2u8 } else { 0u8 })
+    for at in ways.starts[low.to_u64()]..ways.starts[low.to_u64() + 1] {
+        if ways.others[at.to_u64()] != high { continue }
+        return if mask == 0 { .Some(ways.crossings[at.to_u64()]) } else { ways.ported.lookup((at, mask)) }
+    }
+    // They do not touch: straight from one to the other.
+    .Some(StillCrossing { crossing: ways.rules.crossing(heights, [], RiverPoints { starts: [], points: [] }, [low, high], a, b, 0), bridge: 0 })
+}
