@@ -300,6 +300,19 @@ test "nothing holds past the end of an epoch, a change of the standing or other 
     }
 }
 
+test "a long column holds only as long as each of its pieces does" {
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/extremes.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let on = opened()?
+        defer on.close()
+        // Alone, because in a wish for several columns the others would end the hours.
+        for field in 0..5u16 {
+            for step in 0..40i32 { assert holds_to_its_ends(on, Wish { table: .Recorded(200), fields: [.Value(field)], rows: .All }, step * 10 + step % 9) }
+        }
+    }
+}
+
 test "steps go through hours in which a table is truncated" {
     let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/following.recording")? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
