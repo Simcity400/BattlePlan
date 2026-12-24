@@ -229,12 +229,19 @@ for name, link, change in (("linked-player-mods", "player/mod", ("write", "~/{}/
 for which, at in (("game", 0), ("player", 1)):
     name = f"linked-{which}"
     place = campaign(name)
-    put(base / name / "second/there.txt", "x")
-    links += [row("folder", f"~/{name}/door", place[at]), row("folder", f"~/{name}/spare", f"~/{name}/second")]
-    through = tuple(f"~/{name}/door" if index == at else folder for index, folder in enumerate(place))
+    put(base / name / "second/there.txt", "x"), put(base / name / "porch/there.txt", "x")
+    links += [row("folder", f"~/{name}/porch/door", place[at]), row("folder", f"~/{name}/porch/spare", f"~/{name}/second")]
+    through = tuple(f"~/{name}/porch/door" if index == at else folder for index, folder in enumerate(place))
     do("case", name), do("record", *through)
     hear("mount", *through), after(("write", f"{place[0]}/mods/zz/{FLAG}", "zz_b") if at == 0 else ("write", f"{place[1]}/mod/zz.mod", 'name="zz" path="nowhere"'))
-    hear("mount", *through), after(("move", f"~/{name}/door", f"~/{name}/shut"), ("move", f"~/{name}/spare", f"~/{name}/door"))
+    hear("mount", *through), after(("move", f"~/{name}/porch/door", f"~/{name}/porch/shut"), ("move", f"~/{name}/porch/spare", f"~/{name}/porch/door"))
+name = "linked-inside"
+place = campaign(name)
+(base / name / "player").rename(base / name / "game/player")
+place = (place[0], f"{place[0]}/player")
+elsewhere(name, "game/player/mod", "shared")
+do("case", name), do("record", *place)
+hear("mount", *place), after(("write", f"~/{name}/shared/zz.mod", 'name="zz" path="nowhere"'))
 name = "linked-music"
 place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
 elsewhere(name, "game/mods/zz/music", "shared/music")
