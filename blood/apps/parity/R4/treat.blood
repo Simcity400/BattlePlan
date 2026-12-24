@@ -15,7 +15,7 @@ priv fn treat_into(container: record.file.Container, into: str, options: [str]) 
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
     // The Rust app of format 1 kept its results in the recording. Today they are worked out by other rules.
     let outdated: Vec<str> = [form.name.clone() for form in container.root.forms if container.format < 6 && !form.name.starts_with("recorder.")]
-    record.write.treat(container, move fd, [], outdated, shares_of(options), { => true })?
+    record.write.treat(container, move fd, [], outdated, shares_of(options), record.write.Stop.new())?
 }
 
 /// How sections are shared, to try others: raw kilobytes together and apart, `column` or `time`, raw bytes of a bundle.
@@ -44,7 +44,7 @@ fn tighten_file(path: str, into: str, mut out: std.bytes.Bytes) -> u8 needs { re
 priv fn tighten_into(container: record.file.Container, into: str) needs { record.write.Writing } fails { record.write.NotWritten } {
     let _ = try std.sys.Fs.remove(into)
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
-    record.write.tighten(container, move fd, { => true })?
+    record.write.tighten(container, move fd, record.write.Stop.new())?
 }
 
 /// Whether a treated recording tells the same as the one that it was made from.
@@ -53,7 +53,7 @@ fn say_same(path: str, treated: str, mut out: std.bytes.Bytes) -> u8 needs { rec
     defer container.close()
     let other = record.file.Container.open(treated, .Today) catch { why => fail .Held(why) }
     defer other.close()
-    record.write.tells_the_same(container, other, { => true })?
+    record.write.tells_the_same(container, other, record.write.Stop.new())?
     out.push_str("every cell of both is the same at every hour\n")
     0
 }

@@ -77,10 +77,10 @@ test "a recording packed small holds the same, is known by its first name and pa
         write_first("a", 5_000, true)?
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
-        tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, { => true })?
+        tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, Stop.new())?
         let small = record.file.Container.open("b", .Today)?
         defer small.close()
-        holds_the_same(container, small, { => true })?
+        holds_the_same(container, small, Stop.new())?
         let unpacker = container.unpacker()
         defer unpacker.close()
         assert small.length < container.length
@@ -89,7 +89,7 @@ test "a recording packed small holds the same, is known by its first name and pa
         write_first("c", 4_990, true)?
         let other = record.file.Container.open("c", .Today)?
         defer other.close()
-        assert (try holds_the_same(container, other, { => true })) is .Err(_)
+        assert (try holds_the_same(container, other, Stop.new())) is .Err(_)
         // Whatever is written later makes it worth packing again.
         let writer = Writer.resume(std.sys.Fs.open("b", .ReadWrite)?, small, LIVE_RULES)?
         defer writer.close()
@@ -106,8 +106,10 @@ test "packing small stops when it is told to" {
         write_first("a", 3_000, true)?
         let container = record.file.Container.open("a", .Today)?
         defer container.close()
-        assert (try tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, { => false })) is .Err(.Stopped)
-        assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], SHARES, { => false })) is .Err(.Stopped)
+        let stopped = Stop.new()
+        stopped.ask()
+        assert (try tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, stopped)) is .Err(.Stopped)
+        assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], SHARES, stopped)) is .Err(.Stopped)
     }
 }
 
@@ -165,7 +167,7 @@ test "an epoch that grew far too long is cut, and reads as before" {
         // The treatment cuts it where reading an hour would cost most.
         let settled = record.file.Container.open("a", .Today)?
         defer settled.close()
-        let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, { => true })?
+        let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
         assert treated.kappa >= record.layout.KAPPA
         assert first_wrong("b", hours, 400) { key, hour => busy(key, hour) }? == .None
     }
