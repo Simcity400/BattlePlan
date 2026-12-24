@@ -1,0 +1,289 @@
+/// Where the pointer and the keyboard are in a widget, and what is meant when they press something. A widget keeps this itself
+/// and is due again when anything of it looks different.
+namespace widget.core
+
+/// What an input asks for. `Body`: the family of the widget gets this input, and after it `then`, the letting go of a click.
+/// What rails and the list of choices need has been done already.
+pub enum Meant { Nothing, Control(Control), IconMenu(draw.marks.Point), Action(value.body.Action), Body { input: Input, then: Option<Input> } }
+
+/// A button that is held down on something. When that is gone from the sheet, letting go does nothing.
+@derive(Copy, Eq)
+priv struct ButtonDown { on: Option<draw.marks.Key>, is_lost: bool }
+priv fn still_on(press: Option<ButtonDown>) -> Option<draw.marks.Key> { if press is .Some(own) { if !own.is_lost { return own.on } }; .None }
+priv fn after_build(press: Option<ButtonDown>, held: Vec<draw.marks.Key>) -> Option<ButtonDown> {
+    let .Some(own) = press else { return .None }
+    let is_gone = if own.on is .Some(key) { !held.contains(key) } else { false }
+    .Some(ButtonDown { on: own.on, is_lost: own.is_lost || is_gone })
+}
+
+/// `under`: the key of what is under the pointer; `hover`, if that is a control, whether it is held down, and `button`, if it
+/// is one of a state. The next build shows them. `keyed`: what the keyboard has reached. `drag`: the rail that is dragged.
+pub struct Pointing {
+    pub at: Option<draw.marks.Point> = .None
+    pub under: Option<draw.marks.Key> = .None
+    pub is_focused: bool = false
+    pub keyed: Option<KeyStop> = .None
+    pub hover: Option<Control> = .None
+    pub is_pressed: bool = false
+    pub button: Option<Lit> = .None
+    pub drag: Option<RailDrag> = .None
+    priv hushed: Option<(draw.marks.Point, Option<draw.marks.Key>)> = .None
+    priv primary: Option<ButtonDown> = .None
+    priv secondary: Option<ButtonDown> = .None
+}
+
+/// The control with this key on the sheet that is shown.
+priv fn Widget.control_at(w: Widget, key: draw.marks.Key) -> Option<Control> {
+    let all: [Control; 12] = [.Grip, .Icon, .Title, .Measure, .Country, .ViewMenu, .Time, .Back, .Menu, .Expand, .Total, .Scope]
+    for own in all { if control_key(own) == key { return .Some(own) } }
+    if w.kept.given is .Some(shown) { if shown.frame.back is .Some(drill) {
+        for step in 0..std.num.min(drill.path.len() + 1, 256) { if control_key(.Crumb(step.to_u8())) == key { return .Some(.Crumb(step.to_u8())) } }
+    } }
+    .None
+}
+priv fn Widget.key_at(mut w: Widget, at: draw.marks.Point) -> Option<draw.marks.Key> needs { sys.maths.C } { if w.kept.sheet.pick(at) is .Some(hit) { .Some(hit.key) } else { .None } }
+/// The key, if it belongs to the body and not to the frame or a button.
+priv fn Widget.of_body(w: Widget, key: Option<draw.marks.Key>) -> Option<draw.marks.Key> {
+    let .Some(own) = key else { return .None }
+    if w.control_at(own) is .None && pressed_action(w.actions, own) is .None { key } else { .None }
+}
+/// The place of the body that the pointer is on.
+priv fn body_under(w: Widget) -> Option<draw.marks.Key> { if w.pointing.hover is .None && w.pointing.button is .None { w.pointing.under } else { .None } }
+/// An input for the family, where its body is shown.
+priv fn Widget.for_body(w: Widget, given: WidgetGiven, input: Input) -> Meant { if shows_body(w, given) { .Body { input, then: .None } } else { .Nothing } }
+
+/// After every build: whether what is held down is still there.
+priv fn check_presses(mut w: Widget) {
+    if w.pointing.primary is .None && w.pointing.secondary is .None { return }
+    let held = w.kept.sheet.hit_keys()
+    w.pointing.primary = after_build(w.pointing.primary, held)
+    w.pointing.secondary = after_build(w.pointing.secondary, held)
+}
+/// Looks again at what is under the pointer, which something may have moved to.
+priv fn look_under(mut w: Widget, given: WidgetGiven) needs { sys.maths.C } {
+    let .Some(at) = w.pointing.at else { return }
+    let before = body_under(w)
+    let now = w.key_at(at)
+    w.point_on(now)
+    if !shows_body(w, given) { return }
+    let over = body_under(w)
+    if over != before { w.kept.is_due = true }
+    // Without the look at `stranger` a place that the rows do not know would have the widget built after every step.
+    if !w.has_list || over == w.list.hover || over is .Some(_) && over == w.stranger { return }
+    w.list.hover = over
+    w.kept.is_due = true
+}
+/// This is under the pointer now.
+priv fn Widget.point_on(mut w: Widget, under: Option<draw.marks.Key>) {
+    let hover: Option<Control> = .None
+    let button: Option<Lit> = .None
+    if under is .Some(key) {
+        hover = w.control_at(key)
+        if hover is .None && pressed_action(w.actions, key) is .Some(action) { button = .Some(Lit { action, pressed: still_on(w.pointing.primary) == under }) }
+    }
+    w.pointing.under = under
+    if hover != w.pointing.hover || button != w.pointing.button {
+        w.pointing.hover = hover
+        w.pointing.button = button
+        w.kept.is_due = true
+    }
+    w.press_under()
+}
+/// Works out anew whether what is under the pointer is held down.
+priv fn Widget.press_under(mut w: Widget) {
+    let is_held = w.pointing.under is .Some(_) && still_on(w.pointing.primary) == w.pointing.under
+    let is_pressed = is_held && w.pointing.hover is .Some(_)
+    if is_pressed != w.pointing.is_pressed {
+        w.pointing.is_pressed = is_pressed
+        w.kept.is_due = true
+    }
+    let .Some(lit) = w.pointing.button else { return }
+    if lit.pressed == is_held { return }
+    w.pointing.button = .Some(Lit { action: lit.action.clone(), pressed: is_held })
+    w.kept.is_due = true
+}
+priv fn Widget.reach(mut w: Widget, stop: Option<KeyStop>) {
+    if w.pointing.keyed == stop { return }
+    w.pointing.keyed = stop
+    w.kept.is_due = true
+}
+/// Nothing is held down any more.
+priv fn let_go(mut w: Widget) {
+    w.pointing.primary = .None
+    w.pointing.secondary = .None
+    w.pointing.drag = .None
+    w.press_under()
+}
+
+pub fn Widget.move_to(mut w: Widget, given: WidgetGiven, at: draw.marks.Point) -> Meant needs { sys.maths.C } {
+    if w.pointing.drag is .Some(drag) {
+        w.drag_to(drag, at)
+        return .Nothing
+    }
+    if w.pointing.at is .None { w.kept.is_due = true }
+    let under = w.key_at(at)
+    if w.pointing.hushed is .Some(from) { if from.0 != at && from.1 != under { w.pointing.hushed = .None } }
+    w.pointing.at = .Some(at)
+    w.point_on(under)
+    w.for_body(given, .Move { at, over: body_under(w) })
+}
+pub fn Widget.leave(mut w: Widget, given: WidgetGiven) -> Meant {
+    if w.pointing.at is .Some(_) { w.kept.is_due = true }
+    w.pointing.at = .None
+    w.pointing.hushed = .None
+    w.point_on(.None)
+    let_go(mut w)
+    w.for_body(given, .Leave)
+}
+pub fn Widget.press(mut w: Widget, given: WidgetGiven, at: draw.marks.Point, button: Button, f: draw.style.FrameStyle) -> Meant needs { sys.maths.C } {
+    w.reach(.None)
+    if button is .Primary {
+        for i in 0..w.rails.all.len() {
+            let rail = w.rails.all[i]
+            if !rail.hit(f.click_slop).contains(at) { continue }
+            let drag = rail.grab(at)
+            let meant = w.leave(given)
+            w.pointing.drag = .Some(drag)
+            w.glides_in = .None
+            w.drag_to(drag, at)
+            return meant
+        }
+    }
+    let on = w.key_at(at)
+    let press: Option<ButtonDown> = .Some(ButtonDown { on, is_lost: false })
+    if button is .Primary {
+        w.pointing.primary = press
+        w.pointing.hushed = .Some((at, on))
+    } else { w.pointing.secondary = press }
+    w.press_under()
+    if on is .Some(_) && w.of_body(on) is .None { return .Nothing }
+    w.for_body(given, .Press { at, over: on, button })
+}
+priv fn Widget.drag_to(mut w: Widget, drag: RailDrag, at: draw.marks.Point) {
+    let offset = drag.offset(at)
+    if drag.across { w.scroll_across(offset, offset) } else if (if w.choices is .Some(_) { w.choosing.scroll.follow(offset, offset) } else { w.list.scroll.follow(offset, offset) }) { show_scrolled(mut w) }
+}
+/// Lets go. Something is meant only where it was pressed.
+pub fn Widget.release(mut w: Widget, given: WidgetGiven, at: draw.marks.Point, button: Button) -> Meant needs { sys.maths.C } {
+    if button is .Primary && w.pointing.drag is .Some(drag) {
+        w.pointing.drag = .None
+        w.drag_to(drag, at)
+        return w.move_to(given, at)
+    }
+    let under = w.key_at(at)
+    let pressed = still_on(if button is .Primary { w.pointing.primary } else { w.pointing.secondary })
+    if button is .Primary { w.pointing.primary = .None } else { w.pointing.secondary = .None }
+    w.press_under()
+    let elsewhere = w.for_body(given, .Release { at, over: .None, button })
+    let .Some(key) = under else { return elsewhere }
+    if pressed != under { return elsewhere }
+    if w.control_at(key) is .Some(control) {
+        if button is .Primary { return .Control(control) }
+        return if control is .Icon { .IconMenu(draw.marks.Point { x: at.x.round(), y: at.y.round() }) } else { elsewhere }
+    }
+    if pressed_action(w.actions, key) is .Some(action) { return if button is .Primary { meant_by(action) } else { elsewhere } }
+    w.for_body(given, .Release { at, over: under, button })
+}
+priv fn meant_by(action: value.body.Action) -> Meant { if action is .Back(_) { .Control(.Back) } else { .Action(action.clone()) } }
+priv fn Widget.click(mut w: Widget, given: WidgetGiven, at: draw.marks.Point, f: draw.style.FrameStyle) -> Meant needs { sys.maths.C } {
+    let down = w.press(given, at, .Primary, f)
+    let up = w.release(given, at, .Primary)
+    if down is .Body { input, .. } {
+        if up is .Body { input: last, .. } { return .Body { input, then: .Some(last) } }
+        if up is .Nothing { return .Body { input, then: .None } }
+    }
+    up
+}
+/// Presses something by its key, as a screen reader does. What is gone from the sheet cannot be pressed.
+pub fn Widget.activate(mut w: Widget, given: WidgetGiven, key: draw.marks.Key, f: draw.style.FrameStyle) -> Meant needs { sys.maths.C } {
+    if w.kept.sheet.hit_keys().contains(key) {
+        if w.control_at(key) is .Some(control) { return .Control(control) }
+        if pressed_action(w.actions, key) is .Some(action) { return meant_by(action) }
+        if w.kept.sheet.extent(key) is .Some(rect) { return w.click(given, rect.centre(), f) }
+        return .Nothing
+    }
+    for node in w.kept.sheet.spoken() { if node.said.key == key && !node.said.bounds.is_empty() { return w.click(given, node.said.bounds.centre(), f) } }
+    .Nothing
+}
+/// A wheel or a touchpad that went `by` so many pixels.
+pub fn Widget.wheel(mut w: Widget, given: WidgetGiven, at: draw.marks.Point, by: draw.marks.Point, step: WheelStep, f: draw.style.FrameStyle) -> Meant {
+    if given.is_choosing() {
+        let _ = choose(mut w, given, .Wheel { at, by, step }, f)
+        return .Nothing
+    }
+    w.for_body(given, .Wheel { at, by, step })
+}
+/// A key of the keyboard. Escape in a widget that was drilled into is left to the page, which alone knows whether the page or
+/// the body holds the way back.
+pub fn Widget.key(mut w: Widget, given: WidgetGiven, nav: Nav, mods: Mods, time_ms: u64, f: draw.style.FrameStyle) -> Meant needs { sys.maths.C } {
+    let is_used = nav is .Activate && !mods.ctrl && !mods.alt
+    if w.pointing.keyed is .Some(stop) && !(w.pointing.keyed == .Some(.Panel)) {
+        if nav is .Escape { w.reach(.Some(.Panel)) }
+        if !is_used { return .Nothing }
+        if stop is .Control(control) { return .Control(control) }
+        if stop is .Body(at) { if at.to_u64() < w.stops.len() { return w.click(given, w.stops[at.to_u64()].centre(), f) } }
+        return .Nothing
+    }
+    if given.is_choosing() { return if choose(mut w, given, .Key { nav, mods, time_ms }, f) is .Some(action) { .Action(action) } else { .Nothing } }
+    if shows_body(w, given) { return .Body { input: .Key { nav, mods, time_ms }, then: .None } }
+    if is_used && !w.actions.is_empty() { return meant_by(w.actions[w.actions.find_index { action => action.is_primary() } ?? 0]) }
+    .Nothing
+}
+/// The keyboard goes on to the next place where it stops, or back to the one before: the widget itself, the controls of its
+/// header from left to right, the places in its body. Answers whether it is still in this widget.
+pub fn Widget.tab(mut w: Widget, back: bool) -> bool {
+    let next = next_stop(key_stops(w.layout, w.stops.len()), w.pointing.keyed, back)
+    w.reach(next)
+    next is .Some(_)
+}
+pub fn Widget.focus(mut w: Widget, given: WidgetGiven, on: bool, f: draw.style.FrameStyle) -> Meant {
+    if w.pointing.is_focused != on { w.kept.is_due = true }
+    w.pointing.is_focused = on
+    if !on {
+        w.reach(.None)
+        let_go(mut w)
+    }
+    if given.is_choosing() {
+        let _ = choose(mut w, given, .Focus { on }, f)
+        return .Nothing
+    }
+    w.for_body(given, .Focus { on })
+}
+
+/// An input for the list of the body: what its family does first with whatever it gets. Answers what is meant by it.
+pub fn Widget.obey<R: Rows>(mut w: Widget, input: Input, rows: R, f: draw.style.FrameStyle) -> Option<ListEvent> {
+    let before = w.list.clone()
+    let event = w.list.obey(input, rows, f)
+    if w.reduced { w.list.scroll.snap() }
+    ask_list(mut w, f)
+    if w.list.scroll.at() != before.scroll.at() || w.list.scroll.target() != before.scroll.target() { w.is_at_once = true }
+    if w.list != before { w.kept.is_due = true }
+    event
+}
+/// Scrolls the columns of the body to a place, at most as far as `most`.
+pub fn Widget.scroll_across(mut w: Widget, to: f32, most: f32) {
+    let across = to.clamp(0.0, most.max(0.0))
+    if w.across == across { return }
+    w.across = across
+    show_scrolled(mut w)
+}
+
+priv fn key_stops(layout: Option<FrameLayout>, places: u64) -> Vec<KeyStop> {
+    let out: Vec<KeyStop> = [.Panel]
+    if layout is .Some(own) {
+        let controls: Vec<(f32, Control)> = []
+        if own.back_place() is .Some(rect) { controls.push((rect.x0, .Back)) }
+        if own.measure is .Some(placed) { controls.push((placed.rect.x0, placed.control)) }
+        for placed in own.controls { controls.push((placed.rect.x0, placed.control)) }
+        controls.sort_by({ a, b => game.number.total_cmp(a.0.to_f64(), b.0.to_f64()) })
+        for control in controls { out.push(.Control(control.1)) }
+    }
+    for i in 0..std.num.min(places, 256) { out.push(.Body(i.to_u8())) }
+    out
+}
+/// The stop after or before this one; nothing beyond both ends.
+priv fn next_stop(stops: [KeyStop], now: Option<KeyStop>, back: bool) -> Option<KeyStop> {
+    let at: Option<u64> = if now is .Some(own) { stops.find_index { stop => stop == own } } else { .None }
+    let .Some(i) = at else { return if stops.is_empty() { .None } else { .Some(stops[if back { stops.len() - 1 } else { 0 }]) } }
+    if back { if i > 0 { .Some(stops[i - 1]) } else { .None } } else if i + 1 < stops.len() { .Some(stops[i + 1]) } else { .None }
+}
