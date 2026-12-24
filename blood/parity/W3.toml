@@ -1,0 +1,220 @@
+unit = "W3"
+folders = ["pkg/widget/bars", "pkg/widget/flow", "pkg/widget/meter", "pkg/widget/card", "pkg/widget/upgrades", "pkg/widget/family"]
+build = "blood/apps/parity/W3/reference.py lays the Rust side into another checkout as the crates w3-reference and w3-models; its head says how they are built and which faults of the Rust app are repaired there first"
+rust = "OUT/w3-reference.exe OUT; and for the views of a recording OUT/w3-models.exe OUT RECORDING GAME USER CACHE"
+blood = "python tools/blood.py run parity.w3.main -- OUT"
+compare = "python blood/apps/parity/W3/compare.py OUT"
+inputs = "all that is made up, chosen and done to a widget lies in OUT/PART.given, written by the Rust side"
+
+[[case]]
+kind = "vectors"
+part = "bars-made"
+what = "widget.bars, Bars.of against BarsBuilder::build: 4,000 sets of rows as a view hands them in, of all seven forms: ranked up and down, cut to the first few with a followed row, numbered, below headings, with hidden parts and more parts than entries, with facts in any order, twice and in two ways of writing, a race made with parts but without any; what is refused, with its row and column"
+
+[[case]]
+kind = "vectors"
+part = "bars-asked"
+what = "widget.bars, Bars.asked against project_population: 900 questions of a view to a dataset: which rows are asked for, followed, lacking, named twice, ranked, cut to the first few, summed, split into parts, folded into others, hidden; opponents, facts of the dataset, colours of countries; the bars that come of them, their foot, and what is refused, with its row and column"
+
+[[case]]
+kind = "vectors"
+part = "bars"
+what = "widget.bars: 260 made-up widgets of all seven forms through four to six hours each, with the next hour or without, in tiles from 180 by 80 to 800 by 500 and on plates up to 2600 by 1300, both colour schemes, zoom, pictures that come; pointed at, clicked, scrolled, walked with the keys, sorted, folded, drilled into; every mark, clip, spoken node, hover card, fact for scripts and foot after every step and frame, with fades and rolling numbers on their way"
+
+[[case]]
+kind = "vectors"
+part = "bars-calm"
+what = "widget.bars, 260 widgets like those of the part above, but from hour to hour only up to three rows change and everything else mostly stays: what an app that is dragged through a campaign sees. Here a layout takes rows, columns and colours over from the one before"
+
+[[case]]
+kind = "vectors"
+part = "flows"
+what = "widget.flow: the same for 260 flows on two sides and around a middle, with parts, others that are opened, legends, senders' colours, followed nodes, nodes under new keys after a drill-down"
+
+[[case]]
+kind = "vectors"
+part = "flows-calm"
+what = "widget.flow, 260 widgets like those of the part above, but from hour to hour only up to three rows change and everything else mostly stays: what an app that is dragged through a campaign sees. Here a layout takes rows, columns and colours over from the one before"
+
+[[case]]
+kind = "vectors"
+part = "meters"
+what = "widget.meter: the same for 260 widgets with tracks, thresholds, pairs, chips, notes and their short forms, headings that fold"
+
+[[case]]
+kind = "vectors"
+part = "meters-calm"
+what = "widget.meter, 260 widgets like those of the part above, but from hour to hour only up to three rows change and everything else mostly stays: what an app that is dragged through a campaign sees. Here a layout takes rows, columns and colours over from the one before"
+
+[[case]]
+kind = "vectors"
+part = "cards"
+what = "widget.card: the same for 260 cards with a person, large figures, readings, skills and badges, sections in one or two columns, items as rows, large, as tiles and as marks, lists, tracks, dates, states, pictures on plates"
+
+[[case]]
+kind = "vectors"
+part = "cards-calm"
+what = "widget.card, 260 widgets like those of the part above, but from hour to hour only up to three rows change and everything else mostly stays: what an app that is dragged through a campaign sees. Here a layout takes rows, columns and colours over from the one before"
+
+[[case]]
+kind = "vectors"
+part = "upgrades"
+what = "widget.upgrades: the same for 260 trees of upgrades in three widths, with levels, work on its way, an agency that is not there yet, and trees that are not known"
+
+[[case]]
+kind = "recording"
+part = "views"
+what = "all 60 views that these families draw (45 bars, 3 flows, 8 cards, 3 meters, 1 upgrades), read through the page of the Rust app at six hours, each hour with the next one; three sizes and both colour schemes, driven like the made-up ones; from long8 as Germany and from uk8, another campaign with mods, as the United Kingdom; 720 widgets"
+
+[[allowed]]
+where = "widget.bars, widget.card, widget.upgrades: digits that roll, in the one frame in which the widget was built"
+why = "When something is pointed at or chosen the Rust app draws parts again of which nothing has changed, and a figure that is rolling jumps to its end for that one frame and then goes on rolling. Ours draws only parts that changed, so the figure rolls on. compare.py counts such a frame only if the sheet was built in it and all but the digits is equal; the frames after it are equal. 25 of the made-up frames, none in the views of the recording."
+approved = true
+
+[[allowed]]
+where = "widget.bars: the widths of columns after an hour in which only figures changed"
+why = "The Rust app keeps the widths of the last hour until a name, a rank or a picture changes (widget-bars/src/layout.rs, same_geometry_inputs), so that a longer figure can run over the edge of its column. Ours measures at every hour. Read in the Rust source; no case of this comparison shows it."
+approved = true
+
+[[allowed]]
+where = "faults of the Rust app that reference.py repairs before it is compared (REPAIRED)"
+why = "Bars with two sides keep the old bar behind the new one, or the app ends in a panic (widget-bars/src/layout.rs, the head of a row counts lines that were taken out). The line between ranked rows and a followed one stays where it was. A widget is built after every step while something that fades out lies under the pointer, and all that glides stands at its goal for a frame (widget-core/src/panel.rs). A click on a row or a node that fades out opens it. Meters, and rows of a card that are taken over, are written with as many places as suited an earlier hour, so that one row says 100.0% beside others that say 100%. An empty body keeps the size of its letters when the zoom changes. Headings between shares with a second line are drawn into the row above. When a part of a bar is opened or closed again, what comes from where hangs on the order in which a table of hashes is walked, another one from run to run (widget-bars/src/layout.rs, drills): the repair walks the parts by their keys, ours goes by the order in which they are drawn. Each of these draws or does what is not so; ours does none of it."
+approved = true
+
+[[cost]]
+how = "blood/apps/parity/W3/cost.rs and cost.blood: both programs do the same frames, one after the other, on one Boat machine (Wine 9), five rounds in turn. A frame is what an app does between two pictures: an input if there is one, a build where something changed, a step, and the hover card. Making the rows is not in it. The middle frame of each phase, by the wall clock and not in thread time: each program has one thread, and other work ran on the machine, which is why the rounds differ. The ratio is Rust : ours, the middle of the rounds with the least and the most. `taken`: how often ours took memory. The letters are measured by the made-up rule of the comparison, not by a font. hour-none, -few, -all: the next hour while time is dragged, in which nothing, a tenth or every figure changed; far: a jump of 5,000 hours; pointer: it comes to another place"
+table = """
+             phase            Rust us   ours us    ratio (least to most)  taken
+bars-10      first              603.4     378.9      1.6 (1.2 to 2.4)    1317
+bars-10      hour-none          124.8      46.0      2.8 (2.5 to 4.4)     255
+bars-10      hour-few           137.6      75.8      1.7 (1.7 to 3.1)     341
+bars-10      hour-all           261.9     124.5      2.0 (1.8 to 2.9)     484
+bars-10      hour-played        174.3      90.9      1.9 (1.8 to 2.4)     354
+bars-10      play                13.3      10.6      1.3 (1.1 to 2.1)     152
+bars-10      far                375.5     147.2      2.6 (2.3 to 3.1)     551
+bars-10      pointer             19.4      17.7      1.2 (1.0 to 1.2)     158
+bars-10      pointer-rests        4.8       4.9      1.0 (0.9 to 1.0)      20
+bars-10      wheel                5.1       5.4      0.9 (0.9 to 1.0)      20
+bars-30      first             1350.9     987.4      1.4 (1.1 to 1.4)    2873
+bars-30      hour-none          300.8     109.6      2.9 (2.1 to 4.0)     466
+bars-30      hour-few           327.7     213.7      1.6 (1.3 to 2.0)     689
+bars-30      hour-all           657.9     342.8      1.9 (1.8 to 2.7)    1114
+bars-30      hour-played        451.5     243.7      1.6 (1.6 to 2.7)     760
+bars-30      play                33.1      27.4      1.2 (1.1 to 1.2)     322
+bars-30      far                965.5     391.2      2.6 (2.3 to 3.8)    1229
+bars-30      pointer             53.0      37.3      1.4 (1.3 to 2.0)     328
+bars-30      pointer-rests        6.1       5.3      1.1 (0.7 to 1.8)       6
+bars-30      wheel                6.5       5.8      1.1 (0.7 to 1.7)       6
+bars-200     first             2440.4    1859.8      1.3 (0.7 to 1.6)    6500
+bars-200     hour-none         1197.5     206.8      5.8 (3.9 to 6.6)     568
+bars-200     hour-few          1213.8     626.3      2.1 (1.8 to 2.1)    1652
+bars-200     hour-all          1609.7     904.5      1.9 (1.2 to 2.1)    2192
+bars-200     hour-played       1545.2     750.5      2.1 (1.8 to 2.3)    1737
+bars-200     play                43.6      34.6      1.2 (1.1 to 2.0)     385
+bars-200     far               1834.2     872.0      2.1 (1.9 to 2.3)    2300
+bars-200     pointer           1867.7     261.9      7.4 (5.3 to 10.4)     690
+bars-200     pointer-rests        6.4       5.8      1.1 (1.0 to 1.7)       6
+bars-200     wheel             2134.2     503.6      4.2 (3.9 to 4.4)     790
+shares-30    first             2603.2    1947.8      1.4 (0.9 to 1.6)    4683
+shares-30    hour-none          439.9     227.7      2.0 (1.2 to 2.4)     831
+shares-30    hour-few          1441.4     802.3      1.8 (1.2 to 1.9)    1908
+shares-30    hour-all          2051.8    1355.3      1.5 (1.5 to 1.8)    3055
+shares-30    hour-played       1966.6    1449.8      1.3 (1.2 to 1.6)    2874
+shares-30    play               100.9      67.8      1.5 (1.2 to 2.0)     359
+shares-30    far               2060.9    1345.3      1.6 (1.2 to 2.2)    3066
+shares-30    pointer            306.2     187.1      1.8 (1.3 to 2.5)     421
+shares-30    pointer-rests        0.2       0.4      0.5 (0.2 to 1.0)       0
+shares-30    wheel                0.4       0.7      0.5 (0.3 to 1.0)       0
+paired-30    first             1261.9    1157.0      1.0 (0.9 to 1.6)    2883
+paired-30    hour-none          284.4     127.9      2.1 (1.8 to 2.5)     576
+paired-30    hour-few           368.7     259.1      1.4 (1.2 to 1.6)     827
+paired-30    hour-all           868.2     474.6      1.8 (1.7 to 2.0)    1438
+paired-30    hour-played        531.1     349.4      1.5 (1.3 to 2.1)     960
+paired-30    play                43.5      34.1      1.3 (1.0 to 2.0)     351
+paired-30    far                885.1     471.8      1.9 (1.6 to 2.2)    1419
+paired-30    pointer             77.3      48.8      1.6 (1.3 to 2.1)     365
+paired-30    pointer-rests        0.2       0.4      0.5 (0.2 to 1.0)       0
+paired-30    wheel                0.3       0.7      0.4 (0.3 to 1.0)       0
+flow-8       first             1364.0     596.9      2.2 (1.6 to 3.3)    2416
+flow-8       hour-none          545.8      97.0      5.5 (4.8 to 8.9)     218
+flow-8       hour-few           691.6     480.1      1.4 (1.3 to 1.5)    1705
+flow-8       hour-all           611.0     478.8      1.2 (1.0 to 1.5)    1717
+flow-8       hour-played        734.3     601.3      1.2 (1.1 to 1.3)    2801
+flow-8       play                31.1      28.9      1.0 (0.8 to 1.5)      55
+flow-8       far                611.9     481.1      1.3 (0.8 to 2.0)    1704
+flow-8       pointer             70.5      57.0      1.3 (1.0 to 1.5)      99
+flow-8       pointer-rests        6.0       6.5      0.9 (0.6 to 1.0)      44
+flow-8       wheel                6.1       6.6      1.0 (0.6 to 1.6)      44
+flow-20      first             2771.8    1465.1      2.0 (1.3 to 2.1)    4933
+flow-20      hour-none         1123.8     234.9      4.8 (4.4 to 5.6)     385
+flow-20      hour-few          1353.0    1246.0      1.1 (1.0 to 1.2)    3717
+flow-20      hour-all          1383.0    1254.8      1.0 (0.9 to 1.2)    3755
+flow-20      hour-played       1839.1    1751.2      1.0 (1.0 to 1.2)    7769
+flow-20      play                85.5      76.2      1.1 (0.7 to 1.3)      66
+flow-20      far               1498.7    1144.7      1.4 (1.2 to 1.4)    3717
+flow-20      pointer           1425.7     983.5      1.4 (1.4 to 1.8)    3532
+flow-20      pointer-rests       13.1      10.2      1.3 (1.1 to 1.6)      17
+flow-20      wheel               13.2      10.4      1.3 (1.0 to 1.4)      17
+card-12      first              274.6     188.7      1.5 (1.0 to 2.1)     863
+card-12      hour-none           89.5      35.6      2.7 (2.2 to 3.1)     219
+card-12      hour-few           100.0      54.9      2.0 (1.3 to 3.2)     310
+card-12      hour-all           156.3      98.2      1.8 (1.3 to 2.7)     495
+card-12      hour-played        141.6      71.8      2.0 (1.5 to 2.9)     338
+card-12      play                 3.0       2.6      1.1 (1.1 to 1.7)      27
+card-12      far                156.3     100.8      1.5 (1.2 to 2.3)     499
+card-12      pointer              4.0       4.5      0.9 (0.8 to 1.3)      28
+card-12      pointer-rests        3.5       2.9      1.2 (1.1 to 1.8)       5
+card-12      wheel              189.1     124.5      1.5 (1.4 to 2.4)     377
+card-60      first              752.6     501.4      1.4 (0.9 to 2.0)    2290
+card-60      hour-none          244.5      72.8      3.4 (2.9 to 3.7)     308
+card-60      hour-few           273.1     165.4      1.7 (1.5 to 2.4)     699
+card-60      hour-all           452.6     333.9      1.4 (0.8 to 1.5)    1592
+card-60      hour-played        345.5     196.0      1.9 (0.9 to 2.4)     762
+card-60      play                 7.5       6.5      1.2 (0.7 to 1.3)      48
+card-60      far                512.3     342.9      1.5 (0.8 to 1.6)    1596
+card-60      pointer             11.9      12.6      1.1 (0.7 to 1.3)      57
+card-60      pointer-rests        0.1       0.3      0.5 (0.2 to 0.7)       0
+card-60      wheel              401.2     216.1      2.0 (1.3 to 2.4)     716
+meters-10    first              387.1     228.7      1.7 (1.2 to 2.1)    1149
+meters-10    hour-none           87.3      19.4      4.4 (4.1 to 4.8)      96
+meters-10    hour-few            95.4      32.5      3.2 (2.6 to 4.7)     137
+meters-10    hour-all           223.8     121.2      1.8 (1.6 to 2.7)     490
+meters-10    hour-played        140.3      51.9      2.7 (1.7 to 3.1)     160
+meters-10    play                 6.5       4.8      1.4 (0.9 to 1.5)      30
+meters-10    far                240.7     137.2      1.8 (1.2 to 1.8)     495
+meters-10    pointer             14.8      11.0      1.2 (1.0 to 1.4)      41
+meters-10    pointer-rests        7.7       5.4      1.4 (1.0 to 1.5)       8
+meters-10    wheel                8.2       6.0      1.3 (0.8 to 2.1)      33
+meters-60    first              897.7     660.4      1.3 (1.0 to 2.1)    2736
+meters-60    hour-none          279.9      80.7      3.5 (2.6 to 4.2)     171
+meters-60    hour-few           325.4     125.3      2.5 (2.0 to 4.6)     262
+meters-60    hour-all           583.3     399.6      1.4 (1.3 to 1.7)    1152
+meters-60    hour-played        431.0     178.9      2.4 (1.7 to 2.9)     374
+meters-60    play                12.1      11.1      1.1 (1.0 to 1.3)      53
+meters-60    far                567.4     426.3      1.4 (1.3 to 1.6)    1162
+meters-60    pointer             21.8      17.4      1.3 (1.2 to 1.8)      65
+meters-60    pointer-rests        0.1       0.3      0.4 (0.3 to 1.0)       0
+meters-60    wheel              383.1     117.7      3.3 (2.5 to 3.8)     494
+upgrades-10  first              136.2     104.5      1.4 (1.0 to 1.7)     532
+upgrades-10  hour-none           65.6      26.9      2.5 (1.4 to 3.8)      87
+upgrades-10  hour-few            66.5      25.1      2.6 (2.5 to 2.7)      87
+upgrades-10  hour-all            67.2      30.6      2.2 (2.1 to 2.4)      87
+upgrades-10  hour-played         73.5      27.6      2.7 (2.5 to 2.9)      87
+upgrades-10  play                 0.9       0.9      1.0 (0.9 to 1.0)       0
+upgrades-10  far                 72.0      29.6      2.5 (2.2 to 2.6)      87
+upgrades-10  pointer              1.4       1.6      0.9 (0.8 to 0.9)       0
+upgrades-10  pointer-rests        0.1       0.4      0.4 (0.3 to 0.7)       0
+upgrades-10  wheel                0.3       0.5      0.7 (0.6 to 0.8)       0
+upgrades-45  first              830.0     582.8      1.3 (0.5 to 1.6)    2465
+upgrades-45  hour-none          473.5      93.5      5.1 (4.5 to 5.5)     301
+upgrades-45  hour-few           473.8      89.9      5.1 (5.0 to 6.0)     301
+upgrades-45  hour-all           460.9     101.0      4.6 (4.5 to 4.9)     310
+upgrades-45  hour-played        498.9      97.3      5.3 (4.6 to 5.4)     301
+upgrades-45  play                 0.9       0.8      1.1 (0.9 to 1.2)       0
+upgrades-45  far                466.9     101.3      4.7 (4.4 to 4.9)     310
+upgrades-45  pointer              4.6      13.2      0.3 (0.3 to 0.4)       2
+upgrades-45  pointer-rests        0.2       0.3      0.5 (0.3 to 0.7)       0
+upgrades-45  wheel                0.3       0.5      0.7 (0.4 to 0.8)       0
+"""
+kept = "What the Rust app keeps from build to build, and where ours has it. Bars: rows taken over whole or with their head (Reuse), columns while no name changed (same_geometry_inputs, name_widths), the axis (ticks_kept), the caption, the stamp of the chrome: bars/kept.blood and Layout.rows, geos, deal, ticks; the caption is shaped again (two texts). Meters: rows (Prior): Layout.facts, widths, lines, visible. Cards: rows, the flag: Layout.widths, heights, shared, visible; the head of a card is laid out again. Flows: the stamp of each node and ribbon (keep): flow_part_stamp, and the whole layout where nothing changed. Upgrades: none in Rust; ours stamps each part by what goes into it. Dealt colours are kept by ours alone."
+rest = "Not ten times as fast. Slower than Rust is only what costs next to nothing in both: a pointer that rests, a wheel over a list that has nothing to scroll, the pointer over 45 upgrades (13 us against 5). Flows of 20 nodes a side of which figures change are only as fast as Rust: every node and ribbon is placed again as soon as one figure changes, as there. Shares of the samples taken on Linux, without the reading of the test's input: where nothing changed (bars-30) 47 percent go into declaring each row's slot, place, spoken node and rank again (widget/core, draw/marks) and 27 into Pose.step; a body that could say 'the same picture as last time' to widget/core would save most of that. Where every figure changes (bars-30, of all samples) 31 percent are the rows that are laid out again, 18 their drawing, 14 the widths of the columns; in all of these together 13 percent are the writing of figures, of which value/format makes three texts each."

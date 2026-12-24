@@ -3,11 +3,9 @@ namespace script.triggers
 
 /// The country that a tag means. Nothing: the content knows the tag, and nobody has it at this hour.
 pub fn Evaluator.resolve_tag(mut e: Evaluator, given: Given, tag: str, scopes: Scopes) -> Option<u32> fails { Failure } {
-    if given.world.country(mut e.notes, tag) is .None {
-        if given.facts.aliases.get(tag) is .Some(alias) { return e.resolve_alias(given, tag, alias, scopes)? }
-        let whole = given.world.country(mut e.notes, tag) is .None && (try given.world.roster(mut e.notes)).is_ok()
-        if whole && given.facts.declares_tag(mut e.notes, tag)? { return .None }
-    }
+    if given.world.country(mut e.notes, tag) is .Some(slot) { return .Some(given.world.settled(mut e.notes, slot)?) }
+    if given.facts.aliases.get(tag) is .Some(alias) { return e.resolve_alias(given, tag, alias, scopes)? }
+    if (try given.world.roster(mut e.notes)).is_ok() && given.facts.declares_tag(mut e.notes, tag)? { return .None }
     .Some(given.world.resolve_tag(given.facts, mut e.notes, tag)?)
 }
 

@@ -177,12 +177,17 @@ pub fn Members.read(frame: record.derive.Frame, battle: u64) -> Members fails { 
 
 priv fn values_of(frame: record.derive.Frame, row: record.tables.domains.land.LandCombatDivisionRow) -> Option<record.tables.domains.land.LandCombatMemberValues> fails { record.Invalid } {
     if row.own is .Some(own) { return .Some(own.clone()) }
-    let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = frame.find_available(row.division)?
-    let status: Option<record.tables.domains.land.DivisionStatusRow> = frame.find_available(row.division)?
-    let movement: Option<record.tables.domains.land.DivisionMovementRow> = frame.find_available(row.division)?
-    let (.Some(stats), .Some(state), .Some(moves)) = (panel, status, movement) else { return .None }
-    record.tables.domains.land.LandCombatMemberValues.joined(stats, state, moves)
+    let key = record.file.Key { high: 0, low: row.division }
+    let (.Some(panel), .Some(status), .Some(movement)) = (frame.spot(.DivisionPanelStats, key), frame.spot(.DivisionStatus, key), frame.spot(.DivisionMovement, key)) else { return .None }
+    let naming: record.rows.Recorded<Option<record.tables.base.NameOperands>> = status.nested(NAMING)?
+    let movement_stats: record.rows.Recorded<Option<record.tables.base.DivisionMovementStats>> = status.nested(MOVEMENT_STATS)?
+    // The stats of the panel stand side by side.
+    record.tables.domains.land.LandCombatMemberValues.joined_of({ at => if panel.state(PANEL[0] + at) == .Value { .Some(panel.number(PANEL[0] + at)) } else { .None } }, naming, movement_stats, status.number(STRENGTH_FACTOR), movement.recorded(FUEL))
 }
+priv const NAMING: u64 = record.derive.column_at(.DivisionStatus, "naming")
+priv const MOVEMENT_STATS: u64 = record.derive.column_at(.DivisionStatus, "movement_stats")
+priv const STRENGTH_FACTOR: u64 = record.derive.column_at(.DivisionStatus, "strength_factor")
+priv const FUEL: u64 = record.derive.column_at(.DivisionMovement, "fuel")
 
 /// What `side_scores` asks of a committed division. Of two rows of one division the last counts.
 pub fn Members.fighter(members: Members, side: u8, division: u64) -> Option<Fighter> {
@@ -196,12 +201,17 @@ pub fn Members.fighter(members: Members, side: u8, division: u64) -> Option<Figh
 }
 
 pub fn condition_of(frame: record.derive.Frame, division: u64) -> Option<Condition> fails { record.Invalid } {
-    let own: Option<record.tables.domains.land.DivisionRow> = frame.find_available(division)?
-    let .Some(row) = own else { return .None }
-    let panel: Option<record.tables.domains.land.DivisionPanelStatsRow> = frame.find_available(division)?
-    let (strength, organisation): (Option<i64>, Option<i64>) = if panel is .Some(stats) { (stats.maximum_hit_points(), stats.maximum_organisation()) } else { (.None, .None) }
-    .Some(Condition { strength: row.hit_points, max_strength: strength, organisation: row.organisation, max_organisation: organisation })
+    let key = record.file.Key { high: 0, low: division }
+    let .Some(own) = frame.spot(.Divisions, key) else { return .None }
+    let most: [Option<i64>; 2] = [.None, .None]
+    if frame.spot(.DivisionPanelStats, key) is .Some(panel) { for at in 0..2u64 { most[at] = record.tables.domains.land.DivisionPanelStatsRow.shown_maximum(panel.amount(MAXIMA[at])?, panel.amount(PANEL[at])?) } }
+    .Some(Condition { strength: own.amount(HIT_POINTS)? ?? 0, max_strength: most[0], organisation: own.amount(ORGANISATION)? ?? 0, max_organisation: most[1] })
 }
+priv const HIT_POINTS: u64 = record.derive.column_at(.Divisions, "hit_points")
+const ORGANISATION: u64 = record.derive.column_at(.Divisions, "organisation")
+/// Of strength and of organisation: what the status told, and what the panel shows.
+priv const MAXIMA: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "status_maxima[0]"), record.derive.column_at(.DivisionPanelStats, "status_maxima[1]")]
+priv const PANEL: [u64; 2] = [record.derive.column_at(.DivisionPanelStats, "panel_stats[0]"), record.derive.column_at(.DivisionPanelStats, "panel_stats[1]")]
 
 /// Why nobody knows how strong a division is.
 pub fn condition_gap(frame: record.derive.Frame, division: u64) -> str {

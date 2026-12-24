@@ -57,12 +57,19 @@ def lines_of(side, args, stack, cache, kept=None):
 def table(title, rounds, what):
     print(f"== {title}")
     print(f"{'':44}{'Rust us':>12}{'ours us':>12}{'faster':>8}{'least':>8}{'most':>8}")
-    for name in rounds[0][0]:
+    for name in dict.fromkeys([*rounds[0][0], *rounds[0][1]]):
         if any(name not in side for pair in rounds for side in pair):
+            for side, whose in enumerate(("Rust", "ours")):
+                if name in rounds[0][side]:
+                    print(f"{name:44}{whose} alone {statistics.median(pair[side][name][what] for pair in rounds):12.1f}")
             continue
         rust, ours = ([pair[side][name][what] for pair in rounds] for side in (0, 1))
-        faster = [one / max(other, 0.001) for one, other in zip(rust, ours)]
-        print(f"{name:44}{statistics.median(rust):12.1f}{statistics.median(ours):12.1f}{statistics.median(rust) / max(statistics.median(ours), 0.001):8.1f}{min(faster):8.1f}{max(faster):8.1f}")
+        middle = f"{name:44}{statistics.median(rust):12.1f}{statistics.median(ours):12.1f}"
+        if min(ours) <= 0:
+            print(f"{middle}   too short for this clock")
+            continue
+        faster = [one / other for one, other in zip(rust, ours)]
+        print(f"{middle}{statistics.median(rust) / statistics.median(ours):8.1f}{min(faster):8.1f}{max(faster):8.1f}")
     print(flush=True)
 
 
@@ -87,7 +94,7 @@ def opening(stack):
                         held = sums.setdefault(together.get(name, name), [0, 0])
                         held[0] += int(ticks) * rate
                         held[1] += int(spent)
-                sums["all but the mount"] = [sum(value[at] for name, value in sums.items() if name != "mount") for at in (0, 1)]
+                sums["all but the mount"] = [sum(value[at] for name, value in sums.items() if not name.startswith("mount")) for at in (0, 1)]
                 pair.append(sums)
             full[filled].append(pair)
             looked.append(lines)

@@ -165,47 +165,60 @@ priv fn tell_units(hour: map.hour.Hour, viewer: map.reads.Viewer, vision: map.re
     }
 }
 
-/// Both ways of the vision at every hour, for all who look.
+/// Both ways of the vision at every hour: first for all who look in turn, so that nothing holds from one to the next, then for the same who looks
+/// at four hours that follow each other and one a day later, where most steps of the short way keep what they had.
 fn plain(basis: map.world.Basis, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
-    let rules = rules_of(basis)
-    let own = rules_of(basis)
     let layers: [map.layers.run.Layer; 2] = [.Viewer, .Vision]
-    let stage = Stage.of(basis, on, move own, layers)
-    let (asked, short, wrong): (u64, u64, u64) = (0, 0, 0)
+    let stage = Stage.of(basis, on, rules_of(basis), layers)
+    let rules = rules_of(basis)
+    let told = Told { asked: 0, short: 0, wrong: 0 }
     for at in hours {
         stage.show(on, at)
-        for (country, fog, known) in lookers(slots_of(stage.hour()), at.hour) {
-            if !known { continue }
-            stage.options.country = country.clone()
-            stage.options.fog = fog
-            stage.build(basis)
-            asked += 1
-            let .Some(first) = stage.layers.slot(.Viewer) else { continue }
-            let .Some(second) = stage.layers.slot(.Vision) else { continue }
-            let refused = false
-            for fault in [first.fault.clone(), second.fault.clone()] { if fault is .Some(why) {
-                refused = true
-                out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
-            } }
-            if refused { continue }
-            let vision: view map.reads.Vision = second.out.vision[0]
-            if vision.is_plain { short += 1 } else { out.text.push_str("${at.run} ${at.hour}: the long way as ${vision.seen.ours} for ${vision.doubt()}, ${maybe(vision.seen.undecided())} ${maybe(vision.seen.visibility_gap())}\n") }
-            let told = try vision.check(stage.hour(), first.out.viewer[0], rules, fog)
-            match told {
-                .Ok(.None) => {}
-                .Ok(.Some(what)) => {
-                    wrong += 1
-                    out.text.push_str("${at.run} ${at.hour} as ${vision.seen.ours} fog $fog differs: $what\n")
-                }
-                .Err(why) => {
-                    wrong += 1
-                    out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
-                }
+        for (country, fog, known) in lookers(slots_of(stage.hour()), at.hour) { if known { told.check(mut stage, basis, rules, country, fog, at, mut out) } }
+    }
+    let anew = told.asked
+    for looker in 0..3u64 {
+        for at in hours {
+            let country: map.layers.run.Country = if looker == 0 { .Recorded } else if looker == 1 { .Tag("ger") } else { .Tag("eng") }
+            for later in [0i32, 1, 2, 3, 27] {
+                let next = record.file.RunHour { run: at.run, hour: at.hour + later }
+                let .Some(run) = on.run(at.run) else { continue }
+                if next.hour > run.directory.through { continue }
+                stage.show(on, next)
+                told.check(mut stage, basis, rules, country, next.hour % 11 != 0, next, mut out)
             }
         }
     }
-    out.text.push_str("$asked hours and lookers, $short the short way, $wrong differ\n")
-    if wrong > 0 { fail Broken { why: "$wrong of $asked differ" } }
+    out.text.push_str("$anew hours and lookers each on its own, ${told.asked - anew} hours one after the other, ${told.short} of them the short way, ${told.wrong} differ\n")
+    if told.wrong > 0 { fail Broken { why: "${told.wrong} of ${told.asked} differ" } }
+}
+
+priv struct Told { asked: u64, short: u64, wrong: u64 }
+
+priv fn Told.check(mut told: Told, mut stage: Stage, basis: map.world.Basis, rules: map.reads.UnitRules, country: map.layers.run.Country, fog: bool, at: record.file.RunHour, mut out: Out) needs { All } {
+    stage.options.country = country.clone()
+    stage.options.fog = fog
+    stage.build(basis)
+    told.asked += 1
+    let .Some(first) = stage.layers.slot(.Viewer) else { return }
+    let .Some(second) = stage.layers.slot(.Vision) else { return }
+    for fault in [first.fault.clone(), second.fault.clone()] { if fault is .Some(why) {
+        out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
+        return
+    } }
+    let vision: view map.reads.Vision = second.out.vision[0]
+    if vision.is_plain { told.short += 1 } else { out.text.push_str("${at.run} ${at.hour}: the long way as ${vision.seen.ours} for ${vision.doubt()}, ${maybe(vision.seen.undecided())} ${maybe(vision.seen.visibility_gap())}\n") }
+    match (try vision.check(stage.hour(), first.out.viewer[0], rules, fog)) {
+        .Ok(.None) => {}
+        .Ok(.Some(what)) => {
+            told.wrong += 1
+            out.text.push_str("${at.run} ${at.hour} as ${vision.seen.ours} fog $fog differs: $what\n")
+        }
+        .Err(why) => {
+            told.wrong += 1
+            out.text.push_str("${at.run} ${at.hour}: ${why.why}\n")
+        }
+    }
 }
 
 /// The rules of units, with what is missing told here.

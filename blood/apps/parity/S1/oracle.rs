@@ -603,6 +603,42 @@ fn question(turn: usize, part: usize, count: usize) -> usize {
     (turn * 4 + part) * 7919 % count
 }
 
+fn kept_over(before: &DecodedFrame, frame: &DecodedFrame, scripted: &ScriptedContent, held: &[Block]) -> Result<(), String> {
+    use triggers::inputs;
+    let then = scripted.recorded_world(before)?;
+    let world = scripted.recorded_world(frame)?;
+    let scope = Scopes::of(scopes(before)[0]);
+    let between = inputs::Between::new(before, frame);
+    let since = inputs::Since::span(frame.branch, before.hour, frame.hour, Some(frame), &between);
+    let (mut same, mut confirm, mut again, mut warm) = (0_u64, 0_u64, 0_u64, 0_u64);
+    for block in held {
+        let ask = |world: &World<'_>| Evaluator::new(world, None).evaluate(&block.items, scope);
+        let (_, kept) = inputs::capture(before, || ask(&then));
+        let _ = inputs::unrecorded(|| ask(&world));
+        let mut spent = [u64::MAX; 2];
+        let mut confirmed = false;
+        for _ in 0..3 {
+            let mut kept = kept.clone();
+            let begun = thread_cycles();
+            confirmed = kept.confirm_since(frame, Some(&since), |key| match key {
+                inputs::Key::World(query) => Some(world.reread(query)),
+                inputs::Key::Scopes(query) => Some(world.recorded().reread(query)),
+                _ => None,
+            });
+            let done = thread_cycles();
+            let _ = inputs::unrecorded(|| ask(&world));
+            let asked = thread_cycles();
+            spent = [spent[0].min(done - begun), spent[1].min(asked - done)];
+        }
+        same += u64::from(confirmed);
+        confirm += spent[0];
+        warm += spent[1];
+        again += if confirmed { 0 } else { spent[1] };
+    }
+    eprintln!("kept over the hour: {same} of {} answers confirmed, {confirm} cycles to find out and {again} to ask the others again, against {warm} to ask them all", held.len());
+    Ok(())
+}
+
 pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
     content_reader_layers::set_install_dirs(wanted.game.clone(), wanted.user.clone());
     content_reader_layers::content::set_hash_cache_dir(wanted.cache.join("hashes"));
@@ -635,7 +671,9 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
             Ok((blocks, Some((ScriptedContent::read(Arc::new(content), language)?, Arc::new(words)))))
         })?;
         let (blocks, own) = &made;
+        let begun = process_ns();
         let recorded = game_text::scoped(&text, || text.catalogue.scripted_content())?;
+        eprintln!("the scripted content took {} ms of processor time", (process_ns() - begun) / 1_000_000);
         let layers = own.as_ref().map_or(&text.catalogue.content.layers, |(scripted, _)| &scripted.layers.layers);
         let (database, catalog) = game_text::scoped(&text, || -> Result<_, String> {
             let names = shared_key_names(layers, content_reader_defines::defines::read).map_err(|why| why.to_string())?;
@@ -653,6 +691,7 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
         }
         if wanted.speed {
             let mut costs = Vec::new();
+            let mut before = None;
             for (turn, &hour) in hours.iter().enumerate() {
                 let some: Vec<TableId> = triggers::RECORDED_TABLES.to_vec();
                 let begun = process_ns();
@@ -668,10 +707,40 @@ pub fn write(out: &Out, wanted: &Wanted<'_>) -> Result<(), String> {
                         let answers = [0, 1, 2, 3].map(|part| Evaluator::new(&world, None).evaluate(&held[question(turn, part, held.len())].items, scope));
                         let asked = thread_cycles();
                         costs.push([read, made - begun, asked - made]);
+                        if turn + 1 == hours.len() {
+                            let mut least = vec![[u64::MAX; 3]; held.len()];
+                            for round in 0..5 {
+                                let started = process_ns();
+                                for (at, block) in held.iter().enumerate().flat_map(|own| [own, own]) {
+                                    let begun = thread_cycles();
+                                    let _ = Evaluator::new(&world, None).evaluate(&block.items, scope);
+                                    let evaluated = thread_cycles();
+                                    let _ = Evaluator::new(&world, None).evaluate_colour(&block.items, scope, &[]);
+                                    let coloured = thread_cycles();
+                                    let _ = description::describe_lines(&block.items, &Evaluator::new(&world, None), &Made, words, scope, 0, 1);
+                                    let described = thread_cycles();
+                                    for (least, spent) in least[at].iter_mut().zip([evaluated - begun, coloured - evaluated, described - coloured]) {
+                                        *least = (*least).min(spent);
+                                    }
+                                }
+                                eprintln!("round {round} over all blocks took {} ms of processor time", (process_ns() - started) / 1_000_000);
+                            }
+                            let mut told = String::new();
+                            for (at, (block, least)) in held.iter().zip(&least).enumerate() {
+                                let _ = writeln!(told, "c{at} {} {} {} {}", least[0], least[1], least[2], block.name);
+                            }
+                            out.put("costs.txt", told).map_err(|error| error.to_string())?;
+                        }
+                        if turn + 1 == hours.len()
+                            && let Some(before) = &before
+                        {
+                            kept_over(before, &frame, scripted, held)?;
+                        }
                         eprintln!("speed {hour}: read {read} ns, world {}, four questions {} ({})", made - begun, asked - made, answers.iter().map(|value| ended(value, &mut String::new())).collect::<String>());
                         Ok(())
                     })
                 })?;
+                before = Some(frame);
             }
             for (at, what) in ["nanoseconds of all threads to read an hour", "cycles for its world", "cycles for the first four questions"].into_iter().enumerate() {
                 let mut own: Vec<u64> = costs.iter().skip(1).map(|cost| cost[at]).collect();

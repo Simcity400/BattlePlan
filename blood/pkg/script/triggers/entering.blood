@@ -207,25 +207,20 @@ priv fn Evaluator.context(mut e: Evaluator, given: Given, scopes: Scopes) -> Con
 /// Words that an operand can be instead of a tag.
 @derive(Copy, Eq)
 enum Selector { This, Root, Prev, From, StateOwner, StateController, StateOccupier, Nobody }
-fn Selector.named(word: str) -> Option<Selector> {
-    match word {
-        "this" => .Some(.This)
-        "root" => .Some(.Root)
-        "prev" => .Some(.Prev)
-        "from" => .Some(.From)
-        "owner" => .Some(.StateOwner)
-        "controller" => .Some(.StateController)
-        "occupied" => .Some(.StateOccupier)
-        "capital" | "random" => .Some(.Nobody)
-        _ => .None
-    }
+priv const SELECTORS: [(str, Selector); 9] = [
+    ("this", .This), ("root", .Root), ("prev", .Prev), ("from", .From), ("owner", .StateOwner), ("controller", .StateController), ("occupied", .StateOccupier), ("capital", .Nobody), ("random", .Nobody)
+]
+/// Whatever the case of its letters.
+fn Selector.named(word: [u8]) -> Option<Selector> {
+    for own in SELECTORS { if own.0.len() == word.len() && content.parser.same_word(word, own.0) { return .Some(own.1) } }
+    .None
 }
 @derive(Eq)
 enum Selected { Keyword(Selector), EventTarget(Vec<u8>) }
 priv const EVENT_TARGET: str = "event_target:"
 fn Given.selected(given: Given, place: Place) -> Option<Selected> {
-    if given.value_word(place) is .Some(word) && Selector.named(word) is .Some(selector) { return .Some(.Keyword(selector)) }
     let .Some(bytes) = given.scalar(place) else { return .None }
+    if given.kind(place) == .Bare && Selector.named(content.parser.c_string(bytes)) is .Some(selector) { return .Some(.Keyword(selector)) }
     if std.bytes.starts_with(bytes, EVENT_TARGET) { .Some(.EventTarget(bytes[EVENT_TARGET.len()..].to_vec())) } else { .None }
 }
 
@@ -273,7 +268,10 @@ fn Evaluator.country_operand(mut e: Evaluator, given: Given, place: Place, scope
             }
         }
     }
-    if given.scalar(place) is .Some(whole) && (try std.text.from_utf8_slice(content.parser.c_string(whole))) is .Ok(tag) && given.world.is_country(given.facts, mut e.notes, tag) { return e.resolve_tag(given, tag, scopes)? }
+    if given.scalar(place) is .Some(whole) && (try std.text.from_utf8_slice(content.parser.c_string(whole))) is .Ok(tag) {
+        if given.world.country(mut e.notes, tag) is .Some(slot) { return .Some(given.world.settled(mut e.notes, slot)?) }
+        if given.world.alias(given.facts, mut e.notes, tag) is .Some(_) { return e.resolve_tag(given, tag, scopes)? }
+    }
     if given.world.gap(mut e.notes, .Countries) is .Some(gap) { fail gap.within("whether ${lossy(bytes)} is a country tag is unknown") }
     e.scoped_country(given, bytes, scopes)?
 }
@@ -370,7 +368,7 @@ pub fn read_saved(row: record.tables.domains.politics.GlobalSavedEventTargetRow,
     for kind in kinds { if row.live & kind != 0 { return .Unsupported(record.tables.domains.politics.GlobalSavedEventTargetRow.kind_name(kind)) } }
     if variable { .Missing } else { .Caller }
 }
-priv fn Reader.refusal(reader: Reader, name: [u8], kind: str) -> str {
+fn Reader.refusal(reader: Reader, name: [u8], kind: str) -> str {
     let what = match reader { .Variable => "variable storage", .Text => "scripted-text object", _ => "scope" }
     let reference: Option<str> = match kind { "unit" => .Some("unit"), "industrial_organisation" => .Some("organisation"), "raid_instance" => .Some("raid"), "project" => .Some("project"), _ => .None }
     if reference is .Some(own) { return "saved event target ${lossy(name)}: $kind $what needs the full $own reference; global saved event targets records liveness only" }

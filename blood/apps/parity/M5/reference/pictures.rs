@@ -302,6 +302,7 @@ fn snow(out: &mut Out, read: &Read, input: &mut Input, device: &wgpu::Device, qu
     let mut shown = viewer_world::snow_gpu::SnowGpu::new(device, &cells, &texture)?;
     let mut delta = RenderDelta::default();
     let mut words = Vec::new();
+    let mut masked = viewer_terrain::weather::Presentation::default();
     for turn in 0..input.u() {
         let clock = input.f();
         if input.u() != 0 {
@@ -310,11 +311,25 @@ fn snow(out: &mut Out, read: &Read, input: &mut Input, device: &wgpu::Device, qu
             let edges: Vec<u32> = (0..input.u()).map(|_| input.u()).collect();
             let refresh = (input.u() != 0).then(|| map_snow::Refresh { interval: i64::from(input.u() as i32), identity: u64::from(input.u()) });
             shown.install(device, queue, &provinces, (!edges.is_empty()).then_some(&edges[..]), refresh, if jumps { viewer_runtime::presentation::Continuity::Reset } else { viewer_runtime::presentation::Continuity::Continue });
+            let count = size[0] as usize * size[1] as usize;
+            let mut unknown = vec![0u8; count];
+            for _ in 0..input.u() {
+                let [x, z, width, height]: [usize; 4] = std::array::from_fn(|_| input.u() as usize);
+                for row in z..z + height { unknown[row * size[0] as usize + x..][..width].fill(1); }
+            }
+            let hour = map_display_data::SnowMud {
+                width: size[0], height: size[1], texels: map_display_data::Paged::try_from_vec(vec![0; count * 4])?, unknown: map_display_data::Paged::try_from_vec(unknown)?,
+                province_snow: Default::default(), post_factors: None, build: Default::default(), summary: Default::default(), refresh,
+            };
+            masked.set_shared(&Arc::new(hour), if jumps { viewer_runtime::presentation::Continuity::Reset } else { viewer_runtime::presentation::Continuity::Continue })?;
         }
         let step = delta.advance(clock);
         shown.advance(device, queue, clock, step);
+        masked.advance(clock, step)?;
         words.extend([shown.fade().to_bits(), u32::from(shown.changing())]);
         out.put(&format!("snow on the card {turn}"), &gpu_contract::read_texture(device, queue, &texture, 4)?);
+        out.put(&format!("unknown on the card {turn}"), &masked.unknown);
+        words.push(u32::from(masked.coverage().is_some_and(HatchCoverage::covered)));
     }
     out.words("snow fades", &words);
     Ok(())

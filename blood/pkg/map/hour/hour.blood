@@ -165,6 +165,18 @@ pub fn Hour.last_change(hour: Hour, chosen: Chosen) -> Option<LastChange> {
     .Some(LastChange { run: moment.at.run, hour: last })
 }
 
+/// The same of one table and some of its columns, for a layer that keeps parts of its result: how the table stands, which rows are there and
+/// what these cells hold. Whoever keeps something with it must also know `Hour.recording`.
+fn TableAt.last_change(table: TableAt, columns: [record.file.Column]) -> Option<LastChange> fails { Withheld } {
+    let held: view HourColumns = table.hour.columns
+    let .Some(moment) = held.moment() else { return .None }
+    let own: view TableHour = held.tables[table.place]
+    let last = std.num.max(own.stands_from, held.columns[own.from].since)
+    if table.read is .Some(_) { last = std.num.max(last, held.columns[own.from + 1].since) }
+    for column in columns { last = std.num.max(last, held.columns[table.place_of(column)?].since) }
+    .Some(LastChange { run: moment.at.run, hour: last })
+}
+
 /// When a table was last read as of the hour, and which owners' rows were read when: some tables are read once a day, some a slice of
 /// the countries at a time. For those the hour must hold SliceReads too, which has the slices that were read against the rule.
 /// Refuses when any of it is not known. A result that uses it holds for this hour alone: ask `last_read` where that says enough.

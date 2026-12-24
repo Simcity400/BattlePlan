@@ -178,7 +178,7 @@ priv fn orders(hour: map.hour.Hour, frame: record.derive.Frame, name: str, mut o
         let branch = all.is_parent_branch(row.id, row.orders_group, mut room)
         let area = all.is_defending_area(row.id, row.orders_group, mut room)
         let kind = match all.root_order_type(row.id, row.orders_group, mut room) { .None => "?", .Some(.None) => "-", .Some(.Some(own)) => "$own" }
-        let colour = match (try all.marker(row.orders_group, branch)) { .Ok(.None) => "-", .Ok(.Some(own)) => "${point([own[0], own[1], own[2]])} ${bits(own[3])}", .Err(refused) => "!${refused.group}" }
+        let colour = match (try all.marker(row.orders_group, branch, mut room)) { .Ok(.None) => "-", .Ok(.Some(own)) => "${point([own[0], own[1], own[2]])} ${bits(own[3])}", .Err(refused) => "!${refused.group}" }
         lines.push("${row.id} ${maybe(branch)} ${maybe(area)} $kind $colour ${maybe(order.place(row.id, row.province, false, mut text))}")
     }
     for row in rows_of<record.tables.domains.naval.TaskForceRow>(frame) { lines.push("${row.id} ${maybe(order.place(row.id, row.province, false, mut text))} ${maybe(order.place(row.id, row.province, true, mut text))} ${order.units(row.province, true, mut text).len() / 8}") }

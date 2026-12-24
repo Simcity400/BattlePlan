@@ -1,0 +1,291 @@
+/// Whom the parts of a bracket name: `[From.Owner.Capital.GetName]` goes from the event's FROM to its owner and on to his capital.
+namespace script.texts
+
+/// One part of a bracket further.
+fn Texts.promote(texts: Texts, mut x: Expander, here: Standing, part: str) -> Standing fails { content.Refused } {
+    let object = here.object
+    if object == .Event && x.graph.scopes[here.scope].this is .CountryState { country, state } {
+        if named(part, "Country") { return Standing { object: .Country(country), ..here } }
+        if named(part, "State") { return Standing { object: .State(.Some(state)), ..here } }
+    }
+    if texts.own_part(mut x, object, part)? is .Some(next) { return Standing { object: next, ..here } }
+    if named(part, "Player") { return Standing { object: .Country(texts.player(mut x)?), ..here } }
+    if texts.linked_part(mut x, here, part)? is .Some(next) { return next }
+    let next = texts.named_part(mut x, here, part)?
+    Standing { object: next, ..here }
+}
+
+/// What only this kind of object leads to.
+priv fn Texts.own_part(texts: Texts, mut x: Expander, object: Object, part: str) -> Option<Object> fails { content.Refused } {
+    let world = texts.given.world
+    match object {
+        .FactionEnvironment(faction) => {
+            if named(part, "Faction") { return .Some(.Faction(faction)) }
+            if named(part, "Building") || named(part, "Province") || named(part, "Combat") { fail refused("$part: null faction-environment promotion is not implemented") }
+        }
+        .Faction(faction) => {
+            if named(part, "Leader") {
+                let .Some(own) = faction else { return .Some(object) }
+                let raw = world.faction_first_raw(mut x.notes, own) catch { why => fail told_failure(why) }
+                return .Some(.Country(world.raw_slot(mut x.notes, raw) catch { why => fail told_failure(why) }))
+            }
+        }
+        .Country(slot) => {
+            if named(part, "Capital") { return .Some(texts.capital(mut x, slot, false)?) }
+            if named(part, "OriginalCapital") { return .Some(texts.capital(mut x, slot, true)?) }
+            if named(part, "Overlord") { return .Some(if texts.overlord(mut x, slot)? is .Some(over) { .Country(over) } else { object }) }
+            if named(part, "FactionLeader") {
+                let leader = world.faction_leader_raw(mut x.notes, slot) catch { why => fail told_failure(why) }
+                let .Some(raw) = leader else { return .Some(object) }
+                return .Some(.Country(world.raw_slot(mut x.notes, raw) catch { why => fail told_failure(why) }))
+            }
+        }
+        .State(state) => {
+            let owner = named(part, "Owner")
+            if owner || named(part, "Controller") {
+                let .Some(id) = state else { return .Some(object) }
+                return .Some(texts.state_country(mut x, id, owner)?)
+            }
+            if named(part, "Occupied") {
+                let .Some(id) = state else { return .Some(object) }
+                return .Some(texts.state_occupied(mut x, id)?)
+            }
+        }
+        .Character(id) => if named(part, "Owner") { return .Some(texts.character_country(mut x, id)?) }
+        .Event => ()
+    }
+    .None
+}
+
+/// THIS, Root, From and Prev.
+priv fn Texts.linked_part(texts: Texts, mut x: Expander, here: Standing, part: str) -> Option<Standing> fails { content.Refused } {
+    let scope = x.graph.scopes[here.scope].clone()
+    let links: [(str, script.triggers.Link); 4] = [("THIS", .Itself), ("Root", scope.root), ("From", scope.r#from), ("Prev", scope.prev)]
+    for (name, link) in links {
+        if !named(part, name) { continue }
+        if !here.in_event && !(here.object is .FactionEnvironment(_)) { fail refused("$part: null active event pointer in faction environment is not implemented") }
+        let chosen = x.follow(here.scope, link, name)?
+        if x.occurrence_name(chosen) is .Some(.Unproven(why)) { fail refused("$part: event scope $chosen: $why") }
+        let this = x.graph.scopes[chosen].this
+        return .Some(Standing { object: texts.event_object(mut x, this, name)?, scope: chosen, in_event: true })
+    }
+    .None
+}
+/// What stands in a scope of an event.
+priv fn Texts.event_object(texts: Texts, mut _x: Expander, this: script.triggers.EventObject, name: str) -> Object fails { content.Refused } {
+    match this {
+        .Country(slot) => .Country(slot)
+        .CountryState { country, .. } => .Country(country)
+        .State(id) => .State(if id == script.triggers.NULL_STATE { .None } else { .Some(id) })
+        .Character(id) => .Character(id)
+        .UnitLeader(reference) => texts.leader_object(reference, name)?
+        .CountryUnitLeader { leader, .. } => texts.leader_object(leader, name)?
+        .Province(id) => fail refused("$name: province $id is a text object, not an event-scope target")
+        .IndustrialOrganisation(_) | .Project { .. } | .Raid(_) | .Unit(_) | .Combat => .State(.None)
+    }
+}
+priv fn Texts.leader_object(texts: Texts, reference: u64, name: str) -> Object fails { content.Refused } {
+    let .Some(at) = script.triggers.at_key(texts.rows().unit_leaders, uint.U128.from_u64(reference)) else { fail refused("$name: unit leader ${script.triggers.hexed(reference)} is not recorded: unit leaders: ${texts.gap(.UnitLeaders)}") }
+    .Character(texts.rows().unit_leaders[at].character_id)
+}
+
+/// A country by its tag, a character by his name, a state by its number, or a target that an event saved.
+priv fn Texts.named_part(texts: Texts, mut x: Expander, here: Standing, part: str) -> Object fails { content.Refused } {
+    let (world, facts) = (texts.given.world, texts.given.facts)
+    if world.country(mut x.notes, part) is .Some(_) { return .Country(world.resolve_tag(facts, mut x.notes, part) catch { why => fail told_failure(why) }) }
+    if facts.aliases.get(part) is .Some(_) { return .Country(texts.alias(mut x, part)?) }
+    if world.alias(facts, mut x.notes, part) is .Some(why) { fail refused(why) }
+    if !texts.is_complete(.Countries) { fail refused("$part: whether it is a country tag is unknown: countries: ${texts.gap(.Countries)}") }
+    if here.in_event || here.object is .Country(_) {
+        let this = x.graph.scopes[here.scope].this
+        if texts.character_named(mut x, here.object, part, this)? is .Some(id) { return .Character(id) }
+    }
+    if is_whole_number(part) {
+        let id = content.parser.decimal_i32(part)
+        if id <= 0 { return here.object }
+        let (held, all) = texts.state_held(id.to_u32())
+        if held { return .State(.Some(id.to_u32())) }
+        if all { return .State(.None) }
+        fail refused("state $part is unknown: states: ${texts.gap(.States)}")
+    }
+    if here.object == .Event {
+        if x.graph.occurrence is .Some(_) { fail refused("$part: an event's saved and tooltip targets are not recorded") }
+        return texts.saved_part(mut x, here.scope, part)?
+    }
+    here.object
+}
+priv fn is_whole_number(part: str) -> bool {
+    let bytes: [u8] = part
+    let first: u64 = if part.starts_with("-") || part.starts_with("+") { 1 } else { 0 }
+    first < bytes.len() && std.slice.all(bytes[first..], { byte => byte >= '0' && byte <= '9' })
+}
+/// The country behind a tag that stands for whichever country meets some conditions, as the player sees it.
+priv fn Texts.alias(texts: Texts, mut x: Expander, tag: str) -> u32 fails { content.Refused } {
+    let player = texts.player(mut x) catch { content.Refused { why } => fail refused("tag alias $tag: $why") }
+    let root = script.triggers.Scope.Country(player)
+    let scopes = script.triggers.Scopes { prev: .Some(root), r#from: .Some(root), bare: true, ..script.triggers.Scopes.of(root) }
+    let e = script.triggers.Evaluator.new()
+    std.mem.swap(mut x.notes, mut e.notes)
+    let found = try texts.alias_with(mut e, tag, scopes)
+    std.mem.swap(mut x.notes, mut e.notes)
+    match found {
+        .Err(why) => fail refused("tag alias $tag: ${why.message}")
+        .Ok(.Some(slot)) => slot
+        .Ok(.None) => fail refused("tag alias $tag names no country this hour")
+    }
+}
+priv fn Texts.alias_with(texts: Texts, mut e: script.triggers.Evaluator, tag: str, scopes: script.triggers.Scopes) -> Option<u32> fails { script.triggers.Failure } {
+    if texts.given.world.core_gap(mut e.notes) is .Some(gap) { fail gap }
+    e.resolve_tag(texts.given, tag, scopes)?
+}
+
+/// A target that the event saved, one of the description, or one that is saved for everybody.
+priv fn Texts.saved_part(texts: Texts, mut x: Expander, scope: u64, name: str) -> Object fails { content.Refused } {
+    let world = texts.given.world
+    if x.graph.tooltip_target(scope, name)? is .Some(target) { return texts.event_object(mut x, target, name)? }
+    let row = world.saved_target(mut x.notes, name) catch { why => fail told_failure(why) }
+    let .Some(saved) = row else { return .Event }
+    match script.triggers.read_saved(saved, .Text) {
+        .Missing | .Caller => .Event
+        .State(id) => {
+            if id <= 0 { return .State(.None) }
+            let (held, all) = texts.state_held(id.to_u32())
+            if !held && !all { fail refused("saved event target $name: state $id is unknown: states: ${texts.gap(.States)}") }
+            .State(if held { .Some(id.to_u32()) } else { .None })
+        }
+        .Country(raw) => {
+            let slot: Option<u32> = if raw > 0 { world.slot(mut x.notes, raw.to_u32()) } else { .None }
+            if slot is .Some(own) { return .Country(own) }
+            if raw > 0 { fail refused("saved event target $name: country reference $raw is not in country links") }
+            fail refused("saved event target $name: country $raw has no recorded object")
+        }
+        .Character(id) => .Character(id)
+        .Leader(_) => fail refused(script.triggers.Reader.Text.refusal(name, "unit leader"))
+        .Unsupported(kind) => fail refused(script.triggers.Reader.Text.refusal(name, kind))
+    }
+}
+
+/// Whether the hour has the state, and whether it has all of them.
+fn Texts.state_held(texts: Texts, id: u32) -> (bool, bool) { (script.triggers.at_number(texts.rows().states, id) is .Some(_), texts.is_complete(.States)) }
+
+/// The country that looks at the text.
+fn Texts.player(texts: Texts, mut x: Expander) -> u32 fails { content.Refused } {
+    if texts.viewer is .Some(own) { return own }
+    let rows = texts.rows()
+    if !texts.is_complete(.LocalPlayer) { fail refused("the local player's country is not recorded this hour: local player: ${texts.gap(.LocalPlayer)}") }
+    if rows.local_player.len() != 1 { fail refused("local player holds ${rows.local_player.len()} rows where the game state holds one local player") }
+    let raw = if rows.local_player[0].country.to_i32() > 0 { rows.local_player[0].country } else { rows.local_player[0].observer_country }
+    if raw == 0 { return 0 }
+    if texts.given.world.slot(mut x.notes, raw) is .Some(slot) { slot } else { fail refused("the local player's country has no recorded country link") }
+}
+
+/// The place of the country's row in a table that has one for each. Countries that the hour knows under two numbers have the first of them.
+fn Texts.row_of(texts: Texts, mut x: Expander, slot: u32, count: u64, number: (u64) -> u32) -> Option<u64> {
+    for at in 0..count { if texts.given.world.slot(mut x.notes, number(at)) == .Some(slot) { return .Some(at) } }
+    .None
+}
+/// The same for a table that has to have it, or nothing if the country really has none.
+fn Texts.row_or_none(texts: Texts, mut x: Expander, slot: u32, table: record.tables.Table, count: u64, number: (u64) -> u32) -> Option<u64> fails { content.Refused } {
+    if texts.row_of(mut x, slot, count, number) is .Some(at) { return .Some(at) }
+    if !texts.is_complete(table) { fail refused("${table.words()}: ${texts.gap(table)}") }
+    if !texts.is_complete(.CountryLinks) {
+        for at in 0..count { if texts.given.world.slot(mut x.notes, number(at)) is .None { fail refused("${table.words()} names a country that no recorded country link holds: country links: ${texts.gap(.CountryLinks)}") } }
+    }
+    .None
+}
+
+priv fn Texts.capital(texts: Texts, mut x: Expander, slot: u32, original: bool) -> Object fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = texts.row_of(mut x, slot, rows.politics.len(), { at => rows.politics[at].country }) else { fail refused("the capital of country slot $slot is unknown: politics: ${texts.gap(.Politics)}") }
+    let capital = if original && rows.politics[at].original_capital != 0 { rows.politics[at].original_capital } else { rows.politics[at].capital }
+    .State(if capital > 0 { .Some(capital.to_u32()) } else { .None })
+}
+priv fn Texts.overlord(texts: Texts, mut x: Expander, slot: u32) -> Option<u32> fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = texts.row_of(mut x, slot, rows.country_appearance.len(), { at => rows.country_appearance[at].country }) else { fail refused("the overlord of country slot $slot is unknown: country appearance: ${texts.gap(.CountryAppearance)}") }
+    let link = rows.country_appearance[at].overlord
+    if link <= 0 { return .None }
+    if texts.given.world.slot(mut x.notes, link.to_u32()) is .Some(over) { return .Some(over) }
+    fail refused("the overlord link $link of country slot $slot resolves to no country: country links: ${texts.gap(.CountryLinks)}")
+}
+priv fn Texts.state_country(texts: Texts, mut x: Expander, id: u32, owner: bool) -> Object fails { content.Refused } {
+    let rows = texts.rows()
+    let .Some(at) = script.triggers.at_number(rows.states, id) else { fail refused("state $id has no States row: ${texts.gap(.States)}") }
+    let link = if owner { rows.states[at].owner } else { rows.states[at].controller }
+    if texts.given.world.slot(mut x.notes, link) is .Some(slot) { .Country(slot) } else { fail refused("state $id's country link $link resolves to no country") }
+}
+/// Whose land the state is while somebody occupies it.
+priv fn Texts.state_occupied(texts: Texts, mut x: Expander, id: u32) -> Object fails { content.Refused } {
+    let world = texts.given.world
+    if world.core_gap(mut x.notes) is .Some(gap) { fail told_failure(gap) }
+    world.fresh(mut x.notes, .StateResistance) catch { why => fail told_failure(why) }
+    texts.whole(.StateResistance)?
+    let .Some(at) = script.triggers.at_number(world.rows.state_resistance, id) else { fail refused("Occupied: state resistance lacks state $id") }
+    let raw = world.rows.state_resistance[at].country
+    if raw == 0 { return .Country(0) }
+    if world.slot(mut x.notes, raw) is .Some(slot) { .Country(slot) } else { fail refused("Occupied: country $raw is unresolved") }
+}
+
+/// The character's row.
+fn Texts.character(texts: Texts, id: u32) -> view record.tables.domains.intelligence.CharacterRow from { texts } fails { content.Refused } {
+    let rows = texts.rows()
+    if script.triggers.at_number(rows.characters, id) is .Some(at) { rows.characters[at] } else { fail refused("character $id has no Characters row: ${texts.gap(.Characters)}") }
+}
+priv fn Texts.character_country(texts: Texts, mut x: Expander, id: u32) -> Object fails { content.Refused } {
+    let link = texts.character(id)?.country
+    if texts.given.world.slot(mut x.notes, link) is .Some(slot) { .Country(slot) } else { fail refused("character $id's country link $link resolves to no country") }
+}
+
+/// The character of a country that scripts call so.
+priv fn Texts.character_named(texts: Texts, mut x: Expander, object: Object, part: str, this: script.triggers.EventObject) -> Option<u32> fails { content.Refused } {
+    let country: Option<u32> = if object is .Country(slot) { .Some(slot) } else {
+        match this {
+            .Country(slot) => .Some(slot)
+            .CountryState { country, .. } => .Some(country)
+            .CountryUnitLeader { country, .. } => .Some(country)
+            // Nobody knows here whose province it is.
+            .Province(_) => .None
+            _ => return .None
+        }
+    }
+    let (world, rows) = (texts.given.world, texts.rows())
+    let links_whole = texts.is_complete(.CountryLinks)
+    let numbers = if country is .Some(slot) { world.numbers_of(slot) } else { [] }
+    if links_whole && world.spells_all() {
+        // Nothing is missing, so nobody but those called so has to be looked at. The letters have to be right, which the list doesn't say.
+        let found: Option<u32> = .None
+        world.each_called(.Characters, part, { at =>
+            let row = rows.characters[at]
+            let is_he = world.script_name(row) == .Some(std.bytes.of_str(part).view_of()) && (country is .None || std.slice.any(numbers, { own => own == row.country }))
+            if is_he { found = .Some(row.id) }
+            !is_he
+        })
+        let .Some(id) = found else { return .None }
+        if country is .None { fail refused("$part names character $id, and the event scope's country, which character lookup searches, is not known here") }
+        return .Some(id)
+    }
+    let unknown: Option<str> = .None
+    for row in rows.characters {
+        if country is .Some(slot) {
+            if links_whole {
+                if !std.slice.any(numbers, { own => own == row.country }) { continue }
+            } else {
+                let own = world.slot(mut x.notes, row.country)
+                if own is .None && unknown is .None { unknown = .Some("character ${row.id}'s country link ${row.country} resolves to no country: country links: ${texts.gap(.CountryLinks)}") }
+                if own != .Some(slot) { continue }
+            }
+        }
+        if row.name_token_id < 0 { continue }
+        let token = row.name_token_id.to_u32()
+        let .Some(at) = script.triggers.at_number(rows.lexical_tokens, token) else {
+            if unknown is .None { unknown = .Some("character ${row.id}'s script token $token is not spelled: ${record.tables.Table.LexicalTokens.words()}: ${texts.gap(.LexicalTokens)}") }
+            continue
+        }
+        if rows.lexical_tokens[at].literal.view_of() != std.bytes.of_str(part).view_of() { continue }
+        if country is .None { fail refused("$part names character ${row.id}, and the event scope's country, which character lookup searches, is not known here") }
+        return .Some(row.id)
+    }
+    if !texts.is_complete(.Characters) { unknown = .Some("${record.tables.Table.Characters.words()}: ${texts.gap(.Characters)}") }
+    let .Some(why) = unknown else { return .None }
+    fail refused(if country is .Some(slot) { "$part: whether it names a character of country slot $slot is unknown: $why" } else { "$part: whether it names a character is unknown: $why" })
+}
