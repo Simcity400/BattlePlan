@@ -3,14 +3,15 @@
 /// A turn of the app goes, after its inputs:
 ///
 ///     page.show(shown, cx)                                   // what stands where
-///     page.read(shown_track, campaign, moment)?              // the campaign that is shown, then each one it is compared with
+///     page.read(track, campaign, moment)                     // the campaign that is shown, then each one it is compared with
 ///     page.build(moment, fades, cx, design)                  // the sheets of what changed
 ///     page.send(mut store, card, mut ring, mut frame, text)? // to the card
-///     page.steps(mut steps)                                  // where they lie in the picture
+///     page.steps(MAP, mut steps)                             // where they lie in the picture
 ///
-/// Every widget shows the asked hour or says why it can't: nothing comes later, so there is no waiting, no budget and no older
-/// picture in between. A turn in which nothing changed costs one comparison for each visible widget and takes no memory. The times
-/// named below are estimates for a page of 21 widgets, nine of them in sight; none has been measured yet.
+/// Every widget shows the asked hour or says why it can't. An older picture stays only where `campaign.open.Board` says `.Held`: while
+/// something that no file holds yet is being made, or the recording is changed over. So there is no budget and nothing comes late. A
+/// turn in which nothing changed costs one comparison for each visible widget and takes no memory. The times named below are
+/// estimates for a page of 21 widgets, nine of them in sight; none has been measured yet.
 namespace dash.page
 
 /// The one hour of a turn, and how time goes on. `position`: hours with their fraction. `dt`: seconds since the last turn.
@@ -70,16 +71,17 @@ pub fn boxes(arrangement: settings.pages.Arrangement, origin: draw.marks.Point, 
 
 /// A campaign as the page reads it: the one that is shown, or one that widgets are compared with.
 ///
-/// `era`: another number whenever it is another recording, another history or the same file opened anew; all that was kept of it goes
-/// then. `line`: the history's place in `Campaign.lines`. `offset`: how many hours it is ahead of the page; nothing when its
-/// beginning is not set, and then its widgets say so. `name`: what widgets that read it are headed with; nothing for the shown one.
-/// `is_choosing`: the country in the header is being looked up, and widgets that follow it wait. `countries`: nothing while they
-/// are not known. `groups`: the answers to `Page.wanted_groups`, in its order. `colours`: the user's own for countries.
-/// `updating`: what of it is still being worked out.
+/// `era`: another number whenever it is another recording or another history; all that was kept of it goes then. A campaign that went
+/// on in a newer file keeps its number. `line`: the history's place in `Campaign.lines`, `branch` its number in the settings.
+/// `offset`: how many hours it is ahead of the page; nothing when its beginning is not set, and then its widgets say so. `name`: what
+/// widgets that read it are headed with; nothing for the shown one. `is_choosing`: the country in the header is being looked up, and
+/// widgets that follow it wait. `countries`: nothing while they are not known. `groups`: the answers to `Page.wanted_groups`, in its
+/// order. `colours`: the user's own for countries.
 pub struct Track {
     pub role: settings.campaigns.Role
     pub era: u64
     pub line: u64
+    pub branch: u64
     pub extent: game.time.Extent
     pub offset: Option<i32> = .Some(0)
     pub name: Option<str> = .None
@@ -89,11 +91,7 @@ pub struct Track {
     pub countries: Option<view dash.countries.Countries> = .None
     pub groups: [dash.groups.Known] = []
     pub colours: Option<view std.BTreeMap<str, [u8; 3]>> = .None
-    pub updating: Option<view Updating> = .None
 }
-/// Findings that are being made. Widgets on these datasets say so and show how far it is; all others show their figures.
-@derive(Eq)
-pub struct Updating { pub datasets: Vec<facts.all.Dataset>, pub reason: str, pub progress: Option<str> = .None }
 
 /// The pages of a window. Pages that were shown before keep their sheets, answers and what was opened in them, so that going back
 /// costs about as much as a turn; they end with the campaign or with `clear`.
@@ -108,17 +106,21 @@ pub fn Page.show(mut page: Page, shown: Shown, cx: widget.core.Cx) { sys.missing
 /// The groups of countries that its widgets of a campaign show, once each, for `Track.groups`. Asked when the hour leaves what the
 /// answers hold for, or the page changed; no memory when there are none.
 pub fn Page.wanted_groups(page: Page, role: settings.campaigns.Role, now: i32, extent: game.time.Extent) -> Vec<dash.groups.Wanted> { sys.missing() }
-/// The datasets its widgets of a campaign rest on, each once, for `Campaign.show` when the page changed.
-pub fn Page.datasets(page: Page, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> { sys.missing() }
+/// The datasets that these widgets rest on, each once, stacks included, for `Campaign.want`: those of the page that is shown, and
+/// those of all other pages. It needs no page and no recording, so it can be asked before one is open. `shown`: the campaign on the
+/// page, `role`: the one asked for. Some microseconds for a page of widgets; ask when pages change.
+pub fn datasets_of(catalogue: settings.pages.Catalogue, placements: [settings.pages.Placement], shown: settings.campaigns.Role, role: settings.campaigns.Role) -> Vec<facts.all.Dataset> { sys.missing() }
 
-/// Asks the campaign for everything that the visible widgets of it show at the hour, in one question, and makes of it what their
-/// families draw. The shown campaign comes first, then each compared one.
+/// Turns the board that the page keeps for this campaign to the hour (`Campaign.turn`) and makes of the answers what the families of
+/// its visible widgets draw. The shown campaign comes first, then each compared one.
 ///
-/// Only widgets whose answer does not hold for the hour are asked for; within the hours of all answers it costs one comparison a
-/// widget, 0.1 us each. A near step 0.05 to 0.3 ms, a far one 0.6 to 1.5, on the calling thread and the pool. What can't be answered
-/// stands in the widget, by name. It fails only when the recorder has written the file anew: the page stays as it was, and whoever
-/// asked opens the recording again.
-pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign, moment: Moment) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } fails { record.file.Refused } { sys.missing() }
+/// Only widgets whose answers are others are looked at again; within the hours of all answers it costs one comparison. Beside what
+/// the turn itself costs: a near step up to 0.1 ms, a far one 0.2 to 0.4. What can't be answered stands in the widget, by name.
+/// `.Rewritten`: the recorder has written the file anew. The page stays as it was; `Campaign.start_again`, beside the frames.
+pub fn Page.read(mut page: Page, track: Track, campaign: campaign.open.Campaign, moment: Moment) -> campaign.open.Turned needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content, value.missing.Met, draw.text.Plain, sys.maths.C, sys.maths.C64 } { sys.missing() }
+/// The widgets that still show an older hour or none because something is being made: a film waits for them, and agents are told that
+/// the page is not settled. Empty nearly always, then without memory.
+pub fn Page.waiting(page: Page) -> Vec<settings.pages.PlacementId> { sys.missing() }
 
 /// What a turn did, for whoever counts: widgets built, their sheets that go to the card, and parts of them drawn again.
 @derive(Copy, Eq)

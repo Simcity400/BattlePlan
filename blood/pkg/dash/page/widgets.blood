@@ -29,15 +29,16 @@ pub fn Page.is_on_header(page: Page, at: u64, point: draw.marks.Point) -> bool {
 
 /// What it shows: a picture, or the state in the place of one.
 pub fn Page.body(page: Page, at: u64) -> Option<view value.body.Body> { sys.missing() }
-/// The hour of its picture; nothing for one that shows the whole history or no picture. Never another one than the page's own, a
-/// pinned one or that of a compared campaign.
+/// The hour of its picture; nothing for one that shows the whole history or no picture. It is the page's, a pinned one or that of a
+/// compared campaign, and an older one only while the body is `.Held`.
 pub fn Page.hour_of(page: Page, at: u64) -> Option<i32> { sys.missing() }
 /// What is written in it, for agents and tests: `Germany`, `Factories: 42`.
 pub fn Page.drawn_facts(page: Page, at: u64) -> Vec<widget.family.Drawn> needs { draw.icons.Atlas, sys.maths.C } { sys.missing() }
 
 /// What the menus of a widget need beside its saved options. Made when a menu opens and again when the widget was built since.
 ///
-/// `table`: for the columns, `counts` of an event feed included. `held`: options that do nothing at the moment, and why; those of a
+/// `table`: for the columns; for an event feed with how often each kind of event came up to the hour, which the campaign counts once
+/// and the page keeps, about 1 ms for a million events. `held`: options that do nothing at the moment, and why; those of a
 /// view that a drill-down leads away from are among them. `drawn`: the view and the number of countries that are really drawn.
 /// `drilled`: the steps into it, as saved, and their names, for Add As Widget. `sibling`: the widget as the view that a drill-down
 /// shows. `lanes`: how many regions are shown.
@@ -50,7 +51,8 @@ pub struct WidgetFacts {
     pub sibling: Option<settings.pages.Placement> = .None
     pub lanes: Option<u64> = .None
 }
-pub fn Page.facts(page: Page, at: u64) -> WidgetFacts needs { value.missing.Met } { sys.missing() }
+/// `campaign`: the one the widget reads.
+pub fn Page.facts(mut page: Page, at: u64, campaign: campaign.open.Campaign) -> WidgetFacts needs { value.missing.Met } { sys.missing() }
 
 /// The rows that a picker for one of its options offers at the hour, or why there are none. `held`: how long that stays so. It names
 /// every row, up to some thousand: about a millisecond for the longest. Kept by the page while the picker is open and the hours hold.
