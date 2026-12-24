@@ -49,3 +49,42 @@ test "a missing portrait is replaced by the first of its size" {
     assert portrait_entry(made, 1, 3) == .None
     assert portrait_entry([], 1, 1) == .None
 }
+
+priv fn coloured(red: f32, green: f32, blue: f32) -> CountryAppearanceRow {
+    let row: CountryAppearanceRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.red = red.to_bits()
+    row.green = green.to_bits()
+    row.blue = blue.to_bits()
+    row
+}
+
+test "a recorded colour is cut to whole numbers and nothing else" {
+    assert coloured(0.4f32, 0.6f32, 0.8f32).map_color() == [102u8, 153u8, 204u8]
+    assert coloured(0.5f32, 0.5f32, 0.5f32).map_color() == [127u8, 127u8, 127u8]
+    assert coloured(1.5f32, -0.5f32, 0.0f32).map_color() == [255u8, 0u8, 0u8]
+}
+
+test "a template's name says which column an older recording lacks" {
+    let icon: DivisionTemplateIconRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    let daily: record.tables.base.DivisionTemplateRow = record.rows.Row.blank(uint.U128.from_u64(5))
+    icon.display_name = .Value(.Some(TemplateDisplayName { sample_hour: .Host, value: .SameAsDivisionTemplates }))
+    daily.name_key = .Value([65])
+    assert icon.display_name_inputs(7, .Some(daily.clone()))? == TemplateDisplayNameParts { literal: [], fallback_key: .Some([65]) }
+    daily.name_key = .NotRecorded
+    assert (try icon.display_name_inputs(7, .Some(daily.clone()))) is .Err(refused) && refused.why == "DivisionTemplates.name_key not recorded for display-name equality certificate"
+    icon.display_name = .NotRecorded
+    assert (try icon.display_name_inputs(7, .Some(daily.clone()))) is .Err(other) && other.why == "DivisionTemplateIcons.display_name not recorded"
+}
+
+test "a country's air modifiers are refused where an older recording lacks them" {
+    let row: CountryCounterInputRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.air_combat_modifiers_known = .Value(true)
+    row.air_superiority_efficiency = .Value(.Some(8))
+    assert row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)? == .Some(8)
+    row.air_superiority_efficiency = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)) is .Err(refused) && refused.why == "country Air combat modifier not recorded"
+    row.air_combat_modifiers_known = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_SUPERIORITY_EFFICIENCY)) is .Err(unknown) && unknown.why == "country Air combat modifier census is unavailable"
+    row.air_modifiers = .NotRecorded
+    assert (try row.air_combat_modifier(game.values.modifier_keys.AIR_HOME_DEFENCE_FACTOR)) is .Err(other) && other.why == "country Air modifier census is unavailable"
+}

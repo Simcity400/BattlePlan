@@ -345,12 +345,16 @@ impl Fix for EquipmentDestructionRow {
         self.unavailable_reason = Recorded::Value(Default::default());
     }
 }
+const FATES: [DivisionDeletionDisposition; 6] = {
+    use DivisionDeletionDisposition::*;
+    [Loss, Returned, Merged, HqTransferred, VolunteerTransferred, ExileTransferred]
+};
 impl Fix for DivisionEquipmentDeletionRow {
     fn fix(&mut self, r: &mut Random) {
         self.division_handle |= 1 << 32;
         let lost = r.one_in(2);
-        self.disposition = if lost { DivisionDeletionDisposition::Loss } else { DivisionDeletionDisposition::Merged };
-        self.cause = lost.then_some(EquipmentDestructionCause::Unknown);
+        self.disposition = if lost { DivisionDeletionDisposition::Loss } else { FATES[1 + r.next() as usize % 5] };
+        self.cause = lost.then(|| loop { let cause = EquipmentDestructionCause::try_from(small(r, 27)).unwrap(); if cause.is_division_deletion() { return cause } });
     }
 }
 impl Fix for CharacterRoleTraitRow {
@@ -456,8 +460,56 @@ fn script(r: &mut Random, source: u64) -> EventFeedScript {
 }
 
 struct Out { folder: PathBuf, all: Vec<u8>, rows: u64, tables: u64, few: usize, r: Random }
+const TOGETHER: [&[&str]; 5] = [
+    &["temperature.drift", "temperature.staged", "temperature.working"], &["temperature.temperature", "temperature.drift", "temperature.staged", "temperature.working"],
+    &["clock.source"], &["clock.local_hour", "clock.night_factor", "clock.source"], &["coverage", "unavailable_reason"],
+];
+fn without<R: RowCodec + Fields>(row: &R, lacking: u64) -> Result<R, String> {
+    let mut cells: Vec<Vec<u8>> = vec![];
+    row.visit_wire(&mut |_, field| { let mut bytes = Vec::new(); field.encode(&mut bytes)?; cells.push(bytes); Ok(()) }).unwrap();
+    R::from_wire(row.key(), &mut |at| if lacking >> at & 1 == 1 { Ok(Field::NotRecorded) } else { R::SCHEMA[at].decode(&mut Decoder::new(&cells[at])) }).map_err(|why| {
+        let why = why.to_string();
+        if why.contains("absent row field") || why.contains("not recorded row field") { "absent".to_string() } else { why }
+    })
+}
+fn missing<R: RowCodec + Fields>(row: &R, r: &mut Random) -> u64 {
+    let places: Vec<usize> = (0..R::SCHEMA.len()).filter(|&at| !matches!(without(row, 1 << at), Err(why) if why == "absent")).collect();
+    if places.is_empty() { return 0 }
+    let sets: Vec<u64> = TOGETHER.iter().filter(|set| set.iter().all(|name| R::NAMES.contains(name))).map(|set| set.iter().map(|name| 1 << R::NAMES.iter().position(|x| x == name).unwrap()).sum()).collect();
+    for _ in 0..30 {
+        let one = places[r.next() as usize % places.len()];
+        let mask: u64 = match r.next() % 4 {
+            _ if !sets.is_empty() && r.one_in(2) => sets.iter().filter(|_| r.one_in(2)).fold(0, |a, b| a | b),
+            0 | 1 => 1 << one,
+            2 => places.iter().filter(|_| r.one_in(2)).map(|at| 1 << at).sum(),
+            _ => places.iter().filter(|&&at| at >= one).map(|at| 1 << at).sum(),
+        };
+        if mask != 0 && without(row, mask).is_ok() { return mask }
+    }
+    0
+}
 fn block(file: &mut Vec<u8>, bytes: &[u8]) { file.extend_from_slice(&(bytes.len() as u32).to_le_bytes()); file.extend_from_slice(bytes); }
 impl Out {
+    fn old<R: RowCodec + Fields + Show>(&mut self, name: &str, rows: &[R]) {
+        let rows = &rows[..rows.len().min(if self.few < 100 { 0 } else { 20 })];
+        let (mut bytes, mut file, mut told) = (Vec::new(), Vec::new(), String::new());
+        encode_typed(rows, &mut bytes).unwrap();
+        file.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        block(&mut file, &bytes);
+        for (at, row) in rows.iter().enumerate() {
+            let alone = if at == 0 { R::SCHEMA.len() } else { 0 };
+            for i in 0..alone + 3 {
+                let lacking = if i < alone { 1 << i } else { missing(row, &mut self.r) };
+                if lacking == 0 { continue }
+                file.extend_from_slice(&(at as u32).to_le_bytes());
+                file.extend_from_slice(&lacking.to_le_bytes());
+                match without(row, lacking) { Ok(row) => { told.push_str("read "); row.show(&mut told) } Err(why) => { told.push_str("refused "); told.push_str(&why) } }
+                told.push('\n');
+            }
+        }
+        fs::write(self.folder.join(format!("{name}.old")), file).unwrap();
+        fs::write(self.folder.join(format!("{name}.aged")), told).unwrap();
+    }
     fn hurt<R: RowCodec + Fields + Show>(&mut self, name: &str, rows: &[R]) {
         if self.few < 100 { return }
         let rows = &rows[..rows.len().min(8)];
@@ -602,6 +654,7 @@ impl Out {
         fs::write(self.folder.join(format!("{name}.text")), text).unwrap();
         self.odd::<R>(name);
         self.hurt::<R>(name, &new);
+        self.old::<R>(name, &new);
         self.rows += (old.len() + new.len()) as u64;
         self.tables += 1;
     }
@@ -2982,24 +3035,30 @@ const AMOUNTS: [i64; 11] = [i64::MIN, i64::MIN + 1, -123_456_789, -1, 0, 1, 49_9
 
 impl Out {
     fn drawn<R: RowCodec + Fields + Rnd + Fix + Show>(&mut self, name: &str, n: usize, tweak: impl Fn(&mut R, &mut Random)) -> Vec<R> {
-        let mut rows: BTreeMap<u128, R> = BTreeMap::new();
-        for _ in 0..n * 6 {
-            if rows.len() >= n { break }
-            let mut row: R = self.row(name);
-            tweak(&mut row, &mut self.r);
-            let mut one = [row];
-            round_rows_to_display(&mut one);
-            if one[0].check_key_fields().and_then(|_| check_native_key(one[0].key(), R::KEY_BITS)).and_then(|_| encode_typed(&one, &mut Vec::new())).is_err() { continue }
-            let [row] = one;
-            rows.insert(row.key(), row);
+        let mut rows: BTreeMap<u128, (R, u64)> = BTreeMap::new();
+        for old in [false, true] {
+            for _ in 0..n * 6 {
+                if rows.len() >= if old { 2 * n } else { n } { break }
+                let mut row: R = self.row(name);
+                tweak(&mut row, &mut self.r);
+                let mut one = [row];
+                round_rows_to_display(&mut one);
+                if one[0].check_key_fields().and_then(|_| check_native_key(one[0].key(), R::KEY_BITS)).and_then(|_| encode_typed(&one, &mut Vec::new())).is_err() { continue }
+                let [row] = one;
+                if old && rows.contains_key(&row.key()) { continue }
+                let lacking = if old || (R::KEY_BITS == 0 && self.r.one_in(2)) { missing(&row, &mut self.r) } else { 0 };
+                if old && lacking == 0 { continue }
+                rows.insert(row.key(), (row, lacking));
+            }
         }
-        let rows: Vec<R> = rows.into_values().collect();
+        let (rows, lacking): (Vec<R>, Vec<u64>) = rows.into_values().unzip();
         let (mut bytes, mut file) = (Vec::new(), Vec::new());
         encode_typed(&rows, &mut bytes).unwrap();
         file.extend_from_slice(&(rows.len() as u32).to_le_bytes());
         block(&mut file, &bytes);
+        for lacking in &lacking { file.extend_from_slice(&lacking.to_le_bytes()) }
         fs::write(self.folder.join(format!("{name}.drawn")), file).unwrap();
-        rows
+        rows.into_iter().zip(lacking).map(|(row, lacking)| if lacking == 0 { row } else { without(&row, lacking).unwrap() }).collect()
     }
 }
 
@@ -3055,7 +3114,7 @@ fn facts_air(out: &mut Out, f: &mut Facts) {
             Err(why) => f.say("fuel_inputs", why),
         }
     }
-    for row in out.drawn::<BuildingBombingDamageRow>("BuildingBombingDamage", 40, |_, _| {}) { f.say("bombing cause", row.cause.as_str()) }
+    for cause in 0..8 { f.say("bombing cause", BuildingBombingDamageCause::try_from(cause).unwrap().as_str()) }
 }
 
 fn facts_economy(out: &mut Out, f: &mut Facts) {
@@ -3074,7 +3133,24 @@ fn facts_economy(out: &mut Out, f: &mut Facts) {
     }
     for flags in 0..64 { f.say("domain", EquipmentDomain::of(flags << 1 | flags >> 5).flags()) }
     for row in out.drawn::<CountryFuelRow>("CountryFuel", 60, |row, r| {
-        if let Recorded::Value(day) = &mut row.award_day { if r.one_in(2) { day.last_hour = FuelAwardDayHour::Host } }
+        if let Recorded::Value(day) = &mut row.award_day {
+            day.last_hour = if r.one_in(2) { FuelAwardDayHour::Host } else { FuelAwardDayHour::Stamped(60_759_361 - i32::from(small(r, 5))) };
+            let end = day.last_hour.at(60_759_361);
+            let n = 1 + r.next() % 9;
+            day.recipients = many(r, n);
+            for x in &mut day.recipients {
+                let (first, last) = (small(r, 24), small(r, 24));
+                x.kind = small(r, 3).into();
+                x.reference = small(r, 3).into();
+                x.first_hour = end - i32::from(first.max(last));
+                x.last_hour = end - i32::from(first.min(last));
+            }
+            if r.one_in(3) {
+                let at = r.next() as usize % day.recipients.len();
+                let x = &mut day.recipients[at];
+                match r.next() % 5 { 0 => x.kind = 3 + r.next() as u32 % 400, 1 => x.first_hour = end - 24, 2 => { x.first_hour = end + 1; x.last_hour = end + 1 } 3 => { x.first_hour = end - 3; x.last_hour = end - 4 } _ => x.first_hour = i32::MIN }
+            }
+        }
     }) {
         if let Recorded::Value(day) = row.award_day {
             for hour in HOURS { f.say("award hour", day.last_hour.at(hour)); f.say("award splittable", day.splittable(hour)) }
@@ -3100,20 +3176,41 @@ fn facts_economy(out: &mut Out, f: &mut Facts) {
             }
         }
     }
+    for n in [65_536, 65_537] {
+        let read = FuelDemandRead { contexts: vec![Default::default(); n], ..Default::default() };
+        f.say("demand full", (read.splittable(), told(read.split(1).map(|x| x.1.len() as u64))));
+        let day = FuelAwardDay { recipients: vec![FuelAwardDayRecipient { first_hour: 5, last_hour: 5, ..Default::default() }; n], ..Default::default() };
+        f.say("award full", (day.splittable(5), told(day.split(1, 5).map(|x| x.1.len() as u64))));
+    }
     for row in out.drawn::<VariantChangeRow>("VariantChanges", 120, |_, _| {}) {
         if let Some(change) = &row.scalar { f.say("changes_design", change.changes_design()) }
         if let Some(snapshot) = &row.snapshot {
             let mut definition = snapshot.try_definition().unwrap();
             f.say("definition_row", definition.clone());
             f.say("matches", snapshot.definition.matches(&definition));
-            definition.obsolete ^= 1;
-            f.say("matches another", snapshot.definition.matches(&definition));
+            for at in 0..17 {
+                definition = snapshot.try_definition().unwrap();
+                match at {
+                    0 => definition.id ^= 1, 1 => definition.equipment_token ^= 1, 2 => definition.creator_link ^= 1, 3 => definition.origin_link ^= 1, 4 => definition.append_variant_name ^= 1, 5 => definition.obsolete ^= 1,
+                    6 => definition.classifier_flags ^= 1, 7 => definition.mission_mask ^= 1, 8 => definition.display_name.push(7), 9 => definition.variant_name.push(7), 10 => definition.explicit_entity.push(7), 11 => definition.archetype_token ^= 1,
+                    12 => definition.icon_active ^= 1, 13 => definition.icon_kind ^= 1, 14 => definition.icon.push(7), 15 => definition.version = Recorded::NotRecorded, _ => definition.design = Recorded::NotRecorded,
+                }
+                f.say("matches another", (at, snapshot.definition.matches(&definition)));
+            }
         }
     }
     let definitions = out.drawn::<VariantDefinitionRow>("VariantDefinitions", 40, |_, _| {});
-    let changes = out.drawn::<VariantChangeRow>("VariantScalarChanges", 40, |row, r| {
-        *row = VariantChangeRow { sequence: 1 + r.next() % 1_000_000, hour: 5, variant: 7, scalar: Some(VariantScalarChange { obsolete: Some(1), ..Rnd::rnd(r) }), ..Default::default() }
+    let changes = out.drawn::<VariantChangeRow>("VariantScalarChanges", 80, |row, r| {
+        let mut change = VariantScalarChange { obsolete: Some(1), ..Rnd::rnd(r) };
+        if !r.one_in(4) { change.auto_upgraded = None }
+        if !r.one_in(4) { change.highlight = None }
+        if !r.one_in(4) { change.max_version = None }
+        if !r.one_in(4) { change.role_icon_index = None }
+        if !r.one_in(4) { change.names_group = None }
+        if !r.one_in(4) { change.niches = None }
+        *row = VariantChangeRow { sequence: 1 + r.next() % 1_000_000, hour: 5, variant: 7, scalar: Some(change), ..Default::default() }
     });
+    for row in &changes { if let Some(change) = &row.scalar { f.say("changes_design", change.changes_design()) } }
     for (row, change) in definitions.iter().zip(&changes) {
         let mut row = row.clone();
         if let Some(change) = &change.scalar { f.say("apply_definition", told(change.apply_definition(&mut row))); f.say("applied", row) }
@@ -3131,6 +3228,8 @@ fn facts_economy(out: &mut Out, f: &mut Facts) {
         f.say("is_temporary_transfer", row.disposition.is_temporary_transfer());
         f.say("event_name", row.event_name());
     }
+    for fate in FATES { f.say("fate", (fate.as_str(), fate.is_temporary_transfer())) }
+    for cause in 0..27 { f.say("cause name", EquipmentDestructionCause::try_from(cause).unwrap().as_str()) }
     for row in out.drawn::<ProductionLineConversionRow>("ProductionLineConversions", 60, |row, r| { row.state = small(r, 4); if row.state != 0 { row.source = 0 } }) { f.say("conversion source", told(row.source())) }
     for row in out.drawn::<ProductionLineOutputRow>("ProductionLineOutput", 60, |_, _| {}) { f.say("output purpose", row.purpose() as u8) }
     for row in out.drawn::<VariantStatsRow>("VariantStats", 30, |_, _| {}) { for lane in 0..12 { f.say("stat", told(row.stat(lane))) } }
@@ -3152,7 +3251,7 @@ fn facts_events(out: &mut Out, f: &mut Facts) {
         let route = told(EventFeedRoute::decode(&mut Decoder::new(&[code])));
         if let Ok(route) = route { f.say("route", format!("{route:?}")) } else { f.say("route", route.is_ok()) }
     }
-    for mut row in out.drawn::<EventFeedHistoryRow>("EventFeedHistory", 1, |_, _| {}) {
+    for mut row in (0..6).flat_map(|at| out.drawn::<EventFeedHistoryRow>(&format!("EventFeedHistory{at}"), 1, |_, _| {})).collect::<Vec<_>>() {
         row.intern_tokens().unwrap();
         f.say("interned", row.clone());
         for refusals in 0..32 {
@@ -3165,7 +3264,7 @@ fn facts_events(out: &mut Out, f: &mut Facts) {
     for name in ["None", "Coup", "coup", "AnnexEffect", ""] { f.say("named", EventFeedRoute::named(name)) }
     for bits in 0..300 { f.say("faults", told(MapEventFaults::from_bits(bits).map(|x| x.iter().map(|x| x.name().to_string()).collect::<Vec<_>>()))) }
     for index in 0..12 { f.say("map family", told(MapEventFamily::from_index(index).map(|x| x.name().to_string()))); f.say("building reason", MapEventBuildingReason::from_native(index.into())) }
-    let rows = out.drawn::<MapEventsRow>("MapEvents", 40, |row, r| { row.epoch = small(r, 2).into(); });
+    let rows: Vec<MapEventsRow> = (0..20).flat_map(|at| out.drawn::<MapEventsRow>(&format!("MapEvents{at}"), 1, |row, r| { row.epoch = small(r, 2).into(); })).collect();
     for (i, row) in rows.iter().enumerate() {
         for index in 0..8 { f.say("health", row.health(MapEventFamily::from_index(index).unwrap())) }
         for event in &row.events { f.say("family", event.payload.family().name()) }
@@ -3174,15 +3273,20 @@ fn facts_events(out: &mut Out, f: &mut Facts) {
         next.from_hour = row.to_hour;
         next.first_sequence = row.next_sequence;
         f.say("continues next", next.continues(row));
+        for at in 0..3 {
+            let mut other = next.clone();
+            match at { 0 => other.epoch ^= 1, 1 => other.first_sequence ^= 1, _ => other.from_hour ^= 1 }
+            f.say("continues another", other.continues(row));
+        }
     }
-    for row in out.drawn::<NuclearStrikeRow>("NuclearStrikes", 60, |_, _| {}) { for refusal in &row.refusals { f.say("nuclear part", row.complete(refusal.part)) } }
+    for row in out.drawn::<NuclearStrikeRow>("NuclearStrikes", 60, |_, _| {}) { for part in [NuclearStrikePart::WarSupport, NuclearStrikePart::Buildings, NuclearStrikePart::Units, NuclearStrikePart::Equipment] { f.say("nuclear part", row.complete(part)) } }
 }
 
 fn facts_land(out: &mut Out, f: &mut Facts) {
     for row in out.drawn::<LandCombatDetailsRow>("LandCombatDetails", 40, |_, _| {}) {
         for side in 0..2 { match row.cas_inputs(side) { Some((a, b)) => f.say("cas", (a, b)), None => f.say("cas", false) } }
     }
-    let id = |x: &mut u64, r: &mut Random| *x = 1 + r.next() % 60;
+    let id = |x: &mut u64, r: &mut Random| *x = 1 + r.next() % 90;
     let panels = out.drawn::<DivisionPanelStatsRow>("DivisionPanelStats", 40, |row, r| id(&mut row.division, r));
     let statuses = out.drawn::<DivisionStatusRow>("DivisionStatus", 40, |row, r| {
         id(&mut row.division, r);
@@ -3252,8 +3356,8 @@ fn facts_politics(out: &mut Out, f: &mut Facts) {
 }
 
 fn facts_presentation(out: &mut Out, f: &mut Facts) {
-    for row in out.drawn::<CountryAppearanceRow>("CountryAppearances", 60, |row, _| { row.red %= 300; row.green %= 256 }) { f.say("map_color", row.map_color()) }
-    for row in out.drawn::<LocalPlayerRow>("LocalPlayer", 1, |_, _| {}) { f.say("viewing_country", row.viewing_country()) }
+    for row in out.drawn::<CountryAppearanceRow>("CountryAppearances", 60, |row, r| { let mut shade = || ((r.next() % 1_700) as f32 / 1_000.0 - 0.3).to_bits(); (row.red, row.green, row.blue) = (shade(), shade(), shade()) }) { f.say("map_color", row.map_color()) }
+    for row in (0..12).flat_map(|at| out.drawn::<LocalPlayerRow>(&format!("LocalPlayer{at}"), 1, |row, _| { row.country = [7, 0, u32::MAX, 1 << 31][at % 4]; row.observer_country = [5, 0, u32::MAX][at / 4] })).collect::<Vec<_>>() { f.say("viewing_country", row.viewing_country()) }
     for row in out.drawn::<CharacterPortraitRow>("CharacterPortraits", 80, |row, r| {
         row.portraits = many(r, 5);
         for x in &mut row.portraits { x.size = small(r, 3).into(); x.category = small(r, 3).into() }
@@ -3261,8 +3365,8 @@ fn facts_presentation(out: &mut Out, f: &mut Facts) {
     }) {
         for size in 0..4 { for category in 0..4 { f.say("portrait_entry", portrait_entry(&row.portraits, category, size).map(|x| row.portraits.iter().position(|y| std::ptr::eq(x, y)).unwrap())) } }
     }
-    let mut templates = out.drawn::<DivisionTemplateRow>("DivisionTemplates", 30, |row, r| { row.template = small(r, 40).into(); if r.one_in(2) { row.name.clear() } });
-    for row in out.drawn::<DivisionTemplateIconRow>("DivisionTemplateIcons", 120, |row, r| { row.template = r.next() % 40 }) {
+    let mut templates = out.drawn::<DivisionTemplateRow>("DivisionTemplates", 30, |row, r| { row.template = small(r, 80).into(); if r.one_in(2) { row.name.clear() } });
+    for row in out.drawn::<DivisionTemplateIconRow>("DivisionTemplateIcons", 60, |row, r| { row.template = r.next() % 160 }) {
         for hour in HOURS {
             let daily = templates.iter().find(|x| x.template == row.template);
             match row.display_name_inputs(hour, daily) { Ok(x) => f.say("display_name", (x.literal.to_vec(), x.fallback_key.map(|x| x.to_vec()))), Err(why) => f.say("display_name", why) }
@@ -3308,7 +3412,7 @@ fn facts_wars(out: &mut Out, f: &mut Facts) {
     let accounts = out.drawn::<FactionAccountRow>("FactionAccounts", 260, |row, r| {
         row.account = if r.one_in(4) { 0 } else { small(r, 6).into() };
         row.kind = small(r, 5).into();
-        row.ordinal = if row.kind == 0 { 0 } else { small(r, 8).into() };
+        row.ordinal = if row.kind == 0 { 0 } else { small(r, 7).into() };
         row.rank_faction = small(r, 2).into();
         row.rank_derived = small(r, 2);
         row.rank_members = small(r, 5).into();
@@ -3358,11 +3462,11 @@ fn facts_weather(out: &mut Out, f: &mut Facts) {
             f.say("nights", clock.forecast(seasonal_direction(hour), forecast_feather(defines.day_night_feather)));
         }
     }
-    for row in out.drawn::<WeatherProvinceRow>("WeatherProvinces", 120, |row, r| {
-        if r.one_in(3) { row.temperature.drift = Recorded::NotRecorded }
-        if r.one_in(3) { row.temperature.staged = Recorded::NotRecorded; row.temperature.working = Recorded::NotRecorded; row.temperature.drift = Recorded::NotRecorded }
-        if r.one_in(3) { row.clock.source = Recorded::NotRecorded }
-    }) {
+    for keys in [&[][..], &[0], &[5], &[5, 5], &[3, 2], &[1, 2, 9]] {
+        let modifiers = ProvinceWeatherModifiers { entries: keys.iter().map(|&key| ProvinceModifierEntry { key, value: 4 }).collect() };
+        f.say("canonical", told(modifiers.canonical().map(|_| true)));
+    }
+    for row in out.drawn::<WeatherProvinceRow>("WeatherProvinces", 120, |_, _| {}) {
         f.say("temperature", told(row.temperature.record().map(|x| format!("{x:?}"))));
         f.say("clock", told(row.clock.state(row.id).map(|x| format!("{x:?}"))));
         f.say("clock canonical", told(row.clock.canonical().map(|x| format!("{x:?}"))));
@@ -3582,27 +3686,37 @@ fn temperature_world(out: &mut Out, f: &mut Facts, file: &mut Vec<u8>, world: u3
     for frame in 0..70 {
         at = if frame % 11 == 10 { r.next() as usize % seeds.len() } else { at + 1 };
         if at > seeds.len() { at = 0 }
-        let fault = if r.one_in(12) { 1 + small(r, 4) } else { 0 };
+        let fault = if r.one_in(6) { 1 + small(r, 11) } else { 0 };
         let mut pass = TemperaturePass { anchor: first, cursor, anchor_seed: None, hours: seeds[..at].to_vec(), witness: TemperatureWitness::new(*witnesses.get(at).unwrap_or(&7)) };
         if fault == 1 { pass.witness = TemperatureWitness::new(1) }
         if fault == 2 && at > 2 { pass.hours[at / 2] = Some(99) }
+        if fault == 5 { pass.witness = TemperatureWitness::default() }
         let hour = first + at as i32 + i32::from(fault == 3);
         let branch = if fault == 4 { 2 } else { 1 };
-        let rows: Vec<WeatherProvinceRow> = anchored.iter().enumerate().map(|(slot, &state)| WeatherProvinceRow {
-            id: slot as u32, temperature: ProvinceTemperature::anchored(state), temperature_pass: Recorded::Value((slot == 0).then(|| pass.clone())), raw_mud: Recorded::Value(0), clock: DayNightClock::UPDATED,
+        let mut rows: Vec<WeatherProvinceRow> = anchored.iter().enumerate().map(|(slot, &state)| WeatherProvinceRow {
+            id: slot as u32, temperature: ProvinceTemperature::anchored(state), temperature_pass: Recorded::Value((slot == 0 && fault != 6).then(|| pass.clone())), raw_mud: Recorded::Value(0), clock: DayNightClock::UPDATED,
             display: Recorded::Value(None), modifiers: Recorded::Value(None), daylight: Recorded::Value(None), static_modifiers: Recorded::Value(None), ..Default::default()
         }).collect();
+        if fault == 7 { rows.remove(3); }
         let mut bytes = Vec::new();
         encode_typed(&rows, &mut bytes).unwrap();
+        let lost: &[&str] = match fault { 8 => &["temperature_pass"], 9 | 10 => TOGETHER[0], 11 => TOGETHER[1], _ => &[] };
+        let lacking: u64 = lost.iter().map(|name| 1 << WeatherProvinceRow::NAMES.iter().position(|x| x == name).unwrap()).sum();
+        let every = if fault == 10 { 2 } else { 1 };
+        for (at, row) in rows.iter_mut().enumerate() { if lacking != 0 && at % every == 0 { *row = without(row, lacking).unwrap() } }
+        let known = !r.one_in(30);
         let changed = frame != 0 && r.one_in(2);
         file.push(1);
         file.extend_from_slice(&hour.to_le_bytes());
         file.push(branch as u8);
         file.push(changed.into());
+        file.push(known.into());
+        file.extend_from_slice(&lacking.to_le_bytes());
+        file.push(every as u8);
         file.extend_from_slice(&(rows.len() as u32).to_le_bytes());
         block(file, &bytes);
         for memo in &mut memos {
-            let answer = memo.states_changed(branch, hour, &rows[..], Ok(&planned), if changed { Some(&[0u128][..]) } else { None }).map(<[_]>::to_vec);
+            let answer = memo.states_changed(branch, hour, &rows[..], if known { Ok(&planned) } else { Err("nobody read it") }, if changed { Some(&[0u128][..]) } else { None }).map(<[_]>::to_vec);
             f.say("states", answer);
             f.say("changes", memo.changes().map(|x| x.iter().map(|x| (x.0, (x.1, x.2))).collect::<Vec<_>>()));
             f.say("held", memo.held() as u64);
