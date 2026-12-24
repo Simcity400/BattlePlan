@@ -125,14 +125,52 @@ fn compare_resealed(folder: str) -> str needs { std.sys.Fs, codec.zstd.Library }
         tell_tables(bytes, mut out)?
         number += 1
     }
-    same_text(out, read_text(std.path.join(folder, "sealed.rust"))?)?
+    same_but_for_words(game_lines(out), game_lines(read_text(std.path.join(folder, "sealed.rust"))?))?
 }
 
-priv fn put_rows(mut words: std.bytes.Bytes, tag: u8, rows: record.tables.TableRows) fails { Differs } {
+/// Where a line begins to give reasons, and how many it gives. What stands before says what is refused.
+priv fn reasons_of(line: str) -> (str, Vec<str>) {
+    if line.starts_with("tables ") {
+        let words = std.text.split(line, " ")
+        let head = std.text.join(words[..3], " ")
+        return (head, std.text.split(line[head.len()..], " / "))
+    }
+    if line.starts_with("good ") && std.text.contains(line, ": ") {
+        let parts = std.text.split(line, ": ")
+        return (parts[0].clone(), [std.text.join(parts[1..], ": ")])
+    }
+    (line.clone(), [])
+}
+
+/// The rows of a table are read by other code (R1 and R2), which looks at a row with several faults in another order. So a refusal may
+/// have other words, but the same must be refused, at the same place. The words are listed.
+priv fn same_but_for_words(ours: [str], theirs: [str]) -> str fails { Differs } {
+    if ours.len() != theirs.len() { fail Differs { why: "ours has ${ours.len()} lines and Rust's ${theirs.len()}" } }
+    let pairs: Vec<str> = []
+    let others: u64 = 0
+    for i in 0..ours.len() {
+        if ours[i] == theirs[i] { continue }
+        let ((our_head, our_reasons), (their_head, their_reasons)) = (reasons_of(ours[i]), reasons_of(theirs[i]))
+        if our_head != their_head || our_reasons.len() != their_reasons.len() || our_reasons.is_empty() { fail Differs { why: "line ${i + 1}: ours\n    ${ours[i]}\nand Rust's\n    ${theirs[i]}" } }
+        others += 1
+        let mine = std.text.join([reason.clone() for reason in our_reasons if !their_reasons.contains(reason)], " / ")
+        let rust = std.text.join([reason.clone() for reason in their_reasons if !our_reasons.contains(reason)], " / ")
+        let pair = "ours says `$mine`, Rust `$rust`"
+        if !pairs.contains(pair) { pairs.push(pair) }
+    }
+    let listed = std.text.join(pairs, "\n    ")
+    if others == 0 { "${ours.len()} lines" } else { "${ours.len()} lines, $others of them refused in other words:\n    $listed\n   " }
+}
+
+priv fn put_rows(mut words: std.bytes.Bytes, tag: u8, rows: record.tables.TableRows, mut reasons: Vec<str>) {
     let held = std.bytes.Bytes.new()
-    rows.put(mut held) catch { record.Invalid { why } => fail Differs { why } }
     words.push_byte(tag)
     words.push_u32_le(rows.len().to_u32())
+    if (try rows.put(mut held)) is .Err(record.Invalid { why }) {
+        let told = "rows were read that cannot be written: $why"
+        if !reasons.contains(told) { reasons.push(told) }
+        return
+    }
     words.push_u32_le(std.hash.crc32(held.view_of()))
 }
 
@@ -155,15 +193,13 @@ priv fn tell_hour(decoder: record.frame.FrameDecoder, hour: i32, mut out: str) f
     let reasons: Vec<str> = []
     for view in decoder.tables {
         match view {
-            .Rows(rows) => put_rows(mut words, 1, rows)?
+            .Rows(rows) => put_rows(mut words, 1, rows, mut reasons)
             .Truncated { rows, missing } => {
-                put_rows(mut words, 2, rows)?
+                put_rows(mut words, 2, rows, mut reasons)
                 words.push_u32_le(missing)
             }
             .Unavailable { reason } => {
                 words.push_byte(3)
-                words.push_u32_le(reason.len().to_u32())
-                words.push_str(reason)
                 if !reasons.contains(reason) { reasons.push(reason.clone()) }
             }
             .NotRecorded => words.push_byte(4)

@@ -173,7 +173,7 @@ test "packing pays for its bytes only while the game runs" {
     // After a rest 8 MiB are free, then each MiB takes a 32nd of a second.
     assert due_after(0, 10 * quarter, 8 << 20) == 10 * quarter && due_after(10 * quarter, 10 * quarter, 8 << 20) == 11 * quarter
     assert due_after(20 * quarter, 10 * quarter, 32 << 20) == 24 * quarter && due_after(0, 0, 1 << 20) == quarter / 8
-    provide { std.sim.SimClockStore, std.sim.SimClock } {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
         let pace = Pace.new()
         assert pace.manner().name() == "background" && pace.piece(1 << 20) == 64 << 10 && pace.piece(9) == 9
         pace.count(.Pack, 0)

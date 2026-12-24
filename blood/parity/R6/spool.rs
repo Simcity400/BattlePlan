@@ -495,6 +495,11 @@ fn tables_told(bytes: &[u8]) -> io::Result<String> {
         for table in TableId::ALL {
             let mut rows_of = |tag: u8, rows: &TableRows| -> io::Result<()> {
                 words.push(tag);
+                if let Err(error) = rows.validate_keys() {
+                    words.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+                    reasons.insert(format!("rows were read that cannot be written: {error}"));
+                    return Ok(());
+                }
                 let mut held = Vec::new();
                 rows.encode_rows(&mut held)?;
                 words.extend_from_slice(&(rows.len() as u32).to_le_bytes());
@@ -509,7 +514,6 @@ fn tables_told(bytes: &[u8]) -> io::Result<String> {
                 }
                 TableView::Unavailable { reason } => {
                     words.push(3);
-                    field(&mut words, reason.as_bytes());
                     reasons.insert(reason.clone());
                 }
                 TableView::NotRecorded { .. } => words.push(4),
