@@ -20,7 +20,6 @@ PARTS = [
  ("Letters", "map.names.Letters", "M8", True, "map names", "The letters of names over the ground, and which provinces lie side by side."),
  ("GroundIcons", "map.names.GroundIcons", "M8", True, "map labels", "Town names and the icons of resources, occupation and straits."),
  ("Table", "map.models.Table", "M9", True, "map frame", "The table around the map, and what always stands on the ground, like the Great Wall."),
- ("Strikes", "map.models.Strikes", "M9", False, "strike effects", "Impacts and explosions."),
  ("Figures", "map.units.Figures", "M10", False, "unit models", "The figures of land units and ships."),
  ("Aircraft", "map.aircraft.Aircraft", "M10", False, "aircraft", "The figures of aircraft."),
  ("Arrows", "map.view.Arrows", "M2", True, "orders and arrows", "The bands and arrows of battle plans, trade routes and ranges."),
