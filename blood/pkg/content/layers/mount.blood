@@ -115,7 +115,14 @@ pub fn ChangedLayer.refusal(changed: ChangedLayer) -> content.Failure {
     for byte in changed.installed { content.push_hex_byte(mut hex[1], byte) }
     content.Failure.invalid("${changed.kind} ${changed.id}: content hash mismatch (expected ${hex[0]}, found ${hex[1]})")
 }
-pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${changed.id} changed since the recording (content hash mismatch)" }
+pub fn ChangedLayer.text(changed: ChangedLayer) -> str { "${changed.kind} ${changed.id} $CHANGED_LAYER" }
+priv const CHANGED_LAYER: str = "changed since the recording (content hash mismatch)"
+/// Puts the changed layers and the mount's own lines into a list of warnings, in place of those of an earlier mount.
+pub fn Mount.append_changes(mount: Mount, mut warnings: Vec<str>) {
+    warnings.retain { line => !(line.ends_with(CHANGED_LAYER) || mount.lines.contains(line)) }
+    for one in mount.changed { warnings.push(one.text()) }
+    for line in mount.lines { warnings.push(line.clone()) }
+}
 
 @derive(Eq)
 pub enum GameExecutable { Windows(str), Native(str) }

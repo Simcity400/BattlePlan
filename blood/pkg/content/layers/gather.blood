@@ -314,7 +314,10 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         let expected: Option<Mod> = if recorded is .Some(identity) { .Some(identity.mods[index].clone()) } else { .None }
         if expected is .Some(own) {
             if recorded is .Some(identity) && has_mod(identity.loaded.absent.mods, own.id) { continue }
-            if said is .Some(document) && reason is .None && (try mod_id(document, descriptor)) is .Ok(found) && !same_mod_id(found, own.id) && file != own.id { fail content.Failure.invalid("Mod ${own.id}: descriptor id changed during resolution to $found") }
+            let named_now: Option<str> = if said is .Some(document) && reason is .None { (try mod_id(document, descriptor)).ok() } else { .None }
+            if named_now is .Some(found) {
+                if !same_mod_id(found, own.id) && file != own.id { fail content.Failure.invalid("Mod ${own.id}: descriptor id changed during resolution to $found") }
+            }
             id = own.id.clone()
             display_name = own.display_name.clone()
             declared_version = own.declared_version.clone()

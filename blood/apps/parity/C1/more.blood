@@ -133,6 +133,12 @@ fn show_mount(mount: content.layers.Mount, mut out: std.bytes.Bytes) needs { con
     let exact = try mount.exact()
     let exact_text: str = match exact { .Ok(_) => "yes", .Err(failure) => refusal(failure) }
     out.push_str("exact $exact_text\n")
+    let warnings: Vec<str> = ["DLC old changed since the recording (content hash mismatch)", "kept"]
+    if mount.lines.len() > 0 { warnings.push(mount.lines[0].clone()) }
+    mount.append_changes(mut warnings)
+    let told: Vec<str> = []
+    for line in warnings { told.push(unsystem(line)) }
+    out.push_str("warnings ${quoted_list(told)}\n")
     show_layers(mount.layers(), mut out)
 }
 
