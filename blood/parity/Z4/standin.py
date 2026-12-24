@@ -127,7 +127,7 @@ def everything(work, profiles):
     run = Played(work, profiles, ",".join(game.STEPS))
     yield "all steps pass when nothing is wrong", run.code == 0 and "\nAll steps passed: " in run.text and "FAIL" not in run.text and "NOT SHOWN" not in run.text and all(f"\n== {step}: " in run.text for step in game.STEPS), run
     yield "the lock that the ticket holds is no obstacle", run.saw_lock, run
-    yield "after each of eight loads the computer plays every country, before an hour passes", run.text.count(COMPUTER_PLAYS) == 8 and run.by_people == 0, run
+    yield f"the computer plays every country behind each of the 8 loads and in the game that saves: said {run.text.count(COMPUTER_PLAYS)} times, {run.by_people} hours passed with somebody else", run.text.count(COMPUTER_PLAYS) == 9 and run.by_people == 0, run
     yield "the recorder is ended after the look, before it loads the DLL again", run.tries("01 rehearsal") == 1, run
     yield "what the failed try said is kept", " look hourly 0x" in run.kept("01 rehearsal"), run
     yield "there is a picture for the date", (run.out / "date.png").is_file() and (run.out / "date.png").stat().st_size > 100, run

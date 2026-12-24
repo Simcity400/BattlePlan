@@ -1,4 +1,4 @@
-"""python3 cost.py RUST OURS ROUNDS SCRIPT.. : plays each script with both programs in turn and prints what a hook, a first hour, an hour in which nothing happened and a busy one cost.
+"""python3 cost.py RUST OURS ROUNDS SCRIPT.. : plays each script (those of `plots.py` have "plots" in their name, and Rust's program for them too) with both programs in turn and prints what a hook, a first hour, an hour in which nothing happened and a busy one cost.
 
 Both run on one thread and measure around the work alone. For each kind: how often, microseconds each (the smallest round), what it takes from the heap, and
 the ratio ours : Rust of the best and the worst round."""
@@ -9,7 +9,8 @@ rust, ours, rounds = sys.argv[1], sys.argv[2], int(sys.argv[3])
 
 
 def run(who, script):
-    words = ["wine", rust, script, "out.txt"] if who == "rust" else ["wine", ours, "cost", script, "out.txt"]
+    is_plot = "plots" in script
+    words = ["wine", rust.replace("trade", "plots") if is_plot else rust, script, "out.txt"] if who == "rust" else ["wine", ours, *(("plots-cost", script, "feed.def") if is_plot else ("cost", script)), "out.txt"]
     done = subprocess.run(words, capture_output=True, text=True, errors="replace")
     if done.returncode:
         sys.exit(f"{who}: {done.stderr[-1500:]}")

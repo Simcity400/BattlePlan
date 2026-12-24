@@ -4,7 +4,7 @@ namespace parity_k4
 /// The next number of each family whose events are numbered.
 struct Numbers { losses: u64, bombing: u64, strikes: u64 }
 
-priv fn or_not<T: std.Show>(value: Option<T>) -> str { if value is .Some(known) { "$known" } else { "-" } }
+fn or_not<T: std.Show>(value: Option<T>) -> str { if value is .Some(known) { "$known" } else { "-" } }
 priv fn bit(value: bool) -> str { if value { "1" } else { "0" } }
 
 fn push_touched(mut out: str, since: u32) needs { collector.timing.Marking } {

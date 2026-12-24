@@ -68,7 +68,7 @@ pub fn Rows.tell<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut kep
 /// Pushes the rows of `now` that are new or differ from those of `old`, wherever they stand. Answers the keys that are gone, rising.
 priv fn push_others<R: record.rows.Row + std.Eq + std.Clone>(old: [R], now: [R], keys: [uint.U128], mut changed: Vec<R>) -> Vec<uint.U128> {
     let old_keys: Vec<uint.U128> = [record.rows.Row.key(row) for row in old]
-    let order: Vec<u32> = if rises(old_keys.len(), { i => old_keys[i] }) { [] } else { ordered(old_keys) }
+    let order: Vec<u32> = if rises(old_keys) { [] } else { ordered(old_keys) }
     let seen: Vec<bool> = Vec.filled(old.len(), false)
     let next: u64 = 0
     for row in 0..now.len() {
@@ -81,6 +81,6 @@ priv fn push_others<R: record.rows.Row + std.Eq + std.Clone>(old: [R], now: [R],
         changed.push(now[row].clone())
     }
     let gone: Vec<uint.U128> = [old_keys[i] for i in 0..old.len() if !seen[i]]
-    if !rises(gone.len(), { i => gone[i] }) { gone.sort_by { a, b => a.cmp(b) } }
+    if !rises(gone) { gone.sort_by { a, b => a.cmp(b) } }
     gone
 }

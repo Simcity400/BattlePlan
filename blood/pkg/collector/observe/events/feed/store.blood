@@ -173,15 +173,15 @@ fn Store.settle(mut store: Store, world: u64, number: u64, proof: Result<bool, e
 }
 
 /// An event of the scripts. A text or scope that broke off is rejected, and the event says that it lacks it. False when there is no event.
-fn Store.script(mut store: Store, world: u64, told: Told) -> bool {
+fn Store.script(mut store: Store, world: u64, move told: Told) -> bool {
     if !store.is_observed(world) {
         store.reject(NOT_OBSERVED)
         return false
     }
-    let script = told.script
+    let Told { plain, script, token, scopes: given, frame, scope: own_scope, definition } = move told
     script.token_start = store.tokens.len().to_u32()
     script.scope_start = store.scopes.len().to_u32()
-    match told.token {
+    match token {
         .Ok(text) => {
             script.token_len = text.len().to_u32()
             store.tokens.push_bytes(text)
@@ -191,22 +191,22 @@ fn Store.script(mut store: Store, world: u64, told: Told) -> bool {
             script.token_unrecorded = true
         }
     }
-    match told.scopes {
+    match move given {
         .Ok(scopes) => {
             script.scope_len = scopes.len().to_u32()
-            for scope in scopes { store.scopes.push(scope.clone()) }
+            store.scopes.append_move(move scopes)
         }
         .Err(refusal) => {
             store.reject(refusal.why)
             script.scope_unrecorded = true
         }
     }
-    if !store.acquire(world, told.plain, .Some(script), true) { return false }
+    if !store.acquire(world, plain, .Some(script), true) { return false }
     let last = store.entries.len() - 1
-    store.entries[last].frame = told.frame
-    store.entries[last].window_frame = told.frame
-    store.entries[last].scope = told.scope
-    store.entries[last].definition = told.definition
+    store.entries[last].frame = frame
+    store.entries[last].window_frame = frame
+    store.entries[last].scope = own_scope
+    store.entries[last].definition = definition
     true
 }
 /// The same event got a number among those that wait. It is known by the frame that fired it, or by its scope and definition.
