@@ -117,7 +117,7 @@ pub fn operatives(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.
         let .Some(assignment) = number_u32(table, MEMBER_ASSIGNMENT, row) else { continue }
         if member_kind(key) != game.model.operatives.ACTIVE_ROSTER || game.model.operatives.terminal(assignment) { continue }
         let .Some(slot) = places.first(member_roster(key)) else { unplaced += 1; continue }
-        if !is_standing(desk, slot) { continue }
+        if !desk.shows(slot) { continue }
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: member_number(key) })
         push_operative(table, desk, places, mut rules, row, assignment, mut answer)
     }
@@ -126,7 +126,7 @@ pub fn operatives(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.
 }
 /// A country that an operative has to do with: its slot, or why it has none.
 priv fn country_id(desk: facts.shared.Desk, places: Places, country: Option<u32>, nobody: str, mut answer: facts.kit.Answer) -> facts.kit.NameId {
-    if country is .Some(id) && places.first(id) is .Some(slot) && is_standing(desk, slot) { return .Number(slot.to_u64()) }
+    if country is .Some(id) && places.first(id) is .Some(slot) && desk.shows(slot) { return .Number(slot.to_u64()) }
     .Said(answer.say(.NotRecorded, value.Reason.of(nobody)))
 }
 priv fn push_operative(table: facts.kit.TableAt, desk: facts.shared.Desk, places: Places, mut rules: SpyRules, row: u32, assignment: u32, mut answer: facts.kit.Answer) needs { facts.kit.Content } {
@@ -220,7 +220,7 @@ priv fn shown_name(stored: str) -> value.Value<value.Text> needs { facts.kit.Con
     match facts.shared.text_found(stored, []) {
         .Ok(.Some(text)) => known_text(if game.text.trim(text).is_empty() { stored.clone() } else { text }, OPERATIVE_NAME_MISSING)
         .Ok(.None) => known_text(stored, OPERATIVE_NAME_MISSING)
-        .Err(why) => text_in_part(stored, why)
+        .Err(why) => facts.shared.partial_text(stored, why)
     }
 }
 
@@ -357,11 +357,11 @@ priv fn capture_line(captor: Option<value.Value<value.Text>>, is_placed: bool, d
     let left: Result<str, str> = days ?? .Err(NO_CAPTURE_DATE.clone())
     match line {
         .Ok(text) => match left {
-            .Ok(span) => if in_part is .Some(why) { text_in_part("$text ($span)", why) } else { known_text("$text ($span)", CAPTURE_TEXT) }
-            .Err(why) => text_in_part(text, why)
+            .Ok(span) => if in_part is .Some(why) { facts.shared.partial_text("$text ($span)", why) } else { known_text("$text ($span)", CAPTURE_TEXT) }
+            .Err(why) => facts.shared.partial_text(text, why)
         }
         .Err(why) => match left {
-            .Ok(span) => text_in_part(span, why)
+            .Ok(span) => facts.shared.partial_text(span, why)
             .Err(other) => value.not_recorded(value.Reason.of("$why; $other"))
         }
     }
@@ -395,20 +395,25 @@ priv fn traits_of(table: facts.kit.TableAt, character: (u64, u32)) -> value.Valu
         if first is .None { first = why }
     }
     let joined = std.text.join(shown, ", ")
-    if first is .Some(why) { text_in_part(joined, why) } else if joined.is_empty() { no_traits() } else { known_text(joined, NO_TRAITS) }
+    if first is .Some(why) { facts.shared.partial_text(joined, why) } else if joined.is_empty() { no_traits() } else { known_text(joined, NO_TRAITS) }
 }
-priv fn portrait_of(tables: facts.kit.Tables, characters: facts.kit.TableAt, character: (u64, u32)) -> Option<facts.kit.Art> {
+priv fn portrait_of(tables: facts.kit.Tables, characters: facts.kit.TableAt, character: (u64, u32)) -> Option<value.Art> {
+    if character.0 != 1 { return .None }
+    character_portrait(tables, characters.key(character.1).low.to_u32(), game.model.operatives.OPERATIVE_ROLE, "OP")
+}
+/// The large portrait that a character has in one of its roles. The dataset reads `PORTRAITS`.
+fn character_portrait(tables: facts.kit.Tables, character: u32, role: u32, short: str) -> Option<value.Art> {
     let table: view facts.kit.TableAt = tables.at(facts.kit.CHARACTER_PORTRAITS)
-    if character.0 != 1 || !table.complete() { return .None }
-    let row = table.find(0, characters.key(character.1).low & 0xffff_ffff)?
+    if !table.complete() { return .None }
+    let row = table.find(0, character.to_u64())?
     let bytes = table.bytes(PORTRAITS, row)?
     let at: u64 = 0
     let read: Result<Vec<record.tables.domains.presentation.CharacterPortrait>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
     let .Ok(portraits) = move read else { return .None }
-    let place = record.tables.domains.presentation.portrait_entry(portraits, game.model.operatives.OPERATIVE_ROLE, record.tables.domains.presentation.PORTRAIT_LARGE)?
+    let place = record.tables.domains.presentation.portrait_entry(portraits, role, record.tables.domains.presentation.PORTRAIT_LARGE)?
     if portraits[place].is_set == 0 { return .None }
     let .Ok(identity) = try std.text.from_utf8_slice(portraits[place].identity) else { return .None }
-    if identity.is_empty() { .None } else { .Some(facts.shared.portrait(portraits[place].kind, identity, "OP")) }
+    if identity.is_empty() { .None } else { .Some(facts.shared.portrait(portraits[place].kind, identity, short)) }
 }
 /// `GER#1/77`: the tag, the slot and the operative's number.
 pub fn operative_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { "${facts.shared.country_key(holding, key.high.to_u32())}/${key.low}" }
@@ -514,7 +519,7 @@ pub fn operative_pairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: re
     note_unplaced(mut answer, unplaced, PAIRS_UNPLACED)
     answer
 }
-priv fn standing_first(desk: facts.shared.Desk, places: Places, country: u32) -> Option<u32> { if places.first(country) is .Some(slot) && is_standing(desk, slot) { .Some(slot) } else { .None } }
+priv fn standing_first(desk: facts.shared.Desk, places: Places, country: u32) -> Option<u32> { if places.first(country) is .Some(slot) && desk.shows(slot) { .Some(slot) } else { .None } }
 priv fn push_pair(pair: Working, mut answer: facts.kit.Answer) {
     answer.keys.push(facts.kit.RowKey { high: pair.spy.to_u64(), low: pair.target.to_u64() })
     let count = if pair.target == std.u32.MAX { pair.none + pair.unheld } else { pair.count }
@@ -572,7 +577,7 @@ priv fn pair_text(text: str, why: Option<str>, other: Option<str>) -> value.Valu
     let whys: Vec<str> = []
     if why is .Some(own) { whys.push(own) }
     if other is .Some(own) && !whys.contains(own) { whys.push(own) }
-    if whys.is_empty() { known_text(text, NO_COUNTRY_NAME) } else { text_in_part(text, std.text.join(whys, "; ")) }
+    if whys.is_empty() { known_text(text, NO_COUNTRY_NAME) } else { facts.shared.partial_text(text, std.text.join(whys, "; ")) }
 }
 /// The names of a pair's operatives behind each other. One without a name is left out, and the first reason stands beside the rest.
 priv fn listed_names(listing: str) -> Option<value.Value<value.Text>> needs { facts.kit.Content } {
@@ -585,7 +590,7 @@ priv fn listed_names(listing: str) -> Option<value.Value<value.Text>> needs { fa
         if first is .None && name.reason() is .Some(reason) { first = .Some(reason.text().clone()) }
     }
     let joined = std.text.join(shown, ", ")
-    if first is .Some(why) { .Some(text_in_part(joined, why)) } else if joined.is_empty() { .None } else { .Some(known_text(joined, "")) }
+    if first is .Some(why) { .Some(facts.shared.partial_text(joined, why)) } else if joined.is_empty() { .None } else { .Some(known_text(joined, "")) }
 }
 /// `GER#1>FRA#3`, or `GER#1>?`.
 pub fn operative_pair_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {

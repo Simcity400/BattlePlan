@@ -40,11 +40,7 @@ const SLOT_FIELDS: [facts.kit.Field; 27] = [
 ]
 pub fn research_slot_reads() -> Vec<facts.kit.Field> { facts.intelligence.with_desk(SLOT_FIELDS, facts.intelligence.COUNTRY_PARTS) }
 /// The rows that tell when the slots and the modifiers were read: of all others in that table nothing is looked at.
-pub fn research_slot_only() -> Vec<facts.kit.KeyRange> { [reads_of(facts.kit.RESEARCH_INPUTS), reads_of(facts.kit.RESEARCH_MODIFIERS)] }
-priv fn reads_of(table: facts.kit.Table) -> facts.kit.KeyRange {
-    let first = table.id.to_u64() << 32
-    facts.kit.SLICE_READS.between(record.file.Key { high: 0, low: first }, record.file.Key { high: 0, low: first | 0xffff_ffff })
-}
+pub fn research_slot_only() -> Vec<facts.kit.KeyRange> { [slices_of(facts.kit.RESEARCH_INPUTS), slices_of(facts.kit.RESEARCH_MODIFIERS)] }
 
 /// The figures of a row: its number, the percent done with three places, the days left, the days saved, the hour of the reading that
 /// tells all this, and how many days may be saved.
@@ -104,12 +100,13 @@ priv fn slot_input(table: facts.kit.TableAt, row: u32) -> SlotInput {
 /// The slots of a country with the hour at which they were read. `holder`: its number in the game.
 priv struct SlotsRead { slot: u32, holder: u32, hour: i32, inputs: Vec<SlotInput> }
 /// When a table was read for a country.
-priv fn read_hour(tables: facts.kit.Tables, table: facts.kit.Table, country: u32) -> Option<i32> {
+fn read_hour(tables: facts.kit.Tables, table: facts.kit.Table, country: u32) -> Option<i32> {
     let reads: view facts.kit.TableAt = tables.at(facts.kit.SLICE_READS)
     reads.small_number(READ_AT, reads.find(0, (table.id.to_u64() << 32) | country.to_u64())?)
 }
-/// The slots of a country, or why they are not known. `owners`: the numbers that the links lead to its slot, in their order.
-priv fn read_slots(tables: facts.kit.Tables, places: facts.intelligence.Places, owners: [(u32, u32)], slot: u32, hour: i32) -> Result<SlotsRead, str> {
+/// The slots of a country, or why they are not known. `owners`: the numbers that the links lead to its slot, in their order. `held`: ends where a
+/// reading that is told already has its hour.
+priv fn read_slots(tables: facts.kit.Tables, places: facts.intelligence.Places, owners: [(u32, u32)], slot: u32, hour: i32, mut held: record.hour.Held) -> Result<SlotsRead, str> {
     let coverage: view facts.kit.TableAt = tables.at(facts.kit.RESEARCH_COVERAGE)
     let holders: Vec<u32> = [id for id in places.ids_of(slot) if coverage.find(slot.to_u64(), (id.to_u64() << 32) | record.tables.derived.ResearchCoverageRow.HOLDER.to_u64()) is .Some(_)]
     if holders.is_empty() { return .Err(NO_COVERAGE.clone()) }
@@ -130,7 +127,7 @@ priv fn read_slots(tables: facts.kit.Tables, places: facts.intelligence.Places, 
         latest = .Some(own)
     }
     let .Some(read) = latest else { return .Err(NO_READ.clone()) }
-    if read > hour { return .Err(NO_READ_BY_HOUR.clone()) }
+    if read > hour { facts.intelligence.cut_at(mut held, hour, read); return .Err(NO_READ_BY_HOUR.clone()) }
     for at in 0..inputs.len() { if inputs[at].index.to_u64() != at || inputs[at].present > 1 || (inputs[at].present == 1 && !names_technology(table, inputs[at])) { return .Err(SLOTS_INVALID.clone()) } }
     .Ok(SlotsRead { slot, holder: holders[0], hour: read, inputs })
 }
@@ -147,15 +144,12 @@ pub fn research_slots(tables: facts.kit.Tables, desk: facts.shared.Desk, at: rec
     if research_slots_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SLOT_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, SLOT_DECIMALS)
     let places = facts.intelligence.Places.at(tables.at(facts.kit.TAG_HOLDERS))
-    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
-    let owners: Vec<(u32, u32)> = []
-    for row in links.rows() { if facts.intelligence.fit_u32_in(links, LINKED_TO, row) is .Some(slot) { owners.push((slot, links.key(row).low.to_u32())) } }
-    owners.sort()
+    let owners = links_by_slot(tables.at(facts.kit.COUNTRY_LINKS))
     // The rows of countries that nobody could read come before all slots, as in the Rust app.
     let read: Vec<SlotsRead> = []
     for slot in places.slots() {
-        if !which.takes_country(slot) || !facts.intelligence.is_standing(desk, slot) { continue }
-        match read_slots(tables, places, owners, slot, at.hour) {
+        if !which.takes_country(slot) || !desk.shows(slot) { continue }
+        match read_slots(tables, places, owners, slot, at.hour, mut answer.held) {
             .Ok(own) => read.push(own)
             .Err(why) => push_unread(slot, why, mut answer)
         }
@@ -463,7 +457,7 @@ pub fn research_slot_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> s
 }
 
 /// What a technology is called, its picture and its folder. `folder`: the folder's place, by which its colour is given out.
-pub struct ShownTechnology { pub name: value.Value<value.Text>, pub art: Option<facts.kit.Art>, pub folder_key: Option<value.Value<value.Text>>, pub folder_name: Option<value.Value<value.Text>>, pub folder: Option<u64> }
+pub struct ShownTechnology { pub name: value.Value<value.Text>, pub art: Option<value.Art>, pub folder_key: Option<value.Value<value.Text>>, pub folder_name: Option<value.Value<value.Text>>, pub folder: Option<u64> }
 /// What is written where a picture is missing: the name, or the word.
 fn short_words(token: str, name: value.Value<value.Text>) -> str { if name.measured() is .Some(text) { text.text().clone() } else { token.clone() } }
 /// `order`: from `folder_places`. `index`: the technology's number among the game's, where it was recorded.
@@ -471,8 +465,8 @@ pub fn technology_shown(order: Map<str, u64>, token: str, index: Option<u32>) ->
     if token.is_empty() { return ShownTechnology { name: value.not_recorded(value.Reason.of("The technology's token was not recorded")), art: .None, folder_key: .None, folder_name: .None, folder: .None } }
     match facts.kit.Content.technology_details(token, index) {
         .Ok(.Some(details)) => {
-            let name: value.Value<value.Text> = match details.name_key { .Ok(key) => facts.kit.text_of(key), .Err(why) => facts.intelligence.text_in_part(token, why) }
-            let art: Option<facts.kit.Art> = if details.icon is .Ok(.Some(sprite)) { .Some(facts.kit.Art.sprite(sprite, short_words(token, name))) } else { .None }
+            let name: value.Value<value.Text> = match details.name_key { .Ok(key) => facts.kit.text_of(key), .Err(why) => facts.shared.partial_text(token, why) }
+            let art: Option<value.Art> = if details.icon is .Ok(.Some(sprite)) { .Some(facts.shared.sprite(sprite, short_words(token, name))) } else { .None }
             match details.folder {
                 .Ok(.Some(key)) => ShownTechnology { name, art, folder_key: .Some(facts.intelligence.known_text(key, UNFORMATTED)), folder_name: .Some(facts.kit.text_of(key)), folder: order.get_cloned(key) }
                 .Ok(.None) => ShownTechnology { name, art, folder_key: .None, folder_name: .None, folder: .None }
@@ -493,17 +487,17 @@ pub fn technology_shown(order: Map<str, u64>, token: str, index: Option<u32>) ->
                 return ShownTechnology { name, art: medium_picture(token, name), folder_key: .None, folder_name: .None, folder: .None }
             }
             let untold: value.Value<value.Text> = value.not_recorded(value.Reason.of(why))
-            ShownTechnology { name: facts.intelligence.text_in_part(token, why), art: .None, folder_key: .Some(untold.clone()), folder_name: .Some(untold), folder: .None }
+            ShownTechnology { name: facts.shared.partial_text(token, why), art: .None, folder_key: .Some(untold.clone()), folder_name: .Some(untold), folder: .None }
         }
     }
 }
 /// The picture that a technology has by custom, when the game knows it.
-priv fn medium_picture(token: str, name: value.Value<value.Text>) -> Option<facts.kit.Art> needs { facts.kit.Content } {
+priv fn medium_picture(token: str, name: value.Value<value.Text>) -> Option<value.Art> needs { facts.kit.Content } {
     let sprite = "GFX_${token}_medium"
-    if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.kit.Art.sprite(sprite, short_words(token, name))) } else { .None }
+    if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.shared.sprite(sprite, short_words(token, name))) } else { .None }
 }
 /// A colour of those that charts give out by number.
-fn series_paint(number: u64) -> Option<facts.kit.Paint> { .Some(.Series((number % 10).to_u8())) }
+fn series_paint(number: u64) -> Option<facts.kit.PartPaint> { .Some(.Series((number % 10).to_u8())) }
 
 /// `research.folders`: the folders of technologies that the game's files have, in their order. No table is read: the answer holds for a whole
 /// run. A row's key is its place in `low`; its one figure is the folder's number, with a reason where that cannot be decided.

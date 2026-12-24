@@ -93,7 +93,7 @@ pub fn doctrine(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     for row in table.rows() {
         let .Some(token) = facts.intelligence.fit_u32_in(table, FOLDER_TOKEN, row) else { continue }
         let (slot, ordinal) = ((table.key(row).low >> 32).to_u32(), table.key(row).low.to_u32())
-        if !facts.intelligence.is_standing(desk, slot) {
+        if !desk.shows(slot) {
             // The first country of the game's list is no country.
             if slot != 0 && !desk.holding().held(slot) && !unplaced.contains(slot) { unplaced.push(slot) }
             continue
@@ -211,12 +211,12 @@ priv fn push_reward(reward: Reward, mut answer: facts.kit.Answer) {
     push_row_ids(reward.folder, .Nothing, reward.name, KIND_REWARD, .Nothing, .Nothing, mut answer)
 }
 
-priv fn untold(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
+fn untold(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
 /// The name that a doctrine has by a key of its own, or by its word.
 priv fn doctrine_name(word: str, key: Result<Option<str>, str>) -> value.Value<value.Text> needs { facts.kit.Content } { match key { .Ok(.Some(own)) => facts.kit.text_of(own), .Ok(.None) => facts.kit.text_of(word), .Err(why) => untold(why) } }
-priv fn doctrine_picture(word: str, icon: Result<Option<str>, str>, name: value.Value<value.Text>) -> Option<facts.kit.Art> { if icon is .Ok(.Some(sprite)) { .Some(facts.kit.Art.sprite(sprite, short_words(word, name))) } else { .None } }
+priv fn doctrine_picture(word: str, icon: Result<Option<str>, str>, name: value.Value<value.Text>) -> Option<value.Art> { if icon is .Ok(.Some(sprite)) { .Some(facts.shared.sprite(sprite, short_words(word, name))) } else { .None } }
 /// A folder or a grand doctrine as the game's files have it.
-priv fn choice_shown(word: str, choice: Result<Option<facts.rules.DoctrineChoice>, str>) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+priv fn choice_shown(word: str, choice: Result<Option<facts.rules.DoctrineChoice>, str>) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
     match choice {
         .Ok(.Some(own)) => {
             let name = doctrine_name(word, own.name_key)
@@ -227,7 +227,7 @@ priv fn choice_shown(word: str, choice: Result<Option<facts.rules.DoctrineChoice
         .Err(why) => (if why == facts.rules.NOT_OPENED { facts.kit.text_of(word) } else { untold(why) }, .None)
     }
 }
-priv fn sub_shown(word: str) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+priv fn sub_shown(word: str) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
     let sub = facts.kit.Content.doctrine_sub(word)
     let choice: Result<Option<facts.rules.DoctrineChoice>, str> = match sub { .Ok(.Some(own)) => .Ok(.Some(own.choice)), .Ok(.None) => .Ok(.None), .Err(why) => .Err(why) }
     choice_shown(word, choice)
@@ -237,8 +237,8 @@ priv fn track_name(grand: Option<str>, track: u32) -> value.Value<value.Text> ne
     let .Some(word) = grand else { return facts.intelligence.known_text(numbered, UNFORMATTED) }
     match facts.kit.Content.doctrine_track_name_key(word, track.to_u64()) {
         .Ok(.Some(key)) => facts.kit.text_of(key)
-        .Ok(.None) => facts.intelligence.text_in_part(numbered, "This doctrine track's name is not in the recording's game content")
-        .Err(why) => facts.intelligence.text_in_part(numbered, why)
+        .Ok(.None) => facts.shared.partial_text(numbered, "This doctrine track's name is not in the recording's game content")
+        .Err(why) => facts.shared.partial_text(numbered, why)
     }
 }
 /// The names of the completed subdoctrines behind each other. One without a word is left out, and the first reason stands beside the rest.
@@ -257,9 +257,9 @@ priv fn completed_names(answer: facts.kit.Answer, id: facts.kit.NameId) -> Optio
         }
     }
     let joined = std.text.join(shown, ", ")
-    .Some(if first is .Some(why) { if shown.is_empty() { untold(why) } else { facts.intelligence.text_in_part(joined, why) } } else { facts.intelligence.known_text(joined, UNFORMATTED) })
+    .Some(if first is .Some(why) { if shown.is_empty() { untold(why) } else { facts.shared.partial_text(joined, why) } } else { facts.intelligence.known_text(joined, UNFORMATTED) })
 }
-priv fn word_of_id(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<str> { if id is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
+fn word_of_id(answer: facts.kit.Answer, id: facts.kit.NameId) -> Option<str> { if id is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
 pub fn doctrine_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(7, 1)
     for row in rows {
@@ -274,7 +274,7 @@ pub fn doctrine_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names 
             names.arts[0].push(.None)
             continue
         }
-        let (folder_name, folder_art): (value.Value<value.Text>, Option<facts.kit.Art>) = match folder { .Ok(word) => choice_shown(word, facts.kit.Content.doctrine_folder(word)), .Err(why) => (untold(why), .None) }
+        let (folder_name, folder_art): (value.Value<value.Text>, Option<value.Art>) = match folder { .Ok(word) => choice_shown(word, facts.kit.Content.doctrine_folder(word)), .Err(why) => (untold(why), .None) }
         names.texts[DOCTRINE_FOLDER_NAME].push(.Some(folder_name))
         let (grand_word, grand_name, grand_art) = grand_shown(word_of_id(answer, id[ID_GRAND]))
         names.texts[DOCTRINE_GRAND_NAME].push(grand_name)
@@ -285,7 +285,7 @@ pub fn doctrine_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names 
             continue
         }
         names.texts[DOCTRINE_TRACK_NAME].push(.Some(track_name(grand_word, (kind - KIND_TRACK).to_u32())))
-        let (sub_name, sub_art): (Option<value.Value<value.Text>>, Option<facts.kit.Art>) = if word_of_id(answer, id[ID_SUB]) is .Some(told) {
+        let (sub_name, sub_art): (Option<value.Value<value.Text>>, Option<value.Art>) = if word_of_id(answer, id[ID_SUB]) is .Some(told) {
             match doctrine_word(told) {
                 .Ok(word) => { let (name, art) = sub_shown(word); (.Some(name), art) }
                 .Err(why) => (.Some(untold(why)), .None)
@@ -303,7 +303,7 @@ pub fn doctrine_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names 
     names
 }
 /// The word of a grand doctrine, its name and its picture. Without one the tracks are only numbered.
-priv fn grand_shown(told: Option<str>) -> (Option<str>, Option<value.Value<value.Text>>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+priv fn grand_shown(told: Option<str>) -> (Option<str>, Option<value.Value<value.Text>>, Option<value.Art>) needs { facts.kit.Content } {
     let .Some(own) = told else { return (.None, .None, .None) }
     match doctrine_word(own) {
         .Ok(word) => {
@@ -374,7 +374,7 @@ pub fn doctrine_folder_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit
         let word = folder_key(answer, row.to_u64())
         let folder = facts.kit.Content.doctrine_folder(word)
         // Here a folder that cannot be read has no name, whatever the reason.
-        let (name, art): (value.Value<value.Text>, Option<facts.kit.Art>) = if folder is .Err(why) { (untold(why), .None) } else { choice_shown(word, folder) }
+        let (name, art): (value.Value<value.Text>, Option<value.Art>) = if folder is .Err(why) { (untold(why), .None) } else { choice_shown(word, folder) }
         names.texts[0].push(.Some(name))
         names.arts[0].push(art)
     }

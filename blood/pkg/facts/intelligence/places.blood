@@ -105,8 +105,6 @@ pub fn countries_refused(tables: facts.kit.Tables) -> Option<value.missing.Missi
     let holders: view facts.kit.TableAt = tables.at(facts.kit.TAG_HOLDERS)
     if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
 }
-/// Whether a country stands in a slot that somebody holds. A place that is only kept free counts as nobody's, unless several tags claim it.
-pub fn is_standing(desk: facts.shared.Desk, slot: u32) -> bool { !(desk.vacant().any({ kept => kept == slot }) && desk.holding().holder(slot) is .One { .. }) && desk.holding().held(slot) }
 /// Counts what no slot holds. Nothing is said where all have their place.
 fn note_unplaced(mut answer: facts.kit.Answer, unplaced: u32, why: str) {
     answer.population.unplaced = unplaced
@@ -131,11 +129,6 @@ pub fn text_of_id(answer: facts.kit.Answer, id: facts.kit.NameId, blank: str) ->
         .Said(place) => .Some(text_said(answer, place))
         _ => .None
     }
-}
-/// A text that is known only in part.
-pub fn text_in_part(text: str, why: str) -> value.Value<value.Text> {
-    let reason = value.Reason.of(why)
-    if (try value.Text.of(text)) is .Ok(held) { .Part { value: held, reason, bound: .Partial } } else { value.not_recorded(reason) }
 }
 /// The number that an id keeps.
 pub fn number_of_id(id: facts.kit.NameId) -> Option<u64> { if id is .Number(number) { .Some(number) } else { .None } }

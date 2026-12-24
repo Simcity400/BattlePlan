@@ -117,7 +117,7 @@ pub fn agencies(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fi
     slots.dedup()
     for slot in slots {
         let .Some(row) = agency_in(table, places, slot) else { continue }
-        if !is_standing(desk, slot) { continue }
+        if !desk.shows(slot) { continue }
         answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: 0 })
         push_agency(tables.at(facts.kit.AGENCY_UPGRADE_LEVELS), table, pace, slot, row, mut answer)
     }
@@ -458,7 +458,7 @@ pub fn definition_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Name
         names.texts[DEFINITION_BRANCH_NAME].push(.Some(facts.kit.text_of(definition_word(answer, at, 0))))
         names.texts[DEFINITION_UPGRADE].push(.Some(known_text(definition_word(answer, at, 1), DEFINITION_UNNAMED)))
         names.texts[DEFINITION_NAME].push(.Some(name))
-        names.arts[0].push(.Some(facts.kit.Art.sprite(definition_word(answer, at, 3), short)))
+        names.arts[0].push(.Some(facts.shared.sprite(definition_word(answer, at, 3), short)))
     }
     names
 }

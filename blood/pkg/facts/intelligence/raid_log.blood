@@ -274,8 +274,8 @@ priv fn raid_type(told: str) -> value.Value<value.Text> needs { facts.kit.Conten
         .Word(word) => {
             let name = facts.kit.text_of("raid_type_$word")
             match name {
-                .Part { reason, .. } => text_in_part(word, reason.text())
-                .Absent { gap, reason } => if gap == .NotApplicable { text_in_part(word, reason.text()) } else { name }
+                .Part { reason, .. } => facts.shared.partial_text(word, reason.text())
+                .Absent { gap, reason } => if gap == .NotApplicable { facts.shared.partial_text(word, reason.text()) } else { name }
                 _ => name
             }
         }

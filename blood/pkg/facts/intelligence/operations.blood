@@ -567,19 +567,19 @@ pub fn operation_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names
     names
 }
 /// The name and the picture of a kind of operation.
-priv fn operation_shown(told: str) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+priv fn operation_shown(told: str) -> (value.Value<value.Text>, Option<value.Art>) needs { facts.kit.Content } {
     match read_word(told) {
         .Unspelled => (value.not_recorded(value.Reason.of("This operation's name was not recorded")), .None)
         .Unread(why) => (value.not_recorded(value.Reason.of(why)), .None)
         .Word(word) => match facts.kit.Content.operation(word) {
             .Ok(.Some(own)) => {
                 let text = facts.kit.text_of(own.name_key)
-                let name: value.Value<value.Text> = if text is .Absent { gap, reason } && gap == .NotApplicable { text_in_part(word, reason.text()) } else { text }
+                let name: value.Value<value.Text> = if text is .Absent { gap, reason } && gap == .NotApplicable { facts.shared.partial_text(word, reason.text()) } else { text }
                 let icon: str = own.icon ?? ""
-                (name, if icon.is_empty() { .None } else { .Some(facts.kit.Art.sprite(icon, word)) })
+                (name, if icon.is_empty() { .None } else { .Some(facts.shared.sprite(icon, word)) })
             }
-            .Ok(.None) => (text_in_part(word, "This operation is not in the recording's game content"), .None)
-            .Err(why) => (text_in_part(word, why), .None)
+            .Ok(.None) => (facts.shared.partial_text(word, "This operation is not in the recording's game content"), .None)
+            .Err(why) => (facts.shared.partial_text(word, why), .None)
         }
     }
 }
@@ -600,7 +600,7 @@ fn outcome_text(told: str) -> value.Value<value.Text> {
         if flag == "1" { shown.push(shows) } else if flag != "0" && flag != "-" && first is .None { first = .Some("Stored operation $name refused: flag byte $flag is not 0 or 1") }
     }
     let joined = std.text.join(shown, " \u{b7} ")
-    if first is .Some(why) { text_in_part(joined, why) } else { known_text(joined, "Stored operation outcome not recorded") }
+    if first is .Some(why) { facts.shared.partial_text(joined, why) } else { known_text(joined, "Stored operation outcome not recorded") }
 }
 
 pub fn operations_descriptor() -> facts.all.Descriptor {
