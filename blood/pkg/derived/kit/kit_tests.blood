@@ -1,0 +1,390 @@
+namespace derived.kit
+
+/// What a made-up writer does wrong.
+@derive(Copy, Eq)
+priv enum Slip { Nothing, SetsTwice, Fails, NamesAnother, SetsLog, AppendsState, OtherHour, SameKey, ForgetsUnknown, ForgetsTwice, DeletesLog, TooFewCells, HalfKnown, SaysWhy, Untold }
+
+/// Copies the links of countries into SupplyHealth and notes their sum in a log each hour.
+priv struct Toy { slip: Slip, sum: i64, hours: i64, name: str, version: u32, needs_define: bool, log_at: u64 }
+
+priv fn Toy.new(slip: Slip) -> Toy { Toy { slip, sum: 0, hours: 0, name: "Toy", version: 1, needs_define: false, log_at: 40 } }
+
+priv fn toy_row(slot: u32, value: i64) -> record.tables.derived.SupplyHealthRow { record.tables.derived.SupplyHealthRow { slot, no_supply: .Value(value), strained: .Value(0), in_supply: .NotRecorded } }
+
+priv fn toy_gain(hour: i32, entry: u32, gained: i64) -> record.tables.derived.PowerSpendGainRow {
+    record.tables.derived.PowerSpendGainRow { holder: 1, hour, currency: 0, entry, event_hour: .None, gained: .Value(gained), capped: .Value(0), days: 1, unknown_days: 0, unmatched: 0 }
+}
+
+impl Writer for Toy {
+    fn plan(writer: Toy) -> Plan {
+        let definitions: Vec<Uses> = if writer.needs_define { [Uses { definition: .Define(Define { section: "NToy", name: "TOYS", form: .Int32 }), required: true }] } else { [] }
+        Plan {
+            name: writer.name.clone(), version: writer.version, tables: [.State(.SupplyHealth), .Log { table: .PowerSpendGains, hour_at: writer.log_at }]
+            reads: [Read { table: .CountryLinks, columns: 1, watch: .Dropped, required: true }], strings: ["a word"], definitions
+        }
+    }
+    fn start(mut writer: Toy) {
+        writer.sum = 0
+        writer.hours = 0
+    }
+    fn hour(mut writer: Toy, hour: Hour, mut out: Rows) fails { record.Invalid } {
+        writer.hours += 1
+        let links = hour.table(.CountryLinks)
+        for slot in hour.written_rows(.CountryLinks, 1) { out.put(.SupplyHealth, toy_row(links.key(slot.to_u64()).low_u64().to_u32(), number(links, slot.to_u64(), 0) ?? 0)) }
+        for gone in hour.changes(.CountryLinks).deleted { out.delete(.SupplyHealth, gone.key) }
+        writer.sum = 0
+        for slot in slots_of(links) { writer.sum += number(links, slot, 0) ?? 0 }
+        if hour.hour % 3 == 0 { out.forget_listed(.PowerSpendGains) }
+        out.append(.PowerSpendGains, toy_gain(hour.hour, 0, writer.sum))
+        match writer.slip {
+            .Nothing => ()
+            .SetsTwice => {
+                out.put(.SupplyHealth, toy_row(9, 1))
+                out.put(.SupplyHealth, toy_row(9, 1))
+            }
+            .Fails => fail record.Invalid { why: "a toy breaks" }
+            .NamesAnother => out.delete(.TradeFlows, uint.U128.from_u64(1))
+            .SetsLog => out.set(.PowerSpendGains, uint.U128.from_u64(1), [])
+            .AppendsState => out.append(.SupplyHealth, toy_row(9, 1))
+            .OtherHour => out.append(.PowerSpendGains, toy_gain(hour.hour - 1, 0, 1))
+            .SameKey => out.append(.PowerSpendGains, toy_gain(hour.hour, 0, 1))
+            .ForgetsUnknown => out.forget_run(.PowerSpendGains, 0, 100)
+            .ForgetsTwice => {
+                out.forget_run(.PowerSpendGains, 0, 1)
+                out.forget_run(.PowerSpendGains, 0, 1)
+            }
+            .DeletesLog => out.delete(.PowerSpendGains, uint.U128.from_u64(1))
+            .TooFewCells => out.set(.SupplyHealth, uint.U128.from_u64(9), [.Number(1)])
+            .HalfKnown => out.set_status(.SupplyHealth, .Truncated { missing: 2 })
+            .SaysWhy => out.set_unavailable(.SupplyHealth, std.bytes.of_str("nobody looked"))
+            .Untold => out.write(.SupplyHealth, [uint.U128.from_u64(5)], true, { key => if key.low_u64() == 5 { .Some(toy_row(5, 55)) } else { .None } })
+        }
+    }
+    fn save(writer: Toy, mut out: std.bytes.Bytes) { record.codec.push_varint_u64(mut out, writer.hours.to_u64()) }
+    fn load(mut writer: Toy, bytes: [u8]) fails { record.Invalid } {
+        let at: u64 = 0
+        writer.hours = record.columnar.leaf.take_varint(bytes, mut at)?.to_i64()
+        record.columnar.leaf.finish(bytes, at)?
+    }
+    fn prime(mut writer: Toy, hour: Hour) { for slot in slots_of(hour.table(.CountryLinks)) { writer.sum += number(hour.table(.CountryLinks), slot, 0) ?? 0 } }
+}
+
+priv fn test_store() -> record.columnar.store.Store {
+    let shapes: Vec<record.columnar.store.TableShape> = []
+    for id in 0..record.tables.TABLE_COUNT.to_u16() {
+        let table = record.tables.Table.of(id) ?? .Clock
+        let columns = table.columns()
+        shapes.push(record.columnar.store.TableShape { name: table.name(), columns: [column.name.clone() for column in columns], kinds: [column.kind for column in columns], is_log: table.is_log(), keeps_last: false, freezes: false })
+    }
+    record.columnar.store.Store.new(shapes)
+}
+
+/// The rows of a table with one column of numbers, and with `goes` the keys of rows that go.
+priv fn feed(mut store: record.columnar.store.Store, table: record.tables.Table, hour: i32, rows: [(u64, i64)], goes: [u64]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let index = table.id().to_u64()
+    store.set_status(index, .Complete, true, .Some(hour), true)?
+    store.open(index)
+    for key in goes { store.delete(index, store.rows(index).find(uint.U128.from_u64(key)).to_u32())? }
+    for (key, value) in rows {
+        let found = store.rows(index).find(uint.U128.from_u64(key))
+        let slot = if found == NONE { store.insert(index, uint.U128.from_u64(key))? } else { found.to_u32() }
+        store.write(index, slot, 0, .Number(value))?
+    }
+}
+
+/// An hour with new links, and the writers' work on it. The hour stays open.
+priv fn step(mut store: record.columnar.store.Store, mut writers: Writers<Toy>, hour: i32, rows: [(u64, i64)], goes: [u64]) needs { codec.zstd.Library } fails { record.Invalid } {
+    store.begin_hour(hour, [])?
+    feed(mut store, .CountryLinks, hour, rows, goes)?
+    store.settle()?
+    writers.hour(7, hour, store.is_first(), mut store)?
+    store.settle()?
+}
+
+priv fn reason_of(store: record.columnar.store.Store, table: record.tables.Table) -> str {
+    if store.tables[table.id().to_u64()].status is .Unavailable { reason } && store.strings.get(reason) is .Some(text) { std.text.from_utf8_lossy(text) } else { "" }
+}
+
+priv fn supply(store: record.columnar.store.Store, slot: u64) -> Option<i64> {
+    let rows = store.rows(record.tables.Table.SupplyHealth.id().to_u64())
+    let at = rows.find(uint.U128.from_u64(slot))
+    if at == NONE { .None } else { number(rows, at, 0) }
+}
+
+priv fn alone(move toy: Toy) -> Vec<Toy> {
+    let toys: Vec<Toy> = []
+    toys.push(move toy)
+    toys
+}
+
+priv fn begun(slip: Slip) -> (record.columnar.store.Store, Writers<Toy>) {
+    let store = test_store()
+    let writers = Writers.new(alone(Toy.new(slip)))
+    store.begin_run(100)
+    writers.start_run()
+    (store, writers)
+}
+
+test "a writer's rows land in the store, change with their inputs and go with them" {
+    provide { codec.zstd.Library } {
+        let (store, writers) = begun(.Nothing)
+        step(mut store, mut writers, 100, [(1, 10), (2, 20)], [])?
+        assert supply(store, 1) == .Some(10)
+        assert supply(store, 2) == .Some(20)
+        assert store.tables[record.tables.Table.SupplyHealth.id().to_u64()].status == .Complete
+        let log = record.tables.Table.PowerSpendGains.id().to_u64()
+        assert store.rows(log).rows() == 1
+        assert number(store.rows(log), 0, 1) == .Some(30)
+        store.end_hour()?
+        step(mut store, mut writers, 101, [(2, 21)], [1])?
+        assert supply(store, 1) == .None
+        assert supply(store, 2) == .Some(21)
+        assert number(store.rows(log), 0, 1) == .Some(21)
+        assert store.tables[log].count == 2
+        store.end_hour()?
+        step(mut store, mut writers, 102, [(3, 1)], [])?
+        assert store.tables[log].changes.forgotten.len() == 1
+        assert store.tables[log].changes.forgotten[0].first == 0
+        assert store.tables[log].changes.forgotten[0].end == 2
+        store.end_hour()?
+        assert writers.tables() == [record.tables.Table.PowerSpendGains, record.tables.Table.SupplyHealth] || writers.tables() == [record.tables.Table.SupplyHealth, record.tables.Table.PowerSpendGains]
+        assert writers.touched().len() == 3
+    }
+}
+
+test "a writer that breaks a rule stops for the run, says why, and leaves nothing of the hour" {
+    provide { codec.zstd.Library } {
+        for (slip, why) in [
+            (Slip.SetsTwice, "it set one supply health row twice in one hour")
+            (Slip.Fails, "a toy breaks")
+            (Slip.SetsLog, "it set a row of log table PowerSpendGains: a log's rows are appended and forgotten")
+            (Slip.AppendsState, "it appended to state table SupplyHealth: a state table's rows are set and deleted")
+            (Slip.OtherHour, "it gave log table PowerSpendGains key 0x4800000063000000000000 of hour 99 in hour 100: its keys carry the hour they are appended in")
+            (Slip.SameKey, "it gave log table PowerSpendGains key 0x1000000640000000000 again: a log holds a key once a run")
+            (Slip.ForgetsUnknown, "it forgot PowerSpendGains row 1, which the log never appended")
+            (Slip.ForgetsTwice, "it forgot PowerSpendGains row 0, which the log forgot before")
+            (Slip.DeletesLog, "it deleted a row of log table PowerSpendGains: a log's rows are appended and forgotten")
+        ] {
+            let (store, writers) = begun(slip)
+            step(mut store, mut writers, 100, [(1, 10)], [])?
+            let told = reason_of(store, .SupplyHealth)
+            assert told.starts_with("the recorder stopped working this out: ")
+            let own = told["the recorder stopped working this out: ".len()..]
+            if slip != .OtherHour && slip != .SameKey { assert own == why } else { assert own.starts_with("it gave log table PowerSpendGains key ") && own.ends_with(why[why.len() - 30..]) }
+            assert reason_of(store, .PowerSpendGains) == told
+            assert supply(store, 1) == .None
+            store.end_hour()?
+            step(mut store, mut writers, 101, [(1, 11)], [])?
+            assert reason_of(store, .SupplyHealth) == told
+            store.end_hour()?
+            store.begin_run(200)
+            writers.start_run()
+            writers.entries[0].writer.slip = .Nothing
+            step(mut store, mut writers, 200, [(1, 12)], [])?
+            assert supply(store, 1) == .Some(12)
+        }
+    }
+}
+
+test "a writer that names a table of another, or a row of another shape, is a mistake of the program" {
+    provide { codec.zstd.Library } {
+        for slip in [Slip.NamesAnother, Slip.TooFewCells] {
+            let (store, writers) = begun(slip)
+            assert (try step(mut store, mut writers, 100, [(1, 10)], [])).is_err()
+        }
+    }
+}
+
+test "a writer says how much of a table it knows, and writes rows by their keys" {
+    provide { codec.zstd.Library } {
+        let (store, writers) = begun(.HalfKnown)
+        step(mut store, mut writers, 100, [(1, 10)], [])?
+        assert store.tables[record.tables.Table.SupplyHealth.id().to_u64()].status == .Truncated { missing: 2 }
+        let (other, more) = begun(.SaysWhy)
+        step(mut other, mut more, 100, [(1, 10)], [])?
+        assert reason_of(other, .SupplyHealth) == "nobody looked"
+        let (last, most) = begun(.Nothing)
+        step(mut last, mut most, 100, [(5, 10), (6, 11)], [])?
+        last.end_hour()?
+        most.entries[0].writer.slip = .Untold
+        step(mut last, mut most, 101, [(7, 1)], [])?
+        assert supply(last, 5) == .Some(55)
+        assert supply(last, 6) == .None
+    }
+}
+
+test "without a table or a definition that it needs a writer waits and says for what" {
+    provide { codec.zstd.Library } {
+        let store = test_store()
+        let toy = Toy.new(.Nothing)
+        toy.needs_define = true
+        let writers = Writers.new(alone(toy))
+        store.begin_run(100)
+        writers.start_run()
+        store.begin_hour(100, [])?
+        store.settle()?
+        writers.hour(7, 100, true, mut store)?
+        assert reason_of(store, .SupplyHealth) == "${record.tables.Table.CountryLinks.words()}: not recorded"
+        store.settle()?
+        store.end_hour()?
+        step(mut store, mut writers, 101, [(1, 10)], [])?
+        assert reason_of(store, .SupplyHealth) == "the game's definition define NToy.TOYS is not held: the session's game facts are not packed yet"
+        store.end_hour()?
+        assert writers.wanted().len() == 1
+        let known = Definitions.absent("nobody asked")
+        known.note_define(Define { section: "NToy", name: "TOYS", form: .Int32 }, .Err("a word"))
+        known.note_define(Define { section: "NToy", name: "TOYS", form: .Int32 }, .Ok(3))
+        writers.define(known)
+        step(mut store, mut writers, 102, [(1, 12)], [])?
+        assert supply(store, 1) == .Some(12)
+        assert store.tables[record.tables.Table.SupplyHealth.id().to_u64()].status == .Complete
+    }
+}
+
+test "saved writers go on where they were, others and older ones don't" {
+    provide { codec.zstd.Library } {
+        let (store, writers) = begun(.Nothing)
+        step(mut store, mut writers, 100, [(1, 10)], [])?
+        store.end_hour()?
+        let saved = writers.save()
+        assert writers.saved_sizes().len() == 1
+        assert writers.saved_sizes()[0].1 == 1
+        let (into, next) = begun(.Nothing)
+        step(mut into, mut next, 100, [(1, 10)], [])?
+        into.end_hour()?
+        next.load(saved, mut into)?
+        next.prime(mut into, 7, 100)
+        assert next.entries[0].ran
+        assert next.entries[0].writer.hours == 1
+        assert next.entries[0].writer.sum == 10
+        assert next.save().view_of() == saved.view_of()
+        next.entries[0].plan.version = 2
+        next.load(saved, mut into)?
+        assert !next.entries[0].ran
+        step(mut into, mut next, 101, [(1, 11)], [])?
+        assert reason_of(into, .SupplyHealth) == OTHER_VERSION
+        for length in 0..saved.len() { assert (try next.load(saved.view_of()[..length], mut into)).is_err() }
+    }
+}
+
+test "plans that don't fit the format are refused" {
+    provide { codec.zstd.Library } {
+        let toy = Toy.new(.Nothing)
+        toy.log_at = 97
+        assert (try Writers.new(alone(toy)).check()).is_err()
+        let writers = Writers.new(alone(Toy.new(.Nothing)))
+        writers.check()?
+        writers.entries[0].plan.reads.push(Read { table: .SupplyHealth, columns: 1, watch: .Changed, required: false })
+        assert (try writers.check()) is .Err(refused) && refused.why == "Toy reads SupplyHealth, which it writes"
+        writers.entries[0].plan.reads = [Read { table: .PowerSpendDays, columns: 1, watch: .Changed, required: false }]
+        assert (try writers.check()) is .Err(refused) && refused.why == "Toy reads log table PowerSpendDays as if its rows changed: a log is read by its appended rows"
+        writers.entries[0].plan.reads = [Read { table: .CountryLinks, columns: 1, watch: .Appended, required: false }]
+        assert (try writers.check()) is .Err(refused) && refused.why == "Toy reads state table CountryLinks by its appended rows: only a log has some"
+        writers.entries[0].plan.reads = []
+        writers.entries[0].plan.tables = [.State(.PowerSpendGains)]
+        assert (try writers.check()) is .Err(refused) && refused.why == "Toy declares PowerSpendGains state, which the schema holds as a log"
+    }
+}
+
+/// An hour with these links and countries, by their numbers and slots.
+priv fn identities(links: [(u64, i64)], countries: [(u64, i64)]) -> record.columnar.store.Store needs { codec.zstd.Library } fails { record.Invalid } {
+    let store = test_store()
+    store.begin_run(100)
+    store.begin_hour(100, [])?
+    feed(mut store, .CountryLinks, 100, links, [])?
+    feed(mut store, .Countries, 100, countries, [])?
+    store.settle()?
+    store
+}
+
+test "countries are found by every number that leads to their slot" {
+    provide { codec.zstd.Library } {
+        let store = identities([(11, 1), (12, 1), (13, 2), (14, 3), (15, 3)], [(12, 1), (11, 1), (13, 2), (15, 9)])?
+        let definitions = Definitions.unpacked()
+        let hour = Hour.new(store, definitions, [], [], 7, 100, true, true)
+        assert countries_moved(hour)
+        assert tag_holders_moved(hour)
+        let own = Countries.read(hour)
+        assert own.slot(12) == .Some(1)
+        assert own.slot(0) == .None
+        assert own.slot(99) == .None
+        assert own.aliases(3) == [14u32, 15]
+        assert own.aliases(8).is_empty()
+        assert own.holders(1) == [11u32, 12]
+        assert own.holder(1) == .Some(11)
+        assert own.holder(3) == .None
+        assert own.country(12) == .Some(11)
+        assert own.country(14) == .None
+        assert own.held_slots() == [1u32, 2]
+        assert own.every_slot() == [1u32, 2, 9]
+        assert own.has_slot(9)
+        assert !own.has_slot(3)
+        let holders = TagHolders.read(hour)
+        assert holders.of(12) == .None
+        assert holders.side(0)? == (record.tables.derived.TagHolderRow.NONE, record.tables.derived.TagHolderRow.NONE)
+    }
+}
+
+test "a word of the game counts only when the game spells it" {
+    provide { codec.zstd.Library } {
+        let store = test_store()
+        let token = game.values.fixed_tokens.FixedToken.RailwayBuildingTemplate
+        let definitions = Definitions.unpacked()
+        store.begin_run(100)
+        store.begin_hour(100, [])?
+        store.settle()?
+        assert (try Hour.new(store, definitions, [], [], 7, 100, true, true).fixed(token)) is .Err(refused) && refused.why == token.unproven()
+        store.end_hour()?
+        store.begin_hour(101, [std.bytes.of_str("another_word").view_of()])?
+        let index = record.tables.Table.LexicalTokens.id().to_u64()
+        store.set_status(index, .Complete, true, .Some(101), true)?
+        store.open(index)
+        let slot = store.insert(index, uint.U128.from_u64(token.id().to_u64()))?
+        store.write(index, slot, 0, .Text(0))?
+        store.settle()?
+        assert (try Hour.new(store, definitions, [], [], 7, 101, false, false).fixed(token)) is .Err(refused) && refused.why == token.mismatch()
+    }
+}
+
+test "a province of two strategic regions is in none" {
+    let regions = ProvinceRegions.new([(1, [10, 11, 12]), (2, [12, 13]), (1, [10])])
+    assert regions.of(11) == .Some(1)
+    assert regions.of(12) == .None
+    assert regions.of(13) == .Some(2)
+    assert regions.of(14) == .None
+}
+
+test "definitions say why they are not there" {
+    let own = Definitions.absent("no pack")
+    for definition in [Definition.ProvinceAreas, Definition.StrategicRegions, Definition.SubUnitNeeds, Definition.Temperature, Definition.Define(Define { section: "NAir", name: "WINGS", form: .Fixed5 })] {
+        assert own.reason(definition) == .Some("no pack")
+        assert !definition.text().is_empty()
+    }
+    own.areas = .Ok([1, 2])
+    assert own.reason(.ProvinceAreas) == .None
+}
+
+test "saved pieces are read as they were written, and refused when they are cut" {
+    let out = std.bytes.Bytes.new()
+    put_maybe_hour(mut out, .None)
+    put_maybe_hour(mut out, .Some(-5))
+    put_key(mut out, uint.U128.from_halves(7, 9))
+    put_framed(mut out, [1u8, 2, 3])
+    out.push_u64_le((-3i64).to_u64())
+    out.push_u32_le((-4i32).to_u32())
+    for number in [std.i64.MIN, -1, 0, std.i64.MAX] { record.codec.push_zigzag(mut out, number) }
+    let at: u64 = 0
+    assert take_maybe_hour(out, mut at)? == .None
+    assert take_maybe_hour(out, mut at)? == .Some(-5)
+    assert take_key(out, mut at)? == uint.U128.from_halves(7, 9)
+    assert take_framed(out, mut at)? == [1u8, 2, 3]
+    assert take_i64(out, mut at)? == -3
+    assert take_i32(out, mut at)? == -4
+    for number in [std.i64.MIN, -1, 0, std.i64.MAX] { assert take_zigzag(out, mut at)? == number }
+    assert at == out.len()
+    assert (try take_i64(out, mut at)).is_err()
+    let zero: u64 = 0
+    assert (try take_count([9u8, 1], mut zero, "too many")) is .Err(refused) && refused.why == "too many"
+    check_nothing_saved([], "Nobody's")?
+    assert (try check_nothing_saved([1u8], "Nobody's")) is .Err(refused) && refused.why == "Nobody's state holds nothing"
+}

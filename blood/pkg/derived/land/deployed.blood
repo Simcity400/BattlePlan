@@ -1,0 +1,458 @@
+/// The men that every country has in the field: with its divisions, on its ships, and what these need, and with its air
+/// wings, those of exiles apart.
+namespace derived.land
+
+/// A sum of which some parts may not be known.
+@derive(Copy)
+priv struct CrewSum { total: i32, unknown: u32 }
+
+priv const NO_CREW: CrewSum = CrewSum { total: 0, unknown: 0 }
+
+@overflow(wrap)
+priv fn CrewSum.add(mut sum: CrewSum, men: Option<i32>) { if men is .Some(amount) { sum.total += amount } else { sum.unknown += 1 } }
+
+@overflow(wrap)
+priv fn CrewSum.remove(mut sum: CrewSum, men: Option<i32>) { if men is .Some(amount) { sum.total -= amount } else { sum.unknown -= 1 } }
+
+priv fn CrewSum.value(sum: CrewSum) -> Option<i32> { if sum.unknown == 0 { .Some(sum.total) } else { .None } }
+
+/// What a division adds to its country: `counts` is whether it counts there at all, `men` how many it has, if that is known.
+@derive(Copy)
+priv struct DivisionCrew { slot: u32, template: u64, counts: bool, men: Option<i32> }
+
+/// Whose a ship is.
+@derive(Copy, Eq)
+priv enum ShipOwner { Country(u32), Nobody, Unknown }
+
+@derive(Copy)
+priv struct ShipCrew { task: u64, owner: ShipOwner, acquired: Option<i32>, required: Option<i32> }
+
+/// What an air wing adds, by the slots of its countries. `is_unread` is one that may be an exile's.
+@derive(Copy)
+priv struct WingCrew { ordinary: Option<u32>, exiled: Option<u32>, own_men: Option<i32>, men: Option<i32>, is_unread: bool }
+
+/// The men that a country sent to others, and the divisions on its lists.
+priv struct SentCrew { men: Option<i32>, divisions: Vec<u64> }
+
+/// Two sums of a country.
+@derive(Copy)
+priv struct CrewPair { first: CrewSum, second: CrewSum }
+
+priv const NO_CREWS: CrewPair = CrewPair { first: NO_CREW, second: NO_CREW }
+
+/// Which rows belong to something else, both ways.
+priv struct Members { of: Map<u64, Vec<u64>> }
+
+priv fn Members.add(mut members: Members, group: u64, id: u64) { members.of.push_entry(group, id) }
+
+priv fn Members.remove(mut members: Members, group: u64, id: u64) {
+    let ids = members.of.take_or(group, [])
+    if ids.find_index({ held => held == id }) is .Some(at) { let _ = try ids.swap_remove(at) }
+    if !ids.is_empty() { members.of.insert(group, move ids) }
+}
+
+/// Appends the rows that belong to `group`.
+priv fn Members.collect(members: Members, group: u64, mut into: Vec<u64>) { if members.of.get_view(group) is .Some(ids) { for id in ids.view_of() { into.push(id) } } }
+
+pub struct Deployed {
+    rebuild: bool
+    /// Whether the tables of the army, the navy and the air force are whole.
+    has_army: bool
+    has_navy: bool
+    has_air: bool
+    countries: derived.kit.Countries
+    /// The rows that the table has.
+    shown: Set<u32>
+    divisions: Map<u64, DivisionCrew>
+    by_template: Members
+    armies: Map<u32, CrewSum>
+    /// The volunteers that each number of a country sent, by their places in its list.
+    volunteers: Map<u32, std.BTreeMap<u32, u64>>
+    sent: Map<u32, SentCrew>
+    /// The countries with a division on one of their lists.
+    senders: Map<u64, Vec<u32>>
+    ships: Map<u64, ShipCrew>
+    by_task: Members
+    fleets: Map<u64, u64>
+    by_fleet: Members
+    /// Of the ships of a country the men that they have, and those that they need.
+    navies: Map<u32, CrewPair>
+    unknown_ships: u32
+    wings: Map<u64, WingCrew>
+    /// Of the air wings of a country its own men, and those of exiles.
+    air_crews: Map<u32, CrewPair>
+    unread_exiles: u32
+}
+
+pub fn Deployed.new() -> Deployed {
+    Deployed {
+        rebuild: false, has_army: false, has_navy: false, has_air: false, countries: derived.kit.Countries.default(), shown: Set.new(), divisions: Map.new(), by_template: Members { of: Map.new() }, armies: Map.new()
+        volunteers: Map.new(), sent: Map.new(), senders: Map.new(), ships: Map.new(), by_task: Members { of: Map.new() }, fleets: Map.new(), by_fleet: Members { of: Map.new() }, navies: Map.new(), unknown_ships: 0
+        wings: Map.new(), air_crews: Map.new(), unread_exiles: 0
+    }
+}
+
+priv const CREW_DIVISION: u64 = derived.kit.columns(.Divisions, "roster_owner logical_owner expeditionary_owner template")
+priv const DIVISION_TEMPLATE: u64 = derived.kit.column(.Divisions, "template")
+priv const CREW_LAND: u64 = derived.kit.columns(.DivisionLandInputs, "manpower")
+priv const IS_EXILE: u64 = derived.kit.column(.DivisionTemplateIcons, "manpower_exile")
+priv const SENT_DIVISIONS: u64 = derived.kit.columns(.CountryCounterInputs, "sent_expeditionaries")
+priv const SHIP_TASK: u64 = derived.kit.column(.Ships, "task_force")
+priv const SHIP_MEN: u64 = derived.kit.column(.Ships, "acquired_manpower")
+priv const SHIP_NEEDS: u64 = derived.kit.column(.Ships, "required_manpower")
+priv const CREW_SHIP: u64 = 1u64 << SHIP_TASK | 1u64 << SHIP_MEN | 1u64 << SHIP_NEEDS
+priv const TASK_FLEET: u64 = derived.kit.column(.TaskForces, "fleet")
+priv const FLEET_OWNER: u64 = derived.kit.column(.Fleets, "owner")
+priv const WING_OWNER: u64 = derived.kit.column(.AirWings, "owner")
+priv const WING_MEN: u64 = derived.kit.column(.AirWings, "acquired_manpower")
+priv const WING_EXILE: u64 = derived.kit.column(.AirWings, "exile_country")
+priv const CREW_WING: u64 = 1u64 << WING_OWNER | 1u64 << WING_MEN | 1u64 << WING_EXILE
+
+priv fn has_army_tables(hour: derived.kit.Hour) -> bool { hour.is_complete(.Divisions) && hour.is_complete(.DivisionLandInputs) && hour.is_complete(.DivisionTemplateIcons) && hour.is_complete(.CountryCounterInputs) && hour.is_complete(.SentVolunteers) }
+priv fn has_navy_tables(hour: derived.kit.Hour) -> bool { hour.is_complete(.Ships) && hour.is_complete(.TaskForces) && hour.is_complete(.Fleets) }
+
+/// The number in a column of the row of `id`, if there are both.
+priv fn cell_of(rows: record.columnar.table.Table, id: u64, column: u64) -> Option<i64> {
+    let slot = rows.find(uint.U128.from_u64(id))
+    if slot == derived.kit.NONE { .None } else { derived.kit.number(rows, slot, column) }
+}
+
+priv fn short(number: Option<i64>) -> Option<i32> { if number is .Some(known) { .Some(known.to_i32()) } else { .None } }
+
+/// Whether a template is an ordinary one and not an exile's.
+priv fn is_ordinary(hour: derived.kit.Hour, template: u64) -> Option<bool> { if cell_of(hour.table(.DivisionTemplateIcons), template, IS_EXILE) is .Some(exile) { .Some(exile == 0) } else { .None } }
+
+/// The men of a division that come from the country with this slot. Nothing when the game does not tell of the division.
+priv fn Deployed.men_from(writer: Deployed, hour: derived.kit.Hour, id: u64, slot: u32) -> Option<i32> fails { record.Invalid } {
+    let row = hour.row_of<record.tables.domains.land.DivisionLandInputsRow>(hour.table(.DivisionLandInputs), uint.U128.from_u64(id), CREW_LAND)?
+    let .Some(inputs) = row else { return .None }
+    for part in inputs.manpower { if writer.countries.slot(part.country) == .Some(slot) { return .Some(part.amount) } }
+    .Some(0)
+}
+
+priv fn Deployed.read_division(writer: Deployed, hour: derived.kit.Hour, division: record.tables.domains.land.DivisionRow) -> DivisionCrew fails { record.Invalid } {
+    let crew = DivisionCrew { slot: record.tables.derived.TagHolderRow.NONE, template: division.template, counts: false, men: .None }
+    let .Some(slot) = writer.countries.slot(division.roster_owner) else { return crew }
+    crew.slot = slot
+    if writer.countries.slot(record.tables.country.owner(division)) != .Some(slot) || writer.countries.slot(division.logical_owner) != .Some(slot) { return crew }
+    let is_known = is_ordinary(hour, division.template)
+    crew.counts = is_known != .Some(false)
+    if is_known == .Some(true) { crew.men = writer.men_from(hour, division.id, slot)? }
+    crew
+}
+
+priv fn change_sum(mut sums: Map<u32, CrewSum>, slot: u32, men: Option<i32>, is_new: bool) {
+    let sum = sums.lookup(slot) ?? NO_CREW
+    if is_new { sum.add(men) } else { sum.remove(men) }
+    let _ = sums.put(slot, sum)
+}
+
+/// Counts a division as what it is now.
+priv fn Deployed.set_division(mut writer: Deployed, hour: derived.kit.Hour, id: u64, mut dirty: Set<u32>) fails { record.Invalid } {
+    if writer.divisions.remove(id) is .Some(old) {
+        writer.by_template.remove(old.template, id)
+        if old.counts { change_sum(mut writer.armies, old.slot, old.men, false) }
+        let _ = dirty.insert(old.slot)
+    }
+    let row = hour.row_of<record.tables.domains.land.DivisionRow>(hour.table(.Divisions), uint.U128.from_u64(id), CREW_DIVISION)?
+    let .Some(division) = row else { return }
+    let crew = writer.read_division(hour, division)?
+    if crew.counts { change_sum(mut writer.armies, crew.slot, crew.men, true) }
+    writer.by_template.add(crew.template, id)
+    let _ = dirty.insert(crew.slot)
+    let _ = writer.divisions.put(id, crew)
+}
+
+/// The expeditionaries that a country sent. Nothing when the game's list of them is not known.
+priv fn Deployed.expeditionaries(writer: Deployed, hour: derived.kit.Hour, slot: u32) -> Option<Vec<u64>> fails { record.Invalid } {
+    let rows = hour.table(.CountryCounterInputs)
+    for number in writer.countries.aliases(slot) {
+        let row = hour.row_of<record.tables.domains.presentation.CountryCounterInputRow>(rows, uint.U128.from_u64(number.to_u64()), SENT_DIVISIONS)?
+        let .Some(counters) = row else { continue }
+        return if counters.sent_expeditionaries is .Value(.Some(list)) { .Some(list.clone()) } else { .None }
+    }
+    .None
+}
+
+/// The men of the divisions on a list that still exist and are ordinary ones. Nothing as soon as one of them can't say.
+priv fn Deployed.men_on(writer: Deployed, hour: derived.kit.Hour, list: [u64], slot: u32) -> Option<i32> fails { record.Invalid } {
+    let divisions = hour.table(.Divisions)
+    let total: i32 = 0
+    for id in list {
+        if id == 0 { continue }
+        let .Some(template) = cell_of(divisions, id, DIVISION_TEMPLATE) else { continue }
+        let .Some(counts) = is_ordinary(hour, template.to_u64()) else { return .None }
+        if !counts { continue }
+        let .Some(men) = writer.men_from(hour, id, slot)? else { return .None }
+        total = total.wrapping_add(men)
+    }
+    .Some(total)
+}
+
+priv fn Deployed.read_sent(writer: Deployed, hour: derived.kit.Hour, slot: u32) -> SentCrew fails { record.Invalid } {
+    let expeditionaries = writer.expeditionaries(hour, slot)?
+    let volunteers: Vec<u64> = []
+    for number in writer.countries.aliases(slot) { if writer.volunteers.get_view(number) is .Some(list) { list.for_each { _, division => volunteers.push(division) } } }
+    let divisions = volunteers.clone()
+    if expeditionaries is .Some(list) { for id in list { divisions.push(id) } }
+    divisions.retain { id => id != 0 }
+    divisions.sort_unstable()
+    divisions.dedup()
+    let sent = SentCrew { men: .None, divisions }
+    let .Some(list) = expeditionaries else { return sent }
+    let .Some(first) = writer.men_on(hour, list, slot)? else { return sent }
+    let .Some(second) = writer.men_on(hour, volunteers, slot)? else { return sent }
+    sent.men = .Some(first.wrapping_add(second))
+    sent
+}
+
+/// Counts what a country sent as what it is now.
+priv fn Deployed.set_sent(mut writer: Deployed, hour: derived.kit.Hour, slot: u32) fails { record.Invalid } {
+    if writer.sent.remove(slot) is .Some(old) {
+        for id in old.divisions {
+            let users = writer.senders.take_or(id, [])
+            users.retain { user => user != slot }
+            if !users.is_empty() { writer.senders.insert(id, move users) }
+        }
+    }
+    if !writer.countries.has_slot(slot) { return }
+    let sent = writer.read_sent(hour, slot)?
+    for id in sent.divisions { writer.senders.push_entry(id, slot) }
+    writer.sent.insert(slot, move sent)
+}
+
+priv fn Deployed.owner_of_task(writer: Deployed, hour: derived.kit.Hour, task: u64) -> ShipOwner {
+    let .Some(fleet) = cell_of(hour.table(.TaskForces), task, TASK_FLEET) else { return .Unknown }
+    let .Some(owner) = cell_of(hour.table(.Fleets), fleet.to_u64(), FLEET_OWNER) else { return .Unknown }
+    if writer.countries.slot(owner.to_u32()) is .Some(slot) { .Country(slot) } else { .Nobody }
+}
+
+@overflow(wrap)
+priv fn Deployed.count_ship(mut writer: Deployed, ship: ShipCrew, is_new: bool, mut dirty: Set<u32>) {
+    match ship.owner {
+        .Country(slot) => {
+            let sums = writer.navies.lookup(slot) ?? NO_CREWS
+            if is_new {
+                sums.first.add(ship.acquired)
+                sums.second.add(ship.required)
+            } else {
+                sums.first.remove(ship.acquired)
+                sums.second.remove(ship.required)
+            }
+            let _ = writer.navies.put(slot, sums)
+            let _ = dirty.insert(slot)
+        }
+        .Unknown => if is_new { writer.unknown_ships += 1 } else { writer.unknown_ships -= 1 }
+        .Nobody => ()
+    }
+}
+
+/// Counts a ship as what it is now.
+priv fn Deployed.set_ship(mut writer: Deployed, hour: derived.kit.Hour, id: u64, mut dirty: Set<u32>) {
+    if writer.ships.remove(id) is .Some(old) {
+        writer.by_task.remove(old.task, id)
+        writer.count_ship(old, false, mut dirty)
+    }
+    let rows = hour.table(.Ships)
+    let at = rows.find(uint.U128.from_u64(id))
+    if at == derived.kit.NONE { return }
+    let task = (derived.kit.number(rows, at, SHIP_TASK) ?? 0).to_u64()
+    let ship = ShipCrew { task, owner: writer.owner_of_task(hour, task), acquired: short(derived.kit.number(rows, at, SHIP_MEN)), required: short(derived.kit.number(rows, at, SHIP_NEEDS)) }
+    writer.count_ship(ship, true, mut dirty)
+    writer.by_task.add(task, id)
+    let _ = writer.ships.put(id, ship)
+}
+
+priv fn Deployed.set_task(mut writer: Deployed, hour: derived.kit.Hour, task: u64) {
+    if writer.fleets.remove(task) is .Some(old) { writer.by_fleet.remove(old, task) }
+    if cell_of(hour.table(.TaskForces), task, TASK_FLEET) is .Some(fleet) {
+        let _ = writer.fleets.put(task, fleet.to_u64())
+        writer.by_fleet.add(fleet.to_u64(), task)
+    }
+}
+
+@overflow(wrap)
+priv fn Deployed.count_wing(mut writer: Deployed, wing: WingCrew, is_new: bool, mut dirty: Set<u32>) {
+    if wing.ordinary is .Some(slot) {
+        let sums = writer.air_crews.lookup(slot) ?? NO_CREWS
+        if is_new { sums.first.add(wing.own_men) } else { sums.first.remove(wing.own_men) }
+        let _ = writer.air_crews.put(slot, sums)
+        let _ = dirty.insert(slot)
+    }
+    if wing.exiled is .Some(slot) {
+        let sums = writer.air_crews.lookup(slot) ?? NO_CREWS
+        if is_new { sums.second.add(wing.men) } else { sums.second.remove(wing.men) }
+        let _ = writer.air_crews.put(slot, sums)
+        let _ = dirty.insert(slot)
+    }
+    if wing.is_unread { if is_new { writer.unread_exiles += 1 } else { writer.unread_exiles -= 1 } }
+}
+
+/// Counts an air wing as what it is now.
+priv fn Deployed.set_wing(mut writer: Deployed, hour: derived.kit.Hour, id: u64, mut dirty: Set<u32>) {
+    if writer.wings.remove(id) is .Some(old) { writer.count_wing(old, false, mut dirty) }
+    let rows = hour.table(.AirWings)
+    let at = rows.find(uint.U128.from_u64(id))
+    if at == derived.kit.NONE { return }
+    let men = short(derived.kit.number(rows, at, WING_MEN))
+    let exile = short(derived.kit.number(rows, at, WING_EXILE))
+    let wing = WingCrew { ordinary: .None, exiled: .None, own_men: .None, men, is_unread: exile.is_none() }
+    if (exile ?? 0) <= 0 {
+        if derived.kit.number(rows, at, WING_OWNER) is .Some(owner) { wing.ordinary = writer.countries.slot(owner.to_u32()) }
+        if exile.is_some() { wing.own_men = men }
+    } else { wing.exiled = writer.countries.slot((exile ?? 0).to_u32()) }
+    writer.count_wing(wing, true, mut dirty)
+    let _ = writer.wings.put(id, wing)
+}
+
+/// Notes who a volunteer was sent by, or that a place of the list is empty.
+priv fn Deployed.set_volunteer(mut writer: Deployed, key: u64, division: Option<u64>) {
+    let sender = (key >> 32).to_u32()
+    let list = writer.volunteers.take_or(sender, std.BTreeMap.new())
+    if division is .Some(id) { list.insert(key.to_u32(), id) } else { let _ = list.remove(key.to_u32()) }
+    if !list.is_empty() { writer.volunteers.insert(sender, move list) }
+}
+
+priv fn Deployed.read_volunteers(mut writer: Deployed, hour: derived.kit.Hour, slots: [u32]) {
+    let rows = hour.table(.SentVolunteers)
+    for slot in slots { if derived.kit.number(rows, slot.to_u64(), 0) is .Some(division) { writer.set_volunteer(rows.key(slot.to_u64()).low_u64(), .Some(division.to_u64())) } }
+}
+
+/// Reads everything anew.
+priv fn Deployed.read_all(mut writer: Deployed, hour: derived.kit.Hour, out: derived.kit.Rows) fails { record.Invalid } {
+    writer = Deployed.new()
+    writer.countries = derived.kit.Countries.read(hour)
+    writer.has_army = has_army_tables(hour)
+    writer.has_navy = has_navy_tables(hour)
+    writer.has_air = hour.is_complete(.AirWings)
+    let ignored: Set<u32> = Set.new()
+    if writer.has_army {
+        let slots = [slot.to_u32() for slot in derived.kit.slots_of(hour.table(.SentVolunteers))]
+        writer.read_volunteers(hour, slots)
+        for key in derived.kit.keys_of(hour.table(.Divisions)) { writer.set_division(hour, key.low_u64(), mut ignored)? }
+        for slot in writer.countries.every_slot() { writer.set_sent(hour, slot)? }
+    }
+    if writer.has_navy {
+        for key in derived.kit.keys_of(hour.table(.TaskForces)) { writer.set_task(hour, key.low_u64()) }
+        for key in derived.kit.keys_of(hour.table(.Ships)) { writer.set_ship(hour, key.low_u64(), mut ignored) }
+    }
+    if writer.has_air { for key in derived.kit.keys_of(hour.table(.AirWings)) { writer.set_wing(hour, key.low_u64(), mut ignored) } }
+    for key in derived.kit.keys_of(out.table(.CountryDeployedManpower)) { let _ = writer.shown.insert(key.low_u64().to_u32()) }
+}
+
+priv fn ids_of(keys: [uint.U128]) -> Vec<u64> { [key.low_u64() for key in keys] }
+
+/// Counts what the hour changed in the army.
+priv fn Deployed.apply_army(mut writer: Deployed, hour: derived.kit.Hour, mut dirty: Set<u32>) fails { record.Invalid } {
+    let divisions = ids_of(hour.edited_keys(.Divisions, CREW_DIVISION))
+    for key in hour.edited_keys(.DivisionLandInputs, CREW_LAND) { divisions.push(key.low_u64()) }
+    for key in hour.edited_keys(.DivisionTemplateIcons, 1u64 << IS_EXILE) { writer.by_template.collect(key.low_u64(), mut divisions) }
+    divisions.sort_unstable()
+    divisions.dedup()
+    let senders: std.BTreeSet<u32> = std.BTreeSet.new()
+    for id in divisions {
+        writer.set_division(hour, id, mut dirty)?
+        if writer.senders.get_view(id) is .Some(users) { for user in users.view_of() { let _ = senders.insert(user) } }
+    }
+    let numbers: Vec<u32> = []
+    for key in hour.edited_keys(.CountryCounterInputs, SENT_DIVISIONS) { numbers.push(key.low_u64().to_u32()) }
+    for key in hour.edited_keys(.SentVolunteers, 1) { numbers.push((key.low_u64() >> 32).to_u32()) }
+    for number in numbers { if writer.countries.slot(number) is .Some(slot) { let _ = senders.insert(slot) } }
+    for gone in hour.changes(.SentVolunteers).deleted { writer.set_volunteer(gone.key.low_u64(), .None) }
+    writer.read_volunteers(hour, hour.written_rows(.SentVolunteers, 1))
+    for slot in senders.to_vec_cloned() {
+        writer.set_sent(hour, slot)?
+        let _ = dirty.insert(slot)
+    }
+}
+
+/// Counts what the hour changed in the navy.
+priv fn Deployed.apply_navy(mut writer: Deployed, hour: derived.kit.Hour, mut dirty: Set<u32>) {
+    let ships = ids_of(hour.edited_keys(.Ships, CREW_SHIP))
+    for key in hour.edited_keys(.TaskForces, 1u64 << TASK_FLEET) {
+        writer.set_task(hour, key.low_u64())
+        writer.by_task.collect(key.low_u64(), mut ships)
+    }
+    let tasks: Vec<u64> = []
+    for key in hour.edited_keys(.Fleets, 1u64 << FLEET_OWNER) { writer.by_fleet.collect(key.low_u64(), mut tasks) }
+    for task in tasks { writer.by_task.collect(task, mut ships) }
+    ships.sort_unstable()
+    ships.dedup()
+    for id in ships { writer.set_ship(hour, id, mut dirty) }
+}
+
+/// Counts what the hour changed in the air force.
+priv fn Deployed.apply_air(mut writer: Deployed, hour: derived.kit.Hour, mut dirty: Set<u32>) {
+    let wings = ids_of(hour.edited_keys(.AirWings, CREW_WING))
+    wings.sort_unstable()
+    wings.dedup()
+    for id in wings { writer.set_wing(hour, id, mut dirty) }
+}
+
+priv fn Deployed.row(writer: Deployed, slot: u32) -> record.tables.derived.CountryDeployedManpowerRow {
+    let row = record.tables.derived.CountryDeployedManpowerRow { slot, army: .NotRecorded, navy: .NotRecorded, navy_required: .NotRecorded, air: .NotRecorded, exile_air: .NotRecorded }
+    if writer.has_army && writer.sent.get_view(slot) is .Some(sent) && sent.men is .Some(away) && (writer.armies.lookup(slot) ?? NO_CREW).value() is .Some(home) { row.army = .Value(home.wrapping_add(away)) }
+    if writer.has_navy && writer.unknown_ships == 0 {
+        let sums = writer.navies.lookup(slot) ?? NO_CREWS
+        if sums.first.value() is .Some(men) { row.navy = .Value(men) }
+        if sums.second.value() is .Some(men) { row.navy_required = .Value(men) }
+    }
+    if writer.has_air {
+        let sums = writer.air_crews.lookup(slot) ?? NO_CREWS
+        if sums.first.value() is .Some(men) { row.air = .Value(men) }
+        if writer.unread_exiles == 0 && sums.second.value() is .Some(men) { row.exile_air = .Value(men) }
+    }
+    row
+}
+
+impl derived.kit.Writer for Deployed {
+    fn plan(_writer: Deployed) -> derived.kit.Plan {
+        derived.kit.Plan {
+            name: "Deployed"
+            tables: [.State(.CountryDeployedManpower)]
+            reads: [
+                derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: true }
+                derived.kit.Read { table: .Divisions, columns: CREW_DIVISION, watch: .Changed, required: false }
+                derived.kit.Read { table: .DivisionLandInputs, columns: CREW_LAND, watch: .Changed, required: false }
+                derived.kit.Read { table: .DivisionTemplateIcons, columns: 1u64 << IS_EXILE, watch: .Changed, required: false }
+                derived.kit.Read { table: .CountryCounterInputs, columns: SENT_DIVISIONS, watch: .Changed, required: false }
+                derived.kit.Read { table: .SentVolunteers, columns: 1, watch: .Changed, required: false }
+                derived.kit.Read { table: .Ships, columns: CREW_SHIP, watch: .Changed, required: false }
+                derived.kit.Read { table: .TaskForces, columns: 1u64 << TASK_FLEET, watch: .Changed, required: false }
+                derived.kit.Read { table: .Fleets, columns: 1u64 << FLEET_OWNER, watch: .Changed, required: false }
+                derived.kit.Read { table: .AirWings, columns: CREW_WING, watch: .Changed, required: false }
+            ]
+        }
+    }
+    fn start(mut writer: Deployed) { writer = Deployed.new() }
+    fn hour(mut writer: Deployed, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let dirty: Set<u32> = Set.new()
+        let has_changed = has_army_tables(hour) != writer.has_army || has_navy_tables(hour) != writer.has_navy || hour.is_complete(.AirWings) != writer.has_air
+        let whole = hour.fresh || writer.rebuild || has_changed || derived.kit.countries_moved(hour)
+        if whole {
+            writer.read_all(hour, out)?
+            for slot in writer.shown.items_view() { let _ = dirty.insert(slot) }
+        } else {
+            let (knew_ships, knew_exiles) = (writer.unknown_ships == 0, writer.unread_exiles == 0)
+            if writer.has_army { writer.apply_army(hour, mut dirty)? }
+            if writer.has_navy { writer.apply_navy(hour, mut dirty) }
+            if writer.has_air { writer.apply_air(hour, mut dirty) }
+            whole = knew_ships != (writer.unknown_ships == 0) || knew_exiles != (writer.unread_exiles == 0)
+        }
+        if whole { for slot in writer.countries.every_slot() { let _ = dirty.insert(slot) } }
+        let _ = dirty.remove(record.tables.derived.TagHolderRow.NONE)
+        for slot in dirty.items_view() {
+            if writer.countries.has_slot(slot) {
+                out.put(.CountryDeployedManpower, writer.row(slot))
+                let _ = writer.shown.insert(slot)
+            } else if writer.shown.remove(slot) { out.delete(.CountryDeployedManpower, uint.U128.from_u64(slot.to_u64())) }
+        }
+    }
+    fn save(_writer: Deployed, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: Deployed, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "Deployed's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: Deployed, _hour: derived.kit.Hour) {}
+}

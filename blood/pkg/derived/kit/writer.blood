@@ -1,0 +1,88 @@
+/// What a writer of derived tables is. Every hour, once the rows of the game are in the store, the writers run one after
+/// another: each reads tables of the hour and names the rows of its own that are new, changed or gone.
+namespace derived.kit
+
+/// What makes a writer run again in a later hour.
+@derive(Copy, Eq)
+pub enum Watch {
+    /// A row came or went, or one of the columns was written.
+    Changed
+    /// The same. The writer also asks what stood in a cell before, and in the rows that went.
+    Dropped
+    /// The same. The writer also asks what stood in the rows that went.
+    Deleted
+    /// The table was read, whether it changed or not.
+    EveryRead
+    /// A log got rows or forgot some.
+    Appended
+}
+
+/// A table that a writer reads.
+@derive(Copy)
+pub struct Read {
+    pub table: record.tables.Table
+    /// One bit for each column that matters, as `columns` gives them.
+    pub columns: u64
+    pub watch: Watch
+    /// Without the whole of this table the writer doesn't run, and its own tables are unavailable.
+    pub required: bool
+}
+
+pub const EVERY_COLUMN: u64 = 0xffff_ffff_ffff_ffff
+
+/// A table that a writer makes. No other writer may name its rows.
+@derive(Copy, Eq)
+pub enum Output {
+    State(record.tables.Table)
+    /// Rows that are appended and forgotten. The keys hold the hour in which a row was appended, in the 32 bits from
+    /// `hour_at` on.
+    Log { table: record.tables.Table, hour_at: u64 }
+}
+
+pub fn Output.table(output: Output) -> record.tables.Table { match output { .State(table) => table, .Log { table, .. } => table } }
+
+/// A definition of the game that a writer needs.
+pub struct Uses {
+    pub definition: Definition
+    /// Without it the writer doesn't run.
+    pub required: bool
+}
+
+/// The place of a column in its table. A name that the table doesn't have stops the program.
+pub fn column(table: record.tables.Table, name: str) -> u64 {
+    let at = table.columns().find_index({ one => one.name == name })
+    assert at.is_some()
+    at ?? 0
+}
+
+/// One bit for each column whose name stands in `names`, with a space between two.
+pub fn columns(table: record.tables.Table, names: str) -> u64 { record.derive.mask_of(record.derive.Reads { table, columns: names.clone() }) }
+
+/// What stays the same of a writer from hour to hour.
+pub struct Plan {
+    /// The name by which a recorder that goes on after a restart finds what was saved.
+    pub name: str
+    /// Another number than the saved one: the saved work can't be taken up.
+    pub version: u32 = 1
+    pub tables: Vec<Output>
+    pub reads: Vec<Read>
+    /// Whether it runs every hour, whatever changed.
+    pub is_hourly: bool = false
+    /// Texts that it wants a number for in every hour, as `Hour.strings`.
+    pub strings: Vec<str> = []
+    pub definitions: Vec<Uses> = []
+}
+
+@deriver(sys.cases.derive_cases)
+pub trait Writer {
+    fn plan(writer: Self) -> Plan from {}
+    /// Forgets everything: a run begins.
+    fn start(mut writer: Self)
+    /// Works out the hour. A refusal ends its work for the rest of the run, and its tables say why.
+    fn hour(mut writer: Self, hour: Hour, mut out: Rows) fails { record.Invalid }
+    /// Writes what it can't find again in the tables.
+    fn save(writer: Self, mut out: std.bytes.Bytes)
+    fn load(mut writer: Self, bytes: [u8]) fails { record.Invalid }
+    /// After `load`, with the last hour that was recorded: finds in the tables what was not saved.
+    fn prime(mut writer: Self, hour: Hour)
+}
