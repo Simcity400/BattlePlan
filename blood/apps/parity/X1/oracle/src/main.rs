@@ -466,11 +466,11 @@ fn cases(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     Ok(())
 }
 
-fn spirv(plans: &Path, out: &Path) -> Answer<()> {
+fn spirv(plans: &Path, out: &Path, points: bool) -> Answer<()> {
     use wgpu::naga::{back::spv, front::wgsl, proc, valid};
     let sheet: plan::Sheet = serde_json::from_slice(&fs::read(plans)?)?;
     let options = spv::Options {
-        flags: spv::WriterFlags::FORCE_POINT_SIZE,
+        flags: if points { spv::WriterFlags::FORCE_POINT_SIZE } else { spv::WriterFlags::empty() },
         bounds_check_policies: proc::BoundsCheckPolicies {
             index: proc::BoundsCheckPolicy::Restrict,
             buffer: proc::BoundsCheckPolicy::Restrict,
@@ -652,7 +652,7 @@ fn main() -> Answer<()> {
         return choose(path(1));
     }
     if words[0] == "spirv" {
-        return spirv(path(1), path(2));
+        return spirv(path(1), path(2), words[3] == "points");
     }
     #[cfg(windows)]
     if words[0] == "window" {
