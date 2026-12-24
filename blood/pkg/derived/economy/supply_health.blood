@@ -87,18 +87,25 @@ priv fn kind_in(kinds: u64) -> u64 {
     }
 }
 
-/// The kind of a division from its rows in the tables.
-priv fn state_of(hour: derived.kit.Hour, thresholds: Thresholds, id: u64) -> u64 {
+/// The kind of a division from its rows in the tables. A recording without the exact amounts has them in steps.
+priv fn state_of(hour: derived.kit.Hour, thresholds: Thresholds, id: u64) -> u64 fails { record.Invalid } {
     let (inputs, status) = (hour.table(.DivisionLandInputs), hour.table(.DivisionStatus))
     let (at_inputs, at) = (inputs.find(uint.U128.from_u64(id)), status.find(uint.U128.from_u64(id)))
     if at_inputs == derived.kit.NONE || at == derived.kit.NONE { return UNKNOWN }
     let .Some(transfers) = derived.kit.number(inputs, at_inputs, TRANSFERS) else { return UNKNOWN }
-    let received = record.tables.domains.land.DivisionStatusRow.supply_ratio_bounds(derived.kit.number(status, at, RATIO), derived.kit.number(status, at, RATIO_EXACT))
-    let exact = derived.kit.number(status, at, GRACE_EXACT)
-    let left: Option<i64> = if derived.kit.number(status, at, GRACE_LEFT) is .Some(shown) { .Some(shown) } else { exact }
-    if received is .Some(ratio) && derived.kit.number(status, at, GRACE_MAXIMUM) is .Some(maximum) && left is .Some(remaining) {
+    let received: Option<[i64; 2]> = .None
+    let left: Option<[i64; 2]> = .None
+    if derived.kit.number(status, at, RATIO_EXACT) is .Some(ratio) && derived.kit.number(status, at, GRACE_EXACT) is .Some(grace) {
+        received = .Some([ratio, ratio])
+        left = .Some([grace, grace])
+    } else {
+        let row = hour.row<record.tables.domains.land.DivisionStatusRow>(status, at, SUPPLY)?
+        received = row.recorded_supply_ratio_bounds()
+        left = row.recorded_supply_grace_bounds(thresholds.grace)
+    }
+    if received is .Some(ratio) && derived.kit.number(status, at, GRACE_MAXIMUM) is .Some(maximum) && left is .Some(grace) {
         if transfers != 0 { return kind_in(thresholds.kind(false, WHOLE)) }
-        return thresholds.state(ratio, maximum, record.tables.domains.land.DivisionStatusRow.supply_grace_bounds(remaining, exact, thresholds.grace))
+        return thresholds.state(ratio, maximum, grace)
     }
     UNKNOWN
 }
@@ -142,7 +149,7 @@ priv fn SupplyHealth.apply(mut writer: SupplyHealth, hour: derived.kit.Hour, cou
     changed.dedup()
     for id in changed {
         let slot: Option<u32> = if owned.contains(id) { owner_slot(hour, countries, id)? } else if writer.divisions.lookup(id) is .Some(held) { .Some(held.slot) } else { continue }
-        let next: Option<Supplied> = if slot is .Some(own) { .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id) } }) } else { .None }
+        let next: Option<Supplied> = if slot is .Some(own) { .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id)? } }) } else { .None }
         writer.place(id, next, mut dirty)
     }
 }
@@ -181,7 +188,7 @@ impl derived.kit.Writer for SupplyHealth {
             for slot in derived.kit.slots_of(divisions) {
                 let id = divisions.key(slot).low_u64()
                 let .Some(own) = owner_slot(hour, countries, id)? else { continue }
-                writer.place(id, .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id) } }), mut dirty)
+                writer.place(id, .Some(Supplied { slot: own, state: if own == NO_COUNTRY { UNKNOWN } else { state_of(hour, thresholds, id)? } }), mut dirty)
             }
         } else { writer.apply(hour, countries, thresholds, mut dirty)? }
         let is_every = whole || had_strays != (writer.strays != 0)

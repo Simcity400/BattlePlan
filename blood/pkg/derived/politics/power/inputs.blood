@@ -1,0 +1,207 @@
+/// What the power ledger reads from the tables of an hour.
+namespace derived.politics.power
+
+fn country_key(country: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64()) }
+
+priv fn cost_key(country: u32, ordinal: u32) -> uint.U128 { uint.U128.from_u64(country.to_u64() << 32 | ordinal.to_u64()) }
+
+/// The slots of a table of countries by their numbers.
+fn slots_by_country(hour: derived.kit.Hour, table: record.tables.Table) -> Map<u32, u32> {
+    let rows = hour.table(table)
+    let slots: Map<u32, u32> = Map.with_capacity(rows.rows())
+    for slot in derived.kit.slots_of(rows) { if derived.kit.number(rows, slot, 0) is .Some(canonical) { let _ = slots.put(rows.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+    slots
+}
+
+/// The changes that the hour added, by country and number.
+fn new_changes(hour: derived.kit.Hour) -> Vec<record.tables.domains.politics.CountryPowerChangeRow> fails { record.Invalid } {
+    let status = hour.held(.CountryPowerChanges).status
+    let is_readable = status is .Truncated { missing: _ } || status == .Complete
+    if !is_readable { return [] }
+    let rows = hour.table(.CountryPowerChanges)
+    let changes: Vec<record.tables.domains.politics.CountryPowerChangeRow> = []
+    for slot in hour.written_rows(.CountryPowerChanges, derived.kit.EVERY_COLUMN) { changes.push(hour.row(rows, slot.to_u64(), derived.kit.EVERY_COLUMN)?) }
+    changes.sort_by { a, b => a.country.cmp(b.country).then(a.sequence.cmp(b.sequence)) }
+    changes
+}
+
+fn is_daily_known(hour: derived.kit.Hour) -> bool { hour.is_complete(.CountryPowerDaily) && hour.is_complete(.CountryPowerDailyCosts) }
+
+fn daily_of(hour: derived.kit.Hour, country: u32) -> Option<record.tables.domains.politics.CountryPowerDailyRow> fails { record.Invalid } { hour.row_of(hour.table(.CountryPowerDaily), country_key(country), derived.kit.EVERY_COLUMN)? }
+
+/// The day of a country, if this hour read it.
+fn fresh_daily(hour: derived.kit.Hour, country: u32) -> Option<record.tables.domains.politics.CountryPowerDailyRow> fails { record.Invalid } {
+    if is_daily_known(hour) && hour.was_read(.CountryPowerDaily) { daily_of(hour, country)? } else { .None }
+}
+
+/// The row of a day that another one took the place of.
+priv fn closed_day(key: uint.U128, row: derived.kit.OldOrNew) -> Option<record.tables.domains.politics.CountryPowerDailyRow> {
+    if !row.is_old(0) && !row.is_old(1) { return .None }
+    let (political, command) = (row.number(6), row.number(9))
+    .Some(record.tables.domains.politics.CountryPowerDailyRow {
+        country: key.low_u64().to_u32(), epoch: row.number(0)?.to_u64(), day_hour: row.number(1)?.to_i32(), pp_gross_gain_raw: row.number(2), pp_cost_raw: row.number(3), pp_net_gain_raw: row.number(4)
+        pp_realized_delta_raw: row.number(5), pp_sequence: if political is .Some(sequence) { .Some(sequence.to_u64()) } else { .None }, cp_gain_raw: row.number(7), cp_realized_delta_raw: row.number(8)
+        cp_sequence: if command is .Some(sequence) { .Some(sequence.to_u64()) } else { .None }, instance: 0
+    })
+}
+
+/// The days that ended with this hour, as they were last.
+fn closed_days(hour: derived.kit.Hour) -> Vec<record.tables.domains.politics.CountryPowerDailyRow> fails { record.Invalid } {
+    let days: Vec<record.tables.domains.politics.CountryPowerDailyRow> = []
+    let steps = derived.kit.row_steps(hour, .CountryPowerDaily, derived.kit.EVERY_COLUMN, false, { key, row => Option<Option<record.tables.domains.politics.CountryPowerDailyRow>>.Some(closed_day(key, row)) })?
+    for step in steps { if step.before is .Some(.Some(day)) { days.push(day) } }
+    days
+}
+
+/// The daily costs of a country, in the order in which the game adds them.
+fn costs_of(hour: derived.kit.Hour, country: u32) -> Vec<record.tables.domains.politics.CountryPowerDailyCostRow> fails { record.Invalid } {
+    let rows = hour.table(.CountryPowerDailyCosts)
+    let costs: Vec<record.tables.domains.politics.CountryPowerDailyCostRow> = []
+    let slot = rows.find(cost_key(country, 0))
+    while slot != derived.kit.NONE {
+        costs.push(hour.row(rows, slot, derived.kit.EVERY_COLUMN)?)
+        slot = rows.find(cost_key(country, costs.len().to_u32()))
+    }
+    costs
+}
+
+/// The daily costs of a country whose rows the hour changed. `is_deletion`: some went and none came.
+struct Publication { country: u32, costs: Vec<record.tables.domains.politics.CountryPowerDailyCostRow>, is_deletion: bool }
+
+/// First those with new rows, then the others, both by country.
+fn publications(hour: derived.kit.Hour) -> Vec<Publication> fails { record.Invalid } {
+    if !hour.is_complete(.CountryPowerDailyCosts) { return [] }
+    let rows = hour.table(.CountryPowerDailyCosts)
+    let written: std.BTreeSet<u32> = std.BTreeSet.new()
+    for slot in hour.written_rows(.CountryPowerDailyCosts, derived.kit.EVERY_COLUMN) { let _ = written.insert((rows.key(slot.to_u64()).low_u64() >> 32).to_u32()) }
+    let told: Vec<Publication> = []
+    for country in written.to_vec_cloned() { told.push(Publication { country, costs: costs_of(hour, country)?, is_deletion: false }) }
+    for country in countries_with_deletions(hour).to_vec_cloned() { if !written.contains(country) { told.push(Publication { country, costs: costs_of(hour, country)?, is_deletion: true }) } }
+    told
+}
+
+fn countries_with_deletions(hour: derived.kit.Hour) -> std.BTreeSet<u32> {
+    let countries: std.BTreeSet<u32> = std.BTreeSet.new()
+    if !hour.is_complete(.CountryPowerDailyCosts) { return countries }
+    for gone in hour.changes(.CountryPowerDailyCosts).deleted { let _ = countries.insert((gone.key.low_u64() >> 32).to_u32()) }
+    countries
+}
+
+fn country_day(country: u32, day: i32) -> u64 { country.to_u64() << 32 | day.to_u32().to_u64() }
+
+/// The countries and days that new rows of daily costs are of, by `country_day`.
+fn days_with_new_costs(hour: derived.kit.Hour) -> Set<u64> fails { record.Invalid } {
+    let days: Set<u64> = Set.new()
+    if !hour.is_complete(.CountryPowerDailyCosts) { return days }
+    let rows = hour.table(.CountryPowerDailyCosts)
+    for slot in hour.written_rows(.CountryPowerDailyCosts, derived.kit.EVERY_COLUMN) {
+        let .Some(at) = derived.kit.number(rows, slot.to_u64(), COST_DAY) else { fail record.Invalid { why: "CountryPowerDailyCosts has a row without its day" } }
+        let _ = days.insert(country_day((rows.key(slot.to_u64()).low_u64() >> 32).to_u32(), midnight(at.to_i32())))
+    }
+    days
+}
+
+priv const COST_EPOCH: u64 = derived.kit.column(.CountryPowerDailyCosts, "epoch")
+priv const COST_DAY: u64 = derived.kit.column(.CountryPowerDailyCosts, "day_hour")
+priv const COST_SEQUENCE: u64 = derived.kit.column(.CountryPowerDailyCosts, "pp_sequence")
+priv const COST_RAW: u64 = derived.kit.column(.CountryPowerDailyCosts, "cost_raw")
+
+/// A day of a country that cost nothing.
+@derive(Copy)
+struct FreeDay { country: u32, epoch: u64, day: i32, sequence: u64 }
+
+/// The days without costs that this hour read, by country.
+fn free_days(hour: derived.kit.Hour) -> Vec<FreeDay> {
+    let free: Vec<FreeDay> = []
+    if !is_daily_known(hour) || !hour.was_read(.CountryPowerDaily) { return free }
+    let rows = hour.table(.CountryPowerDaily)
+    for slot in derived.kit.slots_of(rows) {
+        if derived.kit.number(rows, slot, 3) != .Some(0) { continue }
+        if derived.kit.number(rows, slot, 0) is .Some(epoch) && derived.kit.number(rows, slot, 1) is .Some(at) && derived.kit.number(rows, slot, 6) is .Some(sequence) {
+            free.push(FreeDay { country: rows.key(slot).low_u64().to_u32(), epoch: epoch.to_u64(), day: midnight(at.to_i32()), sequence: sequence.to_u64() })
+        }
+    }
+    free.sort_by { a, b => a.country.cmp(b.country) }
+    free
+}
+
+/// Whether every row of a country's daily costs is of this day and costs nothing.
+fn has_only_free_costs(hour: derived.kit.Hour, own: FreeDay) -> bool {
+    if !hour.is_complete(.CountryPowerDailyCosts) { return false }
+    let rows = hour.table(.CountryPowerDailyCosts)
+    let ordinal: u32 = 0
+    loop {
+        let slot = rows.find(cost_key(own.country, ordinal))
+        if slot == derived.kit.NONE { return true }
+        let is_same = derived.kit.number(rows, slot, COST_EPOCH) == .Some(own.epoch.to_i64()) && derived.kit.number(rows, slot, COST_SEQUENCE) == .Some(own.sequence.to_i64())
+        let is_free = derived.kit.number(rows, slot, COST_RAW) == .Some(0) && derived.kit.number(rows, slot, COST_DAY) is .Some(at) && midnight(at.to_i32()) == own.day
+        if !is_same || !is_free { return false }
+        ordinal += 1
+    }
+}
+
+/// Which table isn't known in full, and why.
+fn input_reason(hour: derived.kit.Hour) -> Vec<u8> {
+    for table in [record.tables.Table.CountryPowerChanges, record.tables.Table.CountryPowerDaily, record.tables.Table.CountryPowerDailyCosts, record.tables.Table.PoliticsCaptureCoverage] {
+        match hour.held(table).status {
+            .Complete => continue
+            .Truncated { missing } => return std.bytes.of_str("${table.name()} was read in part: $missing missing")
+            .Unavailable { reason } => {
+                let told = std.bytes.of_str("${table.name()}: ")
+                told.append_copy(if hour.text(reason) is .Some(text) { std.bytes.of_str(std.text.from_utf8_lossy(text)) } else { std.bytes.of_str("unavailable") })
+                return told
+            }
+            .NotRecorded => return std.bytes.of_str("${table.name()} is not recorded")
+        }
+    }
+    []
+}
+
+/// From when to when the recorder saw every change of a country's power, and which kinds of changes.
+@derive(Copy)
+struct Witness { country: u32, epoch: u64, since: i32, through: i32, streams: u8 }
+
+fn witness_of(hour: derived.kit.Hour, country: u32) -> Option<Witness> {
+    if !hour.is_complete(.PoliticsCaptureCoverage) { return .None }
+    let rows = hour.table(.PoliticsCaptureCoverage)
+    let slot = rows.find(country_key(country))
+    if slot == derived.kit.NONE { return .None }
+    .Some(Witness {
+        country, epoch: derived.kit.number(rows, slot, 0)?.to_u64(), since: derived.kit.number(rows, slot, 1)?.to_i32(), through: derived.kit.number(rows, slot, 2)?.to_i32(), streams: derived.kit.number(rows, slot, 3)?.to_u8()
+    })
+}
+
+/// Whether the recorder saw all changes of these kinds in the hour `event` and still watches at the present one.
+fn is_witnessed(hour: derived.kit.Hour, country: u32, epoch: u64, event: i32, streams: u8) -> bool {
+    witness_of(hour, country) is .Some(own) && own.epoch == epoch && own.through == hour.hour && own.streams & streams == streams && own.since <= event && event <= own.through
+}
+
+priv const ALLOCATED: u64 = derived.kit.column(.CountryCommandPower, "allocated_command_power_raw")
+
+/// How much command power a country has set aside, by its slot.
+fn allocated(hour: derived.kit.Hour, holder: u32) -> Option<i64> {
+    let rows = hour.table(.CountryCommandPower)
+    let slot = rows.find(country_key(holder))
+    if !hour.is_complete(.CountryCommandPower) || slot == derived.kit.NONE { .None } else { derived.kit.number(rows, slot, ALLOCATED) }
+}
+
+fn power_reads() -> Vec<derived.kit.Read> {
+    [
+        derived.kit.Read { table: .Countries, columns: 1, watch: .Changed, required: false }
+        derived.kit.Read { table: .CountryLinks, columns: 1, watch: .Changed, required: false }
+        derived.kit.Read { table: .CountryPowerChanges, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+        derived.kit.Read { table: .CountryPowerDaily, columns: derived.kit.EVERY_COLUMN, watch: .Dropped, required: false }
+        derived.kit.Read { table: .CountryPowerDailyCosts, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+        derived.kit.Read { table: .PoliticsCaptureCoverage, columns: derived.kit.EVERY_COLUMN, watch: .Changed, required: false }
+        derived.kit.Read { table: .CountryCommandPower, columns: 1u64 << ALLOCATED, watch: .Changed, required: false }
+    ]
+}
+
+/// Whether the hour changed anything that the ledger reads.
+fn has_news(hour: derived.kit.Hour) -> bool {
+    for read in power_reads() {
+        let changes = hour.changes(read.table)
+        if changes.status_changed || changes.appended > 0 || !changes.forgotten.is_empty() || hour.wrote(read.table, read.columns) { return true }
+    }
+    false
+}

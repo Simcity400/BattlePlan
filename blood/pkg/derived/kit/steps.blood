@@ -27,6 +27,15 @@ pub fn OldOrNew.value(row: OldOrNew, column: u64) -> record.columnar.table.Value
     }
 }
 
+/// Whether the hour wrote over this cell and this is what stood there, or the row went.
+pub fn OldOrNew.is_old(row: OldOrNew, column: u64) -> bool {
+    match row.place {
+        .Now(_) => false
+        .Before(slot) => row.old.contains(cell_place(slot, column))
+        .Gone(_) => true
+    }
+}
+
 pub fn OldOrNew.number(row: OldOrNew, column: u64) -> Option<i64> { number_of(row.value(column)) }
 
 /// The rows of which one of these columns was written, the new ones, and then those that went. With `whole` every row, as if it

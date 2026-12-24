@@ -1,0 +1,169 @@
+/// The state of `PowerLedger` as bytes. What its tables hold is not in it.
+namespace derived.politics.power
+
+/// The payments that a batch can hold: the game numbers its costs with 32 bits.
+priv const MOST_PAYMENTS: u64 = 1u64 << 32
+
+priv fn put(mut out: std.bytes.Bytes, number: u64) { record.codec.push_varint_u64(mut out, number) }
+
+priv fn put_days(mut out: std.bytes.Bytes, days: DayRuns) {
+    put(mut out, days.runs.len())
+    for (first, last) in days.runs {
+        put(mut out, first.to_u32().to_u64())
+        put(mut out, ((last.to_i64() - first.to_i64()) / 24).to_u64())
+    }
+}
+
+fn save_ledger(ledger: PowerLedger, mut out: std.bytes.Bytes) {
+    for hour in [ledger.last, ledger.run_first] { put(mut out, if hour is .Some(known_hour) { known_hour.to_u32().to_u64() + 1 } else { 0 }) }
+    put(mut out, if ledger.recovers { 1 } else { 0 })
+    let linked = ledger.links.keys_view().to_vec()
+    linked.sort_unstable()
+    put(mut out, linked.len())
+    for country in linked {
+        put(mut out, country.to_u64())
+        put(mut out, (ledger.links.lookup(country) ?? 0).to_u64())
+    }
+    put(mut out, ledger.mismatched.len())
+    ledger.mismatched.for_each { country => put(mut out, country.to_u64()) }
+    put(mut out, ledger.settled.len())
+    ledger.settled.for_each { country, days =>
+        put(mut out, country.to_u64())
+        put_days(mut out, days)
+    }
+    put(mut out, ledger.item_days.len())
+    ledger.item_days.for_each { key, days =>
+        let (holder, currency, ordinal) = split_part(key)
+        put(mut out, holder.to_u64())
+        put(mut out, currency.to_u64())
+        put(mut out, ordinal.to_u64())
+        put_days(mut out, days.counted)
+        put_days(mut out, days.uncovered)
+    }
+    put(mut out, ledger.batches.all.len())
+    ledger.batches.all.for_each { key, batch =>
+        for number in [key.country.to_u64(), key.epoch, key.day.to_u32().to_u64(), key.sequence, batch.holder.to_u64(), if batch.is_unmatched { 1 } else { 0 }, batch.parts.len()] { put(mut out, number) }
+        batch.parts.for_each { ordinal, part =>
+            put(mut out, ordinal.to_u64())
+            put(mut out, (if part.covered { 1u64 } else { 0 }) | (if part.spent == .NotRecorded { 0u64 } else { 2 }))
+            if part.spent is .Value(spent) { record.codec.push_zigzag(mut out, spent) }
+            for number in [part.payments.to_u64(), part.first.to_u64(), part.read.to_u32().to_u64()] { put(mut out, number) }
+        }
+    }
+    put(mut out, ledger.seen.len())
+    ledger.seen.for_each { country, change => for number in [country.to_u64(), change.0, change.1] { put(mut out, number) } }
+}
+
+priv fn refuse(why: str) fails { record.Invalid } { fail record.Invalid { why: "PowerLedger's state $why" } }
+
+priv fn take(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { record.columnar.leaf.take_varint(bytes, mut at)? }
+
+priv fn take_u32(bytes: [u8], mut at: u64) -> u32 fails { record.Invalid } { record.columnar.leaf.take_varint_u32(bytes, mut at)? }
+
+priv fn take_flag(bytes: [u8], mut at: u64) -> bool fails { record.Invalid } {
+    let flag = take(bytes, mut at)?
+    if flag > 1 { refuse("names a flag that is neither set nor clear")? }
+    flag == 1
+}
+
+priv fn take_many(bytes: [u8], mut at: u64) -> u64 fails { record.Invalid } { derived.kit.take_count(bytes, mut at, "PowerLedger's state counts more entries than it holds")? }
+
+priv fn take_hour(bytes: [u8], mut at: u64) -> Option<i32> fails { record.Invalid } {
+    let held = take(bytes, mut at)?
+    if held > std.u32.MAX.to_u64() + 1 { refuse("names an hour past 32 bits")? }
+    if held == 0 { .None } else { .Some((held - 1).to_u32().to_i32()) }
+}
+
+priv fn take_days(bytes: [u8], mut at: u64) -> DayRuns fails { record.Invalid } {
+    let days = DayRuns.new()
+    for number in 0..take_many(bytes, mut at)? {
+        let first = take_u32(bytes, mut at)?.to_i32()
+        let more = take(bytes, mut at)?
+        if first % 24 != 0 { refuse("names day $first that is not a midnight")? }
+        if more > 1u64 << 28 || first.to_i64() + more.to_i64() * 24 > std.i32.MAX.to_i64() { refuse("holds a day run past 32 bits")? }
+        if number != 0 && first.to_i64() <= days.runs[number - 1].1.to_i64() + 24 { refuse("holds unsorted, overlapping or unmerged day runs")? }
+        days.runs.push((first, (first.to_i64() + more.to_i64() * 24).to_i32()))
+    }
+    days
+}
+
+/// Refuses a batch whose parts can't be of one row of costs.
+priv fn check_parts(batch: CostBatch) fails { record.Invalid } {
+    let spans: Vec<(u32, u64)> = []
+    let is_odd = false
+    batch.parts.for_each { ordinal, part =>
+        if batch.is_unmatched != (ordinal == UNNAMED) || (part.covered && part.spent == .NotRecorded) { is_odd = true }
+        spans.push((part.first, part.payments.to_u64()))
+    }
+    if is_odd || spans.is_empty() { refuse("holds a batch that no costs can make")? }
+    spans.sort_unstable()
+    let count: u64 = 0
+    for back in 0..spans.len() {
+        let at = spans.len() - 1 - back
+        if at != 0 && spans[at].0 == spans[at - 1].0 { refuse("assigns two batch parts the same first cost ordinal")? }
+        count += spans[at].1
+        if spans[at].0.to_u64() + count > MOST_PAYMENTS { refuse("holds batch parts past the source ordinal range")? }
+    }
+}
+
+fn load_ledger(bytes: [u8]) -> PowerLedger fails { record.Invalid } {
+    let ledger = PowerLedger.new()
+    let at: u64 = 0
+    ledger.last = take_hour(bytes, mut at)?
+    ledger.run_first = take_hour(bytes, mut at)?
+    ledger.recovers = take_flag(bytes, mut at)?
+    for _ in 0..take_many(bytes, mut at)? {
+        let country = take_u32(bytes, mut at)?
+        if ledger.links.contains(country) { refuse("links country $country twice")? }
+        ledger.links.insert(country, take_u32(bytes, mut at)?)
+    }
+    for _ in 0..take_many(bytes, mut at)? { if !ledger.mismatched.insert(take_u32(bytes, mut at)?) { refuse("marks a country mismatched twice")? } }
+    for _ in 0..take_many(bytes, mut at)? {
+        let country = take_u32(bytes, mut at)?
+        let days = take_days(bytes, mut at)?
+        if days.runs.is_empty() || ledger.settled.contains(country) { refuse("settles country $country twice or on no day")? }
+        ledger.settled.insert(country, move days)
+    }
+    for _ in 0..take_many(bytes, mut at)? {
+        let holder = take_u32(bytes, mut at)?
+        let currency = take(bytes, mut at)?
+        let ordinal = take_u32(bytes, mut at)?
+        let days = ItemDays { counted: take_days(bytes, mut at)?, uncovered: take_days(bytes, mut at)? }
+        if currency > 1 || ordinal == UNNAMED { refuse("names an invalid item day key")? }
+        let key = part_key(holder, currency.to_u8(), ordinal)
+        if days.counted.runs.is_empty() || !days.uncovered.is_within(days.counted) || ledger.item_days.contains(key) { refuse("holds item days twice or uncovers an uncounted one")? }
+        ledger.item_days.insert(key, move days)
+    }
+    for _ in 0..take_many(bytes, mut at)? {
+        let country = take_u32(bytes, mut at)?
+        let epoch = take(bytes, mut at)?
+        let day = take_u32(bytes, mut at)?.to_i32()
+        let key = BatchKey { country, epoch, day, sequence: take(bytes, mut at)? }
+        let holder = take_u32(bytes, mut at)?
+        let batch = CostBatch { holder, is_unmatched: take_flag(bytes, mut at)?, parts: std.BTreeMap.new() }
+        for _ in 0..take_many(bytes, mut at)? {
+            let ordinal = take_u32(bytes, mut at)?
+            let flags = take(bytes, mut at)?
+            if flags == 1 || flags > 3 { refuse("names invalid part flags")? }
+            let spent: record.rows.Recorded<i64> = if flags & 2 == 0 { .NotRecorded } else { .Value(record.codec.take_zigzag(bytes, mut at)?) }
+            let payments = take(bytes, mut at)?
+            if payments == 0 || payments > MOST_PAYMENTS { refuse("holds an impossible payment count")? }
+            let first = take_u32(bytes, mut at)?
+            let part = CostPart { spent, payments: payments.to_i64(), covered: flags & 1 != 0, first, read: take_u32(bytes, mut at)?.to_i32() }
+            if batch.parts.contains(ordinal) { refuse("names item $ordinal twice in one batch")? }
+            batch.parts.insert(ordinal, part)
+        }
+        if day % 24 != 0 || ledger.batches.all.get_view(key).is_some() { refuse("holds a batch twice or of no day")? }
+        check_parts(batch)?
+        ledger.batches.put(key, move batch)
+    }
+    ledger.batches.dirty.clear()
+    for _ in 0..take_many(bytes, mut at)? {
+        let country = take_u32(bytes, mut at)?
+        let epoch = take(bytes, mut at)?
+        if ledger.seen.contains(country) { refuse("repeats seen change mark for country $country")? }
+        ledger.seen.insert(country, (epoch, take(bytes, mut at)?))
+    }
+    record.columnar.leaf.finish(bytes, at)?
+    ledger
+}

@@ -1,9 +1,13 @@
 /// The divisions that every country sent to others: volunteers, expeditionaries, and how many the host counts.
 namespace derived.economy
 
-pub struct Aid { countries: Option<Box<derived.kit.Countries>> }
+pub struct Aid {
+    countries: Option<Box<derived.kit.Countries>>
+    /// The hour before knew how many divisions the hosts count.
+    had_tallies: bool
+}
 
-pub fn Aid.new() -> Aid { Aid { countries: .None } }
+pub fn Aid.new() -> Aid { Aid { countries: .None, had_tallies: false } }
 
 priv const AID_OWNERS: u64 = derived.kit.columns(.Divisions, "roster_owner logical_owner expeditionary_owner")
 priv const VOLUNTEER: u64 = derived.kit.column(.SentVolunteers, "division")
@@ -57,6 +61,27 @@ priv fn expeditionaries_of(hour: derived.kit.Hour, country: u32) -> Option<Optio
 }
 
 priv fn count_one(mut hosts: std.BTreeMap<u32, i64>, host: u32) { hosts.insert(host, (hosts.get_cloned(host) ?? 0) + 1) }
+
+/// The senders whose lists the hour changed, and those with a division on a list that it changed.
+priv fn AidLists.changed_senders(lists: AidLists, hour: derived.kit.Hour, countries: derived.kit.Countries) -> std.BTreeSet<u32> fails { record.Invalid } {
+    let numbers: Vec<u32> = []
+    for key in hour.edited_keys(.SentVolunteers, 1u64 << VOLUNTEER) { numbers.push((key.low_u64() >> 32).to_u32()) }
+    for key in hour.edited_keys(.CountryCounterInputs, 1u64 << EXPEDITIONARIES) { numbers.push(key.low_u64().to_u32()) }
+    if lists.tallies.is_some() { for key in hour.edited_keys(.VolunteerHosts, 1u64 << HOST | 1u64 << DEPLOYED) { numbers.push((key.low_u64() >> 32).to_u32()) } }
+    let senders: std.BTreeSet<u32> = std.BTreeSet.new()
+    for number in numbers { if countries.slot(number) is .Some(slot) { let _ = senders.insert(slot) } }
+    let changed: Set<u64> = Set.new()
+    for key in hour.edited_keys(.Divisions, AID_OWNERS) { let _ = changed.insert(key.low_u64()) }
+    if changed.is_empty() { return senders }
+    for sender in countries.every_slot() {
+        for number in countries.aliases(sender) {
+            let is_volunteer = lists.volunteers.get_view(number) is .Some(list) && list.view_of().any({ entry => changed.contains(entry.1) })
+            let is_expeditionary = expeditionaries_of(hour, number)? is .Some(.Some(list)) && list.any({ id => changed.contains(id) })
+            if is_volunteer || is_expeditionary { let _ = senders.insert(sender) }
+        }
+    }
+    senders
+}
 
 /// The volunteers of a sender by their hosts. Nothing when the game has two lists for it, one with holes, or an unknown host.
 priv fn AidLists.volunteers_of(lists: AidLists, hour: derived.kit.Hour, countries: derived.kit.Countries, sender: u32) -> Option<std.BTreeMap<u32, i64>> fails { record.Invalid } {
@@ -164,12 +189,17 @@ impl derived.kit.Writer for Aid {
     }
     fn start(mut writer: Aid) { writer = Aid.new() }
     fn hour(mut writer: Aid, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
-        if hour.fresh || writer.countries.is_none() || derived.kit.countries_moved(hour) { writer.countries = .Some(Box.new(derived.kit.Countries.read(hour))) }
+        let has_moved = hour.fresh || writer.countries.is_none() || derived.kit.countries_moved(hour)
+        if has_moved { writer.countries = .Some(Box.new(derived.kit.Countries.read(hour))) }
         let .Some(held) = writer.countries else { return }
         let countries = held.view()
         let lists = AidLists.read(hour)
+        let whole = has_moved || writer.had_tallies != lists.tallies.is_some()
+        writer.had_tallies = lists.tallies.is_some()
+        let senders = if whole { std.BTreeSet.new() } else { lists.changed_senders(hour, countries)? }
+        if whole { for sender in countries.every_slot() { let _ = senders.insert(sender) } }
         let told = AidRows { rows: Map.new() }
-        for sender in countries.every_slot() {
+        for sender in senders.to_vec_cloned() {
             told.tell(sender, record.tables.derived.MilitaryAidRow.VOLUNTEERS, lists.volunteers_of(hour, countries, sender)?)
             told.tell(sender, record.tables.derived.MilitaryAidRow.EXPEDITIONARIES, expeditionaries_by_host(hour, countries, sender)?)
             told.tell(sender, record.tables.derived.MilitaryAidRow.TALLIES, lists.tallies_of(countries, sender))
@@ -177,7 +207,11 @@ impl derived.kit.Writer for Aid {
         if has_stranger(countries, lists.volunteers.keys_view()) { told.tell(NOBODY, record.tables.derived.MilitaryAidRow.VOLUNTEERS, .None) }
         if has_strange_expeditionaries(hour, countries)? { told.tell(NOBODY, record.tables.derived.MilitaryAidRow.EXPEDITIONARIES, .None) }
         if lists.tallies is .Some(tallies) && has_stranger(countries, tallies.keys_view()) { told.tell(NOBODY, record.tables.derived.MilitaryAidRow.TALLIES, .None) }
-        out.write(.MilitaryAid, told.rows.keys_view().to_vec(), true, { key => told.rows.lookup(key) })
+        for key in derived.kit.keys_of(out.table(.MilitaryAid)) {
+            let sender = key.shr(40).low_u64().to_u32()
+            if (whole || sender == NOBODY || senders.contains(sender)) && !told.rows.contains(key) { out.delete(.MilitaryAid, key) }
+        }
+        for row in told.rows.values_view() { out.put(.MilitaryAid, row) }
     }
     fn save(_writer: Aid, mut _out: std.bytes.Bytes) {}
     fn load(mut writer: Aid, bytes: [u8]) fails { record.Invalid } {

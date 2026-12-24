@@ -1,0 +1,351 @@
+/// How the daily costs of political power are counted: a country's costs of today can change until the day is over, and a day
+/// is counted once, whether its costs came in time or after a load.
+namespace derived.politics.power
+
+priv const DAILY_STREAMS: u8 = record.tables.domains.politics.PoliticsCaptureCoverageRow.PP | record.tables.domains.politics.PoliticsCaptureCoverageRow.PP_DAILY_COSTS
+
+/// Whether the recorder saw that a country paid nothing on this day.
+priv fn PowerLedger.is_free(ledger: PowerLedger, hour: derived.kit.Hour, country: u32, day: i32, epoch: u64) -> bool {
+    day > (ledger.run_first ?? hour.hour) && is_witnessed(hour, country, epoch, hour.hour, record.tables.domains.politics.PoliticsCaptureCoverageRow.PP_DAILY_COSTS)
+}
+
+/// The same, as the row of the country's day says it.
+priv fn PowerLedger.has_free_day(ledger: PowerLedger, hour: derived.kit.Hour, country: u32, day: i32, daily: Option<record.tables.domains.politics.CountryPowerDailyRow>) -> bool {
+    daily is .Some(own) && midnight(own.day_hour) == day && own.pp_cost_raw == .Some(0) && own.pp_sequence.is_some() && ledger.is_free(hour, country, day, own.epoch)
+}
+
+/// Whether the row of a country's day is of the change that took a batch.
+priv fn is_of(daily: Option<record.tables.domains.politics.CountryPowerDailyRow>, key: BatchKey) -> bool {
+    daily is .Some(own) && own.epoch == key.epoch && midnight(own.day_hour) == key.day && own.pp_sequence == .Some(key.sequence)
+}
+
+/// Whether the day of a country cost this much.
+priv fn does_cost(daily: Option<record.tables.domains.politics.CountryPowerDailyRow>, total: game.number.Wide) -> bool { daily is .Some(own) && own.pp_cost_raw is .Some(cost) && wide(cost) == total }
+
+priv fn batch_of(cost: record.tables.domains.politics.CountryPowerDailyCostRow) -> BatchKey { BatchKey { country: cost.country, epoch: cost.epoch, day: midnight(cost.day_hour), sequence: cost.pp_sequence } }
+
+/// Whether the recorder saw all that belongs to a batch, and it adds up.
+priv fn PowerLedger.is_covered(ledger: PowerLedger, hour: derived.kit.Hour, key: BatchKey) -> bool { !ledger.mismatched.contains(key.country) && is_witnessed(hour, key.country, key.epoch, key.day, DAILY_STREAMS) }
+
+/// Notes what is odd about the costs of a holder.
+priv fn Pending.note_costs(mut pending: Pending, holder: u32, costs: [record.tables.domains.politics.CountryPowerDailyCostRow], is_matched: bool) {
+    let faults = pending.faults.lookup(holder) ?? CostFaults { is_unmatched: false, is_negative: false }
+    for cost in costs {
+        if cost.cost_raw != 0 && !is_matched { faults.is_unmatched = true }
+        if cost.cost_raw < 0 && is_matched { faults.is_negative = true }
+    }
+    let _ = pending.faults.put(holder, faults)
+}
+
+/// Adds up the costs by item, with a number for every item. `is_matched`: the change that took them is known.
+priv fn PowerLedger.sums_of(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, holder: u32, key: BatchKey, costs: [record.tables.domains.politics.CountryPowerDailyCostRow], is_matched: bool) -> std.BTreeMap<u32, CostSum> fails { record.Invalid } {
+    let sums: std.BTreeMap<u32, CostSum> = std.BTreeMap.new()
+    for cost in costs {
+        if cost.cost_raw == 0 { continue }
+        let ordinal = UNNAMED
+        if is_matched { ordinal = ledger.item(mut pending, holder, Item.of_cost(cost), FirstSight { site: cost.site, hour: key.day, read: hour.hour, country: key.country, epoch: key.epoch, sequence: cost.ordinal.to_u64() })? }
+        add_cost(mut sums, ordinal, cost)
+    }
+    sums
+}
+
+/// Adds up the costs of items that have a number already. The second says whether some has none.
+priv fn PowerLedger.known_sums(ledger: PowerLedger, holder: u32, costs: [record.tables.domains.politics.CountryPowerDailyCostRow], is_matched: bool) -> (std.BTreeMap<u32, CostSum>, bool) {
+    let sums: std.BTreeMap<u32, CostSum> = std.BTreeMap.new()
+    let has_new = false
+    for cost in costs {
+        if cost.cost_raw == 0 { continue }
+        let ordinal: Option<u32> = if is_matched { ledger.known_item(holder, Item.of_cost(cost)) } else { .Some(UNNAMED) }
+        if ordinal is .Some(own) { add_cost(mut sums, own, cost) } else { has_new = true }
+    }
+    (sums, has_new)
+}
+
+priv fn parts_of(sums: std.BTreeMap<u32, CostSum>, covered: bool, read: i32) -> std.BTreeMap<u32, CostPart> {
+    let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+    sums.for_each { ordinal, sum => parts.insert(ordinal, sum.part(covered, read)) }
+    parts
+}
+
+/// The parts of a batch that the costs still have, as they are now. `covered` says whether a changed part is covered; without
+/// it that is as it was. Nothing stays covered that the costs don't agree with.
+priv fn kept_parts(batch: CostBatch, sums: std.BTreeMap<u32, CostSum>, reconciles: bool, covered: Option<bool>) -> std.BTreeMap<u32, CostPart> {
+    let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+    batch.parts.for_each { ordinal, part =>
+        if sums.get_cloned(ordinal) is .Some(sum) { parts.insert(ordinal, if sum.is_of(part) { CostPart { first: sum.first, covered: part.covered && reconciles, ..part } } else { sum.part(reconciles && (covered ?? part.covered), part.read) }) }
+    }
+    parts
+}
+
+/// Whether every part of a batch is the sum of the costs of its item, and whether some of them begin elsewhere now.
+priv fn compare_parts(batch: CostBatch, sums: std.BTreeMap<u32, CostSum>) -> (bool, bool) {
+    let (is_same, is_reordered) = (true, false)
+    batch.parts.for_each { ordinal, part =>
+        if sums.get_cloned(ordinal) is .Some(sum) {
+            if !sum.is_of(part) { is_same = false }
+            if sum.first != part.first { is_reordered = true }
+        } else { is_same = false }
+    }
+    (is_same, is_reordered)
+}
+
+/// Compares the batches with what the game shows after hours are missing.
+fn PowerLedger.reconcile(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, moved: [u32]) fails { record.Invalid } {
+    let today = midnight(hour.hour)
+    let new_days = days_with_new_costs(hour)?
+    let deleted = countries_with_deletions(hour)
+    for key in ledger.batches.all.keys_cloned() {
+        let .Some(batch) = ledger.batches.all.get_view(key) else { continue }
+        let (holder, held_total) = (batch.holder, batch.total())
+        let day_costs = costs_of(hour, key.country)?
+        day_costs.retain { cost => midnight(cost.day_hour) == key.day }
+        let costs = day_costs.clone()
+        costs.retain { cost => cost.epoch == key.epoch && cost.pp_sequence == key.sequence }
+        let has_moved = moved.any({ country => country == key.country }) || holder != ledger.slot(key.country)
+        let daily = fresh_daily(hour, key.country)?
+        let is_applied = is_of(daily, key)
+        let is_free = ledger.has_free_day(hour, key.country, key.day, daily)
+        let is_open = !ledger.is_settled(key.country, key.day)
+        if key.day != today && (has_moved || costs.is_empty()) && new_days.contains(country_day(key.country, key.day)) && is_open && (day_costs.any({ cost => cost.cost_raw != 0 }) || is_free) {
+            let _ = ledger.batches.remove(key)
+            continue
+        }
+        if !costs.is_empty() {
+            if !has_moved { let _ = pending.recovered.insert(key) }
+            let changes_holder = key.day != today && has_moved && deleted.contains(key.country) && is_open
+            ledger.reconcile_batch(hour, mut pending, key, costs, has_moved, changes_holder, daily)?
+            continue
+        }
+        let is_emptied = is_free && daily is .Some(own) && day_costs.all({ cost => cost.epoch == own.epoch && own.pp_sequence == .Some(cost.pp_sequence) && cost.cost_raw == 0 })
+        let agrees = is_applied && held_total is .Some(total) && does_cost(daily, total)
+        if is_emptied {
+            let _ = ledger.batches.remove(key)
+            let _ = ledger.mismatched.remove(key.country)
+            if !ledger.batches.has_day(key.country, key.day) { ledger.settle_day(key.country, key.day) }
+        } else if key.day != today || !agrees {
+            let has_cost = daily is .Some(own) && own.pp_cost_raw.is_some()
+            if is_applied && has_cost && held_total.is_some() && !agrees { let _ = ledger.mismatched.insert(key.country) }
+            ledger.batches.lose(key)
+        }
+    }
+}
+
+/// Brings a batch in line with the costs that the game shows for it. `has_moved`: the country leads to another slot now;
+/// `changes_holder`: the batch goes with it.
+priv fn PowerLedger.reconcile_batch(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, key: BatchKey, costs: [record.tables.domains.politics.CountryPowerDailyCostRow], has_moved: bool, changes_holder: bool, daily: Option<record.tables.domains.politics.CountryPowerDailyRow>) fails { record.Invalid } {
+    let .Some(batch) = ledger.batches.all.get_view(key) else { return }
+    let (holder, is_unmatched) = (batch.holder, batch.is_unmatched)
+    let is_applied = is_of(daily, key)
+    let reconciles = is_applied && does_cost(daily, total_of(costs))
+    let (sums, has_new) = if has_moved { ledger.known_sums(holder, costs, !is_unmatched) } else { (ledger.sums_of(hour, mut pending, holder, key, costs, !is_unmatched)?, false) }
+    let .Some(held) = ledger.batches.all.get_view(key) else { return }
+    let (is_same, is_reordered) = compare_parts(held, sums)
+    let has_changed = has_new || !is_same || sums.len() != held.parts.len()
+    if is_applied || has_changed { ledger.set_mismatch(key.country, !reconciles) }
+    if !has_changed {
+        if is_reordered { ledger.batches.reorder(key, sums) }
+        if !is_applied { let _ = pending.daily.insert(key.country) }
+        return
+    }
+    if has_moved && !changes_holder {
+        ledger.batches.lose(key)
+        return
+    }
+    let owner = if changes_holder { ledger.slot(key.country) } else { holder }
+    pending.note_costs(owner, costs, is_applied)
+    let covered = reconciles && ledger.is_covered(hour, key)
+    let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+    if changes_holder {
+        let _ = pending.recovered.insert(key)
+        let _ = pending.daily.remove(key.country)
+        parts = parts_of(ledger.sums_of(hour, mut pending, owner, key, costs, !is_unmatched)?, covered, hour.hour)
+    } else {
+        let .Some(own) = ledger.batches.all.get_view(key) else { return }
+        parts = kept_parts(own, sums, reconciles, .Some(covered))
+        sums.for_each { ordinal, sum => if !own.parts.contains(ordinal) { parts.insert(ordinal, sum.part(covered, hour.hour)) } }
+    }
+    let is_free = parts.is_empty() && reconciles && ledger.has_free_day(hour, key.country, key.day, daily)
+    ledger.batches.put(key, CostBatch { holder: owner, is_unmatched, parts })
+    if is_free && !ledger.batches.has_day(key.country, key.day) { ledger.settle_day(key.country, key.day) }
+}
+
+/// Counts the days: what they gained, and the costs that the hour brought or changed. `moved` are the countries that lead to
+/// another slot now.
+fn PowerLedger.count_days(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, moved: [u32]) fails { record.Invalid } {
+    let first = ledger.run_first ?? hour.hour
+    for day in closed_days(hour)? {
+        if day.day_hour <= first { continue }
+        let gains = day_gains(day)
+        for currency in 0u64..2 { pending.gain(ledger.slot(day.country), currency.to_u8(), .None, gains[currency]) }
+    }
+    for key in hour.edited_keys(.CountryPowerDaily, derived.kit.EVERY_COLUMN) { let _ = pending.daily.insert(key.low_u64().to_u32()) }
+    let today = midnight(hour.hour)
+    let reread: std.BTreeSet<u32> = std.BTreeSet.new()
+    for country in moved { if ledger.follow_country(hour, country, today)? { let _ = reread.insert(country) } }
+    if !hour.first {
+        let published: Set<u32> = Set.new()
+        for told in publications(hour)? {
+            let had_costs = !told.costs.is_empty()
+            let own = told.costs.clone()
+            own.retain { cost => !pending.recovered.contains(batch_of(cost)) }
+            if (had_costs && own.is_empty()) || (told.is_deletion && reread.contains(told.country)) { continue }
+            let _ = published.insert(told.country)
+            if told.is_deletion { ledger.count_deletion(hour, mut pending, told.country, own)? } else { ledger.count_costs(hour, mut pending, told.country, own)? }
+        }
+        if hour.is_complete(.CountryPowerDailyCosts) {
+            for country in reread.to_vec_cloned() {
+                if published.contains(country) { continue }
+                let costs = costs_of(hour, country)?
+                costs.retain { cost => midnight(cost.day_hour) == today }
+                if !costs.is_empty() { ledger.count_costs(hour, mut pending, country, costs)? }
+            }
+            for day in free_days(hour) { ledger.count_free_day(hour, mut pending, day, today) }
+        }
+    }
+    for country in pending.daily.to_vec_cloned() { if ledger.is_mismatched(hour, country)? is .Some(does_differ) { ledger.set_mismatch(country, does_differ) } }
+    pending.daily.clear()
+}
+
+/// Counts a day on which a country paid nothing.
+priv fn PowerLedger.count_free_day(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, own: FreeDay, today: i32) {
+    if own.day <= (ledger.run_first ?? hour.hour) { return }
+    let has_today = ledger.batches.has_day(own.country, today)
+    let has_leftover = (own.day == today && has_today) || (ledger.mismatched.contains(own.country) && !has_today)
+    if ledger.is_settled(own.country, own.day) && !has_leftover { return }
+    if !ledger.is_free(hour, own.country, own.day, own.epoch) || !has_only_free_costs(hour, own) { return }
+    if own.day == today { for key in ledger.batches.of_country(own.country) { if key.day == today { let _ = ledger.batches.remove(key) } } }
+    if !ledger.batches.has_day(own.country, today) { let _ = ledger.mismatched.remove(own.country) }
+    if !ledger.batches.has_day(own.country, own.day) { ledger.settle_day(own.country, own.day) }
+    let _ = pending.daily.remove(own.country)
+}
+
+/// Whether the costs of a country's day don't add up to what the game took. Nothing: that can't be told, so it stays as it was.
+priv fn PowerLedger.is_mismatched(ledger: PowerLedger, hour: derived.kit.Hour, country: u32) -> Option<bool> fails { record.Invalid } {
+    let daily = daily_of(hour, country)?
+    if daily is .Some(day) && day.pp_sequence is .Some(sequence) {
+        let .Some(batch) = ledger.batches.all.get_view(BatchKey { country, epoch: day.epoch, day: midnight(day.day_hour), sequence }) else { return .None }
+        if batch.is_unmatched || batch.holder != ledger.slot(country) { return .None }
+        let .Some(total) = batch.total() else { return .Some(true) }
+        return .Some(!does_cost(daily, total))
+    }
+    let today = midnight(hour.hour)
+    .Some(ledger.batches.of_country(country).any { key => key.day == today && ledger.batches.all.get_view(key) is .Some(batch) && !batch.is_unmatched })
+}
+
+/// Counts new costs of a country.
+priv fn PowerLedger.count_costs(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, country: u32, costs: [record.tables.domains.politics.CountryPowerDailyCostRow]) fails { record.Invalid } {
+    let first = ledger.run_first ?? hour.hour
+    let holder = ledger.slot(country)
+    let daily = daily_of(hour, country)?
+    let fresh = fresh_daily(hour, country)?
+    let today = midnight(hour.hour)
+    let batches: std.BTreeMap<BatchKey, Vec<record.tables.domains.politics.CountryPowerDailyCostRow>> = std.BTreeMap.new()
+    let replaces_today = false
+    for cost in costs {
+        let key = batch_of(cost)
+        if key.day == today && today > first { replaces_today = true }
+        let own = batches.remove(key) ?? []
+        own.push(cost.clone())
+        batches.insert(key, move own)
+    }
+    if replaces_today { for key in ledger.batches.of_country(country) { if key.day == today && !batches.contains(key) { let _ = ledger.batches.remove(key) } } }
+    let newly_settled: Vec<i32> = []
+    for key in batches.keys_cloned() {
+        let is_open = key.day == today
+        if !is_open && ledger.is_settled(country, key.day) { continue }
+        let .Some(own) = batches.remove(key) else { continue }
+        let is_matched = is_of(daily, key)
+        pending.note_costs(holder, own, is_matched)
+        if is_matched {
+            ledger.set_mismatch(country, !does_cost(daily, total_of(own)))
+            let _ = pending.daily.remove(country)
+        }
+        if key.day <= first { continue }
+        let covered = ledger.is_covered(hour, key)
+        let sums = ledger.sums_of(hour, mut pending, holder, key, own, is_matched)?
+        let is_free = sums.is_empty() && is_matched && ledger.has_free_day(hour, country, key.day, fresh)
+        let has_parts = !sums.is_empty()
+        if is_open {
+            let old = ledger.batches.remove(key)
+            let parts = parts_of(sums, covered, hour.hour)
+            if old is .Some(before) && before.holder == holder {
+                sums.for_each { ordinal, sum => if before.parts.get_cloned(ordinal) is .Some(held) { parts.insert(ordinal, sum.part(covered && held.covered, held.read)) } }
+            }
+            ledger.batches.put(key, CostBatch { holder, is_unmatched: !is_matched, parts })
+            if has_parts { ledger.unsettle_day(country, key.day) } else if is_free { newly_settled.push(key.day) }
+        } else {
+            let batch = CostBatch { holder, is_unmatched: !is_matched, parts: parts_of(sums, covered, hour.hour) }
+            for ordinal in batch.parts.keys_cloned() { if batch.parts.get_cloned(ordinal) is .Some(part) { ledger.settle(mut pending, batch.row(key, ordinal, part))? } }
+            if has_parts || is_free { newly_settled.push(key.day) }
+        }
+    }
+    for day in newly_settled { if !ledger.batches.has_day(country, day) { ledger.settle_day(country, day) } }
+}
+
+/// Takes in that costs of a country went and no new ones came. `costs` are those that are left.
+priv fn PowerLedger.count_deletion(mut ledger: PowerLedger, hour: derived.kit.Hour, mut pending: Pending, country: u32, costs: [record.tables.domains.politics.CountryPowerDailyCostRow]) fails { record.Invalid } {
+    let today = midnight(hour.hour)
+    let holder = ledger.slot(country)
+    let daily = fresh_daily(hour, country)?
+    if daily is .Some(own) && midnight(own.day_hour) != today { daily = .None }
+    if costs.is_empty() && ledger.has_free_day(hour, country, today, daily) {
+        for key in ledger.batches.of_country(country) { if key.day == today { let _ = ledger.batches.remove(key) } }
+        let _ = ledger.mismatched.remove(country)
+        let _ = pending.daily.remove(country)
+        ledger.settle_day(country, today)
+        return
+    }
+    let left: std.BTreeSet<BatchKey> = std.BTreeSet.new()
+    for cost in costs { if midnight(cost.day_hour) == today { let _ = left.insert(batch_of(cost)) } }
+    for key in left.to_vec_cloned() {
+        let .Some(batch) = ledger.batches.all.get_view(key) else { continue }
+        let (is_unmatched, has_moved) = (batch.is_unmatched, batch.holder != holder)
+        let own = costs.to_vec()
+        own.retain { cost => batch_of(cost) == key }
+        let reconciles = is_of(daily, key) && does_cost(daily, total_of(own))
+        let parts: std.BTreeMap<u32, CostPart> = std.BTreeMap.new()
+        if has_moved {
+            ledger.set_mismatch(country, !reconciles)
+            let covered = reconciles && ledger.is_covered(hour, key)
+            parts = parts_of(ledger.sums_of(hour, mut pending, holder, key, own, !is_unmatched)?, covered, hour.hour)
+        } else {
+            let (sums, _) = ledger.known_sums(holder, own, !is_unmatched)
+            let (is_same, is_reordered) = compare_parts(batch, sums)
+            if is_same {
+                if is_reordered { ledger.batches.reorder(key, sums) }
+                continue
+            }
+            parts = kept_parts(batch, sums, reconciles, .None)
+            ledger.set_mismatch(country, !reconciles)
+        }
+        let _ = pending.daily.remove(country)
+        let is_free = parts.is_empty() && reconciles && ledger.has_free_day(hour, country, today, daily)
+        ledger.batches.put(key, CostBatch { holder, is_unmatched, parts })
+        if is_free && !ledger.batches.has_day(country, today) { ledger.settle_day(country, today) }
+    }
+}
+
+/// Takes today's batches of a country along to the slot that it leads to now. Gives whether its costs have to be read again.
+priv fn PowerLedger.follow_country(mut ledger: PowerLedger, hour: derived.kit.Hour, country: u32, today: i32) -> bool fails { record.Invalid } {
+    let holder = ledger.slot(country)
+    let keys: Vec<BatchKey> = []
+    for key in ledger.batches.of_country(country) {
+        if key.day != today { continue }
+        let .Some(batch) = ledger.batches.all.get_view(key) else { continue }
+        let has_gap = false
+        batch.parts.for_each { _, part => if !part.covered || part.spent == .NotRecorded { has_gap = true } }
+        if batch.holder != holder || (holder != NOBODY && has_gap) { keys.push(key) }
+    }
+    if keys.is_empty() { return false }
+    let shown: Set<BatchKey> = Set.new()
+    if holder != NOBODY && hour.is_complete(.CountryPowerDailyCosts) { for cost in costs_of(hour, country)? { let _ = shown.insert(batch_of(cost)) } }
+    let is_shown = false
+    for key in keys {
+        let stays = ledger.batches.all.get_view(key) is .Some(batch) && batch.holder == holder
+        if shown.contains(key) {
+            if !stays { let _ = ledger.batches.remove(key) }
+            is_shown = true
+        } else if !stays { ledger.batches.lose(key) }
+    }
+    is_shown
+}
