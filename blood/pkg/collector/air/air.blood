@@ -2,7 +2,7 @@
 /// radar, who sees which unit, volunteers and the units of a theatre, which today's collector reads in the same place.
 ///
 ///     let air = Air.new(mode, is_scored)                                    // when the recording is opened
-///     if !air.read(at, mut times) { .. the capture is given up .. }         // behind the closed gate
+///     if !air.read(at, hooks, mut times) { .. the capture is given up .. }  // behind the closed gate
 ///     air.read_viewers(at, divisions, census, mut times)                    // behind it too, once the divisions are known
 ///     let tables = air.tell(at, stretch, groups, mut times)                 // the game may go on by then
 ///     .. K12 tells AirTheatreMembers from `air.memberships()` ..
@@ -78,13 +78,21 @@ pub fn Air.new(mode: record.file.CaptureMode, is_scored: bool) -> Air { Air { mo
 /// Another world, or a frame that was lost: nothing that was kept may stand. The next hour reads everything and tells all tables whole.
 pub fn Air.forget(mut air: Air) { sys.missing() }
 
+/// Whether the hooks stand that tell of a wing's training, cover and raid, of which aircraft it asks for, and of its crew: `collector.core.is_watched` of `.WingPlaces`, `.WingPreferences` and `.Crews`. Where they don't, the recording says that these
+/// numbers aren't known, as Rust does.
+@derive(Copy, Eq)
+pub struct Hooks { pub places: bool, pub preferences: bool, pub crews: bool }
+
 /// Reads the hour, all but `UnitIntel`. False when a part of it trapped: then the core has ended the recording, and the capture is given up.
+///
+///     let hooks = Hooks { places: is_watched(.WingPlaces), preferences: is_watched(.WingPreferences), crews: is_watched(.Crews) }
+///     if !air.read(at, hooks, mut times) { .. }
 ///
 /// **Cost,** while the game waits; by reading, nobody has timed it. Of each wing: one copy of its fields in a batch of 64, its name, the raid of an idle transport, its figures for the score. Its
 /// equipment only when it was touched. Of each base on land: the fuel of every country there, 16 bytes each, and the rest only when it was touched; bases on ships are read whole. Of each country: the
 /// heads of its three lists of missions, and the lists only when they were touched. Raid scores only of the regions that the game works out in this hour. Theatres, volunteers and the groups of
 /// radars are read whole.
-pub fn Air.read(mut air: Air, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+pub fn Air.read(mut air: Air, at: collector.observe.events.market.At, hooks: Hooks, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
 
 /// Reads `UnitIntel`: which countries see a unit, and how well. `divisions` are all divisions in the order of their countries, as K5 has found them in this very hour, and `census` says how that
 /// went; `.Unavailable(why)` when there are none to be had, and the table then says the same.
