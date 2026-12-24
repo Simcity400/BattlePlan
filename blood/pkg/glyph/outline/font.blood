@@ -154,7 +154,12 @@ pub fn Font.outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: P
 fn Font.whole_outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
     path.steps.clear()
     if !font.draws { return }
-    if font.has_contours() { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, mut path)? }
+    if font.has_contours() { true_type(font, glyph, size, place, mut path)? } else { post_script(font, glyph, size, place, false, mut path)? }
+}
+/// The same for a font whose outlines are programs, with the glyph's strokes fitted to the pixels.
+fn Font.fitted_outline(font: Font, glyph: u32, size: f32, place: [i16], mut path: Path) fails { Broken } {
+    path.steps.clear()
+    post_script(font, glyph, size, place, true, mut path)?
 }
 /// Whether the outlines are contours of points; else they are small programs.
 fn Font.has_contours(font: Font) -> bool { font.draws && font.loca.len() > 0 && font.glyf.len() > 0 }

@@ -13,6 +13,8 @@ enum Way {
     Programs
     /// By the strokes the hinter finds itself.
     Shapes
+    /// By the strokes that the glyph names.
+    Named
 }
 
 /// Fits the glyphs of one face. It keeps what belongs to the last size and place on the axes.
@@ -40,6 +42,9 @@ pub fn Hinter.open(file: [u8], index: u32) -> Hinter {
     } else if font.has_contours() {
         hinter.able = .Shapes
         hinter.styles = styles_of(font, tables)
+    } else if font.draws {
+        let ready = try font.parts_ready(.None, [])
+        if ready is .Ok(_) { hinter.able = .Named }
     }
     hinter.way = hinter.able
     hinter
@@ -56,19 +61,21 @@ pub fn Hinter.outline(mut hinter: Hinter, file: [u8], index: u32, one: u32, size
         if hinter.known.len() == 0 || !std.slice.eq(hinter.place, place) { hinter.known = [.None for _ in 0..STYLES.len()] }
         hinter.size = .Some(size)
         hinter.place = place.to_vec()
-        hinter.way = hinter.able
-        if hinter.able == .Programs {
-            let scale = tables.scale(font, size)
-            let ppem = (glyph.outline.fixed_mul(scale, font.units_per_em.to_i32()).wrapping_add(32)) >> 6
-            let ready = try hinter.machine.prepare(tables, scale, ppem, place)
-            if ready is .Err(_) {
-                hinter.way = .Stuck
-                return false
+        let ready = match hinter.able {
+            .Programs => {
+                let scale = tables.scale(font, size)
+                let ppem = (glyph.outline.fixed_mul(scale, font.units_per_em.to_i32()).wrapping_add(32)) >> 6
+                (try hinter.machine.prepare(tables, scale, ppem, place)) is .Ok(_)
             }
+            .Named => (try font.parts_ready(.Some(size), place)) is .Ok(_)
+            _ => true
         }
+        hinter.way = if ready { hinter.able } else { .Stuck }
+        if !ready { return false }
     }
     let drawn = match hinter.way {
         .Programs if hinter.machine.is_on() => try fitted(font, tables, mut hinter.machine, one, size, place, mut path)
+        .Named => try font.fitted_outline(one, size, place, mut path)
         .Shapes => try hinter.shaped(font, tables, one, size, place, mut path)
         _ => try font.whole_outline(one, size, place, mut path)
     }
