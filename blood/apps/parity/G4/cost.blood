@@ -1,0 +1,129 @@
+namespace parity_g4
+
+/// The least, the middle and the most of seven rounds, and what one of them asked the heap for.
+priv struct Rounds { times: Vec<u64>, allocations: u64 }
+priv fn Rounds.of(work: () -> ()) -> Rounds {
+    let rounds = Rounds { times: [], allocations: 0 }
+    for _ in 0..7 {
+        let (before, began) = (std.perf.heap_allocs(), std.perf.now_ns())
+        work()
+        rounds.times.push(std.perf.now_ns() - began)
+        rounds.allocations = std.perf.heap_allocs() - before
+    }
+    rounds
+}
+priv fn put_rounds(mut out: std.bytes.Bytes, name: str, rounds: Rounds) {
+    let times = rounds.times.clone()
+    times.sort()
+    put_line(mut out, "$name ${times[0]} ${times[3]} ${times[6]} allocations ${rounds.allocations}")
+}
+
+/// The same steps as `sound cost` on the Rust side.
+fn cost(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, stack: Stack, recording: str, mut out: std.bytes.Bytes) needs { content.Reading, record.file.Reading, std.tasks.Tasks, sys.maths.C, sys.maths.C64, sys.process.Native, lua.Native, std.sys.Clock, window.sdl.Sdl, std.sys.Stdio } fails { Failed } {
+    let (pictures, blocks) = (Rounds { times: [], allocations: 0 }, Rounds { times: [], allocations: 0 })
+    for _ in 0..7 {
+        let (nothing, spent) = (std.bytes.Bytes.new(), Spent { pictures: 0, blocks: 0 })
+        tape(lines, heard, mount, "", false, mut nothing, mut spent)?
+        pictures.times.push(spent.pictures)
+        blocks.times.push(spent.blocks)
+    }
+    put_rounds(mut out, "pictures", pictures)
+    put_rounds(mut out, "blocks", blocks)
+
+    let state: u32 = 77
+    let samples: Vec<f32> = Vec.from_fn(200000) { _ =>
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        (state >> 16).to_u16().to_i16().to_f32() / 32768.0f32
+    }
+    let filter = media.sound.Filter.new()
+    for (name, rate, channels) in [("file-same", 44100u32, 2u16), ("file-half", 22050, 1), ("file-48000", 48000, 2)] {
+        let pcm = codec.sound.Pcm { rate, channels, format: .S16, samples: samples.clone() }
+        let kept: u64 = 0
+        put_rounds(mut out, name, Rounds.of({ => kept += media.sound.to_mixer(filter, pcm).len() }))
+        if kept == 0 { fail Failed { why: "nothing came out of a file" } }
+    }
+    let mix: Vec<i16> = Vec.from_fn(2048) { at => (samples[at] * 32768.0f32).to_i16() }
+    for (name, rate, channels) in [("device-same", 44100u32, 2u32), ("device-48000", 48000, 2), ("device-48000-8", 48000, 8)] {
+        let .Some(converter) = media.sound.Converter.new(rate, channels, false) else { fail Failed { why: "no device" } }
+        let ready: Vec<f32> = []
+        put_rounds(mut out, name, Rounds.of({ => for _ in 0..200 {
+            ready.clear()
+            converter.put(mix, mut ready)
+        } }))
+    }
+
+    let words = parity_c2.vocabulary("${stack.names}/tables.txt") catch { _ => fail Failed { why: "cannot read tables.txt" } }
+    let names = parity_c2.key_names(stack.names, stack.name, words) catch { _ => fail Failed { why: "cannot read the names" } }
+    let loads: Rounds = Rounds { times: [], allocations: 0 }
+    for _ in 0..7 {
+        let began = std.perf.now_ns()
+        let notes: Vec<str> = []
+        let rules = content.defines.read(mount.layers()) catch { content.Failure { why, .. } => fail Failed { why } }
+        let again = media.sound.read(mount.layers(), rules, names, stack.user, mut notes)
+        loads.times.push(std.perf.now_ns() - began)
+        if move again is .Some(again) { again.close() }
+    }
+    put_rounds(mut out, "load", loads)
+
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = record.file.Recording.open(recording, mut unpacker) catch { _ => fail Failed { why: "cannot open $recording" } }
+    defer opened.close()
+    let kept = record.hour.Kept.nothing()
+    let cues: view media.sound.Cues = heard.cues
+    let reads: Vec<record.derive.Reads> = []
+    for read in media.sound.BATTLE_READS { reads.push(read.clone()) }
+    for read in media.sound.BATTLE_LAYER_READS { reads.push(read.clone()) }
+    let frames: Vec<record.derive.Frame> = []
+    for run in opened.runs {
+        let (first, last) = (run.directory.start.first, run.directory.through)
+        for part in 0..3i32 {
+            let (frame, _) = record.derive.read_frame(opened, kept, reads, record.file.RunHour { run: run.directory.run, hour: first + (last - first) / 4 * (part + 1) })
+            frames.push(move frame)
+        }
+    }
+    let all: Vec<media.sound.Battles> = []
+    for frame in frames {
+        let read = try media.sound.read_battles(frame, cues)
+        if move read is .Ok(.Some(battles)) { all.push(battles) }
+    }
+    let rows: u64 = 0
+    for battles in all { rows += battles.rows.len() }
+    std.sys.Stdio.eprintln("${frames.len()} hours with $rows battles")
+    put_rounds(mut out, "battles", Rounds.of({ => for frame in frames { let _ = try media.sound.read_battles(frame, cues) } }))
+
+    let chances = media.sound.Chances { weights: [.None for _ in cues.songs], refusals: [] }
+    let effects = [effect.name.clone() for effect in heard.score.book().catalog.effects]
+    let told: Vec<(str, Rounds)> = []
+    media.sound.during(media.sound.How { silent: true, log: .None }, { mut line =>
+        for (name, events, with_battles) in [("still-picture", 0u64, false), ("picture-40", 40, false), ("picture-battles", 40, true)] {
+            let rounds = Rounds { times: [], allocations: 0 }
+            for _ in 0..7 {
+                let (before, began) = (std.perf.heap_allocs(), std.perf.now_ns())
+                for picture in 0..1200u64 {
+                    let battles: view media.sound.Battles = all[picture / 100 % all.len()]
+                    let position = nearest_large(battles)
+                    for at in 0..events { line.event(effects[at], .Model(at), position, picture.to_f32(), .Units) }
+                    line.picture(media.sound.Shown {
+                        view_id: 1, listener: media.sound.Listener { position, right: [1.0, 0.0, 0.0], altitude: 120.0 }, mix: media.sound.Mix.usual(), hour: 5
+                        battles: if with_battles { .Some((cues, battles)) } else { .None }, chances: .Some(chances), jumped: false, moves: true
+                    })
+                }
+                rounds.times.push(std.perf.now_ns() - began)
+                rounds.allocations = std.perf.heap_allocs() - before
+                std.sys.Clock.sleep(std.time.millis(200))
+            }
+            told.push((name.clone(), rounds))
+        }
+    })
+    for own in told { put_rounds(mut out, own.0, own.1) }
+}
+priv fn nearest_large(battles: media.sound.Battles) -> [f32; 3] {
+    let (largest, place): (u64, [f32; 3]) = (0, [0.0, 120.0, 0.0])
+    for battle in battles.rows {
+        if battle.divisions < largest { continue }
+        largest = battle.divisions
+        place = [battle.center[0], 120.0, battle.center[1]]
+    }
+    place
+}

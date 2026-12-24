@@ -8,6 +8,7 @@ Wine runs both programs, a link of that name lies beside this script. PART is on
   files:STACK:K/N                every sound and every song of a stack, the K-th of N parts
   play:STACK:SEED:PICTURES       playback that nobody played, over the stack's own sounds and songs
   hours:STACK:RECORDING:K/N      battles, what is heard of them, and the songs' chances at the recording's 300 hours
+  cost:STACK:RECORDING:ROUNDS    what each step costs, both programs in turn; a table, never a fault
   app:STACK:FOLDER               a tape and a log that the app itself wrote (app.tape, app.log)
 STACK is vanilla, campaign, uk or madeSEED: a mod that made.py makes from the game's files.
 A line that differs is a fault. `pure`: weights, balance and ramps are only copied, the playback shows them."""
@@ -94,6 +95,23 @@ def main():
             hours = HERE / f"{'campaign' if words[0].startswith('long') else words[0]}.300.txt"
             failed = run(rust, ["sound", "hours", recording, "--hours", seen(hours), *place, "--part", words[1], "--out", "rust"], folder) or run(ours, ["hours", "rust/hours.txt", "ours.txt", *mount, recording], folder)
             bad += bool(failed) or differences(part, folder / "rust/hours.txt", folder / "ours.txt")
+        elif kind == "cost":
+            recording = f"{data}/reference/inputs/{words[0]}.battleplan"
+            hours = HERE / f"{'campaign' if words[0].startswith('long') else words[0]}.300.txt"
+            taken = {}
+            for at in range(int(words[1])):
+                failed = run(rust, ["sound", "cost", recording, "--hours", seen(hours), *place, "--seed", "9", "--count", "1500", "--out", f"rust{at}"], folder) or run(ours, ["cost", f"rust{at}/play.tape", f"ours{at}.txt", *mount, recording], folder)
+                bad += bool(failed)
+                for side, name in (("rust", f"rust{at}/cost.txt"), ("ours", f"ours{at}.txt")):
+                    for line in (folder / name).read_text().splitlines():
+                        step, least, middle, most, *more = line.split()
+                        taken.setdefault(step, {}).setdefault(side, []).append((int(least), int(middle), int(most), " ".join(more)))
+            print(f"    {'step':18}{'Rust ms':>12}{'Blood ms':>12}{'Rust : Blood':>16}   of the rounds")
+            for step, sides in taken.items():
+                if len(sides) == 2:
+                    middles = [[one[1] for one in sides[side]] for side in ("rust", "ours")]
+                    ratios = sorted(a / max(b, 1) for a, b in zip(*middles))
+                    print(f"    {step:18}{min(one[0] for one in sides['rust']) / 1e6:12.3f}{min(one[0] for one in sides['ours']) / 1e6:12.3f}{ratios[len(ratios) // 2]:16.2f}   {ratios[0]:.2f} to {ratios[-1]:.2f}  {sides['ours'][-1][3]}")
         elif kind == "app":
             for name in ("app.tape", "app.log"):
                 shutil.copyfile(HERE / words[0] / name, folder / name)

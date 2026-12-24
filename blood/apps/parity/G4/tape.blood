@@ -1,8 +1,11 @@
 namespace parity_g4
 
+/// Nanoseconds of taking in pictures and of mixing.
+struct Spent { pictures: u64, blocks: u64 }
+
 /// Plays a tape of the Rust app's engine on ours: the calls are read, what they give is written anew.
-fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, log: str, by_the_app: bool, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Stdio } fails { Failed } {
-    let engine = media.sound.Engine.new(true)
+fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, log: str, by_the_app: bool, mut out: std.bytes.Bytes, mut spent: Spent) needs { content.Reading, sys.maths.C, sys.maths.C64, sys.process.Native, std.sys.Stdio } fails { Failed } {
+    let engine = media.sound.Engine.new(!log.is_empty())
     let filter = media.sound.Filter.new()
     let book: view media.sound.Book = heard.score.book()
     let started = std.bytes.Bytes.new()
@@ -58,7 +61,9 @@ fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
                     at += 1
                 }
                 let own: Option<i32> = if hour == "-" { .None } else { .Some(number(hour)?.to_i32()) }
+                let began = std.perf.now_ns()
                 engine.picture(media.sound.Moment { listener: media.sound.Listener { position, right, altitude }, mix, jumped, elapsed, hour: own }, emitters)
+                spent.pictures += std.perf.now_ns() - began
                 pictures += 1
                 emitters_told += count
             }
@@ -84,7 +89,10 @@ fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
                 }
             }
             "B" => {
-                engine.render(mut block, words.whole()?.to_u64())
+                let frames = words.whole()?.to_u64()
+                let began = std.perf.now_ns()
+                engine.render(mut block, frames)
+                spent.blocks += std.perf.now_ns() - began
                 let loudest: u32 = 0
                 for word in block { loudest = std.num.max(loudest, word.to_i32().unsigned_abs()) }
                 let song = if engine.song() is .Some(track) { "$track" } else { "-" }
@@ -108,6 +116,7 @@ fn tape(lines: Vec<str>, heard: media.sound.Heard, mount: content.layers.Mount, 
         }
         for one in engine.take_log() { put_line(mut started, one.line()) }
     }
+    if log.is_empty() { return }
     std.sys.Fs.write(log, std.bytes.Bytes.into_vec(move started)) catch { _ => fail Failed { why: "cannot write $log" } }
     std.sys.Stdio.eprintln("$pictures pictures with $emitters_told emitters, $blocks blocks, $loud of them not silent")
 }

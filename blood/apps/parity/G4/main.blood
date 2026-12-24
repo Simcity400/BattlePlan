@@ -5,6 +5,7 @@
 /// `parity_g4 files OUT GAME USER CACHE NAMES STACK K/N`          every sound and song of a stack
 /// `parity_g4 tape RUST OUT GAME USER CACHE NAMES STACK LOG [app]`   playback, call by call; `app` when the app itself played it
 /// `parity_g4 hours RUST OUT GAME USER CACHE NAMES STACK RECORDING`  battles and songs of a recording's hours
+/// `parity_g4 cost RUST OUT GAME USER CACHE NAMES STACK RECORDING`   what each step costs; RUST is the tape of `sound cost`
 namespace parity_g4
 
 struct Failed { why: str }
@@ -40,7 +41,13 @@ fn answer(args: Vec<str>, mut out: std.bytes.Bytes) needs { content.Reading, sys
     let stack = Stack { game: args[3].clone(), user: args[4].clone(), cache: args[5].clone(), names: args[6].clone(), name: args[7].clone() }
     let lines = lines_of(args[1])?
     let (heard, mount, _) = stack.open()?
-    let done = if args[0] == "tape" { try tape(lines, heard, mount, args[8], args.len() > 9, mut out) } else { try hours(lines, heard, args[8], mut out) }
+    if args[0] == "cost" {
+        let costs = try cost(lines, heard, mount, stack, args[8], mut out)
+        close(move heard, move mount)
+        if costs is .Err(failed) { fail Failed { why: failed.why.clone() } }
+        return
+    }
+    let done = if args[0] == "tape" { try tape(lines, heard, mount, args[8], args.len() > 9, mut out, mut Spent { pictures: 0, blocks: 0 }) } else { try hours(lines, heard, args[8], mut out) }
     close(move heard, move mount)
     if done is .Err(failed) { fail Failed { why: failed.why.clone() } }
 }

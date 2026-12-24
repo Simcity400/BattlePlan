@@ -40,6 +40,7 @@ fn hours(lines: Vec<str>, heard: media.sound.Heard, path: str, mut out: std.byte
                 if battles is .Some(all) { all.heard(cues, place, { effect, maker, position => own.push((effect, maker, position)) }) }
                 let keys: Vec<media.sound.Maker> = []
                 let count = own.len()
+                counts[2] += count
                 put_line(mut out, "from ${hex(place[0].to_bits().to_u64(), 8)} ${hex(place[1].to_bits().to_u64(), 8)} ${hex(place[2].to_bits().to_u64(), 8)} heard $count")
                 for (effect, maker, position) in own {
                     let key = keys.find_index({ known => known == maker }) ?? keys.len()
