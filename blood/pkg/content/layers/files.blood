@@ -18,8 +18,9 @@ pub fn is_database_file(path: [u8], folder: str) -> bool {
 }
 /// The `.txt` files of a folder, sorted by the path as it is written.
 pub fn database_paths(layers: Layers, folder: str) -> Vec<Vec<u8>> fails { content.Failure } {
+    refuse_listing(layers, "", [])?
     let files: Vec<Vec<u8>> = []
-    for (path, _) in move layers.effective_paths()? { if is_database_file(path, folder) { files.push(path.clone()) } }
+    for path in move seen_below(layers, folder) { if is_database_file(path, folder) { files.push(path) } }
     let from = folder.len()
     files.sort_by { a, b => std.slice.cmp(a[from..], b[from..]) }
     files

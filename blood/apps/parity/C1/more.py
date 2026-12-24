@@ -1,63 +1,22 @@
-"""Makes the inputs of the kinds extra, changes, helpers and places, after stacks.py: a Steam library, mods that hold links, recordings
-looked for in other installations, and the steps by which files change under a mount. usage: more.py WORK GAME ORACLE"""
+"""Makes the inputs of the kinds extra, helpers and places, after stacks.py: a Steam library, mods that hold links, and recordings looked
+for in other installations. usage: more.py WORK GAME ORACLE"""
 import _winapi
-import json
 import os
 from pathlib import Path
 import random
 import shutil
 import subprocess
 import sys
-import zipfile
+
+from folders import descriptor, forget, put, row, user, write as write_to, zipped
 
 WORK, GAME, ORACLE = Path(sys.argv[1]).resolve(), Path(sys.argv[2]), Path(sys.argv[3]).resolve()
 STACKS = WORK / "stacks"
 SMALL, MODS = STACKS / "game", STACKS / "mods"
 
 
-def put(path, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text if isinstance(text, bytes) else text.encode())
-
-
-def user(folder, enabled=()):
-    put(folder / "settings.txt", 'language="l_english"\n')
-    put(folder / "dlc_load.json", json.dumps({"disabled_dlcs": [], "enabled_mods": list(enabled)}))
-    (folder / "mod").mkdir(exist_ok=True)
-    return folder
-
-
-def descriptor(folder, file, name, body):
-    put(folder / "mod" / file, f'name="{name}"\n' + body)
-
-
-def zipped(path, files):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(path, "w") as out:
-        for name, data, link in files:
-            info = zipfile.ZipInfo(name)
-            if link:
-                info.create_system, info.external_attr = 3, 0o120777 << 16
-            out.writestr(info, data)
-
-
-def forget(folder):
-    for path, folders, _ in os.walk(folder):
-        for name in list(folders):
-            at = Path(path, name)
-            if os.lstat(at).st_reparse_tag:
-                os.rmdir(at)
-                folders.remove(name)
-    shutil.rmtree(folder, ignore_errors=True)
-
-
-def row(*cells):
-    return "\t".join(cell.as_posix() if isinstance(cell, Path) else str(cell) for cell in cells)
-
-
 def write(name, rows):
-    (WORK / name).write_text("".join(line + "\n" for line in rows), encoding="utf-8", newline="\n")
-
+    write_to(WORK / name, rows)
 
 linked, linkmods, library = STACKS / "linked", STACKS / "linkmods", STACKS / "library"
 for folder in (linkmods, linked, library):
@@ -179,132 +138,6 @@ for _ in range(3000):
     texts.append(b" ".join(chance.choice(words) for _ in range(chance.randrange(1, 14))))
 write("helpers.list", [text.hex() for text in texts])
 
-base = WORK / "changes/base"
-shutil.rmtree(WORK / "changes", ignore_errors=True)
-IDEAS, FLAG = "common/ideas/zz_ideas.txt", "gfx/flags/ZZZ.tga"
-
-
-def campaign(name, extra=(), mods=("zz",), enabled=None):
-    where = base / name
-    files = {"hoi4.exe": "exe", "launcher.txt": "x", "common/ideas/a.txt": "ideas = { }", "map/provinces.bmp": "the map", "dlc/dlc001_one/dlc001.dlc": 'name="One"\npath="dlc/dlc001_one/files"\n', "dlc/dlc001_one/files/gfx/flags/ONE.tga": "one",
-             "integrated_dlc/dlc002_two/dlc002.dlc": 'name="Two"\n', "integrated_dlc/dlc002_two/common/two.txt": "two", f"mods/zz/{IDEAS}": "ideas = { zz_a = { } }", f"mods/zz/{FLAG}": "zz_a", "mods/look/gfx/flags/LOOK.tga": "look_a", "mods/look/interface/look.gui": "gui_a"}
-    for path, text in files.items():
-        put(where / "game" / path, text)
-    for path, text in extra:
-        put(where / "game" / path, text)
-    player = user(where / "player", [f"mod/{mod}.mod" for mod in (mods if enabled is None else enabled)])
-    for mod in {*mods, "zz", "look"}:
-        descriptor(player, f"{mod}.mod", mod, f'path="@ROOT@/{name}/game/mods/{mod}"\n')
-    return f"~/{name}/game", f"~/{name}/player"
-
-
-steps = []
-
-
-def do(*cells):
-    steps.append(row(*cells))
-
-
-for kind in ("scripts", "carried", "gathered"):
-    for way in ("in place", "moved over"):
-        name = f"replaced-{kind}-{way.replace(' ', '-')}"
-        place = campaign(name)
-        file, art = f"{place[0]}/mods/zz/{IDEAS}", f"{place[0]}/mods/zz/{FLAG}"
-        over = ["over"] if way == "moved over" else []
-        do("case", name)
-        do("record", *place) if kind != "carried" else do("pack", f"~/{name}.pack")
-        mount = ("installed", *place) if kind == "gathered" else ("mount", *place)
-        do(*mount), do(*mount), do("validate"), do("admit"), do("keys"), do("unsound")
-        do("clock"), do("again", file, "ideas = { zz_b = { } }", *over)
-        do("unsound"), do("validate"), do("validate"), do("unsound"), do("read", IDEAS), do("unsound")
-        do(*mount), do("keys"), do("validate"), do("read", IDEAS)
-        do("clock"), do("again", file, "ideas = { zz_a = { } }", *over), do(*mount), do("validate"), do("keys")
-        do("read", FLAG), do("clock"), do("again", art, "zz_b", *over), do("read", FLAG), do("unsound"), do("admit")
-        do(*mount), do("keys"), do("read", FLAG), do("validate")
-        if way == "in place":
-            do("link", file, f"{place[0]}/another-name.txt"), do(*mount), do("validate"), do("clock"), do("again", f"{place[0]}/another-name.txt", "ideas = { zz_c = { } }"), do("validate"), do(*mount), do("read", IDEAS)
-for kind, file, texts in (("scripts", IDEAS, ["ideas = { zz_b = { } }", "ideas = { zz_c = { } }"]), ("artwork", FLAG, ["zz_b", "zz_c"])):
-    name = f"writing-{kind}"
-    place = campaign(name)
-    do("case", name), do("record", *place) if kind == "scripts" else do("pack", f"~/{name}.pack"), do("mount", *place), do("read", file), do("open", f"{place[0]}/mods/zz/{file}")
-    for text in texts:
-        do("clock"), do("put", text), do("read", file)
-        do("settle", *place, file), do("settle", *place, file), do("validate")
-    do("shut"), do("settle", *place, file), do("validate")
-for folder in ("gfx/models/zz", "gfx/interface/zz", "sound/zz", "music"):
-    for change in ("added", "removed", "renamed", "folder"):
-        for when in ("closed", "listed", "open"):
-            name = f"gains-{folder.replace('/', '-')}-{change}-{when}"
-            held = {"added": ["beside-asked.dds", "beside-later.dds"], "removed": ["asked.dds", "later.dds"], "renamed": ["beside-asked.dds", "beside-later.dds"], "folder": []}[change]
-            place = campaign(name, [(f"{folder}/{file}", "the game's") for file in ("asked.dds", "later.dds")] + [(f"mods/zz/{folder}/{file}", "the mod's") for file in held])
-            inside = f"{place[0]}/mods/zz/{folder}"
-            do("case", name), do("record", *place), do("mount", *place)
-            if when != "listed":
-                do("uncovered", f"{folder}/asked.dds")
-            if when == "open":
-                do("admit")
-            do("clock")
-            for file in ("asked.dds", "later.dds"):
-                if change in ("added", "folder"):
-                    do("folder", inside), do("write", f"{inside}/{file}", "the mod's")
-                elif change == "removed":
-                    do("remove", f"{inside}/{file}")
-                else:
-                    do("move", f"{inside}/beside-{file}", f"{inside}/{file}")
-            if when != "closed":
-                do("uncovered", f"{folder}/later.dds"), do("has", f"{folder}/later.dds") if not folder.startswith("gfx/models") else do("layer", f"{folder}/later.dds"), do("validate")
-            do("mount", *place), do("uncovered", f"{folder}/asked.dds"), do("uncovered", f"{folder}/later.dds"), do("validate")
-name = "versions"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("keys"), do("clock"), do("write", f"{place[0]}/mods/zz/{IDEAS}", "ideas = { zz_b = { } }"), do("mount", *place), do("keys"), do("read", IDEAS)
-do("record", *place), do("mount", *place), do("keys"), do("read", IDEAS), do("mount", f"~/{name}/nowhere", place[1]), do("keys"), do("read", IDEAS), do("mount", *place), do("keys")
-name = "stays-open"
-place = campaign(name, [("gfx/flags/ZZA.tga", "a"), ("gfx/flags/ZZB.tga", "b")])
-do("case", name), do("pack", f"~/{name}.pack"), do("mount", *place), do("read", "gfx/flags/ZZA.tga"), do("clock"), do("again", f"{place[0]}/gfx/flags/ZZB.tga", "c"), do("read", "gfx/flags/ZZB.tga"), do("read", "gfx/flags/ZZA.tga"), do("unsound"), do("admit")
-name = "stands"
-place = campaign(name, [("gfx/models/zz/asked.dds", "the game's"), ("mods/zz/gfx/models/zz/other.dds", "the mod's")])
-do("case", name), do("record", *place), do("mount", *place), do("uncovered", "gfx/models/zz/other.dds"), do("write", f"{place[0]}/mods/zz/gfx/models/zz/asked.dds", "the mod's"), do("write", f"{place[0]}/mods/zz/{IDEAS}", "ideas = { zz_b = { } }")
-do("uncovered", "gfx/models/zz/asked.dds"), do("read", IDEAS), do("unsound"), do("admit"), do("admit")
-name = "game-returns"
-place = campaign(name)
-do("case", name), do("record", *place), do("move", place[0], f"{place[0]}2"), do("mount", *place), do("read", FLAG), do("validate"), do("move", f"{place[0]}2", place[0]), do("validate"), do("mount", *place), do("read", FLAG), do("validate")
-do("remove", f"{place[0]}/mods/zz/gfx/flags/ZZZ.tga"), do("remove", f"{place[0]}/mods/zz/{IDEAS}"), do("read", FLAG), do("has", FLAG), do("has", IDEAS), do("read", IDEAS), do("unsound"), do("validate"), do("mount", *place), do("read", IDEAS)
-do("installed", *place), do("remove", f"{place[0]}/common/ideas/a.txt"), do("has", "common/ideas/a.txt"), do("read", "common/ideas/a.txt"), do("layer", "common/ideas/a.txt"), do("unsound"), do("validate")
-name = "descriptors"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("names"), do("clock"), do("write", f"{place[0]}/dlc/dlc001_one/dlc001.dlc", 'name="Eins" path="dlc/dlc001_one/files"'), do("names"), do("validate"), do("mount", *place), do("names"), do("validate")
-do("installed", *place), do("names"), do("clock"), do("write", f"{place[0]}/integrated_dlc/dlc002_two/dlc002.dlc", 'name="Zwei"'), do("names"), do("installed", *place), do("names")
-do("mount", *place), do("clock"), do("write", f"{place[1]}/mod/zz.mod", 'name="zz" path="nowhere"'), do("validate"), do("mount", *place), do("read", IDEAS)
-name = "looks"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("keys"), do("looks", *place, "mod/look.mod"), do("keys"), do("shown", "gfx/flags/LOOK.tga"), do("validate"), do("clock"), do("again", f"{place[0]}/mods/look/gfx/flags/LOOK.tga", "look_b"), do("shown", "gfx/flags/LOOK.tga"), do("unsound"), do("validate")
-do("mount", *place), do("looks", *place, "mod/look.mod"), do("keys"), do("remove", f"{place[0]}/mods/look/interface/look.gui"), do("shown", "interface/look.gui"), do("validate"), do("mount", *place), do("looks", *place, ""), do("keys"), do("validate")
-name = "nothing-of-ours"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("clock"), do("write", f"{place[0]}/launcher.txt", "y"), do("validate"), do("uncovered", "launcher.txt"), do("write", f"{place[0]}/launcher.txt", "zz"), do("validate"), do("mount", *place), do("write", f"{place[0]}/new.txt", "new"), do("validate")
-name = "listed"
-place = campaign(name, [("sound/s.asset", "sound"), ("sound/deep/t.asset", "sound")])
-do("case", name), do("record", *place), do("mount", *place), do("list", "sound", ".asset"), do("list", "music", ".asset"), do("validate"), do("write", f"{place[0]}/sound/deep/u.asset", "sound"), do("list", "sound", ".asset"), do("validate"), do("mount", *place), do("list", "music", ".asset"), do("folder", f"{place[0]}/music"), do("validate")
-name = "watched"
-place = campaign(name)
-do("case", name), do("record", *place), do("mount", *place), do("listen"), do("admit"), do("admit"), do("clock"), do("write", f"{place[0]}/mods/zz/{FLAG}", "zz_b"), do("stir"), do("admit"), do("admit"), do("mount", *place), do("listen"), do("admit"), do("write", f"{place[0]}/mods/zz/{FLAG}", "zz_c"), do("validate")
-name = "held"
-place = campaign(name, [("mods/zz/gfx/flags/shut.tga", "nobody may read this")])
-write("changes/denied.list", [f"{place[0]}/mods/zz/gfx/flags/shut.tga"])
-do("case", name), do("record", *place), do("mount", *place), do("unsound"), do("read", "none.txt"), do("read", "gfx/flags/ONE.tga"), do("unsound"), do("case", name), do("pack", f"~/{name}.pack"), do("mount", *place), do("read", "gfx/flags/ONE.tga"), do("unsound"), do("read", "gfx/flags/shut.tga"), do("unsound"), do("admit"), do("read", "gfx/flags/ONE.tga")
-for kind in ("record", "installed"):
-    name = f"archives-{kind}"
-    place = campaign(name, mods=("zz", "zip"))
-    for file, text in (("a.zip", "zip_a"), ("b.zip", "zip_b")):
-        zipped(base / name / "game/mods" / file, [(IDEAS, text, False), ("gfx/flags/ZIP.tga", text * 3, False), ("gfx/units/zip.dds", text, False)])
-    descriptor(base / name / "player", "zip.mod", "zip", f'archive="@ROOT@/{name}/game/mods/a.zip"\n')
-    mount = (("mount" if kind == "record" else "installed"), *place)
-    do("case", name), do("record", *place), do(*mount), do("keys"), do("read", IDEAS), do("read", "gfx/flags/ZIP.tga"), do("clock"), do("move", f"{place[0]}/mods/b.zip", f"{place[0]}/mods/a.zip"), do("read", IDEAS), do("read", "gfx/flags/ZIP.tga"), do("uncovered", "gfx/units/zip.dds"), do("unsound"), do("validate")
-    do(*mount), do("keys"), do("read", IDEAS), do("validate")
-write("changes/steps.list", steps)
-carried = [line.split("\t")[1] for line in steps if line.startswith("pack\t")]
-write("changes/packs.list", dict.fromkeys(carried))
-
 places = STACKS / "places"
 shutil.rmtree(places, ignore_errors=True)
 put(places / "workshop/394360/111/descriptor.mod", 'remote_file_id="0111"\n')
@@ -317,4 +150,4 @@ put(places / "user/mod/packed.zip", "zip")
 values = [f"{head}{rest}" for head in ("D:/SteamLibrary/steamapps/workshop/content/", "D:\\Steam\\Workshop\\CONTENT\\", "//server/share/workshop/content/") for rest in ("394360/111", "394360/0111", "394360/222", "394360/333/x.zip", "394360/444", "394360/555", "281990/111", "394360", "394360/111/..", "394360/111/none", "")]
 values += [f"C:{rest}" for rest in ("/Users/x/Documents/mod/mine", "\\Users\\x\\mod\\Mine\\", "/mod/plain", "/mod/packed.zip", "/mod", "/mod/", "/games/mod/a/mod/mine", "/nothing/here", "/mod/../mod2/x", "/x/mod/./plain", "/x/mod/.", "/x/./mod//plain", "/Steam/workshop/./content/394360/111", "/")]
 write("places.list", [row(value, places / "user", shop, remote, kind) for value in values for shop in (places / "workshop/394360", "") for remote in ("", "111", "5") for kind in ("folder", "archive")])
-print(len(rows), "extra cases,", len(steps), "steps,", len(carried), "of them with packs that carry scripts")
+print(len(rows), "extra cases")

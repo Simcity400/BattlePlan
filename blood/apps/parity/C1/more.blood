@@ -329,14 +329,30 @@ fn pieces(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { conte
 }
 fn told_number(result: Result<u64, content.Failure>) -> str { match result { .Ok(value) => "$value", .Err(failure) => "!${failure.why}" } }
 
-/// What a session of `changes` has open.
-linear struct Session { mounts: Vec<content.layers.Mount>, identity: Option<content.layers.Identity>, pack: Vec<u8>, memory: content.layers.Memory, classes: Classes, writers: Vec<std.os.Fd>, picks: Vec<content.layers.visual.Choice> }
+/// What a session of `changes` has open. `heard` are the folders that are watched, by their true names, and `touched` the places that
+/// were changed since somebody last asked.
+linear struct Session { mounts: Vec<content.layers.Mount>, identity: Option<content.layers.Identity>, pack: Vec<u8>, memory: content.layers.Memory, classes: Classes, writers: Vec<std.os.Fd>, picks: Vec<content.layers.visual.Choice>, heard: Vec<(str, bool)>, touched: Vec<str> }
+/// A watcher tells of what happens in the folders that it was given, and of nothing else: not of what lies behind a link in them, and not
+/// that such a folder itself gets another name.
+fn tells(heard: Vec<(str, bool)>, place: str) -> bool {
+    for (folder, below) in heard { if folder_above(place) == folder || below && place.starts_with("$folder\\") { return true } }
+    false
+}
+fn folder_above(path: str) -> str {
+    let end = path.len()
+    while end > 0 && !(path.byte(end - 1) is '/' | '\\') { end -= 1 }
+    if end == 0 { "" } else { "${path[..end - 1]}" }
+}
+/// Remembers what a step changes, by its true place.
+fn touch(mut session: Session, path: str) needs { content.Reading } {
+    if (try sys.files.canonical(folder_above(path))) is .Ok(real) { session.touched.push("$real\\${path[folder_above(path).len() + 1..]}") }
+}
 
 /// Files that change under a mount. Each line is a step; `~` stands for the folder that this program works in.
 fn changes(list: str, mut out: std.bytes.Bytes) needs { content.Reading } fails { std.sys.IoError, std.Malformed } {
     let lines = lines_of(list)?
     let root = lines[0].clone()
-    let session = Session { mounts: Vec.new_linear(), identity: .None, pack: [], memory: content.layers.Memory.new(), classes: Classes { seen: [], base: [] }, writers: Vec.new_linear(), picks: [] }
+    let session = Session { mounts: Vec.new_linear(), identity: .None, pack: [], memory: content.layers.Memory.new(), classes: Classes { seen: [], base: [] }, writers: Vec.new_linear(), picks: [], heard: [], touched: [] }
     for at in 1..lines.len() {
         out.push_str("> ${lines[at].replace("\t", " ")}\n")
         let parts: Vec<str> = []
@@ -364,6 +380,8 @@ fn unmount(mut session: Session) {
     if session.mounts.len() > 0 { session.memory.learn(session.mounts[0]) }
     let open = std.mem.replace(mut session.mounts, Vec.new_linear())
     open.drain_with { move mount => { let _ = mount.close() } }
+    session.heard = []
+    session.touched = []
 }
 fn remount(mut session: Session, parts: Vec<str>, root: str) needs { content.Reading } fails { content.Failure } {
     unmount(mut session)
@@ -404,6 +422,13 @@ fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Byt
             for one in session.mounts[0].changed { out.push_str("  changed ${one.text()}\n") }
             out.push_str("  unproven ${session.mounts[0].layers().unproven_paths().len()}\n")
         }
+        // Without the files that the recording carries.
+        "bare" => {
+            unmount(mut session)
+            let .Some(identity) = session.identity else { fail content.Failure.invalid("nothing is recorded") }
+            let mount = content.layers.mount_recorded_with(identity, .None, "no pack", content.layers.ResolveOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache" }, .None, mut session.memory)?
+            session.mounts.push_linear(move mount)
+        }
         "installed" => {
             unmount(mut session)
             let (mount, _) = content.layers.gather_with(content.layers.GatherOptions { game_dir: parts[1].clone(), user_dir: parts[2].clone(), cache_dir: "$root/cache", dlc_order: .None }, .None, mut session.memory)?
@@ -427,8 +452,23 @@ fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Byt
             out.push_str("  order ${plan.order.len()}\n")
             for warning in plan.warnings { out.push_str("  warning ${brief(warning, root)}\n") }
         }
-        "listen" => session.mounts[0].listen(session.mounts[0].folders())
-        "stir" => session.mounts[0].stir()
+        "listen" => {
+            let given: Vec<(str, bool)> = []
+            session.heard = []
+            for (folder, below) in session.mounts[0].folders() {
+                let .Ok(real) = try sys.files.canonical(folder) else { continue }
+                given.push((folder.clone(), below))
+                session.heard.push((real.clone(), below))
+            }
+            session.touched = []
+            session.mounts[0].listen(given)
+        }
+        "stir" => {
+            let told = false
+            for place in session.touched { told = told || tells(session.heard, place) }
+            session.touched = []
+            if told { session.mounts[0].stir() }
+        }
         "validate" => { let told = try session.mounts[0].validate(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }
         "admit" => { let told = try session.mounts[0].admit(); out.push_str(if told is .Ok(_) { "  stands\n" } else { "  over\n" }) }
         "unsound" => out.push_str("  ${session.mounts[0].is_unsound()} ${session.mounts[0].failed_reads() > 0}\n")
@@ -446,8 +486,12 @@ fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Byt
             let names = try session.mounts[0].layers().dlc_names()
             out.push_str("  ${if names is .Err(failure) { brief_refusal(failure, root) } else { told_names(names) }}\n")
         }
-        "write" => put_file(parts[1], parts[2])?
+        "write" => {
+            put_file(parts[1], parts[2])?
+            touch(mut session, parts[1])
+        }
         "again" => {
+            touch(mut session, parts[1])
             // Another text of the same length, and the date that it had.
             let old = std.sys.Fs.stat(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
             if parts.len() > 3 {
@@ -459,10 +503,23 @@ fn step(mut session: Session, parts: Vec<str>, root: str, mut out: std.bytes.Byt
             let date = std.sys.FileTime.At { value: old.modified }
             std.sys.Fs.set_times(parts[1], date, date) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
         }
-        "remove" => std.sys.Fs.remove_tree(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
-        "move" => std.sys.Fs.rename(parts[1], parts[2]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
-        "copy" => put_file(parts[2], std.sys.Fs.read_text(parts[1]) ?? "")?
-        "folder" => std.sys.Fs.make_dir_all(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        "remove" => {
+            touch(mut session, parts[1])
+            std.sys.Fs.remove_tree(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        }
+        "move" => {
+            touch(mut session, parts[1])
+            touch(mut session, parts[2])
+            std.sys.Fs.rename(parts[1], parts[2]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+        }
+        "copy" => {
+            touch(mut session, parts[2])
+            put_file(parts[2], std.sys.Fs.read_text(parts[1]) ?? "")?
+        }
+        "folder" => {
+            std.sys.Fs.make_dir_all(parts[1]) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
+            touch(mut session, parts[1])
+        }
         "link" => std.sys.Fs.link_os(std.path.OsPath.from_str(parts[1]), std.path.OsPath.from_str(parts[2])) catch { std.sys.IoError { kind, path } => fail system_failure(std.sys.IoError { kind, path }) }
         "clock" => {
             // Until the disk's clock has moved on, so that what follows gets another date.

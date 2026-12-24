@@ -64,7 +64,8 @@ priv fn ordered_mods(move catalogue: Vec<Candidate>, selected: [content.layers.v
 pub fn plan_visual(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
     let warnings: Vec<str> = []
     let order: Vec<content.layers.visual.Choice> = []
-    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut warnings) { order.push(content.layers.visual.Choice { id: one.item.id.clone(), name: one.item.name.clone() }) }
+    let seen = Seen.new()
+    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut seen)?, selected, recorded, mut warnings) { order.push(content.layers.visual.Choice { id: one.item.id.clone(), name: one.item.name.clone() }) }
     content.layers.visual.Plan { order, warnings, revision: "" }
 }
 
@@ -79,7 +80,8 @@ pub fn visual_revision(options: ResolveOptions, selected: [content.layers.visual
 priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> str needs { content.Reading } fails { content.Failure } {
     if selected.len() == 0 { return "" }
     let warnings: Vec<str> = []
-    let mods = ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut warnings)
+    let seen = Seen.new()
+    let mods = ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut seen)?, selected, recorded, mut warnings)
     let hash = std.hash.Blake3.new()
     for line in warnings { push_field(mut hash, line) }
     for one in mods {
@@ -91,7 +93,7 @@ priv fn revision_of(options: ResolveOptions, selected: [content.layers.visual.Ch
         match source {
             .Archive(path) => push_field(mut hash, stamp(path))
             .Folder(root) => {
-                let found = Walked { files: [], folders: [] }
+                let found = Walked {}
                 let failed: str = ""
                 for wanted in ["gfx", "interface", "localisation", "map", "common"] {
                     for name in matching(root, wanted, true) ?? [] {
@@ -133,10 +135,7 @@ pub fn apply_aircraft(mut mount: Mount, options: ResolveOptions, selected: conte
     apply_scope(mut mount, options, one, recorded, stop, .LookAndAircraft)?
 }
 priv fn apply_scope(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
-    mount.shown = []
-    mount.shown_defines = []
-    // The layers of an earlier selection are the last ones.
-    while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
+    show_nothing(mut mount)
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
     if selected.len() == 0 { return plan }
     let watched: Scope = if scope == .Look { .LookAndDefines } else { scope }
@@ -151,20 +150,25 @@ priv fn apply_scope(mut mount: Mount, options: ResolveOptions, selected: [conten
     }
     plan
 }
-priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+priv fn show_nothing(mut mount: Mount) {
     mount.shown = []
     mount.shown_defines = []
     // The layers of an earlier selection are the last ones.
     while mount.layers.len() > 0 && mount.layers[mount.layers.len() - 1].is_overlay() { mount.layers.truncate(mount.layers.len() - 1) }
+    mount.standing.forget_shown()
+}
+priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.layers.visual.Choice], recorded: [content.layers.visual.RecordedMod], stop: Stop, scope: Scope) -> content.layers.visual.Plan needs { content.Reading } fails { content.Failure } {
+    show_nothing(mut mount)
     let plan = content.layers.visual.Plan { order: [], warnings: [], revision: "" }
-    let seen = Seen.new()
+    let asked = mount.standing.begin()
     let shown: Vec<u64> = []
-    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop))?, selected, recorded, mut plan.warnings) {
+    for one in ordered_mods(discover(options.game_dir, options.user_dir, .Some(stop), mut asked)?, selected, recorded, mut plan.warnings) {
         if stop.requested() { fail cancelled() }
         let .Some(source) = one.source else { continue }
         let (name, id) = (one.item.name.clone(), one.item.id.clone())
         let own: Option<u64> = .None
         for at in 0..mount.layers.len() { if own is .None && !mount.layers[at].is_overlay() && mount.layers[at].path() == path_of(source) { own = .Some(at) } }
+        let files = mount.standing.begin()
         let layer = if own is .Some(at) { mount.layers[at].clone() } else { new_layer(.Visual, "", source.clone()) }
         layer.id = "visual:$id"
         layer.visual_mod_name = .Some(name.clone())
@@ -172,7 +176,7 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
             layer.descriptor = .Some(one.descriptor.clone())
             layer.replace_paths = one.replace_paths.clone()
             layer.display_name = .Some(name.clone())
-            let listed = try inventory_layer(mut layer, true, mut seen)
+            let listed = try inventory_layer(mut layer, true, mut files)
             if listed is .Err(failure) {
                 plan.warnings.push(not_shown(name, id, "its files cannot be listed (${failure.why})"))
                 continue
@@ -203,13 +207,15 @@ priv fn show_over(mut mount: Mount, options: ResolveOptions, selected: [content.
             continue
         }
         plan.order.push(content.layers.visual.Choice { id, name })
+        // The files of a mod that is not shown are for `revision` to tell of.
+        mount.standing.show(files)
     }
+    let _ = mount.standing.take(asked)
+    mount.stir()
     if shown.len() == 0 { return plan }
     let presentation = stacked(mount.layers, with_shown(mount, shown), scope)?
     mount.shown.push(presentation)
     if scope == .Look { show_defines(mut mount, shown, mut plan) }
-    for (path, witness) in seen.rows() { mount.standing.note(path, witness) }
-    mount.stir()
     plan
 }
 priv fn show_defines(mut mount: Mount, shown: Vec<u64>, mut plan: content.layers.visual.Plan) {
