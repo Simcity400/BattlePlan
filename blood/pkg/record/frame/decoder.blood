@@ -119,6 +119,8 @@ priv fn take_table(table: record.tables.Table, head: FrameHead, move base: Optio
             let applied = try record.tables.TableRows.take_changes_onto(move rows, bytes, mut again)
             if applied is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
             let next = (move applied)?
+            // The bytes of a change can be right and the row they make wrong.
+            if (try check_rows(table, next)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
             if (try check_hour(table, next, head.hour)) is .Err(record.Invalid { why }) { return .Unavailable { reason: why.clone() } }
             .Rows(next)
         }
