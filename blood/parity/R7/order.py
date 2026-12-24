@@ -4,11 +4,12 @@
 
 Reads what Wine tells of a Windows program's calls. A replacement is a rename that may take the place of a file
 (SetFileInformationByHandle with class 22, or MoveFileExW with the flag 1). It is safe when the program flushed a file after the
-last write that came before it. Both sides have to answer with the same number of replacements and none that is not safe."""
+last write that came before it. Both sides have to answer that none was unsafe. Ours counts more
+replacements, because the questions themselves write their files through Blood's library, which replaces as well."""
 import re
 import sys
 
-CALL = re.compile(r"Call (?:\w+)\.(WriteFile|NtWriteFile|FlushFileBuffers|SetFileInformationByHandle|MoveFileExW)\(([^)]*)")
+CALL = re.compile(r"Call \w+\.(WriteFile|NtWriteFile|FlushFileBuffers|SetFileInformationByHandle|MoveFileExW)\((.*)\) ret=")
 
 
 def main():
