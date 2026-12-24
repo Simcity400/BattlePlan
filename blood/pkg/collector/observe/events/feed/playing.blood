@@ -25,6 +25,8 @@ fn Store.play(mut store: Store, world: u64, move heard: Heard) {
             store.script_or_why(world, move told)
         }
         .DelayedStep { at, count, is_over } => {
+            // In a world that nobody has looked at yet there is nothing to count down: its lists are read whole at the first look.
+            if store.world != .Some(world) { return }
             let told = state_told(at.hour, .DelayedAdvance { count, finished: is_over }, .None)
             told.plain.target = named(at.owner)
             let _ = store.script(world, move told)
@@ -47,12 +49,12 @@ fn state_told(hour: i32, change: record.tables.domains.events.EventFeedScriptCha
     script.change = .Some(change)
     script.instance = instance
     let nobody = record.tables.domains.events.EventFeedCountry.NOBODY
-    Told { plain: Plain { hour, source: .ScriptState, actor: nobody, target: nobody, cause: NO_CAUSE }, script, token: .Ok([]), scopes: .Ok([]), frame: 0, scope: 0, definition: 0 }
+    Told { plain: Plain { hour, source: .ScriptState, actor: nobody, target: nobody, cause: NO_CAUSE }, script, token: .Ok(NO_SPAN), scopes: .Ok(NO_SPAN), frame: 0, scope: 0, definition: 0 }
 }
 /// The same with words of ours in place of a name: why a country's lists can't be followed.
-fn reason_told(hour: i32, change: record.tables.domains.events.EventFeedScriptChange, why: str) -> Told {
+priv fn Store.reason_told(mut store: Store, hour: i32, change: record.tables.domains.events.EventFeedScriptChange, why: str) -> Told {
     let told = state_told(hour, change, .None)
-    told.token = .Ok(std.bytes.of_str(why))
+    told.token = .Ok(store.kept.add(std.bytes.of_str(why)))
     told
 }
 
@@ -113,13 +115,14 @@ fn Store.refuse_delayed(mut store: Store, world: u64, hour: i32, owner: record.t
         }
     }
     store.count_rejected(1)
-    let told = reason_told(hour, .DelayedRefused, why)
+    let told = store.reason_told(hour, .DelayedRefused, why)
     told.plain.target = owner
     let _ = store.script(world, move told)
 }
 
-/// The rest are decisions. None of them says anything while the countries aren't known.
+/// The rest are decisions. None of them says anything while the countries aren't known. In a world that nobody has looked at yet each is refused.
 priv fn Store.play_decision(mut store: Store, world: u64, move heard: Heard) {
+    if store.world != .Some(world) { return store.reject(NOT_OBSERVED) }
     let is_open = store.is_observed(world) && store.decisions.matches(world)
     match move heard {
         .PassQuiet { at, list, count } => if is_open {
@@ -127,7 +130,7 @@ priv fn Store.play_decision(mut store: Store, world: u64, move heard: Heard) {
             store.check_decision(done)
         }
         .Mark { at, change, named, days } => if is_open {
-            let done = try store.mark(world, at, change, named, days)
+            let done = try store.mark(world, at, change, move named, days)
             store.check_decision(done)
         }
         .Placed { at, decision, change, picture, set, cause, otherwise } => {
@@ -193,11 +196,11 @@ priv fn granted(at: Result<Standing, engine.memory.Refused>) -> Standing fails {
     }
 }
 /// Tells a change of a country's decisions. A text that broke off was told without it, and that is no reason to forget the countries.
-priv fn Store.tell_change(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange) fails { engine.memory.Refused } { store.tell_named(world, at, change, .Ok([]), .None)? }
-priv fn Store.tell_named(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange, token: Result<Vec<u8>, engine.memory.Refused>, days: Option<i32>) fails { engine.memory.Refused } {
+priv fn Store.tell_change(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange) fails { engine.memory.Refused } { store.tell_named(world, at, change, .Ok(NO_SPAN), .None)? }
+priv fn Store.tell_named(mut store: Store, world: u64, at: Standing, change: record.tables.domains.events.DecisionChange, move token: Result<collector.observe.events.notes.Span, engine.memory.Refused>, days: Option<i32>) fails { engine.memory.Refused } {
     let told = state_told(at.hour, .Decision(change), .None)
     told.plain.actor = named(at.owner)
-    told.token = token.clone()
+    told.token = move token
     told.script.days = days
     store.tell(world, move told)?
 }
@@ -209,17 +212,18 @@ priv fn Store.quiet_pass(mut store: Store, world: u64, at: Result<Standing, engi
     store.tell_change(world, standing, record.tables.domains.events.DecisionChange { operation: .PassBegin, container: list, ordinal: count })?
     store.tell_change(world, standing, record.tables.domains.events.DecisionChange { operation: .PassEnd, container: list })?
 }
-fn Store.mark(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, change: record.tables.domains.events.DecisionChange, named_as: Option<Named>, days: Option<i32>) fails { engine.memory.Refused } {
+fn Store.mark(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, change: record.tables.domains.events.DecisionChange, move named_as: Option<Named>, days: Option<i32>) fails { engine.memory.Refused } {
     let standing = granted(at)?
-    if named_as is .Some(name) {
-        let token = granted_text(name.token)?
+    if std.mem.replace(mut named_as, .None) is .Some(name) {
+        let Named { token: read, .. } = move name
+        let token = granted_text(move read)?
         if change.operation == .Erase {
             let told = state_told(standing.hour, .Decision(change), .Some(0))
             told.plain.actor = named(standing.owner)
             told.token = move token
             return store.tell(world, move told)?
         }
-        return store.tell_named(world, standing, change, token, days)?
+        return store.tell_named(world, standing, change, move token, days)?
     }
     let _ = store.decisions.owner(standing.country, named(standing.owner))
     if change.operation == .Invalidate {
@@ -229,9 +233,9 @@ fn Store.mark(mut store: Store, world: u64, at: Result<Standing, engine.memory.R
     }
     store.tell_change(world, standing, change)?
 }
-priv fn granted_text(token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>) -> Result<Vec<u8>, engine.memory.Refused> fails { engine.memory.Refused } {
-    match token {
-        .Ok(text) => text.clone()
+priv fn granted_text(move token: Result<Result<collector.observe.events.notes.Span, engine.memory.Refused>, engine.memory.Refused>) -> Result<collector.observe.events.notes.Span, engine.memory.Refused> fails { engine.memory.Refused } {
+    match move token {
+        .Ok(text) => text
         .Err(refusal) => refused(refusal.why)?
     }
 }
@@ -256,7 +260,7 @@ priv fn Store.finalize(mut store: Store, world: u64, at: Result<Standing, engine
 fn Store.candidates(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, kind: u8, rows: [Candidate]) fails { engine.memory.Refused } {
     let standing = granted(at)?
     for row in rows {
-        let token = granted_text(row.named.token)?
+        let token = granted_text(row.named.token.clone())?
         let told = state_told(standing.hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Candidate, container: kind, ordinal: row.target }), .None)
         told.plain.actor = named(standing.owner)
         told.plain.target = granted_target(row.named.target)?
@@ -286,21 +290,22 @@ priv fn row_of(picture: Option<Picture>, list: u8) -> PictureRow fails { engine.
 struct Set { state: Option<i32> = .None, days: Option<i32> = .None, source: Option<record.tables.domains.events.EventFeedSource> = .None, cause: record.tables.domains.events.EventFeedCause = NO_CAUSE }
 
 /// `is_update`: only what was set is told of its days and state.
-priv fn told_decision(at: Standing, change: record.tables.domains.events.DecisionChange, id: u32, row: PictureRow, set: Set, is_update: bool) -> Told fails { engine.memory.Refused } {
+priv fn told_decision(at: Standing, change: record.tables.domains.events.DecisionChange, id: u32, move row: PictureRow, set: Set, is_update: bool) -> Told fails { engine.memory.Refused } {
+    let PictureRow { days, lifecycle, flags, country_target, numeric_target, token, target } = move row
     let whole = change
-    if change.operation != .Ignore { whole.flags |= row.flags }
+    if change.operation != .Ignore { whole.flags |= flags }
     let told = state_told(at.hour, .Decision(whole), .Some(id))
     told.plain.actor = named(at.owner)
     if set.source is .Some(source) {
         told.plain.source = source
         told.plain.cause = set.cause
     }
-    told.token = granted_text(row.token)?
-    told.script.days = if set.days.is_none() && !is_update { .Some(row.days) } else { set.days }
-    told.script.lifecycle = if set.state.is_none() && !is_update { .Some(row.lifecycle) } else { set.state }
-    told.script.country_target = row.country_target
-    told.script.numeric_target = row.numeric_target
-    told.plain.target = granted_target(row.target)?
+    told.token = granted_text(move token)?
+    told.script.days = if set.days.is_none() && !is_update { .Some(days) } else { set.days }
+    told.script.lifecycle = if set.state.is_none() && !is_update { .Some(lifecycle) } else { set.state }
+    told.script.country_target = country_target
+    told.script.numeric_target = numeric_target
+    told.plain.target = granted_target(target)?
     told
 }
 
@@ -323,7 +328,7 @@ fn Store.select(mut store: Store, world: u64, at: Standing, decision: u64, chang
         }
         if told_as.operation != .Store && old.is_none() && !is_baseline { return refused("decision writer has no retained instance certificate")? }
     }
-    let told = told_decision(at, told_as, id, row, set, is_update)?
+    let told = told_decision(at, told_as, id, move row, set, is_update)?
     store.tell(world, move told)?
 }
 priv fn Store.place(mut store: Store, world: u64, at: Result<Standing, engine.memory.Refused>, decision: u64, change: record.tables.domains.events.DecisionChange, picture: Option<Picture>, set: Option<(i32, i32)>, cause: record.tables.domains.events.EventFeedCause) fails { engine.memory.Refused } {
@@ -389,7 +394,7 @@ fn Store.refuse_decisions(mut store: Store, world: u64, hour: i32, country: u64,
     store.need_recovery()
     if !store.decisions.refuse(country) { return }
     store.count_rejected(1)
-    let told = reason_told(hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Refused, container: 0 }), why)
+    let told = store.reason_told(hour, .Decision(record.tables.domains.events.DecisionChange { operation: .Refused, container: 0 }), why)
     told.plain.actor = owner
     store.tell(world, move told)?
 }

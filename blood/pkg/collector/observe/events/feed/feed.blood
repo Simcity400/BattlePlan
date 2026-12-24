@@ -25,12 +25,16 @@ pub struct Feed {
     priv played: Option<u64>
     /// The pages of the notes that were read since the last frame was staged.
     priv pages: Vec<u64>
+    priv note: collector.observe.events.notes.Written
     priv is_open: bool
 }
 
 /// `last` is the highest number of an event in the recording, `counts` the counts of its last row.
 pub fn Feed.new(last: Option<u64>, counts: record.tables.domains.events.EventFeedCounts) -> Feed fails { engine.memory.Refused } {
-    Feed { store: Store.new(last, counts)?, windows: collector.observe.events.windows.Windows.new(), played: .None, pages: [], is_open: false }
+    Feed {
+        store: Store.new(last, counts)?, windows: collector.observe.events.windows.Windows.new(), played: .None, pages: []
+        note: collector.observe.events.notes.Written.blank(), is_open: false
+    }
 }
 
 /// Room for what the hooks remember.
@@ -46,15 +50,13 @@ pub fn close() needs { collector.slots.Native } { AIDS.close() }
 pub fn Feed.look(mut feed: Feed, events: [collector.core.Event], world: u64, hour: i32, is_full: bool, hooks: Hooks) -> record.tables.domains.events.EventFeedHistoryRow needs {
     engine.memory.Memory, exe.sites.Sites, engine.memory.Known, collector.memory.Keeping, collector.slots.Native
 } {
-    if feed.is_open {
-        feed.store.lost()
-        feed.pages.clear()
-    }
+    let is_lost = feed.is_open
+    if is_lost { feed.pages.clear() }
     feed.is_open = true
     for event in events {
         if !is_ours(event.hook) { continue }
         // Its pages are let go with this frame, also when it was played for the one that was lost.
-        let heard = hear_any(event.fields, mut feed.pages)
+        let heard = hear_any(event.fields, mut feed.pages, mut feed.note, mut feed.store.kept)
         if feed.played is .Some(last) { if event.number <= last { continue } }
         feed.played = .Some(event.number)
         match move heard {
@@ -62,6 +64,8 @@ pub fn Feed.look(mut feed: Feed, events: [collector.core.Event], world: u64, hou
             .Window(piece) => feed.windows.play(event.world, move piece)
         }
     }
+    // What happened since then was still told on what was known; only now does nobody know anything.
+    if is_lost { feed.store.lost() }
     if hooks.feed is .Some(why) { return refused_row(world, hour, why) }
     let was_recovering = feed.store.recovered
     feed.store.prepare(world)
@@ -78,8 +82,8 @@ priv fn Feed.seal(mut feed: Feed, world: u64, hour: i32, hooks: Hooks) -> record
         feed.store.invalidate(why)
         return refused_row(world, hour, why)
     } }
-    let row = sealed.row.clone()
-    row.windows = .Value(feed.windows.take(world, sealed.verdicts, hooks.verdicts, hooks.windows))
+    let Sealed { row, verdicts } = move sealed
+    row.windows = .Value(feed.windows.take(world, verdicts, hooks.verdicts, hooks.windows))
     row.intern_tokens() catch { record.Invalid { why } => {
         feed.store.invalidate(why)
         return refused_row(world, hour, why)
@@ -112,7 +116,10 @@ pub fn Feed.untold(feed: Feed) -> u64 {
 
 enum Any { Feed(Heard), Window(collector.observe.events.windows.Piece) }
 /// The first number says what an event is, and whether it is about a window.
-priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>) -> Any needs { collector.memory.Keeping } {
-    if fields[0] & 0xff >= collector.observe.events.windows.FIRST { .Window(collector.observe.events.windows.hear(fields, mut pages)) } else { .Feed(hear(fields, mut pages)) }
+priv fn hear_any(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Any needs { collector.memory.Keeping } {
+    if fields[0] & 0xff >= collector.observe.events.windows.FIRST { return .Window(collector.observe.events.windows.hear(fields, mut pages)) }
+    .Feed(hear_into(fields, mut pages, mut note, mut kept))
 }
-priv fn is_ours(hook: u32) -> bool { collector.timing.Hook.of(hook).family() is .EventFeed | .EventVerdicts | .EventWindows }
+/// The families whose events the feed plays. Whoever else sees something for it calls `fact` and the others, which tell by a hook of ours.
+pub const HEARS: [collector.timing.Family; 3] = [.EventFeed, .EventVerdicts, .EventWindows]
+priv fn is_ours(hook: u32) -> bool { HEARS.any({ family => family == collector.timing.Hook.of(hook).family() }) }

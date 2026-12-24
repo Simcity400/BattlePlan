@@ -9,19 +9,60 @@ struct Plain {
     target: record.tables.domains.events.EventFeedCountry
     cause: record.tables.domains.events.EventFeedCause
 }
+/// The texts and scopes of all events that are in no frame yet, one behind the other. An event says where its own lie (`Span`): a busy hour has
+/// hundreds of them, and none takes memory of its own.
+struct Kept { texts: Vec<u8>, scopes: Vec<NamedScope> }
+/// A scope, and where the three names of its country lie among the texts.
+struct NamedScope { scope: record.tables.base.EventFeedScope, names: Option<[collector.observe.events.notes.Span; 3]> }
+const NO_SPAN: collector.observe.events.notes.Span = collector.observe.events.notes.Span { start: 0, length: 0 }
+
+fn Kept.new() -> Kept { Kept { texts: [], scopes: [] } }
+fn Kept.clear(mut kept: Kept) {
+    kept.texts.clear()
+    kept.scopes.clear()
+}
+fn Kept.text(kept: Kept, span: collector.observe.events.notes.Span) -> [u8] from { kept } { kept.texts[span.start..span.start + span.length] }
+fn Kept.add(mut kept: Kept, text: [u8]) -> collector.observe.events.notes.Span {
+    let start = kept.texts.len()
+    kept.texts.push_bytes(text)
+    collector.observe.events.notes.Span { start, length: text.len() }
+}
+/// A scope as the recording has it.
+fn Kept.scope(kept: Kept, at: u64) -> record.tables.base.EventFeedScope {
+    let scope = kept.scopes[at].scope.clone()
+    if kept.scopes[at].names is .Some(names) { scope.country_names = .Some([kept.text(names[0]).to_vec(), kept.text(names[1]).to_vec(), kept.text(names[2]).to_vec()]) }
+    scope
+}
+/// Takes what a script has out of another list, and says where it lies here.
+fn Kept.take_over(mut kept: Kept, old: Kept, script: record.tables.domains.events.EventFeedScript) -> record.tables.domains.events.EventFeedScript {
+    let moved = script
+    moved.token_start = kept.add(old.text(collector.observe.events.notes.Span { start: script.token_start.to_u64(), length: script.token_len.to_u64() })).start.to_u32()
+    moved.scope_start = kept.scopes.len().to_u32()
+    for i in 0..script.scope_len.to_u64() {
+        let one = old.scopes[script.scope_start.to_u64() + i].clone()
+        if one.names is .Some(names) {
+            let own: [collector.observe.events.notes.Span; 3] = [NO_SPAN; 3]
+            for j in 0u64..3 { own[j] = kept.add(old.text(names[j])) }
+            one.names = .Some(own)
+        }
+        kept.scopes.push(move one)
+    }
+    moved
+}
+
 /// The same with what a script gave to it. A text or a scope that couldn't be read to its end is missing, and says why.
 struct Told {
     plain: Plain
     script: record.tables.domains.events.EventFeedScript
-    token: Result<Vec<u8>, engine.memory.Refused>
-    scopes: Result<Vec<record.tables.base.EventFeedScope>, engine.memory.Refused>
+    token: Result<collector.observe.events.notes.Span, engine.memory.Refused>
+    scopes: Result<collector.observe.events.notes.Span, engine.memory.Refused>
     frame: u64
     scope: u64
     definition: u64
 }
 /// A decision's name, whom it is aimed at, and the country at the root of a target.
 struct Named {
-    token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>
+    token: Result<Result<collector.observe.events.notes.Span, engine.memory.Refused>, engine.memory.Refused>
     target: Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused>
     root: Option<u32>
 }
@@ -36,7 +77,7 @@ struct PictureRow {
     flags: u8
     country_target: Option<u32>
     numeric_target: Option<i32>
-    token: Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused>
+    token: Result<Result<collector.observe.events.notes.Span, engine.memory.Refused>, engine.memory.Refused>
     target: Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused>
 }
 /// Whose list of coming events it was: the country's object, its own place among the countries, and its name.
@@ -73,67 +114,73 @@ struct Known { at: Result<Standing, engine.memory.Refused>, picture: Option<Pict
 /// What is told when the store doesn't know the decision.
 enum Otherwise { Nothing, Told(Told), Refused(engine.memory.Refused) }
 
-/// Takes an event apart. The pages of its note go into `pages`, to be let go once the frame is staged.
+/// Takes one event apart, for whoever wants to know no more than what it says without its texts.
 fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory.Keeping } {
+    let note = collector.observe.events.notes.Written.blank()
+    let kept = Kept.new()
+    hear_into(fields, mut pages, mut note, mut kept)
+}
+/// Takes an event apart. The pages of its note go into `pages`, to be let go once the frame is staged, and its texts and scopes into `kept`.
+fn hear_into(fields: [u64; 6], mut pages: Vec<u64>, mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Heard needs { collector.memory.Keeping } {
     let what: What = std.arena.Ordinal.of(fields[0] & 0xff)
     let list = (fields[0] >> 8 & 0xff).to_u8()
     let flags = (fields[0] >> 16 & 0xff).to_u8()
     let operation: record.tables.domains.events.DecisionOperation = std.arena.Ordinal.of(fields[0] >> 24 & 0xff)
     let ordinal = (fields[0] >> 32).to_u32()
     let object = fields[2]
-    let note = collector.observe.events.notes.Written.open(fields[1], mut pages)
+    note.turn_to(fields[1], mut pages)
     match what {
         .Refused => .Refused(note.words())
         .WarBegun | .AnnexBegun => .Begun { number: object, plain: take_plain(mut note) }
         .WarOver => .Over { number: object, proof: take_proof(mut note) }
         .AnnexOver => .Over { number: object, proof: .Ok(true) }
         .Fact => .Fact(take_plain(mut note))
-        .Script => .Script(take_told(mut note))
+        .Script => .Script(take_told(mut note, mut kept))
         .Instance => .Instance { frame: object, instance: ordinal }
         .Window => .Window { frame: object, verdict: record.tables.base.WindowVerdict.from_code(ordinal) }
         .Registered => {
             let scope = note.long()
             let definition = note.long()
             let instance = note.word()
-            .Registered { scope, definition, instance, told: take_told_or_why(mut note) }
+            .Registered { scope, definition, instance, told: take_told_or_why(mut note, mut kept) }
         }
         .DelayedStored => {
             let event = note.long()
             let country = note.long()
             let owner = note.word()
-            .DelayedStored { event, country, owner, told: take_told_or_why(mut note) }
+            .DelayedStored { event, country, owner, told: take_told_or_why(mut note, mut kept) }
         }
         .DelayedRemoved => take_removed(object, list != 0, flags != 0, mut note)
-        .DelayedReset => .DelayedReset { country: object, told: take_told_or_why(mut note) }
+        .DelayedReset => .DelayedReset { country: object, told: take_told_or_why(mut note, mut kept) }
         .DelayedStep => .DelayedStep { at: standing_in(fields), count: ordinal, is_over: flags != 0 }
         .PassQuiet => .PassQuiet { at: take_standing(fields, mut note), list, count: ordinal }
         .Mark => {
             let change = record.tables.domains.events.DecisionChange { operation, container: list & 0x7f, flags, ordinal }
             let at = take_standing(fields, mut note)
             if list & NAMED == 0 || at is .Err(_) { return .Mark { at: move at, change, named: .None, days: .None } }
-            let named = take_named(mut note)
+            let named = take_named(mut note, mut kept.texts)
             .Mark { at: move at, change, named: .Some(move named), days: note.maybe_int() }
         }
         .Placed => {
             let change = record.tables.domains.events.DecisionChange { operation: .Store, container: list, flags, ordinal }
             let at = take_standing(fields, mut note)
-            let picture = picture_if(at is .Ok(_), mut note)
+            let picture = picture_if(at is .Ok(_), mut note, mut kept.texts)
             if !note.flag() { return .Placed { at: move at, decision: object, change, picture: move picture, set: .None, cause: NO_CAUSE, otherwise: .Nothing } }
             let state = note.int()
             let days = note.int()
             let cause = take_cause(mut note)
-            .Placed { at: move at, decision: object, change, picture: move picture, set: .Some((state, days)), cause, otherwise: take_otherwise(mut note) }
+            .Placed { at: move at, decision: object, change, picture: move picture, set: .Some((state, days)), cause, otherwise: take_otherwise(mut note, mut kept) }
         }
         .Changed => {
             let change = record.tables.domains.events.DecisionChange { operation, container: 0, flags, ordinal }
             let at = take_standing(fields, mut note)
-            let picture = picture_if(at is .Ok(_), mut note)
+            let picture = picture_if(at is .Ok(_), mut note, mut kept.texts)
             let state = note.maybe_int()
             .Changed { at: move at, decision: object, change, picture: move picture, state, days: note.maybe_int() }
         }
         .Retired => {
             let at = take_standing(fields, mut note)
-            let picture = picture_if(at is .Ok(_) && flags & 2 != 0, mut note)
+            let picture = picture_if(at is .Ok(_) && flags & 2 != 0, mut note, mut kept.texts)
             .Retired { at: move at, decision: object, is_swapped: flags & 1 != 0, is_visited: flags & 2 != 0, picture: move picture }
         }
         .Candidates => {
@@ -142,7 +189,7 @@ fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory
             if at is .Ok(_) {
                 while note.flag() {
                     let target = note.word()
-                    rows.push(Candidate { target, named: take_named(mut note) })
+                    rows.push(Candidate { target, named: take_named(mut note, mut kept.texts) })
                 }
             }
             .Candidates { at: move at, kind: list, rows: move rows }
@@ -154,14 +201,14 @@ fn hear(fields: [u64; 6], mut pages: Vec<u64>) -> Heard needs { collector.memory
             .Finalized { at: move at, seed, is_overridden: if is_read { note.int() } else { 0 } }
         }
         .Result => {
-            let known = take_known(fields, mut note)
+            let known = take_known(fields, mut note, mut kept.texts)
             let state = note.maybe_int()
             let days = note.maybe_int()
             let cause = take_cause(mut note)
-            .Result { known: move known, decision: object, state, days, source: std.arena.Ordinal.of(list.to_u64()), cause, otherwise: take_otherwise(mut note) }
+            .Result { known: move known, decision: object, state, days, source: std.arena.Ordinal.of(list.to_u64()), cause, otherwise: take_otherwise(mut note, mut kept) }
         }
         .Reactivated => {
-            let known = take_known(fields, mut note)
+            let known = take_known(fields, mut note, mut kept.texts)
             let state = note.int()
             let days = note.int()
             .Reactivated { known: move known, decision: object, state, days, is_paired: flags != 0, cause: take_cause(mut note) }
@@ -179,10 +226,10 @@ priv fn standing_in(fields: [u64; 6]) -> Standing {
 priv fn take_standing(fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> Result<Standing, engine.memory.Refused> {
     if fields[5] >> 32 != 0 { .Ok(standing_in(fields)) } else { .Err(engine.memory.Refused { why: note.words() }) }
 }
-priv fn take_known(fields: [u64; 6], mut note: collector.observe.events.notes.Written) -> Option<Known> {
+priv fn take_known(fields: [u64; 6], mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> Option<Known> {
     if !note.flag() { return .None }
     let at = take_standing(fields, mut note)
-    let picture = picture_if(at is .Ok(_), mut note)
+    let picture = picture_if(at is .Ok(_), mut note, mut texts)
     .Some(Known { at: move at, picture: move picture })
 }
 
@@ -218,18 +265,18 @@ priv fn take_proof(mut note: collector.observe.events.notes.Written) -> Result<b
         .Err(refusal) => .Err(refusal)
     }
 }
-priv fn take_told_or_why(mut note: collector.observe.events.notes.Written) -> Result<Told, engine.memory.Refused> {
+priv fn take_told_or_why(mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Result<Told, engine.memory.Refused> {
     if (try note.granted()) is .Err(refusal) { return .Err(refusal) }
-    .Ok(take_told(mut note))
+    .Ok(take_told(mut note, mut kept))
 }
-priv fn take_otherwise(mut note: collector.observe.events.notes.Written) -> Otherwise {
+priv fn take_otherwise(mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Otherwise {
     match note.byte() {
-        1 => .Told(take_told(mut note))
+        1 => .Told(take_told(mut note, mut kept))
         2 => .Nothing
         _ => .Refused(engine.memory.Refused { why: note.words() })
     }
 }
-priv fn take_told(mut note: collector.observe.events.notes.Written) -> Told {
+priv fn take_told(mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Told {
     let plain = take_plain(mut note)
     let script = NO_SCRIPT
     if note.flag() {
@@ -243,11 +290,11 @@ priv fn take_told(mut note: collector.observe.events.notes.Written) -> Told {
     script.lifecycle = note.maybe_int()
     script.days = note.maybe_int()
     script.change = take_change(mut note)
-    let token = try note.text()
+    let token = try note.push_text(mut kept.texts)
     let frame = note.long()
     let scope = note.long()
     let definition = note.long()
-    Told { plain: move plain, script, token: move token, scopes: take_scopes(mut note), frame, scope, definition }
+    Told { plain: move plain, script, token: move token, scopes: take_scopes(mut note, mut kept), frame, scope, definition }
 }
 priv fn take_change(mut note: collector.observe.events.notes.Written) -> Option<record.tables.domains.events.EventFeedScriptChange> {
     .Some(match note.byte() {
@@ -281,20 +328,27 @@ priv fn take_change(mut note: collector.observe.events.notes.Written) -> Option<
         _ => .DelayedRefused
     })
 }
-priv fn take_scopes(mut note: collector.observe.events.notes.Written) -> Result<Vec<record.tables.base.EventFeedScope>, engine.memory.Refused> {
-    let scopes: Vec<record.tables.base.EventFeedScope> = []
+priv fn take_scopes(mut note: collector.observe.events.notes.Written, mut kept: Kept) -> Result<collector.observe.events.notes.Span, engine.memory.Refused> {
+    let start = kept.scopes.len()
     loop {
         match note.byte() {
             0 => break
-            2 => return .Err(engine.memory.Refused { why: note.words() })
-            _ => scopes.push(take_scope(mut note))
+            2 => {
+                kept.scopes.truncate(start)
+                return .Err(engine.memory.Refused { why: note.words() })
+            }
+            _ => {
+                let one = take_scope(mut note, mut kept.texts)
+                kept.scopes.push(move one)
+            }
         }
     }
+    let length = kept.scopes.len() - start
     // No scope was asked for, or the names of its countries could have been written meanwhile.
-    if !scopes.is_empty() && !note.flag() { for scope in mut scopes { scope.country_names = .None } }
-    .Ok(move scopes)
+    if length != 0 && !note.flag() { for i in start..start + length { kept.scopes[i].names = .None } }
+    .Ok(collector.observe.events.notes.Span { start, length })
 }
-priv fn take_scope(mut note: collector.observe.events.notes.Written) -> record.tables.base.EventFeedScope {
+priv fn take_scope(mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> NamedScope {
     let country = note.word()
     let random: [u32; 2] = [0; 2]
     for i in 0u64..2 { random[i] = note.word() }
@@ -308,25 +362,33 @@ priv fn take_scope(mut note: collector.observe.events.notes.Written) -> record.t
     let target_storage_unrecorded = note.flag()
     let tooltip_storage_unrecorded = note.flag()
     let country_id: Option<u32> = .None
-    let country_names: Option<[Vec<u8>; 3]> = .None
+    let names: Option<[collector.observe.events.notes.Span; 3]> = .None
     if note.flag() {
         country_id = .Some(note.word())
         if note.flag() {
-            let name = try note.text()
-            let definite = try note.text()
-            let adjective = try note.text()
-            if name is .Ok(first) && definite is .Ok(second) && adjective is .Ok(third) { country_names = .Some([first.clone(), second.clone(), third.clone()]) }
+            let found: [collector.observe.events.notes.Span; 3] = [NO_SPAN; 3]
+            let is_whole = true
+            for i in 0u64..3 {
+                match (try note.push_text(mut texts)) {
+                    .Ok(name) => found[i] = name
+                    .Err(_) => is_whole = false
+                }
+            }
+            if is_whole { names = .Some(found) }
         }
     }
-    record.tables.base.EventFeedScope {
-        country, random, bindings, state, references, strategic_region, combat_context_unrecorded, target_storage_unrecorded, tooltip_storage_unrecorded
-        country_attempted: true, country_id, country_names: move country_names
+    NamedScope {
+        scope: record.tables.base.EventFeedScope {
+            country, random, bindings, state, references, strategic_region, combat_context_unrecorded, target_storage_unrecorded, tooltip_storage_unrecorded
+            country_attempted: true, country_id, country_names: .None
+        }
+        names
     }
 }
 
-priv fn take_named_text(mut note: collector.observe.events.notes.Written) -> Result<Result<Vec<u8>, engine.memory.Refused>, engine.memory.Refused> {
+priv fn take_named_text(mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> Result<Result<collector.observe.events.notes.Span, engine.memory.Refused>, engine.memory.Refused> {
     if (try note.granted()) is .Err(refusal) { return .Err(refusal) }
-    .Ok(try note.text())
+    .Ok(try note.push_text(mut texts))
 }
 priv fn take_target(mut note: collector.observe.events.notes.Written) -> Result<Option<record.tables.domains.events.EventFeedCountry>, engine.memory.Refused> {
     match note.byte() {
@@ -336,17 +398,17 @@ priv fn take_target(mut note: collector.observe.events.notes.Written) -> Result<
     }
 }
 /// Behind a name that couldn't be found stands nothing.
-priv fn take_named(mut note: collector.observe.events.notes.Written) -> Named {
-    let token = take_named_text(mut note)
+priv fn take_named(mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> Named {
+    let token = take_named_text(mut note, mut texts)
     if token is .Err(_) { return Named { token: move token, target: .Ok(.None), root: .None } }
     let target = take_target(mut note)
     Named { token: move token, target: move target, root: note.maybe_word() }
 }
-priv fn picture_if(is_there: bool, mut note: collector.observe.events.notes.Written) -> Option<Picture> {
+priv fn picture_if(is_there: bool, mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> Option<Picture> {
     if !is_there { return .None }
-    .Some(take_picture(mut note))
+    .Some(take_picture(mut note, mut texts))
 }
-priv fn take_picture(mut note: collector.observe.events.notes.Written) -> Picture {
+priv fn take_picture(mut note: collector.observe.events.notes.Written, mut texts: Vec<u8>) -> Picture {
     let kind = note.byte()
     if (try note.granted()) is .Err(refusal) { return Picture { kind, row: .Err(refusal) } }
     let days = note.int()
@@ -354,7 +416,7 @@ priv fn take_picture(mut note: collector.observe.events.notes.Written) -> Pictur
     let flags = note.byte()
     let country_target = note.maybe_word()
     let numeric_target = note.maybe_int()
-    let token = take_named_text(mut note)
+    let token = take_named_text(mut note, mut texts)
     Picture { kind, row: .Ok(PictureRow { days, lifecycle, flags, country_target, numeric_target, token: move token, target: take_target(mut note) }) }
 }
 priv fn take_removed(event: u64, is_passing: bool, is_visited: bool, mut note: collector.observe.events.notes.Written) -> Heard {

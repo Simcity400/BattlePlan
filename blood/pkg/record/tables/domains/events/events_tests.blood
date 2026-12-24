@@ -120,6 +120,26 @@ test "a script's operands lie inside the row" {
     assert !valid(row)
 }
 
+test "each different token is kept once, in the order of its first event" {
+    let row = feed()
+    let words: [str; 6] = ["later.2", "", "early.1", "later.2", "early.1", ""]
+    let one = row.events.list[0]
+    let list: Vec<EventFeedEvent> = []
+    for i in 0..words.len() {
+        let script = NOBODY
+        script.option = .Some(0)
+        script.token_start = row.script_tokens.len().to_u32()
+        script.token_len = words[i].len().to_u32()
+        row.script_tokens.push_bytes(std.bytes.of_str(words[i]))
+        list.push(EventFeedEvent { sequence: 4 + i, source: .EventOption, script: .Some(script), ..one })
+    }
+    row.counts = .Some(EventFeedCounts { acquired: 6, settled: 6, failed: 0, rejected: 0 })
+    row.put_entries(move list)
+    row.intern_tokens()?
+    assert row.script_tokens == std.bytes.of_str("later.2early.1") && valid(row)
+    for i in 0..words.len() { assert row.events.list[i].script is .Some(script) && row.token(script) == std.bytes.of_str(words[i]).view_of() }
+}
+
 test "routes keep their numbers and names" {
     let known: u64 = 0
     for code in 0u32..256 {
