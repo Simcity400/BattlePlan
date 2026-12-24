@@ -9,34 +9,230 @@ const SECOND_COUNTRY: facts.kit.Field = facts.kit.RELATION_TUPLES.field("second_
 const PACT_START: facts.kit.Field = facts.kit.RELATION_TUPLES.field("start_hour")
 const PACT_END: facts.kit.Field = facts.kit.RELATION_TUPLES.field("end_hour")
 
+const UNREADABLE_PACT: str = "An agreement's countries or dates were not recorded at this hour"
+const SLOT_TOO_HIGH: str = "This country cannot be shown on the pacts timeline"
+const NO_NAME_TO_NOTE: str = "This kind's name was not recorded, so there is no name to note"
+
 @derive(Eq, record.rows.Value)
 pub struct PactSpans { pub spans: facts.kit.SpanRows }
 impl facts.sweep.Lasting for PactSpans {
     fn name() -> str { "pacts" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: PactSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: PactSpans, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
 }
 /// The countries and the kind out of the key of a span.
 pub fn pact_countries(key: u64) -> (u32, u32) { ((key >> 48).to_u32(), ((key >> 32) & 0xffff).to_u32()) }
 pub fn pact_kind(key: u64) -> u32 { key.to_u32() }
 /// The hour in which it runs out, if the game has one, out of the `id` of a span.
 pub fn pact_expires(id: i64) -> Option<i32> { let hour = (id >> 32).to_i32(); if hour > 0 { .Some(hour) } else { .None } }
+/// When it began and when it runs out, 0 for what the game does not say.
+priv fn pact_id(start: i32, end: i32) -> i64 {
+    let from = std.num.max(start, 0)
+    ((if end > from { end.to_i64() } else { 0 }) << 32) | from.to_i64()
+}
 
-pub struct PactSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook }
-pub fn PactSweep.new() -> PactSweep { PactSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new() } }
-pub fn PactSweep.found(mut _sweep: PactSweep) -> PactSpans { sys.missing() }
+/// Which rows of the game's table say an agreement. It is told anew only when one of its own rows moved; the Rust app goes through the whole
+/// table for every row that does.
+pub struct PactSweep {
+    holders: facts.sweep.Holders
+    book: facts.sweep.SpanBook
+    spans: facts.kit.SpanRows
+    /// By row the key of its agreement, and by key the rows.
+    key_of: Map<u32, u64>
+    rows_of: Map<u64, Vec<u32>>
+    /// Agreements that begin later than they were told, with that hour. The game has none, but a mod may.
+    coming: Vec<(i32, u64)>
+    is_dark: bool
+    /// Why the game's words for relations cannot be trusted.
+    unspelled: Option<str>
+}
+pub fn PactSweep.new() -> PactSweep {
+    PactSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new(), spans: facts.kit.SpanRows.nothing(), key_of: Map.new(), rows_of: Map.new(), coming: [], is_dark: true, unspelled: .None }
+}
+pub fn PactSweep.found(mut sweep: PactSweep) -> PactSpans { PactSpans { spans: std.mem.replace(mut sweep.spans, facts.kit.SpanRows.nothing()) } }
 impl facts.sweep.Sweep for PactSweep {
     fn reads(_sweep: PactSweep) -> Vec<facts.kit.Field> { [FIRST_COUNTRY, SECOND_COUNTRY, PACT_START, PACT_END, LINKED_SLOT, facts.shared.LITERAL, facts.kit.TAG_HOLDERS.rows()] }
-    fn hour(mut _sweep: PactSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    /// Of the game's words only those for its relations.
+    fn only(_sweep: PactSweep) -> Vec<facts.kit.KeyRange> {
+        let rows: Vec<facts.kit.KeyRange> = []
+        for relation in game.model.diplomacy.RELATIONS {
+            let key = record.file.Key { high: 0, low: relation.id().to_u64() }
+            rows.push(facts.kit.LEXICAL_TOKENS.between(key, key))
+        }
+        rows
+    }
+    fn hour(mut sweep: PactSweep, mut past: facts.sweep.Past) {
+        let is_led = sweep.holders.follow(past)
+        if past.whole || has_changed(past, facts.kit.LEXICAL_TOKENS) { sweep.unspelled = unspelled_relation(past.tables) }
+        let tuples: view facts.kit.TableAt = past.at(facts.kit.RELATION_TUPLES)
+        let dark: Option<str> = if !tuples.complete() { .Some(tuples.refusal().why) } else if sweep.unspelled is .Some(why) { .Some(why.clone()) } else { sweep.holders.refused.clone() }
+        if dark is .Some(_) { sweep.darken(past.hour, dark); return }
+        let is_listing = past.whole || sweep.is_dark || is_led || has_changed(past, facts.kit.COUNTRY_LINKS)
+        let moves: view facts.sweep.Moves = past.moves(facts.kit.RELATION_TUPLES)
+        if !is_listing && moves.touched.is_empty() && moves.died.is_empty() { return }
+        // Each agreement of which something moved, and whether it held in the hour before.
+        let moved: Map<u64, bool> = Map.new()
+        let why = if is_listing { sweep.list(past, mut moved) } else { sweep.follow(past, mut moved) }
+        if why is .Some(_) { sweep.darken(past.hour, why); return }
+        let was_dark = sweep.book.go_to(past.hour, .None) || past.whole
+        sweep.is_dark = false
+        for one in sweep.coming { if one.0 == past.hour && !moved.contains(one.1) { moved.insert(one.1, true) } }
+        for key in moved.keys_view() { sweep.tell(past, key, !was_dark && !(moved.get_cloned(key) ?? false)) }
+    }
     fn wake(_sweep: PactSweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: PactSweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: PactSweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: PactSweep, through: i32) { sweep.spans = sweep.book.finish(through) }
+}
+/// Why a word that stands for a relation cannot be told, for the first of them.
+priv fn unspelled_relation(tables: facts.kit.Tables) -> Option<str> {
+    for relation in game.model.diplomacy.RELATIONS { if facts.shared.fixed_word(tables, relation) is .Err(why) { return .Some(why) } }
+    .None
+}
+priv fn PactSweep.darken(mut sweep: PactSweep, hour: i32, why: Option<str>) {
+    let _ = sweep.book.go_to(hour, why)
+    sweep.is_dark = true
+    sweep.key_of = Map.new()
+    sweep.rows_of = Map.new()
+    sweep.coming = []
+}
+/// The agreement that a row says: nothing where nobody holds one of the countries or another view shows it. Fails with why the hour is dark.
+priv fn PactSweep.key_in(sweep: PactSweep, past: facts.sweep.Past, row: u32) -> Result<Option<u64>, str> {
+    let tuples: view facts.kit.TableAt = past.at(facts.kit.RELATION_TUPLES)
+    let (first, second) = (tuples.number(FIRST_COUNTRY, row) ?? -1, tuples.number(SECOND_COUNTRY, row) ?? -1)
+    if first < 0 || second < 0 || first > std.u32.MAX.to_i64() || second > std.u32.MAX.to_i64() { return .Err(UNREADABLE_PACT) }
+    if tuples.small_number(PACT_START, row) is .None || tuples.small_number(PACT_END, row) is .None { return .Err(UNREADABLE_PACT) }
+    let .Some(one) = sweep.slot(past, first.to_u32()) else { return .Ok(.None) }
+    let .Some(other) = sweep.slot(past, second.to_u32()) else { return .Ok(.None) }
+    if one > 0xffff || other > 0xffff { return .Err(SLOT_TOO_HIGH) }
+    let .Some((kind, from, to)) = game.model.diplomacy.normalize_pact((tuples.key(row).low >> 16).to_u32(), one, other) else { return .Ok(.None) }
+    .Ok(.Some((from.to_u64() << 48) | (to.to_u64() << 32) | kind.to_u64()))
+}
+/// The slot to which the links lead, when somebody holds it, otherwise the first in which the country stands.
+priv fn PactSweep.slot(sweep: PactSweep, past: facts.sweep.Past, country: u32) -> Option<u32> {
+    let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+    if links.complete() && facts.kit.slot_of(links, country) is .Some(slot) && sweep.holders.held(slot) { return .Some(slot) }
+    let own = sweep.holders.slots_of(country)
+    if own.is_empty() { .None } else { .Some(own[0]) }
+}
+/// Goes through all rows. Returns why the hour is dark, if it is.
+priv fn PactSweep.list(mut sweep: PactSweep, past: facts.sweep.Past, mut moved: Map<u64, bool>) -> Option<str> {
+    for key in sweep.rows_of.keys_view() { moved.insert(key, true) }
+    sweep.key_of = Map.new()
+    sweep.rows_of = Map.new()
+    let too_high: Option<str> = .None
+    for row in past.at(facts.kit.RELATION_TUPLES).rows() {
+        match sweep.key_in(past, row) {
+            // That a row cannot be read is said before that a country has no place.
+            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why) }; too_high = .Some(why) }
+            .Ok(.Some(key)) => sweep.join(row, key, mut moved)
+            .Ok(.None) => {}
+        }
+    }
+    too_high
+}
+/// The same for the rows that moved.
+priv fn PactSweep.follow(mut sweep: PactSweep, past: facts.sweep.Past, mut moved: Map<u64, bool>) -> Option<str> {
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.RELATION_TUPLES)
+    for row in moves.all() { sweep.leave(row, mut moved) }
+    let too_high: Option<str> = .None
+    for row in moves.touched {
+        match sweep.key_in(past, row) {
+            .Err(why) => { if why == UNREADABLE_PACT { return .Some(why) }; too_high = .Some(why) }
+            .Ok(.Some(key)) => sweep.join(row, key, mut moved)
+            .Ok(.None) => {}
+        }
+    }
+    too_high
+}
+priv fn PactSweep.join(mut sweep: PactSweep, row: u32, key: u64, mut moved: Map<u64, bool>) {
+    if !moved.contains(key) { moved.insert(key, sweep.rows_of.contains(key)) }
+    let rows = sweep.rows_of.remove(key) ?? []
+    rows.push(row)
+    sweep.rows_of.insert(key, rows)
+    sweep.key_of.insert(row, key)
+}
+priv fn PactSweep.leave(mut sweep: PactSweep, row: u32, mut moved: Map<u64, bool>) {
+    let .Some(key) = sweep.key_of.remove(row) else { return }
+    if !moved.contains(key) { moved.insert(key, true) }
+    let rows = sweep.rows_of.remove(key) ?? []
+    let left: Vec<u32> = [own for own in rows if own != row]
+    if !left.is_empty() { sweep.rows_of.insert(key, left) }
+}
+/// Writes down how an agreement stands. `is_new`: nothing said it in the hour before, which is known.
+priv fn PactSweep.tell(mut sweep: PactSweep, past: facts.sweep.Past, key: u64, is_new: bool) {
+    if sweep.coming.any({ one => one.1 == key }) { sweep.coming.retain { one => one.1 != key } }
+    let .Some(rows) = sweep.rows_of.get_cloned(key) else { sweep.book.ended(key); return }
+    let tuples: view facts.kit.TableAt = past.at(facts.kit.RELATION_TUPLES)
+    // Of several rows the earliest hour that is one counts, and the latest end.
+    let (start, end): (i32, i32) = (0, std.i32.MIN)
+    for row in rows {
+        let from = tuples.small_number(PACT_START, row) ?? 0
+        if from > 0 && (start == 0 || from < start) { start = from }
+        end = std.num.max(end, tuples.small_number(PACT_END, row) ?? 0)
+    }
+    let (first, second) = pact_countries(key)
+    sweep.book.holds(key, (first.to_u64() << 32) | second.to_u64(), pact_id(start, end), if start > 0 { start == past.hour } else { is_new })
+    if start > past.hour { sweep.coming.push((start, key)) }
 }
 
 pub const PACT_KIND_READS: [facts.kit.Field; 2] = [facts.kit.RELATION_TUPLES.rows(), facts.shared.LITERAL]
 /// A row for each of the game's own kinds, and for each other one that an agreement has at the hour. The key is the kind's number.
-pub fn pact_kinds(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn pact_kinds(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer {
+    if unspelled_relation(tables) is .Some(why) { return facts.kit.Answer.refused(at, [], value.missing.Missing.whole(why)) }
+    let kinds: Vec<u32> = [kind for kind in game.model.diplomacy.PACT_TOKENS]
+    let tuples: view facts.kit.TableAt = tables.at(facts.kit.RELATION_TUPLES)
+    if tuples.complete() {
+        // Most rows follow one of the same kind.
+        let last: Option<u32> = .None
+        for row in tuples.rows() {
+            let relation = (tuples.key(row).low >> 16).to_u32()
+            if last == .Some(relation) { continue }
+            last = .Some(relation)
+            if game.model.diplomacy.canonical_pact_kind(relation) is .Some(kind) && !kinds.contains(kind) { kinds.push(kind) }
+        }
+    }
+    kinds.sort()
+    let answer = facts.kit.Answer.new(at, [])
+    for kind in kinds {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: kind.to_u64() })
+        answer.ids.push(.Number(kind.to_u64()))
+    }
+    answer
+}
 /// The name, a note where the app names the kind in its own words, and the colour.
-pub fn pact_kinds_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn pact_kinds_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 0, 1, 0)
+    for row in rows {
+        let kind: u32 = if answer.ids[row.to_u64()] is .Number(number) { number.to_u32() } else { 0 }
+        let named = kind_named(tables, kind)
+        names.texts[0].push(.Some(named.name))
+        names.texts[1].push(.Some(named.note))
+        let order = game.model.diplomacy.pact_kind_order(kind)
+        let place = if order < game.model.diplomacy.PACT_TOKENS.len() { order } else { order + (kind % 16).to_u64() }
+        names.paints[0].push(.Some(.Series(place.to_u8())))
+    }
+    names
+}
+priv fn kind_named(tables: facts.kit.Tables, kind: u32) -> facts.shared.Grouping needs { facts.kit.Content } {
+    let no_note = value.not_applicable<value.Text>(value.Reason.of(NO_NAME_TO_NOTE))
+    let spelling: str = ""
+    // The game's own kinds are told by their number alone.
+    if !game.model.diplomacy.PACT_TOKENS.contains(kind) {
+        match facts.shared.spelling(tables, kind) {
+            .Ok(word) => spelling = word ?? ""
+            .Err(why) => return facts.shared.Grouping { name: value.not_recorded(value.Reason.of(why)), note: no_note }
+        }
+    }
+    let title: Result<str, game.Refused> = try game.model.diplomacy.relation_title_key(kind, spelling)
+    let key: str = match title {
+        .Ok(own) => own.clone()
+        .Err(refused) => return facts.shared.Grouping { name: value.not_recorded(value.Reason.of(refused.why)), note: no_note }
+    }
+    let .Some(own) = game.model.diplomacy.pact_kind_words(kind) else { return facts.shared.Grouping { name: facts.kit.text_of(key), note: no_note } }
+    if game.model.diplomacy.shown_title_key(kind) is .Some(shown) && !has_name(key) && has_name(shown) { return facts.shared.grouping(shown, .Some(own)) }
+    facts.shared.grouping(key, .Some(own))
+}
+/// Whether the game has a text for a key, or one that may not be shown.
+priv fn has_name(key: str) -> bool needs { facts.kit.Content } { facts.kit.Content.withheld(key) is .Some(_) || facts.kit.Content.text(key) is .Text(_) }
 /// `#4711`. The key of a level of autonomy looks the same.
 pub fn number_key(key: facts.kit.RowKey) -> str { "#${key.low}" }

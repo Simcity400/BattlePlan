@@ -10,28 +10,104 @@ pub struct SubjectSpans {
     /// The game's words for the levels. The first two places stand for no level and for one that was not recorded.
     pub levels: Vec<Vec<u8>>
 }
+priv const NO_LEVEL_AT: u64 = 0
+priv const UNREAD_LEVEL_AT: u64 = 1
+
 impl facts.sweep.Lasting for SubjectSpans {
     fn name() -> str { "subjects" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: SubjectSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: SubjectSpans, first: i32, through: i32) -> bool {
+        let levels = found.levels.len()
+        facts.sweep.is_sound_history(found.spans, first, through) && found.spans.spans.all({ span => span.id >= 0 && (span.id >> 32).to_u64() < levels })
+    }
 }
 /// The spans of a run as the Rust app numbers them: `id` has `level_number` in its upper half and the hour in which the relation began in its
 /// lower one. For `facts.kit.Spans.over`, which puts the runs of a line together.
-pub fn SubjectSpans.numbered(found: SubjectSpans) -> facts.kit.SpanRows needs { facts.kit.Content } { sys.missing() }
+pub fn SubjectSpans.numbered(found: SubjectSpans) -> facts.kit.SpanRows needs { facts.kit.Content } {
+    let defined = defined_levels()
+    let numbers: Vec<u32> = []
+    for at in 0..found.levels.len() {
+        numbers.push(if at == NO_LEVEL_AT { NO_LEVEL } else if at == UNREAD_LEVEL_AT { LEVEL_UNREAD } else { level_among(defined, std.text.from_utf8_lossy(found.levels[at])) })
+    }
+    let rows = found.spans.clone()
+    for at in 0..rows.spans.len() {
+        let id = rows.spans[at].id
+        rows.spans[at].id = subject_id(numbers[(id >> 32).to_u64()], subject_since(id))
+    }
+    rows
+}
+priv fn subject_id(level: u32, start: i32) -> i64 { ((level.to_u64() << 32) | start.to_u32().to_u64()).to_i64() }
 /// The level and the first hour of the relation out of such an `id`.
 pub fn subject_level(id: i64) -> u32 { (id >> 32).to_u32() }
 pub fn subject_since(id: i64) -> i32 { id.to_i32() }
 pub fn overlord_of(key: u64) -> u32 { (key >> 32).to_u32() }
 pub fn subject_of(key: u64) -> u32 { key.to_u32() }
 
-pub struct SubjectSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook, next_end: i32 }
-pub fn SubjectSweep.new() -> SubjectSweep { SubjectSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new(), next_end: std.i32.MAX } }
-pub fn SubjectSweep.found(mut _sweep: SubjectSweep) -> SubjectSpans { sys.missing() }
+/// A relation that holds, between two slots. `began`: the relation began in the hour.
+@derive(Copy, Eq)
+priv struct Subjected { key: u64, id: i64, began: bool }
+
+/// `held`: what held in the hour that was looked at last, by key.
+pub struct SubjectSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook, found: SubjectSpans, held: Vec<Subjected>, next_end: i32 }
+pub fn SubjectSweep.new() -> SubjectSweep {
+    SubjectSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new(), found: SubjectSpans { spans: facts.kit.SpanRows.nothing(), levels: [[], []] }, held: [], next_end: std.i32.MAX }
+}
+pub fn SubjectSweep.found(mut sweep: SubjectSweep) -> SubjectSpans { std.mem.replace(mut sweep.found, SubjectSpans { spans: facts.kit.SpanRows.nothing(), levels: [[], []] }) }
 impl facts.sweep.Sweep for SubjectSweep {
     fn reads(_sweep: SubjectSweep) -> Vec<facts.kit.Field> { [RELATION_START, RELATION_END, RELATION_CANCEL, LEVEL, facts.kit.TAG_HOLDERS.rows()] }
-    fn hour(mut _sweep: SubjectSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    /// There are few relations, so all of them are gone through whenever one of them, a level or a holder is another. Other hours cost a
+    /// comparison.
+    fn hour(mut sweep: SubjectSweep, mut past: facts.sweep.Past) {
+        let is_led = sweep.holders.follow(past)
+        if !is_led && past.hour < sweep.next_end && !has_changed(past, facts.kit.SUBJECTS) && !has_changed(past, facts.kit.AUTONOMY) { return }
+        sweep.next_end = std.i32.MAX
+        let table: view facts.kit.TableAt = past.at(facts.kit.SUBJECTS)
+        let dark: Option<str> = if !table.complete() { .Some(table.refusal().why) } else { sweep.holders.refused.clone() }
+        let relations: Vec<Relation> = []
+        if dark is .None { if relations_in(table) is .Some(all) { relations = all } else { dark = .Some(UNREADABLE_RELATION) } }
+        let _ = sweep.book.go_to(past.hour, dark)
+        if dark is .Some(_) { sweep.held = []; return }
+        let now = sweep.held_now(past, relations)
+        for before in sweep.held { if held_at(now, before.key) is .None { sweep.book.ended(before.key) } }
+        for own in now {
+            // Another level begins a span of its own, and so does the hour in which the relation began.
+            let split = if held_at(sweep.held, own.key) is .Some(before) { before.id != own.id } else { false }
+            sweep.book.holds(own.key, overlord_of(own.key).to_u64(), own.id, split || own.began)
+        }
+        sweep.held = now
+    }
     /// A relation ends in its last hour also when no table changes then.
     fn wake(sweep: SubjectSweep) -> i32 { sweep.next_end }
     fn remembers(_sweep: SubjectSweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: SubjectSweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: SubjectSweep, through: i32) { sweep.found.spans = sweep.book.finish(through) }
+}
+priv fn held_at(held: [Subjected], key: u64) -> Option<Subjected> {
+    let at = held.partition_point({ own => own.key < key })
+    if at < held.len() && held[at].key == key { .Some(held[at]) } else { .None }
+}
+/// What holds in the hour, by key. Of two relations between the same slots the first counts.
+priv fn SubjectSweep.held_now(mut sweep: SubjectSweep, past: facts.sweep.Past, relations: [Relation]) -> Vec<Subjected> {
+    let levels: view facts.kit.TableAt = past.at(facts.kit.AUTONOMY)
+    let all: Vec<Subjected> = []
+    for relation in relations {
+        if !relation.holds_in(past.hour) { continue }
+        if relation.ends() is .Some(end) { sweep.next_end = std.num.min(sweep.next_end, end) }
+        let level: u64 = if !levels.complete() { UNREAD_LEVEL_AT } else if levels.find(0, relation.subject.to_u64()) is .Some(row) { sweep.level_at(level_word(levels.bytes(LEVEL, row))) } else { NO_LEVEL_AT }
+        let own = Subjected { key: 0, id: subject_id(level.to_u32(), relation.start), began: relation.start == past.hour }
+        for overlord in sweep.holders.slots_of(relation.overlord) {
+            for subject in sweep.holders.slots_of(relation.subject) { all.push(Subjected { key: (overlord.to_u64() << 32) | subject.to_u64(), ..own }) }
+        }
+    }
+    all.sort_by_key { own => own.key }
+    let now: Vec<Subjected> = []
+    for own in all { if now.is_empty() || now[now.len() - 1].key != own.key { now.push(own) } }
+    now
+}
+/// The place of a level's word.
+priv fn SubjectSweep.level_at(mut sweep: SubjectSweep, word: Option<str>) -> u64 {
+    let .Some(level) = word else { return UNREAD_LEVEL_AT }
+    let bytes = std.bytes.of_str(level)
+    for at in UNREAD_LEVEL_AT + 1..sweep.found.levels.len() { if sweep.found.levels[at] == bytes { return at } }
+    sweep.found.levels.push(bytes)
+    sweep.found.levels.len() - 1
 }

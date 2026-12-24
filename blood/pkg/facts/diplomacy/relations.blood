@@ -2,7 +2,7 @@
 ///
 /// A row's key is the slot of the one and that of the other. Each country has a row of its own as well, with `NO_OTHER` for the second: it
 /// says whether its opinions were read. Pairs grow with the square of the countries, so ask with `Which.countries`: then only the rows of those
-/// countries are gone through.
+/// countries are made. The others are only counted, in one pass over their keys.
 namespace facts.diplomacy
 
 const OPINION: facts.kit.Field = facts.kit.RELATION_OPINIONS.field("opinion")
@@ -12,14 +12,114 @@ pub const NO_OTHER: u64 = 4_294_967_295
 pub const OPINION_FROM: u64 = 0
 pub const OPINION_TO: u64 = 1
 pub const OPINION_OF: u64 = 2
+const OPINION_DECIMALS: [u8; 3] = [0, 0, 0]
+
+const OPINIONS_UNREAD: str = "This country's opinions have not been read"
+const OPINION_NOT_RECORDED: str = "This pair's opinion was not recorded at this hour"
 
 /// Of `SliceReads` only which rows are there: the hour in them changes all the time and says nothing here, and an answer would hold for one
 /// hour only.
 pub fn relations_reads() -> Vec<facts.kit.Field> {
     let fields: Vec<facts.kit.Field> = [OPINION, LINKED_SLOT, facts.kit.SLICE_READS.rows()]
     for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
     fields
 }
-pub fn relations(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+
+/// Every number of a country that leads to a slot which somebody holds, with that slot, by number.
+priv fn led_countries(numbers: Numbers, holding: facts.kit.Holding, links: facts.kit.TableAt) -> Vec<Numbered> {
+    let led: Vec<Numbered> = []
+    let last: Option<u32> = .None
+    for own in numbers.list {
+        if last == .Some(own.id) { continue }
+        last = .Some(own.id)
+        if numbers.linked(holding, links, own.id) is .Some(slot) { led.push(Numbered { id: own.id, slot }) }
+    }
+    if links.complete() {
+        for row in links.rows() {
+            let id = links.key(row).low.to_u32()
+            if !numbers.slots_of(id).is_empty() { continue }
+            if facts.kit.slot_of(links, id) is .Some(slot) && holding.held(slot) { led.push(Numbered { id, slot }) }
+        }
+    }
+    led.sort()
+    led
+}
+priv fn slot_among(led: [Numbered], id: u32) -> Option<u32> {
+    let at = led.partition_point({ own => own.id < id })
+    if at < led.len() && led[at].id == id { .Some(led[at].slot) } else { .None }
+}
+
+/// An opinion between two slots, by the row that says it.
+@derive(Copy)
+priv struct Pair { key: u64, row: u32 }
+
+pub fn relations(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, OPINION_DECIMALS, why.clone()) }
+    let opinions: view facts.kit.TableAt = tables.at(facts.kit.RELATION_OPINIONS)
+    if !opinions.complete() { return facts.kit.Answer.refused(at, OPINION_DECIMALS, opinions.stand.refused("Diplomatic opinions are")) }
+    let answer = facts.kit.Answer.new(at, OPINION_DECIMALS)
+    let led = led_countries(Numbers.at(tables), holding, tables.at(facts.kit.COUNTRY_LINKS))
+    let told: std.BTreeSet<u32> = std.BTreeSet.new()
+    let pairs = pairs_of(opinions, led, which, mut told, mut answer.population.unplaced)
+    // The game keeps no row for an opinion of nothing, so that a country's opinions were read has to be told by something else.
+    let reads: view facts.kit.TableAt = tables.at(facts.kit.SLICE_READS)
+    if reads.complete() {
+        let table = facts.kit.RELATION_OPINIONS.id.to_u64() << 32
+        for row in reads.between(record.file.Key { high: 0, low: table }, record.file.Key { high: 0, low: table | 0xffff_ffff }) {
+            if reads.holds(row) && slot_among(led, reads.key(row).low.to_u32()) is .Some(slot) { let _ = told.insert(slot) }
+        }
+    }
+    let unread = answer.say(.NotRecorded, value.Reason.of(if reads.complete() { OPINIONS_UNREAD } else { reads.refusal().why }))
+    let slots = [slot for slot in holding.slots() if which.takes_country(slot) && stands(holding, desk.vacant(), slot)]
+    // Rows by the one and the other, each country's own behind its pairs.
+    let next: u64 = 0
+    for slot in slots {
+        while next < pairs.len() && pairs[next].key < (slot.to_u64() + 1) << 32 { push_pair(mut answer, opinions, pairs[next]); next += 1 }
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: NO_OTHER })
+        answer.push(OPINION_FROM, .Known(slot.to_i64()))
+        answer.push(OPINION_TO, .Nothing)
+        answer.push_said(OPINION_OF, 0, if told.contains(slot) { 0 } else { unread })
+    }
+    while next < pairs.len() { push_pair(mut answer, opinions, pairs[next]); next += 1 }
+    answer.population.refused = if holding.unplaced() is .Some(why) { .Some(value.Reason.of(why)) } else { .None }
+    answer
+}
+/// The pairs of the wanted countries by key, each once: where a country has several numbers, the highest pair of numbers counts. `told`: the
+/// countries of which anything is said. `unplaced`: how many opinions lead to nobody, whoever was asked for.
+priv fn pairs_of(opinions: facts.kit.TableAt, led: [Numbered], which: facts.kit.Which, mut told: std.BTreeSet<u32>, mut unplaced: u32) -> Vec<Pair> {
+    let pairs: Vec<Pair> = []
+    let (owner, from): (Option<u32>, Option<u32>) = (.None, .None)
+    let next: u64 = 0
+    // The rows stand by the one country and then by the other, and so does `led`: both are gone through side by side.
+    for row in opinions.rows() {
+        let key = opinions.key(row).low
+        let (own, other) = ((key >> 32).to_u32(), key.to_u32())
+        if owner != .Some(own) {
+            owner = .Some(own)
+            from = slot_among(led, own)
+            next = 0
+        }
+        while next < led.len() && led[next].id < other { next += 1 }
+        let is_led = next < led.len() && led[next].id == other
+        let .Some(slot) = from else { unplaced = unplaced.saturating_add(1); continue }
+        if !is_led { unplaced = unplaced.saturating_add(1); continue }
+        let _ = told.insert(slot)
+        let to = led[next].slot
+        if slot != to && which.takes_country(slot) { pairs.push(Pair { key: (slot.to_u64() << 32) | to.to_u64(), row }) }
+    }
+    pairs.sort_by_key { pair => pair.key }
+    let kept: Vec<Pair> = Vec.with_capacity(pairs.len())
+    for at in 0..pairs.len() { if at + 1 == pairs.len() || pairs[at + 1].key != pairs[at].key { kept.push(pairs[at]) } }
+    kept
+}
+priv fn push_pair(mut answer: facts.kit.Answer, opinions: facts.kit.TableAt, pair: Pair) {
+    let (from, to) = (pair.key >> 32, pair.key & 0xffff_ffff)
+    answer.keys.push(facts.kit.RowKey { high: from, low: to })
+    answer.push(OPINION_FROM, .Known(from.to_i64()))
+    answer.push(OPINION_TO, .Known(to.to_i64()))
+    answer.push(OPINION_OF, if opinions.small_number(OPINION, pair.row) is .Some(own) { .Known(own.to_i64()) } else { facts.kit.Figure.missing(OPINION_NOT_RECORDED) })
+}
 /// `5>12`, or `5` for a country's own row.
-pub fn relations_key(key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn relations_key(key: facts.kit.RowKey) -> str { if key.low == NO_OTHER { "${key.high}" } else { "${key.high}>${key.low}" } }

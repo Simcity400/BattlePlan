@@ -21,21 +21,125 @@ pub enum DayFigure {
     BurnedOtherwise
 }
 pub fn DayFigure.place(figure: DayFigure) -> u64 { std.arena.Ordinal.index(figure) }
+priv const DAY_FIGURES: u64 = 15
+/// How the game divides each of them.
+priv fn day_scales() -> Vec<value.number.Scale> {
+    let scales: Vec<value.number.Scale> = [value.number.Scale.Decimal(5) for _ in 0..DAY_FIGURES]
+    scales[DayFigure.ReadHour.place()] = .Decimal(0)
+    for figure in [DayFigure.Burned, DayFigure.Net, DayFigure.LentToIt, DayFigure.LentByIt] { scales[figure.place()] = .Binary(15) }
+    scales[DayFigure.BurnedOtherwise.place()] = .Decimal(15)
+    scales
+}
 
-/// The columns that a day is reckoned from, in the order of `DayFigure` as far as they have one.
-const DAY_READS: [facts.kit.Field; 17] = [
-    facts.kit.FUEL_DAYS.field("read_hour"), facts.kit.FUEL_DAYS.field("gained"), facts.kit.FUEL_DAYS.field("burned"), facts.kit.FUEL_DAYS.field("received_army")
-    facts.kit.FUEL_DAYS.field("received_air"), facts.kit.FUEL_DAYS.field("received_navy"), facts.kit.FUEL_DAYS.field("other"), facts.kit.FUEL_DAYS.field("gain_base")
-    facts.kit.FUEL_DAYS.field("gain_states"), facts.kit.FUEL_DAYS.field("gain_oil"), facts.kit.FUEL_DAYS.field("gain_negative_cost"), facts.kit.FUEL_DAYS.field("own_gain_quantity")
-    facts.kit.FUEL_DAYS.field("incoming"), facts.kit.FUEL_DAYS.field("outgoing"), facts.kit.FUEL_DAYS.field("flat"), facts.kit.FUEL_DAYS.field("left_out"), facts.kit.FUEL_DAYS.field("awards_reason")
-]
+const DAY_READ: facts.kit.Field = facts.kit.FUEL_DAYS.field("read_hour")
+const DAY_GAINED: facts.kit.Field = facts.kit.FUEL_DAYS.field("gained")
+const DAY_BURNED: facts.kit.Field = facts.kit.FUEL_DAYS.field("burned")
+const DAY_RECEIVED: [facts.kit.Field; 3] = [facts.kit.FUEL_DAYS.field("received_army"), facts.kit.FUEL_DAYS.field("received_air"), facts.kit.FUEL_DAYS.field("received_navy")]
+/// What the own gain is made of, in the order of `DayFigure`.
+const DAY_GAINS: [facts.kit.Field; 4] = [facts.kit.FUEL_DAYS.field("gain_base"), facts.kit.FUEL_DAYS.field("gain_states"), facts.kit.FUEL_DAYS.field("gain_oil"), facts.kit.FUEL_DAYS.field("gain_negative_cost")]
+const DAY_OWN_GAIN: facts.kit.Field = facts.kit.FUEL_DAYS.field("own_gain_quantity")
+const DAY_INCOMING: facts.kit.Field = facts.kit.FUEL_DAYS.field("incoming")
+const DAY_OUTGOING: facts.kit.Field = facts.kit.FUEL_DAYS.field("outgoing")
+const DAY_LEFT_OUT: facts.kit.Field = facts.kit.FUEL_DAYS.field("left_out")
+const DAY_AWARDS: facts.kit.Field = facts.kit.FUEL_DAYS.field("awards_reason")
+
+const FUEL_OUT_OF_RANGE: str = "The recorded fuel figure is out of range"
+const DAYS_UNHELD: str = "Some fuel days are left out because their country is not known at this hour"
+
 pub fn fuel_day_reads() -> Vec<facts.kit.Field> {
-    let fields: Vec<facts.kit.Field> = [field for field in DAY_READS]
-    fields.push(facts.kit.COUNTRY_FUEL.rows())
+    let fields: Vec<facts.kit.Field> = [DAY_READ, DAY_GAINED, DAY_BURNED, DAY_OWN_GAIN, DAY_INCOMING, DAY_OUTGOING, DAY_LEFT_OUT, DAY_AWARDS, facts.kit.COUNTRY_FUEL.rows()]
+    for field in DAY_RECEIVED { fields.push(field) }
+    for field in DAY_GAINS { fields.push(field) }
     for field in facts.kit.HOLDING_READS { fields.push(field) }
     fields
 }
+/// Why a day has no figures. `label`: it is a word or two and not a sentence.
+@derive(Copy)
+priv struct NoDay { why: str, label: bool = false }
+
 /// A row for each country that somebody holds and that has fuel at all; its key is the slot.
-pub fn fuel_day(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn fuel_day(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let answer = facts.kit.Answer.with_scales(at, day_scales())
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { answer.missing = .Some(why.clone()); return answer }
+    let fuel: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_FUEL)
+    if !fuel.complete() { answer.missing = .Some(fuel.refusal()); return answer }
+    let days: view facts.kit.TableAt = tables.at(facts.kit.FUEL_DAYS)
+    let numbers = facts.diplomacy.Numbers.at(tables)
+    let placed: Vec<(u32, u32)> = []
+    for row in fuel.rows() {
+        let id = fuel.key(row).low.to_u32()
+        let slots = numbers.slots_of(id)
+        if slots.is_empty() { answer.population.unplaced = answer.population.unplaced.saturating_add(1) }
+        for own in slots { placed.push((own.slot, id)) }
+    }
+    placed.sort_by_key { own => own.0 }
+    for at in 0..placed.len() {
+        // Two countries in one slot: the one with the higher number counts.
+        if at + 1 < placed.len() && placed[at + 1].0 == placed[at].0 { continue }
+        answer.keys.push(facts.kit.RowKey { high: placed[at].0.to_u64(), low: 0 })
+        push_day(mut answer, days, placed[at].1)
+    }
+    let why: Option<str> = if answer.population.unplaced > 0 { .Some(DAYS_UNHELD) } else if !days.complete() { .Some(days.refusal().why) } else { holding.unplaced() }
+    answer.population.refused = if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }
+    answer
+}
+priv fn push_day(mut answer: facts.kit.Answer, days: facts.kit.TableAt, country: u32) {
+    if !days.complete() { push_no_day(mut answer, .Nothing, NoDay { why: days.refusal().why }); return }
+    let .Some(day) = days.find(0, country.to_u64()) else { push_no_day(mut answer, .Nothing, NoDay { why: "No fuel day read yet" }); return }
+    let read: facts.kit.Figure = if days.number(DAY_READ, day) is .Some(hour) { .Known(hour) } else { .Nothing }
+    match std.num.clamp(days.number(DAY_LEFT_OUT, day) ?? 0, 0, 3) {
+        1 => { push_no_day(mut answer, read, NoDay { why: "Counted in another day" }); return }
+        2 => { push_no_day(mut answer, read, NoDay { why: "No states owned", label: true }); return }
+        3 => { push_no_day(mut answer, read, NoDay { why: "Ownership not recorded", label: true }); return }
+        _ => {}
+    }
+    let (army, air, navy) = (days.number(DAY_RECEIVED[0], day), days.number(DAY_RECEIVED[1], day), days.number(DAY_RECEIVED[2], day))
+    let (.Some(gained), .Some(burned), .Some(to_army), .Some(to_air), .Some(to_navy)) = (days.number(DAY_GAINED, day), days.number(DAY_BURNED, day), army, air, navy) else {
+        push_no_day(mut answer, read, NoDay { why: "Fuel day not recorded" })
+        return
+    }
+    answer.push(DayFigure.ReadHour.place(), read)
+    answer.push(DayFigure.Gained.place(), .Known(gained))
+    answer.push(DayFigure.Burned.place(), .Known(burned))
+    let sources = sources_of(days, day)
+    if sources is .Some(own) {
+        let net = game.number.Wide.from_i64(own.quantity).wrapping_add(game.number.Wide.from_i64(own.incoming)).wrapping_sub(game.number.Wide.from_i64(burned))
+        answer.push(DayFigure.Net.place(), if (try net.to_i64()) is .Ok(units) { .Known(units) } else { facts.kit.Figure.missing(FUEL_OUT_OF_RANGE) })
+        for part in 0..4u64 { answer.push(DayFigure.GainBase.place() + part, .Known(own.gains[part])) }
+        answer.push(DayFigure.Unidentified.place(), .None { remark: .NotApplicable, why: "Every source is named" })
+        answer.push(DayFigure.LentToIt.place(), .Known(own.incoming))
+    } else {
+        let why = std.text.from_utf8_lossy(days.bytes(DAY_AWARDS, day) ?? [])
+        let said = answer.say(.NotRecorded, if why.is_empty() { (try value.Reason.label("Sources not recorded")).ok() ?? value.Reason.of("") } else { value.Reason.of(why) })
+        answer.push_said(DayFigure.Net.place(), 0, said)
+        for part in 0..4u64 { answer.push_said(DayFigure.GainBase.place() + part, 0, said) }
+        answer.push(DayFigure.Unidentified.place(), .Known(gained))
+        answer.push_said(DayFigure.LentToIt.place(), 0, said)
+        answer.push_said(DayFigure.LentByIt.place(), 0, said)
+    }
+    for (figure, units) in [(DayFigure.ReceivedArmy, to_army), (DayFigure.ReceivedAir, to_air), (DayFigure.ReceivedNavy, to_navy)] { answer.push(figure.place(), .Known(units)) }
+    let outgoing: i64 = if sources is .Some(own) { own.outgoing } else { 0 }
+    if sources is .Some(own) { answer.push(DayFigure.LentByIt.place(), .Known(own.outgoing)) }
+    // One 32,768th is 0.000030517578125, and one hundred-thousandth is 0.000010000000000.
+    let otherwise = fuel_units(burned).wrapping_sub(fuel_units(outgoing))
+    for units in [to_army, to_air, to_navy] { otherwise = otherwise.wrapping_sub(piece_units(units)) }
+    answer.push(DayFigure.BurnedOtherwise.place(), facts.kit.Figure.of(otherwise))
+}
+/// Every figure but the hour says why.
+priv fn push_no_day(mut answer: facts.kit.Answer, read: facts.kit.Figure, none: NoDay) {
+    answer.push(DayFigure.ReadHour.place(), read)
+    let said = answer.say(.NotRecorded, if none.label { (try value.Reason.label(none.why)).ok() ?? value.Reason.of(none.why) } else { value.Reason.of(none.why) })
+    for figure in 1..DAY_FIGURES { answer.push_said(figure, 0, said) }
+}
+/// Where the day's fuel came from and went to, where all of it is known.
+@derive(Copy)
+priv struct DaySources { quantity: i64, gains: [i64; 4], incoming: i64, outgoing: i64 }
+priv fn sources_of(days: facts.kit.TableAt, day: u32) -> Option<DaySources> {
+    let quantity = days.number(DAY_OWN_GAIN, day)?
+    let gains = [days.number(DAY_GAINS[0], day)?, days.number(DAY_GAINS[1], day)?, days.number(DAY_GAINS[2], day)?, days.number(DAY_GAINS[3], day)?]
+    let incoming = days.number(DAY_INCOMING, day)?
+    .Some(DaySources { quantity, gains, incoming, outgoing: days.number(DAY_OUTGOING, day)? })
+}
 /// `5`: the slot.
 pub fn fuel_day_key(key: facts.kit.RowKey) -> str { "${key.high}" }

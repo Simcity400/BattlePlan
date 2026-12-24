@@ -1,18 +1,46 @@
 /// `diplomacy.peace-log`: every peace that was made, and below it what was handed to whom.
 ///
-/// A settlement is never changed afterwards, so a row lies in the run that saw it and needs nothing from any other.
+/// A settlement is never changed afterwards, so a row lies in the run that saw it and needs nothing from any other. Countries and states are
+/// called what they were called then: the finding keeps the tag, the slot and the hour of each, and what somebody had named a state.
 namespace facts.diplomacy
 
 /// What is handed over, in the order in which it is listed.
 @derive(Copy, Eq, Ord, std.arena.Ordinal)
 pub enum Term { State, Puppet, Government, Release, Ship, Other }
+priv const TERMS: u8 = 6
 /// `State`, `Puppet`.
-pub fn Term.words(term: Term) -> str { sys.missing() }
-/// `item`: the state's number, the country's slot, or the reason why nobody can say what it was, as `of` tells. Sides as in
-/// `FoundPeace.sides`.
+pub fn Term.words(term: Term) -> str { match term { .State => "State", .Puppet => "Puppet", .Government => "Government", .Release => "Release", .Ship => "Ship", .Other => "Other" } }
+/// `1 state`, `3 states`.
+priv fn Term.counted(term: Term, count: u64) -> str {
+    let (one, many) = match term {
+        .State => ("state", "states")
+        .Puppet => ("puppet", "puppets")
+        .Government => ("government", "governments")
+        .Release => ("release", "releases")
+        .Ship => ("ship", "ships")
+        .Other => ("other term", "other terms")
+    }
+    "$count ${if count == 1 { one } else { many }}"
+}
+
+/// A country as a settlement names it. `standing`: 0 it held `slot` under the tag at `word` in `PeaceDeals.texts`. 1: several tags had the
+/// slot, as `word` says. 2: it held no slot. 3: the settlement names nobody.
 @derive(Copy, Eq, record.rows.Value)
-pub struct FoundTerm { pub term: u8, pub to: u32, pub from: Option<u32>, pub of: u8, pub item: u32 }
-/// A country at the hour of the peace: its slot, or 2^32 - 1 where nobody held one.
+pub struct FoundParty { pub standing: u8, pub slot: u32, pub word: u32 }
+priv const TAGGED: u8 = 0
+priv const SHARED: u8 = 1
+priv const UNHELD: u8 = 2
+priv const NOT_NAMED: u8 = 3
+priv const NOBODY: FoundParty = FoundParty { standing: NOT_NAMED, slot: 0, word: 0 }
+
+/// `of`: 0 the state `state`, 1 the country `party`, 2 a ship and 3 something else, of which the recording has no name. `called`: how
+/// somebody had named the state, a place in `PeaceDeals.texts`. `unread`: nobody knows whether anybody had.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTerm { pub term: u8, pub to: FoundParty, pub from: FoundParty, pub of: u8, pub party: FoundParty, pub state: u32, pub called: Option<u32>, pub unread: bool }
+priv const A_STATE: u8 = 0
+priv const A_COUNTRY: u8 = 1
+priv const A_SHIP: u8 = 2
+priv const UNNAMED_TERM: u8 = 3
 @derive(Eq, record.rows.Value)
 pub struct FoundPeace {
     /// The hour that saw it, and the one in which it was made.
@@ -22,35 +50,242 @@ pub struct FoundPeace {
     pub state: u8
     pub why: u32
     /// The winners and then the losers, in the order of the settlement.
-    pub sides: Vec<u32>
+    pub sides: Vec<FoundParty>
     pub winners: u32
     pub terms: Vec<FoundTerm>
 }
+priv const TOLD: u8 = 0
+priv const TERMS_LOST: u8 = 1
+priv const UNREAD: u8 = 2
 @derive(Eq, record.rows.Value)
 pub struct PeaceDeals { pub log: facts.kit.LogRows, pub peaces: Vec<FoundPeace>, pub texts: Vec<Vec<u8>> }
+priv fn PeaceDeals.nothing() -> PeaceDeals { PeaceDeals { log: facts.kit.LogRows.nothing(), peaces: [], texts: [] } }
 impl facts.sweep.Lasting for PeaceDeals {
     fn name() -> str { "peace-deals" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: PeaceDeals, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: PeaceDeals, first: i32, through: i32) -> bool {
+        let texts = found.texts.len()
+        facts.sweep.is_sound_log(found.log, found.peaces.len(), first, through) && found.peaces.all({ peace =>
+            peace.state <= UNREAD && (peace.state != TERMS_LOST || peace.why.to_u64() < texts) && peace.winners.to_u64() <= peace.sides.len()
+                && peace.sides.all({ side => side.is_sound(texts) }) && peace.terms.all({ term => term.is_sound(texts) })
+        })
+    }
+}
+priv fn FoundParty.is_sound(party: FoundParty, texts: u64) -> bool { party.standing <= NOT_NAMED && (party.standing > SHARED || party.word.to_u64() < texts) }
+priv fn FoundTerm.is_sound(term: FoundTerm, texts: u64) -> bool {
+    term.term < TERMS && term.of <= UNNAMED_TERM && term.to.is_sound(texts) && term.from.is_sound(texts) && term.party.is_sound(texts) && (term.called ?? 0).to_u64() < std.num.max(texts, 1)
 }
 
-const PEACE_READS: [facts.kit.Field; 8] = [
-    facts.kit.PEACE_SETTLEMENTS.field("hour"), facts.kit.PEACE_SETTLEMENTS.field("winners"), facts.kit.PEACE_SETTLEMENTS.field("losers"), facts.kit.PEACE_SETTLEMENTS.field("actions")
-    facts.kit.PEACE_SETTLEMENTS.field("transfers"), facts.kit.PEACE_SETTLEMENTS.field("subjects"), facts.kit.PEACE_SETTLEMENTS.field("failure"), facts.kit.PEACE_SETTLEMENTS.field("omitted")
+const PEACE_HOUR: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("hour")
+const PEACE_WINNERS: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("winners")
+const PEACE_LOSERS: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("losers")
+const PEACE_ACTIONS: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("actions")
+const PEACE_TRANSFERS: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("transfers")
+const PEACE_SUBJECTS: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("subjects")
+const PEACE_FAILURE: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("failure")
+const PEACE_OMITTED: facts.kit.Field = facts.kit.PEACE_SETTLEMENTS.field("omitted")
+const PEACE_READS: [facts.kit.Field; 10] = [
+    PEACE_HOUR, PEACE_WINNERS, PEACE_LOSERS, PEACE_ACTIONS, PEACE_TRANSFERS, PEACE_SUBJECTS, PEACE_FAILURE, PEACE_OMITTED, STATE_CUSTOM_NAME, STATE_OWNER_NAME
 ]
-pub struct PeaceSweep { holders: facts.sweep.Holders, book: facts.sweep.LogBook }
-pub fn PeaceSweep.new() -> PeaceSweep { PeaceSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.LogBook.new() } }
-pub fn PeaceSweep.found(mut _sweep: PeaceSweep) -> PeaceDeals { sys.missing() }
+
+const COUNTRY_WAS_UNHELD: str = "This country was not held when the peace was settled"
+const NO_WINNER: str = "The settlement lists no winner"
+const NO_LOSER: str = "The settlement lists no loser"
+const NO_GIVER: str = "The recording does not say which country gave this state up"
+const SHIP_UNNAMED: str = "The recording does not name the ship this term handed over"
+const TERM_UNNAMED: str = "The recording does not say what this term handed over"
+const NOTHING_HANDED: str = "A white peace hands nothing over"
+const ONE_TERM: str = "Not applicable to a single term"
+const UNREADABLE_PEACE: str = "This peace settlement was not recorded in full"
+const TERMS_IN_PART: str = "The settlement's terms were not recorded in full"
+const TERMS_UNREADABLE: str = "The settlement's terms could not be read from the recording"
+
+pub struct PeaceSweep { holders: facts.sweep.Holders, book: facts.sweep.LogBook, found: PeaceDeals }
+pub fn PeaceSweep.new() -> PeaceSweep { PeaceSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.LogBook.new(), found: PeaceDeals.nothing() } }
+pub fn PeaceSweep.found(mut sweep: PeaceSweep) -> PeaceDeals { std.mem.replace(mut sweep.found, PeaceDeals.nothing()) }
 impl facts.sweep.Sweep for PeaceSweep {
     fn reads(_sweep: PeaceSweep) -> Vec<facts.kit.Field> {
         let fields: Vec<facts.kit.Field> = [field for field in PEACE_READS]
-        fields.push(facts.kit.TAG_HOLDERS.rows())
+        for field in facts.kit.HOLDING_READS { fields.push(field) }
+        for field in facts.kit.COUNTRY_READS { fields.push(field) }
         fields
     }
-    fn hour(mut _sweep: PeaceSweep, mut _past: facts.sweep.Past) { sys.missing() }
+    fn hour(mut sweep: PeaceSweep, mut past: facts.sweep.Past) {
+        let _ = sweep.holders.follow(past)
+        let table: view facts.kit.TableAt = past.at(facts.kit.PEACE_SETTLEMENTS)
+        let dark: Option<str> = if !table.complete() { .Some(table.stand.refused("Peace settlements are").why) } else { sweep.holders.refused.clone() }
+        sweep.book.tell(past.hour, dark)
+        if dark is .Some(_) { return }
+        let rows: Vec<u32> = if past.whole { table.rows() } else { past.moves(facts.kit.PEACE_SETTLEMENTS).touched.clone() }
+        if rows.is_empty() { return }
+        rows.sort_by { a, b => table.key(a).cmp(table.key(b)) }
+        let who = Parties { holding: facts.kit.Holding.at(past.tables), vacant: facts.kit.vacant_slots(past.tables), numbers: Numbers.at(past.tables) }
+        for row in rows { sweep.take(past.tables, who, row, past.hour) }
+    }
     fn wake(_sweep: PeaceSweep) -> i32 { std.i32.MAX }
     fn remembers(_sweep: PeaceSweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: PeaceSweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: PeaceSweep, through: i32) {
+        let (log, _) = sweep.book.finish(through)
+        sweep.found.log = log
+    }
+}
+
+/// Who holds what in the hour of a settlement.
+priv struct Parties { holding: facts.kit.Holding, vacant: Vec<u32>, numbers: Numbers }
+priv fn PeaceSweep.say(mut sweep: PeaceSweep, text: [u8]) -> u32 {
+    if sweep.found.texts.find_index({ held => held.view_of() == text }) is .Some(at) { return at.to_u32() }
+    sweep.found.texts.push(text.to_vec())
+    sweep.found.texts.len().to_u32() - 1
+}
+priv fn PeaceSweep.party(mut sweep: PeaceSweep, who: Parties, country: Option<u32>) -> FoundParty {
+    let .Some(id) = country else { return NOBODY }
+    let .Some(slot) = who.numbers.first_standing(who.holding, who.vacant, id) else { return FoundParty { standing: UNHELD, slot: 0, word: 0 } }
+    match who.holding.holder(slot) {
+        .One { tag, .. } => {
+            let word = sweep.say(std.bytes.of_str(tag))
+            FoundParty { standing: TAGGED, slot, word }
+        }
+        .Many(tags) => {
+            let word = sweep.say(std.bytes.of_str("Slot $slot holds ${std.text.join(tags, " and ")} at this hour, so its name and colour cannot be given to one of them"))
+            FoundParty { standing: SHARED, slot, word }
+        }
+        .Nobody => FoundParty { standing: UNHELD, slot: 0, word: 0 }
+    }
+}
+/// A list of numbers as the recording has it: nothing for bytes that end inside one.
+priv fn numbers_in(bytes: Option<[u8]>) -> Option<Vec<u32>> {
+    let .Some(raw) = bytes else { return .Some([]) }
+    if raw.len() % 4 != 0 { .None } else { .Some([std.bytes.load_u32_le(raw, at * 4) for at in 0..raw.len() / 4]) }
+}
+
+/// Notes a settlement.
+priv fn PeaceSweep.take(mut sweep: PeaceSweep, tables: facts.kit.Tables, who: Parties, row: u32, hour: i32) {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PEACE_SETTLEMENTS)
+    let place = sweep.book.born(hour, table.key(row).low)
+    let peace = sweep.settlement(tables, who, row, hour) ?? FoundPeace { at: hour, hour, state: UNREAD, why: 0, sides: [], winners: 0, terms: [] }
+    for side in peace.sides { if side.standing <= SHARED { sweep.book.choose(place, PEACE_COUNTRY, side.slot.to_u64(), hour) } }
+    sweep.found.peaces.push(peace)
+}
+priv fn PeaceSweep.settlement(mut sweep: PeaceSweep, tables: facts.kit.Tables, who: Parties, row: u32, hour: i32) -> Option<FoundPeace> {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.PEACE_SETTLEMENTS)
+    let winners = numbers_in(table.bytes(PEACE_WINNERS, row))?
+    let losers = numbers_in(table.bytes(PEACE_LOSERS, row))?
+    let failure: Option<Vec<u8>> = .None
+    if table.bytes(PEACE_FAILURE, row) is .Some(bytes) && !bytes.is_empty() {
+        let at: u64 = 0
+        let read: Result<Option<Vec<u8>>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        let .Ok(told) = move read else { return .None }
+        failure = told
+    }
+    let omitted = table.number(PEACE_OMITTED, row)?
+    let made = table.small_number(PEACE_HOUR, row)
+    let sides: Vec<FoundParty> = []
+    for id in winners { let side = sweep.party(who, .Some(id)); sides.push(side) }
+    for id in losers { let side = sweep.party(who, .Some(id)); sides.push(side) }
+    let peace = FoundPeace { at: hour, hour: made ?? hour, state: TOLD, why: 0, sides, winners: winners.len().to_u32(), terms: [] }
+    if failure is .Some(_) || omitted != 0 || made is .None {
+        peace.why = sweep.say(std.bytes.of_str(TERMS_IN_PART))
+        peace.state = TERMS_LOST
+        return .Some(peace)
+    }
+    let .Some(settled) = Settled.read(table, row) else {
+        peace.why = sweep.say(std.bytes.of_str(TERMS_UNREADABLE))
+        peace.state = TERMS_LOST
+        return .Some(peace)
+    }
+    for handed in settled.handed() {
+        let (to, from) = (sweep.party(who, .Some(handed.to)), sweep.party(who, handed.from))
+        let party = sweep.party(who, handed.country)
+        let own = FoundTerm { term: std.arena.Ordinal.index(handed.term).to_u8(), to, from, of: UNNAMED_TERM, party, state: 0, called: .None, unread: false }
+        if handed.country is .Some(_) { own.of = A_COUNTRY } else if handed.term == .Ship { own.of = A_SHIP }
+        if handed.state is .Some(state) {
+            let named = sweep.name_state(FoundTerm { of: A_STATE, state, ..own }, tables)
+            own = named
+        }
+        peace.terms.push(own)
+    }
+    .Some(peace)
+}
+/// Keeps how somebody had named the state of a term: the user's name goes before that of its owner.
+priv fn PeaceSweep.name_state(mut sweep: PeaceSweep, term: FoundTerm, tables: facts.kit.Tables) -> FoundTerm {
+    let states: view facts.kit.TableAt = tables.at(facts.kit.STATES)
+    if !states.complete() { return FoundTerm { unread: true, ..term } }
+    let .Some(row) = states.find(0, term.state.to_u64()) else { return term }
+    for field in [STATE_CUSTOM_NAME, STATE_OWNER_NAME] {
+        if states.bytes(field, row) is .Some(name) && !name.is_empty() {
+            let word = sweep.say(name)
+            return FoundTerm { called: .Some(word), ..term }
+        }
+    }
+    term
+}
+
+/// What a settlement hands over, as the recording lists it.
+struct Settled { actions: Vec<record.tables.domains.wars.SettledPeaceAction>, transfers: Vec<record.tables.domains.wars.SettledPeaceTransfer>, subjects: Vec<record.tables.domains.wars.SettledPeaceSubject> }
+priv fn Settled.read(table: facts.kit.TableAt, row: u32) -> Option<Settled> {
+    let settled = Settled { actions: [], transfers: [], subjects: [] }
+    if table.bytes(PEACE_ACTIONS, row) is .Some(bytes) && !bytes.is_empty() {
+        let at: u64 = 0
+        let read: Result<Vec<record.tables.domains.wars.SettledPeaceAction>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        let .Ok(list) = move read else { return .None }
+        settled.actions = list
+    }
+    if table.bytes(PEACE_TRANSFERS, row) is .Some(bytes) && !bytes.is_empty() {
+        let at: u64 = 0
+        let read: Result<Vec<record.tables.domains.wars.SettledPeaceTransfer>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        let .Ok(list) = move read else { return .None }
+        settled.transfers = list
+    }
+    if table.bytes(PEACE_SUBJECTS, row) is .Some(bytes) && !bytes.is_empty() {
+        let at: u64 = 0
+        let read: Result<Vec<record.tables.domains.wars.SettledPeaceSubject>, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+        let .Ok(list) = move read else { return .None }
+        settled.subjects = list
+    }
+    .Some(settled)
+}
+/// One thing that goes to one country: a state, a country, or something without a name.
+@derive(Copy, Eq)
+struct Handed { term: Term, to: u32, from: Option<u32> = .None, state: Option<u32> = .None, country: Option<u32> = .None }
+
+/// Every thing once, by kind and then as it is listed.
+fn Settled.handed(settled: Settled) -> Vec<Handed> {
+    let out: Vec<Handed> = []
+    let (states, seen): (Set<u32>, Set<str>) = (Set.new(), Set.new())
+    for transfer in settled.transfers {
+        if transfer.state < 0 { continue }
+        let from: Option<u32> = if transfer.automatic { .None } else { settled.giver_of(transfer.state) }
+        let own = Handed { term: .State, to: transfer.taker, from, state: .Some(transfer.state.to_u32()) }
+        if states.insert(transfer.state.to_u32()) { add_handed(mut out, mut seen, own, "${transfer.state}") }
+    }
+    for subject in settled.subjects { add_handed(mut out, mut seen, Handed { term: .Puppet, to: subject.overlord, country: .Some(subject.subject) }, "${subject.subject}") }
+    for action in settled.actions {
+        let ordinal = "${action.country}:${action.turn}:${action.ordinal}"
+        // That a state goes over is told by the transfers, unless it is not among them.
+        if action.form == 0 && action.state is .Some(state) && settled.transfers.any({ transfer => transfer.state == state }) { continue }
+        if action.form == 2 { continue }
+        if action.form == 1 || action.form == 3 {
+            let own = Handed { term: if action.form == 1 { .Release } else { .Government }, to: action.taker, country: action.country_operand }
+            add_handed(mut out, mut seen, own, if action.country_operand is .Some(id) { "$id" } else { ordinal })
+        } else if action.form == 4 {
+            add_handed(mut out, mut seen, Handed { term: .Ship, to: action.taker, from: .Some(action.giver) }, if action.ship is .Some(ship) { "$ship" } else { "${action.turn}:${action.ordinal}" })
+        } else {
+            add_handed(mut out, mut seen, Handed { term: .Other, to: action.taker, from: .Some(action.giver) }, ordinal)
+        }
+    }
+    out.sort_by_key { own => std.arena.Ordinal.index(own.term) }
+    out
+}
+priv fn add_handed(mut out: Vec<Handed>, mut seen: Set<str>, own: Handed, id: str) { if seen.insert("${own.to}/${std.arena.Ordinal.index(own.term)}/$id") { out.push(own) } }
+/// Who gave a state, unless two actions name two countries.
+priv fn Settled.giver_of(settled: Settled, state: i32) -> Option<u32> {
+    let giver: Option<u32> = .None
+    for action in settled.actions {
+        if action.state != .Some(state) { continue }
+        if giver is .Some(first) && first != action.giver { return .None }
+        giver = .Some(action.giver)
+    }
+    giver
 }
 
 /// The figures of a row: when, how many countries, and the country again, by which rows are chosen (`facts.kit.Filter`, column
@@ -58,12 +293,150 @@ impl facts.sweep.Sweep for PeaceSweep {
 pub const PEACE_DATE: u64 = 0
 pub const PEACE_SIDES: u64 = 1
 pub const PEACE_COUNTRY: u8 = 8
-/// Puts a peace and what was handed over in it at the end of an answer, and returns how many rows these are. `run`: the one that `found` is of.
-pub fn put_peace(found: PeaceDeals, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+priv const PEACE_COUNTRY_FIGURE: u64 = 2
+/// The ids of a row: what it is, a `Term` or one of those below; the winner or who got it, and the loser or who gave it, as `GER#5@60759372`;
+/// and what was handed over, a word that begins with what it is.
+priv const PEACE_IDS: u64 = 4
+priv const IS_PEACE: u64 = 100
+priv const IS_WHITE_PEACE: u64 = 101
+priv const IS_NOT_CAPTURED: u64 = 102
 
-/// Countries and states are called what they were called when the peace was made: the run and the hour at which the names of a row are read.
-pub fn peace_named_at(answer: facts.kit.Answer, row: u64) -> record.file.RunHour { sys.missing() }
-pub const PEACE_NAME_READS: [facts.kit.Field; 4] = [facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name"), facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]]
-/// The names of rows whose hour that of the tables is: four texts, what it is, the winner or who got it, the loser or who gave it, and what
-/// was handed over; and the flags of both countries.
-pub fn peace_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// Puts a peace and what was handed over in it at the end of an answer, and returns how many rows these are. `run`: the one that `found` is of.
+pub fn put_peace(found: PeaceDeals, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 {
+    let peace: view FoundPeace = found.peaces[row.to_u64()]
+    let key = (run.to_u64() << 32) | row.to_u64()
+    answer.keys.push(facts.kit.RowKey { high: key, low: 0 })
+    answer.push(PEACE_DATE, .Known(peace.hour.to_i64()))
+    answer.push(PEACE_SIDES, if peace.state == UNREAD { facts.kit.Figure.missing(UNREADABLE_PEACE) } else { .Known(peace.sides.len().to_i64()) })
+    answer.push(PEACE_COUNTRY_FIGURE, .Nothing)
+    answer.ids.push(.Number(if peace.state != TOLD { IS_NOT_CAPTURED } else if peace.terms.is_empty() { IS_WHITE_PEACE } else { IS_PEACE }))
+    if peace.state == UNREAD {
+        let said = answer.say(.NotRecorded, value.Reason.of(UNREADABLE_PEACE))
+        for _ in 1..PEACE_IDS { answer.ids.push(.Said(said)) }
+        return 1
+    }
+    let winner: FoundParty = if peace.winners > 0 { peace.sides[0] } else { NOBODY }
+    let loser: FoundParty = if peace.winners.to_u64() < peace.sides.len() { peace.sides[peace.winners.to_u64()] } else { NOBODY }
+    push_party(mut answer, found, winner, peace.at, .Some(NO_WINNER))
+    push_party(mut answer, found, loser, peace.at, .Some(NO_LOSER))
+    let terms: facts.kit.NameId = if peace.state == TERMS_LOST { .Said(answer.say(.NotRecorded, value.Reason.of(std.text.from_utf8_lossy(found.texts[peace.why.to_u64()])))) } else if peace.terms.is_empty() { .Said(answer.say(.NotApplicable, value.Reason.of(NOTHING_HANDED))) } else { answer.word("=${summary_of(peace.terms)}") }
+    answer.ids.push(terms)
+    for at in 0..peace.terms.len() {
+        let term = peace.terms[at]
+        answer.keys.push(facts.kit.RowKey { high: key, low: at + 1 })
+        answer.push(PEACE_DATE, .Known(peace.hour.to_i64()))
+        answer.push(PEACE_SIDES, .None { remark: .NotApplicable, why: ONE_TERM })
+        answer.push(PEACE_COUNTRY_FIGURE, .Nothing)
+        answer.ids.push(.Number(term.term.to_u64()))
+        push_party(mut answer, found, term.to, peace.at, .Some(COUNTRY_WAS_UNHELD))
+        push_party(mut answer, found, term.from, peace.at, if term.term == std.arena.Ordinal.index(Term.State).to_u8() { .Some(NO_GIVER) } else { .None })
+        push_item(mut answer, found, term, peace.at)
+    }
+    peace.terms.len().to_u32() + 1
+}
+/// `3 states · 1 puppet`. The terms stand by their kind.
+priv fn summary_of(terms: [FoundTerm]) -> str {
+    let parts: Vec<str> = []
+    let at: u64 = 0
+    while at < terms.len() {
+        let end = at
+        while end < terms.len() && terms[end].term == terms[at].term { end += 1 }
+        let term: Term = std.arena.Ordinal.of(terms[at].term.to_u64())
+        parts.push(term.counted(end - at))
+        at = end
+    }
+    std.text.join(parts, " \u{b7} ")
+}
+/// `nobody`: what is said when the settlement names nobody, or nothing at all.
+priv fn push_party(mut answer: facts.kit.Answer, found: PeaceDeals, party: FoundParty, hour: i32, nobody: Option<str>) {
+    if party.standing == NOT_NAMED && nobody is .None { answer.ids.push(.Nothing); return }
+    if party.standing == TAGGED {
+        let word = answer.word("${std.text.from_utf8_lossy(found.texts[party.word.to_u64()])}#${party.slot}@$hour")
+        answer.ids.push(word)
+        return
+    }
+    let why: str = if party.standing == SHARED { std.text.from_utf8_lossy(found.texts[party.word.to_u64()]) } else if party.standing == UNHELD { COUNTRY_WAS_UNHELD } else { nobody ?? "" }
+    let said = answer.say(.NotRecorded, value.Reason.of(why))
+    answer.ids.push(.Said(said))
+}
+/// `s64`, `s64=Alsace`, `x64` for a name that is no text, `u64` where nobody knows whether it had one, or `cGER#5@60759372`.
+priv fn push_item(mut answer: facts.kit.Answer, found: PeaceDeals, term: FoundTerm, hour: i32) {
+    if term.of == A_COUNTRY {
+        if term.party.standing != TAGGED { push_party(mut answer, found, term.party, hour, .Some(COUNTRY_WAS_UNHELD)); return }
+        let word = answer.word("c${std.text.from_utf8_lossy(found.texts[term.party.word.to_u64()])}#${term.party.slot}@$hour")
+        answer.ids.push(word)
+        return
+    }
+    if term.of != A_STATE {
+        let said = answer.say(.NotRecorded, value.Reason.of(if term.of == A_SHIP { SHIP_UNNAMED } else { TERM_UNNAMED }))
+        answer.ids.push(.Said(said))
+        return
+    }
+    let spelled: str = if term.unread { "u${term.state}" } else if term.called is .Some(place) {
+        if (try std.text.from_utf8_slice(found.texts[place.to_u64()])) is .Ok(name) { "s${term.state}=$name" } else { "x${term.state}" }
+    } else { "s${term.state}" }
+    let word = answer.word(spelled)
+    answer.ids.push(word)
+}
+
+/// Four texts, what it is, the winner or who got it, the loser or who gave it, and what was handed over; and the flags of both countries.
+/// They are those of the hour of the peace, whatever hour the page shows, and never change.
+pub fn peace_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(4, 2)
+    for row in rows {
+        let first = row.to_u64() * PEACE_IDS
+        names.texts[0].push(.Some(value.text_or(.Some(peace_words(answer.ids[first])), value.Reason.of(UNREADABLE_PEACE))))
+        for side in 0..2u64 {
+            match answer.ids[first + 1 + side] {
+                .Word(place) => {
+                    let country = country_then(answer.words[place.to_u64()])
+                    names.texts[1 + side].push(.Some(country.name.clone()))
+                    names.arts[side].push(country.art.clone())
+                }
+                .Said(said) => {
+                    names.texts[1 + side].push(.Some(said_text(answer, said)))
+                    names.arts[side].push(.None)
+                }
+                _ => {
+                    names.texts[1 + side].push(.None)
+                    names.arts[side].push(.None)
+                }
+            }
+        }
+        let item: Option<value.Value<value.Text>> = match answer.ids[first + 3] {
+            .Word(place) => .Some(item_text(answer.words[place.to_u64()]))
+            .Said(said) => .Some(said_text(answer, said))
+            _ => .None
+        }
+        names.texts[3].push(item)
+    }
+    names
+}
+priv fn peace_words(id: facts.kit.NameId) -> str {
+    let .Number(what) = id else { return "" }
+    if what == IS_PEACE { return "Peace" }
+    if what == IS_WHITE_PEACE { return "White Peace" }
+    if what == IS_NOT_CAPTURED { return "Not captured" }
+    let term: Term = std.arena.Ordinal.of(what)
+    term.words()
+}
+/// The country that `GER#5@60759372` names: its tag, its slot and an hour in which it held it.
+fn country_then(word: str) -> facts.rules.Identity needs { facts.kit.Content } {
+    let parts = word.split("#")
+    let last = parts[parts.len() - 1].split("@")
+    let slot = (try std.num.parse_u32(last[0])).ok()
+    let hour = (try std.num.parse_i32(last[last.len() - 1])).ok() ?? 0
+    facts.kit.Content.country(parts[0], slot, hour)
+}
+priv fn item_text(word: str) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let rest: str = word[1..].clone()
+    if word.starts_with("=") { return value.text_or(.Some(rest), value.Reason.of(UNREADABLE_PEACE)) }
+    if word.starts_with("c") { return country_then(rest).name }
+    let digits: u64 = 0
+    while digits < rest.len() && rest.byte(digits) != '=' { digits += 1 }
+    let state = std.num.parse_u32(rest[..digits]) ?? 0
+    if word.starts_with("u") { return state_unread(state) }
+    // A name that is no text is told as `state_name` tells one.
+    let custom: Option<Vec<u8>> = if word.starts_with("x") { .Some([0xff]) } else if digits < rest.len() { .Some(std.bytes.of_str(rest[digits + 1..])) } else { .None }
+    facts.shared.state_name(state, if custom is .Some(name) { .Some(name.view_of()) } else { .None }, .None)
+}

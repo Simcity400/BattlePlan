@@ -17,24 +17,130 @@ const RESOURCE_TOKEN: facts.kit.Field = facts.kit.RESOURCE_DEFINITIONS.field("to
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum ResourceFigure { Slot, Resource, Produced, Imported, Exported, SpecialProjects, Production, Net }
 pub fn ResourceFigure.place(figure: ResourceFigure) -> u64 { std.arena.Ordinal.index(figure) }
+priv const RESOURCE_DECIMALS: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+priv const OPERAND_MISSING: str = "A recorded resource balance operand was not recorded at this hour"
 
 /// The words that name the resources of an hour, for both datasets.
 pub fn resource_list_reads() -> Vec<facts.kit.Field> { [RESOURCE_TOKEN, facts.shared.LITERAL] }
 pub fn resources_reads() -> Vec<facts.kit.Field> {
-    let fields: Vec<facts.kit.Field> = [PRODUCED, ADJUSTMENT, IMPORTED, USED, SPECIAL_TOTAL, PRODUCTION_DEMAND, TO_EXPORT, RESOURCE_TOKEN]
+    let fields: Vec<facts.kit.Field> = [PRODUCED, ADJUSTMENT, IMPORTED, USED, SPECIAL_TOTAL, PRODUCTION_DEMAND, TO_EXPORT]
+    for field in resource_list_reads() { fields.push(field) }
     for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
     fields
 }
-/// `which`: with some countries only their rows are worked out. The rows of the resources are not among them: `resource_list` has these.
-pub fn resources(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+
+/// The rows of one country, one after the other in the table.
+@derive(Copy)
+priv struct CountryRows { id: u32, from: u64, to: u64 }
+
+/// `which`: with some countries only their rows are worked out. The rows of the resources are not among them: `resource_list` has these. In
+/// a frame: a pass over the rows' keys when one of them moved, and the figures of the countries that were asked for.
+pub fn resources(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, RESOURCE_DECIMALS, why.clone()) }
+    let table: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_RESOURCES)
+    for own in [facts.kit.RESOURCE_DEFINITIONS, facts.kit.COUNTRY_RESOURCES] { if !tables.at(own).complete() { return facts.kit.Answer.refused(at, RESOURCE_DECIMALS, tables.at(own).stand.refused("Resources are")) } }
+    let answer = facts.kit.Answer.new(at, RESOURCE_DECIMALS)
+    let defined = desk.resources()
+    let numbers = facts.diplomacy.Numbers.at(tables)
+    let rows = table.rows()
+    let (undefined, unheld): (u32, u32) = (0, 0)
+    // By slot, the country with the lowest number that has any rows.
+    let placed: Vec<(u32, CountryRows)> = []
+    let at_row: u64 = 0
+    while at_row < rows.len() {
+        let id = (table.key(rows[at_row]).low >> 32).to_u32()
+        let end = at_row
+        let own_undefined: u32 = 0
+        while end < rows.len() && (table.key(rows[end]).low >> 32).to_u32() == id {
+            if defined.find(table.key(rows[end]).low.to_u32()) is .None { own_undefined += 1 }
+            end += 1
+        }
+        let slots = numbers.slots_of(id)
+        if slots.is_empty() { unheld = unheld.saturating_add((end - at_row).to_u32()) } else { undefined = undefined.saturating_add(own_undefined) }
+        for own in slots { if which.takes_country(own.slot) && facts.diplomacy.stands(holding, desk.vacant(), own.slot) { placed.push((own.slot, CountryRows { id, from: at_row, to: end })) } }
+        at_row = end
+    }
+    placed.sort_by { a, b => a.0.cmp(b.0).then(a.1.id.cmp(b.1.id)) }
+    for place in 0..placed.len() {
+        if place > 0 && placed[place - 1].0 == placed[place].0 { continue }
+        let (slot, own) = placed[place]
+        push_balances(mut answer, table, rows.view_of()[own.from..own.to], slot, defined)
+    }
+    if which is .All | .Keys(_) {
+        for resource in defined.all() {
+            answer.keys.push(facts.kit.RowKey { high: NO_SLOT, low: resource.id.to_u64() })
+            answer.push(ResourceFigure.Slot.place(), .Nothing)
+            answer.push(ResourceFigure.Resource.place(), .Known(resource.id.to_i64()))
+            for figure in ResourceFigure.Produced.place()..=ResourceFigure.Net.place() { answer.push(figure, .Nothing) }
+            answer.ids.push(.Number(resource.id.to_u64()))
+        }
+    }
+    let why: Option<str> = if undefined > 0 { .Some("$undefined recorded rows name a resource the recorded definitions do not; they are left out") } else { holding.unplaced() }
+    answer.population = value.missing.Population { refused: if why is .Some(own) { .Some(value.Reason.of(own)) } else { .None }, unplaced: undefined.saturating_add(unheld), breakdown: .None }
+    answer
+}
+/// A row for each defined resource of a country.
+priv fn push_balances(mut answer: facts.kit.Answer, table: facts.kit.TableAt, rows: [u32], slot: u32, defined: facts.shared.Resources) {
+    // Whether the country as a whole gets or gives resources by other ways decides on which side they are shown.
+    let adjustments: Option<game.number.Wide> = .Some(game.number.Wide.ZERO)
+    for row in rows { adjustments = if adjustments is .Some(sum) && table.number(ADJUSTMENT, row) is .Some(own) { .Some(sum.wrapping_add(game.number.Wide.from_i64(own))) } else { .None } }
+    for row in rows {
+        let id = table.key(row).low.to_u32()
+        if defined.find(id) is .None { continue }
+        let (produced, adjustment, imported, used) = (table.number(PRODUCED, row), table.number(ADJUSTMENT, row), table.number(IMPORTED, row), table.number(USED, row))
+        let (special_total, production_demand, to_export) = (table.number(SPECIAL_TOTAL, row), table.number(PRODUCTION_DEMAND, row), table.number(TO_EXPORT, row))
+        let operands = game.model.resources.ResourceRow {
+            produced: produced ?? 0, adjustment: adjustment ?? 0, imported: imported ?? 0, used: used ?? 0, special_total: special_total ?? 0, production_demand: production_demand ?? 0, to_export: to_export ?? 0
+        }
+        let shown = game.model.resources.screen(operands, adjustments ?? game.number.Wide.ZERO)
+        let is_adjusted = adjustment is .Some(_) && adjustments is .Some(_)
+        answer.keys.push(facts.kit.RowKey { high: slot.to_u64(), low: id.to_u64() })
+        answer.push(ResourceFigure.Slot.place(), .Known(slot.to_i64()))
+        answer.push(ResourceFigure.Resource.place(), .Known(id.to_i64()))
+        for (figure, is_known, units) in [
+            (ResourceFigure.Produced, produced is .Some(_) && is_adjusted, shown.produced), (ResourceFigure.Imported, imported is .Some(_), shown.imported)
+            (ResourceFigure.Exported, to_export is .Some(_) && is_adjusted, shown.exported), (ResourceFigure.SpecialProjects, used is .Some(_) && special_total is .Some(_), shown.special_projects)
+            (ResourceFigure.Production, production_demand is .Some(_), shown.production), (ResourceFigure.Net, special_total is .Some(_) && production_demand is .Some(_), shown.net)
+        ] { answer.push(figure.place(), if is_known { .Known(units) } else { facts.kit.Figure.missing(OPERAND_MISSING) }) }
+        answer.ids.push(.Nothing)
+    }
+}
 /// `5/3`: the slot and the resource, or `r:3`.
-pub fn resources_key(key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn resources_key(key: facts.kit.RowKey) -> str { if key.high == NO_SLOT { "r:${key.low}" } else { "${key.high}/${key.low}" } }
 
 /// The resources that are defined at the hour, by their numbers.
-pub fn resource_list(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+pub fn resource_list(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer {
+    let table: view facts.kit.TableAt = tables.at(facts.kit.RESOURCE_DEFINITIONS)
+    if !table.complete() { return facts.kit.Answer.refused(at, [], table.stand.refused("Resources are")) }
+    let answer = facts.kit.Answer.new(at, [])
+    for resource in desk.resources().all() {
+        answer.keys.push(facts.kit.RowKey { high: 0, low: resource.id.to_u64() })
+        answer.ids.push(.Number(resource.id.to_u64()))
+    }
+    answer
+}
 /// `r#3`.
 pub fn resource_list_key(key: facts.kit.RowKey) -> str { "r#${key.low}" }
 
-/// The name, the colour and the picture of each resource, for the rows of either dataset; nothing for the rows of countries. Two resources
-/// with one word are numbered in the order of their numbers, so all that are defined are looked at.
-pub fn resource_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// A resource by its number, also one that the recording does not define: its word is not known then.
+fn resource_of(desk: facts.shared.Desk, id: u32) -> facts.shared.Resource { if desk.resources().find(id) is .Some(own) { own.clone() } else { facts.shared.Resource { id, token: .None, ordinal: 1 } } }
+
+/// The name, the colour and the picture of each resource, for the rows of either dataset; nothing for the rows of countries.
+pub fn resource_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(1, 1, 1, 0)
+    for row in rows {
+        if answer.ids[row.to_u64()] is .Number(id) {
+            let resource = resource_of(desk, id.to_u32())
+            names.texts[0].push(.Some(resource.name()))
+            names.paints[0].push(.Some(.Series(resource.series())))
+            names.arts[0].push(resource.art())
+        } else {
+            names.texts[0].push(.None)
+            names.paints[0].push(.None)
+            names.arts[0].push(.None)
+        }
+    }
+    names
+}

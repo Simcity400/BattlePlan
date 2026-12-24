@@ -11,12 +11,17 @@ const FEED_KIND: facts.kit.Field = facts.kit.FEED_EVENTS.field("kind")
 const FEED_ACTOR: facts.kit.Field = facts.kit.FEED_EVENTS.field("actor_slot")
 const FEED_TARGET: facts.kit.Field = facts.kit.FEED_EVENTS.field("target_slot")
 
+const UNREADABLE_WAR: str = "The country a civil war targets was not recorded at this hour"
+const UNREADABLE_STATES: str = "A country's owned states were not recorded at this hour"
+/// Said by every span of a war: annexations are told as well.
+const TELLS_ANNEXATIONS: i64 = 1
+
 @derive(Eq, record.rows.Value)
 pub struct CivilWarSpans { pub spans: facts.kit.SpanRows }
 impl facts.sweep.Lasting for CivilWarSpans {
     fn name() -> str { "civil-wars" }
     fn version() -> u32 { 1 }
-    fn is_sound(_found: CivilWarSpans, _first: i32, _through: i32) -> bool { sys.missing() }
+    fn is_sound(found: CivilWarSpans, first: i32, through: i32) -> bool { facts.sweep.is_sound_history(found.spans, first, through) }
 }
 /// What a span tells. `War`: two sides, the lower slot first.
 @derive(Copy, Eq)
@@ -24,14 +29,95 @@ pub enum CivilWarSpan { War(u32, u32), Annexed { annexer: u32, annexed: u32 } }
 pub fn CivilWarSpan.of(key: u64) -> CivilWarSpan {
     if key >> 63 == 0 { .War((key >> 32).to_u32(), key.to_u32()) } else { .Annexed { annexer: key.to_u32(), annexed: ((key >> 32) & 0x7fff_ffff).to_u32() } }
 }
+priv fn war_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
+priv fn annexed_key(annexer: u32, annexed: u32) -> u64 { (1u64 << 63) | (annexed.to_u64() << 32) | annexer.to_u64() }
 
-pub struct CivilWarSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook }
-pub fn CivilWarSweep.new() -> CivilWarSweep { CivilWarSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new() } }
-pub fn CivilWarSweep.found(mut _sweep: CivilWarSweep) -> CivilWarSpans { sys.missing() }
+/// `wars`, `annexed`: what held in the hour that was looked at last, by key. `is_listed`: the game listed a civil war then. `looks_again`: the
+/// next hour has to be looked at whatever moves in it.
+pub struct CivilWarSweep { holders: facts.sweep.Holders, book: facts.sweep.SpanBook, spans: facts.kit.SpanRows, wars: Vec<u64>, annexed: Vec<u64>, is_listed: bool, looks_again: bool, hour: i32 }
+pub fn CivilWarSweep.new() -> CivilWarSweep {
+    CivilWarSweep { holders: facts.sweep.Holders.nothing(), book: facts.sweep.SpanBook.new(), spans: facts.kit.SpanRows.nothing(), wars: [], annexed: [], is_listed: false, looks_again: false, hour: std.i32.MIN }
+}
+pub fn CivilWarSweep.found(mut sweep: CivilWarSweep) -> CivilWarSpans { CivilWarSpans { spans: std.mem.replace(mut sweep.spans, facts.kit.SpanRows.nothing()) } }
 impl facts.sweep.Sweep for CivilWarSweep {
     fn reads(_sweep: CivilWarSweep) -> Vec<facts.kit.Field> { [CIVIL_WAR_TARGET, OWNED_STATES, FEED_READ, FEED_KIND, FEED_ACTOR, FEED_TARGET, facts.kit.TAG_HOLDERS.rows()] }
-    fn hour(mut _sweep: CivilWarSweep, mut _past: facts.sweep.Past) { sys.missing() }
-    fn wake(_sweep: CivilWarSweep) -> i32 { std.i32.MAX }
+    /// Most hours know no civil war and cost some comparisons.
+    fn hour(mut sweep: CivilWarSweep, mut past: facts.sweep.Past) {
+        let is_led = sweep.holders.follow(past)
+        let is_war_news = sweep.is_listed && (has_changed(past, facts.kit.COUNTRY_COUNTER_INPUTS) || has_changed(past, facts.kit.FEED_EVENTS))
+        if !is_led && !sweep.looks_again && !is_war_news && !has_changed(past, facts.kit.COUNTRY_CIVIL_WARS) { return }
+        sweep.looks_again = false
+        sweep.hour = past.hour
+        let events: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+        let sides = sweep.sides_at(past)
+        let dark: Option<str> = if sides is .Err(why) { .Some(why.clone()) } else { .None }
+        let now: Vec<u64> = if sides is .Ok(wars) { wars.clone() } else { [] }
+        // A war has ended, and nobody can say who took whom in.
+        if dark is .None && !events.complete() && sweep.wars.any({ key => !now.contains(key) }) {
+            dark = .Some(events.stand.refused("The annexations that ended this civil war are").why)
+            sweep.looks_again = true
+        }
+        let was_dark = sweep.book.go_to(past.hour, dark) || past.whole
+        let annexed = std.mem.replace(mut sweep.annexed, [])
+        if dark is .Some(_) { sweep.wars = []; return }
+        for key in annexed { sweep.book.ended(key) }
+        for key in sweep.wars { if !now.contains(key) { sweep.book.ended(key) } }
+        for key in now { sweep.book.holds(key, key >> 32, TELLS_ANNEXATIONS, !was_dark && !sweep.wars.contains(key)) }
+        let before = std.mem.replace(mut sweep.wars, now)
+        if events.complete() { sweep.take_annexations(past, before) }
+    }
+    /// An annexation lasts for the hour that read it.
+    fn wake(sweep: CivilWarSweep) -> i32 { if sweep.looks_again { sweep.hour.saturating_add(1) } else { std.i32.MAX } }
     fn remembers(_sweep: CivilWarSweep) -> i32 { std.i32.MAX }
-    fn end(mut _sweep: CivilWarSweep, _through: i32) { sys.missing() }
+    fn end(mut sweep: CivilWarSweep, through: i32) { sweep.spans = sweep.book.finish(through) }
+}
+/// The wars of the hour by key, or why nobody can say.
+priv fn CivilWarSweep.sides_at(mut sweep: CivilWarSweep, past: facts.sweep.Past) -> Result<Vec<u64>, str> {
+    let wars: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_CIVIL_WARS)
+    let owned: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_COUNTER_INPUTS)
+    sweep.is_listed = false
+    if !wars.complete() { return .Err(wars.refusal().why) }
+    if sweep.holders.refused is .Some(why) { return .Err(why.clone()) }
+    let listed: Vec<(u32, u32)> = []
+    for row in wars.rows() {
+        let .Some(target) = wars.number(CIVIL_WAR_TARGET, row) else { return .Err(UNREADABLE_WAR) }
+        if target < 0 || target > std.u32.MAX.to_i64() { return .Err(UNREADABLE_WAR) }
+        listed.push(((wars.key(row).low >> 32).to_u32(), target.to_u32()))
+    }
+    if listed.is_empty() { return .Ok([]) }
+    sweep.is_listed = true
+    if !owned.complete() { return .Err(owned.refusal().why) }
+    for row in owned.rows() { if owned.number(OWNED_STATES, row) is .None { return .Err(UNREADABLE_STATES) } }
+    let keys: Vec<u64> = []
+    for (country, target) in listed {
+        if !game.model.civil_wars.is_at_war(owned_by(owned, country), owned_by(owned, target)) { continue }
+        for a in sweep.holders.slots_of(country) { for b in sweep.holders.slots_of(target) { if a != b { keys.push(war_key(a, b)) } } }
+    }
+    keys.sort()
+    keys.dedup()
+    .Ok(keys)
+}
+priv fn owned_by(owned: facts.kit.TableAt, country: u32) -> Option<i64> { if owned.find(0, country.to_u64()) is .Some(row) { owned.number(OWNED_STATES, row) } else { .None } }
+/// Who took whom in, of those that fought in the hour or the one before.
+priv fn CivilWarSweep.take_annexations(mut sweep: CivilWarSweep, past: facts.sweep.Past, before: [u64]) {
+    let sides: Set<u32> = Set.new()
+    for wars in [before, sweep.wars.view_of()] {
+        for key in wars { let _ = sides.insert((key >> 32).to_u32()); let _ = sides.insert(key.to_u32()) }
+    }
+    if sides.is_empty() { return }
+    let table: view facts.kit.TableAt = past.at(facts.kit.FEED_EVENTS)
+    let moves: view facts.sweep.Moves = past.moves(facts.kit.FEED_EVENTS)
+    let rows: Vec<u32> = if past.whole || moves.stood { table.rows() } else { moves.touched.clone() }
+    let annexation = std.arena.Ordinal.index(record.tables.domains.events.EventFeedSource.Annex).to_i64()
+    for row in rows {
+        if table.number(FEED_KIND, row) != .Some(annexation) || table.number(FEED_READ, row) != .Some(past.hour.to_i64()) { continue }
+        let (actor, target) = (table.number(FEED_ACTOR, row) ?? -1, table.number(FEED_TARGET, row) ?? -1)
+        if actor < 0 || target < 0 || actor > std.u32.MAX.to_i64() || target >= 1i64 << 31 || actor == target { continue }
+        let (annexer, annexed) = (actor.to_u32(), target.to_u32())
+        if !sides.contains(annexer) || !sides.contains(annexed) { continue }
+        let key = annexed_key(annexer, annexed)
+        sweep.book.holds(key, annexer.to_u64(), 0, true)
+        if !sweep.annexed.contains(key) { sweep.annexed.push(key) }
+        sweep.looks_again = true
+    }
 }

@@ -4,30 +4,289 @@
 /// its number in the game's list below that.
 namespace facts.diplomacy
 
-const GOAL_READS: [facts.kit.Field; 22] = [
-    facts.kit.COUNTRY_WARGOALS.field("handle"), facts.kit.COUNTRY_WARGOALS.field("actor"), facts.kit.COUNTRY_WARGOALS.field("recipient"), facts.kit.COUNTRY_WARGOALS.field("goal_type")
-    facts.kit.COUNTRY_WARGOALS.field("expires"), facts.kit.WARGOAL_JUSTIFICATIONS.field("actor"), facts.kit.WARGOAL_JUSTIFICATIONS.field("recipient")
-    facts.kit.WARGOAL_JUSTIFICATIONS.field("goal_type"), facts.kit.WARGOAL_JUSTIFICATIONS.field("total_cost_raw"), facts.kit.WARGOAL_JUSTIFICATIONS.field("daily_cost_raw")
-    facts.kit.WARGOAL_JUSTIFICATIONS.field("progress_raw"), facts.kit.WARGOAL_JUSTIFICATIONS.field("start"), facts.kit.WARGOAL_JUSTIFICATIONS.field("end")
-    facts.kit.WARGOAL_JUSTIFICATIONS.field("pay_upfront"), facts.kit.WARGOAL_TARGETS.field("value"), facts.kit.WAR_OWNED_RELATIONS.field("first_country")
-    facts.kit.WAR_OWNED_RELATIONS.field("second_country"), facts.kit.WAR_OWNED_RELATIONS.field("retired"), facts.kit.COUNTRIES.field("political_power_raw"), LINKED_SLOT
-    facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]
+const GOAL_HANDLE: facts.kit.Field = facts.kit.COUNTRY_WARGOALS.field("handle")
+const GOAL_ACTOR: facts.kit.Field = facts.kit.COUNTRY_WARGOALS.field("actor")
+const GOAL_RECIPIENT: facts.kit.Field = facts.kit.COUNTRY_WARGOALS.field("recipient")
+const GOAL_TYPE: facts.kit.Field = facts.kit.COUNTRY_WARGOALS.field("goal_type")
+const GOAL_EXPIRES: facts.kit.Field = facts.kit.COUNTRY_WARGOALS.field("expires")
+const JUSTIFIED_ACTOR: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("actor")
+const JUSTIFIED_RECIPIENT: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("recipient")
+const JUSTIFIED_TYPE: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("goal_type")
+const TOTAL_COST: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("total_cost_raw")
+const DAILY_COST: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("daily_cost_raw")
+const COST_PAID: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("progress_raw")
+const JUSTIFIED_FROM: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("start")
+const JUSTIFIED_UNTIL: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("end")
+const PAID_UPFRONT: facts.kit.Field = facts.kit.WARGOAL_JUSTIFICATIONS.field("pay_upfront")
+const AIM: facts.kit.Field = facts.kit.WARGOAL_TARGETS.field("value")
+const WAR_FIRST: facts.kit.Field = facts.kit.WAR_OWNED_RELATIONS.field("first_country")
+const WAR_SECOND: facts.kit.Field = facts.kit.WAR_OWNED_RELATIONS.field("second_country")
+const WAR_RETIRED: facts.kit.Field = facts.kit.WAR_OWNED_RELATIONS.field("retired")
+const POLITICAL_POWER: facts.kit.Field = facts.kit.COUNTRIES.field("political_power_raw")
+const GOAL_READS: [facts.kit.Field; 21] = [
+    GOAL_HANDLE, GOAL_ACTOR, GOAL_RECIPIENT, GOAL_TYPE, GOAL_EXPIRES, JUSTIFIED_ACTOR, JUSTIFIED_RECIPIENT, JUSTIFIED_TYPE, TOTAL_COST, DAILY_COST, COST_PAID, JUSTIFIED_FROM
+    JUSTIFIED_UNTIL, PAID_UPFRONT, AIM, WAR_FIRST, WAR_SECOND, WAR_RETIRED, POLITICAL_POWER, facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]
 ]
 /// The figures, in their places. The first says whether the goal is held. Hours, 1 and 0, and points in hundred-thousandths.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum GoalFigure { Held, Expires, Available, AtWar, Progress, Cost, Completion, Paused }
 pub fn GoalFigure.place(figure: GoalFigure) -> u64 { std.arena.Ordinal.index(figure) }
+const GOAL_DECIMALS: [u8; 8] = [0, 0, 0, 0, 5, 5, 0, 0]
 
-pub fn war_goals_reads() -> Vec<facts.kit.Field> { [field for field in GOAL_READS] }
+const GOALS_UNPLACED: str = "Some war goals are not shown because their country is not known at this hour"
+const TARGET_NOT_KNOWN: str = "The target country is not known at this hour"
+const ACTOR_NOT_KNOWN: str = "The war goal's actor is not known at this hour"
+const KIND_NOT_RECORDED: str = "The war goal's kind was not recorded at this hour"
+const KIND_UNSPELLED: str = "This war goal's kind was not recorded"
+const ACTOR_UNNAMED: str = "This war goal's name needs its owner's name, which is not known at this hour, so its game name is shown"
+const TARGET_UNNAMED: str = "This war goal's name needs its target's name, which is not known at this hour, so its game name is shown"
+const AIMS_INCOMPLETE: str = "The war goal's target list is incomplete at this hour"
+const NEVER_EXPIRES: str = "Never expires: the game expires only a war goal with an expiry date, and this one has none"
+const NO_COMPLETION: str = "The game holds neither an end date nor a daily cost for this justification, so it sets no completion"
+const POWER_NOT_RECORDED: str = "The country's political power is not recorded at this hour"
+const GOAL_NOT_RECORDED: str = "This war goal was not recorded in full at this hour"
+
+/// What the game keeps in its list of aims, by the number of the kind: states and countries of a goal that is held, the goals that nobody
+/// used yet, and the states of one that is being justified.
+const CLAIMED_STATES: u8 = 0
+const FREED_COUNTRIES: u8 = 1
+const PUPPETS: u8 = 2
+const UNUSED_GOALS: u8 = 3
+const JUSTIFIED_STATES: u8 = 4
+
+pub fn war_goals_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [field for field in GOAL_READS]
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
 /// What the names need besides: the word of the goal, and names that somebody gave a state.
-pub const WAR_GOALS_NAME_READS: [facts.kit.Field; 7] = [
-    facts.kit.WARGOAL_TARGETS.field("value"), facts.shared.LITERAL, facts.kit.STATES.field("custom_name"), facts.kit.STATES.field("owner_name"), LINKED_SLOT
-    facts.kit.HOLDING_READS[0], facts.kit.HOLDING_READS[1]
-]
+pub fn war_goals_name_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [facts.shared.LITERAL, STATE_CUSTOM_NAME, STATE_OWNER_NAME]
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+
+/// A goal, or a justification, as the recording lists it. `kind`: the number of the game's word for it.
+priv struct Goal { country: u32, ordinal: u32, actor: u32, recipient: u32, kind: Option<u32>, terms: Terms }
+@derive(Copy)
+priv enum Terms { Held { handle: i64, expires: i32 }, Justified { total: i64, daily: i64, paid: i64, end: i32, upfront: bool } }
+
+priv fn small_id(number: Option<i64>) -> Option<u32> { if number is .Some(own) && own >= 0 && own <= std.u32.MAX.to_i64() { .Some(own.to_u32()) } else { .None } }
+/// All that are held, by country and number, or nothing when one was not recorded in full.
+priv fn held_goals(table: facts.kit.TableAt) -> Option<Vec<Goal>> {
+    let goals: Vec<Goal> = []
+    for row in table.rows() {
+        let key = table.key(row).low
+        let handle = table.number(GOAL_HANDLE, row)?
+        let actor = small_id(table.number(GOAL_ACTOR, row))?
+        let recipient = small_id(table.number(GOAL_RECIPIENT, row))?
+        let expires = table.small_number(GOAL_EXPIRES, row)?
+        goals.push(Goal { country: (key >> 32).to_u32(), ordinal: key.to_u32(), actor, recipient, kind: small_id(table.number(GOAL_TYPE, row)), terms: .Held { handle, expires } })
+    }
+    .Some(goals)
+}
+/// The same for those that are being justified.
+priv fn justified_goals(table: facts.kit.TableAt) -> Option<Vec<Goal>> {
+    let goals: Vec<Goal> = []
+    for row in table.rows() {
+        let key = table.key(row).low
+        let actor = small_id(table.number(JUSTIFIED_ACTOR, row))?
+        let recipient = small_id(table.number(JUSTIFIED_RECIPIENT, row))?
+        let total = table.number(TOTAL_COST, row)?
+        let daily = table.number(DAILY_COST, row)?
+        let paid = table.number(COST_PAID, row)?
+        let _ = table.small_number(JUSTIFIED_FROM, row)?
+        let end = table.small_number(JUSTIFIED_UNTIL, row)?
+        let upfront = table.number(PAID_UPFRONT, row)?
+        if upfront < 0 || upfront > 255 { return .None }
+        goals.push(Goal { country: (key >> 32).to_u32(), ordinal: key.to_u32(), actor, recipient, kind: small_id(table.number(JUSTIFIED_TYPE, row)), terms: .Justified { total, daily, paid, end, upfront: upfront != 0 } })
+    }
+    .Some(goals)
+}
+
+/// What the rows of an hour are told from. `wars`: which country fights which in a war of its own, by slots, or why nobody knows.
+priv struct GoalHour { numbers: Numbers, holding: view facts.kit.Holding, vacant: [u32], links: view facts.kit.TableAt, aims: view facts.kit.TableAt, power: view facts.kit.TableAt, wars: Result<Set<(u32, u32, u32)>, str> }
+
 /// `which`: with some countries only their goals are worked out. A justification without an end date is told anew in every hour, because its
 /// completion is reckoned from the hour.
-pub fn war_goals(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+pub fn war_goals(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
+    let holding: view facts.kit.Holding = desk.holding()
+    if holding.refused is .Some(why) { return facts.kit.Answer.refused(at, GOAL_DECIMALS, why.clone()) }
+    for table in [facts.kit.COUNTRY_WARGOALS, facts.kit.WARGOAL_JUSTIFICATIONS, facts.kit.WARGOAL_TARGETS] {
+        if !tables.at(table).complete() { return facts.kit.Answer.refused(at, GOAL_DECIMALS, tables.at(table).stand.refused("War goals are")) }
+    }
+    let (held, justified) = (held_goals(tables.at(facts.kit.COUNTRY_WARGOALS)), justified_goals(tables.at(facts.kit.WARGOAL_JUSTIFICATIONS)))
+    let (.Some(goals), .Some(more)) = (held, justified) else { return facts.kit.Answer.refused(at, GOAL_DECIMALS, value.missing.Missing.whole(GOAL_NOT_RECORDED)) }
+    let answer = facts.kit.Answer.new(at, GOAL_DECIMALS)
+    let hour = GoalHour {
+        numbers: Numbers.at(tables), holding, vacant: desk.vacant(), links: tables.at(facts.kit.COUNTRY_LINKS), aims: tables.at(facts.kit.WARGOAL_TARGETS), power: tables.at(facts.kit.COUNTRIES)
+        wars: .Err("")
+    }
+    hour.wars = hour.live_wars(tables.at(facts.kit.WAR_OWNED_RELATIONS))
+    // By owner: first those that it justifies, then those that it holds, each by its number.
+    let placed: Vec<(facts.kit.RowKey, u64)> = []
+    let all = goals.clone()
+    all.append_copy(more)
+    for place in 0..all.len() {
+        let goal: view Goal = all[place]
+        let owners: Vec<u32> = [own.slot for own in hour.numbers.slots_of(goal.country) if stands(holding, desk.vacant(), own.slot)]
+        if owners.is_empty() { answer.population.unplaced = answer.population.unplaced.saturating_add(1) }
+        let half: u64 = if goal.terms is .Held { .. } { 1u64 << 32 } else { 0 }
+        for owner in owners { if which.takes_country(owner) { placed.push((facts.kit.RowKey { high: owner.to_u64(), low: half | goal.ordinal.to_u64() }, place)) } }
+    }
+    placed.sort_by { a, b => a.0.cmp(b.0) }
+    for place in 0..placed.len() {
+        // Two countries in one slot: the later one's goal counts.
+        if place + 1 < placed.len() && placed[place + 1].0 == placed[place].0 { continue }
+        answer.keys.push(placed[place].0)
+        hour.push_goal(mut answer, all[placed[place].1])
+    }
+    answer.population.refused = if holding.unplaced() is .Some(why) { .Some(value.Reason.of(why)) } else if answer.population.unplaced > 0 { .Some(value.Reason.of(GOALS_UNPLACED)) } else { .None }
+    answer
+}
+priv fn GoalHour.slot(hour: GoalHour, id: u32) -> Option<u32> { hour.numbers.standing(hour.holding, hour.vacant, hour.links, id) }
+priv fn GoalHour.live_wars(hour: GoalHour, wars: facts.kit.TableAt) -> Result<Set<(u32, u32, u32)>, str> {
+    if !wars.complete() { return .Err(wars.stand.refused("Whether the two countries are at war is").why) }
+    let live: Set<(u32, u32, u32)> = Set.new()
+    for row in wars.rows() {
+        if wars.number(WAR_RETIRED, row) != .Some(0) { continue }
+        let (first, second) = (small_id(wars.number(WAR_FIRST, row)), small_id(wars.number(WAR_SECOND, row)))
+        if first is .Some(a) && second is .Some(b) && hour.slot((wars.key(row).low >> 32).to_u32()) is .Some(owner) && hour.slot(a) is .Some(one) && hour.slot(b) is .Some(other) { let _ = live.insert((owner, one, other)) }
+    }
+    .Ok(live)
+}
+/// The aims of one kind that a goal lists, or nothing when one of them is missing.
+priv fn GoalHour.aims_of(hour: GoalHour, country: u32, kind: u8, goal: u32) -> Option<Vec<i64>> {
+    let (high, low) = ((country.to_u64() << 8) | kind.to_u64(), goal.to_u64() << 32)
+    let listed: Vec<i64> = []
+    for row in hour.aims.between(record.file.Key { high, low }, record.file.Key { high, low: low | 0xffff_ffff }) {
+        if !hour.aims.holds(row) { continue }
+        let .Some(aim) = hour.aims.number(AIM, row) else { continue }
+        if (hour.aims.key(row).low & 0xffff_ffff) != listed.len() { return .None }
+        listed.push(aim)
+    }
+    .Some(listed)
+}
+priv fn yes_or_no(answer: bool) -> facts.kit.Figure { .Known(if answer { 1 } else { 0 }) }
+priv fn GoalHour.push_goal(hour: GoalHour, mut answer: facts.kit.Answer, goal: Goal) {
+    match goal.terms {
+        .Held { handle, expires } => {
+            let dated = record.tables.domains.wars.CountryWargoalRow { country: goal.country, ordinal: goal.ordinal, handle: 0, actor: goal.actor, recipient: goal.recipient, goal_type: 0, expires, name_token: 0 }
+            let unused = hour.aims_of(goal.country, UNUSED_GOALS, 0) ?? []
+            answer.push(GoalFigure.Held.place(), .Known(1))
+            answer.push(GoalFigure.Expires.place(), if dated.serialized_expiry() is .Some(end) { .Known(end.to_i64()) } else { .None { remark: .NotApplicable, why: NEVER_EXPIRES } })
+            answer.push(GoalFigure.Available.place(), yes_or_no(unused.contains(handle)))
+            answer.push(GoalFigure.AtWar.place(), hour.at_war(goal.actor, goal.recipient))
+            for figure in [GoalFigure.Progress, GoalFigure.Cost, GoalFigure.Completion, GoalFigure.Paused] { answer.push(figure.place(), .Nothing) }
+        }
+        .Justified { total, daily, paid, end, upfront } => {
+            let row = record.tables.domains.wars.WargoalJustificationRow {
+                country: goal.country, ordinal: goal.ordinal, actor: goal.actor, recipient: goal.recipient, goal_type: 0, total_cost_raw: total, daily_cost_raw: daily, progress_raw: paid, start: 0, end
+                pay_upfront: if upfront { 1 } else { 0 }, threat_raw: 0
+            }
+            let completion = row.completion_hour(answer.at.hour)
+            if row.dated_end() is .None && completion is .Some(_) { answer.held = answer.held.and(record.hour.Held.at(answer.at.hour)) }
+            answer.push(GoalFigure.Held.place(), .Known(0))
+            for figure in [GoalFigure.Expires, GoalFigure.Available, GoalFigure.AtWar] { answer.push(figure.place(), .Nothing) }
+            answer.push(GoalFigure.Progress.place(), .Known(paid))
+            answer.push(GoalFigure.Cost.place(), .Known(total))
+            answer.push(GoalFigure.Completion.place(), if completion is .Some(done) { .Known(done.to_i64()) } else { .None { remark: .NotApplicable, why: NO_COMPLETION } })
+            let power: Option<i64> = if hour.power.complete() && hour.power.find(0, goal.country.to_u64()) is .Some(own) { hour.power.number(POLITICAL_POWER, own) } else { .None }
+            answer.push(GoalFigure.Paused.place(), if game.model.wargoals.justification_paused(upfront, daily, power) is .Some(paused) { yes_or_no(paused) } else { facts.kit.Figure.missing(POWER_NOT_RECORDED) })
+        }
+    }
+    hour.push_goal_ids(mut answer, goal)
+}
+priv fn GoalHour.at_war(hour: GoalHour, actor: u32, recipient: u32) -> facts.kit.Figure {
+    match hour.wars {
+        .Err(why) => facts.kit.Figure.missing(why)
+        .Ok(live) => {
+            let .Some(own) = hour.slot(actor) else { return facts.kit.Figure.missing(ACTOR_NOT_KNOWN) }
+            let .Some(other) = hour.slot(recipient) else { return facts.kit.Figure.missing(TARGET_NOT_KNOWN) }
+            yes_or_no(live.contains((own, own, other)) || live.contains((own, other, own)))
+        }
+    }
+}
+
+/// The ids of a row: the game's number for the kind, the slot of whose goal it is and of whom it is against, and what it is after as
+/// `s64 s65 f12 p17`: states, and countries that it would free or make puppets, by their slots, `f` alone for one that nobody knows.
+const GOAL_IDS: u64 = 4
+priv fn GoalHour.push_goal_ids(hour: GoalHour, mut answer: facts.kit.Answer, goal: Goal) {
+    answer.ids.push(if goal.kind is .Some(kind) { .Number(kind.to_u64()) } else { .Nothing })
+    for id in [goal.actor, goal.recipient] { answer.ids.push(if hour.slot(id) is .Some(slot) { .Number(slot.to_u64()) } else { .Nothing }) }
+    let aims: facts.kit.NameId = if hour.spelled_aims(goal) is .Some(text) { if text.is_empty() { .Nothing } else { answer.word(text) } } else { .Said(answer.say(.NotRecorded, value.Reason.of(AIMS_INCOMPLETE))) }
+    answer.ids.push(aims)
+}
+priv fn GoalHour.spelled_aims(hour: GoalHour, goal: Goal) -> Option<str> {
+    let is_held = goal.terms is .Held { .. }
+    let words: Vec<str> = []
+    for state in hour.aims_of(goal.country, if is_held { CLAIMED_STATES } else { JUSTIFIED_STATES }, goal.ordinal)? { words.push("s${small_id(.Some(state)) ?? std.u32.MAX}") }
+    if is_held {
+        for (kind, letter) in [(FREED_COUNTRIES, "f"), (PUPPETS, "p")] {
+            for country in hour.aims_of(goal.country, kind, goal.ordinal)? {
+                words.push(if hour.slot(small_id(.Some(country)) ?? std.u32.MAX) is .Some(slot) { "$letter$slot" } else { letter.clone() })
+            }
+        }
+    }
+    .Some(std.text.join(words, " "))
+}
+
 /// Three texts, the goal, the country it is against and what it is after (`Alsace · Liberate Poland`), and that country's flag.
-pub fn war_goals_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+pub fn war_goals_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(3, 1)
+    names.held = facts.kit.Content.countries_held(answer.at.hour)
+    for row in rows {
+        let first = row.to_u64() * GOAL_IDS
+        let (actor, target) = (country_of_id(desk, answer, first + 1), country_of_id(desk, answer, first + 2))
+        names.texts[0].push(.Some(goal_kind(tables, answer.ids[first], actor.name, target.name)))
+        names.texts[1].push(.Some(target.name.clone()))
+        names.arts[0].push(target.art.clone())
+        let aims: Option<value.Value<value.Text>> = match answer.ids[first + 3] {
+            .Word(place) => .Some(aims_text(tables, desk, answer.words[place.to_u64()], answer.at.hour))
+            .Said(said) => .Some(said_text(answer, said))
+            _ => .None
+        }
+        names.texts[2].push(aims)
+    }
+    names
+}
+/// The country in the slot that an id names, or that nobody holds one.
+priv fn country_of_id(desk: facts.shared.Desk, answer: facts.kit.Answer, id: u64) -> facts.rules.Identity needs { facts.kit.Content } {
+    if answer.ids[id] is .Number(slot) { facts.shared.country_identity(desk, slot.to_u32(), answer.at.hour) } else { facts.rules.Identity { name: value.not_recorded(value.Reason.of(TARGET_NOT_KNOWN)), paint: .None, art: .None } }
+}
+priv fn goal_kind(tables: facts.kit.Tables, id: facts.kit.NameId, actor: value.Value<value.Text>, target: value.Value<value.Text>) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if !words.complete() { return value.not_recorded(value.Reason.of(words.stand.refused("The war goal's kind is").why)) }
+    let .Number(token) = id else { return value.not_recorded(value.Reason.of(KIND_NOT_RECORDED)) }
+    let spelled = facts.shared.spelled(tables, token.to_u32())
+    let .Ok(word) = spelled else { return value.not_recorded(value.Reason.of(KIND_UNSPELLED)) }
+    if facts.kit.Content.withheld(word) is .Some(_) { return facts.kit.text_of(word) }
+    if !(facts.kit.Content.text(word) is .Text(text) && text.contains("\u{24}")) { return facts.kit.text_of(word) }
+    let .Some(own) = actor.measured() else { return in_part(word, ACTOR_UNNAMED) }
+    let .Some(other) = target.measured() else { return in_part(word, TARGET_UNNAMED) }
+    let filled = facts.shared.text_with(word, [facts.rules.Fill { name: "ACTOR", with: .Text(own.text().to_owned()) }, facts.rules.Fill { name: "TARGET", with: .Text(other.text().to_owned()) }])
+    // A name of which only a part is known makes the whole one that.
+    let .Known(text) = filled else { return filled }
+    let unsure: Option<value.Reason> = if actor is .Part { reason, .. } { .Some(reason.clone()) } else if target is .Part { reason, .. } { .Some(reason.clone()) } else { .None }
+    if unsure is .Some(reason) { .Part { value: text.clone(), reason, bound: .Partial } } else { filled }
+}
+/// What a goal is after, in words, with the first reason why one of them is not known.
+priv fn aims_text(tables: facts.kit.Tables, desk: facts.shared.Desk, spelled: str, hour: i32) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let shown: Vec<str> = []
+    let why: Option<value.Reason> = .None
+    for word in spelled.split(" ") {
+        let number = (try std.num.parse_u32(word[1..])).ok()
+        let name = if word.starts_with("s") { state_called(tables, number ?? std.u32.MAX) } else if number is .Some(slot) { facts.shared.country_identity(desk, slot, hour).name } else { value.not_recorded(value.Reason.of(TARGET_NOT_KNOWN)) }
+        let verb: str = if word.starts_with("f") { "Liberate " } else if word.starts_with("p") { "Puppet " } else { "" }
+        if why is .None && name.reason() is .Some(reason) { why = .Some(reason.clone()) }
+        shown.push(if name.measured() is .Some(text) { "$verb${text.text()}" } else { "not recorded" })
+    }
+    let text = std.text.join(shown, " \u{b7} ")
+    let .Ok(own) = try value.Text.of(text) else { return value.not_recorded(why ?? value.Reason.of(GOAL_NOT_RECORDED)) }
+    if why is .Some(reason) { .Part { value: own, reason, bound: .Partial } } else { .Known(own) }
+}
 /// `GER#1/goal/0`, `GER#1/justify/0`.
-pub fn war_goals_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { sys.missing() }
+pub fn war_goals_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str {
+    "${facts.shared.country_key(holding, key.high.to_u32())}/${if key.low >> 32 == 1 { "goal" } else { "justify" }}/${key.low & 0xffff_ffff}"
+}
