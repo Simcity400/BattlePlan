@@ -1,0 +1,127 @@
+/// Random campaigns against a plain model of the Rust fold (`Carried` in `native-land/src/losses_month_totals.rs`), which is fed
+/// every hour of a line, one after another, and keeps what it shows. The recordings hold no hour that cannot be read, no gap
+/// over the end of a month and no country that goes; here they come up all the time.
+namespace facts.land
+
+priv struct ModelRow { units: i64, doubt: Doubt, quiet: bool, kept: bool }
+priv struct Model { since: Option<i32>, unlogged: Map<u64, Doubt>, rows: std.BTreeMap<u64, ModelRow>, frozen: Set<u64>, empty: Doubt }
+
+/// `Carried::read_late`; the campaign's start is not known here.
+priv fn late(since: i32, month: i32) -> bool { since >= game.time.month_first_hour(month) + 24 }
+
+/// One hour of the fold.
+priv fn Model.hour(mut model: Model, scene: Scene, hour: i32) {
+    // `refuse`
+    if !scene.readable { model.since = .None; return }
+    let month = game.time.month_index(hour)
+    let held: Vec<u32> = if scene.italy { [5, 6] } else { [5] }
+    // `note_logged`: the first reason of a month stays.
+    for slot in held {
+        let key = month_key(slot, month)
+        let logged = scene.players_read && (slot == 6 || scene.germans_play)
+        if !logged && !model.unlogged.contains(key) { model.unlogged.insert(key, if scene.players_read { .NotLogged } else { .LoggingUnread }) }
+    }
+    // `publish_slots`
+    let since = model.since ?? hour
+    model.since = .Some(since)
+    let live: Option<u64> = if scene.fights && !scene.is_group { .Some(month_key(5, SPRING + scene.later)) } else { .None }
+    // `add_quiet`: quiet months that are still open and over, or whose slot nobody holds.
+    for (key, row) in model.rows.entries_cloned() {
+        if !row.quiet || row.kept { continue }
+        if month_in(key) < month {
+            model.rows.insert(key, ModelRow { units: 0, doubt: if row.doubt == .Nothing { .LastHourUnread } else { row.doubt }, quiet: true, kept: true })
+        } else if !has(held, slot_in(key)) {
+            let _ = model.rows.remove(key)
+        }
+    }
+    for slot in held {
+        let key = month_key(slot, month)
+        if model.frozen.contains(key) || live == .Some(key) { continue }
+        if model.rows.get_view(key) is .Some(row) && !row.quiet { continue }
+        let doubt: Doubt = if late(since, month) { .ReadLate } else { model.unlogged.get_cloned(key) ?? model.empty }
+        // A month that is known in its last hour is frozen, and its rows are not open any more.
+        let freezes = hour == game.time.month_last_hour(month) && doubt == .Nothing
+        model.rows.insert(key, ModelRow { units: 0, doubt, quiet: true, kept: freezes })
+        if freezes { let _ = model.frozen.insert(key) }
+    }
+    if live is .Some(key) && !model.frozen.contains(key) {
+        let doubt: Doubt = if late(since, month_in(key)) { .ReadLate } else { model.unlogged.get_cloned(key) ?? .Nothing }
+        model.rows.insert(key, ModelRow { units: scene.units, doubt, quiet: false, kept: false })
+        if hour == game.time.month_last_hour(month) && month_in(key) == month { let _ = model.frozen.insert(key) }
+    }
+}
+priv fn Model.told(model: Model) -> Vec<(str, i64, str)> {
+    let rows: Vec<(str, i64, str)> = []
+    model.rows.for_each { key, row => rows.push(("s${slot_in(key)}/m${month_in(key)}/${if row.quiet { "" } else { "t:rifle_type" }}", row.units, row.doubt.text())) }
+    rows
+}
+
+/// Numbers that look like chance and are the same every time (Marsaglia's xorshift).
+@derive(Copy)
+priv struct Dice { state: u64 }
+priv fn Dice.below(mut dice: Dice, many: i32) -> i32 {
+    dice.state ^= dice.state << 13
+    dice.state ^= dice.state >> 7
+    dice.state ^= dice.state << 17
+    ((dice.state >> 11) % many.to_u64()).to_i32()
+}
+priv fn Dice.one_in(mut dice: Dice, many: i32) -> bool { dice.below(many) == 0 }
+
+/// What happens in a run from an hour on, scene by scene, and its last hour.
+priv fn play(mut dice: Dice, first: i32) -> (Vec<Scene>, i32) {
+    let scenes: Vec<Scene> = []
+    let hour = first
+    for _ in 0..2 + dice.below(6) {
+        let month = game.time.month_index(hour) - SPRING
+        let fights = !dice.one_in(3)
+        let later = std.num.max(0, month - dice.below(3))
+        let readable = !dice.one_in(5)
+        let germans_play = !dice.one_in(4)
+        let players_read = !dice.one_in(8)
+        let is_group = dice.one_in(12)
+        let italy = !dice.one_in(4)
+        scenes.push(Scene { hour, fights, units: 1 + dice.below(900).to_i64(), later, readable, germans_play, players_read, is_group, italy })
+        hour += 1 + dice.below(if dice.one_in(3) { 6 } else { 500 })
+    }
+    (scenes, hour - 1)
+}
+
+/// Leads a line of a few runs through both, and compares them at some hours of each.
+priv fn compare_line(seed: u64) -> u64 needs { facts.kit.Content, std.test.Asserts } {
+    let dice = Dice { state: seed * 0x9e37_79b9 + 1 }
+    let retention = facts.kit.Content.define("NGame", "COMBAT_LOG_MAX_MONTHS")
+    let empty: Doubt = if retention is .Ok(months) { if months >= 1 { .Nothing } else { .RetentionShort } } else { .RetentionUnread }
+    let model = Model { since: .None, unlogged: Map.new(), rows: std.BTreeMap.new(), frozen: Set.new(), empty }
+    let first = march(1) + dice.below(40)
+    let entry = LossEntry.first(first)
+    let compared: u64 = 0
+    for run in 0..3u32 {
+        let (scenes, last) = play(mut dice, first)
+        let found = find_in(scenes, last)
+        let at: u64 = 0
+        for hour in entry.from..=last {
+            while at + 1 < scenes.len() && scenes[at + 1].hour <= hour { at += 1 }
+            let scene = Scene { hour, ..scenes[at] }
+            model.hour(scene, hour)
+            let edge = hour <= entry.from + 1 || hour == last || hour == scenes[at].hour || hour == game.time.month_last_hour(game.time.month_index(hour))
+            if !scene.readable || !(edge || dice.one_in(90)) { continue }
+            compared += 1
+            assert told(found, scene, entry, .Type) == model.told()
+        }
+        // The next run follows at once, reads the last hour again, or leaves some out.
+        let end = Scene { hour: last, ..scenes[scenes.len() - 1] }
+        let before = losses_handed_on(facts.kit.Tables { hour: last, held: tables_of(end) }, record.file.RunHour { run, hour: last }, found, entry, .Combat, .Type)
+        let how = dice.below(3)
+        let joined = how == 0
+        first = if how == 0 { last + 1 } else if how == 1 { last } else { last + 2 + dice.below(900) }
+        entry = LossEntry { from: if how == 1 { last + 1 } else { first }, before, joined }
+        if !joined { model.since = .None }
+    }
+    compared
+}
+
+test "random campaigns show what the Rust fold shows when it is fed every hour" {
+    let compared: u64 = 0
+    for seed in 1..=120u64 { provide { facts.kit.Plain(if seed % 7 == 0 { .Ok(0) } else if seed % 11 == 0 { .Err("no such file") } else { .Ok(12) }) } { compared += compare_line(seed) } }
+    assert compared > 4_000
+}

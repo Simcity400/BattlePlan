@@ -204,7 +204,8 @@ priv fn Added.end_open(mut added: Added, before: LossTotals, held: [u32], month:
     for key in std.mem.replace(mut added.open, []) {
         let .Some(shown) = added.shows(before, key) else { continue }
         if !shown.quiet || shown.ended { continue }
-        let own = shown
+        // It has no amounts. Its place in the list of before would mean nothing in the one of this run.
+        let own = Shown { from: 0, count: 0, ..shown }
         if month_in(key) == month {
             if has(held, slot_in(key)) { added.open.push(key); continue }
             own.gone = true
