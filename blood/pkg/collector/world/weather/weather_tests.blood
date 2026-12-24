@@ -344,7 +344,7 @@ test "a table that can't be read says why, costs the other one nothing, and is t
             (sky.clocks + HOUR_AT, false, "weather clock fields unreadable")
         ] {
             let torn = hour_of(mut weather, sky.made.without(hole, 1), at)
-            assert (torn.regions == .Unavailable(why)) == is_region && (torn.provinces == .Unavailable(why)) != is_region
+            assert (torn.regions == .Unavailable(why.clone())) == is_region && (torn.provinces == .Unavailable(why.clone())) != is_region
             let whole = hour(mut weather, sky, at + 1)
             assert (whole.regions is .Whole(_)) == is_region && (is_region || whole.provinces is .Whole(_))
             at += 2
