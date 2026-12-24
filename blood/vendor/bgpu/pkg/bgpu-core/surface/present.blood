@@ -129,6 +129,8 @@ priv fn SurfaceState.present(mut x: SurfaceState, d: Device, damage_rects: [bgpu
     for r in damage_rects { if r.intersect(whole) is .Some(part) { damaged.push(part) } }
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.SurfaceStatus {
         if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
+        // Whoever gave it back unseen has nothing to show.
+        if l.state.slot[0].textures.slots[i.to_u64()].users == 0 { fail SurfaceError.NothingToPresent }
         x.acquired = .None
         let ready = try { make_presentable(mut l.state.slot[0], mut l.gear, i)? }
         let texture = take_surface_texture(mut l.state.slot[0], mut l.gear, i)
