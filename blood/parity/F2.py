@@ -3,6 +3,7 @@ import json
 import pathlib
 import sys
 
+GAME_TEXT = "notRecorded|localisation "
 FIGURES = {7: 100_000, 9: 1, 10: 100_000, 11: 100_000}
 
 
@@ -68,6 +69,7 @@ def choice_line(cells, reasons, is_child):
         token = "" if isinstance(cells[11], dict) else cells[11]
     if isinstance(state, dict) and "reason" not in state:
         last = figure(state, 1, reasons)
+        last = "chosen" if is_child and last.startswith(GAME_TEXT) else last
     else:
         last = "chosen" if is_child else state
     return "\t".join([*figures, words, token, last])
@@ -118,10 +120,15 @@ def same_line(own, other):
 
 
 def logs(ours, kept):
-    hours, rows, wrong = 0, 0, 0
+    hours, rows, wrong, gaps = 0, 0, 0, collections.Counter()
     for name, hour, lines in blocks(ours):
         theirs = rust_log(kept / name / f"{hour}.json")
         hours += 1
+        own, other = {line for line in lines if line.startswith("? ")}, {line for line in theirs if line.startswith("? ")}
+        gaps.update(f"{name} ours alone: {line}" for line in own - other)
+        gaps.update(f"{name} Rust alone: {line}" for line in other - own)
+        gaps[f"{name} both"] += len(own & other)
+        lines, theirs = [line for line in lines if line not in own], [line for line in theirs if line not in other]
         rows += sum(line.startswith("# ") for line in theirs)
         count = min(len(lines), len(theirs))
         place = next((at for at in range(count) if not same_line(lines[at], theirs[at])), None if len(lines) == len(theirs) else count)
@@ -133,8 +140,11 @@ def logs(ours, kept):
                     print("   ours", lines[told] if told < len(lines) else None)
                     print("   Rust", theirs[told] if told < len(theirs) else None)
     replies = sum(1 for _ in kept.glob("politics.*@*/*.json"))
-    print(f"{hours} hours of {replies} replies, {rows} rows of logs compared, {wrong} hours differ")
-    return 1 if wrong or hours != replies or not hours else 0
+    for line, count in gaps.most_common(12):
+        print(f"gaps, {count} times: {line}")
+    unlike = sum(count for line, count in gaps.items() if not line.endswith(" both"))
+    print(f"{hours} hours of {replies} replies, {rows} rows of logs compared, {wrong} hours differ, {unlike} dark spans differ")
+    return 1 if wrong or unlike or hours != replies or not hours else 0
 
 
 def main():
