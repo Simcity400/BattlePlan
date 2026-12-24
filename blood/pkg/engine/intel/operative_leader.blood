@@ -1,0 +1,42 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct OperativeLeader {}
+
+pub fn OperativeLeader.assignment_literals() -> [game.values.fixed_tokens.FixedToken; 6] { sys.missing() }
+
+@derive(Eq)
+pub struct OperativeLeaderRefusal { pub id: u64, pub roster_country: u32, pub roster_kind: u8, pub reason: str }
+
+@derive(Eq)
+pub struct OperativeLeaderRow {
+    pub id: u64
+    pub owner_country: u32
+    pub roster_country: u32
+    pub roster_kind: u8
+    pub ordinal: u32
+    pub assignment: u32
+    pub experience_raw: i64
+    pub skill: Option<i32>
+    pub capturer_country: u32
+    pub captured_hour: i32
+    pub action_variant: Option<u32>
+    pub target_country: Option<u32>
+    pub operation: Option<u64>
+    pub name: engine.country.RelationSubjectName
+    pub cooldown_kind: Option<u32>
+    pub cooldown_start_hour: Option<i32>
+    pub cooldown_end_hour: Option<i32>
+}
+
+pub struct OperativeLeaderWalk {
+    pub outcome: engine.memory.Outcome
+    pub bytes_len: u64
+    pub required_bytes: u64
+    pub failed_membership: Option<(u64, u32, u8)>
+    pub refused_rows: u32
+    pub first_refused: Option<OperativeLeaderRefusal>
+}
+
+pub fn OperativeLeader.count(game_state: u64) -> OperativeLeaderWalk needs { engine.memory.Game } { sys.missing() }
+pub fn OperativeLeader.walk(game_state: u64, mut output: Vec<OperativeLeaderRow>, mut names: Vec<u8>) -> OperativeLeaderWalk needs { engine.memory.Game } { sys.missing() }

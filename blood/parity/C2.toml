@@ -40,7 +40,9 @@ body there that the Rust app's own read() gives, and says how many lines it put 
 
 [[case]]
 kind = "odd"
-inputs = "vanilla with a made-up mod: 80 files of commanders put together from the game's, with blocks where modifiers take a number, and buildings defined twice, in other letters, and with more levels for a province than for a state"
+inputs = """vanilla with a made-up mod: 80 files of commanders put together from the game's, with blocks where modifiers take a number, and buildings
+defined twice, in other letters, and with more levels for a province than for a state; the stack `lost` also has names that are no text, so that
+some of its files cannot be read to their end"""
 compares = """traits, levels and components as the content alone gives them, and read again with a recording that knows no name, every
 name, none, every third, and the real ones; the buildings, and which of them stand in provinces as count_trigger_names says"""
 

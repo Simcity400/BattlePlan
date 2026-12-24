@@ -1,5 +1,3 @@
-//! The Rust side of `hashes.py`. `gather LIST OUT` mounts and tells what had to be read; `craft ROWS FILE` writes a file
-//! of content hashes with any rows.
 use content_reader_layers as layers;
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -43,7 +41,6 @@ fn main() {
         let parts: Vec<&str> = line.split('\t').collect();
         writeln!(out, "== {}", parts[3]).unwrap();
         if parts[3] == "held" {
-            // As another program that is saving just then.
             let turn = fs::File::create(Path::new(parts[2]).join("content-hashes.lock")).unwrap();
             turn.lock().unwrap();
             told(&mut out, &parts);

@@ -1,0 +1,50 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct DeploymentStatus {}
+
+@derive(Copy, Eq)
+pub struct DeploymentStatusDeployment { pub status: u64, pub clones: engine.memory.List }
+
+@derive(Eq)
+pub struct DeploymentStatusOutcomes {
+    pub conveyors: engine.memory.Outcome
+    pub lines: engine.memory.Outcome
+    pub manpower: engine.memory.Outcome
+    pub equipment: engine.memory.Outcome
+    pub name_bytes: u64
+    pub required_name_bytes: u64
+    pub custom_name_bytes: u64
+    pub required_custom_name_bytes: u64
+}
+
+@derive(Copy, Eq)
+pub struct EquipmentRow { pub line: u64, pub ordinal: u32, pub variant_handle: u64, pub amount_raw: i64 }
+
+pub struct HeldLocalSubunits { pub rows: Vec<LocalSubunitRow>, pub requirements: Vec<LocalRequirement> }
+
+@derive(Copy, Eq)
+pub struct LocalRequirement { pub archetype_token: u32, pub amount_raw: i64 }
+
+pub enum LocalSelection { Read, Carry(HeldLocalSubunits), Confirm { deployment: DeploymentStatusDeployment, held: HeldLocalSubunits } }
+
+@derive(Copy, Eq)
+pub struct LocalSubunitRow { pub country: u32, pub token: u32, pub requirements: engine.equipment.ReferencedDivisionTemplateSpan }
+
+@derive(Eq)
+pub struct LocalSubunitWalk { pub outcome: engine.memory.Outcome, pub required_rows: u64, pub requirements_len: u64, pub required_requirements: u64 }
+
+pub struct LocalVisit { pub country: engine.memory.Country, pub deployment: Option<DeploymentStatusDeployment>, pub rows: (u64, u64), pub read: bool }
+
+@derive(Copy, Eq)
+pub struct ManpowerRow { pub line: u64, pub side: u8, pub ordinal: u32, pub source_country: u32, pub amount: i32 }
+
+@derive(Copy, Eq)
+pub struct TemplateState { pub country: u32, pub selected_staff: u64, pub next_hq_order: i32, pub lock_all: u8, pub manager: u64 }
+
+pub fn DeploymentStatus.count_local_subunits(game_state: u64) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DeploymentStatus.template_state(country: engine.memory.Country) -> TemplateState needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DeploymentStatus.walk_buffer(game_state: u64, mut conveyors: Vec<MilitaryDeploymentConveyorRow>, mut lines: Vec<MilitaryDeploymentLineRow>, mut manpower: Vec<ManpowerRow>, mut equipment: Vec<EquipmentRow>, mut names: Vec<u8>, mut custom_names: Vec<u8>) -> DeploymentStatusOutcomes needs { engine.memory.Game } { sys.missing() }
+pub fn DeploymentStatus.walk_local_subunits(game_state: u64, mut rows: Vec<LocalSubunitRow>, mut requirements: Vec<LocalRequirement>) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DeploymentStatus.walk_local_subunits_selected(game_state: u64, mut rows: Vec<LocalSubunitRow>, mut requirements: Vec<LocalRequirement>, select: (engine.memory.Country) -> LocalSelection, visit: (LocalVisit) -> ()) -> LocalSubunitWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DeploymentStatusOutcomes.unavailable(reason: str) -> DeploymentStatusOutcomes { sys.missing() }

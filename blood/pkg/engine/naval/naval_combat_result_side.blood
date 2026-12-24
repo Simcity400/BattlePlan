@@ -1,0 +1,12 @@
+namespace engine.naval
+
+@derive(Copy)
+pub struct NavalCombatResultSide {}
+
+@derive(Eq)
+pub struct NavalCombatResultSideDetailsRow { pub leader: u64, pub hq_leader: u64, pub hq_influences: Vec<u64> }
+
+pub fn NavalCombatResultSide.capture_details(pointer: u64) -> NavalCombatResultSideDetailsRow needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatResultSide.capture_influences(pointer: u64, mut buffers: engine.ship.InfluenceBuffers) -> [u64; 2] needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NavalCombatResultSide.visit_entries(pointer: u64, air: bool, visit: (u32, u64) -> () fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn NavalCombatResultSideDetailsRow.allocated_bytes(row: NavalCombatResultSideDetailsRow) -> u64 { sys.missing() }

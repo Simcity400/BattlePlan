@@ -81,20 +81,23 @@ priv fn identity_text(tables: RegistryTables, value: u64) -> str {
     text
 }
 
+/// What the lists mean together. In a damaged recording they may have different lengths: then as far as the shortest goes.
 pub fn RegistryTables.content_digest(tables: RegistryTables) -> [u8; 32] {
     let text = ""
-    for i in 0..tables.triggers.len() {
+    for i in 0..shortest(tables.triggers.len(), tables.trigger_classes.len(), tables.trigger_key_readers.len()) {
         let (_, mask, reader) = tables.trigger_classes[i]
         let shown = match reader { .Assign => "assign", .Comparison => "comparison", .Body => "body", .Own(value) => identity_text(tables, value) }
         text.push("trigger\t${tables.triggers[i].0}\t${tables.triggers[i].1}\t$mask\t$shown\t${identity_text(tables, tables.trigger_key_readers[i].1)}\n")
     }
-    for i in 0..tables.effects.len() {
+    for i in 0..shortest(tables.effects.len(), tables.effect_classes.len(), tables.effect_identities.len()) {
         let (_, value, key) = tables.effect_classes[i]
         text.push("effect\t${tables.effects[i].0}\t${tables.effects[i].1}\t${tables.effect_identities[i].1}\t${identity_text(tables, tables.effect_identities[i].2)}\t${identity_text(tables, value)}\t${identity_text(tables, key)}\n")
     }
     for (identity, name) in tables.context_effect_names.entries_cloned() { text.push("context\t$name\t${identity_text(tables, identity)}\n") }
     std.crypto.sha256(text)
 }
+
+priv fn shortest(a: u64, b: u64, c: u64) -> u64 { std.num.min(a, std.num.min(b, c)) }
 
 /// The class of an effect by its identity.
 pub fn RegistryTables.effect_class_name(tables: RegistryTables, identity: u64) -> Option<str> {
@@ -139,8 +142,8 @@ pub fn RegistryTables.decode(program: exe.program.Program, keywords: exe.keyword
         tables.effect_identities.push((row.token, project_class_name(canonical(row.class))?, class))
     }
     for (class, vtable) in raw.contexts {
-        let identity = class_identity(mut identities, class, vtable)
-        tables.context_effect_names.insert(identity, project_class_name(canonical(class))?)
+        let own = class_identity(mut identities, class, vtable)
+        tables.context_effect_names.insert(own, project_class_name(canonical(class))?)
     }
     tables.unmatched = std.mem.replace(mut identities.unmatched, std.BTreeMap.new())
     tables

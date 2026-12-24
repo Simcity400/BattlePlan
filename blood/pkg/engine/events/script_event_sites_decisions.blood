@@ -1,0 +1,19 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct ScriptEventSitesDecisions {}
+
+pub fn ScriptEventSitesDecisions.calls() -> [ScriptEventSitesSite; 17] { sys.missing() }
+pub fn ScriptEventSitesDecisions.candidate_finalization() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.clean_targeted() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.clean_targeted_timed() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.clear_candidates() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.entries() -> [ScriptEventSitesSite; 27] { sys.missing() }
+pub fn ScriptEventSitesDecisions.hourly_update() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.reactivate_targeted_days() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.reactivate_targeted_state() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.request_targeted() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.request_targeted_timed() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.taps() -> [ScriptEventSitesSite; 20] { sys.missing() }
+pub fn ScriptEventSitesDecisions.targeted_selection_result() -> ScriptEventSitesSite { sys.missing() }
+pub fn ScriptEventSitesDecisions.timed_selection_result() -> ScriptEventSitesSite { sys.missing() }

@@ -60,7 +60,7 @@ priv fn told(folder: str, files: [(str, str)], asked: [str]) -> Vec<str> needs {
 }
 priv fn events_closed(move events: LazyEvents) { events.close() }
 test "events are found by name, with what a person must know about them" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let lines = told(folder.join("two")?, [("events/a.txt", MADE), ("events/b.txt", INNER)], ["MADE.01", "made.2", "made.3", "made.4", "other.1", "inner.2"])?
@@ -75,7 +75,7 @@ test "events are found by name, with what a person must know about them" {
     }
 }
 test "one file that is not read cleanly makes the index refuse" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let lines = told(folder.path(), [("events/a.txt", MADE), ("events/b.txt", "country_event = { id = { odd } }")], ["made.1"])?

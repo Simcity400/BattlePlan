@@ -1,0 +1,20 @@
+namespace sys.files
+
+test "a path gets the letters of the disk, and a plain folder is no junction" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.make_dir_all("${folder.path()}/Łódź und Wien/Ordner")?
+        std.sys.Fs.write_atomic("${folder.path()}/Łódź und Wien/Ordner/Ein Name.txt", b"x")?
+        let real = canonical("${folder.path()}/Łódź und Wien/Ordner/../Ordner/Ein Name.txt")?
+        assert real.replace("\\", "/").ends_with("/Łódź und Wien/Ordner/Ein Name.txt")
+        if std.os.target() is .Windows { assert canonical("${folder.path()}/łódź UND wien/ordner/ein name.TXT")? == real }
+        assert !is_junction("${folder.path()}/Łódź und Wien")?
+        assert (try canonical("${folder.path()}/nothing")) is .Err(error) && error.kind is .NotFound
+        let deep = folder.path().clone()
+        for _ in 0u64..12 { deep = std.path.join(deep, "a folder with quite a long name") }
+        std.sys.Fs.make_dir_all(deep)?
+        assert canonical(deep)?.ends_with("a folder with quite a long name")
+        assert !is_junction(deep)?
+    }
+}

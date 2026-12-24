@@ -368,10 +368,10 @@ pub fn told(out: &mut String, work: &Path, game: &str, name: &str) {
     events(out, &mounted, work);
 }
 
-/// The stack `odd`: commanders whose modifiers are given blocks, read again with what a recording could say of their
+/// The stacks `odd` and `lost`: commanders whose modifiers are given blocks, read again with what a recording could say of their
 /// names, and buildings whose definitions disagree.
-pub fn odd(out: &mut String, work: &Path, game: &str) {
-    let mounted = stack(work, game, "odd");
+pub fn odd(out: &mut String, work: &Path, game: &str, name: &str) {
+    let mounted = stack(work, game, name);
     let own = read_defines(&mounted).unwrap();
     let products = mounted.key_name_products(read_defines).unwrap();
     let names = &products.names;
@@ -384,7 +384,7 @@ pub fn odd(out: &mut String, work: &Path, game: &str) {
     let terrains = terrains(&mounted);
     let read = Leaders::<String>::load(&mounted, read_defines, &|name| category(&terrains, name)).unwrap();
     leaders(out, &read);
-    let real = |name: &[u8]| Some(names.effects.modifiers.contains(&name.to_ascii_lowercase()));
+    let real = |name: &[u8]| Some(modifiers::registered(name, Some(names)) == Some(true));
     let registries: [(&str, unit_leader::Registry<'_>); 5] = [("nobody knows", &|_| None), ("all", &|_| Some(true)), ("none", &|_| Some(false)), ("some", &|name| [None, Some(true), Some(false)][name.len() % 3]), ("real", &real)];
     for (title, registry) in registries {
         writeln!(out, "again {title}").unwrap();

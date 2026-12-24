@@ -3,9 +3,9 @@
 /// sound, weather; C4 save, military, politics; C5 units, graphics, focus, raids, settings, tables, aircraft.
 Package {
     name: "content"
+    // The tests provide what only C and the system can do, and that needs this.
+    ffi: Ffi {}
     caps: [.Fs, .Scheduler]
     test_caps: [.Fs, .Env, .Scheduler]
-    // No C of its own: its tests provide zstd and Lua.
-    ffi: Ffi {}
     deps: [Dep { name: "uint", source: .Blood }, Dep { name: "sys", allow_ffi: true }, Dep { name: "game" }, Dep { name: "codec", allow_ffi: true }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "lua", allow_ffi: true }]
 }

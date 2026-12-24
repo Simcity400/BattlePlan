@@ -1,0 +1,8 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct DecisionCooldown {}
+
+pub const DecisionCooldown.DAYS: engine.memory.Field<DecisionCooldown, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
+pub const DecisionCooldown.DEFINITION: engine.memory.Field<DecisionCooldown, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionCooldown.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x28685f0 }

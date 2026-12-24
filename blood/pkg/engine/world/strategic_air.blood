@@ -1,0 +1,24 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct StrategicAir {}
+
+pub const StrategicAir.ACTIVE_MISSION_REGIONS: engine.memory.Field<StrategicAir, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
+pub const StrategicAir.ALL_ACTIVE_MISSIONS: engine.memory.Field<StrategicAir, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+pub const StrategicAir.COUNTRY: engine.memory.Field<StrategicAir, u32> = engine.memory.Field { offset: 0x90 }
+pub const StrategicAir.FIRST_AIR_SITES: u64 = 0x10
+pub const StrategicAir.HISTORY_TABLE: engine.memory.Field<StrategicAir, engine.memory.Place> = engine.memory.Field { offset: 0x158 }
+pub const StrategicAir.POOLS: engine.memory.Field<StrategicAir, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+pub const StrategicAir.REGIONAL_MISSIONS: engine.memory.Field<StrategicAir, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
+pub const StrategicAir.REGION_COMBAT: engine.memory.Field<StrategicAir, engine.memory.Place> = engine.memory.Field { offset: 0x170 }
+pub const StrategicAir.SECOND_AIR_SITES: u64 = 0x28
+pub const StrategicAir.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d50f8 }
+
+@derive(Copy)
+pub enum SlotObservation { Domain(u32), Slot { slot: u32, root: Option<StrategicAirRoot> } }
+
+@derive(Copy)
+pub struct StrategicAirRoot { pub address: u64, pub country: u32, pub canonical_slot: u32 }
+
+pub fn StrategicAir.visit(game_state: u64, visitor: (StrategicAirRoot) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn StrategicAir.visit_with_slots(game_state: u64, visitor: (StrategicAirRoot) -> () fails E, observer: (SlotObservation) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }

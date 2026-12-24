@@ -206,7 +206,7 @@ fn events(mut out: std.bytes.Bytes, layers: content.layers.Layers, names: conten
 
 /// The tables of the game's program, as a recording would carry them.
 fn own_tables(mut out: std.bytes.Bytes, game_dir: str) -> content.script.Vocabulary needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, content.Failure } {
-    let tables = exe.tables.Tables.of_game(game_dir)?.tables
+    let tables = exe.tables.Tables.from_game(game_dir)?.tables
     let bytes = tables.encode()
     for wrong in [try content.script.Vocabulary.recorded(.Ok(bytes.clone()), [7u8; 32]), try content.script.Vocabulary.recorded(.Ok(bytes[..40].to_vec()), tables.identity.sha256), try content.script.Vocabulary.recorded(.Err("not carried"), tables.identity.sha256)] {
         out.push_str("tables | ${match wrong { .Ok(_) => "taken", .Err(refused) => refused.why.clone() }}\n")

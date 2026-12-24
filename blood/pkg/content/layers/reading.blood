@@ -24,30 +24,47 @@ priv fn read_told(layers: Layers, request: [u8], uncovered: bool) -> Read needs 
     if layers.stop is .Some(stop) { stop.check()? }
     let .Some(path) = sanitize(request) else { fail not_found(request) }
     let read = try read_found(layers, path, uncovered)
+    if read is .Err(failed) { layers.mount.standing.count(failed.failure) }
     if layers.reads is .Some(log) {
         match read {
             .Ok(found) => log.add(ContentRead { path: path.clone(), layer: .Some(place_of(layers, found.hit.layer)), outcome: .Bytes { length: found.bytes.len(), digest: std.crypto.sha256(found.bytes) } })
-            .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
+            .Err(failed) => log.add(ContentRead { path: path.clone(), layer: if failed.layer is .Some(index) { .Some(place_of(layers, index)) } else { .None }, outcome: .Error(failed.failure.clone()) })
         }
     }
-    match move read { .Ok(found) => found, .Err(failure) => fail failure }
+    match move read { .Ok(found) => found, .Err(failed) => fail failed.failure }
 }
-priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { content.Reading } fails { content.Failure } {
-    let found = find(layers, path)?
-    let .Some(hit) = found else {
-        if uncovered { note_uncovered(layers, path) }
-        fail not_found(path)
+/// A read that failed, and the layer whose file it was, if one was found.
+priv struct FailedRead { failure: content.Failure, layer: Option<u64> }
+priv fn read_found(layers: Layers, path: [u8], uncovered: bool) -> Read needs { content.Reading } fails { FailedRead } {
+    // A listed file that is gone by now leaves its place to the next layer.
+    for sure in [false, true] {
+        let found = find(layers, path, sure) catch { content.Failure { cause, why } => fail FailedRead { failure: content.Failure { cause, why }, layer: .None } }
+        let .Some(hit) = found else {
+            if uncovered { note_uncovered(layers, path) }
+            fail FailedRead { failure: not_found(path), layer: .None }
+        }
+        let layer: view Layer = layers.mount.layers[hit.layer]
+        if hit.link && !covered(hit.path) { fail FailedRead { failure: unfollowed(path), layer: if uncovered { .None } else { .Some(hit.layer) } } }
+        let own = layer.is_overlay()
+        let outside = !own && !covered(hit.path)
+        if outside && !uncovered && !layers.mount.reports_uncovered {
+            fail FailedRead { failure: content.Failure.invalid("content file is outside recorded coverage policy $COVERAGE_POLICY and this reader does not report uncovered reads: ${display(hit.path)}"), layer: .Some(hit.layer) }
+        }
+        let read = try load(layers.mount, layer, hit)
+        match move read {
+            .Ok(bytes) => {
+                if layer.visual_mod_name is .Some(name) { layers.notes.add { mut notes => notes.overlay_path(name, hit.path) } }
+                if outside || uncovered && !own { note_uncovered(layers, path) }
+                return Read { hit, bytes }
+            }
+            .Err(failure) => {
+                if failure.cause == .NotFound && !sure { continue }
+                if uncovered && !own { note_uncovered(layers, path) }
+                fail FailedRead { failure: if failure.cause == .NotFound { changed(hit.path) } else { failure }, layer: .Some(hit.layer) }
+            }
+        }
     }
-    let layer: view Layer = layers.mount.layers[hit.layer]
-    let own = layer.is_overlay()
-    let outside = !own && !covered(hit.path)
-    if outside && !uncovered && !layers.mount.reports_uncovered {
-        fail content.Failure.invalid("content file is outside recorded coverage policy $COVERAGE_POLICY and this reader does not report uncovered reads: ${display(hit.path)}")
-    }
-    let bytes = load(layers.mount, layer, hit)?
-    if layer.visual_mod_name is .Some(name) { layers.notes.add { mut notes => notes.overlay_path(name, hit.path) } }
-    if outside || uncovered && !own { note_uncovered(layers, path) }
-    Read { hit, bytes }
+    fail FailedRead { failure: changed(path), layer: .None }
 }
 priv fn note_uncovered(layers: Layers, path: [u8]) { if !covered(path) { layers.notes.add { mut notes => notes.uncovered_path(COVERAGE_POLICY, path) } } }
 
@@ -87,14 +104,38 @@ pub fn Layers.scan_paths<T: std.Portable>(layers: Layers, paths: [Vec<u8>], unco
     out
 }
 
-/// A file of one layer although another may cover it.
+/// A file of one layer although another may cover it, by its path as the layer lists it.
 pub fn Layers.read_copy(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     let index = numbered(layers, layer) ?? fail content.Failure.invalid("no such layer")
     let own: view Layer = layers.mount.layers[index]
     if own.facts == .Carried && own.withheld is .Some(why) { fail content.Failure.invalid("game facts of ${own.id} are withheld: $why") }
-    let found = if own.facts == .Carried { find_carried(layers.mount, own, index, path) } else { find_in(own, index, path, content.parser.lower(path))? }
-    let .Some(hit) = found else { fail not_found(path) }
-    load(layers.mount, own, hit)?
+    if own.facts == .Carried {
+        let .Some(hit) = find_carried(layers.mount, own, index, path) else { fail not_found(path) }
+        return load(layers.mount, own, hit)?
+    }
+    read_listed(layers.mount, own, index, path)?
+}
+priv fn read_listed(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let hit = Hit { layer: index, member: member_of(layer.inventory, path), path: path.to_vec(), password: .None, fact: .None }
+    match layer.source {
+        .Folder(root) => {
+            // A path from the top of the drive is none of the layer's.
+            if path.len() == 0 || path[0] == '/' { fail system(.NotFound) }
+            let length = path.len()
+            while path[length - 1] == '/' { length -= 1 }
+            let place = joined(root, text_of(path[..length])?)
+            if is_folder(place) { fail not_found(path) }
+            let bytes = load_file(mount, layer, hit, place)?
+            if hit.member is .None && layer.verifies() && covered(path) { fail changed(path) }
+            bytes
+        }
+        .Archive(place) => {
+            let known = if hit.member is .Some(member) { layer.inventory.members[member].covered } else { false }
+            if !known { fail content.Failure.invalid("${display(path)} is not in its archive") }
+            if layer.inventory.archive is .Some(contents) && hit.member is .Some(member) && contents.records[layer.inventory.members[member].record].encrypted() { fail content.Failure.invalid("${display(path)} is an archive record the game does not open without a password") }
+            load_record(mount, layer, hit, place)?
+        }
+    }
 }
 /// A file of a layer that the game did not prove it loaded.
 pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
@@ -103,41 +144,54 @@ pub fn Layers.read_unproven(layers: Layers, layer: u64, path: [u8]) -> Vec<u8> n
 }
 
 pub fn Layers.has(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
-    let .Some(path) = sanitize(request) else { return false }
-    let found = try find(layers, path)
-    if layers.reads is .Some(log) {
-        match found {
-            .Ok(hit) => log.add(ContentRead { path: path.clone(), layer: if hit is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }, outcome: .Probe(hit is .Some(_)) })
-            .Err(failure) => log.add(ContentRead { path: path.clone(), layer: .None, outcome: .Error(failure.clone()) })
-        }
+    let .Some(path) = sanitize(request) else {
+        log_probe(layers, request, .Ok(.None))
+        return false
     }
+    let found = try find(layers, path, true)
+    if found is .Ok(.Some(hit)) && hit.link {
+        let failure = unfollowed(path)
+        if layers.reads is .Some(log) { log.add(ContentRead { path: request.to_vec(), layer: if covered(path) { .Some(place_of(layers, hit.layer)) } else { .None }, outcome: .Error(failure.clone()) }) }
+        fail failure
+    }
+    log_probe(layers, request, found)
     match found { .Ok(hit) => hit is .Some(_), .Err(failure) => fail failure.clone() }
+}
+/// Tells the read log whether a file is there.
+priv fn log_probe(layers: Layers, path: [u8], found: Result<Option<Hit>, content.Failure>) {
+    let .Some(log) = layers.reads else { return }
+    match found {
+        .Ok(hit) => log.add(ContentRead { path: path.to_vec(), layer: if hit is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }, outcome: .Probe(hit is .Some(_)) })
+        .Err(failure) => log.add(ContentRead { path: path.to_vec(), layer: .None, outcome: .Error(failure.clone()) })
+    }
 }
 /// The layer that answers for the path, counted from the bottom.
 pub fn Layers.layer_index(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } {
     let .Some(path) = sanitize(request) else { return .None }
-    let found = find(layers, path) ?? .None
+    let found = reached(layers, path) ?? .None
     if found is .Some(hit) { .Some(place_of(layers, hit.layer)) } else { .None }
 }
 pub fn Layers.locate_uncovered(layers: Layers, request: [u8]) -> Option<u64> needs { content.Reading } fails { content.Failure } {
-    let .Some(path) = sanitize(request) else { return .None }
-    let found = find(layers, path)?
-    if found is .Some(hit) {
-        if !layers.mount.layers[hit.layer].is_overlay() { note_uncovered(layers, path) }
-        return .Some(place_of(layers, hit.layer))
+    let .Some(path) = sanitize(request) else {
+        log_probe(layers, request, .Ok(.None))
+        return .None
     }
-    note_uncovered(layers, path)
-    .None
+    let found = try reached(layers, path)
+    log_probe(layers, path, found)
+    let layer: Option<u64> = if found is .Ok(.Some(hit)) { .Some(hit.layer) } else { .None }
+    if !(layer is .Some(index) && layers.mount.layers[index].is_overlay()) { note_uncovered(layers, path) }
+    if found is .Err(failure) { fail failure.clone() }
+    if layer is .Some(index) { .Some(place_of(layers, index)) } else { .None }
 }
 pub fn Layers.uncovered_from_base(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { fail not_found(request) }
-    let found = find(layers, path)?
+    let found = reached(layers, path)?
     found is .Some(hit) && hit.layer == 0
 }
 /// Whether the hash of the file that answers is part of the recording's identity, name included.
 pub fn Layers.stamped(layers: Layers, request: [u8]) -> bool needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return false }
-    let found = find(layers, path)?
+    let found = find(layers, path, true)?
     let .Some(hit) = found else { return false }
     let layer: view Layer = layers.mount.layers[hit.layer]
     hit.fact is .Some(_) || !layer.is_overlay() && covered(hit.path) && (hit.member is .Some(_) || layer.source is .Archive(_))
@@ -175,7 +229,7 @@ priv fn unmounted_above(layers: Layers, answered: Option<u64>, path: [u8]) -> Op
 pub fn Layers.art_file_source(layers: Layers, request: [u8]) -> ArtFileSource needs { content.Reading } fails { content.Failure } {
     let .Some(path) = sanitize(request) else { return .Missing }
     if layers.unproven_answer(path) is .Some((layer, why)) { return .Unmounted { layer, reason: "its art is withheld: $why" } }
-    let found = find(layers, path)?
+    let found = reached(layers, path)?
     if unmounted_above(layers, if found is .Some(hit) { .Some(hit.layer) } else { .None }, path) is .Some((layer, reason)) { return .Unmounted { layer: place_of(layers, layer), reason } }
     if found is .Some(hit) { .Mounted { layer: place_of(layers, hit.layer), path: hit.path.clone() } } else { .Missing }
 }
@@ -287,7 +341,7 @@ pub fn is_art(lower: [u8]) -> bool {
 pub fn withholds_fact(layer: Layer, path: [u8]) -> bool { layer.unproven is .Some(_) && covered(path) && !is_art(content.parser.lower(path)) }
 
 /// The files of one layer below a folder with one of the endings, sorted by path.
-priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+priv fn files_below(mount: Mount, layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let found: Vec<Vec<u8>> = []
     let walked = layer.source is .Archive(_)
     for root in COVERED { walked = walked || below(folder, root) }
@@ -295,22 +349,16 @@ priv fn files_below(layer: Layer, folder: [u8], endings: Vec<Vec<u8>>) -> Vec<Ve
     if walked {
         for member in layer.inventory.members { if fits(member.path, folder, endings) { found.push(member.path.clone()) } }
     } else if layer.source is .Folder(root) {
-        let own: Vec<Found> = []
-        let places: Vec<str> = [root.clone()]
-        let names: Vec<str> = [""]
-        for part in std.text.from_utf8_lossy(folder).split("/") {
-            let (next, next_names): (Vec<str>, Vec<str>) = ([], [])
-            for at in 0..places.len() {
-                for name in matching(places[at], part, .Dir)? {
-                    next.push(joined(places[at], name))
-                    next_names.push(if names[at] == "" { name.clone() } else { "${names[at]}/$name" })
-                }
-            }
-            places = next
-            names = next_names
+        let own = Walked { files: [], folders: [] }
+        let shown = layer.facts != .Own || layer.is_overlay()
+        let top = joined(root, "")
+        witness_folders(mount, root, "${std.text.from_utf8_lossy(folder)}/", folder)
+        for place in folded(root, std.text.from_utf8_lossy(folder), true)? {
+            if shown && is_link(place) && !leads_on(place)? { continue }
+            walk(place, std.bytes.of_str(cut(place, top.len(), place.len()).replace("\\", "/")), shown, mut own)?
         }
-        for at in 0..places.len() { walk(places[at], names[at], layer.facts != .Own || layer.is_overlay(), mut own)? }
-        for file in own { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
+        for (path, names, _) in own.folders { mount.standing.note(path, .Names(names)) }
+        for file in own.files { if fits(file.below, folder, endings) { found.push(file.below.clone()) } }
         found.sort_by { a, b => std.slice.cmp(a, b) }
     }
     if !layer.is_overlay() && layer.facts == .Own {
@@ -343,7 +391,7 @@ priv fn files_ending(layers: Layers, folder: [u8], extensions: [str]) -> Vec<Vec
     let known: Vec<Set<Vec<u8>>> = []
     for index in stack.at {
         let layer: view Layer = layers.mount.layers[index]
-        let listing = files_below(layer, folder, endings)?
+        let listing = files_below(layers.mount, layer, folder, endings)?
         let own: Set<Vec<u8>> = Set.new()
         for path in listing { let _ = own.insert(if layer.source is .Archive(_) { path.clone() } else { content.parser.lower(path) }) }
         listings.push(listing)
@@ -399,16 +447,21 @@ pub fn Layers.layer(layers: Layers, index: u64) -> view Layer from { layers } { 
 pub fn Layers.covered(layers: Layers, path: [u8]) -> bool { content.layers.covered(path) }
 pub fn Layers.dlc_names(layers: Layers) -> std.BTreeSet<str> needs { content.Reading } fails { content.Failure } {
     let names = std.BTreeSet.new<str>()
-    for index in stack_of(layers).at {
-        let layer: view Layer = layers.mount.layers[index]
-        if layer.dlc_name is .Some(name) {
-            let _ = names.insert(name.clone())
-        } else if layer.role == .Dlc {
-            if layer.facts != .Own { fail content.Failure.content("the name of DLC ${layer.id} is withheld: ${layer.withheld.clone() ?? "the recording does not give it"}") }
-            if layer.descriptor is .Some(path) { let _ = names.insert(required(read_document(path)?, "name")?) }
-        }
-    }
+    for index in stack_of(layers).at { if dlc_name_of(layers.mount.layers[index])? is .Some(name) { let _ = names.insert(name) } }
     names
+}
+/// The name of the DLC that a layer is, one that comes with the game included; nothing for any other layer.
+pub fn Layers.dlc_name(layers: Layers, layer: u64) -> Option<str> needs { content.Reading } fails { content.Failure } { dlc_name_of(layers.layer(layer))? }
+priv fn dlc_name_of(layer: Layer) -> Option<str> needs { std.sys.Fs } fails { content.Failure } {
+    if layer.facts != .Own {
+        if layer.dlc_name is .None && layer.role == .Dlc { fail content.Failure.content("the name of DLC ${layer.id} is withheld: ${layer.withheld.clone() ?? "the recording does not give it"}") }
+        return layer.dlc_name.clone()
+    }
+    let .Some(path) = layer.descriptor else { return .None }
+    if !std.text.ascii_lower_str(path).ends_with(".dlc") { return .None }
+    let bytes = whole_file(path)?
+    if layer.descriptor_read != .Some(std.crypto.sha256(bytes)) { fail content.Failure.invalid("DLC descriptor $path changed after content verification") }
+    .Some(required(content.parser.parse(bytes)?, "name")?)
 }
 /// The language the recording was made in, if it carries its game files.
 pub fn Layers.recorded_language(layers: Layers) -> Option<str> {
@@ -433,23 +486,34 @@ pub fn Layers.all_carried(layers: Layers) -> bool {
     stack_of(layers).at.len() > 0
 }
 
-/// Names everything these layers can answer: equal digests, equal answers.
+/// Names everything these layers can answer: equal digests, equal answers. Files outside the recording's content identity do not
+/// count; `Mount.validate` tells when one of them changes.
 pub fn Layers.context_digest(layers: Layers) -> [u8; 32] {
+    let stack = stack_of(layers)
     let hash = std.hash.Blake3.new()
-    hash.update(stack_of(layers).context)
-    hash.update(if layers.sees == .Base { b"base" } else { b"all " })
+    hash.update(b"content layers 2")
+    hash.update(if stack.defines { b"with defines" } else { b"as recorded " })
+    for at in 0..stack.digests.len() { if at == 0 || layers.sees != .Base { hash.update(stack.digests[at]) } }
     hash.finish()
 }
-/// As `context_digest`, and which artwork is shown and named.
+/// As `context_digest`, and which artwork is shown and what the layers are called.
 pub fn Layers.art_stack_key(layers: Layers) -> [u8; 32] needs { content.Reading } {
     let hash = std.hash.Blake3.new()
     hash.update(layers.context_digest())
     hash.update(if layers.strict { b"strict " } else { b"usually" })
-    for index in stack_of(layers).at {
-        push_field(mut hash, layers.mount.layers[index].name())
-        push_field(mut hash, layers.mount.layers[index].art_unmounted.clone() ?? "")
+    let stack = stack_of(layers)
+    for at in 0..stack.at.len() {
+        if at > 0 && layers.sees == .Base { break }
+        let layer: view Layer = layers.mount.layers[stack.at[at]]
+        push_field(mut hash, layer.name())
+        push_told(mut hash, layer.art_unmounted)
+        push_told(mut hash, (try dlc_name_of(layer)).ok() ?? .None)
     }
-    if layers.presentation().sees != layers.sees { hash.update(layers.presentation().context_digest()) }
+    let shown = layers.presentation()
+    if shown.sees != layers.sees {
+        hash.update(b"shows")
+        hash.update(shown.art_stack_key())
+    }
     hash.finish()
 }
 
@@ -501,6 +565,42 @@ pub fn Layers.artwork<T>(layers: Layers, name: str, load: (Layers) -> Result<T, 
             let recorded = load(Layers { sees: .RecordedOnly, ..layers })
             if recorded is .Ok(_) { layers.note_overlay_refusal("$name (${failure.why})") }
             recorded
+        }
+    }
+}
+
+/// A define of how things look, from the scripts of the visual mods (`graphics`) if there are any. One that cannot be read there
+/// is the recording's, and that is noted.
+pub fn Layers.graphics_define<D, T>(layers: Layers, name: str, graphics: Option<view D>, recorded: D, read: (D) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
+    let .Some(shown) = graphics else { return read(recorded) }
+    let first = read(shown)
+    if layers.strict { return first }
+    match move first {
+        .Ok(value) => .Ok(value)
+        .Err(failure) => {
+            let own = read(recorded)
+            if own is .Ok(_) { layers.note_overlay_refusal("graphics defines for the $name (${failure.why})") }
+            own
+        }
+    }
+}
+/// One piece of artwork: as it is shown, or else from the recorded files (`load(true)`) if there are such `below`; a piece that
+/// neither gives is noted as not shown at all.
+pub fn Layers.artwork_item<T>(layers: Layers, key: str, below: bool, load: (bool) -> Result<T, content.Failure>) -> Result<T, content.Failure> {
+    let first = load(false)
+    match move first {
+        .Ok(item) => .Ok(item)
+        .Err(failure) => {
+            if layers.strict { return .Err(failure) }
+            if below {
+                let own = load(true)
+                if own is .Ok(_) {
+                    layers.note_overlay_refusal("$key (${failure.why})")
+                    return own
+                }
+            }
+            layers.note_refused(key.clone())
+            .Err(failure)
         }
     }
 }

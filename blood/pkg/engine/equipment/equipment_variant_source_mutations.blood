@@ -1,0 +1,9 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct EquipmentVariantSourceMutations {}
+
+pub fn EquipmentVariantSourceMutations.mutations() -> Vec<EquipmentVariantSourceMutationsMutation> { sys.missing() }
+pub fn EquipmentVariantSourceMutations.organisations() -> Vec<EquipmentVariantSourceMutationsMutation> { sys.missing() }
+
+pub struct EquipmentVariantSourceMutationsMutation { pub name: str, pub rva: exe.Rva }

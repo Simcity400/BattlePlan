@@ -1,0 +1,13 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct AirWingPool {}
+
+pub const AirWingPool.AIR_BASE_REFERENCE: engine.memory.Field<AirWingPool, u64> = engine.memory.Field { offset: 0x18 }
+pub const AirWingPool.CONSTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xfde990 }
+pub const AirWingPool.DEFINITION: engine.memory.Field<AirWingPool, u64> = engine.memory.Field { offset: 0x20 }
+pub const AirWingPool.DESTRUCTOR_RVA: exe.Rva = exe.Rva { at: 0xfdef50 }
+pub const AirWingPool.OWNER: engine.memory.Field<AirWingPool, u64> = engine.memory.Field { offset: 0x40 }
+pub const AirWingPool.SIZE: u64 = 0x48
+pub const AirWingPool.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f77d8 }
+pub const AirWingPool.WINGS: engine.memory.Field<AirWingPool, engine.memory.List> = engine.memory.Field { offset: 0x28 }

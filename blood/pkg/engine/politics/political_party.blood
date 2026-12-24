@@ -1,0 +1,19 @@
+namespace engine.politics
+
+@derive(Copy, Eq)
+pub struct LeaderRow { pub country: u32, pub party: u32, pub ordinal: u32, pub character: Option<u32>, pub role: Option<i32>, pub leader_id: i32 }
+
+@derive(Eq)
+pub struct PoliticalPartyRow {
+    pub id: u32
+    pub popularity: i64
+    pub is_ruling: u8
+    pub token_start: u64
+    pub token_len: u64
+    pub tag: u32
+    pub name_default: u8
+    pub name_start: u64
+    pub name_len: u64
+    pub long_name_start: u64
+    pub long_name_len: u64
+}

@@ -1,0 +1,27 @@
+namespace engine.projects
+
+@derive(Copy)
+pub struct ScientistRoster {}
+
+pub struct ScientistRosterBuffers { pub scientists: Vec<ScientistRosterRow>, pub skills: Vec<SkillRow>, pub names: Vec<u8> }
+
+@derive(Copy, Eq)
+pub struct ScientistRosterRow {
+    pub country: u32
+    pub ordinal: u32
+    pub character: u32
+    pub trait_count: i32
+    pub skill_count: i32
+    pub active: Option<u8>
+    pub injury_days: Option<i32>
+    pub template_visibility: Option<u8>
+    pub template_origin: Option<(u64, u64, u32)>
+}
+
+@derive(Eq)
+pub struct ScientistRosterWalk { pub scientists: engine.memory.Outcome, pub skills: engine.memory.Outcome }
+
+@derive(Copy, Eq)
+pub struct SkillRow { pub character: u32, pub ordinal: u32, pub token: u32, pub level: i32, pub experience_raw: i64 }
+
+pub fn ScientistRoster.walk_with_injury(game_state: u64, mut output: ScientistRosterBuffers, injury: bool) -> ScientistRosterWalk needs { engine.memory.Game } { sys.missing() }

@@ -1,0 +1,28 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct EventScope {}
+
+pub const EventScope.COUNTRY_TAG: engine.memory.Field<EventScope, u32> = engine.memory.Field { offset: 0x8 }
+
+@derive(Eq)
+pub struct EventScopeGraph { pub len: u64, pub required: u64, pub failure: Option<str> }
+
+pub struct EventScopeNode { pub operands: EventScopeOperands }
+
+@derive(Eq)
+pub struct EventScopeOperands {
+    pub country: u32
+    pub random: [u32; 2]
+    pub bindings: [u32; 3]
+    pub state: i32
+    pub references: [u64; 9]
+    pub strategic_region: Option<u32>
+    pub combat_context_unrecorded: bool
+    pub target_storage_unrecorded: bool
+    pub tooltip_storage_unrecorded: bool
+}
+
+pub struct IndexSlot {}
+
+pub fn EventScope.copy_graph(root: u64, mut nodes: [EventScopeNode], mut index: [IndexSlot]) -> EventScopeGraph needs { engine.memory.Game } { sys.missing() }

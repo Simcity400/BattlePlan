@@ -9,14 +9,13 @@ priv fn all_of(layers: Vec<Layer>) -> Vec<u64> {
 /// The layers `at` from the bottom up, with everything they can answer worked out. `defines` lets visual mods
 /// show their defines too.
 priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, defines: bool) -> Stack fails { content.Failure } {
-    let seen: Map<Vec<u8>, Seen> = Map.new()
-    let context = std.hash.Blake3.new()
-    context.update(b"content layers 1")
+    let seen: Map<Vec<u8>, Topmost> = Map.new()
+    let digests: Vec<[u8; 32]> = []
     for index in at {
         let layer: view Layer = layers[index]
         let archive = layer.source is .Archive(_)
         let shown = layer.is_overlay()
-        push_context(mut context, layer)
+        digests.push(layer_digest(layer))
         for replaced in layer.replace_paths {
             let folder = content.parser.lower(replaced)
             let gone: Vec<Vec<u8>> = []
@@ -35,13 +34,13 @@ priv fn stacked(layers: Vec<Layer>, move at: Vec<u64>, defines: bool) -> Stack f
                     fail content.Failure.invalid("folder and archive layers have case-dependent path precedence: ${display(own.path)}")
                 }
             }
-            seen.insert(lower.clone(), Seen { lower, layer: index, member })
+            seen.insert(lower.clone(), Topmost { lower, layer: index, member })
         }
     }
-    let effective: Vec<Seen> = []
+    let effective: Vec<Topmost> = []
     for (_, one) in seen.into_entries() { if !withholds_fact(layers[one.layer], layers[one.layer].inventory.members[one.member].path) { effective.push(one.clone()) } }
     effective.sort_by { a, b => std.slice.cmp(a.lower, b.lower) }
-    Stack { at, effective, context: context.finish() }
+    Stack { at, effective, defines, digests }
 }
 priv fn push_field(mut hash: std.hash.Blake3, bytes: [u8]) {
     let length = std.bytes.Bytes.new()
@@ -49,23 +48,50 @@ priv fn push_field(mut hash: std.hash.Blake3, bytes: [u8]) {
     hash.update(length)
     hash.update(bytes)
 }
-priv fn push_context(mut hash: std.hash.Blake3, layer: Layer) {
+priv fn push_told(mut hash: std.hash.Blake3, text: Option<str>) {
+    hash.update(if text is .Some(_) { "+" } else { "-" })
+    push_field(mut hash, text.clone() ?? "")
+}
+/// Names what a layer answers: by the digests of its files where they were read, else by their sizes and dates, and what a
+/// recording carries by the digest that the recording gives the layer. Files outside the content identity do not count.
+priv fn layer_digest(layer: Layer) -> [u8; 32] {
+    let hash = std.hash.Blake3.new()
+    push_field(mut hash, "${layer.role}")
     push_field(mut hash, layer.id)
+    hash.update(if layer.source is .Archive(_) { "a" } else { "f" })
     push_field(mut hash, layer.path())
-    push_field(mut hash, layer.withheld.clone() ?? "")
-    push_field(mut hash, layer.unproven.clone() ?? "")
-    for path in layer.replace_paths { push_field(mut hash, path) }
-    for member in layer.inventory.members {
-        if member.covered {
-            push_field(mut hash, member.path)
-            hash.update(member.digest)
-        }
+    hash.update(if layer.verifies() { "v" } else { "-" })
+    if layer.recorded is .Some(own) {
+        hash.update(own.hash)
+        hash.update(if own.archive { "a" } else { "f" })
+        push_told(mut hash, layer.withheld)
+        push_told(mut hash, layer.dlc_name)
+        // Which files a replaced folder hides is the pack's to say.
+        if layer.replace_paths.len() > 0 { hash.update(own.pack) }
     }
+    push_told(mut hash, layer.unproven)
+    push_told(mut hash, layer.art_unmounted)
+    for path in layer.replace_paths { push_field(mut hash, path) }
+    if layer.inventory.stamp is .Some(stamp) { push_stamp(mut hash, stamp) }
+    for member in layer.inventory.members {
+        if !member.covered || member.fact is .Some(_) { continue }
+        push_field(mut hash, member.path)
+        let words = std.bytes.Bytes.new()
+        words.push_u64_le(member.size)
+        if layer.hashed {
+            words.push_bytes(member.digest)
+        } else if member.stamp is .Some(stamp) {
+            words.push_u64_le(stamp.modified)
+            words.push_u64_le(stamp.changed)
+        }
+        hash.update(words)
+    }
+    hash.finish()
 }
 
 /// The file that answers for a request: its layer, and its place among the layer's files if the layer lists
-/// it. `path` is the file's own spelling.
-priv struct Hit { layer: u64, member: Option<u64>, path: Vec<u8>, password: Option<Vec<u8>>, fact: Option<u32> }
+/// it. `path` is the file's own spelling. `link` is a record of an archive that only names another one.
+priv struct Hit { layer: u64, member: Option<u64>, path: Vec<u8>, password: Option<Vec<u8>>, fact: Option<u32>, link: bool = false }
 
 /// Whether the path holds facts of the game rather than its look.
 priv fn is_fact(path: [u8]) -> bool {
@@ -73,8 +99,9 @@ priv fn is_fact(path: [u8]) -> bool {
     covered_lower(lower) && !is_art(lower)
 }
 
-/// Looks through the layers from the top.
-priv fn find(layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+/// Looks through the layers from the top. A reader that goes on to load the file need not know whether a listed one still is
+/// there (`sure`): the file itself will tell.
+priv fn find(layers: Layers, path: [u8], sure: bool) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
     let lower = content.parser.lower(path)
     let fact = is_fact(path)
     let stack = stack_of(layers)
@@ -93,7 +120,7 @@ priv fn find(layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading 
                 if layer.withheld is .Some(why) { fail withheld_at(layer, path, why) }
                 if layer.art_unmounted is .Some(why) { fail content.Failure.invalid("game files of ${layer.id} at ${display(path)} are not installed: $why") }
             }
-            found = find_in(layer, index, path, lower)?
+            found = find_in(layers.mount, layer, index, path, lower, sure)?
         }
         let ends = found is .Some(_)
         for replaced in layer.replace_paths { ends = ends || hidden_by(lower, content.parser.lower(replaced)) }
@@ -102,6 +129,12 @@ priv fn find(layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading 
         return found
     }
     .None
+}
+/// As `find`, but a link in an archive, which nobody can follow, is refused unless the archive's inventory has to have it.
+priv fn reached(layers: Layers, path: [u8]) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+    let found = find(layers, path, true)?
+    if found is .Some(hit) && hit.link && !covered(path) { fail unfollowed(path) }
+    found
 }
 priv fn withheld_at(layer: Layer, path: [u8], why: str) -> content.Failure { content.Failure.invalid("game facts of ${layer.id} at ${display(path)} are withheld: $why") }
 priv fn find_carried(mount: Mount, layer: Layer, index: u64, path: [u8]) -> Option<Hit> {
@@ -115,37 +148,62 @@ priv fn stack_of(layers: Layers) -> view Stack from { layers } {
     mount.recorded
 }
 
-priv fn find_in(layer: Layer, index: u64, path: [u8], lower: [u8]) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
+priv fn find_in(mount: Mount, layer: Layer, index: u64, path: [u8], lower: [u8], sure: bool) -> Option<Hit> needs { content.Reading } fails { content.Failure } {
     match layer.source {
-        .Archive(_) => {
+        .Archive(place) => {
             let .Some(contents) = layer.inventory.archive else { return .None }
             let .Some((record, password)) = find_record(contents, path) else { return .None }
-            if !contents.records[record].opens || !(contents.records[record].flags & 1 != 0) && password is .Some(_) { return .None }
-            let name = contents.records[record].name.clone()
-            if (contents.records[record].flags & 1 != 0) && !opened_by(layer.path(), contents.records[record], password)? { return .None }
-            .Some(Hit { layer: index, member: member_of(layer.inventory, name), path: name, password, fact: .None })
+            let own: view Record = contents.records[record]
+            if !own.opens || !own.encrypted() && password is .Some(_) { return .None }
+            if own.encrypted() && !opened_by(place, own, password)? { return .None }
+            .Some(Hit { layer: index, member: member_of(layer.inventory, own.name), path: own.name.clone(), password, fact: .None, link: own.symlink })
         }
         .Folder(root) => {
             if !names_file(path) { return .None }
-            if find_member(layer.inventory, lower) is .Some(member) {
+            // What lies behind a link is no part of a layer whose files are compared.
+            let bound = layer.facts == .Own && (!layer.is_overlay() || layer.verifies() && covered(path))
+            let known = find_member(layer.inventory, lower)
+            if known is .Some(member) && !layer.inventory.members[member].linked {
                 let own = layer.inventory.members[member].path.clone()
-                if layer.inventory.members[member].covered || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
+                if !sure || is_file(joined(root, text_of(own)?)) { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
+                if layer.verifies() && layer.inventory.members[member].covered { fail changed(own) }
             }
             let text = std.text.from_utf8_slice(path) catch { std.Malformed {} => return .None }
+            if layer.art_unmounted is .None { witness_folders(mount, root, text, lower) }
             let asked = joined(root, text)
-            if !is_file(asked) { return .None }
+            if !is_file(asked) {
+                if known is .Some(member) && layer.verifies() && layer.inventory.members[member].covered { fail changed(layer.inventory.members[member].path) }
+                if std.os.target() is .Windows { return .None }
+                let found = folded(root, text, false)?
+                if found.len() == 0 { return .None }
+                asked = found[0].clone()
+            }
             // Another spelling, a file that no walk has seen, or one that came after the walk.
-            let real = canonical_listed(asked)?
-            let inside = real.starts_with(joined(root, ""))
-            if !inside && layer.facts == .Own && (!layer.is_overlay() || covered(path)) { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
-            let own = if inside { std.bytes.of_str(spelled(root, text) ?? text) } else { path.to_vec() }
+            let real = canonical(asked)?
+            let top = joined(root, "")
+            let inside = real.starts_with(top)
+            if !inside && bound { fail content.Failure.invalid("folder file resolves outside its layer: $real") }
+            let own = if inside { std.bytes.of_str(cut(real, top.len(), real.len()).replace("\\", "/")) } else { path.to_vec() }
+            if layer.verifies() && covered(own) {
+                if find_member(layer.inventory, content.parser.lower(own)) is .Some(member) && layer.inventory.members[member].path.view_of() == own.view_of() { return .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None }) }
+                fail changed(own)
+            }
             if layer.facts == .Carried && is_fact(own) { fail content.Failure.invalid("${display(path)} names the recorded game fact ${display(own)} by another spelling, which playback does not read from the installed game") }
-            if layer.facts != .Own || layer.is_overlay() { return .Some(Hit { layer: index, member: member_of(layer.inventory, own), path: own, password: .None, fact: .None }) }
-            if !covered(own) { return .Some(Hit { layer: index, member: .None, path: own, password: .None, fact: .None }) }
-            let .Some(member) = find_member(layer.inventory, content.parser.lower(own)) else { fail changed(own) }
-            if layer.inventory.members[member].path.view_of() != own.view_of() { fail changed(own) }
-            .Some(Hit { layer: index, member: .Some(member), path: own, password: .None, fact: .None })
+            .Some(Hit { layer: index, member: if inside { member_of(layer.inventory, own) } else { known }, path: own, password: .None, fact: .None })
         }
+    }
+}
+/// Keeps in mind what the folders of a request hold that no walk has seen, so that a file which comes there is noticed.
+priv fn witness_folders(mount: Mount, root: str, path: str, lower: [u8]) needs { std.sys.Fs } {
+    for walked in WALKED { if below(lower, walked) { return } }
+    let folder = root.clone()
+    let parts = path.split("/")
+    for at in 0..parts.len() - 1 {
+        folder = joined(folder, parts[at])
+        if mount.standing.knows(folder) { continue }
+        let witness = names_witness(folder)
+        mount.standing.note(folder, witness)
+        if witness is .Gone { return }
     }
 }
 priv fn opened_by(path: str, record: Record, password: Option<Vec<u8>>) -> bool needs { std.sys.Fs } fails { content.Failure } {
@@ -161,31 +219,70 @@ priv fn member_of(inventory: Inventory, path: [u8]) -> Option<u64> {
     if at < inventory.members.len() && inventory.members[at].path.view_of() == path { .Some(at) } else { .None }
 }
 priv fn changed(path: [u8]) -> content.Failure { content.Failure.invalid("content file changed since verification: ${display(path)}") }
+priv fn read_otherwise(path: [u8]) -> content.Failure { content.Failure.invalid("content file changed since it was read: ${display(path)}") }
 priv fn not_found(path: [u8]) -> content.Failure { content.Failure.not_found(display(path)) }
+priv fn unfollowed(path: [u8]) -> content.Failure { content.Failure.invalid("${display(path)} is a symbolic link record, which the port does not follow to the member it names") }
 
-/// The bytes of a file that was found, if they are still those of the layer's digest.
+/// The bytes of a file that was found. One that is not the file which was mounted is refused in a layer whose files were
+/// verified; in any other layer it is read, and the mount is over.
 priv fn load(mount: Mount, layer: Layer, hit: Hit) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
     if hit.fact is .Some(file) { return mount.packs[0].read(file)? }
-    let bytes: Vec<u8> = match layer.source {
-        .Folder(root) => whole_file(joined(root, text_of(hit.path)?)) catch { content.Failure { cause, why } => {
-            if cause == .NotFound && hit.member is .Some(member) && layer.inventory.members[member].covered { fail changed(hit.path) }
-            fail content.Failure { cause, why }
-        } }
-        .Archive(path) => {
-            let .Some(contents) = layer.inventory.archive else { fail not_found(hit.path) }
-            let .Some((record, _)) = find_record(contents, hit.path) else { fail not_found(hit.path) }
-            let opened = open_archive(path)?
-            let read = try archive_read(mut opened, contents.records[record], hit.password)
-            close_archive(move opened)
-            match move read {
-                .Ok(found) => {
-                    let .Some(bytes) = found else { fail not_found(hit.path) }
-                    bytes
-                }
-                .Err(failure) => fail content.Failure.invalid("${display(hit.path)}: ${failure.why}")
-            }
-        }
+    match layer.source {
+        // A file behind a link goes by the name it was asked for, and is read by its own.
+        .Folder(root) => load_file(mount, layer, hit, joined(root, text_of(if hit.member is .Some(member) { layer.inventory.members[member].path } else { hit.path })?))?
+        .Archive(place) => load_record(mount, layer, hit, place)?
     }
-    if hit.member is .Some(member) && layer.facts == .Own && !layer.is_overlay() && layer.inventory.members[member].covered && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.members[member].digest { fail changed(hit.path) }
+}
+priv fn load_file(mount: Mount, layer: Layer, hit: Hit, path: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    let read = try stamped_file(path)
+    if read is .Err(failure) {
+        if failure.cause == .NotFound && layer.verifies() && hit.member is .Some(member) && layer.inventory.members[member].covered { fail changed(hit.path) }
+        fail failure.clone()
+    }
+    let (now, bytes) = read?
+    if !layer.verifies() && !mount.standing.reads_alike(path, bytes) { fail read_otherwise(hit.path) }
+    let same = true
+    if hit.member is .Some(at) && !layer.inventory.members[at].link {
+        let own: view Member = layer.inventory.members[at]
+        if own.covered { same = if layer.hashed { std.crypto.sha256(bytes) == own.digest } else { own.stamp == .Some(now) } }
+    } else {
+        mount.standing.note(path, .File(now))
+    }
+    if !same {
+        mount.standing.meet(changed(hit.path).why, path)
+        if layer.verifies() { fail changed(hit.path) }
+    }
     bytes
+}
+priv fn stamped_file(path: str) -> (FileStamp, Vec<u8>) needs { std.sys.Fs } fails { content.Failure } { (stamp_of(path)?, whole_file(path)?) }
+
+priv fn load_record(mount: Mount, layer: Layer, hit: Hit, place: str) -> Vec<u8> needs { content.Reading } fails { content.Failure } {
+    if hit.link { fail unfollowed(hit.path) }
+    let same = (try stamp_of(place)).ok() == layer.inventory.stamp
+    if !same {
+        let why = "archive changed since verification: $place"
+        mount.standing.meet(why, place)
+        if layer.verifies() { fail content.Failure.invalid(why) }
+    }
+    let opened = open_archive(place)?
+    let read = if same && layer.inventory.archive is .Some(contents) { try read_record(mut opened, contents, hit) } else { try read_anew(mut opened, hit) }
+    close_archive(move opened)
+    let bytes = read?
+    if !layer.verifies() && !mount.standing.reads_alike("$place\0${display(hit.path)}", bytes) { fail read_otherwise(hit.path) }
+    if hit.member is .Some(at) && layer.hashed && layer.inventory.members[at].covered && hit.password is .None && std.crypto.sha256(bytes) != layer.inventory.members[at].digest {
+        mount.standing.meet(changed(hit.path).why, place)
+        if layer.verifies() { fail changed(hit.path) }
+    }
+    bytes
+}
+priv fn read_record(mut opened: Archive, contents: Contents, hit: Hit) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    let .Some((record, _)) = find_record(contents, hit.path) else { fail changed(hit.path) }
+    let read = archive_read(mut opened, contents.records[record], hit.password) catch { content.Failure { why, .. } => fail content.Failure.invalid("${display(hit.path)}: $why") }
+    let .Some(bytes) = read else { fail changed(hit.path) }
+    bytes
+}
+/// From an archive that is not the one which was mounted.
+priv fn read_anew(mut opened: Archive, hit: Hit) -> Vec<u8> needs { std.sys.Fs } fails { content.Failure } {
+    let contents = archive_contents(mut opened)?
+    read_record(mut opened, contents, hit)?
 }
