@@ -100,3 +100,50 @@ test "the provinces of a state are the content's, whatever the recording puts in
     facts.provinces_of.insert(3, [31, 40])
     assert asked_of(sample_world(), facts, "is_fully_controlled_by = ENG", .State(3)) == "no" && asked_of(sample_world(), facts, "is_coastal = yes", .State(3)) == "no"
 }
+/// The same with what scripts themselves keep, a bomb, and the lists of Germany's states.
+priv fn kept_rows() -> Rows {
+    let rows = fuller_rows()
+    for (kind, id) in [(0u8, 0u32), (2, 1)] {
+        let flag: record.tables.domains.politics.ScriptFlagRow = blank_of(kind, id, token_called("made_flag"))
+        flag.set_hour = NOW - 24
+        flag.value = 1
+        flag.remaining_days = 9
+        rows.script_flags.push(flag)
+    }
+    let done: record.tables.domains.politics.CompletedFocusRow = blank(11, 0)
+    done.token = std.bytes.of_str("made_done")
+    rows.completed_focuses.push(done)
+    let bomb: record.tables.domains.projects.NukeRow = blank(11, 0)
+    bomb.amount_raw = 200_000_000
+    rows.nukes.push(bomb)
+    let own: record.tables.domains.politics.DynamicModifierRow = blank(11, 0)
+    own.token = std.bytes.of_str("made_modifier")
+    rows.dynamic_modifiers.push(own)
+    let local: record.tables.domains.politics.StateDynamicModifierRow = blank(1, 0)
+    local.token = std.bytes.of_str("made_modifier")
+    rows.state_dynamic_modifiers.push(local)
+    let store: record.tables.domains.politics.ScriptVariablesRow = blank(1, 11)
+    store.entries = [record.tables.domains.politics.ScriptVariableEntry { name: std.bytes.of_str("made"), value_raw: 300_000 }, record.tables.domains.politics.ScriptVariableEntry { name: std.bytes.of_str("list^0"), value_raw: 100_000 }, record.tables.domains.politics.ScriptVariableEntry { name: std.bytes.of_str("list^num"), value_raw: 100_000 }]
+    rows.script_variables.push(store)
+    rows.country_counter_inputs[0].owned_states = .Value(.Some([1, 2]))
+    rows.country_counter_inputs[0].controlled_states = .Value(.Some([1]))
+    rows
+}
+test "what scripts keep, bombs, and the lists of a country's states" {
+    let world = World.of(kept_rows())
+    let facts = sample_facts()
+    for text in ["exists = yes", "num_of_controlled_states > 0", "num_of_nukes > 1", "any_owned_state = { is_controlled_by = ENG }", "all_owned_state = { is_owned_by = GER }", "any_controlled_state = { is_owned_by = GER }", "any_neighbor_country = { tag = FRA }", "has_global_flag = made_flag", "has_completed_focus = made_done", "has_dynamic_modifier = { modifier = made_modifier }", "has_variable = made", "is_in_array = { array = list value = 1 }"] {
+        assert "$text: ${asked_of(world, facts, text, .Country(GER))}" == "$text: yes"
+    }
+    for text in ["num_of_controlled_states > 1", "num_of_nukes > 2", "any_owned_state = { is_owned_by = ENG }", "all_owned_state = { is_controlled_by = GER }", "any_controlled_state = { is_owned_by = ENG }", "any_neighbor_country = { tag = GER }", "has_global_flag = other", "has_completed_focus = other", "has_dynamic_modifier = { modifier = other }", "has_variable = other", "is_in_array = { array = list value = 2 }", "has_naval_invasion_against_state = 4"] {
+        assert "$text: ${asked_of(world, facts, text, .Country(GER))}" == "$text: no"
+    }
+    for text in ["has_state_flag = made_flag", "has_dynamic_modifier = { modifier = made_modifier }"] {
+        assert asked_of(world, facts, text, .State(1)) == "yes" && asked_of(world, facts, text, .State(2)) == "no"
+    }
+    for (text, why) in [
+        ("has_government = fascism", "no recorded ideology content is supplied")
+        ("has_stability > 0.5", "stability factor of country stability inputs capture unavailable; party popularity stability factor of country stability inputs capture unavailable")
+        ("has_country_leader = { character = Hans ruling_only = yes }", "the country has no ruling party")
+    ] { assert asked_of(world, facts, text, .Country(GER)).ends_with(why) }
+}
