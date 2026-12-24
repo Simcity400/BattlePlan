@@ -1,1 +1,4 @@
 FAMILY(naval_result_sources, "naval_result_sources", OPTIONAL)
+CALL(naval_result_new, naval_result_sources, NO_MARKS, WRITES, AFTER, 0x1661510, u64, 2, (u64, u64))
+CALL(naval_result_merge, naval_result_sources, NO_MARKS, WRITES, AFTER, 0x1661613, u64, 2, (u64, u64))
+HOOK(naval_combat_constructor, naval_result_sources, NO_MARKS, WRITES, AFTER, 0x165e980, u64, 4, (u64, u64, u64, u64))

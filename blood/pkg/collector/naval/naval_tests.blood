@@ -127,6 +127,9 @@ fn hour(mut parts: Parts, at: collector.observe.events.market.At, stretch: colle
 
 fn push_tables(tables: [record.tables.Table], mut all: Vec<record.tables.Table>) { for table in tables { all.push(table) } }
 
+/// One after the other, for the watch is there only once and tests run side by side.
+test "what countries and admirals add stands until somebody touches them" { provide { collector.timing.Marking } { collector.naval.battles.play_trees() } }
+
 test "each table of the sea is told by one part" {
     let all: Vec<record.tables.Table> = []
     push_tables(collector.naval.battles.TABLES, mut all)
