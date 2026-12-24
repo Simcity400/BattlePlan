@@ -36,9 +36,13 @@ reach.txt   how an agent reaches what a person can press or set. A block begins 
                 command NAME | ARGUMENT     setting NAME     in TYPE     click WHY     inside WHY
             They become blood/pkg/app/reach/tables.blood, which does not compile when a case or a field has no line.
 
-The joined files are not in Git, so one that somebody wrote by hand is refused and not replaced. A name that stands
+shows.py    in blood/apps/parity/C4, makes shows.blood beside it from the types of blood/pkg/content, so that the
+            comparison prints every field a type has at the moment.
+
+The files written here are not in Git, so one that somebody wrote by hand is refused and not replaced. A name that stands
 twice, or a line that is none of these, is refused with its place.
 """
+import importlib.util
 import os
 from pathlib import Path
 import re
@@ -201,8 +205,21 @@ def reach(packages, out):
             f"{''.join(tables).replace('    Table {', '    agent.reach.Table {')}] }}\n{''.join(checks)}")
 
 
+def shows(packages, out):
+    script = out.with_suffix(".py")
+    if not script.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("shows", script)
+    maker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(maker)
+    try:
+        return f"/// {BY} from the types of blood/pkg/content, with {script.name}. Change those.\n{maker.written(packages / 'content')}"
+    except maker.Unread as unread:
+        raise Refused(f"{script.parent.name}/{script.name}: {unread}") from None
+
+
 JOINED = {"collector/slots/names.blood": slots, "collector/native/hooks.def": hooks, "collector/timing/names.blood": names, "../apps/collector/callbacks.blood": callbacks,
-          "app/reach/tables.blood": reach}
+          "app/reach/tables.blood": reach, "../apps/parity/C4/shows.blood": shows}
 
 
 def join(packages):

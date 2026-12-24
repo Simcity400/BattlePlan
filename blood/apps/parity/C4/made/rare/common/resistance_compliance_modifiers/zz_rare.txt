@@ -1,0 +1,2 @@
+zz_modifier = { type = compliance_modifier threshold = 0.4 margin = 5 icon = 6 icon = "GFX_a:3" tooltip = zz state_modifier = { local_factories = 0.1 } on_enable = { add_resistance = 1 } on_disable = { add_resistance = 1 } visible = { always = yes } enabled = { always = yes } }
+zz_modifier_two = { icon = "GFX_b" }

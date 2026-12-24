@@ -14,7 +14,7 @@ pub fn Layout.current() -> Layout { if std.os.target() is .Windows { .Windows } 
 pub fn Layout.app_folder(layout: Layout) -> str { if layout is .Windows { "BattlePlan" } else { "battleplan" } }
 
 /// Rust's `Path::is_absolute`: on Windows a drive with its root, or a server with a share. `std.path` also takes `\\x`.
-priv fn is_absolute(layout: Layout, path: str) -> bool {
+pub fn is_absolute(layout: Layout, path: str) -> bool {
     if layout is .Xdg { return path.starts_with("/") }
     let bytes: [u8] = path
     if bytes.len() >= 3 && std.text.is_ascii_alpha(bytes[0]) && bytes[1] == ':' { return is_separator(layout, bytes[2]) }
@@ -25,7 +25,7 @@ priv fn is_absolute(layout: Layout, path: str) -> bool {
 }
 priv fn is_separator(layout: Layout, c: u8) -> bool { c == '/' || (c == '\\' && layout is .Windows) }
 /// Rust's `Path::join` for a relative `child`: everything stays as it was written.
-priv fn joined(layout: Layout, base: str, child: str) -> str {
+pub fn joined(layout: Layout, base: str, child: str) -> str {
     let between = if base == "" || is_separator(layout, base.byte(base.len() - 1)) { "" } else if layout is .Windows { "\\" } else { "/" }
     "$base$between$child"
 }

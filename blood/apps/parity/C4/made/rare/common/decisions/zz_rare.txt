@@ -1,0 +1,17 @@
+zz_category = {
+	zz_a = {
+		icon = { trigger = { tag = GER } key = zz_key trigger = { tag = FRA } } icon = zz_plain icon = { text = "zz text" }
+		name = "" cost = 5 days_remove = 30 days_mission_timeout = 3 fixed_random_seed = no selectable_mission = yes state_target = yes
+		targets = { GER FRA } target_array = zz_array target_trigger = { always = yes } target_root_trigger = { always = no } targets_dynamic = yes target_non_existing = yes
+		complete_effect = { add_political_power = 1 } remove_effect = { add_political_power = 2 } cancel_effect = { add_political_power = 3 } timeout_effect = { add_political_power = 4 }
+		modifier = { stability_factor = 0.1 } targeted_modifier = { tag = FRA cic_to_target_factor = 0.1 }
+		highlight_states = {
+			highlight_states_trigger = { state = 4 }
+			highlight_state_targets = { state = 5 targets = { 6 7 } target_array = zz_states target_trigger = a target_root_trigger = b }
+		}
+	}
+	zz_b = { name = zz_name highlight_states = { highlight_state_targets = { country = GER targets_dynamic = yes state_target = any_owned_state } } }
+	zz_a = { name = again }
+	"zz quoted" = { cost = 1 }
+}
+zz_unlisted = { zz_c = { } }
