@@ -113,19 +113,24 @@ pub fn Told.at_first<R>(move told: Told<R>) -> Told<R> {
 
 /// Brings rows into the order of their keys. False when two have the same.
 fn by_key<R: record.rows.Row>(mut rows: Vec<R>) -> bool {
-    if rises(rows.len(), { i => record.rows.Row.key(rows[i]) }) { return true }
+    if are_rising(rows) { return true }
     rows.sort_by { a, b => record.rows.Row.key(a).cmp(record.rows.Row.key(b)) }
-    rises(rows.len(), { i => record.rows.Row.key(rows[i]) })
+    are_rising(rows)
 }
-/// Whether each key is above the one before it.
-fn rises(count: u64, key: u64 -> uint.U128) -> bool {
-    if count < 2 { return true }
-    let last = key(0)
-    for i in 1..count {
-        let next = key(i)
+/// Whether the key of each row is above that of the one before it.
+fn are_rising<R: record.rows.Row>(rows: [R]) -> bool {
+    if rows.is_empty() { return true }
+    let last = record.rows.Row.key(rows[0])
+    for i in 1..rows.len() {
+        let next = record.rows.Row.key(rows[i])
         if !last.lt(next) { return false }
         last = next
     }
+    true
+}
+/// The same for keys alone.
+fn rises(keys: [uint.U128]) -> bool {
+    for i in 1..std.num.max(keys.len(), 1) { if !keys[i - 1].lt(keys[i]) { return false } }
     true
 }
 

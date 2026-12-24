@@ -70,6 +70,9 @@ pub fn Log.prepare(mut log: Log) {
     let is_same = log.indexed == .Before && log.is_as_before && log.reads == log.before.len()
     if !is_same && log.indexed != .Now { if log.is_as_before { log.index.fill(log.before[..log.reads]) } else { log.index.fill(log.spans) } }
     log.indexed = .Now
+    // Whatever is read from here on is noted, so that the index is known to be old.
+    log.ahead = 0
+    log.has_run = true
 }
 
 /// Where the bytes of a stretch lie. Whoever forgot `prepare` hears it at the first read.
