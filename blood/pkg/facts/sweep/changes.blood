@@ -1,30 +1,37 @@
 /// The changes of one column over a stretch of a run, in the order of their hours.
 namespace facts.sweep
 
-/// A cell as it stands after a change. `number` is the reason of a missing one.
+/// A cell as it stands after a change. `number` is the reason of a missing one, and of a value in bytes its place among them.
 @derive(Copy)
-struct Change { hour: i32, row: u32, state: record.file.State, number: i64, from: u64, length: u64 }
+struct Change { hour: i32, row: u32, number: i64, state: record.file.State }
 
 struct Changes {
     kind: record.file.ColumnKind
     list: Vec<Change>
+    /// The values in bytes, one behind the other, and where each of them ends.
     heap: Vec<u8>
+    ends: Vec<u64>
     /// The changes before this one are taken.
     next: u64
 }
-fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], next: 0 } }
+fn Changes.none(kind: record.file.ColumnKind) -> Changes { Changes { kind, list: [], heap: [], ends: [], next: 0 } }
 
 const NOTHING_LEFT: i32 = std.i32.MAX
 
 /// The hour of the next change, or `NOTHING_LEFT`.
 @inline
 fn Changes.hour(changes: Changes) -> i32 { if changes.next < changes.list.len() { changes.list[changes.next].hour } else { NOTHING_LEFT } }
-fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } { changes.heap.view_of()[change.from..change.from + change.length] }
+fn Changes.bytes(changes: Changes, change: Change) -> [u8] from { changes } {
+    if changes.kind != .Bytes || change.state != .Value { return changes.heap.view_of()[0..0] }
+    let place = change.number.to_u64()
+    changes.heap.view_of()[if place == 0 { 0 } else { changes.ends[place - 1] }..changes.ends[place]]
+}
 
 priv fn Changes.add(mut changes: Changes, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
-    let from = changes.heap.len()
+    if changes.kind != .Bytes || state != .Value { changes.list.push(Change { hour, row: row.to_u32(), number, state }); return }
+    changes.list.push(Change { hour, row: row.to_u32(), number: changes.ends.len().to_i64(), state })
     changes.heap.push_bytes(bytes)
-    changes.list.push(Change { hour, row: row.to_u32(), state, number, from, length: bytes.len() })
+    changes.ends.push(changes.heap.len())
 }
 
 /// Drops the changes that are taken and puts later ones behind the rest. Both are in the order of their hours, and none of
@@ -41,10 +48,22 @@ fn Changes.go_on_with(mut changes: Changes, move more: Changes) {
     changes = move joined
 }
 
-/// Hears a column's epochs one after another and notes every change, also those that only an epoch's first state shows.
-struct Hearing { changes: Changes, held: record.file.Plane, in_order: bool }
+/// Which rows of a table are looked at: those that hold true, or all of its `count` when none is named.
+struct Looks { count: u64, named: Vec<bool> }
+fn Looks.at(table: facts.kit.TableAt) -> Looks {
+    if table.only.is_empty() { return Looks { count: table.keys.len(), named: [] } }
+    Looks { count: table.keys.len(), named: [table.only.any({ range => range.holds(key) }) for key in table.keys] }
+}
+/// A row behind the last is noted, so that it is found to have no key.
+@inline
+priv fn Looks.passes_over(looks: Looks, row: u64) -> bool { row < looks.named.len() && !looks.named[row] }
+
+/// Hears a column's epochs one after another and notes every change of the rows that are looked at, also those that only an epoch's
+/// first state shows.
+struct Hearing { looks: Looks, changes: Changes, held: record.file.Plane, in_order: bool }
 
 priv fn Hearing.note(mut hearing: Hearing, row: u64, hour: i32, state: record.file.State, number: i64, bytes: [u8]) {
+    if hearing.looks.passes_over(row) { return }
     let count = hearing.changes.list.len()
     if count > 0 && hour < hearing.changes.list[count - 1].hour { hearing.in_order = false }
     hearing.changes.add(row, hour, state, number, bytes)
@@ -54,7 +73,7 @@ impl record.file.Watcher for Hearing {
     fn hears(watcher: Hearing) -> bool { let _ = watcher; true }
     fn opened(mut watcher: Hearing, plane: record.file.Plane, hour: i32) {
         for row in 0..std.num.max(plane.len(), watcher.held.len()) {
-            if plane.same_cell(row, watcher.held, row) { continue }
+            if watcher.looks.passes_over(row) || plane.same_cell(row, watcher.held, row) { continue }
             let state = plane.state(row)
             let number = if state.carries() { plane.numbers[row] } else { 0 }
             watcher.note(row, hour, state, number, plane.bytes_if_any(row))
@@ -70,9 +89,10 @@ priv fn record.file.Plane.bytes_if_any(plane: record.file.Plane, row: u64) -> [u
 /// answers and up to which it could be read.
 struct Heard { changes: Changes, held: record.file.Plane, spans: Vec<(i32, i32)> }
 
-/// Hears a column's epochs in `list`, when it stood as `held` before them. `rows`: how many rows the table has keys for.
-fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, rows: u64, move held: record.file.Plane) -> Heard fails { record.file.Refused } {
-    let hearing = Hearing { changes: Changes.none(kind), held: move held, in_order: true }
+/// Hears a column's epochs in `list`, when it stood as `held` before them.
+fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: record.file.EpochList, move looks: Looks, move held: record.file.Plane) -> Heard fails { record.file.Refused } {
+    let rows = looks.count
+    let hearing = Hearing { looks: move looks, changes: Changes.none(kind), held: move held, in_order: true }
     let spans: Vec<(i32, i32)> = []
     let closed: Option<i32> = .None
     for entry in list.entries {
@@ -80,14 +100,14 @@ fn hear(sections: record.file.Sections, kind: record.file.ColumnKind, list: reco
         spans.push((first, hearing.listen(sections, entry, list.parts_of(entry))?))
         closed = .Some(entry.last)
     }
-    let Hearing { changes, held: after, in_order } = move hearing
+    let Hearing { changes, held: after, in_order, .. } = move hearing
     for change in changes.list { if change.row.to_u64() >= rows { fail record.file.damaged("a table", "changes a row that has no key") } }
     if !in_order { changes.list = by_hour(changes.list) }
     Heard { changes, held: after, spans }
 }
 /// Hears one epoch as far as it can be read, and returns the last hour it could be read for.
 priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, entry: record.file.EpochEntry, parts: [record.file.EpochPart]) -> i32 fails { record.file.Refused } {
-    let (count, bytes, in_order) = (hearing.changes.list.len(), hearing.changes.heap.len(), hearing.in_order)
+    let (count, bytes, values, in_order) = (hearing.changes.list.len(), hearing.changes.heap.len(), hearing.changes.ends.len(), hearing.in_order)
     let last = entry.last
     // Behind the first, each part only holds the changes after an hour. When one is damaged, those before it still count.
     let left = parts.len()
@@ -103,6 +123,7 @@ priv fn Hearing.listen(mut hearing: Hearing, sections: record.file.Sections, ent
         }
         hearing.changes.list.truncate(count)
         hearing.changes.heap.truncate(bytes)
+        hearing.changes.ends.truncate(values)
         hearing.in_order = in_order
         last = parts[left].after
     }
