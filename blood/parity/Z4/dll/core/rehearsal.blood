@@ -4,7 +4,7 @@ namespace collector.core
 
 @derive(Copy)
 @repr(u32)
-pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held }
+pub enum Rehearsed { Before, After, Escaped, Read, LockedRead, LockedHook, Write, Thread, Sleep, Runtime, Frame, Gate, Written, Nested, Nobody, Hour, Lowered, Held, Tell, Waits }
 
 pub shareable extern service Rehearsal {
     pub fn reach(place: Rehearsed) -> u32 = "core_reach"

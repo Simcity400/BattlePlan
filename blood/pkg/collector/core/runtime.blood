@@ -5,11 +5,14 @@
 ///
 ///     open(session) -> Opened                 before any hook stands. Opens the recording, tells the first event number
 ///                                             that nothing has used, and opens the marked tables with `open_marks`.
-///     read(capture) -> Answer                 one hour, behind the closed gate. Reads the game first, then takes marks and
-///                                             events, stages the frame last and remembers values only after that.
+///     read(capture) -> Answer                 one hour, behind the closed gate. Reads the game, takes marks and events, says
+///                                             `reading_is_over`, and works out what to tell while the game goes on. Stages the frame
+///                                             last and remembers values only after that.
 ///     forget()                                the world was replaced, or a frame was lost with its marks: every value that
 ///                                             was carried is void. Called by the core before `read`, never by `read`.
 ///     write(frame) -> bool                    on the spool's own thread, one frame at a time, in order.
+///     between() -> bool                       on the same thread, every five seconds, also while no hour ends, as in a paused game: what
+///                                             is written without an hour, like the commands of the players. False when it can't be written.
 ///     finish(account, stopped) -> bool        the end of the recording, with the hours that are missing.
 ///     close()                                 nobody calls us any more.
 ///     status_fields(account) -> str           fields for `status.json`, without the braces.
@@ -147,11 +150,39 @@ pub fn take_events(capture: Capture) -> Vec<Event> needs { Core } {
     events.truncate(taken)
     events
 }
+/// The game goes on. Nobody reads its memory behind this. Once in each `collector.capture.read`, after the last reader, the marks and
+/// the events, and before the first `tell`. Whoever doesn't say it holds the game until his frame is staged. What was read counts from here on,
+/// whatever the game does meanwhile: a save that is loaded while we tell doesn't take the hour that was read before.
+pub fn reading_is_over() needs { Core } { Core.reading_is_over() }
+
 /// Hands a frame over. False when there is no memory for it: then nothing in it counts as told, and whatever the reader keeps
 /// for itself must stay for the next one.
 pub fn stage(frame: [u8]) -> bool needs { Core } { Core.frame_stage(frame) != 0 }
-/// Whether a family of hooks is not there. What only its callbacks tell is unknown then, and the recording has to say so.
-pub fn is_refused(family: u32) -> bool needs { Core } { Core.family_refused(family) != 0 }
+
+/// Why the hooks of a family don't stand, or `.None` when they do. What only its callbacks tell is unknown then, and the recording has to
+/// say so. The words are the `cause` of its entry in `failed_hook_families`.
+pub fn why_missing(family: collector.timing.Family) -> Option<str> needs { Core, collector.slots.Native } {
+    let number = std.arena.Ordinal.index(family).to_u32()
+    if Core.family_refused(number) == 0 { return .None }
+    let name = family_name(number)
+    .Some(RUNTIME.with { mut r => cause_of(r.refusals, name) } ?? cause_of([], name))
+}
+priv fn cause_of(refusals: [Refusal], name: str) -> str {
+    for refusal in refusals { if refusal.family == name { return refusal.cause.clone() } }
+    "its hooks aren't there"
+}
+/// Whether every family stands that touches this table. If not, its watch is blind, and what may only be recorded while hooks vouch for it
+/// may not.
+pub fn is_watched(table: collector.timing.Marks) -> bool needs { Core } { Core.is_watched(std.arena.Ordinal.index(table).to_u32()) != 0 }
+
+/// How many exceptions the game has thrown since we watch: those of C++, and all. `.None` when nobody counts.
+priv fn count_exceptions() -> Option<(u64, u64)> needs { Core } {
+    let cpp: u64 = 0
+    let all: u64 = 0
+    if Core.exceptions(mut cpp, mut all) != 0 || cpp + all != 0 { .Some((cpp, all)) } else { .None }
+}
+/// How many C++ exceptions the game has thrown since we watch. `.None` when nobody counts.
+pub fn cpp_exceptions() -> Option<u64> needs { Core } { if count_exceptions() is .Some(counted) { .Some(counted.0) } else { .None } }
 
 /// What became of a capture.
 @derive(Copy, Eq)
@@ -219,6 +250,13 @@ pub fn write(frame: [u8]) -> bool needs { Win, Core, Rehearsal, collector.slots.
         rehearse(.Written)
         return true
     }
+    Core.explain(STILL_RUNNING, std.bytes.of_str("the recording can't be written: Windows error ${Win.last_error()}"))
+    false
+}
+
+/// The writer's turn without an hour, on the spool's thread. False ends the recording there.
+pub fn between() -> bool needs { Win, Core, Rehearsal, collector.slots.Native } {
+    if collector.capture.between() { return true }
     Core.explain(STILL_RUNNING, std.bytes.of_str("the recording can't be written: Windows error ${Win.last_error()}"))
     false
 }

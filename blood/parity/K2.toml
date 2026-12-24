@@ -57,7 +57,7 @@ blood = "python3 cost.py RUST OURS 5 GAME_FILE"
 
 [[case]]
 kind = "scenarios"
-what = "86 scenarios of Z4's test game with a reader that has its rows read by the crew: torn, old and lost values, traps in a job, stops while a round runs, an ending that leaves no thread behind"
+what = "87 scenarios of Z4's test game with a reader that has its rows read by the crew: torn, old and lost values, traps in a job, stops while a round runs, an ending that leaves no thread behind"
 blood = "python blood/parity/K2/run.py play HOST DLL OUT"
 
 [[case]]
@@ -76,13 +76,8 @@ why = "Rust drops the second observation and tells the stretch as incomplete (`o
 approved = true
 
 [[allowed]]
-what = "When the room for notes runs out, every further observation is lost until the next `take`, and the stretch is told as incomplete with the number of the lost ones"
-why = "Rust spills into more memory in the hook and loses none (shared_lane.rs). Ours asks for no memory there. There is room for 16,384 notes, 64 KiB of names and 256 players, and the next `take` brings twice as much of what ran out: of 20,000 commands in one pause 16,382 are kept. The fullest hour of our recordings has 1,746 notes (Spain, multiplayer). It can't happen once somebody takes every few seconds, see the next entry"
-approved = false
-
-[[allowed]]
-what = "What the players do while the game is paused is lost if the game crashes in that pause"
-why = "Rust takes every five seconds, also in a pause, so it loses five seconds at most (`flush_commands` in spooling.rs). Ours can too: any thread may call `take`. But in the core nobody has a turn while no hour ends. K17 or K19 needs one from Z4 (notes/units/K2.md), and then this entry goes. The end of a recording in a pause loses nothing (`end`)"
+what = "When more than 16,384 notes, 64 KiB of names or 256 players come between two calls of `take`, every further observation that needs room is lost until the next one, and the stretch is told as incomplete with the number of the lost"
+why = "Rust spills into more memory in the hook and loses none (shared_lane.rs). Ours asks for no memory there; the next `take` brings twice as much of what ran out. It takes every five seconds, as Rust does, also in a pause (`between` in core/runtime.blood), and the fullest whole hour of our recordings has 1,746 notes (Spain, multiplayer)"
 approved = false
 
 [[allowed]]

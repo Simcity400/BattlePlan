@@ -266,6 +266,10 @@ static void refused_family() {
     check(has(progress, "hook family stocks not installed: the game has no levy\n") && has(progress, "hook family names not installed: forwarder stocks not installed: the game has no levy\n"), "both are named, with the reason");
     check(has(status, "\"failed_hook_families\":[{\"family\":\"stocks\",\"site\":\"set_stock, grant, levy, tribute\",\"stage\":\"sentinel\",\"cause\":\"the game has no levy\",\"refusal\":\"hook family stocks not installed: the game has no levy\"},{\"family\":\"names\""), "in the status too, in the words of the Rust collector");
     for (int i = 0; i < 40; i++) { play_hour(); char name[] = "9/1 nobody hears this"; game_rename(&game_world.countries[4], name, sizeof name - 1); }
+    r.settle();
+    r.settle_status();
+    r.settle_status();
+    check(has(r.status(), "\"stocks\":\"the game has no levy\",") && has(r.status(), "\"watched\":[false,true,false]"), "a reader hears why, and that its table is blind");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     Session s = read_recording(r.replay).sessions.at(0);
@@ -374,6 +378,27 @@ static bool finalize(const Recorder &r, const char *what) {
     CloseHandle(child.hProcess);
     return true;
 }
+static int turns_of(const Recorder &r) {
+    std::string status = r.status();
+    size_t at = status.find("\"turns\":");
+    return at == std::string::npos ? 0 : atoi(status.c_str() + at + 8);
+}
+static void between() {
+    Recorder r(dll, folder);
+    check(r.attach() && r.reads(), "ready");
+    for (int i = 0; i < 3; i++) { play_hour(); r.settle(); }
+    int before = turns_of(r);
+    uint64_t since = GetTickCount64();
+    bool had = wait_until([&] { return turns_of(r) >= before + 2; }, 60000);
+    uint64_t took = GetTickCount64() - since;
+    check(had && took >= 4000, "while no hour ends the writer has a turn every five seconds: two in %llu ms", took);
+    check(r.leave(), "called off, done and gone");
+    check_left(r, nullptr);
+    Session s = read_recording(r.replay).sessions.at(0);
+    Verdict v = judge(s);
+    check(s.ended && s.lost == 0 && v.torn + v.stale + v.broken_hours + v.numbers == 0, "its turns cost no hour");
+    check_game();
+}
 void refuse_all(HMODULE module, int64_t from);
 static void files() {
     Recorder r(dll, folder);
@@ -384,6 +409,8 @@ static void files() {
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
     wait_until([&] { status = r.status(); return has(status, "\"hours\":30,"); }, 10000);
     check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
+    check(has(status, "\"family\":\"politics_changes\",\"site\":\"\",\"stage\":\"construction\",\"cause\":\"politics_capture disabled by attach config\"") && has(status, "\"politics\":\"politics_capture disabled by attach config\""), "a family that the recorder doesn't want stays out by name, and a reader hears the same words");
+    check(has(status, "\"mode\":\"full\",\"stocks\":null,") && has(status, "\"watched\":[true,true,false],\"cpp_exceptions\":0}"), "a reader hears which families stand, which watches are blind, the recording's mode and the exceptions");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string progress = r.file(L"progress");
@@ -1065,7 +1092,7 @@ const std::vector<Scenario> more_scenarios = {
     {L"kinds", kinds}, {L"throw-call", [] { kinds_throw(DRILLED, "drill"); }}, {L"throw-table", [] { kinds_throw(REPAIRED, "repair"); }}, {L"inside-table", inside_table}, {L"stray", stray}, {L"straggler-tail", straggler_tail},
     {L"load", [] { load(true); }}, {L"load-unseen", [] { load(false); }}, {L"load-while-reading", load_while_reading},
     {L"refused-family", refused_family}, {L"busy-family", busy_family},
-    {L"files", files}, {L"not-continued", not_continued}, {L"damaged-length", damaged_length},
+    {L"files", files}, {L"between", between}, {L"not-continued", not_continued}, {L"damaged-length", damaged_length},
     {L"cores", cores}, {L"exceptions", exceptions},
     {L"trap-nested", [] { broken_off(AT_NESTED); }}, {L"trap-nobody", [] { broken_off(AT_NOBODY); }},
 };

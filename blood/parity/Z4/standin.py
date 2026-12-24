@@ -201,6 +201,16 @@ def played(fault):
     return case
 
 
+def missing(work, profiles):
+    program = work / "out" / "bin_today" / "battleplan-cli.exe"
+    program.rename(program.with_suffix(".gone"))
+    try:
+        run = Played(work, profiles, "B2,B7")
+        yield "a program that can't be started ends the run, which names it and the step", run.code == 1 and re.search(r"STOP battleplan-cli\.exe can't be started: .* \(in: B7\)", run.text) is not None and "== B7" in run.text, run
+    finally:
+        program.with_suffix(".gone").rename(program)
+
+
 def silent(work, profiles):
     run = Played(work, profiles, "B8", fault="silent")
     yield "a trap that the status doesn't tell of fails B8", run.code == 1 and "FAIL so does the status" in run.text, run
@@ -321,7 +331,7 @@ def control(name, work, profiles):
     return f"{'PASS' if hit else 'FAIL'} control {name}: {broken}; {case.__name__} {'fails' if hit else 'does not notice'}: {failed}"
 
 
-CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "late": late, "observed": observed, "deaf": deaf, "stubborn": played("stubborn"), "forgotten": played("forgotten"), "silent": silent, "other": other, "killed": killed, "limit": limit, "real": real}
+CASES = {"everything": everything, "look": look_only_once, "evidence": evidence, "picture": picture, "again": again, "clock": surprised("clock"), "place": surprised("place"), "crash": crash, "short": short, "stands": stands, "late": late, "observed": observed, "deaf": deaf, "stubborn": played("stubborn"), "forgotten": played("forgotten"), "silent": silent, "missing": missing, "other": other, "killed": killed, "limit": limit, "real": real}
 
 
 def main(words):
