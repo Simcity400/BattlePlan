@@ -210,13 +210,10 @@ WRONG = [
 ]
 SWITCH = "s1-wrong-value-on="
 SWITCHED = f"""
-/// Which wrong value is on: a byte of the finished program that the comparison changes.
+/// Which wrong value is on: a byte of the finished program that the comparison changes. The place and the byte are both hidden from the
+/// optimizer, which would work the answer out otherwise.
 priv const WRONG_VALUE: str = "{SWITCH}!"
-fn is_wrong(at: u8) -> bool {{
-    let place: u64 = std.u64.black_box({len(SWITCH)})
-    let held: [u8] = WRONG_VALUE
-    held[place] == at
-}}
+fn is_wrong(at: u8) -> bool {{ WRONG_VALUE.byte(std.u64.black_box({len(SWITCH)})).black_box() == at }}
 """
 
 
