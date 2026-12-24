@@ -48,7 +48,7 @@ priv fn list_moves(epochs: record.file.EpochList, from: u64) -> bool {
     true
 }
 
-fn Laying.open_table(laying: Laying, container: record.file.Container, table: record.file.TableDirectory, ended: bool, recovers: bool, mut unpacker: record.file.Unpacker) -> LaidTable needs { record.file.Reading } fails { record.file.Refused } {
+fn Laying.open_table(mut laying: Laying, container: record.file.Container, table: record.file.TableDirectory, ended: bool, recovers: bool, mut unpacker: record.file.Unpacker) -> LaidTable needs { record.file.Reading } fails { record.file.Refused } {
     let truncated = is_truncated(table)
     let laid = LaidTable { lists: [], pages: 0, is_tail: [] }
     for column in 0..table.columns.len() {
@@ -63,6 +63,13 @@ fn Laying.open_table(laying: Laying, container: record.file.Container, table: re
     }
     laid.pages = laid.lists.len()
     for column in 0..table.columns.len() { laid.lists.push(LaidList.of(column, .None, table.columns[column].recent)) }
+    if laying.regroups {
+        for list in mut laid.lists {
+            for epoch in mut list.epochs {
+                if epoch.parts.len() == 1 && epoch.parts[0].section.slot is .Some(_) { epoch.raw = std.num.max(laying.raw_length(container, epoch.parts[0].section, mut unpacker)?, 1) }
+            }
+        }
+    }
     laid
 }
 
@@ -73,11 +80,11 @@ priv fn LaidTable.role(laid: LaidTable, list: u64, epoch: u64, roles: Roles) -> 
 }
 
 /// The epochs that may share a section and last, in the order of their lists.
-priv fn LaidTable.candidates(laid: LaidTable, table: record.file.TableDirectory, number: u64, from: u64, roles: Roles, most: u64) -> Vec<Candidate> {
+priv fn LaidTable.candidates(laid: LaidTable, table: record.file.TableDirectory, number: u64, from: u64, regroups: bool, roles: Roles, most: u64) -> Vec<Candidate> {
     let found: Vec<Candidate> = []
     for list in 0..laid.lists.len() {
         for epoch in 0..laid.lists[list].epochs.len() {
-            if laid.role(list, epoch, roles) != .Final || !laid.lists[list].epochs[epoch].is_free(from) { continue }
+            if laid.role(list, epoch, roles) != .Final || !laid.lists[list].epochs[epoch].is_free(from, regroups) { continue }
             let raw = laid.lists[list].epochs[epoch].raw_bytes()
             if raw <= most { found.push(Candidate { table: number, list, epoch, kind: table.columns[laid.lists[list].column].kind, raw }) }
         }
@@ -99,14 +106,13 @@ priv struct BundleKey {
 
 /// Bundles the number columns whose epochs open together.
 fn Laying.bundle(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
-    let candidates = laid.candidates(table, 0, laying.from, roles, BUNDLE_BYTES)
+    let candidates = laid.candidates(table, 0, laying.from, laying.regroups, roles, BUNDLE_BYTES)
     let keys: Vec<BundleKey> = []
     for at in 0..candidates.len() {
         if candidates[at].kind != .Number { continue }
         let list = candidates[at].list
         let entry = laid.lists[list].epochs[candidates[at].epoch].entry
-        let changes: u32 = 0
-        for part in laid.lists[list].epochs[candidates[at].epoch].parts { changes += part.changes }
+        let changes = laid.lists[list].epochs[candidates[at].epoch].changes()
         let column = laid.lists[list].column
         keys.push(BundleKey { first: entry.first, rows: entry.keys, reader: laying.reader(table, column), changes: std.u32.MAX - changes, column, at })
     }
@@ -134,7 +140,7 @@ fn Laying.reader(laying: Laying, table: record.file.TableDirectory, column: u64)
 
 /// Packs what is left of a table's short epochs, columns of one kind next to each other.
 fn Laying.pack_table(mut laying: Laying, table: record.file.TableDirectory, mut laid: LaidTable, roles: Roles) {
-    let candidates = laid.candidates(table, 0, laying.from, roles, TABLE_PACK_BYTES)
+    let candidates = laid.candidates(table, 0, laying.from, laying.regroups, roles, TABLE_PACK_BYTES)
     let raw: u64 = 0
     let has_page = false
     for held in candidates {
@@ -172,7 +178,7 @@ fn Laying.move_rest(mut laying: Laying, mut table: record.file.TableDirectory, n
         for epoch in 0..laid.lists[list].epochs.len() {
             if laid.lists[list].epochs[epoch].is_done { continue }
             let role = laid.role(list, epoch, roles)
-            if list >= laid.pages && role == .Final && laid.lists[list].epochs[epoch].is_free(laying.from) {
+            if list >= laid.pages && role == .Final && laid.lists[list].epochs[epoch].is_free(laying.from, laying.regroups) {
                 let raw = laid.lists[list].epochs[epoch].raw_bytes()
                 if raw <= MIXED_ITEM_BYTES {
                     mixed.push(Candidate { table: number, list, epoch, kind, raw })

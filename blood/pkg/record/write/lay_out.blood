@@ -52,9 +52,8 @@ priv fn make_all(container: record.file.Container, move laying: Laying, mut pres
 
 /// Decides what is done with every section from `begun.from` on.
 priv fn plan(container: record.file.Container, begun: Begun, manner: Manner, mut unpacker: record.file.Unpacker) -> Laying needs { record.file.Reading } fails { record.file.Refused } {
-    let from = std.num.max(begun.from, record.file.HEADER_BYTES)
-    let image = Image { begun: Begun { length: container.length, from }, hours: hours_of(container.runs), revision: container.root.revision, parts: [], open: [], finished: [], facts: [], named: [], chains: [], links: [] }
-    let laying = Laying { from, ends: manner.ends, groups: manner.groups, image, works: [], copied: Map.new() }
+    let laying = Laying.over(container, begun, manner)
+    let from = laying.from
     for listed in container.runs {
         let ended = !container.root.open.any({ run => run.run == listed.run })
         if ended && (listed.directory is .None || (listed.directory is .Some(extent) && extent.offset < from)) { continue }
@@ -76,13 +75,20 @@ priv fn plan(container: record.file.Container, begun: Begun, manner: Manner, mut
     laying
 }
 
+/// Begins to lay out what `begun` names.
+fn Laying.over(container: record.file.Container, begun: Begun, manner: Manner) -> Laying {
+    let from = std.num.max(begun.from, record.file.HEADER_BYTES)
+    let image = Image { begun: Begun { length: container.length, from }, hours: hours_of(container.runs), revision: container.root.revision, parts: [], open: [], finished: [], facts: [], named: [], chains: [], links: [] }
+    Laying { from, ends: manner.ends, groups: manner.groups, regroups: false, cuts: Cuts.none(), slots: Map.new(), image, works: [], copied: Map.new() }
+}
+
 fn hours_of(runs: [record.file.RunRef]) -> u64 {
     let hours: u64 = 0
     for run in runs { hours += std.num.max(run.through.to_i64() - run.first.to_i64() + 1, 0).to_u64() }
     hours
 }
 
-priv fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move directory: record.file.RunDirectory, ended: bool, mut unpacker: record.file.Unpacker) -> record.file.RunDirectory needs { record.file.Reading } fails { record.file.Refused } {
+fn Laying.lay_run(mut laying: Laying, container: record.file.Container, move directory: record.file.RunDirectory, ended: bool, mut unpacker: record.file.Unpacker) -> record.file.RunDirectory needs { record.file.Reading } fails { record.file.Refused } {
     let laid: Vec<LaidTable> = Vec.with_capacity(directory.tables.len())
     let mixed: Vec<Candidate> = []
     let waiting = RowsToPack { keys: [], logs: [] }

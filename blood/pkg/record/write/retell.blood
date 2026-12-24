@@ -5,6 +5,8 @@ namespace record.write
 pub struct Retold {
     /// Changes up to this hour only move the cells on.
     priv after: i32
+    /// Whether they move the opening cells too: then it is as if the epoch had opened at that hour.
+    priv moves_opening: bool
     /// The cells that the epoch opens with.
     pub opening: record.file.Plane
     /// The cells after the last change of each row that was heard.
@@ -23,8 +25,11 @@ pub struct Retold {
 /// Keeps the changes after `hour`. An hour before the epoch keeps all of them.
 pub fn Retold.after(kind: record.file.ColumnKind, hour: i32) -> Retold {
     let nothing = record.file.Plane.with_capacity(kind, 0)
-    Retold { after: hour, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], edits: [], heap: std.bytes.Bytes.new(), refused: .None }
+    Retold { after: hour, moves_opening: false, opening: nothing.clone(), now: nothing, hours: [], rows: [], states: [], steps: [], edits: [], heap: std.bytes.Bytes.new(), refused: .None }
 }
+
+/// Keeps the changes after `hour`, and as the opening the cells as they are then.
+pub fn Retold.opening_at(kind: record.file.ColumnKind, hour: i32) -> Retold { Retold { moves_opening: true, ..Retold.after(kind, hour) } }
 
 priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
     if hour > told.after {
@@ -44,7 +49,7 @@ priv fn Retold.hear(mut told: Retold, row: u64, hour: i32, cell: Cell) {
         told.states.push(cell.state())
         told.steps.push(step)
         told.edits.push(piece)
-    }
+    } else if told.moves_opening && (try put_cell(mut told.opening, row, cell)) is .Err(why) { told.refused = .Some(why) }
     if (try put_cell(mut told.now, row, cell)) is .Err(why) { told.refused = .Some(why) }
 }
 

@@ -1,4 +1,4 @@
-/// Packs a recording that nobody writes any more as small as it gets, into a file of its own. Sections of a later run are stored
+/// Writes a recording that nobody writes any more into a file of its own, packed as small as it gets. Sections of a later run are stored
 /// as what differs from the same ones of an earlier run: runs of one campaign share most words and keys, and begin alike.
 namespace record.write
 
@@ -9,19 +9,19 @@ const RESUME_NAME: str = "recorder.resume"
 priv const BASE_MOST: u64 = 4_194_304
 priv const BASE_NAME: u64 = 25
 
-/// A section that others may build on: where it lies now, and where it lay.
-@derive(Copy)
-priv struct Base {
-    placed: record.file.Extent
-    source: record.file.Extent
-}
-
-priv linear struct Tightener {
+linear struct Tightener {
     presses: Presses
     unpacker: record.file.Unpacker
-    /// By what a section holds.
-    bases: Map<u64, u64>
-    held: Vec<Base>
+    /// The sections that others may build on, by what they hold.
+    bases: Map<u64, record.file.Extent>
+}
+
+fn Tightener.on(container: record.file.Container) -> Tightener needs { codec.zstd.Library } { Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new() } }
+
+fn Tightener.close(move tightener: Tightener) needs { codec.zstd.Library } {
+    let Tightener { presses, unpacker, .. } = move tightener
+    presses.close()
+    unpacker.close()
 }
 
 /// Names what later runs hold as well, as one number: a block of words, a block of a table's keys, or the first state of a column.
@@ -38,20 +38,18 @@ priv fn column_name(table: record.file.TableId, field: record.file.Field) -> u64
 
 /// One place where a run names a section, and what the section holds there.
 @derive(Copy)
-priv struct Use {
+struct Use {
     extent: record.file.Extent
     name: Option<u64>
 }
 
-/// Writes the recording into an empty file, packed as small as it gets. Asks `go_on` often, because this takes long.
+/// Writes the recording into an empty file with its sections as they are. Asks `go_on` often, because this takes long.
 pub fn tighten(container: record.file.Container, move fd: std.os.Fd, go_on: () -> bool) needs { Writing } fails { NotWritten } {
     let writer = Writer.create(move fd, LIVE_RULES)?
     defer writer.close()
-    let tightener = Tightener { presses: Presses.new(), unpacker: container.unpacker(), bases: Map.new(), held: [] }
+    let tightener = Tightener.on(container)
     let done = try writer.tighten_all(container, mut tightener, go_on)
-    let Tightener { presses, unpacker, .. } = move tightener
-    presses.close()
-    unpacker.close()
+    tightener.close()
     done?
 }
 
@@ -121,7 +119,7 @@ priv fn Writer.tighten_run(mut writer: Writer, container: record.file.Container,
             to += 1
         }
         let extent = uses[order[from].1].extent
-        moved.insert(extent.offset, writer.put_tight(container, extent, names, mut tightener, go_on)?)
+        moved.insert(extent.offset, writer.take_tight(container, extent, names, mut tightener, go_on)?)
         from = to
     }
     for page in pages {
@@ -129,6 +127,11 @@ priv fn Writer.tighten_run(mut writer: Writer, container: record.file.Container,
         moved.insert(page.offset, writer.put(.Live, encode_year_page(epochs))?)
     }
     move_directory(mut directory, { extent => moved_to(moved, extent) })
+    writer.put_finished(mut directory)?
+}
+
+/// Adds a run that ended.
+fn Writer.put_finished(mut writer: Writer, mut directory: record.file.RunDirectory) needs { Writing } fails { NotWritten } {
     directory.finished = true
     let extent = writer.put(.Live, encode_run_directory(directory))?
     writer.finished.push(record.file.RunRef { run: directory.run, first: directory.first, through: directory.through, directory: .Some(extent), page: .None })
@@ -138,7 +141,7 @@ priv fn Writer.tighten_run(mut writer: Writer, container: record.file.Container,
 priv fn moved_to(moved: Map<u64, record.file.Extent>, extent: record.file.Extent) -> record.file.Extent { moved.get_cloned(extent.offset) ?? extent }
 
 /// A page of epochs and where the directory names it.
-priv struct PageAt {
+struct PageAt {
     table: u64
     column: u64
     year: u64
@@ -163,7 +166,7 @@ priv fn pages_of(container: record.file.Container, directory: record.file.RunDir
 }
 
 /// Every place where the run names a section, but for its pages.
-priv fn uses_of(directory: record.file.RunDirectory, pages: [PageAt]) -> Vec<Use> {
+fn uses_of(directory: record.file.RunDirectory, pages: [PageAt]) -> Vec<Use> {
     let uses: Vec<Use> = []
     for at in 0..directory.lexicon.len() { uses.push(Use { extent: directory.lexicon[at], name: .Some(words_name(at)) }) }
     for table in directory.tables {
@@ -189,36 +192,45 @@ priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, 
     }
 }
 
-/// Stores a section packed as small as it gets: on its own, or on the same one of an earlier run when that saves a quarter.
-priv fn Writer.put_tight(mut writer: Writer, container: record.file.Container, extent: record.file.Extent, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
+/// Takes a section over, packed as small as it gets.
+fn Writer.take_tight(mut writer: Writer, container: record.file.Container, extent: record.file.Extent, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
     if !go_on() { fail .Stopped }
-    let best = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
     let raw = container.section(extent, mut tightener.unpacker) catch { why => fail .Held(why) }
-    if extent.codec is .Zstd | .ZstdOn {
+    let best = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
+    writer.store_tight(best, raw, names, mut tightener, go_on)?
+}
+
+/// Stores a new section, packed as small as it gets. A short one that LZ4 makes shorter stays with that, which opens faster.
+fn Writer.put_tight(mut writer: Writer, move raw: Vec<u8>, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    if !go_on() { fail .Stopped }
+    let best = tightener.presses.press(.Settled, raw.clone())?
+    writer.store_tight(best, raw, names, mut tightener, go_on)?
+}
+
+/// Stores a section on its own, or on the same one of an earlier run when that saves a quarter. `best` is how it is packed so far.
+priv fn Writer.store_tight(mut writer: Writer, move best: Pressed, raw: [u8], names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    let smallest = move best
+    if smallest.codec is .Zstd | .ZstdOn {
         let alone = tightener.press_on(.Tight, .None, [], raw, go_on)?
-        if alone is .Some(packed) && (packed.len() < best.bytes.len() || extent.codec == .ZstdOn) {
-            best = Pressed { bytes: packed, raw: extent.raw, codec: .Zstd }
-        } else if extent.codec == .ZstdOn {
-            best = Pressed { bytes: raw.clone(), raw: extent.raw, codec: .Packed }
+        if alone is .Some(packed) && (packed.len() < smallest.bytes.len() || smallest.codec == .ZstdOn) {
+            smallest = Pressed { bytes: packed, raw: smallest.raw, codec: .Zstd }
+        } else if smallest.codec == .ZstdOn {
+            smallest = Pressed { bytes: raw.to_vec(), raw: smallest.raw, codec: .Packed }
         }
     }
-    let known = tightener.base_of(names)
-    if known is .Some(base) && raw.len() <= BASE_MOST && best.bytes.len() > 4 * BASE_NAME {
-        let whole = container.section(base.source, mut tightener.unpacker) catch { why => fail .Held(why) }
-        let packed = tightener.press_on(.TightOnBase, .Some(base.placed), whole, raw, go_on)?
-        if packed is .Some(bytes) && bytes.len() < best.bytes.len() / 4 * 3 { best = Pressed { bytes, raw: extent.raw, codec: .ZstdOn } }
+    if tightener.base_of(names) is .Some(base) && raw.len() <= BASE_MOST && smallest.bytes.len() > 4 * BASE_NAME {
+        let whole = writer.read(base, mut tightener.unpacker)?
+        let packed = tightener.press_on(.TightOnBase, .Some(base), whole, raw, go_on)?
+        if packed is .Some(bytes) && bytes.len() < smallest.bytes.len() / 4 * 3 { smallest = Pressed { bytes, raw: smallest.raw, codec: .ZstdOn } }
     }
-    let placed = writer.file.store(best)?
-    if placed.codec != .ZstdOn && raw.len() <= BASE_MOST {
-        tightener.held.push(Base { placed, source: extent })
-        for name in names { tightener.bases.insert(name, tightener.held.len() - 1) }
-    }
+    let placed = writer.file.store(smallest)?
+    if placed.codec != .ZstdOn && raw.len() <= BASE_MOST { for name in names { tightener.bases.insert(name, placed) } }
     placed
 }
 
-priv fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<Base> {
+priv fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> {
     for name in names {
-        if tightener.bases.get_cloned(name) is .Some(at) { return .Some(tightener.held[at]) }
+        if tightener.bases.get_cloned(name) is .Some(extent) { return .Some(extent) }
     }
     .None
 }
@@ -237,7 +249,7 @@ priv fn Tightener.proof(mut tightener: Tightener, is_based: bool, whole: [u8], p
 }
 
 /// Notes which recording this one was packed from, and that nothing in it is to be laid out anew.
-priv fn Writer.mark_tight(mut writer: Writer, origin: record.file.RevisionPlace) needs { Writing } fails { NotWritten } {
+fn Writer.mark_tight(mut writer: Writer, origin: record.file.RevisionPlace) needs { Writing } fails { NotWritten } {
     let body = std.bytes.Bytes.new()
     record.codec.push_varint_u64(mut body, writer.revision + 1)
     record.codec.push_varint_u64(mut body, origin.number)

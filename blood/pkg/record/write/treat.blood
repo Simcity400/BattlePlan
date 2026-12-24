@@ -1,0 +1,112 @@
+/// Writes a finished recording anew as our app wants to read it: columns that somebody reads get more states, what is read
+/// together lies together, and everything is packed as small as it gets.
+namespace record.write
+
+/// What a treatment did to the size.
+@derive(Copy)
+pub struct Treated {
+    pub before: u64
+    pub after: u64
+    /// What a stored byte of a state was worth at last (`record.layout.KAPPA`), and what the new ones take.
+    pub kappa: u64
+    pub states: u64
+}
+
+/// The new states may take this many hundredths of the file. When they would take more, each must pay off twice as much.
+priv const MOST_ADDED: u64 = 9
+
+/// Writes the recording into an empty file. Asks `go_on` often, because this takes long.
+pub fn treat(container: record.file.Container, move fd: std.os.Fd, go_on: () -> bool) -> Treated needs { Writing } fails { NotWritten } {
+    let writer = Writer.create(move fd, LIVE_RULES)?
+    defer writer.close()
+    if container.damaged_roots > 0 { fail .Held(record.file.damaged("the latest revision", "failed its integrity check")) }
+    if !container.root.open.is_empty() { fail .Misused { why: "a recording that goes on is not laid out for good" } }
+    let tightener = Tightener.on(container)
+    let done = try writer.treat_all(container, mut tightener, go_on)
+    tightener.close()
+    (move done)?
+}
+
+priv fn Writer.treat_all(mut writer: Writer, container: record.file.Container, mut tightener: Tightener, go_on: () -> bool) -> Treated needs { Writing } fails { NotWritten } {
+    let origin = identity(container, mut tightener.unpacker)
+    writer.copy_beside(container, mut tightener.unpacker)?
+    for form in container.root.forms { let _ = writer.form(form) }
+    let kappa = record.layout.KAPPA
+    let plans = plan_runs(container, kappa, mut tightener, go_on)?
+    while states_of(plans) > container.length / 100 * MOST_ADDED {
+        kappa *= 2
+        plans = plan_runs(container, kappa, mut tightener, go_on)?
+    }
+    let states = states_of(plans)
+    for at in 0..container.runs.len() {
+        let directory = container.run_directory(container.runs[at], mut tightener.unpacker) catch { why => fail .Held(why) }
+        writer.treat_run(container, directory, std.mem.replace(mut plans[at], Cuts.none()), mut tightener, go_on)?
+    }
+    writer.mark_tight(origin)?
+    writer.commit()?
+    Treated { before: container.length, after: writer.len(), kappa, states }
+}
+
+priv fn plan_runs(container: record.file.Container, kappa: u64, mut tightener: Tightener, go_on: () -> bool) -> Vec<Cuts> needs { record.file.Reading } fails { NotWritten } {
+    let plans: Vec<Cuts> = []
+    for run in container.runs {
+        let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
+        plans.push(plan_cuts(container, directory, kappa, mut tightener.presses, mut tightener.unpacker, go_on)?)
+    }
+    plans
+}
+
+priv fn states_of(plans: [Cuts]) -> u64 {
+    let bytes: u64 = 0
+    for plan in plans { bytes += plan.added }
+    bytes
+}
+
+/// Lays one run out and writes it.
+priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, move directory: record.file.RunDirectory, move cuts: Cuts, mut tightener: Tightener, go_on: () -> bool) needs { Writing } fails { NotWritten } {
+    let begun = Begun { length: container.length, from: record.file.HEADER_BYTES }
+    let laying = Laying.over(container, begun, Manner { ends: true, groups: .ByReader, budget: 0 })
+    laying.regroups = true
+    laying.cuts = cuts
+    let laid = laying.lay_run(container, directory, true, mut tightener.unpacker) catch { why => fail .Held(why) }
+    let names: Vec<Vec<u64>> = Vec.from_fn(laying.image.parts.len()) { _ => [] }
+    for used in uses_of(laid, laying.image.pages_of(laid)) {
+        if used.name is .Some(name) && part_of(used.extent) is .Some(at) { names[at].push(name) }
+    }
+    let works: Map<u64, u64> = Map.new()
+    for at in 0..laying.works.len() { works.insert(laying.works[at].part, at) }
+    let order = laying.image.order()
+    let placed: Vec<record.file.Extent> = Vec.filled(laying.image.parts.len(), nowhere())
+    for at in order.parts {
+        placed[at] = if works.get_cloned(at) is .Some(work) {
+            let raw = make_raw(container, laying.works[work].work, mut tightener.unpacker) catch { why => fail .Held(why) }
+            writer.put_tight(raw, names[at], mut tightener, go_on)?
+        } else {
+            match laying.image.parts[at].source {
+                .Copied(extent) => writer.take_tight(container, extent, names[at], mut tightener, go_on)?
+                .Page(epochs) => writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed_at(placed, extent) })))?
+                _ => fail .Misused { why: "a run's layout holds a piece it never laid" }
+            }
+        }
+    }
+    move_directory(mut laid, { extent => placed_at(placed, extent) })
+    writer.put_finished(mut laid)?
+}
+
+priv fn placed_at(placed: [record.file.Extent], extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed[at] } else { extent } }
+
+/// The pages that a directory of the image names.
+priv fn Image.pages_of(image: Image, directory: record.file.RunDirectory) -> Vec<PageAt> {
+    let pages: Vec<PageAt> = []
+    for table in 0..directory.tables.len() {
+        for column in 0..directory.tables[table].columns.len() {
+            let years = directory.tables[table].columns[column].years
+            for year in 0..years.len() {
+                if years[year] is .Some(extent) && part_of(extent) is .Some(at) && image.parts[at].source is .Page(epochs) {
+                    pages.push(PageAt { table, column, year, offset: extent.offset, epochs: epochs.clone() })
+                }
+            }
+        }
+    }
+    pages
+}

@@ -1,0 +1,17 @@
+/// Lays a finished recording out anew. R3's `digests` of both files must be equal.
+namespace parity_r4
+
+fn treat_file(path: str, into: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    let done = try treat_into(container, into)
+    container.close()
+    let treated = (move done)?
+    out.push_str("${treated.before} bytes became ${treated.after}, ${treated.states} of them for new states at ${treated.kappa} tenths of a nanosecond a byte\n")
+    0
+}
+
+priv fn treat_into(container: record.file.Container, into: str) -> record.write.Treated needs { record.write.Writing } fails { record.write.NotWritten } {
+    let _ = try std.sys.Fs.remove(into)
+    let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
+    record.write.treat(container, move fd, { => true })?
+}

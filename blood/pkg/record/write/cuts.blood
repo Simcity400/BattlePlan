@@ -1,0 +1,108 @@
+/// Where columns that somebody reads get more states than the recorder gave them: `record.layout.Cutter` decides it.
+namespace record.write
+
+/// A piece of an epoch that gets a state of its own.
+@derive(Copy)
+struct Cut {
+    first: i32
+    through: i32
+    rows: u32
+    changes: u32
+    raw: u64
+}
+
+@derive(Copy, Eq, Hash)
+priv struct CutKey {
+    space: u8
+    table: u16
+    field: u32
+    first: i32
+}
+
+struct Cuts {
+    /// Where the pieces of an epoch lie in `cuts`.
+    priv places: Map<CutKey, (u64, u64)>
+    priv cuts: Vec<Cut>
+    /// What the states take that the file did not have.
+    added: u64
+}
+
+fn Cuts.none() -> Cuts { Cuts { places: Map.new(), cuts: [], added: 0 } }
+
+priv fn key_of(column: record.file.Column, first: i32) -> CutKey {
+    let (space, table) = match column.table { .Recorded(id) => (0u8, id), .Form(id) => (1u8, id), .Carry(id) => (2u8, id) }
+    let field: u32 = match column.field { .Alive => 0, .Read => 1, .Slot => 2, .Value(at) => 3 + at.to_u32() }
+    CutKey { space, table, field, first }
+}
+
+/// The pieces of the epoch that begins at `first`, or none when it stays whole.
+fn Cuts.of(cuts: Cuts, column: record.file.Column, first: i32) -> Option<[Cut]> from { cuts } {
+    let .Some((from, to)) = cuts.places.get_cloned(key_of(column, first)) else { return .None }
+    .Some(cuts.cuts.view_of()[from..to])
+}
+
+/// What an epoch takes in the directory.
+priv const ENTRY_BYTES: u64 = 60
+
+/// Decides about every epoch of a run. Asks `go_on` before each column.
+fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+    let cuts = Cuts.none()
+    for table in directory.tables {
+        if table.shape != .State { continue }
+        for column in table.columns {
+            let named = record.file.Column { table: table.table, field: column.field }
+            if record.layout.reader_of(named) == .Nobody { continue }
+            if !go_on() { fail .Stopped }
+            for year in 0..=column.years.len() {
+                let epochs = container.epochs_written(column, year, column.years.len(), mut unpacker) catch { why => fail .Held(why) }
+                for entry in epochs.entries {
+                    if entry.changes == 0 || entry.last <= entry.first + 1 { continue }
+                    let epoch = LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, source: .None, raw: 0 }
+                    cuts.cut_epoch(container, epoch, named, column.kind, kappa, mut presses, mut unpacker)?
+                }
+            }
+        }
+    }
+    cuts
+}
+
+priv fn Cuts.cut_epoch(mut cuts: Cuts, container: record.file.Container, epoch: LaidEpoch, column: record.file.Column, kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { NotWritten } {
+    let replay = Replay.of(container, epoch, kind, LIVE_RULES.rare, mut unpacker) catch { why => fail .Held(why) }
+    let cutter = record.layout.Cutter.after(replay.state_bytes(mut presses)?, kappa)
+    let from = cuts.cuts.len()
+    let next: u64 = 0
+    for hour in epoch.entry.first + 1..epoch.entry.last {
+        let (bytes, changes) = (0u64, 0u64)
+        if next < replay.run.hours.len() && replay.run.hours[next] == hour {
+            let before = replay.next
+            bytes = replay.hour(next) catch { why => fail .Held(why) }
+            changes = replay.next - before
+            next += 1
+        }
+        if !cutter.hour(bytes, changes) { continue }
+        cuts.close(mut replay, hour)?
+        let state = replay.state_bytes(mut presses)?
+        cuts.added += state + ENTRY_BYTES
+        cutter = record.layout.Cutter.after(state, kappa)
+    }
+    if cuts.cuts.len() == from { return }
+    while next < replay.run.hours.len() {
+        let _ = replay.hour(next) catch { why => fail .Held(why) }
+        next += 1
+    }
+    cuts.close(mut replay, epoch.entry.last)?
+    let _ = cuts.places.insert(key_of(column, epoch.entry.first), (from, cuts.cuts.len()))
+}
+
+/// Ends a piece at `hour` and opens the next.
+priv fn Cuts.close(mut cuts: Cuts, mut replay: Replay, hour: i32) fails { NotWritten } {
+    let closed = replay.column.close(hour) catch { why => fail .Held(why) }
+    if closed is .Some(piece) { cuts.cuts.push(Cut { first: piece.first, through: piece.through, rows: piece.rows, changes: piece.changes, raw: piece.raw.len() }) }
+    replay.column.open_epoch(hour, 0)
+}
+
+/// What the cells take in the file as they are now.
+priv fn Replay.state_bytes(mut replay: Replay, mut presses: Presses) -> u64 needs { codec.zstd.Library } fails { NotWritten } {
+    let raw = replay.column.snapshot() catch { why => fail .Held(why) }
+    presses.press(.Live, raw)?.bytes.len()
+}

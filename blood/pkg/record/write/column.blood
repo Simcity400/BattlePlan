@@ -266,7 +266,7 @@ priv fn Column.written_chunk(column: Column, chunk: u64, rows: u64) -> Vec<u8> f
 }
 
 /// The state that the epoch opened with, as a snapshot.
-priv fn Column.snapshot(mut column: Column) -> Vec<u8> fails { record.file.Refused } {
+fn Column.snapshot(mut column: Column) -> Vec<u8> fails { record.file.Refused } {
     let rows = column.epoch.rows.to_u64()
     let count = (rows + record.file.CHUNK - 1) / record.file.CHUNK
     let chunks: Vec<Vec<u8>> = Vec.with_capacity(count)
