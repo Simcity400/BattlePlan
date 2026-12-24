@@ -1,0 +1,41 @@
+namespace update.control
+
+/// An app that is busy with this, or with nothing.
+priv layer Busy(with: str): update.Host {
+    fn install_blocked() -> Option<str> { .None }
+    fn busy() -> Option<str> { if with == "" { .None } else { .Some(with.clone()) } }
+    fn install(_launch: update.install.Launch) fails { update.Refused } {}
+    fn close_for_update() fails { update.Refused } {}
+    fn write_preference(_path: str, _bytes: [u8]) -> Option<str> fails { update.Refused } { .None }
+    fn publish(_state: update.State) {}
+}
+/// Asks an app twice while it serves, and then has it stopped.
+priv fn asked(name: str) -> Vec<Option<str>> needs { update.Host, System, std.tasks.Tasks, std.sys.Stdio } fails { update.Refused } {
+    let server = Server.open(name)?
+    let stopper = server.stopper()
+    let said = scope {
+        let asking = fork {
+            let said = [ask(name, "The app", .None), ask(name, "The app", .None)]
+            stopper.stop()
+            said.to_vec()
+        }
+        server.serve()
+        std.tasks.Task.join_ok(move asking)
+    }
+    server.close()
+    said
+}
+
+test "an app says whether it may be closed, and nobody there is no obstacle" {
+    if !(std.os.target() is .Windows) { return }
+    provide { std.sys.Host, std.tasks.PoolTasks, System } {
+        let name = "\\\\.\\pipe\\BattlePlan.test.${std.os.current_pid()}"
+        assert ask(name, "The app", .None) == .None
+        provide { Busy("") } { assert asked(name)? == [.None, .None] }
+        provide { Busy("Saving “Spain”.") } { assert asked(name)? == [.Some("Saving “Spain”."), .Some("Saving “Spain”.")] }
+        let stop: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+        sys.threads.say(stop)
+        assert ask(name, "The app", .Some(stop)) == .Some(update.CLOSING)
+        let _ = Mutex.into_inner(move stop)
+    }
+}

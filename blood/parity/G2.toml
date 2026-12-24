@@ -38,6 +38,7 @@ part = "ends"
 what = "what a window answers when Windows ends the session, and the window while the app closes, on a desktop that nobody sees"
 
 [[allowed]]
+approved = true
 where = "update.download: what follows `couldn’t be reached: `, `couldn’t start: ` and `was cut off: `"
 why = "these are the words of the network library, which is ureq in the Rust app and WinHTTP or libcurl here. feed.py leaves them out."
 
@@ -47,9 +48,11 @@ part = "crypto"
 what = "the updater's judgement of a signature, BLAKE2b and SHA-256 against libsodium 1.0.20: the vectors of RFC 8032, right signatures over 314 lengths and of 16 MB, every bit of a signature, a key and a message changed, points and numbers at every edge and beyond the order, points of small order in every way to write them, signatures of the prehashed and the context kind, 24,000 random keys with four spoiled signatures each"
 
 [[allowed]]
+approved = true
 where = "update.verify: a signature whose point has small order, which is one made with the random number 0"
 why = "libsodium 1.0.20 refuses it, and nothing that libsodium refuses may pass here (the lead, 24 December). The Rust app's library takes it. Only whoever has the secret key can make one, and minisign never does. lines.py lets a line pass only for this reason."
 
 [[allowed]]
+approved = true
 where = "update.verify: a key with a part of small order"
 why = "std.crypto refuses such keys, where libsodium and the Rust app take one of their signatures now and then. Nobody makes such a key by accident, and the app's own key is none: its order was worked out."

@@ -7,7 +7,7 @@ Package {
         symbols: [
             "GetLastError", "CreateFileW", "CloseHandle", "CreateNamedPipeW", "WaitNamedPipeW", "agent_*",
             "GetCurrentProcess", "GetCurrentProcessId", "OpenProcessToken", "GetTokenInformation", "ProcessIdToSessionId", "LocalFree", "lstrlenW", "RtlMoveMemory",
-            "ConvertSidToStringSidW", "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            "ConvertSidToStringSidW", "ConvertStringSecurityDescriptorToSecurityDescriptorW", "ConvertSecurityDescriptorToStringSecurityDescriptorW", "GetSecurityInfo",
             "close", "chmod", "fcntl", "shutdown",
         ]
         windows: Link { libs: ["advapi32"] }

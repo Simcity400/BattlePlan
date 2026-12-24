@@ -23,3 +23,59 @@ test "the proxy of Windows' settings" {
     assert hosts == ["localhost", "127.0.0.1", "::1", "*.example"]
     assert proxy_set("ftp=one:1", "").is_none() && proxy_set("proxy:x", "").is_none() && proxy_set("socks://one:1", "").is_none()
 }
+
+/// Takes one caller, reads what it asks and sends it this. Without anything to send it stays silent until `over`.
+priv fn serve(listening: std.os.Fd, sent: [u8], taken: std.sync.WaitFlag, over: std.sync.WaitFlag) -> bool needs { std.sys.Net } {
+    let caller = std.sys.Net.accept(listening) catch { std.sys.IoError { .. } => return false }
+    let asked = std.bytes.Bytes.new()
+    let _ = try std.sys.Net.recv(caller, mut asked)
+    taken.notify_all()
+    let went = if sent.is_empty() { over.wait_timeout(60_000_000_000) } else { (try std.sys.Net.send(caller, sent)).is_ok() }
+    std.sys.Net.close_quiet(move caller)
+    went
+}
+/// What comes of asking a server that sends this: its status and length, the content, and why it broke off. `stopped`: whoever
+/// asks is told to stop as soon as the server has heard it.
+priv fn fetched(sent: [u8], stopped: bool) -> (str, Vec<u8>) needs { Callbacks, sys.threads.Native, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listening = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    let address = "http://127.0.0.1:${std.sys.Net.local_port(listening) ?? 0}/a"
+    let (taken, over, content) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new(), Vec.new<u8>())
+    let stop: Mutex<sys.threads.Stop> = Mutex.new<sys.threads.Stop>(sys.threads.Stop.new())
+    let said = scope {
+        let serving = fork { serve(listening, sent, taken, over) }
+        let stopping = fork { if stopped && taken.wait_timeout(60_000_000_000) { sys.threads.say(stop) } }
+        let said = match move (try Answer.open(Wanted { address, agent: "test/1", accept: "*/*", plain_loopback: true, ways: Ways.none() }, .Some(stop))) {
+            .Err(.Unreachable { why }) | .Err(.CutOff { why }) => why.clone()
+            .Ok(answer) => {
+                let how = "${answer.status} ${answer.length ?? 0}"
+                loop {
+                    match (try answer.read(mut content, .Some(stop))) { .Ok(0) => { break }, .Ok(_) => {}, .Err(_) => { how.push(" cut off"); break } }
+                }
+                answer.close()
+                how
+            }
+        }
+        over.notify_all()
+        std.tasks.Task.join_ok(move stopping)
+        let _ = std.tasks.Task.join_ok(move serving)
+        said
+    }
+    let _ = Mutex.into_inner(move stop)
+    std.sys.Net.close_quiet(move listening)
+    (said, content)
+}
+
+test "a server's answer comes whole, breaks off, or is waited for no longer" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Callbacks, sys.threads.Native } {
+        let body: Vec<u8> = [(i * 7 % 251).to_u8() for i in 0..300_000u64]
+        let whole = std.bytes.Bytes.new()
+        whole.push_str("HTTP/1.1 200 OK\r\nContent-Length: 300000\r\nConnection: close\r\n\r\n")
+        whole.push_bytes(body)
+        let bytes = whole.into_vec()
+        assert fetched(bytes, false)? == ("200 300000", body.clone())
+        let (said, came) = fetched(bytes.view_of()[..200_000], false)?
+        assert said == "200 300000 cut off" && came.len() < 200_000 && came == body.view_of()[..came.len()].to_vec()
+        assert fetched(std.bytes.of_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), false)? == ("404 0", [])
+        assert fetched([], true)? == (STOPPED, [])
+    }
+}
