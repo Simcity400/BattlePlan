@@ -1,3 +1,0 @@
-namespace content.settings.query_error
-
-pub fn refusal(error: content.Failure) -> Option<view str> from { error } { sys.missing() }

@@ -1,6 +1,6 @@
 namespace facts.kit
 
-priv fn below(mut state: u64, count: u64) -> u64 {
+fn below(mut state: u64, count: u64) -> u64 {
     state = (state * 48_271 + 11) % 2_147_483_647
     state % count
 }

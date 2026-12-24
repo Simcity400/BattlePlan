@@ -27,8 +27,8 @@ pub trait Sweep {
 }
 
 /// One column on its way through the run.
-priv struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane, readable: Readable }
-priv fn Walk.new(table: u64, plane: u32, field: record.file.Field, kind: record.file.ColumnKind) -> Walk {
+struct Walk { table: u64, plane: u32, field: record.file.Field, changes: Changes, held: record.file.Plane, readable: Readable }
+fn Walk.new(table: u64, plane: u32, field: record.file.Field, kind: record.file.ColumnKind) -> Walk {
     Walk { table, plane, field, changes: Changes.none(kind), held: record.file.Plane.with_capacity(kind, 0), readable: Readable.nothing() }
 }
 
@@ -207,15 +207,20 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
     let heard = std.tasks.par_map(places) { at => try hear(sections, walks[at].changes.kind, lists[at], looks[walks[at].table].clone(), walks[at].held.clone()) }
     let at: u64 = 0
     for result in move heard {
-        match move result {
-            .Ok(heard) => {
-                let Heard { changes, held, spans } = move heard
-                walks[at].changes.go_on_with(move changes)
-                walks[at].held = move held
-                for span in spans { walks[at].readable.go_on(span.0, span.1) }
-            }
-            .Err(why) => if is_damage(why) { walks[at].readable.end_before(year_start(run.directory.first, year)) } else { fail why }
-        }
+        walks[at].take_year(move result, year_start(run.directory.first, year))?
         at += 1
+    }
+}
+/// Goes on with what the epochs of a year told, or cannot be read from the first hour of that year on. The last epoch of the year before may
+/// reach into it.
+fn Walk.take_year(mut walk: Walk, move heard: Result<Heard, record.file.Refused>, first: i32) fails { record.file.Refused } {
+    match move heard {
+        .Ok(told) => {
+            let Heard { changes, held, spans } = move told
+            walk.changes.go_on_with(move changes)
+            walk.held = move held
+            for span in spans { walk.readable.go_on(span.0, span.1) }
+        }
+        .Err(why) => if is_damage(why) { walk.readable.end_before(first) } else { fail why }
     }
 }

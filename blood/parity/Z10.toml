@@ -1,5 +1,34 @@
 folders = ["pkg/facts", "pkg/campaign"]
 
+# What it costs beside the Rust app: processor time of all threads, the work alone (the same start without it is taken off), both programs in turn,
+# five rounds unless said; the ratio is ours : Rust, the middle and the smallest and largest round. `parity_z10 spend` against a small Rust program that
+# asks the app's own reader (z10-work/spend). The losses ran on one Boat machine, the lines on Windows (Wine 9 hung on a mistake in the Rust program that
+# Windows named). Rust makes the names of all rows of a table, ours those of the 40 that a page shows.
+# What Rust keeps between questions, and where ours has it: the months at every half year (MonthlyCache, also in a helper file) are the finding, made once for
+# all eight questions and all histories, where Rust makes them for each question and history, and no file is written; sums of earlier runs (RunCarryCache) are the
+# entries of `Campaign`; a table that goes along from hour to hour (`Followed`, `Kept`) is an answer that still holds, and F1 takes the tables along too.
+[[cost]]
+what = "a page with the losses opens and the recording lacks the finding"
+long8 = "3,198 ms against 4,957, 0.644 (0.579 to 0.666); at most 279 MiB against 486"
+uk8 = "565 ms against 880, 0.642 (0.608 to 0.688), three rounds; at most 84 MiB against 555"
+goes_into = "not ten times: every hour is looked at, where the app skips hours and shows wrong months for it. With the finding in the file (F2, R4) nothing of it is left"
+[[cost]]
+what = "the losses, the next hour, every row of every country"
+long8 = "18.8 ms against 177, 0.106 (0.086 to 0.123), 25,264 rows"
+uk8 = "7.55 ms against 54.4, 0.139 (0.138 to 0.139), three rounds, 11,987 rows"
+goes_into = "the answer holds for one hour and is made anew with all rows; F1 asks for the rows of some countries only"
+[[cost]]
+what = "the losses, a jump of 997 hours"
+long8 = "22.8 ms against 275, 0.087 (0.061 to 0.091)"
+[[cost]]
+what = "production.lines, the next hour"
+long8 = "0.43 ms against 10.5, 0.041 (0 to 0.089)"
+uk8 = "0.74 ms against 28.1, 0.027 (0.022 to 0.045)"
+[[cost]]
+what = "production.lines, a jump of 997 hours"
+long8 = "8.7 ms against 29.3, 0.292 (0.159 to 0.313)"
+goes_into = "whole tables are decoded and the names made at each of the 400 jumps; F1 reads only the columns that changed"
+
 [[case]]
 name = "lines-long8"
 kind = "answers"

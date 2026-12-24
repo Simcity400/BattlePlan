@@ -136,8 +136,22 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
     }
     answer.held = if earlier is .Some(_) { record.hour.Held.at(ask.at.hour) } else { answer.held.and(tables.held(fields)) }
     if entries[place].lost && ask.dataset.carry() is .Carried { .. } { answer.note = .Some("${ask.dataset.descriptor().title} $NOT_CARRIED") }
-    if !ask.which.is_all() { answer.keep_only(rows_taken(ask, answer)) }
-    answer
+    let shown = as_untold(ask.dataset.untold(), move answer)
+    if !ask.which.is_all() { shown.keep_only(rows_taken(ask, shown)) }
+    shown
+}
+/// An hour that cannot be told is shown as the app shows it for this dataset. Rows beside a reason are left out where the app has none.
+/// The other way round nothing can be put right here: a dataset whose names stay known must not say a reason
+/// (`every dataset shows an hour that cannot be told as the app does`).
+fn as_untold(untold: Option<Untold>, move answer: facts.kit.Answer) -> facts.kit.Answer {
+    if untold != .Some(Untold.Reason) || answer.missing is .None || answer.keys.is_empty() { return answer }
+    let scales: Vec<value.number.Scale> = [column.scale for column in answer.figures]
+    let bare = facts.kit.Answer.with_scales(answer.at, scales)
+    bare.missing = answer.missing.clone()
+    bare.population = answer.population.clone()
+    bare.held = answer.held
+    bare.note = answer.note.clone()
+    bare
 }
 /// The Rust app's words for a count that a line could not take along.
 priv const NOT_CARRIED: str = "counts from the start of this session, not of the branch: what the branch held before the load is not carried into it: This session's value is its own: the session that came before it was not known for certain when it began"
