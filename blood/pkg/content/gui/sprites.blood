@@ -287,8 +287,10 @@ priv const BOOTSTRAP: [str; 3] = ["interface/load_screen.gfx", "interface/load_s
 /// The files in the order the game reads them: three before all others.
 pub fn gfx_order(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
     let order: Vec<Vec<u8>> = []
+    // Listed before anything is asked for: where files are not to be had, the first failure names the layer.
+    let listed = layers.listed("interface/", ".gfx")?
     for path in BOOTSTRAP { if layers.has(path)? { order.push([byte for byte in std.bytes.of_str(path)]) } }
-    for path in content.layers.load_order("interface/", ".gfx", layers.listed("interface/", ".gfx")?) {
+    for path in content.layers.load_order("interface/", ".gfx", listed) {
         let first = false
         for own in BOOTSTRAP { if std.bytes.of_str(own) == path.view_of() { first = true } }
         if !first { order.push(path.clone()) }

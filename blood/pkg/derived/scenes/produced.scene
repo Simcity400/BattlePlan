@@ -1,0 +1,51 @@
+# Units and spending of a country, in all and by kind, with the rockets, and why some of it is not known.
+writers ProducedValues
+run 1 100
+hour
+ProductionCountryTotals 9 units=100 units_inexact=0 spent=5000 units_without_refits=90 units_without_refits_inexact=0 spent_without_refits=4000
+ProductionCountryTotals 8 units=10 units_inexact=1 spent=? units_without_refits=10 units_without_refits_inexact=1 spent_without_refits=?
+ProductionTypeTotals 9@32+41 units=60 units_inexact=0 spent=3000 units_without_refits=60 units_without_refits_inexact=0 spent_without_refits=3000
+ProductionTypeTotals 9@32+42 units=40 units_inexact=0 spent=2000 units_without_refits=30 units_without_refits_inexact=0 spent_without_refits=1000
+ProductionTypeTotals 8@32+41 units=10 units_inexact=1 spent=? units_without_refits=10 units_without_refits_inexact=1 spent_without_refits=?
+ProductionTypeTotals 4294967295@32+41 units=70 units_inexact=1 spent=? units_without_refits=70 units_without_refits_inexact=1 spent_without_refits=?
+ProductionCoverage 4294967295@8+0 observation_since=90
+ProductionCoverage 4294967295@8+1 observation_since=95
+RocketProductionOutput 0
+RocketProductionOutput 9@64+71 units=5 units_exact=1 spent_raw=70
+RocketProductionOutput 9@64+72 units=6 units_exact=1 spent_raw=80
+RocketProductionOutput 9@64+73
+VariantDefinitions 71 archetype_token=41
+VariantDefinitions 72 archetype_token=51
+VariantDefinitions 73 archetype_token=52
+hour  # some of the equipment has no kind
+ProductionTypeTotals 9@32+0 units=3 units_inexact=0 spent=30 units_without_refits=3 units_without_refits_inexact=0 spent_without_refits=30
+hour
+ProductionTypeTotals 9@32+0 units=0 units_inexact=0 spent=0 units_without_refits=0 units_without_refits_inexact=0 spent_without_refits=0
+hour  # a design of rockets that is not known, with and without units
+RocketProductionOutput 9@64+74 units=1 units_exact=1
+hour
+RocketProductionOutput 9@64+74 units=0 units_exact=1
+hour
+RocketProductionOutput 9@64+72 units_exact=0
+hour  # a kind goes
+ProductionTypeTotals 9@32+42 gone
+RocketProductionOutput 9@64+72 gone
+hour  # from here on nobody knows the spending
+ProductionCoverage 4294967295@8+0 spending_unknown_from=107 spending_reason=3
+hour
+ProductionCoverage 9@8+1 units_unknown_from=108 spending_unknown_from=109 spending_reason=6
+hour
+unread ProductionLineOutput
+ProductionTypeTotals 4294967295@32+41 units=71 units_inexact=1 spent=? units_without_refits=71 units_without_refits_inexact=1 spent_without_refits=?
+hour
+RocketProductionOutput is unavailable "a test"
+hour
+RocketProductionOutput is complete
+hour
+VariantDefinitions 71 archetype_token=51
+resume
+hour
+ProductionCountryTotals 8 gone
+hour
+ProductionCountryTotals 9 units=9223372036854775807 units_inexact=0 spent=9223372036854775807 units_without_refits=9223372036854775807 units_without_refits_inexact=0 spent_without_refits=9223372036854775807
+RocketProductionOutput 9@64+71 units=5 units_exact=1

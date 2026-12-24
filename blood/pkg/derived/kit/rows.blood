@@ -317,9 +317,6 @@ pub fn Rows.write<T: record.rows.Row>(mut out: Rows, table: record.tables.Table,
     }
 }
 
-/// Counts a table as changed without giving a row, as a row does that stays as it was.
-pub fn Rows.name(mut out: Rows, table: record.tables.Table) { if out.lent_at(table) is .Some(at) { out.lent[at].named = true } else { out.names_another(table) } }
-
 fn Appends.is_named(log: Appends) -> bool { log.rows.rows() != 0 || !log.forgotten.is_empty() }
 
 /// Makes the changes of a log in the store.

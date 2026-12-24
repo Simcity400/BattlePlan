@@ -1,0 +1,137 @@
+/// Where the bars of both sides stand and how much room their names and figures have. Names give way before the ribbons do,
+/// and figures are written shorter before that.
+namespace widget.flow
+
+/// The lists have the left side first. `is_named`: names are written at all. `forms`: whether figures are written short.
+/// `cued`: some node of the side can be opened.
+@derive(Copy)
+priv struct FlowColumns { is_named: bool, names: [widget.core.FlagSet; 2], is_short: [bool; 2], left: f32, right: f32, centre: f32, left_label: f32, right_label: f32, cued: [bool; 2] }
+priv fn column_bar(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left, .Right => own.right, .Centre => own.centre } }
+priv fn column_room(own: FlowColumns, side: Side) -> f32 { match side { .Left => own.left_label, .Right => own.right_label, .Centre => 0.0 } }
+priv fn side_number(side: Side) -> u64 { if side is .Right { 1 } else { 0 } }
+priv fn bar_width(side: Side, cx: widget.core.Cx) -> f32 { if side is .Centre { cx.styles.flow.centre_bar_width } else { cx.styles.flow.node_bar_width } }
+
+priv fn drill_into(spec: Spec, end: End) -> Option<widget.core.Into> {
+    let .Node(key) = end else { return .None }
+    if spec.drill is .Some(drill) { if drill.part(key.text) is .Some(into) { return .Some(into.to_owned()) } }
+    .None
+}
+/// The shortest form of a figure.
+priv fn short_figure(text: value.format.Formatted, amount: Option<value.number.Fixed>, format: value.format.Format) -> str {
+    let .Some(x) = amount else { return text.drawn.clone() }
+    let forms = value.format.shorter_forms(x, format)
+    let .Some(short) = forms.try_pop() else { return text.drawn.clone() }
+    if text.drawn.ends_with(value.format.AT_LEAST) && !short.ends_with(value.format.AT_LEAST) { "$short${value.format.AT_LEAST}" } else { short }
+}
+
+/// A name beside a flag: the room it needs so that it can be told from the others, and what stands beside it with the figure
+/// whole and short.
+@derive(Copy)
+priv struct Flagged { least: f32, beside: [f32; 2] }
+/// What a side wants, with its figures whole and short. `bare`: when names beside flags are left out.
+priv struct SideWish { has_nodes: bool = false, want: [f32; 2] = [0.0f32, 0.0f32], bare: [f32; 2] = [0.0f32, 0.0f32], flags: Vec<Flagged> = [] }
+priv fn SideWish.names_fit(own: SideWish, room: f32, form: u64, cx: widget.core.Cx) -> bool {
+    if !cx.names { return false }
+    for flag in own.flags { if flag.least > room - flag.beside[form] { return false } }
+    true
+}
+priv fn SideWish.wanted(own: SideWish, is_named: bool, form: u64) -> f32 { if is_named { own.want[form] } else { own.bare[form] } }
+
+priv fn side_wish(flow: Flow, plan: Plan, now: Reading, side: Side, is_named: bool, is_cued: bool, cx: widget.core.Cx) -> SideWish needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.flow
+    let own = SideWish {}
+    let cue: f32 = if is_cued { cx.drill_cue_width() } else { 0.0 }
+    let names: Vec<str> = []
+    let beside: Vec<[f32; 2]> = []
+    let strong: Vec<bool> = []
+    for i in 0..plan.entries.len() {
+        let entry = plan.entries[i]
+        if entry.side != side { continue }
+        own.has_nodes = true
+        let figure = now.entries[i].figure
+        let printed = value.format.printed_to_magnitude(figure, flow.spec.format)
+        let (whole, short) = (cx.width(printed.drawn, st.figure_font), cx.width(short_figure(printed, figure.figure(), flow.spec.format), st.figure_font))
+        let (flag_w, name, is_held, is_flag): (f32, str, bool, bool) = (0.0, "", false, false)
+        let is_others = entry.end is .Others(_)
+        if is_others { name = others_label(flow.spec, entry.members.len()) } else {
+            let node = flow.nodes[entry.members[0]]
+            name = widget.family.name_text(node.name).drawn
+            is_held = node.is_held
+            if node.art is .Some(art) {
+                flag_w = st.flag_w + st.flag_gap
+                is_flag = art.is_flag()
+            }
+        }
+        let name_w: f32 = if is_named || is_others { cx.width(name, if is_held { st.name_strong_font } else { st.name_font }) } else { 0.0 }
+        let around: [f32; 2] = [flag_w + whole + st.label_gap + st.label_gap + cue, flag_w + short + st.label_gap + st.label_gap + cue]
+        for form in 0..2u64 {
+            own.want[form] = own.want[form].max(around[form] + name_w)
+            own.bare[form] = own.bare[form].max(if is_flag { around[form] } else { around[form] + name_w })
+        }
+        if is_flag {
+            names.push(name)
+            beside.push(around)
+            strong.push(is_held)
+        }
+    }
+    if names.is_empty() || !cx.names { return own }
+    let plain = cx.least_widths(names, st.name_font)
+    let bold = if strong.contains(true) { cx.least_widths(names, st.name_strong_font) } else { [] }
+    for i in 0..names.len() { own.flags.push(Flagged { least: if names[i].is_empty() { -std.f32.INFINITY } else if strong[i] { bold[i] } else { plain[i] }, beside: beside[i] }) }
+    own
+}
+
+/// The room of the left names, the ribbons and the right names.
+@derive(Copy)
+priv struct FlowRoom { total: f32, least: f32, most: f32, has: [bool; 2], label_min: f32 }
+priv fn FlowRoom.split(own: FlowRoom, left: f32, right: f32) -> (f32, f32, f32) {
+    let budget = (own.total - own.least).max(0.0)
+    let half = draw.marks.midpoint(budget, 0.0)
+    let (first, second) = (left, right)
+    // Where both do not fit, the one that wants less gets it and the other the rest, but each at least half.
+    if own.has[0] && own.has[1] && left + right > budget { if left <= right { second = right.min((budget - left).max(half)) } else { first = left.min((budget - right).max(half)) } }
+    let wishes: [widget.core.RoomWish; 3] = [own.side(own.has[0], first), widget.core.RoomWish { min: own.least, desired: own.least, max: own.most, priority: .Secondary, grow: true }, own.side(own.has[1], second)]
+    let rooms = widget.core.allocate(own.total, wishes)
+    (rooms[0].round(), rooms[1].round(), rooms[2].round())
+}
+priv fn FlowRoom.side(own: FlowRoom, has: bool, want: f32) -> widget.core.RoomWish {
+    if !has { return widget.core.RoomWish { min: 0.0, desired: 0.0, max: 0.0, priority: .Primary, grow: false } }
+    let wanted = want.ceil().max(own.label_min)
+    widget.core.RoomWish { min: own.label_min, desired: wanted, max: wanted.min(own.total), priority: .Primary, grow: false }
+}
+
+/// `filled`: how high the nodes are where they do not fill the room, so that the ribbons do not get wider than suits them.
+priv fn columns_of(flow: Flow, plan: Plan, now: Reading, body: draw.marks.Rect, is_named: bool, filled: f32, cx: widget.core.Cx) -> FlowColumns needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.flow
+    let cued: [bool; 2] = [false, false]
+    for entry in plan.entries { if !(entry.side is .Centre) { if drill_into(flow.spec, entry.end) is .Some(_) { cued[side_number(entry.side)] = true } } }
+    let left = side_wish(flow, plan, now, .Left, is_named, cued[0], cx)
+    let right = side_wish(flow, plan, now, .Right, is_named, cued[1], cx)
+    let total = (body.width() - st.node_bar_width - st.node_bar_width).max(0.0)
+    let least = (if flow.spec.form is .Centred { st.ribbon_centred_min_span } else { st.ribbon_min_span }).max((body.width() * st.ribbon_min_ratio).round())
+    let own = FlowRoom { total, least, most: (filled * st.ribbon_span_ratio).round().min(total).max(least), has: [left.has_nodes, right.has_nodes], label_min: st.label_width_min }
+    // The first in which the names of both sides fit; else whole figures without some names.
+    let forms: [(u64, u64); 4] = [(0u64, 0u64), (1u64, 0u64), (0u64, 1u64), (1u64, 1u64)]
+    let (form, shown) = ((0u64, 0u64), (false, false))
+    let is_found = false
+    for i in 0..forms.len() {
+        if is_found { continue }
+        let rooms = own.split(left.want[forms[i].0], right.want[forms[i].1])
+        let fit = (left.names_fit(rooms.0, forms[i].0, cx), right.names_fit(rooms.2, forms[i].1, cx))
+        if i == 0 { shown = fit }
+        if fit.0 && fit.1 { is_found = true; form = forms[i]; shown = fit }
+    }
+    let rooms = own.split(left.wanted(shown.0, form.0), right.wanted(shown.1, form.1))
+    if left.wanted(shown.0, form.0) > rooms.0 + 1.0 { form.0 = 1 }
+    if right.wanted(shown.1, form.1) > rooms.2 + 1.0 { form.1 = 1 }
+    let (left_label, ribbon, right_label) = own.split(left.wanted(shown.0, form.0), right.wanted(shown.1, form.1))
+    let spare = (total - left_label - ribbon - right_label).max(0.0)
+    let x0 = body.x0 + draw.marks.midpoint(spare, 0.0).floor()
+    let left_x = x0 + left_label
+    let right_x = (x0 + total + st.node_bar_width - spare - right_label).max(left_x + st.node_bar_width)
+    let names: [widget.core.FlagSet; 2] = [if left.names_fit(left_label, form.0, cx) { .Named } else { .Bare }, if right.names_fit(right_label, form.1, cx) { .Named } else { .Bare }]
+    FlowColumns {
+        is_named, names, is_short: [form.0 > 0, form.1 > 0], left: left_x, right: right_x, left_label, right_label, cued
+        centre: (draw.marks.midpoint(left_x + st.node_bar_width, right_x) - draw.marks.midpoint(st.centre_bar_width, 0.0)).round()
+    }
+}

@@ -1,11 +1,3 @@
-# What unit C3 compares. BUILD is target/release/build of the checkout of blood-reference; WORK is a folder whose `names`
-# holds tables.txt, names-STACK.txt and units-STACK.txt of unit C2's comparison; USER holds dlc_load.json and the mods.
-# From blood/:
-#   blood build parity_c3.main -o build/parity_c3.exe
-#   python apps/parity/C3/compare.py --rust BUILD --work WORK --game GAME --user USER --blood build/parity_c3.exe
-#   the same with --made: a mod made from the game's files that breaks 1,250 of them a little (every kind but small)
-#   the same with --wrong-tree COPY: copies blood/ with 30 wrong values in 26 files; built there, --wrong shows each is found
-# The Rust side (oracle.rs) calls the Rust app's own crates; both sides write one line for each thing and they must be equal.
 folders = ["pkg/content/gui", "pkg/content/map", "pkg/content/texts", "pkg/content/sound", "pkg/content/weather"]
 
 [[case]]
@@ -25,7 +17,7 @@ compares = "sounds, effects, falloffs, categories, compressors, notes; which bat
 
 [[case]]
 kind = "texts"
-inputs = "every text in ten languages; 60,000 made-up numbers with formats; 12,000 sets of texts that name each other; 9,000 damaged pieces of the files"
+inputs = "every text in ten languages; 60,000 made-up numbers with formats; 12,000 sets of texts that name each other; 9,000 damaged pieces of the files; lines with 18 signs that may count as a space"
 compares = "the text, filled in, bare, with icons and colours and scripts, its notes, what is withheld; every character that counts as a letter"
 
 [[case]]
@@ -60,5 +52,20 @@ compares = "aliases of entities, materials of models, map pictures, neighbours o
 
 [[case]]
 kind = "small"
-inputs = "663 small made-up games of 24 provinces (small.py), each with something else in it: every file once missing, once empty and once cut short, 71 made by hand (names that begin with a digit, maps that name files which are not there, odd weather), 300 damaged at random; and 150 visual mods over the first of them. Resources are damaged only here: key names come from them, and these games take theirs from the whole game"
-compares = "all that scripts, sounds, windows, sprites and shaders tell, the map's pictures, places, texts and temperatures; every failure with its cause; what a visual mod's broken file gives way to"
+inputs = "675 small made-up games of 24 provinces (small.py), each with something else in it: every file once missing, once empty and once cut short, 83 made by hand (names that begin with a digit, maps that name files which are not there, odd weather, pictures of one bit a pixel, colours that no line names), 300 damaged at random; 150 visual mods over the first of them, and four that declare a window of the game again. Resources are damaged only here: key names come from them, and these games take theirs from the whole game"
+compares = "all that scripts, sounds, windows, sprites and shaders tell, the map's pictures, places, texts and temperatures; every failure with its cause; what a visual mod's broken file gives way to; what the reads leave to tell, game by game"
+
+[[case]]
+kind = "recorded-HOW, alone-HOW"
+inputs = "a recording's own mount, with the installed game and without it (alone). HOW: exact; build (its facts belong to another build of the game); none (it has none); unproven and allunproven (every second layer, or all, not proved to be loaded); short (every second layer absent, the others in another order); damaged (eight bytes of the facts changed)"
+compares = "which layer each reader names first where nothing is to be had; which texts are withheld and why; and then all that texts (two languages), scripts, rest, sounds, windows, sprites with every texture, shaders, provinces and models tell; what the reads leave to tell"
+
+[[allowed]]
+where = "small: the line `look adds made_window`; every other line of the four looks is equal"
+why = "A visual mod declares a window of the game again in a .gui file of its own. Rust looks for the window's files among the recorded ones (`gui window index`) and so shows the game's declaration when it is asked for this one window, but the mod's when it reads all files. Ours looks among the files that are shown, says that the window is declared twice, and gives the same answer both ways. Met by the flag shield of the top bar and the resource icons, only where such a mod declares those windows again."
+approved = true
+
+[[allowed]]
+where = "map/railways.txt: a railway whose count runs more than 65,536 past the end of the file; no case, because Rust would ask for gigabytes"
+why = "The game reads the last word again as often as the count says, and both sides do so. A map has at most 65,536 provinces, so beyond that ours refuses the file by name instead of growing until the program ends (the lead, 24 December, 15:09: a count from a file is checked before memory is asked for)."
+approved = true

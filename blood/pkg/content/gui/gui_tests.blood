@@ -135,3 +135,42 @@ windowType = { name = holder guiButtonType = { name = one quadTextureSprite = GF
     let .Some(lost) = plain.template("lost") else { fail content.Refused { why: "no window" } }
     assert lost.refusals().len() == 1 && lost.refusals()[0].key == "parent"
 }
+test "where a recording's files are not to be had, the interface's readers name the game first and not the mod" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-gone")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let mount = content.map.recorded_mount(root, "nowhere", false)?
+        let told = [content.map.failed(try read_layers(mount.layers())), content.map.failed(try content.gui.native.sprites.read_layers(mount.layers())), content.map.failed(try content.gui.native.sprites.read_object_layers(mount.layers()))]
+        let _ = mount.close()
+        for line in told { assert line == "Invalid: game facts of vanilla are withheld: made without them" }
+    }
+}
+test "a scrollbar and an old window find the last of a name, a container the first" {
+    let inside = "iconType = { name = i spriteType = GFX_one } iconType = { name = i spriteType = GFX_two }"
+    let gui = read(content.gui.sample_words(), "guiTypes = { containerWindowType = { name = c $inside } windowType = { name = w $inside } }")
+    assert sprite_of(gui.templates()[0].child_named("i")) == "GFX_one" && sprite_of(gui.templates()[1].child_named("i")) == "GFX_two"
+    // A container drops the second of a name while it is read; what stands there tells how it is searched.
+    for (kind, sprite) in [(Kind.Scrollbar, "GFX_two"), (Kind.Container, "GFX_one")] {
+        let other = gui.templates()[1].clone()
+        other.kind = kind.clone()
+        assert other.children.len() == 2 && sprite_of(other.child_named("i")) == sprite && sprite_of(other.path_named("i")) == sprite
+    }
+}
+test "numbers that run on past their field are written as far as the object goes" {
+    let written: Vec<(u64, u32)> = []
+    let whole = try spill("made reader", [(0, 7), (1, 8)], 4, heap(12, "made object")) { offset, bits =>
+        written.push((offset, bits))
+        .None
+    }
+    assert whole is .Ok(_) && written == [(4, 7), (8, 8)]
+    let past = try spill("made reader", [(0, 7), (1, 8), (2, 9)], 4, heap(12, "made object"), { _, _ => .None })
+    assert broken(past) == .Some("holds a component 3, which made reader writes: past the 0xC bytes made object allocates: a heap overflow")
+    let stopped = try spill("made reader", [(0, 7)], 0, heap(12, "made object"), { _, _ => .Some("its pointer") })
+    assert broken(stopped) == .Some("holds a component 1, which made reader writes: its pointer")
+}
+test "a grid's format by its number; one the game does not know is Up" {
+    let all: Vec<GridFormat> = [GridFormat.from_value(value) for value in -1i32..8]
+    assert all == [.Up, .Up, .Down, .Left, .Right, .UpperLeft, .LowerLeft, .UpperRight, .Up]
+}

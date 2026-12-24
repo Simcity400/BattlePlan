@@ -1,0 +1,39 @@
+# Land and factories of a faction's members together.
+writers FactionTotals
+run 1 100
+hour
+Countries 9 canonical_slot=3 tag="GER"
+Countries 8 canonical_slot=5 tag="FRA"
+Countries 7 canonical_slot=6 tag="ITA"
+Groups 21 faction=500
+Groups 22 faction=600
+GroupSpans 0@96+21@64+3@32+100
+GroupSpans 0@96+21@64+6@32+100
+GroupSpans 0@96+22@64+5@32+100
+TerritoryTotals 3 owned_states=5 controlled_states=6 owned_area=1000
+TerritoryTotals 6 owned_states=2 controlled_states=1 owned_area=9223372036854774807
+TerritoryTotals 5 owned_states=1
+CountryFactories 9 military_total_raw=1050000 naval_total_raw=200000 civilian_total_raw=3000000 military_damaged_raw=100000 civilian_to_others=1 consumer_goods=2 trade_imports=1 sinks=[00]
+CountryFactories 7 military_total_raw=400000 naval_total_raw=0 civilian_total_raw=900000 military_damaged_raw=100000 civilian_to_others=1 consumer_goods=2 trade_imports=1 sinks=[00]
+CountryFactories 8 military_total_raw=100000 naval_total_raw=0 civilian_total_raw=100000 military_damaged_raw=100000 civilian_to_others=1 consumer_goods=2 trade_imports=1 sinks=[00]
+hour
+TerritoryTotals 6 owned_area=9223372036854774808
+CountryFactories 7 civilian_total_raw=1000000
+hour  # one is not known, and one is not there
+TerritoryTotals 3 owned_states=?
+CountryFactories 7 gone
+hour
+TerritoryTotals 3 owned_states=5
+CountryFactories 7 military_total_raw=400000 naval_total_raw=0 civilian_total_raw=900000 military_damaged_raw=100000 civilian_to_others=1 consumer_goods=2 trade_imports=1 sinks=[00]
+hour  # a member leaves; a faction whose members are not all known
+GroupSpans 0@96+21@64+6@32+100 gone
+GroupSpans 4@96+22@64+0@32+100
+hour
+GroupSpans 6@96+1@64+0@32+100
+hour
+GroupSpans 6@96+1@64+0@32+100 gone
+GroupSpans 4@96+22@64+0@32+100 gone
+CountryFactories is unavailable "a test"
+resume
+hour
+GroupSpans 0@96+22@64+5@32+100 gone

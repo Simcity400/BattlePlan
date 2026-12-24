@@ -1,0 +1,96 @@
+100 ProducedValues complete
+  + 800000029 units=? units_reason=2 units_without_refits=? units_without_refits_reason=2 ic=? ic_reason=3 ic_without_refits=? ic_without_refits_reason=3 since=- as_of=-
+  + 8fffffffe units=0 units_reason=0 units_without_refits=0 units_without_refits_reason=0 ic=0 ic_reason=0 ic_without_refits=0 ic_without_refits_reason=0 since=- as_of=-
+  + 8ffffffff units=? units_reason=2 units_without_refits=? units_without_refits_reason=2 ic=? ic_reason=3 ic_without_refits=? ic_without_refits_reason=3 since=- as_of=-
+  + 900000029 units=65 units_reason=0 units_without_refits=65 units_without_refits_reason=0 ic=3070 ic_reason=0 ic_without_refits=3070 ic_without_refits_reason=0 since=- as_of=-
+  + 90000002a units=40 units_reason=0 units_without_refits=30 units_without_refits_reason=0 ic=2000 ic_reason=0 ic_without_refits=1000 ic_without_refits_reason=0 since=- as_of=-
+  + 900000033 units=6 units_reason=0 units_without_refits=6 units_without_refits_reason=0 ic=80 ic_reason=0 ic_without_refits=80 ic_without_refits_reason=0 since=- as_of=-
+  + 900000034 units=? units_reason=8 units_without_refits=? units_without_refits_reason=8 ic=0 ic_reason=0 ic_without_refits=0 ic_without_refits_reason=0 since=- as_of=-
+  + 9fffffffe units=0 units_reason=0 units_without_refits=0 units_without_refits_reason=0 ic=0 ic_reason=0 ic_without_refits=0 ic_without_refits_reason=0 since=- as_of=-
+  + 9ffffffff units=? units_reason=8 units_without_refits=? units_without_refits_reason=8 ic=5150 ic_reason=0 ic_without_refits=4150 ic_without_refits_reason=0 since=- as_of=-
+  + ffffffff00000000 units=? units_reason=0 units_without_refits=? units_without_refits_reason=0 ic=? ic_reason=0 ic_without_refits=? ic_without_refits_reason=0 since=95 as_of=100
+101 ProducedValues complete
+  + 900000000 units=3 units_reason=0 units_without_refits=3 units_without_refits_reason=0 ic=30 ic_reason=0 ic_without_refits=30 ic_without_refits_reason=0 since=- as_of=-
+  ~ 900000029 units=? units_reason=6 units_without_refits=? units_without_refits_reason=6 ic=? ic_reason=6 ic_without_refits=? ic_without_refits_reason=6
+  ~ 90000002a units=? units_reason=6 units_without_refits=? units_without_refits_reason=6 ic=? ic_reason=6 ic_without_refits=? ic_without_refits_reason=6
+  ~ 900000033 units=? units_reason=6 units_without_refits=? units_without_refits_reason=6 ic=? ic_reason=6 ic_without_refits=? ic_without_refits_reason=6
+  ~ 900000034 units_reason=6 units_without_refits_reason=6 ic=? ic_reason=6 ic_without_refits=? ic_without_refits_reason=6
+  ~ 9fffffffe units=? units_reason=6 units_without_refits=? units_without_refits_reason=6 ic=? ic_reason=6 ic_without_refits=? ic_without_refits_reason=6
+  ~ ffffffff00000000 as_of=101
+102 ProducedValues complete
+  ~ 900000000 units=0 units_without_refits=0 ic=0 ic_without_refits=0
+  ~ 900000029 units=65 units_reason=0 units_without_refits=65 units_without_refits_reason=0 ic=3070 ic_reason=0 ic_without_refits=3070 ic_without_refits_reason=0
+  ~ 90000002a units=40 units_reason=0 units_without_refits=30 units_without_refits_reason=0 ic=2000 ic_reason=0 ic_without_refits=1000 ic_without_refits_reason=0
+  ~ 900000033 units=6 units_reason=0 units_without_refits=6 units_without_refits_reason=0 ic=80 ic_reason=0 ic_without_refits=80 ic_without_refits_reason=0
+  ~ 900000034 units_reason=8 units_without_refits_reason=8 ic=0 ic_reason=0 ic_without_refits=0 ic_without_refits_reason=0
+  ~ 9fffffffe units=0 units_reason=0 units_without_refits=0 units_without_refits_reason=0 ic=0 ic_reason=0 ic_without_refits=0 ic_without_refits_reason=0
+  ~ ffffffff00000000 as_of=102
+103 ProducedValues complete
+  ~ 900000000 units=1 units_without_refits=1
+  ~ 900000029 units=? units_reason=6 units_without_refits=? units_without_refits_reason=6
+  ~ 90000002a units=? units_reason=6 units_without_refits=? units_without_refits_reason=6
+  ~ 900000033 units=? units_reason=6 units_without_refits=? units_without_refits_reason=6
+  ~ 900000034 units_reason=6 units_without_refits_reason=6
+  ~ 9fffffffe units=? units_reason=6 units_without_refits=? units_without_refits_reason=6
+  ~ ffffffff00000000 as_of=103
+104 ProducedValues complete
+  ~ 900000000 units=0 units_without_refits=0
+  ~ 900000029 units=65 units_reason=0 units_without_refits=65 units_without_refits_reason=0
+  ~ 90000002a units=40 units_reason=0 units_without_refits=30 units_without_refits_reason=0
+  ~ 900000033 units=6 units_reason=0 units_without_refits=6 units_without_refits_reason=0
+  ~ 900000034 units_reason=8 units_without_refits_reason=8
+  ~ 9fffffffe units=0 units_reason=0 units_without_refits=0 units_without_refits_reason=0
+  ~ ffffffff00000000 as_of=104
+105 ProducedValues complete
+  ~ 900000033 units=? units_reason=8 units_without_refits=? units_without_refits_reason=8
+  ~ ffffffff00000000 as_of=105
+106 ProducedValues complete
+  ~ 9ffffffff ic=5070 ic_without_refits=4070
+  ~ ffffffff00000000 as_of=106
+  - 90000002a
+  - 900000033
+107 ProducedValues complete
+  ~ 800000029 ic_reason=4 ic_without_refits_reason=4
+  ~ 8fffffffe ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ 8ffffffff ic_reason=4 ic_without_refits_reason=4
+  ~ 900000000 ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ 900000029 ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ 900000034 ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ 9fffffffe ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ 9ffffffff ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4
+  ~ ffffffff00000000 as_of=107
+108 ProducedValues complete
+  ~ 900000000 units=? units_reason=9 units_without_refits=? units_without_refits_reason=9
+  ~ 900000029 units=? units_reason=9 units_without_refits=? units_without_refits_reason=9
+  ~ 900000034 units_reason=9 units_without_refits_reason=9
+  ~ 9fffffffe units=? units_reason=9 units_without_refits=? units_without_refits_reason=9
+  ~ 9ffffffff units_reason=9 units_without_refits_reason=9
+  ~ ffffffff00000000 as_of=108
+109 ProducedValues complete
+110 ProducedValues complete
+  ~ 8fffffffe units=? units_reason=7 units_without_refits=? units_without_refits_reason=7
+  ~ 900000000 units_reason=7 units_without_refits_reason=7
+  ~ 900000029 units_reason=7 units_without_refits_reason=7
+  ~ 9fffffffe units_reason=7 units_without_refits_reason=7
+  ~ 9ffffffff units_reason=7 units_without_refits_reason=7
+  ~ ffffffff00000000 as_of=110
+  - 900000034
+111 ProducedValues complete
+  + 900000034 units=? units_reason=9 units_without_refits=? units_without_refits_reason=9 ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4 since=- as_of=-
+  ~ 8fffffffe units=0 units_reason=0 units_without_refits=0 units_without_refits_reason=0
+  ~ 900000000 units_reason=9 units_without_refits_reason=9
+  ~ 900000029 units_reason=9 units_without_refits_reason=9
+  ~ 9fffffffe units_reason=9 units_without_refits_reason=9
+  ~ 9ffffffff units_reason=9 units_without_refits_reason=9
+  ~ ffffffff00000000 as_of=111
+112 ProducedValues complete
+  + 900000033 units=? units_reason=9 units_without_refits=? units_without_refits_reason=9 ic=? ic_reason=4 ic_without_refits=? ic_without_refits_reason=4 since=- as_of=-
+  ~ ffffffff00000000 as_of=112
+112 saved 27 3b8dfa267a393902
+113 ProducedValues complete
+  ~ ffffffff00000000 as_of=113
+  - 800000029
+  - 8fffffffe
+  - 8ffffffff
+114 ProducedValues complete
+  ~ ffffffff00000000 as_of=114
