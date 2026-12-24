@@ -91,3 +91,58 @@ test "a word whose length is torn asks for no memory that isn't there" {
     assert std.perf.heap_bytes() - before < 3_000_000
     assert hour(mut words, sound, moment(1)) is .Whole(_)
 }
+
+/// Whether the words are due at an hour that isn't forced.
+priv fn is_due(words: Words, image: engine.memory.Image) -> bool {
+    provide { exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE }), engine.memory.Known.Nothing, engine.memory.Memory.Recorded(image.clone()) } {
+        assert words.is_due(30, true)
+        words.is_due(30, false)
+    }
+}
+
+test "words are due as soon as the game has a new one, and until they were read" {
+    let words = Words.new()
+    let (two, three) = (lexer(["a", "b"]), lexer(["a", "b", "c"]))
+    assert is_due(words, two)
+    let _ = hour(mut words, two, moment(0))
+    assert !is_due(words, two) && is_due(words, three)
+    assert hour(mut words, three, moment(1)) is .Changed { .. }
+    assert !is_due(words, three)
+    // A lexer that nobody can read is looked at once, and again as soon as its number can be read.
+    let gone = engine.memory.Image.new([])
+    assert is_due(words, gone)
+    let _ = hour(mut words, gone, moment(2))
+    assert !is_due(words, gone) && is_due(words, three)
+    let _ = hour(mut words, three, moment(3))
+    // Its state could be read, but one of the words couldn't.
+    let torn = stretches(["a", "b", "c", "a_word_of_more_than_fifteen_letters"])
+    torn[2] = engine.memory.Stretch { address: LETTERS, bytes: [0] }
+    let half = engine.memory.Image.new(move torn)
+    assert is_due(words, half) && hour(mut words, half, moment(4)) is .Unavailable(_) && is_due(words, half)
+    let _ = hour(mut words, three, moment(5))
+    words.forget()
+    assert is_due(words, three)
+}
+
+priv fn found(words: Words, literal: str) -> Option<u32> { words.find(std.bytes.of_str(literal)) }
+
+test "a word is found by its letters, of two equal ones the last, and new ones as they come" {
+    let words = Words.new()
+    assert found(words, "a").is_none()
+    let _ = hour(mut words, lexer(["", "a", "b", "a"]), moment(0))
+    assert found(words, "") == .Some(0) && found(words, "a") == .Some(3) && found(words, "b") == .Some(2) && found(words, "c").is_none()
+    let many: Vec<str> = ["", "a", "b", "a"]
+    for i in 0u64..40 { many.push("word_$i") }
+    let _ = hour(mut words, lexer(many), moment(1))
+    many.push("b")
+    let _ = hour(mut words, lexer(many), moment(2))
+    assert found(words, "a") == .Some(3) && found(words, "b") == .Some(44) && found(words, "word_39") == .Some(43) && found(words, "word_40").is_none()
+    for i in 0u64..40 { assert found(words, "word_$i") == .Some(4 + i.to_u32()) }
+    // Numbered anew: nothing of the earlier numbers is left.
+    let _ = hour(mut words, lexer(["b", "x"]), moment(3))
+    assert found(words, "b") == .Some(0) && found(words, "a").is_none() && found(words, "word_1").is_none()
+    words.forget()
+    assert found(words, "b").is_none()
+    let _ = hour(mut words, lexer(["b", "x"]), moment(4))
+    assert found(words, "x") == .Some(1)
+}

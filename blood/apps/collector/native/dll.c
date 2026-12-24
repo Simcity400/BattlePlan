@@ -148,12 +148,13 @@ static void finish(HMODULE module) {
     core_step("spool_finished", NULL, -1);
     if (!*stays && !step(looks_for_quiet, module)) stay("nobody could say whether a thread is still in it");
     if (!*stays && !step(releases, NULL)) stay("what the hooks built can't be taken back");
-    if (!*stays) { core_reader_close(); core_marks_close(); }
+    if (!*stays) core_marks_close();
     core_step(*stays ? "retained" : "released", NULL, -1);
 
     u32 core_has_session(void);
     core_phase = P_STATUS;
     if (core_has_session() && !step(tells, module)) tell_plainly();
+    if (!*stays) core_reader_close();
     if (core_reason(error, sizeof error - 1, &length)) write_beside(module, L"collector.error.txt", (const char *)error);
     if (*stays) write_beside(module, L"collector.resident.txt", stays);
     core_step("done", NULL, -1);

@@ -9,9 +9,14 @@ priv const COUNTRY: u8 = 0
 priv const WATCHED_KINDS: u8 = 2
 
 priv struct HeldTree { source: ReserveSource, nodes: Vec<game.values.modifier_breakdown.Node> }
-/// The trees behind the speed at which reserves join, and those of the hour before.
+/// The trees behind the speed at which reserves join. `held` are those of the last `read`, never older ones: only of them can `is_untouched` say that they still stand.
 priv struct ReserveTrees { rows: Vec<record.tables.domains.world.ReserveModifierTreeRow>, held: Vec<HeldTree>, kept: u64, read: u64 }
 fn ReserveTrees.new() -> ReserveTrees { ReserveTrees { rows: [], held: [], kept: 0, read: 0 } }
+/// An hour in which nobody knows whose trees are wanted.
+fn ReserveTrees.forget(mut trees: ReserveTrees) {
+    trees.rows.clear()
+    trees.held.clear()
+}
 
 fn ReserveTrees.renew(mut trees: ReserveTrees, sources: [ReserveSource], is_untouched: u64 -> bool) needs { engine.memory.Game } {
     trees.rows.clear()

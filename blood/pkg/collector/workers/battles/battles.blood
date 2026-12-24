@@ -84,8 +84,8 @@ priv struct Shared {
     groups: engine.army.GroupKeys
 }
 
-/// Behind the closed gate. `is_untouched` says of a country or a leader, by its address, that its list of modifiers is the one that the last `read` saw:
-/// `Watch.same` of whoever watches those lists. Then its tree isn't read again. `{ _ => false }` is always right.
+/// Behind the closed gate. `is_untouched` says of a country or a leader, by its address, that nobody has touched its list of modifiers since the last `read`, whatever came of that one:
+/// `Watch.is_same` of whoever watches those lists, with the look of that `read`. Then its tree isn't read again. `{ _ => false }` is always right.
 pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> bool) needs { engine.memory.Game, engine.equipment.PreImages } {
     battles.start()
     let shared = Shared { game_state, countries: try engine.country.CountryReader.new(game_state), sources: engine.land.CombatSources.new(), leaders: engine.land.LandCombatDetailsDetailsLeaders.new(), groups: engine.army.GroupKeys.new() }
@@ -98,7 +98,7 @@ pub fn Battles.read(mut battles: Battles, game_state: u64, is_untouched: u64 -> 
     if battles.failures[TREES] is .None {
         let sources = battles.reserve_sources()
         ReserveTrees.renew(mut battles.trees, sources, is_untouched)
-    }
+    } else { ReserveTrees.forget(mut battles.trees) }
 }
 
 priv fn Battles.visit(mut battles: Battles, source: engine.army.LandCombatSource, members: engine.army.LandCombatMembers, mut shared: Shared) needs { engine.memory.Game, engine.equipment.PreImages } {

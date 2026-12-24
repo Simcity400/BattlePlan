@@ -39,10 +39,9 @@ pub shareable extern service Crews {
     priv fn report(crew: u32, mut out: CrewReport) = "crew_report"
 }
 
-/// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux. And who is asking.
+/// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux.
 pub shareable extern service Observing {
     fn ticks() -> i64 = "crew_ticks"
-    fn thread() -> u32 = "crew_thread"
 }
 
 /// The numbers are those of `native/crew.h`.

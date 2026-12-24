@@ -98,13 +98,18 @@ priv fn drained(mut commands: Commands, mut drain: Drain) -> Vec<Drained> {
     commands.take(mut taken)
     drain.add(taken)
 }
+priv fn losses(mut commands: Commands) -> CommandStatus {
+    let taken = Taken.new()
+    commands.take(mut taken)
+    taken.status()
+}
 
 test "a command before the game is in play is one loss, and the stretch around it isn't complete" {
     let commands = made()?
     let drain = Drain.new()
     see(mut commands, World { session_state: 1 }, ORDER, 1, 90)
     assert drained(mut commands, mut drain).is_empty()
-    assert commands.status() == CommandStatus { lost: 1, first_loss: .Some("command accepted before the game is in play") }
+    assert losses(mut commands) == CommandStatus { lost: 1, first_loss: .Some("command accepted before the game is in play") }
     // One for the clock is nobody's, so it is no loss.
     see(mut commands, World { session_state: 1, command: PAUSE, giver: 1 }, ORDER, 1, 95)
     see(mut commands, World {}, .Session(PLAYED), 1, 100)
@@ -184,18 +189,18 @@ test "another world ends the stretch of the one before" {
     assert drained(mut commands, mut drain).is_empty()
 }
 
-test "when the room runs out one observation is lost, and the reader makes more" {
+test "when the room runs out, observations are lost until somebody takes, who brings more" {
     let commands = made()?
     let drain = Drain.new()
-    commands.note_room = 3
-    commands.name_room = 4
+    commands.room = Room { notes: 3, names: 4, players: 256 }
+    commands.wish = commands.room
     let people: Vec<(i32, str)> = [(1, "Ann"), (2, "Bob")]
     see(mut commands, World { people: people.clone() }, .Session(PLAYED), 1, 100)
     assert commands.first_loss == .Some("command player allocation failed") && commands.notes.len() == 1
     for i in 0u64..4 { see(mut commands, World { people: people.clone(), hour: 20 + i.to_i32() }, .Session(PLAYED), 1, 110 + i) }
     assert commands.notes.len() == 3
     let lossy = drained(mut commands, mut drain)
-    assert lossy[0].lost >= 2 && commands.note_room == 6
+    assert lossy[0].lost == 5 && commands.room.notes == 6 && commands.room.names == 8
     see(mut commands, World { people: people.clone(), hour: 30 }, .Session(PLAYED), 1, 120)
     let whole = drained(mut commands, mut drain)
     assert whole[0].lost == 0 && whole[0].batch.actors.len() == 2
@@ -210,5 +215,28 @@ test "a torn number of people or letters asks for no memory that isn't there" {
         see(mut commands, torn, .Session(PLAYED), 1, 110)
     }
     assert std.perf.heap_bytes() - before < 3_000_000
-    assert commands.status().lost >= 2 && commands.players.len() == 1
+    assert losses(mut commands).lost >= 2 && commands.players.len() == 1
+}
+
+test "what the players did after the last hour is handed over at the end, once" {
+    provide { collector.slots.Native } {
+        let people: Vec<(i32, str)> = [(1, "Ann")]
+        let taken = Taken.new()
+        assert !take(mut taken) && !end(mut taken)
+        assert open(made()?)
+        let _ = COMMANDS.with { mut commands => see(mut commands, World { people: people.clone() }, .Session(PLAYED), 1, 100) }
+        let drain = Drain.new()
+        assert take(mut taken) && drain.add(taken)[0].batch.actors.len() == 1
+        // The game is paused, a command is given, and the recording is stopped.
+        let _ = COMMANDS.with { mut commands =>
+            see(mut commands, World { people: people.clone(), is_paused: true }, .Clock, 1, 110)
+            see(mut commands, World { people: people.clone(), is_paused: true }, ORDER, 1, 120)
+        }
+        assert end(mut taken)
+        let last = drain.add(taken)
+        assert last.len() == 1 && last[0].batch.events.len() == 1 && last[0].batch.events[0].qpc == 120 && last[0].batch.events[0].paused && last[0].to == 120
+        assert !end(mut taken) && drain.add(taken).is_empty()
+        assert !take(mut taken) && drain.add(taken).is_empty()
+        assert COMMANDS.with({ mut commands => commands.order }) is .None
+    }
 }
