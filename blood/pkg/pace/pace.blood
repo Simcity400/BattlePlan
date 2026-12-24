@@ -52,7 +52,8 @@ pub struct Turn {
     pub rounds: u32
 }
 
-/// Says hello. False where the clock of a thread stands still: then nothing can be timed.
+/// Says hello. Everything that asks Windows for a function by its name happens here or under no lock: a thread that ends holds
+/// the lock of the loader while the harness notes it. False where the clock of a thread stands still: then nothing can be timed.
 pub fn open() -> bool needs { Harness } { Harness.open() != 0 }
 
 /// The next thing to do, or none when `pace.py` is done or gone.

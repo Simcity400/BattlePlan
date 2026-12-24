@@ -184,19 +184,24 @@ typedef LONG(APIENTRY *ListCards)(CardList *);
 typedef LONG(APIENTRY *AskMemory)(CardMemory *);
 
 static void card_memory(Memory *out) {
-    static CardInfo cards[64];
+    static CardInfo *cards;
+    static size_t room;
     static ULONG count;
     static AskMemory ask;
     if (!ask) {
         HMODULE system = LoadLibraryExW(L"gdi32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
         ListCards list = system ? (ListCards)(void *)GetProcAddress(system, "D3DKMTEnumAdapters2") : NULL;
         ask = system ? (AskMemory)(void *)GetProcAddress(system, "D3DKMTQueryVideoMemoryInfo") : NULL;
-        CardList all = {.count = 64, .cards = cards};
-        if (!list || !ask || list(&all) < 0) {
+        CardList all = {0};
+        if (list && ask && list(&all) >= 0) {
+            cards = room_for(cards, &room, all.count, sizeof *cards);
+            all.cards = cards;
+            if (list(&all) >= 0) count = all.count;
+        }
+        if (!count) {
             ask = NULL;
             return;
         }
-        count = all.count;
     }
     for (ULONG at = 0; at < count; at++) {
         for (int group = 0; group < 2; group++) {
@@ -318,6 +323,7 @@ static void report(void) {
 }
 
 int32_t pace_open(void) {
+    look_at_threads(&now);
     calibrate();
     printf("pace 1 %.0f %.0f %.6f %u\n", thread_hz, wall_hz, loops_a_ns, processors());
     fflush(stdout);
