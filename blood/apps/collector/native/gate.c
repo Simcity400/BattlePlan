@@ -101,6 +101,7 @@ static void calm_down(void) {
     WakeByAddressAll(&raised_now);
 }
 static void slow_down(void) {
+    core_readers_beside(atomic_load(&game_runs_on));
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     if ((atomic_load(&core_gate) || atomic_load(&kept_waiting)) && core_waiting()) hurry_reader();
     core_reach(AT_LOWERED);
@@ -113,9 +114,7 @@ void core_reading_is_over(void) {
     core_world_is_read();
     atomic_store(&telling, 1);
     open_gate(closing);
-    if (!is_reader) { calm_down(); return; }
-    core_readers_beside(atomic_load(&game_runs_on));
-    slow_down();
+    if (is_reader) slow_down(); else calm_down();
 }
 static void has_told(void) { if (atomic_exchange(&telling, 0)) WakeByAddressAll(&telling); }
 
