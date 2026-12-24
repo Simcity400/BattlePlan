@@ -39,6 +39,11 @@ kind = "bytes"
 what = "PNG files read in every way the app reads them: files of the game, made ones of every colour, depth and interlacing, damaged ones"
 
 [[case]]
+name = "far"
+kind = "bytes"
+what = "600 larger PNG files with two faults, a filter that isn't one and a stream that breaks some rows further: how much the crate unpacks before it looks at a row decides which it names"
+
+[[case]]
 name = "encode"
 kind = "bytes"
 what = "PNG (three packings), GIF and WebP written from pixels of the game's pictures and from made ones"
