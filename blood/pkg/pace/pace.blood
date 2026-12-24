@@ -19,8 +19,8 @@
 ///
 /// `EXTRA` nanoseconds of work are added inside the clock on request, behind everything else and in a stage of their own, to
 /// see that the method finds them again. How many steps they take is worked out from the shortest of 300 tries by the
-/// computer's clock, so it does not rest on the cycles that are being tested. How many cycles a second has is what nine in ten
-/// of the tries stay below: whoever is disturbed counts too few and never too many.
+/// computer's clock, so it does not rest on the cycles that are being tested. How many cycles a second has is the median of
+/// the quickest tenth of the tries: nobody disturbed those.
 ///
 /// `FLAGS` is a sum. 1: the threads are counted one by one at `start`, at every `mark` and at `stop`. A mark stands where
 /// everything before it is finished and nothing after it has begun, also before and after every wait. For each stage between
@@ -36,7 +36,7 @@
 namespace pace
 
 pub shareable extern service Harness {
-    priv fn open() -> i32 = "pace_open"
+    priv fn open() = "pace_open"
     priv fn next() -> i32 = "pace_next"
     priv fn operation() -> u32 = "pace_operation"
     priv fn input() -> u32 = "pace_input"
@@ -60,9 +60,11 @@ pub struct Turn {
     pub rounds: u32
 }
 
-/// Says hello. Everything that asks Windows for a function by its name happens here or under no lock: a thread that ends holds
-/// the lock of the loader while the harness notes it. False where the clock of a thread stands still: then nothing can be timed.
-pub fn open() -> bool needs { Harness } { Harness.open() != 0 }
+/// Says hello, and to `pace.py` how fast the clocks go. Everything that asks Windows for a function by its name happens here or
+/// under no lock: a thread that ends holds the lock of the loader while the harness notes it. Under a Wine that lets no program
+/// ask Linux itself (12 does not, 9 did) the clock of a thread stands still: the program then answers all the same, for whoever
+/// only compares, and `pace.py` refuses to time it.
+pub fn open() needs { Harness } { Harness.open() }
 
 /// The next thing to do, or none when `pace.py` is done or gone.
 pub fn next() -> Option<Turn> needs { Harness } {

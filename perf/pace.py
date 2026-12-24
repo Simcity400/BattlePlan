@@ -68,14 +68,15 @@ of the same two programs, and the rows are judged on the finished app.
 
 `chain` prints the chain of one program and with `--wall` the time that passed beside it, for a machine that does nothing else
 (perf/alone.py). A goal in milliseconds needs that as well: there the time that passed has to stay below it too, for the part
-without a card.
+without a card, and every picture has to be the exact one. Whether the machine is free is looked at while the program waits.
 
 `prove` tries the judging on made-up runs, and with a program its clocks, the marks, the rounds that only warm up, the memory
 and the work outside the clock on work whose size is known. The harness in the program does that work itself, so every program
 that holds it can be tried. `--floors` prints beside a run what an empty send and one triangle over the whole picture take.
 
-Pairs and `prove` belong on Windows itself, where a thread's clock counts cycles. Under Wine it counts the nanoseconds that the
+Pairs and `prove` belong on Windows itself, where a thread's clock counts cycles. Under Wine 9 it counts the nanoseconds that the
 thread ran, and a machine whose speed changes makes them wander by several percent. The runs notice it and count for nothing.
+Wine 12 lets no program ask Linux for its clocks: there answers can be compared and nothing timed.
 
 `table` prints the 59 operations of perf/desktop-baseline.toml with what perf/operations.toml says of each.
 """
@@ -94,6 +95,7 @@ from pace_program import Program, lengths, orders, started_with
 from pace_prove import prove
 
 ADDED_SHARE = 0.1
+REST_S = 1.0
 LONG_US = 500.0
 
 
@@ -203,9 +205,17 @@ def chain(options, begin):
     """What must run one after another, and on a free machine the time that passed."""
     for_the_row(options)
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {options.threads} threads each")
-    found, walls, firsts, others, peaks = [], [], [], [], []
+    found, passed, firsts, others, peaks, resting = [], [], [], [], [], []
+
+    def busy_for(seconds):
+        idle, whole = machine_ticks()
+        time.sleep(seconds)
+        idle2, whole2 = machine_ticks()
+        return 1 - (idle2 - idle) / max(whole2 - whole, 1e-9)
+
     for _ in range(options.starts):
         program = begin(options.program, options.cores * options.threads)
+        resting.append(busy_for(REST_S))
         try:
             for at in range(options.pairs):
                 asked = options.input + (at * options.count if options.walk else 0)
@@ -213,7 +223,7 @@ def chain(options, begin):
                 idle, whole = machine_ticks()
                 rounds, memory = program.turn(options.operation, asked, options.warm, options.count, empty=options.empty_cache)
                 idle2, whole2 = machine_ticks()
-                walls.extend(one["wall"] for one in rounds)
+                passed.extend({"wall": one["wall"], "behind": one["behind"]} for one in rounds)
                 firsts.append(rounds[0]["wall"])
                 peaks.append(memory["peak_committed"])
                 ran = sum(one["process"] for one in rounds) / 1e9
@@ -228,13 +238,17 @@ def chain(options, begin):
     long, cards = [one["chain"] for one in found], [one["card"] for one in found]
     print(f"  one after another{', the card with it' if any(cards) else ''}: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, "
           f"of {shown(median([1000 * sum(total for _, _, total in one['stages']) for one in found]))} work in all threads" + (f" and {shown(median(cards))} of the card" if any(cards) else ""))
+    late = sum(bool(one["behind"]) for one in (*found, *passed))
+    if late:
+        print(f"  NOT THE EXACT PICTURE in {late} of {len(found) + len(passed)} rounds")
+    walls = [one["wall"] for one in passed]
     if options.wall:
         print(f"  passed: median {shown(median(walls))}, 95th {shown(quantile(walls, 0.95))}, slowest {shown(max(walls))}, first of a turn {shown(median(firsts))}")
-        print(f"  others had at most {max(others, default=0):.1%} of the machine, {median(others or [0]):.1%} at the median; memory at most {max(peaks) / 1048576:.0f} MiB")
+        print(f"  the machine was busy for {median(resting):.1%} of the time while the program waited. While it worked others, Wine among them, had {median(others or [0]):.1%} at the median; memory at most {max(peaks) / 1048576:.0f} MiB")
         print(f"  passed / one after another: {median(walls) / median(long):.3f}")
     if options.out:
-        note = {"kind": "free", "row": options.row, "program": identity(options.program), "cores": options.cores, "others": others or [0.0], "began": now()}
-        Path(options.out).write_text("".join(json.dumps(line) + "\n" for line in (note, *found, *({"wall": wall} for wall in walls))), encoding="utf-8")
+        note = {"kind": "free", "row": options.row, "program": identity(options.program), "cores": options.cores, "resting": resting, "began": now()}
+        Path(options.out).write_text("".join(json.dumps(line) + "\n" for line in (note, *found, *passed)), encoding="utf-8")
     return 0
 
 

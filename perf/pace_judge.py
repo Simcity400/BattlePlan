@@ -23,7 +23,7 @@ PAST_THE_WALL = 1.02
 HELPERS = 0.05
 OUTSIDE_SHARE = 0.05
 UNTOLD_SHARE, UNTOLD_US = 0.5, 200.0
-OTHERS_ON_A_FREE_MACHINE = 0.02
+BUSY_ON_A_FREE_MACHINE = 0.02
 COUNTS, FOR_NOTHING, NOT_MET = 0, 3, 4
 MEMORY = {"private": "private", "committed": "committed", "peak_private": "private at most", "peak_committed": "committed at most", "card": "card"}
 
@@ -376,9 +376,11 @@ def judge(files, say=print):
             no.append("the runs are not of the same programs")
         passed = [free_run(lines, row) for lines in free]
         for lines, one in zip(free, passed, strict=True):
-            if one["others"] > OTHERS_ON_A_FREE_MACHINE:
-                still.append(f"others had {one['others']:.1%} of the machine that should have been free")
-        settled = [one for one in passed if one["others"] <= OTHERS_ON_A_FREE_MACHINE]
+            if one["busy"] > BUSY_ON_A_FREE_MACHINE:
+                still.append(f"the machine that should have been free was busy for {one['busy']:.1%} of the time while the program waited")
+        settled = [one for one in passed if one["busy"] <= BUSY_ON_A_FREE_MACHINE]
+        if not all(one["exact"] for one in settled):
+            no.append("Blood showed another hour than the one asked for on the free machine")
         for condition in {condition for _, one in counted for condition in one["conditions"]}:
             holds = [one["conditions"][condition] for _, one in counted]
             if False in holds:
@@ -399,7 +401,7 @@ def judge(files, say=print):
 
 def free_run(lines, row):
     """What a run of `pace.py chain` on a free machine shows of a row."""
-    passed = quantile([one["wall"] for one in lines if "wall" in one], row.get("at", 50) / 100)
+    passed = quantile([one["wall"] for one in lines if "wall" in one and "chain" not in one], row.get("at", 50) / 100)
     least = min((one for one in lines if "chain" in one), key=lambda one: one["passed"] - one["chain"])
     allowed = goal_ms(row)
-    return {"others": median(lines[0]["others"]), "passed": passed, "within": allowed is None or passed <= allowed * 1e6, "told": not is_untold(least["passed"], least["chain"])}
+    return {"busy": median(lines[0]["resting"]), "exact": not any(one.get("behind") for one in lines), "passed": passed, "within": allowed is None or passed <= allowed * 1e6, "told": not is_untold(least["passed"], least["chain"])}

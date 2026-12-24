@@ -43,7 +43,7 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
     let pictures: Vec<Vec<u8>> = []
     for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }
     let shader = std.sys.Fs.read_text(args[4]) catch { _ => fail Failed { why: "${args[4]} cannot be read" } }
-    if !pace.open() { fail Failed { why: "the thread's clock stands still here" } }
+    pace.open()
     let next = pace.next()
     while next is .Some(turn) {
         next = match turn.operation {

@@ -55,6 +55,8 @@ class Program:
         if words[:2] != ["pace", "2"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3])}
+        if not self.hz["thread"]:
+            raise Failed(f"{self.name}: the clock of a thread stands still here. Wine 12 is like that, Wine 9 is not")
         self.loops_a_ns, self.processors, self.cache = float(words[4]), int(words[5]), int(words[6])
 
     def start(self, words, threads):

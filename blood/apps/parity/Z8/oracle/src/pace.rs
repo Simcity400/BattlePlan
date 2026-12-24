@@ -1,6 +1,6 @@
 mod native {
     unsafe extern "C" {
-        pub safe fn pace_open() -> i32;
+        pub safe fn pace_open();
         pub safe fn pace_next() -> i32;
         pub safe fn pace_operation() -> u32;
         pub safe fn pace_input() -> u32;

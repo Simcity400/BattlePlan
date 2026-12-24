@@ -161,8 +161,9 @@ def prove_rows(check):
     def judged(what, wanted, files):
         check(f"{what}: how the row is judged", pace_judge.judge(files, quiet), wanted, 0)
 
-    def on_a_free_machine(passed_ms, others=0.001, chain_ms=3.0, waited_ms=3.1):
-        return [{"kind": "free", "row": drag["name"], "program": "b", "others": [others] * 3}, *({"chain": chain_ms * 1e6, "passed": waited_ms * 1e6} for _ in range(20)), *({"wall": passed_ms * 1e6} for _ in range(20))]
+    def on_a_free_machine(passed_ms, busy=0.001, chain_ms=3.0, waited_ms=3.1, behind=0):
+        return [{"kind": "free", "row": drag["name"], "program": "b", "resting": [busy] * 3},
+                *({"chain": chain_ms * 1e6, "passed": waited_ms * 1e6, "wall": 9e6, "behind": 0} for _ in range(20)), *({"wall": passed_ms * 1e6, "behind": behind * (at == 7)} for at in range(20))]
 
     judged("three right runs, one with the cache emptied", COUNTS, good)
     judged("two runs", FOR_NOTHING, good[:2])
@@ -175,7 +176,8 @@ def prove_rows(check):
     judged("a goal in milliseconds without a free machine", FOR_NOTHING, drags)
     judged("a goal in milliseconds, 3.2 ms pass on a free machine", COUNTS, [*drags, on_a_free_machine(3.2)])
     judged("a goal in milliseconds, 4.4 ms pass on a free machine", NOT_MET, [*drags, on_a_free_machine(4.4)])
-    judged("a goal in milliseconds, others work on the free machine", FOR_NOTHING, [*drags, on_a_free_machine(3.2, others=0.2)])
+    judged("a goal in milliseconds, others work on the free machine", FOR_NOTHING, [*drags, on_a_free_machine(3.2, busy=0.2)])
+    judged("a goal in milliseconds, another hour once on the free machine", NOT_MET, [*drags, on_a_free_machine(3.2, behind=24)])
     waits = [*drags[:2], row_run(drag, 3, ratio=0.5, waits_ms=20, **times[2])]
     judged("a wait that nobody explains and that a free machine does not show", COUNTS, [*waits, on_a_free_machine(3.2)])
     judged("a wait that nobody explains, on a free machine too", FOR_NOTHING, [*waits, on_a_free_machine(3.2, chain_ms=0.5)])
@@ -216,6 +218,7 @@ def prove_commands(check):
     """`run`, `chain` and `judge` as they are called, on made-up programs."""
     import pace
     clock = itertools.count()
+    pace.REST_S = 0.0
     pace.now = lambda: f"2026-01-01 10:{next(clock):05}"
 
     def program(*words):
@@ -249,7 +252,7 @@ def prove_commands(check):
         free = Path(folder) / "free"
         lines = [json.loads(line) for line in free.read_text(encoding="utf-8").splitlines()]
         check("a chain with a tenth of it on the card, ms", median([one["chain"] for one in lines if "chain" in one]) / 1e6, 1.65, 0.02)
-        lines[0]["others"] = [0.0]
+        lines[0]["resting"] = [0.0]
         free.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
         code, _, _ = call("judge", *(Path(folder) / name for name in ("first", "emptied", "last", "free")))
         check("made-up programs, judged by all their runs", code, COUNTS, 0)

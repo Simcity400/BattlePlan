@@ -48,7 +48,7 @@ static void *room_for(void *held, size_t *room, size_t wanted, size_t each) {
 
 static int64_t linux_call(int64_t number, int64_t a, int64_t b, int64_t c) {
     int64_t answer;
-    __asm__ volatile("syscall" : "=a"(answer) : "a"(number), "D"(a), "S"(b), "d"(c) : "rcx", "r11", "memory");
+    __asm__ volatile("syscall" : "=a"(answer) : "a"(number), "D"(a), "S"(b), "d"(c) : "rcx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "memory");
     return answer;
 }
 
@@ -100,21 +100,21 @@ static Memory linux_memory(void) {
 #include <windows.h>
 #include <psapi.h>
 
-static int in_wine(void) {
+static int on_linux(void) {
     static int known = -1;
-    if (known < 0) known = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL;
+    if (known < 0) known = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version") != NULL && linux_clock(MONOTONIC) != 0;
     return known;
 }
 
 static uint64_t thread_clock(void) {
-    if (in_wine()) return linux_clock(THIS_THREAD);
+    if (on_linux()) return linux_clock(THIS_THREAD);
     ULONG64 cycles = 0;
     QueryThreadCycleTime(GetCurrentThread(), &cycles);
     return cycles;
 }
 
 static uint64_t process_clock(void) {
-    if (in_wine()) return linux_clock(WHOLE_PROCESS);
+    if (on_linux()) return linux_clock(WHOLE_PROCESS);
     ULONG64 cycles = 0;
     QueryProcessCycleTime(GetCurrentProcess(), &cycles);
     return cycles;
@@ -132,7 +132,7 @@ static double wall_rate(void) {
     return (double)rate.QuadPart;
 }
 
-static uint64_t own_id(void) { return in_wine() ? (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0) : GetCurrentThreadId(); }
+static uint64_t own_id(void) { return on_linux() ? (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0) : GetCurrentThreadId(); }
 
 static SRWLOCK ending = SRWLOCK_INIT;
 
@@ -157,7 +157,7 @@ const PIMAGE_TLS_CALLBACK pace_at_thread = at_thread;
 typedef LONG(NTAPI *NextThread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
 
 static void look_at_threads(Threads *found) {
-    if (in_wine()) {
+    if (on_linux()) {
         linux_threads(found);
         return;
     }
@@ -217,7 +217,7 @@ static void card_memory(Memory *out) {
 }
 
 static Memory memory_now(void) {
-    if (in_wine()) return linux_memory();
+    if (on_linux()) return linux_memory();
     Memory out = {0};
     PROCESS_MEMORY_COUNTERS_EX2 told = {.cb = sizeof told};
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&told, sizeof told)) {
@@ -338,7 +338,9 @@ static uint64_t burn(uint64_t loops) {
     return value;
 }
 
-enum { TRIAL_LOOPS = 100000, TRIALS = 300, UNDISTURBED = TRIALS * 9 / 10 };
+enum { TRIAL_LOOPS = 100000, TRIALS = 300, QUICKEST = TRIALS / 10 };
+
+typedef struct Trial { uint64_t wall, thread; } Trial;
 
 static int by_size(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
@@ -346,24 +348,24 @@ static int by_size(const void *a, const void *b) {
 }
 
 static int by_rate(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
+    const Trial *x = a, *y = b;
+    double left = (double)x->thread * (double)y->wall, right = (double)y->thread * (double)x->wall;
+    return (left > right) - (left < right);
 }
 
 static void calibrate(void) {
-    static double rates[TRIALS];
-    uint64_t least = UINT64_MAX;
+    static Trial trials[TRIALS];
     wall_hz = wall_rate();
-    for (int trial = 0; trial < TRIALS; trial++) {
-        uint64_t t = thread_clock(), w = wall_clock();
+    for (int at = 0; at < TRIALS; at++) {
+        uint64_t w = wall_clock(), t = thread_clock();
         sink = burn(TRIAL_LOOPS);
         uint64_t w2 = wall_clock(), t2 = thread_clock();
-        if (w2 - w < least) least = w2 - w;
-        rates[trial] = (double)(t2 - t) / (double)(w2 - w) * wall_hz;
+        trials[at] = (Trial){w2 - w, t2 - t};
     }
-    qsort(rates, TRIALS, sizeof *rates, by_rate);
-    thread_hz = rates[UNDISTURBED];
-    loops_a_ns = TRIAL_LOOPS / ((double)least / wall_hz * 1e9);
+    qsort(trials, TRIALS, sizeof *trials, by_size);
+    loops_a_ns = TRIAL_LOOPS / ((double)trials[0].wall / wall_hz * 1e9);
+    qsort(trials, QUICKEST, sizeof *trials, by_rate);
+    thread_hz = (double)trials[QUICKEST / 2].thread / (double)trials[QUICKEST / 2].wall * wall_hz;
 }
 
 static void probe(void) {
@@ -450,13 +452,12 @@ static void report(void) {
     turn.running = 0;
 }
 
-int32_t pace_open(void) {
+void pace_open(void) {
     look_at_threads(&now);
     calibrate();
     cache_bytes = largest_cache();
     printf("pace 2 %.0f %.0f %.6f %u %" PRIu64 "\n", thread_hz, wall_hz, loops_a_ns, processors(), cache_bytes);
     fflush(stdout);
-    return thread_hz > 0;
 }
 
 uint32_t pace_operation(void) { return turn.operation; }

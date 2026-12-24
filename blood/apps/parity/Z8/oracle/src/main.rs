@@ -48,7 +48,7 @@ fn main() {
     let pictures: Vec<Vec<u8>> = pictures.iter().map(|path| std::fs::read(path).expect("a picture")).collect();
     let generation = Generation::default();
     let (mut held, mut drawn, mut drag) = (None, None, None);
-    assert!(pace::open() != 0, "the thread's clock stands still here");
+    pace::open();
     while let Some(turn) = pace::next() {
         for round in 0..turn.rounds as usize {
             match turn.operation {
