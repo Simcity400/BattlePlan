@@ -8,10 +8,13 @@ namespace widget.core
 pub struct Cx {
     pub tokens: view draw.style.Tokens
     pub styles: view draw.style.FamilyStyles
+    pub drawings: view draw.icons.Drawings
     /// The letters of everything on the widget, where it has letters of its own.
     pub family: Option<glyph.TypeFamily> = .None
     /// Whether countries are named beside their flags.
     pub names: bool = true
+    /// Another number for every other design, theme, scale or font: all that was drawn with the last one is drawn anew.
+    pub look: u64 = 0
 }
 pub fn Cx.ink(cx: Cx, role: draw.style.ColourRole) -> draw.marks.Rgba { draw.marks.Rgba.from_colour(cx.tokens.colour.get(role)) }
 pub fn Cx.space(cx: Cx, role: draw.style.SpaceRole) -> f32 { cx.tokens.space.get(role) }

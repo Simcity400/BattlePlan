@@ -154,7 +154,7 @@ priv fn drills(mut d: Draws, mut out: str) {
     }
 }
 
-priv const TIP_WORDS: [str; 12] = ["1,000", "1000.0", "5%", "5.0%", "", " ", "Panzer III", "infantry_equipment_1", "mio.trait", "1.5", "12 kt", "1 Jan 1936"]
+priv const TIP_WORDS: [str; 12] = ["1,000", "1000.0", "5%", "5.0%", "", " ", "Panzer III", "infantry_equipment_1", "1_2", "1.5", "12 kt", "1 Jan 1936"]
 priv fn a_word(mut d: Draws) -> str { TIP_WORDS[d.below(12)].clone() }
 priv fn some_words(mut d: Draws, most: u64) -> Vec<str> {
     let count = d.below(most + 1)

@@ -73,11 +73,6 @@ pub fn toggled(hidden: [str], id: str) -> Vec<str> {
     left
 }
 
-/// Whether there is no picture to show, now or later.
-pub fn is_unavailable(art: value.Art) -> bool needs { draw.icons.Atlas } {
-    if art.why_missing() is .Some(_) { return true }
-    if draw.icons.Atlas.sprite(art.handle, [1, 1]) is .Some(sprite) { draw.icons.Atlas.is_placeholder(sprite) } else { false }
-}
 /// The room a legend gives the picture of an entry; none for a flag without a name and a picture that is not there.
 pub fn legend_art(entry: LegendEntry, cx: Cx) -> Option<(f32, f32)> needs { draw.icons.Atlas } {
     let .Some(art) = entry.art else { return .None }
@@ -158,6 +153,47 @@ pub fn legend_places(entries: [LegendEntry], rect: draw.marks.Rect, note: Option
         }
     }
     places
+}
+
+/// Draws the entries in their rows. A hidden one is struck through; the entries that open and close the rest are words alone.
+pub fn draw_legend(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, entries: [LegendEntry], note: Option<str>, at: LegendAt, cx: Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let l = cx.styles.legend
+    let rows = legend_rows(entries, rect.width(), note, at, cx)
+    let height = legend_row_height(rect, rows.len(), at, cx)
+    for r in 0..rows.len() {
+        let row = (rect.y0 + height * r.to_f32(), height)
+        let x = rect.x0
+        for i in rows[r].0..rows[r].1 { x = draw_entry(mut out, key.child(i), entries[i], x, rect.x1, row, cx) }
+        if r > 0 { continue }
+        let .Some(words) = note else { continue }
+        if cx.fit_words(words, l.font, rect.width() * l.unit_max_ratio) is .Some(line) {
+            let place = draw_text(mut out, key.child("note"), line, (rect.x1 - line.width).round(), row, cx.ink(l.ink))
+            let _ = out.say_in(draw.acts.Said { key: key.child("note"), role: .Label, bounds: place, name: words.clone() }, region_key())
+        }
+    }
+}
+/// Draws one entry from `x` and answers where the next one begins.
+priv fn draw_entry(mut out: draw.marks.Out, key: draw.marks.Key, entry: LegendEntry, x: f32, right: f32, row: (f32, f32), cx: Cx) -> f32 needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let l = cx.styles.legend
+    let hidden_ink = cx.ink(l.hidden_ink)
+    if entry.pattern is .Words {
+        let .Some(line) = cx.fit_words(entry.label, l.font, (right - x).max(0.0)) else { return x }
+        let _ = draw_text(mut out, key.child("label"), line, x, row, hidden_ink)
+        return x + (line.width + l.entry_gap)
+    }
+    let sample = draw.marks.Rect.from_size(x, (row.0 + draw.marks.midpoint(row.1, -l.swatch)).round(), l.swatch, l.swatch)
+    draw_swatch(mut out, key, sample, entry.sample(cx), cx.radius(l.swatch_radius).min(l.swatch_radius_max), cx)
+    if entry.art is .Some(art) && legend_art(entry, cx) is .Some(size) {
+        let slot = draw.marks.Rect.from_size(sample.x1 + l.swatch_gap, (row.0 + draw.marks.midpoint(row.1, -size.1)).round(), size.0, size.1)
+        if art.is_flag() { draw_flag(mut out, key.child("flag"), slot, art, cx) } else {
+            let _ = draw_trimmed(mut out, key.child("icon"), slot, art, if entry.hidden { cx.styles.time_chart.dim_opacity } else { 1.0 }, cx)
+        }
+    }
+    let from = x + swatch_room(entry, cx)
+    let .Some(line) = cx.fit_words(entry.label, l.font, (right - from).max(0.0)) else { return sample.x1 + l.entry_gap }
+    let _ = draw_text(mut out, key.child("label"), line, from, row, if entry.hidden { hidden_ink } else { cx.ink(l.ink) })
+    if entry.hidden { draw_strike(mut out, key.child("strike"), (from, from + line.width), row, hidden_ink, cx) }
+    from + line.width + l.entry_gap
 }
 
 priv fn more_entry(count: u64) -> LegendEntry { LegendEntry { pattern: .Words, id: .Some(MORE_ID.clone()), hidden: true, ..LegendEntry.of(more_label(count), draw.marks.Rgba.TRANSPARENT) } }
