@@ -451,7 +451,7 @@ impl<'a> Hour<'a> {
             return Ok(100_000);
         }
         let count = self.siblings(handle, 3)?.len() as i32;
-        derive::raiding_efficiency(
+        Ok(derive::raiding_efficiency(
             true,
             range,
             count,
@@ -462,8 +462,7 @@ impl<'a> Hour<'a> {
             row.raiding_factor,
             self.combined(handle, keys::CONVOY_RAIDING_EFFICIENCY_FACTOR)?,
             &self.content.efficiencies,
-        )
-        .map_err(str::to_owned)
+        ))
     }
     fn escort(&mut self, handle: u64) -> Fact<i64> {
         let row = self.input(handle)?;
@@ -477,7 +476,7 @@ impl<'a> Hour<'a> {
                 ),
             });
         }
-        derive::escort_efficiency(
+        Ok(derive::escort_efficiency(
             shares,
             row.convoys,
             self.country_value(row.mission_owner, keys::CONVOY_ESCORT_EFFICIENCY)?,
@@ -487,8 +486,7 @@ impl<'a> Hour<'a> {
             ),
             [row.range_begin, row.range_end],
             &self.content.efficiencies,
-        )
-        .map_err(str::to_owned)
+        ))
     }
 
     fn dominance_design_power(&self, handle: u64) -> Fact<i64> {

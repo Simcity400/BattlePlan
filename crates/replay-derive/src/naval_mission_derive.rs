@@ -230,7 +230,7 @@ pub fn escort_efficiency(
     region_ratio: i64,
     range: [i32; 2],
     defines: &Defines,
-) -> Result<i64, &'static str> {
+) -> i64 {
     let mut ships = 0_u32;
     let mut capacity = 0_i64;
     let mut count = 0_i32;
@@ -277,10 +277,10 @@ pub fn raiding_efficiency(
     raiding_factor: i64,
     raiding: i64,
     defines: &Defines,
-) -> Result<i64, &'static str> {
+) -> i64 {
     let span = range[1].wrapping_sub(range[0]);
     if !fleet || span == 0 {
-        return Ok(SCALE);
+        return SCALE;
     }
     let strength = (i64::from(raiders)
         .wrapping_mul(SCALE)
