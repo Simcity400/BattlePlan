@@ -19,6 +19,9 @@ const AND: u32 = 167
 const NOT_EQUAL_WHOLE: u32 = 171
 const FEWER: u32 = 177
 const AND_BITS: u32 = 199
+const TYPE_FUNCTION: u32 = 33
+const CALL: u32 = 57
+const RETURN_VALUE: u32 = 254
 const SLOPE_X_COARSE: u32 = 213
 const SLOPE_Y_COARSE: u32 = 214
 const FETCH: u32 = 95
@@ -50,6 +53,8 @@ struct Edit {
     /// Names of SPIR-V's own extensions that the new code needs.
     extensions: Vec<str>
     code: Vec<u32>
+    /// Whole functions that go behind the module's own.
+    functions: Vec<u32>
     /// The number of the GLSL extension, or 0 while the module has none.
     glsl: u32
     /// Whether the extension stood in the module already.
@@ -73,7 +78,7 @@ fn Edit.of(move from: Spirv) -> Edit {
     let glsl: u32 = 0
     for i in 0..from.count() { if from.opcode(i) == EXTENSION_IMPORT && is_glsl(from.at(i)) { glsl = from.at(i)[1] } }
     let (next, placed, last) = (from.words[3], from.placed.clone(), from.last.clone())
-    Edit { placed, last, from, next, declared: [], decorated: [], capabilities: [], extensions: [], code: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
+    Edit { placed, last, from, next, declared: [], decorated: [], capabilities: [], extensions: [], code: [], functions: [], glsl, had_glsl: glsl != 0, made: [], interface: [], changed: Map.new(), first: [], locals: Map.new() }
 }
 
 fn Edit.id(mut edit: Edit) -> u32 {
@@ -87,8 +92,9 @@ fn Edit.declare(mut edit: Edit, words: [u32]) -> u32 {
     let is_constant = words[0] >= CONSTANT_TRUE
     // The number stands behind the opcode of a type and behind the type of a constant.
     let before: u64 = if is_constant { 2 } else { 1 }
-    for (held, id) in edit.made { if held.view_of() == words { return id } }
+    for one in edit.made { if one.0.view_of() == words { return one.1 } }
     for i in 0..edit.from.count() {
+        if edit.from.opcode(i) == FUNCTION { break }
         let own = edit.from.at(i)
         if own[0] & 0xffff != words[0] || own.len() != words.len() + 1 { continue }
         if own[1..before] == words[1..before] && own[before + 1..] == words[before..] { return own[before] }
@@ -234,12 +240,13 @@ fn Edit.finish(move edit: Edit) -> Spirv fails { ShaderFault } {
             out.push((entry.len() + edit.interface.len()).to_u32() << 16 | ENTRY_POINT)
             for word in entry.view_of()[1..] { out.push(word) }
             for id in edit.interface { out.push(id) }
-        } else if edit.changed.lookup(i) is .Some(other) {
-            for word in other { out.push(word) }
+        } else if edit.changed.get_view(i) is .Some(other) {
+            for word in other.view_of() { out.push(word) }
         } else {
             for word in words { out.push(word) }
         }
     }
+    for word in edit.functions { out.push(word) }
     let done = Spirv.of(move out)?
     done.placed = edit.placed.clone()
     done.last = edit.last.clone()

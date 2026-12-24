@@ -98,7 +98,6 @@ const CONTROLLER_AREA: u64 = record.derive.column_at(.Provinces, "controller_are
 const OWNER_AREA: u64 = record.derive.column_at(.Provinces, "owner_area")
 const AREA_NODE: u64 = record.derive.column_at(.Provinces, "area_node")
 priv const LINKS: u64 = record.derive.column_at(.RelationLinks, "links")
-priv const WAR_COLUMNS: u64 = record.derive.mask_of(record.derive.Reads { table: .CountryWars, columns: "can_occupy_non_war enemies_read enemies" })
 
 fn refused<T>(why: str) -> T fails { content.Refused } { fail content.Refused { why: why.clone() } }
 fn told<T>(move answer: Result<T, record.Invalid>) -> T fails { content.Refused } {
@@ -261,16 +260,18 @@ priv fn wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<(
 }
 priv fn country_wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<OwnWars> fails { content.Refused } {
     let out: Vec<OwnWars> = []
-    let rows: Vec<record.tables.domains.politics.CountryWarRow> = told(try frame.complete_of(WAR_COLUMNS))?
-    for row in rows {
-        let slot = slot_in(links, row.country)?
+    let (may_occupy, are_read) = (told(try frame.column(.CountryWars, "can_occupy_non_war"))?, told(try frame.column(.CountryWars, "enemies_read"))?)
+    let enemies_of = told(try frame.loose_column(.CountryWars, "enemies"))?
+    for place in 0..may_occupy.len() {
+        let slot = slot_in(links, may_occupy.keys()[place].low.to_u32())?
         let enemies: Option<Vec<u32>> = .None
-        if row.enemies_read != 0 {
+        if are_read.number(place) != 0 {
             let list: Vec<u32> = []
-            for raw in row.enemies { list.push(slot_in(links, raw)?) }
+            let bytes = enemies_of.bytes(place)
+            for at in 0..bytes.len() / 4 { list.push(slot_in(links, std.bytes.load_u32_le(bytes, 4 * at))?) }
             enemies = .Some(move list)
         }
-        out.push(OwnWars { slot, may_occupy: row.can_occupy_non_war != 0, enemies })
+        out.push(OwnWars { slot, may_occupy: may_occupy.number(place) != 0, enemies })
     }
     out
 }

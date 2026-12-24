@@ -54,14 +54,13 @@ pub struct Countries {
     definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)>
     features: Option<u32>
 }
-priv const MODIFIERS: u64 = record.derive.mask_of(record.derive.Reads { table: .CountryCounterInputs, columns: "air_modifiers" })
 /// Needs `DETECTION_READS`.
 pub fn Countries.read(frame: record.derive.Frame) -> Countries from { frame } fails { record.Invalid } {
     frame.check_reads(DETECTION_NEEDS)?
     let links = record.derive.Links.read(frame)?
-    let countries: Vec<record.tables.domains.presentation.CountryCounterInputRow> = frame.complete_of(MODIFIERS)?
+    let countries = frame.loose_column(.CountryCounterInputs, "air_modifiers")?
     let rows: Vec<(u32, record.rows.Recorded<Option<[Option<i64>; 10]>>)> = Vec.with_capacity(countries.len())
-    for row in countries { rows.push((known(links.slot(row.country), "country Air modifier owner is unresolved")?, row.air_modifiers)) }
+    for place in 0..countries.len() { rows.push((known(links.slot(countries.keys()[place].low.to_u32()), "country Air modifier owner is unresolved")?, countries.nested(place)?)) }
     rows.sort_by { a, b => a.0.cmp(b.0) }
     for at in 1..std.num.max(rows.len(), 1) { if rows[at].0 == rows[at - 1].0 { fail record.Invalid { why: "country Air modifier owner is duplicated" } } }
     let definitions: Vec<(u32, Result<Option<record.tables.domains.politics.ModifierDefinitionRow>, record.Invalid>)> = []
