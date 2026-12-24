@@ -1,40 +1,61 @@
-commit     67bad90570, with the joined branch, B2 and E2 to E7 merged on 24 December, 12:50. Later commits change nothing in the folders
-reference  the readers of the crates at b74e6a7415, by the example `research` of the branch blood/E13-reference, ac0d769204, with the
-           trace player of blood/Z6-recorder that knows BPTRACK2
-compiler   the pin of blood/toolchain/pin.toml; the shipped build, made on Linux for Windows
-reader     a second agent has read the code at fcabea5e22. What was changed after that has been read by nobody else yet
+commit     0583ba353a, with the joined branch and E2 to E7 merged on 24 December, 15:40. Later commits change nothing in the folders
+reference  the readers of the crates at 19f46a0997, by the example `research` of the branch blood/E13-reference, 2de263a6f0, with the
+           trace player of blood/Z6-recorder that knows BPTRACK2. The six crates are the same there and at 19f46a0997
+compiler   the pin of blood/toolchain/pin.toml; the shipped build, made from nothing on Linux for Windows (final-b.exe)
+reader     two reviews, of fcabea5e22 and of df69c034cd. What was changed after the second has been read by nobody else yet
 
-python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust research --built parity_e13 ...
-    the day, 26 hours                                  10783137 lines, 0 places differ
-    the paused game, and 12 times one word in 20,000    3183679 lines, 0 places differ
-    4 made games of the day's last hour, each also
-    3 times with one word in 200,000                    5715426 lines, 0 places differ
-    4 made games of the paused hour                     1806218 lines, 0 places differ
-    the same with the program of the patched compiler   1806218 lines, 0 places differ
-Every difference counts, in every section, a refusal's words too: any one ends compare.py with 1. Until fcabea5e22 it excused those of
-the seeds with odd numbers and those of refusals. It tries itself on a small answer before each run (is_strict). Rust's own answer with 50
-numbers and 5 refusals altered in odd seeds: before, 0 places and exit 0; now 19 places and exit 1.
+python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust research --built parity_e13 ...        (day 26, paused 1)
+    the day, 26 hours                                               10783137 lines, 0 places differ
+    the paused hour, --seeds 12                                      3183679 lines, 0 places differ
+    the paused hour, --games 4 --seeds 2 --rate 20000                3896998 lines, 0 places differ
+    the day's last hour, --games 4 --seeds 3 --rate 200000           5715426 lines, 0 places differ
+    the paused hour, --games 2 --seeds 40 --rate 250                  2192186 lines, 0 places differ
+    aimed: the paused hour, --games 4 --seeds 100 --rate 0          20480051 lines, 0 places differ
+    aimed: the day's last hour, --games 4 --seeds 100 --rate 0      20478181 lines, 0 places differ, 1 out of memory
+    aimed: the paused hour, --games 10 --seeds 90 --rate 0          45758089 lines, 0 places differ, 1 out of memory
+    aimed, the program of the patched compiler, --games 2 --seeds 30 3123262 lines, 0 places differ
+They ran on Boat, the programs through Wine. At other rates (120, 450, 600, 900, 1500, 1600, 3000, 5000 and 7000, up to 60 seeds in made
+games and at two hours of the day) nothing is left either.
+
+Every difference counts, in every section, a refusal's words too: any one ends compare.py with 1. It tries itself on small answers before
+each run (is_strict). One exception, which it counts and prints by itself: Rust sets the whole room for breakthrough points aside by the
+count of the map before it reads one of them, so that a broken count asks for up to 51 GB; "capture buffer allocation failed" is then the
+reason, or not, by how much memory the computer has. Blood asks for nothing by a count and says what is broken. Both refuse the table.
+
+aimed damage: at random nearly every table is refused by one of the countries, which all of them read first. With --rate 0 some two dozen
+countries stay in a made game, and aimed.rs notes which words each group of readers takes and by which step; each seed changes a few of
+those. It found in minutes what thousands of damaged hours had not.
 At many hours some bytes are older than the hour, because the trace has what the collector last read at an address. Both sides
 read the same bytes, so the comparison is one of the readers, not of the values of that hour. The upgrade deliveries that are refused
 at the day's last eight hours come from that: all 17 hang on a list that was read at an earlier place.
 
-wrong values: 36, one in each reader of both folders, all in one build (e13-work/wrong.py), compared in one made game of the day. 36
-found, each in the rows of its own reader. technology.blood and technology_status.blood change the same rows, but not the same column.
-9 more, one for each rule that the first review found uncompared (e13-work/wrong2.py), in the 4 made games of the paused hour: 9 found.
-They are the number of a stat that battalions grant, a group's member under a second number, resistance modifiers that are switched off, two
-bonuses with one number, flags of a project's context, both limits of a building's health and of a helper's factor, parts that name
-different definitions, and a census of divisions that is not whole.
+what the second review and these runs found, each with a test that fails on the old reading:
+an entry of a modifier list, the head of an advisor and the head of a leader were not copied whole, so that a word which Rust needs could be
+missing without a word said (the first two gave rows where Rust refuses);
+of two broken things another one was named than by Rust, because Rust reads further ahead: characters 64 at a time with the heads of all
+their maps, the countries of the scientists 64 at a time, the sources of a country 64, a project's flags together with its head, a
+battalion's requirements, essentials and categories 32, its grants and their stats 16, and the diplomacy of both countries of a hover.
 
-blood test pkg/engine/research pkg/engine/projects: 122 passed on Linux, plain, with --guard, with BLOOD_RT_SCRUB=1, with
-BLOOD_CPU=generic and with the patched compiler. On Windows 117 passed at 7d6d22e787; neither folder has code for Windows alone.
+wrong values: 36, one in each reader of both folders, all in one build (e13-work/wrong.py), compared in one made game of the day. 36
+found, each in the rows of its own reader, again on 24 December, 15:35. 9 more, one for each rule that the first review found uncompared
+(e13-work/wrong2.py), in the 4 made games of the paused hour: 9 found, not repeated, the code they stand in is the same.
+torn counts: with the count of any list of the made worlds at 64 million no reader asks for as much as 16 MB; two buffers made too large on
+purpose were found.
+
+blood test pkg/engine/research pkg/engine/projects: 134 passed on Linux, plain, with --guard, with BLOOD_RT_SCRUB=1, with
+BLOOD_CPU=generic and with the patched compiler. `check` of the whole tree is ok with both compilers. On Windows 117 passed at 7d6d22e787;
+neither folder has code for Windows alone.
 Rust tests that are not ported: how often and how much is read, capacities and counting without rows; the carried and confirmed
 designs, which no product code uses; tests/native of engine-visibility (fleet_names, unit_scale), which test readers of ships, wings
 and bases.
 
+refusals: all 504 texts of the folders stand word for word in Rust's crates (e13-work/wording.py). The comparisons have reached 354 of
+them, tests name 34 more. Of the rest 21 belong to the details of facilities, of which neither side records why they are missing, and many to
+addresses that would overflow.
 reached by unit tests only: a sharing group's member without the technology, a reader in the layout before 1.20.2, two broken fields
-of one facility at once, the refusals of objects that a damaged word does not happen to hit.
+of one facility at once.
 No public function is without a caller: those that the comparison does not name itself are called by the readers that it runs.
 Another reason than Rust's: a character that is none and whose scientist cannot be read either is refused for its "handle type" or
-"handle id", where Rust says "reference type" or "zero id". The same table is refused.
+"handle id", where Rust says "reference type" or "zero id". The same table is refused. No run has met it.
 catch_unwind: none in these six crates.
-speed: not timed. Linux: the tests ran there, the comparison not.
+speed: not timed. Linux: the tests ran there, the comparison ran there through Wine only.
