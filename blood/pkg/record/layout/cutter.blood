@@ -8,7 +8,7 @@ priv const A_BYTE: u64 = 7
 priv const A_CHANGE: u64 = 50
 
 /// How many tenths of a nanosecond, summed over the hours of an epoch, one stored byte of a new state is worth: 264 microseconds.
-/// So the recording of a long campaign stays about as large as the Rust app's, and an hour of it is read in half the work.
+/// With that a long campaign takes 3 % more than the Rust app packs it into, which leaves room for what was found in its runs.
 pub const KAPPA: u64 = 2_640_000
 
 @derive(Copy)
