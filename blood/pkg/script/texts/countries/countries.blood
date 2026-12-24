@@ -1,0 +1,260 @@
+/// Civil wars, what a country is named after, and the flags it may show, from the rows of an hour.
+namespace script.texts.countries
+
+priv fn refused(why: str) -> content.Refused { content.Refused { why: why.clone() } }
+
+pub const WAR_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCivilWars, columns: "target" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "owned_state_count" }
+    record.derive.Reads { table: .CountryWars, columns: "enemies_read enemies" }
+    record.derive.Reads { table: .WarRelations, columns: "start_hour end_hour" }
+]
+const WAR_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(WAR_READS)
+
+/// Who fights a civil war. Read once an hour.
+pub struct CivilWars {
+    links: record.derive.Links
+    /// The number that each country has for itself.
+    numbers: std.BTreeMap<u32, u32>
+    /// How many states each of them owns, by number.
+    owned: std.BTreeMap<u32, i32>
+    /// Whom each one's civil war is against, by number.
+    targets: std.BTreeMap<u32, Vec<u32>>
+    /// The enemies by slot, or why they can't be read. A row that belongs to nobody known counts against every country after it.
+    enemies: Result<std.BTreeMap<u32, (u64, Vec<u32>)>, str>
+    stray: Option<(u64, u32)>
+    wars: Result<std.BTreeMap<u32, Vec<u32>>, str>
+    stray_war: Option<u32>
+}
+pub fn CivilWars.read(frame: record.derive.Frame, links: record.derive.Links) -> CivilWars fails { record.Invalid } {
+    frame.check_reads(WAR_NEEDS)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    frame.check_complete(.CountryLinks)?
+    let lists: Vec<record.tables.domains.politics.CountryCivilWarRow> = frame.complete()?
+    let counters: Vec<record.tables.domains.presentation.CountryCounterInputRow> = frame.complete()?
+    let made = CivilWars { links: links.clone(), numbers: std.BTreeMap.new(), owned: std.BTreeMap.new(), targets: std.BTreeMap.new(), enemies: .Ok(std.BTreeMap.new()), stray: .None, wars: .Ok(std.BTreeMap.new()), stray_war: .None }
+    for row in countries { if !made.numbers.contains(row.canonical_slot) { made.numbers.insert(row.canonical_slot, row.id) } }
+    for row in counters { if !made.owned.contains(row.country) { made.owned.insert(row.country, row.owned_state_count) } }
+    for row in lists { add(mut made.targets, row.country, row.target) }
+    made.read_enemies(frame)
+    made.read_wars(frame)
+    made
+}
+priv fn add(mut lists: std.BTreeMap<u32, Vec<u32>>, whose: u32, target: u32) {
+    let own = lists.remove(whose) ?? []
+    own.push(target)
+    lists.insert(whose, own)
+}
+priv fn CivilWars.read_enemies(mut made: CivilWars, frame: record.derive.Frame) {
+    let read: Result<Vec<record.tables.domains.politics.CountryWarRow>, record.Invalid> = try frame.complete()
+    let rows = match move read {
+        .Ok(rows) => rows
+        .Err(why) => {
+            made.enemies = .Err(why.why.clone())
+            return
+        }
+    }
+    let held: std.BTreeMap<u32, (u64, Vec<u32>)> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        if rows[at].enemies_read == 0 { continue }
+        if made.links.slot(rows[at].country) is .Some(slot) { if !held.contains(slot) { held.insert(slot, (at, rows[at].enemies.clone())) } } else if made.stray is .None { made.stray = .Some((at, rows[at].country)) }
+    }
+    made.enemies = .Ok(held)
+}
+priv fn CivilWars.read_wars(mut made: CivilWars, frame: record.derive.Frame) {
+    let read: Result<Vec<record.tables.domains.world.WarRelationRow>, record.Invalid> = try frame.complete()
+    let rows = match move read {
+        .Ok(rows) => rows
+        .Err(why) => {
+            made.wars = .Err(why.why.clone())
+            return
+        }
+    }
+    let held: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    for row in rows {
+        if !content.tables.ongoing(row.start_hour, row.end_hour, frame.hour) { continue }
+        let first = made.links.slot(row.first_country)
+        let second = made.links.slot(row.second_country)
+        if first is .Some(a) && second is .Some(b) {
+            add(mut held, a, b)
+            if a != b { add(mut held, b, a) }
+        } else if made.stray_war is .None { made.stray_war = .Some(if first is .None { row.first_country } else { row.second_country }) }
+    }
+    made.wars = .Ok(held)
+}
+
+priv fn CivilWars.number(wars: CivilWars, slot: u32) -> u32 fails { content.Refused } { if wars.numbers.get_cloned(slot) is .Some(raw) { raw } else { fail refused("a country is not among the recorded countries at this hour") } }
+/// Whether the country owns a state.
+pub fn CivilWars.exists(wars: CivilWars, slot: u32) -> bool fails { content.Refused } {
+    let raw = wars.number(slot)?
+    if wars.owned.get_cloned(raw) is .Some(count) { count > 0 } else { fail refused("a country's owned state count is not recorded at this hour") }
+}
+priv fn CivilWars.linked(wars: CivilWars, raw: u32, table: record.tables.Table) -> u32 fails { content.Refused } { if wars.links.slot(raw) is .Some(slot) { slot } else { fail refused("${table.words()} names a country that no recorded country link holds") } }
+priv fn CivilWars.enemies_of(wars: CivilWars, slot: u32) -> Vec<u32> fails { content.Refused } {
+    let own: Option<(u64, Vec<u32>)> = match wars.enemies { .Ok(held) => held.get_cloned(slot), .Err(why) => fail refused(why) }
+    if wars.stray is .Some(lost) {
+        let first = if own is .Some(found) { lost.0 < found.0 } else { true }
+        if first { let _ = wars.linked(lost.1, .CountryWars)? }
+    }
+    if own is .Some(found) {
+        let slots: Vec<u32> = []
+        for raw in found.1 { slots.push(wars.linked(raw, .CountryWars)?) }
+        return slots
+    }
+    let others: Vec<u32> = match wars.wars { .Ok(held) => held.get_cloned(slot) ?? [], .Err(why) => fail refused(why) }
+    if wars.stray_war is .Some(raw) { let _ = wars.linked(raw, .WarRelations)? }
+    others
+}
+/// Whether the country is in a civil war: its own against somebody who still owns land, or an enemy's against it.
+pub fn CivilWars.holds(wars: CivilWars, slot: u32) -> bool fails { content.Refused } {
+    let raw = wars.number(slot)?
+    for target in wars.targets.get_cloned(raw) ?? [] { if wars.exists(wars.linked(target, .CountryCivilWars)?)? { return true } }
+    for enemy in wars.enemies_of(slot)? {
+        if !wars.exists(enemy)? { continue }
+        let other = wars.number(enemy)?
+        for target in wars.targets.get_cloned(other) ?? [] { if wars.linked(target, .CountryCivilWars)? == slot { return true } }
+    }
+    false
+}
+
+/// What names of units and ships choose by: the tags of the country, and whether it is in a civil war.
+@derive(Eq)
+pub struct Look { pub name_tag: str, pub original_tag: Result<str, str>, pub cosmetic_tag: str, pub civil_war: Result<bool, str> }
+/// The look of a country in a slot. Nothing: the hour doesn't have it, or its tags are no text. `frame` holds `record.derive.names.READS`.
+pub fn Look.of(frame: record.derive.Frame, wars: Result<view CivilWars, str>, country: record.tables.domains.world.CountryRow, appearance: Option<record.tables.domains.presentation.CountryAppearanceRow>) -> Option<Look> {
+    let .Some(row) = appearance else { return .None }
+    if row.country != country.id { return .None }
+    let name_tag = std.text.from_utf8_slice(row.name_tag) catch { std.Malformed { .. } => return .None }
+    let cosmetic_tag = std.text.from_utf8_slice(row.cosmetic_tag) catch { std.Malformed { .. } => return .None }
+    let original: Result<str, str> = match (try original_tag(frame, country, row)) { .Ok(tag) => .Ok(tag), .Err(why) => .Err(why.why.clone()) }
+    let civil_war: Result<bool, str> = .Ok(false)
+    if !name_tag.is_empty() {
+        civil_war = match wars {
+            .Ok(held) => match (try held.holds(country.canonical_slot)) { .Ok(own) => .Ok(own), .Err(why) => .Err(why.why.clone()) }
+            .Err(why) => .Err(why.clone())
+        }
+    }
+    .Some(Look { name_tag, original_tag: original, cosmetic_tag, civil_war })
+}
+
+priv fn original_tag(frame: record.derive.Frame, country: record.tables.domains.world.CountryRow, row: record.tables.domains.presentation.CountryAppearanceRow) -> str fails { record.Invalid } {
+    if country.canonical_slot == 0 { record.derive.names.original_or_own_tag(frame, 0)? } else { record.tables.country.original_tag(country, row)? }
+}
+
+pub const FLAG_READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryAppearance, columns: "cosmetic_tag original_tag original_tag_reference" }
+    record.derive.Reads { table: .Politics, columns: "ruling_party" }
+    record.derive.Reads { table: .PoliticalParties, columns: "token" }
+]
+const FLAG_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(FLAG_READS)
+
+/// The flags that a country may show, the best first.
+@derive(Eq)
+pub struct FlagChoice { pub raw: u32, pub tag: str, pub chain: record.derive.names.FlagChain }
+/// The first of them that there is a picture of.
+pub fn FlagChoice.key(choice: FlagChoice, exists: str -> bool) -> str fails { content.Refused } {
+    for key in choice.chain.candidates { if exists(key) { return key.clone() } }
+    fail refused(choice.chain.refusal ?? "country has no resolved flag artwork")
+}
+
+/// Of a table that may lack rows: what is there, and what to say of what isn't.
+priv struct There<T> { rows: std.BTreeMap<u64, T>, lack: Option<str>, missing: Option<str> }
+priv fn there<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, table: record.tables.Table) -> There<T> from {} fails { record.Invalid } {
+    let found: There<T> = There { rows: std.BTreeMap.new(), lack: .None, missing: .None }
+    let .Some(held) = frame.table(table) else { return found }
+    match held.stand {
+        .Complete => ()
+        .Truncated { missing } => { found.lack = .Some("${table.words()}: only partly recorded ($missing rows not recorded)") }
+        .Unavailable { reason } => { found.missing = .Some(if reason.is_empty() { "${table.words()}: not available" } else { "${table.words()}: not available ($reason)" }) }
+        .NotRecorded { capture } => { found.missing = .Some("${table.words()} is not recorded at hour ${frame.hour} in a ${if capture == .Full { "full" } else { "map" }} recording") }
+    }
+    if found.missing is .Some(_) { return found }
+    let rows: record.derive.Available<T> = frame.available()?
+    for row in move rows.rows { found.rows.insert(record.rows.Row.key(row).low_u64(), move row) }
+    found
+}
+priv fn There.row<T: std.Clone>(own: There<T>, key: u64, lacking: str) -> T fails { content.Refused } {
+    if own.missing is .Some(why) { fail refused(why) }
+    if own.rows.get_cloned(key) is .Some(row) { return row }
+    fail refused(own.lack ?? lacking)
+}
+priv struct Rulers { politics: There<record.tables.domains.politics.PoliticsRow>, parties: There<record.tables.domains.politics.PoliticalPartyRow> }
+/// The ideology group that rules the country with this number.
+priv fn Rulers.group(rulers: Rulers, owner: u32) -> str fails { content.Refused } {
+    let row = rulers.politics.row(owner.to_u64(), "country $owner flag needs its Politics row")?
+    let .Some(party) = row.ruling_party else { fail refused("country $owner flag has a null ruling-party pointer") }
+    let own = rulers.parties.row(owner.to_u64() << 32 | party.to_u64(), "country $owner flag needs political parties ruling group $party")?
+    std.text.from_utf8_slice(own.token) catch { std.Malformed { .. } => fail refused("country $owner flag ruling group is not UTF-8") }
+}
+/// The flags of every country at an hour, or why there are none. `incomplete` says that countries may be missing.
+pub struct Flags { pub choices: Vec<FlagChoice>, pub incomplete: Option<str> }
+pub fn Flags.read(frame: record.derive.Frame) -> Flags fails { content.Refused, record.Invalid } {
+    frame.check_reads(FLAG_NEEDS)?
+    let links: There<record.tables.domains.world.CountryLinkRow> = there(frame, .CountryLinks)?
+    if links.missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    let countries: There<record.tables.domains.world.CountryRow> = there(frame, .Countries)?
+    if countries.missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    let by_slot: std.BTreeMap<u32, record.tables.domains.world.CountryRow> = std.BTreeMap.new()
+    countries.rows.for_each { _, row => by_slot.insert(row.canonical_slot, row.clone()) }
+    let rulers = Rulers { politics: there(frame, .Politics)?, parties: there(frame, .PoliticalParties)? }
+    let looks: There<record.tables.domains.presentation.CountryAppearanceRow> = there(frame, .CountryAppearance)?
+    let flags = Flags { choices: [], incomplete: if links.lack is .Some(_) { links.lack.clone() } else { countries.lack.clone() } }
+    links.rows.for_each { raw, link =>
+        if by_slot.get_view(link.canonical_slot) is .Some(country) && country.id.to_i32() > 0 { flags.choices.push(FlagChoice { raw: raw.to_u32(), tag: std.text.from_utf8_lossy(country.tag), chain: chain_of(country, looks, rulers) }) }
+    }
+    flags
+}
+priv fn chain_of(country: record.tables.domains.world.CountryRow, looks: There<record.tables.domains.presentation.CountryAppearanceRow>, rulers: Rulers) -> record.derive.names.FlagChain {
+    let group = try rulers.group(country.id)
+    let cosmetic = try cosmetic_of(country, looks)
+    let original = try original_of(country, looks)
+    let chain = record.derive.names.FlagChain { candidates: [], refusal: .None }
+    if cosmetic is .Ok(tag) && group is .Ok(name) {
+        let selected: Option<str> = .None
+        if original is .Ok(own) { selected = .Some(own.clone()) }
+        chain.candidates = record.derive.names.flag_keys(selected, tag, .Some(name.clone()))
+    }
+    if original is .Err(why) { chain.refusal = .Some(why.why.clone()) }
+    if group is .Err(why) { chain.refusal = .Some(why.why.clone()) }
+    if cosmetic is .Err(why) { chain.refusal = .Some(why.why.clone()) }
+    chain
+}
+priv fn look_of(country: record.tables.domains.world.CountryRow, looks: There<record.tables.domains.presentation.CountryAppearanceRow>) -> record.tables.domains.presentation.CountryAppearanceRow fails { content.Refused } { looks.row(country.id.to_u64(), "country ${country.id} flag needs its country appearance row")? }
+priv fn cosmetic_of(country: record.tables.domains.world.CountryRow, looks: There<record.tables.domains.presentation.CountryAppearanceRow>) -> str fails { content.Refused } {
+    let row = look_of(country, looks)?
+    std.text.from_utf8_slice(row.cosmetic_tag) catch { std.Malformed { .. } => fail refused("country cosmetic tag is not UTF-8") }
+}
+priv fn original_of(country: record.tables.domains.world.CountryRow, looks: There<record.tables.domains.presentation.CountryAppearanceRow>) -> str fails { content.Refused } {
+    let row = look_of(country, looks)?
+    record.tables.country.original_tag_of(row.original_tag_reference, row.original_tag, country.tag) catch { why => fail script.texts.from_rows(why) }
+}
+
+/// The ideology group that rules each country, by its number, or why nobody knows.
+pub struct RulingGroups { pub groups: std.BTreeMap<u32, Result<str, str>>, pub incomplete: Option<str> }
+pub fn RulingGroups.read(frame: record.derive.Frame) -> RulingGroups fails { content.Refused, record.Invalid } {
+    frame.check_reads(FLAG_NEEDS)?
+    let countries: There<record.tables.domains.world.CountryRow> = there(frame, .Countries)?
+    if countries.missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    let rulers = Rulers { politics: there(frame, .Politics)?, parties: there(frame, .PoliticalParties)? }
+    let made = RulingGroups { groups: std.BTreeMap.new(), incomplete: countries.lack.clone() }
+    countries.rows.for_each { id, _ =>
+        let group: Result<str, str> = match (try rulers.group(id.to_u32())) { .Ok(name) => .Ok(name), .Err(why) => .Err(why.why.clone()) }
+        made.groups.insert(id.to_u32(), group)
+    }
+    made
+}
+
+/// The template that the game made a character from. `spelled` is how the token `template_tag` is written, if the hour has it.
+pub fn built_template(character: record.tables.domains.intelligence.CharacterRow, spelled: Result<Option<Vec<u8>>, str>) -> content.names.characters.BuiltTemplate fails { content.Refused } {
+    let id = character.id
+    if character.template_present == 0 { fail refused("character $id holds no template (recorded template is null)") }
+    let token = character.template_tag
+    let word = match spelled { .Ok(own) => own.clone(), .Err(_) => fail refused("character $id's template tag token $token is not spelled: ${record.tables.Table.LexicalTokens.words()} is incomplete") }
+    let .Some(literal) = word else { fail refused("character $id's template tag token $token has no lexical tokens row") }
+    let tag = std.text.from_utf8_slice(literal) catch { std.Malformed { .. } => fail refused("character $id's template tag token $token is not UTF-8") }
+    content.names.characters.BuiltTemplate { tag, file: character.template_file.clone(), line: character.template_line, generated: character.template_generated != 0 }
+}

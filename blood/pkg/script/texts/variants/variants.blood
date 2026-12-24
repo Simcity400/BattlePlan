@@ -1,0 +1,189 @@
+/// The names of equipment designs, and the order in which the game lists them.
+namespace script.texts.variants
+
+pub const READS: [record.derive.Reads; 4] = [
+    record.derive.Reads { table: .Countries, columns: "canonical_slot tag" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryAppearance, columns: "name_tag" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+]
+const NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(READS)
+/// The columns of the designs that are handed in.
+pub const VARIANT_READS: record.derive.Reads = record.derive.Reads { table: .VariantDefinitions, columns: "equipment_token creator_link origin_link append_variant_name display_name variant_name" }
+pub const ORDER_READS: [record.derive.Reads; 3] = [
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .VariantUpgrades, columns: "level" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+]
+const ORDER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(ORDER_READS)
+
+/// What the place of a design in a list depends on.
+@derive(Copy, Eq)
+pub struct Order { pub archetype: u64, pub depth: i32, pub upgrades: i32, pub creator: i32, pub creator_slot: i32, pub id: u32 }
+
+priv fn same_country(a: i32, a_slot: i32, b: i32, b_slot: i32) -> bool { a == b || (a != 0 && b != 0 && a_slot == b_slot) }
+/// Which of two designs a country lists first: by type, the newest type, the most upgraded, its own before those of others, then the newest.
+pub fn Order.compare(left: Order, right: Order, owner: i32, owner_slot: i32) -> std.Ordering {
+    if left.archetype != right.archetype { return left.archetype.cmp(right.archetype) }
+    if left.depth != right.depth { return right.depth.cmp(left.depth) }
+    if left.upgrades != right.upgrades { return right.upgrades.cmp(left.upgrades) }
+    let first = same_country(left.creator, left.creator_slot, owner, owner_slot)
+    if first != same_country(right.creator, right.creator_slot, owner, owner_slot) { return if first { .Less } else { .Greater } }
+    if same_country(left.creator, left.creator_slot, right.creator, right.creator_slot) { right.id.cmp(left.id) } else { left.creator_slot.cmp(right.creator_slot) }
+}
+
+/// Whether the equipment is built from modules with the expansions of the campaign.
+pub fn has_module_slots(database: content.names.equipment.Database, words: content.script.Vocabulary, at: u64, frame: record.derive.Frame) -> bool fails { content.Refused } {
+    frame.check_reads(ORDER_NEEDS) catch { why => fail script.texts.from_rows(why) }
+    if database.equipment[at].module_slots.is_empty() { return false }
+    let features: Vec<record.tables.domains.presentation.SimulationFeatureRow> = frame.complete() catch { why => fail script.texts.from_rows(why) }
+    if features.is_empty() { fail content.Refused { why: "simulation features lacks the DLC mask" } }
+    let mask = content.names.equipment.families.modular_categories(words, features[0].dlc_mask)?
+    database.category(database.equipment[at]) & mask != 0
+}
+pub fn Order.of(database: content.names.equipment.Database, words: content.script.Vocabulary, at: u64, variant: record.tables.domains.economy.VariantDefinitionRow, frame: record.derive.Frame, links: record.derive.Links) -> Order fails { content.Refused } {
+    frame.check_reads(ORDER_NEEDS) catch { why => fail script.texts.from_rows(why) }
+    let .Some(archetype) = database.equipment[at].archetype else { fail content.Refused { why: "equipment variant has a null archetype" } }
+    let upgrades: i32 = 0
+    if !has_module_slots(database, words, at, frame)? {
+        let first = record.file.Key { high: variant.id >> 32, low: variant.id << 32 }
+        let rows: Vec<record.tables.domains.economy.VariantUpgradeRow> = frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff }) catch { why => fail script.texts.from_rows(why) }
+        for row in rows { upgrades = upgrades.wrapping_add(row.level.to_i32()) }
+    }
+    let creator = variant.creator_link.to_i32()
+    let slot = creator
+    if creator > 0 {
+        frame.check_complete(.CountryLinks) catch { why => fail script.texts.from_rows(why) }
+        let .Some(own) = links.slot(variant.creator_link) else { fail content.Refused { why: "country links lacks variant creator" } }
+        slot = own.to_i32()
+    }
+    Order { archetype, depth: database.equipment[at].depth, upgrades, creator, creator_slot: slot, id: (variant.id >> 32).to_u32() }
+}
+
+/// The tags that names of designs begin with.
+pub struct Tags { priv links: record.derive.Links, priv tags: std.BTreeMap<u32, Result<str, str>>, priv original: std.BTreeMap<u32, Result<str, str>> }
+priv fn text(bytes: [u8], what: str) -> Result<str, str> { if (try std.text.from_utf8_slice(bytes)) is .Ok(own) { .Ok(own) } else { .Err("$what is not UTF-8") } }
+pub fn Tags.read(frame: record.derive.Frame) -> Tags fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let linked: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
+    let looks: Vec<record.tables.domains.presentation.CountryAppearanceRow> = frame.complete()?
+    let links = record.derive.Links.of_rows(linked)
+    let tags: std.BTreeMap<u32, Result<str, str>> = std.BTreeMap.new()
+    for country in countries { tags.insert(country.canonical_slot, text(country.tag, "equipment country tag")) }
+    let original: std.BTreeMap<u32, Result<str, str>> = std.BTreeMap.new()
+    for look in looks { if links.slot(look.country) is .Some(slot) { original.insert(slot, text(look.name_tag, "equipment original country tag")) } }
+    Tags { links, tags, original }
+}
+pub fn Tags.tag_of(tags: Tags, raw: u32) -> Option<str> {
+    let .Some(slot) = tags.links.slot(raw) else { return .None }
+    if tags.tags.get_cloned(slot) is .Some(.Ok(tag)) { .Some(tag) } else { .None }
+}
+priv fn Tags.naming(tags: Tags, raw: u32, original: bool) -> Result<Option<str>, str> {
+    let .Some(slot) = tags.links.slot(raw) else { return if raw == 0 { .Ok(.None) } else { .Err("country links lacks the equipment's naming country $raw") } }
+    if original {
+        match tags.original.get_cloned(slot) {
+            .None => return .Err("country appearance lacks the equipment creator's row (country slot $slot)")
+            .Some(.Err(why)) => return .Err(why)
+            .Some(.Ok(tag)) => if !tag.is_empty() { return .Ok(.Some(tag)) }
+        }
+    }
+    match tags.tags.get_cloned(slot) {
+        .Some(.Ok(tag)) => .Ok(.Some(tag))
+        .Some(.Err(why)) => .Err(why)
+        .None => if raw == 0 { .Ok(.None) } else { .Err("Countries lacks the equipment's naming country (country slot $slot)") }
+    }
+}
+
+/// What a design is called, as the recording has it.
+@derive(Eq, Default)
+pub struct RawVariant {
+    pub id: u64
+    pub token: str
+    pub display_name: str
+    pub suffix: str
+    /// Whether the suffix belongs to the name.
+    pub append: bool
+    pub name_tag: Option<str>
+    pub type_tag: Option<str>
+    /// What could not be read: which part, and why.
+    pub refusals: Vec<(str, str)>
+}
+
+priv fn RawVariant.checked(mut raw: RawVariant, part: str, bytes: [u8], what: str) -> str {
+    match text(bytes, what) {
+        .Ok(own) => own
+        .Err(why) => {
+            raw.refusals.push((part.clone(), why))
+            ""
+        }
+    }
+}
+pub fn RawVariant.of(definition: record.tables.domains.economy.VariantDefinitionRow, tags: Tags, frame: record.derive.Frame) -> RawVariant fails { record.Invalid } {
+    frame.check_reads(NEEDS)?
+    let raw = RawVariant { id: definition.id, append: definition.append_variant_name != 0, ..RawVariant.default() }
+    let word: Option<record.tables.domains.politics.LexicalTokenRow> = frame.find_available(definition.equipment_token.to_u64())?
+    if word is .Some(own) { raw.token = raw.checked("token", own.literal, "equipment type token") }
+    raw.display_name = raw.checked("display name", definition.display_name, "equipment display name")
+    raw.suffix = raw.checked("suffix", definition.variant_name, "equipment variant suffix")
+    if raw.token.is_empty() && !raw.refusals.any({ own => own.0 == "token" }) { raw.refusals.push(("token", "lexical tokens lacks equipment type token ${definition.equipment_token}")) }
+    let naming = match game.values.equipment_names.naming_country(definition.creator_link, definition.origin_link) {
+        .Origin(link) => tags.naming(link, false)
+        .Creator(link) => tags.naming(link, true)
+    }
+    match naming { .Ok(tag) => { raw.name_tag = tag }, .Err(why) => if definition.display_name.is_empty() { raw.refusals.push(("name tag", why)) } }
+    match tags.tags.get_cloned(0) { .None => (), .Some(.Ok(tag)) => { raw.type_tag = .Some(tag) }, .Some(.Err(why)) => raw.refusals.push(("type tag", why)) }
+    raw
+}
+priv fn RawVariant.check(raw: RawVariant, part: str) fails { content.Refused } { for own in raw.refusals { if own.0 == part { fail content.Refused { why: own.1.clone() } } } }
+
+/// The texts that names are made with, and the language of the recording.
+@derive(Copy)
+pub struct Words { pub localisation: view content.texts.localisation.Localisation, pub recorded: view str }
+
+priv fn Words.stored(words: Words, text: str, what: str) -> str fails { content.Refused } { content.tables.stored_text(words.localisation.language, words.recorded, text, what)? }
+priv fn Words.text(words: Words, key: str, mut refusals: script.texts.Refusals) -> Option<str> {
+    if words.localisation.withheld(key) is .Some(_) { return .Some(content.texts.localisation.WITHHELD_TEXT) }
+    if words.localisation.get(key) is .None { return .None }
+    if script.texts.shown_text(words.localisation, key, [], .Plain, mut refusals) is .Some(text) { return .Some(text) }
+    if words.localisation.reaches_withheld(key) { .Some(content.texts.localisation.WITHHELD_TEXT) } else { .None }
+}
+/// The country's own text for the key, or the one for all.
+pub fn Words.localise_for(words: Words, tag: Option<str>, key: str, mut refusals: script.texts.Refusals) -> Option<str> {
+    if tag is .Some(own) {
+        let prefixed = "${own}_$key"
+        if words.localisation.defines(prefixed) { return words.text(prefixed, mut refusals) }
+    }
+    words.text(key, mut refusals)
+}
+
+/// The name that the player gave the design, if he did.
+pub fn RawVariant.own_name(raw: RawVariant, words: Words) -> Option<str> fails { content.Refused } {
+    raw.check("display name")?
+    if raw.display_name.is_empty() { .None } else { .Some(words.stored(raw.display_name, "equipment display name")?) }
+}
+/// The design's name. Nothing: the texts have none for its type.
+pub fn RawVariant.name(raw: RawVariant, words: Words, mut refusals: script.texts.Refusals) -> Option<str> fails { content.Refused } {
+    let base = raw.own_name(words)?
+    if base is .None {
+        raw.check("token")?
+        raw.check("name tag")?
+        base = words.localise_for(raw.name_tag, raw.token, mut refusals)
+    }
+    if raw.append {
+        raw.check("suffix")?
+        if game.values.equipment_names.variant_suffix(raw.append, raw.suffix) is .Some(own) {
+            let suffix = words.stored(own, "equipment variant suffix")?
+            return if base is .Some(name) { .Some(game.values.equipment_names.with_suffix(name, suffix)) } else { .None }
+        }
+    }
+    base
+}
+/// The design's name and that of its type. What could not be said is noted.
+pub fn RawVariant.names(raw: RawVariant, words: Words, mut refusals: script.texts.Refusals) -> (Option<str>, Option<str>) {
+    for own in raw.refusals { refusals.note(own.1, "${raw.id}") }
+    let name: Option<str> = .None
+    match (try raw.name(words, mut refusals)) { .Ok(own) => { name = own }, .Err(why) => refusals.note(why.why, "${raw.id}") }
+    let known = (try raw.check("token")).is_ok() && (try raw.check("type tag")).is_ok()
+    (name, if known { words.localise_for(raw.type_tag, raw.token, mut refusals) } else { .None })
+}
