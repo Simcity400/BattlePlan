@@ -1,0 +1,337 @@
+/// Who controls every sea region, as every country sees it that sees it another way than everybody else: how strong friends
+/// and enemies are there, what share the map shows, and what the country itself has.
+namespace derived.naval
+
+/// A country that nobody knows. It sees a region as everybody does who has nothing to do with it.
+priv const OUTSIDER: u32 = std.u32.MAX - 1
+
+/// What the rules look at, table by table.
+priv const CONTROL_TABLES: Vec<record.derive.Wanted> = control_tables()
+
+priv fn control_tables() -> Vec<record.derive.Wanted> {
+    let reads: Vec<record.derive.Reads> = [record.derive.Links.READS]
+    for read in record.derive.naval.CONTROL_READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    for read in record.derive.wars.READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
+    let wanted = record.derive.gathered(reads)
+    let sorted: Vec<record.derive.Wanted> = []
+    for table in CONTROL_ORDER { for one in wanted { if one.table == table { sorted.push(one) } } }
+    sorted
+}
+
+/// The order in which the tables are looked through, which decides whose refusal is told when several are damaged.
+priv const CONTROL_ORDER: [record.tables.Table; 10] = [.NavalSupremacy, .Countries, .CountryLinks, .ReservedCountryNaming, .FactionMembers, .Subjects, .WarRelations, .RelationTuples, .AirCountryRelations, .CountryCounterInputs]
+
+priv const CURRENT: u64 = derived.kit.columns(.NavalSupremacy, "current")
+priv const TUPLE_COUNTRIES: u64 = derived.kit.columns(.RelationTuples, "first_country second_country")
+
+/// What decides who is whose friend or enemy, but for the blockades.
+priv const RELATIONS: [(record.tables.Table, u64); 6] = [
+    (.Countries, 1u64), (.CountryLinks, 1u64), (.FactionMembers, derived.kit.EVERY_COLUMN), (.Subjects, 0u64), (.WarRelations, 0u64), (.AirCountryRelations, derived.kit.EVERY_COLUMN)
+]
+/// What decides the same for the country with the number 0.
+priv const RESERVED: [(record.tables.Table, u64); 2] = [
+    (.ReservedCountryNaming, derived.kit.columns(.ReservedCountryNaming, "faction reverse_visibility")), (.CountryCounterInputs, derived.kit.columns(.CountryCounterInputs, "forward_visibility directed_wars"))
+]
+
+/// The countries that a country's ships concern, all as slots.
+priv struct Concerned {
+    factions: Map<u32, u64>
+    members: Map<u64, Vec<u32>>
+    others: Map<u32, Vec<u32>>
+    /// Countries whose lists of friends and enemies have a gap.
+    troubled: Vec<u32>
+}
+
+/// Everything about the countries that stays the same until one of `RELATIONS` changes.
+priv struct ControlWorld {
+    links: record.derive.Links
+    /// The slots that some number leads to, rising.
+    live: Vec<u32>
+    concerned: Concerned
+    world: record.derive.naval.NavalWorld
+    /// By viewer, as far as somebody asked.
+    contexts: Map<u32, record.derive.naval.ControlContext>
+}
+
+pub struct NavalControl {
+    rebuild: bool
+    /// Whether the country with the number 0 plays a part.
+    has_reserved: Option<bool>
+    /// The viewers that have a row in each region.
+    held: Map<u32, Vec<u32>>
+    frame: record.derive.Frame
+    /// The tables of the frame that changed since it took them.
+    stale: Vec<record.tables.Table>
+    known: Option<ControlWorld>
+}
+
+pub fn NavalControl.new() -> NavalControl { NavalControl { rebuild: false, has_reserved: .None, held: Map.new(), frame: record.derive.Frame.empty(0), stale: [], known: .None } }
+
+priv fn slot_or_zero(links: record.derive.Links, raw: u32) -> Option<u32> { if raw == 0 { .Some(0) } else { links.slot(raw) } }
+
+priv fn Concerned.relate(mut own: Concerned, first: Option<u32>, second: Option<u32>) { if first is .Some(a) && second is .Some(b) { own.others.push_entry(a, b) } }
+
+priv fn Concerned.read(frame: record.derive.Frame, links: record.derive.Links, blockade: u32) -> Concerned {
+    let own = Concerned { factions: Map.new(), members: Map.new(), others: Map.new(), troubled: [] }
+    let members: Result<Vec<record.tables.domains.world.FactionMemberRow>, record.Invalid> = try frame.complete()
+    if members is .Ok(rows) {
+        for row in rows {
+            let .Some(member) = slot_or_zero(links, row.country) else { continue }
+            let _ = own.factions.put(member, row.faction)
+            own.members.push_entry(row.faction, member)
+        }
+    }
+    let subjects: Result<Vec<record.tables.domains.politics.SubjectRow>, record.Invalid> = try frame.complete()
+    if subjects is .Ok(rows) {
+        for row in rows {
+            own.relate(slot_or_zero(links, row.overlord), slot_or_zero(links, row.subject))
+            own.relate(slot_or_zero(links, row.subject), slot_or_zero(links, row.overlord))
+        }
+    }
+    let wars: Result<Vec<record.tables.domains.world.WarRelationRow>, record.Invalid> = try frame.complete()
+    if wars is .Ok(rows) {
+        for row in rows {
+            own.relate(slot_or_zero(links, row.first_country), slot_or_zero(links, row.second_country))
+            own.relate(slot_or_zero(links, row.second_country), slot_or_zero(links, row.first_country))
+        }
+    }
+    let tuples: Result<Vec<record.tables.domains.politics.RelationTupleRow>, record.Invalid> = try frame.complete()
+    if tuples is .Ok(rows) { for row in rows { if row.type_id == blockade { own.relate(slot_or_zero(links, row.first_country), slot_or_zero(links, row.second_country)) } } }
+    own.read_lists(frame, links)
+    own
+}
+
+/// Takes in the game's lists of allies and enemies. Of a country with a gap in the list of enemies nothing is sure.
+priv fn Concerned.read_lists(mut own: Concerned, frame: record.derive.Frame, links: record.derive.Links) {
+    let lists: Result<Vec<record.tables.domains.air.AirCountryRelationRow>, record.Invalid> = try frame.complete()
+    let .Ok(rows) = lists else { return }
+    let (listed, count) = (0u32, 0u32)
+    for row in rows {
+        if row.kind == record.tables.domains.air.AirCountryRelationRow.ENEMY {
+            // The rows come by country, and those of a country by their place in the list.
+            if count == 0 || listed != row.country {
+                listed = row.country
+                count = 0
+            }
+            if row.ordinal != count { own.troubled.push(row.country) }
+            count = count.saturating_add(1)
+        } else if row.kind != record.tables.domains.air.AirCountryRelationRow.ALLY || row.other.to_i32() <= 0 { continue }
+        if slot_or_zero(links, row.other) is .Some(other) { own.others.push_entry(other, row.country) } else { own.troubled.push(row.country) }
+    }
+}
+
+/// Adds everybody whom ships of `owner` concern.
+priv fn Concerned.add_viewers(own: Concerned, owner: u32, mut viewers: Vec<u32>) {
+    if own.factions.lookup(owner) is .Some(faction) && own.members.get_view(faction) is .Some(members) { viewers.append_copy(members) }
+    if own.others.get_view(owner) is .Some(others) { viewers.append_copy(others) }
+}
+
+/// What a viewer has in a region. Nothing stands for a number that can't be told, with the reason beside it.
+priv struct RegionView {
+    viewer: u32
+    control: Result<record.derive.naval.Sides, record.Invalid>
+    share: Result<record.derive.naval.Sides, record.Invalid>
+    own: Option<i64>
+}
+
+priv fn is_nothing(sides: Result<record.derive.naval.Sides, record.Invalid>) -> bool { if sides is .Ok(held) { held.friendly == 0 && held.enemy == 0 } else { false } }
+
+priv fn push_sides(sides: Result<record.derive.naval.Sides, record.Invalid>, mut cells: Vec<record.columnar.table.Value>) {
+    if sides is .Ok(held) {
+        cells.push(.Number(held.friendly))
+        cells.push(.Number(held.enemy))
+    } else {
+        cells.push(.Unrecorded)
+        cells.push(.Unrecorded)
+    }
+}
+
+/// The refusal as a text of the table, or the empty one.
+priv fn reason_id(sides: Result<record.derive.naval.Sides, record.Invalid>, mut out: derived.kit.Rows) -> Option<u32> {
+    if sides is .Err(refused) { out.text_id(std.bytes.of_str(refused.why)) } else { out.text_id([]) }
+}
+
+/// What everybody sees in a region who doesn't see nothing.
+priv fn ControlWorld.look(mut known: ControlWorld, frame: record.derive.Frame, area: u32) -> Vec<RegionView> fails { record.Invalid } {
+    let rows = record.derive.naval.regional_rows(frame, area)?
+    if !rows.any({ row => row.current != 0 }) { return [] }
+    let slots = [slot_or_zero(known.links, row.country) for row in rows]
+    let viewers: Vec<u32> = known.concerned.troubled.clone()
+    viewers.push(0)
+    let (is_unresolved, is_everyone) = (false, false)
+    for at in 0..rows.len() {
+        let .Some(owner) = slots[at] else {
+            if rows[at].current != 0 { is_unresolved = true }
+            continue
+        }
+        viewers.push(owner)
+        if rows[at].current == 0 { continue }
+        if owner == 0 { is_everyone = true } else { known.concerned.add_viewers(owner, mut viewers) }
+    }
+    if is_everyone { viewers.append_copy(known.live) }
+    viewers.sort_unstable()
+    viewers.dedup()
+    let live: view Vec<u32> = known.live
+    let asked = [viewer for viewer in viewers if (try live.binary_search(viewer)).is_ok()]
+    asked.push(OUTSIDER)
+    let views: Vec<RegionView> = []
+    for viewer in asked {
+        if !known.contexts.contains(viewer) { let _ = known.contexts.put(viewer, record.derive.naval.ControlContext.new(known.world, frame, viewer)) }
+        let .Some(context) = known.contexts.get_view(viewer) else { continue }
+        let place = slots.find_index({ slot => slot == .Some(viewer) })
+        let own: Option<i64> = if place is .Some(at) { .Some(rows[at].current) } else if is_unresolved { .None } else { .Some(0) }
+        let seen = RegionView { viewer, control: try context.sums(known.world, frame, rows), share: try context.share_raw(known.world, rows), own }
+        if !is_nothing(seen.control) || !is_nothing(seen.share) || seen.own != .Some(0) { views.push(seen) }
+    }
+    views
+}
+
+priv fn row_key(viewer: u32, area: u32) -> uint.U128 { uint.U128.from_u64(viewer.to_u64() << 32 | area.to_u64()) }
+
+priv fn has_moved(hour: derived.kit.Hour, table: record.tables.Table, columns: u64) -> bool { hour.changes(table).status_changed || hour.wrote(table, columns) }
+
+/// Whether the hour changed who blockades whom.
+priv fn blockades_moved(hour: derived.kit.Hour, blockade: u32) -> bool {
+    let changes = hour.changes(.RelationTuples)
+    if changes.status_changed || changes.whole { return true }
+    for gone in changes.deleted { if gone.key.shr(16).low_u64().to_u32() == blockade { return true } }
+    let rows = hour.table(.RelationTuples)
+    for slot in hour.written_rows(.RelationTuples, TUPLE_COUNTRIES) { if rows.key(slot.to_u64()).shr(16).low_u64().to_u32() == blockade { return true } }
+    false
+}
+
+/// Whether a number that means the country 0 is anywhere among the links or the ships.
+priv fn finds_reserved(hour: derived.kit.Hour) -> bool {
+    let links = hour.table(.CountryLinks)
+    for slot in derived.kit.slots_of(links) { if derived.kit.number(links, slot, 0) == .Some(0) { return true } }
+    let rows = hour.table(.NavalSupremacy)
+    for slot in derived.kit.slots_of(rows) { if rows.key(slot).low_u64().to_u32() == 0 { return true } }
+    false
+}
+
+/// Why the table can't be told in this hour, or nothing.
+priv fn refusal(hour: derived.kit.Hour) -> Option<str> {
+    let .Some(read) = hour.held(.NavalSupremacy).sampled else { return .Some("NavalSupremacy acquisition provenance is unrecorded") }
+    if read > hour.hour || game.number.div_euclid_i32(read, 24) != game.number.div_euclid_i32(hour.hour, 24) { return .Some("NavalSupremacy is outside its native daily cache epoch") }
+    if (try hour.fixed(.NavalBlockadeRelation)) is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+}
+
+/// Takes the changed tables into the frame, and works out anew what rests on them when `is_new`.
+priv fn NavalControl.refresh(mut writer: NavalControl, hour: derived.kit.Hour, has_reserved: bool, is_new: bool) fails { record.Invalid } {
+    writer.frame.hour = hour.hour
+    for wanted in CONTROL_TABLES {
+        let is_left_out = wanted.table == .CountryCounterInputs && !has_reserved
+        if writer.frame.table(wanted.table).is_some() && !writer.stale.contains(wanted.table) && wanted.table != .CountryCounterInputs { continue }
+        let held = if is_left_out { record.derive.Held.without(wanted.table, .Unavailable { reason: record.derive.NOT_SELECTED.clone() }) } else { hour.stored(wanted)? }
+        writer.frame.put(move held)
+    }
+    writer.stale.clear()
+    writer.frame.note_read(.NavalSupremacy, hour.held(.NavalSupremacy).sampled)
+    if !is_new && writer.known.is_some() {
+        if writer.known.take() is .Some(held) {
+            let known = held
+            known.world.add_owners(writer.frame)?
+            writer.known = .Some(move known)
+        }
+        return
+    }
+    let links = record.derive.Links.read(writer.frame)?
+    let live: Vec<u32> = []
+    links.for_each { _, slot => live.push(slot) }
+    live.sort_unstable()
+    live.dedup()
+    let concerned = Concerned.read(writer.frame, links, game.values.fixed_tokens.FixedToken.NavalBlockadeRelation.id())
+    writer.known = .Some(ControlWorld { live, concerned, world: record.derive.naval.NavalWorld.read(writer.frame, links)?, links, contexts: Map.new() })
+}
+
+/// The regions that the hour may have changed, rising.
+priv fn NavalControl.touched(mut writer: NavalControl, hour: derived.kit.Hour, whole: bool, out: derived.kit.Rows) -> Vec<u32> {
+    let rows = hour.table(.NavalSupremacy)
+    let areas: Vec<u32> = []
+    if whole {
+        writer.held.clear()
+        for key in derived.kit.keys_of(out.table(.NavalRegionControl)) { writer.held.push_entry(key.low_u64().to_u32(), (key.low_u64() >> 32).to_u32()) }
+        areas = writer.held.keys()
+        for key in derived.kit.keys_of(rows) { areas.push((key.low_u64() >> 32).to_u32()) }
+    } else { for key in hour.edited_keys(.NavalSupremacy, CURRENT) { areas.push((key.low_u64() >> 32).to_u32()) } }
+    areas.sort_unstable()
+    areas.dedup()
+    areas
+}
+
+impl derived.kit.Writer for NavalControl {
+    fn plan(_writer: NavalControl) -> derived.kit.Plan {
+        // Of several tables that aren't there the first is named.
+        let reads: Vec<derived.kit.Read> = [derived.kit.Read { table: .NavalSupremacy, columns: CURRENT, watch: .EveryRead, required: true }]
+        for (table, columns) in RELATIONS {
+            if table == .AirCountryRelations { reads.push(derived.kit.Read { table: .RelationTuples, columns: TUPLE_COUNTRIES, watch: .Changed, required: true }) }
+            reads.push(derived.kit.Read { table, columns, watch: .Changed, required: true })
+        }
+        for (table, columns) in RESERVED { reads.push(derived.kit.Read { table, columns, watch: .Changed, required: false }) }
+        reads.push(derived.kit.Read { table: .LexicalTokens, columns: 1, watch: .Changed, required: false })
+        derived.kit.Plan { name: "NavalControl", tables: [.State(.NavalRegionControl)], reads, is_hourly: true }
+    }
+    fn start(mut writer: NavalControl) { writer = NavalControl.new() }
+    fn hour(mut writer: NavalControl, hour: derived.kit.Hour, mut out: derived.kit.Rows) fails { record.Invalid } {
+        let is_anew = hour.fresh || writer.rebuild
+        for wanted in CONTROL_TABLES {
+            let changes = hour.changes(wanted.table)
+            if (is_anew || changes.present || changes.whole || changes.status_changed) && !writer.stale.contains(wanted.table) { writer.stale.push(wanted.table) }
+        }
+        if refusal(hour) is .Some(why) {
+            out.set_unavailable(.NavalRegionControl, std.bytes.of_str(why))
+            writer.rebuild = true
+            return
+        }
+        let whole = is_anew || blockades_moved(hour, game.values.fixed_tokens.FixedToken.NavalBlockadeRelation.id())
+        for (table, columns) in RELATIONS { if has_moved(hour, table, columns) { whole = true } }
+        if is_anew || writer.has_reserved.is_none() || writer.stale.contains(.CountryLinks) || writer.stale.contains(.NavalSupremacy) { writer.has_reserved = .Some(finds_reserved(hour)) }
+        let has_reserved = writer.has_reserved ?? false
+        if has_reserved { for (table, columns) in RESERVED { if has_moved(hour, table, columns) { whole = true } } }
+        let areas = writer.touched(hour, whole, out)
+        if whole { writer.rebuild = false }
+        if whole { writer.known = .None }
+        if areas.is_empty() { return }
+        writer.refresh(hour, has_reserved, whole)?
+        for area in areas {
+            let views: Vec<RegionView> = []
+            let failure: Option<str> = .None
+            if writer.known.take() is .Some(held) {
+                let known = held
+                let seen = try known.look(writer.frame, area)
+                if seen is .Err(refused) { failure = .Some(refused.why.clone()) }
+                if move seen is .Ok(own) { views = own }
+                writer.known = .Some(move known)
+            }
+            if failure is .Some(why) {
+                out.set_unavailable(.NavalRegionControl, std.bytes.of_str(why))
+                writer.rebuild = true
+                return
+            }
+            for seen in views {
+                let control = reason_id(seen.control, mut out)
+                let share = reason_id(seen.share, mut out)
+                let cells: Vec<record.columnar.table.Value> = []
+                push_sides(seen.control, mut cells)
+                push_sides(seen.share, mut cells)
+                cells.push(derived.kit.maybe(seen.own))
+                cells.push(derived.kit.maybe_text(control))
+                cells.push(derived.kit.maybe_text(share))
+                out.set(.NavalRegionControl, row_key(shown_viewer(seen.viewer), area), cells)
+            }
+            let viewers = [shown_viewer(seen.viewer) for seen in views]
+            for viewer in writer.held.take_or(area, []) { if !viewers.contains(viewer) { out.delete(.NavalRegionControl, row_key(viewer, area)) } }
+            if !viewers.is_empty() { let _ = writer.held.put(area, viewers) }
+        }
+        // What the country 0 sees also depends on the hour.
+        if has_reserved { writer.known = .None }
+    }
+    fn save(_writer: NavalControl, mut _out: std.bytes.Bytes) {}
+    fn load(mut writer: NavalControl, bytes: [u8]) fails { record.Invalid } {
+        derived.kit.check_nothing_saved(bytes, "NavalControl's")?
+        writer.rebuild = true
+    }
+    fn prime(mut _writer: NavalControl, _hour: derived.kit.Hour) {}
+}
+
+priv fn shown_viewer(viewer: u32) -> u32 { if viewer == OUTSIDER { record.tables.derived.NavalRegionControlRow.EVERY_VIEWER } else { viewer } }

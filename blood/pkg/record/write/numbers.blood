@@ -1,0 +1,222 @@
+/// Runs of numbers in the forms that sections keep them in. The shortest form is chosen as the Rust app chooses it, so the same
+/// numbers give the same bytes.
+namespace record.write
+
+/// The bytes that a varint of `value` takes.
+@inline
+fn varint_size(value: u64) -> u64 { (70 - (value | 1).leading_zeros()) / 7 }
+
+@inline
+fn zigzag_size(value: i64) -> u64 { varint_size(record.codec.zigzag(value)) }
+
+fn zigzags_size(numbers: [i64]) -> u64 {
+    let size: u64 = 0
+    for number in numbers { size += zigzag_size(number) }
+    size
+}
+
+/// Varints behind the length that all of them take together.
+fn push_varints(mut out: std.bytes.Bytes, values: [u64]) {
+    let size: u64 = 0
+    for value in values { size += varint_size(value) }
+    record.codec.push_varint_u64(mut out, size)
+    out.reserve(size)
+    for value in values { record.codec.push_varint_u64(mut out, value) }
+}
+
+fn push_zigzags(mut out: std.bytes.Bytes, numbers: [i64]) {
+    let size = zigzags_size(numbers)
+    record.codec.push_varint_u64(mut out, size)
+    out.reserve(size)
+    for number in numbers { record.codec.push_zigzag(mut out, number) }
+}
+
+/// The differences between neighbours, the first one from 0.
+fn steps_of(numbers: [i64]) -> Vec<i64> {
+    let steps: Vec<i64> = Vec.with_capacity(numbers.len())
+    let before: i64 = 0
+    for number in numbers {
+        steps.push(number.wrapping_sub(before))
+        before = number
+    }
+    steps
+}
+
+/// The narrowest whole number type, in bits, that holds every bit of `all`.
+priv fn width_for(all: u64) -> u64 {
+    if all == 0 { 0 } else if all <= 0xff { 8 } else if all <= 0xffff { 16 } else if all <= 0xffff_ffff { 32 } else { 64 }
+}
+
+priv fn push_width(mut out: std.bytes.Bytes, value: u64, width: u64) {
+    match width {
+        0 => ()
+        8 => out.push_byte(value.to_u8())
+        16 => out.push_u16_le(value.to_u16())
+        32 => out.push_u32_le(value.to_u32())
+        _ => out.push_u64_le(value)
+    }
+}
+
+/// Numbers of one width behind that width.
+fn push_packed(mut out: std.bytes.Bytes, values: [u64]) {
+    let all: u64 = 0
+    for value in values { all |= value }
+    let width = width_for(all)
+    out.push_byte(width.to_u8())
+    for value in values { push_width(mut out, value, width) }
+}
+
+/// Numbers written as their distances from the least of them, all of one width.
+@derive(Copy)
+struct Packing {
+    least: i64
+    width: u64
+}
+
+fn Packing.of(numbers: [i64]) -> Packing {
+    if numbers.len() == 0 { return Packing { least: 0, width: 0 } }
+    let least = numbers[0]
+    for number in numbers { least = std.num.min(least, number) }
+    let all: u64 = 0
+    for number in numbers { all |= number.wrapping_sub(least).to_u64() }
+    Packing { least, width: width_for(all) }
+}
+
+fn Packing.size(packing: Packing, count: u64) -> u64 { zigzag_size(packing.least) + 1 + count * packing.width / 8 }
+
+fn Packing.push(packing: Packing, mut out: std.bytes.Bytes, numbers: [i64]) {
+    record.codec.push_zigzag(mut out, packing.least)
+    out.push_byte(packing.width.to_u8())
+    for number in numbers { push_width(mut out, number.wrapping_sub(packing.least).to_u64(), packing.width) }
+}
+
+/// How the numbers of a snapshot or of a log are written.
+@derive(Copy, Eq)
+enum NumberForm {
+    /// At one width, as distances from the least of them.
+    Packed
+    Varints
+    /// As varints of the steps from one to the next.
+    Steps
+}
+
+/// The fewest numbers that are worth writing as steps, or as multiples.
+const FEW: u64 = 4
+
+/// The shortest form and its size.
+fn shortest_form(numbers: [i64], may_step: bool) -> (NumberForm, u64) {
+    let packed = Packing.of(numbers).size(numbers.len())
+    let varints = zigzags_size(numbers)
+    varints += varint_size(varints)
+    if may_step && numbers.len() >= FEW {
+        let steps: u64 = 0
+        let before: i64 = 0
+        for number in numbers {
+            steps += zigzag_size(number.wrapping_sub(before))
+            before = number
+        }
+        steps += varint_size(steps)
+        if steps < varints && steps < packed { return (.Steps, steps) }
+    }
+    if varints < packed { (.Varints, varints) } else { (.Packed, packed) }
+}
+
+fn push_form(mut out: std.bytes.Bytes, numbers: [i64], form: NumberForm) {
+    match form {
+        .Packed => Packing.of(numbers).push(mut out, numbers)
+        .Varints => push_zigzags(mut out, numbers)
+        .Steps => push_zigzags(mut out, steps_of(numbers))
+    }
+}
+
+/// The greatest number that divides both. 0 divides nothing and so changes nothing.
+priv fn common_divisor(a: u64, b: u64) -> u64 {
+    let (x, y) = (a, b)
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    x
+}
+
+/// The numbers as multiples of a step on from the first of them, when that is shorter.
+struct Multiples {
+    law: record.file.Affine
+    numbers: Vec<i64>
+}
+
+fn Multiples.shorter(numbers: [i64], may_step: bool) -> Option<Multiples> {
+    if numbers.len() < FEW { return .None }
+    let base = numbers[0]
+    let scale: u64 = 0
+    for number in numbers {
+        scale = common_divisor(scale, distance(base, number))
+        if scale == 1 { return .None }
+    }
+    if scale == 0 { return .None }
+    let multiples: Vec<i64> = Vec.with_capacity(numbers.len())
+    for number in numbers {
+        // The step is 2 or more, so half of any distance fits.
+        let times = (distance(base, number) / scale).to_i64()
+        multiples.push(if number < base { - times } else { times })
+    }
+    let (_, whole) = shortest_form(numbers, may_step)
+    let (_, parts) = shortest_form(multiples, may_step)
+    if zigzag_size(base) + varint_size(scale) + parts < whole { .Some(Multiples { law: record.file.Affine { base, scale }, numbers: multiples }) } else { .None }
+}
+
+@inline
+priv fn distance(a: i64, b: i64) -> u64 { if a < b { b.wrapping_sub(a).to_u64() } else { a.wrapping_sub(b).to_u64() } }
+
+/// The greatest number above 1 that divides every step. Two steps must be other than 0.
+fn step_scale(numbers: [i64], states: [record.file.State]) -> u64 {
+    let scale: u64 = 0
+    let moved: u64 = 0
+    for at in 0..numbers.len() {
+        if states[at] != .Value || numbers[at] == 0 { continue }
+        moved += 1
+        scale = common_divisor(scale, numbers[at].unsigned_abs())
+        if scale == 1 { return 1 }
+    }
+    if moved < 2 { 1 } else { scale }
+}
+
+/// `step` divided by a scale that divides it.
+@inline
+fn divided(step: i64, scale: u64) -> i64 {
+    if scale == 1 { return step }
+    let times = (step.unsigned_abs() / scale).to_i64()
+    if step < 0 { - times } else { times }
+}
+
+@inline
+fn state_bits(state: record.file.State) -> u8 {
+    match state { .Value => 0, .Missing => 1, .Unrecorded => 2, .Absent => 3 }
+}
+
+/// Four states to a byte.
+fn push_marks(mut out: std.bytes.Bytes, states: [record.file.State]) {
+    let at: u64 = 0
+    while at < states.len() {
+        let byte: u8 = 0
+        let count = std.num.min(4u64, states.len() - at)
+        for i in 0..count { byte |= state_bits(states[at + i]) << (2 * i).to_u8() }
+        out.push_byte(byte)
+        at += 4
+    }
+}
+
+fn all_are(states: [record.file.State], state: record.file.State) -> bool {
+    for held in states {
+        if held != state { return false }
+    }
+    true
+}
+
+/// Whether some cell is no value, and if so the states of all.
+fn push_flagged_marks(mut out: std.bytes.Bytes, states: [record.file.State]) {
+    let plain = all_are(states, .Value)
+    out.push_byte(if plain { 0 } else { 1 })
+    if !plain { push_marks(mut out, states) }
+}

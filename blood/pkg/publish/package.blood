@@ -1,0 +1,19 @@
+/// Turns what a session's collector wrote into the recording of its campaign, while the game runs and once it has ended. The
+/// recorder calls it; of the collector only the tests do.
+Package {
+    name: "publish"
+    caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler]
+    test_caps: [.Fs, .Env, .Scheduler]
+    // What `publish.games` asks Windows about the game's process.
+    ffi: Ffi { symbols: ["publish_*"] }
+    deps: [
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "game" }
+        Dep { name: "codec", allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler] }
+        Dep { name: "derived", caps: [.Fs, .Scheduler], allow_ffi: true }
+    ]
+}

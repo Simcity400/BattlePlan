@@ -1,0 +1,29 @@
+/// Writes a journal that lies there into a recording, to measure the recorder and to compare it: what the Rust tool
+/// `journal-encode` does, without its longer journals.
+namespace publish.encode
+
+/// By what a recording names a journal that this wrote.
+pub const SOURCE: str = "journal-encode"
+
+/// What a journal says about itself.
+pub struct JournalStart { pub campaign: Vec<u8>, pub session: record.records.Session }
+pub fn journal_start(folder: str, capture: u32) -> JournalStart needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Opens a recording to write the capture into it, or to go on with one that this or the recorder began.
+pub fn open(path: str, capture: u32, lent: publish.live.Lent) -> publish.live.LiveWriter needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The session's facts file beside a journal's folder, if it is of that campaign.
+pub fn facts_beside(folder: str, campaign: [u8]) -> Option<str> needs { publish.Outside } { sys.missing() }
+
+/// The pack in a file: a bare one, or that of a session's facts file, which must be of this content. `is_session_file` refuses bare
+/// ones.
+pub fn facts_pack(path: str, identity: record.identity.Identity, is_session_file: bool) -> Vec<u8> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Refuses to write when neither the pack nor the recording has the tables of the game's program.
+pub fn check_tables(facts: Option<Vec<u8>>, path: str) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// A line about the memory that the writer holds after a commit. `began` is `std.sys.Clock.now()` at the start.
+pub fn held_line(writer: publish.live.LiveWriter, commits: u64, hours: u64, began: u64) -> std.json.Value needs { std.sys.Clock } { sys.missing() }
+
+/// The line at the end: how large the recording is and what the time went into, by hour of the game.
+pub fn written_line(writer: publish.live.LiveWriter, path: str, commits: u64, hours: u64, began: u64) -> std.json.Value needs { publish.Outside } fails { publish.Failed } { sys.missing() }

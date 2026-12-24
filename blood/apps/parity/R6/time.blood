@@ -1,0 +1,96 @@
+/// How long the work alone takes, by the clock and by the thread's own time. The thread's time comes in coarse steps.
+namespace parity_r6
+
+priv const NS_IN_US: u64 = 1000
+
+struct Watch { clock: u64, thread: u64 }
+
+/// Sums of nanoseconds.
+struct Spent { times: u64, clock: u64, thread: u64 }
+
+fn Spent.none() -> Spent { Spent { times: 0, clock: 0, thread: 0 } }
+
+fn Spent.text(spent: Spent) -> str { "${spent.clock / NS_IN_US} us of the clock, ${spent.thread / NS_IN_US} of the thread" }
+
+fn Watch.start() -> Watch needs { std.sys.Clock, sys.process.Native } {
+    let thread = sys.process.Native.thread_ns()
+    Watch { clock: std.sys.Clock.now(), thread }
+}
+
+fn Watch.stop(watch: Watch, mut spent: Spent) needs { std.sys.Clock, sys.process.Native } {
+    let clock = std.sys.Clock.now()
+    spent.clock += clock - watch.clock
+    spent.thread += sys.process.Native.thread_ns() - watch.thread
+}
+
+/// What runs after a crash: the files of `hours` are read again.
+fn time_recovery(folder: str, rounds: str) -> str needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, sys.process.Native } fails { Differs } {
+    let from_ = std.path.join(folder, "rust")
+    let files: Vec<Vec<u8>> = [read_whole(std.path.join(from_, name))? for name in names_in(from_)? if name.ends_with(".h4s")]
+    let out = ""
+    for _ in 0..std.num.parse_u64(rounds) ?? 1 {
+        let (spool, journal) = (Spent.none(), Spent.none())
+        let watch = Watch.start()
+        let found: u64 = 0
+        for bytes in files { found += record.spool.recover(bytes).found.len() }
+        watch.stop(mut spool)
+        watch = Watch.start()
+        let (records, bytes, sum) = read_journal(from_)?
+        watch.stop(mut journal)
+        out.push("\n    time: spool of $found records ${spool.text()}, journal of $records records with $bytes bytes and the sum $sum ${journal.text()}")
+    }
+    out
+}
+
+/// Takes the sections of a long hour in larger pieces, as a recorder finds them.
+priv fn read_journal(folder: str) -> (u64, u64, u32) needs { std.sys.Fs } fails { Differs } {
+    let journal = record.journal.Journal.open(folder, 0, true)
+    let done = try read_records(mut journal)
+    journal.close()
+    match done {
+        .Ok(read) => read
+        .Err(why) => fail Differs { why: why.text() }
+    }
+}
+
+priv fn read_records(mut journal: record.journal.Journal) -> (u64, u64, u32) needs { std.sys.Fs } fails { record.journal.Failed } {
+    journal.start(0)?
+    let (records, bytes, sum) = (0u64, 0u64, 0u32)
+    loop {
+        let .Some(next) = journal.record()? else { break }
+        if next is .Hour { manifest, .. } {
+            sum = std.hash.crc32_from(sum, manifest)
+            let piece: u64 = if journal.sections_left() < 1 << 20 { 1_000 } else { 65_536 }
+            while journal.sections_left() > 0 {
+                let section = journal.section(std.num.min(piece, journal.sections_left()))?
+                bytes += section.len()
+                sum = std.hash.crc32_from(sum, section)
+            }
+        }
+        records += 1
+        journal.advance()
+    }
+    (records, bytes, sum)
+}
+
+/// What runs when somebody looks at the players' commands.
+fn time_orders(recording: str, rounds: str) -> str needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, std.tasks.Tasks, sys.process.Native } fails { Differs } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = record.file.Recording.open_newest(recording, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    defer opened.close()
+    let held = record.session.RecordedCampaign.of(opened, mut unpacker) catch { why => fail Differs { why: why.text() } }
+    let out = ""
+    for _ in 0..std.num.parse_u64(rounds) ?? 1 {
+        let spent = Spent.none()
+        let watch = Watch.start()
+        let spans: u64 = 0
+        for start in held.records.branches {
+            let index = record.spool.commands.index(held.records.sessions, held.records.controls, start.id) { => () } catch { record.Invalid { why } => fail Differs { why } }
+            for timeline in index.timelines { spans += timeline.spans.len() }
+        }
+        watch.stop(mut spent)
+        out.push("\n    time: commands of ${held.records.controls.len()} controls, $spans spans, ${spent.text()}")
+    }
+    out
+}

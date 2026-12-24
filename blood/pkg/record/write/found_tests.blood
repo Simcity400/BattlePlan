@@ -1,0 +1,430 @@
+namespace record.write
+
+/// A table of three rows with a number and a text, or a log of as many.
+priv fn found_table(name: str, is_log: bool, version: u32) -> FoundTable fails { record.file.Refused } {
+    let numbers = record.file.Plane.with_capacity(.Number, 3)
+    let texts = record.file.Plane.with_capacity(.Bytes, 3)
+    for row in 0..3u64 {
+        numbers.put_number(row, row.to_i64() * 100 - 7)
+        texts.put_bytes(row, std.bytes.of_str("$name $row"))?
+    }
+    let keys: Vec<record.file.Key> = [record.file.Key { high: 0, low: 5 }, record.file.Key { high: 1, low: 0 }, record.file.Key { high: 1, low: 9 }]
+    FoundTable { run: 0, name: name.clone(), version, keys, columns: [numbers, texts], born: if is_log { .Some([1_002, 1_002, 1_050]) } else { .None }, worth: 1 }
+}
+
+/// What the recording says of the found tables of its runs: their rows and the last cell.
+priv fn told(path: str) -> str needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let out = std.bytes.Bytes.new()
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            let .Form(form) = table.table else { continue }
+            out.push_str("${container.root.forms[form.to_u64()].name} ${container.root.forms[form.to_u64()].version}: ")
+            if table.shape == .Log {
+                let rows = container.log_rows(table, table.log_blocks[0], mut unpacker)?
+                out.push_str("${rows.born.len()} rows, ${rows.born[2]} ${rows.columns[0].numbers[2]} ${std.text.from_utf8_lossy(rows.columns[1].bytes(2))}; ")
+                continue
+            }
+            let cells = std.bytes.Bytes.new()
+            for column in 0..3u64 {
+                let .Some(place) = container.epoch_at(table.columns[column], directory.first, 1_050, mut unpacker)? else { continue }
+                let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+                let plane = sections.cells_at(place.entry, place.parts, 1_050)?
+                cells.push_str(if plane.kind == .Bytes { " ${std.text.from_utf8_lossy(plane.bytes(2))}" } else { " ${plane.numbers[2]}" })
+            }
+            out.push_str("${table.keys} rows,${std.text.from_utf8_lossy(cells.view_of())}; ")
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Adds tables to the recording as a recorder does that comes back to it.
+priv fn add_and_commit(path: str, tables: [FoundTable]) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    writer.add_found(tables)?
+    writer.commit()?
+}
+
+test "tables that were found in a run stand in the recording, and a new version takes the place of the old one" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        add_and_commit("a", [found_table("finding.one", false, 1)?, found_table("finding.two", true, 1)?])?
+        assert told("a")? == "finding.one 1: 3 rows, 0 193 finding.one 2; finding.two 1: 3 rows, 1050 193 finding.two 2; "
+        add_and_commit("a", [found_table("finding.one", false, 2)?])?
+        assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
+        // It counts for the tables of every run, also of those that get none.
+        write_second("a")?
+        let later = found_table("finding.one", false, 2)?
+        later.run = 1
+        add_and_commit("a", [later])?
+        assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
+        add_and_commit("a", [found_table("finding.one", false, 3)?])?
+        assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 3: 3 rows, 0 193 finding.one 2; "
+    }
+}
+
+/// Adds a second run of a hundred hours.
+priv fn write_second(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, made_table(3, true))?
+    write_hours(mut writer, 1_000, 1_100)?
+    writer.finish_run(1, [])?
+}
+
+test "a treated recording holds the same cells, and tables that save too little a byte are left out" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 4_000, true)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let cheap = found_table("finding.cheap", false, 1)?
+        let dear = found_table("finding.dear", true, 1)?
+        dear.worth = 9
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [cheap, dear.clone()], [], SHARES, Stop.new())?
+        assert treated.left_out == 0 && told("b")? == "finding.cheap 1: 3 rows, 0 193 finding.cheap 2; finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        tells_the_same(container, laid, Stop.new())?
+        assert laid_out_by(laid, mut unpacker) == .Some(record.layout.VERSION.to_u64()) && laid_out_by(container, mut unpacker) == .None
+        // A table as large as the recording itself.
+        let large = large_table(160_000)?
+        let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large, dear], [], SHARES, Stop.new())?
+        assert second.left_out == 1 && told("c")? == "finding.dear 1: 3 rows, 1050 193 finding.dear 2; "
+        // The limit is that of the recording as the Rust app packs it, not of how long it is now.
+        let bare = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        assert bare.plain * 5 < bare.before * 4 && bare.after <= bare.plain / 100 * (100 + MOST_GROWN)
+        let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
+        let (beyond, within) = (large_table(room / 10 * 11)?, large_table(room / 10 * 7)?)
+        let third = treat(container, std.sys.Fs.open("e", .ReadWriteCreate)?, [beyond], [], SHARES, Stop.new())?
+        // Its name still stands among the forms.
+        assert third.left_out == 1 && third.after < bare.after + 64 && told("e")? == ""
+        let fourth = treat(container, std.sys.Fs.open("f", .ReadWriteCreate)?, [within], [], SHARES, Stop.new())?
+        assert fourth.left_out == 0 && fourth.after <= bare.plain / 100 * (100 + MOST_GROWN)
+    }
+}
+
+test "a recording that small sections would make too long keeps its own and is only packed" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_many("a", 200, 12)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        tighten(container, std.sys.Fs.open("small", .ReadWriteCreate)?, Stop.new())?
+        let tight = std.sys.Fs.read("small")?.len()
+        let tiny = Shares { together: 1, apart: 1, unread: 1, ..SHARES }
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        assert !treated.is_laid_out
+        // With the same sections only the mark comes on top, and what was weighed is all but the root.
+        assert treated.after > tight && treated.after - tight < 200
+        assert std.num.max(tight, treated.plain) - std.num.min(tight, treated.plain) < 200
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        tells_the_same(container, laid, Stop.new())?
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        assert laid_out_by(laid, mut unpacker) == .Some(record.layout.VERSION.to_u64())
+    }
+}
+
+/// Many small tables, whose epochs share sections once the session has ended.
+priv fn write_many(path: str, tables: u16, hours: i32) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    for id in 0..tables { let _ = writer.declare(0, made_table(id, false))? }
+    for hour in 1_000..1_000 + hours {
+        for at in 0..tables.to_u64() {
+            let row = writer.runs[0].states[at].born(record.file.Key { high: 0, low: (hour % 9).to_u64() })?
+            writer.runs[0].states[at].set(row, 0, .Number(hour.to_i64() * at.to_i64()))?
+            writer.runs[0].states[at].set(row, 1, .Bytes(std.bytes.of_str("province ${hour * 7 % 40} of table $at")))?
+        }
+        writer.end_hour(0, hour)?
+    }
+    writer.finish_run(0, [])?
+    let _ = writer.compact_end(path, .ByTable, PIECES, 0)?
+}
+
+/// A table of numbers that take about so many bytes, however they are packed.
+priv fn large_table(bytes: u64) -> FoundTable fails { record.file.Refused } {
+    let large = found_table("finding.large", false, 1)?
+    large.keys = []
+    large.columns = [record.file.Plane.with_capacity(.Number, 0)]
+    let dice: u64 = 1
+    for row in 0..bytes / 8 {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+        large.keys.push(record.file.Key { high: 0, low: row })
+        large.columns[0].put_number(row, dice.to_i64())
+    }
+    large
+}
+
+test "a recording with one other cell in one hour is not taken for the same" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 1_100, true)?
+        write_with("same", .None)?
+        write_with("other", .Some(-1))?
+        assert differs_from_first("same")? == ""
+        assert differs_from_first("other")? == "the tightened recording differs in table 3 of run 0"
+    }
+}
+
+/// The hours of `write_first`, with a number put into the first row in hour 1,050 if one is given.
+priv fn write_with(path: str, number: Option<i64>) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    write_hours(mut writer, 1_000, 1_050)?
+    if number is .Some(cell) { writer.runs[0].states[0].set(0, 0, .Number(cell))? }
+    write_hours(mut writer, 1_050, 1_100)?
+    writer.finish_run(0, [])?
+}
+
+priv fn differs_from_first(path: str) -> str needs { Writing } fails { record.file.Refused } {
+    let first = record.file.Container.open("a", .Today)?
+    defer first.close()
+    let other = record.file.Container.open(path, .Today)?
+    defer other.close()
+    if (try tells_the_same(first, other, Stop.new())) is .Err(why) { why.text() } else { "" }
+}
+
+test "tables that are refused leave the ones that are there and their version alone" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        add_and_commit("a", [found_table("finding.one", false, 1)?])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+        defer writer.close()
+        let broken: Vec<FoundTable> = []
+        for _ in 0..7 { broken.push(found_table("finding.one", true, 2)?) }
+        broken[0].columns[0] = record.file.Plane.with_capacity(.Number, 0)
+        broken[1].born = .Some([1_050, 1_002, 1_002])
+        broken[2].born = .Some([1_002])
+        broken[3].born = .Some([999, 1_002, 1_002])
+        broken[4].born = .Some([1_002, 1_002, 5_000])
+        broken[5].run = 1
+        broken[6].name = "another"
+        for table in broken {
+            assert (try writer.add_found([table.clone()])) is .Err(.Misused { .. })
+            assert (try treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [table.clone()], [], SHARES, Stop.new())) is .Err(.Misused { .. })
+            std.sys.Fs.remove("b")?
+        }
+        assert (try writer.add_found([found_table("finding.one", false, 2)?, found_table("finding.one", false, 2)?])) is .Err(.Misused { .. })
+        writer.commit()?
+        assert told("a")? == "finding.one 1: 3 rows, 0 193 finding.one 2; "
+    }
+}
+
+test "a treatment keeps the tables of runs that get none, and says which there was no room for" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        write_second("a")?
+        let log = found_table("finding.two", true, 1)?
+        add_and_commit("a", [found_table("finding.one", false, 1)?, log])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        // The run of a recorder that broke off has none until the pass.
+        let later = found_table("finding.one", false, 1)?
+        later.run = 1
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [later.clone()], [], SHARES, Stop.new())?
+        assert treated.left_out == 0 && same_after("a", "b")?
+        let kept = "finding.one 1: 3 rows, 0 193 finding.one 2; finding.two 1: 3 rows, 1050 193 finding.two 2; "
+        assert told("b")? == "${kept}finding.one 1: 3 rows, 0 193 finding.one 2; "
+        // Of another version, it counts for the tables of every run.
+        later.version = 2
+        let _ = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [later.clone()], [], SHARES, Stop.new())?
+        assert same_after("a", "c")? && told("c")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
+        let _ = treat(container, std.sys.Fs.open("d", .ReadWriteCreate)?, [], ["finding.two"], SHARES, Stop.new())?
+        assert same_after("a", "d")? && told("d")? == "finding.one 1: 3 rows, 0 193 finding.one 2; "
+        // A second treatment weighs nothing anew and comes to the same.
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let again = treat(laid, std.sys.Fs.open("e", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        assert again.plain == treated.plain && told("e")? == told("b")? && same_after("b", "e")?
+    }
+}
+
+priv fn same_after(path: str, treated: str) -> bool needs { Writing } fails { record.file.Refused } {
+    let one = record.file.Container.open(path, .Today)?
+    defer one.close()
+    let other = record.file.Container.open(treated, .Today)?
+    defer other.close()
+    (try tells_the_same(one, other, Stop.new())) is .Ok(_)
+}
+
+test "tables that the recording has already count for the limit" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_many("a", 200, 12)?
+        add_garbage("a")?
+        let length = std.sys.Fs.read("a")?.len()
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        // Every epoch in a section of its own, so that the recording has no room to spare.
+        let tiny = Shares { together: 1, apart: 1, unread: 1, ..SHARES }
+        let bare = treat(container, std.sys.Fs.open("bare", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        let room = bare.plain / 100 * (100 + MOST_GROWN) - bare.after
+        assert !bare.is_laid_out && room + 300 < length / 10
+        let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+        defer writer.close()
+        assert writer.add_found([large_table(length / 5)?])? == 1
+        // This fits beside the recording as it was written, and no more once it is packed.
+        assert writer.add_found([large_table(room + 40)?])? == 0
+        writer.commit()?
+        let found = record.file.Container.open("a", .Today)?
+        defer found.close()
+        let treated = treat(found, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], tiny, Stop.new())?
+        assert treated.after < bare.after + 200 && treated.plain <= bare.plain + 64 && treated.left_out == 1 && told("b")? == ""
+    }
+}
+
+/// Makes the recording longer by bytes that count for nothing, as one is while it is written.
+priv fn add_garbage(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    let dice: u64 = 1
+    let junk = std.bytes.Bytes.new()
+    for _ in 0..1_000 {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(11)
+        junk.push_u64_le(dice)
+    }
+    writer.put_facts("notes", 1, junk)?
+    writer.put_facts("notes", 1, b"none")?
+    writer.commit()?
+}
+
+/// Some hours of a table that was read in part, with the recorder's own state and one section of somebody else.
+priv fn write_part(path: str, marks: bool, caller: str, other: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, marks))?
+    writer.runs[0].states[0].stand(.Truncated { missing: 4 })
+    write_hours(mut writer, 1_000, 1_050)?
+    if marks { writer.runs[0].states[0].set_read(0, true)? }
+    write_hours(mut writer, 1_050, 1_100)?
+    writer.put_named(RESUME_NAME, record.write.hours.ResumeEntry.closed(std.bytes.of_str(caller)).encode())?
+    if other != "" { writer.put_named("somebody.else", std.bytes.of_str(other))? }
+    writer.finish_run(0, [])?
+}
+
+/// The same with the recorder's log of what it read, or with a table of another name that nobody can work out again.
+priv fn write_carried(path: str, name: str) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    if name != "" {
+        let form = writer.form(record.file.Form { name: name.clone(), kind: 1, carry: 0, seed: 0, carry_table: true, version: 0, derived: false })
+        let _ = writer.declare(0, table_of(.Carry(form), .Log, [(.Value(0), .Number, 2), (.Value(1), .Number, 2)]))?
+        let _ = writer.runs[0].logs[0].born(1_000, record.file.Key { high: 0, low: 3 }, [.Number(1), .Number(0)])?
+    }
+    write_hours(mut writer, 1_000, 1_100)?
+    writer.finish_run(0, [])?
+}
+
+test "nothing that a recorder wrote can be lost without being noticed" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_part("a", true, "one", "mine")?
+        write_part("same", true, "one", "mine")?
+        write_part("marks", false, "one", "mine")?
+        write_part("state", true, "two", "mine")?
+        write_part("section", true, "one", "yours")?
+        write_part("none", true, "one", "")?
+        assert differs_from_first("same")? == ""
+        assert differs_from_first("marks")? == "the tightened recording differs in table 3 of run 0"
+        assert differs_from_first("state")? == "the tightened recording differs in the recorder's own state"
+        assert differs_from_first("section")? == "the tightened recording differs in section somebody.else"
+        assert differs_from_first("none")? == "the tightened recording differs in section somebody.else"
+        std.sys.Fs.remove("a")?
+        write_carried("a", record.write.hours.READS)?
+        write_carried("bare", "")?
+        assert differs_from_first("bare")? == "the tightened recording differs in table recorder.reads of run 0"
+        std.sys.Fs.remove("a")?
+        // Only a recorder that goes on needs these.
+        write_carried("a", RECOVERY_FORMS[0])?
+        assert differs_from_first("bare")? == ""
+        std.sys.Fs.remove("a")?
+        // More than there was is no copy either.
+        write_carried("a", "")?
+        write_carried("more", record.write.hours.READS)?
+        assert differs_from_first("more")? == "the tightened recording differs in table recorder.reads of run 0"
+    }
+}
+
+test "a recording that was written on and then only packed is not laid out" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let _ = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        // Packed once more as it is, it stays laid out.
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        tighten(laid, std.sys.Fs.open("again", .ReadWriteCreate)?, Stop.new())?
+        let again = record.file.Container.open("again", .Today)?
+        defer again.close()
+        assert laid_out_by(laid, mut unpacker) is .Some(_) && laid_out_by(again, mut unpacker) is .Some(_)
+        write_second("b")?
+        let on = record.file.Container.open("b", .Today)?
+        defer on.close()
+        assert laid_out_by(on, mut unpacker) == .None
+        tighten(on, std.sys.Fs.open("c", .ReadWriteCreate)?, Stop.new())?
+        let tight = record.file.Container.open("c", .Today)?
+        defer tight.close()
+        assert is_tight(tight, mut unpacker) && laid_out_by(tight, mut unpacker) == .None
+    }
+}
+
+test "a table of this kind that somebody made in another way stays as it is" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        {
+            let container = record.file.Container.open("a", .Today)?
+            defer container.close()
+            let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+            defer writer.close()
+            let _ = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+            let _ = writer.declare(0, made_table(3, true))?
+            // It changes from hour to hour, which none that `add_found` writes does.
+            let form = writer.form(found_table("finding.one", false, 1)?.form())
+            let odd = made_table(0, false)
+            odd.table = .Form(form)
+            let _ = writer.declare(0, odd)?
+            for hour in 1_000..1_100i32 {
+                let row = writer.runs[0].states[1].born(record.file.Key { high: 0, low: 1 })?
+                writer.runs[0].states[1].set(row, 0, .Number(hour.to_i64()))?
+                write_hours(mut writer, hour, hour + 1)?
+            }
+            writer.finish_run(1, [])?
+        }
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let found = found_table("finding.one", false, 1)?
+        let treated = treat(container, std.sys.Fs.open("b", .ReadWriteCreate)?, [found], [], SHARES, Stop.new())?
+        assert treated.left_out == 0 && same_after("a", "b")?
+        let laid = record.file.Container.open("b", .Today)?
+        defer laid.close()
+        let unpacker = laid.unpacker()
+        defer unpacker.close()
+        let directory = laid.run_directory(laid.runs[1], mut unpacker)?
+        assert directory.tables.len() == 2
+        let cells = record.write.hours.cells_at(laid, directory, 1, .Value(0), 1_077, mut unpacker)?
+        assert cells.numbers[0] == 1_077
+    }
+}
