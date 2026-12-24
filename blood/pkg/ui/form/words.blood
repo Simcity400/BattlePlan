@@ -20,16 +20,20 @@ priv fn is_running(lines: Lines) -> bool {
 /// How large a text is. `wrap_at`: where one that runs over several lines is broken when nobody says how much room there is.
 priv fn size_of(text: str, style: glyph.TypeStyle, lines: Lines, wrap_at: f32, known: ui.flex.Known, room: ui.flex.Room) -> ui.flex.Size needs { draw.text.Measure } {
     if lines is .Raw { wraps } { return raw_size(text, style, wraps, known, room) }
-    let full = width_of(text, style)
     let width: f32 = 0.0
     if known.width is .Some(w) { width = w } else {
+        let full = width_of(text, style)
         let there = full
         match room.width {
             .Room(w) => there = w
             .Least => {
                 if lines is .Path { there = 0.0 } else { if is_running(lines) {
                     there = 0.0
-                    for word in game.text.words(text) { there = there.max(width_of(word, style)) }
+                    let at: u64 = 0
+                    while word_from(text, at, text.len()) is .Some(word) {
+                        there = there.max(word.width(text, style))
+                        at = word.to
+                    }
                 } }
             }
             .Most => if is_running(lines) && wrap_at > 0.0 { there = full.min(wrap_at) }
@@ -39,8 +43,8 @@ priv fn size_of(text: str, style: glyph.TypeStyle, lines: Lines, wrap_at: f32, k
     let count: u64 = match lines {
         .One | .Raw { .. } => 1
         .Path => path_lines(text, style, width.max(1.0)).len()
-        .Wrapped(most) => std.num.max(wrap(text, style, width.max(1.0), std.num.max(most, 1), false).len(), 1)
-        .Counted(most) => std.num.max(wrap(text, style, width.max(1.0), std.num.max(most, 1), true).len(), 1)
+        .Wrapped(most) => count_lines(text, style, width.max(1.0), most, false)
+        .Counted(most) => count_lines(text, style, width.max(1.0), most, true)
     }
     ui.flex.Size { width, height: known.height ?? count.to_f32() * style.line_height }
 }
@@ -58,30 +62,7 @@ priv fn raw_size(text: str, style: glyph.TypeStyle, wraps: bool, known: ui.flex.
 /// one blank. When there are more than `most`, the last one holds all the rest.
 pub fn wrap(text: str, style: glyph.TypeStyle, room: f32, most: u32, keeps_counts: bool) -> Vec<str> needs { draw.text.Measure } {
     let out: Vec<str> = []
-    for paragraph in text.split("\n") {
-        let words = game.text.words(paragraph)
-        let line = ""
-        let i: u64 = 0
-        while i < words.len() {
-            let next: str = words[i].to_owned()
-            i += 1
-            if keeps_counts && i < words.len() && words[i].starts_with("×") {
-                next.push(" ")
-                next.push(words[i])
-                i += 1
-            }
-            if line.is_empty() {
-                line = next
-                continue
-            }
-            let longer = "$line $next"
-            if width_of(longer, style) > room {
-                out.push(line)
-                line = next
-            } else { line = longer }
-        }
-        out.push(line)
-    }
+    break_words(text, style, room, keeps_counts) { line => out.push(line.words(text)) }
     if out.len() > most.to_u64() {
         let from = std.num.max(most, 1).to_u64() - 1
         let rest = std.text.join(out.slice(from, out.len()), " ")
@@ -89,6 +70,90 @@ pub fn wrap(text: str, style: glyph.TypeStyle, room: f32, most: u32, keeps_count
         out.push(rest)
     }
     out
+}
+/// How many lines that are.
+priv fn count_lines(text: str, style: glyph.TypeStyle, room: f32, most: u32, keeps_counts: bool) -> u64 needs { draw.text.Measure } {
+    let count: u64 = 0
+    break_words(text, style, room, keeps_counts) { _ => count += 1 }
+    std.num.min(count, std.num.max(most, 1).to_u64())
+}
+/// Some words of a text, by its bytes. `is_plain`: they stand there with one blank between them, as they are shown.
+@derive(Copy)
+priv struct Stretch { from: u64, to: u64, is_plain: bool = true }
+priv fn Stretch.words(s: Stretch, text: str) -> str {
+    if s.is_plain { return "${text[s.from..s.to]}" }
+    let out = ""
+    let at = s.from
+    while word_from(text, at, s.to) is .Some(word) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(text[word.from..word.to])
+        at = word.to
+    }
+    out
+}
+priv fn Stretch.width(s: Stretch, text: str, style: glyph.TypeStyle) -> f32 needs { draw.text.Measure } { if s.is_plain { width_of(text[s.from..s.to], style) } else { width_of(s.words(text), style) } }
+/// The next word from a place on, before `end`.
+priv fn word_from(text: str, at: u64, end: u64) -> Option<Stretch> {
+    let from = at
+    while from < end {
+        let c = std.text.decode_char(text, from)
+        if !std.text.is_whitespace(c.c) { break }
+        from += c.len
+    }
+    if from >= end { return .None }
+    let to = from
+    while to < end {
+        let c = std.text.decode_char(text, to)
+        if std.text.is_whitespace(c.c) { break }
+        to += c.len
+    }
+    .Some(Stretch { from, to })
+}
+/// Both and what is between them.
+priv fn Stretch.with(s: Stretch, next: Stretch, text: str) -> Stretch { Stretch { from: s.from, to: next.to, is_plain: s.is_plain && next.is_plain && next.from == s.to + 1 && text.byte(s.to) == ' ' } }
+/// Says each line, the first first. A line of the text without words is one without words here too.
+priv fn break_words(text: str, style: glyph.TypeStyle, room: f32, keeps_counts: bool, each: (Stretch) -> ()) needs { draw.text.Measure } {
+    let start: u64 = 0
+    while start <= text.len() {
+        let end = start
+        while end < text.len() && text.byte(end) != '\n' { end += 1 }
+        let line: Option<Stretch> = .None
+        let at = start
+        let is_first = true
+        while word_from(text, at, end) is .Some(word) {
+            at = word.to
+            if keeps_counts && text[at..end].len() > 0 { if word_from(text, at, end) is .Some(count) { if text[count.from..count.to].starts_with("×") {
+                word = word.with(count, text)
+                at = count.to
+            } } }
+            let .Some(own) = line else {
+                line = .Some(word)
+                continue
+            }
+            let longer = own.with(word, text)
+            // Most texts fit as they are: then only all of it is measured.
+            if is_first {
+                is_first = false
+                let all = rest_of(own, text, end)
+                if all.to > longer.to && all.width(text, style) <= room {
+                    line = .Some(all)
+                    break
+                }
+            }
+            if longer.width(text, style) > room {
+                each(own)
+                line = .Some(word)
+            } else { line = .Some(longer) }
+        }
+        each(line ?? Stretch { from: start, to: start })
+        start = end + 1
+    }
+}
+/// From a stretch up to the last word before `end`.
+priv fn rest_of(s: Stretch, text: str, end: u64) -> Stretch {
+    let all = s
+    while word_from(text, all.to, end) is .Some(next) { all = all.with(next, text) }
+    all
 }
 
 /// Where the lines of a path end: each as a stretch of its bytes.

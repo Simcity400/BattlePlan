@@ -36,14 +36,14 @@ priv fn timed(mut out: str, name: str, work: (u64) -> ()) needs { sys.process.Na
     out.push("$name ${least.round().to_u64()} ${most.round().to_u64()} $first ${count / 10}.${count % 10}\n")
 }
 
-priv fn build_page(mut form: ui.form.Form<()>, rows: u64, tokens: draw.style.Tokens) {
+priv fn build_page(mut form: ui.form.Form<()>, names: [str], notes: [str], tokens: draw.style.Tokens) {
     form.begin(key_of(0), ui.flex.Style { padding: ui.flex.sides(8.0, 8.0), ..ui.flex.column(4.0) }, ())
     let (body, label, strong) = (tokens.type_scale.get(.Body), tokens.type_scale.get(.Label), tokens.type_scale.get(.BodyStrong))
-    for i in 0..rows {
+    for i in 0..names.len() {
         let row = form.add(ui.flex.Style { align: .Middle, gap_x: 8.0, gap_y: 8.0, padding: ui.flex.sides(4.0, 2.0) }, ())
         form.enter(row)
-        let _ = form.words(ui.flex.Style { shrink: 0.0 }, "Setting $i", body, .One, ())
-        let _ = form.words(ui.flex.Style { grow: 1.0, basis: .Px(0.0) }, "A longer explanation that runs over more than one line, and has the number $i.", label, .Wrapped(3), ())
+        let _ = form.words(ui.flex.Style { shrink: 0.0 }, names[i], body, .One, ())
+        let _ = form.words(ui.flex.Style { grow: 1.0, basis: .Px(0.0) }, notes[i], label, .Wrapped(3), ())
         let button = form.place(draw.marks.Key.of("change").child(i), ui.route.Sense.CLICK, ui.flex.Style { align: .Middle, justify: .Middle, ..ui.flex.fixed(60.0, 20.0) }, ())
         form.enter(button)
         let _ = form.words(ui.flex.Style {}, "Change", strong, .One, ())
@@ -75,13 +75,15 @@ pub fn cost() -> str needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys
     provide { Ruled } {
         for rows in [4u64, 40, 400] {
             let form = ui.form.Form.new<()>()
+            let names: Vec<str> = ["Setting $i" for i in 0..rows]
+            let notes: Vec<str> = ["A longer explanation that runs over more than one line, and has the number $i." for i in 0..rows]
             timed(mut out, "layout-$rows", { turn =>
-                build_page(mut form, rows, tokens)
+                build_page(mut form, names, notes, tokens)
                 form.lay_out(draw.marks.Stamp { bits: turn }, bounds)
             })
             let (width, height) = form.size()
             out.push("size layout-$rows ${form.len()} ${width.to_u64()} ${height.to_u64()}\n")
-            build_page(mut form, rows, tokens)
+            build_page(mut form, names, notes, tokens)
             form.lay_out(draw.marks.Stamp { bits: 1 }, bounds)
             let built: u64 = 0
             timed(mut out, "layout-$rows-unchanged", { _ => if form.needs(draw.marks.Stamp { bits: 1 }, bounds) { built += 1 } })

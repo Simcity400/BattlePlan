@@ -8,6 +8,11 @@ pub struct Group {
     /// The first one holds all others.
     priv nodes: Vec<window.access.Node>
     priv keys: Vec<draw.marks.Key>
+    /// While it is built: what it said before, and how often each key was there once the keys are no longer those of before.
+    priv old: Vec<window.access.Node>
+    priv old_keys: Vec<draw.marks.Key>
+    priv is_counting: bool
+    priv repeats: Map<u64, u64>
 }
 /// All that is said of a window. After each turn only what changed goes to the reader.
 pub struct Page {
@@ -43,7 +48,7 @@ pub fn Page.group(mut p: Page, key: draw.marks.Key, stamp: draw.marks.Stamp, rec
     let at = p.count
     p.count += 1
     let place = p.groups[at..].find_index { group => group.key == key }
-    let old: Vec<window.access.Node> = []
+    let (old, old_keys): (Vec<window.access.Node>, Vec<draw.marks.Key>) = ([], [])
     if place is .Some(further) {
         if further > 0 {
             p.groups.swap(at, at + further)
@@ -51,22 +56,28 @@ pub fn Page.group(mut p: Page, key: draw.marks.Key, stamp: draw.marks.Stamp, rec
         }
         if p.groups[at].stamp == stamp && p.groups[at].scale == p.scale { return }
         old = std.mem.replace(mut p.groups[at].nodes, [])
+        old_keys = std.mem.replace(mut p.groups[at].keys, [])
     } else { p.is_new_root = true }
     let first = own
     first.id = window.access.NodeId { number: key.bits }
     first.bounds = .Some(box_of(rect, p.scale))
-    let group = Group { key, stamp, scale: p.scale, nodes: [first], keys: [key] }
+    let group = Group { key, stamp, scale: p.scale, nodes: [first], keys: [key], old, old_keys, is_counting: false, repeats: Map.new() }
     build(mut group)
     // Most stand where they stood. The others are looked up, in a list that is made for the first of them.
     let places: Map<u64, u64> = Map.new()
+    let count = group.old.len()
     for i in 0..group.nodes.len() {
         let was = i
-        if i >= old.len() || old[i].id != group.nodes[i].id {
-            if places.is_empty() { for k in 0..old.len() { let _ = places.insert(old[k].id.number, k) } }
-            was = places.get(group.nodes[i].id.number) ?? old.len()
+        if i >= count || group.old[i].id != group.nodes[i].id {
+            if places.is_empty() { for k in 0..count { let _ = places.insert(group.old[k].id.number, k) } }
+            was = places.get(group.nodes[i].id.number) ?? count
         }
-        if was >= old.len() || old[was] != group.nodes[i] { p.changed.push(group.nodes[i].clone()) }
+        if was >= count || group.old[was] != group.nodes[i] { p.changed.push(group.nodes[i].clone()) }
     }
+    group.old = []
+    group.old_keys = []
+    group.is_counting = false
+    group.repeats = Map.new()
     if place is .Some(_) { p.groups[at] = group } else {
         p.groups.push(group)
         p.groups.swap(at, p.groups.len() - 1)
@@ -171,17 +182,22 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
     let root: Option<u64> = if shape is .Some(own) { marks.find_index { mark => mark.said.role == root_role(own) } } else { .None }
     let entries: u64 = 0
     if root is .Some(at) { for mark in marks { if mark.said.role is .ListItem && mark.parent == .Some(at.to_u32()) { entries += 1 } } }
-    // The number of each mark's node, and how often each key was there.
+    // The number of each mark's node.
     let places: Vec<Option<u64>> = Vec.with_capacity(marks.len())
-    let repeats: Map<u64, u64> = Map.new()
     let position: u64 = 0
     for i in 0..marks.len() {
-        let said = marks[i].said.clone()
-        let own = node(role_of(said.role), said.name)
-        if said.value is .Some(value) { own.value = .Some(value.spoken.clone()) }
-        if said.pressed is .Some(on) { own.toggled = .Some(on_or_off(on)) }
-        if is_pressable(said.role) { own.actions = [.Click, .Focus] }
-        let up = marks[i].parent
+        let (role, up) = (marks[i].said.role, marks[i].parent)
+        let rect = ui.form.meet(marks[i].said.bounds.moved(frame.x0, frame.y0), clip)
+        let is_entry = role is .ListItem && root is .Some(at) && up == .Some(at.to_u32())
+        if rect.is_empty() {
+            if is_entry && shape is .Some(.Choices) { position += 1 }
+            places.push(.None)
+            continue
+        }
+        let own = node(role_of(role), marks[i].said.name)
+        if marks[i].said.value is .Some(value) { own.value = .Some(value.spoken.clone()) }
+        if marks[i].said.pressed is .Some(on) { own.toggled = .Some(on_or_off(on)) }
+        if is_pressable(role) { own.actions = [.Click, .Focus] }
         if root is .Some(at) && shape is .Some(whole) {
             if i == at {
                 own.role = match whole { .Choices => .ListBox, .Region => .Region, .Grid => .Grid, .Lanes => .Table }
@@ -189,7 +205,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
                 own.label = label.clone()
                 if whole is .Choices { own.entries = .Some(entries) }
             }
-            if said.role is .ListItem && up == .Some(at.to_u32()) {
+            if is_entry {
                 if whole is .Choices {
                     own.role = .ListBoxOption
                     own.position = .Some(position)
@@ -197,12 +213,7 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
                 }
                 if whole is .Lanes { own.role = .Row }
             }
-            if whole is .Grid && said.role is .Cell && lies_in(marks, i, at) { own.role = .GridCell }
-        }
-        let rect = ui.form.meet(said.bounds.moved(frame.x0, frame.y0), clip)
-        if rect.is_empty() {
-            places.push(.None)
-            continue
+            if whole is .Grid && role is .Cell && lies_in(marks, i, at) { own.role = .GridCell }
         }
         let within: Option<u64> = .None
         while up is .Some(at) {
@@ -212,11 +223,26 @@ pub fn Group.sheet(mut g: Group, marks: [draw.acts.Spoken], frame: draw.marks.Re
             up = marks[at.to_u64()].parent
         }
         own.bounds = .Some(box_of(rect, g.scale))
-        let repeat = repeats.get(said.key.bits) ?? 0
-        let _ = repeats.insert(said.key.bits, repeat + 1)
         places.push(.Some(g.nodes.len()))
-        let _ = g.put(said.key, window.access.NodeId { number: g.key.child(said.key).child(repeat).bits }, own, within ?? 0)
+        let id = g.id_of(marks[i].said.key)
+        let _ = g.put(marks[i].said.key, id, own, within ?? 0)
     }
+}
+/// The number of the next node: made of the key and how often that was there already. As long as the keys are those of before, so are the
+/// numbers.
+priv fn Group.id_of(mut g: Group, key: draw.marks.Key) -> window.access.NodeId {
+    let at = g.nodes.len()
+    if !g.is_counting {
+        if at < g.old_keys.len() && g.old_keys[at] == key { return g.old[at].id }
+        g.is_counting = true
+        for i in 0..g.keys.len() {
+            let one = g.keys[i].bits
+            let _ = g.repeats.insert(one, (g.repeats.get(one) ?? 0) + 1)
+        }
+    }
+    let repeat = g.repeats.get(key.bits) ?? 0
+    let _ = g.repeats.insert(key.bits, repeat + 1)
+    window.access.NodeId { number: g.key.child(key).child(repeat).bits }
 }
 priv fn lies_in(marks: [draw.acts.Spoken], i: u64, holder: u64) -> bool {
     let up = marks[i].parent
