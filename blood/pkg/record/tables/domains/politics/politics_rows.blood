@@ -1,0 +1,161 @@
+/// Political power by day and by cause, and changes of government.
+namespace record.tables.domains.politics
+
+@derive(Eq, record.rows.Value)
+pub struct PowerIdentity {
+    pub action: record.tables.base.PowerAction
+    pub item_token: Option<u32>
+    pub item_key: Vec<u8>
+    pub slot_key: Vec<u8>
+    pub character: Option<u32>
+    pub object_kind: record.tables.base.PowerObjectKind
+    pub object_reference: Option<u64>
+    pub target_country: Option<u32>
+    pub target_state: Option<u32>
+    pub target_region: Option<u32>
+    pub origin_kind: record.tables.base.PowerOriginKind
+    pub origin_token: Option<u32>
+    pub origin_key: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.politics.check_country_power_daily)
+pub struct CountryPowerDailyRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub epoch: u64
+    pub day_hour: i32
+    pub pp_gross_gain_raw: Option<i64>
+    pub pp_cost_raw: Option<i64>
+    pub pp_net_gain_raw: Option<i64>
+    pub pp_realized_delta_raw: Option<i64>
+    pub pp_sequence: Option<u64>
+    pub cp_gain_raw: Option<i64>
+    pub cp_realized_delta_raw: Option<i64>
+    pub cp_sequence: Option<u64>
+    pub instance: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.politics.check_country_power_change)
+pub struct CountryPowerChangeRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub epoch: u64
+    pub hour: i32
+    pub currency: record.tables.base.PowerCurrency
+    pub operation: record.tables.base.PowerOperation
+    pub balance_before_raw: i64
+    pub balance_after_raw: record.rows.Retired<i64>
+    pub requested_delta_raw: Option<i64>
+    pub cause: record.tables.base.PowerCause
+    pub site: record.tables.base.PowerSite
+    @record.rows.Row(nested: true) pub identity: PowerIdentity
+    pub instance: u32
+    pub realized_delta_raw: record.rows.Recorded<i64>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.domains.politics.check_country_power_daily_cost)
+pub struct CountryPowerDailyCostRow {
+    @record.rows.Row(key_shift: 32) pub country: u32
+    @record.rows.Row(key_shift: 0) pub ordinal: u32
+    pub epoch: u64
+    pub day_hour: i32
+    pub pp_sequence: u64
+    pub component: record.tables.base.PowerDailyCostKind
+    pub cost_raw: i64
+    pub cause: record.tables.base.PowerCause
+    pub site: record.tables.base.PowerSite
+    @record.rows.Row(nested: true) pub identity: PowerIdentity
+    pub instance: u32
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 96, check: record.tables.domains.politics.check_government_change)
+pub struct GovernmentChangeRow {
+    @record.rows.Row(key_shift: 64) pub country: u32
+    @record.rows.Row(key_shift: 0) pub sequence: u64
+    pub epoch: u64
+    pub hour: i32
+    pub before_party: Option<u32>
+    pub after_party: Option<u32>
+    pub before_ideology: Option<u32>
+    pub after_ideology: Option<u32>
+    pub cause: record.tables.base.GovernmentCause
+    pub actor_country: Option<u32>
+    pub origin_kind: record.tables.base.PowerOriginKind
+    pub origin_token: Option<u32>
+    pub origin_key: Vec<u8>
+    pub site: record.tables.base.PowerSite
+    pub instance: u32
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32, check: record.tables.domains.politics.check_politics_capture_coverage)
+pub struct PoliticsCaptureCoverageRow {
+    @record.rows.Row(key_shift: 0) pub country: u32
+    pub epoch: u64
+    pub since_hour: i32
+    pub through_hour: i32
+    pub streams: u8
+    pub instance: u32
+}
+
+/// A gain or cost with its cause named. What is named and what is not has to fit together.
+priv fn check_identity(identity: PowerIdentity) fails { record.Invalid } {
+    if (identity.object_kind == .None) != identity.object_reference.is_none() { fail record.Invalid { why: "power reference requires its domain" } }
+    if identity.origin_kind == .None && (identity.origin_token.is_some() || !identity.origin_key.is_empty()) {
+        fail record.Invalid { why: "power origin identity requires its kind" }
+    }
+}
+
+priv fn check_country_power_daily(row: CountryPowerDailyRow) fails { record.Invalid } {
+    if game.number.rem_euclid_i32(row.day_hour, 24) != 0 || !valid_rates(row) { fail record.Invalid { why: "invalid daily power origin or sum" } }
+}
+
+/// Political power is known whole or not at all, and so is command power.
+priv fn valid_rates(row: CountryPowerDailyRow) -> bool {
+    let known: u32 = 0
+    if row.pp_gross_gain_raw.is_some() { known += 1 }
+    if row.pp_cost_raw.is_some() { known += 1 }
+    if row.pp_net_gain_raw.is_some() { known += 1 }
+    if row.pp_realized_delta_raw.is_some() { known += 1 }
+    if row.pp_sequence.is_some() { known += 1 }
+    let adds_up = known == 0 || (known == 5 && (row.pp_gross_gain_raw ?? 0).wrapping_sub(row.pp_cost_raw ?? 0) == (row.pp_net_gain_raw ?? 0))
+    adds_up && row.cp_gain_raw.is_some() == row.cp_realized_delta_raw.is_some() && row.cp_gain_raw.is_some() == row.cp_sequence.is_some()
+}
+
+priv fn check_country_power_change(row: CountryPowerChangeRow) fails { record.Invalid } { check_identity(row.identity)? }
+
+priv fn check_country_power_daily_cost(row: CountryPowerDailyCostRow) fails { record.Invalid } {
+    if game.number.rem_euclid_i32(row.day_hour, 24) != 0 { fail record.Invalid { why: "daily cost must retain midnight origin" } }
+    check_identity(row.identity)?
+}
+
+priv fn check_government_change(row: GovernmentChangeRow) fails { record.Invalid } {
+    if row.origin_kind == .None && (row.origin_token.is_some() || !row.origin_key.is_empty()) { fail record.Invalid { why: "government origin identity requires its kind" } }
+}
+
+/// The bits of `streams`.
+pub const PoliticsCaptureCoverageRow.PP: u8 = 1
+pub const PoliticsCaptureCoverageRow.CP: u8 = 2
+pub const PoliticsCaptureCoverageRow.PP_DAILY_COSTS: u8 = 4
+pub const PoliticsCaptureCoverageRow.GOVERNMENT: u8 = 8
+pub const PoliticsCaptureCoverageRow.ALL_STREAMS: u8 = 15
+
+priv fn check_politics_capture_coverage(row: PoliticsCaptureCoverageRow) fails { record.Invalid } {
+    if row.since_hour > row.through_hour || row.streams > PoliticsCaptureCoverageRow.ALL_STREAMS { fail record.Invalid { why: "invalid politics coverage interval or bits" } }
+}
+
+/// The balance behind the change. Older recordings hold it itself, newer ones the difference.
+pub fn CountryPowerChangeRow.balance_after(row: CountryPowerChangeRow) -> i64 {
+    match row.realized_delta_raw {
+        .Value(delta) => row.balance_before_raw.wrapping_add(delta)
+        .NotRecorded => row.balance_after_raw.value
+    }
+}
+
+/// What the balance changed by. It needs 65 bits.
+pub fn CountryPowerChangeRow.realized_delta(row: CountryPowerChangeRow) -> game.number.Wide {
+    game.number.Wide.from_i64(row.balance_after()).wrapping_sub(game.number.Wide.from_i64(row.balance_before_raw))
+}

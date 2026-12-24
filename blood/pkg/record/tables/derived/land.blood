@@ -1,0 +1,301 @@
+/// Divisions, land battles and what they cost. Worked out from the recorded tables.
+namespace record.tables.derived
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct ArmyTotalRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub owner_divisions: record.rows.Recorded<i64>
+    pub owner_strength_raw: record.rows.Recorded<i64>
+    pub host_divisions: record.rows.Recorded<i64>
+    pub host_strength_raw: record.rows.Recorded<i64>
+    pub owner_battalions: record.rows.Recorded<i64>
+    pub host_battalions: record.rows.Recorded<i64>
+    pub owner_manpower: record.rows.Recorded<i64>
+    pub host_manpower: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72)
+pub struct ArmyMixRow {
+    @record.rows.Row(key_shift: 40) pub slot: u32
+    @record.rows.Row(key_shift: 32) pub attribution: u8
+    @record.rows.Row(key_shift: 0) pub token: u32
+    pub battalions: i64
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 104)
+pub struct ArmyGroupTotalRow {
+    @record.rows.Row(key_shift: 72) pub slot: u32
+    @record.rows.Row(key_shift: 64) pub attribution: u8
+    @record.rows.Row(key_shift: 0) pub group: u64
+    pub divisions: record.rows.Recorded<i64>
+    pub strength_raw: record.rows.Recorded<i64>
+    pub manpower: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct CountryDeployedManpowerRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub army: record.rows.Recorded<i32>
+    pub navy: record.rows.Recorded<i32>
+    pub navy_required: record.rows.Recorded<i32>
+    pub air: record.rows.Recorded<i32>
+    pub exile_air: record.rows.Recorded<i32>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 72, check: record.tables.derived.check_military_aid)
+pub struct MilitaryAidRow {
+    @record.rows.Row(key_shift: 40) pub sender: u32
+    @record.rows.Row(key_shift: 8) pub host: u32
+    @record.rows.Row(key_shift: 0) pub channel: u8
+    pub divisions: record.rows.Recorded<i64>
+}
+
+pub const MilitaryAidRow.VOLUNTEERS: u8 = 0
+pub const MilitaryAidRow.EXPEDITIONARIES: u8 = 1
+pub const MilitaryAidRow.TALLIES: u8 = 2
+
+priv fn check_military_aid(row: MilitaryAidRow) fails { record.Invalid } {
+    if row.channel > MilitaryAidRow.TALLIES { fail record.Invalid { why: "a military aid row's channel is past tallies" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 32)
+pub struct SupplyHealthRow {
+    @record.rows.Row(key_shift: 0) pub slot: u32
+    pub no_supply: record.rows.Recorded<i64>
+    pub strained: record.rows.Recorded<i64>
+    pub in_supply: record.rows.Recorded<i64>
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 40, check: record.tables.derived.check_division_equipment_count)
+pub struct DivisionEquipmentCountRow {
+    @record.rows.Row(key_shift: 8) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub side: u8
+    pub divisions: record.rows.Recorded<i64>
+    pub short: record.rows.Recorded<i64>
+    pub unknown: record.rows.Recorded<i64>
+    pub unpooled: record.rows.Recorded<i64>
+    pub unclassified: record.rows.Recorded<i64>
+    pub unresolved: i64
+    pub pool_hour: Option<i32>
+    pub stock_hour: Option<i32>
+}
+
+pub const DivisionEquipmentCountRow.OWNER: u8 = 0
+pub const DivisionEquipmentCountRow.HOST: u8 = 1
+
+priv fn check_division_equipment_count(row: DivisionEquipmentCountRow) fails { record.Invalid } {
+    if row.side > DivisionEquipmentCountRow.HOST { fail record.Invalid { why: "a division equipment row's side is past host" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 73, check: record.tables.derived.check_division_equipment_type)
+pub struct DivisionEquipmentTypeRow {
+    @record.rows.Row(key_shift: 41) pub slot: u32
+    @record.rows.Row(key_shift: 33) pub side: u8
+    @record.rows.Row(key_shift: 0) pub archetype: Option<u32>
+    pub held: record.rows.Recorded<i64>
+    pub needed: record.rows.Recorded<i64>
+    pub filled: record.rows.Recorded<i64>
+    pub missing: record.rows.Recorded<i64>
+    pub short: record.rows.Recorded<i64>
+    pub stock: record.rows.Recorded<i64>
+}
+
+priv fn check_division_equipment_type(row: DivisionEquipmentTypeRow) fails { record.Invalid } {
+    if row.side > DivisionEquipmentCountRow.HOST { fail record.Invalid { why: "a division equipment row's side is past host" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 106, check: record.tables.derived.check_division_equipment_design)
+pub struct DivisionEquipmentDesignRow {
+    @record.rows.Row(key_shift: 74) pub slot: u32
+    @record.rows.Row(key_shift: 66) pub side: u8
+    @record.rows.Row(key_shift: 33) pub archetype: Option<u32>
+    @record.rows.Row(key_shift: 0) pub variant: Option<u32>
+    pub held: record.rows.Recorded<i64>
+}
+
+priv fn check_division_equipment_design(row: DivisionEquipmentDesignRow) fails { record.Invalid } {
+    if row.side > DivisionEquipmentCountRow.HOST { fail record.Invalid { why: "a division equipment row's side is past host" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_division_equipment_template)
+pub struct DivisionEquipmentTemplateRow {
+    @record.rows.Row(key_shift: 72) pub slot: u32
+    @record.rows.Row(key_shift: 64) pub side: u8
+    @record.rows.Row(key_shift: 0) pub template: u64
+    pub divisions: record.rows.Recorded<i64>
+    pub unknown: record.rows.Recorded<i64>
+    pub types_short: record.rows.Recorded<i64>
+    pub manpower: record.rows.Recorded<i64>
+    pub manpower_lacking: record.rows.Recorded<i64>
+    pub required: record.rows.Recorded<i64>
+    pub hp: record.rows.Recorded<i64>
+    pub hp_max: record.rows.Recorded<i64>
+    pub hp_max_lacking: record.rows.Recorded<i64>
+    pub needed: record.rows.Recorded<i64>
+    pub held: record.rows.Recorded<i64>
+    pub need_missing: Vec<u8>
+}
+
+priv fn check_division_equipment_template(row: DivisionEquipmentTemplateRow) fails { record.Invalid } {
+    if row.side > DivisionEquipmentCountRow.HOST { fail record.Invalid { why: "a division equipment row's side is past host" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct LandBattleRow {
+    @record.rows.Row(key_shift: 0) pub combat: u64
+    pub start_hour: i32
+    pub start_exact: bool
+    pub counter_base: i32
+    pub peak_total: record.rows.Recorded<u32>
+    pub peak_total_hour: record.rows.Recorded<i32>
+    pub peak_attackers: record.rows.Recorded<u32>
+    pub peak_attackers_hour: record.rows.Recorded<i32>
+    pub peak_defenders: record.rows.Recorded<u32>
+    pub peak_defenders_hour: record.rows.Recorded<i32>
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 97, check: record.tables.derived.check_land_battle_end)
+pub struct LandBattleEndRow {
+    @record.rows.Row(key_shift: 33) pub combat: u64
+    @record.rows.Row(key_shift: 32) pub result_only: bool
+    @record.rows.Row(key_shift: 0) pub start_hour: i32
+    pub kind: u8
+    pub end_hour: i32
+    pub start_exact: bool
+    pub counter_base: i32
+    pub province: u32
+    pub last_read: Option<i32>
+    pub last_duration: record.rows.Recorded<i32>
+    pub peak_total: record.rows.Recorded<u32>
+    pub peak_total_hour: record.rows.Recorded<i32>
+    pub peak_attackers: record.rows.Recorded<u32>
+    pub peak_attackers_hour: record.rows.Recorded<i32>
+    pub peak_defenders: record.rows.Recorded<u32>
+    pub peak_defenders_hour: record.rows.Recorded<i32>
+    pub attacker_manpower: record.rows.Recorded<i32>
+    pub defender_manpower: record.rows.Recorded<i32>
+    pub attackers: record.rows.Recorded<Vec<u32>>
+    pub defenders: record.rows.Recorded<Vec<u32>>
+    pub countries_unknown: u8
+    pub result: Option<u64>
+    pub result_read: bool
+    pub winners: record.rows.Recorded<u8>
+    pub result_duration: record.rows.Recorded<i32>
+    pub attacker_terminal: record.rows.Recorded<i32>
+    pub defender_terminal: record.rows.Recorded<i32>
+    pub result_attackers: record.rows.Recorded<Vec<u32>>
+    pub result_defenders: record.rows.Recorded<Vec<u32>>
+    pub result_unknown: u8
+    @record.rows.Row(nested: true) pub attacker_terminal_equipment: record.rows.Recorded<Vec<record.tables.base.LandEquipmentLoss>>
+    @record.rows.Row(nested: true) pub defender_terminal_equipment: record.rows.Recorded<Vec<record.tables.base.LandEquipmentLoss>>
+}
+
+pub const LandBattleEndRow.ABSENT: u8 = 0
+pub const LandBattleEndRow.REUSED: u8 = 1
+pub const LandBattleEndRow.FINALIZED: u8 = 2
+pub const LandBattleEndRow.UNKNOWN: u8 = 3
+pub const LandBattleEndRow.RESULT_ONLY: u8 = 4
+pub const LandBattleEndRow.ATTACKERS_UNKNOWN: u8 = 1
+pub const LandBattleEndRow.DEFENDERS_UNKNOWN: u8 = 2
+
+priv fn check_land_battle_end(row: LandBattleEndRow) fails { record.Invalid } {
+    if row.kind > LandBattleEndRow.RESULT_ONLY { fail record.Invalid { why: "land battle end kind invalid" } }
+}
+
+@derive(Eq, record.rows.Row)
+@record.rows.Row(key_bits: 104, check: record.tables.derived.check_division_event)
+pub struct DivisionEventRow {
+    @record.rows.Row(key_shift: 96) pub kind: u8
+    @record.rows.Row(key_shift: 64) pub hour: i32
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub disposition: Option<u32>
+    pub cause: Option<u32>
+    pub owner: u32
+    pub slot: u32
+    pub native_hour: i32
+    pub exact: bool
+    pub after: Option<i32>
+    pub province: record.rows.Recorded<u32>
+    pub place_hour: record.rows.Recorded<i32>
+    pub template: record.rows.Recorded<u64>
+    pub template_hour: record.rows.Recorded<i32>
+    @record.rows.Row(nested: true) pub name: record.rows.Recorded<Option<Vec<u8>>>
+    @record.rows.Row(nested: true) pub naming: record.rows.Recorded<Option<record.tables.base.NameOperands>>
+    pub name_hour: record.rows.Recorded<i32>
+    pub icon_unit: record.rows.Recorded<u32>
+    pub icon_custom: record.rows.Recorded<i32>
+    pub icon_name: record.rows.Recorded<Vec<u8>>
+    pub icon_hour: record.rows.Recorded<i32>
+    pub killer_country: Option<u32>
+    pub killer_slot: Option<u32>
+    pub killer_division: Option<u64>
+    pub template_id: record.rows.Recorded<u32>
+    pub matched_deaths: Option<u32>
+    pub template_literal: record.rows.Recorded<Vec<u8>>
+    pub template_key: record.rows.Recorded<Vec<u8>>
+    pub template_country: record.rows.Recorded<i32>
+}
+
+pub const DivisionEventRow.CREATED: u8 = 0
+pub const DivisionEventRow.LOST: u8 = 1
+pub const DivisionEventRow.TRANSFER: u8 = 2
+pub const DivisionEventRow.VANISHED: u8 = 3
+
+priv fn check_division_event(row: DivisionEventRow) fails { record.Invalid } {
+    if row.kind > DivisionEventRow.VANISHED { fail record.Invalid { why: "a division event's kind is past vanished" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64, check: record.tables.derived.check_division_kills)
+pub struct DivisionKillsRow {
+    @record.rows.Row(key_shift: 0) pub division: u64
+    pub killed_raw: i64
+    pub incomplete_from: Option<i32>
+}
+
+priv fn check_division_kills(row: DivisionKillsRow) fails { record.Invalid } {
+    if row.killed_raw < 0 { fail record.Invalid { why: "division kills cannot be negative" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 128, check: record.tables.derived.check_casualty_lifetime)
+pub struct CasualtyLifetimeRow {
+    @record.rows.Row(key_shift: 104) pub slot_a: u32
+    @record.rows.Row(key_shift: 80) pub id_a: u32
+    @record.rows.Row(key_shift: 56) pub slot_b: u32
+    @record.rows.Row(key_shift: 32) pub id_b: u32
+    @record.rows.Row(key_shift: 0) pub start_hour: i32
+    pub taken_a: i64
+    pub taken_b: i64
+    pub unknown_a: i64
+    pub unknown_b: i64
+}
+
+pub const CasualtyLifetimeRow.FIELD: u32 = (1 << 24) - 1
+
+priv fn check_casualty_lifetime(row: CasualtyLifetimeRow) fails { record.Invalid } {
+    if row.slot_a > CasualtyLifetimeRow.FIELD || row.id_a > CasualtyLifetimeRow.FIELD || row.slot_b > CasualtyLifetimeRow.FIELD || row.id_b > CasualtyLifetimeRow.FIELD { fail record.Invalid { why: "a casualty lifetime's slot or id passes 24 bits" } }
+}
+
+@derive(Eq, Copy, record.rows.Row)
+@record.rows.Row(key_bits: 64)
+pub struct CasualtyTotalRow {
+    @record.rows.Row(key_shift: 32) pub slot: u32
+    @record.rows.Row(key_shift: 0) pub id: u32
+    pub dealt: record.rows.Recorded<i64>
+    pub taken: record.rows.Recorded<i64>
+    pub unknown: record.rows.Recorded<i64>
+    pub partial: u8
+}

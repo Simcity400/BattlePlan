@@ -1,0 +1,167 @@
+/// Where political and command power goes, as the recorder's power tables name it. The cases count from 0, and a new one
+/// goes last.
+namespace record.tables.base
+
+/// What was paid with.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerCurrency")
+pub enum PowerCurrency {
+    Political
+    Command
+}
+
+/// What was done to the balance.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerOperation")
+pub enum PowerOperation {
+    Add
+    Subtract
+    Set
+    Reset
+    AllocationClamp
+    Clamp
+    Grant
+    Refund
+}
+
+/// Why political or command power changed.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U16, refusal: "unknown PowerCause")
+pub enum PowerCause {
+    NotIdentified
+    DailyGain
+    Idea
+    Advisor
+    AdvisorRemoval
+    Decision
+    TargetedDecision
+    DecisionTimeout
+    Diplomacy
+    WarJustification
+    JoinWar
+    Focus
+    FocusRefund
+    ScriptEffect
+    ScaledScriptEffect
+    Autonomy
+    SpyMaster
+    ScientistRecruitment
+    ScientistFaction
+    ScorchedEarth
+    PrideOfFleet
+    Blockade
+    MioPolicy
+    Medal
+    Console
+    ResetSetup
+    AbilityActivation
+    AbilityUpkeep
+    Allocation
+    AllocationRefund
+    LeaderTrait
+    LeaderPromotion
+    LeaderAssignment
+    LeaderRecruitment
+    Raid
+    AirAction
+    PreferredTactic
+    OfficerUpgrade
+    CaptainUpgrade
+    TimedActivity
+    CapCorrection
+}
+
+/// Which function of the game changed it.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U16, refusal: "unknown PowerSite")
+pub enum PowerSite {
+    NotIdentified
+    AddPoliticalPower
+    AddPoliticalPowerNoDeficit
+    SetPoliticalPower
+    ClearPolitics
+    ResetCountry
+    AddCommandPower
+    SpendCommandPower
+    AllocateCommandPower
+    ReleaseCommandPower
+    ActivateAbility
+    AbilityUpkeep
+    GroundCrew
+    SetRulingParty
+    ForceRulingParty
+    SetupPolitics
+    FallbackRulingParty
+}
+
+/// What kind of object it was spent on.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerObjectKind")
+pub enum PowerObjectKind {
+    None
+    Leader
+    OrdersGroup
+    Ship
+    Raid
+    Organisation
+    AirWing
+    Ability
+}
+
+/// What asked for it.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerOriginKind")
+pub enum PowerOriginKind {
+    None
+    Decision
+    Focus
+    Event
+    OnAction
+    Console
+    NativeCommand
+    ScriptEffect
+}
+
+/// What a daily cost of political power is for.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerDailyCostKind")
+pub enum PowerDailyCostKind {
+    PoliticalPowerCostModifier
+    Relation
+    MioResearch
+    MioProduction
+    Blockade
+}
+
+/// Why the ruling party changed.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown GovernmentCause")
+pub enum GovernmentCause {
+    NotIdentified
+    ElectionOnAction
+    CoupCompletion
+    CivilWar
+    SetPoliticsEffect
+    PeaceForceGovernment
+    SubjectGovernment
+    Console
+    ResetSetup
+}
+
+/// What was done with the item that was paid for.
+@derive(Copy, Eq, std.arena.Ordinal, record.rows.Cell, record.rows.Value)
+@record.rows.Cell(kind: .U8, refusal: "unknown PowerAction")
+pub enum PowerAction {
+    None
+    Add
+    Remove
+    Replace
+    Execute
+    Timeout
+    Promote
+    LearnTrait
+    Activate
+    Upkeep
+    Start
+    Stop
+}
