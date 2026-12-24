@@ -3,11 +3,10 @@
 /// does not count.
 namespace widget.bars
 
-/// The rows of an hour beside those of the last layout. `at`: where each was. `is_same`: nothing in it changed. `in_place`:
-/// all are where they were. `names`: in place, with the names, flags and tags they had. `paints`: with the same colours.
-priv struct Compared { at: Vec<u64>, is_same: Vec<bool>, in_place: bool = false, all_same: bool = false, names: bool = false, paints: bool = false }
-priv const NOWHERE: u64 = std.u64.MAX
-
+impl widget.family.Keyed for BarRow {
+    fn row_key(row: BarRow) -> view value.RowKey { row.key }
+    fn blank() -> BarRow { BarRow { key: value.RowKey.of(""), name: .Absent { gap: .Pending, reason: value.Reason.of("-") } } }
+}
 priv fn is_named_alike(a: BarRow, b: BarRow) -> bool {
     if a.name != b.name || a.is_section != b.is_section || a.short != b.short || a.country != b.country || a.art != b.art { return false }
     let (x, y): (Option<value.Value<value.Text>>, Option<value.Value<value.Text>>) = (.None, .None)
@@ -21,55 +20,21 @@ priv fn is_painted_alike(a: BarRow, b: BarRow) -> bool {
     if a.opponent is .Some(x) { if b.opponent is .Some(y) { return x.key == y.key && x.paint == y.paint }; return false }
     b.opponent is .None
 }
-/// Where each row was. Most are where they were, or one beside that.
-priv fn places_before(held: [BarRow], rows: [BarRow]) -> Vec<u64> {
-    let out: Vec<u64> = Vec.with_capacity(rows.len())
-    let next: u64 = 0
-    let missed: u64 = 0
-    let all: Map<str, u64> = Map.new()
-    for row in rows {
-        let found = NOWHERE
-        if next < held.len() { if held[next].key == row.key { found = next } }
-        if found == NOWHERE {
-            missed += 1
-            // Beyond a few rows it is cheaper to look them all up.
-            if missed == 8 { for i in 0..held.len() { let _ = all.insert(held[i].key.text.clone(), i) } }
-            if missed >= 8 { found = all.lookup(row.key.text) ?? NOWHERE } else { for i in 0..held.len() { if held[i].key == row.key { found = i; break } } }
-        }
-        if found != NOWHERE { next = found + 1 }
-        out.push(found)
-    }
-    out
-}
-priv fn compared(held: [BarRow], rows: [BarRow]) -> Compared {
-    let at = places_before(held, rows)
-    let out = Compared { at: [], is_same: Vec.with_capacity(rows.len()), in_place: held.len() == rows.len(), all_same: held.len() == rows.len(), names: true, paints: true }
+/// What was found out about the last layout. `is_steady`: rows and columns are drawn by the same rules; `is_next_steady`: those
+/// of the next hour as well. `names`: every row is where it was and has the name, flags and tag it had; `paints`: the same colours.
+priv struct Old { is_steady: bool = false, is_next_steady: bool = false, now: widget.family.Compared = widget.family.Compared {}, next: widget.family.Compared = widget.family.Compared {}, names: bool = false, paints: bool = false }
+priv fn seen_beside(move found: Old, held: [BarRow], rows: [BarRow]) -> Old {
+    let old = found
+    old.now = widget.family.compared(held, rows)
+    old.names = old.now.in_place
+    old.paints = old.now.in_place
+    if !old.now.in_place { return old }
     for i in 0..rows.len() {
-        let was = at[i]
-        let is_same = was != NOWHERE && held[was] == rows[i]
-        out.is_same.push(is_same)
-        if was != i { out.in_place = false }
-        if is_same { continue }
-        out.all_same = false
-        if was != i || !is_named_alike(held[i], rows[i]) { out.names = false }
-        if was != i || !is_painted_alike(held[i], rows[i]) { out.paints = false }
+        if old.now.is_same[i] { continue }
+        if !is_named_alike(held[i], rows[i]) { old.names = false }
+        if !is_painted_alike(held[i], rows[i]) { old.paints = false }
     }
-    if !out.in_place { out.all_same = false; out.names = false; out.paints = false }
-    out.at = at
-    out
-}
-/// The rows to keep for the next layout: only those that changed are copied.
-priv fn renewed(move held: Vec<BarRow>, rows: [BarRow], own: Compared) -> Vec<BarRow> {
-    if own.all_same { return held }
-    if own.in_place {
-        for i in 0..rows.len() { if !own.is_same[i] { held[i] = rows[i].clone() } }
-        return held
-    }
-    let out: Vec<BarRow> = Vec.with_capacity(rows.len())
-    for i in 0..rows.len() {
-        if own.is_same[i] { out.push(std.mem.replace(mut held[own.at[i]], BarRow { key: value.RowKey.of(""), name: .Absent { gap: .Pending, reason: value.Reason.of("-") } })) } else { out.push(rows[i].clone()) }
-    }
-    out
+    old
 }
 
 /// Whether rows and columns are the same under both. What belongs to an hour, not to its rows, is left out: captions, foot,

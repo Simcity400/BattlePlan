@@ -362,10 +362,10 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
         is_like = last.is_like(given, room)
         if is_like { was_short = .Some(last.g.short) }
         old.is_steady = last.is_expanded == given.is_expanded && is_drawn_alike(last.spec, spec)
-        old.now = compared(last.rows, bars.rows)
+        old = seen_beside(old, last.rows, bars.rows)
         if given.next is .Some(next) { if last.next_spec is .Some(was) {
             old.is_next_steady = is_drawn_alike(was, next.spec)
-            old.next = compared(last.next_rows, next.rows)
+            old.next = widget.family.compared(last.next_rows, next.rows)
         } } else { old.is_next_steady = last.next_spec is .None }
     }
     let held = held_layout(move earlier)
@@ -380,7 +380,7 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
     let is_on_top = is_keyed && !(legend_at is .Bottom)
     let side_gap = cx.styles.legend.entry_gap + if spec.drill is .Some(_) { cx.drill_cue_width() } else { 0.0 }
     // Colours and small parts follow from the rows only where there are more parts than entries.
-    let is_dealt = old.is_steady && (old.now.all_same || old.now.paints && spec.parts.len() <= PARTS_SHOWN + 1)
+    let is_dealt = old.is_steady && (old.now.all_same || old.paints && spec.parts.len() <= PARTS_SHOWN + 1)
     let deal = if is_dealt { std.mem.replace(mut held[0].deal, blank_deal(cx.tokens)) } else { deal_of(bars, drawn, is_parts, cx.tokens, .Role(st.other_part_mark)) }
     let entries = legend_entries(given, deal, drawn, is_parts, cx)
     let side_w: f32 = if is_side { widget.core.legend_side_width(entries, cx) } else { 0.0 }
@@ -519,8 +519,8 @@ pub fn lay(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layou
         l.rows = bars.rows.clone()
         if given.next is .Some(next) { l.next_rows = next.rows.clone() }
     } else {
-        l.rows = renewed(std.mem.replace(mut held[0].rows, []), bars.rows, old.now)
-        if given.next is .Some(next) { l.next_rows = if old.next.is_same.len() == next.rows.len() { renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() } }
+        l.rows = widget.family.renewed(std.mem.replace(mut held[0].rows, []), bars.rows, old.now)
+        if given.next is .Some(next) { l.next_rows = widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) }
     }
     let settled = room.list.settled(Rows { given, laid: l })
     let laid = widget.core.BodyLaid {
@@ -599,7 +599,7 @@ priv fn place_visible(l: Layout, given: Given, before: Before, mut held: Vec<Lay
 
 /// Which of the rows that were seen this one was, most likely from `hint` on.
 priv fn placed_before(held: [Layout], row: u64, hint: u64) -> Option<u64> {
-    if row == NOWHERE { return .None }
+    if row == widget.family.NOWHERE { return .None }
     let all = held[0].visible.view_of()
     for k in hint..all.len() { if all[k].index == row { return .Some(k) } }
     for k in 0..std.num.min(hint, all.len()) { if all[k].index == row { return .Some(k) } }
@@ -614,9 +614,6 @@ priv fn row_with(l: Layout, given: Given, held: [Layout], key: draw.marks.Key) -
     .None
 }
 
-/// What was found out about the last layout. `is_steady`: rows and columns are drawn by the same rules; `is_next_steady`: those
-/// of the next hour as well.
-priv struct Old { is_steady: bool = false, is_next_steady: bool = false, now: Compared = Compared { at: [], is_same: [] }, next: Compared = Compared { at: [], is_same: [] } }
 /// The last layout, to take things out of it, if there is one.
 priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
     let out: Vec<Layout> = []
@@ -634,7 +631,7 @@ priv fn are_placed_alike(a: [AxisPlace], b: [AxisPlace]) -> bool {
 /// The columns for these rows, those of the last layout if nothing in them changed. `geos` gets what is worth keeping.
 priv fn columns_for(given: Given, deal: Deal, rows: [u64], opens: [bool], plot: (draw.marks.Rect, f32), was_short: Option<bool>, held: [Layout], is_measured: bool, old: Old, mut geos: Vec<HeldGeo>, cx: widget.core.Cx) -> Geo needs { draw.text.Measure, value.missing.Met, sys.maths.C64 } {
     let measured: Option<NameWidths> = .None
-    if old.is_steady && old.now.names { for own in held[0].geos { if own.drawn.view_of() == rows {
+    if old.is_steady && old.names { for own in held[0].geos { if own.drawn.view_of() == rows {
         if is_measured {
             geos.push(HeldGeo { drawn: rows.to_vec(), g: own.g.clone(), names: own.names })
             return own.g.clone()

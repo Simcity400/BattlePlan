@@ -125,7 +125,7 @@ priv const NO_STATE: RowState = RowState { height: 0.0f32, is_last: false, opens
 /// What stands for a row that was taken over.
 priv fn no_row() -> Placed {
     let none = draw.marks.Key {}
-    Placed { index: NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none }, axes: NO_USE }
+    Placed { index: widget.family.NOWHERE, slot: 0, key: value.RowKey.of(""), top: 0.0, height: 0.0, seen: widget.core.Seen.new(), printed_facts: widget.core.Seen.new(), state: NO_STATE, keys: RowKeys { row: none, bars: [none, none], head: none, group: none, node: none, up: none, down: none, cues: none }, axes: NO_USE }
 }
 /// Works out once what drawing asks of a row each time.
 priv fn stamped(move own: Placed, now: BarRow, later: Option<BarRow>) -> Placed {

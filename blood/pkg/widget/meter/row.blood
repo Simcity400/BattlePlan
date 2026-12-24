@@ -51,27 +51,44 @@ pub fn figure_width(facts: Facts, row: Row, spec: Spec, cx: widget.core.Cx) -> f
     let text = facts.figure.text
     if text.look.is_missing() { cx.width(text.drawn, cx.styles.missing.not_applicable_font) } else { cx.width(meter_printed(facts, row, spec).drawn, cx.styles.meter.figure_font) }
 }
+/// What the texts of one row need.
+@derive(Copy)
+priv struct RowWidths { figure: f32, name: f32, sub: f32 = 0.0f32, joined: f32 = 0.0f32, note: f32 = 0.0f32 }
+priv fn row_widths(row: Row, known: Facts, spec: Spec, cx: widget.core.Cx) -> RowWidths needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.meter
+    let own = RowWidths { figure: figure_width(known, row, spec, cx), name: cx.width(column_name(row), st.name_font) }
+    if row.sub is .Some(text) { own.sub = cx.width(said_of(text, "Detail").drawn, st.sub_font) }
+    if row.note is .Some(note) {
+        own.note = cx.width(said_of(note, spec.note_label).drawn, st.note_font)
+        if known.short_note is .Some(short) { if !known.figure.text.look.is_missing() { own.joined = own.figure + cx.width("$JOIN${said_of(short, spec.note_label).drawn}", st.note_font) } }
+    }
+    own
+}
 /// `at`: the rows that count, none of them a heading or a chip. `facts`: of all rows.
 pub fn Widths.of(rows: [Row], facts: [Option<Facts>], at: [u64], spec: Spec, cx: widget.core.Cx) -> Widths needs { draw.text.Measure, value.missing.Met } {
+    let each: Vec<Option<RowWidths>> = Vec.filled(rows.len(), .None)
+    for i in at { if facts[i] is .Some(known) { each[i] = .Some(row_widths(rows[i], known, spec, cx)) } }
+    widest_of(rows, each, at, .None, cx)
+}
+/// `each`: what the rows need. `named`: what the names of these very rows needed before.
+priv fn widest_of(rows: [Row], each: [Option<RowWidths>], at: [u64], named: Option<Widths>, cx: widget.core.Cx) -> Widths needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.meter
     let own = Widths { flags: !at.is_empty() }
     let flagged: Vec<str> = []
     let owners: Vec<str> = []
     for i in at {
         let row = rows[i]
-        let .Some(known) = facts[i] else { continue }
-        let figure = figure_width(known, row, spec, cx)
-        own.figure = own.figure.max(figure)
-        let name = column_name(row)
-        own.name = own.name.max(cx.width(name, st.name_font))
-        if flagged_name(row) is .Some(_) { flagged.push(name) } else { own.flags = false }
+        let .Some(needs_) = each[i] else { continue }
+        own.figure = own.figure.max(needs_.figure)
+        own.name = own.name.max(needs_.name)
+        own.sub = own.sub.max(needs_.sub)
+        own.note = own.note.max(needs_.note)
+        own.joined = own.joined.max(needs_.joined)
+        if named is .Some(_) { continue }
+        if flagged_name(row) is .Some(_) { flagged.push(column_name(row)) } else { own.flags = false }
         if row.pair is .Some(_) { if row.who.art is .Some(art) { if art.is_flag() { owners.push(widget.family.name_text(row.who.name).drawn.clone()) } } }
-        if row.sub is .Some(text) { own.sub = own.sub.max(cx.width(said_of(text, "Detail").drawn, st.sub_font)) }
-        if row.note is .Some(note) {
-            own.note = own.note.max(cx.width(said_of(note, spec.note_label).drawn, st.note_font))
-            if known.short_note is .Some(short) { if !known.figure.text.look.is_missing() { own.joined = own.joined.max(figure + cx.width("$JOIN${said_of(short, spec.note_label).drawn}", st.note_font)) } }
-        }
     }
+    if named is .Some(before) { return Widths { flags: before.flags, least: before.least, owner: before.owner, owner_least: before.owner_least, ..own } }
     own.least = cx.least_widest(flagged, st.name_font)
     own.owner = draw.text.Measure.widest(owners, cx.letters(st.name_font)).max(0.0)
     own.owner_least = cx.least_widest(owners, st.name_font)

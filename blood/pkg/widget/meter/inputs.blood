@@ -4,12 +4,11 @@ namespace widget.meter
 @derive(Copy)
 pub struct Rows { pub given: view Given, pub laid: view Layout }
 priv fn row_at(rows: Rows, key: draw.marks.Key) -> Option<u64> {
-    for i in 0..rows.laid.tops.len() { if meter_key(rows.given.now.rows[i].key) == key { return .Some(i) } }
-    .None
+    rows.laid.hits.find_index { own => own == key }
 }
 impl widget.core.Rows for Rows {
     fn row_count(rows: Rows) -> u64 { rows.laid.tops.len() }
-    fn key(rows: Rows, at: u64) -> draw.marks.Key { meter_key(rows.given.now.rows[at].key) }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.hits[at] }
     /// What is folded away is not there.
     fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { if row_at(rows, key) is .Some(i) { if rows.laid.tops[i].1 > 0.0 { return .Some(i) } }; .None }
     fn is_heading(rows: Rows, at: u64) -> bool { rows.laid.tops[at].1 <= 0.0 || rows.given.now.rows[at].is_heading() && !has_children(rows.given.now, at) }

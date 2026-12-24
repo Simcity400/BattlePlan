@@ -27,7 +27,7 @@ priv fn draw_rows(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: w
     moves.show_hour(mut out, given.now.hour)
     if l.is_folding { moves.glide_in(out, cx.tokens.motion.get(st.fold_motion).seconds()) }
     let _ = out.say_in(draw.acts.Said { key: meters_key(), role: .List, bounds: l.lane.with_y(l.rows_top, bottom), hour: .Clock }, widget.core.region_key())
-    for row in given.now.rows { let _ = moves.members.insert(row_slot(row.key)) }
+    for slot in l.slots { let _ = moves.members.insert(slot) }
     let offset = l.rows_top - l.scroll
     let look = draw.marks.Digest.new()
     draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
@@ -41,8 +41,7 @@ priv fn draw_placed(p: MeterPlaced, l: Layout, offset: f32, look: draw.marks.Dig
     let inset = cx.hairline()
     let x0 = (l.lane.x0 + st.pad_x).min(l.lane.x1)
     let x1 = (l.lane.x1 - st.pad_x).max(x0)
-    let slot = row_slot(p.key)
-    let marks = draw.marks.Key.of(("meter", "marks", p.key.text.clone()))
+    let (slot, marks) = (p.keys.slot, p.keys.marks)
     let _ = moves.slide(mut out, widget.core.Slide.row(slot, p.top, offset))
     let whole = l.lane.with_y(0.0, p.height)
     let rect = if p.chip is .Some(spot) { whole.with_x(spot.x0, spot.x1) } else { whole }
@@ -52,8 +51,8 @@ priv fn draw_placed(p: MeterPlaced, l: Layout, offset: f32, look: draw.marks.Dig
     let d = look
     draw.marks.Keyed.feed((rect, p.height, p.is_focused, p.is_hovered), mut d)
     draw.marks.Keyed.feed((has_line, is_place, p.is_heading, p.folded), mut d)
-    feed_meter_row(p.row, mut d)
-    moves.part(mut out, draw.marks.Key.of(("meter", "group", p.key.text.clone())), d.stamp()) { out, moves =>
+    d.u64(p.bits)
+    moves.part(mut out, p.keys.group, d.stamp()) { out, moves =>
         if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
         draw_meter_row(p.row, marks, .Some(slot), mut out, mut moves, cx)
         if has_line {
@@ -61,7 +60,7 @@ priv fn draw_placed(p: MeterPlaced, l: Layout, offset: f32, look: draw.marks.Dig
             out.line(marks.child("divider"), draw.marks.Point { x: x0, y }, draw.marks.Point { x: x1, y }, inset, cx.ink(st.row_divider))
         }
         if is_place { out.hit(meter_key(p.key), rect, .Named) }
-        let said = draw.acts.Said { key: draw.marks.Key.of(("meter", "node", p.key.text.clone())), role: if p.folded is .Some(_) { .Button } else if p.is_heading { .Label } else { .ListItem }, bounds: rect, name: if p.is_heading { p.row.spoken.clone() } else { p.row.name.clone() } }
+        let said = draw.acts.Said { key: p.keys.node, role: if p.folded is .Some(_) { .Button } else if p.is_heading { .Label } else { .ListItem }, bounds: rect, name: if p.is_heading { p.row.spoken.clone() } else { p.row.name.clone() } }
         if p.folded is .Some(is_shut) { said.value = .Some(draw.acts.SpokenValue { printed: "", spoken: if is_shut { "Folded" } else { "Open" } }) } else if !p.is_heading { said.value = .Some(draw.acts.SpokenValue { printed: p.row.printed.clone(), spoken: p.row.spoken.clone() }) }
         let _ = out.say_in(said, meters_key())
     }
