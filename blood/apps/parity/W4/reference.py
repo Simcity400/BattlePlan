@@ -47,8 +47,10 @@ REPAIRED = [
     ("widget-timeline/src/layout.rs", "runs_basis: Basis { bucket: 0,", "runs_basis: Basis { zoom: 0, bucket: 0,"),
     ("widget-timeline/src/layout.rs", "    let basis = Basis {\n", "    let basis = Basis {\n        zoom: crate::window::hours_px(c.window, c.geo.plot).to_bits(),\n"),
     ("widget-core/src/panel.rs", "        self.dirty |= F::rest(model, &laid.layout, &mut self.state, &rest);\n",
-     """        if F::rest(model, &laid.layout, &mut self.state, &rest) {
+     """        let before = self.state.clone();
+        if F::rest(model, &laid.layout, &mut self.state, &rest) {
             self.state = F::settle(model, &laid.layout, &self.state);
+            self.dirty |= !F::COMPARES && self.state != before;
         }
 """),
     ("widget-core/src/panel.rs", """        self.scrolled |= moved;
@@ -57,23 +59,28 @@ REPAIRED = [
             self.dirty = true;
         }
 """, """        self.scrolled |= moved;
+        self.dirty |= !F::COMPARES && state != self.state;
         self.state = state;
 """),
     ("widget-core/src/panel.rs", "        self.dirty || self.env_stale(Self::env_of(cx))\n    }\n", """        self.dirty || self.restated() || self.env_stale(Self::env_of(cx))
     }
 
     fn restated(&self) -> bool {
-        self.laid.as_ref().is_some_and(|laid| F::seen(&laid.state) != F::seen(&self.state))
+        F::COMPARES && self.laid.as_ref().is_some_and(|laid| F::seen(&laid.state) != F::seen(&self.state))
     }
 """),
     ("widget-core/src/panel.rs", "        if !self.dirty && !stale {\n", "        if !self.dirty && !stale && !self.restated() {\n"),
-    ("widget-core/src/family.rs", "    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {\n", """    fn seen(state: &Self::State) -> Self::State {
+    ("widget-core/src/family.rs", "    fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {\n", """    const COMPARES: bool = false;
+
+    fn seen(state: &Self::State) -> Self::State {
         state.clone()
     }
 
     fn settle(model: &Self::Model, layout: &Self::Layout, state: &Self::State) -> Self::State {
 """),
-    ("widget-time-chart/src/family.rs", "    fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {\n", """    fn seen(state: &ChartState) -> ChartState {
+    ("widget-time-chart/src/family.rs", "    fn settle(model: &TimeChartModel, layout: &ChartLayout, state: &ChartState) -> ChartState {\n", """    const COMPARES: bool = true;
+
+    fn seen(state: &ChartState) -> ChartState {
         ChartState { drag: None, focused: false, labels: Vec::new(), ..state.clone() }
     }
 
