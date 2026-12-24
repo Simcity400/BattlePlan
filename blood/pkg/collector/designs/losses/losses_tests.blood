@@ -42,6 +42,13 @@ test "a division that was marked to go takes its equipment along, for the reason
     assert ledger.status.unknown_callers == 1 && ledger.status.handed_over == 3
 }
 
+test "a mark speaks only for the division that it was given to" {
+    let ledger = seasoned()
+    let handed = Reason { disposition: .HqTransferred }
+    let items: Vec<Item> = [.Queue { army: ARMY, division: SECOND, reason: handed }, .Variant { army: ARMY, division: SECOND, owner: 3, design: 7, lost: 4 }, .Variant { army: ARMY, division: DIVISION, owner: 3, design: 7, lost: 9 }]
+    assert hour_of(mut ledger, move items) is .Rows(entries) && entries == [lost(3, .Attrition, 7, 9)]
+}
+
 test "who was marked before anybody looked costs one hour" {
     let ledger = Ledger.new()
     assert ledger.end_hour(false) is .Partial

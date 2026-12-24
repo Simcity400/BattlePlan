@@ -255,9 +255,8 @@ priv fn Ledger.is_transferred(ledger: Ledger, army: u64, division: u64, owner: u
         if going.reason.disposition is .Merged | .VolunteerTransferred | .ExileTransferred { return true }
     }
     if ledger.credits.has(division) { return ledger.credits.state(division, army, if deletion is .Some(going) { going.country } else { owner })? == .Bookkeeping }
-    if ledger.queued_at.lookup(army) is .Some(handle) {
-        if ledger.queued.lookup(handle) is .Some(marked) { if marked.reason.disposition != .Loss { return handle == division } }
-    }
+    // A mark that another division left at this address says nothing of this one.
+    if ledger.queued.lookup(division) is .Some(marked) { if marked.army == army && marked.reason.disposition != .Loss { return true } }
     if deletion is .Some(going) { going.reason.disposition != .Loss } else { false }
 }
 /// The country that loses what goes out of a division's pool, or `.None` when it is no loss.
