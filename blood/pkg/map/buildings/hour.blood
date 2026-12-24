@@ -1,0 +1,67 @@
+/// What an hour says of buildings, harbours and towns: the result of the layer Buildings, which M14 fills.
+namespace map.buildings
+
+/// A row of StateBuildings or ProvinceBuildings.
+@derive(Copy, Eq)
+pub struct BuildingRow {
+    pub token: u32
+    pub level: i16
+    pub healthy_level: i16
+    pub partial_health: i64
+    /// Whether the viewing country knows of it (`map.base.is_detected`), none when nobody can tell. Asked for hidden kinds only
+    /// (`Buildings.is_hidden_kind`).
+    pub is_known: Option<bool>
+}
+
+/// The hour as `Buildings.at` reads it. It is filled from the start for each hour and keeps its room.
+pub struct BuildingsHour {
+    /// Whether NavalBases is whole. Without it nobody can tell whether a supply hub is drawn as a port.
+    pub ports_are_whole: bool = false
+}
+
+pub fn BuildingsHour.nothing() -> BuildingsHour { BuildingsHour {} }
+
+/// Begins an hour: nothing is built, nothing is seen, no harbour lies anywhere.
+pub fn BuildingsHour.begin(mut hour: BuildingsHour, buildings: Buildings) { sys.missing() }
+
+/// Gives what is built on a lot (`Buildings.lot`). Where two rows fall on one lot, that with the higher `token` counts, in whatever order
+/// they come. Give a row of which some value was not recorded with level 0: nothing stands there then, and it still hides the row with
+/// the lower token, as in the Rust app.
+pub fn BuildingsHour.build(mut hour: BuildingsHour, lot: u32, row: BuildingRow) { sys.missing() }
+
+/// Counts a row whose word stands for no kind. `why` comes from `Buildings.kind_of`.
+pub fn BuildingsHour.refuse(mut hour: BuildingsHour, why: str, rows: u64) { sys.missing() }
+
+/// Says how well the viewing country sees the province at place `at` of `Buildings.provinces`: the byte of its fog, or none when nobody
+/// can tell. Without fog of war it is 255.
+pub fn BuildingsHour.see(mut hour: BuildingsHour, at: u64, byte: Option<u8>) { sys.missing() }
+
+/// Names a province with a row in NavalBases.
+pub fn BuildingsHour.port(mut hour: BuildingsHour, province: u32) { sys.missing() }
+
+/// Says whether a harbour lies at the sea at place `at` of `Buildings.harbour_seas`, none when nobody can tell.
+pub fn BuildingsHour.harbour(mut hour: BuildingsHour, at: u64, lies_there: Option<bool>) { sys.missing() }
+
+/// How the houses of a province stand.
+@derive(Copy, Eq)
+pub enum TownHealth {
+    /// The hour has no row for the province, or cannot say how any town stands.
+    Unknown
+    /// It belongs to no state.
+    Stateless
+    /// 100,000 when all is whole.
+    At(i64)
+}
+
+pub const NO_ROW: u32 = 0xffffffff
+
+/// Ends the hour: works out how the towns stand. `states` is by province its state, `NO_ROW` where Provinces has no row. `refused` says
+/// why nobody can tell, in the Rust app's words, or is none.
+///
+/// A frame: two looks for each province, some 13,400.
+pub fn BuildingsHour.finish(mut hour: BuildingsHour, buildings: Buildings, states: [u32], refused: Option<str>) { sys.missing() }
+
+pub fn BuildingsHour.town(hour: BuildingsHour, province: u32) -> TownHealth { sys.missing() }
+
+/// What a person should hear, in the Rust app's words and order. For the report, never for a picture.
+pub fn BuildingsHour.told(hour: BuildingsHour, buildings: Buildings) -> Vec<str> { sys.missing() }

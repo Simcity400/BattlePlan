@@ -1,8 +1,15 @@
 /// The strips of the railways, and their bridges. Unit M7 writes it.
+///
+/// `Rails` knows where railways can run. An hour has a `RailNetwork`: which provinces are joined, and how well. `RailStrips` are the
+/// strips and bridges of it, and `RailsView` puts them on the card.
 namespace map.lines
 
 /// What it holds of the game's files, and on the card.
-pub struct Rails {}
+pub struct Rails {
+    /// The bridges. Empty when their models cannot be read: the strips are drawn all the same.
+    pub library: map.models.Library
+    pub art: map.models.Art
+}
 
 pub fn Rails.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Rails needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
 
@@ -11,3 +18,95 @@ pub fn Rails.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> n
 
 /// Gives back what it holds on the card.
 pub fn Rails.release(part: Rails) needs { wgpu.Gpu } { sys.missing() }
+
+/// Which provinces a railway joins at an hour. It is filled from the start for each hour and keeps its room.
+pub struct RailNetwork {
+    /// Provinces that a railway leaves, rising, and where the neighbours of each begin.
+    provinces: Vec<u32> = []
+    starts: Vec<u32> = []
+    neighbours: Vec<u32> = []
+    levels: Vec<i32> = []
+    /// By province whether it is a source or a port.
+    kinds: Vec<u8> = []
+}
+
+pub fn RailNetwork.nothing() -> RailNetwork { RailNetwork {} }
+
+/// Begins an hour. At one at which NavalBases is not whole nothing is added: the network is empty then, as in the Rust app.
+pub fn RailNetwork.begin(mut network: RailNetwork) { sys.missing() }
+
+/// Adds a row of RailEdges, in any order. One without a level, or from a province to itself, is left out.
+pub fn RailNetwork.edge(mut network: RailNetwork, from_: u32, to: u32, level: i32) { sys.missing() }
+
+/// Names a province with a supply node, a naval base, a capital or bit 0 of `flags` in ProvinceSupply: a railway may end there.
+pub fn RailNetwork.source(mut network: RailNetwork, province: u32) { sys.missing() }
+
+/// Names a province with a row in NavalBases: its railways end at the port.
+pub fn RailNetwork.port(mut network: RailNetwork, province: u32) { sys.missing() }
+
+/// Ends the hour. Everything below holds from here on.
+pub fn RailNetwork.finish(mut network: RailNetwork) { sys.missing() }
+
+/// The level of the railway from one province to another, or none.
+pub fn RailNetwork.level(network: RailNetwork, from_: u32, to: u32) -> Option<i32> { sys.missing() }
+
+@derive(Copy, Eq)
+pub enum BridgeKind { Small, Large }
+
+@derive(Copy, Eq)
+pub struct Bridge {
+    pub position: [f32; 3]
+    pub rotation: f32
+    pub kind: BridgeKind
+}
+
+/// The strips of a province, and how many stretches of railway it has, how many of them stand nowhere, and how many points they have.
+@derive(Copy)
+pub struct RailRun {
+    /// Place, a 1, and the two numbers of the texture.
+    pub vertices: [[f32; 6]]
+    pub segments: u64
+    pub unanchored: u64
+    pub samples: u64
+}
+
+/// The strips and bridges of an hour: part of the result of the layer Rails.
+pub struct RailStrips {
+    /// For which network each province's strips were made: its own edges and their levels, whether it is a source, and the ports and
+    /// edges among its neighbours. That is all they depend on, so what is kept is what would be made anew.
+    made_for: Vec<u64> = []
+}
+
+pub fn RailStrips.nothing() -> RailStrips { RailStrips {} }
+
+/// Makes the strips of the network. Provinces for which nothing differs from what `strips` holds keep theirs. `heights` is
+/// `Basis.heights`.
+///
+/// A frame: one comparison for each province with a railway, and the curves of those that differ, shared out when there are many.
+pub fn RailStrips.make(mut strips: RailStrips, rails: Rails, heights: map.base.HeightField, network: RailNetwork) needs { std.tasks.Tasks, sys.maths.C } { sys.missing() }
+
+/// The strips of a province, or none for one without a railway.
+pub fn RailStrips.run(strips: RailStrips, province: u32) -> Option<RailRun> from { strips } { sys.missing() }
+
+/// The bridges, by the two provinces that each joins.
+pub fn RailStrips.bridges(strips: RailStrips) -> [Bridge] from { strips } { sys.missing() }
+
+/// How strongly railways and trains show: they fade when the camera passes a height. M2 keeps one for the railways and one for the
+/// trains.
+@derive(Copy, Eq)
+pub struct RailFade {
+    pub alpha: f32 = 0.0f32
+    last: Option<f32> = .None
+}
+
+/// Goes on to `time`. The first picture, a time that goes back and `jumps` have the end value at once.
+pub fn RailFade.advance(mut fade: RailFade, camera: map.base.Camera, time: f32, jumps: bool) -> f32 { sys.missing() }
+
+/// Stands at 0 while what it fades has not been read yet, so that it comes up from there.
+pub fn RailFade.hold(mut fade: RailFade, time: f32) { sys.missing() }
+
+/// Whether anything is seen of it at all.
+pub fn RailFade.shows(fade: RailFade) -> bool { sys.missing() }
+
+/// Whether it is still on its way, so that another picture is wanted.
+pub fn RailFade.is_moving(fade: RailFade, camera: map.base.Camera) -> bool { sys.missing() }
