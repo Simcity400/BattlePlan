@@ -4,7 +4,7 @@ usage: python compare.py REFERENCE BLOOD FOLDER [KIND...] [--threads N...] [--wa
 
 REFERENCE and WATCHED are programs of build.py, BLOOD is this package, FOLDER holds cases.tsv and films/ from cases.py. Blood is asked once for
 each number of threads (1 and 4), every second time with the cases in the opposite order, because neither may change a file. After that the
-planes of every picture that was encoded are compared; `--without-planes` is for an encoder that can't show them yet.
+planes of every picture that was encoded are compared; `--without-planes` leaves that out, for a quicker look at a change that can't touch them.
 
 It ends with 0 only when every case was answered by both sides and nothing differs. In a set with the cases of unit X5 the C side is held against
 the answers of the Rust app's own library as well.

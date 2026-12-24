@@ -5,8 +5,7 @@
 ///     X8 files CASES FOLDER                  the files themselves, as FOLDER/NUMBER.webp
 ///     X8 times NAME=VALUE...                 this encoder and the C library by turns (`times.blood`); `times.py` calls it
 ///
-/// It ends with 2 when it doesn't know what it is asked. The C side also answers `trace`: `explain.py` lays the two side by side as soon as
-/// it is known here.
+/// It ends with 2 when it doesn't know what it is asked.
 namespace parity_x8
 
 struct Failure { text: str }

@@ -80,7 +80,7 @@ def blocks(reference, folder, data, name):
     return (folder / f"{name}.txt").read_text(encoding="utf-8", errors="replace").splitlines()
 
 
-def show_vp8(reference, watched, blood, folder, line, encoded, title, one, other):
+def show_vp8(reference, watched, folder, line, encoded, title, one, other):
     room = folder / "differ"
     in_c, in_blood = blocks(reference, room, one, "c"), blocks(reference, room, other, "blood")
     if in_c == in_blood:
@@ -97,14 +97,9 @@ def show_vp8(reference, watched, blood, folder, line, encoded, title, one, other
     if found != place:
         show("  its first macroblock that differs", [in_c[found]], [in_blood[found]])
     if watched:
-        traces = [room / "c.trace", room / "blood.trace"]
-        for program, trace in zip((watched, blood), traces):
-            trace.unlink(missing_ok=True)
-            subprocess.run([*started(program), "trace", line, f"differ/{trace.name}", str(encoded), x, y], cwd=folder, capture_output=True)
-        texts = [trace.read_text(encoding="utf-8").splitlines() if trace.exists() else None for trace in traces]
-        if None not in texts:
-            show("trace", *texts)
-        print(f"      passes, scores and tokens of macroblock {x} {y} on the C side: {traces[0]}")
+        (room / "c.trace").unlink(missing_ok=True)
+        subprocess.run([*started(watched), "trace", line, "differ/c.trace", str(encoded), x, y], cwd=folder, capture_output=True)
+        print(f"      passes, scores and tokens of macroblock {x} {y} on the C side: {room / 'c.trace'}")
 
 
 def explain(reference, blood, watched, folder, line):
@@ -138,7 +133,7 @@ def explain(reference, blood, watched, folder, line):
             show(f"alpha of picture {at}, {width}x{height}", told(one["ALPH"], width, height), told(other["ALPH"], width_blood, height_blood))
         if vp8 and "VP8 " in other and vp8 != other["VP8 "]:
             packed_again_as_a_whole = len(pictures_c) == 1 and "picture 0" not in said_c[-1] and ask(reference, "planes", folder, [line])[0][0].count(";")
-            show_vp8(reference, watched, blood, folder, line, 1 if packed_again_as_a_whole else encoded, f"VP8 data of picture {at}, {width}x{height}", vp8, other["VP8 "])
+            show_vp8(reference, watched, folder, line, 1 if packed_again_as_a_whole else encoded, f"VP8 data of picture {at}, {width}x{height}", vp8, other["VP8 "])
         return
     if said_c == said_blood:
         show("bytes outside the pictures", [c.hex(" ")], [ours.hex(" ")])
