@@ -32,15 +32,37 @@ pub fn Interface.read(given: map.world.BasisGiven) -> Interface needs { content.
 }
 /// Reads windows, sprites and fonts of the recorded files, with the visual mods' over them where these are shown.
 pub fn Interface.read_at(layers: content.layers.Layers, viewport: [i32; 2]) -> Interface needs { content.Reading } fails { content.Failure } {
-    let windows = Windows.read(layers, viewport)?
-    let registry = content.gui.native.resources.Registry.load_with_objects(layers)?
-    let recorded: Option<content.gui.native.resources.Registry> = .None
+    let asked: Vec<Asked> = [.Windows, .Sprites]
+    if layers.shows_visual_mods() && layers.without_overlays() is .Some(_) { asked.push(.Recorded) }
+    let (windows, registry, recorded): (Option<Windows>, Option<content.gui.native.resources.Registry>, Option<content.gui.native.resources.Registry>) = (.None, .None, .None)
     let warnings: Vec<str> = []
-    if layers.shows_visual_mods() && layers.without_overlays() is .Some(below) {
-        let own = try content.gui.native.resources.Registry.load_with_objects(below)
-        match move own { .Ok(found) => { recorded = .Some(found) }, .Err(failure) => warnings.push("The interface of the recording's own files: ${failure.why}") }
+    // Side by side, for opening the files takes longer than reading them.
+    let pieces = std.tasks.par_map_dynamic(asked, 1) { what => try read_piece(layers, viewport, what) }
+    for read in move pieces {
+        match move read {
+            .Ok(.Windows(own)) => { windows = .Some(own) }
+            .Ok(.Sprites(own)) => { registry = .Some(own) }
+            .Ok(.Recorded(own)) => { recorded = .Some(own) }
+            .Ok(.Unread(why)) => warnings.push("The interface of the recording's own files: $why")
+            .Err(failure) => fail failure
+        }
     }
-    Interface { registry, recorded, windows, warnings }
+    let (.Some(shown), .Some(names)) = (move windows, move registry) else { assert false }
+    Interface { registry: names, recorded, windows: shown, warnings }
+}
+@derive(Copy)
+priv enum Asked { Windows, Sprites, Recorded }
+priv enum Read { Windows(Windows), Sprites(content.gui.native.resources.Registry), Recorded(content.gui.native.resources.Registry), Unread(str) }
+priv fn read_piece(layers: content.layers.Layers, viewport: [i32; 2], what: Asked) -> Read needs { content.Reading } fails { content.Failure } {
+    match what {
+        .Windows => .Windows(Windows.read(layers, viewport)?)
+        .Sprites => .Sprites(content.gui.native.resources.Registry.load_with_objects(layers)?)
+        .Recorded => {
+            let .Some(below) = layers.without_overlays() else { return .Unread("they are not there") }
+            let own = try content.gui.native.resources.Registry.load_with_objects(below)
+            match move own { .Ok(found) => .Recorded(found), .Err(failure) => .Unread(failure.why.clone()) }
+        }
+    }
 }
 /// The interface's windows for another size, if the ones at hand are not right for it.
 pub fn Interface.windows_for(interface: Interface, layers: content.layers.Layers, viewport: [i32; 2]) -> Option<Windows> needs { content.Reading } fails { content.Failure } {

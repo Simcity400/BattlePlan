@@ -108,8 +108,6 @@ pub struct Window {
     links: Vec<u32>
     scrolling: Vec<Scrolling>
     fixed: Vec<FixedPlan>
-    /// Each path with its first element, for those who know elements by their paths.
-    paths: std.BTreeMap<str, u32>
     nothing: Nothing
 }
 /// The state of a window that has none.
@@ -182,41 +180,40 @@ fn localised(texts: content.texts.localisation.Localisation, key: [u8]) -> Optio
     if decode(bytes, mut letters) { .Some(text_of(letters)) } else { .None }
 }
 
+/// A text of the files as it is shown, or why nobody knows it.
+priv struct Written { shown: Option<str>, unlocalised: Option<str> }
+priv fn Given.written<P: Pictures>(given: Given<P>, key: [u8]) -> Written {
+    let found = try localised(given.texts, key)
+    match move found { .Ok(shown) => Written { shown, unlocalised: .None }, .Err(refused) => Written { shown: .None, unlocalised: .Some(refused.why()) } }
+}
 /// An element that lies in no window of ours yet.
 priv fn Given.element<P: Pictures>(given: Given<P>, own: content.gui.native.Element, spot: Spot, known: Spot) -> Element {
-    let (sprite, font, text): (Vec<u8>, Vec<u8>, Option<Vec<u8>>) = ([], [], .None)
-    if own.icon() is .Some(icon) { sprite = icon.sprite.clone() }
+    let (sprite, font): (Option<Named>, Option<Option<FontId>>) = (.None, .None)
+    let written = Written { shown: .None, unlocalised: .None }
+    if own.icon() is .Some(icon) { sprite = .Some(given.named(icon.sprite)) }
     if own.button() is .Some(button) {
-        sprite = button.sprite.clone()
-        font = button.font.clone()
-        text = .Some(button.text.clone())
+        sprite = .Some(given.named(button.sprite))
+        font = .Some(Pictures.find_font<P>(given.pictures, button.font))
+        written = given.written(button.text)
     }
     if own.text_box() is .Some(text_box) {
-        font = text_box.font.clone()
-        text = .Some(text_box.text.clone())
+        font = .Some(Pictures.find_font<P>(given.pictures, text_box.font))
+        written = given.written(text_box.text)
     }
     if edit_box_of(own.fields) is .Some(held) {
-        font = held.view().font.clone()
-        text = .Some(held.view().text.clone())
+        font = .Some(Pictures.find_font<P>(given.pictures, held.view().font))
+        written = given.written(held.view().text)
     }
-    if list_box_of(own.fields) is .Some(held) { sprite = content.parser.c_string(held.view().background).to_vec() }
-    if browser_of(own.fields) is .Some(held) { sprite = held.view().sprite.clone() }
+    if list_box_of(own.fields) is .Some(held) { sprite = .Some(given.named(content.parser.c_string(held.view().background))) }
+    if browser_of(own.fields) is .Some(held) { sprite = .Some(given.named(held.view().sprite)) }
     if text_sprite_of(own.fields) is .Some(held) {
-        sprite = own.name_bytes().to_vec()
-        font = held.view().font.clone()
-        text = .Some(held.view().text.clone())
-    }
-    let (shown, unlocalised): (Option<str>, Option<str>) = (.None, .None)
-    if text is .Some(key) {
-        let found = try localised(given.texts, key)
-        match found {
-            .Ok(decoded) => { shown = decoded.clone() }
-            .Err(refused) => { unlocalised = .Some(refused.why()) }
-        }
+        sprite = .Some(given.named(own.name_bytes()))
+        font = .Some(Pictures.find_font<P>(given.pictures, held.view().font))
+        written = given.written(held.view().text)
     }
     Element {
         spot, kind: own.kind.clone(), path: own.path.clone(), name: own.name_bytes().to_vec(), hide: own.hide, common: own.common.clone(), fields: own.fields.clone(), known, refused: []
-        sprite: given.named(sprite), font: Pictures.find_font<P>(given.pictures, font), text: shown, unlocalised
+        sprite: sprite ?? given.named([]), font: if font is .Some(found) { found } else { Pictures.find_font<P>(given.pictures, []) }, text: written.shown.clone(), unlocalised: written.unlocalised.clone()
         children: [], backgrounds: [], parts: [NOTHING, NOTHING, NOTHING, NOTHING, NOTHING]
     }
 }
@@ -236,13 +233,16 @@ fn Window.of<P: Pictures>(given: Given<P>, number: u32) -> Window {
     let flat = flatten(root)
     let window = Window {
         number, elements: Vec.with_capacity(flat.len()), objects: Vec.with_capacity(flat.len()), count: flat.len().to_u32(), fallback: given.named(FALLBACK_SPRITE), fallback_name: std.bytes.of_str(FALLBACK_SPRITE), caret: given.named("cursor"), unnamed: given.named([])
-        refused: reader_refusals(root), plains: [], links: Vec.filled(flat.len(), NOTHING), scrolling: [], fixed: [], paths: std.BTreeMap.new()
+        refused: reader_refusals(root), plains: [], links: Vec.filled(flat.len(), NOTHING), scrolling: [], fixed: []
         nothing: Nothing { nodes: [], windows: [], bars: [], spots: [], scrollbars: [] }
     }
+    // By a hash of the path; two paths of one hash only lose the mark that they are the same.
+    let seen: Map<u64, u32> = Map.new()
     for at in 0..flat.len() {
         let own = flat[at]
-        let first = window.paths.get_cloned(own.element.path) ?? at.to_u32()
-        if first == at.to_u32() { window.paths.insert(own.element.path.clone(), first) }
+        let hashed = std.hash.xxh64(std.bytes.of_str(own.element.path), 0)
+        let first = at.to_u32()
+        if seen.get_cloned(hashed) is .Some(other) && window.elements[other.to_u64()].path == own.element.path { first = other } else { seen.insert(hashed, first) }
         window.elements.push(given.element(own.element, Spot { window: number, at: at.to_u32() }, Spot { window: number, at: first }))
         window.objects.push(Object { element: at.to_u32(), parent: own.parent, child: own.child, part: false, built: .None, stateful: false, scrolls: false })
         if own.parent != NOTHING { window.adopt(own.parent, at.to_u32(), own.child) }
@@ -519,7 +519,11 @@ pub fn Window.parent(window: Window, spot: Spot) -> Option<Spot> {
     let parent = window.objects[window.place(spot)].parent
     if parent == NOTHING { .None } else { .Some(Spot { window: window.number, at: parent }) }
 }
-pub fn Window.at_path(window: Window, path: str) -> Option<Spot> { if window.paths.get_cloned(path) is .Some(at) { .Some(Spot { window: window.number, at }) } else { .None } }
+/// The first element with a path, for those who know elements by their paths. Ask once and keep the answer.
+pub fn Window.at_path(window: Window, path: str) -> Option<Spot> {
+    for at in 0..window.count.to_u64() { if window.elements[at].path == path { return .Some(window.elements[at].spot) } }
+    .None
+}
 
 /// A child of an element, by what it is and its name. A position is found by its exact name, everything else in any case.
 pub fn Window.find(window: Window, around: Spot, kind: content.gui.native.Kind, name: str) -> Option<Spot> {

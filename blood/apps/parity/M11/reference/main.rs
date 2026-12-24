@@ -32,6 +32,10 @@ fn run(args: &[String]) -> io::Result<()> {
     let registry = Arc::new(resources::Registry::load(&shown)?);
     let texts = localisation::read(&layers, "english")?;
     let viewports = SCALES.map(|scale| gui_resources::viewport(SCREEN, scale));
+    if show.first().is_some_and(|own| own == "cost") {
+        cost::opened("windows", || native::read_layers_kept_at(&shown, viewports[1]).unwrap());
+        cost::opened("sprites", || resources::Registry::load_object_layers_kept(&shown).unwrap());
+    }
     let guis = [0, 1, 2].map(|v| native::read_layers_kept_at(&shown, viewports[v]).unwrap());
 
     let (mut names, mut boxes) = (BTreeSet::new(), BTreeSet::new());

@@ -2,7 +2,7 @@
 Package {
     name: "parity_m11"
     entry: "parity_m11.main"
-    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    caps: [.Env, .Fs, .Stdio, .Scheduler, .Clock]
     ffi: Ffi {}
     deps: [
         Dep { name: "map", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "shade", caps: [.Fs, .Scheduler], allow_ffi: true }
