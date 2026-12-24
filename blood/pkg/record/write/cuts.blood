@@ -106,14 +106,15 @@ priv fn Cuts.cut_column(mut cuts: Cuts, container: record.file.Container, epochs
 priv fn Cuts.cut_chain(
     mut cuts: Cuts, container: record.file.Container, epochs: [SourceEpoch], from: u64, to: u64, kind: record.file.ColumnKind, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, stop: Stop,
 ) needs { record.file.Reading } fails { NotWritten } {
-    let replay = Replay.of(container, epochs[from], kind, LIVE_RULES.rare, mut unpacker) catch { why => fail .Held(why) }
+    let replay = Replay.of(container, epochs[from], kind, LIVE_RULES.rare, mut unpacker, stop)?
+    replay.column.follows = true
     let last = epochs[to - 1].entry.last
     let (state, stored) = replay.state(mut presses)?
     let cutter = record.layout.Cutter.after(stored, kappa)
     let cut = Cut { first: epochs[from].entry.first, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: state, from, to: from + 1 }
     for number in from..to {
         if number > from {
-            let _ = replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
+            let _ = replay.follow(container, epochs[number], mut unpacker, stop)?
             cuts.had += stored + ENTRY_BYTES
             if cut.first == epochs[number].entry.first { cut.from = number }
             cut.to = number + 1

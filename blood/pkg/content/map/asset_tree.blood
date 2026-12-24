@@ -1,0 +1,130 @@
+/// The tree in the game's binary files of models and movements.
+namespace content.map.mesh
+
+@derive(Eq)
+pub enum Value {
+    Ints(Vec<i32>)
+    Floats(Vec<f32>)
+    Strings(Vec<str>)
+}
+
+@derive(Eq)
+pub struct Node { pub name: str, pub properties: Vec<(str, Value)>, pub children: Vec<Node> }
+
+/// The first property with this name.
+pub fn Node.property(node: Node, name: str) -> Option<view Value> from { node } {
+    for at in 0..node.properties.len() { if node.properties[at].0 == name { return .Some(node.properties[at].1) } }
+    .None
+}
+priv fn Value.ints(value: Value) -> Option<[i32]> from { value } { match value { .Ints(values) => .Some(values), .Floats(_) => .None, .Strings(_) => .None } }
+priv fn Value.floats(value: Value) -> Option<[f32]> from { value } { match value { .Floats(values) => .Some(values), .Ints(_) => .None, .Strings(_) => .None } }
+priv fn Value.strings(value: Value) -> Option<[str]> from { value } { match value { .Strings(values) => .Some(values), .Ints(_) => .None, .Floats(_) => .None } }
+pub fn Node.ints(node: Node, name: str) -> Option<[i32]> from { node } { if node.property(name) is .Some(value) { value.ints() } else { .None } }
+pub fn Node.floats(node: Node, name: str) -> Option<[f32]> from { node } { if node.property(name) is .Some(value) { value.floats() } else { .None } }
+/// The first text of a property.
+pub fn Node.string(node: Node, name: str) -> Option<view str> from { node } { if node.property(name) is .Some(value) && value.strings() is .Some(texts) && texts.len() > 0 { .Some(texts[0]) } else { .None } }
+pub fn Node.child(node: Node, name: str) -> Option<view Node> from { node } {
+    for at in 0..node.children.len() { if node.children[at].name == name { return .Some(node.children[at]) } }
+    .None
+}
+
+priv struct Reader { bytes: [u8], offset: u64 }
+
+priv fn Reader.take(mut reader: Reader, count: u64) -> [u8] from { reader } fails { content.Failure } {
+    let from = reader.offset
+    if count > reader.bytes.len() - from { fail content.Failure.invalid("a PDX asset ends after ${reader.bytes.len()} bytes while reading $count more at offset $from") }
+    reader.offset = from + count
+    let bytes = reader.bytes
+    bytes[from..from + count]
+}
+priv fn Reader.byte(mut reader: Reader) -> u8 fails { content.Failure } { reader.take(1)?[0] }
+priv fn Reader.u32(mut reader: Reader) -> u32 fails { content.Failure } { std.bytes.load_u32_le(reader.take(4)?, 0) }
+/// How many values follow; fails if the file is too short for them.
+priv fn Reader.count(mut reader: Reader, size: u64) -> u64 fails { content.Failure } {
+    let count = reader.u32()?.to_u64()
+    if count * size > reader.bytes.len() - reader.offset {
+        fail content.Failure.invalid("a PDX asset declares $count elements of $size bytes at offset ${reader.offset}, past its ${reader.bytes.len()} byte end")
+    }
+    count
+}
+priv fn Reader.name(mut reader: Reader) -> str fails { content.Failure } {
+    let start = reader.offset
+    let end = std.bytes.find_byte(reader.bytes, start, reader.bytes.len(), 0)
+    if end == reader.bytes.len() { fail content.Failure.invalid("a PDX asset node name at offset $start has no end") }
+    reader.offset = end + 1
+    latin1(reader.bytes[start..end])
+}
+/// Each byte as the character with its number.
+priv fn latin1(bytes: [u8]) -> str {
+    if std.bytes.is_ascii(bytes) { return std.text.from_utf8_lossy(bytes) }
+    let out = ""
+    for byte in bytes { std.text.push_char(mut out, std.text.Char(byte.to_u32())) }
+    out
+}
+priv fn hex(byte: u8) -> str {
+    let out = "0x"
+    content.push_hex_byte(mut out, byte)
+    out
+}
+
+pub fn parse(bytes: [u8]) -> Node fails { content.Failure } {
+    if !std.bytes.starts_with(bytes, b"@@b@") { fail content.Failure.invalid("not a PDX binary asset: the file does not start with the magic \"@@b@\"") }
+    let reader = Reader { bytes, offset: 4 }
+    // The open nodes, the root first.
+    let stack: Vec<Node> = [Node { name: "", properties: [], children: [] }]
+    while reader.offset < bytes.len() {
+        let byte = bytes[reader.offset]
+        if byte == '[' {
+            let depth: u64 = 0
+            while reader.offset < bytes.len() && bytes[reader.offset] == '[' {
+                reader.offset += 1
+                depth += 1
+            }
+            let name = reader.name()?
+            if depth > stack.len() { fail content.Failure.invalid("the PDX asset node \"$name\" opens at depth $depth under an open path of depth ${stack.len() - 1}") }
+            close_to(mut stack, depth)
+            stack.push(Node { name, properties: [], children: [] })
+        } else if byte == '!' {
+            reader.offset += 1
+            let length = reader.byte()?.to_u64()
+            let key = latin1(reader.take(length)?)
+            let kind = reader.byte()?
+            let value: Value = match kind {
+                'i' => {
+                    let count = reader.count(4)?
+                    let raw = reader.take(count * 4)?
+                    .Ints(Vec.from_fn(count) { at => std.bytes.load_i32_le(raw, at * 4) })
+                }
+                'f' => {
+                    let count = reader.count(4)?
+                    let raw = reader.take(count * 4)?
+                    .Floats(Vec.from_fn(count) { at => std.f32.from_bits(std.bytes.load_u32_le(raw, at * 4)) })
+                }
+                's' => {
+                    let count = reader.count(4)?
+                    let values: Vec<str> = Vec.with_capacity(count)
+                    for _ in 0..count {
+                        let length = reader.count(1)?
+                        values.push(latin1(content.parser.c_string(reader.take(length)?)))
+                    }
+                    .Strings(values)
+                }
+                _ => fail content.Failure.invalid("the PDX asset property \"$key\" has the unknown type byte ${hex(kind)}")
+            }
+            let top = stack.len() - 1
+            stack[top].properties.push((key, value))
+        } else {
+            fail content.Failure.invalid("the byte ${hex(byte)} at offset ${reader.offset} starts no PDX asset token")
+        }
+    }
+    close_to(mut stack, 1)
+    std.Vec.pop(mut stack) catch { std.NotFound {} => fail content.Failure.invalid("the PDX asset reader lost its root node") }
+}
+/// Puts open nodes into the ones that hold them until `depth` are left.
+priv fn close_to(mut stack: Vec<Node>, depth: u64) {
+    while stack.len() > depth && stack.len() > 1 {
+        let node = std.Vec.pop(mut stack) catch { std.NotFound {} => return }
+        let top = stack.len() - 1
+        stack[top].children.push(node)
+    }
+}

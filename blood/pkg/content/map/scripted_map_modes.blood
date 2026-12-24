@@ -1,3 +1,4 @@
+/// Map modes that mods add.
 namespace content.map.scripted_map_modes
 
 @derive(Copy, Eq, Hash)
@@ -53,8 +54,103 @@ pub enum MapText {
     Player
 }
 
-pub fn read(layers: content.layers.Layers) -> MapModes needs { content.Reading } fails { content.Failure } { sys.missing() }
-pub fn LayerType.parse(token: str) -> Option<LayerType> { sys.missing() }
-pub fn MapModes.get(map_modes: MapModes, name: str) -> Option<view MapMode> from { map_modes, name } { sys.missing() }
-pub fn MapModes.refusal_counts(map_modes: MapModes) -> Vec<(str, u64)> { sys.missing() }
-pub fn MapText.parse(token: str) -> Option<MapText> { sys.missing() }
+pub fn LayerType.parse(token: str) -> Option<LayerType> {
+    match token {
+        "none" => .Some(.None)
+        "country" => .Some(.Country)
+        "state" => .Some(.State)
+        "state_controller" => .Some(.StateController)
+        "game_map_mode_country" => .Some(.Game(.Country))
+        "game_map_mode_states" => .Some(.Game(.States))
+        "game_map_mode_diplomacy" => .Some(.Game(.Diplomacy))
+        "game_map_mode_players" => .Some(.Game(.Players))
+        "game_map_mode_factions" => .Some(.Game(.Factions))
+        "game_map_mode_ideology" => .Some(.Game(.Ideology))
+        _ => .None
+    }
+}
+pub fn MapText.parse(token: str) -> Option<MapText> {
+    match token {
+        "none" => .Some(.None)
+        "country" => .Some(.Country)
+        "state" => .Some(.State)
+        "faction" => .Some(.Faction)
+        "player" => .Some(.Player)
+        _ => .None
+    }
+}
+
+pub fn MapModes.get(map_modes: MapModes, name: str) -> Option<view MapMode> from { map_modes } {
+    for at in 0..map_modes.modes.len() { if map_modes.modes[at].name == name { return .Some(map_modes.modes[at]) } }
+    .None
+}
+/// What is refused, each with how often.
+pub fn MapModes.refusal_counts(map_modes: MapModes) -> Vec<(str, u64)> {
+    let counts: Vec<(str, u64)> = []
+    for (_, field) in map_modes.refused {
+        if std.slice.find_index(counts, { own => own.0 == field }) is .Some(at) { counts[at].1 += 1 } else { counts.push((field.clone(), 1)) }
+    }
+    counts
+}
+
+priv fn text_of(item: content.parser.Item) -> str { item.value.c_str() ?? "" }
+priv fn items_of(item: content.parser.Item) -> Vec<content.parser.Item> { if item.value.items() is .Some(items) { items.to_vec() } else { [] } }
+priv fn key_of(item: content.parser.Item) -> str { if item.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "<anonymous>" } }
+priv fn said_yes(item: content.parser.Item) -> bool { if item.value.scalar() is .Some(text) { content.parser.read_bool(text) ?? false } else { false } }
+
+priv fn MapModes.refuse(mut modes: MapModes, file: [u8], move what: str) { modes.refused.push((file.to_vec(), what)) }
+
+priv fn no_layer() -> Layer { Layer { kind: .None, color: [], targets: .None, thickness: false } }
+priv fn MapModes.read_layer(mut modes: MapModes, file: [u8], mode: str, side: str, items: [content.parser.Item]) -> Layer {
+    let layer = no_layer()
+    for item in items {
+        // A key that is no word has no name here, and one that is called so is not told apart from it.
+        let key = key_of(item)
+        match key {
+            "type" => if LayerType.parse(text_of(item)) is .Some(kind) { layer.kind = kind } else { modes.refuse(file, "$mode.$side.type = ${text_of(item)}") }
+            "color" => layer.color = items_of(item)
+            "targets" => layer.targets = .Some(items_of(item))
+            "thickness" => layer.thickness = said_yes(item)
+            _ => modes.refuse(file, "$mode.$side.$key")
+        }
+    }
+    layer
+}
+
+/// Adds the modes of a file; one with a name that is there already takes its place.
+pub fn parse_into(file: [u8], input: [u8], mut modes: MapModes) fails { content.Failure } {
+    for root in content.parser.parse(input)?.items {
+        if !root.keyword_is("scripted_map_modes") {
+            modes.refuse(file, if root.key is .Some(key) { std.text.from_utf8_lossy(key) } else { "" })
+            continue
+        }
+        for entry in items_of(root) {
+            let .Some(named) = entry.key else {
+                modes.refuse(file, "<anonymous map mode>")
+                continue
+            }
+            let name = std.text.from_utf8_lossy(named)
+            let mode = MapMode { name: name.clone(), file: file.to_vec(), top: no_layer(), bottom: no_layer(), far_text: .None, near_text: .None, update_daily: false }
+            for item in items_of(entry) {
+                let key = key_of(item)
+                match key {
+                    "top" => mode.top = modes.read_layer(file, name, "top", items_of(item))
+                    "bottom" => mode.bottom = modes.read_layer(file, name, "bottom", items_of(item))
+                    "far_text" => if MapText.parse(text_of(item)) is .Some(shown) { mode.far_text = .Some(shown) } else { modes.refuse(file, "$name.far_text = ${text_of(item)}") }
+                    "near_text" => if MapText.parse(text_of(item)) is .Some(shown) { mode.near_text = .Some(shown) } else { modes.refuse(file, "$name.near_text = ${text_of(item)}") }
+                    "update_daily" => mode.update_daily = said_yes(item)
+                    _ => modes.refuse(file, "$name.$key")
+                }
+            }
+            if std.slice.find_index(modes.modes, { own => own.name == name }) is .Some(at) { modes.modes[at] = mode } else { modes.modes.push(mode) }
+        }
+    }
+}
+pub fn read(layers: content.layers.Layers) -> MapModes needs { content.Reading } fails { content.Failure } {
+    let modes = MapModes { modes: [], refused: [] }
+    for file in content.layers.script_files(layers, "common/map_modes/", ".txt")? {
+        let bytes = layers.read(file)?
+        parse_into(file, bytes, mut modes) catch { content.Failure { why, .. } => modes.refuse(file, "unreadable file: $why") }
+    }
+    modes
+}

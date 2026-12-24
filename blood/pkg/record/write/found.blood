@@ -143,25 +143,25 @@ priv fn PressedTable.add_log(mut table: PressedTable, found: FoundTable, born: [
 }
 
 /// A table of this kind out of a recording, or nothing when it is made in another way than `add_found` does it.
-fn read_found(container: record.file.Container, directory: record.file.RunDirectory, at: u64, form: record.file.Form, mut unpacker: record.file.Unpacker) -> Option<FoundTable> needs { record.file.Reading } fails { record.file.Refused } {
+fn read_found(container: record.file.Container, directory: record.file.RunDirectory, at: u64, form: record.file.Form, mut unpacker: record.file.Unpacker, stop: Stop) -> Option<FoundTable> needs { record.file.Reading } fails { NotWritten } {
     let table = directory.tables[at]
     let is_whole = table.standings.len() == 1 && table.standings[0].standing == .Complete && table.standings[0].from == directory.first && table.amendments.is_empty()
     if !is_whole { return .None }
     let found = FoundTable { run: directory.run, name: form.name.clone(), version: form.version, keys: [], columns: [], born: .None, worth: 0 }
     if table.shape == .Log {
-        let record.file.LogRows { born, keys, columns, .. } = whole_log(container, table, mut unpacker)?
+        let record.file.LogRows { born, keys, columns, .. } = whole_log(container, table, mut unpacker) catch { why => fail .Held(why) }
         found.born = .Some(born)
         found.keys = keys
         found.columns = columns
         return .Some(found)
     }
-    found.keys = table_keys(container, table, mut unpacker)?
+    found.keys = table_keys(container, table, mut unpacker) catch { why => fail .Held(why) }
     for column in table.columns {
-        let epochs = all_epochs(container, column, mut unpacker)?
+        let epochs = all_epochs(container, column, mut unpacker) catch { why => fail .Held(why) }
         if epochs.len() != 1 { return .None }
         let entry = epochs[0].entry
         if entry.first != directory.first || entry.last != directory.through || entry.changes != 0 || entry.keys.to_u64() != found.keys.len() { return .None }
-        let opening = epochs[0].told(container, column.kind, mut unpacker)?.opening
+        let opening = epochs[0].told(container, column.kind, mut unpacker, stop)?.opening
         if opening.len() != found.keys.len() { return .None }
         if column.field == .Alive {
             for row in 0..opening.len() { if !Cell.in_plane(opening, row).same(.Number(0)) { return .None } }

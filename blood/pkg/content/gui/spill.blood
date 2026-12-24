@@ -1,0 +1,144 @@
+/// What happens when a list of numbers runs on past its field: the game writes them over what lies behind it.
+namespace content.gui.native
+
+/// Where an object of the game ends, and what lies behind it.
+struct End { size: u64, past: str }
+fn heap(size: u64, allocated: str) -> End { End { size, past: "past the 0x${upper_hex(size)} bytes $allocated allocates: a heap overflow" } }
+/// Writes numbers to the places they have in an object of the game, as its reader `writer` does. `write` says
+/// what breaks, if anything does.
+fn spill(writer: str, components: Vec<(u64, u32)>, start: u64, move end: End, write: (u64, u32) -> Option<str>) fails { content.Refused } {
+    for (index, bits) in components {
+        let offset = start + 4 * index
+        if offset + 4 > end.size { fail content.Refused { why: "holds a component ${index + 1}, which $writer writes: ${end.past}" } }
+        if write(offset, bits) is .Some(why) { fail content.Refused { why: "holds a component ${index + 1}, which $writer writes: $why" } }
+    }
+}
+fn broken(written: Result<(), content.Refused>) -> Option<str> { if written is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+priv fn upper_hex(value: u64) -> str {
+    let digits: [u8] = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    let shift: u32 = 60
+    while shift > 0 && value >> shift == 0 { shift -= 4 }
+    loop {
+        out.push(digits[value >> shift & 15])
+        if shift == 0 { return std.text.from_utf8_lossy(out) }
+        shift -= 4
+    }
+}
+
+priv const INLINE: u64 = 15
+/// A text of the game's C++ library: short ones lie in the object itself, where numbers can overwrite them.
+struct CxxString {
+    buffer: Vec<u8>
+    size: u64
+    capacity: u64
+    /// What was written into the block outside the object. The rest of it is unknown.
+    heap: Vec<u8>
+}
+fn CxxString.new() -> CxxString { CxxString { buffer: Vec.zeroed_u8(16), size: 0, capacity: INLINE, heap: [] } }
+fn CxxString.assigned(mut string: CxxString, text: [u8]) -> Vec<u8> fails { content.Refused } {
+    let count = text.len()
+    if count > string.capacity {
+        let capacity = std.num.max(count | INLINE, string.capacity + string.capacity / 2)
+        if capacity <= INLINE { fail content.Refused { why: "a $count-byte text outgrows the capacity a component wrote (${string.capacity}), so the string moves to a heap block whose pointer its buffer then holds, while its new capacity ($capacity) reads that buffer as its text: a heap address the replay does not hold" } }
+        string.heap = []
+        string.capacity = capacity
+    }
+    if string.capacity > INLINE {
+        for at in 0..count { if at < string.heap.len() { string.heap[at] = text[at] } else { string.heap.push(text[at]) } }
+        if count < string.heap.len() { string.heap[count] = 0 } else { string.heap.push(0) }
+    } else {
+        for at in 0..count { string.buffer[at] = text[at] }
+        if count < 16 { string.buffer[count] = 0 }
+    }
+    string.size = count
+    string.text()?
+}
+priv fn put_half(value: u64, upper: bool, bits: u32) -> u64 { if upper { value & 0xffff_ffff | bits.to_u64() << 32 } else { value & 0xffff_ffff_0000_0000 | bits.to_u64() } }
+/// `offset` is that in the string's own 32 bytes.
+fn CxxString.write(mut string: CxxString, offset: u64, bits: u32) -> Option<str> {
+    if offset < 16 {
+        if offset < 8 && string.capacity > INLINE { return .Some("the string's heap pointer, which its destructor frees and its readers read through: a heap address the replay does not hold") }
+        string.buffer.put_u32_le(offset, bits)
+    } else if offset < 24 {
+        string.size = put_half(string.size, offset == 20, bits)
+    } else {
+        let capacity = put_half(string.capacity, offset == 28, bits)
+        if capacity == string.capacity { return .None }
+        if string.capacity > INLINE || capacity > INLINE { return .Some("the string's capacity (${string.capacity} to $capacity), which decides whether its first eight bytes are its text or a heap pointer (a heap address the replay does not hold, or text read as one) and how its destructor frees the block") }
+        string.capacity = capacity
+    }
+    .None
+}
+fn CxxString.text(string: CxxString) -> Vec<u8> fails { content.Refused } { string.text_within(0x20)? }
+/// `room` is how many bytes of the game's object there are from the string on.
+fn CxxString.text_within(string: CxxString, room: u64) -> Vec<u8> fails { content.Refused } {
+    if string.capacity <= INLINE {
+        if string.size > room { fail content.Refused { why: "the string's size is ${string.size}, and its readers read that many bytes from its inline buffer, past the 0x${upper_hex(room)} bytes the allocation holds from the string: a read past the heap block" } }
+        let object = string.buffer.clone()
+        object.push_u64_le(string.size)
+        object.push_u64_le(string.capacity)
+        return object[..std.num.min(string.size, object.len())].to_vec()
+    }
+    if string.size > string.heap.len() { fail content.Refused { why: "the string's size is ${string.size}, and its readers read that many bytes from its heap block, past what was written into it (not zeroed) or past the block" } }
+    string.heap[..string.size].to_vec()
+}
+fn CxxString.is_empty(string: CxxString) -> bool { string.size == 0 }
+
+/// What the refusals say of one of the game's lists.
+struct ListSite { what: str, append: str, readers: str, destructor: str }
+/// A list of the game: numbers can overwrite its count and its capacity, and then it breaks as the game's does.
+struct GameList<T: std.Clone> {
+    site: ListSite
+    built: Vec<Option<T>>
+    block: u64
+    capacity: i32
+    count: i32
+    /// The key that overwrote the pointer to the allocator.
+    allocator: Option<str>
+}
+fn GameList.new<T: std.Clone>(move site: ListSite) -> GameList<T> { GameList { site, built: [], block: 0, capacity: 0, count: 0, allocator: .None } }
+/// `offset` is that in the list's own 24 bytes.
+fn GameList.write<T: std.Clone>(mut list: GameList<T>, offset: u64, bits: u32, writer: str) fails { content.Refused } {
+    if offset < 8 {
+        if bits != 0 || !list.built.is_empty() { fail content.Refused { why: "${list.site.what}'s data pointer, which ${list.site.destructor} frees through the allocator when it is not null and ${list.site.readers} read the elements through: a heap address the replay does not hold, or bits that are none" } }
+    } else if offset == 8 { list.capacity = bits.to_i32() } else if offset == 12 { list.count = bits.to_i32() } else { list.allocator = .Some(writer.clone()) }
+}
+priv fn GameList.holds<T: std.Clone>(list: GameList<T>, count: i32) -> bool {
+    if count < 0 || count.to_u64() > list.built.len() { return false }
+    for at in 0..count.to_u64() { if list.built[at] is .None { return false } }
+    true
+}
+fn GameList.append<T: std.Clone>(mut list: GameList<T>, move element: T) fails { content.Refused } {
+    let count = list.count
+    if count == list.capacity {
+        if list.allocator is .Some(key) { fail content.Refused { why: "is appended after $key wrote ${list.site.what}'s allocator pointer, through which ${list.site.append} allocates the grown block" } }
+        let grown = std.num.max(content.parser.truncate_f32(list.capacity.to_f32() * 1.5), count.wrapping_add(1))
+        if grown <= 0 { fail content.Refused { why: "is appended with ${list.site.what}'s count and capacity at $count, so ${list.site.append} allocates $grown elements and copies through the null block" } }
+        if !list.holds(count) { fail content.Refused { why: "is appended with ${list.site.what}'s count at $count, so ${list.site.append} moves elements it never constructed or a clear destroyed" } }
+        list.built.truncate(count.to_u64())
+        list.built.push(.Some(element))
+        list.block = grown.to_u64()
+        list.capacity = grown
+    } else {
+        if count < 0 || list.built.is_empty() || count.to_u64() >= list.block || count.to_u64() > list.built.len() { fail content.Refused { why: "is appended with ${list.site.what}'s count at $count and capacity at ${list.capacity}, so ${list.site.append} copies it outside a block of ${list.block} elements (null while none is built) or past the elements built before it" } }
+        if count.to_u64() < list.built.len() { list.built[count.to_u64()] = .Some(element) } else { list.built.push(.Some(element)) }
+    }
+    list.count = count.wrapping_add(1)
+}
+fn GameList.clear<T: std.Clone>(mut list: GameList<T>, clearer: str) fails { content.Refused } {
+    if list.count > 0 {
+        if !list.holds(list.count) { fail content.Refused { why: "${list.site.what}'s count is ${list.count} with ${list.built.len()} built, and $clearer destroys that many elements from its data pointer (null while none is built)" } }
+        for at in 0..list.count.to_u64() { list.built[at] = .None }
+    }
+    list.count = 0
+}
+/// What the game's readers find in it.
+fn GameList.visible<T: std.Clone>(list: GameList<T>) -> Vec<T> fails { content.Refused } {
+    if list.allocator is .Some(key) && !list.built.is_empty() { fail content.Refused { why: "$key wrote ${list.site.what}'s allocator pointer, through which ${list.site.destructor} frees its block" } }
+    if list.count <= 0 { return [] }
+    if !list.holds(list.count) { fail content.Refused { why: "${list.site.what}'s count is ${list.count} with ${list.built.len()} in its block, and ${list.site.readers} read that many elements from its data pointer (null while none is built), past those constructed or over ones a clear destroyed" } }
+    let out: Vec<T> = []
+    for at in 0..list.count.to_u64() { if list.built[at] is .Some(own) { out.push(own.clone()) } }
+    out
+}

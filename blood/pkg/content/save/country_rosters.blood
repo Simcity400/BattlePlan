@@ -12,3 +12,33 @@ pub struct Goal {
     pub goal_type: Vec<u8>
     pub states: Vec<u32>
 }
+
+pub fn read(countries: content.save.countries.CountriesView) -> Pack fails { content.Failure } {
+    if !countries.is_present() { fail content.save.invalid("country rosters save lacks countries") }
+    let pack = Pack { owned_goals: std.BTreeMap.new(), goals: std.BTreeMap.new() }
+    for index in 0..countries.len() {
+        let tag = content.save.filled_key(countries.at(index), "country roster has no tag")?.to_vec()
+        let owned: Vec<u64> = []
+        if content.save.block_of(countries.at(index).value)?.block("diplomacy")? is .Some(diplomacy) {
+            if diplomacy.block("available_wargoals")? is .Some(roster) {
+                for item in roster.items {
+                    if !item.has_key(b"wargoal") { fail content.save.invalid("owned wargoal roster has an unknown entry") }
+                    owned.push(content.save.null_permitted_handle(item.value)?)
+                }
+            }
+            if diplomacy.block("wargoals")? is .Some(goals) {
+                for at in 0..goals.len() {
+                    let _ = goals.filled_key_at(at, "unkeyed or empty serialized wargoals child")?
+                    let payload = goals.inside(at)?
+                    let _ = content.save.needed(payload.bytes("wargoaldata_actor")?, "wargoal lacks actor")?
+                    let recipient = content.save.needed(payload.bytes("wargoaldata_recipient")?, "wargoal lacks recipient")?
+                    let goal_type = content.save.needed(payload.bytes("type")?, "wargoal lacks type")?
+                    let goal = Goal { recipient, goal_type, states: payload.integers("states")? }
+                    content.save.insert_unique(mut pack.goals, payload.object_id()?, goal, "duplicate serialized wargoal handle")?
+                }
+            }
+        }
+        content.save.insert_unique(mut pack.owned_goals, tag, owned, "duplicate country roster tag")?
+    }
+    pack
+}

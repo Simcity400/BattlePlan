@@ -1,0 +1,13 @@
+technologies = {
+	zz_technology = {
+		parent = zz_parent max_level = 3 enable_building = { building = bunker } enable_building = { building = arms_factory level = 7 } enable_tactic = zz_first force_use_small_tech_layout = no force_use_small_tech_layout = zz
+		enable_equipments = { infantry_equipment_1 limit = { always = yes } infantry_equipment_2 INFANTRY_EQUIPMENT_1 } folder = { name = infantry_folder position = { x = 1 y = 2 } } folder = { name = infantry_folder position = { 3 4 } } folder = { position = { x = 1 y = 2 } }
+		on_research_complete = { limit = { always = yes } add_political_power = 1 } on_research_complete_limit = { always = no } infantry = { soft_attack = 0.1 forest = { attack = 0.1 } } category_army = { soft_attack = 0.2 }
+		modifier = { stability_factor = 0.1 } stability_factor = 0.2 hidden_modifier = { war_support_factor = 0.1 } custom_modifier_tooltip = zz_tt enable_subunits = { limit = { always = yes } infantry no_such_unit limit = { always = no } } enable_equipment_modules = { ship_radar_1 }
+	}
+	zz_script_technology = { enable_equipments = { @zz_equipment } parent = "" }
+	zz_script_limited = { enable_equipments = { limit = { always = no } @zz_other infantry_equipment_3 } }
+	zz_one = { enable_equipments = { infantry_equipment_3 } enable_subunits = infantry }
+	zz_one = { }
+}
+technology_categories = { zz_category }

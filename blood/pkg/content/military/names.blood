@@ -1,7 +1,176 @@
+/// The names of the parts of a doctrine, and the reader of their files.
 namespace content.military.doctrines.names
 
 @derive(Default)
 pub struct Name {
     pub value: Vec<u8>
+    /// Why the name cannot be shown.
     pub refusal: Option<str>
+}
+
+/// What a file of doctrines defines.
+@derive(Copy, Eq)
+pub enum Kind { Grand, Sub, Track }
+
+@derive(Copy)
+priv enum Node { File, Definition, Mastery, Rewards, Reward, Milestone, TrackNames, Mtth, Modifier(content.script.modifiers.Node), Unit(content.military.technology.units.Node), Effect }
+
+priv fn definition_field(kind: Kind, words: content.script.Vocabulary, field: content.script.native.Field, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    if kind == .Track {
+        return match word {
+            "name" => bound(field)
+            "icon" | "progress_type" | "background" | "icon_frame" | "background_offset" => .One
+            "active" => .Trigger
+            "mastery" => .Object(Node.Mastery)
+            _ => if registry.names_unit(word) { .Object(Node.Unit(.Stats)) } else { .Skip }
+        }
+    }
+    match word {
+        "name" | "icon" | "xp_type" | "xp_cost" | "enable_tactic" => return .One
+        "description" => return bound(field)
+        "visible" | "available" => return .Trigger
+        "ai_will_do" => return .Object(Node.Mtth)
+        "effect" => return .Object(Node.Effect)
+        "modifier" => return .Object(Node.Modifier(.Modifier))
+        _ => ()
+    }
+    if kind == .Grand {
+        match word {
+            "folder" | "max_track_rows" | "max_track_columns" => return .One
+            "milestones" => return .ObjectList(Node.Milestone)
+            "tracks" => return .Statements(Node.TrackNames)
+            _ => ()
+        }
+    } else {
+        match word {
+            "reward_gfx" | "allow_in_multiple_tracks" => return .One
+            "mastery" => return .Object(Node.Mastery)
+            "track" => return if field.opens() { .ValueList } else { .One }
+            "xor" => return .RawList
+            "rewards" => return .Object(Node.Rewards)
+            _ => ()
+        }
+    }
+    other_field(words, field, registry, names, mut undecided)
+}
+priv fn bound(field: content.script.native.Field) -> content.script.native.Shape<Node> { content.script.effect_keys.bound_localization_shape<Node>(field) }
+/// A reward of a doctrine or a milestone: `own` is its own field, the others are what it gives.
+priv fn benefit_field(own: str, words: content.script.Vocabulary, field: content.script.native.Field, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    let word = field.word()
+    if word == own || word == "enable_tactic" { return .One }
+    if word == "effect" { return .Object(Node.Effect) }
+    if word == "modifier" { return .Object(Node.Modifier(.Modifier)) }
+    other_field(words, field, registry, names, mut undecided)
+}
+/// A change to units or a modifier.
+priv fn other_field(words: content.script.Vocabulary, field: content.script.native.Field, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames, mut undecided: Vec<content.script.modifiers.Undecided>) -> content.script.native.Shape<Node> {
+    if registry.names_unit(field.word()) { return .Object(Node.Unit(.Stats)) }
+    content.script.modifiers.shape(.Modifier, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut undecided).map({ own => Node.Modifier(own) })
+}
+
+priv struct ReadFile { read: content.script.native.Read, notes: Vec<str> }
+priv fn read_file(words: content.script.Vocabulary, bytes: [u8], kind: Kind, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) -> ReadFile {
+    let undecided: Vec<content.script.modifiers.Undecided> = []
+    let refused: Vec<str> = []
+    // What a block of modifiers leaves open is not told.
+    let untold: Vec<content.script.modifiers.Undecided> = []
+    let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.File), .Some(names), { node, field =>
+        match node {
+            .File => .Object(Node.Definition)
+            .Definition => definition_field(kind, words, field, registry, names, mut undecided)
+            .Mastery => match field.word() { "multiplier" => .One, "categories" | "equipment" | "sub_units" => .ValueList, _ => .Skip }
+            .Rewards => .Object(Node.Reward)
+            .Reward => benefit_field("mastery", words, field, registry, names, mut undecided)
+            .Milestone => benefit_field("required_progress", words, field, registry, names, mut undecided)
+            .TrackNames => if field.fresh || field.opens() { .Skip } else { .One }
+            .Mtth => content.script.native.mean_time_to_happen(field)
+            .Effect => content.script.effect_keys.shape(words, .Some(names), field).map({ _ => Node.Effect })
+            .Modifier(own) => content.script.modifiers.shape(own, field, { key => content.script.modifiers.registered(words, key, .Some(names)) }, mut untold).map({ own => Node.Modifier(own) })
+            .Unit(own) => registry.shape(words, own, field, mut undecided, mut refused).map({ own => Node.Unit(own) })
+        }
+    })
+    let notes = content.politics.undecided_texts(undecided)
+    for why in refused { notes.push(why.clone()) }
+    for misread in read.misreads { notes.push(misread.text()) }
+    ReadFile { read, notes }
+}
+priv fn append(mut database: content.military.doctrines.Database, words: content.script.Vocabulary, bytes: [u8], source: str, kind: Kind, registry: content.military.technology.units.Registry, names: content.script.key_names.KeyNames) {
+    let file = read_file(words, bytes, kind, registry, names)
+    for note in file.notes { database.notes.push("$source: $note") }
+    if file.read.unsettled is .Some(cause) {
+        database.unread = .Some("$source: doctrine names unread: ${cause.text()}")
+        let gap: Option<str> = .Some("$source: doctrine tactic sources unread: ${cause.text()}")
+        match kind {
+            .Grand => { database.tactic_sources.grand_unread = gap }
+            .Sub => { database.tactic_sources.sub_unread = gap }
+            .Track => { database.tactic_sources.tracks_unread = gap }
+        }
+    }
+    for item in file.read.items {
+        database.tactic_sources.append(words, item, kind, registry, names)
+        match kind {
+            .Grand => add(mut database.grand_presentations, mut database.grand, item, kind, source)
+            .Sub => add(mut database.sub_presentations, mut database.sub, item, kind, source)
+            .Track => add(mut database.track_presentations, mut database.tracks, item, kind, source)
+        }
+    }
+}
+priv fn add(mut presentations: std.BTreeMap<content.parser.Token, content.military.doctrines.Presentation>, mut known: std.BTreeMap<content.parser.Token, Name>, item: content.parser.Item, kind: Kind, source: str) {
+    let authored = content.parser.c_string(content.politics.key_of(item)).to_vec()
+    let token = content.parser.Token.c_str(authored)
+    let presentation = presentations.get_cloned(token) ?? content.military.doctrines.Presentation { token: authored, icon: [], folder: .None }
+    let name = known.get_cloned(token) ?? Name.default()
+    for field in content.politics.entries(item.value) {
+        match content.politics.word(field) {
+            "icon" => { if field.value.read_string() is .Some(icon) { presentation.icon = icon } }
+            "folder" => { if kind == .Grand && field.value.scalar() is .Some(folder) { presentation.folder = .Some(content.parser.Token.c_str(folder)) } }
+            "name" => name.set(field.value, kind == .Track, source)
+            _ => ()
+        }
+    }
+    presentations.insert(token.clone(), presentation)
+    known.insert(token, name)
+}
+/// `is_bound`: values may be bound to the name's placeholders.
+priv fn Name.set(mut name: Name, value: content.parser.Value, is_bound: bool, source: str) {
+    let .Some(text) = value.scalar() else {
+        name.refusal = .Some("$source: track bound name requires the core bound-localisation formatter")
+        return
+    }
+    name.value = if is_bound { content.parser.c_string(text).to_vec() } else { content.parser.read_string(text) }
+    let formats = std.bytes.find_byte(text, 0, text.len(), '|') < text.len()
+    for at in 0..text.len() { if std.bytes.starts_with(text[at..], b"token:") { formats = true } }
+    name.refusal = if is_bound && formats { .Some("$source: track name requires the core bound-localisation formatter") } else { .None }
+}
+
+/// Tracks first, because the others name them; then grand doctrines and the subdoctrines, folder by folder.
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut database: content.military.doctrines.Database) needs { content.Reading } fails { content.Failure } {
+    let registry = content.military.technology.units.Registry.from_names(names)
+    let folders: Vec<(Vec<u8>, Kind)> = [(std.bytes.of_str("common/doctrines/tracks"), Kind.Track), (std.bytes.of_str("common/doctrines/grand_doctrines"), Kind.Grand)]
+    for folder in subdoctrine_folders(layers)? { folders.push((folder.clone(), Kind.Sub)) }
+    for folder in folders {
+        for path in layers.directory_files(folder.0, ".txt")? {
+            let bytes = layers.read(path)?
+            append(mut database, layers.words(), bytes, content.politics.shown(path), folder.1, registry, names)
+        }
+    }
+}
+priv const SUBDOCTRINES: str = "common/doctrines/subdoctrines"
+/// The folders in it by their names, then the folder itself.
+priv fn subdoctrine_folders(layers: content.layers.Layers) -> Vec<Vec<u8>> needs { content.Reading } fails { content.Failure } {
+    let folders: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    let from = SUBDOCTRINES.len() + 1
+    for path in layers.descriptor_paths(SUBDOCTRINES, [".txt"])? {
+        if !std.bytes.starts_with(path, "$SUBDOCTRINES/") { continue }
+        let end = std.bytes.find_byte(path, from, path.len(), '/')
+        if end < path.len() && is_ascii(path[from..end]) { let _ = folders.insert(path[..end].to_vec()) }
+    }
+    let list = folders.to_vec_cloned()
+    list.push(std.bytes.of_str(SUBDOCTRINES))
+    list
+}
+priv fn is_ascii(bytes: [u8]) -> bool {
+    for byte in bytes { if byte >= 0x80 { return false } }
+    true
 }
