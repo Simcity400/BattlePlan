@@ -43,8 +43,9 @@ priv fn read_lanes(mut g: Given) -> widget.lanes.Lanes {
     own
 }
 
-pub struct LanesHeld { priv given: Option<widget.lanes.Given>, priv state: widget.lanes.State, priv drilling: widget.core.Drilling, pub laid: Option<widget.lanes.Layout> }
-pub fn LanesHeld.new() -> LanesHeld { LanesHeld { given: .None, state: widget.lanes.State.new(), drilling: widget.core.Drilling.rooted([]), laid: .None } }
+/// `turns`: how often the page put it on another subject.
+pub struct LanesHeld { priv given: Option<widget.lanes.Given>, priv state: widget.lanes.State, priv drilling: widget.core.Drilling, priv turns: u64, pub laid: Option<widget.lanes.Layout> }
+pub fn LanesHeld.new() -> LanesHeld { LanesHeld { given: .None, state: widget.lanes.State.new(), drilling: widget.core.Drilling.rooted([]), turns: 0, laid: .None } }
 pub fn LanesHeld.read(mut held: LanesHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_lanes(mut g)
     let next: Option<widget.lanes.Lanes> = if g.flag() { .Some(read_lanes(mut g)) } else { .None }
@@ -55,7 +56,7 @@ pub fn LanesHeld.read(mut held: LanesHeld, mut g: Given, rows: u64) -> i32 {
 pub fn LanesHeld.ready(mut held: LanesHeld, mut given: widget.core.WidgetGiven) {
     if held.given is .Some(own) {
         held.state.follow(own.now)
-        given.data = .Some(own.picture(held.state))
+        given.data = .Some(draw.marks.Stamp.of((own.picture(held.state).bits, held.turns)))
         given.frame.back = held.drilling.frame(own.now.spec.drill)
     }
 }
@@ -98,11 +99,11 @@ pub fn LanesHeld.leave(mut held: LanesHeld, depth: Option<u64>) {
 }
 /// The Rust app builds the widget for another subject also where nothing of it is seen. So this does too, for both to show the
 /// same moment of what moves.
-pub fn LanesHeld.page(mut held: LanesHeld, mut w: widget.core.Widget, word: str, saved: Vec<str>) {
+pub fn LanesHeld.page(mut held: LanesHeld, word: str, saved: Vec<str>) {
     let before = held.drilling.clone()
     if word == "root" {
         let rooted = widget.core.Drilling.rooted(saved)
         if rooted.root != held.drilling.root || rooted.label != held.drilling.label { held.drilling = rooted }
     } else { held.drilling = held.drilling.holding(saved) }
-    if held.drilling != before { w.kept.is_due = true }
+    if held.drilling != before { held.turns += 1 }
 }

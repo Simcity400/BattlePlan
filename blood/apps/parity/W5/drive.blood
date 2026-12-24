@@ -229,7 +229,7 @@ priv fn drive(family: Family, mut g: Given, mut out: str, looks: [LookOf], desig
                 s.given.height = g.float()
             }
             "model" => read_model(mut s, mut g)
-            "root" | "hold" => { let saved = g.words(); match s.family { .Breakdowns => s.breakdown.page(mut s.w, word, saved), .Lanes => s.lanes.page(mut s.w, word, saved), .Matrices => s.matrix.page(mut s.w, saved) } }
+            "root" | "hold" => { let saved = g.words(); match s.family { .Breakdowns => s.breakdown.page(mut s.w, word, saved), .Lanes => s.lanes.page(word, saved), .Matrices => s.matrix.page(mut s.w, saved) } }
             "zoom" => s.given.zoom = g.float()
             "names" => s.given.names = g.flag()
             "build" => {
