@@ -209,7 +209,7 @@ pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Ar
 /// What one thread does until there is nothing left.
 priv fn work(given: LoadGiven, texts: Vec<shade.StageText>, running: std.sync.Mutex<Running>, tickets: std.sync.Channel<bool>, arrivals: std.sync.Channel<Arrival>) needs { Loading, PartReader } {
     loop {
-        let _ = tickets.recv() catch { _ => return }
+        let _ = tickets.recv() catch { std.sync.ChannelClosed {} => return }
         let taken = running.with { mut now => now.plan.next() }
         let .Some(job) = taken else { return }
         let wanted = true
