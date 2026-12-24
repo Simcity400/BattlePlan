@@ -84,7 +84,7 @@ priv fn FigureFile.file_one(mut file: FigureFile, library: map.models.Library, m
     if file.columns <= 0 || instance.basis is .Some(_) { return false }
     let .Some(own) = file.reach(library, model) else { return false }
     let reach = own * instance.scale.abs() * (1.0f32 + 1e-4f32) + 1e-3f32
-    let [x, y, z] = instance.position
+    let (x, y, z) = (instance.position[0], instance.position[1], instance.position[2])
     if !reach.is_finite() || !x.is_finite() || !y.is_finite() || !z.is_finite() { return false }
     let (.Some((west, east)), .Some((north, south))) = (cells_of(x, reach, file.cell), cells_of(z, reach, file.cell)) else { return false }
     if east - west >= file.columns || south - north >= MOST_CELLS || (east - west + 1) * (south - north + 1) > MOST_CELLS { return false }

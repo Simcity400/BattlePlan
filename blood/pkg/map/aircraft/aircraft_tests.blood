@@ -7,7 +7,7 @@ test "a line in the air takes the shorter way over the seam" {
     assert over_the_seam([500_000, 0], [9_000_000, 0], 100) == [[10_500_000, 0], [9_000_000, 0]]
 }
 
-test "a wing on its way stands at its share of the line" needs { sys.maths.C } {
+test "a wing on its way stands at its share of the line" {
     provide { sys.maths.C } {
         let (at, _) = located([[1_000_000, 1_000_000], [3_000_000, 1_000_000]], 50, 200)?
         assert at == [15.0, 10.0]

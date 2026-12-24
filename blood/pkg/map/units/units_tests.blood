@@ -65,7 +65,7 @@ test "a route is found under country, class and the other end" {
     assert RouteKey { country: 0x1234_5678, class: 2, other: 7 }.key() == record.file.Key { high: 0x12, low: 0x3456_7802_0000_0007 }
 }
 
-test "the figure under a ray is found by the ground it stands on" needs { sys.maths.C } {
+test "the figure under a ray is found by the ground it stands on" {
     provide { sys.maths.C } {
         let shape = map.models.PickShape.Box { min: [-1.0, 0.0, -1.0], max: [1.0, 2.0, 1.0] }
         let own = map.models.Instance { position: [10.0, 0.0, 10.0], scale: 1.0 }
