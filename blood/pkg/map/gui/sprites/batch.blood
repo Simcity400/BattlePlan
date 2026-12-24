@@ -381,6 +381,7 @@ priv fn Painting.push_along(mut own: Painting, from: u64, end: u64, step: [i32; 
     }
 }
 fn Quad.pushed(quad: Quad, step: [i32; 2]) -> Quad {
+    if step[0] == 0 && step[1] == 0 { return quad }
     let out = quad
     let by = [step[0].to_f32(), step[1].to_f32()]
     out.rect[0] += by[0]
@@ -395,9 +396,22 @@ fn Quad.pushed(quad: Quad, step: [i32; 2]) -> Quad {
 fn pushed_clip(clip: Option<[i32; 4]>, step: [i32; 2]) -> Option<[i32; 4]> { if clip is .Some(own) { .Some([own[0] + step[0], own[1] + step[1], own[2] + step[0], own[3] + step[1]]) } else { .None } }
 
 /// How far a sprite has been pushed since it was painted.
-fn Batch.pushed_by(batch: Batch, anchor: u32) -> [i32; 2] { if anchor.to_u64() < batch.pushed.len() { batch.pushed[anchor.to_u64()] } else { [0, 0] } }
+pub fn Batch.pushed_by(batch: Batch, anchor: u32) -> [i32; 2] { if anchor.to_u64() < batch.pushed.len() { batch.pushed[anchor.to_u64()] } else { [0, 0] } }
 /// How a free camera shows the sprites of an anchor, if one looks and they have one.
-fn Batch.look_of(batch: Batch, anchor: u32) -> Option<Look> { if anchor.to_u64() < batch.looks.len() { .Some(batch.looks[anchor.to_u64()]) } else { .None } }
+pub fn Batch.look_of(batch: Batch, anchor: u32) -> Option<Look> { if anchor.to_u64() < batch.looks.len() { .Some(batch.looks[anchor.to_u64()]) } else { .None } }
+/// Pushes the sprites of one anchor to so many whole pixels from where they were painted.
+pub fn Batch.push_to(mut batch: Batch, anchor: u32, by: [i32; 2]) {
+    if batch.pushed_by(anchor) == by { return }
+    while batch.pushed.len() <= anchor.to_u64() { batch.pushed.push([0, 0]) }
+    batch.pushed[anchor.to_u64()] = by
+    batch.moves += 1
+}
+/// Shows the sprites of one anchor as a free camera would.
+pub fn Batch.look_as(mut batch: Batch, anchor: u32, look: Look) {
+    while batch.looks.len() <= anchor.to_u64() { batch.looks.push(Look { present: Present { pivot: [0.0, 0.0], scale: 1.0, alpha: 0.0, rank: 0 }, distance: 0.0, shown: false }) }
+    batch.looks[anchor.to_u64()] = look
+    batch.presented += 1
+}
 /// A sprite where it stands now.
 pub fn Batch.sprite(batch: Batch, at: u64) -> Quad {
     let quad = batch.now.quads[at]

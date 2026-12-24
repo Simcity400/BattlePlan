@@ -255,7 +255,7 @@ fn Teller.viewport(teller: Teller, mut line: Line, own: Option<[i32; 2]>) {
         line.i(size)
     } else { line.raw("-") }
 }
-priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw) {
+priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw, by: [i32; 2]) {
     let batch: view map.gui.sprites.Batch = teller.batch
     let path = teller.names.paths[own.path.at.to_u64()].clone()
     if own.text_of is .Some(sprite) {
@@ -267,26 +267,31 @@ priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw) {
     line.s(std.text.join(teller.art.defines_of(own.effect), ","))
     line.s(own.technique.name())
     line.raw(own.declaration.name())
-    line.n(own.stride.to_u64())
-    line.hex(batch.vertices.view_of()[own.vertices.start()..own.vertices.end()])
+    line.n(own.stride.to_u64() * 4)
+    let bytes: Vec<u8> = []
+    for word in batch.now.vertices.view_of()[own.vertices.start()..own.vertices.end()] { bytes.push_u32_le(word) }
+    line.hex(bytes)
     line.n(own.sources.to_u64())
     line.n((own.visible / 4).to_u64())
-    line.f(batch.constants.view_of()[own.constants.start()..own.constants.end()])
+    for at in own.constants.start()..own.constants.end() {
+        let value = batch.now.constants[at]
+        line.f([if at == own.constants.start() + 12 { value + by[0].to_f32() } else if at == own.constants.start() + 13 { value - by[1].to_f32() } else { value }])
+    }
     for _ in own.constants.count..own.visible / 4 { line.f([0.0f32]) }
     line.n((own.constants.count * 4).to_u64())
     line.b(own.pixel_constants)
     line.n(own.pictures.count.to_u64())
-    for slot in batch.pictures.view_of()[own.pictures.start()..own.pictures.end()] {
+    for slot in batch.now.pictures.view_of()[own.pictures.start()..own.pictures.end()] {
         line.n(slot.slot.to_u64())
         if slot.picture is .Some(picture) { teller.picture(mut line, picture) } else { line.raw("null") }
     }
     line.n(own.extras.count.to_u64())
-    for extra in batch.extras.view_of()[own.extras.start()..own.extras.end()] {
+    for extra in batch.now.extras.view_of()[own.extras.start()..own.extras.end()] {
         line.n(extra.slot.to_u64())
         line.n(extra.constants.count.to_u64())
-        line.f(batch.constants.view_of()[extra.constants.start()..extra.constants.end()])
+        line.f(batch.now.constants.view_of()[extra.constants.start()..extra.constants.end()])
         line.n(extra.known.count.to_u64())
-        for range in batch.known.view_of()[extra.known.start()..extra.known.end()] {
+        for range in batch.now.known.view_of()[extra.known.start()..extra.known.end()] {
             line.n(range.start.to_u64())
             line.n(range.end.to_u64())
         }
@@ -295,15 +300,18 @@ priv fn Teller.draw(teller: Teller, mut line: Line, own: map.gui.sprites.Draw) {
     line.raw(if own.strip { "TriangleStrip" } else { "TriangleList" })
     line.b(own.default_blend)
     if own.bake is .Some(at) {
-        let bake = batch.bakes[at.to_u64()]
+        let bake = batch.now.bakes[at.to_u64()]
         line.raw("bake")
         line.n(bake.size[0].to_u64())
         line.n(bake.size[1].to_u64())
         line.n(bake.draws.count.to_u64())
-        for one in batch.draws.view_of()[bake.draws.start()..bake.draws.end()] { teller.draw(mut line, one) }
+        for one in batch.now.draws.view_of()[bake.draws.start()..bake.draws.end()] { teller.draw(mut line, one, [0, 0]) }
     } else { line.raw("-") }
 }
-fn Teller.quad(teller: Teller, own: map.gui.sprites.Quad) -> str {
+/// A sprite of the batch as it stands and looks now.
+fn Teller.quad(teller: Teller, at: u64) -> str {
+    let own = teller.batch.sprite(at)
+    let by = teller.batch.pushed_by(own.anchor)
     let line = Line.new("quad")
     teller.picture(mut line, own.picture)
     line.f(own.rect)
@@ -318,7 +326,8 @@ fn Teller.quad(teller: Teller, own: map.gui.sprites.Quad) -> str {
         line.f([anchor.cutoff])
         line.raw(family_name(anchor.family))
     } else { line.raw("-") }
-    if own.present is .Some(present) {
+    if teller.batch.look_of(own.anchor) is .Some(look) && look.shown {
+        let present = look.present
         line.raw("p")
         line.f(present.pivot)
         line.f([present.scale, present.alpha])
@@ -331,7 +340,7 @@ fn Teller.quad(teller: Teller, own: map.gui.sprites.Quad) -> str {
             line.raw("c")
             line.i(clip)
         } else { line.raw("-") }
-        if exact.draw == map.gui.sprites.NO_DRAW { line.raw("none") } else { teller.draw(mut line, teller.batch.draws[exact.draw.to_u64()]) }
+        if exact.draw == map.gui.sprites.NO_DRAW { line.raw("none") } else { teller.draw(mut line, teller.batch.now.draws[exact.draw.to_u64()], by) }
     } else { line.raw("-") }
     line.done()
 }
@@ -393,7 +402,7 @@ fn quads(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                     map.gui.sprites.emit(layout, part, origin, art, mut batch) catch { map.gui.sprites.Lacking { path, kind, detail } => out.push("refused ${word(std.bytes.of_str("${std.text.from_utf8_lossy(names.paths[path.at.to_u64()])} (${kind.name()}): $detail"))}") }
                 }
                 let teller = Teller { art, names, batch }
-                for quad in batch.quads { out.push(teller.quad(quad)) }
+                for at in 0..batch.now.quads.len() { out.push(teller.quad(at)) }
                 out.push("bounds ${if batch.bounds() is .Some(own) { "Some([${own[0]}, ${own[1]}, ${own[2]}, ${own[3]}])" } else { "None" }}")
             }
             _ => ()

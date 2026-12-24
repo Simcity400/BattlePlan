@@ -69,7 +69,6 @@ fn moves(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
             "scene" => {
                 scene.number = words.u()
                 scene.batch.clear()
-                scene.shifts.clear()
                 scene.anchors.clear()
                 scene.given.clear()
                 scene.pushed = 0
@@ -95,7 +94,7 @@ fn moves(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                     scene.batch.push(quad)
                     scene.pushed += 1
                     let teller = Teller { art, names, batch: scene.batch }
-                    out.push(teller.quad(scene.batch.quads[scene.batch.quads.len() - 1]))
+                    out.push(teller.quad(scene.batch.now.quads.len() - 1))
                 } else if !scene.told {
                     scene.given.push((quad_in(mut words), scene.anchor))
                     out.push(text.clone())
@@ -121,21 +120,22 @@ fn moves(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 let extent: [i32; 2] = [words.i(), words.i()]
                 scene.steps += 1
                 let step = map.gui.sprites.CameraMove { placed, camera, viewport: [1920, 1080], extent, head, allow_zoom }
+                let before = scene.batch.pushes()
                 let moved = try scene.shifts.move_to(mut scene.batch, step)
                 match moved {
                     .Ok(own) => {
-                        out.push("moved ${own.anchors} ${own.anchors_moved} ${own.movers} ${own.movers_still} ${own.step_max} ${own.quads} [${own.steps[0]}, ${own.steps[1]}, ${own.steps[2]}, ${own.steps[3]}] ${own.travel_milli} ${own.tracked} ${own.before_samples} ${own.past_samples} ${bits_of(scene.shifts.largest)}")
+                        out.push("moved ${own.anchors} ${own.anchors_moved} ${own.movers} ${own.movers_still} ${own.step_max} ${changed(before, scene.batch.pushes())} [${own.steps[0]}, ${own.steps[1]}, ${own.steps[2]}, ${own.steps[3]}] ${own.travel_milli} ${own.tracked} ${own.before_samples} ${own.past_samples} ${bits_of(scene.shifts.largest)}")
                         scene.tell(art, names, mut out)
                     }
                     .Err(why) => out.push("refused ${word(std.bytes.of_str(why.why()))}")
                 }
-                for family in FAMILIES { for icon in [0u32, 7u32, 13u32] { if scene.shifts.of(family, map.gui.sprites.layer(2, icon, 4)) is .Some(own) { out.push("of ${family_name(family)} $icon ${own[0]} ${own[1]}") } } }
+                for family in FAMILIES { for icon in [0u32, 7u32, 13u32] { if scene.batch.push_of(family, map.gui.sprites.layer(2, icon, 4)) is .Some(own) { out.push("of ${family_name(family)} $icon ${own[0]} ${own[1]}") } } }
                 if scene.steps == 5 { for hidden in [false, true] {
                     let ground: Option<map.gui.sprites.Ground> = if hidden { .Some(map.gui.sprites.Ground { field, sight }) } else { .None }
                     scene.looks.present(mut scene.batch, map.gui.sprites.Seen { camera, viewport: [1920, 1080], ui_scale: if scene.number % 5 == 0 { 1.25 } else { 1.0 }, ground, head: map.gui.sprites.Head { hour: 104, fraction: 0.25 } })
                     out.push("presented ${scene.looks.is_empty}")
                     scene.tell(art, names, mut out)
-                    for family in FAMILIES { for icon in 0u32..20 { if scene.looks.hit(family, map.gui.sprites.layer(2, icon, 4), [300.0, 200.0]) is .Some((point, rank)) { out.push("hit ${family_name(family)} $icon ${bits_of(point[0])} ${bits_of(point[1])} $rank") } } }
+                    for family in FAMILIES { for icon in 0u32..20 { if scene.batch.hit(family, map.gui.sprites.layer(2, icon, 4), [300.0, 200.0]) is .Some((point, rank)) { out.push("hit ${family_name(family)} $icon ${bits_of(point[0])} ${bits_of(point[1])} $rank") } } }
                 } }
             }
             _ => small.line(text, mut out)
@@ -161,11 +161,24 @@ priv fn Scene.anchor_in(mut scene: Scene, mut words: Words, width: f32) {
     scene.anchors.push(map.gui.sprites.IconAnchor { world, cutoff, family, moves })
 }
 
+/// How far every sprite has been pushed.
+priv fn map.gui.sprites.Batch.pushes(batch: map.gui.sprites.Batch) -> Vec<[i32; 2]> { [batch.pushed_by(quad.anchor) for quad in batch.now.quads] }
+priv fn changed(before: Vec<[i32; 2]>, after: Vec<[i32; 2]>) -> u64 {
+    let out: u64 = 0
+    for at in 0..after.len() { if before[at] != after[at] { out += 1 } }
+    out
+}
+
 /// All sprites that are seen: those that stand on the map first, as the Rust side lists them for a free camera.
 priv fn Scene.tell(scene: Scene, art: map.gui.sprites.Art, names: Names, mut out: Vec<str>) {
     let teller = Teller { art, names, batch: scene.batch }
-    let is_free = std.slice.any(scene.batch.quads, { own => own.hidden || own.present is .Some(_) })
-    for free in [true, false] { for own in scene.batch.quads { if !own.hidden && (if is_free { (own.anchor != map.gui.sprites.NO_ANCHOR) == free } else { !free }) { out.push(teller.quad(own)) } } }
+    let batch: view map.gui.sprites.Batch = scene.batch
+    let is_free = std.slice.any(batch.now.quads, { own => batch.look_of(own.anchor) is .Some(_) })
+    for free in [true, false] { for at in 0..batch.now.quads.len() {
+        let anchor = batch.now.quads[at].anchor
+        if batch.look_of(anchor) is .Some(look) && !look.shown { continue }
+        if if is_free { (anchor != map.gui.sprites.NO_ANCHOR) == free } else { !free } { out.push(teller.quad(at)) }
+    } }
 }
 
 fn bits_of(value: f32) -> str {

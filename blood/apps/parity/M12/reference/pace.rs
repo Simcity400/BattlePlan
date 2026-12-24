@@ -128,8 +128,8 @@ pub fn pace(read: &Read, with_card: bool, out: &mut Vec<String>) -> io::Result<(
     Ok(())
 }
 
-/// The windows as the layers paint them: one that stands keeps its quads. Of every `each` icons one shows another window in each turn; 0: none.
-fn paint_as_the_app(batch: &mut Batch, painted: &mut Painted<u32, Option<IconAnchor>>, layouts: &[Layout], count: usize, camera: &Camera, assets: &viewer_native_gui::gui_resources::GuiAssets<'_>, each: usize, turn: usize) {
+/// The windows as the layers paint them: one that stands keeps its quads. Of every `each` icons one shows another window in each turn; 0: none. With `step` all of them stand elsewhere in each turn.
+fn paint_as_the_app(batch: &mut Batch, painted: &mut Painted<u32, Option<IconAnchor>>, layouts: &[Layout], count: usize, camera: &Camera, assets: &viewer_native_gui::gui_resources::GuiAssets<'_>, each: usize, step: usize, turn: usize) {
     batch.clear();
     for icon in 0..count {
         let changes = each != 0 && icon % each == 0;
@@ -137,7 +137,9 @@ fn paint_as_the_app(batch: &mut Batch, painted: &mut Painted<u32, Option<IconAnc
         let which = icon + if changes { turn } else { 0 };
         batch.at_anchor(own_anchor);
         batch.at_layer(layer);
-        painted.paint(WindowKey::new(WindowPool::LandCombat, 0, icon as u64), icon as u32, if changes { turn as u64 + 2 } else { 1 }, place(icon), layer, own_anchor, batch, |batch| native_gui::draw(&layouts[which % layouts.len()], place(icon), assets, batch)).unwrap();
+        let mut at = place(icon);
+        at[0] += (turn * step % 3) as i32;
+        painted.paint(WindowKey::new(WindowPool::LandCombat, 0, icon as u64), icon as u32, if changes { turn as u64 + 2 } else { 1 }, at, layer, own_anchor, batch, |batch| native_gui::draw(&layouts[which % layouts.len()], at, assets, batch)).unwrap();
     }
     painted.finish();
 }
@@ -156,19 +158,36 @@ fn on_card(read: &Read, assets: &viewer_native_gui::native_gui::Assets, layouts:
     for count in [40, 200, 800] {
         let mut batch = Batch::default();
         let mut painted = Painted::default();
-        { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, 0, 0) }
+        { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, 0, 0, 0) }
         out.push(format!("handled drag {count} {}", batch.quads.len()));
         let mut shifts = Shifts::default();
         // A picture of a drag: the icons are moved, and what changed goes to the card. The moving is in it on both sides.
         time(out, "drag", count, 2400 / count, |turn| { shifts.move_to(&mut batch, placed, if turn % 2 == 0 { near } else { placed }, [1280, 720], VIEW, Head { hour: 0, fraction: 0.0 }, false).unwrap(); upload(&mut group, &card, &batch); });
     }
-    // Another hour: nothing changes, one window of ten does, or every one.
-    for (what, each) in [("still", 0), ("step", 10), ("all", 1)] { for count in [40, 200, 800] {
+    // A free camera that glides on.
+    let heights: Vec<u8> = (0..placed.map.width as usize * placed.map.height as usize).map(|at| { let (x, y) = (at % placed.map.width as usize, at / placed.map.width as usize); (96 + (x / 40 * 37 + y / 40 * 91) % 60) as u8 }).collect();
+    let field = HeightField { width: placed.map.width, height: placed.map.height, values: &heights };
+    let sight = TerrainSight::new(&field);
+    let mut free = Camera { pose: Pose::Free(Free { roll: 0.0, ..Free::new(0.1, -0.9, Lens { fov_y: 0.8, near: 1.0, far: 900.0 }) }), height: 120.0, center: [1500.0, 860.0], ..*placed };
+    for count in [40, 200, 800] {
+        let (mut batch, mut painted, mut shown) = (Batch::default(), Painted::default(), Batch::default());
+        { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, 0, 0, 0) }
+        let mut quads = 0;
+        time(out, "free", count, 1200 / count, |turn| {
+            free.center[0] = 1500.0 + (turn % 9) as f32 * 0.1;
+            free_icons::present(&free, [1280, 720], 1.0, Some(&Ground { field, sight: &sight }), &batch, Head { hour: 0, fraction: 0.0 }, &mut shown);
+            quads += shown.quads.len();
+            upload(&mut group, &card, &shown);
+        });
+        out.push(format!("handled free {count} {quads}"));
+    }
+    // Another hour: nothing changes, every window stands elsewhere, one of ten shows something else, or every one.
+    for (what, each, step) in [("still", 0, 0), ("moved", 0, 1), ("step", 10, 0), ("all", 1, 0)] { for count in [40, 200, 800] {
         let mut batch = Batch::default();
         let mut painted = Painted::default();
         let mut quads = 0;
         time(out, what, count, 1200 / count, |turn| {
-            { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, each, turn) }
+            { let own = read.assets(&group.gui); paint_as_the_app(&mut batch, &mut painted, layouts, count, placed, &own, each, step, turn) }
             quads += batch.quads.len();
             upload(&mut group, &card, &batch);
         });

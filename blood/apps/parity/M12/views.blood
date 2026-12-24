@@ -36,7 +36,7 @@ priv fn put_notes(notes: std.BTreeMap<str, u64>, mut out: Vec<str>) { notes.for_
 
 /// How the draws of a window name its elements.
 priv fn names_of(interface: map.gui.files.Interface, batch: map.gui.sprites.Batch, mut names: Names) {
-    for draw in batch.draws {
+    for draw in batch.now.draws {
         while names.paths.len() <= draw.path.at.to_u64() { names.paths.push([]) }
         if names.paths[draw.path.at.to_u64()].is_empty() { names.paths[draw.path.at.to_u64()] = std.bytes.of_str(interface.path(draw.path)) }
     }
@@ -59,7 +59,7 @@ priv fn tooltips(given: map.gui.files.Given<map.gui.sprites.WindowArt>, tips: ma
         let names = Names.new()
         names_of(given.interface, batch, mut names)
         let teller = Teller { art: given.pictures.art, names, batch }
-        for quad in batch.quads { out.push(teller.quad(quad)) }
+        for at in 0..batch.now.quads.len() { out.push(teller.quad(at)) }
         put_notes(notes, mut out)
     }
 }
@@ -70,7 +70,7 @@ priv fn kind_of(name: str) -> map.gui.files.MapIconPool {
 
 priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str], mut out: Vec<str>) needs { All } {
     let walk = map.gui.files.Walk.new()
-    let batch = map.gui.sprites.Batch.new()
+    let (batch, all) = (map.gui.sprites.Batch.new(), map.gui.sprites.Batch.new())
     let view_: map.gui.sprites.PoolView<u32> = map.gui.sprites.PoolView.new()
     let (name, padded, alignment) = ("", false, 0u8)
     let paths: Vec<str> = []
@@ -118,6 +118,18 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                     if !icon.is_empty() && window.at_path(icon) is .Some(spot) { instance.set_frame(window, spot, (owner % 3).to_i32() + 1) }
                     if owner % 7 == 3 { .Some("nobody knows $owner") } else { .None }
                 }, mut walk, mut notes)
+                // All windows of the picture at once, taken over from the last one where they are the same.
+                all.begin(given.pictures.art)
+                for at in 0..view_.drawn.len() {
+                    let own = view_.drawn[at]
+                    all.at_layer(map.gui.sprites.layer(2, own.owner, 3))
+                    let _ = try view_.paint(own, given.pictures.art, mut all)
+                }
+                all.done()
+                let names = Names.new()
+                names_of(given.interface, all, mut names)
+                let teller = Teller { art: given.pictures.art, names, batch: all }
+                let from: u64 = 0
                 for own in view_.drawn {
                     out.push("shown ${own.owner} ${own.origin[0]} ${own.origin[1]}")
                     let .Some(instance) = view_.instance(own.slot) else { continue }
@@ -125,10 +137,8 @@ priv fn pools(given: map.gui.files.Given<map.gui.sprites.WindowArt>, lines: [str
                     batch.clear()
                     batch.at_layer(map.gui.sprites.layer(2, own.owner, 3))
                     map.gui.sprites.draw(layout, own.origin, given.pictures.art, mut batch) catch { why => out.push("refused ${word(std.bytes.of_str(why.detail))}") }
-                    let names = Names.new()
-                    names_of(given.interface, batch, mut names)
-                    let teller = Teller { art: given.pictures.art, names, batch }
-                    for quad in batch.quads { out.push(teller.quad(quad)) }
+                    for at in from..from + batch.now.quads.len() { out.push(teller.quad(at)) }
+                    from += batch.now.quads.len()
                 }
                 put_notes(notes, mut out)
                 out.push("running ${if view_.is_running() { "1" } else { "0" }} ${if view_.retry() is .Some(retry) { "${retry.requests}" } else { "-" }}")

@@ -82,7 +82,6 @@ priv struct Shot { drags: Option<map.base.Camera>, name: str, size: [u32; 2], sc
 priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, lines: [str], folder: Option<str>, drags: Option<map.base.Camera>, mut out: Vec<str>) needs { All } fails { Broken } {
     let names = Names.new()
     let layout = map.gui.files.Layout.new()
-    let batch = map.gui.sprites.Batch.new()
     let shot = Shot { drags, name: "", size: [1, 1], scale: 1.0, mode: 0, shown: [1, 1] }
     let origin: [i32; 2] = [0, 0]
     for line in lines {
@@ -99,12 +98,12 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                 layout.clear()
                 names.paths.clear()
                 names.texts.clear()
-                batch.clear()
+                painter.batch.clear()
             }
             "layer" => {
-                batch.at_layer(words.u())
+                painter.batch.at_layer(words.u())
                 // For a drag every icon stands somewhere on the map.
-                if drags is .Some(camera) { batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: [camera.center[0] + batch.anchors.len().to_f32() * 3.0f32, 12.0, camera.center[1]], cutoff: 3000.0, family: .Pins })) }
+                if drags is .Some(camera) { painter.batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: [camera.center[0] + painter.batch.now.anchors.len().to_f32() * 3.0f32, 12.0, camera.center[1]], cutoff: 3000.0, family: .Pins })) }
             }
             "origin" => origin = [words.i(), words.i()]
             "part" => {
@@ -112,7 +111,7 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                     out.push("broken ${word(std.bytes.of_str(why))}")
                     continue
                 } }
-                map.gui.sprites.emit(layout, layout.parts[layout.parts.len() - 1], origin, art, mut batch) catch { map.gui.sprites.Lacking { .. } => out.push("refused") }
+                map.gui.sprites.emit(layout, layout.parts[layout.parts.len() - 1], origin, art, mut painter.batch) catch { map.gui.sprites.Lacking { .. } => out.push("refused") }
             }
             "quad" => {
                 let picture = picture_in(mut words, art)?
@@ -122,29 +121,34 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
                 let turned = Words { line: words.line.clone(), at: words.at }
                 let rotation: Option<f32> = .None
                 if turned.is("-") { let _ = words.next() } else { rotation = .Some(words.f()) }
-                batch.at_layer(words.u())
-                batch.push(map.gui.sprites.Quad { picture, rect, uv, color, rotation, shade: words.f() })
+                painter.batch.at_layer(words.u())
+                painter.batch.push(map.gui.sprites.Quad { picture, rect, uv, color, rotation, shade: words.f() })
             }
             "present" => {
                 let from = words.u()
                 let present = map.gui.sprites.Present { pivot: words.two(), scale: words.f(), alpha: words.f(), rank: words.u().to_u32() }
-                for at in from..batch.quads.len() { batch.quads[at].present = .Some(present) }
+                let anchor = anchored(mut painter, from)
+                painter.batch.look_as(anchor, map.gui.sprites.Look { present, distance: 0.0, shown: true })
             }
             "zoom" => {
                 let from = words.u()
                 let zoom = map.gui.sprites.Zoom { pivot: words.two(), scale: words.f(), shift: words.two() }
-                for at in from..batch.quads.len() { batch.quads[at].zoom = .Some(zoom) }
+                for at in from..painter.batch.now.quads.len() { painter.batch.now.quads[at].zoom = .Some(zoom) }
             }
             "shift" => {
                 let from = words.u()
                 let step: [i32; 2] = [words.i(), words.i()]
-                for at in from..batch.quads.len() { batch.push_along(at, step) }
+                let anchor = anchored(mut painter, from)
+                // Worked out where they were first, so that they are moved.
+                painter.is_layer = shot.mode != 0
+                painter.fill(card, passes, art, shot.size, shot.scale) catch { fault => fail faulted(fault) }
+                painter.batch.push_to(anchor, step)
             }
             "pixels" => if drags is .Some(camera) {
-                let took = dragged(mut card, passes, art, mut painter, mut batch, shot, camera)?
-                out.push("took move ${took[0]} fill ${took[1]} write ${took[2]} send ${took[3]} quads ${batch.quads.len()}")
+                let took = dragged(mut card, passes, art, mut painter, shot, camera)?
+                out.push("took move ${took[0]} fill ${took[1]} write ${took[2]} send ${took[3]} quads ${painter.batch.now.quads.len()}")
             } else {
-                let pixels = drawn(mut card, passes, art, mut painter, batch, shot)?
+                let pixels = drawn(mut card, passes, art, mut painter, shot)?
                 out.push("pixels ${hex_of(std.crypto.sha256(pixels))}")
                 let paths: view Vec<Vec<u8>> = names.paths
                 painter.notes({ spot => std.text.from_utf8_lossy(paths[spot.at.to_u64()]) }).for_each { why, count => out.push("told $count ${word(std.bytes.of_str(why))}") }
@@ -155,16 +159,24 @@ priv fn scenes(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.A
     }
 }
 
-priv fn drawn(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, batch: map.gui.sprites.Batch, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
+/// Gives all sprites from one on an anchor of their own.
+priv fn anchored(mut painter: map.gui.sprites.Painter, from: u64) -> u32 {
+    let own = painter.batch.now.anchors.len().to_u32()
+    painter.batch.now.anchors.push(map.gui.sprites.IconAnchor { world: [own.to_f32(), 0.0, 0.0], cutoff: 3000.0, family: .Pins })
+    for at in from..painter.batch.now.quads.len() { painter.batch.now.quads[at].anchor = own }
+    own
+}
+
+priv fn drawn(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
     let ring = wgpu.Ring.new()
-    let made = try drawn_with(mut card, mut ring, passes, art, mut painter, batch, shot)
+    let made = try drawn_with(mut card, mut ring, passes, art, mut painter, shot)
     ring.close()
     match move made { .Ok(pixels) => pixels, .Err(broken) => fail Broken { why: broken.why.clone() } }
 }
 
-priv fn drawn_with(mut card: wgpu.Card, mut ring: wgpu.Ring, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, batch: map.gui.sprites.Batch, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
+priv fn drawn_with(mut card: wgpu.Card, mut ring: wgpu.Ring, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot) -> Vec<u8> needs { All } fails { Broken } {
     painter.is_layer = shot.mode != 0
-    painter.fill(card, passes, art, batch, shot.size, shot.scale) catch { fault => fail faulted(fault) }
+    painter.fill(card, passes, art, shot.size, shot.scale) catch { fault => fail faulted(fault) }
     let usage = wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC
     let texture = card.new_texture(wgpu.TextureAsk { label: "picture", size: wgpu.Extent { width: shot.shown[0], height: shot.shown[1] }, format: .Rgba8Unorm, usage }) catch { fault => fail faulted(fault) }
     defer texture.release()
@@ -199,7 +211,7 @@ priv fn drawn_with(mut card: wgpu.Card, mut ring: wgpu.Ring, passes: shade.Passe
 
 /// Ten frames of a drag over one picture. How often the last one asked for memory: to move the icons, to work the picture out, to write it, and
 /// in what the card's library does to send it.
-priv fn dragged(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, mut batch: map.gui.sprites.Batch, shot: Shot, placed: map.base.Camera) -> [u64; 4] needs { All } fails { Broken } {
+priv fn dragged(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter, shot: Shot, placed: map.base.Camera) -> [u64; 4] needs { All } fails { Broken } {
     let texture = card.new_texture(wgpu.TextureAsk { label: "picture", size: wgpu.Extent { width: shot.size[0], height: shot.size[1] }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT }) catch { fault => fail faulted(fault) }
     let view_ = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm }) catch { fault => fail faulted(fault) }
     let ring = wgpu.Ring.new()
@@ -213,9 +225,9 @@ priv fn dragged(mut card: wgpu.Card, passes: shade.Passes, art: map.gui.sprites.
         let work = Vec.new_linear<wgpu.CommandBuffer>()
         camera.center[0] += 0.05f32
         let begin = std.perf.heap_allocs()
-        let moved = try shifts.move_to(mut batch, map.gui.sprites.CameraMove { placed, camera, viewport: shot.size, extent: map.gui.sprites.extent_of(shot.size, shot.scale), head: map.gui.sprites.Head { hour: 0, fraction: 0.0 }, allow_zoom: false })
+        let moved = try shifts.move_to(mut painter.batch, map.gui.sprites.CameraMove { placed, camera, viewport: shot.size, extent: map.gui.sprites.extent_of(shot.size, shot.scale), head: map.gui.sprites.Head { hour: 0, fraction: 0.0 }, allow_zoom: false })
         let after_move = std.perf.heap_allocs()
-        let filled = try painter.fill(card, passes, art, batch, shot.size, shot.scale)
+        let filled = try painter.fill(card, passes, art, shot.size, shot.scale)
         let after_fill = std.perf.heap_allocs()
         let encoder = card.encoder()
         let written = try painter.write(card, mut ring, mut pieces, mut encoder)
