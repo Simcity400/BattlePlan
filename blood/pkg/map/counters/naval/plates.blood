@@ -194,14 +194,26 @@ fn Flotilla.stamp(own: Flotilla, ask: NavyAsk) -> u64 {
     }
 }
 
-/// Writes a counter into its window, unless it shows the same already.
-fn NavyKit.write(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+/// Writes a counter into its window, unless it shows the same already. Answers whether it had to.
+fn NavyKit.write(kit: NavyKit, mut tile: NavyTile, own: Flotilla, ask: NavyAsk, mut walk: map.gui.files.Walk) -> bool {
     let stamp = own.stamp(ask)
-    if tile.written == .Some(stamp) { return }
+    if tile.written == .Some(stamp) { return false }
     tile.written = .Some(stamp)
     tile.lacking.clear()
     tile.gaps.settle(.Whole)
     if own.is_port { kit.write_in_port(mut tile, own, ask, mut walk) } else { kit.write_at_sea(mut tile, own, ask, mut walk) }
+    true
+}
+/// The same for a counter in a grid of another window. The game puts it there after it was written, and shows all of it then but what is flagged: a
+/// flag without a picture shows the one of its file.
+fn NavyKit.write_held(kit: NavyKit, mut tile: NavyTile, own: Flotilla, opacity: f32, ask: NavyAsk, mut walk: map.gui.files.Walk) {
+    let window: view map.gui.files.Window = kit.window[0]
+    if kit.write(mut tile, own, ask, mut walk) || !tile.instance.drawn() {
+        tile.instance.gui_show(window, window.root())
+        tile.wings.made_of = .None
+    }
+    // As pale as the window around it.
+    if tile.instance.opacity() != opacity { tile.instance.set_opacity(window, window.root(), opacity, true) }
 }
 
 /// Counts what a counter lacks, in every picture that shows it. Answers whether it is drawn.
@@ -211,11 +223,15 @@ fn NavyTile.tell(tile: NavyTile, mut notes: SeaNotes) -> bool {
         notes.count(.Counters, "${map.gui.files.NAVY_WINDOW} is not drawn: $why", 1)
         return false
     }
+    let refused = tile.instance.refused()
+    if refused.len() > 0 { map.gui.sprites.count_refused(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, refused) }
+    let .Some(layout) = tile.instance.layout() else { return false }
+    if layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, layout.diagnostics) }
     true
 }
 
-/// Lets time pass for a counter and lays it out. Answers whether it shows anything; what is refused or left out is counted.
-fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.gui.files.Tick, stamps: map.gui.files.LayFor, mut walk: map.gui.files.Walk, mut notes: SeaNotes) -> bool needs { sys.maths.C, sys.maths.C64 } {
+/// Lets time pass for a counter and lays it out, if anything is another one. Answers whether something in it moves by itself.
+fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.gui.files.Tick, stamps: map.gui.files.LayFor, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
     let given = now.given()
     tile.instance.tick(given, kit.window[0], tick, mut walk)
     if tile.instance.lay(given, kit.window[0], stamps, mut walk) {
@@ -223,13 +239,7 @@ fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.
         tile.layout = kit.layouts
         tile.wings.placed = .None
     }
-    let refused = tile.instance.refused()
-    if refused.len() > 0 { map.gui.sprites.count_refused(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, refused) }
-    if tile.instance.layout() is .Some(layout) {
-        if layout.diagnostics.len() > 0 { map.gui.sprites.count_noted(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, layout.diagnostics) }
-        return true
-    }
-    false
+    tile.instance.active(kit.window[0])
 }
 
 // What nobody can tell of a counter, in the app's words.

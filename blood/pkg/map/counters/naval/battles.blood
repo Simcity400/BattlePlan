@@ -26,8 +26,28 @@ pub struct BattleIcon {
     pub ordinal: u32
     pub frame: FrameSource
     pub variant: u32
-    /// How far the battle is, for an icon with bars.
+    /// How far the battle is, for an icon with bars. `SeaBattles.bars` has the rest of what those show.
     pub progress: Option<i64>
+}
+
+/// What the icon at a battle's own place shows besides its picture, where the country that looks takes part.
+pub struct BattleBars {
+    pub battle: u64
+    /// Whether the bar runs the other way round, because we stand with the defenders.
+    pub is_turned: Result<bool, str>
+    /// Whether a second battle of ours goes on at the same place. The icon is small then and shows no ships.
+    pub has_second: Result<bool, str>
+    /// Attackers and defenders. An `Err` says why nobody knows who takes part.
+    pub sides: Result<[BattleSide; 2], str>
+}
+/// The ships of one side, beside the icon.
+pub struct BattleSide {
+    /// Its counters: places in `SeaBattles.counters`.
+    pub counters: map.gui.files.Span
+    pub convoys: u32
+    /// How the side stands to us, and the slot of its first country, which colour the counter of its convoys. Without any country the slot is `Ok(None)`.
+    pub allegiance: Result<map.base.sight.Allegiance, str>
+    pub country: Result<Option<u32>, str>
 }
 
 /// An icon that is not drawn. Its window stays as it was, as the game's would, so its place is kept where it is known.
@@ -47,18 +67,37 @@ pub struct ResultIcon {
 
 pub struct SeaBattles {
     pub icons: Vec<BattleIcon>
+    /// By number of the battle, for icons with bars.
+    pub bars: Vec<BattleBars>
+    /// The forces in those battles as if they lay in a port, and the counters of all sides: places in `ships.in_port`, one behind the other.
+    pub ships: SeaForces
+    pub counters: Vec<map.gui.files.Span>
     pub lost: Vec<LostIcon>
     /// Of each battle whether a headquarters of the country that looks takes part, by number of the battle.
     pub headquarters: Vec<(u64, Result<bool, str>)>
     pub results: Vec<ResultIcon>
     pub numbers: Vec<u64>
-    /// The battles that go on at this hour, in rising order. Nothing when not all are recorded: then an icon without a battle stays.
+    /// Provinces with results of which nobody can tell whether we may see them, and why.
+    pub lost_results: Vec<(u32, str)>
+    /// The battles that go on at this hour, in rising order. Nothing when not all are recorded: then an icon without a battle stays. `live_gap` says why.
     pub live: Option<Vec<u64>>
+    pub live_gap: str
+    /// Those of them that we do not see any more, in rising order: their icons go.
+    pub gated: Vec<u64>
     /// What the report says of icons that are left out, and of marks that the recording does not hold, with the battles that it is about.
     pub gaps: Vec<(str, Vec<u64>)>
     pub limits: Vec<(str, Vec<u64>)>
 }
-pub fn SeaBattles.nothing() -> SeaBattles { SeaBattles { icons: [], lost: [], headquarters: [], results: [], numbers: [], live: .None, gaps: [], limits: [] } }
+pub fn SeaBattles.nothing() -> SeaBattles {
+    SeaBattles { icons: [], bars: [], ships: SeaForces.nothing(), counters: [], lost: [], headquarters: [], results: [], numbers: [], lost_results: [], live: .None, live_gap: "", gated: [], gaps: [], limits: [] }
+}
 pub fn SeaBattles.reads() -> Vec<record.file.Column> { sys.missing() }
 /// Needs the layers `Engagements` and `Vision`.
 pub fn SeaBattles.build(mut out: SeaBattles, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// Whether a battle goes on. None where nobody can tell.
+fn SeaBattles.goes_on(battles: SeaBattles, battle: u64) -> Option<bool> { match battles.live { .Some(live) => .Some(is_among(live, battle)), .None => .None } }
+fn SeaBattles.bars_of(battles: SeaBattles, battle: u64) -> Option<view BattleBars> from { battles } {
+    let at = std.slice.partition_point(battles.bars, { own => own.battle < battle })
+    if at < battles.bars.len() && battles.bars[at].battle == battle { .Some(battles.bars[at]) } else { .None }
+}

@@ -1,0 +1,190 @@
+/// A counter of ships inside another window: the wings on its carriers, how its parts lie in that window, how they are painted, and where they are hit
+/// (naval_windows.rs: `held_items`, `draw_parts::place`, the ends of `present` and `draw_ports`; naval_hovers.rs; naval_port_hovers.rs).
+namespace map.counters.naval
+
+/// Where a counter lies.
+@derive(Copy)
+struct TilePlace {
+    holder: map.gui.files.Holder
+    /// Its place in the holder, and where the window around it begins.
+    place: [i32; 2]
+    origin: [i32; 2]
+    /// Another number whenever that window was laid out anew.
+    around: u64
+}
+
+/// Which wings a counter shows. Not in every mode somebody asks for them.
+@derive(Copy, Eq)
+enum WingOffer { Nobody, Empty, Decks, Undecided }
+fn Flotilla.wing_offer(own: Flotilla, is_strategic: bool, ours: u32) -> WingOffer {
+    if !is_strategic { return .Nobody }
+    if !own.is_port { return if own.owner == ours { .Decks } else { .Nobody } }
+    if !own.is_told { return .Undecided }
+    if own.port_icons.icons.is_empty() { .Empty } else if own.port_icons.may_have_none { .Undecided } else { .Decks }
+}
+
+/// Puts the wings on the carriers into a counter, unless it shows the same already.
+fn NavyKit.put_wings(kit: NavyKit, mut wings: WingKit, mut tile: NavyTile, own: Flotilla, offer: WingOffer, ask: NavyAsk, mut walk: map.gui.files.Walk) needs { sys.maths.C } {
+    if offer == .Nobody && !tile.wings.is_offered { return }
+    let stamp = stamped(ask.shared, match offer { .Nobody => 0, .Empty => 1, .Undecided => 2, .Decks => if own.is_told { 3 } else { 4 } })
+    if offer == .Decks && ask.made.air_missions is .Some(air) { for base in own.decks { stamp = stamped(stamp, air.grids.stamp(base, ask.now.picked.wings, ask.made.countries)) } }
+    if tile.wings.made_of == .Some(stamp) { return }
+    match offer {
+        .Nobody => {
+            tile.wings.withhold("")
+            tile.wings.is_offered = false
+        }
+        .Empty => tile.wings.withhold("")
+        .Undecided => tile.wings.withhold("carrier wing grid visibility is undecided")
+        .Decks => if !own.is_told { tile.wings.withhold("carrier wing grid ship roster is unavailable") } else if ask.made.air_missions is .Some(air) { tile.wings.gather(air.grids, own.decks, ask.now.picked.wings) } else { tile.wings.withhold(NO_WINGS) }
+    }
+    let fault = tile.wings.write(mut wings, mut tile.instance, kit.window[0], kit.spots.wings, "wings_box", ask, mut walk)
+    tile.wings.fault = fault ?? ""
+    tile.wings.made_of = .Some(stamp)
+}
+/// Counts what is missing of them. `where_` says which kind of counter it is.
+fn NavyTile.tell_wings(tile: NavyTile, made: map.layers.counters.Made, where_: str, mut notes: SeaNotes) {
+    if !tile.wings.is_offered { return }
+    if !tile.wings.fault.is_empty() { notes.count(.MapIcons, "$where_ carrier wing grid: ${tile.wings.fault}", 1) }
+    if made.air_missions is .Some(air) { tile.wings.tell(air.grids, map.gui.files.NAVY_WINDOW, "wings_box", mut notes) }
+}
+
+/// Lets time pass for a counter and the wings on it, lays out what changed, and puts the wings into it. Answers whether something moves by itself.
+fn NavyKit.settle_whole(mut kit: NavyKit, mut wings: WingKit, mut tile: NavyTile, ask: NavyAsk, tick: map.gui.files.Tick, mut walk: map.gui.files.Walk) -> bool needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let runs = kit.settle(mut tile, now, tick, map.gui.files.LayFor { regions: now.wants_hits, stamp: now.art_stamp(), flag_stamp: now.flag_stamp(ask.made) }, mut walk)
+    if !tile.wings.is_offered && tile.wings.placed is .None { return runs }
+    if tile.wings.settle(mut wings, now, ask.made, tick, mut walk) { runs = true }
+    tile.wings.place(mut tile.instance, kit.spots.wings, tile.layout)
+    runs
+}
+
+/// Lays the parts of a counter out where they lie in the window around it, unless they do. `around` is that window's layout, where it is at hand.
+fn NavyTile.hold(mut tile: NavyTile, around: Option<view map.gui.files.Layout>, at: TilePlace) {
+    let stamp = stamped(stamped(stamped(holder_stamp(at.holder, at.place), at.around), tile.layout), tile.wings.placed ?? 0)
+    if tile.held_of == .Some(stamp) { return }
+    let .Some(layout) = tile.instance.layout() else { return }
+    lay_held(mut tile.held, around, at.holder, at.place, layout)
+    tile.held_of = .Some(stamp)
+}
+
+/// The same for the counter under the pointer: its plate looks lit or pressed, and that runs on in every picture. Answers whether it is drawn so.
+fn NavyKit.hold_pointed(mut kit: NavyKit, mut tile: NavyTile, at: TilePlace, is_down: bool, now: Picture, mut walk: map.gui.files.Walk, mut notes: SeaNotes) -> bool needs { sys.maths.C } {
+    let .Some(plate) = kit.spots.plate else { return false }
+    let known = kit.window[0].element(plate).known
+    // The pointer lies nowhere: what it does is said, not looked for.
+    let nowhere = [std.f32.NAN, std.f32.NAN]
+    let pointer = map.gui.files.Pointer { at: nowhere, pressed: if is_down { .Some(known) } else { .None }, over: if is_down { .None } else { .Some(known) }, clip_at: .None, drawn: .None, drawn_boxes: [] }
+    match (try tile.instance.lay_pointed(now.given(), kit.window[0], pointer, true, mut walk)) {
+        .Err(refused) => {
+            map.gui.sprites.count_refused(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, refused.all)
+            return false
+        }
+        .Ok(drawn) => if !drawn { return false }
+    }
+    tile.wings.put_into(mut walk.out, kit.spots.wings)
+    lay_held(mut tile.held, .None, at.holder, at.place, walk.out)
+    kit.layouts += 1
+    tile.held_of = .Some(stamped(stamped(FRESH, 1), kit.layouts))
+    true
+}
+
+/// Paints a counter where it lies, or takes it over from the last picture. Answers whether that went well.
+fn NavyTile.paint(tile: NavyTile, key: map.gui.sprites.WindowKey, origin: [i32; 2], now: Picture, mut batch: map.gui.sprites.Batch, mut notes: SeaNotes) -> bool needs { sys.maths.C } {
+    let painted = try batch.window(key, tile.held_of ?? 0, tile.held, origin, now.art.art)
+    if painted is .Err(lacking) {
+        map.gui.sprites.count_lacking(mut notes.held[tally_at(.Counters)], map.gui.files.NAVY_WINDOW, now.world.basis().interface, lacking)
+        return false
+    }
+    true
+}
+
+/// The rectangle of its plate, which picks the ships when it is clicked. None where the pointer goes through it.
+fn NavyKit.plate_rect(kit: NavyKit, tile: NavyTile, origin: [i32; 2], mut notes: SeaNotes) -> Option<[f32; 4]> {
+    let plate = kit.spots.plate?
+    let element: view map.gui.files.Element = kit.window[0].element(plate)
+    let button = element.button()?
+    if button.always_transparent || !button.enabled { return .None }
+    let found: Option<map.gui.files.Region> = .None
+    for own in tile.held.regions { if own.path == element.known { found = .Some(own) } }
+    let own = found?
+    if own.disabled { return .None }
+    if tile.held.hit_area(own, origin) is .Some(area) {
+        if area.form == .Through { return .None }
+        if area.form == .Alpha {
+            notes.count(.Counters, "count_bg tests its sprite's alpha (transparencecheck), which a counter plate's hit does not; its pointer state is not drawn", 1)
+            return .None
+        }
+    }
+    .Some([own.rect[0] + origin[0].to_f32(), own.rect[1] + origin[1].to_f32(), own.rect[2], own.rect[3]])
+}
+
+/// How a counter is told of to whoever points at it.
+struct TileHit { rect: [f32; 4], plate: Option<[f32; 4]>, layer: u64, family: map.gui.sprites.IconFamily, is_ours: bool }
+
+/// Notes where a counter and its parts are hit. The parts come first in the app's lists, and name the counter by its place.
+fn NavyKit.put_hits(kit: NavyKit, tile: NavyTile, own: Flotilla, hit: TileHit, origin: [i32; 2], now: Picture, mut canvas: Canvas) {
+    let number = canvas.hits.flotillas.len().to_u32()
+    let window: view map.gui.files.Window = kit.window[0]
+    for region in tile.held.regions {
+        // Scrollbars are built of other windows' elements, which no card tells of.
+        if region.path.window != window.number { continue }
+        let found = map.gui.sprites.hit_rectangle(window, region.path, tile.held, origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+        let .Some(lies) = found else { continue }
+        let control = if own.is_port { kit.port_control(region.path) } else { kit.sea_control(region.path) }
+        canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: region.path, is_disabled: lies.disabled })
+    }
+    let detail: ForceDetail = if own.is_port { .InPort { country: own.country, visibility: own.byte, is_enemy: if own.plate is .Some(side) { .Some(side == .Enemy) } else { .None }, orders: own.orders } } else { .AtSea { is_ours: hit.is_ours, is_coarse: own.coarse, is_hidden: own.hidden } }
+    let unit = map.gui.sprites.UnitHit { ours: hit.is_ours, port: own.is_port, rect: hit.rect, kind: .TaskForce, members: own.members.clone(), layer: hit.layer, plate: hit.plate }
+    canvas.hits.flotillas.push(FlotillaHit { unit, family: hit.family, detail })
+}
+
+/// Notes where the wings on its carriers are hit.
+fn NavyKit.put_wing_hits(kit: NavyKit, mut wings: WingKit, tile: NavyTile, own: Flotilla, at: TilePlace, layer: u64, family: map.gui.sprites.IconFamily, ask: NavyAsk, mut canvas: Canvas) {
+    if !tile.wings.is_offered { return }
+    let (.Some(layout), .Some(air)) = (tile.instance.layout(), ask.made.air_missions) else { return }
+    let around = WingsAround { spot: kit.spots.wings, base: if own.decks.is_empty() { 0 } else { own.decks[0] }, origin: at.origin, layer, family }
+    tile.wings.put_hits(mut wings, air.grids, layout, .Some((at.holder, at.place)), around, ask.now.art, mut canvas.hits, mut canvas.notes)
+}
+
+priv fn NavyKit.is_at(kit: NavyKit, spot: Option<map.gui.files.Spot>, path: map.gui.files.Spot) -> bool { if spot is .Some(own) { kit.window[0].element(own).known == path } else { false } }
+priv fn NavyKit.sign_at(kit: NavyKit, path: map.gui.files.Spot) -> Option<ForceControl> {
+    let spots = kit.spots
+    for (spot, control) in [(spots.no_orders, ForceControl.NoOrders), (spots.invalid_orders, .InvalidOrders), (spots.carrier, .Carrier), (spots.pride, .Pride)] { if kit.is_at(spot, path) { return .Some(control) } }
+    .None
+}
+/// What the card of a part of a counter at sea tells of.
+priv fn NavyKit.sea_control(kit: NavyKit, path: map.gui.files.Spot) -> ForceControl { if kit.is_at(kit.spots.supply, path) { .Supply } else { kit.sign_at(path) ?? .Normal } }
+/// The same in port, where the game knows a part only by its name.
+priv fn NavyKit.port_control(kit: NavyKit, path: map.gui.files.Spot) -> ForceControl {
+    let spots = kit.spots
+    for spot in [spots.plate, spots.selected, spots.strength, spots.organisation, spots.kind, spots.flag, spots.mission] { if kit.is_at(spot, path) { return .Normal } }
+    if kit.sign_at(path) is .Some(control) { return control }
+    let .Some(holder) = spots.spotting else { return .Unbound }
+    let window: view map.gui.files.Window = kit.window[0]
+    if path == holder || window.find(holder, .Icon, "spotting_bar_bg") == .Some(path) { return .Spotting }
+    if window.find(holder, .Container, "spotting_bar_fg_container") is .Some(inner) && window.find(inner, .Icon, "spotting_bar_fg") == .Some(path) { return .Spotting }
+    let up = window.parent(path)
+    while up is .Some(around) {
+        if around == holder { return .Normal }
+        up = window.parent(around)
+    }
+    .Unbound
+}
+
+/// How many counters a grid takes, and where each of them lies, counted from the window around it. The game leaves out those for which the grid has
+/// no slot.
+fn tiles_in_grid(window: map.gui.files.Window, spot: map.gui.files.Spot, holder: map.gui.files.Holder, count: u64, at: [i32; 2], size: [i32; 2], mut places: Vec<[i32; 2]>) fails { NoElement } {
+    places.clear()
+    if count == 0 { return }
+    let element: view map.gui.files.Element = window.element(spot)
+    let .Some(grid) = element.grid() else { fail NoElement { why: "${element.path} is not a gridBoxType" } }
+    let slots = map.gui.files.grid_slots(grid, holder.content, count, holder.position, element.path) catch { map.gui.files.NoParent { why } => fail NoElement { why } }
+    let items: Vec<map.gui.files.GridItem> = []
+    for _ in 0..std.num.min(slots.len(), count) { items.push(map.gui.files.GridItem { at, size, slot: .None }) }
+    let laid = map.gui.files.grid_layout(grid, holder.content, items, holder.position, element.path) catch { map.gui.files.NoParent { why } => fail NoElement { why } }
+    for own in 0..laid.items.len() { places.push(laid.place(own)) }
+}
+
+/// Whether the switches of the picture show counters of a country.
+fn Picture.shows_owner(now: Picture, owner: u32) -> bool { match now.options.overlay.owners { .Some(owners) => owners.contains(owner), .None => true } }

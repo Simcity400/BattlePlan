@@ -69,12 +69,15 @@ pub struct Canvas {
     pub order: IconOrder
     pub hits: SeaHits
     pub notes: SeaNotes
+    /// The task force under the pointer, once its plate is drawn lit: what the outline around its ships goes by.
+    pub pointed: Option<map.base.Unit>
 }
-pub fn Canvas.new() -> Canvas { Canvas { walk: map.gui.files.Walk.new(), order: IconOrder.default(), hits: SeaHits.nothing(), notes: SeaNotes.nothing() } }
+pub fn Canvas.new() -> Canvas { Canvas { walk: map.gui.files.Walk.new(), order: IconOrder.default(), hits: SeaHits.nothing(), notes: SeaNotes.nothing(), pointed: .None } }
 
 /// Before the first window of a picture. `battles_on_land`: how many icons of battles on land the picture has.
 pub fn Canvas.begin(mut canvas: Canvas, battles_on_land: u32) {
     canvas.order = IconOrder { bases: 0, battles: battles_on_land }
     canvas.hits.clear()
     canvas.notes.clear()
+    canvas.pointed = .None
 }

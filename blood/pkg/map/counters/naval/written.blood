@@ -96,7 +96,8 @@ fn tick_of(mut last: Option<f32>, time: f32) -> map.gui.files.Tick {
 /// The flag of a country in one of the three sizes. None for one that has none, or whose picture is still being read.
 fn flag_of(flags: map.gui.sprites.Flags, countries: map.layers.counters.Countries, slot: u32) -> Option<map.gui.files.Texture> {
     if slot.to_u64() >= countries.flags.slots.len() { return .None }
-    if countries.flags.slots[slot.to_u64()] is .Some(own) { flags.texture(own.keys) } else { .None }
+    // Through a view: a copy of it would copy its texts.
+    match countries.flags.slots[slot.to_u64()] { .Some(own) => flags.texture(own.keys), .None => .None }
 }
 
 const NO_COUNTRIES: str = "the countries of the hour are not recorded"

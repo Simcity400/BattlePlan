@@ -30,12 +30,14 @@ pub struct Installations {
     pub facilities: Vec<PlaceIcon>
     pub locations: Vec<PlaceIcon>
     pub allowances: Result<Vec<WingAllowance>, str>
+    /// The fleets of the country that looks, and the province that each calls home.
+    pub homes: Result<Vec<(u64, u32)>, str>
     /// Why icons are missing, for each kind of icon with how many. Those of `Location` are whole lines, as the report has them.
     pub gaps: Vec<(PlaceKind, str, u64)>
 }
 @derive(Copy, Eq)
 pub enum PlaceKind { NavalBase, Headquarters, Facility, Location }
-pub fn Installations.nothing() -> Installations { Installations { naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), gaps: [] } }
+pub fn Installations.nothing() -> Installations { Installations { naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), homes: .Ok([]), gaps: [] } }
 pub fn Installations.reads() -> Vec<record.file.Column> { sys.missing() }
 /// Needs the layer `Vision`.
 pub fn Installations.build(mut out: Installations, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
