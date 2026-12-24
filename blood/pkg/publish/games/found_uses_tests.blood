@@ -21,7 +21,7 @@ priv fn proton_program(game: str, steam: str, tool: str) -> Option<str> needs { 
 test "the calls of the finder compile" {
     let is_run = false
     if is_run {
-        provide { std.sys.Host, Native } {
+        provide { std.sys.Host, Native, sys.files.Native } {
             let found = filled_in(Found.nothing(), "/home/a/.config/battleplan", false)
             assert !found.is_empty()
             assert game_in_steam(["/home/a/.local/share/Steam"]) == found.game
