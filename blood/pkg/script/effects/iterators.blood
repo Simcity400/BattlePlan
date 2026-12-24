@@ -1,0 +1,673 @@
+/// Effects on somebody else: blocks that name a scope, and `every_..` and `random_..`, which go through many.
+namespace script.effects
+
+/// The scopes and the name of a block about somebody else. Nothing: there is nobody.
+fn Telling.context_header(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> Option<(script.triggers.Scopes, str)> fails { content.Refused } {
+    let parsed = telling.parsed(mut w, key_of(item), item.key_quoted)
+    let .Some(selected) = telling.enter_scope(mut w, parsed, scopes)? else { return .None }
+    let header: str = match selected.this {
+        .Country(country) => telling.country_header(mut w, country, scopes, selected)?
+        .CountryLeader { country, .. } => telling.country_header(mut w, country, scopes, selected)?
+        .State(state) => telling.localised(mut w, "EFFECT_CONTEXT_STATE", [("COUNTRY", .Text(telling.texts.state_name(state)?))], selected, false)?
+        .Character(id) => telling.person_header(mut w, id, selected)?
+        .Leader(reference) => {
+            let row = telling.texts.given.world.unit_leader(mut w.e.notes, reference) catch { why => fail told(why) }
+            let .Some(leader) = row else { fail refused("unit leaders lacks context leader") }
+            telling.person_header(mut w, leader.character_id, selected)?
+        }
+        .IndustrialOrganisation(reference) => {
+            let row = telling.organisation(mut w, reference)?
+            let .Some(country) = telling.slot(mut w, row.owner) else { fail refused("country links lacks industrial organisation owner") }
+            let name = telling.organisation_name(mut w, reference)?
+            let flag = "\u{12}${telling.tag(mut w, country)?}"
+            telling.localised(mut w, "EFFECT_CONTEXT_MIO", [("ORGANISATION", .Text(name)), ("FLAG", .Text(flag))], selected, false)?
+        }
+        .Project { owner, id } => {
+            if telling.texts.localisation.get("EFFECT_CONTEXT_SPECIAL_PROJECT") is .None { fail refused("carrier localisation key EFFECT_CONTEXT_SPECIAL_PROJECT is not defined") }
+            let .Some(country) = telling.slot(mut w, owner) else { fail refused("country links lacks project owner") }
+            let name = telling.project_name(mut w, owner, id)?
+            let flag = "\u{12}${telling.tag(mut w, country)?}"
+            telling.localised(mut w, "EFFECT_CONTEXT_SPECIAL_PROJECT", [("SPECIAL_PROJECT", .Text(name)), ("FLAG", .Text(flag))], selected, false)?
+        }
+        .Raid(_) | .Unit(_) => ""
+        _ => fail refused("context header kind is unsupported")
+    }
+    .Some((selected, header))
+}
+/// Whoever looks at the text is not named in effects that begin with him.
+priv fn Telling.country_header(telling: Telling, mut w: Work, country: u32, scopes: script.triggers.Scopes, selected: script.triggers.Scopes) -> str fails { content.Refused } {
+    if country == telling.perspective && telling.origin_country(mut w, scopes)? == .Some(country) { return "" }
+    let tag = telling.tag(mut w, country)?
+    let name = telling.country_name(mut w, country, false)?
+    telling.localised(mut w, "EFFECT_CONTEXT_COUNTRY", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))], selected, false)?
+}
+priv fn Telling.person_header(telling: Telling, mut w: Work, id: u32, selected: script.triggers.Scopes) -> str fails { content.Refused } {
+    let row = telling.texts.given.world.character(mut w.e.notes, id) catch { why => fail told(why) }
+    let .Some(person) = row else { fail refused("Characters lacks context character") }
+    let .Some(slot) = telling.slot(mut w, person.country) else { fail refused("country links lacks context character country") }
+    let name = telling.character_label(mut w, id)?
+    let flag = "\u{12}${telling.tag(mut w, slot)?}"
+    telling.localised(mut w, "EFFECT_CONTEXT_LEADER", [("LEADER", .Text(name)), ("FLAG", .Text(flag))], selected, false)?
+}
+/// The country that the effects began with.
+priv fn Telling.origin_country(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Option<u32> fails { content.Refused } {
+    if country_in(scopes.root) is .Some(slot) { return if slot > 0 { .Some(slot) } else { .None } }
+    if scopes.root is .State(state) && state != script.triggers.NULL_STATE {
+        let .Some(held) = telling.texts.given.world.state_row(mut w.e.notes, state) else { fail refused("ROOT state owner is not recorded") }
+        if telling.slot(mut w, held.0) is .Some(slot) { return .Some(slot) }
+        fail refused("country links lacks ROOT state owner ${held.0}")
+    }
+    let own = country_in(scopes.this)
+    if own is .Some(slot) && slot > 0 { own } else { .None }
+}
+
+/// Everybody that an `every_..` or `random_..` goes through, before its conditions are asked.
+priv fn Telling.roster(telling: Telling, mut w: Work, roster: Roster, items: [content.parser.Item], scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    match roster {
+        .Countries { other, enemy, possible } => telling.all_countries(mut w, other, enemy, possible, scopes)?
+        .States => {
+            telling.whole(mut w, .States)?
+            let ids = telling.texts.given.world.state_ids(mut w.e.notes) catch { why => fail told(why) }
+            [script.triggers.Scope.State(id) for id in ids if id > 0]
+        }
+        .CountryStates { owned, controlled } => telling.country_states(mut w, owned, controlled, scopes)?
+        .Leaders { army, navy, operative, global } => {
+            if country_in(scopes.this) is .None && !global { return [] }
+            let caller = country_in(scopes.this) ?? 0
+            if operative { telling.operatives(mut w, caller)? } else { telling.commanders(mut w, caller, army, navy, global, says_yes(items, "include_invisible"))? }
+        }
+        .Faction { allied } => telling.faction_members(mut w, allied, scopes)?
+        .Subjects => telling.subjects(mut w, scopes)?
+        .Characters => {
+            let caller = current_country(scopes)?
+            let people = telling.texts.given.world.country_characters(mut w.e.notes, caller) catch { why => fail told(why) }
+            [script.triggers.Scope.Character(id ?? 0) for id in people]
+        }
+        .Scientists { .. } => telling.scientists(mut w, scopes)?
+        .PartyLeaders => telling.party_heads(mut w, items, scopes)?
+        .CountryNeighbours => telling.country_list(mut w, true, scopes)?
+        .OccupiedCountries => telling.country_list(mut w, false, scopes)?
+        .CountryDivisions => telling.country_divisions(mut w, scopes)?
+        .StateDivisions => telling.state_divisions(mut w, scopes)?
+        .Neighbours => {
+            let .State(state) = scopes.this else { return [] }
+            let all = telling.texts.given.facts.neighbours
+            let .Some(neighbours) = all.value else { fail refused(all.why.clone() ?? NOT_YET) }
+            if neighbours.get_view(state) is .Some(near) { [script.triggers.Scope.State(id) for id in near] } else { [] }
+        }
+        .OriginalTags => telling.countries_of_tag(mut w, items, scopes)?
+        .IndustrialOrganisations => telling.organisations(mut w, says_yes(items, "include_invisible"), scopes)?
+    }
+}
+priv fn Telling.iterated_slot(telling: Telling, mut w: Work, raw: u32) -> u32 fails { content.Refused } { telling.linked_slot(mut w, raw, "iterator country")? }
+
+priv fn Telling.all_countries(telling: Telling, mut w: Work, other: bool, enemy: bool, possible: bool, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let slots = telling.texts.given.world.country_slots(mut w.e.notes) catch { why => fail told(why) }
+    let caller: Option<u32> = if other || enemy { .Some(current_country(scopes)?) } else { .None }
+    let enemies: Vec<u32> = []
+    if enemy {
+        telling.whole(mut w, .WarRelations)?
+        for row in telling.texts.rows().war_relations {
+            let first = telling.iterated_slot(mut w, row.first_country)?
+            let second = telling.iterated_slot(mut w, row.second_country)?
+            if caller == .Some(first) { enemies.push(second) }
+            if caller == .Some(second) { enemies.push(first) }
+        }
+    }
+    let found: Vec<script.triggers.Scope> = []
+    for slot in slots {
+        if slot == 0 || !possible && !telling.exists(mut w, slot)? || other && caller == .Some(slot) || enemy && !enemies.contains(slot) { continue }
+        found.push(.Country(slot))
+    }
+    found
+}
+priv fn Telling.country_states(telling: Telling, mut w: Work, owned: bool, controlled: bool, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let .Some(caller) = country_in(scopes.this) else { return [] }
+    let inputs = telling.texts.given.world.country_counter_inputs(mut w.e.notes, caller) catch { why => fail told(why) }
+    let name = if owned { "owned states of country counter inputs" } else if controlled { "controlled states of country counter inputs" } else { "core states of country counter inputs" }
+    let recorded: view record.rows.Recorded<Option<Vec<u32>>> = if owned { inputs.owned_states } else if controlled { inputs.controlled_states } else { inputs.core_states }
+    let held = recorded.require(name) catch { why => fail from_rows(why) }
+    let .Some(states) = held else { fail refused("$name capture unavailable") }
+    let found: Vec<script.triggers.Scope> = []
+    for id in states {
+        if owned && controlled {
+            let .Some(row) = telling.texts.given.world.state_row(mut w.e.notes, id) else { fail refused("owned-controlled iterator state $id is not recorded") }
+            if telling.iterated_slot(mut w, row.1)? != caller { continue }
+        }
+        found.push(.State(id))
+    }
+    found
+}
+/// Generals and admirals. `global`: the game goes through those of the caller once for every other country, which it does by mistake.
+priv fn Telling.commanders(telling: Telling, mut w: Work, caller: u32, army: bool, navy: bool, global: bool, invisible: bool) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let repeats: u64 = 1
+    if global {
+        repeats = 0
+        telling.whole(mut w, .Countries)?
+        for row in telling.texts.rows().countries { if row.id.to_i32() > 0 && row.canonical_slot != caller && telling.exists(mut w, row.canonical_slot)? { repeats += 1 } }
+    }
+    let found: Vec<script.triggers.Scope> = []
+    if repeats == 0 { return found }
+    let world = telling.texts.given.world
+    let inputs = world.country_counter_inputs(mut w.e.notes, caller) catch { why => fail told(why) }
+    for branch in 0..2u64 {
+        if !(if branch == 0 { army } else { navy }) { continue }
+        let name = if branch == 0 { "army leaders of country counter inputs" } else { "navy leaders of country counter inputs" }
+        let recorded: view record.rows.Recorded<Option<Vec<u64>>> = if branch == 0 { inputs.army_leaders } else { inputs.navy_leaders }
+        let held = recorded.require(name) catch { why => fail from_rows(why) }
+        let .Some(leaders) = held else { fail refused("$name capture unavailable") }
+        for reference in leaders {
+            let row = world.unit_leader(mut w.e.notes, reference) catch { why => fail told(why) }
+            let .Some(leader) = row else { fail refused("iterator unit leader ${exe.build.hexadecimal(reference)} is not recorded") }
+            if !invisible {
+                telling.wake(mut w)?
+                let seen = w.e.leader_visible(telling.texts.given, leader)
+                let shown = seen.decided() catch { why => fail told(why) }
+                if !shown { continue }
+            }
+            found.push(.Leader(reference))
+        }
+    }
+    let once = found.len()
+    for _ in 1..repeats { for at in 0..once { found.push(found[at]) } }
+    found
+}
+/// The places of the country's own operatives in the table.
+priv fn Telling.own_operatives(telling: Telling, mut w: Work, caller: u32) -> Vec<u64> fails { content.Refused } {
+    telling.whole(mut w, .OperativeMemberships)?
+    let rows = telling.lent.operands.operative_memberships
+    let places: Vec<u64> = []
+    for at in 0..rows.len() { if rows[at].roster_kind == 0 && telling.slot(mut w, rows[at].roster_country) == .Some(caller) { places.push(at) } }
+    places
+}
+priv fn Telling.operatives(telling: Telling, mut w: Work, caller: u32) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let rows = telling.lent.operands.operative_memberships
+    let places = telling.own_operatives(mut w, caller)?
+    // Those of older recordings have no number and stand first.
+    places.sort_by { a, b => ordinal_of(rows[a]).cmp(ordinal_of(rows[b])) }
+    let found: Vec<script.triggers.Scope> = []
+    for at in places {
+        let row = telling.texts.given.world.unit_leader(mut w.e.notes, rows[at].id) catch { why => fail told(why) }
+        if row is .None { fail refused("iterator operative ${exe.build.hexadecimal(rows[at].id)} is not recorded") }
+        found.push(.Leader(rows[at].id))
+    }
+    found
+}
+priv fn ordinal_of(row: record.tables.domains.intelligence.OperativeMembershipRow) -> i64 { if row.ordinal is .Value(ordinal) { ordinal.to_i64() } else { -1 } }
+
+priv fn Telling.faction_members(telling: Telling, mut w: Work, allied: bool, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let caller = current_country(scopes)?
+    let own = telling.texts.given.world.faction(mut w.e.notes, caller) catch { why => fail told(why) }
+    let .Some(faction) = own else { return if allied { [] } else { [script.triggers.Scope.Country(caller)] } }
+    telling.whole(mut w, .FactionMembers)?
+    let members: Vec<(u32, u32)> = [(row.ordinal, row.country) for row in telling.texts.rows().faction_members if row.faction == faction]
+    members.sort_by { a, b => a.0.cmp(b.0) }
+    let found: Vec<script.triggers.Scope> = []
+    for member in members {
+        let slot = telling.iterated_slot(mut w, member.1)?
+        if (!allied || slot != caller) && telling.exists(mut w, slot)? { found.push(.Country(slot)) }
+    }
+    found
+}
+priv fn Telling.subjects(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let caller = current_country(scopes)?
+    let row = telling.texts.given.world.appearance(mut w.e.notes, caller) catch { why => fail told(why) }
+    let subjects = row.subjects.require("subjects of country appearance") catch { why => fail from_rows(why) }
+    let found: Vec<script.triggers.Scope> = []
+    for raw in subjects {
+        if raw <= 0 { continue }
+        let slot = telling.iterated_slot(mut w, raw.to_u32())?
+        if telling.exists(mut w, slot)? && slot != caller { found.push(.Country(slot)) }
+    }
+    found
+}
+priv fn Telling.scientists(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let caller = current_country(scopes)?
+    telling.whole(mut w, .Scientists)?
+    let people: Vec<(u32, u32)> = []
+    for row in telling.texts.rows().scientists { if telling.iterated_slot(mut w, row.country)? == caller { people.push((row.ordinal, row.character)) } }
+    people.sort_by { a, b => a.0.cmp(b.0) }
+    [script.triggers.Scope.Character(person.1) for person in people]
+}
+/// The first leader of each party, but only where the conditions ask for one ideology.
+priv fn Telling.party_heads(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let found: Vec<script.triggers.Scope> = []
+    if !telling.asks_ideology(mut w, items)? { return found }
+    let caller = current_country(scopes)?
+    let parties = telling.texts.given.world.party_leaders(mut w.e.notes, caller) catch { why => fail told(why) }
+    for party in parties {
+        if party.leaders.is_empty() { continue }
+        let first: u64 = 0
+        for at in 0..party.leaders.len() { if party.leaders[at].ordinal < party.leaders[first].ordinal { first = at } }
+        if party.leaders[first].ordinal != 0 { fail refused("party leaders lacks ordinal zero") }
+        if party.leaders[first].character is .Some(id) { found.push(.Character(id)) }
+    }
+    found
+}
+priv fn Telling.asks_ideology(telling: Telling, mut w: Work, items: [content.parser.Item]) -> bool fails { content.Refused } {
+    for own in telling.limit(mut w, items)? { if own.keyword_is("has_ideology") { return true } }
+    false
+}
+/// The neighbours of a country, or those whose land it occupies.
+priv fn Telling.country_list(telling: Telling, mut w: Work, neighbours: bool, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let .Some(caller) = country_in(scopes.this) else { return [] }
+    let table: record.tables.Table = if neighbours { .CountryCounterInputs } else { .OccupationSettings }
+    telling.whole(mut w, table)?
+    let counters = telling.texts.rows().country_counter_inputs
+    let settings = telling.lent.operands.occupation_settings
+    let place = if neighbours { telling.country_place(counters, caller) } else { telling.country_place(settings, caller) }
+    let .Some(at) = place else { fail refused(if neighbours { "country counter inputs lacks neighbor roster" } else { "occupation settings lacks occupied roster" }) }
+    let name = if neighbours { "neighbors of country counter inputs" } else { "occupied of occupation settings" }
+    let recorded: view record.rows.Recorded<Option<Vec<u32>>> = if neighbours { counters[at].neighbors } else { settings[at].occupied }
+    let held = recorded.require(name) catch { why => fail from_rows(why) }
+    let .Some(countries) = held else { fail refused("$name capture refused") }
+    let found: Vec<script.triggers.Scope> = []
+    for raw in countries { found.push(.Country(telling.iterated_slot(mut w, raw)?)) }
+    found
+}
+priv fn Telling.country_divisions(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let caller = country_in(scopes.this) ?? 0
+    if caller == 0 { return [] }
+    telling.whole(mut w, .DivisionStatus)?
+    let status = telling.lent.operands.division_status
+    telling.whole(mut w, .Divisions)?
+    let units: Vec<(u32, u64)> = []
+    for row in telling.texts.rows().divisions {
+        if telling.iterated_slot(mut w, row.roster_owner)? != caller { continue }
+        let .Some(at) = script.triggers.at_key(status, uint.U128.from_u64(row.id)) else { fail refused("division status lacks country ordinal") }
+        let held = status[at].country_ordinal.require("country ordinal of division status") catch { why => fail from_rows(why) }
+        let .Some(ordinal) = held else { fail refused("country ordinal of division status capture refused") }
+        units.push((ordinal, row.id))
+    }
+    units.sort_by { a, b => a.0.cmp(b.0) }
+    for at in 0..units.len() { if units[at].0.to_u64() != at { fail refused("country ordinal of division status is not a complete country roster") } }
+    [script.triggers.Scope.Unit(unit.1) for unit in units]
+}
+priv fn Telling.state_divisions(telling: Telling, mut w: Work, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let .State(state) = scopes.this else { return [] }
+    if state == 0 { return [] }
+    telling.whole(mut w, .States)?
+    let given = telling.texts.given
+    if given.world.state_row(mut w.e.notes, state) is .None { return [] }
+    telling.whole(mut w, .ProvinceUnitOrder)?
+    let order = telling.lent.operands.province_unit_order
+    telling.whole(mut w, .Divisions)?
+    let provinces = given.world.state_order(given.facts, mut w.e.notes, state) catch { why => fail told(why) }
+    let found: Vec<script.triggers.Scope> = []
+    for province in provinces {
+        let .Some(at) = script.triggers.at_number(order, province) else { fail refused("province unit order lacks state $state province $province") }
+        for unit in order[at].mixed {
+            let key = uint.U128.from_u64(unit)
+            if script.triggers.at_key(given.world.rows.divisions, key) is .Some(_) {
+                found.push(.Unit(unit))
+                continue
+            }
+            if telling.is_whole(mut w, .TaskForces) && script.triggers.at_key(telling.lent.operands.task_forces, key) is .Some(_) { continue }
+            if telling.is_whole(mut w, .RailwayGunCounterInputs) && script.triggers.at_key(telling.lent.operands.railway_gun_counter_inputs, key) is .Some(_) { continue }
+            fail refused("state iterator unit ${exe.build.hexadecimal(unit)} has no recorded class census")
+        }
+    }
+    found
+}
+priv fn Telling.countries_of_tag(telling: Telling, mut w: Work, items: [content.parser.Item], scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let .Some(target) = telling.scoped_country(mut w, scalar_field(items, "original_tag") ?? b"THIS", scopes)? else { return [] }
+    let world = telling.texts.given.world
+    let selected = world.original_reference(mut w.e.notes, target) catch { why => fail told(why) }
+    if selected <= 0 { return [] }
+    let raws = world.original_bucket(mut w.e.notes, selected) catch { why => fail told(why) }
+    raws.push(selected.to_u32())
+    let found: Vec<script.triggers.Scope> = []
+    for raw in raws {
+        if raw.to_i32() <= 0 { continue }
+        let slot = world.raw_slot(mut w.e.notes, raw) catch { why => fail told(why) }
+        if telling.exists(mut w, slot)? { found.push(.Country(slot)) }
+    }
+    found
+}
+
+fn Telling.organisation(telling: Telling, mut w: Work, reference: u64) -> view record.tables.domains.economy.IndustrialOrganisationRow from { telling } fails { content.Refused } {
+    telling.texts.given.world.organisation(mut w.e.notes, reference) catch { why => fail told(why) }
+}
+priv fn Telling.organisations(telling: Telling, mut w: Work, invisible: bool, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let caller = country_in(scopes.this) ?? 0
+    if caller == 0 { return [] }
+    telling.whole(mut w, .IndustrialOrganisations)?
+    let rows = telling.texts.rows().industrial_organisations
+    let own: Vec<u64> = []
+    for at in 0..rows.len() { if telling.iterated_slot(mut w, rows[at].country)? == caller { own.push(at) } }
+    own.sort_by { a, b => rows[a].ordinal.cmp(rows[b].ordinal) }
+    let found: Vec<script.triggers.Scope> = []
+    for at in own { if invisible || telling.organisation_visible(mut w, rows[at])? { found.push(.IndustrialOrganisation(rows[at].organisation)) } }
+    found
+}
+/// An organisation with its country as FROM.
+fn Telling.organisation_scopes(telling: Telling, mut w: Work, row: record.tables.domains.economy.IndustrialOrganisationRow) -> script.triggers.Scopes fails { content.Refused } {
+    let .Some(owner) = telling.slot(mut w, row.owner) else { fail refused("country links lacks industrial organisation owner") }
+    let country = w.push_scope(script.triggers.EventScope.of(.Country(owner)))
+    let own = script.triggers.EventScope.of(.IndustrialOrganisation(row.organisation))
+    own.r#from = .Scope(country)
+    let at = w.push_scope(own)
+    telling.scopes_at(mut w, at)?
+}
+priv fn Telling.organisation_visible(telling: Telling, mut w: Work, row: record.tables.domains.economy.IndustrialOrganisationRow) -> bool fails { content.Refused } {
+    let .Some(token) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation token") }
+    let database = w.need(.IndustrialOrganisations, telling.lent.content.industrial_organisations)?
+    let template = database.template(token)?
+    let conditions: [content.parser.Item] = template.visible
+    if !telling.has_conditions(mut w, conditions)? && !template.delete_visible && template.include is .Some(parent) { conditions = database.template(parent)?.visible }
+    if !telling.has_conditions(mut w, conditions)? { return true }
+    let scopes = telling.organisation_scopes(mut w, row)?
+    telling.holds(mut w, conditions, scopes)?
+}
+fn Telling.organisation_name(telling: Telling, mut w: Work, reference: u64) -> str fails { content.Refused } {
+    let row = telling.organisation(mut w, reference)?
+    let bytes: [u8] = row.name
+    if bytes.is_empty() {
+        let .Some(token) = telling.token(mut w, row.token)? else { fail refused("lexical tokens lacks industrial organisation name") }
+        bytes = token
+    }
+    let name = utf8(bytes, "industrial organisation name is not UTF-8")?
+    let .Some(owner) = telling.slot(mut w, row.owner) else { fail refused("country links lacks industrial organisation owner") }
+    let key = telling.tagged_key(mut w, owner, name)?
+    let scopes = telling.organisation_scopes(mut w, row)?
+    telling.localised(mut w, if owner > 0 { key } else { name }, [], scopes, true)?
+}
+
+/// Those of the list for whom the block's conditions hold.
+priv fn Telling.chosen(telling: Telling, mut w: Work, roster: [script.triggers.Scope], items: [content.parser.Item], scopes: script.triggers.Scopes, active_scientist: bool) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let found: Vec<script.triggers.Scope> = []
+    let scopes_before = w.scope_count()
+    for target in roster {
+        let selected = telling.with_this(mut w, scopes, target)?
+        let holds = telling.condition(mut w, items, selected)
+        // Nobody refers to the scope that was only made to ask.
+        let graph = w.take_graph()
+        graph.cut(scopes_before)
+        w.put_graph(graph)
+        match holds {
+            .True => if !active_scientist || telling.is_active(mut w, target)? { found.push(target) }
+            .False => ()
+            .Unknown(reasons) => fail refused(doubt(reasons))
+        }
+    }
+    found
+}
+priv fn Telling.is_active(telling: Telling, mut w: Work, target: script.triggers.Scope) -> bool fails { content.Refused } {
+    let .Character(character) = target else { fail refused("active scientist target is not a character") }
+    telling.whole(mut w, .Scientists)?
+    let rows = telling.texts.rows().scientists
+    let .Some(at) = script.triggers.at_number(rows, character) else { fail refused("Scientists lacks active iterator target") }
+    let held = rows[at].active.require("active of scientists") catch { why => fail from_rows(why) }
+    if held is .Some(active) { active != 0 } else { fail refused("active of scientists capture refused") }
+}
+
+/// The scope's next random number. The one after it is another.
+fn Work.draw(mut w: Work, scopes: script.triggers.Scopes) -> u32 fails { content.Refused } {
+    let .Some(cursor) = scopes.cursor else { fail refused("random description needs an event graph cursor") }
+    let .Some(scope) = w.scope_at(cursor) else { fail refused("random description cursor is absent") }
+    let number = scope.random_draw()?
+    let graph = w.take_graph()
+    graph.scopes[cursor].random_seed = graph.scopes[cursor].random_seed.wrapping_add(1)
+    w.put_graph(graph)
+    number
+}
+/// One of so many.
+priv fn Work.pick(mut w: Work, scopes: script.triggers.Scopes, count: u64) -> u64 fails { content.Refused } { w.draw(scopes)?.to_u64() % count }
+
+/// What a list calls somebody. `list`: with a colour and a flag, as one of many.
+priv fn Telling.label(telling: Telling, mut w: Work, scope: script.triggers.Scope, caller: script.triggers.Scopes, list: bool) -> str fails { content.Refused } {
+    let text: str = match scope {
+        .State(id) => if id == 0 { "" } else { telling.texts.state_name(id)? }
+        .Character(id) => telling.character_label(mut w, id)?
+        .IndustrialOrganisation(reference) => telling.organisation_name(mut w, reference)?
+        .Leader(reference) => {
+            let row = telling.texts.given.world.unit_leader(mut w.e.notes, reference) catch { why => fail told(why) }
+            if row is .Some(leader) { lossy(leader.inherited_text_a) } else { fail refused("unit leaders lacks iterator target") }
+        }
+        _ => {
+            let .Some(country) = country_in(scope) else { fail refused("iterator target label kind is unported") }
+            if country == 0 { "" } else if list {
+                let name = telling.country_name(mut w, country, false)?
+                let tag = telling.tag(mut w, country)?
+                return telling.localised(mut w, "EFFECT_LIST_COUNTRY", [("TAG", .Text(tag)), ("COUNTRY", .Text(name))], caller, false)?
+            } else { telling.texts.country_marked_name(mut w.x, country)? }
+        }
+    }
+    if list { "\u{11}Y$text\u{11}!" } else { text }
+}
+
+/// `every_..` and `random_..`.
+fn Telling.begin_iterator(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, going: Going, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
+    let items = children(item)
+    let targets = telling.iterated(mut w, items, going, scopes)?
+    let inside = telling.inside_or_refused(mut w, item)
+    if !going.random && scalar_field(items, "random_select_amount") is .Some(number) {
+        let amount = integer(number)
+        if amount < 0 { fail refused("negative random_select_amount underflows target removal") }
+        while targets.len() > amount.to_u64() {
+            let place = w.pick(scopes, targets.len())?
+            targets[place] = targets[targets.len() - 1]
+            let _ = targets.try_pop()
+        }
+    }
+    let visible = says_yes(items, "visible_when_empty")
+    if targets.is_empty() && !visible { return .Told("") }
+    let tooltip = field(items, "tooltip")
+    if tooltip is .Some(own) && own.value.scalar() is .Some(key) && key.is_empty() { tooltip = .None }
+    if going.random { return telling.begin_picked(mut w, items, at, inside, targets, tooltip, going.roster == .PartyLeaders, visible, scopes, indent)? }
+
+    let individual = says_yes(items, "display_individual_scopes")
+    let text = ""
+    let selected = telling.with_this(mut w, scopes, scopes.this)?
+    if tooltip is .Some(own) { text = "${telling.custom_tooltip(mut w, own, selected)?}:\n" } else if !individual && !targets.is_empty() { text = telling.listed(mut w, targets, scopes)? }
+    if targets.is_empty() { return Into.block(at, inside, selected, indent + 1, .Indented { before: text, indent }) }
+    if !individual {
+        let first = telling.repointed(mut w, selected, targets[0])?
+        return Into.block(at, inside, first, indent + 1, .Indented { before: text, indent })
+    }
+    let each = Each { key: key_of(item), text, targets, next: 0, caller: scopes, selected, indent }
+    let _ = telling.next_target(mut w, mut each)?
+    let first = each.selected
+    Into.block(at, inside, first, indent + 1, .Each(each))
+}
+/// Goes on to the next one that is told by himself. False: there is none.
+fn Telling.next_target(telling: Telling, mut w: Work, mut each: Each) -> bool fails { content.Refused } {
+    if each.next == each.targets.len() { return false }
+    let target = each.targets[each.next]
+    each.next += 1
+    each.selected = telling.repointed(mut w, each.selected, target)?
+    each.text.push("(${telling.label(mut w, target, each.caller, true)?}):\n")
+    true
+}
+/// The names of the first few, and how many more there are.
+priv fn Telling.listed(telling: Telling, mut w: Work, targets: [script.triggers.Scope], scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let labels: Vec<str> = []
+    for target in targets[..std.num.min(targets.len(), if targets.len() < 5 { 4 } else { 3 })] { labels.push(telling.label(mut w, target, scopes, true)?) }
+    let list = std.text.join(labels, ", ")
+    if targets.len() >= 5 { list = telling.localised(mut w, "EFFECT_LIST_OTHERS", [("LIST", .Text(list)), ("NUMBER", .Int32((targets.len() - 3).to_i32()))], scopes, false)? }
+    if targets.len() == 1 { "$list: \n" } else { "($list):\n" }
+}
+/// The one that `random_..` takes.
+priv fn Telling.begin_picked(telling: Telling, mut w: Work, items: [content.parser.Item], at: u64, move inside: Inside, targets: [script.triggers.Scope], tooltip: Option<view content.parser.Item>, party_leader: bool, visible: bool, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
+    let target: Option<script.triggers.Scope> = .None
+    if party_leader {
+        if telling.asks_ideology(mut w, items)? && targets.len() == 1 { target = .Some(targets[0]) }
+    } else if !targets.is_empty() { target = .Some(targets[w.pick(scopes, targets.len())?]) }
+    if target is .None && !visible { return .Told("") }
+    let selected = telling.with_this(mut w, scopes, target ?? scopes.this)?
+    if tooltip is .Some(own) { return Into.block(at, inside, selected, indent + 1, .Indented { before: "${telling.custom_tooltip(mut w, own, selected)?}:\n", indent }) }
+    let label = if target is .Some(own) { telling.label(mut w, own, scopes, false)? } else { "" }
+    Into.block(at, inside, selected, 0, .Tried { before: "(\u{11}Y$label\u{11}!): ", refusals: w.refusals.len(), indent })
+}
+/// Whom the conditions leave. An operative whose place in the list is not recorded may only be there if the order makes no difference.
+priv fn Telling.iterated(telling: Telling, mut w: Work, items: [content.parser.Item], going: Going, scopes: script.triggers.Scopes) -> Vec<script.triggers.Scope> fails { content.Refused } {
+    let roster = telling.roster(mut w, going.roster, items, scopes)?
+    let unordered: Vec<script.triggers.Scope> = []
+    if roster.len() >= 2 && going.roster is .Leaders { operative, .. } && operative {
+        let rows = telling.lent.operands.operative_memberships
+        for at in telling.own_operatives(mut w, current_country(scopes)?)? { if rows[at].ordinal is .NotRecorded { unordered.push(.Leader(rows[at].id)) } }
+    }
+    let before: Option<script.triggers.Session> = .None
+    let effects: u64 = 0
+    if !unordered.is_empty() {
+        telling.wake(mut w)?
+        effects = w.e.effects_so_far()
+        before = .Some(w.e.session())
+    }
+    let targets: Vec<script.triggers.Scope> = []
+    if going.random && going.roster is .States | .Neighbours | .CountryStates { .. } && field(items, "prioritize") is .Some(preferred) {
+        let ids: Vec<i32> = []
+        for own in children(preferred) { if own.value.scalar() is .Some(number) { ids.push(integer(number)) } }
+        let first = [scope for scope in roster if scope is .State(id) && ids.contains(id.to_i32())]
+        targets = telling.chosen(mut w, first, items, scopes, false)?
+    }
+    if targets.is_empty() {
+        let found = try telling.chosen(mut w, roster, items, scopes, going.roster == .Scientists { active: true })
+        if found is .Err(_) && before is .Some(session) { w.e.restore(session) }
+        targets = (move found)?
+    }
+    if before is .Some(session) {
+        let matters = targets.len() >= 2 && std.slice.any(targets, { target => unordered.contains(target) })
+        if effects != w.e.effects_so_far() || matters {
+            w.e.restore(session)
+            fail refused("ordinal of operative memberships not recorded for limit/selection order")
+        }
+    }
+    targets
+}
+
+/// `random_scope_in_array`.
+fn Telling.begin_array_member(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
+    let roster: Vec<script.triggers.Scope> = []
+    for found in telling.array_scopes(mut w, scalar_field(children(item), "array") ?? b"", scopes)? { if found is .Some(scope) { roster.push(scope) } }
+    let targets = telling.chosen(mut w, roster, children(item), scopes, false)?
+    if targets.is_empty() { return .Told("") }
+    let target = targets[w.pick(scopes, targets.len())?]
+    let selected = telling.with_this(mut w, scopes, target)?
+    let label = telling.label(mut w, target, scopes, false)?
+    Into.block(at, telling.inside_or_refused(mut w, item), selected, indent + 1, .Behind("\u{11}H$label:\n\u{11}!"))
+}
+/// `every_collection_element`: told for one that stands for all.
+fn Telling.begin_collection(telling: Telling, mut w: Work, item: content.parser.Item, at: u64, scopes: script.triggers.Scopes, indent: u64) -> Next fails { content.Refused } {
+    let .Some(input) = field(children(item), "input") else { return .Told("") }
+    let collection = content.politics.collections.compile(input, w.part(.Collections, telling.lent.content.collections))?
+    telling.wake(mut w)?
+    let one = w.e.collection_representative(telling.texts.given, collection, scopes) catch { why => fail told(why) }
+    let .Some(selected) = one else { return .Told("") }
+    let key: Vec<u8> = match collection.header {
+        .Empty => []
+        .Key(own) => own.clone()
+        .Bound(own) => if own.value.scalar() is .Some(bytes) { bytes.to_vec() } else { fail refused("collection bound-name argument tree is unsupported") }
+    }
+    let header = if key.is_empty() { "" } else { telling.localised(mut w, key, [], scopes, true)? }
+    Into.block(at, telling.inside_or_refused(mut w, item), selected, indent + 1, .Behind("${tabs(indent)}$header:\n"))
+}
+
+/// The slots of advisors, each kind under a heading of its own. `sorted`: the best first.
+priv const ADVISOR_SLOTS: [(str, str); 3] = [
+    ("EFFECT_CHARACTER_LIST_POLITICAL_ADVISORS", "political_advisor"), ("EFFECT_CHARACTER_LIST_MILITARY_ADVISORS", "high_command army_chief navy_chief air_chief"), ("EFFECT_CHARACTER_LIST_THEORISTS", "theorist")
+]
+priv struct Advisor { character: u32, traits: Vec<str>, score: i32 }
+/// `character_list_tooltip`: the advisors among the country's characters.
+fn Telling.character_list(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes, indent: u64) -> str fails { content.Refused } {
+    let roster = telling.roster(mut w, .Characters, children(item), scopes)?
+    let people: Vec<u32> = []
+    for target in telling.chosen(mut w, roster, children(item), scopes, false)? {
+        let .Character(id) = target else { continue }
+        if telling.commander_of(mut w, id)? is .Some(who) && telling.category(who) < 3 { fail refused("character_list_tooltip army/navy leader command-size inputs are not recorded") }
+        people.push(id)
+    }
+    telling.whole(mut w, .AdvisorRoles)?
+    telling.whole(mut w, .CharacterRoleTraits)?
+    telling.whole(mut w, .HiredAdvisors)?
+    let country = current_country(scopes)?
+    let text = ""
+    for (heading, names) in ADVISOR_SLOTS {
+        let slots: Vec<str> = names.split(" ")
+        let members: Vec<Advisor> = []
+        for id in people { if telling.advisor(mut w, id, slots)? is .Some(member) { members.push(member) } }
+        if slots.len() > 1 { members.sort_by { a, b => b.score.cmp(a.score) } }
+        if members.is_empty() { continue }
+        text.push("\n")
+        text.push(telling.localised(mut w, heading, [], scopes, false)?)
+        for member in members {
+            newline(mut text)
+            let labels = member.traits.clone()
+            if telling.is_hired(country, member.character, slots) { labels.push(telling.localised(mut w, "EFFECT_CHARACTER_LIST_IN_SERVICE", [], scopes, false)?) }
+            text.push("\u{11}Y${telling.character_label(mut w, member.character)?}\u{11}! (${std.text.join(labels, ", ")})")
+        }
+    }
+    let shown = indented(text, indent)
+    while !shown.ends_with("\n\n") { shown.push("\n") }
+    shown
+}
+/// The character as an advisor for one of the slots. The score is the largest number that the name of one of his traits ends with.
+priv fn Telling.advisor(telling: Telling, mut w: Work, id: u32, slots: [str]) -> Option<Advisor> fails { content.Refused } {
+    let rows = telling.texts.rows()
+    let (start, end) = script.triggers.span(rows.advisor_roles, script.triggers.pair(id, 0), script.triggers.pair(id, std.u32.MAX))
+    let own = Advisor { character: id, traits: [], score: 0 }
+    let fits = false
+    for slot in slots {
+        let wanted: [u8] = slot
+        let .Some(place) = rows.advisor_roles[start..end].find_index({ row => row.slot.view_of() == wanted }) else { continue }
+        fits = true
+        let .Some(at) = role_traits(rows.character_role_traits, id, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, rows.advisor_roles[start + place].ordinal) else { continue }
+        for token in rows.character_role_traits[at].tokens {
+            let .Some(name) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks advisor trait") }
+            own.traits.push(utf8(name, "advisor trait name is not UTF-8")?)
+        }
+    }
+    if !fits { return .None }
+    let first = role_key(id, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, 0)
+    let last = role_key(id, record.tables.domains.intelligence.CharacterRoleTraitRow.ADVISOR, std.u32.MAX)
+    let (from_trait, to_trait) = script.triggers.span(rows.character_role_traits, first, last)
+    for at in from_trait..to_trait {
+        for token in rows.character_role_traits[at].tokens {
+            let .Some(name) = telling.token(mut w, token)? else { fail refused("lexical tokens lacks advisor sort trait") }
+            let cut = name.len()
+            while cut > 0 && name[cut - 1] != '_' { cut -= 1 }
+            if cut < name.len() && is_whole_number(name[cut..]) { own.score = std.num.max(own.score, integer(name[cut..])) }
+        }
+    }
+    .Some(own)
+}
+priv fn role_key(character: u32, kind: u8, role: u32) -> uint.U128 { uint.U128.from_halves(character.to_u64() >> 24, (character.to_u64() << 40) | (kind.to_u64() << 32) | role.to_u64()) }
+/// The place of the traits that a character has in a role.
+fn role_traits(rows: [record.tables.domains.intelligence.CharacterRoleTraitRow], character: u32, kind: u8, role: u32) -> Option<u64> { script.triggers.at_key(rows, role_key(character, kind, role)) }
+priv fn Telling.is_hired(telling: Telling, country: u32, character: u32, slots: [str]) -> bool {
+    let rows = telling.texts.rows().hired_advisors
+    for at in telling.country_places(rows, country) {
+        if rows[at].character != character { continue }
+        for slot in slots {
+            let wanted: [u8] = slot
+            if rows[at].slot.view_of() == wanted { return true }
+        }
+    }
+    false
+}
+
+/// `set_politics`.
+fn Telling.set_politics(telling: Telling, mut w: Work, item: content.parser.Item, scopes: script.triggers.Scopes) -> str fails { content.Refused } {
+    let items = children(item)
+    let text = telling.line(mut w, "EFFECT_SET_POLITICS", [], scopes, false)?
+    if scalar_field(items, "ruling_party") is .Some(asked) {
+        let country = current_country(scopes)?
+        let ideology = telling.ideology_group(mut w, .Some(asked), scopes)?
+        let own = text_field(items, "long_name") ?? []
+        let name: str = if own.is_empty() { telling.selected_party_name(mut w, country, ideology)? } else {
+            let long = telling.localised(mut w, own, [], scopes, false)?
+            text.push(telling.line(mut w, "POLITICS_PARTY_NAME_CHANGE", [("IDEOLOGY", .Text(lossy(ideology))), ("NAME", .Text(long.clone()))], scopes, false)?)
+            long
+        }
+        text.push(telling.line(mut w, "EFFECT_SET_POLITICS_RULING_PARTY", [("PARTY", .Text(name))], scopes, false)?)
+    }
+    let allowed: Option<bool> = if scalar_field(items, "elections_allowed") is .Some(value) { content.parser.read_bool(value) } else { .None }
+    if allowed == .Some(false) { text.push(telling.line(mut w, "EFFECT_SET_POLITICS_NO_ELECTIONS", [], scopes, false)?) }
+    if allowed == .Some(true) {
+        text.push(telling.line(mut w, "EFFECT_SET_POLITICS_ELECTIONS", [], scopes, false)?)
+        if scalar_field(items, "election_frequency") is .Some(value) && integer(value) >= 0 {
+            text.push(telling.line(mut w, "EFFECT_SET_POLITICS_ELECTION_FREQUENCY", [("MONTHS", .Int32(integer(value) / 12))], scopes, false)?)
+        }
+    }
+    text
+}

@@ -1,0 +1,185 @@
+/// Which of the game's classes an effect belongs to. A class is known by the address of its table of functions in the program that the content
+/// is read with; `content.script.effect_keys` finds it by the effect's key.
+namespace script.effects
+
+/// A block that names a scope, such as `GER = { .. }`.
+const CONTEXT: u64 = 0x1_42a3_1830
+/// An effect that the game's files define.
+const SCRIPTED: u64 = 0x1_42a3_1900
+/// `if` with everything that follows it.
+const CONDITIONAL: u64 = 0x1_4285_27b0
+/// `effect_tooltip`: says what stands inside and does nothing.
+const TOOLTIP_GROUP: u64 = 0x1_42a3_1e48
+/// `hidden_effect`: does what stands inside and says nothing.
+const HIDDEN_GROUP: u64 = 0x1_42a3_1d78
+/// `random_list`.
+const WEIGHTED_CHOICES: u64 = 0x1_42a3_2320
+/// `random`.
+const CHANCE_BRANCH: u64 = 0x1_42a3_21b0
+/// `meta_effect`.
+const EXPAND_TEXT: u64 = 0x1_427f_5440
+/// `for_each_scope_loop`.
+const LOOP_SCOPES: u64 = 0x1_427f_3a70
+/// `custom_override_tooltip`.
+const OVERRIDE_TEXT: u64 = 0x1_42a3_20b8
+/// `random_scope_in_array`.
+const ARRAY_MEMBER: u64 = 0x1_427f_3b40
+/// `every_collection_element`.
+const COLLECTION_MEMBERS: u64 = 0x1_4284_a2e0
+/// `character_list_tooltip`.
+const CHARACTER_ROSTER: u64 = 0x1_427b_edb8
+/// `set_politics`.
+const GOVERNMENT_DETAIL: u64 = 0x1_427e_4af8
+/// Loops and callbacks whose insides the game does not say either.
+const SILENT_INSIDE: [u64; 6] = [0x1_427f_39a0, 0x1_427f_3d30, 0x1_427f_3c38, 0x1_427e_4808, 0x1_427f_c050, 0x1_427f_bf80]
+
+/// What an effect is.
+@derive(Copy, Eq)
+struct Kind {
+    /// 0: the game knows no such effect.
+    class: u64
+    /// Whether the game puts it as far to the right as the block it stands in.
+    indents: bool
+}
+
+/// The class of an effect.
+fn Telling.kind(telling: Telling, mut w: Work, item: content.parser.Item) -> Kind fails { content.Refused } {
+    let class = telling.class_of(mut w, item)?
+    Kind { class, indents: class != CONTEXT && !has_own_description(item) }
+}
+fn Telling.class_of(telling: Telling, mut w: Work, item: content.parser.Item) -> u64 fails { content.Refused } {
+    let words = telling.texts.given.words
+    if item.keyword() is .Some(keyword) && content.script.effect_keys.native_class(words, keyword)? is .Some(class) { return class.vtable }
+    if telling.is_context(mut w, item)? { return telling.registered_class(CONTEXT)? }
+    if telling.lent.products.names.scripted_effects.contains(content.parser.lower(content.parser.c_string(key_bytes(item)))) { return telling.registered_class(SCRIPTED)? }
+    0
+}
+/// The same number, if the program that the content is read with has the class.
+priv fn Telling.registered_class(telling: Telling, class: u64) -> u64 fails { content.Refused } {
+    let registry = telling.texts.given.words.registry()?
+    if registry.effect_class_name(class) is .None { fail refused("the recorded effect registry has no class ${exe.build.hexadecimal(class)}") }
+    class
+}
+/// Whether the item is a block that names a scope.
+fn Telling.is_context(telling: Telling, mut w: Work, item: content.parser.Item) -> bool fails { content.Refused } {
+    if item.value.items() is .None { return false }
+    let name = key_of(item)
+    if content.script.effect_keys.registered(telling.texts.given.words, name)? is .Some(_) { return false }
+    !(telling.parsed(mut w, name, item.key_quoted) is .Unknown(_))
+}
+/// The scope that a word names, as the hour's countries and the content's characters read it.
+fn Telling.parsed(telling: Telling, mut w: Work, text: str, quoted: bool) -> content.script.scopes.Scope {
+    let unsure: Vec<script.triggers.Failure> = []
+    w.e.parse_scope(telling.texts.given, text, quoted, mut unsure)
+}
+/// `country_event` with a text of its own, which the game puts at the very left.
+priv fn has_own_description(item: content.parser.Item) -> bool { item.keyword_is("country_event") && text_field(children(item), "desc") is .Some(text) && !text.is_empty() }
+
+/// Whether the game adds an effect for the item to the block it stands in.
+fn Telling.adds_child(telling: Telling, item: content.parser.Item) -> bool { content.script.effect_keys.adds_child(telling.texts.given.words, item, telling.lent.products.names) ?? true }
+
+/// The effects that stand inside an effect.
+enum Inside {
+    /// Every one of its fields.
+    All
+    Nothing
+    /// Only some of them.
+    Chosen(Vec<content.parser.Item>)
+}
+/// Copies nothing where every field is an effect, as in most blocks.
+fn Telling.inside(telling: Telling, item: content.parser.Item) -> Inside fails { content.Refused } {
+    let words = telling.texts.given.words
+    let branch = item.keyword_is("else") || item.keyword_is("else_if")
+    let found: Option<u32> = if branch { .Some(words.fixed(.ConditionalEffect)?) } else if item.keyword() is .Some(keyword) { words.effect(keyword)? } else { .None }
+    let .Some(token) = found else { return .All }
+    if words.effect_class(content.script.effect_keys.class_token(words, token)?)? is .Some(readers) {
+        if readers.0 == content.script.effect_keys.READ_SCRIPT && readers.1 == content.script.effect_keys.READ_EFFECT { return .All }
+        if readers.0 == content.script.effect_keys.READ_VALUE { return .Nothing }
+    }
+    let chosen = content.script.effect_keys.description_fields(words, item)?
+    if chosen.is_empty() { .Nothing } else { .Chosen(chosen) }
+}
+/// The same, with what can't be told refused under the effect's name.
+fn Telling.inside_or_refused(telling: Telling, mut w: Work, item: content.parser.Item) -> Inside {
+    telling.inside(item) catch { content.Refused { why } => {
+        telling.refuse(mut w, key_of(item), why)
+        .Nothing
+    } }
+}
+/// The effects inside, for as long as `chosen` lasts.
+fn Inside.items(inside: Inside, item: content.parser.Item) -> [content.parser.Item] from { inside, item } {
+    if inside is .Chosen(chosen) { return chosen.view_of() }
+    if inside is .All { children(item) } else { [] }
+}
+
+/// Whom `every_..` and `random_..` go through.
+@derive(Copy, Eq)
+enum Roster {
+    Countries { other: bool, enemy: bool, possible: bool }
+    States
+    CountryStates { owned: bool, controlled: bool }
+    Leaders { army: bool, navy: bool, operative: bool, global: bool }
+    Faction { allied: bool }
+    Subjects, Characters
+    Scientists { active: bool }
+    PartyLeaders, Neighbours, OriginalTags, CountryNeighbours, OccupiedCountries, CountryDivisions, StateDivisions, IndustrialOrganisations
+}
+@derive(Copy, Eq)
+struct Going { roster: Roster, random: bool }
+fn Going.of(class: u64) -> Option<Going> {
+    let (roster, random): (Roster, bool) = match class {
+        0x1_427e_a260 => (.Countries { other: false, enemy: false, possible: false }, false)
+        0x1_427e_a150 => (.Countries { other: false, enemy: false, possible: false }, true)
+        0x1_427e_a590 => (.Countries { other: true, enemy: false, possible: false }, false)
+        0x1_427e_a480 => (.Countries { other: true, enemy: false, possible: false }, true)
+        0x1_427e_c1b8 => (.Countries { other: false, enemy: true, possible: false }, false)
+        0x1_427e_be88 => (.Countries { other: false, enemy: true, possible: false }, true)
+        0x1_427e_a370 => (.Countries { other: false, enemy: false, possible: true }, false)
+        0x1_427e_b218 => (.States, false)
+        0x1_427e_af48 => (.States, true)
+        0x1_4284_68b8 => (.Faction { allied: false }, false)
+        0x1_427f_b360 => (.Faction { allied: true }, false)
+        0x1_427f_b470 => (.Faction { allied: true }, true)
+        0x1_427e_c0a8 => (.Subjects, false)
+        0x1_427e_bf98 => (.Subjects, true)
+        0x1_427b_ebe0 => (.Characters, false)
+        0x1_427b_eaf0 => (.Characters, true)
+        0x1_427b_ef60 => (.PartyLeaders, true)
+        0x1_4283_d0c0 => (.Scientists { active: false }, false)
+        0x1_4283_cfd0 => (.Scientists { active: false }, true)
+        0x1_4283_d290 => (.Scientists { active: true }, true)
+        0x1_4283_d1a8 => (.Scientists { active: true }, false)
+        0x1_427c_bd90 => (.Neighbours, false)
+        0x1_427e_b128 => (.Neighbours, true)
+        0x1_427e_c618 => (.OriginalTags, false)
+        0x1_427e_c4e8 => (.OriginalTags, true)
+        0x1_427e_b8a8 => (.CountryStates { owned: true, controlled: false }, false)
+        0x1_427e_b3f8 => (.CountryStates { owned: true, controlled: false }, true)
+        0x1_427e_b7b8 => (.CountryStates { owned: true, controlled: true }, true)
+        0x1_427c_bca0 => (.CountryStates { owned: false, controlled: true }, false)
+        0x1_427e_b5d8 => (.CountryStates { owned: false, controlled: true }, true)
+        0x1_427e_b998 => (.CountryStates { owned: false, controlled: false }, false)
+        0x1_427e_bb78 => (.CountryStates { owned: false, controlled: false }, true)
+        0x1_427e_bd78 => (.CountryNeighbours, false)
+        0x1_427e_bc68 => (.CountryNeighbours, true)
+        0x1_427e_c3d8 => (.OccupiedCountries, false)
+        0x1_427e_c2c8 => (.OccupiedCountries, true)
+        0x1_427e_7a80 => (.Leaders { army: true, navy: false, operative: false, global: false }, false)
+        0x1_427e_77b8 => (.Leaders { army: true, navy: false, operative: false, global: false }, true)
+        0x1_427e_7998 => (.Leaders { army: false, navy: true, operative: false, global: false }, false)
+        0x1_427e_78a8 => (.Leaders { army: false, navy: true, operative: false, global: false }, true)
+        0x1_427e_76d0 => (.Leaders { army: true, navy: true, operative: false, global: false }, false)
+        0x1_427e_75e0 => (.Leaders { army: true, navy: true, operative: false, global: false }, true)
+        0x1_427e_7d40 => (.Leaders { army: true, navy: false, operative: false, global: true }, false)
+        0x1_427e_7c58 => (.Leaders { army: false, navy: false, operative: true, global: false }, false)
+        0x1_427e_7b68 => (.Leaders { army: false, navy: false, operative: true, global: false }, true)
+        0x1_4282_ace0 => (.CountryDivisions, false)
+        0x1_4282_abf0 => (.CountryDivisions, true)
+        0x1_4282_b0c0 => (.StateDivisions, false)
+        0x1_4282_afd0 => (.StateDivisions, true)
+        0x1_427c_34f8 => (.IndustrialOrganisations, false)
+        0x1_427c_3408 => (.IndustrialOrganisations, true)
+        _ => return .None
+    }
+    .Some(Going { roster, random })
+}
