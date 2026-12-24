@@ -2,6 +2,8 @@
  "about": "A tank maker: its tree of traits, a locked and an unlocked trait hovered, the policy hovered, the history and the policies",
  "recording": "long8",
  "stack": "campaign",
+ "runs": 5,
+ "chance": 0.005,
  "steps": [
   ["app", "show", "analytics"],
   ["app", "open", "{recording}", "--hour", "60820000", "--timeout", "600"],

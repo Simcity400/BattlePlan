@@ -10,8 +10,11 @@ blood/e2e/NAME/CASE.json is one script:
      "steps": [["app", "open", "{recording}", "--hour", "60801000"], {"keep": "map"},
                {"fails": "map.modeUnavailable", "words": ["app", "map", "--mode", "supply"]}]}
 
-"size" is in points, so every look shows the same layout, but for the game's own windows on the map: they keep their size in
-pixels and lie elsewhere at another scale. A step is a command of battleplan-cli, word by word, run in a
+"runs": 5 has the Rust program draw everything five times instead of twice before it is kept, for a surface with many small
+pictures, and "chance": 0.005 lets half a percent of the texels differ between those runs instead of a tenth. "size" is in
+points, so every look shows the same layout, but for the game's own windows on the map: they keep their size in pixels and
+lie elsewhere at another scale.
+A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
@@ -567,17 +570,18 @@ def idle(script, folder):
 
 
 def freeze(run, script, program, look, target, held, kept, marks):
-    """Keeps what two runs of the Rust program both showed. Where a few texels differ, because it is chance in the Rust program
-    which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
+    """Keeps what two runs of the Rust program both showed, or as many as the script's "runs" asks for. Where a few texels
+    differ, because it is chance in the Rust program which size of a portrait it scales or which way it rounds, both versions are kept, and ours may show either. More than
     that, or a different word, can't judge ours, so it is refused."""
     card = run(script, program, look, fresh(held / "first"), marks)
-    run(script, program, look, fresh(held / "second"), marks)
-    agree.keep_versions(held / "first", held / "second", 1)
-    found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
     name = f"{target.parent.parent.name}/{target.parent.name} {look}"
-    if found.differ:
-        print(f"FAIL {name}: two runs of the same program differ, {found}", flush=True)
-        return 1
+    for further in range(1, script.get("runs", 2)):
+        run(script, program, look, fresh(held / "second"), marks)
+        agree.keep_versions(held / "first", held / "second", further, script.get("chance", agree.CHANCE))
+        found = agree.folders(held / "second", held / "first", diffs=fresh(held / "differs"))
+        if found.differ:
+            print(f"FAIL {name}: two runs of the same program differ, {found}", flush=True)
+            return 1
     if still := idle(script, held / "first"):
         print(f"FAIL {name}: {', '.join(still)} show nothing new, the pointer met nothing", flush=True)
         return 1

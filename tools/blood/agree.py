@@ -212,15 +212,16 @@ def settled(first, second, most):
     return None if apart.max() > 1 or numpy.count_nonzero(apart.any(axis=2)) > most else png_of(numpy.maximum(left, right))
 
 
-def keep_versions(kept, again, number):
+def keep_versions(kept, again, number, chance=CHANCE):
     """Puts beside each picture in `kept` the one of a further run, if chance alone parts them: up to one texel in a thousand,
     where the Rust program scales a portrait from one size or another, places a flag elsewhere in a texture or rounds the other
-    way. A picture that differs by more stays without, so that the comparison names it."""
+    way. A picture that differs by more stays without, so that the comparison names it. `chance` is another share than that,
+    for a surface with many pictures."""
     for name, path in files(kept).items():
         other = Path(again) / name
         if path.suffix == ".png" and other.is_file():
             one = picture(path.read_bytes(), other.read_bytes(), name)
-            if 0 < one.differ <= one.compared["pixels"] * CHANCE:
+            if 0 < one.differ <= one.compared["pixels"] * chance:
                 path.with_name(f"{path.name}.or{number}").write_bytes(other.read_bytes())
 
 
