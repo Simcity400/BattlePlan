@@ -86,3 +86,19 @@ pub fn Countries.linked(own: Countries, raw: u32) -> Option<u32> { own.links.loo
 
 /// Every slot that a number leads to.
 pub fn Countries.linked_slots(own: Countries) -> [u32] from { own } { own.aliases.keys_view() }
+
+/// The slot that a number of a country leads to. The number 0 is no country.
+pub fn slot_in(links: Map<u32, u32>, raw: u32) -> Option<u32> { if raw == 0 { .None } else { links.lookup(raw) } }
+
+/// The keys rising and each once. With `all` also those of the rows that the table has.
+pub fn Rows.asked(out: Rows, table: record.tables.Table, move keys: Vec<uint.U128>, all: bool) -> Vec<uint.U128> {
+    if all { for key in keys_of(out.table(table)) { keys.push(key) } }
+    keys.sort_unstable()
+    keys.dedup()
+    keys
+}
+
+/// Puts a row, or with nothing deletes it if there is one.
+pub fn Rows.tell(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: Option<Vec<record.columnar.table.Value>>) {
+    if cells is .Some(own) { out.set(table, key, own) } else if out.table(table).find(key) != NONE { out.delete(table, key) }
+}
