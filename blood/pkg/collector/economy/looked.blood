@@ -1,0 +1,48 @@
+namespace collector.economy
+
+/// Whether what a subject has read last still stands, on the word of a watch: Rust's `Held` with its `Plan` (`world_input_changes.rs`).
+///
+/// A read that went well stands until the watch is touched. It counts from the look of the last frame that was staged, so a touch that a lost frame has seen is still told.
+@derive(Copy)
+struct Looked { priv staged: u32, priv at_hand: u32, stands: bool }
+fn Looked.never() -> Looked { Looked { staged: 0, at_hand: 0, stands: false } }
+
+/// Begins the look of this hour. True when nothing is to be read. Otherwise the reader says in `stands` whether its read went well.
+fn Looked.begins_quiet(mut looked: Looked, watch: collector.timing.Watch, at: collector.observe.events.market.At) -> bool needs { collector.timing.Marking } {
+    looked.begin(at)
+    looked.stands && !at.is_forced && watch.is_quiet(looked.staged)
+}
+/// The same for a reader that asks its watches itself, from `since` on.
+fn Looked.begin(mut looked: Looked, at: collector.observe.events.market.At) { looked.at_hand = at.look }
+fn Looked.since(looked: Looked) -> u32 { looked.staged }
+fn Looked.settled(mut looked: Looked) { looked.staged = looked.at_hand }
+
+/// What a reader has found this hour: its rows, and how it ended. It keeps its room from hour to hour.
+struct Found<T> { rows: Vec<T>, end: engine.memory.Outcome }
+fn Found.nothing<T>() -> Found<T> { Found { rows: [], end: .Rows(0) } }
+/// Runs the reader of a table behind the closed gate. Its time counts for the table, and so does what this build of the game withholds from it.
+fn Found.read<T>(mut found: Found<T>, table: record.tables.Table, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld, walk: (mut Vec<T>) -> () from {} fails engine.memory.Refused) needs { exe.sites.Sites, std.sys.Clock } {
+    found.rows.clear()
+    let read = times.timed(table) { mut _inner => withheld.reading(table, { => try walk(mut found.rows) }) }
+    found.end = engine.memory.Outcome.of(read, mut found.rows, 0)
+}
+/// The reader could not even begin.
+fn Found.refuse<T>(mut found: Found<T>, why: str) {
+    found.rows.clear()
+    found.end = .Unavailable(why.clone())
+}
+/// Tells a table that was read this hour, a row for each that was found.
+fn tell_found<T, R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held: collector.projection.Rows<R>, moment: collector.projection.Moment, found: Found<T>, row: T -> R from {}) -> collector.projection.Told<R> {
+    held.tell(moment, found.end, [row(one) for one in found.rows])
+}
+
+/// What a table vouches with whose reader says itself whether it read anything: the same in every hour.
+const READ: [u64; 1] = [1]
+/// Tells a table that was read as a whole: `is_new` when this hour has read it. If not, it is as it was told, or, when the recording doesn't have that any more, told whole from what stands.
+fn tell_read<R: record.rows.Row + std.Eq + std.Clone + std.Storable>(mut held: collector.projection.Rows<R>, moment: collector.projection.Moment, is_new: bool, outcome: engine.memory.Outcome, rows: () -> Vec<R> from {}) -> collector.projection.Told<R> {
+    if !is_new { if held.carried(moment, READ) is .Some(on) { return .Same { on } } }
+    let made: Vec<R> = if outcome is .Unavailable(_) { [] } else { rows() }
+    let told = held.tell(moment, outcome, move made)
+    held.vouch(READ)
+    told
+}

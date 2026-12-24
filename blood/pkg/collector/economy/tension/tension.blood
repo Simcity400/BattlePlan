@@ -11,11 +11,112 @@ pub struct TensionTables {
     pub countries: collector.projection.Told<record.tables.domains.politics.ThreatCountryAggregateRow>
 }
 
-pub struct Tension { pub withheld: collector.memory.Withheld }
-pub fn Tension.new() -> Tension { sys.missing() }
+/// What one read has found. The sources and the countries fail each for itself.
+priv struct Read {
+    world: engine.world.ManagerRow
+    sources: Vec<engine.world.ThreatSourceRow>
+    /// The words of all sources, one behind the other.
+    reasons: Vec<u8>
+    sources_end: engine.memory.Outcome
+    countries: Vec<engine.world.AggregateRow>
+    countries_end: engine.memory.Outcome
+}
+/// A source without its words, which lie in the record.
+@derive(Copy, Eq)
+priv struct SourceNote { country: u32, second_country: u32, current_raw: i64, final_raw: i64, daily_raw: i64, date: i32 }
+/// What the three tables told last.
+priv struct TensionHeld {
+    world: collector.projection.Rows<record.tables.domains.politics.WorldTensionRow>
+    sources: collector.projection.Held<SourceNote>
+    countries: collector.projection.Rows<record.tables.domains.politics.ThreatCountryAggregateRow>
+}
 
-/// Behind the closed gate. **An hour in which nothing was summed up** reads nothing, and all three tables are `.Same`. Otherwise every source with its words is read, and the list of the countries in one piece.
-pub fn Tension.read(mut tension: Tension, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
-pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.core.Reading } { sys.missing() }
-pub fn Tension.settled(mut tension: Tension) { sys.missing() }
-pub fn Tension.forget(mut tension: Tension) { sys.missing() }
+pub struct Tension {
+    priv looked: collector.economy.Looked
+    /// The last read, and whether this hour made it.
+    priv read: Result<Read, engine.memory.Refused>
+    priv is_new: bool
+    priv held: TensionHeld
+    pub withheld: collector.memory.Withheld
+}
+pub fn Tension.new() -> Tension {
+    Tension {
+        looked: collector.economy.Looked.never(), read: .Err(engine.memory.Refused { why: "" }), is_new: false
+        held: TensionHeld { world: collector.projection.Rows.new(), sources: collector.projection.Held.new(), countries: collector.projection.Rows.new() }, withheld: collector.memory.Withheld.nothing()
+    }
+}
+
+/// Behind the closed gate. **An hour in which nothing was summed up** reads nothing, and all three tables are `.Same`. Otherwise every source is read with its words, and what each country adds.
+///
+/// The time counts for `WorldTension` alone, as in Rust.
+pub fn Tension.read(mut tension: Tension, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    times.timed(.WorldTension) { mut _inner => tension.look(at) }
+}
+priv fn Tension.look(mut tension: Tension, at: collector.observe.events.market.At) needs { collector.core.Reading } {
+    if tension.looked.begins_quiet(collector.observe.changes.world_inputs.WORLD_TENSION, at) { return }
+    let read = tension.withheld.reading(.WorldTension, { => try walk(at.game) })
+    // Only a read that has everything stands for the hours to come.
+    tension.looked.stands = if read is .Ok(all) { all.sources_end is .Rows(_) && all.countries_end is .Rows(_) } else { false }
+    tension.read = move read
+    tension.is_new = true
+}
+priv fn walk(game: u64) -> Read needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let reader = engine.world.WorldThreatReader.new(game)?
+    let sources: Vec<engine.world.ThreatSourceRow> = []
+    let reasons: Vec<u8> = []
+    let sources_end = reader.sources(mut sources, mut reasons).outcome
+    let countries: Vec<engine.world.AggregateRow> = []
+    let all = try reader.aggregates(mut countries)
+    let countries_end = engine.memory.Outcome.of(all, mut countries, 0)
+    Read { world: reader.manager(), sources, reasons, sources_end, countries, countries_end }
+}
+
+pub fn Tension.tell(mut tension: Tension, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> TensionTables needs { collector.core.Reading } {
+    let is_new = std.mem.replace(mut tension.is_new, false)
+    tell_all(mut tension.held, tension.read, is_new, at, stretch)
+}
+priv fn tell_all(mut held: TensionHeld, read: Result<Read, engine.memory.Refused>, is_new: bool, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> TensionTables {
+    let world = stretch.at(.WorldTension, at.hour)
+    let sources = stretch.at(.ThreatSources, at.hour)
+    let countries = stretch.at(.ThreatCountryAggregates, at.hour)
+    match read {
+        .Ok(all) => TensionTables {
+            world: collector.economy.tell_read(mut held.world, world, is_new, .Rows(1)) { =>
+                [record.tables.domains.politics.WorldTensionRow { total_raw: all.world.total_raw, source_count: all.world.source_count, country_aggregate_count: all.world.country_aggregate_count }]
+            }
+            sources: tell_sources(mut held.sources, sources, is_new, all)
+            countries: collector.economy.tell_read(mut held.countries, countries, is_new, all.countries_end) { =>
+                [record.tables.domains.politics.ThreatCountryAggregateRow { country_slot: one.country_slot, total_raw: one.total_raw } for one in all.countries]
+            }
+        }
+        .Err(refused) => TensionTables {
+            world: held.world.missed(.WorldTension, world, at.is_forced, refused.why)
+            sources: held.sources.missed(.ThreatSources, sources, at.is_forced, refused.why)
+            countries: held.countries.missed(.ThreatCountryAggregates, countries, at.is_forced, refused.why)
+        }
+    }
+}
+priv fn tell_sources(mut held: collector.projection.Held<SourceNote>, moment: collector.projection.Moment, is_new: bool, read: Read) -> collector.projection.Told<record.tables.domains.politics.ThreatSourceRow> {
+    if !is_new { if held.carried(moment, collector.economy.READ) is .Some(on) { return .Same { on } } }
+    let told = held.tell_noted(moment, read.sources_end, read.sources, { one, mut note =>
+        note.text(words_of(read, one))
+        (uint.U128.from_u64(one.ordinal.to_u64()), .Some(SourceNote { country: one.country, second_country: one.second_country, current_raw: one.current_raw, final_raw: one.final_raw, daily_raw: one.daily_raw, date: one.date }))
+    }, { one =>
+        record.tables.domains.politics.ThreatSourceRow {
+            ordinal: one.ordinal, country: one.country, second_country: one.second_country, current_raw: one.current_raw, final_raw: one.final_raw, daily_raw: one.daily_raw, date: one.date
+            reason: words_of(read, one).to_vec()
+        }
+    })
+    held.vouch(collector.economy.READ)
+    told
+}
+priv fn words_of(read: Read, one: engine.world.ThreatSourceRow) -> [u8] from { read } { read.reasons.view_of()[one.reason_start..one.reason_start + one.reason_len] }
+
+pub fn Tension.settled(mut tension: Tension) { tension.looked.settled() }
+pub fn Tension.forget(mut tension: Tension) {
+    tension.looked = collector.economy.Looked.never()
+    tension.is_new = false
+    tension.held.world.forget()
+    tension.held.sources.forget()
+    tension.held.countries.forget()
+}

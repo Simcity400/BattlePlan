@@ -1,0 +1,94 @@
+namespace collector.economy.experience
+
+priv const GAME: u64 = 0x10000
+priv const COUNTRIES: u64 = 0x20000
+priv const LINKS: u64 = 0x21000
+priv const STATUS: u64 = 0x22000
+priv const AMOUNT: u64 = 0x23000
+
+priv fn at_slot(slot: u64) -> u64 { 0x40000 + slot * 0x10000 }
+
+/// Two countries in slots 1 and 2, numbers 3 and 5, and an amount for the first.
+priv fn world(second: u32, amount: i64) -> collector.observe.changes.Made {
+    let made = collector.observe.changes.Made.new()
+    made.put_list(GAME + engine.world.GameState.COUNTRIES.offset, COUNTRIES, [0, at_slot(1), at_slot(2)])
+    made.put_64(GAME + engine.world.GameState.COUNTRY_LINKS.offset, LINKS)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 8, 8)
+    made.put_32(GAME + engine.world.GameState.COUNTRY_LINKS.offset + 12, 8)
+    for number in 0u64..8 { made.put_32(LINKS + number * 4, 0) }
+    for (slot, id) in [(1u64, 3u32), (2, second)] {
+        made.put_32(LINKS + slot * 4, slot.to_u32())
+        made.put_32(LINKS + id.to_u64() * 4, slot.to_u32())
+        made.put_64(at_slot(slot), engine.country.Country.VTABLE_RVA.at)
+        made.put_32(at_slot(slot) + engine.country.Country.ID.offset, id)
+        made.put_32(at_slot(slot) + engine.country.Country.SURRENDER_TARGET.offset, id * 7)
+        made.put_64(at_slot(slot) + engine.country.Country.EXPERIENCE_STATUS.offset, STATUS + slot * 0x100)
+        made.put_64(STATUS + slot * 0x100, engine.events.CountryExperienceStatus.VTABLE_RVA.at)
+        made.put_64(STATUS + slot * 0x100 + engine.events.CountryExperienceStatus.COUNTRY.offset, at_slot(slot))
+    }
+    made.put_64(AMOUNT, amount.to_u64())
+    made
+}
+priv bundle Tested = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+
+/// What the hook tells when a country is given an amount at this place.
+priv fn gain(made: collector.observe.changes.Made, slot: u64, place: u64) -> Vec<collector.core.Event> needs { collector.slots.Native, collector.memory.Keeping } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Collected() } {
+        assert gained(place, STATUS + slot * 0x100, AMOUNT)
+        [collector.core.Event { number: 1, hook: std.arena.Ordinal.index<collector.timing.Hook>(.ExperienceGainArmy).to_u32(), thread: 1, fields, world: 1 } for fields in collector.observe.events.notes.Told.taken()]
+    }
+}
+priv fn hour(mut experience: Experience, move image: engine.memory.Image, hour: i32, events: [collector.core.Event], is_unbroken: bool, stretch: collector.projection.Stretch) -> ExperienceTables needs { Tested } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour, look: 1, is_forced: false }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        experience.read(at, events, collector.observe.changes.HourOfEvents { world: 1, is_unbroken, is_hooked: true }, mut times)
+        let told = experience.tell(at, stretch, mut times)
+        experience.settled()
+        told
+    }
+}
+priv fn row(country: u32, sums: [i64; 3], complete: u8) -> record.tables.domains.politics.CountryExperienceGainRow {
+    record.tables.domains.politics.CountryExperienceGainRow { country, instance: country * 7, army_raw: sums[0], navy_raw: sums[1], air_raw: sums[2], complete }
+}
+
+test "gains are added up by country and branch, and an hour is complete for who was there in the last one" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let experience = Experience.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let five = world(5, 5)
+        // In the first hour nobody knows since when it was heard: no gains, and no row is complete.
+        assert hour(mut experience, five.image(), 1, gain(five, 1, 0), false, stretch).gains == .Whole([row(3, [0, 0, 0], 0), row(5, [0, 0, 0], 0)])
+        let events: Vec<collector.core.Event> = []
+        for (slot, place) in [(1u64, 0u64), (1, 3), (1, 1), (2, 5)] { for event in gain(five, slot, place) { events.push(event) } }
+        assert hour(mut experience, five.image(), 2, events, true, stretch).gains == .Changed { on: 1, rows: [row(3, [10, 5, 0], 1), row(5, [0, 0, 5], 1)], gone: [], kept: [] }
+        // What isn't positive is no gain, and nothing is told of it.
+        assert gain(world(5, 0), 1, 0).is_empty() && gain(world(5, -3), 1, 0).is_empty()
+        // Another country has come to lie in the second slot.
+        let sixth = world(6, 7)
+        let told = hour(mut experience, sixth.image(), 3, gain(sixth, 2, 0), true, stretch)
+        assert told.gains is .Changed { rows, .. } && rows == [row(3, [0, 0, 0], 1), row(6, [7, 0, 0], 0)]
+        assert told.countries == .NotRead
+        assert hour(mut experience, sixth.image(), 4, [], true, stretch).gains is .Changed { rows, .. } && rows == [row(6, [0, 0, 0], 1)]
+    }
+}
+
+test "a gain that can't be read costs its hour, and the next one is complete again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let experience = Experience.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        let made = world(5, 5)
+        let _ = hour(mut experience, made.image(), 1, [], false, stretch)
+        let broken = world(5, 5)
+        broken.put_64(STATUS + 0x100, 0)
+        let refused = gain(broken, 1, 0)
+        assert refused.len() == 1
+        assert hour(mut experience, made.image(), 2, refused, true, stretch).gains == .Unavailable("experience gain status vtable mismatch")
+        assert hour(mut experience, made.image(), 3, gain(made, 1, 0), true, stretch).gains == .Whole([row(3, [5, 0, 0], 1), row(5, [0, 0, 0], 1)])
+        let twice = gain(world(5, std.i64.MAX), 1, 0)
+        for event in gain(made, 1, 0) { twice.push(event) }
+        assert hour(mut experience, made.image(), 4, twice, true, stretch).gains == .Unavailable("experience hourly gain overflow")
+        experience.forget()
+        assert hour(mut experience, made.image(), 6, gain(made, 1, 0), false, stretch).gains == .Whole([row(3, [0, 0, 0], 0), row(5, [0, 0, 0], 0)])
+    }
+}

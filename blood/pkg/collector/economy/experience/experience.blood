@@ -10,13 +10,147 @@ pub struct ExperienceTables {
     pub gains: collector.projection.Told<record.tables.domains.politics.CountryExperienceGainRow>
 }
 
-pub struct Experience { pub withheld: collector.memory.Withheld }
-pub fn Experience.new() -> Experience { sys.missing() }
+/// The countries of the last hour whose gains were heard from its beginning on, by their slot.
+priv struct Census { seen: Vec<Option<engine.events.ExperienceGainSitesOwner>> }
+
+pub struct Experience {
+    priv countries: collector.economy.Found<engine.events.CountryExperienceStatusRow>
+    priv gains: collector.economy.Found<record.tables.domains.politics.CountryExperienceGainRow>
+    priv census: Census
+    priv pages: collector.economy.Pages
+    priv held_countries: collector.projection.Rows<record.tables.domains.politics.CountryExperienceRow>
+    priv held_gains: collector.projection.Rows<record.tables.domains.politics.CountryExperienceGainRow>
+    pub withheld: collector.memory.Withheld
+}
+pub fn Experience.new() -> Experience {
+    Experience {
+        countries: collector.economy.Found.nothing(), gains: collector.economy.Found.nothing(), census: Census { seen: [] }, pages: collector.economy.Pages.none()
+        held_countries: collector.projection.Rows.new(), held_gains: collector.projection.Rows.new(), withheld: collector.memory.Withheld.nothing()
+    }
+}
 
 /// Behind the closed gate. `hour` is about the family `experience_gains`. **Every hour** one number of each country is read, and the gains are added up. **At 17 o'clock** what each country has besides.
-pub fn Experience.read(mut experience: Experience, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
+pub fn Experience.read(mut experience: Experience, at: collector.observe.events.market.At, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    let game = at.game
+    experience.pages.begin(events, .ExperienceGains)
+    read_gains(mut experience.gains, mut experience.census, game, events, hour, mut times, mut experience.withheld)
+    if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return }
+    experience.countries.read(.CountryExperience, mut times, mut experience.withheld) { mut rows => engine.events.CountryExperienceStatus.walk(game, mut rows)? }
+}
+
+/// What a tap has told. There may be thousands of them in an hour in which half the world trains.
+@derive(Copy)
+priv struct Gain { owner: engine.events.ExperienceGainSitesOwner, branch: u64, amount: i64 }
+priv const GAIN: u64 = 1
+
+priv fn read_gains(mut found: collector.economy.Found<record.tables.domains.politics.CountryExperienceGainRow>, mut census: Census, game: u64, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut times: collector.timing.TableTimes, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    found.read(.CountryExperienceGains, mut times, mut withheld) { mut rows => push_gains(game, events, hour, mut census, mut rows)? }
+}
+/// In an hour that doesn't follow the last one nobody can say what a country was given: its rows have no gains and aren't complete. An hour in which a gain couldn't be read has no rows; the countries are looked at all the same, so that the next one is
+/// complete.
+priv fn push_gains(game: u64, events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents, mut census: Census, mut rows: Vec<record.tables.domains.politics.CountryExperienceGainRow>) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    let added = try add_up(events, hour)
+    if !hour.is_hooked || !hour.is_unbroken || added is .Err(_) { census.seen.clear() }
+    if !hour.is_hooked { fail engine.memory.Refused { why: "experience gain hooks unavailable" } }
+    let nothing = Gains { sums: Map.new() }
+    let walked = try census.walk(game, if added is .Ok(all) { all } else { nothing }, mut rows)
+    if walked is .Err(refused) {
+        census.seen.clear()
+        fail engine.memory.Refused { why: refused.why.clone() }
+    }
+    if added is .Err(refused) { fail engine.memory.Refused { why: refused.why.clone() } }
+}
+
+/// What each country was given in the hour, for army, navy and air force.
+priv struct Gains { sums: Map<engine.events.ExperienceGainSitesOwner, [i64; 3]> }
+priv fn add_up(events: [collector.core.Event], hour: collector.observe.changes.HourOfEvents) -> Gains needs { collector.memory.Keeping } fails { engine.memory.Refused } {
+    let gains = Gains { sums: Map.new() }
+    if !hour.is_unbroken || !hour.is_hooked { return gains }
+    let heard = collector.observe.changes.hear<Gain>(events, .ExperienceGains, hour, "experience gain hooks unavailable", 0, { move event, _id, mut all =>
+        let words = event.fields
+        all.push(Gain { owner: engine.events.ExperienceGainSitesOwner { pointer: words[1], country: words[2].to_u32() }, branch: words[0] >> 8, amount: words[3].to_i64() })
+    })
+    match heard.rows {
+        .Ok(all) => for gain in all {
+            let sums = gains.sums.get(gain.owner) ?? [0i64; 3]
+            sums[gain.branch] = sums[gain.branch].checked_add(gain.amount) catch { std.Overflow {} => fail engine.memory.Refused { why: "experience hourly gain overflow" } }
+            let _ = gains.sums.insert(gain.owner, sums)
+        }
+        .Err(why) => fail engine.memory.Refused { why: why.clone() }
+    }
+    gains
+}
+
+/// All countries, with what they were given. One that stands where it stood in the last hour was heard from the beginning on.
+priv fn Census.walk(mut census: Census, game: u64, gains: Gains, mut rows: Vec<record.tables.domains.politics.CountryExperienceGainRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game)?
+    let now: Vec<Option<engine.events.ExperienceGainSitesOwner>> = []
+    now.push(.None)
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else {
+            now.push(.None)
+            continue
+        }
+        let object: engine.memory.Object<engine.country.Country> = engine.memory.Object { address: country.pointer }
+        let instance = object.expect(engine.country.Country.SURRENDER_TARGET, "experience gain country surrender target unreadable")?
+        let owner = engine.events.ExperienceGainSitesOwner { pointer: country.pointer, country: country.id }
+        let place = slot.to_u64()
+        let is_whole = place < census.seen.len() && census.seen[place] == .Some(owner)
+        let sums = gains.sums.get(owner) ?? [0i64; 3]
+        rows.push(record.tables.domains.politics.CountryExperienceGainRow { country: country.id, instance, army_raw: sums[0], navy_raw: sums[1], air_raw: sums[2], complete: if is_whole { 1 } else { 0 } })
+        now.push(.Some(owner))
+    }
+    census.seen = move now
+}
+
 /// An hour without its events, or with one that couldn't be read, has no gains, and says why.
-pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.core.Reading } { sys.missing() }
-pub fn Experience.settled(mut experience: Experience) needs { collector.memory.Keeping } { sys.missing() }
+pub fn Experience.tell(mut experience: Experience, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mut times: collector.timing.TableTimes) -> ExperienceTables needs { collector.core.Reading } {
+    let gains = collector.economy.tell_found(mut experience.held_gains, stretch.at(.CountryExperienceGains, at.hour), experience.gains) { one => one }
+    if !record.tables.Table.CountryExperience.should_walk(at.hour, at.is_forced) { return ExperienceTables { countries: .NotRead, gains } }
+    let countries = collector.economy.tell_found(mut experience.held_countries, stretch.at(.CountryExperience, at.hour), experience.countries) { one =>
+        record.tables.domains.politics.CountryExperienceRow {
+            country: one.country, army_raw: one.army_raw, army_daily_raw: one.army_daily_raw, army_daily_training_raw: one.army_daily_training_raw, navy_raw: one.navy_raw, navy_daily_raw: one.navy_daily_raw
+            navy_daily_training_raw: one.navy_daily_training_raw, air_raw: one.air_raw, air_daily_raw: one.air_daily_raw, armies_for_training_raw: one.armies_for_training_raw
+        }
+    }
+    ExperienceTables { countries, gains }
+}
+pub fn Experience.settled(mut experience: Experience) needs { collector.memory.Keeping } { experience.pages.settled() }
 /// The next hour's rows aren't complete.
-pub fn Experience.forget(mut experience: Experience) { sys.missing() }
+pub fn Experience.forget(mut experience: Experience) {
+    experience.census.seen.clear()
+    experience.held_countries.forget()
+    experience.held_gains.forget()
+}
+
+/// The game is about to add an amount to the experience of a country, before it cuts off what is too much. The status lies in RBX, and RDI, in one case RSI, says where the amount is.
+fn gained(place: u64, status: u64, amount_at: u64) -> bool needs { collector.observe.changes.Seeing } {
+    match (try gain_of(place, status, amount_at)) {
+        .Ok(.Some(fields)) => {
+            collector.observe.events.notes.Telling.tell(fields)
+            true
+        }
+        .Ok(.None) => true
+        .Err(refused) => collector.observe.changes.tell_refusal(refused.why)
+    }
+}
+priv fn gain_of(place: u64, status: u64, amount_at: u64) -> Option<[u64; 6]> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(amount) = engine.memory.read<i64>(amount_at) else { fail engine.memory.Refused { why: "experience accepted adjustment unreadable" } }
+    if amount <= 0 { return .None }
+    let owner = engine.events.ExperienceGainSites.owner(status)?
+    .Some([GAIN | engine.events.ExperienceGainSites.sites()[place].branch << 8, owner.pointer, owner.country.to_u64(), amount.to_u64(), 0, 0])
+}
+/// `place` is that of the hook in `ExperienceGainSites.sites`.
+priv fn gain_noticed(notice: collector.core.Notice, place: u64) -> bool needs { collector.core.Hooked } {
+    let amount_at = notice.register(if engine.events.ExperienceGainSites.sites()[place].air_argument { .Rsi } else { .Rdi })
+    let status = notice.register(.Rbx)
+    collector.observe.changes.went_on(provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
+        collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words) } { gained(place, status, amount_at) } }
+    })
+}
+pub fn experience_gain_army_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 0) }
+pub fn experience_gain_navy_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 1) }
+pub fn experience_gain_air_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 2) }
+pub fn experience_added_army_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 3) }
+pub fn experience_added_navy_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 4) }
+pub fn experience_added_air_notice(mut notice: collector.core.Notice) -> bool needs { collector.core.Hooked } { gain_noticed(notice, 5) }
