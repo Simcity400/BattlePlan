@@ -1,0 +1,124 @@
+namespace engine.events
+
+priv const BORDER_GAME: u64 = 0x1000
+priv const CONFLICT: u64 = 0x3000
+priv const BORDER_EVENT: u64 = 0x9000
+priv const CONDITION: u64 = 0xd000
+priv const FIRST_REMOVAL: u64 = 0xf000
+priv const SECOND_REMOVAL: u64 = 0x13000
+priv const ANY_EFFECT: exe.Rva = DESCRIBED_EFFECTS[0]
+priv const BORDER_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+priv fn put_effect(mut made: engine.country.Made, at: u64, table: exe.Rva, children: [u64]) {
+    made.put_table(at, table)
+    made.put_list(at + ScriptEffect.CHILDREN.offset, at + 0x400, children.len().to_u32())
+    for i in 0..children.len() { made.put_64(at + 0x400 + i * 8, children[i]) }
+}
+/// A border conflict whose attacker's victory fires an event, `Test.7`. Its immediate effect has a condition with a first
+/// removal and in its other branch the second one, which its only option has as well.
+priv fn conflict_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x14000)
+    made.put_list(BORDER_GAME + engine.world.GameState.COMBATS.offset + 8, 0x2000, 1)
+    made.put_64(0x2000, CONFLICT)
+    made.put_table(CONFLICT, engine.parts.LandBorderWarCombat.VTABLE_RVA)
+    made.put_table(CONFLICT + engine.army.LandCombat.BODY.offset, engine.parts.LandBorderWarCombat.BODY_VTABLE_RVA)
+    made.put_64(CONFLICT + engine.army.LandCombat.HANDLE.offset, 42u64 << 32 | 4714)
+    for (i, side) in [(0u64, 0x4000u64), (1, 0x5000)] {
+        made.put_64(CONFLICT + engine.army.LandCombat.ATTACKER.offset + i * 8, side)
+        made.put_table(side, engine.parts.LandBorderWarCombatant.VTABLE_RVA)
+        made.put_64(side + engine.army.LandCombatant.COMBAT.offset, CONFLICT)
+        made.put_8(side + engine.army.LandCombatant.IS_ATTACKER.offset, 1 - i.to_u8())
+        made.put_text(side + engine.parts.LandBorderWarCombatant.WIN_EVENT.offset, std.bytes.of_str(if i == 0 { "Test.7" } else { "" }))
+        made.put_text(side + engine.parts.LandBorderWarCombatant.LOSE_EVENT.offset, [])
+    }
+    made.put_elsewhere(NAMESPACES_RVA.at, 0x6000)
+    made.put_elsewhere(NAMESPACES_RVA.at + 8, 1u64 << 32 | 1)
+    made.put_text(0x6000, std.bytes.of_str("TEST"))
+    made.put_32(0x6000 + NAMESPACE_HASH_AT, name_hash(std.bytes.of_str("test")))
+    let handle = 1_000_007u64 << 32 | EVENT_KIND.to_u64()
+    made.put_elsewhere(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + EVENT_KIND.to_u64() * 8, 0x7000)
+    made.put_64(0x7000 + engine.equipment.ReferenceRegistry.ENTRIES, 0x8000)
+    made.put_32(0x7000 + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(0x7000 + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(0x7000 + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(0x8000 + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    let hash = ((handle << 32) | (handle >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let entry = 0x8000 + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(entry + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(entry + engine.parts.ReferenceBucket.TYPE.offset, handle)
+    made.put_64(entry + engine.parts.ReferenceBucket.OBJECT.offset, BORDER_EVENT)
+    made.put_table(BORDER_EVENT, Event.VTABLE_RVA)
+    made.put_64(BORDER_EVENT + Event.REFERENCE.offset, handle)
+    made.put_list(BORDER_EVENT + Event.OPTIONS.offset, 0xb000, 1)
+    made.put_64(0xb000, 0xc000)
+    made.put_table(BORDER_EVENT + Event.IMMEDIATE.offset, EventOption.VTABLE_RVA)
+    put_effect(mut made, BORDER_EVENT + Event.IMMEDIATE.offset + EventOption.EFFECT.offset, ANY_EFFECT, [CONDITION])
+    made.put_table(0xc000, EventOption.VTABLE_RVA)
+    put_effect(mut made, 0xc000 + EventOption.EFFECT.offset, ANY_EFFECT, [SECOND_REMOVAL])
+    put_effect(mut made, CONDITION, IF_EFFECT_RVA, [FIRST_REMOVAL])
+    made.put_64(CONDITION + ScriptEffect.ELSE.offset, 0x11000)
+    put_effect(mut made, 0x11000, IF_EFFECT_RVA, [SECOND_REMOVAL])
+    for (at, name) in [(FIRST_REMOVAL, "first_decision"), (SECOND_REMOVAL, "second_decision")] {
+        put_effect(mut made, at, REMOVE_EFFECT_RVA, [])
+        made.put_text(at + ScriptEffect.DECISION_NAME.offset, std.bytes.of_str(name))
+    }
+    made
+}
+priv fn border_demand(made: engine.country.Made) -> Result<BorderEffectDemand, engine.memory.Refused> {
+    let image = engine.memory.Image.joined(made.image().stretches().to_vec())
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(BORDER_HERE), engine.memory.Known.Nothing } { return try BorderEffectDemand.read(BORDER_GAME) }
+}
+priv fn demanded(made: engine.country.Made) -> str {
+    match border_demand(made) {
+        .Err(refused) => "!${refused.why}"
+        .Ok(demand) => {
+            let text = ""
+            for name in demand.names { text.push("${std.bytes.to_str(name.of(demand.bytes)) ?? "?"} ") }
+            text
+        }
+    }
+}
+
+test "the decisions that a border conflict removes come from the effect, its other branch and the option" {
+    let made = conflict_world()
+    assert demanded(made) == "first_decision second_decision second_decision "
+    // An event with two options, or one of the operatives', shows no effects.
+    let chosen = made.clone()
+    chosen.put_list(BORDER_EVENT + Event.OPTIONS.offset, 0xb000, 2)
+    assert demanded(chosen) == ""
+    let secret = made.clone()
+    secret.put_8(BORDER_EVENT + Event.OPERATIVE_CHROME.offset, 1)
+    assert demanded(secret) == ""
+}
+
+test "effects in a circle and a conflict that can't be read are no empty demand" {
+    let made = conflict_world()
+    let circle = made.clone()
+    put_effect(mut circle, FIRST_REMOVAL, REMOVE_EFFECT_RVA, [CONDITION])
+    assert demanded(circle) == "!border demand effect cycle"
+    assert std.text.starts_with(demanded(made.without(CONFLICT + engine.army.LandCombat.BODY.offset, 1)), "!")
+}
+
+test "two names are the same without regard to case and up to the first zero" {
+    let made = engine.country.Made.new(0x1000, 0x40)
+    made.put(0x1000, [0x41, 0, 0x69])
+    provide { engine.memory.Memory.Recorded(made.image()) } { assert is_name_there(engine.memory.Part { from: 0x1000, length: 3 }, [0x61, 0, 0x64])? }
+    made.put_8(0x1000, 0x80)
+    provide { engine.memory.Memory.Recorded(made.image()) } { assert engine.country.why(try is_name_there(engine.memory.Part { from: 0x1000, length: 1 }, [0x80])) == "border demand name comparison locale unavailable" }
+}
+
+test "the number of an event wraps as in the game, behind a namespace of any length" {
+    let prefix: Vec<u8> = [0x61 for _ in 0u64..180]
+    let made = engine.country.Made.new(0x20000, 0x3000)
+    made.put(0x20000, prefix)
+    made.put(0x20000 + 180, [0x2e, 0xff, 0x37])
+    made.put_64(0x21000, 0x22000)
+    made.put_64(0x21010, 180)
+    made.put_64(0x21018, 180)
+    made.put_32(0x21000 + NAMESPACE_HASH_AT, name_hash(prefix))
+    made.put(0x22000, prefix)
+    made.put_elsewhere(NAMESPACES_RVA.at, 0x21000)
+    made.put_elsewhere(NAMESPACES_RVA.at + 8, 1u64 << 32 | 1)
+    let image = engine.memory.Image.joined(made.image().stretches().to_vec())
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(BORDER_HERE), engine.memory.Known.Nothing } { assert event_number(engine.memory.Part { from: 0x20000, length: 183 })? == .Some(999_517) }
+}
