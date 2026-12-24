@@ -166,7 +166,7 @@ impl<T: Value> Value for Vec<T> {
     }
     fn take(bytes: [u8], mut at: u64) -> Vec<T> fails { record.Invalid } {
         let count = record.codec.take_varint_u32(bytes, mut at)?.to_u64()
-        record.codec.check_count(count, Value.least<T>(), bytes.len() - at)?
+        if !record.codec.fits(count, Value.least<T>(), bytes.len() - at) { fail record.Invalid { why: "nested collection length exceeds remaining payload" } }
         let items = Vec.with_capacity<T>(count)
         for _ in 0..count { items.push(Value.take(bytes, mut at)?) }
         items

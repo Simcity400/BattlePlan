@@ -23,9 +23,9 @@ priv fn in_column<T: Row>(key: uint.U128, column: u64, why: str) -> record.Inval
 }
 
 /// Refuses a row that can't tell all its columns.
-priv fn check_told<T: Row>(row: T, key: uint.U128, why: str) fails { record.Invalid } {
+priv fn check_told<T: Row>(row: T, key: uint.U128) fails { record.Invalid } {
     let lacking = Row.unrecorded(row)
-    if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), why) }
+    if lacking != 0 { fail in_column<T>(key, lacking.trailing_zeros(), NOT_TOLD) }
 }
 
 /// Appends the cells of one row, as `Row.put_cells` does. A refusal names the cell.
@@ -57,7 +57,7 @@ pub fn put_rows<T: Row>(rows: [T], mut out: std.bytes.Bytes) fails { record.Inva
     let before = uint.U128.ZERO
     for row in rows {
         let key = Row.key(row)
-        check_told(row, key, "missing or not recorded row field")?
+        check_told(row, key)?
         cells.clear()
         put_row_cells(row, all, mut cells)?
         Row.check_read(row, all)?
@@ -171,7 +171,7 @@ pub fn put_row_changes<T: Row>(changes: RowChanges, rows: [T], old: [T], mut out
     for change in changes.changed {
         let row = rows[change.row]
         let key = Row.key(row)
-        check_told(row, key, "row fields not recorded")?
+        check_told(row, key)?
         Row.check_read(row, all)?
         check_key<T>(key)?
         past.clear()
@@ -218,14 +218,15 @@ priv fn take_changes<T: Row>(kinds: [Kind], bytes: [u8], mut at: u64) -> Changes
     let all = full_mask(kinds.len())
     let key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {
-        let next = take_key<T>(key, bytes, mut at)?
-        if !found.changed.is_empty() && next == key { fail record.Invalid { why: "a row changes twice" } }
-        key = next
+        let before = key
+        key = take_key<T>(before, bytes, mut at)?
         let mask: u64 = 0
         for byte in 0..(kinds.len() + 7) / 8 { mask |= record.codec.take_byte(bytes, mut at)?.to_u64() << (byte * 8) }
-        if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "delta field mask is empty or has unknown bits" } }
+        if mask == 0 || mask & ~all != 0 { fail record.Invalid { why: "invalid recorded delta mask" } }
+        let first = found.changed.is_empty()
         found.changed.push(Change { key, mask, at })
         for i in 0..kinds.len() { if mask >> i & 1 != 0 { skip_change(kinds[i], bytes, mut at)? } }
+        if !first && key == before { fail record.Invalid { why: "a row changes twice" } }
     }
     key = uint.U128.ZERO
     for _ in 0..record.codec.take_u32_le(bytes, mut at)? {

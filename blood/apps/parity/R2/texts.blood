@@ -7996,9 +7996,10 @@ impl R2Text for record.tables.domains.politics.StateResistanceRow {
         part(";compliance=", x.compliance, mut out)
         part(";compliance_speed=", x.compliance_speed, mut out)
         part(";active=", x.active, mut out)
-        part(";hover=", x.hover, mut out)
-        part(";modifier_sources=", x.modifier_sources, mut out)
-        part(";map=", x.map, mut out)
+        // Rust's fields are `Recorded`, but the app can neither read nor write one that is not.
+        part(";hover=!", x.hover, mut out)
+        part(";modifier_sources=!", x.modifier_sources, mut out)
+        part(";map=!", x.map, mut out)
         out.push(";}")
     }
 }
