@@ -25,7 +25,7 @@ static size_t sample_room;
 static Stage *stages;
 static size_t stage_count, stage_room;
 static Threads before, now;
-static uint64_t start_thread, start_wall, start_process, stage_wall, stage_away, stage_timer;
+static uint64_t start_thread, start_wall, start_process, stage_wall, stage_process, stage_away, stage_timer;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
 
@@ -329,9 +329,9 @@ uint32_t pace_rounds(void) { return turn.warm + turn.count; }
 static Sample *current(void) { return turn.round <= turn.warm ? NULL : &samples[turn.round - turn.warm - 1]; }
 
 static void end_stage(uint64_t wall) {
+    Stage stage = {.wall = wall - stage_wall, .timer = stage_timer, .total = process_clock() - stage_process};
     look_at_threads(&now);
-    Stage stage = {.wall = wall - stage_wall, .timer = stage_timer};
-    uint64_t me = own_id();
+    uint64_t me = own_id(), seen = 0;
     for (size_t at = 0; at < now.count; at++) {
         uint64_t ran = now.at[at].clock;
         for (size_t old = 0; old < before.count; old++) {
@@ -340,10 +340,11 @@ static void end_stage(uint64_t wall) {
                 break;
             }
         }
-        stage.total += ran;
+        seen += ran;
         if (ran > stage.busiest) stage.busiest = ran;
         if (now.at[at].id == me) stage.own = ran;
     }
+    if (stage.total > seen && stage.total - seen > stage.busiest) stage.busiest = stage.total - seen;
     stages = room_for(stages, &stage_room, stage_count + 1, sizeof *stages);
     stages[stage_count++] = stage;
     Sample *one = current();
@@ -353,6 +354,7 @@ static void end_stage(uint64_t wall) {
 static void begin_stage(void) {
     stage_timer = 0;
     look_at_threads(&before);
+    stage_process = process_clock();
     stage_wall = wall_clock();
 }
 

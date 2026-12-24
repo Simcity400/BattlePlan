@@ -1,5 +1,6 @@
 mod card;
 mod hours;
+mod known;
 mod pace;
 
 use engine_allocation as _;
@@ -27,7 +28,7 @@ fn main() {
     let asked = Asked::new(recording, hours, columns, threads == "one");
     let pictures: Vec<Vec<u8>> = pictures.iter().map(|path| std::fs::read(path).expect("a picture")).collect();
     let generation = Generation::default();
-    let (mut held, mut drawn) = (None, None);
+    let (mut held, mut drawn, mut kept) = (None, None, Vec::new());
     assert!(pace::open() != 0, "the thread's clock stands still here");
     while let Some(turn) = pace::next() {
         for round in 0..turn.rounds as usize {
@@ -66,14 +67,16 @@ fn main() {
                     pace::stop();
                     pace::answer(pace::hash(&pixels));
                 }
-                4 | 5 | 6 | 7 => {
+                4..=7 | 9 => {
                     let drawn = drawn.get_or_insert_with(|| card::Card::open(card));
                     match turn.operation {
                         4 => drawn.layers(turn.input as u32, Duration::ZERO),
                         7 => drawn.layers(turn.input as u32, Duration::from_millis(14)),
+                        9 => drawn.keep(turn.input as u64),
                         blocking => drawn.empty(blocking == 5),
                     }
                 }
+                8 => known::round(turn.input, round, &mut kept),
                 other => panic!("there is no operation {other}"),
             }
         }

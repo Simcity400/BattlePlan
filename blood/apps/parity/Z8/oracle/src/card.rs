@@ -19,6 +19,7 @@ pub struct Card {
     resolved: wgpu::Buffer,
     read: wgpu::Buffer,
     corner: wgpu::Buffer,
+    kept: Vec<wgpu::Buffer>,
 }
 
 fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -30,8 +31,8 @@ impl Card {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: wgpu::Backends::VULKAN, ..wgpu::InstanceDescriptor::new_without_display_handle() });
         let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
         let adapter = adapters.into_iter().find(|one| one.get_info().name.contains(name)).expect("the card is there");
-        let features = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-        let descriptor = wgpu::DeviceDescriptor { required_features: features, required_limits: adapter.limits(), ..Default::default() };
+        let mut descriptor = viewer_gpu::gpu_contract::device_descriptor(&adapter);
+        descriptor.required_features |= wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
         let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).expect("the card opens");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(LAYERS)) });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[], immediate_size: 0 });
@@ -67,7 +68,13 @@ impl Card {
         let resolved = buffer(&device, 16, wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
         let read = buffer(&device, 16, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let corner = buffer(&device, u64::from(SIDE * SIDE * 8), wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
-        Self { device, queue, pipeline, target, view, times, resolved, read, corner }
+        Self { device, queue, pipeline, target, view, times, resolved, read, corner, kept: Vec::new() }
+    }
+
+    pub fn keep(&mut self, mebibytes: u64) {
+        pace::start();
+        self.kept.push(buffer(&self.device, mebibytes << 20, wgpu::BufferUsages::STORAGE));
+        pace::stop();
     }
 
     fn finished(&self) -> bool {

@@ -16,6 +16,7 @@ pub linear struct Layers {
     times: wgpu.QuerySet
     resolved: wgpu.Buffer
     corner: wgpu.Buffer
+    kept: Vec<wgpu.Buffer>
 }
 
 pub fn Layers.open(name: str, shader: str) -> Layers needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -35,11 +36,12 @@ pub fn Layers.open(name: str, shader: str) -> Layers needs { wgpu.Gpu } fails { 
     let times = card.new_queries(.Timestamp, 2)?
     let resolved = card.new_buffer(wgpu.BufferAsk { size: 16, usage: wgpu.BufferUsage.QUERY_RESOLVE | wgpu.BufferUsage.COPY_SRC })?
     let corner = card.new_buffer(wgpu.BufferAsk { size: (SIDE * SIDE * 8).to_u64(), usage: wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST })?
-    Layers { card: move card, module, layout, pipeline, target, view, times, resolved, corner }
+    Layers { card: move card, module, layout, pipeline, target, view, times, resolved, corner, kept: [] }
 }
 
 pub fn Layers.close(move layers: Layers) needs { wgpu.Gpu } {
-    let Layers { card, module, layout, pipeline, target, view, times, resolved, corner } = move layers
+    let Layers { card, module, layout, pipeline, target, view, times, resolved, corner, kept } = move layers
+    for buffer in kept { buffer.release() }
     corner.release()
     resolved.release()
     times.release()
@@ -49,6 +51,13 @@ pub fn Layers.close(move layers: Layers) needs { wgpu.Gpu } {
     layout.release()
     module.release()
     card.close()
+}
+
+/// Takes so much of the card's memory and keeps it.
+pub fn Layers.keep(mut layers: Layers, mebibytes: u32) needs { wgpu.Gpu, pace.Harness } fails { wgpu.CardFault } {
+    pace.start()
+    layers.kept.push(layers.card.new_buffer(wgpu.BufferAsk { size: mebibytes.to_u64() << 20, usage: wgpu.BufferUsage.STORAGE })?)
+    pace.stop()
 }
 
 /// Sends nothing and waits for it: in the driver, or by asking again and again.

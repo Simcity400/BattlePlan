@@ -8,6 +8,8 @@
 ///     4  draws INPUT layers and asks the card again and again whether it is done
 ///     5  sends nothing and waits in the driver, 6 the same by asking
 ///     7  is 4 after 14 ms of rest
+///     8  does work whose size is known, of the kind INPUT (known.blood)
+///     9  takes INPUT MiB of the card's memory and keeps them
 namespace z8
 
 pub struct Failed { why: str }
@@ -37,11 +39,16 @@ priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace
     for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }
     let shader = std.sys.Fs.read_text(args[4]) catch { _ => fail Failed { why: "${args[4]} cannot be read" } }
     if !pace.open() { fail Failed { why: "the thread's clock stands still here" } }
+    let kept: Vec<u8> = []
     let next = pace.next()
     while next is .Some(turn) {
         next = match turn.operation {
             2 => read_on(asked, turn)?
-            4 | 5 | 6 | 7 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
+            4 | 5 | 6 | 7 | 9 => draw(args[3], shader, turn) catch { wgpu.CardFault { why, .. } => fail Failed { why: why.clone() } }
+            8 => {
+                for at in 0..turn.rounds { known_round(turn.input, at, mut kept) }
+                pace.next()
+            }
             _ => {
                 once(asked, pictures, turn)?
                 pace.next()
@@ -96,10 +103,15 @@ priv fn draw(name: str, shader: str, first: pace.Turn) -> Option<pace.Turn> need
     loop {
         for _ in 0..turn.rounds {
             if turn.operation == 7 { std.sys.Clock.sleep(std.time.Duration { ns: 14_000_000 }) }
-            if turn.operation == 5 || turn.operation == 6 { layers.empty(turn.operation == 5)? } else { layers.draw(turn.input)? }
+            match turn.operation {
+                5 => layers.empty(true)?
+                6 => layers.empty(false)?
+                9 => layers.keep(turn.input)?
+                _ => layers.draw(turn.input)?
+            }
         }
         let next = pace.next()
-        if next is .Some(other) && other.operation >= 4 { turn = other } else { return next }
+        if next is .Some(other) && other.operation >= 4 && other.operation != 8 { turn = other } else { return next }
     }
 }
 

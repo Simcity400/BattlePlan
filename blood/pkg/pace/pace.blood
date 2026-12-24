@@ -22,7 +22,8 @@
 ///
 /// With `MARKS` the threads are counted one by one at `start`, at every `mark` and at `stop`. A mark stands where everything
 /// before it is finished and nothing after it has begun. For each stage between two marks that gives the cycles of the
-/// busiest thread and of all, and the timers that were waited for: what a computer with free cores would need.
+/// busiest thread and of all, and the timers that were waited for: what a computer with free cores would need. Threads that
+/// ended within a stage cannot be told apart any more and count as one.
 namespace pace
 
 pub shareable extern service Harness {

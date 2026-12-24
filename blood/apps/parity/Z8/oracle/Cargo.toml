@@ -9,7 +9,9 @@ publish.workspace = true
 engine-allocation = { path = "../engine-allocation" }
 png.workspace = true
 pollster.workspace = true
+rayon.workspace = true
 recording = { path = "../recording" }
+viewer-gpu = { path = "../viewer-gpu" }
 wgpu = { version = "30.0.1" }
 
 [build-dependencies]

@@ -7,13 +7,14 @@ mod native {
         pub safe fn pace_rounds() -> u32;
         pub safe fn pace_start();
         pub safe fn pace_mark();
+        pub safe fn pace_timer(ns: u64);
         pub safe fn pace_stop();
         pub safe fn pace_answer(digest: u64);
         pub safe fn pace_card(from: u64, to: u64, ns_a_tick: f64);
     }
 }
 
-pub use native::{pace_answer as answer, pace_card as card, pace_mark as mark, pace_open as open, pace_start as start, pace_stop as stop};
+pub use native::{pace_answer as answer, pace_card as card, pace_mark as mark, pace_open as open, pace_start as start, pace_stop as stop, pace_timer as timer};
 
 pub struct Turn {
     pub operation: u32,
