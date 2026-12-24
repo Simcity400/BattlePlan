@@ -156,3 +156,50 @@ test "equal floats are the same bits" {
     assert same_floats([0.0f32, 1.0f32], [0.0f32, 1.0f32]) && !same_floats([0.0f32], [-0.0f32]) && !same_floats([0.0f32], [])
     assert same_floats([std.f32.NAN], [std.f32.NAN])
 }
+
+test "unknown cells of several hours lie over one another, and their rows are filled up" {
+    for size in [[70u32, 3u32], [64, 2], [5, 2], [300, 1]] {
+        let count = size[0].to_u64() * size[1].to_u64()
+        let one: Vec<u8> = [if at % 7 == 0 { 1u8 } else { 0u8 } for at in 0..count]
+        let other: Vec<u8> = [if at % 31 == 4 { 1u8 } else { 0u8 } for at in 0..count]
+        let marks: Vec<u8> = []
+        lay_over(mut marks, one, count)
+        lay_over(mut marks, other, 0)
+        lay_over(mut marks, [], 0)
+        assert marks.len() == count
+        for at in 0..count { assert marks[at] == (if at % 7 == 0 || at % 31 == 4 { 1u8 } else { 0u8 }) }
+        let begun: Vec<u8> = []
+        lay_over(mut begun, [], count)
+        lay_over(mut begun, other, 0)
+        assert begun == other
+        let coverage = Coverage {}
+        coverage.count(marks, size)
+        for tile in 0..coverage.tiles.len() {
+            let wanted: u32 = 0
+            for at in 0..count { if marks[at] != 0 && at / size[0].to_u64() / 16 * coverage.columns.to_u64() + at % size[0].to_u64() / 16 == tile { wanted += 1 } }
+            assert coverage.tiles[tile] == wanted
+        }
+        let words: Vec<u32> = []
+        put_rows(mut words, marks, size)
+        let row = (size[0].to_u64() + 255) / 256 * 256
+        assert words.len() == row / 4 * size[1].to_u64()
+        for place in 0..words.len() * 4 {
+            let (x, z) = (place % row, place / row)
+            let wanted: u8 = if x < size[0].to_u64() { marks[z * size[0].to_u64() + x] } else { 0 }
+            assert (words[place / 4] >> ((place % 4) * 8).to_u32()).to_u8() == wanted
+        }
+        put_rows(mut words, [], size)
+        for word in words { assert word == 0 }
+        assert words.len() == row / 4 * size[1].to_u64()
+    }
+}
+
+test "an hour that knows the same provinces is no change" {
+    let first = SnowHour { provinces: [1u32, 2], unknown: [0u8, 1], known: [true, false] }
+    let shown = SnowHour {}
+    assert shown.copy_from(first) && shown.unknown == first.unknown && !shown.copy_from(first)
+    let next = SnowHour { provinces: [3u32, 4], unknown: [0u8, 1], known: [true, false] }
+    assert !shown.copy_from(next) && shown.provinces == next.provinces
+    // One that was filled by hand is looked at cell by cell.
+    assert !shown.copy_from(SnowHour { unknown: [0u8, 1] }) && shown.copy_from(SnowHour { unknown: [1u8, 1] }) && shown.copy_from(SnowHour {}) && shown.unknown.is_empty()
+}
