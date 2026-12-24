@@ -19,6 +19,8 @@ if "mod triggers;" not in main:
                 cache: folder("cache")?,
                 stack: asked.named("stack").map(PathBuf::from),
                 only: asked.named("only").map(|only| only.split(',').map(str::to_owned).collect()),
+                linked: asked.named("linked").is_some(),
+                speed: asked.named("speed").is_some(),
                 threads,
             })
         }
