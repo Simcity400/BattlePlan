@@ -298,6 +298,8 @@ priv fn Play.act_on(mut play: Play, given: map.gui.files.Given<Art>, mut game: G
             let vertical = play.told.b()
             let to = play.told.maybe_i()
             let before = try game.instance.scroll_range(game.window, spot, vertical)
+            let moved: Option<i32> = .None
+            if to is .Some(pixels) && (try game.instance.scroll_to(game.window, spot, vertical, pixels)) is .Ok(reached) { moved = reached }
             match before {
                 .Err(refused) => play.dump.refusals(refused.all)
                 .Ok(.None) => {
@@ -306,11 +308,7 @@ priv fn Play.act_on(mut play: Play, given: map.gui.files.Given<Art>, mut game: G
                 }
                 .Ok(.Some((range, value))) => {
                     play.dump.is(range)
-                    let reached: Option<i32> = .Some(value)
-                    if to is .Some(pixels) {
-                        let done = try game.instance.scroll_to(game.window, spot, vertical, pixels)
-                        match done { .Ok(own) => { reached = own }, .Err(_) => { reached = .None } }
-                    }
+                    let reached: Option<i32> = if to is .Some(_) { moved } else { .Some(value) }
                     if reached is .Some(own) { play.dump.i(own) } else { play.dump.none() }
                     play.dump.end()
                 }

@@ -967,7 +967,7 @@ priv fn Instance.run_shader<P: Pictures>(mut instance: Instance, given: Given<P>
     let .Some(sprite) = drawn_sprite<P>(given.pictures, window, object.element, instance.nodes[at]) else { return instance.keeps_before(at) }
     let .Some(info) = Pictures.sprite<P>(given.pictures, sprite) else { return false }
     let settles: Settles = .Program(.Some(shade.Settling.NOW))
-    if info.effect is .Ok(effect) { settles = if info.kind is .PieChart { .. } | .Resizeable { .Previous } else { Pictures.settles<P>(given.pictures, effect, match state { 2 => .Down, 3 => .Over, 4 => .Disable, _ => .Up }) } }
+    if info.effect is .Ok(effect) { settles = if !info.has_shader() { .Previous } else { Pictures.settles<P>(given.pictures, effect, match state { 2 => .Down, 3 => .Over, 4 => .Disable, _ => .Up }) } }
     instance.keep_runtime(at, sprite)
     let first = instance.nodes[at].runtime.first_draw ?? instance.time
     instance.nodes[at].runtime.first_draw = .Some(first)

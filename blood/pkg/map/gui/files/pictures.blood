@@ -77,6 +77,8 @@ pub enum SpriteKind {
     CircularProgress { size: i32, rotation: f32, amount: f32 }
     Text { textured: bool }
 }
+/// Whether a shader draws it at all. Of pie charts and sprites that can be resized nothing is drawn, not even another picture in their place.
+fn SpriteInfo.has_shader(info: SpriteInfo) -> bool { !(info.kind is .PieChart { .. } | .Resizeable) }
 fn SpriteInfo.is_text(info: SpriteInfo) -> bool { info.kind is .Text { .. } }
 
 /// What the layout knows of a loaded sprite.
@@ -90,6 +92,7 @@ pub struct SpriteInfo {
     pub animated: bool
     pub kind: SpriteKind
     pub anchor: [f32; 2]
+    /// Of a pie chart or a resizeable sprite nobody asks for it.
     pub effect: Result<EffectId, str>
     pub hit: Hit
     /// Why it has no picture.

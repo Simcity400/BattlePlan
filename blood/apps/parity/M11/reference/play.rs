@@ -202,7 +202,14 @@ impl<'a> Play<'a> {
             14 => { let (at, frame) = (drawn(&mut self.dice), self.dice.between(-1, 9)); attempt!(b'F', at, |own: &mut Instance| own.set_frame(root, game.all[at], frame), |b: &mut Bytes| b.i(&[frame])) }
             15 => { let (at, value) = (drawn(&mut self.dice), self.dice.between(-10, 120_000)); attempt!(b'v', at, |own: &mut Instance| own.set_progress_float_value(root, game.all[at], value), |b: &mut Bytes| b.i(&[value])) }
             16..=18 => { let at = match self.dice.below(3) { 0 => pick(&mut self.dice, buttons), 1 => pick(&mut self.dice, edits), _ => pick(&mut self.dice, texts) }; let text = control_text(&mut self.dice); attempt!(b'T', at, |own: &mut Instance| own.set_text(root, game.all[at], &text, self.told), |b: &mut Bytes| b.t(&text)) }
-            19 => { let at = pick(&mut self.dice, texts); attempt!(b'C', at, |own: &mut Instance| own.control(root, game.all[at]).map(|own| own.text = None), |_: &mut Bytes| {}) }
+            19 => {
+                let at = pick(&mut self.dice, texts);
+                let told = self.told;
+                attempt!(b'C', at, |own: &mut Instance| {
+                    own.control(root, game.all[at])?.text = None;
+                    match own.layout(root, told, None) { Err(why) if why.iter().any(|own| own.detail.contains("through Instance::control")) => Err("a text with a scrollbar".into()), _ => Ok(()) }
+                }, |_: &mut Bytes| {});
+            }
             20 => {
                 let (at, lines) = (pick(&mut self.dice, texts), self.dice.below(6));
                 self.script.u8(b'L'); self.script.n(at); self.script.n(lines);
@@ -231,7 +238,8 @@ impl<'a> Play<'a> {
                 let (at, vertical, to) = (pick(&mut self.dice, containers), !self.dice.odds(4), self.dice.between(-20, 600));
                 let to = (!self.dice.odds(5)).then_some(to);
                 self.script.u8(b'c'); self.script.n(at); self.script.b(vertical); self.script.o(to, |b, own| b.i(&[own]));
-                let done = instance.scroll_to(root, game.all[at], vertical, |_| to, self.told);
+                let mut asked = instance.clone();
+                let done = if to.is_some() { &mut *instance } else { &mut asked }.scroll_to(root, game.all[at], vertical, |_| to, self.told);
                 self.result("scroll_to", &done, |d, own| d.o(*own, |d, (range, value)| { d.is(&range); d.n(value) }));
             }
             25 => {
