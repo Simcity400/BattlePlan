@@ -57,15 +57,24 @@ priv fn RepairsFound.through(found: RepairsFound, country: u32, design: u64, hou
     if one.country != country || one.design != design { return game.number.Wide.ZERO }
     game.number.Wide.from_i64(one.before).wrapping_add(game.number.Wide.from_i64(one.rate).wrapping_mul(game.number.Wide.from_i64(hour.to_i64() - one.first.to_i64() + 1)))
 }
-/// The designs of a country that anything was repaired of in the run, by number.
+/// Stands in place of a design for what a country's whole rate has beyond those of its designs. Only its spending by month counts it; the
+/// repairs by design add up what the designs say.
+const UNTOLD_REPAIRS: u64 = std.u64.MAX
+/// The designs of a country that anything was repaired of in the run, by number, `UNTOLD_REPAIRS` left out.
 fn RepairsFound.designs_of(found: RepairsFound, country: u32) -> Vec<u64> {
     let designs: Vec<u64> = []
     let at = found.rates.view_of().partition_point({ one => one.country < country })
     while at < found.rates.len() && found.rates[at].country == country {
-        if designs.is_empty() || designs[designs.len() - 1] != found.rates[at].design { designs.push(found.rates[at].design) }
+        if (designs.is_empty() || designs[designs.len() - 1] != found.rates[at].design) && found.rates[at].design != UNTOLD_REPAIRS { designs.push(found.rates[at].design) }
         at += 1
     }
     designs
+}
+/// All that a country's dockyards repaired from hour `from` of the run to `hour`, both counted, in 24 times 100,000 parts of an IC.
+fn RepairsFound.whole_between(found: RepairsFound, country: u32, from: i32, hour: i32) -> game.number.Wide {
+    let sum = found.between(country, UNTOLD_REPAIRS, from, hour)
+    for design in found.designs_of(country) { sum = sum.wrapping_add(found.between(country, design, from, hour)) }
+    sum
 }
 fn RepairsFound.seen_at(found: RepairsFound, country: u32) -> Option<i32> {
     let at = found.seen.view_of().partition_point({ one => one.country < country })
@@ -122,7 +131,11 @@ impl facts.sweep.Sweep for RepairSweep {
                 sweep.found.seen.push(FoundRepairer { country: one.country, hour: past.hour })
             }
             let .Some(total) = one.total else { sweep.lack(one.country, past.hour, false, SPENDING_UNAVAILABLE); continue }
-            if one.is_split { for part in one.parts { now.push((one.country, part.0, part.1)) } } else {
+            if one.is_split {
+                let rest = total
+                for part in one.parts { now.push((one.country, part.0, part.1)); rest = rest.saturating_sub(part.1) }
+                if rest != 0 { now.push((one.country, UNTOLD_REPAIRS, rest)) }
+            } else {
                 now.push((one.country, 0, total))
                 if total != 0 { sweep.lack(one.country, past.hour, true, SPLIT_UNKNOWN) }
             }

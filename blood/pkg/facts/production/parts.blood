@@ -129,6 +129,8 @@ fn countries_in(table: facts.kit.TableAt, shift: u64) -> Vec<u32> {
 }
 
 fn number_in(id: facts.kit.NameId) -> u64 { if id is .Number(number) { number } else { 0 } }
+/// The number of a design or a line out of a column: all of its 64 bits, whatever the sign.
+fn id_number(held: Option<i64>) -> u64 { (held ?? 0).to_u64() }
 fn wide(units: i64) -> game.number.Wide { game.number.Wide.from_i64(units) }
 fn unrecorded(why: str) -> value.Value<value.Text> { value.not_recorded(value.Reason.of(why)) }
 /// A sum of two counts that are only known when both are.
