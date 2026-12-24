@@ -193,7 +193,7 @@ priv fn opened(path: str, grows: bool, mut unpacker: record.file.Unpacker) -> re
     record.file.Recording.open_runs(path, .Today, mut unpacker) catch { refused => fail Failed { message: refused.text() } }
 }
 
-priv fn lines_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Vec<record.hour.Line> needs { record.file.Reading } fails { Failed } {
+fn lines_of(on: record.file.Recording, mut unpacker: record.file.Unpacker) -> Vec<record.hour.Line> needs { record.file.Reading } fails { Failed } {
     let histories = record.hour.Histories.of(on, mut unpacker)
     let lines: Vec<record.hour.Line> = []
     for branch in histories.branches([]) {
@@ -225,8 +225,8 @@ priv fn Stage.hold_all(mut stage: Stage, on: record.file.Recording, columns: [re
     stage.is_joined = stage.history.join(beside)
 }
 
-priv fn Stage.go(mut stage: Stage, on: record.file.Recording, line: record.hour.Line, hour: i32, mut differs: Vec<map.hour.Differs>) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
-    stage.pair.go(on, stage.history, map.hour.Near.nothing(), line, hour, stage.chosen, mut differs)?
+priv fn Stage.go(mut stage: Stage, on: record.file.Recording, line: record.hour.Line, hour: i32) needs { record.file.Reading, std.tasks.Tasks } fails { map.hour.NoHour } {
+    stage.pair.go(on, stage.history, map.hour.Near.nothing(), line, hour, stage.chosen)?
 }
 
 /// `other` is a second recording that takes the first one's place now and then, or nothing. `commits` are the lengths that the file had
@@ -265,8 +265,8 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     }
     let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
     let ground = map.layers.run.Ground { west: 0.0f32, east: 9.0f32, south: 0.0f32, north: 1.0f32 }
-    let world = map.world.World {}
-    let differs: Vec<map.hour.Differs> = []
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
     let made: Vec<u64> = Vec.filled(64, 0u64)
     let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, adopted: 0, changed: 0, wrong: [] }
     let hour = one.runs[0].directory.through
@@ -328,7 +328,7 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
             let stretch = line.stretches[random.below(line.stretches.len())]
             hour = std.num.clamp((if random.below(2) == 0 { stretch.first } else { stretch.last }).to_i64() + random.below(3).to_i64() - 1, first, last).to_i32()
         }
-        let gone = if at == 0 { try stages[at].go(one, line, hour, mut differs) } else { try stages[at].go(two, line, hour, mut differs) }
+        let gone = if at == 0 { try stages[at].go(one, line, hour) } else { try stages[at].go(two, line, hour) }
         if gone is .Err(_) { continue }
         met.turns += 1
         if stages[at].pair.shown.moment() is .None { met.gaps += 1 }

@@ -73,6 +73,27 @@ test "a coarse square is held down beside water and nowhere else" {
     assert !dry.capped
 }
 
+test "water of two by two cells is found whatever the width" {
+    assert halved(0) == 0 && halved(0b1) == 1 && halved(0b10) == 1 && halved(0b1100) == 0b10 && halved(1u64 << 63) == 1u64 << 31 && halved(std.u64.MAX) == 0xffff_ffff
+    for size in [[256u64, 6u64], [130, 5], [63, 3], [1, 1]] {
+        let (width, height) = (size[0], size[1])
+        let bytes: Vec<u8> = [if at % 37 == 5 || at % 101 == 64 { 3u8 } else { 9u8 } for at in 0..width * height]
+        let level = wet_pairs(bytes, width, height, 3)
+        let coarse = level.coarser()
+        for row in 0..level.rows { for column in 0..level.columns {
+            let wet = false
+            for z in row * 2..std.num.min(row * 2 + 2, height) { for x in column * 2..std.num.min(column * 2 + 2, width) { if bytes[(height - 1 - z) * width + x] == 3 { wet = true } } }
+            assert level.is_wet(column, row) == wet
+            if wet { assert coarse.is_wet(column / 2, row / 2) }
+        } }
+        for row in 0..coarse.rows { for column in 0..coarse.columns {
+            let wet = false
+            for z in row * 2..std.num.min(row * 2 + 2, level.rows) { for x in column * 2..std.num.min(column * 2 + 2, level.columns) { if level.is_wet(x, z) { wet = true } } }
+            assert coarse.is_wet(column, row) == wet
+        } }
+    }
+}
+
 test "two squares of different steps have the same heights where they meet" {
     let bytes = one_wet_pixel(127, 60)
     let coast = Coast.new(bytes, SMALL, 9.5f32)

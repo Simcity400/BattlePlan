@@ -62,23 +62,39 @@ pub fn Weather.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk>
 /// Systems as a thread read them, with the names of their pictures.
 priv struct ReadSystems {
     systems: Vec<ParticleSystem> = []
+    /// By place of `Emitter.page`.
     files: Vec<str> = []
-    pictures: Vec<content.image.Texture> = []
+    /// By system the file that it stands in, where a refusal has to name it.
+    paths: Vec<str> = []
 }
 
-priv fn ReadSystems.add(mut read: ReadSystems, basis: map.world.Basis, layers: content.layers.Layers, move system: ParticleSystem) needs { map.world.Loading } fails { content.Failure } {
+priv fn ReadSystems.add(mut read: ReadSystems, move system: ParticleSystem, path: str) {
     for emitter in mut system.emitters {
-        let file = emitter.render.texture.clone()
-        if read.files.find_index({ own => own == file }) is .Some(at) {
-            emitter.page = at.to_u32()
-            continue
-        }
-        let picture = map.base.read_picture(layers, file, basis.decode, .Srgb)?
-        emitter.page = read.files.len().to_u32()
-        read.files.push(file)
-        read.pictures.push(picture)
+        let place = read.files.find_index({ own => own == emitter.render.texture }) ?? read.files.len()
+        if place == read.files.len() { read.files.push(emitter.render.texture.clone()) }
+        emitter.page = place.to_u32()
     }
     read.systems.push(system)
+    read.paths.push(path.clone())
+}
+
+/// The pictures of all particles, each read once however many files name it.
+priv struct ReadPictures {
+    /// Sorted.
+    names: Vec<str>
+    own: Vec<Result<content.image.Texture, content.Failure>>
+}
+
+priv fn ReadPictures.place(pictures: ReadPictures, name: str) -> u64 { std.slice.partition_point(pictures.names, { own => own < name }) }
+
+/// Why one of the systems cannot be shown: the first picture that could not be read.
+priv fn ReadPictures.fault(pictures: ReadPictures, read: ReadSystems) -> Option<str> {
+    for at in 0..read.systems.len() {
+        for emitter in read.systems[at].emitters {
+            if pictures.own[pictures.place(read.files[emitter.page.to_u64()])] is .Err(failure) { return .Some(if read.paths[at] == "" { failure.why.clone() } else { "${read.paths[at]}: ${failure.why}" }) }
+        }
+    }
+    .None
 }
 
 /// What one weather shows, or why it does not.
@@ -88,7 +104,7 @@ priv struct ReadPair {
     read: ReadSystems
 }
 
-priv fn read_pair(basis: map.world.Basis, layers: content.layers.Layers, pair: content.weather.EffectPair) -> ReadPair needs { map.world.Loading } fails { content.Failure } {
+priv fn read_pair(layers: content.layers.Layers, pair: content.weather.EffectPair) -> ReadPair needs { map.world.Loading } fails { content.Failure } {
     if pair.withheld is .Some(why) { fail content.Failure.content(why.clone()) }
     let out = ReadPair { first: pair.entity.len(), read: ReadSystems {} }
     for member in 0..2 {
@@ -105,51 +121,53 @@ priv fn read_pair(basis: map.world.Basis, layers: content.layers.Layers, pair: c
                 emitter.actor = actor.to_u32()
                 emitter.delay = own.delay
             }
-            out.read.add(basis, layers, move system) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$path: $why" } }
+            out.read.add(move system, path)
         }
     }
     out
 }
 
-/// The particles of one file: every object that shows one of them.
-priv struct ReadFile { own: Vec<(str, Result<ReadSystems, str>)> }
+/// The particles of one file: every object that shows one of them, with what a refusal begins with.
+priv struct ReadFile { own: Vec<(str, Result<ReadSystems, str>, str)> }
 
-priv fn read_file(basis: map.world.Basis, layers: content.layers.Layers, path: Vec<u8>, objects: Vec<(str, content.map.particles.Particle)>) -> ReadFile needs { map.world.Loading } {
+priv fn read_file(layers: content.layers.Layers, path: Vec<u8>, objects: Vec<(str, content.map.particles.Particle)>) -> ReadFile needs { map.world.Loading } {
     let shown = std.text.from_utf8_lossy(path)
     let out = ReadFile { own: [] }
     let read = try read_document(layers, path)
     for object in objects {
         let made: Result<ReadSystems, content.Failure> = match read {
-            .Ok(document) => try read_object(basis, layers, document, shown, object.1)
+            .Ok(document) => try read_object(document, shown, object.1)
             .Err(failure) => .Err(failure.clone())
         }
-        out.own.push((object.0.clone(), match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err("pdxparticle ${object.0} ($shown particle ${object.1.name}): ${failure.why}") }))
+        let head = "pdxparticle ${object.0} ($shown particle ${object.1.name}): "
+        out.own.push((object.0.clone(), match move made { .Ok(own) => .Ok(own), .Err(failure) => .Err("$head${failure.why}") }, head))
     }
     out
 }
 
 priv fn read_document(layers: content.layers.Layers, path: Vec<u8>) -> content.parser.Document needs { map.world.Loading } fails { content.Failure } { content.parser.parse(layers.read_uncovered(path)?)? }
 
-priv fn read_object(basis: map.world.Basis, layers: content.layers.Layers, document: content.parser.Document, path: str, particle: content.map.particles.Particle) -> ReadSystems needs { map.world.Loading } fails { content.Failure } {
+priv fn read_object(document: content.parser.Document, path: str, particle: content.map.particles.Particle) -> ReadSystems needs { map.world.Loading } fails { content.Failure } {
     let system = ParticleSystem.read(particle_in(document, path, particle.name, true)?)?
     for emitter in mut system.emitters {
         emitter.registration = particle.registration
         emitter.scale = particle.scale
     }
     let out = ReadSystems {}
-    out.add(basis, layers, move system)?
+    out.add(move system, "")
     out
 }
 
 /// Gives a system the places of its pictures among all, and puts new ones on the card.
-priv fn Weather.adopt(mut weather: Weather, mut files: Vec<str>, read: ReadSystems, card: wgpu.Card, mut uploads: map.base.Uploads) -> Vec<ParticleSystem> needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
+priv fn Weather.adopt(mut weather: Weather, mut files: Vec<str>, read: ReadSystems, pictures: ReadPictures, card: wgpu.Card, mut uploads: map.base.Uploads) -> Vec<ParticleSystem> needs { map.world.Loading } fails { content.Failure, wgpu.CardFault } {
     let places: Vec<u32> = []
     for at in 0..read.files.len() {
         if files.find_index({ own => own == read.files[at] }) is .Some(place) {
             places.push(place.to_u32())
             continue
         }
-        weather.pages.push(uploads.picture(card, "weather", read.pictures[at], .Srgb)?)
+        let .Ok(picture) = pictures.own[pictures.place(read.files[at])] else { continue }
+        weather.pages.push(uploads.picture(card, "weather", picture, .Srgb)?)
         places.push(files.len().to_u32())
         files.push(read.files[at].clone())
     }
@@ -177,6 +195,7 @@ priv struct ReadWeather {
     shown: Vec<(u64, content.weather.EffectPair)>
     pairs: Vec<Result<ReadPair, content.Failure>>
     files: Vec<ReadFile>
+    pictures: ReadPictures
     notes: Vec<str>
 }
 
@@ -196,7 +215,7 @@ priv fn read_weather(basis: map.world.Basis, layers: content.layers.Layers) -> R
     let (regions, has_land, anchors) = read_anchors(basis, layers, mut notes)?
     let shown: Vec<(u64, content.weather.EffectPair)> = []
     content.weather.effects(layers, roster, catalog)?.for_each { key, pairs => for pair in pairs { shown.push((key.0 * 2 + (if key.1 { 1 } else { 0 }), pair.clone())) } }
-    let pairs = std.tasks.par_map(shown) { own => try read_pair(basis, layers, own.1) }
+    let pairs = std.tasks.par_map(shown) { own => try read_pair(layers, own.1) }
     let by_file: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
     let lists: Vec<(Vec<u8>, Vec<(str, content.map.particles.Particle)>)> = []
     let unresolved: Vec<str> = []
@@ -215,11 +234,37 @@ priv fn read_weather(basis: map.world.Basis, layers: content.layers.Layers) -> R
         }
     }
     lists.sort_by { a, b => a.0.cmp(b.0) }
-    let files = std.tasks.par_map(lists) { own => read_file(basis, layers, own.0, own.1) }
-    for at in 0..pairs.len() { if pairs[at] is .Err(failure) { notes.push("${shown[at].1.name}: ${failure.why}") } }
+    let files = std.tasks.par_map(lists) { own => read_file(layers, own.0, own.1) }
+    let pictures = read_pictures(basis, layers, pairs, files)
+    for at in 0..pairs.len() {
+        let fault: Option<str> = match pairs[at] {
+            .Ok(own) => pictures.fault(own.read)
+            .Err(failure) => .Some(failure.why.clone())
+        }
+        if fault is .Some(why) {
+            notes.push("${shown[at].1.name}: $why")
+            pairs[at] = .Err(content.Failure.content(why))
+        }
+    }
     for why in unresolved { notes.push(why.clone()) }
-    for file in files { for object in file.own { if object.1 is .Err(why) { notes.push(why.clone()) } } }
-    ReadWeather { defines, lights, regions, has_land, anchors, shown, pairs, files, notes }
+    for file in mut files {
+        for object in mut file.own {
+            if object.1 is .Ok(own) && pictures.fault(own) is .Some(why) { object.1 = .Err("${object.2}$why") }
+            if object.1 is .Err(why) { notes.push(why.clone()) }
+        }
+    }
+    ReadWeather { defines, lights, regions, has_land, anchors, shown, pairs, files, pictures, notes }
+}
+
+/// Reads every picture that some system names.
+priv fn read_pictures(basis: map.world.Basis, layers: content.layers.Layers, pairs: Vec<Result<ReadPair, content.Failure>>, files: Vec<ReadFile>) -> ReadPictures needs { map.world.Loading } {
+    let wanted: std.BTreeSet<str> = std.BTreeSet.new()
+    for pair in pairs { if pair is .Ok(own) { for name in own.read.files { let _ = wanted.insert(name.clone()) } } }
+    for file in files { for object in file.own { if object.1 is .Ok(own) { for name in own.files { let _ = wanted.insert(name.clone()) } } } }
+    let names: Vec<str> = []
+    wanted.for_each { name => names.push(name.clone()) }
+    let own = std.tasks.par_map(names) { name => try map.base.read_picture(layers, name, basis.decode, .Srgb) }
+    ReadPictures { names, own }
 }
 
 /// The models that go with these files: with the visual mods', or as the recording has them.
@@ -250,7 +295,7 @@ pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
         let pair: view content.weather.EffectPair = read.shown[at].1
         let out = WeatherPair { members: [[], []], radii: [.None, .None], sounds: [[], []] }
         if read.pairs[at] is .Ok(own) {
-            let systems = weather.adopt(mut files, own.read, given.card, mut uploads)?
+            let systems = weather.adopt(mut files, own.read, read.pictures, given.card, mut uploads)?
             for place in 0..systems.len() { out.members[if place < own.first { 0u64 } else { 1u64 }].push(systems[place].clone()) }
             for member in 0..2 { if pair.parents[member] is .Some(parent) {
                 out.radii[member] = .Some(parent.radius)
@@ -263,7 +308,7 @@ pub fn Weather.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, m
     for file in read.files {
         for object in file.own {
             let .Ok(own) = object.1 else { continue }
-            let systems = weather.adopt(mut files, own, given.card, mut uploads)?
+            let systems = weather.adopt(mut files, own, read.pictures, given.card, mut uploads)?
             for system in systems { found.push((object.0.clone(), system.clone())) }
         }
     }

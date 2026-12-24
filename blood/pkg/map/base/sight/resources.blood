@@ -60,7 +60,8 @@ pub struct ResourceAmounts {
     pub nominal: i64
     pub delivered: i64
     pub sum: ResourceSum
-    pub origin: record.tables.domains.economy.ResourceOriginRow
+    /// The country whose way it takes. `ResourceHour.origin_row` tells the rest.
+    pub origin: u32
     /// Who has the right to it, if that is not who holds the state.
     pub holder: Option<u32>
     pub damaged: i32
@@ -104,94 +105,113 @@ pub const RESOURCE_READS: [record.derive.Reads; 15] = [
 const RESOURCE_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURCE_READS)
 priv const ORIGIN_ROUTE_CLASS: u8 = 0
 
-/// Everything of an hour that the sums need. Rows stand by their keys.
+/// What the words of a recording say about the names in the game's files. Only the table of words is read for it, and that rarely changes:
+/// whoever asks at every hour keeps this until it does.
+pub struct ResourceWords {
+    /// What each kind of building gives, by its number, or why nobody knows.
+    grants: Result<std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>>, record.Invalid>
+}
+pub const RESOURCE_WORD_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .LexicalTokens, columns: "literal" }]
+const RESOURCE_WORD_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(RESOURCE_WORD_READS)
+
+/// Needs `RESOURCE_WORD_READS`.
+pub fn ResourceWords.read(frame: record.derive.Frame, types: content.names.buildings.Buildings) -> ResourceWords fails { record.Invalid } {
+    frame.check_reads(RESOURCE_WORD_NEEDS)?
+    // There are some seventy thousand words. Only those that a building asks for are looked at closely.
+    let wanted: Map<Vec<u8>, Option<Result<u32, str>>> = Map.new()
+    for name in types.types.keys_cloned() {
+        wanted.insert(content.parser.lower(std.bytes.of_str(name)), .None)
+        if types.types.get_view(name) is .Some(building) { for own in building.local_resources { wanted.insert(content.parser.lower(own.0), .None) } }
+    }
+    let may_be: Vec<bool> = Vec.filled(SHAPES, false)
+    wanted.for_each { name, _ => may_be[shape(name)] = true }
+    frame.each_text(.LexicalTokens, "literal") { key, literal =>
+        if !may_be[shape(literal)] { return }
+        let spelling = content.parser.lower(literal)
+        let .Some(held) = wanted.get_cloned(spelling) else { return }
+        let token = key.low.to_u32()
+        // Two words that differ only in their letters' size are none.
+        if held is .None { wanted.insert(spelling, .Some(.Ok(token))) } else if held is .Some(.Ok(_)) { wanted.insert(spelling, .Some(.Err("${std.text.from_utf8_lossy(literal)} folds to several tokens"))) }
+    }?
+    let grants = try content.tables.state_resources.grant_lists(types, { _ => true }) { name =>
+        let .Some(held) = wanted.get_cloned(content.parser.lower(name)) ?? .None else { return .None }
+        match held {
+            .Ok(token) => .Some(token)
+            .Err(why) => fail record.Invalid { why: why.clone() }
+        }
+    }
+    ResourceWords { grants }
+}
+
+/// A number out of a word's length and its first and last letter, whatever their size: most words are told apart by it.
+priv const SHAPES: u64 = 8192
+priv fn shape(word: [u8]) -> u64 {
+    if word.is_empty() { return 0 }
+    ((word[0] & 31).to_u64() << 8 | (word[word.len() - 1] & 31).to_u64() << 3 | word.len() & 7) & SHAPES - 1
+}
+
+/// Everything of an hour that the sums need: the columns themselves, looked up where a state asks for them.
 pub struct ResourceHour {
     frame: view record.derive.Frame
     content: view ResourceContent
+    words: view ResourceWords
     links: record.derive.Links
     pub definitions: Vec<ResourceDefinition>
+    /// Which of them the game has switched on.
+    active: Vec<bool>
     oil: Option<u64>
-    states: Vec<record.tables.domains.world.StateRow>
-    origins: Vec<record.tables.domains.economy.ResourceOriginRow>
-    rights: Vec<record.tables.domains.economy.ResourceRightRow>
+    controllers: record.derive.Column
+    origins: Origins
+    holders: record.derive.Column
     oil_factors: std.BTreeMap<u32, i64>
-    temporary: Vec<record.tables.domains.economy.StateTemporaryResourceRow>
-    inputs: Vec<record.tables.domains.economy.StateResourceInputRow>
-    stored: Vec<record.tables.domains.economy.StateResourceRow>
-    base: Vec<record.tables.domains.economy.StateBaseResourceRow>
-    /// The infrastructure of a state and how much of it is whole.
-    infrastructure: std.BTreeMap<u32, (i16, i16)>
-    routes: std.BTreeMap<(u32, u32), u8>
-    /// Every building of the states, by state.
-    buildings: std.BTreeMap<u32, Vec<(u32, i16)>>
-    /// What the buildings of a country give besides, by slot, or why nobody knows.
-    overrides: Result<std.BTreeMap<u32, Vec<content.tables.state_resources.Override>>, record.Invalid>
-    grants: Result<std.BTreeMap<u32, Result<Vec<(u32, i64)>, str>>, record.Invalid>
+    temporary: record.derive.Column
+    inputs: Inputs
+    stored: Stored
+    base: record.derive.Column
+    levels: record.derive.Column
+    healthy: record.derive.Column
+    routes: record.derive.Column
+    /// What the buildings of a country give besides, or why nobody knows.
+    overrides: Result<Overrides, record.Invalid>
 }
+priv struct Origins { list: record.derive.Column, efficiency: record.derive.Column, route_factor: record.derive.Column, local: record.derive.Column }
+priv struct Inputs { gate: record.derive.Column, global_factor: record.derive.Column, origin: record.derive.Column, level: record.derive.Column, modifier: record.derive.Column, supply_route: record.derive.Column }
+priv struct Stored { pool: record.derive.Column, additive: record.derive.Column, factor: record.derive.Column, cost: record.derive.Column }
+priv struct Overrides { building: record.derive.Column, count: record.derive.Column, resource: record.derive.Column, amount: record.derive.Column }
 
-/// A table by its rows' names. One that is not whole refuses in the app's words.
 priv fn key_of(high: u32, low: u32) -> u64 { high.to_u64() << 32 | low.to_u64() }
 
 /// Reads the hour. It needs `RESOURCE_READS`.
-pub fn ResourceHour.read(frame: record.derive.Frame, content_: ResourceContent, types: content.names.buildings.Buildings) -> ResourceHour from { frame, content_ } fails { record.Invalid } {
+pub fn ResourceHour.read(frame: record.derive.Frame, content_: ResourceContent, words: ResourceWords) -> ResourceHour from { frame, content_, words } fails { record.Invalid } {
     frame.check_reads(RESOURCE_NEEDS)?
     let links = record.derive.Links.read(frame)?
-    let words: Vec<record.tables.domains.politics.LexicalTokenRow> = frame.complete()?
-    let folds = folded(words)
+    frame.check_complete(.LexicalTokens)?
     let numbers: Vec<record.tables.domains.economy.ResourceDefinitionRow> = frame.complete()?
-    let (definitions, oil) = defined(content_, numbers, words)?
-    let origins: Vec<record.tables.domains.economy.ResourceOriginRow> = frame.complete()?
-    let factors: Vec<record.tables.domains.economy.CountryOilFactorRow> = frame.complete()?
+    let (definitions, oil) = defined(content_, numbers, frame)?
+    let origins = Origins { list: frame.column(.ResourceOrigins, "list")?, efficiency: frame.column(.ResourceOrigins, "efficiency")?, route_factor: frame.column(.ResourceOrigins, "route_factor")?, local: frame.column(.ResourceOrigins, "local_resources_factor")? }
+    let factors = frame.column(.CountryOilFactors, "factor")?
     let oil_factors: std.BTreeMap<u32, i64> = std.BTreeMap.new()
-    for row in factors { if links.slot(row.country) is .Some(slot) { oil_factors.insert(slot, row.factor) } }
+    for place in 0..factors.len() { if links.slot(factors.keys()[place].low.to_u32()) is .Some(slot) { oil_factors.insert(slot, factors.number(place)) } }
     let token = game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding
-    let place = words.view_of().partition_point({ row => row.token < token.id() })
-    if place == words.len() || words[place].token != token.id() { fail record.Invalid { why: token.unproven() } }
-    token.verify(words[place].literal) catch { game.Refused { why } => fail record.Invalid { why } }
-    let built: Vec<record.tables.domains.economy.BuildingRow> = frame.complete_in(.StateBuildings)?
-    let (infrastructure, buildings): (std.BTreeMap<u32, (i16, i16)>, std.BTreeMap<u32, Vec<(u32, i16)>>) = (std.BTreeMap.new(), std.BTreeMap.new())
-    let begin: u64 = 0
-    while begin < built.len() {
-        let own: Vec<(u32, i16)> = []
-        let at = begin
-        while at < built.len() && built[at].location == built[begin].location {
-            own.push((built[at].building_type, built[at].healthy_level))
-            if built[at].building_type == token.id() { infrastructure.insert(built[at].location, (built[at].level, built[at].healthy_level)) }
-            at += 1
-        }
-        buildings.insert(built[begin].location, own)
-        begin = at
+    let .Some(word) = frame.find_by<record.tables.domains.politics.LexicalTokenRow>(token.id().to_u64())? else { fail record.Invalid { why: token.unproven() } }
+    token.verify(word.literal) catch { game.Refused { why } => fail record.Invalid { why } }
+    ResourceHour {
+        frame, content: content_, words, links, active: [is_active(numbers, own.token) for own in definitions], definitions, oil, origins, oil_factors
+        levels: frame.column(.StateBuildings, "level")?, healthy: frame.column(.StateBuildings, "healthy_level")?, routes: frame.column(.TradeRoutes, "kind")?
+        controllers: frame.column(.States, "controller")?, holders: frame.column(.ResourceRights, "holder")?, temporary: frame.column(.StateTemporaryResources, "amount")?
+        inputs: inputs_of(frame)?
+        stored: Stored { pool: frame.column(.StateResources, "pool")?, additive: frame.column(.StateResources, "additive")?, factor: frame.column(.StateResources, "factor")?, cost: frame.column(.StateResources, "cost")? }
+        base: frame.column(.StateBaseResources, "amount")?, overrides: try overrides_of(frame)
     }
-    let ways: Vec<record.tables.domains.economy.TradeRouteRow> = frame.complete()?
-    let routes: std.BTreeMap<(u32, u32), u8> = std.BTreeMap.new()
-    for row in ways { if row.class == ORIGIN_ROUTE_CLASS && links.slot(row.country) is .Some(slot) { routes.insert((slot, row.other), row.kind) } }
-    let states: Vec<record.tables.domains.world.StateRow> = frame.complete()?
-    let rights: Vec<record.tables.domains.economy.ResourceRightRow> = frame.complete()?
-    let temporary: Vec<record.tables.domains.economy.StateTemporaryResourceRow> = frame.complete()?
-    let inputs: Vec<record.tables.domains.economy.StateResourceInputRow> = frame.complete()?
-    let stored: Vec<record.tables.domains.economy.StateResourceRow> = frame.complete()?
-    let base: Vec<record.tables.domains.economy.StateBaseResourceRow> = frame.complete()?
-    let overrides = try overrides_of(frame, links)
-    let grants = try content.tables.state_resources.grant_lists(types, { resource => is_active(numbers, resource) }) { name => token_in(folds, name)? }
-    ResourceHour { frame, content: content_, links, definitions, oil, states, origins, rights, oil_factors, temporary, inputs, stored, base, infrastructure, routes, buildings, overrides, grants }
 }
-
-/// The numbers of the game's words by their spelling in small letters. Two words that differ only there are none.
-priv fn folded(words: Vec<record.tables.domains.politics.LexicalTokenRow>) -> std.BTreeMap<Vec<u8>, Result<u32, str>> {
-    let folds: std.BTreeMap<Vec<u8>, Result<u32, str>> = std.BTreeMap.new()
-    for row in words {
-        let spelling = content.parser.lower(row.literal)
-        let held = folds.get_cloned(spelling)
-        if held is .None { folds.insert(spelling, .Ok(row.token)) } else if held is .Some(.Ok(token)) && token != row.token { folds.insert(spelling, .Err("${std.text.from_utf8_lossy(row.literal)} folds to several tokens")) }
+priv fn inputs_of(frame: record.derive.Frame) -> Inputs from { frame } fails { record.Invalid } {
+    Inputs {
+        gate: frame.column(.StateResourceInputs, "gate")?, global_factor: frame.column(.StateResourceInputs, "global_factor")?, origin: frame.column(.StateResourceInputs, "origin")?
+        level: frame.column(.StateResourceInputs, "infrastructure_level")?, modifier: frame.column(.StateResourceInputs, "infrastructure_modifier")?, supply_route: frame.column(.StateResourceInputs, "supply_route")?
     }
-    folds
 }
-priv fn token_in(folds: std.BTreeMap<Vec<u8>, Result<u32, str>>, name: [u8]) -> Option<u32> fails { record.Invalid } {
-    let .Some(held) = folds.get_cloned(content.parser.lower(name)) else { return .None }
-    match held {
-        .Ok(token) => .Some(token)
-        .Err(why) => fail record.Invalid { why: why.clone() }
-    }
+priv fn overrides_of(frame: record.derive.Frame) -> Overrides from { frame } fails { record.Invalid } {
+    Overrides { building: frame.column(.CountryBuildingResources, "building")?, count: frame.column(.CountryBuildingResources, "count")?, resource: frame.column(.CountryBuildingResources, "resource")?, amount: frame.column(.CountryBuildingResources, "amount")? }
 }
 priv fn is_active(numbers: Vec<record.tables.domains.economy.ResourceDefinitionRow>, resource: u32) -> bool {
     // The last row of a token counts.
@@ -201,155 +221,185 @@ priv fn is_active(numbers: Vec<record.tables.domains.economy.ResourceDefinitionR
 }
 
 /// The recorded resources with their declarations, and which of them is oil.
-priv fn defined(content_: ResourceContent, numbers: Vec<record.tables.domains.economy.ResourceDefinitionRow>, words: Vec<record.tables.domains.politics.LexicalTokenRow>) -> (Vec<ResourceDefinition>, Option<u64>) fails { record.Invalid } {
+priv fn defined(content_: ResourceContent, numbers: Vec<record.tables.domains.economy.ResourceDefinitionRow>, frame: record.derive.Frame) -> (Vec<ResourceDefinition>, Option<u64>) fails { record.Invalid } {
     let definitions: Vec<ResourceDefinition> = []
     for row in numbers {
         if row.id == 0 || row.id.to_u64() > content_.resources.len() { fail record.Invalid { why: "recorded resource ${row.id} has no declaration in the content's resource files" } }
         let declared: view content.names.resources.Resource = content_.resources[row.id.to_u64() - 1]
-        let at = words.view_of().partition_point({ word => word.token < row.token })
-        if at == words.len() || words[at].token != row.token { fail record.Invalid { why: "recorded resource ${row.id}'s token ${row.token} is not spelled" } }
-        if !content.parser.same_word(words[at].literal, declared.token) { fail record.Invalid { why: "recorded resource ${row.id} is ${std.text.from_utf8_lossy(words[at].literal)}, but declaration ${row.id} of the content is ${declared.token}" } }
+        let .Some(word) = frame.find_by<record.tables.domains.politics.LexicalTokenRow>(row.token.to_u64())? else { fail record.Invalid { why: "recorded resource ${row.id}'s token ${row.token} is not spelled" } }
+        if !content.parser.same_word(word.literal, declared.token) { fail record.Invalid { why: "recorded resource ${row.id} is ${std.text.from_utf8_lossy(word.literal)}, but declaration ${row.id} of the content is ${declared.token}" } }
         definitions.push(ResourceDefinition { index: row.id, token: row.token, name: declared.token.clone(), icon_frame: declared.icon_frame })
     }
     let oil = definitions.find_index({ own => content.parser.same_word(own.name, content_.oil) })
     (definitions, oil)
 }
 
-priv fn overrides_of(frame: record.derive.Frame, links: record.derive.Links) -> std.BTreeMap<u32, Vec<content.tables.state_resources.Override>> fails { record.Invalid } {
-    let rows: Vec<record.tables.domains.economy.CountryBuildingResourceRow> = frame.complete()?
-    let of_slots: std.BTreeMap<u32, Vec<content.tables.state_resources.Override>> = std.BTreeMap.new()
-    for row in rows {
-        let .Some(slot) = links.slot(row.country) else { continue }
-        let own = of_slots.remove(slot) ?? []
-        own.push(content.tables.state_resources.Override { ordinal: row.ordinal, building: row.building, count: row.count, resource: row.resource, amount: row.amount })
-        own.sort_by_key { held => held.ordinal }
-        of_slots.insert(slot, own)
-    }
-    of_slots
-}
-
 pub fn ResourceHour.slot(hour: ResourceHour, raw: u32) -> u32 fails { record.Invalid } { hour.links.slot_or(raw, "CountryLinks lacks $raw")? }
 
 /// The slot of who holds a state.
 pub fn ResourceHour.holder_slot(hour: ResourceHour, state: u32) -> u32 fails { record.Invalid } {
-    let at = hour.states.view_of().partition_point({ row => row.id < state })
-    if at == hour.states.len() || hour.states[at].id != state { fail record.Invalid { why: "state $state has no States row" } }
-    hour.slot(hour.states[at].controller)?
+    let .Some(at) = hour.controllers.find(state.to_u64()) else { fail record.Invalid { why: "state $state has no States row" } }
+    hour.slot(hour.controllers.number(at).to_u32())?
 }
-priv fn ResourceHour.origin(hour: ResourceHour, state: u32, list: u8, slot: u32) -> Option<record.tables.domains.economy.ResourceOriginRow> {
-    let at = hour.origins.view_of().partition_point({ row => row.state < state })
-    while at < hour.origins.len() && hour.origins[at].state == state {
-        if hour.origins[at].list == list && hour.links.slot(hour.origins[at].country) == .Some(slot) { return .Some(hour.origins[at]) }
+/// The place of a country's row among the origins of a state.
+priv fn ResourceHour.origin(hour: ResourceHour, state: u32, list: u8, slot: u32) -> Option<u64> {
+    let keys = hour.origins.list.keys()
+    let at = hour.origins.list.first_from(key_of(state, 0))
+    while at < keys.len() && keys[at].low >> 32 == state.to_u64() {
+        if hour.origins.list.number(at) == list.to_i64() && hour.links.slot(keys[at].low.to_u32()) == .Some(slot) { return .Some(at) }
         at += 1
     }
     .None
 }
-priv fn ResourceHour.input(hour: ResourceHour, state: u32) -> view record.tables.domains.economy.StateResourceInputRow from { hour } fails { record.Invalid } {
-    let at = hour.inputs.view_of().partition_point({ row => row.state < state })
-    if at == hour.inputs.len() || hour.inputs[at].state != state { fail record.Invalid { why: "state $state has no recorded resource inputs" } }
-    hour.inputs[at]
+/// All that is recorded of the way a resource takes, by the state and what `ResourceAmounts.origin` says.
+pub fn ResourceHour.origin_row(hour: ResourceHour, state: u32, country: u32) -> Option<record.tables.domains.economy.ResourceOriginRow> fails { record.Invalid } { hour.frame.find_by<record.tables.domains.economy.ResourceOriginRow>(key_of(state, country))? }
+
+/// Where a state's rows lie in the tables that have one for each of its resources. There are few of them, so they are looked for once.
+@derive(Copy)
+priv struct Span { from: u64, to: u64 }
+priv fn span_of(column: record.derive.Column, state: u32) -> Span {
+    let keys = column.keys()
+    let from = column.first_from(key_of(state, 0))
+    let to = from
+    while to < keys.len() && keys[to].low >> 32 == state.to_u64() { to += 1 }
+    Span { from, to }
 }
-priv fn ResourceHour.held(hour: ResourceHour, state: u32, token: u32) -> Option<record.tables.domains.economy.StateResourceRow> {
-    let at = hour.stored.view_of().partition_point({ row => key_of(row.state, row.resource) < key_of(state, token) })
-    if at < hour.stored.len() && hour.stored[at].state == state && hour.stored[at].resource == token { .Some(hour.stored[at]) } else { .None }
+priv fn Span.find(span: Span, column: record.derive.Column, resource: u32) -> Option<u64> {
+    let keys = column.keys()
+    for at in span.from..span.to { if keys[at].low.to_u32() == resource { return .Some(at) } }
+    .None
 }
-priv fn ResourceHour.template(hour: ResourceHour, state: u32, token: u32) -> Option<i64> {
-    let at = hour.base.view_of().partition_point({ row => key_of(row.state, row.resource) < key_of(state, token) })
-    if at < hour.base.len() && hour.base[at].state == state && hour.base[at].resource == token { .Some(hour.base[at].amount) } else { .None }
+priv fn Span.number(span: Span, column: record.derive.Column, resource: u32) -> Option<i64> { if span.find(column, resource) is .Some(at) { .Some(column.number(at)) } else { .None } }
+@derive(Copy)
+priv struct Place { state: u32, base: Span, stored: Span, temporary: Span, holders: Span, input: Option<u64> }
+priv fn ResourceHour.place(hour: ResourceHour, state: u32) -> Place {
+    Place { state, base: span_of(hour.base, state), stored: span_of(hour.stored.pool, state), temporary: span_of(hour.temporary, state), holders: span_of(hour.holders, state), input: hour.inputs.gate.find(state.to_u64()) }
 }
-priv fn ResourceHour.extra(hour: ResourceHour, state: u32, token: u32) -> Option<i64> {
-    let at = hour.temporary.view_of().partition_point({ row => key_of(row.state, row.resource) < key_of(state, token) })
-    if at < hour.temporary.len() && hour.temporary[at].state == state && hour.temporary[at].resource == token { .Some(hour.temporary[at].amount) } else { .None }
+priv fn Place.inputs(place: Place) -> u64 fails { record.Invalid } {
+    let .Some(at) = place.input else { fail record.Invalid { why: "state ${place.state} has no recorded resource inputs" } }
+    at
 }
 
 /// Whether the state's file gives it the resource, and what it was given for a time.
-pub fn ResourceHour.is_listed(hour: ResourceHour, state: u32, definition: u64) -> bool { hour.template(state, hour.definitions[definition].token) is .Some(_) }
-pub fn ResourceHour.temporary_amount(hour: ResourceHour, state: u32, definition: u64) -> Option<i64> { hour.extra(state, hour.definitions[definition].token) }
+pub fn ResourceHour.is_listed(hour: ResourceHour, state: u32, definition: u64) -> bool { hour.base.find(key_of(state, hour.definitions[definition].token)) is .Some(_) }
+pub fn ResourceHour.temporary_amount(hour: ResourceHour, state: u32, definition: u64) -> Option<i64> { if hour.temporary.find(key_of(state, hour.definitions[definition].token)) is .Some(at) { .Some(hour.temporary.number(at)) } else { .None } }
 /// By which kind of way a resource leaves its state.
 pub fn ResourceHour.route_kind(hour: ResourceHour, country: u32, state: u32) -> u8 fails { record.Invalid } {
-    let .Some(kind) = hour.routes.get_cloned((hour.slot(country)?, state)) else { fail record.Invalid { why: "the route of country $country's resource origin in state $state is not recorded" } }
-    kind
+    let slot = hour.slot(country)?
+    // A country may have several numbers. The last of them that has a way counts.
+    let kind: Option<i64> = .None
+    for raw in hour.links.raws_of(slot) { if hour.routes.find_wide(record.file.Key { high: raw.to_u64() >> 24, low: raw.to_u64() << 40 | ORIGIN_ROUTE_CLASS.to_u64() << 32 | state.to_u64() }) is .Some(at) { kind = .Some(hour.routes.number(at)) } }
+    let .Some(found) = kind else { fail record.Invalid { why: "the route of country $country's resource origin in state $state is not recorded" } }
+    found.to_u8()
 }
 
-/// The numbers behind a state's resource. With `with_origin` also those of the way to its holder.
-priv fn ResourceHour.operands(hour: ResourceHour, state: u32, token: u32, holder: u32, with_origin: bool) -> content.tables.state_resources.ResourceOperands fails { record.Invalid } {
-    let input = hour.input(state)?
-    let origin: Option<(Option<(i32, i64)>, bool)> = .None
-    if with_origin && input.origin != 0 {
-        let infrastructure: Option<(i32, i64)> = if input.infrastructure_level is .Some(level) { .Some((level, input.infrastructure_modifier)) } else { .None }
-        origin = .Some((infrastructure, hour.content.bonuses[1] != 0 && hour.has_supply_route(input)?))
-    }
-    let stored: Option<[i64; 4]> = if hour.held(state, token) is .Some(row) { .Some([row.pool, row.additive, row.factor, row.cost]) } else { .None }
-    content.tables.state_resources.resource_operands(hour.template(state, token) ?? 0, stored, input.gate != 0, input.global_factor, origin, hour.content.bonuses, hour.grants_of(state, token, holder)?)
-}
-priv fn ResourceHour.has_supply_route(hour: ResourceHour, input: record.tables.domains.economy.StateResourceInputRow) -> bool fails { record.Invalid } {
-    let read = try hour.frame.find<record.tables.domains.politics.SliceReadRow>(record.file.Key { high: 0, low: key_of(record.tables.Table.StateResourceInputs.id().to_u32(), input.state) })
-    let why = match read {
-        .Ok(found) => {
-            if found is .Some(row) && row.sample_hour == hour.frame.hour { return input.supply_route != 0 }
-            if found is .Some(row) { "read at hour ${row.sample_hour}" } else { "no slice read was recorded" }
-        }
-        .Err(refused) => refused.why.clone()
-    }
-    fail record.Invalid { why: "state ${input.state}'s supply route was not recorded for hour ${hour.frame.hour} ($why)" }
-}
-priv fn ResourceHour.grants_of(hour: ResourceHour, state: u32, token: u32, holder: u32) -> i64 fails { record.Invalid } {
+/// The buildings of a state that may give something, and what its holder's own rules add. They are the same for each of its resources.
+priv struct Yield { buildings: Vec<(u32, i16)>, overrides: Vec<content.tables.state_resources.Override> }
+
+priv fn ResourceHour.yields(hour: ResourceHour, state: u32, holder: u32) -> Yield fails { record.Invalid } {
     let overrides = record.derive.kept(hour.overrides)?
-    let grants = record.derive.kept(hour.grants)?
-    let own = hour.buildings.get_cloned(state) ?? []
-    let extra = overrides.get_cloned(holder) ?? []
-    content.tables.state_resources.building_grants_from(own, extra, token) { building =>
-        let .Some(list) = grants.get_cloned(building) else { fail record.Invalid { why: "state $state has a building type the content lacks" } }
+    let grants = record.derive.kept(hour.words.grants)?
+    let own = Yield { buildings: [], overrides: [] }
+    let keys = hour.healthy.keys()
+    let at = hour.healthy.first_from(key_of(state, 0))
+    while at < keys.len() && keys[at].low >> 32 == state.to_u64() {
+        let building = keys[at].low.to_u32()
+        if !(grants.get_view(building) is .Some(.Ok(list)) && list.is_empty()) { own.buildings.push((building, hour.healthy.number(at).to_i16())) }
+        at += 1
+    }
+    if own.buildings.is_empty() || overrides.count.len() == 0 { return own }
+    let raws = hour.links.raws_of(holder)
+    for raw in raws {
+        let place = overrides.count.first_from(key_of(raw, 0))
+        while place < overrides.count.len() && overrides.count.keys()[place].low >> 32 == raw.to_u64() {
+            own.overrides.push(content.tables.state_resources.Override { ordinal: overrides.count.keys()[place].low.to_u32(), building: overrides.building.number(place).to_u32(), count: overrides.count.number(place).to_u32(), resource: overrides.resource.number(place).to_u32(), amount: overrides.amount.number(place) })
+            place += 1
+        }
+    }
+    if raws.len() > 1 { own.overrides.sort_by_key { held => held.ordinal } }
+    own
+}
+priv fn ResourceHour.grants_of(hour: ResourceHour, state: u32, definition: u64, yields: Yield) -> i64 fails { record.Invalid } {
+    let grants = record.derive.kept(hour.words.grants)?
+    let (token, active) = (hour.definitions[definition].token, hour.active[definition])
+    content.tables.state_resources.building_grants_from(yields.buildings, yields.overrides, token) { building =>
+        let .Some(list) = grants.get_view(building) else { fail record.Invalid { why: "state $state has a building type the content lacks" } }
         match list {
-            .Ok(held) => content.tables.state_resources.grant_of(held, token)
+            .Ok(held) => if active { content.tables.state_resources.grant_of(held, token) } else { .None }
             .Err(why) => fail record.Invalid { why: why.clone() }
         }
     }?
 }
 
+/// The numbers behind a state's resource. With `with_origin` also those of the way to its holder.
+priv fn ResourceHour.operands(hour: ResourceHour, place: Place, definition: u64, yields: Result<Yield, record.Invalid>, with_origin: bool) -> content.tables.state_resources.ResourceOperands fails { record.Invalid } {
+    let input = place.inputs()?
+    let token = hour.definitions[definition].token
+    let origin: Option<(Option<(i32, i64)>, bool)> = .None
+    if with_origin && hour.inputs.origin.number(input) != 0 { origin = .Some((hour.infrastructure(input), hour.content.bonuses[1] != 0 && hour.has_supply_route(place.state, input)?)) }
+    let stored: Option<[i64; 4]> = if place.stored.find(hour.stored.pool, token) is .Some(at) { .Some([hour.stored.pool.number(at), hour.stored.additive.number(at), hour.stored.factor.number(at), hour.stored.cost.number(at)]) } else { .None }
+    content.tables.state_resources.resource_operands(place.base.number(hour.base, token) ?? 0, stored, hour.inputs.gate.number(input) != 0, hour.inputs.global_factor.number(input), origin, hour.content.bonuses, hour.grants_of(place.state, definition, record.derive.kept(yields)?)?)
+}
+priv fn ResourceHour.infrastructure(hour: ResourceHour, input: u64) -> Option<(i32, i64)> { if hour.inputs.level.optional(input) is .Some(level) { .Some((level.to_i32(), hour.inputs.modifier.number(input))) } else { .None } }
+priv fn ResourceHour.has_supply_route(hour: ResourceHour, state: u32, input: u64) -> bool fails { record.Invalid } {
+    let read = try hour.frame.find<record.tables.domains.politics.SliceReadRow>(record.file.Key { high: 0, low: key_of(record.tables.Table.StateResourceInputs.id().to_u32(), state) })
+    let why = match read {
+        .Ok(found) => {
+            if found is .Some(row) && row.sample_hour == hour.frame.hour { return hour.inputs.supply_route.number(input) != 0 }
+            if found is .Some(row) { "read at hour ${row.sample_hour}" } else { "no slice read was recorded" }
+        }
+        .Err(refused) => refused.why.clone()
+    }
+    fail record.Invalid { why: "state $state's supply route was not recorded for hour ${hour.frame.hour} ($why)" }
+}
+
 /// Whether the map shows an icon over the state.
-pub fn ResourceHour.has_icon(hour: ResourceHour, state: u32) -> bool fails { record.Invalid } {
+pub fn ResourceHour.has_icon(hour: ResourceHour, state: u32) -> bool fails { record.Invalid } { hour.has_icon_at(hour.place(state))? }
+priv fn ResourceHour.has_icon_at(hour: ResourceHour, place: Place) -> bool fails { record.Invalid } {
+    let state = place.state
     for definition in hour.definitions {
-        if hour.template(state, definition.token) is .Some(_) { return true }
-        if hour.held(state, definition.token) is .Some(row) && (row.pool > 0 || row.cost != 0) { return true }
+        if place.base.find(hour.base, definition.token) is .Some(_) { return true }
+        if place.stored.find(hour.stored.pool, definition.token) is .Some(at) && (hour.stored.pool.number(at) > 0 || hour.stored.cost.number(at) != 0) { return true }
     }
     if hour.definitions.is_empty() { return false }
-    if hour.input(state)?.gate != 0 { return true }
+    if hour.inputs.gate.number(place.inputs()?) != 0 { return true }
     let holder = hour.holder_slot(state)?
     if hour.origin(state, 0, holder) is .None { return false }
-    for definition in hour.definitions { if hour.operands(state, definition.token, holder, false)?.grants > 0 { return true } }
+    let yields = hour.yields(state, holder)?
+    for definition in 0..hour.definitions.len() { if hour.grants_of(state, definition, yields)? > 0 { return true } }
     false
 }
 
 /// What a state gives of a resource, by its place among the definitions.
 pub fn ResourceHour.amounts(hour: ResourceHour, state: u32, definition: u64) -> ResourceAmounts fails { record.Invalid } {
     let holder = hour.holder_slot(state)?
-    hour.amounts_for(state, definition, holder, hour.origin(state, 0, holder))?
+    hour.amounts_for(hour.place(state), definition, holder, hour.origin(state, 0, holder), try hour.yields(state, holder))?
 }
 
-priv fn ResourceHour.amounts_for(hour: ResourceHour, state: u32, definition: u64, holder: u32, own: Option<record.tables.domains.economy.ResourceOriginRow>) -> ResourceAmounts fails { record.Invalid } {
+priv fn ResourceHour.amounts_for(hour: ResourceHour, place: Place, definition: u64, holder: u32, own: Option<u64>, yields: Result<Yield, record.Invalid>) -> ResourceAmounts fails { record.Invalid } {
+    let state = place.state
     let found: view ResourceDefinition = hour.definitions[definition]
     let .Some(first) = own else { fail record.Invalid { why: "state $state's controller holds no resource origin for it" } }
-    let (origin, other) = hour.origin_for(state, found, holder, first)?
-    let operands = hour.operands(state, found.token, holder, false)?
-    let input = hour.input(state)?
-    if input.origin == 0 { fail record.Invalid { why: "state $state's infrastructure level was not read: its resource inputs record no controller origin, which ResourceOrigins holds" } }
+    let (origin, other) = hour.origin_for(place, found, holder, first)?
+    let input = place.inputs()?
+    let operands = hour.operands(place, definition, yields, false)?
+    if hour.inputs.origin.number(input) == 0 { fail record.Invalid { why: "state $state's infrastructure level was not read: its resource inputs record no controller origin, which ResourceOrigins holds" } }
     let bonus = hour.content.bonuses[0]
-    let damaged: i32 = if hour.infrastructure.get_cloned(state) is .Some((level, healthy)) { level.to_i32() - healthy.to_i32() } else { 0 }
+    let damaged: i64 = if hour.levels.find(key_of(state, game.values.fixed_tokens.FixedToken.StateInfrastructureBuilding.id())) is .Some(at) { hour.levels.number(at) - hour.healthy.number(at) } else { 0 }
     let sum = ResourceSum {
         full: content.tables.state_resources.base_amount(operands), grants: operands.grants
         oil: if hour.oil == .Some(definition) { ONE.wrapping_add(hour.oil_factors.get_cloned(holder) ?? 0) } else { ONE }
-        infrastructure: content.tables.state_resources.infrastructure_factor(if input.infrastructure_level is .Some(level) { .Some((level, input.infrastructure_modifier)) } else { .None }, bonus)
-        route: origin.route_factor, local: ONE.wrapping_add(origin.local_resources_factor), cost: operands.cost, damage: damaged.to_i64().wrapping_mul(bonus)
-        temporary: hour.extra(state, found.token) ?? 0, efficiency: origin.efficiency
+        infrastructure: content.tables.state_resources.infrastructure_factor(hour.infrastructure(input), bonus)
+        route: hour.origins.route_factor.number(origin), local: ONE.wrapping_add(hour.origins.local.number(origin)), cost: operands.cost, damage: damaged.wrapping_mul(bonus)
+        temporary: place.temporary.number(hour.temporary, found.token) ?? 0, efficiency: hour.origins.efficiency.number(origin)
     }
-    ResourceAmounts { definition, nominal: sum.nominal(), delivered: sum.delivered(), sum, origin, holder: other, damaged }
+    ResourceAmounts { definition, nominal: sum.nominal(), delivered: sum.delivered(), sum, origin: hour.origins.list.keys()[origin].low.to_u32(), holder: other, damaged: damaged.to_i32() }
 }
-/// Who gets the resource: the holder of the state, or the one who was given the right to it.
-priv fn ResourceHour.origin_for(hour: ResourceHour, state: u32, found: ResourceDefinition, holder: u32, own: record.tables.domains.economy.ResourceOriginRow) -> (record.tables.domains.economy.ResourceOriginRow, Option<u32>) fails { record.Invalid } {
-    let at = hour.rights.view_of().partition_point({ row => key_of(row.state, row.resource) < key_of(state, found.index) })
-    if at == hour.rights.len() || hour.rights[at].state != state || hour.rights[at].resource != found.index { return (own, .None) }
-    let other = hour.rights[at].holder
+/// Whose way it takes: that of the holder of the state, or of the one who was given the right to it.
+priv fn ResourceHour.origin_for(hour: ResourceHour, place: Place, found: ResourceDefinition, holder: u32, own: u64) -> (u64, Option<u32>) fails { record.Invalid } {
+    let state = place.state
+    let .Some(at) = place.holders.find(hour.holders, found.index) else { return (own, .None) }
+    let other = hour.holders.number(at).to_u32()
     let slot = hour.slot(other)?
     if slot == holder { return (own, .None) }
     let .Some(origin) = hour.origin(state, 1, slot) else { fail record.Invalid { why: "state $state's ${found.name} rights holder $other has no recorded origin for it" } }
@@ -358,14 +408,16 @@ priv fn ResourceHour.origin_for(hour: ResourceHour, state: u32, found: ResourceD
 
 /// What the icon over a state shows, or nothing when it has none.
 pub fn ResourceHour.icon(hour: ResourceHour, state: u32) -> Option<ResourceIcon> fails { record.Invalid } {
-    if !hour.has_icon(state)? { return .None }
+    let place = hour.place(state)
+    if !hour.has_icon_at(place)? { return .None }
     let holder = hour.holder_slot(state)?
     let own = hour.origin(state, 0, holder)
     if own is .None { fail record.Invalid { why: "state $state has resources but its controller holds no resource origin for it" } }
+    let yields = try hour.yields(state, holder)
     let rows: Vec<ResourceIconRow> = []
     let slots: Vec<Option<u32>> = []
     for definition in 0..hour.definitions.len() {
-        let amounts = hour.amounts_for(state, definition, holder, own)?
+        let amounts = hour.amounts_for(place, definition, holder, own, yields)?
         if amounts.nominal <= 0 { continue }
         slots.push(if amounts.holder is .Some(raw) { .Some(hour.slot(raw)?) } else { .None })
         rows.push(ResourceIconRow { definition, nominal: amounts.nominal, delivered: amounts.delivered, flag: amounts.holder })
@@ -379,7 +431,9 @@ pub fn ResourceHour.icon(hour: ResourceHour, state: u32) -> Option<ResourceIcon>
 /// What the state window shows: all that a state gives of each resource.
 pub fn ResourceHour.state_amounts(hour: ResourceHour, state: u32) -> Vec<(ResourceDefinition, i64)> fails { record.Invalid } {
     let holder = hour.holder_slot(state)?
+    let yields = try hour.yields(state, holder)
+    let place = hour.place(state)
     let amounts: Vec<(ResourceDefinition, i64)> = []
-    for definition in hour.definitions { amounts.push((definition.clone(), content.tables.state_resources.state_resource_amount(hour.operands(state, definition.token, holder, true)?))) }
+    for definition in 0..hour.definitions.len() { amounts.push((hour.definitions[definition].clone(), content.tables.state_resources.state_resource_amount(hour.operands(place, definition, yields, true)?))) }
     amounts
 }

@@ -389,7 +389,7 @@ priv fn made_trees(trees: Trees, relief: map.world.Relief, opening: Opening, eff
     }
     let (compiled, state) = technique_of(opening, effect, technique)?
     let raster = content.gui.pdxshader.RasterizerState.new()
-    let (front_face, cull) = shade.faces_of(raster)
+    let (front_face, cull) = shade.faces_of(raster)?
     let (format, depth, samples, slots) = match which {
         .Lit => (map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT, opening.quality.samples, LIT_TREES)
         .Shadowed => (map.base.SHADOW_FORMAT, map.base.SHADOW_DEPTH_FORMAT, 1u32, SHADOWED_TREES)

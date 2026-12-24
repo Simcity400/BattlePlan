@@ -5,7 +5,7 @@ use replay_frame::frame::DecodedFrame;
 use std::{collections::{BTreeMap, BTreeSet}, io, path::Path, sync::Arc};
 use viewer_foundation::{allegiance::{self, NativeRelations}, border_power, color_inheritance, country_index::CountryIndex, division_panel, fold_tables, movement_timing::{Etas, MovementContent}, naval_mine_feature, perspective::{Choice, Country, Sight, Vision}, resource_origins, visibility::{FogContent, Relations, template_reveal}};
 
-struct Content { fog: FogContent, movement: MovementContent, resources: resource_origins::Content, templates: template_reveal::Defines, members: BTreeMap<u32, Vec<u32>>, neighbors: Result<BTreeMap<u32, Vec<u32>>, String>, border: Result<border_power::Defines, String> }
+pub struct Content { pub fog: FogContent, pub movement: MovementContent, pub resources: resource_origins::Content, pub templates: template_reveal::Defines, pub members: BTreeMap<u32, Vec<u32>>, pub neighbors: Result<BTreeMap<u32, Vec<u32>>, String>, pub border: Result<border_power::Defines, String> }
 
 fn some<T: Copy>(all: impl IntoIterator<Item = T>, every: usize, hour: i32) -> Vec<T> { all.into_iter().skip(hour.rem_euclid(every as i32) as usize).step_by(every).collect() }
 fn list(values: impl IntoIterator<Item = impl std::fmt::Display>) -> String { values.into_iter().map(|value| value.to_string()).collect::<Vec<_>>().join(" ") }
@@ -169,7 +169,9 @@ fn resources(out: &mut Out, at: &str, frame: &DecodedFrame, content: &Content) {
     out.lines(&format!("{at} resources"), &lines);
 }
 
-pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str, hours: &str) -> io::Result<()> {
+pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str, hours: &str, cost: bool) -> io::Result<()> {
+    let mut costs = Vec::new();
+    let clock = crate::cost::Clock::new();
     let read = crate::read(&mut Out::default(), game, user, cache, None)?;
     let (layers, land) = (&read.layers, &read.land);
     let loader = map_content::loader::Loader::new(layers);
@@ -194,6 +196,7 @@ pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str
         let frame = recorded.frame(&span, hour, TABLES)?;
         let at = format!("{run} {hour}");
         let index = match CountryIndex::read(&frame) { Ok(index) => index, Err(why) => { out.lines(&format!("{at} refused"), &[why.to_string()]); continue } };
+        if cost { crate::cost::hour(&mut costs, &at, &frame, &index, &content, land); continue }
         relations(out, &at, &frame, &index, &read);
         vision(out, &at, &frame, &index, &content, &read);
         panel(out, &at, &frame, &index, &content);
@@ -204,6 +207,7 @@ pub fn hours(out: &mut Out, game: &str, user: &str, cache: &str, recording: &str
         made_up(&mut frame);
         panel(out, &format!("{at} made-up"), &frame, &index, &content);
     }
+    if cost { costs.push(clock.line()); out.lines("cost", &costs) }
     Ok(())
 }
 fn change<T: replay_data::rows::TableSchema>(frame: &mut DecodedFrame, table: impl FnOnce(Vec<T::Row>) -> replay_data::rows::TableRows, edit: impl Fn(&mut T::Row)) where T::Row: Clone {

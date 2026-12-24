@@ -1,3 +1,4 @@
+mod cost;
 mod facts;
 mod hours;
 
@@ -438,7 +439,8 @@ fn main() {
             let done = match args[0].as_str() {
                 "basis" => read(&mut out, &args[1], &args[2], &args[3], Some(&args[5])).map(|_| ()),
                 "facts" => facts::facts(&mut out, &args[1], &args[2], &args[3]),
-                "hours" => hours::hours(&mut out, &args[1], &args[2], &args[3], &args[5], &args[6]),
+                "opening" => cost::opening(&mut out, &args[1], &args[2], &args[3]),
+                "hours" | "cost" => hours::hours(&mut out, &args[1], &args[2], &args[3], &args[5], &args[6], args[0] == "cost"),
                 "uploads" => uploads(&mut out),
                 _ => { let mut none = Out::default(); read(&mut none, &args[1], &args[2], &args[3], None).and_then(|read| relief(&mut out, &read, args[5].parse().unwrap())) }
             };

@@ -1,0 +1,39 @@
+/// Where units, ports, towns and battles stand in a province: `map/unitstacks.txt`, and the middle of its pixels where the file names no place
+/// (Rust: viewer-gpu/src/stack_anchors.rs with `counter_anchors::stack_anchor`, `seeded_anchor` and `stack_scale`).
+namespace map.view
+
+/// So many kinds of places there are: `map.base.STANDSTILL`, `ATTACKING`, `VICTORY_POINT` and others below this number.
+pub const STACK_KINDS: u32 = 0x27
+
+/// Read once, while the map loads. It is only looked at afterwards, from any thread.
+pub struct StackPlaces {
+    /// Provinces that have neither a place for a standing unit nor a pixel, rising: a line of the report.
+    pub lacking: Vec<u32>
+    /// By province where its places begin in the three lists behind.
+    begins: Vec<u32>
+    kinds: Vec<u8>
+    places: Vec<[f32; 3]>
+    scales: Vec<f32>
+    /// By province the middle of its pixels on the ground.
+    middles: Vec<Option<[f32; 3]>>
+}
+
+/// `known` are the provinces of `map/definition.csv`.
+pub fn StackPlaces.read(layers: content.layers.Layers, known: [u32], geometry: map.base.ProvinceGeometry, heights: map.base.HeightField) -> StackPlaces needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// The place of the file; for a town (`map.base.VICTORY_POINT`) without one that of defending units; else the middle of the province. None for a
+/// kind that there is not, and for a province without pixels. 10 ns.
+///
+/// ```blood
+/// let place = stacks.at(province, map.base.STANDSTILL)
+/// ```
+pub fn StackPlaces.at(stacks: StackPlaces, province: u32, kind: u32) -> Option<[f32; 3]> { sys.missing() }
+
+/// Whether `at` answers with the middle because the file names nothing.
+pub fn StackPlaces.is_seeded(stacks: StackPlaces, province: u32, kind: u32) -> bool { sys.missing() }
+
+/// How large something is drawn there: 1 where the file does not say.
+pub fn StackPlaces.scale(stacks: StackPlaces, province: u32, kind: u32) -> f32 { sys.missing() }
+
+/// The place on the ground at the whole pixel of a point, as the middle of a province is found.
+pub fn default_place(at: [f32; 2], heights: map.base.HeightField) -> [f32; 3] { sys.missing() }
