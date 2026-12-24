@@ -42,6 +42,7 @@ pub linear struct Answer {
     priv read: u64
 }
 
+/// Waits in the system, as `read` does, so both belong on a thread of their own (`sys.threads`) and not in a task.
 /// Follows redirects; any other status is an answer. Every address on the way must be allowed, and each host gets the proxy
 /// that is meant for it.
 pub fn Answer.open(wanted: Wanted) -> Answer needs { Http, Curl, window.win32.Win32, std.sys.Env, std.sys.Clock } fails { Failed } {

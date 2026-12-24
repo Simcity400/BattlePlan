@@ -2,9 +2,11 @@
 ///
 /// ```
 /// let watch = window.changes.Watch.open(folder)?
-/// fork { while watch.next() is .Some(change) { .. } }      // sleeps in between
+/// while watch.next() is .Some(change) { .. }               // sleeps in between
 /// stopper.stop()                                            // from any thread: `next` answers `.None`
 /// ```
+///
+/// `next` waits in the system. So it runs on a thread of its own (`sys.threads`): in a task it would hold a place of the pool.
 namespace window.changes
 
 @derive(Copy, Eq)
