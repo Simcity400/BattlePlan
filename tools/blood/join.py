@@ -16,7 +16,9 @@ hooks.def   the lines of the collector's table of hooks, each `KIND(name, ..)`. 
             blood/pkg/collector/core last: hooks are placed in this order, and the batch and the hour come last.
             The kinds, and what a line says (apps/collector/native/shells.c makes the C frames from them):
                 FAMILY(name, "its name in the status", OPTIONAL or "why nothing works without it", USES(other), ..)
-                MARKS(name, family)                              a table whose rows its hooks mark
+                MARKS(name, family, USES(other), ..)             a table whose rows its hooks mark, and those of the others. Nobody
+                                                                 vouches for it when one of them isn't there. A family that nobody has
+                                                                 written yet gets a FAMILY line without hooks, and counts as not there
                 HOOK(name, family, marks, duty, asks, site, result, count, (types))    a function of the game, from its entry
                 CALL(..the same..)                               one five-byte call of a function
                 CALL_SEEN(..the same..)                          the same, and `before` may ask for the registers that a function gives

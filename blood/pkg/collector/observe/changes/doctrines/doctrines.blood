@@ -1,0 +1,39 @@
+/// Doctrines and the mastery that a country gains in them (Rust: `doctrine_changes.rs` with `pending` and `refresh`; its hooks were installed by `world_input_changes`).
+///
+/// Rust copies what changes while the game stands at the hook, into tables that were laid out for every receiver beforehand. Here the reader looks at whoever was touched, behind the
+/// gate: what the game stored lies there. Only how often the grants of a country grew a day older can't be read afterwards, so that is an event (`doctrine_daily_grants`), whose
+/// first number is the country's doctrine status.
+namespace collector.observe.changes.doctrines
+
+/// Parts of doctrine statuses, folders and tracks, by `part`.
+pub const DOCTRINES: collector.timing.Watch = collector.timing.Watch.of(.Doctrines)
+
+/// The key of a part. The game's objects lie below the top byte. `.Gains` of a track is what it gains in a day.
+pub fn part(domain: engine.events.DoctrineMutationsDomain, address: u64) -> u64 { address | std.arena.Ordinal.index(domain) << 56 }
+/// Which part a key stands for, and of whom.
+pub fn part_of(key: u64) -> (engine.events.DoctrineMutationsDomain, u64) { (std.arena.Ordinal.of(key >> 56), key & 0x00ff_ffff_ffff_ffff) }
+
+/// The game has worked out what a track gains in a day and is about to store it.
+priv fn gain_stored(notice: collector.core.Notice) needs { collector.timing.Marking } {
+    DOCTRINES.touch_also(part(.Track, 0))
+    DOCTRINES.touch_also(part(.Gains, notice.register(.Rsi).wrapping_add(notice.register(.R14))))
+}
+
+pub fn doctrine_reset_status_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.StatusFolders, call.arguments[0])); true }
+pub fn doctrine_select_grand_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Folder, call.arguments[0])); true }
+pub fn doctrine_select_sub_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Track, call.arguments[0])); true }
+pub fn doctrine_reset_track_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Track, call.arguments[0])); true }
+pub fn doctrine_clear_track_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Track, call.arguments[0])); true }
+pub fn doctrine_add_mastery_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Progress, call.arguments[0])); true }
+pub fn doctrine_add_bank_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Bank, call.arguments[0])); true }
+pub fn doctrine_refresh_sources_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Gains, call.arguments[0])); true }
+pub fn doctrine_complete_sub_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Folder, call.arguments[0])); true }
+pub fn doctrine_add_cost_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Costs, call.arguments[0])); true }
+pub fn doctrine_consume_cost_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Costs, call.arguments[0])); true }
+pub fn doctrine_add_grant_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Grants, call.arguments[0])); true }
+pub fn doctrine_daily_grants_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.GrantExpiry, call.arguments[0])); call.report([call.arguments[0], 0, 0, 0, 0, 0]); true }
+pub fn doctrine_apply_reward_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Equipment, call.arguments[0])); true }
+pub fn doctrine_remove_reward_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Equipment, call.arguments[0])); true }
+pub fn doctrine_post_read_before(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Touching } { DOCTRINES.touch_also(part(.Status, call.arguments[0])); true }
+pub fn doctrine_computed_gain_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { gain_stored(notice); true }
+pub fn doctrine_base_gain_notice(mut notice: collector.core.Notice) -> bool needs { collector.observe.changes.Touching } { gain_stored(notice); true }
