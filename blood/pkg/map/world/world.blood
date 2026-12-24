@@ -2,3 +2,6 @@
 namespace map.world
 
 pub struct World {}
+
+/// Goes up with every part that arrives, or turns out to be unreadable: a layer may have asked for it before.
+pub fn World.version(world: World) -> u64 { let _ = world; 0 }

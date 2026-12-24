@@ -8,5 +8,6 @@ pub fn Vision.nothing() -> Vision { Vision {} }
 
 pub fn Vision.build(mut out: Vision, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
 
-/// What the report of the map says about it.
+/// What the report of the map says about it, without the line of who looks at the map, which is the viewer layer's. `fog` says whether
+/// fog is drawn (Rust: `Notes.fog_drawn`), `last` has the lines about tables that were cut short.
 pub fn Vision.notes(made: Vision, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

@@ -1,0 +1,85 @@
+namespace map.hour
+
+test "what is asked about the hour is noted, and no more than that" {
+    let history = History.nothing()
+    let shown = HourColumns.of(history, Wanted.nothing())
+    let chosen = shown.choose(Wanted.nothing())
+    for (hour, day_from) in [(100i32, 96i32), (96, 96), (119, 96), (0, 0), (-1, -24), (43_800_000, 43_800_000)] {
+        shown.begin_gap(hour)
+        let asked = Asked.nothing()
+        let look = shown.look(history).read_by(chosen, asked)
+        assert asked.hours() == Hours.every() && asked.hours().hold(std.i32.MIN) && asked.hours().hold(std.i32.MAX)
+        // The end of a war, before, at and behind the hour.
+        assert look.reached(hour.to_i64() - 10) && asked.hours() == Hours { first: hour - 10, last: std.i32.MAX }
+        assert !look.reached(hour.to_i64() + 5) && asked.hours() == Hours { first: hour - 10, last: hour + 4 }
+        // Wider answers change nothing, nearer ones do.
+        assert look.reached(std.i64.MIN) && !look.reached(std.i64.MAX) && look.reached(hour.to_i64() - 11) && !look.reached(hour.to_i64() + 6)
+        assert asked.hours() == Hours { first: hour - 10, last: hour + 4 }
+        assert look.reached(hour.to_i64()) && asked.hours() == Hours { first: hour, last: hour + 4 }
+        for other in hour - 12..=hour + 8 {
+            // Within the noted hours every question has the same answer.
+            let same = (other >= hour - 10) && (other >= hour + 5) == false && (other >= hour)
+            assert asked.hours().hold(other) == same
+        }
+        let day = Asked.nothing()
+        assert shown.look(history).read_by(chosen, day).day() == .Some(day_from / 24) && day.hours() == Hours { first: day_from, last: day_from + 23 }
+        let now = Asked.nothing()
+        assert shown.look(history).read_by(chosen, now).hour() == .Some(hour) && now.hours() == Hours { first: hour, last: hour }
+        // Nobody notes anything for whoever may look at everything.
+        assert shown.look(history).hour() == .Some(hour) && shown.look(history).reached(hour.to_i64())
+    }
+    shown.begin(moment(1, 100))
+    let asked = Asked.nothing()
+    assert shown.look(history).read_by(chosen, asked).moment() == .Some(moment(1, 100)) && asked.hours() == Hours { first: 100, last: 100 }
+    // Without an hour there is no answer, and none to note.
+    let empty = HourColumns.of(history, Wanted.nothing())
+    let none = Asked.nothing()
+    let look = empty.look(history).read_by(chosen, none)
+    assert look.hour() is .None && look.day() is .None && !look.reached(0) && look.moment() is .None && none.hours() == Hours.every()
+}
+
+test "a reader gets what he named, and hears his own name for anything else" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let (one, other, third) = (record.tables.Table.of(200) ?? .Clock, record.tables.Table.of(202) ?? .Clock, record.tables.Table.of(474) ?? .Clock)
+        // Two tables are read for the hour, the second one for somebody else, and one column of the first as well.
+        let (every, own) = (Wanted.nothing(), Wanted.nothing())
+        every.rows(one)
+        every.rows(other)
+        own.number(number(one, one.columns()[0].name))
+        let history = History.fill(on, every, every, FAR_SHARE)
+        let shown = HourColumns.of(history, every)
+        let chosen = shown.choose(every)
+        show(on, history, Near.nothing(), moment(1, 1_300), chosen, mut shown)
+        let mine = shown.choose(own).of_reader("The radar layer", .Some(one))
+        let asked = Asked.nothing()
+        let look = shown.look(history).read_by(mine, asked)
+        let table = look.whole(one)?
+        assert table.numbers(number(one, one.columns()[0].name))?.value(0) == shown.look(history).whole(one)?.numbers(number(one, one.columns()[0].name))?.value(0)
+        let text = one.columns()[1].name.clone()
+        let refused = "The radar layer is refused: it reads "
+        let behind = ", which it does not name among what it reads"
+        assert (try table.cells(column(one, text))) is .Err(why) && why.why == "$refused${one.name()}.$text$behind"
+        for wrong in [try look.whole(other), try look.known(other), try look.table_of(.Recorded(other.id()))] { assert wrong is .Err(why) && why.why == "$refused${other.name()}$behind" }
+        assert (try look.seen(other)) is .Err(why) && why.why == "$refused${other.name()}$behind"
+        assert (try look.standing_of(.Recorded(other.id()))) is .Err(why) && why.why == "$refused${other.name()}$behind"
+        // Also a table that nobody has read.
+        assert (try look.known(third)) is .Err(why) && why.why == "$refused${third.name()}$behind"
+        assert look.seen(one)? == .Complete && look.standing_of(.Recorded(one.id()))? == .Some(.Complete)
+        // None of that depends on the hour, and neither does when a table was read last, which his key has.
+        assert look.last_read(one)? == shown.look(history).last_read(one)? && look.last_read(one)? is .Some(_) && asked.hours() == Hours.every()
+        assert (try look.last_read(other)) is .Err(why) && why.why == "${refused}when ${other.name()} was read$behind"
+        assert (try look.sampled(other)) is .Err(why) && why.why == "${refused}when ${other.name()} was read$behind"
+        assert look.sampled(one)?.last == look.last_read(one)? && asked.hours() == Hours { first: 1_300, last: 1_300 }
+        assert shown.look(history).last_read_of(mine) == look.last_read(one)? && shown.look(history).last_read_of(chosen) is .None
+        // Whoever named nothing gets nothing.
+        let nobody = Chosen.nothing()
+        assert (try shown.look(history).read_by(nobody, asked).known(one)) is .Err(why) && why.why == "Nobody is refused: it reads ${one.name()}$behind"
+    }
+}

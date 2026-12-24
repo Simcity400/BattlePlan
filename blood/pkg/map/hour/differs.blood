@@ -19,7 +19,7 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
         let (old, new) = (try before.table_of(table), try now.table_of(table))
         if old is .Err(why) && new is .Err(other) && why == other { continue }
         for at in now.columns.tables[place].from..now.columns.tables[place].to {
-            if !chosen.held.contains(at) && !chosen.others.contains(at) { continue }
+            if !chosen.has[at] { continue }
             let column = now.columns.columns[at].column
             if column.field == .Read { continue }
             let made = Differs { column, rows: [], ticking: [], everything: true }
@@ -30,16 +30,19 @@ pub fn differ(before: Hour, now: Hour, chosen: Chosen, mut out: Vec<Differs>) {
 }
 
 priv fn differ_in(old: TableAt, new: TableAt, at: u64, before: Hour, now: Hour, mut out: Differs) {
-    let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return }
     let .Some(old_at) = before.columns.columns.find_index({ held => held.column == out.column }) else { return }
-    let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
     if before.columns.columns[old_at].moment != before.columns.moment() { return }
-    out.everything = false
     let same_run = before.columns.moment() is .Some(first) && now.columns.moment() is .Some(second) && first.at.run == second.at.run
     // Nothing changed after the same hour of the same run: these are the same cells.
     let since = now.columns.columns[at].since
-    if same_run && since == before.columns.columns[old_at].since && since > std.i32.MIN { return }
-    let passed = (now.hour() ?? 0).to_i64() - (before.hour() ?? 0).to_i64()
+    if same_run && since == before.columns.columns[old_at].since && since > std.i32.MIN {
+        out.everything = false
+        return
+    }
+    let (.Some(old_rows), .Some(new_rows)) = (old.rows, new.rows) else { return }
+    out.everything = false
+    let (one, other) = (before.numbers_of(old_at), now.numbers_of(at))
+    let passed = (now.columns.hour() ?? 0).to_i64() - (before.columns.hour() ?? 0).to_i64()
     if one.coded() is .Some(left) && other.coded() is .Some(right) && left.run == right.run && left.era == right.era {
         // The same codes mean the same cells, and nearly all are the same.
         for row in 0..left.codes.len() {

@@ -83,7 +83,7 @@ priv fn tell_table(on: record.file.Recording, wanted: map.hour.Wanted, asked: [A
         if way == .History && table.shape == .State { left += shown.left(chosen).len() }
         shown.finish(on, map.hour.Near.nothing(), chosen)
         let head = "run ${one.at.run} hour ${one.at.hour} ${label(on.container.root, id)}"
-        let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash(shown.look(history).standing_of(id) ?? .NotInSession) }
+        let standing = if table.standings.is_empty() || one.at.hour < table.standings[0].from { 0u64 } else { standing_hash((shown.look(history).standing_of(id) ?? .None) ?? .NotInSession) }
         // Which rows were read is only asked of a table that was cut short; the reference tells it always.
         let reads = record.hour.read(on, record.hour.Kept.nothing(), [record.hour.Wish { table: id, fields: if way == .File && table.column(.Read) is .Some(_) { [.Read] } else { [] }, rows: .All }], [one.at])
         let marks: Vec<record.file.Plane> = if way == .File { reads[0].columns.clone() } else { [] }

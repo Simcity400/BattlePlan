@@ -33,7 +33,7 @@ priv fn compare(on: record.file.Recording, history: History, wanted: Wanted, apa
             hours.push(hour)
             hour += apart
         }
-        for era in history.runs[run].eras { for near in [era.last, era.last + 1] { if near <= history.runs[run].through && !hours.contains(near) { hours.push(near) } } }
+        for lane in history.runs[run].lanes { for era in lane { for near in [era.last, era.last + 1] { if near <= history.runs[run].through && !hours.contains(near) { hours.push(near) } } } }
         for hour in hours {
             shown.begin(Moment { at: record.file.RunHour { run: history.runs[run].run, hour }, read_from: history.runs[run].first })
             if made.hours % 2 == 0 { history.at(chosen, mut shown) } else { history.at_beside(chosen, mut shown) }
@@ -66,6 +66,33 @@ test "the history answers every hour as the file does" {
     }
 }
 
+/// Whether two histories have the same runs, eras and marks, whatever the order of their columns.
+priv fn is_as(history: History, other: History) -> bool {
+    if history.runs.len() != other.runs.len() || history.lanes.len() != other.lanes.len() || history.unheld.len() != other.unheld.len() { return false }
+    for run in 0..history.runs.len() {
+        let (one, two): (view RunHistory, view RunHistory) = (history.runs[run], other.runs[run])
+        if one.run != two.run || one.first != two.first || one.through != two.through || one.place != two.place || one.marks.len() != two.marks.len() { return false }
+        for lane in 0..history.lanes.len() {
+            let .Some(same) = other.lane_of(history.lanes[lane].column) else { return false }
+            if history.lanes[lane].rows != other.lanes[same].rows || one.lanes[lane].len() != two.lanes[same].len() { return false }
+            for era in 0..one.lanes[lane].len() { if one.lanes[lane][era].origin != two.lanes[same][era].origin || one.lanes[lane][era].last != two.lanes[same][era].last { return false } }
+            for at in 0..one.marks.len() / history.lanes.len() { if one.marks[at * history.lanes.len() + lane].era != two.marks[at * history.lanes.len() + same].era { return false } }
+        }
+        // The same rows with the same keys, whatever their numbers in the campaign.
+        for table in history.tables {
+            let (rows, others) = (try history.rows.in_run(table, one.run), try other.rows.in_run(table, one.run))
+            let (.Ok(rows_here), .Ok(rows_there)) = (rows, others) else { return false }
+            let (.Some(here), .Some(there)) = (rows_here, rows_there) else {
+                if (rows_here is .None) != (rows_there is .None) { return false }
+                continue
+            }
+            if here.len() != there.len() { return false }
+            for row in 0..here.len() { if here.key(row) != there.key(row) || here.by_key(row) != there.by_key(row) { return false } }
+        }
+    }
+    true
+}
+
 /// The first `length` bytes of the recording that was followed while it was written.
 priv fn following() -> (Vec<u8>, Vec<u64>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let commits: Vec<u64> = []
@@ -86,7 +113,8 @@ test "a history follows a recording that is being written" {
         on.hold_epochs()
         let wanted = every_column(on)
         let history = History.fill(on, wanted, wanted, FAR_SHARE)
-        let (taken, filled) = (0u64, 0u64)
+        let read: u64 = 0
+        let every: u64 = 0
         for i in 1..commits.len() {
             // Not every state is looked at: the ones between are passed over.
             if i % 9 != 0 && i + 1 != commits.len() { continue }
@@ -95,18 +123,23 @@ test "a history follows a recording that is being written" {
             let .Some(newer) = move found else { assert false; return }
             let old = std.mem.replace(mut on, newer)
             old.close()
+            let followed = history.follow(on)
+            read += followed.epochs
+            assert history.take(followed)
+            // The runs have new columns by now.
             wanted = every_column(on)
-            history = history.follow(on, wanted, wanted, FAR_SHARE)
-            taken += history.taken_over
-            filled += history.filled
+            assert history.join(history.beside(on, wanted, FAR_SHARE))
             assert history.unheld.is_empty()
             let made = compare(on, history, wanted, 1_500)
             assert made.found.is_empty() && made.cells > 0
             // It holds as much as one that is filled anew: what it lacked would be read from the file, and nobody would see it.
-            assert compare(on, History.fill(on, wanted, wanted, FAR_SHARE), wanted, 1_500).left == made.left
+            let anew = History.fill(on, wanted, wanted, FAR_SHARE)
+            assert compare(on, anew, wanted, 1_500).left == made.left
+            for run in 0..anew.runs.len() { for lane in 0..anew.lanes.len() { every += anew.runs[run].lanes[lane].len() } }
+            assert is_as(history, anew)
         }
         // What was finished before is not read again.
-        assert taken > filled && filled > 0
+        assert read > 0 && read < every / 2
     }
 }
 
@@ -140,14 +173,22 @@ test "what was filled beside a history joins it" {
         let first = compare(on, history, wanted, 1_500)
         assert first.found.is_empty() && first.left > 0
         // A view from before the join goes on.
-        let early = HourColumns.of(history, far)
-        let chosen = early.choose(far)
+        let early = HourColumns.of(history, wanted)
+        let chosen = early.choose(wanted)
+        let run = history.runs[0].clone()
+        let last = Moment { at: record.file.RunHour { run: run.run, hour: run.through }, read_from: run.first }
+        show(on, history, Near.nothing(), last, chosen, mut early)
+        assert !early.is_held(chosen)
         let beside = history.beside(on, wanted, NEAR_SHARE)
-        assert beside.unheld.is_empty() && beside.filled > 0 && beside.lanes.all({ lane => lane.share == NEAR_SHARE })
+        assert beside.unheld.is_empty() && beside.changes() > 0 && beside.lanes.all({ lane => lane.share == NEAR_SHARE })
         assert history.join(beside)
-        let run = history.runs[0]
-        show(on, history, Near.nothing(), Moment { at: record.file.RunHour { run: run.run, hour: run.through }, read_from: run.first }, chosen, mut early)
         let cells: u64 = 0
+        assert early.differences(history, on, chosen, mut cells).is_empty() && cells > 0
+        // With its next hour it takes what joined from there as well.
+        early.begin(last)
+        history.at(chosen, mut early)
+        assert early.is_held(chosen) && early.left(chosen).is_empty()
+        cells = 0
         assert early.differences(history, on, chosen, mut cells).is_empty() && cells > 0
         // Now it holds as much as one that was filled at once.
         for table in wanted.tables { for field in table.fields { assert history.holds(record.file.Column { table: table.table, field }) } }
@@ -156,23 +197,31 @@ test "what was filled beside a history joins it" {
         assert joined.found.is_empty() && joined.left == compare(on, every, wanted, 1_500).left
         // Nothing is left to fill, and to take in nothing changes nothing.
         let nothing = history.beside(on, wanted, NEAR_SHARE)
-        assert nothing.lanes.is_empty() && nothing.filled == 0 && history.join(nothing) && history.lanes.len() == every.lanes.len()
-        // A run that began earlier, ended later or has another number is another run.
+        assert nothing.lanes.is_empty() && nothing.changes() == 0 && history.join(nothing) && history.lanes.len() == every.lanes.len()
+        // A run that lies elsewhere in the file is another state of it, and so is one more run.
         for wrong in 0..3u64 {
             let other = history.beside(on, wanted, NEAR_SHARE)
-            if wrong == 0 { other.runs[0].through -= 1 } else if wrong == 1 { other.runs[0].first += 1 } else { other.runs[0].run += 1 }
+            if wrong == 0 { other.runs[0].place = .None } else if wrong == 1 { other.runs.push(RunHistory.nothing()) } else if other.runs[0].place is .Some(place) {
+                other.runs[0].place = .Some(record.file.RunRef { run: place.run, first: place.first, through: place.through + 1, directory: place.directory, page: place.page })
+            }
             assert !history.join(other)
         }
-        // The recording grows. What was filled beside the shorter one does not fit the longer.
-        let late = history.beside(on, wanted, NEAR_SHARE)
+        // The recording grows. What was filled beside the shorter one does not fit the longer until it has followed as well.
+        let part = History.fill(on, far, wanted, FAR_SHARE)
+        let late = part.beside(on, wanted, NEAR_SHARE)
         std.sys.Fs.write("r", file)?
         let found = on.newer(mut unpacker)?
         let .Some(newer) = move found else { assert false; return }
         let old = std.mem.replace(mut on, newer)
         old.close()
-        history = history.follow(on, wanted, wanted, FAR_SHARE)
-        assert history.taken_over > 0 && !history.join(late)
-        assert compare(on, history, wanted, 1_500).found.is_empty()
+        for one in [0u64, 1] {
+            let followed = if one == 0 { history.follow(on) } else { part.follow(on) }
+            assert if one == 0 { history.take(followed) } else { part.take(followed) }
+        }
+        assert !part.join(late.clone())
+        assert late.take(late.follow(on)) && part.join(late)
+        assert compare(on, history, wanted, 1_500).found.is_empty() && compare(on, part, wanted, 1_500).found.is_empty()
+        assert is_as(part, history)
         // The columns that joined keep the share they were filled with.
         for lane in history.lanes { assert lane.share == NEAR_SHARE || lane.column.field is .Alive | .Read || far.holds(lane.column) }
     }
@@ -194,7 +243,8 @@ test "a table that one of two joined histories cannot hold is read from the file
         near.add(record.file.Column { table, field: .Value(1) })
         let history = History.fill(on, far, near, FAR_SHARE)
         let beside = history.beside(on, near, NEAR_SHARE)
-        beside.give_up(0, 0, "the test says so")
+        beside.runs[0].tables[0].source = .File
+        beside.unheld.push(Unheld { run: 1, table: "200", why: "the test says so" })
         assert history.join(beside) && history.unheld.len() == 1
         let shown = HourColumns.of(history, near)
         let chosen = shown.choose(near)
@@ -208,6 +258,22 @@ test "a table that one of two joined histories cannot hold is read from the file
 }
 
 priv fn moment(run: u32, hour: i32) -> Moment { Moment { at: record.file.RunHour { run, hour }, read_from: 1_000 } }
+
+/// What is wrong with the rows and numbers that a loop gets in one go, by what each row says alone.
+priv fn in_one_go(table: TableAt, numbers: Numbers) -> str {
+    let (places, cells): (Vec<u32>, Vec<i64>) = ([7, 7, 7], [])
+    let rows = table.there(mut places).to_vec()
+    if rows != [row.to_u32() for row in 0..table.count if table.holds(row)] { return "other rows are there" }
+    // From behind, and with one that the table never had.
+    rows.push(table.count.to_u32() + 100_000)
+    rows.reverse()
+    for none in [std.i64.MIN, -1] {
+        let made = numbers.of_rows(rows, none, mut cells)
+        if made.len() != rows.len() { return "not a number for each row" }
+        for i in 0..rows.len() { if made[i] != (numbers.value(rows[i].to_u64()) ?? none) { return "row ${rows[i]} has another number in one go" } }
+    }
+    if numbers.of_rows([], 0, mut cells).is_empty() { "" } else { "numbers without rows" }
+}
 
 /// The names of the map's columns are those of real tables; the made recording has tables 200, 202 and 474 filled.
 priv fn told_rows(hour: Hour) -> str fails { Withheld } {
@@ -227,6 +293,8 @@ priv fn told_rows(hour: Hour) -> str fails { Withheld } {
         if numbers.coded() is .Some(coded) && coded.book.number(coded.codes[row].to_u64()) != (numbers.value(row) ?? coded.book.number(coded.codes[row].to_u64())) { return "row $row has another code" }
         if whole.born(row) is .Some(born) && born > (hour.hour() ?? 0) { return "row $row is born later" }
     }
+    let wrong = in_one_go(whole, numbers)
+    if !wrong.is_empty() { return wrong }
     let .Some(rows) = whole.rows() else { return "no order" }
     for place in 1..rows.len() { if rows.key(rows.by_key(place)) <= rows.key(rows.by_key(place - 1)) { return "the keys do not rise" } }
     "$there rows of ${whole.count}, sum $sum"
@@ -245,25 +313,33 @@ test "a layer gets the hour's rows by name, or hears why not" {
         let wanted = Wanted.nothing()
         wanted.number(number(table, table.columns()[0].name))
         let history = History.fill(on, wanted, wanted, FAR_SHARE)
-        let (held, plain) = (HourColumns.of(history, wanted), HourColumns.of(History.nothing(), wanted))
+        let empty = History.nothing()
+        let (held, plain) = (HourColumns.of(history, wanted), HourColumns.of(empty, wanted))
         let every = held.choose(wanted)
         // What the history tells is what the file tells, in the words of a layer.
         for hour in [1_000i32, 1_300, 3_999] {
             show(on, history, Near.nothing(), moment(1, hour), every, mut held)
             let told = told_rows(held.look(history))?
             assert !told.starts_with("0 rows") && told.contains("sum")
-            assert held.look(history).seen(table) == .Complete && held.look(history).last_change(every) is .Some(change) && change.run == 1 && change.hour <= hour
+            assert held.look(history).seen(table)? == .Complete && held.look(history).last_change(every) is .Some(change) && change.run == 1 && change.hour <= hour
+            // Straight from the file they come in one go as well.
+            plain.begin(moment(1, hour))
+            read_columns(on, record.hour.Kept.nothing(), [0, 1, 2], mut plain)
+            assert plain.look(empty).numbers_of(2).value(0) == held.look(history).numbers_of(2).value(0)
+            let cells: Vec<i64> = []
+            let rows: Vec<u32> = [row.to_u32() for row in 0..held.columns[2].codes.len()]
+            assert plain.look(empty).numbers_of(2).of_rows(rows, -7, mut cells).to_vec() == held.look(history).numbers_of(2).of_rows(rows, -7, mut cells.clone()).to_vec()
         }
-        assert plain.choose(wanted).others.len() == 3 && !plain.choose(wanted).is_held() && every.is_held()
+        assert !plain.is_held(plain.choose(wanted)) && held.is_held(every)
         // From hour 4,000 on the table is cut short: whoever wants all rows is refused, whoever takes what is known is not.
         show(on, history, Near.nothing(), moment(1, 4_050), every, mut held)
         let look = held.look(history)
         assert (try look.whole(table)) is .Err(why) && why.why.contains("is truncated (") && why.why.ends_with(" missing rows)")
-        assert (try look.known(table)) is .Ok(known) && known.missing > 0
-        assert look.seen(table) is .Truncated { .. } && look.seen(table).note(table, "gone") is .Some(line) && line.starts_with("Table ${table.name()} truncated (")
+        assert (try look.known(table)) is .Ok(known) && known.missing > 0 && known.count > 0 && in_one_go(known, known.numbers(number(table, table.columns()[0].name))?) == ""
+        assert look.seen(table)? is .Truncated { .. } && look.seen(table)?.note(table, "gone") is .Some(line) && line.starts_with("Table ${table.name()} truncated (")
         // A table and a column that nobody asked for.
         assert (try look.whole(.Provinces)) is .Err(why) && why.why == "Provinces is not read by the map's layers here"
-        assert look.seen(.Provinces) == .NotRead && look.seen(.Provinces).note(.Provinces, "x") is .None
+        assert look.seen(.Provinces)? == .NotRead && look.seen(.Provinces)?.note(.Provinces, "x") is .None
         let other = table.columns()[1].name.clone()
         assert (try look.known(table)?.cells(column(table, other))) is .Err(why) && why.why == "${table.name()}.$other is not read by the map's layers here"
         // A history that was filled for other tables does not know the rows of this one: it must not pass for an empty table.
@@ -303,7 +379,40 @@ test "the rows of a log are there from the hour in which they were born" {
             let told = record.hour.log_at(on, log, moment(1, hour).at, 0, std.u64.MAX)
             assert log_rows(shown.look(history), log, told)? == count
         }
+        // The last change is told, never a later one: as long as it stays the rows are the same, and with it they are others.
+        let .Some(run) = on.run(1) else { assert false; return }
+        let (changes, rows, before): (u64, u64, Option<LastChange>) = (0, 0, .None)
+        let last: Vec<(Option<i64>, Vec<u8>)> = []
+        for hour in run.directory.first..run.directory.first + 1_500 {
+            show(on, history, Near.nothing(), moment(1, hour), every, mut shown)
+            let look = shown.look(history)
+            let .Some(change) = look.last_change(every) else { assert false; return }
+            assert change.hour <= hour
+            let table = look.table_of(log)?
+            let (numbers, texts) = (table.cells(record.file.Column { table: log, field: .Value(0) })?, Bytes.of(table.cells(record.file.Column { table: log, field: .Value(1) })?))
+            let room: Vec<u8> = []
+            let now: Vec<(Option<i64>, Vec<u8>)> = [(numbers.value(row), if texts.value(row, mut room) is .Some(text) { text.to_vec() } else { [] }) for row in 0..table.count]
+            if before == .Some(change) { assert now == last } else { changes += 1 }
+            if table.count > rows { assert change.hour == hour }
+            rows = table.count
+            before = .Some(change)
+            last = now
+        }
+        assert rows > 5 && changes >= rows && changes < 1_400
     }
+}
+
+test "a later change of a log's row counts as its last one" {
+    let block = record.file.AmendmentBlock { count: 1, first: 120, last: 130, low: 0, high: 0, extent: record.file.Extent { offset: 1, stored: 1, raw: 1, codec: .Packed, check: 0 } }
+    let table = record.file.TableDirectory {
+        table: .Recorded(474), shape: .Log, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0
+        key_blocks: [], standings: [], columns: [], log_blocks: [], amendments: [block]
+    }
+    // Rows were born at 100 and 125. Between 120 and 130 any hour may have a change, and nobody knows which.
+    for (hour, born, since) in [(99i32, 0u64, std.i32.MIN), (100, 1, 100), (119, 1, 100), (120, 1, 120), (123, 1, 123), (125, 2, 125), (129, 2, 129), (130, 2, 130), (131, 2, 130), (9_000, 2, 130)] {
+        assert log_since(table, [100i32, 125][0..born], hour) == since
+    }
+    assert log_since(table, [], 119) == std.i32.MIN && log_since(table, [100, 140], 150) == 140
 }
 
 test "two runs that changed last in the same hour are compared all the same" {
@@ -385,6 +494,18 @@ test "what cannot be held is read from the file, and refused there by name" {
         // Every hour is told as the file tells it: whole where it can be read, refused where it cannot.
         let made = compare(on, history, wanted, 499)
         assert made.found.is_empty() && made.left > 0
+        // Where a table is damaged nobody knows when it changed last, whatever the others say. Elsewhere it is known.
+        let harmed = HourColumns.of(history, wanted)
+        let named = harmed.choose(wanted)
+        let (known, unknown) = (0u64, 0u64)
+        for hour in run.directory.first..run.directory.through + 1 {
+            if hour % 197 != 0 { continue }
+            show(on, history, Near.nothing(), moment(1, hour), named, mut harmed)
+            let is_damaged = harmed.tables.any({ one => one.standing is .Unreadable(_) })
+            assert (harmed.look(history).last_change(named) is .None) == is_damaged
+            if is_damaged { unknown += 1 } else { known += 1 }
+        }
+        assert known > 0 && unknown > 0
         // Keys that cannot be read: the cells are there, and nobody knows whose they are. That is no empty table.
         let nameless = file.clone()
         let keys = table.key_blocks[0].section.extent
@@ -404,12 +525,13 @@ test "what cannot be held is read from the file, and refused there by name" {
             if table.table != .Recorded(200) { continue }
             for column in mut table.columns { if column.field == .Value(0) { column.kind = .Bytes } }
         }
+        // The run lies where it lay, so only a history that begins anew looks at its columns.
         let other = History.fill(whole, wanted, wanted, FAR_SHARE)
         assert other.unheld.any({ one => one.why == "a column holds something else than this version expects" })
         let shown = HourColumns.of(other, wanted)
         let every = shown.choose(wanted)
         show(whole, other, Near.nothing(), moment(1, 1_500), every, mut shown)
-        assert shown.look(other).standing_of(.Recorded(200)) is .Some(standing) && standing is .Unavailable { reason } && reason.contains("was recorded as Bytes; this build's schema expects Number")
+        assert shown.look(other).standing_of(.Recorded(200))? is .Some(standing) && standing is .Unavailable { reason } && reason.contains("was recorded as Bytes; this build's schema expects Number")
     }
 }
 
