@@ -66,6 +66,10 @@ priv fn Test_page.is_menu(p: Test_page, key: draw.marks.Key) -> bool { key == p.
 priv fn Test_page.mark(p: Test_page, mut layers: Vec<ui.route.Layer>) {
     for l in 0..layers.len() {
         layers[l].walk.clear()
+        // egui makes room for 600 by 400 points before it knows how large a menu is.
+        let places: Vec<ui.route.Place> = []
+        for place in layers[l].places { if (place.rect.width() - 600.0).abs() > 0.01 || (place.rect.height() - 400.0).abs() > 0.01 { places.push(place) } }
+        layers[l].places = places
         let key = layers[l].key
         if p.is_menu(key) {
             layers[l].holds_tab = true
