@@ -1,6 +1,6 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png inflate picture jpeg wave ogg madeogg pixels encode memory
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png far inflate picture jpeg wave ogg madeogg pixels encode memory
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
@@ -164,6 +164,24 @@ def png_cases(rng):
     for i in range(400):
         data = random_png(rng, extra=[(rng.choice([b"tEXt", b"iCCP", b"eXIf", b"zTXt"]), b"name\0\0" + zlib.compress(bytes(rng.randrange(3000))) + bytes(rng.randrange(700)))])
         yield "png", rng.choice(READINGS) + f",limit={rng.choice([0, 1, 60, 128, 200, 256, 300, 512, 1000, 1500, 5000, 100000])}", made(f"png/limit-{i}.png", data), "-"
+
+
+def far(rng):
+    """Larger pictures with two faults: a filter that isn't one, and after it a stream that breaks. How far apart they are decides which
+    one the crate names, because it unpacks eight KiB at a time and looks at a row once 32 KiB lie behind it."""
+    for i in range(600):
+        width, height = rng.randrange(20, 300), rng.randrange(60, 400)
+        size, total = 4 * width + 1, (4 * width + 1) * height
+        raw = bytearray(b"".join(bytes([rng.randrange(5)]) + rng.randbytes(20) * (width // 5) + bytes(width % 5 * 4) for _ in range(height)))
+        row = rng.randrange(height)
+        raw[row * size] = rng.randrange(5, 256)
+        ends = min(total, max(0, row * size + rng.choice([rng.randrange(-20_000, 100_000), rng.randrange(-9000, 9000), 32_768 + rng.randrange(-9000, 9000)])))
+        pack = zlib.compressobj(rng.choice([0, 1, 6, 9]), zlib.DEFLATED, 15)
+        body = pack.compress(bytes(raw[:ends])) + pack.flush(zlib.Z_FULL_FLUSH) + rng.choice([b"\x07", b"\x01\0\0\0\0", b"\x05" + bytes(40)])
+        piece = rng.choice([len(body), 100, 8192, 5000])
+        out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        for at in range(0, len(body), piece): out += chunk(b"IDAT", body[at:at + piece])
+        yield "png", rng.choice(["-", "expand,alpha", "check", "strip,buffered"]), made(f"far/{i}.png", out + chunk(b"IEND", b"")), "-"
 
 
 def inflate(rng):
@@ -519,7 +537,7 @@ def memory(rng):
         yield "lz4", "-", path, "-"
 
 
-CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "inflate": inflate}
+CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "far": far, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:
