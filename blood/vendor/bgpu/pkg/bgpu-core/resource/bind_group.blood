@@ -63,8 +63,8 @@ fn State.group_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: 
 
 pub fn Device.create_bind_group(d: Device, desc: BindGroupDescriptor) -> BindGroupId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BindGroupId {
-        let i = add_group(mut l.state.slot[0], l.gear, desc)
-        BindGroupId { at: l.state.slot[0].groups.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_group(mut l.state[0], l.gear[0], desc)
+        BindGroupId { at: l.state[0].groups.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -137,8 +137,29 @@ priv fn make_group(mut s: State, g: Gear, desc: BindGroupDescriptor, mut to: Gro
     out
 }
 
-/// Keeps the order of equal ones. These lists are short, and most come in order.
-priv fn sort_by_key<T: std.Copy>(mut list: Vec<T>, key: |T| -> u32 from { key }) {
+/// Lists of up to this many are sorted in their place.
+priv const SHORT_LIST: u64 = 24
+
+/// Keeps the order of equal ones. Most of these lists are short and come in order, but a binding array can have a great many.
+fn sort_by_key<T: std.Copy>(mut list: Vec<T>, key: |T| -> u32 from { key }) {
+    if list.len() > SHORT_LIST {
+        // Each key with the place of what it is of, so that no two are equal.
+        let order: Vec<u64> = Vec.with_capacity(list.len())
+        for i in 0..list.len() { order.push(key(list[i]).to_u64() << 32 | i) }
+        std.slice.sort_u64(mut order)
+        for start in 0..list.len() {
+            // What belongs here, then what belongs where that was, and so on until it comes back.
+            let at = start
+            while true {
+                let from = order[at] & 0xFFFF_FFFF
+                order[at] = at
+                if from == start { break }
+                list.swap(at, from)
+                at = from
+            }
+        }
+        return
+    }
     for i in 1..list.len() {
         let at = i
         while at > 0 && key(list[at - 1]) > key(list[at]) {
@@ -186,6 +207,9 @@ priv fn bind_resource(s: State, g: Gear, r: BindingResource, decl: bgpu_types.Bi
         .TextureViewArray(all) => {
             s.check_array(decl.count, all.len())?
             let first = to.textures.len()
+            out.views.reserve(all.len())
+            out.textures.reserve(all.len())
+            out.texture_inits.reserve(all.len())
             for id in all { bind_view(s, g, id, decl, mut out, mut to)? }
             (first, all.len())
         }

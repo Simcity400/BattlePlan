@@ -25,7 +25,7 @@ fn supports(device: bgpu_d3d12.ID3D12Device, feature: bgpu_d3d12.D3D12_FEATURE, 
 }
 
 /// The version of the driver, as four numbers. All zero if it does not say.
-priv fn driver_version(a: bgpu_d3d12.IDXGIAdapter3) -> Option<[u64; 4]> needs { bgpu_hal.Gpu } {
+fn driver_version(a: bgpu_d3d12.IDXGIAdapter3) -> Option<[u64; 4]> needs { bgpu_hal.Gpu } {
     let v = try { a.as_adapter().check_interface_support(bgpu_d3d12.IDXGIDevice.IID)? } catch { bgpu_d3d12.Error { .. } => return .None }
     let u = v.to_u64()
     .Some([u >> 48, (u >> 32) & 0xFFFF, (u >> 16) & 0xFFFF, u & 0xFFFF])
@@ -74,8 +74,8 @@ priv fn dxc_shader_model(m: bgpu_types.DxcShaderModel) -> bnaga.hlsl.ShaderModel
     }
 }
 
-/// Opens a device on the adapter and asks what it can do. `.None` if it cannot do what WebGPU needs.
-fn Instance.expose(i: Instance, raw: bgpu_d3d12.IDXGIAdapter3) -> Option<bgpu_hal.ExposedAdapter> needs { bgpu_hal.Gpu } {
+/// Opens a device on the adapter and asks what it can do. `.None` if it cannot do what WebGPU needs: `outcome` says why.
+fn Instance.expose(i: Instance, raw: bgpu_d3d12.IDXGIAdapter3, mut outcome: AdapterOutcome) -> Option<bgpu_hal.ExposedAdapter> needs { bgpu_hal.Gpu } {
     let desc = raw.as_adapter2().get_desc2() ?? bgpu_d3d12.DXGI_ADAPTER_DESC2 {}
     let l = i.libraries
     let device: bgpu_d3d12.ID3D12Device = try {
@@ -84,13 +84,22 @@ fn Instance.expose(i: Instance, raw: bgpu_d3d12.IDXGIAdapter3) -> Option<bgpu_ha
         } else {
             i.device_factory.create_device(raw.as_unknown(), bgpu_d3d12.D3D_FEATURE_LEVEL_11_0)?
         }
-    } catch { bgpu_d3d12.Error { .. } => return .None }
+    } catch { bgpu_d3d12.Error { result } => {
+        outcome = .CreateDeviceError(result)
+        return .None
+    } }
     i.own(device.raw)
     let level = feature_level(device)
-    if level.raw < bgpu_d3d12.D3D_FEATURE_LEVEL_11_0.raw || level.raw > bgpu_d3d12.D3D_FEATURE_LEVEL_12_2.raw { return .None }
+    if level.raw < bgpu_d3d12.D3D_FEATURE_LEVEL_11_0.raw || level.raw > bgpu_d3d12.D3D_FEATURE_LEVEL_12_2.raw {
+        outcome = .UnknownFeatureLevel(level.raw)
+        return .None
+    }
     let f = DeviceFeatures.query(device)
     // Unbounded arrays of samplers need the second tier.
-    if f.binding_tier < 2 { return .None }
+    if f.binding_tier < 2 {
+        outcome = .ResourceBindingTier2Requirement
+        return .None
+    }
 
     let name = bgpu_d3d12.wide_text(desc.description)
     let version = driver_version(raw)
@@ -105,7 +114,12 @@ fn Instance.expose(i: Instance, raw: bgpu_d3d12.IDXGIAdapter3) -> Option<bgpu_ha
         .None => .None,
     }
     // DXC writes no code for the models before 6.
-    if compiled is .Some(m) && m < bnaga.hlsl.ShaderModel.V6_0 { return .None }
+    let too_old = if compiled is .Some(m) { m < bnaga.hlsl.ShaderModel.V6_0 } else { false }
+    if too_old {
+        outcome = .ShaderModel6Requirement
+        return .None
+    }
+    outcome = .Success { feature_level: level, shader_model: model }
     let is_warp = name.contains("Microsoft Basic Render Driver")
     let caps = PrivateCapabilities {
         instance_flags: i.flags,

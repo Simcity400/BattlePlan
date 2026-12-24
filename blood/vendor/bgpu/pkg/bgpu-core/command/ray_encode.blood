@@ -95,7 +95,7 @@ priv fn encode_ray_command(mut s: State, mut g: Gear, mut w: Work, mut p: RayPro
         .SetPipeline(name) => {
             let i = try { s.here(g, t.more, .RayTracingPipeline, name)? } catch { x => fail ray_fault(.Device(move x), .SetPipelineRayTracing) }
             p.pipeline = .Some(i)
-            if s.ray_pipelines.mark(i, s.mark) { w.run.held.ray_pipelines.push(i) }
+            if s.ray_pipelines.mark(i, s.mark) { w.run.held[0].ray_pipelines.push(i) }
             g.encoders[e].set_ray_tracing_pipeline(s.ray_pipelines.items[i.to_u64()].raw)
             p.state.change_layout(s, s.ray_pipelines.items[i.to_u64()].layout)
         }

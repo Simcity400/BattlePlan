@@ -85,7 +85,7 @@ priv fn PipelineDesc.create(p: PipelineDesc, d: Device) -> bgpu_d3d12.ID3D12Pipe
 
 /// How the pipeline layout `layout` wants its shaders written.
 priv fn Device.layout_options(d: Device, layout: bgpu_hal.PipelineLayout) -> std.sync.Shared<bnaga.hlsl.Options> {
-    std.sync.Mutex.with(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| -> std.sync.Shared<bnaga.hlsl.Options> { t.get(layout.entry) })
+    std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| -> std.sync.Shared<bnaga.hlsl.Options> { t.get(layout.entry) })
 }
 
 priv fn fixed_state(desc: bgpu_hal.RenderPipelineDescriptor, layout: LayoutShared) -> bgpu_d3d12.D3D12_GRAPHICS_PIPELINE_STATE_DESC {

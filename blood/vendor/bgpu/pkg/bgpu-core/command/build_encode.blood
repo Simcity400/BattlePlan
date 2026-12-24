@@ -74,7 +74,7 @@ priv fn plan_and_build(mut s: State, mut g: Gear, mut w: Work, mut to: BuildScra
     for i in b.tlases.first..b.tlases.end() {
         let r = t.tlases[i.to_u64()]
         let tlas = s.build_here(g, m, .Tlas, r.tlas)?
-        if s.tlases.mark(tlas, s.mark) { w.run.held.tlases.push(tlas) }
+        if s.tlases.mark(tlas, s.mark) { w.run.held[0].tlases.push(tlas) }
         let start = to.instances.len()
         let content = plan_instances(mut s, g, mut w, mut to, m, t, tlas, r.instances)?
         made.tlases.push(BuiltTlas { tlas, content: move content })
@@ -101,7 +101,7 @@ priv fn State.build_here(s: State, g: Gear, m: Tape, kind: ResourceKind, n: Name
     try { s.here(g, m, kind, n)? } catch { e => fail BuildAccelerationStructureError.Device(move e) }
 }
 
-fn State.keep_blas(mut s: State, mut w: Work, i: u32) { if s.blases.mark(i, s.mark) { w.run.held.blases.push(i) } }
+fn State.keep_blas(mut s: State, mut w: Work, i: u32) { if s.blases.mark(i, s.mark) { w.run.held[0].blases.push(i) } }
 
 /// Has a build read part of a buffer, which must have it.
 priv fn read_for_build(s: State, g: Gear, mut w: Work, mut to: BuildScratch, m: Tape, n: Name) -> u32 fails { BuildAccelerationStructureError } {
@@ -227,22 +227,22 @@ priv fn plan_instances(mut s: State, g: Gear, mut w: Work, mut to: BuildScratch,
         if x.flags & both == both { fail BuildAccelerationStructureError.TlasInstanceFlagsInvalid(x.flags) }
         let blas = s.build_here(g, m, .Blas, x.blas)?
         let at = blas.to_u64()
-        let is_new = s.blases.items[at].seen_in != s.tlas_mark
-        s.blases.items[at].seen_in = s.tlas_mark
+        let facts = s.blas_facts[at]
+        let is_new = facts.seen_in != s.tlas_mark
+        if is_new { s.blas_facts[at].seen_in = s.tlas_mark }
         if is_new { s.keep_blas(mut w, blas) }
         if x.index >= 1 << 24 { fail BuildAccelerationStructureError.TlasInvalidIntersectionIndex { tlas: s.tlas_ident(tlas), instance: x.at.to_u64(), index: x.index } }
         if x.index != 0 {
             if s.lacks(bgpu_types.Features.EXPERIMENTAL_RAY_TRACING_PIPELINES) is .Some(f) { fail BuildAccelerationStructureError.MissingFeatures(f) }
         }
-        let instance = bgpu_hal.TlasInstance { transform: x.transform, custom_data: x.custom_data, mask: x.mask, flags: x.flags, blas_address: s.blases.items[at].address, pipeline_intersection_data_offset: x.index }
+        let instance = bgpu_hal.TlasInstance { transform: x.transform, custom_data: x.custom_data, mask: x.mask, flags: x.flags, blas_address: facts.address, pipeline_intersection_data_offset: x.index }
         g.hal.tlas_instance_to_bytes(instance, mut to.instances)
-        if returns_vertices && s.blases.items[at].flags & bgpu_types.AccelerationStructureFlags.ALLOW_RAY_HIT_VERTEX_RETURN == 0 {
+        if returns_vertices && facts.flags & bgpu_types.AccelerationStructureFlags.ALLOW_RAY_HIT_VERTEX_RETURN == 0 {
             fail BuildAccelerationStructureError.TlasDependentMissingVertexReturn { tlas: s.tlas_ident(tlas), blas: s.blas_ident(blas) }
         }
-        let is_boxes = s.blases.items[at].sizes is .AABBs { .. }
         // Most instances are like the one before.
-        let key = x.index.to_u64() * 2 + if is_boxes { 1u64 } else { 0u64 }
-        if key != last && known.insert(key) { out.hits.kinds.push((x.index, if is_boxes { .AABB } else { .Triangle })) }
+        let key = x.index.to_u64() * 2 + if facts.has_boxes { 1u64 } else { 0u64 }
+        if key != last && known.insert(key) { out.hits.kinds.push((x.index, if facts.has_boxes { .AABB } else { .Triangle })) }
         last = key
         if is_new { out.blases.push(blas) }
     }

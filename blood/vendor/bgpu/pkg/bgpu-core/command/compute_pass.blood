@@ -24,12 +24,27 @@ pub linear struct ComputePass {
     priv seen: u64
     priv tape: ComputeTape
     /// What was set last, to leave out what changes nothing.
-    priv pipeline: Option<ComputePipelineId> = .None
-    priv groups: [LastGroup; 8] = [LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}]
+    priv pipeline: LastSet = LastSet {}
+    priv groups: [LastSet; 8] = [LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}]
 }
 
-/// Not known after a group with dynamic offsets, which may have changed.
-@derive(Copy) struct LastGroup { is_known: bool = false, group: Option<BindGroupId> = .None }
+/// The group or the pipeline that was set last, to leave out what changes nothing.
+@derive(Copy) struct LastSet { is_known: bool = false, is_some: bool = false, at: Ref = Ref {} }
+
+/// Notes what is set now, and says whether it already was. Dynamic offsets may be others each time.
+@inline(always)
+fn LastSet.is_set(mut l: LastSet, is_some: bool, at: Ref, has_offsets: bool) -> bool {
+    let is_set = l.is_known && !has_offsets && l.is_some == is_some && l.at.index == at.index && l.at.epoch == at.epoch && l.at.device == at.device
+    l.is_known = !has_offsets
+    l.is_some = is_some
+    l.at = at
+    is_set
+}
+
+@inline(always)
+fn LastSet.is_group_set(mut l: LastSet, group: Option<BindGroupId>, has_offsets: bool) -> bool {
+    if group is .Some(g) { l.is_set(true, g.at, has_offsets) } else { l.is_set(false, Ref {}, has_offsets) }
+}
 
 pub fn CommandEncoder.begin_compute_pass(mut e: CommandEncoder, desc: ComputePassDescriptor) -> ComputePass {
     let why: Option<EncoderStateError> = match e.state {
@@ -37,7 +52,7 @@ pub fn CommandEncoder.begin_compute_pass(mut e: CommandEncoder, desc: ComputePas
         .Locked => if e.fail_locked() { .Some(.Locked) } else { .Some(.Invalid) },
         .Consumed => {
             let label = desc.label.to_owned()
-            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_compute_pass") })
+            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_compute_pass") })
             .Some(.Ended)
         }
         .Error => .Some(.Invalid),
@@ -66,11 +81,11 @@ pub fn ComputePass.close(move p: ComputePass) needs { bgpu_hal.Gpu, std.Log } {
 @cold
 priv fn ComputePass.report(p: ComputePass, move source: ErrorSource, fn_ident: str) {
     let label = p.label.clone()
-    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 /// Whether commands are being taken down. If the pass was ended that is an error.
-@inline
+@inline(always)
 priv fn ComputePass.takes(p: ComputePass, scope: PassErrorScope, fn_ident: str) -> bool {
     if !p.is_open {
         p.report(.PassState(PassStateError { scope, inner: .Ended }), fn_ident)
@@ -79,29 +94,25 @@ priv fn ComputePass.takes(p: ComputePass, scope: PassErrorScope, fn_ident: str) 
     p.error.is_none()
 }
 
-@inline
+@inline(always)
 priv fn ComputePass.push(mut p: ComputePass, c: ComputeCommand) {
     if p.link.new_time(mut p.seen) { p.tape.commands.push(.Clock(p.seen)) }
     p.tape.commands.push(c)
 }
 
+@inline(always)
 pub fn ComputePass.set_pipeline(mut p: ComputePass, pipeline: ComputePipelineId) {
-    let is_set = p.pipeline is .Some(old) && old == pipeline
-    p.pipeline = .Some(pipeline)
+    let is_set = p.pipeline.is_set(true, pipeline.at, false)
     if !p.takes(.SetPipelineCompute, "ComputePass::set_pipeline") || is_set { return }
     let name = p.tape.more.name(pipeline.at, p.link.tag)
     p.push(.SetPipeline(name))
 }
 
 /// Without a group it takes away the one there is.
+@inline(always)
 pub fn ComputePass.set_bind_group(mut p: ComputePass, index: u32, group: Option<BindGroupId>, dynamic_offsets: [u32]) {
     if !p.takes(.SetBindGroup, "ComputePass::set_bind_group") { return }
-    if index < 8 {
-        let i = index.to_u64()
-        let is_set = p.groups[i].is_known && p.groups[i].group == group
-        p.groups[i] = LastGroup { is_known: dynamic_offsets.is_empty(), group }
-        if is_set && dynamic_offsets.is_empty() { return }
-    }
+    if index < 8 && p.groups[index.to_u64()].is_group_set(group, !dynamic_offsets.is_empty()) { return }
     for o in dynamic_offsets { p.tape.offsets.push(o) }
     let offsets = dynamic_offsets.len().to_u32()
     if group is .Some(g) {
@@ -129,6 +140,7 @@ pub fn ComputePass.set_immediates(mut p: ComputePass, offset: u32, data: [u8]) {
     p.push(.SetImmediates { offset, words: words.to_u32() })
 }
 
+@inline(always)
 pub fn ComputePass.dispatch_workgroups(mut p: ComputePass, x: u32, y: u32, z: u32) {
     if p.takes(.Dispatch { indirect: false }, "ComputePass::dispatch_workgroups") { p.push(.Dispatch { x, y, z }) }
 }

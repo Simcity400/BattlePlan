@@ -63,13 +63,13 @@ fn timestamp_period(raw: bgpu_d3d12.ID3D12CommandQueue) -> f32 needs { bgpu_hal.
 /// The next submission waits until `fence` reaches `value`.
 fn Queue.add_wait(q: Queue, fence: bgpu_d3d12.ID3D12Fence, value: u64) needs { bgpu_hal.Gpu } {
     add_ref(fence.raw)
-    std.sync.Mutex.with(q.order, |mut o: QueueOrder| { o.waits.push(FenceValue { fence, value }) })
+    std.sync.Mutex.with_try(q.order, |mut o: QueueOrder| { o.waits.push(FenceValue { fence, value }) })
 }
 
 /// The next submission sets `fence` to `value` when it is done.
 fn Queue.add_signal(q: Queue, fence: bgpu_d3d12.ID3D12Fence, value: u64) needs { bgpu_hal.Gpu } {
     add_ref(fence.raw)
-    std.sync.Mutex.with(q.order, |mut o: QueueOrder| { o.signals.push(FenceValue { fence, value }) })
+    std.sync.Mutex.with_try(q.order, |mut o: QueueOrder| { o.signals.push(FenceValue { fence, value }) })
 }
 
 /// Takes a fence out of a list. Whether it was there.

@@ -39,8 +39,8 @@ fn State.tlas_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { kind: .
 /// It has nothing in it until it is built.
 pub fn Device.create_tlas(d: Device, desc: bgpu_types.CreateTlasDescriptor) -> TlasId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> TlasId {
-        let i = add_tlas(mut l.state.slot[0], l.gear, desc)
-        TlasId { at: l.state.slot[0].tlases.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_tlas(mut l.state[0], l.gear[0], desc)
+        TlasId { at: l.state[0].tlases.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -89,5 +89,5 @@ fn free_tlas(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {
     if !was_valid { return }
     g.hal.destroy_acceleration_structure(t.raw)
     g.hal.destroy_buffer(t.instance_buffer)
-    for b in t.content.blases { release(mut s, mut g, .Blas, b) }
+    release_blases(mut s, mut g, t.content.blases)
 }

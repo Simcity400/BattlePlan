@@ -22,8 +22,8 @@ fn State.query_set_ident(s: State, i: u32) -> ResourceIdent { ResourceIdent { ki
 
 pub fn Device.create_sampler(d: Device, desc: bgpu_types.SamplerDescriptor) -> SamplerId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> SamplerId {
-        let i = add_sampler(mut l.state.slot[0], l.gear, desc)
-        SamplerId { at: l.state.slot[0].samplers.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_sampler(mut l.state[0], l.gear[0], desc)
+        SamplerId { at: l.state[0].samplers.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -81,8 +81,8 @@ fn free_sampler(mut s: State, g: Gear, i: u32) needs { bgpu_hal.Gpu } {
 
 pub fn Device.create_query_set(d: Device, desc: bgpu_types.QuerySetDescriptor) -> QuerySetId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> QuerySetId {
-        let i = add_query_set(mut l.state.slot[0], l.gear, desc)
-        QuerySetId { at: l.state.slot[0].query_sets.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_query_set(mut l.state[0], l.gear[0], desc)
+        QuerySetId { at: l.state[0].query_sets.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -116,11 +116,11 @@ pub fn Device.drop_query_set(d: Device, id: QuerySetId) needs { bgpu_hal.Gpu } {
 /// Takes a query set away at once, whoever needs it.
 pub fn Device.destroy_query_set(d: Device, id: QuerySetId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].query_set_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .QuerySet, id.at, "QuerySet::destroy")
+        let .Some(i) = l.state[0].query_set_at(id) else {
+            l.state[0].report_bad_id(l.gear[0], .QuerySet, id.at, "QuerySet::destroy")
             return
         }
-        discard_query_set(mut l.state.slot[0], mut l.gear, i)
+        discard_query_set(mut l.state[0], mut l.gear[0], i)
     })
 }
 

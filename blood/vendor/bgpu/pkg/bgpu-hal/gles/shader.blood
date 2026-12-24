@@ -19,17 +19,17 @@ fn Device.create_shader_module(d: Device, desc: bgpu_hal.ShaderModuleDescriptor,
             fail bgpu_hal.ShaderError.Device(.Unexpected)
         }
     }
-    let id = std.sync.Mutex.with(d.next_shader_id, |mut n: u32| -> u32 {
+    let id = std.sync.Shared.with_mutex(d.next_shader_id, |mut n: u32| -> u32 {
         n += 1
         n
     })
     let name: Option<str> = if desc.label is .Some(text) { .Some(text.to_owned()) } else { .None }
     let m = ShaderModule { source: move source, name: move name, id }
-    bgpu_hal.ShaderModule { entry: std.sync.Mutex.with(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| -> u32 { t.insert(move m) }) }
+    bgpu_hal.ShaderModule { entry: std.sync.Shared.with_mutex(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| -> u32 { t.insert(move m) }) }
 }
 
 fn Device.destroy_shader_module(d: Device, module: bgpu_hal.ShaderModule) {
-    std.sync.Mutex.with(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| { t.remove(module.entry) })
+    std.sync.Shared.with_mutex(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| { t.remove(module.entry) })
 }
 
 // ---------------------------------------------------------------- the cache
@@ -132,7 +132,7 @@ priv fn Device.program_key(d: Device, stages: [Stage], layout: LayoutOptions, mu
 }
 
 priv fn Device.with_module<R>(d: Device, module: bgpu_hal.ShaderModule, f: |ShaderModule| -> R from { f }) -> R {
-    let shared = std.sync.Mutex.with(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| -> std.sync.Shared<ShaderModule> { t.get(module.entry) })
+    let shared = std.sync.Shared.with_mutex(d.shaders, |mut t: bgpu_hal.dx12.SharedTable<ShaderModule>| -> std.sync.Shared<ShaderModule> { t.get(module.entry) })
     let r = std.sync.Shared.with(shared, f)
     std.sync.Shared.release(move shared)
     r
@@ -140,7 +140,7 @@ priv fn Device.with_module<R>(d: Device, module: bgpu_hal.ShaderModule, f: |Shad
 
 /// The program for these stages, from the cache if it is there: its place, and its words. The context is current.
 fn Device.program(d: Device, stages: [Stage], layout: bgpu_hal.PipelineLayout, label: Option<view str>, multiview: Option<u32>) -> (u32, Vec<u32>) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
-    let shared = std.sync.Mutex.with(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| -> std.sync.Shared<LayoutOptions> { t.get(layout.entry) })
+    let shared = std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| -> std.sync.Shared<LayoutOptions> { t.get(layout.entry) })
     let result = std.sync.Shared.with(shared, |o: LayoutOptions| -> Result<(u32, Vec<u32>), bgpu_hal.PipelineError> { try d.program_with(stages, o, label, multiview) })
     std.sync.Shared.release(move shared)
     (move result)?
@@ -149,16 +149,16 @@ fn Device.program(d: Device, stages: [Stage], layout: bgpu_hal.PipelineLayout, l
 priv fn Device.program_with(d: Device, stages: [Stage], layout: LayoutOptions, label: Option<view str>, multiview: Option<u32>) -> (u32, Vec<u32>) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
     let key = d.program_key(stages, layout, multiview)
     // The context's lock keeps two threads from making the same one.
-    if std.sync.Mutex.with(d.programs, |mut p: ProgramCache| -> Option<(u32, Vec<u32>)> { p.find(key) }) is .Some(found) { return found.clone() }
-    if std.sync.Mutex.with(d.programs, |mut p: ProgramCache| -> Option<bgpu_hal.PipelineError> { if p.failures.get_view(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }) is .Some(why) { fail why.clone() }
+    if std.sync.Shared.with_mutex(d.programs, |mut p: ProgramCache| -> Option<(u32, Vec<u32>)> { p.find(key) }) is .Some(found) { return found.clone() }
+    if std.sync.Shared.with_mutex(d.programs, |mut p: ProgramCache| -> Option<bgpu_hal.PipelineError> { if p.failures.get_view(key) is .Some(why) { .Some(why.to_owned()) } else { .None } }) is .Some(why) { fail why.clone() }
     let words = try { d.create_program(stages, layout, label, multiview)? } catch {
         why => {
             let kept = why.clone()
-            std.sync.Mutex.with(d.programs, |mut p: ProgramCache| { let _ = p.failures.insert(key.clone(), kept.clone()) })
+            std.sync.Shared.with_mutex(d.programs, |mut p: ProgramCache| { let _ = p.failures.insert(key.clone(), kept.clone()) })
             fail why
         }
     }
-    let place = std.sync.Mutex.with(d.programs, |mut p: ProgramCache| -> u32 { p.add(key.clone(), words) })
+    let place = std.sync.Shared.with_mutex(d.programs, |mut p: ProgramCache| -> u32 { p.add(key.clone(), words) })
     (place, move words)
 }
 

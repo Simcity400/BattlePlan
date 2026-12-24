@@ -52,8 +52,8 @@ fn State.exclusive_text(s: State, e: Exclusive) -> str {
 
 pub fn Device.create_bind_group_layout(d: Device, desc: BindGroupLayoutDescriptor) -> BindGroupLayoutId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BindGroupLayoutId {
-        let i = add_layout(mut l.state.slot[0], l.gear, desc)
-        BindGroupLayoutId { at: l.state.slot[0].layouts.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_layout(mut l.state[0], l.gear[0], desc)
+        BindGroupLayoutId { at: l.state[0].layouts.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -179,8 +179,8 @@ fn free_layout(mut s: State, g: Gear, i: u32) needs { bgpu_hal.Gpu } {
 
 pub fn Device.create_pipeline_layout(d: Device, desc: PipelineLayoutDescriptor) -> PipelineLayoutId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> PipelineLayoutId {
-        let i = add_pipeline_layout(mut l.state.slot[0], l.gear, desc)
-        PipelineLayoutId { at: l.state.slot[0].pipeline_layouts.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_pipeline_layout(mut l.state[0], l.gear[0], desc)
+        PipelineLayoutId { at: l.state[0].pipeline_layouts.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

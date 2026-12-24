@@ -107,7 +107,6 @@ priv fn end_pass(mut s: State, mut g: Gear, mut w: Work, mut p: RenderProgress) 
     w.textures.set_from_scope(p.state.textures)
     w.flush_barriers(s, mut g)
     if !p.draws.batches.is_empty() { record_draw_checks(mut s, mut g, mut w, p.draws)? }
-    g.encoders[e].encode_deferred_multi_draws()
     try { w.close_at(mut s, mut g, w.run.list.len() - 1)? } catch { x => fail RenderPassErrorInner.Device(move x) }
 }
 
@@ -268,7 +267,7 @@ priv fn set_render_pipeline(mut s: State, mut g: Gear, mut w: Work, mut p: Rende
     if s.render_pipelines.items[k].fits_in != p.number {
         check_pipeline_fits(s, p.info.context, ReadOnlyAspects { depth: p.info.is_depth_read_only, stencil: p.info.is_stencil_read_only }, i)?
         s.render_pipelines.items[k].fits_in = p.number
-        if s.render_pipelines.mark(i, s.mark) { w.run.held.render_pipelines.push(i) }
+        if s.render_pipelines.mark(i, s.mark) { w.run.held[0].render_pipelines.push(i) }
     }
     p.pipeline = .Some(i)
     let x = s.render_pipelines.items[k]

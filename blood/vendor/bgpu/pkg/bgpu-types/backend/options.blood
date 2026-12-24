@@ -59,6 +59,8 @@ pub fn MetalBackendOptions.with_env_values(o: MetalBackendOptions, version: Opti
     pub subgroup_max_size: Option<u32> = .None
     /// The back end writes down the calls it gets and checks that what they name exists. wgpu has no such option.
     pub record_calls: bool = false
+    /// It asks to be told which structures command buffers read through others, as Metal does. wgpu always tells.
+    pub needs_structure_dependencies: bool = false
 }
 
 pub fn NoopBackendOptions.default() -> NoopBackendOptions { NoopBackendOptions {} }

@@ -230,20 +230,20 @@ fn Device.create_sampler(d: Device, desc: bgpu_hal.SamplerDescriptor) -> bgpu_ha
         info.max_anisotropy = desc.anisotropy_clamp.to_f32()
     }
     if desc.border_color is .Some(color) { info.border_color = map_border_color(color) }
-    let sampler = std.sync.Mutex.with_try(d.samplers, |mut s: SamplerCache| -> bgpu_hal.Sampler { s.create(d.c, info)? })
+    let sampler = std.sync.Shared.with_mutex(d.samplers, |mut s: SamplerCache| -> bgpu_hal.Sampler { s.create(d.c, info)? })
     d.c.set_label(bgpu_vk.ObjectType.SAMPLER, sampler.raw, desc.label)
     sampler
 }
 
 fn Device.destroy_sampler(d: Device, sampler: bgpu_hal.Sampler) needs { bgpu_hal.Gpu } {
-    std.sync.Mutex.with(d.samplers, |mut s: SamplerCache| { s.destroy(d.c, sampler) })
+    std.sync.Shared.with_mutex(d.samplers, |mut s: SamplerCache| { s.destroy(d.c, sampler) })
 }
 
 /// A texture over memory that Direct3D made and shares through `handle`. `desc` must say what it is. The handle is the
 /// caller's to close.
 fn Device.texture_from_shared_handle(d: Device, handle: u64, ty: bgpu_vk.ExternalMemoryHandleTypeFlags, desc: bgpu_hal.TextureDescriptor) -> bgpu_hal.Texture needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let i = d.import_shared_image(handle, ty, desc)?
-    let entry = std.sync.Mutex.with(d.general, |mut a: Allocator| -> u32 { a.adopt(i.memory, 0, i.size, true) })
+    let entry = std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> u32 { a.adopt(i.memory, 0, i.size, true) })
     d.texture_from_image(i.raw, desc, entry)
 }
 
@@ -261,7 +261,7 @@ fn Device.texture_from_dmabuf_fd(d: Device, fd: i32, desc: bgpu_hal.TextureDescr
     // From here on closing the file is up to Vulkan.
     errdefer i.destroy(d.c)
     try { d.c.raw.bind_image_memory(i.raw, i.memory, 0)? } catch { e => fail oom_error(e) }
-    let entry = std.sync.Mutex.with(d.general, |mut a: Allocator| -> u32 { a.adopt(i.memory, 0, i.size, true) })
+    let entry = std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> u32 { a.adopt(i.memory, 0, i.size, true) })
     d.texture_from_image(i.raw, desc, entry)
 }
 

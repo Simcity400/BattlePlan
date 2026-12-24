@@ -3,16 +3,16 @@
 namespace bgpu_hal.gles
 
 priv fn layout_entries(d: Device, entry: u32) -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> {
-    std.sync.Mutex.with(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(entry) })
+    std.sync.Shared.with_mutex(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(entry) })
 }
 
 fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDescriptor) -> bgpu_hal.BindGroupLayout {
     let entries = desc.entries.to_vec()
-    bgpu_hal.BindGroupLayout { entry: std.sync.Mutex.with(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> u32 { t.insert(move entries) }) }
+    bgpu_hal.BindGroupLayout { entry: std.sync.Shared.with_mutex(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> u32 { t.insert(move entries) }) }
 }
 
 fn Device.destroy_bind_group_layout(d: Device, layout: bgpu_hal.BindGroupLayout) {
-    std.sync.Mutex.with(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { t.remove(layout.entry) })
+    std.sync.Shared.with_mutex(d.group_layouts, |mut t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { t.remove(layout.entry) })
 }
 
 // ---------------------------------------------------------------- pipeline layouts
@@ -86,13 +86,13 @@ fn Device.create_pipeline_layout(d: Device, desc: bgpu_hal.PipelineLayoutDescrip
     let SlotPlan { words, map, .. } = move plan
     let raw = keep_words(words)?
     let o = LayoutOptions { shaders: bnaga.glsl_out.Options { version: c.glsl, writer_flags: flags, binding_map: move map, zero_initialize_workgroup_memory: true } }
-    bgpu_hal.PipelineLayout { raw, entry: std.sync.Mutex.with(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| -> u32 { t.insert(move o) }) }
+    bgpu_hal.PipelineLayout { raw, entry: std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| -> u32 { t.insert(move o) }) }
 }
 
 fn Device.destroy_pipeline_layout(d: Device, layout: bgpu_hal.PipelineLayout) needs { bgpu_hal.Gpu } {
     if layout.raw == 0 { return }
     free_words(layout.raw)
-    std.sync.Mutex.with(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| { t.remove(layout.entry) })
+    std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: bgpu_hal.dx12.SharedTable<LayoutOptions>| { t.remove(layout.entry) })
 }
 
 // ---------------------------------------------------------------- bind groups

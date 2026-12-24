@@ -32,9 +32,18 @@ pub struct Capabilities {
     pub downlevel: bgpu_types.DownlevelCapabilities
     pub cooperative_matrix_properties: Vec<bgpu_types.CooperativeMatrixProperties> = []
     pub ray_tracing_invocation_reorder_mode: bgpu_types.RayTracingInvocationReorderMode = bgpu_types.RayTracingInvocationReorderMode.None
+    /// Whether `Device.set_acceleration_structure_dependencies` must be called for command buffers that read structures through
+    /// others. Where it is false nobody has to look for them.
+    pub needs_structure_dependencies: bool = false
 }
 
 /// An adapter, and all it takes to decide whether to use it.
+/// What only some back ends know of the adapters to look for.
+@derive(Copy) pub struct AdapterOptions {
+    /// For Direct3D 12, the adapter with this `LUID`: the low part, and the high one 32 bits above.
+    pub dx12_luid: Option<u64> = .None
+}
+
 pub struct ExposedAdapter {
     pub adapter: Adapter
     pub info: bgpu_types.AdapterInfo

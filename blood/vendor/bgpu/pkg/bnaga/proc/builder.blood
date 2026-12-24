@@ -115,6 +115,7 @@ priv fn cover(a: Span, c: Span) -> Span {
 // ---------------------------------------------------------------- expressions
 
 /// Expressions that have a value without being evaluated, so no `Emit` may cover them.
+@inline
 pub fn Expr.needs_no_emit(x: Expr) -> bool {
     x is .Literal(_) | .Constant(_) | .Override(_) | .ZeroValue(_) | .FunctionArgument(_) | .GlobalVariable(_) | .LocalVariable(_)
 }

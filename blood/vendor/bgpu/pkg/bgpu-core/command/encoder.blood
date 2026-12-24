@@ -34,7 +34,7 @@ pub linear struct CommandEncoder {
 priv struct FreshEncoder { number: u64, raw: Option<u32>, seen: u64, tape: EncoderTape, error: Option<CommandEncoderError> }
 
 pub fn Device.create_command_encoder(d: Device, label: str) -> CommandEncoder needs { bgpu_hal.Gpu, std.Log } {
-    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshEncoder { open_encoder(mut l.state.slot[0], mut l.gear, label) })
+    let fresh = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> FreshEncoder { open_encoder(mut l.state[0], mut l.gear[0], label) })
     let FreshEncoder { number, raw, seen, tape, error } = move fresh
     let state: EncoderState = if error.is_some() { .Error } else { .Recording }
     CommandEncoder { link: d.link.share(), label: label.clone(), number, state, error: move error, raw, seen, tape: move tape }
@@ -65,23 +65,22 @@ pub fn CommandEncoder.close(move e: CommandEncoder) needs { bgpu_hal.Gpu, std.Lo
 priv fn CommandEncoder.let_go(mut e: CommandEncoder) needs { bgpu_hal.Gpu } {
     if e.state is .Consumed { return }
     e.state = .Consumed
-    let tape = std.mem.take(mut e.tape)
     let number = e.number
     let raw = e.raw
-    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { close_encoder(mut l.state.slot[0], mut l.gear, number, raw, move tape) })
+    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { close_encoder(mut l.state[0], mut l.gear[0], number, raw, mut e.tape) })
 }
 
-fn close_encoder(mut s: State, mut g: Gear, number: u64, raw: Option<u32>, move tape: EncoderTape) needs { bgpu_hal.Gpu } {
+fn close_encoder(mut s: State, mut g: Gear, number: u64, raw: Option<u32>, mut tape: EncoderTape) needs { bgpu_hal.Gpu } {
     if raw is .Some(r) { s.idle_encoders.push(r) }
     tape.clear()
-    s.spare_tapes.push(move tape)
+    s.spare_tapes.push(std.mem.take(mut tape))
     s.clock.close_encoder(number)
     unpark(mut s, mut g)
 }
 
 fn CommandEncoder.report(e: CommandEncoder, move source: ErrorSource, with_label: bool, fn_ident: str) {
     let label = if with_label { e.label.clone() } else { "" }
-    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 fn CommandEncoder.invalidate(mut e: CommandEncoder, move error: CommandEncoderError) {
@@ -93,14 +92,14 @@ fn CommandEncoder.invalidate(mut e: CommandEncoder, move error: CommandEncoderEr
 /// first mistake, and the answer is false.
 @cold
 fn CommandEncoder.fail_locked(mut e: CommandEncoder) -> bool {
-    let earlier = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> Option<CommandEncoderError> { find_wrong_name(l.state.slot[0], l.gear, e.tape) })
+    let earlier = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> Option<CommandEncoderError> { find_wrong_name(l.state[0], l.gear[0], e.tape) })
     let is_first = earlier.is_none()
     e.invalidate(move earlier ?? CommandEncoderError.State(.Locked))
     is_first
 }
 
 /// The time of the device, if it moved since `seen`.
-@inline
+@inline(always)
 fn DeviceLink.new_time(l: DeviceLink, mut seen: u64) -> bool {
     let now = std.sync.Shared.with(l.clock, |c: std.sync.Atomic<u64>| -> u64 { c.load(.Acquire) })
     if now == seen { return false }
@@ -230,19 +229,18 @@ pub fn CommandEncoder.finish(mut e: CommandEncoder, label: str) -> CommandBuffer
     }
     let was = e.state
     e.state = .Consumed
-    let tape = std.mem.take(mut e.tape)
     let maps = std.mem.take(mut e.maps)
     let request = FinishRequest { maps: move maps, number: e.number, raw: e.raw, is_open: !(was is .Consumed), label: label.clone(), encoder_label: e.label.clone(), error: move error }
     let tag = e.link.tag
     let (i, id, away) = std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| -> (u32, CommandBufferId, Option<bgpu_hal.CommandEncoder>) {
-        let (i, away) = finish_encoder(mut l.state.slot[0], mut l.gear, move request, move tape)
-        (i, CommandBufferId { at: l.state.slot[0].command_buffers.ref_to(i, tag) }, move away)
+        let (i, away) = finish_encoder(mut l.state[0], mut l.gear[0], move request, mut e.tape)
+        (i, CommandBufferId { at: l.state[0].command_buffers.ref_to(i, tag) }, move away)
     })
     if move away is .Some(x) {
         // What takes the driver's time is done without the lock, so that several threads can finish encoders at once.
         let failed: Option<bgpu_hal.DeviceError> = .None
         try { x.play_notes()? } catch { why => failed = .Some(why) }
-        std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { take_back(mut l.state.slot[0], mut l.gear, i, move x, failed, e.label) })
+        std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { take_back(mut l.state[0], mut l.gear[0], i, move x, failed, e.label) })
     }
     id
 }

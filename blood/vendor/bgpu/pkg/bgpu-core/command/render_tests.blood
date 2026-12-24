@@ -167,7 +167,7 @@ test "a bundle keeps what it names, and gives it up when it goes" {
         let _ = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
         let errors = d.take_uncaptured_errors().len()
         let left = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 {
-            let s = l.state.slot[0]
+            let s = l.state[0]
             s.buffers.size() - s.buffers.free.len().to_u32() + s.render_pipelines.size() - s.render_pipelines.free.len().to_u32() + s.bundles.size() - s.bundles.free.len().to_u32()
         })
         Device.close(move d)

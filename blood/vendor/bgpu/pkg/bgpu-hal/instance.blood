@@ -60,11 +60,11 @@ pub fn Instance.create_surface(i: Instance, display: bgpu_types.RawDisplayHandle
 }
 
 /// The adapters, in no order of preference. `surface_hint` helps back ends that can only find those of one surface.
-pub fn Instance.enumerate_adapters(i: Instance, _surface_hint: Option<view Surface>) -> Vec<ExposedAdapter> needs { Gpu, std.Log } {
+pub fn Instance.enumerate_adapters(i: Instance, _surface_hint: Option<view Surface>, options: AdapterOptions = AdapterOptions {}) -> Vec<ExposedAdapter> needs { Gpu, std.Log } {
     match i {
         .Noop(n) => n.enumerate_adapters(),
         .Vulkan(v) => v.enumerate_adapters(),
-        .Dx12(d) => d.enumerate_adapters(),
+        .Dx12(d) => d.enumerate_adapters(options.dx12_luid),
         .Gles(g) => g.enumerate_adapters(),
     }
 }

@@ -63,12 +63,12 @@ fn release(mut s: State, mut g: Gear, kind: ResourceKind, i: u32) needs { bgpu_h
 /// Frees a resource that nothing needs, or puts that off until no open encoder can name it.
 fn retire(mut s: State, mut g: Gear, kind: ResourceKind, i: u32) needs { bgpu_hal.Gpu } {
     let .Some(dropped_at) = s.slot(kind, i, |mut x: Slot| -> u64 { x.dropped_at }) else { return }
-    if s.clock.is_awaited(dropped_at) {
-        let _ = s.slot(kind, i, |mut x: Slot| -> u64 { x.parked = true; 0 })
-        s.clock.parked.push_back(Parked { kind, index: i, dropped_at })
-        return
-    }
-    free_resource(mut s, mut g, kind, i)
+    if s.clock.is_awaited(dropped_at) { s.park(kind, i, dropped_at) } else { free_resource(mut s, mut g, kind, i) }
+}
+
+priv fn State.park(mut s: State, kind: ResourceKind, i: u32, dropped_at: u64) {
+    let _ = s.slot(kind, i, |mut x: Slot| -> u64 { x.parked = true; 0 })
+    s.clock.parked.push_back(Parked { kind, index: i, dropped_at })
 }
 
 /// Does something with the slot of a resource.
@@ -96,6 +96,7 @@ fn State.slot(mut s: State, kind: ResourceKind, i: u32, f: |mut Slot| -> u64 fro
     }
 }
 
+@inline(always)
 priv fn free_resource(mut s: State, mut g: Gear, kind: ResourceKind, i: u32) needs { bgpu_hal.Gpu } {
     match kind {
         .Buffer => free_buffer(mut s, mut g, i),
@@ -104,7 +105,7 @@ priv fn free_resource(mut s: State, mut g: Gear, kind: ResourceKind, i: u32) nee
         .Sampler => free_sampler(mut s, g, i),
         .QuerySet => free_query_set(mut s, g, i),
         .ExternalTexture => free_external_texture(mut s, mut g, i),
-        .ShaderModule => free_shader(mut s, g, i),
+        .ShaderModule => free_shader(mut s, mut g, i),
         .BindGroupLayout => free_layout(mut s, g, i),
         .PipelineLayout => free_pipeline_layout(mut s, mut g, i),
         .BindGroup => free_group(mut s, mut g, i),
@@ -130,8 +131,8 @@ fn unpark(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     }
 }
 
-/// Lets go of everything in `h`.
-fn Held.release(mut h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
+/// Lets go of everything in `h`, and empties it.
+fn Held.let_go(mut h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     for i in h.groups { if s.groups.let_go(i) { retire(mut s, mut g, .BindGroup, i) } }
     for i in h.compute_pipelines { if s.compute_pipelines.let_go(i) { retire(mut s, mut g, .ComputePipeline, i) } }
     for i in h.render_pipelines { if s.render_pipelines.let_go(i) { retire(mut s, mut g, .RenderPipeline, i) } }
@@ -139,8 +140,8 @@ fn Held.release(mut h: Held, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     for i in h.bundles { if s.bundles.let_go(i) { retire(mut s, mut g, .RenderBundle, i) } }
     for i in h.ray_pipelines { if s.ray_pipelines.let_go(i) { retire(mut s, mut g, .RayTracingPipeline, i) } }
     for i in h.tlases { if s.tlases.let_go(i) { retire(mut s, mut g, .Tlas, i) } }
-    for i in h.blases { if s.blases.let_go(i) { retire(mut s, mut g, .Blas, i) } }
-    for i in h.read_blases { if s.blases.let_go(i) { retire(mut s, mut g, .Blas, i) } }
+    release_blases(mut s, mut g, h.blases)
+    release_blases(mut s, mut g, h.read_blases)
     for i in h.buffers { if s.buffers.let_go(i) { retire(mut s, mut g, .Buffer, i) } }
     for i in h.textures { if s.textures.let_go(i) { retire(mut s, mut g, .Texture, i) } }
     for i in h.query_sets { if s.query_sets.let_go(i) { retire(mut s, mut g, .QuerySet, i) } }
@@ -156,9 +157,11 @@ fn Held.note_use(h: Held, mut s: State, index: u64) {
 }
 
 /// Where a good id leads.
+@inline(always)
 fn State.find(s: State, kind: ResourceKind, at: Ref) -> Option<u32> { s.find_at(kind, at, s.clock.now) }
 
 /// Where an id led at `now`.
+@inline(always)
 fn State.find_at(s: State, kind: ResourceKind, at: Ref, now: u64) -> Option<u32> {
     let tag = s.facts.tag
     match kind {
@@ -184,25 +187,51 @@ fn State.find_at(s: State, kind: ResourceKind, at: Ref, now: u64) -> Option<u32>
     }
 }
 
-/// Gives up one hold of whoever made a resource.
-fn Device.drop_resource(d: Device, kind: ResourceKind, at: Ref) needs { bgpu_hal.Gpu } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { drop_user(mut l.state.slot[0], mut l.gear, kind, at) })
+/// Gives up one hold of whoever made a resource, and says whether nothing needs it any more.
+@inline(always)
+priv fn State.let_user_go(mut s: State, kind: ResourceKind, i: u32, now: u64) -> bool {
+    match kind {
+        .Buffer => s.buffers.let_user_go(i, now),
+        .Texture => s.textures.let_user_go(i, now),
+        .TextureView => s.views.let_user_go(i, now),
+        .Sampler => s.samplers.let_user_go(i, now),
+        .QuerySet => s.query_sets.let_user_go(i, now),
+        .ExternalTexture => s.external_textures.let_user_go(i, now),
+        .ShaderModule => s.shaders.let_user_go(i, now),
+        .BindGroupLayout => s.layouts.let_user_go(i, now),
+        .PipelineLayout => s.pipeline_layouts.let_user_go(i, now),
+        .BindGroup => s.groups.let_user_go(i, now),
+        .ComputePipeline => s.compute_pipelines.let_user_go(i, now),
+        .CommandBuffer => s.command_buffers.let_user_go(i, now),
+        .RenderPipeline => s.render_pipelines.let_user_go(i, now),
+        .PipelineCache => s.caches.let_user_go(i, now),
+        .RenderBundle => s.bundles.let_user_go(i, now),
+        .RayTracingPipeline => s.ray_pipelines.let_user_go(i, now),
+        .Blas => s.blases.let_user_go(i, now),
+        .Tlas => s.tlases.let_user_go(i, now),
+        _ => false,
+    }
 }
 
+/// Gives up one hold of whoever made a resource. All of this is made anew for each kind, so that nothing is left of the
+/// choices between them.
+@inline(always)
+fn Device.drop_resource(d: Device, kind: ResourceKind, at: Ref) needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { drop_user(mut l.state[0], mut l.gear[0], kind, at) })
+}
+
+@inline(always)
 fn drop_user(mut s: State, mut g: Gear, kind: ResourceKind, at: Ref) needs { bgpu_hal.Gpu } {
     let .Some(i) = s.find(kind, at) else {
         s.report_bad_id(g, kind, at, "drop")
         return
     }
     let now = s.clock.now + 1
-    let left = s.slot(kind, i, |mut x: Slot| -> u64 {
-        x.users -= 1
-        if x.users == 0 { x.dropped_at = now }
-        if x.is_loose() { 0 } else { 1 }
-    })
+    let is_loose = s.let_user_go(kind, i, now)
     s.clock.now = now
     std.sync.Shared.with(g.clock, |c: std.sync.Atomic<u64>| { c.store(now, .Release) })
-    if left == .Some(0) { retire(mut s, mut g, kind, i) }
+    if !is_loose { return }
+    if s.clock.is_awaited(now) { s.park(kind, i, now) } else { free_resource(mut s, mut g, kind, i) }
 }
 
 /// Why an id leads nowhere: it is another device's, or what it named is gone. `valid_first` says whether wgpu looks at
@@ -244,7 +273,7 @@ priv fn foreign(g: Gear, kind: ResourceKind, at: Ref) -> Option<Foreign> {
         let answer = std.sync.Shared.with_mutex(g.instance, |mut i: InstanceState| -> Option<Option<Foreign>> {
             for n in 0..i.devices.len_linear() {
                 if i.devices[n].tag != at.device { continue }
-                return std.sync.Shared.try_with_mutex(i.devices[n].locked, |mut l: Locked| -> Option<Foreign> { l.state.slot[0].describe(kind, at) })
+                return std.sync.Shared.try_with_mutex(i.devices[n].locked, |mut l: Locked| -> Option<Foreign> { l.state[0].describe(kind, at) })
             }
             .Some(.None)
         })
@@ -344,7 +373,7 @@ fn Table.with_users<T>(t: Table<T>) -> u64 {
 /// How many resources of each kind were made and not dropped, for those kinds that have any.
 pub fn Device.undropped(d: Device) -> Vec<(ResourceKind, u64)> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<(ResourceKind, u64)> {
-        let s = l.state.slot[0]
+        let s = l.state[0]
         let all: [(ResourceKind, u64); 12] = [
             (.Buffer, s.buffers.with_users()), (.Texture, s.textures.with_users()), (.TextureView, s.views.with_users()), (.Sampler, s.samplers.with_users()),
             (.QuerySet, s.query_sets.with_users()), (.ShaderModule, s.shaders.with_users()), (.BindGroupLayout, s.layouts.with_users()), (.PipelineLayout, s.pipeline_layouts.with_users()),

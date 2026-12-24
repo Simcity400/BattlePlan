@@ -58,7 +58,7 @@ pub fn CommandEncoder.begin_render_pass(mut e: CommandEncoder, desc: RenderPassD
         .Locked => if e.fail_locked() { .Some(.Locked) } else { .Some(.Invalid) },
         .Consumed => {
             let label = desc.label.to_owned()
-            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_render_pass") })
+            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_render_pass") })
             .Some(.Ended)
         }
         .Error => .Some(.Invalid),
@@ -103,11 +103,11 @@ pub fn RenderPass.close(move p: RenderPass) needs { bgpu_hal.Gpu, std.Log } {
 @cold
 priv fn RenderPass.report(p: RenderPass, move source: ErrorSource, fn_ident: str) {
     let label = p.label.clone()
-    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 /// Whether commands are being taken down. If the pass was ended that is an error.
-@inline
+@inline(always)
 priv fn RenderPass.takes(p: RenderPass, scope: PassErrorScope, fn_ident: str) -> bool {
     if !p.is_open {
         p.report(.PassState(PassStateError { scope, inner: .Ended }), fn_ident)
@@ -116,7 +116,7 @@ priv fn RenderPass.takes(p: RenderPass, scope: PassErrorScope, fn_ident: str) ->
     p.error.is_none()
 }
 
-@inline
+@inline(always)
 pub fn RenderPass.set_pipeline(mut p: RenderPass, pipeline: RenderPipelineId) {
     let is_set = p.r.is_pipeline_set(pipeline)
     if !p.takes(.SetPipelineRender, "RenderPass::set_pipeline") || is_set { return }
@@ -124,13 +124,13 @@ pub fn RenderPass.set_pipeline(mut p: RenderPass, pipeline: RenderPipelineId) {
 }
 
 /// Without a group it takes away the one there is.
-@inline
+@inline(always)
 pub fn RenderPass.set_bind_group(mut p: RenderPass, index: u32, group: Option<BindGroupId>, dynamic_offsets: [u32]) {
     if p.takes(.SetBindGroup, "RenderPass::set_bind_group") { p.r.set_bind_group(p.link, index, group, dynamic_offsets) }
 }
 
 /// Without a buffer it takes away the one there is, and without a size it takes all from `offset` on.
-@inline
+@inline(always)
 pub fn RenderPass.set_vertex_buffer(mut p: RenderPass, slot: u32, buffer: Option<BufferId>, offset: u64, size: Option<u64>) {
     if p.takes(.SetVertexBuffer, "RenderPass::set_vertex_buffer") { p.r.set_vertex_buffer(p.link, slot, buffer, offset, size) }
 }
@@ -165,12 +165,12 @@ pub fn RenderPass.set_scissor_rect(mut p: RenderPass, x: u32, y: u32, w: u32, h:
     if p.takes(.SetScissorRect, "RenderPass::set_scissor_rect") { p.r.push(p.link, .SetScissor(bgpu_hal.Rect { x, y, w, h })) }
 }
 
-@inline
+@inline(always)
 pub fn RenderPass.draw(mut p: RenderPass, vertices: u32, instances: u32, first_vertex: u32, first_instance: u32) {
     if p.takes(.Draw { kind: .Draw, family: .Draw }, "RenderPass::draw") { p.r.push(p.link, .Draw { first_vertex, vertices, first_instance, instances }) }
 }
 
-@inline
+@inline(always)
 pub fn RenderPass.draw_indexed(mut p: RenderPass, indices: u32, instances: u32, first_index: u32, base_vertex: i32, first_instance: u32) {
     if p.takes(.Draw { kind: .Draw, family: .DrawIndexed }, "RenderPass::draw_indexed") { p.r.push(p.link, .DrawIndexed { first_index, indices, base_vertex, first_instance, instances }) }
 }

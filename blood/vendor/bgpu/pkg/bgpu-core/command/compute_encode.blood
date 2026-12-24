@@ -136,7 +136,7 @@ priv fn encode_compute_command(mut s: State, mut g: Gear, mut w: Work, mut p: Co
             if !s.compute_pipelines.is_good(name, clock) { must_be_good(s, g, t, c, clock)? }
             let i = try { s.here(g, t.more, .ComputePipeline, name)? } catch { x => fail pass_fault(.Device(move x), .SetPipelineCompute) }
             p.pipeline = .Some(i)
-            if s.compute_pipelines.mark(i, s.mark) { w.run.held.compute_pipelines.push(i) }
+            if s.compute_pipelines.mark(i, s.mark) { w.run.held[0].compute_pipelines.push(i) }
             g.encoders[e].set_compute_pipeline(s.compute_pipelines.items[i.to_u64()].raw)
             p.state.change_layout(s, s.compute_pipelines.items[i.to_u64()].layout)
         }

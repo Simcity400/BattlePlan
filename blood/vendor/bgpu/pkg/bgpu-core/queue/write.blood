@@ -4,9 +4,9 @@ namespace bgpu_core
 /// Copies `data` into a buffer. It happens before anything that is submitted later.
 pub fn Device.write_buffer(d: Device, id: BufferId, offset: u64, data: [u8]) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        try { put_buffer(mut l.state.slot[0], mut l.gear, id, offset, data)? } catch { e => {
-            let label = l.state.slot[0].facts.queue_label.clone()
-            l.state.slot[0].handle_error(ErrorSource.QueueWrite(move e), label, "Queue::write_buffer")
+        try { put_buffer(mut l.state[0], mut l.gear[0], id, offset, data)? } catch { e => {
+            let label = l.state[0].facts.queue_label.clone()
+            l.state[0].handle_error(ErrorSource.QueueWrite(move e), label, "Queue::write_buffer")
         } }
     })
 }
@@ -14,9 +14,9 @@ pub fn Device.write_buffer(d: Device, id: BufferId, offset: u64, data: [u8]) nee
 /// Whether [[Device.write_buffer]] would accept that many bytes there.
 pub fn Device.validate_write_buffer(d: Device, id: BufferId, offset: u64, size: u64) fails { QueueWriteError } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        if !l.state.slot[0].valid { fail QueueWriteError.Queue(.Lost) }
-        let i = l.state.slot[0].buffer_to_write(l.gear, id)?
-        try { check_write(l.state.slot[0], i, offset, size)? } catch { e => fail QueueWriteError.Transfer(move e) }
+        if !l.state[0].valid { fail QueueWriteError.Queue(.Lost) }
+        let i = l.state[0].buffer_to_write(l.gear[0], id)?
+        try { check_write(l.state[0], i, offset, size)? } catch { e => fail QueueWriteError.Transfer(move e) }
     })
 }
 

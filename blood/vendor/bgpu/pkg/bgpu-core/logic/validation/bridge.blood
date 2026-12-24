@@ -103,6 +103,53 @@ pub fn storage_format(f: bgpu_types.TextureFormat) -> Option<bnaga.StorageFormat
     }
 }
 
+/// The format of textures that a shader means by a format to store to.
+pub fn texture_format_of(f: bnaga.StorageFormat) -> bgpu_types.TextureFormat {
+    match f {
+        .R8Unorm => .R8Unorm,
+        .R8Snorm => .R8Snorm,
+        .R8Uint => .R8Uint,
+        .R8Sint => .R8Sint,
+        .R16Uint => .R16Uint,
+        .R16Sint => .R16Sint,
+        .R16Float => .R16Float,
+        .Rg8Unorm => .Rg8Unorm,
+        .Rg8Snorm => .Rg8Snorm,
+        .Rg8Uint => .Rg8Uint,
+        .Rg8Sint => .Rg8Sint,
+        .R32Uint => .R32Uint,
+        .R32Sint => .R32Sint,
+        .R32Float => .R32Float,
+        .Rg16Uint => .Rg16Uint,
+        .Rg16Sint => .Rg16Sint,
+        .Rg16Float => .Rg16Float,
+        .Rgba8Unorm => .Rgba8Unorm,
+        .Rgba8Snorm => .Rgba8Snorm,
+        .Rgba8Uint => .Rgba8Uint,
+        .Rgba8Sint => .Rgba8Sint,
+        .Bgra8Unorm => .Bgra8Unorm,
+        .Rgb10a2Uint => .Rgb10a2Uint,
+        .Rgb10a2Unorm => .Rgb10a2Unorm,
+        .Rg11b10Ufloat => .Rg11b10Ufloat,
+        .R64Uint => .R64Uint,
+        .Rg32Uint => .Rg32Uint,
+        .Rg32Sint => .Rg32Sint,
+        .Rg32Float => .Rg32Float,
+        .Rgba16Uint => .Rgba16Uint,
+        .Rgba16Sint => .Rgba16Sint,
+        .Rgba16Float => .Rgba16Float,
+        .Rgba32Uint => .Rgba32Uint,
+        .Rgba32Sint => .Rgba32Sint,
+        .Rgba32Float => .Rgba32Float,
+        .R16Unorm => .R16Unorm,
+        .R16Snorm => .R16Snorm,
+        .Rg16Unorm => .Rg16Unorm,
+        .Rg16Snorm => .Rg16Snorm,
+        .Rgba16Unorm => .Rgba16Unorm,
+        .Rgba16Snorm => .Rgba16Snorm,
+    }
+}
+
 pub fn texture_format(f: bnaga.StorageFormat) -> bgpu_types.TextureFormat {
     match f {
         .R8Unorm => .R8Unorm,

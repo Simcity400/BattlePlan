@@ -414,5 +414,5 @@ pub fn Card.read_texture(mut card: Card, texture: Texture, format: TextureFormat
     std.bytes.Bytes.into_vec(move out)
 }
 
-/// The library's own version: bgpu has no release yet, so the wgpu it follows and its commit.
-pub fn version() -> str needs { Gpu } { "31.0.0 (bgpu c066b5b3fe)" }
+/// The library's own version: the wgpu that bgpu follows, and the release our copy began with.
+pub fn version() -> str needs { Gpu } { "31.0.0 (bgpu 0.1.1)" }

@@ -1,5 +1,5 @@
-/// `bgpu-hal`: one interface over the graphics APIs, ported from wgpu-hal. Vulkan, Direct3D 12 and OpenGL now, and a back end that
-/// does nothing.
+/// `bgpu-hal`: one interface over the graphics APIs, ported from wgpu-hal. Vulkan, Direct3D 12 and OpenGL, and a
+/// back end that does nothing.
 Package {
     name: "bgpu_hal"
     src: "."

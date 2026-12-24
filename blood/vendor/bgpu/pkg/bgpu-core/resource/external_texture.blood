@@ -62,8 +62,8 @@ fn external_texture_params(desc: bgpu_types.ExternalTextureDescriptor) -> Vec<u8
 /// Makes one of its planes, which are views of the luma and chroma, or of the colors.
 pub fn Device.create_external_texture(d: Device, desc: bgpu_types.ExternalTextureDescriptor, planes: [TextureViewId]) -> ExternalTextureId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> ExternalTextureId {
-        let i = add_external_texture(mut l.state.slot[0], mut l.gear, desc, planes)
-        ExternalTextureId { at: l.state.slot[0].external_textures.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_external_texture(mut l.state[0], mut l.gear[0], desc, planes)
+        ExternalTextureId { at: l.state[0].external_textures.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -123,11 +123,11 @@ pub fn Device.drop_external_texture(d: Device, id: ExternalTextureId) needs { bg
 /// Takes the parameters of an external texture away at once, whoever needs them. Its planes stay.
 pub fn Device.destroy_external_texture(d: Device, id: ExternalTextureId) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].external_textures.find(id.at, l.state.slot[0].facts.tag, l.state.slot[0].clock.now) else {
-            l.state.slot[0].report_bad_id(l.gear, .ExternalTexture, id.at, "ExternalTexture::destroy")
+        let .Some(i) = l.state[0].external_textures.find(id.at, l.state[0].facts.tag, l.state[0].clock.now) else {
+            l.state[0].report_bad_id(l.gear[0], .ExternalTexture, id.at, "ExternalTexture::destroy")
             return
         }
-        if l.state.slot[0].external_textures.is_valid(i) { discard_buffer(mut l.state.slot[0], mut l.gear, l.state.slot[0].external_textures.items[i.to_u64()].params) }
+        if l.state[0].external_textures.is_valid(i) { discard_buffer(mut l.state[0], mut l.gear[0], l.state[0].external_textures.items[i.to_u64()].params) }
     })
 }
 

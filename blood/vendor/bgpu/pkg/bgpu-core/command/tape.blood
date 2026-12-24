@@ -26,7 +26,7 @@ fn Span.end(s: Span) -> u32 { s.first + s.count }
     texture_states: Vec<NamedTextureState> = []
 }
 
-@inline
+@inline(always)
 fn Tape.name(mut t: Tape, at: Ref, device: u32) -> Name {
     if at.device == device && at.epoch != 0 { return Name { index: at.index, epoch: at.epoch } }
     t.others.push(at)

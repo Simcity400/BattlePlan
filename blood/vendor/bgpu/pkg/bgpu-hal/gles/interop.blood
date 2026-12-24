@@ -31,6 +31,9 @@ priv fn AdapterContext.release_external(c: AdapterContext) needs { bgpu_hal.Gpu 
 /// Gives back what `new_external` made, after everything made from it is closed. The context stays as it is.
 pub fn close_external(move a: bgpu_hal.Adapter) needs { bgpu_hal.Gpu } { if a is .Gles(g) { if !g.common.context.is_owned() { g.common.context.release_external() } } }
 
+/// The version of GLSL that shaders are written in for the adapter. That of OpenGL ES is another language than that of desktops.
+pub fn glsl_version(a: bgpu_hal.Adapter) -> Option<bnaga.glsl_out.Version> { if a is .Gles(g) { .Some(g.common.glsl) } else { .None } }
+
 /// Runs `f` with the functions of the device's context, which is current on this thread and no other until it returns. `.None`
 /// for a device of another back end.
 ///
@@ -229,33 +232,3 @@ priv fn Common.import_dmabuf(c: Common, fd: i32, desc: bgpu_hal.TextureDescripto
     if failed != bgpu_gl.NO_ERROR { fail ImportTextureError.BindAndConfigure(failed) }
     fail ImportTextureError.EglImageDestruction(why)
 }
-
-// ---------------------------------------------------------------- RenderDoc
-
-/// The functions of RenderDoc, if the program runs in it. Zeros otherwise.
-@derive(Copy) struct RenderDoc { start: u64 = 0, end: u64 = 0 }
-
-/// Version 1.4.1 of its interface, a table of functions, and the places of the two that matter.
-priv const RENDERDOC_VERSION: i32 = 10401
-priv const RENDERDOC_START: u64 = 19
-priv const RENDERDOC_END: u64 = 21
-
-/// Looks for the library, which RenderDoc loads before the program starts. It loads nothing itself.
-fn RenderDoc.find() -> RenderDoc needs { bgpu_hal.Gpu } {
-    let .Some(library) = bgpu_gl.DynamicLibrary.if_loaded(if std.os.target() is std.os.Os.Windows { "renderdoc.dll" } else { "librenderdoc.so" }) else { return RenderDoc {} }
-    let get_api = library.symbol(c"RENDERDOC_GetAPI")
-    if get_api == 0 { return RenderDoc {} }
-    let api = bgpu_gl.Ptr {}
-    if System.renderdoc_get_api(get_api, RENDERDOC_VERSION, mut api) != 1 || api.is_null() { return RenderDoc {} }
-    let words: [u64; 22] = [0; 22]
-    let _ = System.get_words(mut words, vk_ptr(api), 22 * 8)
-    RenderDoc { start: words[RENDERDOC_START], end: words[RENDERDOC_END] }
-}
-
-/// Whether there was a debugger to tell.
-fn Device.start_capture(d: Device) -> bool needs { bgpu_hal.Gpu } {
-    if d.render_doc.start == 0 { return false }
-    let _ = System.renderdoc_capture(d.render_doc.start, bgpu_gl.Ptr { addr: d.common.context.raw_context() }, bgpu_gl.Ptr {})
-    true
-}
-fn Device.stop_capture(d: Device) needs { bgpu_hal.Gpu } { if d.render_doc.end != 0 { let _ = System.renderdoc_capture(d.render_doc.end, bgpu_gl.Ptr {}, bgpu_gl.Ptr {}) } }

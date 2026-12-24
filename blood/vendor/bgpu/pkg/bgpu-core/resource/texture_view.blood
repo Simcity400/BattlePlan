@@ -33,11 +33,18 @@ fn State.check_view_usage(s: State, i: u32, expected: u32) fails { MissingTextur
 }
 
 fn State.view_at(s: State, id: TextureViewId) -> Option<u32> { s.views.find(id.at, s.facts.tag, s.clock.now) }
+/// What the back end has for a view that is good, and whose texture is still there.
+fn State.view_for_hal(s: State, id: TextureViewId) -> Option<bgpu_hal.TextureView> {
+    let .Some(i) = s.view_at(id) else { return .None }
+    let v = s.views.items[i.to_u64()]
+    let .Some(t) = v.texture else { return .None }
+    if s.views.is_valid(i) && s.textures.is_usable(t) { .Some(v.raw) } else { .None }
+}
 
 pub fn Device.create_view(d: Device, texture: TextureId, desc: bgpu_types.TextureViewDescriptor) -> TextureViewId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> TextureViewId {
-        let i = add_view(mut l.state.slot[0], l.gear, texture, desc)
-        TextureViewId { at: l.state.slot[0].views.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_view(mut l.state[0], l.gear[0], texture, desc)
+        TextureViewId { at: l.state[0].views.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

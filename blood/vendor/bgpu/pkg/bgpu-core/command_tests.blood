@@ -275,7 +275,7 @@ test "several threads can use a device at once" {
         let failed = std.tasks.par_map(rounds, { (n: u64) -> u64 => work_alone(d, n) })
         let errors = d.take_uncaptured_errors().len()
         let status = d.poll(bgpu_types.PollType.wait_indefinitely()) ?? bgpu_types.PollStatus.Poll
-        let left = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 { l.state.slot[0].buffers.size() - l.state.slot[0].buffers.free.len().to_u32() })
+        let left = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 { l.state[0].buffers.size() - l.state[0].buffers.free.len().to_u32() })
         Device.close(move d)
         Instance.close(move i)
         assert failed == [0u64, 0, 0, 0] && errors == 0 && status == bgpu_types.PollStatus.QueueEmpty && left == 0
@@ -285,9 +285,9 @@ test "several threads can use a device at once" {
 /// Whether part of a texture of two levels and two layers was never written, from this level and layer on.
 priv fn is_unwritten(d: Device, t: TextureId, from: u32) -> bool {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool {
-        let i = l.state.slot[0].texture_at(t) ?? 0
+        let i = l.state[0].texture_at(t) ?? 0
         let rest = bgpu_hal.IndexRange { start: from, end: 2 }
-        l.state.slot[0].textures.items[i.to_u64()].init.check(TextureInitRange { mips: rest, layers: rest }).is_some()
+        l.state[0].textures.items[i.to_u64()].init.check(TextureInitRange { mips: rest, layers: rest }).is_some()
     })
 }
 
@@ -309,4 +309,52 @@ test "a texture that is marked as never written is not taken for written" {
         assert !is_still_new
         assert is_new_again
     } }
+}
+
+/// How many lists are kept to be used again.
+priv fn spares(d: Device) -> u64 needs { bgpu_hal.Gpu } {
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 { l.state[0].spare_runs.len() + l.state[0].spare_works.len() + l.state[0].spare_tapes.len() })
+}
+
+// From issue 2, by ZainW.
+test "submissions leave no more behind the longer a program runs" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let (i, d) = open_noop(bgpu_types.DeviceDescriptor {})?
+        let a = small_buffer(d, "a")
+        // Only the queue's own writes, then with a command buffer, and then one that is made and dropped.
+        let kept: Vec<Vec<u64>> = []
+        for kind in 0..3 {
+            let counts: Vec<u64> = []
+            for n in 0..200 {
+                d.write_buffer(a, 0, [1, 2, 3, 4])
+                if kind == 0 { let _ = d.submit([]) } else {
+                    let e = d.create_command_encoder("")
+                    e.clear_buffer(a, 0, .None)
+                    let c = e.finish("")
+                    CommandEncoder.close(move e)
+                    if kind == 1 { let _ = d.submit([c]) } else {
+                        d.drop_command_buffer(c)
+                        let _ = d.submit([])
+                    }
+                }
+                let _ = try d.poll(.Wait { submission_index: .None, timeout: .None })
+                if n % 100 == 99 { counts.push(spares(d)) }
+            }
+            kept.push(move counts)
+        }
+        let why = errors_of(d)
+        Device.close(move d)
+        Instance.close(move i)
+        assert why == ""
+        for counts in kept { assert counts[0] == counts[1] }
+    } }
+}
+
+test "what a group has is sorted by index, and what has the same one stays in order" {
+    for n in [0u64, 1, 24, 25, 1000] {
+        let list: Vec<(u32, u32)> = [((i * 7919 % 131).to_u32(), i.to_u32()) for i in 0..n]
+        sort_by_key(mut list, |x: (u32, u32)| -> u32 { x.0 })
+        assert list.len() == n
+        for i in 1..n { assert list[i - 1].0 < list[i].0 || (list[i - 1].0 == list[i].0 && list[i - 1].1 < list[i].1) }
+    }
 }

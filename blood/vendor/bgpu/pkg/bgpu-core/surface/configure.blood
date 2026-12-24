@@ -51,7 +51,7 @@ fn check_surface_configuration(mut c: bgpu_hal.SurfaceConfiguration, caps: bgpu_
 /// work first. A mistake goes to the device's error scopes, and leaves the surface as it was if it is found in time.
 pub fn Surface.configure(s: Surface, d: Device, config: bgpu_types.SurfaceConfiguration) needs { bgpu_hal.Gpu, std.Log } {
     let done = std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> Result<(), ConfigureSurfaceError> { try { x.configure(d, config)? } })
-    if move done is .Err(e) { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.ConfigureSurface(e.clone()), "", "Surface::configure") }) }
+    if move done is .Err(e) { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].handle_error(.ConfigureSurface(e.clone()), "", "Surface::configure") }) }
 }
 
 /// Undoes that, after the device has finished its work.
@@ -76,8 +76,8 @@ priv fn wait_until_idle(locked: std.sync.Shared<std.sync.Mutex<Locked>>) needs {
     while !is_idle {
         let told = std.sync.Shared.new(std.sync.WaitFlag.new())
         is_idle = std.sync.Shared.with_mutex(locked, |mut l: Locked| -> bool {
-            if l.state.slot[0].playing == 0 { return true }
-            l.gear.until_idle.push_linear(told.share())
+            if l.state[0].playing == 0 { return true }
+            l.gear[0].until_idle.push_linear(told.share())
             false
         })
         if !is_idle { let _ = told.with(|flag: std.sync.WaitFlag| -> bool { flag.wait_cancel(.None) }) }
@@ -110,14 +110,16 @@ priv fn hal_configuration(s: State, caps: bgpu_hal.SurfaceCapabilities, config: 
 }
 
 fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.SurfaceConfiguration) needs { bgpu_hal.Gpu, std.Log } fails { ConfigureSurfaceError } {
-    let adapter = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.Adapter { l.state.slot[0].facts.adapter.clone() })
+    let adapter = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.Adapter { l.state[0].facts.adapter.clone() })
     let .Some(raw) = x.raw_of(adapter.backend()) else { fail ConfigureSurfaceError.UnsupportedQueueFamily }
     let .Some(caps) = adapter.surface_capabilities(x.raws[raw]) else { fail ConfigureSurfaceError.UnsupportedQueueFamily }
-    let hal_config = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.SurfaceConfiguration { hal_configuration(l.state.slot[0], caps, config)? })
+    let hal_config = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_hal.SurfaceConfiguration {
+        hal_configuration(l.state[0], caps, config)?
+    })
 
     if x.acquired is .Some(i) {
         // Nothing is lost by this: the surface keeps what it had, and the picture can still be shown.
-        let is_dropped = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> bool { l.state.slot[0].textures.slots[i.to_u64()].users == 0 })
+        let is_dropped = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> bool { l.state[0].textures.slots[i.to_u64()].users == 0 })
         if !is_dropped { fail ConfigureSurfaceError.PreviousOutputExists }
         // One that was given back unseen goes with the swapchain. Whatever keeps the driver from taking it is told by what follows.
         let _ = try { x.discard()? }
@@ -128,11 +130,11 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
     if is_same { wait_until_idle(x.device[0].locked) } else { x.let_go() }
     let failed: Option<ConfigureSurfaceError> = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ConfigureSurfaceError> {
         try {
-            x.raws[raw].configure(l.gear.hal, hal_config)?
+            x.raws[raw].configure(l.gear[0].hal, hal_config)?
             .None
         } catch { e => match e {
             .Outdated | .Lost | .Occluded | .Timeout => .Some(.InvalidSurface),
-            .Device(why) => .Some(.Device(l.state.slot[0].hal_error(why))),
+            .Device(why) => .Some(.Device(l.state[0].hal_error(why))),
             .Other(why) => {
                 std.Log.error("surface configuration failed: $why")
                 .Some(.InvalidSurface)
@@ -150,9 +152,9 @@ fn SurfaceState.configure(mut x: SurfaceState, d: Device, config: bgpu_types.Sur
 /// Waits for the device it is configured for, and takes the surface away from it. The device is still there to be closed.
 fn SurfaceState.unconfigure(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } {
     if x.device.len_linear() == 0 { return }
-    if x.acquired is .Some(i) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { let _ = take_surface_texture(mut l.state.slot[0], mut l.gear, i) }) }
+    if x.acquired is .Some(i) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { let _ = take_surface_texture(mut l.state[0], mut l.gear[0], i) }) }
     x.acquired = .None
     x.config = .None
     wait_until_idle(x.device[0].locked)
-    std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { if x.raw_of(l.gear.hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear.hal) } })
+    std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { if x.raw_of(l.gear[0].hal.backend()) is .Some(raw) { x.raws[raw].unconfigure(l.gear[0].hal) } })
 }

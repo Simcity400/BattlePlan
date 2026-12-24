@@ -61,7 +61,7 @@ fn Device.create_shader_module(d: Device, desc: bgpu_hal.ShaderModuleDescriptor,
         .Naga(s) => {
             if d.c.workarounds.separate_entry_points || !s.module.overrides.is_empty() {
                 let source = ShaderSource { shader: move s, checks: desc.runtime_checks }
-                let entry = std.sync.Mutex.with(d.shaders, |mut t: ShaderTable| -> u32 { t.insert(move source) })
+                let entry = std.sync.Shared.with_mutex(d.shaders, |mut t: ShaderTable| -> u32 { t.insert(move source) })
                 return bgpu_hal.ShaderModule { entry }
             }
             let words = try { bnaga.spv.write(s.module, s.info, d.options_for(s, desc.runtime_checks), .None)? } catch { e => fail bgpu_hal.ShaderError.Compilation(e.text()) }
@@ -81,7 +81,7 @@ fn Device.create_shader_module(d: Device, desc: bgpu_hal.ShaderModuleDescriptor,
 
 fn Device.destroy_shader_module(d: Device, module: bgpu_hal.ShaderModule) needs { bgpu_hal.Gpu } {
     if module.entry != 0 {
-        std.sync.Mutex.with(d.shaders, |mut t: ShaderTable| { t.remove(module.entry) })
+        std.sync.Shared.with_mutex(d.shaders, |mut t: ShaderTable| { t.remove(module.entry) })
     } else {
         d.c.raw.destroy_shader_module(bgpu_vk.ShaderModule { raw: module.raw })
     }
@@ -98,7 +98,7 @@ struct Stages {
 
 /// Stages whose shaders use the bindings of `layout`.
 fn Device.stages(d: Device, layout: bgpu_hal.PipelineLayout) -> Stages {
-    let bindings = std.sync.Mutex.with(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| -> Vec<bnaga.spv.Remapping> {
+    let bindings = std.sync.Shared.with_mutex(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| -> Vec<bnaga.spv.Remapping> {
         if s.items[layout.entry.to_u64() - 1] is .Some(b) { b.clone() } else { [] }
     })
     Stages { names: bgpu_vk.CStrings.new(), bindings: move bindings }
@@ -148,7 +148,7 @@ priv fn Device.compile_source(d: Device, source: ShaderSource, stage: bgpu_hal.P
 fn Stages.add(mut s: Stages, d: Device, stage: bgpu_hal.ProgrammableStage, kind: bnaga.ShaderStage) -> u32 needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {
     let module = bgpu_vk.ShaderModule { raw: stage.module.raw }
     if stage.module.entry != 0 {
-        let found = std.sync.Mutex.with(d.shaders, |mut t: ShaderTable| -> Option<std.sync.Shared<ShaderSource>> { t.get(stage.module.entry) })
+        let found = std.sync.Shared.with_mutex(d.shaders, |mut t: ShaderTable| -> Option<std.sync.Shared<ShaderSource>> { t.get(stage.module.entry) })
         let .Some(shared) = move found else { fail bgpu_hal.PipelineError.Device(.Unexpected) }
         let result = std.sync.Shared.with(shared, |source: ShaderSource| -> Result<Vec<u32>, bgpu_hal.PipelineError> {
             try d.compile_source(source, stage, kind, s.bindings)

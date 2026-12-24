@@ -52,7 +52,7 @@ pub fn Binder.change_pipeline_layout(mut b: Binder, index: u32, new: BoundLayout
         }
     }
     // Pipeline layouts with other immediates have nothing in common.
-    if b.layout.is_some() && b.expected.immediate_size != new.immediate_size { b.rebind_start = 0 }
+    if b.layout is .Some(_) && b.expected.immediate_size != new.immediate_size { b.rebind_start = 0 }
     b.layout = .Some(index)
     b.expected = new
     true
@@ -103,7 +103,7 @@ pub fn Binder.last_assigned_index(b: Binder) -> Option<u32> {
     let i = GROUPS
     while i > 0 {
         i -= 1
-        if b.group(i).is_some() { return .Some(i) }
+        if b.group(i) is .Some(_) { return .Some(i) }
     }
     .None
 }

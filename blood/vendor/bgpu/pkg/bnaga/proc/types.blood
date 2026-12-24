@@ -11,6 +11,7 @@ pub enum Resolution {
 priv fn scalar_type(s: Scalar) -> Resolution { .Value(.Scalar(s)) }
 priv fn vector_type(size: VectorSize, scalar: Scalar) -> Resolution { .Value(.Vector { size, scalar }) }
 
+@inline
 pub fn Types.resolve(t: Types, r: Resolution) -> TypeInner {
     match r {
         .Stored(id) => t.inner(id)

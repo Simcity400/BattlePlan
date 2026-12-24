@@ -1,7 +1,8 @@
 /// A command buffer as it is made, until it is submitted.
 namespace bgpu_core
 
-/// What a tape comes to. Its memory is used again: [[State.spare_works]].
+/// What a tape comes to. Its memory is used again: [[State.spare_works]]. It is large and goes through many hands, so it
+/// stays in a box.
 struct Work {
     /// What it recorded, and what that needs until it has run, each once.
     run: Run = Run {}
@@ -46,26 +47,31 @@ struct DeferredResolve {
 
 struct CommandBuffer {
     label: str = ""
-    work: Option<Work> = .None
+    work: Option<Vec<Work>> = .None
     /// Why there is nothing to submit.
     error: Option<CommandEncoderError> = .None
     /// What to map once it is submitted.
     maps: Vec<DeferredMap> = []
 }
 
-fn State.new_work(mut s: State, encoder: u32, move label: str) -> Work {
-    let w = s.spare_works.try_pop() ?? Work { buffers: BufferTracker.new(s.facts.ordered_buffer_uses), textures: TextureTracker.new(s.facts.ordered_texture_uses) }
-    w.run = s.new_run(encoder)
-    w.label = move label
-    w.buffers.reserve(s.buffers.size())
-    w.textures.reserve(s.textures.size())
+fn State.new_work(mut s: State, encoder: u32, move label: str) -> Vec<Work> {
+    let w = s.spare_works.try_pop() ?? [Work { buffers: BufferTracker.new(s.facts.ordered_buffer_uses), textures: TextureTracker.new(s.facts.ordered_texture_uses) }]
+    w[0].run = s.new_run(encoder)
+    w[0].label = move label
+    w[0].buffers.reserve(s.buffers.size())
+    w[0].textures.reserve(s.textures.size())
     // Whatever is held by this one is marked with this number.
     s.mark += 1
     w
 }
 
 /// Puts back what is left once its run has gone elsewhere.
-fn State.recycle_work(mut s: State, move w: Work) {
+fn State.recycle_work(mut s: State, move w: Vec<Work>) {
+    w[0].clear()
+    s.spare_works.push(move w)
+}
+
+priv fn Work.clear(mut w: Work) {
     w.buffers.clear()
     w.textures.clear()
     w.buffer_inits.clear()
@@ -78,26 +84,29 @@ fn State.recycle_work(mut s: State, move w: Work) {
     w.built.clear()
     w.buffer_barriers.clear()
     w.texture_barriers.clear()
-    s.spare_works.push(move w)
 }
 
 /// Gets rid of a command buffer that will not run.
-fn discard_work(mut s: State, mut g: Gear, move w: Work) needs { bgpu_hal.Gpu } {
-    if w.is_open { g.encoders[w.run.encoder.to_u64()].discard_encoding() }
-    w.is_open = false
+fn discard_work(mut s: State, mut g: Gear, move w: Vec<Work>) needs { bgpu_hal.Gpu } {
+    if w[0].is_open { g.encoders[w[0].run.encoder.to_u64()].discard_encoding() }
+    w[0].is_open = false
     let run = s.run_of(move w)
     run.retire(mut s, mut g)
 }
 
 /// All that has to stay until it has run. The rest goes back to the device.
-fn State.run_of(mut s: State, move w: Work) -> Run {
+fn State.run_of(mut s: State, move w: Vec<Work>) -> Run {
+    let run = w[0].take_run()
+    s.recycle_work(move w)
+    run
+}
+
+priv fn Work.take_run(mut w: Work) -> Run {
     for b in w.draw_buffers { w.run.temps.push(.Draws(b)) }
     for b in w.draw_metadata { w.run.temps.push(.Draws(b)) }
     w.draw_buffers.clear()
     w.draw_metadata.clear()
-    let run = std.mem.replace(mut w.run, Run {})
-    s.recycle_work(move w)
-    run
+    std.mem.replace(mut w.run, Run {})
 }
 
 fn free_command_buffer(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu } {

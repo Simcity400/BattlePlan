@@ -8,10 +8,10 @@ namespace bgpu_core
 /// or `.None` after an error. [[Device.compaction_status]] says when it is ready.
 pub fn Device.prepare_compact_blas(d: Device, id: BlasId) -> Option<u64> needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
-        match move try { prepare_compact(mut l.state.slot[0], l.gear, id)? } {
+        match move try { prepare_compact(mut l.state[0], l.gear[0], id)? } {
             .Ok(index) => .Some(index),
             .Err(e) => {
-                l.state.slot[0].handle_error(.PrepareCompact(move e), "", "Blas::prepare_compact_async")
+                l.state[0].handle_error(.PrepareCompact(move e), "", "Blas::prepare_compact_async")
                 .None
             }
         }
@@ -35,7 +35,7 @@ priv fn prepare_compact(mut s: State, g: Gear, id: BlasId) -> u64 fails { BlasPr
     if !s.valid { fail BlasPrepareCompactError.Device(.Lost) }
     let i = s.blas_to_compact(g, id)?
     let at = i.to_u64()
-    if s.blases.items[at].built == 0 { fail BlasPrepareCompactError.NotBuilt }
+    if s.blas_facts[at].built == 0 { fail BlasPrepareCompactError.NotBuilt }
     if s.blases.items[at].flags & bgpu_types.AccelerationStructureFlags.ALLOW_COMPACTION == 0 { fail BlasPrepareCompactError.CompactionUnsupported }
     match s.blases.items[at].compaction {
         .Compacted => fail BlasPrepareCompactError.DoubleCompaction,
@@ -58,8 +58,8 @@ priv fn prepare_compact(mut s: State, g: Gear, id: BlasId) -> u64 fails { BlasPr
 /// Whether the size was read, so that it can be compacted now.
 pub fn Device.compaction_status(d: Device, id: BlasId) -> CompactionStatus {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> CompactionStatus {
-        match move try { l.state.slot[0].blas_to_compact(l.gear, id)? } {
-            .Ok(i) => match l.state.slot[0].blases.items[i.to_u64()].compaction {
+        match move try { l.state[0].blas_to_compact(l.gear[0], id)? } {
+            .Ok(i) => match l.state[0].blases.items[i.to_u64()].compaction {
                 .Idle => .Idle,
                 .Waiting(_) => .Waiting,
                 .Ready { .. } => .Ready,
@@ -67,7 +67,7 @@ pub fn Device.compaction_status(d: Device, id: BlasId) -> CompactionStatus {
                 .Compacted => .Compacted,
             },
             .Err(e) => {
-                l.state.slot[0].handle_error(.PrepareCompact(move e), "", "Blas::ready_for_compaction")
+                l.state[0].handle_error(.PrepareCompact(move e), "", "Blas::ready_for_compaction")
                 .Idle
             }
         }
@@ -104,8 +104,8 @@ priv fn read_compact_size(s: State, g: Gear, i: u32) -> Compaction needs { bgpu_
 /// the first one can be dropped.
 pub fn Device.compact_blas(d: Device, id: BlasId) -> BlasId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BlasId {
-        let i = add_compacted(mut l.state.slot[0], mut l.gear, id)
-        BlasId { at: l.state.slot[0].blases.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_compacted(mut l.state[0], mut l.gear[0], id)
+        BlasId { at: l.state[0].blases.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -115,7 +115,7 @@ priv fn add_compacted(mut s: State, mut g: Gear, id: BlasId) -> u32 needs { bgpu
         .Err(e) => {
             s.handle_error(.CompactBlas(move e), "", "Queue::compact_blas")
             let label = if s.blas_at(id) is .Some(i) { s.blases.items[i.to_u64()].label.clone() } else { "" }
-            s.blases.insert(Blas { label: "$label (compacted)" }, false)
+            s.insert_blas(g, Blas { label: "$label (compacted)" }, false)
         }
     }
 }
@@ -148,12 +148,12 @@ priv fn make_compacted(mut s: State, mut g: Gear, id: BlasId) -> u32 needs { bgp
     s.next_build += 1
     let build_sizes = bgpu_hal.AccelerationStructureBuildSizes { acceleration_structure_size: size, ..s.blases.items[at].build_sizes }
     let flags = s.blases.items[at].flags & ~bgpu_types.AccelerationStructureFlags.ALLOW_COMPACTION
-    let made = s.blases.insert(Blas {
-        raw, label: move label, sizes: s.blases.items[at].sizes.clone(), build_sizes, flags, address: g.hal.get_acceleration_structure_device_address(raw), built: s.next_build, compaction: .Compacted,
-    }, true)
+    let made = s.insert_blas(g, Blas {
+        raw, label: move label, sizes: s.blases.items[at].sizes.clone(), build_sizes, flags, compaction: .Compacted,
+    }, true, s.next_build)
     for b in [i, made] {
         s.blases.hold(b)
-        s.pending.run.held.blases.push(b)
+        s.pending.run.held[0].blases.push(b)
     }
     made
 }

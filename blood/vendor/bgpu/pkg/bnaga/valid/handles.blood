@@ -1,5 +1,7 @@
 /// That every id in a module points at something, checked before anything else looks: ported from
-/// naga's `valid/handles.rs`, in its order and with its texts.
+/// naga's `valid/handles.rs`, in its order and with its texts. Only the expressions of functions are
+/// left until analysis reads each one, which saves going through them twice; when anything fails, all
+/// is checked here first, so a bad id is still what gets reported.
 ///
 /// A module a program builds by hand may have any id anywhere, and the rest of validation trusts
 /// them. Blocks, operand lists and struct members are runs of a shared list here, which naga has no
@@ -97,13 +99,14 @@ priv struct Counts {
     filters: u64
 }
 
-/// Fails at the first id in `m` that points at nothing, or at something it must not use.
-priv fn check_handles(m: Module) fails { ValidationError } {
-    try { walk_handles(m)? } catch { e => fail handle_error(m, e) }
+/// Fails at the first id in `m` that points at nothing, or at something it must not use. Without
+/// `expressions`, those of functions are left for whoever reads each one to check with [[expr_sound]].
+priv fn check_handles(m: Module, expressions: bool) fails { ValidationError } {
+    try { walk_handles(m, expressions)? } catch { e => fail handle_error(m, e) }
 }
 
-priv fn walk_handles(m: Module) fails { BadId } {
-    let n = Counts {
+priv fn counts_of(m: Module) -> Counts {
+    Counts {
         types: m.types.items.len()
         constants: m.constants.len()
         overrides: m.overrides.len()
@@ -111,6 +114,10 @@ priv fn walk_handles(m: Module) fails { BadId } {
         functions: m.functions.len()
         filters: m.filters.len()
     }
+}
+
+priv fn walk_handles(m: Module, expressions: bool) fails { BadId } {
+    let n = counts_of(m)
     let globals = m.global_exprs
     spans_cover(m.types.spans.len(), n.types, .Type)?
     spans_cover(globals.spans.len(), globals.items.len(), .Expression)?
@@ -128,7 +135,7 @@ priv fn walk_handles(m: Module) fails { BadId } {
         if g.init is .Some(e) { handle_within(e.ix, globals.items.len(), .Expression)? }
     }
     for e in m.entry_points {
-        check_function_handles(m, n, e.function, .None)?
+        check_function_handles(m, n, e.function, .None, expressions)?
         if e.workgroup_overrides is .Some(sizes) {
             for size in [sizes.x, sizes.y, sizes.z] { if size is .Some(x) { handle_within(x.ix, globals.items.len(), .Expression)? } }
         }
@@ -142,7 +149,7 @@ priv fn walk_handles(m: Module) fails { BadId } {
         }
         if e.incoming_ray_payload is .Some(g) { handle_within(g.ix, n.globals, .Global)? }
     }
-    for i in 0..m.functions.len() { check_function_handles(m, n, m.functions[i], .Some(i.to_u32()))? }
+    for i in 0..m.functions.len() { check_function_handles(m, n, m.functions[i], .Some(i.to_u32()), expressions)? }
     let s = m.special
     for ty in [s.ray_desc, s.ray_intersection, s.ray_vertex_return, s.external_texture_params, s.external_texture_transfer_function] {
         if ty is .Some(t) { handle_within(t.ix, n.types, .Type)? }
@@ -235,7 +242,7 @@ priv fn check_const_expr_handles(m: Module, n: Counts, at: u32) -> Option<TypeId
     .None
 }
 
-priv fn check_function_handles(m: Module, n: Counts, f: Function, current: Option<u32>) fails { BadId } {
+priv fn check_function_handles(m: Module, n: Counts, f: Function, current: Option<u32>, expressions: bool) fails { BadId } {
     let exprs = f.exprs
     let len = exprs.items.len()
     spans_cover(exprs.spans.len(), len, .Expression)?
@@ -247,8 +254,8 @@ priv fn check_function_handles(m: Module, n: Counts, f: Function, current: Optio
         if v.init is .Some(e) { handle_within(e.ix, len, .Expression)? }
     }
     for named in f.named { handle_within(named.expr.ix, len, .Expression)? }
-    for i in 0..len {
-        if !expr_sound(n, exprs, i.to_u32(), f, current) { check_expr_handles(n, exprs, i.to_u32(), f, current)? }
+    if expressions {
+        for i in 0..len { check_expr_handles(n, exprs, i.to_u32(), f, current)? }
     }
     // A block that holds itself is met more often than there are statements.
     let left = f.body.stmts.len()

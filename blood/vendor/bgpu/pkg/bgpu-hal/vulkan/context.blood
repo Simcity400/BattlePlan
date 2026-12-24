@@ -34,7 +34,7 @@ struct Context {
 @inline fn Context.has_debug_utils(c: Context) -> bool { c.debug_utils.set_debug_utils_object_name_fp != 0 }
 
 /// What the owners share. The last one to give its part back destroys the device, so they close in any order.
-linear struct Refs {
+struct Refs {
     render_passes: std.sync.Shared<std.sync.Mutex<Map<RenderPassKey, bgpu_vk.RenderPass>>>
     sync: std.sync.Shared<std.sync.Mutex<Sync>>
 }

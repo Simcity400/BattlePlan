@@ -7,11 +7,13 @@ fn Device.create_pipeline_cache(d: Device, desc: bgpu_hal.PipelineCacheDescripto
 }
 
 fn Device.create_compute_pipeline(d: Device, desc: bgpu_hal.ComputePipelineDescriptor) -> bgpu_hal.ComputePipeline {
+    d.pass_gate()
     let n = d.note_new("p", |mut j: Journal| -> str { "of ${j.live("y", desc.layout.entry)} ${j.stage(desc.stage)} cache=${j.cache(desc.cache)}" })
     bgpu_hal.ComputePipeline { raw: n.to_u64() }
 }
 
 fn Device.create_render_pipeline(d: Device, desc: bgpu_hal.RenderPipelineDescriptor) -> bgpu_hal.RenderPipeline {
+    d.pass_gate()
     let n = d.note_new("r", |mut j: Journal| -> str { j.render(desc) })
     bgpu_hal.RenderPipeline { raw: n.to_u64() }
 }

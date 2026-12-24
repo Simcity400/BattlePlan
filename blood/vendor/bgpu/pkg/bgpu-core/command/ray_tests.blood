@@ -251,3 +251,49 @@ test "a build takes back that a structure was to be compacted" {
         assert waiting == .Waiting && taken_back == .Idle && ready == .Ready && made == .Compacted && used && why == ""
     } }
 }
+
+/// The structures that the back end was told of for each command buffer that reads some.
+priv fn told(d: Device) -> Vec<str> { [std.text.split(line, " ")[2].clone() for line in d.take_hal_calls() if line.starts_with("dependencies ")] }
+
+test "a back end that asks is told which structures each command buffer reads through others" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        for asks in [true, false] {
+            let of = noop_desc(0)
+            of.backend_options.noop.needs_structure_dependencies = asks
+            let (i, d) = open_first(of, ray_device())?
+            // Its structures are `a1` and `a2`, and this one is `a3`.
+            let s = make_scene(d)
+            let other = triangle_blas(d, "other", 0)
+            let one = [Option.Some(TlasInstance { blas: s.blas })]
+            let both = [Option.Some(TlasInstance { blas: s.blas }), Option.Some(TlasInstance { blas: other })]
+            let built = d.submit([build(d, [s.blas, other], s.vertices, [TlasBuildEntry { tlas: s.tlas, instances: one }])]).is_some()
+            let at_build = told(d)
+            // Building only bottom-level ones reads nothing through others.
+            let bottom = d.submit([build(d, [other], s.vertices, [])]).is_some()
+            let at_bottom = told(d)
+            let traced = d.submit([trace_in(d, s)]).is_some()
+            let at_trace = told(d)
+            // The first of these runs before the build, and the last after it.
+            let order = [trace_in(d, s), build(d, [], s.vertices, [TlasBuildEntry { tlas: s.tlas, instances: both }]), trace_in(d, s)]
+            let ordered = d.submit(order).is_some()
+            let at_order = told(d)
+            let e = d.create_command_encoder("twice")
+            e.build_acceleration_structures([], [TlasBuildEntry { tlas: s.tlas, instances: one }])
+            e.build_acceleration_structures([], [TlasBuildEntry { tlas: s.tlas, instances: [Option.Some(TlasInstance { blas: other })] }])
+            let twice = d.submit([e.finish("")]).is_some()
+            CommandEncoder.close(move e)
+            let at_twice = told(d)
+            let why = errors_of(d)
+            Device.close(move d)
+            Instance.close(move i)
+            assert twice && built && bottom && traced && ordered && why == ""
+            if asks {
+                assert at_build == ["a1"] && at_bottom.is_empty() && at_trace == ["a1"]
+                assert at_order == ["a1", "a1,a3", "a1,a3"]
+                assert at_twice.len() == 1 && at_twice[0].contains("a1") && at_twice[0].contains("a3")
+            } else {
+                assert at_build.is_empty() && at_bottom.is_empty() && at_trace.is_empty() && at_order.is_empty() && at_twice.is_empty()
+            }
+        }
+    } }
+}

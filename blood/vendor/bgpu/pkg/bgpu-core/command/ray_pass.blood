@@ -57,8 +57,8 @@ pub linear struct RayTracingPass {
     priv seen: u64
     priv tape: RayTape
     /// What was set last, to leave out what changes nothing.
-    priv pipeline: Option<RayTracingPipelineId> = .None
-    priv groups: [LastGroup; 8] = [LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}]
+    priv pipeline: LastSet = LastSet {}
+    priv groups: [LastSet; 8] = [LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}]
 }
 
 /// The device needs the feature `EXPERIMENTAL_RAY_TRACING_PIPELINES`.
@@ -67,7 +67,7 @@ pub fn CommandEncoder.begin_ray_tracing_pass(mut e: CommandEncoder, label: str) 
         .Recording => .None,
         .Locked => if e.fail_locked() { .Some(.Locked) } else { .Some(.Invalid) },
         .Consumed => {
-            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_ray_tracing_pass") })
+            std.sync.Shared.with_mutex(e.link.locked, |mut l: Locked| { l.state[0].handle_error(.CommandEncoder(.State(.Ended)), label, "CommandEncoder::begin_ray_tracing_pass") })
             .Some(.Ended)
         }
         .Error => .Some(.Invalid),
@@ -92,11 +92,11 @@ pub fn RayTracingPass.close(move p: RayTracingPass) needs { bgpu_hal.Gpu, std.Lo
 @cold
 priv fn RayTracingPass.report(p: RayTracingPass, move source: ErrorSource, fn_ident: str) {
     let label = p.label.clone()
-    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(move source, label, fn_ident) })
+    std.sync.Shared.with_mutex(p.link.locked, |mut l: Locked| { l.state[0].handle_error(move source, label, fn_ident) })
 }
 
 /// Whether commands are being taken down. If the pass was ended that is an error.
-@inline
+@inline(always)
 priv fn RayTracingPass.takes(p: RayTracingPass, scope: PassErrorScope, fn_ident: str) -> bool {
     if !p.is_open {
         p.report(.PassState(PassStateError { scope, inner: .Ended }), fn_ident)
@@ -105,29 +105,25 @@ priv fn RayTracingPass.takes(p: RayTracingPass, scope: PassErrorScope, fn_ident:
     p.error.is_none()
 }
 
-@inline
+@inline(always)
 priv fn RayTracingPass.push(mut p: RayTracingPass, c: RayCommand) {
     if p.link.new_time(mut p.seen) { p.tape.commands.push(.Clock(p.seen)) }
     p.tape.commands.push(c)
 }
 
+@inline(always)
 pub fn RayTracingPass.set_pipeline(mut p: RayTracingPass, pipeline: RayTracingPipelineId) {
-    let is_set = p.pipeline is .Some(old) && old == pipeline
-    p.pipeline = .Some(pipeline)
+    let is_set = p.pipeline.is_set(true, pipeline.at, false)
     if !p.takes(.SetPipelineRayTracing, "RayTracingPass::set_pipeline") || is_set { return }
     let name = p.tape.more.name(pipeline.at, p.link.tag)
     p.push(.SetPipeline(name))
 }
 
 /// Without a group it takes away the one there is.
+@inline(always)
 pub fn RayTracingPass.set_bind_group(mut p: RayTracingPass, index: u32, group: Option<BindGroupId>, dynamic_offsets: [u32]) {
     if !p.takes(.SetBindGroup, "RayTracingPass::set_bind_group") { return }
-    if index < 8 {
-        let i = index.to_u64()
-        let is_set = p.groups[i].is_known && p.groups[i].group == group
-        p.groups[i] = LastGroup { is_known: dynamic_offsets.is_empty(), group }
-        if is_set && dynamic_offsets.is_empty() { return }
-    }
+    if index < 8 && p.groups[index.to_u64()].is_group_set(group, !dynamic_offsets.is_empty()) { return }
     for o in dynamic_offsets { p.tape.offsets.push(o) }
     let offsets = dynamic_offsets.len().to_u32()
     if group is .Some(g) {
@@ -156,6 +152,7 @@ pub fn RayTracingPass.set_immediates(mut p: RayTracingPass, offset: u32, data: [
 }
 
 /// Runs the ray generation shader once for each point of a grid of this size.
+@inline(always)
 pub fn RayTracingPass.trace_rays(mut p: RayTracingPass, x: u32, y: u32, z: u32) { if p.takes(.TraceRays { indirect: false }, "RayTracingPass::trace_rays") { p.push(.Trace { x, y, z }) } }
 
 /// Takes the three numbers from a buffer. The device needs the feature `EXPERIMENTAL_RAY_TRACING_PIPELINES_INDIRECT`.

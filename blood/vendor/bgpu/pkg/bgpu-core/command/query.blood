@@ -29,7 +29,7 @@ fn record_timestamp(mut s: State, mut g: Gear, mut w: Work, set: u32, index: u32
     s.keep_query_set(mut w, set)
 }
 
-fn State.keep_query_set(mut s: State, mut w: Work, set: u32) { if s.query_sets.mark(set, s.mark) { w.run.held.query_sets.push(set) } }
+fn State.keep_query_set(mut s: State, mut w: Work, set: u32) { if s.query_sets.mark(set, s.mark) { w.run.held[0].query_sets.push(set) } }
 
 /// Notes that the command buffer being made needs what is at `i`, and says whether that is news.
 @inline

@@ -215,8 +215,8 @@ fn Surface.configure(s: Surface, device: Device, config: bgpu_hal.SurfaceConfigu
 }
 
 fn Surface.unconfigure(s: Surface, _device: Device) needs { bgpu_hal.Gpu } {
-    provide { std.Log.Null } { std.sync.Mutex.with(s.dxgi, |mut x: DxgiState| { release_dxgi(std.mem.replace(mut x.swapchain, Vec.new_linear())) }) }
-    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| {
+    provide { std.Log.Null } { std.sync.Mutex.with_try(s.dxgi, |mut x: DxgiState| { release_dxgi(std.mem.replace(mut x.swapchain, Vec.new_linear())) }) }
+    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| {
         let old = std.mem.replace(mut all, Vec.new_linear())
         if old.len() > 0 { old[0].release_resources() }
         old.drain_with(|move x: Swapchain| { Swapchain.close(move x) })
@@ -264,7 +264,7 @@ priv fn Surface.require_swapchain(s: Surface) needs { std.Log } {
 
 fn Surface.set_next_time(s: Surface, time: bgpu_vk.PresentTimeGOOGLE) needs { std.Log } {
     s.require_swapchain()
-    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| {
+    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| {
         if !all[0].has_display_timing { usage_error("Tried to set display timing properties without the VK_GOOGLE_display_timing extension enabled.") }
         all[0].next_time = .Some(time)
     })
@@ -272,7 +272,7 @@ fn Surface.set_next_time(s: Surface, time: bgpu_vk.PresentTimeGOOGLE) needs { st
 
 fn Surface.set_next_present_chain(s: Surface, chain: bgpu_vk.Ptr) needs { std.Log } {
     s.require_swapchain()
-    std.sync.Mutex.with(s.swapchain, |mut all: Vec<Swapchain>| { all[0].next_chain = chain })
+    std.sync.Mutex.with_try(s.swapchain, |mut all: Vec<Swapchain>| { all[0].next_chain = chain })
 }
 
 fn Surface.set_next_create_chain(s: Surface, chain: bgpu_vk.Ptr) needs { std.Log } {

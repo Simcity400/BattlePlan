@@ -26,15 +26,15 @@ pub fn Surface.get_current_texture(s: Surface) -> SurfaceOutput needs { bgpu_hal
 }
 
 @cold
-priv fn SurfaceState.report(x: SurfaceState, move e: SurfaceError, fn_ident: str) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { l.state.slot[0].handle_error(.Surface(e.clone()), "", fn_ident) }) }
+priv fn SurfaceState.report(x: SurfaceState, move e: SurfaceError, fn_ident: str) { std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| { l.state[0].handle_error(.Surface(e.clone()), "", fn_ident) }) }
 
 priv fn SurfaceState.acquire(mut x: SurfaceState) -> SurfaceOutput needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
     let (fence, backend) = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> (bgpu_hal.Fence, bgpu_hal.Backend) {
-        if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
-        (l.state.slot[0].fence, l.gear.hal.backend())
+        if !l.state[0].valid { fail SurfaceError.Device(.Lost) }
+        (l.state[0].fence, l.gear[0].hal.backend())
     })
     if x.acquired is .Some(i) {
-        let again = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> Option<TextureId> { l.state.slot[0].take_up(i) })
+        let again = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> Option<TextureId> { l.state[0].take_up(i) })
         // Told before the system is asked, which has nothing to say about it.
         if again is .None { fail SurfaceError.AlreadyAcquired }
         return SurfaceOutput { status: x.said, texture: again }
@@ -47,7 +47,7 @@ priv fn SurfaceState.acquire(mut x: SurfaceState) -> SurfaceOutput needs { bgpu_
             .Occluded => .Occluded,
             .Lost => .Lost,
             .Outdated => .Outdated,
-            .Device(why) => fail SurfaceError.Device(std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> DeviceError { l.state.slot[0].hal_error(why) })),
+            .Device(why) => fail SurfaceError.Device(std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> DeviceError { l.state[0].hal_error(why) })),
             .Other(why) => {
                 std.Log.error("acquire error: $why")
                 .Lost
@@ -57,8 +57,8 @@ priv fn SurfaceState.acquire(mut x: SurfaceState) -> SurfaceOutput needs { bgpu_
     } }
     let .Some(config) = x.config.clone() else { fail SurfaceError.NotConfigured }
     let (i, id) = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> (u32, TextureId) {
-        let i = add_surface_texture(mut l.state.slot[0], l.gear, got.texture, config)?
-        (i, TextureId { at: l.state.slot[0].textures.ref_to(i, l.state.slot[0].facts.tag) })
+        let i = add_surface_texture(mut l.state[0], l.gear[0], got.texture, config)?
+        (i, TextureId { at: l.state[0].textures.ref_to(i, l.state[0].facts.tag) })
     })
     x.acquired = .Some(i)
     x.said = if got.suboptimal { .Suboptimal } else { .Good }
@@ -107,7 +107,7 @@ pub fn Surface.present(s: Surface, d: Device, damage_rects: [bgpu_types.Rect]) -
     match move shown {
         .Ok(status) => status,
         .Err(e) => {
-            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state.slot[0].handle_error(.Surface(e.clone()), "", "Queue::present") })
+            std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].handle_error(.Surface(e.clone()), "", "Queue::present") })
             .Validation
         }
     }
@@ -116,9 +116,9 @@ pub fn Surface.present(s: Surface, d: Device, damage_rects: [bgpu_types.Rect]) -
 priv fn SurfaceState.present(mut x: SurfaceState, d: Device, damage_rects: [bgpu_types.Rect]) -> bgpu_types.SurfaceStatus needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
     if x.device.len_linear() == 0 { fail SurfaceError.NotConfigured }
     if x.device[0].tag != d.link.tag {
-        let theirs = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> str { l.state.slot[0].facts.label.clone() })
+        let theirs = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> str { l.state[0].facts.label.clone() })
         let mismatch = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> DeviceMismatch {
-            DeviceMismatch { res: l.state.slot[0].queue_ident(), res_device: ResourceIdent { kind: .Device, label: l.state.slot[0].facts.label.clone() }, target_device: ResourceIdent { kind: .Device, label: theirs.clone() } }
+            DeviceMismatch { res: l.state[0].queue_ident(), res_device: ResourceIdent { kind: .Device, label: l.state[0].facts.label.clone() }, target_device: ResourceIdent { kind: .Device, label: theirs.clone() } }
         })
         fail SurfaceError.Device(.DeviceMismatch(Box.new(move mismatch)))
     }
@@ -128,24 +128,24 @@ priv fn SurfaceState.present(mut x: SurfaceState, d: Device, damage_rects: [bgpu
     let damaged: Vec<bgpu_types.Rect> = []
     for r in damage_rects { if r.intersect(whole) is .Some(part) { damaged.push(part) } }
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bgpu_types.SurfaceStatus {
-        if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
+        if !l.state[0].valid { fail SurfaceError.Device(.Lost) }
         // Whoever gave it back unseen has nothing to show.
-        if l.state.slot[0].textures.slots[i.to_u64()].users == 0 { fail SurfaceError.NothingToPresent }
+        if l.state[0].textures.slots[i.to_u64()].users == 0 { fail SurfaceError.NothingToPresent }
         x.acquired = .None
-        let ready = try { make_presentable(mut l.state.slot[0], mut l.gear, i)? }
-        let texture = take_surface_texture(mut l.state.slot[0], mut l.gear, i)
+        let ready = try { make_presentable(mut l.state[0], mut l.gear[0], i)? }
+        let texture = take_surface_texture(mut l.state[0], mut l.gear[0], i)
         if move ready is .Err(e) { fail SurfaceError.Device(move e) }
         let .Some(raw) = texture else { fail SurfaceError.TextureDestroyed }
-        let .Some(at) = x.raw_of(l.gear.hal.backend()) else { fail SurfaceError.Invalid }
+        let .Some(at) = x.raw_of(l.gear[0].hal.backend()) else { fail SurfaceError.Invalid }
         try {
-            l.gear.queue.present(x.raws[at], raw, damaged)?
+            l.gear[0].queue.present(x.raws[at], raw, damaged)?
             .Good
         } catch { e => match e {
             .Timeout => .Timeout,
             .Occluded => .Occluded,
             .Lost => .Lost,
             .Outdated => .Outdated,
-            .Device(why) => fail SurfaceError.Device(l.state.slot[0].hal_error(why)),
+            .Device(why) => fail SurfaceError.Device(l.state[0].hal_error(why)),
             .Other(why) => {
                 std.Log.error("present error: $why")
                 fail SurfaceError.Invalid
@@ -193,10 +193,10 @@ pub fn Surface.discard(s: Surface) needs { bgpu_hal.Gpu, std.Log } {
 
 fn SurfaceState.discard(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } fails { SurfaceError } {
     let taken = std.sync.Shared.with_mutex(x.device[0].locked, |mut l: Locked| -> (Option<bgpu_hal.SurfaceTexture>, bgpu_hal.Backend) {
-        if !l.state.slot[0].valid { fail SurfaceError.Device(.Lost) }
+        if !l.state[0].valid { fail SurfaceError.Device(.Lost) }
         let .Some(i) = x.acquired else { fail SurfaceError.NothingToPresent }
         x.acquired = .None
-        (take_surface_texture(mut l.state.slot[0], mut l.gear, i), l.gear.hal.backend())
+        (take_surface_texture(mut l.state[0], mut l.gear[0], i), l.gear[0].hal.backend())
     })
     let (texture, backend) = taken
     let .Some(raw) = texture else { fail SurfaceError.TextureDestroyed }
@@ -206,13 +206,13 @@ fn SurfaceState.discard(mut x: SurfaceState) needs { bgpu_hal.Gpu, std.Log } fai
 /// Lets go of a texture and of every view of it, for those who have no use for them once it was shown.
 pub fn Device.drop_texture_and_views(d: Device, id: TextureId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].texture_at(id) else { return }
-        let views = l.state.slot[0].textures.items[i.to_u64()].views.clone()
+        let .Some(i) = l.state[0].texture_at(id) else { return }
+        let views = l.state[0].textures.items[i.to_u64()].views.clone()
         for v in views {
-            if !l.state.slot[0].views.is_there(v) { continue }
-            let at = Ref { index: v.index, epoch: v.epoch, device: l.state.slot[0].facts.tag }
-            if l.state.slot[0].views.slots[v.index.to_u64()].users > 0 { drop_user(mut l.state.slot[0], mut l.gear, .TextureView, at) }
+            if !l.state[0].views.is_there(v) { continue }
+            let at = Ref { index: v.index, epoch: v.epoch, device: l.state[0].facts.tag }
+            if l.state[0].views.slots[v.index.to_u64()].users > 0 { drop_user(mut l.state[0], mut l.gear[0], .TextureView, at) }
         }
-        drop_user(mut l.state.slot[0], mut l.gear, .Texture, id.at)
+        drop_user(mut l.state[0], mut l.gear[0], .Texture, id.at)
     })
 }

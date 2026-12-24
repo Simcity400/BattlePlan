@@ -2,7 +2,7 @@
 namespace bgpu_hal.vulkan
 
 /// Several threads may use it at once. Each table has a lock of its own, held only to look something up or to put it in.
-linear struct Device {
+struct Device {
     c: Context
     refs: Refs
     instance: InstanceShared
@@ -16,25 +16,35 @@ linear struct Device {
     valid_memory_types: u32
     naga_options: bnaga.spv.Options
     pipeline_cache_validation_key: [u8; 16]
-    general: std.sync.Mutex<Allocator>
+    general: std.sync.Shared<std.sync.Mutex<Allocator>>
     /// For what will not live long.
-    transient: std.sync.Mutex<Allocator>
-    descriptors: std.sync.Mutex<DescriptorAllocator>
-    samplers: std.sync.Mutex<SamplerCache>
+    transient: std.sync.Shared<std.sync.Mutex<Allocator>>
+    descriptors: std.sync.Shared<std.sync.Mutex<DescriptorAllocator>>
+    samplers: std.sync.Shared<std.sync.Mutex<SamplerCache>>
     /// Where each layout puts the bindings of a shader.
-    pipeline_layouts: std.sync.Mutex<bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>>
-    shaders: std.sync.Mutex<ShaderTable>
+    pipeline_layouts: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>>>
+    shaders: std.sync.Shared<std.sync.Mutex<ShaderTable>>
 }
 
 fn Device.close(move d: Device) needs { bgpu_hal.Gpu } {
     let Device { c, refs, general, transient, descriptors, samplers, pipeline_layouts, shaders, .. } = move d
-    std.sync.Mutex.into_inner(move general).destroy(c)
-    std.sync.Mutex.into_inner(move transient).destroy(c)
-    let _ = std.sync.Mutex.into_inner(move descriptors)
-    let _ = std.sync.Mutex.into_inner(move samplers)
-    let _ = std.sync.Mutex.into_inner(move pipeline_layouts)
-    ShaderTable.close(std.sync.Mutex.into_inner(move shaders))
+    std.sync.Shared.release_mutex_with(move general, |move a: Allocator| { a.destroy(c) })
+    std.sync.Shared.release_mutex_with(move transient, |move a: Allocator| { a.destroy(c) })
+    std.sync.Shared.release_mutex(move descriptors)
+    std.sync.Shared.release_mutex(move samplers)
+    std.sync.Shared.release_mutex(move pipeline_layouts)
+    std.sync.Shared.release_mutex_with(move shaders, |move t: ShaderTable| { ShaderTable.close(move t) })
     Refs.release(move refs, c)
+}
+
+fn Device.share(d: Device) -> Device {
+    Device {
+        c: d.c.clone(), refs: d.refs.share(), instance: d.instance.clone(), physical: d.physical, extensions: d.extensions.clone(),
+        external_memory_win32: d.external_memory_win32, external_semaphore_win32: d.external_semaphore_win32, external_memory_fd: d.external_memory_fd,
+        valid_memory_types: d.valid_memory_types, naga_options: d.naga_options.clone(), pipeline_cache_validation_key: d.pipeline_cache_validation_key,
+        general: d.general.share(), transient: d.transient.share(), descriptors: d.descriptors.share(), samplers: d.samplers.share(),
+        pipeline_layouts: d.pipeline_layouts.share(), shaders: d.shaders.share(),
+    }
 }
 
 /// The Direct3D 12 on the same GPU, made for the first surface that needs it.
@@ -66,9 +76,9 @@ fn Device.allocate(d: Device, r: Request, flags: u32, name: str) -> u32 needs { 
     let is_transient = flags & bgpu_hal.MemoryFlags.TRANSIENT != 0
     let at = try {
         if is_transient {
-            std.sync.Mutex.with_try(d.transient, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
+            std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
         } else {
-            std.sync.Mutex.with_try(d.general, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
+            std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> u32 { a.allocate(d.c, r, name)? })
         }
     } catch { e => fail e.to_device() }
     if is_transient { at | TRANSIENT_BIT } else { at }
@@ -76,18 +86,18 @@ fn Device.allocate(d: Device, r: Request, flags: u32, name: str) -> u32 needs { 
 
 fn Device.allocation(d: Device, at: u32) -> Allocation {
     if at & TRANSIENT_BIT != 0 {
-        std.sync.Mutex.with(d.transient, |mut a: Allocator| -> Allocation { a.get(at & ~TRANSIENT_BIT) })
+        std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| -> Allocation { a.get(at & ~TRANSIENT_BIT) })
     } else {
-        std.sync.Mutex.with(d.general, |mut a: Allocator| -> Allocation { a.get(at) })
+        std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> Allocation { a.get(at) })
     }
 }
 
 fn Device.release_memory(d: Device, at: u32) needs { bgpu_hal.Gpu } {
     if at == 0 { return }
     if at & TRANSIENT_BIT != 0 {
-        std.sync.Mutex.with(d.transient, |mut a: Allocator| { a.release(d.c, at & ~TRANSIENT_BIT) })
+        std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| { a.release(d.c, at & ~TRANSIENT_BIT) })
     } else {
-        std.sync.Mutex.with(d.general, |mut a: Allocator| { a.release(d.c, at) })
+        std.sync.Shared.with_mutex(d.general, |mut a: Allocator| { a.release(d.c, at) })
     }
 }
 
@@ -136,15 +146,15 @@ fn Device.check_if_oom(d: Device) needs { bgpu_hal.Gpu, std.Log } fails { bgpu_h
 
 fn Device.generate_allocator_report(d: Device) -> bgpu_types.AllocatorReport {
     let out = bgpu_types.AllocatorReport { allocations: [], blocks: [], total_allocated_bytes: 0, total_reserved_bytes: 0 }
-    std.sync.Mutex.with(d.general, |mut a: Allocator| { a.report(mut out) })
-    std.sync.Mutex.with(d.transient, |mut a: Allocator| { a.report(mut out) })
+    std.sync.Shared.with_mutex(d.general, |mut a: Allocator| { a.report(mut out) })
+    std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| { a.report(mut out) })
     out
 }
 
 fn Device.count_memory(d: Device) -> bgpu_hal.MemoryCount {
     let out = bgpu_hal.MemoryCount {}
-    std.sync.Mutex.with(d.general, |mut a: Allocator| { a.count(mut out) })
-    std.sync.Mutex.with(d.transient, |mut a: Allocator| { a.count(mut out) })
+    std.sync.Shared.with_mutex(d.general, |mut a: Allocator| { a.count(mut out) })
+    std.sync.Shared.with_mutex(d.transient, |mut a: Allocator| { a.count(mut out) })
     out
 }
 

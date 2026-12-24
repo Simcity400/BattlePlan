@@ -4,9 +4,9 @@ namespace bgpu_core
 /// Copies `data` into a texture. `layout` says how `data` is laid out, which may be in any way.
 pub fn Device.write_texture(d: Device, to: bgpu_types.TexelCopyTextureInfo<TextureId>, data: [u8], layout: bgpu_types.TexelCopyBufferLayout, size: bgpu_types.Extent3d) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        try { put_texture(mut l.state.slot[0], mut l.gear, to, data, layout, size)? } catch { e => {
-            let label = l.state.slot[0].facts.queue_label.clone()
-            l.state.slot[0].handle_error(ErrorSource.QueueWrite(move e), label, "Queue::write_texture")
+        try { put_texture(mut l.state[0], mut l.gear[0], to, data, layout, size)? } catch { e => {
+            let label = l.state[0].facts.queue_label.clone()
+            l.state[0].handle_error(ErrorSource.QueueWrite(move e), label, "Queue::write_texture")
         } }
     })
 }

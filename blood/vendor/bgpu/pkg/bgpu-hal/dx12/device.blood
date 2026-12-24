@@ -2,7 +2,7 @@
 namespace bgpu_hal.dx12
 
 /// Several threads may use it at once. Each table has a lock of its own, held only to look something up or to put it in.
-linear struct Device {
+struct Device {
     c: Context
     refs: Refs
     limits: bgpu_types.Limits
@@ -10,19 +10,19 @@ linear struct Device {
     queue: bgpu_d3d12.ID3D12CommandQueue
     idle_fence: bgpu_d3d12.ID3D12Fence
     latency_waitable_object: bgpu_types.Dx12UseFrameLatencyWaitableObject
-    dsvs: std.sync.Mutex<CpuPool>
-    srv_uavs: std.sync.Mutex<CpuPool>
+    dsvs: std.sync.Shared<std.sync.Mutex<CpuPool>>
+    srv_uavs: std.sync.Shared<std.sync.Mutex<CpuPool>>
     /// Which descriptors of the heap of views are taken.
-    ranges: std.sync.Mutex<RangeAllocator>
-    samplers: std.sync.Mutex<SamplerHeap>
-    group_layouts: std.sync.Mutex<SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>
+    ranges: std.sync.Shared<std.sync.Mutex<RangeAllocator>>
+    samplers: std.sync.Shared<std.sync.Mutex<SamplerHeap>>
+    group_layouts: std.sync.Shared<std.sync.Mutex<SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>>
     /// How each pipeline layout wants its shaders written.
-    pipeline_layouts: std.sync.Mutex<SharedTable<bnaga.hlsl.Options>>
-    shaders: std.sync.Mutex<SharedTable<ShaderModule>>
-    shader_cache: std.sync.Mutex<ShaderCache>
+    pipeline_layouts: std.sync.Shared<std.sync.Mutex<SharedTable<bnaga.hlsl.Options>>>
+    shaders: std.sync.Shared<std.sync.Mutex<SharedTable<ShaderModule>>>
+    shader_cache: std.sync.Shared<std.sync.Mutex<ShaderCache>>
     compiler: Compiler
-    /// What `AddVectoredExceptionHandler` gave, if the debug layer is on.
-    exception_handler: bgpu_d3d12.Ptr
+    /// What `AddVectoredExceptionHandler` gave, if the debug layer is on. The last handle to the device takes it back.
+    exception_handler: std.sync.Shared<bgpu_d3d12.Ptr>
 }
 
 fn Adapter.open(a: Adapter, features: bgpu_types.Features, limits: bgpu_types.Limits, memory_hints: bgpu_types.MemoryHints) -> bgpu_hal.OpenDevice needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
@@ -106,16 +106,16 @@ fn Adapter.open_with(a: Adapter, raw: bgpu_d3d12.ID3D12Device, queue: bgpu_d3d12
         queue,
         idle_fence: made[0],
         latency_waitable_object: a.options.latency_waitable_object,
-        dsvs: std.sync.Mutex.new(CpuPool.new(raw, bgpu_d3d12.D3D12_DESCRIPTOR_HEAP_TYPE_DSV)),
-        srv_uavs: std.sync.Mutex.new(CpuPool.new(raw, bgpu_d3d12.D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)),
-        ranges: std.sync.Mutex.new(RangeAllocator.new(c.views.total)),
-        samplers: std.sync.Mutex.new(SamplerHeap.new()),
-        group_layouts: std.sync.Mutex.new(SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
-        pipeline_layouts: std.sync.Mutex.new(SharedTable.new<bnaga.hlsl.Options>()),
-        shaders: std.sync.Mutex.new(SharedTable.new<ShaderModule>()),
-        shader_cache: std.sync.Mutex.new(ShaderCache.new()),
+        dsvs: std.sync.Shared.new_mutex(CpuPool.new(raw, bgpu_d3d12.D3D12_DESCRIPTOR_HEAP_TYPE_DSV)),
+        srv_uavs: std.sync.Shared.new_mutex(CpuPool.new(raw, bgpu_d3d12.D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV)),
+        ranges: std.sync.Shared.new_mutex(RangeAllocator.new(c.views.total)),
+        samplers: std.sync.Shared.new_mutex(SamplerHeap.new()),
+        group_layouts: std.sync.Shared.new_mutex(SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
+        pipeline_layouts: std.sync.Shared.new_mutex(SharedTable.new<bnaga.hlsl.Options>()),
+        shaders: std.sync.Shared.new_mutex(SharedTable.new<ShaderModule>()),
+        shader_cache: std.sync.Shared.new_mutex(ShaderCache.new()),
         compiler: a.compiler,
-        exception_handler: handler,
+        exception_handler: std.sync.Shared.new(handler),
     }
     let q = Queue { libraries: l, raw: queue, idle_fence: made[1], idle_event: event, timestamp_period: timestamp_period(queue), order: std.sync.Mutex.new(QueueOrder {}) }
     bgpu_hal.OpenDevice.new(bgpu_hal.Device.from_dx12(move device), bgpu_hal.Queue.from_dx12(move q))
@@ -123,18 +123,29 @@ fn Adapter.open_with(a: Adapter, raw: bgpu_d3d12.ID3D12Device, queue: bgpu_d3d12
 
 fn Device.close(move d: Device) needs { bgpu_hal.Gpu } {
     let Device { c, refs, queue, idle_fence, dsvs, srv_uavs, ranges, samplers, group_layouts, pipeline_layouts, shaders, shader_cache, exception_handler, .. } = move d
-    std.sync.Mutex.into_inner(move dsvs).destroy()
-    std.sync.Mutex.into_inner(move srv_uavs).destroy()
-    let _ = std.sync.Mutex.into_inner(move ranges)
-    let _ = std.sync.Mutex.into_inner(move samplers)
-    let _ = std.sync.Mutex.into_inner(move shader_cache)
-    SharedTable.close(std.sync.Mutex.into_inner(move group_layouts))
-    SharedTable.close(std.sync.Mutex.into_inner(move pipeline_layouts))
-    SharedTable.close(std.sync.Mutex.into_inner(move shaders))
+    std.sync.Shared.release_mutex_with(move dsvs, |move p: CpuPool| { p.destroy() })
+    std.sync.Shared.release_mutex_with(move srv_uavs, |move p: CpuPool| { p.destroy() })
+    std.sync.Shared.release_mutex(move ranges)
+    std.sync.Shared.release_mutex(move samplers)
+    std.sync.Shared.release_mutex(move shader_cache)
+    std.sync.Shared.release_mutex_with(move group_layouts, |move t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move pipeline_layouts, |move t: SharedTable<bnaga.hlsl.Options>| { SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move shaders, |move t: SharedTable<ShaderModule>| { SharedTable.close(move t) })
     release(idle_fence.raw)
     release(queue.raw)
-    if !exception_handler.is_null() { let _ = c.libraries.kernel.remove_vectored_exception_handler(exception_handler) }
+    std.sync.Shared.release_with(move exception_handler, |move h: bgpu_d3d12.Ptr| { if !h.is_null() { let _ = c.libraries.kernel.remove_vectored_exception_handler(h) } })
     Refs.release(move refs, c)
+}
+
+fn Device.share(d: Device) -> Device needs { bgpu_hal.Gpu } {
+    add_ref(d.queue.raw)
+    add_ref(d.idle_fence.raw)
+    Device {
+        c: d.c, refs: d.refs.share(), limits: d.limits.clone(), queue: d.queue, idle_fence: d.idle_fence, latency_waitable_object: d.latency_waitable_object,
+        dsvs: d.dsvs.share(), srv_uavs: d.srv_uavs.share(), ranges: d.ranges.share(), samplers: d.samplers.share(), group_layouts: d.group_layouts.share(),
+        pipeline_layouts: d.pipeline_layouts.share(), shaders: d.shaders.share(), shader_cache: d.shader_cache.share(), compiler: d.compiler,
+        exception_handler: d.exception_handler.share(),
+    }
 }
 
 /// Blocks until the queue has done, and presented, all it was given. Then a surface may change size or go.
@@ -240,11 +251,11 @@ priv fn Device.make_descriptors(d: Device, mut x: ViewRecord, v: ViewDescriptor,
     let l = d.c.libraries
     let target = resource(x.texture)
     if desc.usage & bgpu_types.TextureUses.RESOURCE != 0 && v.srv_uav_format is .Some {
-        x.srv = std.sync.Mutex.with_try(d.srv_uavs, |mut p: CpuPool| -> Handle { p.take(l)? })
+        x.srv = std.sync.Shared.with_mutex(d.srv_uavs, |mut p: CpuPool| -> Handle { p.take(l)? })
         if v.to_srv() is .Some(raw) { d.c.raw.create_shader_resource_view(target, bgpu_d3d12.At.d3d12_shader_resource_view_desc(raw), x.srv.raw()) }
     }
     if desc.usage & STORAGE_USES != 0 && v.srv_uav_format is .Some {
-        x.uav = std.sync.Mutex.with_try(d.srv_uavs, |mut p: CpuPool| -> Handle { p.take(l)? })
+        x.uav = std.sync.Shared.with_mutex(d.srv_uavs, |mut p: CpuPool| -> Handle { p.take(l)? })
         if v.to_uav() is .Some(raw) { d.c.raw.create_unordered_access_view(target, resource(0), bgpu_d3d12.At.d3d12_unordered_access_view_desc(raw), x.uav.raw()) }
     }
     // Views of slices of a volume are made when a pass draws on them.
@@ -266,7 +277,7 @@ priv fn Device.make_descriptors(d: Device, mut x: ViewRecord, v: ViewDescriptor,
 
 priv fn Device.make_dsv(d: Device, target: bgpu_d3d12.ID3D12Resource, v: ViewDescriptor, depth_read_only: bool, stencil_read_only: bool) -> Handle needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
     let l = d.c.libraries
-    let h = std.sync.Mutex.with_try(d.dsvs, |mut p: CpuPool| -> Handle { p.take(l)? })
+    let h = std.sync.Shared.with_mutex(d.dsvs, |mut p: CpuPool| -> Handle { p.take(l)? })
     let raw = v.to_dsv(depth_read_only, stencil_read_only)
     d.c.raw.create_depth_stencil_view(target, bgpu_d3d12.At.d3d12_depth_stencil_view_desc(raw), h.raw())
     h
@@ -274,14 +285,14 @@ priv fn Device.make_dsv(d: Device, target: bgpu_d3d12.ID3D12Resource, v: ViewDes
 
 priv fn Device.free_descriptors(d: Device, x: ViewRecord) {
     if x.srv.ptr != 0 || x.uav.ptr != 0 {
-        std.sync.Mutex.with(d.srv_uavs, |mut p: CpuPool| {
+        std.sync.Shared.with_mutex(d.srv_uavs, |mut p: CpuPool| {
             p.give(x.srv)
             p.give(x.uav)
         })
     }
     if x.rtv.ptr != 0 { std.sync.Shared.with_mutex(d.refs.rtvs, |mut p: CpuPool| { p.give(x.rtv) }) }
     if x.dsv_rr.ptr != 0 || x.dsv_rw.ptr != 0 || x.dsv_wr.ptr != 0 || x.dsv_ww.ptr != 0 {
-        std.sync.Mutex.with(d.dsvs, |mut p: CpuPool| {
+        std.sync.Shared.with_mutex(d.dsvs, |mut p: CpuPool| {
             p.give(x.dsv_rr)
             p.give(x.dsv_wr)
             p.give(x.dsv_rw)
@@ -311,11 +322,11 @@ fn Device.create_sampler(d: Device, desc: bgpu_hal.SamplerDescriptor) -> bgpu_ha
         max_anisotropy: desc.anisotropy_clamp.to_u32(), comparison_func: comparison, border_color: map_border_color(desc.border_color),
         min_lod: desc.lod_min_clamp, max_lod: desc.lod_max_clamp,
     }
-    let entry = std.sync.Mutex.with_try(d.samplers, |mut s: SamplerHeap| -> u32 { s.take(d.c.samplers, d.c.raw, raw)? })
+    let entry = std.sync.Shared.with_mutex(d.samplers, |mut s: SamplerHeap| -> u32 { s.take(d.c.samplers, d.c.raw, raw)? })
     bgpu_hal.Sampler { entry }
 }
 
-fn Device.destroy_sampler(d: Device, sampler: bgpu_hal.Sampler) { std.sync.Mutex.with(d.samplers, |mut s: SamplerHeap| { s.give(sampler.entry) }) }
+fn Device.destroy_sampler(d: Device, sampler: bgpu_hal.Sampler) { std.sync.Shared.with_mutex(d.samplers, |mut s: SamplerHeap| { s.give(sampler.entry) }) }
 
 fn Device.generate_allocator_report(d: Device) -> bgpu_types.AllocatorReport { std.sync.Shared.with_mutex(d.refs.memory, |mut a: Allocator| -> bgpu_types.AllocatorReport { a.report() }) }
 

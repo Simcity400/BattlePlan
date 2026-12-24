@@ -120,16 +120,15 @@ priv fn map_instance_flags(flags: u8) -> u32 {
     out.bits
 }
 
-priv fn push_word(mut out: Vec<u8>, word: u32) { for shift in [0u32, 8, 16, 24] { out.push(((word >> shift) & 0xFF).to_u8()) } }
-
 /// Adds `VkAccelerationStructureInstanceKHR` to `out`.
 fn tlas_instance_to_bytes(i: bgpu_hal.TlasInstance, mut out: Vec<u8>) {
     let low_24: u32 = 0x00FF_FFFF
-    for k in 0..12 { push_word(mut out, i.transform[k].to_bits()) }
-    push_word(mut out, (i.custom_data & low_24) | (i.mask.to_u32() << 24))
-    push_word(mut out, (i.pipeline_intersection_data_offset & low_24) | (map_instance_flags(i.flags) << 24))
-    push_word(mut out, (i.blas_address & 0xFFFF_FFFF).to_u32())
-    push_word(mut out, (i.blas_address >> 32).to_u32())
+    // Two words at a time, because there can be very many instances.
+    for k in 0..6 { out.push_u64_le(i.transform[k * 2].to_bits().to_u64() | i.transform[k * 2 + 1].to_bits().to_u64() << 32) }
+    let custom = (i.custom_data & low_24) | (i.mask.to_u32() << 24)
+    let table = (i.pipeline_intersection_data_offset & low_24) | (map_instance_flags(i.flags) << 24)
+    out.push_u64_le(custom.to_u64() | table.to_u64() << 32)
+    out.push_u64_le(i.blas_address)
 }
 
 fn CommandEncoder.build_acceleration_structures(e: CommandEncoder, descriptors: [bgpu_hal.BuildAccelerationStructureDescriptor]) needs { bgpu_hal.Gpu } {

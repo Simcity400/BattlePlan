@@ -85,38 +85,29 @@ struct RenderRecorder {
     /// The time of the last command.
     seen: u64 = 0
     /// What was set last, to leave out what changes nothing.
-    pipeline: Option<RenderPipelineId> = .None
-    groups: [LastGroup; 8] = [LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}, LastGroup {}]
+    pipeline: LastSet = LastSet {}
+    groups: [LastSet; 8] = [LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}, LastSet {}]
 }
 
-@inline
+@inline(always)
 fn RenderRecorder.push(mut r: RenderRecorder, l: DeviceLink, c: RenderCommand) {
     if l.new_time(mut r.seen) { r.tape.commands.push(.Clock(r.seen)) }
     r.tape.commands.push(c)
 }
 
 /// Notes the pipeline, and says whether it is already set.
-@inline
-fn RenderRecorder.is_pipeline_set(mut r: RenderRecorder, id: RenderPipelineId) -> bool {
-    let is_set = r.pipeline is .Some(old) && old == id
-    r.pipeline = .Some(id)
-    is_set
-}
+@inline(always)
+fn RenderRecorder.is_pipeline_set(mut r: RenderRecorder, id: RenderPipelineId) -> bool { r.pipeline.is_set(true, id.at, false) }
 
-@inline
+@inline(always)
 fn RenderRecorder.set_pipeline(mut r: RenderRecorder, l: DeviceLink, id: RenderPipelineId) {
     let name = r.tape.more.name(id.at, l.tag)
     r.push(l, .SetPipeline(name))
 }
 
-@inline
+@inline(always)
 fn RenderRecorder.set_bind_group(mut r: RenderRecorder, l: DeviceLink, index: u32, group: Option<BindGroupId>, dynamic_offsets: [u32]) {
-    if index < 8 {
-        let i = index.to_u64()
-        let is_set = r.groups[i].is_known && r.groups[i].group == group
-        r.groups[i] = LastGroup { is_known: dynamic_offsets.is_empty(), group }
-        if is_set && dynamic_offsets.is_empty() { return }
-    }
+    if index < 8 && r.groups[index.to_u64()].is_group_set(group, !dynamic_offsets.is_empty()) { return }
     for o in dynamic_offsets { r.tape.offsets.push(o) }
     let offsets = dynamic_offsets.len().to_u32()
     if group is .Some(g) {
@@ -129,11 +120,11 @@ fn RenderRecorder.set_bind_group(mut r: RenderRecorder, l: DeviceLink, index: u3
 
 /// After a bundle nothing is set.
 fn RenderRecorder.forget(mut r: RenderRecorder) {
-    r.pipeline = .None
-    for i in 0..8 { r.groups[i] = LastGroup {} }
+    r.pipeline = LastSet {}
+    for i in 0..8 { r.groups[i] = LastSet {} }
 }
 
-@inline
+@inline(always)
 fn RenderRecorder.set_vertex_buffer(mut r: RenderRecorder, l: DeviceLink, slot: u32, buffer: Option<BufferId>, offset: u64, size: Option<u64>) {
     let .Some(b) = buffer else {
         r.push(l, .ClearVertexBuffer { slot, offset, size })

@@ -80,6 +80,7 @@ priv const FORMAT_FLAGS: [(u32, u32); 11] = [
 
 pub enum RequestDeviceError {
     Device(DeviceError),
+    TimestampNormalizerInitFailed(TimestampNormalizerInitError),
     LimitsExceeded { name: str, requested: u64, allowed: u64 },
     UnsupportedFeature(bgpu_types.Features),
     ExperimentalFeaturesNotEnabled(bgpu_types.Features),
@@ -89,6 +90,7 @@ pub enum RequestDeviceError {
 pub fn RequestDeviceError.text(e: RequestDeviceError) -> str {
     match e {
         .Device(d) => d.text(),
+        .TimestampNormalizerInitFailed(_) => "Failed to initialize Timestamp Normalizer",
         .LimitsExceeded { name, requested, allowed } => "Limit '$name' value $requested is better than allowed $allowed",
         .UnsupportedFeature(f) => {
             let names = f.text()
@@ -102,13 +104,43 @@ pub fn RequestDeviceError.text(e: RequestDeviceError) -> str {
     }
 }
 
-/// Opens a device with what `desc` asks for, and nothing more.
-pub fn Adapter.request_device(a: Adapter, desc: bgpu_types.DeviceDescriptor) -> Device needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
+/// Why what turns timestamps into nanoseconds could not be made.
+pub enum TimestampNormalizerInitError {
+    BindGroupLayout(DeviceError),
+    CreateShaderModule(CreateShaderModuleError),
+    PipelineLayout(DeviceError),
+    ComputePipeline(CreatePipelineError),
+}
+
+pub fn TimestampNormalizerInitError.text(e: TimestampNormalizerInitError) -> str {
+    match e {
+        .BindGroupLayout(_) => "Failed to initialize bind group layout",
+        .CreateShaderModule(_) => "Failed to create shader module",
+        .PipelineLayout(_) => "Failed to create pipeline layout",
+        .ComputePipeline(_) => "Failed to create compute pipeline",
+    }
+}
+
+/// Checks `desc` as [[Adapter.request_device]] does, and answers the features and limits that the device would have. This is for
+/// a device that is opened by other means: see [[Adapter.create_device_from_hal]].
+pub fn Adapter.validate_device_descriptor(a: Adapter, desc: bgpu_types.DeviceDescriptor) -> (bgpu_types.Features, bgpu_types.Limits) needs { std.Log } fails { RequestDeviceError } {
     let flags = std.sync.Shared.with_mutex(a.instance, |mut s: InstanceState| -> u32 { s.flags })
     let features = desc.required_features
     let limits = desc.required_limits.clone()
     check_request(mut features, mut limits, a, desc.experimental_features.is_enabled(), flags)?
+    (features, limits)
+}
+
+/// Opens a device with what `desc` asks for, and nothing more.
+pub fn Adapter.request_device(a: Adapter, desc: bgpu_types.DeviceDescriptor) -> Device needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
+    let (features, limits) = a.validate_device_descriptor(desc)?
     let open = try { a.exposed.adapter.open(features, limits, desc.memory_hints, 0)? } catch { e => fail RequestDeviceError.Device(DeviceError.from_hal(e)) }
+    a.device_of(move open, desc, features, move limits)?
+}
+
+/// Makes a device of what the hal opened. The features and limits are settled.
+fn Adapter.device_of(a: Adapter, move open: bgpu_hal.OpenDevice, desc: bgpu_types.DeviceDescriptor, features: bgpu_types.Features, move limits: bgpu_types.Limits) -> Device needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
+    let flags = std.sync.Shared.with_mutex(a.instance, |mut s: InstanceState| -> u32 { s.flags })
     if flags & bgpu_types.InstanceFlags.STRICT_WEBGPU_COMPLIANCE != 0 && a.consumed.load(.SeqCst) {
         close_open_device(move open)
         fail RequestDeviceError.AdapterConsumed
@@ -128,8 +160,9 @@ pub fn Adapter.request_device(a: Adapter, desc: bgpu_types.DeviceDescriptor) -> 
         matrices: a.exposed.capabilities.cooperative_matrix_properties.clone(),
         ordered_buffer_uses: a.exposed.adapter.get_ordered_buffer_usages(),
         ordered_texture_uses: a.exposed.adapter.get_ordered_texture_usages(),
+        needs_structure_dependencies: a.exposed.capabilities.needs_structure_dependencies,
     }
-    let device = try { open_device(move open, move facts, a.instance)? } catch { e => fail RequestDeviceError.Device(move e) }
+    let device = open_device(move open, move facts, a.instance)?
     a.consumed.store(true, .SeqCst)
     device
 }

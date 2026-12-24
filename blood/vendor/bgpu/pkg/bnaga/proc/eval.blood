@@ -131,9 +131,30 @@ priv fn constant(mut b: Builder, x: Expr, span: Span) -> ExprId fails { EvalErro
             let e = operand(mut b, argument)?
             relational(mut b, fun, e, span)?
         }
-        .ArrayLength(_) => fail eval_error("Constants don't support array length expressions")
+        .ArrayLength(array) => {
+            let e = operand(mut b, array)?
+            let n = constant_length(b, e)?
+            value(mut b, .Literal(.U32(n)), span)?
+        }
         _ => fail eval_error("Subexpression(s) are not constant")
     }
+}
+
+/// Only GLSL gets here: `arrayLength` of WGSL takes a pointer, which is no constant.
+priv fn constant_length(b: Builder, array: ExprId) -> u32 fails { EvalError } {
+    let ty: Option<TypeId> = match expr_at(b, array) {
+        .ZeroValue(t) => .Some(t)
+        .Compose { ty: t, .. } => .Some(t)
+        _ => .None
+    }
+    if ty is .Some(t) && b.m.types.inner(t) is .Array { size, .. } {
+        match size {
+            .Constant(n) => return n
+            .Pending(_) => fail eval_error("Cannot call arrayLength on array sized by override-expression")
+            .Dynamic => fail eval_error("Constants cannot get the array length of a dynamically sized array")
+        }
+    }
+    fail eval_error("Cannot get the array length of a non array type")
 }
 
 @cold

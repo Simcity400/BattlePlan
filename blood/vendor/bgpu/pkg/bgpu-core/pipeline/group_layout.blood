@@ -19,8 +19,8 @@ pub fn Device.ray_tracing_pipeline_bind_group_layout(d: Device, id: RayTracingPi
 
 priv fn Device.group_layout(d: Device, kind: ResourceKind, at: Ref, group: u32, fn_ident: str) -> BindGroupLayoutId needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BindGroupLayoutId {
-        let i = add_group_layout(mut l.state.slot[0], l.gear, kind, at, group, fn_ident)
-        BindGroupLayoutId { at: l.state.slot[0].layouts.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_group_layout(mut l.state[0], l.gear[0], kind, at, group, fn_ident)
+        BindGroupLayoutId { at: l.state[0].layouts.ref_to(i, l.state[0].facts.tag) }
     })
 }
 

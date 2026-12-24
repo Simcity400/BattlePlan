@@ -33,7 +33,8 @@ namespace bgpu_core
 /// which is also how wgpu numbers what it tracks.
 struct Table<T> { slots: Vec<Slot> = [], items: Vec<T> = [], free: Vec<u32> = [] }
 
-/// Puts `item` in, with one user, and says where.
+/// Puts `item` in, with one user, and says where. Inlined, the item is made where it goes.
+@inline(always)
 fn Table.insert<T: std.Storable>(mut t: Table<T>, move item: T, valid: bool) -> u32 {
     if t.free.try_pop() is .Some(i) {
         t.items[i.to_u64()] = move item
@@ -72,6 +73,15 @@ fn Table.ref_to<T>(t: Table<T>, i: u32, device: u32) -> Ref { Ref { index: i, ep
 fn Table.let_go<T>(mut t: Table<T>, i: u32) -> bool {
     t.slots[i.to_u64()].holds -= 1
     t.slots[i.to_u64()].is_loose()
+}
+
+/// Gives up what a creator had at `now`, and says whether nothing needs what is at `i` any more.
+@inline
+fn Table.let_user_go<T>(mut t: Table<T>, i: u32, now: u64) -> bool {
+    let k = i.to_u64()
+    t.slots[k].users -= 1
+    if t.slots[k].users == 0 { t.slots[k].dropped_at = now }
+    t.slots[k].is_loose()
 }
 
 @inline fn Table.hold<T>(mut t: Table<T>, i: u32) { t.slots[i.to_u64()].holds += 1 }

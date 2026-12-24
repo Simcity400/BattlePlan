@@ -10,10 +10,11 @@ fn noop_desc(flags: u32) -> bgpu_types.InstanceDescriptor {
 }
 
 /// An instance and a device on it with all features, for tests.
-fn open_noop(desc: bgpu_types.DeviceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } { open_noop_as(desc, noop_desc(bgpu_types.InstanceFlags.VALIDATION_INDIRECT_CALL))? }
+fn open_noop(desc: bgpu_types.DeviceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } { open_first(noop_desc(bgpu_types.InstanceFlags.VALIDATION_INDIRECT_CALL), desc)? }
 
-fn open_noop_as(desc: bgpu_types.DeviceDescriptor, how: bgpu_types.InstanceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
-    let i = Instance.new("test", how)
+/// A device of the first adapter of an instance.
+fn open_first(of: bgpu_types.InstanceDescriptor, desc: bgpu_types.DeviceDescriptor) -> (Instance, Device) needs { bgpu_hal.Gpu, std.Log } fails { RequestDeviceError } {
+    let i = Instance.new("test", of)
     let a = match try { i.request_adapter(AdapterRequest {}, bgpu_types.Backends.ALL_BITS)? } {
         .Ok(a) => move a,
         .Err(_) => {
@@ -101,10 +102,10 @@ test "errors go to the scope that wants them, and the first one stays" {
         std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
             for n in 0..2 {
                 let res = ResourceIdent { kind: .Buffer, label: "n$n" }
-                l.state.slot[0].handle_error(ErrorSource.InvalidResource(InvalidResource { res }), "it", "Device::test")
+                l.state[0].handle_error(ErrorSource.InvalidResource(InvalidResource { res }), "it", "Device::test")
             }
-            l.state.slot[0].handle_error(ErrorSource.Device(.Lost), "", "Device::test")
-            l.state.slot[0].handle_error(ErrorSource.Device(.OutOfMemory), "", "Device::test")
+            l.state[0].handle_error(ErrorSource.Device(.Lost), "", "Device::test")
+            l.state[0].handle_error(ErrorSource.Device(.OutOfMemory), "", "Device::test")
         })
         let wrong = Result.err(move try { d.pop_error_scope_checked(outer)? })
         let oom = d.pop_error_scope_checked(inner) ?? .None
@@ -148,4 +149,71 @@ test "the clock knows which drops an open encoder can have seen" {
     c.close_encoder(b)
     assert c.next_unparked() is .Some(p) && p.index == 1
     assert c.open_encoder() == 2
+}
+
+test "an instance is made one API at a time" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let calls: u32 = 0
+        let desc = noop_desc(bgpu_types.InstanceFlags.STRICT_WEBGPU_COMPLIANCE)
+        desc.backends = bgpu_types.Backends.NOOP
+        let b = InstanceBuilder.new("test", desc)
+        b.try_add_custom(.Noop, |desc: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> {
+            calls += 1
+            assert desc.name == "test" && desc.flags & bgpu_types.InstanceFlags.AUTOMATIC_TIMESTAMP_NORMALIZATION != 0
+            try { bgpu_hal.Instance.init(.Noop, desc)? }
+        })
+        // It is there already, and the other is not asked for.
+        b.try_add_custom(.Noop, |_: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> {
+            calls += 1
+            .Err(bgpu_hal.InstanceError { message: "" })
+        })
+        b.try_add_custom(.Vulkan, |_: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> {
+            calls += 1
+            .Err(bgpu_hal.InstanceError { message: "" })
+        })
+        let i = b.build()
+        let found: u64 = 0
+        i.enumerate_adapters(bgpu_types.Backends.ALL_BITS, false).drain_with(|move a: Adapter| {
+            found += 1
+            Adapter.close(move a)
+        })
+        Instance.close(move i)
+        assert calls == 1 && found == 1
+    } }
+}
+
+test "an API that could not be reached is told from one that was not asked for" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let desc = noop_desc(0)
+        desc.backends = bgpu_types.Backends.NOOP | bgpu_types.Backends.DX12
+        let b = InstanceBuilder.new("test", desc)
+        b.try_add_custom(.Dx12, |_: bgpu_hal.InstanceDescriptor| -> Result<bgpu_hal.Instance, bgpu_hal.InstanceError> { .Err(bgpu_hal.InstanceError { message: "no" }) })
+        let i = b.build()
+        let why = match move try { i.request_adapter(AdapterRequest {}, bgpu_types.Backends.ALL_BITS)? } {
+            .Ok(a) => { Adapter.close(move a); "" },
+            .Err(e) => e.text(),
+        }
+        Instance.close(move i)
+        assert why.starts_with("No suitable graphics adapter found") && why.contains("dx12")
+    } }
+}
+
+test "a descriptor is checked without opening a device" {
+    provide { std.Unsafe } { provide { bgpu_hal.Gpu, std.Log.Null } {
+        let desc = noop_desc(0)
+        desc.backends = bgpu_types.Backends.NOOP
+        let i = Instance.new("test", desc)
+        let said = ""
+        let buffers: u32 = 0
+        if move try { i.request_adapter(AdapterRequest {}, bgpu_types.Backends.ALL_BITS)? } is .Ok(a) {
+            if try { a.validate_device_descriptor(bgpu_types.DeviceDescriptor { required_limits: bgpu_types.Limits { max_storage_buffers_in_vertex_stage: 11 } })? } is .Ok((_, limits)) {
+                buffers = limits.max_storage_buffers_per_shader_stage
+            }
+            if try { a.validate_device_descriptor(bgpu_types.DeviceDescriptor { required_features: bgpu_types.Features.EXPERIMENTAL_MESH_SHADER })? } is .Err(e) { said = e.text() }
+            Adapter.close(move a)
+        }
+        Instance.close(move i)
+        assert buffers == 11
+        assert said.starts_with("Some experimental features, ")
+    } }
 }

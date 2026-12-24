@@ -96,9 +96,11 @@ fn Device.get_acceleration_structure_device_address(_d: Device, s: bgpu_hal.Acce
 
 /// `D3D12_RAYTRACING_INSTANCE_DESC`.
 fn tlas_instance_to_bytes(i: bgpu_hal.TlasInstance, mut out: Vec<u8>) {
-    for k in 0..12 { out.push_u32_le(i.transform[k].to_bits()) }
-    out.push_u32_le((i.custom_data & 0x00FF_FFFF) | (i.mask.to_u32() << 24))
-    out.push_u32_le((i.pipeline_intersection_data_offset & 0x00FF_FFFF) | (map_acceleration_structure_instance_flags(i.flags).raw.to_u32() << 24))
+    // Two words at a time, because there can be very many instances.
+    for k in 0..6 { out.push_u64_le(i.transform[k * 2].to_bits().to_u64() | i.transform[k * 2 + 1].to_bits().to_u64() << 32) }
+    let custom = (i.custom_data & 0x00FF_FFFF) | (i.mask.to_u32() << 24)
+    let table = (i.pipeline_intersection_data_offset & 0x00FF_FFFF) | (map_acceleration_structure_instance_flags(i.flags).raw.to_u32() << 24)
+    out.push_u64_le(custom.to_u64() | table.to_u64() << 32)
     out.push_u64_le(i.blas_address)
 }
 

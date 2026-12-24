@@ -6,8 +6,8 @@ namespace bgpu_core
 pub fn Device.submit(d: Device, commands: [CommandBufferId]) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
         let maps: Vec<DeferredMap> = []
-        for id in commands { l.state.slot[0].take_maps(id, mut maps) }
-        let index = submit_all(mut l.state.slot[0], mut l.gear, commands)
+        for id in commands { l.state[0].take_maps(id, mut maps) }
+        let index = submit_all(mut l.state[0], mut l.gear[0], commands)
         for m in maps { let _ = map_deferred(mut l, m) }
         index
     })
@@ -37,7 +37,7 @@ priv fn submit_checked(mut s: State, mut g: Gear, commands: [CommandBufferId], m
             discard_work(mut s, mut g, move w)
             continue
         }
-        match move try { prepare_work(mut s, mut g, mut w)? } {
+        match move try { prepare_work(mut s, mut g, mut w[0])? } {
             .Ok(_) => x.runs.push(s.run_of(move w)),
             .Err(e) => {
                 failed = .Some(move e)
@@ -66,26 +66,29 @@ priv fn submit_checked(mut s: State, mut g: Gear, commands: [CommandBufferId], m
 }
 
 /// Takes the work out of every command buffer, and requires that all of it can run.
-priv fn take_works(mut s: State, mut g: Gear, commands: [CommandBufferId]) -> Vec<Work> needs { bgpu_hal.Gpu } fails { QueueSubmitError } {
+priv fn take_works(mut s: State, mut g: Gear, commands: [CommandBufferId]) -> Vec<Vec<Work>> needs { bgpu_hal.Gpu, std.Log } fails { QueueSubmitError } {
     let works = s.spare_work_lists.try_pop() ?? []
     let failed: Option<QueueSubmitError> = .None
-    let undo: Vec<RayUndo> = []
+    let undo = std.mem.take(mut s.ray_undo)
     for id in commands {
         match move try { take_work(mut s, g, id)? } {
             .Ok(w) => {
-                if failed.is_none() { failed = s.why_not_ready(w) }
-                if failed.is_none() { try { s.apply_rays(mut w, mut undo)? } catch { e => failed = .Some(.ValidateAsActions(move e)) } }
-                if failed.is_none() { s.tell_dependencies(w) }
+                if failed.is_none() { failed = s.why_not_ready(w[0]) }
+                let (first_undo, first_build) = (undo.tlases.len(), s.next_build)
+                if failed.is_none() { try { s.apply_rays(mut w[0], mut undo)? } catch { e => failed = .Some(.ValidateAsActions(move e)) } }
+                if s.facts.needs_structure_dependencies && failed.is_none() { s.tell_dependencies(g, w[0], undo, first_undo, first_build) }
                 works.push(move w)
             }
             .Err(e) => if failed.is_none() { failed = .Some(move e) },
         }
     }
     let .Some(e) = move failed else {
-        settle_rays(mut s, mut g, move undo)
+        settle_rays(mut s, mut g, mut undo)
+        s.ray_undo = move undo
         return works
     }
-    undo_rays(mut s, mut g, move undo)
+    undo_rays(mut s, mut g, mut undo)
+    s.ray_undo = move undo
     loop {
         let .Some(w) = works.try_pop() else { break }
         discard_work(mut s, mut g, move w)
@@ -94,7 +97,7 @@ priv fn take_works(mut s: State, mut g: Gear, commands: [CommandBufferId]) -> Ve
     fail e
 }
 
-priv fn take_work(mut s: State, g: Gear, id: CommandBufferId) -> Work fails { QueueSubmitError } {
+priv fn take_work(mut s: State, g: Gear, id: CommandBufferId) -> Vec<Work> fails { QueueSubmitError } {
     let .Some(i) = s.command_buffers.find(id.at, s.facts.tag, s.clock.now) else {
         match s.bad_id(g, .CommandBuffer, id.at, .Some(s.queue_ident()), true) {
             .Device(e) => fail QueueSubmitError.Queue(e),
@@ -102,7 +105,7 @@ priv fn take_work(mut s: State, g: Gear, id: CommandBufferId) -> Work fails { Qu
             .Destroyed(e) => fail QueueSubmitError.DestroyedResource(e),
         }
     }
-    let nothing: Option<Work> = .None
+    let nothing: Option<Vec<Work>> = .None
     let after: Option<CommandEncoderError> = .Some(.State(.Submitted))
     let work = std.mem.replace(mut s.command_buffers.items[i.to_u64()].work, move nothing)
     let error = std.mem.replace(mut s.command_buffers.items[i.to_u64()].error, move after)
@@ -113,13 +116,13 @@ priv fn take_work(mut s: State, g: Gear, id: CommandBufferId) -> Work fails { Qu
 
 /// What keeps a command buffer from running now.
 priv fn State.why_not_ready(s: State, w: Work) -> Option<QueueSubmitError> {
-    for i in w.run.held.buffers {
+    for i in w.run.held[0].buffers {
         if s.buffers.is_destroyed(i) { return .Some(.DestroyedResource(DestroyedResource { res: s.buffer_ident(i) })) }
         if s.buffers.slots[i.to_u64()].is_busy { return .Some(.BufferStillMapped(s.buffer_ident(i))) }
     }
-    for i in w.run.held.textures { if s.textures.is_destroyed(i) { return .Some(.DestroyedResource(DestroyedResource { res: s.texture_ident(i) })) } }
-    for i in w.run.held.query_sets { if s.query_sets.is_destroyed(i) { return .Some(.DestroyedResource(DestroyedResource { res: s.query_set_ident(i) })) } }
-    for i in w.run.held.groups { try { s.check_group_whole(i)? } catch { e => return .Some(.DestroyedResource(move e)) } }
+    for i in w.run.held[0].textures { if s.textures.is_destroyed(i) { return .Some(.DestroyedResource(DestroyedResource { res: s.texture_ident(i) })) } }
+    for i in w.run.held[0].query_sets { if s.query_sets.is_destroyed(i) { return .Some(.DestroyedResource(DestroyedResource { res: s.query_set_ident(i) })) } }
+    for i in w.run.held[0].groups { try { s.check_group_whole(i)? } catch { e => return .Some(.DestroyedResource(move e)) } }
     .None
 }
 
@@ -142,7 +145,7 @@ priv fn prepare_work(mut s: State, mut g: Gear, mut w: Work) needs { bgpu_hal.Gp
         if s.textures.items[i].desc.dimension is .D3 { slices.push(d) } else { s.textures.items[i].init.discard(d.mip, d.layer_or_depth_slice) }
     }
     let shows = false
-    for i in w.run.held.textures { if s.note_surface(i) { shows = true } }
+    for i in w.run.held[0].textures { if s.note_surface(i) { shows = true } }
     if slices.is_empty() && !shows { return }
     try { w.open_new(mut s, mut g, "(wgpu internal) Finalize")? } catch { x => fail QueueSubmitError.Queue(move x) }
     for d in slices {
@@ -150,7 +153,7 @@ priv fn prepare_work(mut s: State, mut g: Gear, mut w: Work) needs { bgpu_hal.Gp
         try { clear_on_device(mut s, mut g, e, d.index, range, .Some(d.layer_or_depth_slice))? } catch { x => fail QueueSubmitError.CommandEncoder(.Clear(move x)) }
     }
     if shows {
-        for i in w.run.held.textures { if s.textures.items[i.to_u64()].surface is .Some && !s.textures.is_destroyed(i) { s.texture_uses.set_single(s.shown_use(i)) } }
+        for i in w.run.held[0].textures { if s.textures.items[i.to_u64()].surface is .Some && !s.textures.is_destroyed(i) { s.texture_uses.set_single(s.shown_use(i)) } }
         flush_device_barriers(mut s, mut g, e)
     }
     try { w.close(mut s, mut g)? } catch { x => fail QueueSubmitError.Queue(move x) }

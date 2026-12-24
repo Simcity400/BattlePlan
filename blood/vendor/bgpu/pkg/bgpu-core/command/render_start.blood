@@ -275,7 +275,7 @@ fn start_render_pass(mut s: State, mut g: Gear, mut w: Work, mut discarded: Vec<
     }
 }
 
-fn State.keep_view(mut s: State, mut w: Work, v: u32) { if s.views.mark(v, s.mark) { w.run.held.views.push(v) } }
+fn State.keep_view(mut s: State, mut w: Work, v: u32) { if s.views.mark(v, s.mark) { w.run.held[0].views.push(v) } }
 
 /// Notes that a pass uses a query, and says whether it did before. Queries can only be reset before the pass.
 fn use_query(mut resets: Vec<QueryWrites>, set: u32, query: u32) -> bool {

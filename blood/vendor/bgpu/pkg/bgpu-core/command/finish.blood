@@ -10,7 +10,7 @@ priv fn State.can_note(s: State, t: EncoderTape) -> bool { !s.has_hal_labels() &
 
 /// Checks a tape and makes a command buffer of it. If its driver calls were only written down it gives the hal's encoder too, to
 /// make them with [[bgpu_hal.CommandEncoder.play_notes]] without the lock, and then [[take_back]] has to follow.
-fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: EncoderTape) -> (u32, Option<bgpu_hal.CommandEncoder>) needs { bgpu_hal.Gpu, std.Log } {
+fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, mut tape: EncoderTape) -> (u32, Option<bgpu_hal.CommandEncoder>) needs { bgpu_hal.Gpu, std.Log } {
     let FinishRequest { maps, number, raw, is_open, label, encoder_label, error } = move r
     let out = CommandBuffer { label: move label, maps: move maps }
     let idle = raw
@@ -20,9 +20,9 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
         let w = s.new_work(encoder, encoder_label.clone())
         let is_noted = s.can_note(tape)
         if is_noted { g.encoders[encoder.to_u64()].start_notes() }
-        match move try { encode(mut s, mut g, mut w, tape)? } {
+        match move try { encode(mut s, mut g, mut w[0], tape)? } {
             .Ok(_) => {
-                s.hold_all(mut w)
+                s.hold_all(mut w[0])
                 out.work = .Some(move w)
                 if is_noted {
                     noted = .Some(encoder)
@@ -31,12 +31,12 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
             }
             .Err(e) => {
                 error = .Some(move e)
-                w.run.held.clear()
+                w[0].run.held[0].clear()
                 if is_noted {
                     // Nothing was done yet.
                     g.encoders[encoder.to_u64()].drop_notes()
-                    w.run.list.clear()
-                    w.is_open = false
+                    w[0].run.list.clear()
+                    w[0].is_open = false
                 }
                 discard_work(mut s, mut g, move w)
             }
@@ -46,7 +46,7 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
         if !e.is_destroyed_error() { s.handle_error(.CommandEncoder(e.clone()), encoder_label, "CommandEncoder::finish") }
         out.error = .Some(move e)
     }
-    if is_open { close_encoder(mut s, mut g, number, idle, move tape) }
+    if is_open { close_encoder(mut s, mut g, number, idle, mut tape) }
     let i = s.command_buffers.insert(move out, true)
     if noted is .Some(encoder) {
         let empty = g.stand_ins.pop_linear() catch { std.NotFound {} => bgpu_hal.CommandEncoder.empty() }
@@ -57,20 +57,20 @@ fn finish_encoder(mut s: State, mut g: Gear, move r: FinishRequest, move tape: E
 
 /// Takes back the hal's encoder of command buffer `i`, which was away to make its driver calls. `failed` is why it has made no more.
 fn take_back(mut s: State, mut g: Gear, i: u32, move encoder: bgpu_hal.CommandEncoder, failed: Option<bgpu_hal.DeviceError>, label: str) needs { bgpu_hal.Gpu, std.Log } {
-    let nothing: Option<Work> = .None
+    let nothing: Option<Vec<Work>> = .None
     let work = std.mem.replace(mut s.command_buffers.items[i.to_u64()].work, move nothing)
     if move work is .Some(w) {
         if failed is .Some(e) {
-            w.run.list.clear()
-            for made in encoder.made() { w.run.list.push(made) }
+            w[0].run.list.clear()
+            for made in encoder.made() { w[0].run.list.push(made) }
             let error = CommandEncoderError.Device(s.hal_error(e))
             s.handle_error(.CommandEncoder(error.clone()), label, "CommandEncoder::finish")
             s.command_buffers.items[i.to_u64()].error = .Some(move error)
-            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
+            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             discard_work(mut s, mut g, move w)
         } else {
-            for k in 0..w.run.list.len() { w.run.list[k] = encoder.made()[w.run.list[k].noted_place()] }
-            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w.run.encoder.to_u64()], move encoder))
+            for k in 0..w[0].run.list.len() { w[0].run.list[k] = encoder.made()[w[0].run.list[k].noted_place()] }
+            g.stand_ins.push_linear(move std.mem.replace(mut g.encoders[w[0].run.encoder.to_u64()], move encoder))
             s.command_buffers.items[i.to_u64()].work = .Some(move w)
         }
     } else {
@@ -105,9 +105,9 @@ priv fn CommandEncoderError.is_destroyed_error(e: CommandEncoderError) -> bool {
 
 /// Takes a hold on everything that the trackers have, and on what was put in `held`.
 priv fn State.hold_all(mut s: State, mut w: Work) {
-    w.buffers.list(mut w.run.held.buffers)
-    w.textures.list(mut w.run.held.textures)
-    s.hold_held(w.run.held)
+    w.buffers.add_indices(mut w.run.held[0].buffers)
+    w.textures.add_indices(mut w.run.held[0].textures)
+    s.hold_held(w.run.held[0])
 }
 
 fn State.hold_held(mut s: State, h: Held) {

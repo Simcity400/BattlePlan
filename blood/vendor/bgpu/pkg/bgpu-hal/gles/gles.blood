@@ -136,6 +136,4 @@ pub shareable extern service System {
     @indirect fn objc_selector(fp: u64, name: bgpu_gl.CStrPtr) -> u64
     @indirect fn objc_send(fp: u64, object: u64, selector: u64) -> u64
     // RenderDoc's.
-    @indirect fn renderdoc_get_api(fp: u64, version: i32, mut api: bgpu_gl.Ptr) -> i32
-    @indirect fn renderdoc_capture(fp: u64, device: bgpu_gl.Ptr, window: bgpu_gl.Ptr) -> u32
 }

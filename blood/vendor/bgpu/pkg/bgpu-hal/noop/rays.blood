@@ -38,7 +38,19 @@ fn Device.tlas_instance_to_bytes(d: Device, i: bgpu_hal.TlasInstance, mut out: V
     })
 }
 
+fn Device.set_acceleration_structure_dependencies(d: Device, command_buffers: [bgpu_hal.CommandBuffer], dependencies: [bgpu_hal.AccelerationStructure]) {
+    if !d.records { return }
+    std.sync.Shared.with_mutex(d.state, |mut s: State| {
+        let readers: Vec<str> = []
+        for i in 0..command_buffers.len() { readers.push("c${command_buffers[i].raw}") }
+        let read: Vec<str> = []
+        for i in 0..dependencies.len() { read.push(s.journal.live("a", dependencies[i].raw.to_u32())) }
+        s.journal.note("dependencies ${std.text.join(readers, ",")} ${std.text.join(read, ",")}")
+    })
+}
+
 fn Device.create_ray_tracing_pipeline(d: Device, desc: bgpu_hal.RayTracingPipelineDescriptor) -> bgpu_hal.RayTracingPipeline {
+    d.pass_gate()
     let n = d.note_new("n", |mut j: Journal| -> str {
         let hits: Vec<str> = []
         for i in 0..desc.intersection.len() { hits.push("${j.stage(desc.intersection[i].closest_hit)}/${j.stage_or(desc.intersection[i].any_hit)}") }

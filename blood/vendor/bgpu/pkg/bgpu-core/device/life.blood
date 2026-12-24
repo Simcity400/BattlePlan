@@ -18,7 +18,8 @@ struct Run {
     encoder: u32 = 0
     list: Vec<bgpu_hal.CommandBuffer> = []
     temps: Vec<Temp> = []
-    held: Held = Held {}
+    /// One, or none in a run that only keeps a place.
+    held: Vec<Held> = []
 }
 
 /// Its memory is used again as well: [[State.spare_submissions]].
@@ -89,7 +90,7 @@ fn Submission.retire(move x: Submission, mut s: State, mut g: Gear) needs { bgpu
 }
 
 fn State.new_run(mut s: State, encoder: u32) -> Run {
-    let r = s.spare_runs.try_pop() ?? Run {}
+    let r = s.spare_runs.try_pop() ?? Run { held: [Held {}] }
     r.encoder = encoder
     r
 }
@@ -99,7 +100,7 @@ fn Run.retire(move r: Run, mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     g.encoders[r.encoder.to_u64()].reset_all(r.list)
     r.list.clear()
     s.idle_encoders.push(r.encoder)
-    r.held.release(mut s, mut g)
+    r.held[0].let_go(mut s, mut g)
     destroy_all(mut r.temps, mut s, mut g)
     s.spare_runs.push(move r)
 }

@@ -113,7 +113,7 @@ priv fn Device.keep_pipeline(d: Device, w: Vec<u32>, place: u32) -> u64 needs { 
 
 /// Deletes the program if no other pipeline has it. The context is current.
 priv fn Device.give_up_program(d: Device, place: u32) needs { bgpu_hal.Gpu } {
-    if std.sync.Mutex.with(d.programs, |mut p: ProgramCache| -> Option<u32> { p.give_up(place) }) is .Some(program) { d.common.gl.delete_program(program) }
+    if std.sync.Shared.with_mutex(d.programs, |mut p: ProgramCache| -> Option<u32> { p.give_up(place) }) is .Some(program) { d.common.gl.delete_program(program) }
 }
 
 fn Device.create_compute_pipeline(d: Device, desc: bgpu_hal.ComputePipelineDescriptor) -> bgpu_hal.ComputePipeline needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.PipelineError } {

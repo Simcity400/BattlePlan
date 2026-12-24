@@ -53,7 +53,8 @@ namespace bgpu_core
 @derive(Copy) struct BlasRecord { blas: Name, has_boxes: bool, parts: Span }
 /// `at` is its place among those the caller gave, with those that were left out.
 @derive(Copy) struct InstanceRecord { at: u32, blas: Name, transform: [f32; 12], custom_data: u32, mask: u8, index: u32, flags: u8 }
-@derive(Copy) struct TlasRecord { tlas: Name, instances: Span }
+/// `count` is how many there were with those that were left out.
+@derive(Copy) struct TlasRecord { tlas: Name, instances: Span, count: u32 }
 /// One call.
 @derive(Copy) struct BuildRecord { blases: Span, tlases: Span }
 
@@ -121,7 +122,7 @@ pub fn CommandEncoder.build_acceleration_structures(mut e: CommandEncoder, blase
             e.tape.rays.instances.push(InstanceRecord { at: k.to_u32(), blas, transform: i.transform, custom_data: i.custom_data, mask: i.mask, index: i.intersection_index, flags: i.flags })
         }
         let tlas = e.tape.more.name(t.tlas.at, tag)
-        e.tape.rays.tlases.push(TlasRecord { tlas, instances: Span { first, count: e.tape.rays.instances.len().to_u32() - first } })
+        e.tape.rays.tlases.push(TlasRecord { tlas, instances: Span { first, count: e.tape.rays.instances.len().to_u32() - first }, count: t.instances.len().to_u32() })
     }
     e.tape.rays.builds.push(BuildRecord { blases: Span { first: first_blas, count: blases.len().to_u32() }, tlases: Span { first: first_tlas, count: tlases.len().to_u32() } })
     e.push(.Build((e.tape.rays.builds.len() - 1).to_u32()), "CommandEncoder::build_acceleration_structures")

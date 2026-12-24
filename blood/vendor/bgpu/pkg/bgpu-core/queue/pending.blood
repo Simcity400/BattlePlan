@@ -26,7 +26,7 @@ fn State.note_pending_buffer(mut s: State, i: u32) {
     if s.buffers.items[i.to_u64()].is_pending { return }
     s.buffers.items[i.to_u64()].is_pending = true
     s.buffers.hold(i)
-    s.pending.run.held.buffers.push(i)
+    s.pending.run.held[0].buffers.push(i)
 }
 
 /// The same for a texture.
@@ -34,7 +34,7 @@ fn State.note_pending_texture(mut s: State, i: u32) {
     if s.textures.items[i.to_u64()].is_pending { return }
     s.textures.items[i.to_u64()].is_pending = true
     s.textures.hold(i)
-    s.pending.run.held.textures.push(i)
+    s.pending.run.held[0].textures.push(i)
 }
 
 /// Puts a buffer in `COPY_DST` before a write. The barrier waits with others, unless there is a write to the buffer
@@ -60,12 +60,12 @@ fn clear_pending_buffer(mut s: State, mut g: Gear, i: u32, range: bgpu_hal.Memor
 
 /// Ends the writes, and gives them ready to submit. `.None` if there are none.
 fn take_pending(mut s: State, mut g: Gear) -> Option<Run> needs { bgpu_hal.Gpu, std.Log } fails { DeviceError } {
-    for i in s.pending.run.held.buffers { s.buffers.items[i.to_u64()].is_pending = false }
-    for i in s.pending.run.held.textures { s.textures.items[i.to_u64()].is_pending = false }
+    for i in s.pending.run.held[0].buffers { s.buffers.items[i.to_u64()].is_pending = false }
+    for i in s.pending.run.held[0].textures { s.textures.items[i.to_u64()].is_pending = false }
     let encoder = s.pending.run.encoder
     if !s.pending.is_recording {
-        let held = std.mem.replace(mut s.pending.run.held, Held {})
-        held.release(mut s, mut g)
+        let held = std.mem.replace(mut s.pending.run.held, [])
+        held[0].let_go(mut s, mut g)
         s.pending.run.held = move held
         return .None
     }

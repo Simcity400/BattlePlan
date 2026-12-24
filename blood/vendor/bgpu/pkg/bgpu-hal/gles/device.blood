@@ -3,20 +3,19 @@ namespace bgpu_hal.gles
 
 /// Several threads may use it at once: what calls OpenGL takes the context's lock. Each table has a lock of its own, held only to
 /// look something up or to put it in.
-linear struct Device {
+struct Device {
     common: Common
     main_vao: u32
     /// Buffers that are or may be mapped.
-    maps: std.sync.Mutex<bgpu_hal.Slab<MapState>>
-    group_layouts: std.sync.Mutex<bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>
-    pipeline_layouts: std.sync.Mutex<bgpu_hal.dx12.SharedTable<LayoutOptions>>
-    shaders: std.sync.Mutex<bgpu_hal.dx12.SharedTable<ShaderModule>>
-    next_shader_id: std.sync.Mutex<u32>
-    programs: std.sync.Mutex<ProgramCache>
+    maps: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<MapState>>>
+    group_layouts: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>>>
+    pipeline_layouts: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<LayoutOptions>>>
+    shaders: std.sync.Shared<std.sync.Mutex<bgpu_hal.dx12.SharedTable<ShaderModule>>>
+    next_shader_id: std.sync.Shared<std.sync.Mutex<u32>>
+    programs: std.sync.Shared<std.sync.Mutex<ProgramCache>>
     fences: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<FenceState>>>
     recorded: std.sync.Shared<std.sync.Mutex<bgpu_hal.Slab<Recorded>>>
-    render_doc: RenderDoc
-    counts: std.sync.Mutex<bgpu_hal.MemoryCount>
+    counts: std.sync.Shared<std.sync.Mutex<bgpu_hal.MemoryCount>>
 }
 
 fn Adapter.open(a: Adapter, features: bgpu_types.Features) -> bgpu_hal.OpenDevice needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
@@ -60,40 +59,49 @@ fn Adapter.open(a: Adapter, features: bgpu_types.Features) -> bgpu_hal.OpenDevic
     }
     let device = Device {
         common: c.to_owned(), main_vao,
-        maps: std.sync.Mutex.new(bgpu_hal.Slab.new<MapState>()),
-        group_layouts: std.sync.Mutex.new(bgpu_hal.dx12.SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
-        pipeline_layouts: std.sync.Mutex.new(bgpu_hal.dx12.SharedTable.new<LayoutOptions>()),
-        shaders: std.sync.Mutex.new(bgpu_hal.dx12.SharedTable.new<ShaderModule>()),
-        next_shader_id: std.sync.Mutex.new(0u32),
-        programs: std.sync.Mutex.new(ProgramCache.new()),
-        fences: move fences, recorded: move recorded, render_doc: RenderDoc.find(), counts: std.sync.Mutex.new(bgpu_hal.MemoryCount {}),
+        maps: std.sync.Shared.new_mutex(bgpu_hal.Slab.new<MapState>()),
+        group_layouts: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<Vec<bgpu_types.BindGroupLayoutEntry>>()),
+        pipeline_layouts: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<LayoutOptions>()),
+        shaders: std.sync.Shared.new_mutex(bgpu_hal.dx12.SharedTable.new<ShaderModule>()),
+        next_shader_id: std.sync.Shared.new_mutex(0u32),
+        programs: std.sync.Shared.new_mutex(ProgramCache.new()),
+        fences: move fences, recorded: move recorded, counts: std.sync.Shared.new_mutex(bgpu_hal.MemoryCount {}),
     }
     bgpu_hal.OpenDevice.new(bgpu_hal.Device.from_gles(move device), bgpu_hal.Queue.from_gles(move queue))
 }
 
 fn Device.close(move d: Device) needs { bgpu_hal.Gpu } {
     let Device { common: c, main_vao, maps, group_layouts, pipeline_layouts, shaders, next_shader_id, programs, fences, recorded, counts, .. } = move d
-    {
+    // With the last handle, what is OpenGL's goes too.
+    std.sync.Shared.release_mutex_with(move programs, |move p: ProgramCache| {
         c.context.lock()
         defer c.context.unlock()
         c.gl.delete_vertex_array(main_vao)
-        std.sync.Mutex.into_inner(move programs).delete_left(c)
-    }
-    let _ = std.sync.Mutex.into_inner(move maps)
-    let _ = std.sync.Mutex.into_inner(move next_shader_id)
-    let _ = std.sync.Mutex.into_inner(move counts)
-    bgpu_hal.dx12.SharedTable.close(std.sync.Mutex.into_inner(move group_layouts))
-    bgpu_hal.dx12.SharedTable.close(std.sync.Mutex.into_inner(move pipeline_layouts))
-    bgpu_hal.dx12.SharedTable.close(std.sync.Mutex.into_inner(move shaders))
+        p.delete_left(c)
+    })
+    std.sync.Shared.release_mutex(move maps)
+    std.sync.Shared.release_mutex(move next_shader_id)
+    std.sync.Shared.release_mutex(move counts)
+    std.sync.Shared.release_mutex_with(move group_layouts, |move t: bgpu_hal.dx12.SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { bgpu_hal.dx12.SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move pipeline_layouts, |move t: bgpu_hal.dx12.SharedTable<LayoutOptions>| { bgpu_hal.dx12.SharedTable.close(move t) })
+    std.sync.Shared.release_mutex_with(move shaders, |move t: bgpu_hal.dx12.SharedTable<ShaderModule>| { bgpu_hal.dx12.SharedTable.close(move t) })
     std.sync.Shared.release_mutex(move fences)
     std.sync.Shared.release_mutex(move recorded)
 }
 
-/// How many buffers and textures there are. OpenGL does not say how much memory they take.
-fn Device.count_memory(d: Device) -> bgpu_hal.MemoryCount { std.sync.Mutex.with(d.counts, |mut m: bgpu_hal.MemoryCount| -> bgpu_hal.MemoryCount { m }) }
+fn Device.share(d: Device) -> Device {
+    Device {
+        common: d.base().to_owned(), main_vao: d.main_vao, maps: d.maps.share(), group_layouts: d.group_layouts.share(), pipeline_layouts: d.pipeline_layouts.share(),
+        shaders: d.shaders.share(), next_shader_id: d.next_shader_id.share(), programs: d.programs.share(), fences: d.fences.share(), recorded: d.recorded.share(),
+        counts: d.counts.share(),
+    }
+}
 
-fn Device.count_one_more(d: Device, is_image: bool) { std.sync.Mutex.with(d.counts, |mut m: bgpu_hal.MemoryCount| { m.add(is_image, 0) }) }
-priv fn Device.count_one_less(d: Device, is_image: bool) { std.sync.Mutex.with(d.counts, |mut m: bgpu_hal.MemoryCount| { if is_image { m.images -= 1 } else { m.buffers -= 1 } }) }
+/// How many buffers and textures there are. OpenGL does not say how much memory they take.
+fn Device.count_memory(d: Device) -> bgpu_hal.MemoryCount { std.sync.Shared.with_mutex(d.counts, |mut m: bgpu_hal.MemoryCount| -> bgpu_hal.MemoryCount { m }) }
+
+fn Device.count_one_more(d: Device, is_image: bool) { std.sync.Shared.with_mutex(d.counts, |mut m: bgpu_hal.MemoryCount| { m.add(is_image, 0) }) }
+priv fn Device.count_one_less(d: Device, is_image: bool) { std.sync.Shared.with_mutex(d.counts, |mut m: bgpu_hal.MemoryCount| { if is_image { m.images -= 1 } else { m.buffers -= 1 } }) }
 
 /// Gives an object the name that debuggers and messages show.
 fn Common.label(c: Common, kind: u32, name: u32, label: Option<view str>) needs { bgpu_hal.Gpu } {
@@ -128,7 +136,7 @@ fn flags_to_map(desc: bgpu_hal.BufferDescriptor) -> u32 {
 
 fn index_bit(usage: u16) -> u64 { if usage & bgpu_types.BufferUses.INDEX != 0 { BUFFER_IS_INDEX } else { 0 } }
 
-fn Device.remember(d: Device, m: MapState) -> u32 { std.sync.Mutex.with(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> u32 { t.insert(m) }) }
+fn Device.remember(d: Device, m: MapState) -> u32 { std.sync.Shared.with_mutex(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> u32 { t.insert(m) }) }
 
 fn Device.create_buffer(d: Device, desc: bgpu_hal.BufferDescriptor) -> (bgpu_hal.Buffer, u64) needs { bgpu_hal.Gpu } fails { bgpu_hal.DeviceError } {
     let c = d.base()
@@ -184,7 +192,7 @@ fn Device.destroy_buffer(d: Device, b: bgpu_hal.Buffer) needs { bgpu_hal.Gpu } {
         emulated_bytes(b.raw).free_heap()
         return
     }
-    if std.sync.Mutex.with(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> Option<MapState> { t.remove(b.memory) }) is .Some(m) { if !m.data.is_null() { m.data.free_heap() } }
+    if std.sync.Shared.with_mutex(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> Option<MapState> { t.remove(b.memory) }) is .Some(m) { if !m.data.is_null() { m.data.free_heap() } }
     if b.raw & BUFFER_BORROWED != 0 { return }
     let c = d.base()
     c.context.lock()
@@ -205,9 +213,9 @@ fn Common.get_buffer_sub_data(c: Common, target: u32, offset: u64, to: bgpu_vk.P
 }
 
 priv fn Device.map_state(d: Device, b: bgpu_hal.Buffer) -> MapState {
-    std.sync.Mutex.with(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> MapState { t.at(b.memory) ?? MapState {} })
+    std.sync.Shared.with_mutex(d.maps, |mut t: bgpu_hal.Slab<MapState>| -> MapState { t.at(b.memory) ?? MapState {} })
 }
-priv fn Device.set_map_state(d: Device, b: bgpu_hal.Buffer, m: MapState) { std.sync.Mutex.with(d.maps, |mut t: bgpu_hal.Slab<MapState>| { t.set(b.memory, m) }) }
+priv fn Device.set_map_state(d: Device, b: bgpu_hal.Buffer, m: MapState) { std.sync.Shared.with_mutex(d.maps, |mut t: bgpu_hal.Slab<MapState>| { t.set(b.memory, m) }) }
 
 fn Device.map_buffer(d: Device, b: bgpu_hal.Buffer, range: bgpu_hal.MemoryRange) -> bgpu_hal.BufferMapping needs { bgpu_hal.Gpu } fails { bgpu_hal.DeviceError } {
     // The queue reads these bytes themselves.

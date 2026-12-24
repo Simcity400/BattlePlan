@@ -62,14 +62,14 @@ fn State.sample_counts(s: State, format: bgpu_types.TextureFormat) -> (Vec<u32>,
 
 pub fn Device.create_texture(d: Device, desc: bgpu_types.TextureDescriptor) -> TextureId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> TextureId {
-        let i = add_texture(mut l.state.slot[0], mut l.gear, desc)
-        TextureId { at: l.state.slot[0].textures.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_texture(mut l.state[0], mut l.gear[0], desc)
+        TextureId { at: l.state[0].textures.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
 /// Whether a texture could be made like this. The error does not go to an error scope.
 pub fn Device.validate_texture_descriptor(d: Device, desc: bgpu_types.TextureDescriptor) needs { bgpu_hal.Gpu } fails { CreateTextureError } {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { let _ = check_texture(l.state.slot[0], desc)? })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { let _ = check_texture(l.state[0], desc)? })
 }
 
 fn add_texture(mut s: State, mut g: Gear, desc: bgpu_types.TextureDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } {
@@ -82,10 +82,7 @@ fn add_texture(mut s: State, mut g: Gear, desc: bgpu_types.TextureDescriptor) ->
 fn build_texture(mut s: State, g: Gear, desc: bgpu_types.TextureDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } fails { CreateTextureError } {
     let (features, view_formats) = check_texture(s, desc)?
     let usage = map_texture_usage_for_texture(desc, features)
-    let binding_dimension: Option<bgpu_types.TextureViewDimension> = .None
-    if s.facts.downlevel & bgpu_types.DownlevelFlags.ARBITRARY_BINDING_VIEW_DIMENSIONS == 0 {
-        binding_dimension = .Some(desc.texture_binding_view_dimension ?? desc.default_view_dimension())
-    }
+    let binding_dimension = s.binding_dimension_of(desc)
     let raw = try { g.hal.create_texture(bgpu_hal.TextureDescriptor {
         label: s.label(desc.label),
         size: desc.size,
@@ -116,6 +113,42 @@ fn build_texture(mut s: State, g: Gear, desc: bgpu_types.TextureDescriptor) -> u
     i
 }
 
+/// Makes a texture of one of the hal. There is no way to fill it with zeros.
+fn adopt_texture(mut s: State, g: Gear, raw: bgpu_hal.Texture, desc: bgpu_types.TextureDescriptor, initial_state: u32, is_written: bool) -> u32 needs { bgpu_hal.Gpu } {
+    let checked = move try {
+        if !s.valid { fail CreateTextureError.Device(.Lost) }
+        try { s.describe_format(desc.format)? } catch { m => fail CreateTextureError.MissingFeatures(desc.format, m) }
+    }
+    g.hal.add_raw_texture(raw)
+    match move checked {
+        .Ok(features) => {
+            let extent = TextureExtent { mips: desc.mip_level_count, layers: desc.array_layer_count() }
+            let t = Texture { raw, desc: desc.clone(), features, init: TextureInitTracker.new(extent.mips, extent.layers), binding_dimension: s.binding_dimension_of(desc) }
+            if is_written { t.mark_written() }
+            let i = s.textures.insert(move t, true)
+            s.texture_uses.insert(i, extent, initial_state)
+            i
+        }
+        .Err(e) => {
+            g.hal.destroy_texture(raw)
+            s.handle_error(ErrorSource.CreateTexture(move e), desc.label, "Device::create_texture_from_hal")
+            s.textures.insert(Texture { desc: desc.clone() }, false)
+        }
+    }
+}
+
+/// Takes all of it as written.
+fn Texture.mark_written(mut t: Texture) {
+    let changed: Vec<bgpu_hal.IndexRange> = []
+    for mip in 0..t.desc.mip_level_count { t.init.drain(mut changed, mip, bgpu_hal.IndexRange { start: 0, end: t.desc.array_layer_count() }) }
+}
+
+/// The dimension that bindings must view a texture with, on a device that needs to know beforehand.
+priv fn State.binding_dimension_of(s: State, desc: bgpu_types.TextureDescriptor) -> Option<bgpu_types.TextureViewDimension> {
+    if s.facts.downlevel & bgpu_types.DownlevelFlags.ARBITRARY_BINDING_VIEW_DIMENSIONS != 0 { return .None }
+    .Some(desc.texture_binding_view_dimension ?? desc.default_view_dimension())
+}
+
 /// The aspects that are cleared apart from each other.
 fn clear_aspects(format: bgpu_types.TextureFormat) -> Vec<bgpu_types.TextureAspect> {
     let .Some(planes) = format.planes() else { return [.All] }
@@ -144,8 +177,8 @@ priv fn clear_views(g: Gear, raw: bgpu_hal.Texture, desc: bgpu_types.TextureDesc
 
 pub fn Device.texture_descriptor(d: Device, id: TextureId) -> Option<bgpu_types.TextureDescriptor> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<bgpu_types.TextureDescriptor> {
-        let .Some(i) = l.state.slot[0].texture_at(id) else { return .None }
-        .Some(l.state.slot[0].textures.items[i.to_u64()].desc.clone())
+        let .Some(i) = l.state[0].texture_at(id) else { return .None }
+        .Some(l.state[0].textures.items[i.to_u64()].desc.clone())
     })
 }
 
@@ -156,23 +189,23 @@ pub fn Device.drop_texture(d: Device, id: TextureId) needs { bgpu_hal.Gpu } { d.
 /// Takes a texture away at once, whoever needs it.
 pub fn Device.destroy_texture(d: Device, id: TextureId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].texture_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Texture, id.at, "Texture::destroy")
+        let .Some(i) = l.state[0].texture_at(id) else {
+            l.state[0].report_bad_id(l.gear[0], .Texture, id.at, "Texture::destroy")
             return
         }
-        discard_texture(mut l.state.slot[0], mut l.gear, i)
+        discard_texture(mut l.state[0], mut l.gear[0], i)
     })
 }
 
 /// Forgets what was written to a texture: it is all zeros for whoever reads it next. They are only written if somebody does.
 pub fn Device.mark_texture_uninitialized(d: Device, id: TextureId) needs { bgpu_hal.Gpu } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].texture_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Texture, id.at, "Texture::mark_uninitialized")
+        let .Some(i) = l.state[0].texture_at(id) else {
+            l.state[0].report_bad_id(l.gear[0], .Texture, id.at, "Texture::mark_uninitialized")
             return
         }
-        let extent = l.state.slot[0].textures.items[i.to_u64()].extent()
-        l.state.slot[0].textures.items[i.to_u64()].init = TextureInitTracker.new(extent.mips, extent.layers)
+        let extent = l.state[0].textures.items[i.to_u64()].extent()
+        l.state[0].textures.items[i.to_u64()].init = TextureInitTracker.new(extent.mips, extent.layers)
     })
 }
 

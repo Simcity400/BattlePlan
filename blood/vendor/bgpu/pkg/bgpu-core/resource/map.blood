@@ -28,8 +28,8 @@ pub enum MapStatus {
 /// It answers the submission to wait for, or `.None` if it cannot be. [[Device.map_status]] tells when it is done.
 pub fn Device.map_async(d: Device, id: BufferId, mode: u32, offset: u64, size: Option<u64>) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
-        if l.state.slot[0].buffer_at(id) is .None {
-            l.state.slot[0].report_bad_id(l.gear, .Buffer, id.at, "Buffer::map_async")
+        if l.state[0].buffer_at(id) is .None {
+            l.state[0].report_bad_id(l.gear[0], .Buffer, id.at, "Buffer::map_async")
             return .None
         }
         map_deferred(mut l, DeferredMap { buffer: id, mode, offset, size })
@@ -41,10 +41,10 @@ pub fn Device.map_async(d: Device, id: BufferId, mode: u32, offset: u64, size: O
 
 /// Asks for a mapping, unless the buffer was dropped: then nobody could read it.
 fn map_deferred(mut l: Locked, m: DeferredMap) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
-    let i = l.state.slot[0].buffer_at(m.buffer)?
-    try { .Some(begin_mapping(mut l.state.slot[0], mut l.gear, i, m.mode, m.offset, m.size)?) } catch { e => {
-        let label = l.state.slot[0].buffers.items[i.to_u64()].label.clone()
-        l.state.slot[0].handle_error(ErrorSource.BufferAccess(move e), label, "Buffer::map_async")
+    let i = l.state[0].buffer_at(m.buffer)?
+    try { .Some(begin_mapping(mut l.state[0], mut l.gear[0], i, m.mode, m.offset, m.size)?) } catch { e => {
+        let label = l.state[0].buffers.items[i.to_u64()].label.clone()
+        l.state[0].handle_error(ErrorSource.BufferAccess(move e), label, "Buffer::map_async")
         .None
     } }
 }
@@ -55,9 +55,9 @@ pub fn CommandEncoder.map_buffer_on_submit(mut e: CommandEncoder, id: BufferId, 
 /// The same for a command buffer that is not submitted yet. It does nothing if it was.
 pub fn Device.map_buffer_on_submit(d: Device, commands: CommandBufferId, id: BufferId, mode: u32, offset: u64, size: Option<u64>) {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let s = l.state.slot[0]
+        let s = l.state[0]
         let .Some(i) = s.command_buffers.find(commands.at, s.facts.tag, s.clock.now) else { return }
-        l.state.slot[0].command_buffers.items[i.to_u64()].maps.push(DeferredMap { buffer: id, mode, offset, size })
+        l.state[0].command_buffers.items[i.to_u64()].maps.push(DeferredMap { buffer: id, mode, offset, size })
     })
 }
 
@@ -165,12 +165,12 @@ fn map_range(mut s: State, g: Gear, i: u32, range: bgpu_hal.MemoryRange, mode: b
 
 pub fn Device.map_status(d: Device, id: BufferId) -> MapStatus {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> MapStatus {
-        let .Some(i) = l.state.slot[0].buffer_at(id) else { return .Unmapped }
-        match l.state.slot[0].buffers.items[i.to_u64()].map {
+        let .Some(i) = l.state[0].buffer_at(id) else { return .Unmapped }
+        match l.state[0].buffers.items[i.to_u64()].map {
             .Init(_) => .Mapped(.Write),
             .Active { mode, .. } => .Mapped(mode),
             .Waiting { .. } => .Pending,
-            .Idle => if l.state.slot[0].buffers.items[i.to_u64()].map_error is .Some(e) { .Failed(e.clone()) } else { .Unmapped },
+            .Idle => if l.state[0].buffers.items[i.to_u64()].map_error is .Some(e) { .Failed(e.clone()) } else { .Unmapped },
         }
     })
 }
@@ -181,7 +181,7 @@ pub fn Device.map_status(d: Device, id: BufferId) -> MapStatus {
 /// Part of what is mapped, up to the end of the buffer if there is no `size`.
 pub fn Device.get_mapped_range(d: Device, id: BufferId, offset: u64, size: Option<u64>) -> MappedRange needs { bgpu_hal.Gpu } fails { BufferAccessError } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> MappedRange {
-        let (_, bytes, mode) = mapped_at(l.state.slot[0], l.gear, id, offset, size)?
+        let (_, bytes, mode) = mapped_at(l.state[0], l.gear[0], id, offset, size)?
         MappedRange { buffer: id, offset, size: bytes, mode }
     })
 }
@@ -190,7 +190,7 @@ pub fn Device.get_mapped_range(d: Device, id: BufferId, offset: u64, size: Optio
 /// until the buffer is unmapped, dropped or destroyed. It is not cached memory that has to be read back.
 pub fn Device.mapped_address(d: Device, id: BufferId, offset: u64, size: Option<u64>) -> u64 needs { bgpu_hal.Gpu } fails { BufferAccessError } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 {
-        let (m, _, mode) = mapped_at(l.state.slot[0], l.gear, id, offset, size)?
+        let (m, _, mode) = mapped_at(l.state[0], l.gear[0], id, offset, size)?
         if !(mode is .Write) { fail BufferAccessError.NotMapped }
         m.ptr.addr
     })
@@ -239,7 +239,7 @@ priv fn within(s: State, g: Gear, r: MappedRange, at: u64, n: u64, mode: bgpu_ty
 pub fn Device.read_mapped(d: Device, r: MappedRange, at: u64, n: u64) -> Vec<u8> needs { bgpu_hal.Gpu } fails { BufferAccessError } {
     if n == 0 { return [] }
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<u8> {
-        let m = within(l.state.slot[0], l.gear, r, at, n, .Read)?
+        let m = within(l.state[0], l.gear[0], r, at, n, .Read)?
         let out = Vec.filled(n, 0u8)
         m.read(at, mut out)
         out
@@ -250,7 +250,7 @@ pub fn Device.read_mapped(d: Device, r: MappedRange, at: u64, n: u64) -> Vec<u8>
 pub fn Device.write_mapped(d: Device, r: MappedRange, at: u64, bytes: [u8]) needs { bgpu_hal.Gpu } fails { BufferAccessError } {
     if bytes.is_empty() { return }
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let m = within(l.state.slot[0], l.gear, r, at, bytes.len(), .Write)?
+        let m = within(l.state[0], l.gear[0], r, at, bytes.len(), .Write)?
         m.write(at, bytes)
     })
 }
@@ -258,11 +258,11 @@ pub fn Device.write_mapped(d: Device, r: MappedRange, at: u64, bytes: [u8]) need
 /// Ends the mapping, or takes back what was asked for: that one fails.
 pub fn Device.unmap_buffer(d: Device, id: BufferId) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].buffer_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Buffer, id.at, "Buffer::unmap")
+        let .Some(i) = l.state[0].buffer_at(id) else {
+            l.state[0].report_bad_id(l.gear[0], .Buffer, id.at, "Buffer::unmap")
             return
         }
-        end_mapping(mut l.state.slot[0], mut l.gear, i)
+        end_mapping(mut l.state[0], mut l.gear[0], i)
     })
 }
 

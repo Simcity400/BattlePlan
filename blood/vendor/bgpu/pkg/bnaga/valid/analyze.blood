@@ -164,8 +164,10 @@ priv fn analyze_expr(mut i: FunctionInfo, c: Checker, m: Module, f: Function, id
             out.requirements = UNIFORM_COOPERATIVE
         }
     }
-    let ty = try { resolve_expr(m, f, i.types, x)? } catch { e => fail because(invalid("Type resolution failed"), invalid(e.text)) }
-    i.types.push(ty)
+    try {
+        let ty = resolve_expr(m, f, i.types, x)?
+        i.types.push(ty)
+    } catch { e => fail because(invalid("Type resolution failed"), invalid(e.text)) }
     i.exprs.push(out)
 }
 
@@ -386,14 +388,20 @@ priv fn argument_resource(f: Function, e: ExprId) -> GlobalOrArgument fails { Va
     try { resource_of(f.exprs, e)? } catch { why => fail because(invalid_expr(f.exprs, e, "Expression [${e.ix}] is invalid"), why) }
 }
 
-priv fn analyze_function(c: Checker, m: Module, f: Function) -> FunctionInfo fails { ValidationError } {
+priv fn analyze_function(mut known: Vec<Known>, c: Checker, m: Module, f: Function) -> FunctionInfo fails { ValidationError } {
     let n = f.exprs.items.len()
     let i = FunctionInfo {
         flags: c.o.flags, global_uses: Vec.filled(m.globals.len(), 0), exprs: Vec.with_capacity<ExprInfo>(n),
         types: Vec.with_capacity<Resolution>(n), filter: f.filter, inlined_size: n,
     }
+    let counts = counts_of(m)
+    // Functions are analyzed in order, then those of entry points, which may call any of them.
+    let current: Option<u32> = .Some(c.info.functions.len().to_u32())
     for k in 0..n {
         let id = ExprId { ix: k.to_u32() }
+        // Its ids have not been looked at yet. [[validate]] says what is wrong with one.
+        if !expr_sound(counts, f.exprs, id.ix, f, current) { fail invalid("Invalid handle") }
+        known.push(known_from(known, f.exprs.lists, f.exprs.items[k]))
         try { analyze_expr(mut i, c, m, f, id)? } catch { e => fail because(invalid_expr(f.exprs, id, "Expression [$k] is invalid"), e) }
     }
     for v in f.locals { let _ = read_opt(mut i, v.init) }

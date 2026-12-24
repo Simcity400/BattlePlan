@@ -2,9 +2,9 @@
 namespace bgpu_core
 
 /// What an instance's handles share.
-linear struct InstanceState {
+pub linear struct InstanceState {
     /// One for each API that could be reached.
-    backends: Vec<bgpu_hal.Instance>
+    pub backends: Vec<bgpu_hal.Instance>
     /// `Backends` bits.
     requested: u32
     supported: u32
@@ -23,29 +23,10 @@ pub linear struct Instance { priv link: std.sync.Shared<std.sync.Mutex<InstanceS
 
 /// APIs that cannot be reached are left out. If there are none, asking for an adapter fails and says why.
 pub fn Instance.new(name: str, desc: bgpu_types.InstanceDescriptor) -> Instance needs { bgpu_hal.Gpu, std.Log } {
-    let flags = desc.flags
-    if flags & bgpu_types.InstanceFlags.STRICT_WEBGPU_COMPLIANCE != 0 {
-        flags = flags | bgpu_types.InstanceFlags.AUTOMATIC_TIMESTAMP_NORMALIZATION
-    }
-    let supported: u32 = 0
-    let backends: Vec<bgpu_hal.Instance> = []
+    let b = InstanceBuilder.new(name, desc)
     let all = bgpu_hal.backends()
-    for i in 0..all.len() {
-        let backend = all[i]
-        let bit = bgpu_types.Backends.from_backend(backend.to_types())
-        supported = supported | bit
-        if desc.backends & bit == 0 { continue }
-        let hal_desc = bgpu_hal.InstanceDescriptor {
-            name, flags, memory_budget_thresholds: desc.memory_budget_thresholds, backend_options: desc.backend_options, display: desc.display,
-        }
-        try { backends.push(bgpu_hal.Instance.init(backend, hal_desc)?) } catch { e => {
-            let which = backend.to_types().to_str()
-            let why = e.text()
-            std.Log.debug("Instance.new: failed to create $which backend: $why")
-        } }
-    }
-    let state = InstanceState { backends: move backends, requested: desc.backends, supported, flags, display: desc.display, devices: Vec.new_linear() }
-    Instance { link: std.sync.Shared.new_mutex(move state) }
+    for i in 0..all.len() { b.try_add(all[i]) }
+    b.build()
 }
 
 /// Another handle to the same instance.
@@ -80,6 +61,7 @@ pub fn Instance.enumerate_adapters(i: Instance, backends: u32, apply_limit_bucke
     pub apply_limit_buckets: bool = false
     /// Only those that can show something on it.
     pub compatible_surface: Option<view Surface> = .None
+    pub options: bgpu_hal.AdapterOptions = bgpu_hal.AdapterOptions {}
 }
 
 /// The adapters that will do, the best one first. There is at least one.
@@ -123,7 +105,7 @@ fn InstanceState.find_adapters(s: InstanceState, request: AdapterRequest, surfac
         let bit = bgpu_types.Backends.from_backend(s.backends[i].backend().to_types())
         active = active | bit
         if backends & bit == 0 { continue }
-        let exposed = s.backends[i].enumerate_adapters(.None)
+        let exposed = s.backends[i].enumerate_adapters(.None, request.options)
         if exposed.is_empty() {
             no_adapter = no_adapter | bit
             continue
@@ -132,7 +114,7 @@ fn InstanceState.find_adapters(s: InstanceState, request: AdapterRequest, surfac
         for a in move exposed {
             if request.force_fallback_adapter && a.info.device_type != bgpu_types.DeviceType.Cpu { continue }
             kept += 1
-            if surface is .Some(x) && x.capabilities(a.adapter) is .None {
+            if surface is .Some(x) && !x.is_supported(a.adapter) {
                 no_surface = no_surface | bit
                 continue
             }

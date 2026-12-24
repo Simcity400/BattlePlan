@@ -95,12 +95,12 @@ fn Adapter.device_from_handle(a: Adapter, move raw: bgpu_vk.Device, is_borrowed:
         valid_memory_types: known_memory_types(memory_types),
         naga_options: a.naga_options(extensions, features, limits),
         pipeline_cache_validation_key: validation_key(a.properties.properties.driver_version),
-        general: std.sync.Mutex.new(Allocator.new(memory_types, granularity, addressable, sizes)),
-        transient: std.sync.Mutex.new(Allocator.new(memory_types, granularity, addressable, sizes.for_transient())),
-        descriptors: std.sync.Mutex.new(DescriptorAllocator.new(a.properties.descriptor_indexing.max_update_after_bind_descriptors_in_all_pools)),
-        samplers: std.sync.Mutex.new(SamplerCache.new(a.private_caps.maximum_samplers)),
-        pipeline_layouts: std.sync.Mutex.new(bgpu_hal.Slab.new<Vec<bnaga.spv.Remapping>>()),
-        shaders: std.sync.Mutex.new(ShaderTable.new()),
+        general: std.sync.Shared.new_mutex(Allocator.new(memory_types, granularity, addressable, sizes)),
+        transient: std.sync.Shared.new_mutex(Allocator.new(memory_types, granularity, addressable, sizes.for_transient())),
+        descriptors: std.sync.Shared.new_mutex(DescriptorAllocator.new(a.properties.descriptor_indexing.max_update_after_bind_descriptors_in_all_pools)),
+        samplers: std.sync.Shared.new_mutex(SamplerCache.new(a.private_caps.maximum_samplers)),
+        pipeline_layouts: std.sync.Shared.new_mutex(bgpu_hal.Slab.new<Vec<bnaga.spv.Remapping>>()),
+        shaders: std.sync.Shared.new_mutex(ShaderTable.new()),
     }
     (move device, move queue)
 }

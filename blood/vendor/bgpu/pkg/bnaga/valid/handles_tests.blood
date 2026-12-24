@@ -91,3 +91,13 @@ test "an array's length must be an override there is" {
     let _ = m.types.insert(.Some("bad_array"), .Array { base: word, size: .Pending(OverrideId { ix: 1000 }), stride: 4 }, Span {})
     assert verdict(m).contains("either not present")
 }
+
+test "a bad id in a later function comes before what is wrong in an earlier one" {
+    let m = lower(bnaga.wgsl.parse("fn f() -> u32 { return 1u; } fn g(a: u32) -> u32 { return a + 1u; }", bnaga.wgsl.Options {})?)?
+    // `f` returns what it says it does not.
+    m.functions[0].result = .None
+    assert !verdict(m).starts_with("[")
+    let at = m.functions[1].exprs.items.len() - 1
+    m.functions[1].exprs.items[at] = .Unary { op: .Negate, expr: ExprId { ix: at.to_u32() } }
+    assert verdict(m).starts_with("[$at] of kind \"naga::ir::Expression\" depends on [$at]")
+}

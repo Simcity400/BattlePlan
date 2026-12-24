@@ -166,7 +166,7 @@ priv fn Device.adopt(d: Device, o: Ownership, is_image: bool) -> u32 {
     match o {
         .Caller => BORROWED,
         .Object => 0,
-        .ObjectAndMemory { memory, offset, size } => std.sync.Mutex.with(d.general, |mut a: Allocator| -> u32 { a.adopt(memory, offset, size, is_image) }),
+        .ObjectAndMemory { memory, offset, size } => std.sync.Shared.with_mutex(d.general, |mut a: Allocator| -> u32 { a.adopt(memory, offset, size, is_image) }),
     }
 }
 

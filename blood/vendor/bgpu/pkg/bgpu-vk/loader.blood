@@ -21,6 +21,11 @@ pub shareable extern service Library {
     @target(os: "linux", os: "macos") priv fn dlclose(library: u64) -> i32 = "dlclose"
     @target(os: "windows") priv fn write_crt(fd: i32, @ptr text: [u8], n: u32) -> i32 = "_write"
     @target(os: "linux", os: "macos") priv fn write_posix(fd: i32, @ptr text: [u8], n: u64) -> i64 = "write"
+    @target(os: "windows") priv fn create_crt(@ptr path: [u16], mode: i32) -> i32 = "_wcreat"
+    @target(os: "windows") priv fn set_mode_crt(fd: i32, mode: i32) -> i32 = "_setmode"
+    @target(os: "windows") priv fn close_crt(fd: i32) -> i32 = "_close"
+    @target(os: "linux", os: "macos") priv fn create_posix(@ptr path: [u8], mode: u32) -> i32 = "creat"
+    @target(os: "linux", os: "macos") priv fn close_posix(fd: i32) -> i32 = "close"
     @c_symbol("bgpu_vk_at") priv fn at_symbol() -> std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> Option<std.ffi.Ptr<u8>>>
 }
 
@@ -162,5 +167,66 @@ pub fn print_error(text: [u8]) needs { Library } {
         let _ = Library.write_crt(2, text, text.len().to_u32())
     } else if std.os.target() is std.os.Os.Linux | std.os.Os.MacOs {
         let _ = Library.write_posix(2, text, text.len())
+    }
+}
+
+/// A file that is written from start to end. What was written is there even if the program dies right after, which may be
+/// because of the next call to the driver.
+@derive(Copy) pub struct OutputFile { priv fd: i32 }
+
+priv fn utf16_of(text: str) -> Vec<u16> {
+    let out: Vec<u16> = []
+    for c in text.chars() {
+        let v = c
+        if v < 0x10000 {
+            out.push(v.to_u16())
+        } else {
+            out.push((0xD800 + ((v - 0x10000) >> 10)).to_u16())
+            out.push((0xDC00 + ((v - 0x10000) & 0x3FF)).to_u16())
+        }
+    }
+    out
+}
+
+/// Starts the file anew. `.None` if it cannot be.
+pub fn OutputFile.create(path: str) -> Option<OutputFile> needs { Library } {
+    let fd: i32 = -1
+    if std.os.target() is std.os.Os.Windows {
+        let wide = utf16_of(path)
+        wide.push(0)
+        // `_S_IREAD | _S_IWRITE`, and then `_O_BINARY`, or each line would end in two characters.
+        fd = Library.create_crt(wide, 0x180)
+        if fd >= 0 { let _ = Library.set_mode_crt(fd, 0x8000) }
+    } else if std.os.target() is std.os.Os.Linux | std.os.Os.MacOs {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(path)
+        bytes.push_byte(0)
+        fd = Library.create_posix(bytes.view_of(), 0x1B4)
+    }
+    if fd < 0 { .None } else { .Some(OutputFile { fd }) }
+}
+
+/// Whether all of it was written.
+pub fn OutputFile.write(f: OutputFile, data: [u8]) -> bool needs { Library } {
+    let done: u64 = 0
+    while done < data.len() {
+        let rest = data[done..data.len()]
+        let n: i64 = 0
+        if std.os.target() is std.os.Os.Windows {
+            n = Library.write_crt(f.fd, rest, std.num.min(rest.len(), 1 << 30).to_u32()).to_i64()
+        } else if std.os.target() is std.os.Os.Linux | std.os.Os.MacOs {
+            n = Library.write_posix(f.fd, rest, rest.len())
+        }
+        if n <= 0 { return false }
+        done += n.to_u64()
+    }
+    true
+}
+
+pub fn OutputFile.close(f: OutputFile) needs { Library } {
+    if std.os.target() is std.os.Os.Windows {
+        let _ = Library.close_crt(f.fd)
+    } else if std.os.target() is std.os.Os.Linux | std.os.Os.MacOs {
+        let _ = Library.close_posix(f.fd)
     }
 }

@@ -5,10 +5,10 @@ namespace bgpu_types
 pub const Limits.ALLOC_MAX_U32: u32 = 2147483647
 pub const Limits.ALLOC_MAX_U64: u64 = 2147483647
 
-@derive(Eq, Hash) pub struct Limits {
-    pub max_texture_dimension_1d: u32 = 8192
-    pub max_texture_dimension_2d: u32 = 8192
-    pub max_texture_dimension_3d: u32 = 2048
+@derive(Eq, Hash, std.Json) @std.Json(rename_all: "camelCase") pub struct Limits {
+    @std.Json(rename: "maxTextureDimension1D") pub max_texture_dimension_1d: u32 = 8192
+    @std.Json(rename: "maxTextureDimension2D") pub max_texture_dimension_2d: u32 = 8192
+    @std.Json(rename: "maxTextureDimension3D") pub max_texture_dimension_3d: u32 = 2048
     pub max_texture_array_layers: u32 = 256
     pub max_bind_groups: u32 = 4
     pub max_bind_groups_plus_vertex_buffers: u32 = 24

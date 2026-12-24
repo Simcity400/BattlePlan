@@ -674,7 +674,9 @@ priv fn check_local(c: Checker, m: Module, s: Scope, v: LocalVariable) fails { V
 
 /// Checks function `f`, whose callees have been checked.
 priv fn check_function(mut c: Checker, m: Module, f: Function, entry: bool) -> FunctionInfo fails { ValidationError } {
-    let s = Scope { info: analyze_function(c, m, f)?, known: known_exprs(f.exprs) }
+    let known = Vec.with_capacity<Known>(f.exprs.items.len())
+    let info = analyze_function(mut known, c, m, f)?
+    let s = Scope { info, known: move known }
     for i in 0..f.locals.len() {
         let v = f.locals[i]
         try { check_local(c, m, s, v)? } catch {
@@ -713,15 +715,15 @@ priv fn check_function(mut c: Checker, m: Module, f: Function, entry: bool) -> F
         }
     }
     let n = f.exprs.items.len()
-    c.in_scope = Vec.filled(n, false)
-    c.unset = Vec.filled(n, false)
+    c.in_scope.clear()
+    c.unset.clear()
     c.emitted.clear()
     let check_exprs = c.o.flags & CHECK_EXPRESSIONS != 0
     for k in 0..n {
         let x = f.exprs.items[k]
-        c.in_scope[k] = x.needs_no_emit()
+        c.in_scope.push(x.needs_no_emit())
+        c.unset.push(check_exprs && x is .CallResult(_) | .AtomicResult { .. })
         if !check_exprs { continue }
-        c.unset[k] = x is .CallResult(_) | .AtomicResult { .. }
         s.info.available_stages &= try { check_expr(c, m, f, s, x)? } catch {
             e => fail because(invalid_expr(f.exprs, ExprId { ix: k.to_u32() }, "Expression [$k] is invalid"), e)
         }

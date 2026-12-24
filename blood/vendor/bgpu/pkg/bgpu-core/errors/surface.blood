@@ -22,6 +22,19 @@ pub fn CreateSurfaceError.text(e: CreateSurfaceError) -> str {
     }
 }
 
+/// Why there is nothing to say of what an adapter can show on a surface.
+@derive(Copy, Eq) pub enum GetSurfaceSupportError {
+    NotSupportedByBackend(bgpu_types.Backend),
+    FailedToRetrieveSurfaceCapabilitiesForAdapter,
+}
+
+pub fn GetSurfaceSupportError.text(e: GetSurfaceSupportError) -> str {
+    match e {
+        .NotSupportedByBackend(b) => "Surface is not supported for the specified backend ${b.to_str()}",
+        .FailedToRetrieveSurfaceCapabilitiesForAdapter => "Failed to retrieve surface capabilities for the specified adapter.",
+    }
+}
+
 pub enum SurfaceError {
     Invalid,
     NotConfigured,

@@ -45,7 +45,11 @@ namespace bgpu_hal
 @derive(Copy, Eq) pub struct BindGroup { raw: u64 = 0, pool: u32 = 0 }
 @derive(Copy, Eq) pub struct ShaderModule { raw: u64 = 0, entry: u32 = 0 }
 @derive(Copy, Eq) pub struct RenderPipeline { raw: u64 = 0, is_multiview: bool = false }
-@derive(Copy, Eq) pub struct ComputePipeline { raw: u64 = 0 }
+@derive(Copy, Eq) pub struct ComputePipeline {
+    raw: u64 = 0
+    /// Zero if the back end cannot tell.
+    subgroup_size: u32 = 0
+}
 @derive(Copy, Eq) pub struct RayTracingPipeline { raw: u64 = 0 }
 @derive(Copy, Eq) pub struct PipelineCache { raw: u64 = 0 }
 
@@ -78,4 +82,4 @@ namespace bgpu_hal
 pub fn SurfaceTexture.texture(t: SurfaceTexture) -> Texture { t.texture }
 
 /// The subgroup size the pipeline runs with, or `.None` if the back end cannot tell.
-pub fn ComputePipeline.get_subgroup_size(_p: ComputePipeline) -> Option<u32> { .None }
+pub fn ComputePipeline.get_subgroup_size(p: ComputePipeline) -> Option<u32> { if p.subgroup_size == 0 { .None } else { .Some(p.subgroup_size) } }

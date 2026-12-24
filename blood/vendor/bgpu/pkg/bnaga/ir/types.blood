@@ -156,6 +156,7 @@ pub struct Types {
     priv slots: Vec<u32> = []
 }
 
+@inline
 pub fn Types.inner(t: Types, id: TypeId) -> TypeInner { t.items[id.ix.to_u64()].inner }
 
 pub fn Types.member(t: Types, members: Run, i: u32) -> view StructMember { t.members[(members.start + i).to_u64()] }

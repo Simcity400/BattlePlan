@@ -43,7 +43,7 @@ fn State.recycle_pass(mut s: State, move p: PassState) {
     s.spare_passes.push(move p)
 }
 
-fn State.keep_group_for(mut s: State, mut w: Work, group: u32) { if s.groups.mark(group, s.mark) { w.run.held.groups.push(group) } }
+fn State.keep_group_for(mut s: State, mut w: Work, group: u32) { if s.groups.mark(group, s.mark) { w.run.held[0].groups.push(group) } }
 
 /// Sets a bind group, whose dynamic offsets must be right.
 fn PassState.set_group(mut p: PassState, mut s: State, mut w: Work, index: u32, group: u32, offsets: [u32]) fails { BindError } {

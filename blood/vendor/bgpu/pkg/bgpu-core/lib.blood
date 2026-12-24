@@ -12,7 +12,8 @@
 /// - There are no callbacks: what they would say is a status to ask for after [[Device.poll]].
 ///
 /// Inside, all a device has is a [[State]] behind one lock, with a [[Table]] for each kind of resource. Functions that
-/// run with the lock held take `(mut s: State, mut g: Gear, ..)` and name resources by their index in a table.
+/// run with the lock held take `(mut s: State, mut g: Gear, ..)` and name resources by their index in a table. What takes
+/// long does not hold it: reading and compiling shaders ([[Making]]) and waiting for the GPU ([[Device.poll]]).
 namespace bgpu_core
 
 /// The size of the buffer of zeros that textures are cleared from.

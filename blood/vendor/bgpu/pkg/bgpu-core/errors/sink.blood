@@ -186,18 +186,18 @@ pub fn ErrorScopeError.text(e: ErrorScopeError) -> str {
 /// From now on, errors of this kind on this thread go to a new scope. The answer is for [[Device.pop_error_scope_checked]].
 pub fn Device.push_error_scope(d: Device, filter: bgpu_types.ErrorFilter) -> u32 {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 {
-        let t = l.state.slot[0].errors.here()
-        l.state.slot[0].errors.threads[t].stack.push(ErrorScope { filter, error: .None })
-        (l.state.slot[0].errors.threads[t].stack.len() - 1).to_u32()
+        let t = l.state[0].errors.here()
+        l.state[0].errors.threads[t].stack.push(ErrorScope { filter, error: .None })
+        (l.state[0].errors.threads[t].stack.len() - 1).to_u32()
     })
 }
 
 /// Ends the last scope of this thread, and gives the first error it got. A device that is lost has nothing to say.
 pub fn Device.pop_error_scope(d: Device) -> Option<ContextError> fails { ErrorScopeError } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ContextError> {
-        if !l.state.slot[0].valid { return .None }
-        let t = l.state.slot[0].errors.here()
-        let .Some(scope) = l.state.slot[0].errors.threads[t].stack.try_pop() else { fail ErrorScopeError.Empty }
+        if !l.state[0].valid { return .None }
+        let t = l.state[0].errors.here()
+        let .Some(scope) = l.state[0].errors.threads[t].stack.try_pop() else { fail ErrorScopeError.Empty }
         let ErrorScope { error, .. } = move scope
         error
     })
@@ -206,11 +206,11 @@ pub fn Device.pop_error_scope(d: Device) -> Option<ContextError> fails { ErrorSc
 /// The same, for the scope that [[Device.push_error_scope]] numbered so.
 pub fn Device.pop_error_scope_checked(d: Device, index: u32) -> Option<ContextError> fails { ErrorScopeError } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ContextError> {
-        let t = l.state.slot[0].errors.here()
-        let depth = l.state.slot[0].errors.threads[t].stack.len()
+        let t = l.state[0].errors.here()
+        let depth = l.state[0].errors.threads[t].stack.len()
         if depth == 0 { fail ErrorScopeError.NoScopeHere }
         if index.to_u64() != depth - 1 { fail ErrorScopeError.WrongOrder }
-        let .Some(scope) = l.state.slot[0].errors.threads[t].stack.try_pop() else { fail ErrorScopeError.NoScopeHere }
+        let .Some(scope) = l.state[0].errors.threads[t].stack.try_pop() else { fail ErrorScopeError.NoScopeHere }
         let ErrorScope { error, .. } = move scope
         error
     })
@@ -218,13 +218,13 @@ pub fn Device.pop_error_scope_checked(d: Device, index: u32) -> Option<ContextEr
 
 /// The errors that no scope wanted since the last time. Where nobody asks for them wgpu stops the program, so do ask.
 pub fn Device.take_uncaptured_errors(d: Device) -> Vec<ContextError> {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<ContextError> { [x.error.clone() for x in std.mem.take(mut l.state.slot[0].errors.uncaptured)] })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Vec<ContextError> { [x.error.clone() for x in std.mem.take(mut l.state[0].errors.uncaptured)] })
 }
 
 /// The first error that no scope wanted of the calls that this thread made since it last asked, and whether the device is
 /// still good. What other threads got wrong stays for them.
 pub fn Device.take_own_error(d: Device) -> (Option<ContextError>, bool) {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> (Option<ContextError>, bool) { (l.state.slot[0].errors.take_own(), l.state.slot[0].valid) })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> (Option<ContextError>, bool) { (l.state[0].errors.take_own(), l.state[0].valid) })
 }
 
 fn ErrorSink.take_own(mut k: ErrorSink) -> Option<ContextError> {
@@ -245,13 +245,13 @@ fn ErrorSink.take_own(mut k: ErrorSink) -> Option<ContextError> {
 }
 
 /// Says that [[Device.take_uncaptured_errors]] will be called, so that [[Device.take_fatal_error]] finds nothing.
-pub fn Device.keep_uncaptured_errors(d: Device, kept: bool) { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state.slot[0].errors.are_kept = kept }) }
+pub fn Device.keep_uncaptured_errors(d: Device, kept: bool) { std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| { l.state[0].errors.are_kept = kept }) }
 
 /// The first error that no scope wanted, unless they are kept. Whoever calls the core should stop the program with it.
 pub fn Device.take_fatal_error(d: Device) -> Option<ContextError> {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<ContextError> {
-        if l.state.slot[0].errors.are_kept || l.state.slot[0].errors.uncaptured.is_empty() { return .None }
-        let all = std.mem.take(mut l.state.slot[0].errors.uncaptured)
+        if l.state[0].errors.are_kept || l.state[0].errors.uncaptured.is_empty() { return .None }
+        let all = std.mem.take(mut l.state[0].errors.uncaptured)
         .Some(all[0].error.clone())
     })
 }

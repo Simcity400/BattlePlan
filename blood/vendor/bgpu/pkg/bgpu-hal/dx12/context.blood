@@ -22,7 +22,7 @@ namespace bgpu_hal.dx12
 }
 
 /// What the owners share. The last one to give its part back releases the device's objects, so they close in any order.
-linear struct Refs {
+struct Refs {
     memory: std.sync.Shared<std.sync.Mutex<Allocator>>
     rtvs: std.sync.Shared<std.sync.Mutex<CpuPool>>
 }

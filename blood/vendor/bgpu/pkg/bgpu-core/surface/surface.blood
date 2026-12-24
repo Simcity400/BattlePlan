@@ -10,8 +10,9 @@ pub linear struct Surface {
 }
 
 /// Whoever locks a surface and a device locks the surface first.
-linear struct SurfaceState {
-    raws: Vec<bgpu_hal.Surface>
+pub linear struct SurfaceState {
+    /// One for each API of the instance that takes it.
+    pub raws: Vec<bgpu_hal.Surface>
     /// The device it is configured for, or none.
     device: Vec<DeviceLink>
     config: Option<bgpu_types.SurfaceConfiguration> = .None
@@ -80,16 +81,19 @@ fn SurfaceState.raw_of(s: SurfaceState, b: bgpu_hal.Backend) -> Option<u64> {
     .None
 }
 
-/// What the adapter can show there, or `.None` if nothing.
-fn SurfaceState.capabilities(s: SurfaceState, a: bgpu_hal.Adapter) -> Option<bgpu_hal.SurfaceCapabilities> needs { bgpu_hal.Gpu, std.Log } {
-    let .Some(i) = s.raw_of(a.backend()) else { return .None }
-    a.surface_capabilities(s.raws[i])
+/// What the adapter can show there.
+fn SurfaceState.capabilities(s: SurfaceState, a: bgpu_hal.Adapter) -> bgpu_hal.SurfaceCapabilities needs { bgpu_hal.Gpu, std.Log } fails { GetSurfaceSupportError } {
+    let .Some(i) = s.raw_of(a.backend()) else { fail GetSurfaceSupportError.NotSupportedByBackend(a.backend().to_types()) }
+    let .Some(caps) = a.surface_capabilities(s.raws[i]) else { fail GetSurfaceSupportError.FailedToRetrieveSurfaceCapabilitiesForAdapter }
+    caps
 }
 
-/// What the adapter can show on the surface. If that is nothing, there are no formats.
-pub fn Surface.get_capabilities(s: Surface, a: Adapter) -> bgpu_types.SurfaceCapabilities needs { bgpu_hal.Gpu, std.Log } {
-    let found = std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> Option<bgpu_hal.SurfaceCapabilities> { x.capabilities(a.exposed.adapter) })
-    let .Some(caps) = move found else { return bgpu_types.SurfaceCapabilities.default() }
+fn SurfaceState.is_supported(s: SurfaceState, a: bgpu_hal.Adapter) -> bool needs { bgpu_hal.Gpu, std.Log } { try { s.capabilities(a)? } is .Ok }
+
+/// What the adapter can show on the surface.
+pub fn Surface.get_capabilities(s: Surface, a: Adapter) -> bgpu_types.SurfaceCapabilities needs { bgpu_hal.Gpu, std.Log } fails { GetSurfaceSupportError } {
+    let found = std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> Result<bgpu_hal.SurfaceCapabilities, GetSurfaceSupportError> { try { x.capabilities(a.exposed.adapter)? } })
+    let caps = found?
     // Those with sRGB first, and otherwise in the same order.
     let all: Vec<bgpu_types.SurfaceFormatCapabilities> = []
     for f in caps.formats { if f.format.has_srgb_suffix() { all.push(f) } }
@@ -103,7 +107,7 @@ pub fn Surface.get_capabilities(s: Surface, a: Adapter) -> bgpu_types.SurfaceCap
 
 /// Whether the adapter can show anything on the surface.
 pub fn Adapter.is_surface_supported(a: Adapter, s: Surface) -> bool needs { bgpu_hal.Gpu, std.Log } {
-    std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> bool { x.capabilities(a.exposed.adapter) is .Some })
+    std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> bool { x.is_supported(a.exposed.adapter) })
 }
 
 /// What the system says now of the display the surface is on, which may be nothing.
@@ -120,9 +124,9 @@ pub fn Surface.keep_awake(s: Surface, d: Device, on: bool) -> bool needs { bgpu_
     std.sync.Shared.with_mutex(s.locked, |mut x: SurfaceState| -> bool {
         if x.device.len_linear() == 0 { return false }
         std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool {
-            if !l.state.slot[0].valid { return false }
-            let .Some(i) = x.raw_of(l.gear.hal.backend()) else { return false }
-            x.raws[i].keep_awake(l.gear.hal, on)
+            if !l.state[0].valid { return false }
+            let .Some(i) = x.raw_of(l.gear[0].hal.backend()) else { return false }
+            x.raws[i].keep_awake(l.gear[0].hal, on)
         })
     })
 }

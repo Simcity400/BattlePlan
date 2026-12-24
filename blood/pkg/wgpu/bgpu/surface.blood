@@ -79,7 +79,7 @@ pub fn Card.new_surface(card: Card, window: Window) -> Surface needs { Gpu } fai
 
 /// Asks the window, which may offer something else after it was moved to another screen.
 pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails { CardFault } {
-    let raw = surface.core.get_capabilities(card.adapter)
+    let raw = surface.core.get_capabilities(card.adapter) ?? bgpu_types.SurfaceCapabilities.default()
     card.check()?
     if raw.formats.is_empty() { return Offer { formats: [], presents: [], usages: 0 } }
     let (formats, presents): (Vec<TextureFormat>, Vec<PresentMode>) = ([], [])

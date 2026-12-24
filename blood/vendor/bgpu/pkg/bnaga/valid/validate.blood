@@ -44,7 +44,20 @@ priv fn odd_width(m: Module, end: TypeId) -> Option<ValidationError> {
 
 /// Checks `m` and answers what back ends need to know about it.
 pub fn validate(m: Module, move o: ValidationOptions) -> ModuleInfo fails { ValidationError } {
-    check_handles(m)?
+    try {
+        check_handles(m, false)?
+        check_module(m, move o)?
+    } catch {
+        why => {
+            // A bad id comes before anything else that is wrong.
+            check_handles(m, true)?
+            fail why
+        }
+    }
+}
+
+/// [[validate]] on a module whose ids are good, but for those in expressions of functions.
+priv fn check_module(m: Module, move o: ValidationOptions) -> ModuleInfo fails { ValidationError } {
     let caps = o.capabilities
     let subgroup = caps & CAP_SUBGROUP != 0
     let stages: u16 = (if caps & CAP_SUBGROUP_VERTEX_STAGE != 0 { STAGE_VERTEX } else { 0 }) | (if subgroup { STAGE_FRAGMENT | STAGE_COMPUTE_LIKE } else { 0 })

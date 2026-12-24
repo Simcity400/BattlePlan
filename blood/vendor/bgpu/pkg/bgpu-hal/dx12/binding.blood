@@ -31,10 +31,10 @@ const SAMPLER_REGISTERS: u32 = 2048
 fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDescriptor) -> bgpu_hal.BindGroupLayout {
     let entries: Vec<bgpu_types.BindGroupLayoutEntry> = Vec.with_capacity(desc.entries.len())
     for i in 0..desc.entries.len() { entries.push(desc.entries[i]) }
-    bgpu_hal.BindGroupLayout { entry: std.sync.Mutex.with(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> u32 { t.insert(move entries) }) }
+    bgpu_hal.BindGroupLayout { entry: std.sync.Shared.with_mutex(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> u32 { t.insert(move entries) }) }
 }
 
-fn Device.destroy_bind_group_layout(d: Device, layout: bgpu_hal.BindGroupLayout) { std.sync.Mutex.with(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { t.remove(layout.entry) }) }
+fn Device.destroy_bind_group_layout(d: Device, layout: bgpu_hal.BindGroupLayout) { std.sync.Shared.with_mutex(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| { t.remove(layout.entry) }) }
 
 /// The next free register of a kind, and what it was.
 priv fn take_registers(mut next: bnaga.hlsl.BindTarget, count: u32) -> bnaga.hlsl.BindTarget {
@@ -253,7 +253,7 @@ fn Device.create_pipeline_layout(d: Device, desc: bgpu_hal.PipelineLayoutDescrip
     }
     for i in 0..desc.bind_group_layouts.len() {
         let .Some(layout) = desc.bind_group_layouts[i] else { continue }
-        let shared = std.sync.Mutex.with(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(layout.entry) })
+        let shared = std.sync.Shared.with_mutex(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(layout.entry) })
         std.sync.Shared.with(shared, |entries: Vec<bgpu_types.BindGroupLayoutEntry>| { b.group(i.to_u32(), entries) })
         std.sync.Shared.release(move shared)
     }
@@ -296,12 +296,12 @@ fn Device.create_pipeline_layout(d: Device, desc: bgpu_hal.PipelineLayoutDescrip
         external_texture_binding_map: std.mem.take(mut b.external),
         task_dispatch_limits: .Some(bnaga.back.TaskDispatchLimits { max_mesh_workgroups_per_dim: d.limits.max_mesh_workgroups_per_dimension, max_mesh_workgroups_total: d.limits.max_mesh_workgroup_total_count }),
     }
-    bgpu_hal.PipelineLayout { raw, entry: std.sync.Mutex.with(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| -> u32 { t.insert(move options) }) }
+    bgpu_hal.PipelineLayout { raw, entry: std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| -> u32 { t.insert(move options) }) }
 }
 
 fn Device.destroy_pipeline_layout(d: Device, layout: bgpu_hal.PipelineLayout) needs { bgpu_hal.Gpu } {
     if layout.raw == 0 { return }
-    std.sync.Mutex.with(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| { t.remove(layout.entry) })
+    std.sync.Shared.with_mutex(d.pipeline_layouts, |mut t: SharedTable<bnaga.hlsl.Options>| { t.remove(layout.entry) })
     let x = LayoutRecord {}
     x.load(layout.raw)
     x.shared.release()
@@ -472,7 +472,7 @@ priv fn Device.write_samplers(d: Device, label: Option<view str>, mut g: GroupRe
 }
 
 fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bgpu_hal.BindGroup needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let shared = std.sync.Mutex.with(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(desc.layout.entry) })
+    let shared = std.sync.Shared.with_mutex(d.group_layouts, |mut t: SharedTable<Vec<bgpu_types.BindGroupLayoutEntry>>| -> std.sync.Shared<Vec<bgpu_types.BindGroupLayoutEntry>> { t.get(desc.layout.entry) })
     let result = std.sync.Shared.with(shared, |entries: Vec<bgpu_types.BindGroupLayoutEntry>| -> Result<bgpu_hal.BindGroup, bgpu_hal.DeviceError> { try d.make_bind_group(desc, entries) })
     std.sync.Shared.release(move shared)
     (move result)?
@@ -490,7 +490,7 @@ priv fn Device.make_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor, en
     if has_samplers { g.count += 1 }
     if g.count > 0 {
         let count = g.count
-        let .Some(first) = std.sync.Mutex.with(d.ranges, |mut a: RangeAllocator| -> Option<u32> { a.take(count) }) else {
+        let .Some(first) = std.sync.Shared.with_mutex(d.ranges, |mut a: RangeAllocator| -> Option<u32> { a.take(count) }) else {
             std.Log.error("Unable to allocate descriptors: $count of ${d.c.views.total}")
             fail bgpu_hal.DeviceError.OutOfMemory
         }
@@ -513,7 +513,7 @@ priv fn Device.make_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor, en
 }
 
 priv fn Device.free_group(d: Device, g: GroupRecord) needs { bgpu_hal.Gpu } {
-    if g.count > 0 { std.sync.Mutex.with(d.ranges, |mut a: RangeAllocator| { a.give(g.first, g.count) }) }
+    if g.count > 0 { std.sync.Shared.with_mutex(d.ranges, |mut a: RangeAllocator| { a.give(g.first, g.count) }) }
     if g.sampler_buffer != 0 { d.c.free_resource(d.refs, g.sampler_buffer, g.sampler_memory) }
 }
 

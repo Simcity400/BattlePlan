@@ -36,8 +36,8 @@ fn State.check_buffer_usage(s: State, i: u32, expected: u64) fails { MissingBuff
 
 pub fn Device.create_buffer(d: Device, desc: bgpu_types.BufferDescriptor) -> BufferId needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> BufferId {
-        let i = add_buffer(mut l.state.slot[0], mut l.gear, desc)
-        BufferId { at: l.state.slot[0].buffers.ref_to(i, l.state.slot[0].facts.tag) }
+        let i = add_buffer(mut l.state[0], mut l.gear[0], desc)
+        BufferId { at: l.state[0].buffers.ref_to(i, l.state[0].facts.tag) }
     })
 }
 
@@ -72,6 +72,31 @@ fn build_buffer(mut s: State, mut g: Gear, desc: bgpu_types.BufferDescriptor) ->
         fail e
     } }
     i
+}
+
+/// Makes a buffer of one of the hal. All of it is written.
+fn adopt_buffer(mut s: State, g: Gear, raw: bgpu_hal.Buffer, desc: bgpu_types.BufferDescriptor) -> u32 needs { bgpu_hal.Gpu, std.Log } {
+    let made = move try {
+        let normalization = try { normalization_group(mut s, g, raw, desc.label, desc.size, desc.usage)? } catch { e => fail CreateBufferError.Device(move e) }
+        let validation = try { validation_groups(s, g, raw, desc.size, desc.usage)? } catch { e => {
+            if normalization is .Some(b) { g.hal.destroy_bind_group(b) }
+            fail CreateBufferError.IndirectValidationBindGroup(move e)
+        } }
+        Buffer { raw, usage: desc.usage, size: desc.size, label: desc.label.clone(), normalization, validation }
+    }
+    match move made {
+        .Ok(b) => {
+            g.hal.add_raw_buffer(raw)
+            let i = s.buffers.insert(move b, true)
+            s.buffer_uses.insert(i, 0)
+            i
+        }
+        .Err(e) => {
+            g.hal.destroy_buffer(raw)
+            s.handle_error(ErrorSource.CreateBuffer(move e), desc.label, "Device::create_buffer_from_hal")
+            s.buffers.insert(Buffer { usage: desc.usage, size: desc.size, label: desc.label.clone() }, false)
+        }
+    }
 }
 
 /// The hal's `BufferUses` and the size with padding.
@@ -170,15 +195,15 @@ priv fn clear_tail(mut s: State, g: Gear, i: u32, raw: bgpu_hal.Buffer, tail: u6
 
 pub fn Device.buffer_size(d: Device, id: BufferId) -> u64 {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 {
-        let .Some(i) = l.state.slot[0].buffer_at(id) else { return 0 }
-        l.state.slot[0].buffers.items[i.to_u64()].size
+        let .Some(i) = l.state[0].buffer_at(id) else { return 0 }
+        l.state[0].buffers.items[i.to_u64()].size
     })
 }
 /// `BufferUsages` bits.
 pub fn Device.buffer_usage(d: Device, id: BufferId) -> u64 {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u64 {
-        let .Some(i) = l.state.slot[0].buffer_at(id) else { return 0 }
-        l.state.slot[0].buffers.items[i.to_u64()].usage
+        let .Some(i) = l.state[0].buffer_at(id) else { return 0 }
+        l.state[0].buffers.items[i.to_u64()].usage
     })
 }
 
@@ -190,11 +215,12 @@ pub fn Device.drop_buffer(d: Device, id: BufferId) needs { bgpu_hal.Gpu } { d.dr
 /// Takes a buffer away at once, whoever needs it: its memory is given back as soon as the GPU has finished with it.
 pub fn Device.destroy_buffer(d: Device, id: BufferId) needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| {
-        let .Some(i) = l.state.slot[0].buffer_at(id) else {
-            l.state.slot[0].report_bad_id(l.gear, .Buffer, id.at, "Buffer::destroy")
+        let .Some(i) = l.state[0].buffer_at(id) else {
+            l.state[0].report_bad_id(l.gear[0], .Buffer, id.at, "Buffer::destroy")
             return
         }
-        discard_buffer(mut l.state.slot[0], mut l.gear, i)
+        discard_buffer(mut l.state[0], mut l.gear[0], i)
+        // If it was mapped, what was written to it comes first.
     })
 }
 

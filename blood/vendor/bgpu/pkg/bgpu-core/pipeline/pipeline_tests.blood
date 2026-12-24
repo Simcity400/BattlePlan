@@ -64,12 +64,12 @@ priv fn make_all(d: Device) -> (RenderPipelineId, ComputePipelineId) needs { bgp
 
 priv fn look_at(d: Device, ids: (RenderPipelineId, ComputePipelineId)) -> Made needs { bgpu_hal.Gpu } {
     let all = d.take_uncaptured_errors()
-    let out = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Made { look(l.state.slot[0]) })
+    let out = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Made { look(l.state[0]) })
     out.errors = all.len()
     d.drop_render_pipeline(ids.0)
     d.drop_compute_pipeline(ids.1)
     out.holds_after = std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> u32 {
-        l.state.slot[0].shaders.slots[0].holds + l.state.slot[0].layouts.slots[0].holds + l.state.slot[0].pipeline_layouts.slots[0].holds
+        l.state[0].shaders.slots[0].holds + l.state[0].layouts.slots[0].holds + l.state[0].pipeline_layouts.slots[0].holds
     })
     out
 }

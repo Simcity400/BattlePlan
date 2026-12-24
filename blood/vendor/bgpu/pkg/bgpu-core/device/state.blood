@@ -21,23 +21,27 @@ struct Facts {
     /// `BufferUses` and `TextureUses` bits that the hardware orders by itself.
     ordered_buffer_uses: u16
     ordered_texture_uses: u32
+    /// The back end wants to know which bottom-level structures each command buffer reads.
+    needs_structure_dependencies: bool
 }
 
-/// What the lock guards. The state is in a box because the lock moves what it guards.
-linear struct Locked { gear: Gear, state: Box<State> }
+/// What the lock guards. Both are kept apart because the lock moves what it guards: each always has one.
+pub linear struct Locked { pub gear: Vec<Gear>, state: Vec<State> }
 
 /// The parts of the hal that calls are made on.
-linear struct Gear {
-    hal: bgpu_hal.Device
-    queue: bgpu_hal.Queue
+pub linear struct Gear {
+    pub hal: bgpu_hal.Device
+    pub queue: bgpu_hal.Queue
     /// All the encoders there are. [[State.idle_encoders]] says which can be taken.
-    encoders: Vec<bgpu_hal.CommandEncoder>
+    pub encoders: Vec<bgpu_hal.CommandEncoder>
+    /// Another handle to `hal`, for what takes long and is done without the lock: see [[Making]].
+    unlocked: std.sync.Shared<bgpu_hal.Device>
+    /// What naga read of each shader module, by its place in [[State.shaders]]. Pipelines read it without the lock.
+    shaders: Vec<Option<std.sync.Shared<bgpu_hal.NagaShader>>>
     /// The time of the last drop, as encoders see it.
     clock: std.sync.Shared<std.sync.Atomic<u64>>
     /// Told when the last thread is back that made driver calls without the lock: see [[State.playing]].
     until_idle: Vec<std.sync.Shared<std.sync.WaitFlag>>
-    /// What threads that wait for the GPU without the lock have with them, while they do not.
-    waiters: Vec<bgpu_hal.Waiter>
     /// Encoders that can do nothing, for the places of those that are away.
     stand_ins: Vec<bgpu_hal.CommandEncoder>
     /// Where the other devices are.
@@ -65,10 +69,10 @@ struct State {
     idle_encoders: Vec<u32> = []
     /// Things that are not in use, for the memory they have.
     spare_tapes: Vec<EncoderTape> = []
-    spare_works: Vec<Work> = []
+    spare_works: Vec<Vec<Work>> = []
     spare_runs: Vec<Run> = []
     spare_submissions: Vec<Submission> = []
-    spare_work_lists: Vec<Vec<Work>> = []
+    spare_work_lists: Vec<Vec<Vec<Work>>> = []
     hal_commands: Vec<bgpu_hal.CommandBuffer> = []
     spare_passes: Vec<PassState> = []
     pass_start: PassStart = PassStart {}
@@ -94,15 +98,19 @@ struct State {
     render_pipelines: Table<RenderPipeline> = Table {}
     ray_pipelines: Table<RayTracingPipeline> = Table {}
     blases: Table<Blas> = Table {}
+    /// For each of them, what builds need of many.
+    blas_facts: Vec<BlasFacts> = []
     tlases: Table<Tlas> = Table {}
     /// The number for the next build of acceleration structures that is submitted. A structure is older than another if its
     /// number is less.
     next_build: u64 = 1
-    /// The number of the last top level structure that was gone through: see [[Blas.seen_in]].
+    /// The number of the last top level structure that was gone through: see [[BlasFacts.seen_in]].
     tlas_mark: u64 = 0
     /// Goes up with each command buffer that is submitted and each build in it. What was found out about a structure holds
     /// until then.
     ray_check: u64 = 0
+    /// Empty: only its memory is of use.
+    ray_undo: RayUndo = RayUndo {}
     /// How many times a compacted size was asked for.
     compact_requests: u64 = 0
     command_buffers: Table<CommandBuffer> = Table {}

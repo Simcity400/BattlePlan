@@ -86,12 +86,12 @@ fn Device.create_bind_group_layout(d: Device, desc: bgpu_hal.BindGroupLayoutDesc
     errdefer d.c.raw.destroy_descriptor_set_layout(raw)
     d.c.set_label(bgpu_vk.ObjectType.DESCRIPTOR_SET_LAYOUT, raw.raw, desc.label)
     let key = BucketKey { counts, update_after_bind: has_arrays }
-    let entry = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> u32 { a.register(d.c, key, move bindings)? })
+    let entry = std.sync.Shared.with_mutex(d.descriptors, |mut a: DescriptorAllocator| -> u32 { a.register(d.c, key, move bindings)? })
     bgpu_hal.BindGroupLayout { raw: raw.raw, entry }
 }
 
 fn Device.destroy_bind_group_layout(d: Device, layout: bgpu_hal.BindGroupLayout) needs { bgpu_hal.Gpu } {
-    std.sync.Mutex.with(d.descriptors, |mut a: DescriptorAllocator| { a.unregister(d.c, layout.entry) })
+    std.sync.Shared.with_mutex(d.descriptors, |mut a: DescriptorAllocator| { a.unregister(d.c, layout.entry) })
     d.c.raw.destroy_descriptor_set_layout(bgpu_vk.DescriptorSetLayout { raw: layout.raw })
 }
 
@@ -116,7 +116,7 @@ fn Device.create_pipeline_layout(d: Device, desc: bgpu_hal.PipelineLayoutDescrip
     d.c.set_label(bgpu_vk.ObjectType.PIPELINE_LAYOUT, raw.raw, desc.label)
 
     let map: Vec<bnaga.spv.Remapping> = []
-    std.sync.Mutex.with(d.descriptors, |mut a: DescriptorAllocator| {
+    std.sync.Shared.with_mutex(d.descriptors, |mut a: DescriptorAllocator| {
         for group in 0..desc.bind_group_layouts.len() {
             let .Some(l) = desc.bind_group_layouts[group] else { continue }
             let .Some(entry) = a.layouts.items[l.entry.to_u64() - 1] else { continue }
@@ -127,13 +127,13 @@ fn Device.create_pipeline_layout(d: Device, desc: bgpu_hal.PipelineLayoutDescrip
             }
         }
     })
-    let entry = std.sync.Mutex.with(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| -> u32 { s.insert(move map) })
+    let entry = std.sync.Shared.with_mutex(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| -> u32 { s.insert(move map) })
     bgpu_hal.PipelineLayout { raw: raw.raw, entry }
 }
 
 fn Device.destroy_pipeline_layout(d: Device, layout: bgpu_hal.PipelineLayout) needs { bgpu_hal.Gpu } {
     d.c.raw.destroy_pipeline_layout(bgpu_vk.PipelineLayout { raw: layout.raw })
-    std.sync.Mutex.with(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| { let _ = s.remove(layout.entry) })
+    std.sync.Shared.with_mutex(d.pipeline_layouts, |mut s: bgpu_hal.Slab<Vec<bnaga.spv.Remapping>>| { let _ = s.remove(layout.entry) })
 }
 
 /// The descriptors of a bind group on their way to Vulkan. Each `Vec` has room for all it will hold from the start, so
@@ -186,7 +186,7 @@ priv fn DescriptorAllocator.entries_of(a: DescriptorAllocator, entry: u32, entri
 }
 
 fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bgpu_hal.BindGroup needs { bgpu_hal.Gpu, std.Log } fails { bgpu_hal.DeviceError } {
-    let (set, bound) = std.sync.Mutex.with_try(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<LayoutBinding>) {
+    let (set, bound) = std.sync.Shared.with_mutex(d.descriptors, |mut a: DescriptorAllocator| -> (Set, Vec<LayoutBinding>) {
         let set = a.allocate(d.c, bgpu_vk.DescriptorSetLayout { raw: desc.layout.raw }, desc.layout.entry)?
         (set, a.entries_of(desc.layout.entry, desc.entries))
     })
@@ -255,5 +255,5 @@ fn Device.create_bind_group(d: Device, desc: bgpu_hal.BindGroupDescriptor) -> bg
 }
 
 fn Device.destroy_bind_group(d: Device, group: bgpu_hal.BindGroup) needs { bgpu_hal.Gpu } {
-    std.sync.Mutex.with(d.descriptors, |mut a: DescriptorAllocator| { a.release(d.c, Set { raw: bgpu_vk.DescriptorSet { raw: group.raw }, pool: group.pool }) })
+    std.sync.Shared.with_mutex(d.descriptors, |mut a: DescriptorAllocator| { a.release(d.c, Set { raw: bgpu_vk.DescriptorSet { raw: group.raw }, pool: group.pool }) })
 }

@@ -5,13 +5,69 @@ namespace bnaga.back
 @derive(Copy, Eq)
 pub enum Language { Glsl, Hlsl }
 
+/// A name that has been handed out, and how many times it has been asked for again.
+priv struct Taken { name: str, hash: u32, again: u32 = 0 }
+
+/// The names handed out so far. A few are found by reading them all, as the members of most structs
+/// are; past that by open addressing, where `slots` holds a place in `all` plus one.
+priv struct Used {
+    all: Vec<Taken> = []
+    slots: Vec<u32> = []
+}
+
+priv const FEW: u64 = 8
+
+/// FNV-1a.
+priv fn name_hash(name: str) -> u32 {
+    let h: u32 = 0x811C_9DC5
+    let bytes: [u8] = name
+    for c in bytes { h = (h ^ c.to_u32()).wrapping_mul(0x0100_0193) }
+    h
+}
+
+/// Where `name`, whose hash is `hash`, is in `all`.
+priv fn Used.find(u: Used, name: str, hash: u32) -> Option<u64> {
+    if u.slots.len() == 0 {
+        for i in 0..u.all.len() { if u.all[i].hash == hash && u.all[i].name == name { return .Some(i) } }
+        return .None
+    }
+    let mask = u.slots.len() - 1
+    let s = hash.to_u64() & mask
+    while u.slots[s] != 0 {
+        let i = u.slots[s].to_u64() - 1
+        if u.all[i].hash == hash && u.all[i].name == name { return .Some(i) }
+        s = (s + 1) & mask
+    }
+    .None
+}
+
+/// Adds a name that [[Used.find]] did not find.
+priv fn Used.add(mut u: Used, move name: str, hash: u32) {
+    u.all.push(Taken { name, hash })
+    let n = u.all.len()
+    if n <= FEW { return }
+    if n * 2 <= u.slots.len() {
+        u.place(n - 1)
+        return
+    }
+    u.slots = Vec.filled(if u.slots.len() == 0 { 64 } else { u.slots.len() * 2 }, 0u32)
+    for i in 0..n { u.place(i) }
+}
+
+priv fn Used.place(mut u: Used, i: u64) {
+    let mask = u.slots.len() - 1
+    let s = u.all[i].hash.to_u64() & mask
+    while u.slots[s] != 0 { s = (s + 1) & mask }
+    u.slots[s] = i.to_u32() + 1
+}
+
 /// Makes names unique, and valid in a language.
 pub struct Namer {
     priv language: Option<Language>
     /// Nothing may begin like these.
     priv prefixes: Vec<str>
-    /// How many times each name has been asked for again.
-    priv used: Map<str, u32> = Map.new()
+    priv used: Used = Used {}
+    priv in_struct: bool = false
 }
 
 pub struct FunctionNames {
@@ -146,12 +202,14 @@ pub fn Namer.plain() -> Namer { Namer { language: .None, prefixes: [] } }
 /// A name like `label` that nothing else has.
 pub fn Namer.call(mut n: Namer, label: str) -> str {
     let base = sanitize(label, n.prefixes)
-    if n.used.lookup(base) is .Some(count) {
-        let _ = n.used.insert(base.clone(), count + 1)
-        return "${base}_${count + 1}"
+    let hash = name_hash(base)
+    if n.used.find(base, hash) is .Some(i) {
+        let again = n.used.all[i].again + 1
+        n.used.all[i].again = again
+        return "${base}_$again"
     }
     let name = if n.taken(base) { "${base}_" } else { base.clone() }
-    let _ = n.used.insert(base, 0)
+    n.used.add(base, hash)
     name
 }
 
@@ -214,13 +272,14 @@ priv fn result_label(m: bnaga.Module, ty: bnaga.TypeId) -> view str {
 /// Names everything in `m`.
 pub fn Namer.name_module(mut n: Namer, m: bnaga.Module) -> Names {
     let out = Names { members: Vec.filled(m.types.members.len(), "") }
-    n.used = Map.new()
+    n.used = Used {}
     for i in 0..m.types.items.len() {
         let t = m.types.items[i]
         out.types.push(if t.name is .Some(name) { n.call(name) } else { n.call(result_label(m, bnaga.TypeId { ix: i.to_u32() })) })
         let .Struct { members, .. } = t.inner else { continue }
         // Members only have to differ from each other.
-        let outer = std.mem.replace(mut n.used, Map.new())
+        let outer = std.mem.replace(mut n.used, Used {})
+        n.in_struct = true
         for k in 0..members.len { out.members[(members.start + k).to_u64()] = n.call_or(m.types.member(members, k).name, "member") }
         n.used = outer
     }
@@ -240,6 +299,13 @@ pub fn Namer.name_module(mut n: Namer, m: bnaga.Module) -> Names {
     for c in m.constants { out.constants.push(if c.name is .Some(name) { n.call(name) } else { n.call("const_${out.ty(c.ty)}") }) }
     for o in m.overrides { out.overrides.push(if o.name is .Some(name) { n.call(name) } else { n.call("override_${out.ty(o.ty)}") }) }
     out
+}
+
+test "names stay unique past the few that are read one by one" {
+    let n = Namer.plain()
+    for i in 0..200 { assert n.call("name$i") == "name${i}_" }
+    for i in 0..200 { assert n.call("name$i") == "name${i}_1" }
+    assert n.used.all.len() == 200
 }
 
 test "names are unique and valid" {

@@ -29,7 +29,7 @@ fn submit_runs(mut s: State, mut g: Gear, move x: Submission) needs { bgpu_hal.G
         fail s.hal_error(e)
     }
     s.last_submission = std.num.max(s.last_submission, x.index)
-    for r in x.runs { r.held.note_use(mut s, x.index) }
+    for r in x.runs { r.held[0].note_use(mut s, x.index) }
     s.life.active.push(move x)
 }
 
@@ -50,9 +50,9 @@ fn State.note_surface(mut s: State, i: u32) -> bool {
 /// Makes the textures of surfaces that the queue wrote to on its own ready to be shown.
 priv fn State.show_written_surfaces(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu } {
     if !s.pending.is_recording { return }
-    let written = std.mem.take(mut s.pending.run.held.textures)
+    let written = std.mem.take(mut s.pending.run.held[0].textures)
     for i in written { if s.note_surface(i) { s.texture_uses.set_single(s.shown_use(i)) } }
-    s.pending.run.held.textures = move written
+    s.pending.run.held[0].textures = move written
     if !s.texture_uses.barriers.is_empty() { flush_device_barriers(mut s, mut g, s.pending.run.encoder.to_u64()) }
 }
 
@@ -67,9 +67,9 @@ fn flush_writes_to(mut s: State, mut g: Gear, i: u32) needs { bgpu_hal.Gpu, std.
 pub fn Device.on_submitted_work_done(d: Device) -> Option<u64> needs { bgpu_hal.Gpu, std.Log } {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> Option<u64> {
         // If the device is lost there is nothing to submit, and what was submitted still counts.
-        try { flush_all_writes(mut l.state.slot[0], mut l.gear)? } catch { e => std.Log.warn("The queue's writes were not submitted: ${e.text()}") }
-        let n = l.state.slot[0].life.active.len()
-        if n == 0 { .None } else { .Some(l.state.slot[0].life.active[n - 1].index) }
+        try { flush_all_writes(mut l.state[0], mut l.gear[0])? } catch { e => std.Log.warn("The queue's writes were not submitted: ${e.text()}") }
+        let n = l.state[0].life.active.len()
+        if n == 0 { .None } else { .Some(l.state[0].life.active[n - 1].index) }
     })
 }
 
@@ -81,12 +81,12 @@ priv fn flush_all_writes(mut s: State, mut g: Gear) needs { bgpu_hal.Gpu, std.Lo
 /// Whether the device knows, as of the last poll, that the GPU has finished submission `index`.
 pub fn Device.is_done(d: Device, index: u64) -> bool {
     std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> bool {
-        let s = l.state.slot[0]
+        let s = l.state[0]
         index <= s.last_submission && (s.life.active.is_empty() || s.life.active[0].index > index)
     })
 }
 
 /// The nanoseconds in one unit of a timestamp query.
 pub fn Device.get_timestamp_period(d: Device) -> f32 {
-    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> f32 { if l.state.slot[0].internals.normalizer is .Some { 1.0 } else { l.gear.queue.get_timestamp_period() } })
+    std.sync.Shared.with_mutex(d.link.locked, |mut l: Locked| -> f32 { if l.state[0].internals.normalizer is .Some { 1.0 } else { l.gear[0].queue.get_timestamp_period() } })
 }
