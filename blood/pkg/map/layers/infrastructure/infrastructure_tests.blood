@@ -129,15 +129,6 @@ test "a reference to a country that nobody recorded is told" {
     assert known_reference(refused, "it") == .Err("original tag reference of it capture refused") && known_reference(known, "it") == .Ok(7)
 }
 
-test "why radar stations are not drawn, and that their signs turn from anywhere" {
-    let made = Radar.nothing()
-    made.symbols.refused.insert("RadarCoverage country is unresolved", 2)
-    assert made.told() == ["Radar symbols: 2 refused groups: RadarCoverage country is unresolved"]
-    made.symbols.refused.clear()
-    made.symbols.rows.push(map.aircraft.Symbol { country: 1, state: 2, is_ours: true, is_listed: true, position: [0.0f32, 0.0f32, 0.0f32], diameter: 1.0f32, angle: .None })
-    assert made.told() == ["Radar symbols rotation starts a fresh presentation: the game's unsaved initial angles are not recorded."]
-}
-
 test "nobody is a friend where the tables do not tell" {
     let (known, unknown): (Result<Vec<u32>, str>, Result<Vec<u32>, str>) = (.Ok([4, 2]), .Err("Subjects"))
     assert is_friend(known, 2) == .Some(true) && is_friend(known, 3) == .Some(false) && is_friend(unknown, 2) is .None

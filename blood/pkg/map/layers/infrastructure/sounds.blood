@@ -110,7 +110,7 @@ priv fn read_fronts(table: map.hour.TableAt, tables: Option<MakeupTables>, cues:
             let divisions = media.sound.divisions_of(own, own_classes, others, other_classes)
             fronts.add(province, units, divisions, { division, mut kinds => makeups.add(known, cues, division, mut kinds) })
         } else {
-            fronts.add(province, units, [], { _, mut _ => false })
+            fronts.add(province, units, [], { _, mut kinds => false })
         }
     }
 }

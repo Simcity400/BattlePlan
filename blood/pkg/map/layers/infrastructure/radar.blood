@@ -4,7 +4,8 @@ namespace map.layers.infrastructure
 
 /// What it makes of an hour.
 pub struct Radar {
-    /// The viewing country's own first, then by country and by the number of the station, and why others are not drawn, in the Rust app's words.
+    /// The viewing country's own first, then by country and by the number of the station, and why others are not drawn
+    /// (`map.aircraft.SymbolsView.told` says it to a person).
     pub symbols: map.aircraft.Symbols
     priv rows: Vec<u32> = []
     priv keys: Vec<u64> = []
@@ -49,7 +50,7 @@ pub fn Radar.build(mut out: Radar, given: map.layers.run.LayerGiven) needs { map
     }
     let unknown = if friends is .Err(why) { why.clone() } else { "" }
     let basis = given.world.basis()
-    out.symbols.add_radar(mut out.groups.view_of_mut(), unknown, viewer.ours, basis.centers, basis.heights())
+    out.symbols.add_radar(mut out.groups, unknown, viewer.ours, basis.centers, basis.heights())
 }
 
 priv fn is_friend(friends: Result<Vec<u32>, str>, slot: u32) -> Option<bool> { if friends is .Ok(known) { .Some(known.contains(slot)) } else { .None } }
@@ -82,12 +83,4 @@ priv fn friends_of(hour: map.hour.Hour, viewer: map.reads.Viewer) -> Result<Vec<
         if other == viewer.ours { friends.push(one) }
     }
     .Ok(friends)
-}
-
-/// What a person should hear about it, in the Rust app's words. For the report, never for a picture.
-pub fn Radar.told(made: Radar) -> Vec<str> {
-    let lines: Vec<str> = []
-    made.symbols.refused.for_each { why, count => lines.push("Radar symbols: $count refused groups: $why") }
-    if made.symbols.rows.any({ symbol => symbol.angle is .None }) { lines.push("Radar symbols rotation starts a fresh presentation: the game's unsaved initial angles are not recorded.") }
-    lines
 }
