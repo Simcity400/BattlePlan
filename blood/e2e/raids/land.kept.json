@@ -26,6 +26,33 @@
     "02-land-raid.png": "16,262 texels from 18,5 to 1221,891",
     "03-raidPaths.png": "6,349 texels from 1033,625 to 1221,695"
    }
+  },
+  "light@1.5": {
+   "program": "f9dbc16b06",
+   "script": "3ca002a1ab2aa3b0",
+   "card": {
+    "adapter": "NVIDIA GeForce RTX 5090",
+    "backend": "vulkan",
+    "software": false
+   },
+   "day": "2026-12-25",
+   "files": {
+    "01-as-spain.nodes.json": "980dccae1b8caab6b1273515e3cb0d09823fbc194dd067ef92ea42b0556f3f7d",
+    "01-as-spain.png": "2250x1425 b644fd292f39fb74bb53d92d4c2f8bf40ee3e589dc2cc2bb6c9e6908307b1b3d",
+    "01-as-spain.state.json": "d49d27b7c0ad24bbb44b3ece42ce3e8c6141add17a79a9b5d18695522d9afb89",
+    "02-land-raid.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
+    "02-land-raid.png": "2250x1425 1e9f90c63e5353bbac9fee293a7bddfe8203fc169a352dcf4a7e49e9f09eed7e",
+    "02-land-raid.state.json": "f05854335f0549ba63630aac74d73b5c723fab12ba41cb88366ae7281bb055f0",
+    "03-raidPaths.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
+    "03-raidPaths.png": "2250x1425 095d3f17a4d1f874b55b31edbc2baaa5e0284a0223cb227afb9c371ca4bcb55e",
+    "03-raidPaths.state.json": "2daede20f5b08fb25abb00e2cb1e431d8ea68b1971449162345bbb06ee67a900",
+    "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
+   },
+   "shows": {
+    "01-as-spain.png": "the first of its kind, measured against nothing",
+    "02-land-raid.png": "36,084 texels from 27,8 to 1831,1335",
+    "03-raidPaths.png": "14,304 texels from 1549,938 to 1831,1043"
+   }
   }
  }
 }
