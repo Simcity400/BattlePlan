@@ -1,6 +1,6 @@
 Unit X7: pkg/window
-commit     ba41bb6e6cba5428d80cfaf6a97dd70b522d8d26 on blood/X7, with t3/rewrite-repo-in-blood-1 merged last. The programs were built from
-           58dd08c594; since then only the tray's comparison changed, and this file was added.
+commit     the programs were built from a64d8e769a on blood/X7, with t3/rewrite-repo-in-blood-1 merged; since then only
+           the script that plays input on Windows (drive.py) and this file changed
 reference  19f46a0997: winit 0.30.13, egui-winit 0.36.2, arboard 3.6.1, rfd, ureq 3.6.0, accesskit as Cargo.lock pins them
 compiler   the pin of blood/toolchain/pin.toml; check, build and tests also with our patched one
 reader     read twice on 2026-12-24. First four findings, then six: a wheel told several times on Wayland, fingers but the first
@@ -10,13 +10,11 @@ reader     read twice on 2026-12-24. First four findings, then six: a wheel told
 
 COMPARED (parity/X7.toml says how)
 python compare.py x7.exe window-oracle.exe WORK
-    X7: 30 cases, 1892 lines compared, 0 differ
-    X7: 30 cases, 1892 lines compared, 0 differ      with BLOOD_RT_GUARD=1
-    X7: 30 cases, 1892 lines compared, 0 differ      with BLOOD_RT_SCRUB=1, on 5b4dac2d1b (*)
+    X7: 33 cases, 2025 lines compared, 0 differ
+    X7: 33 cases, 2025 lines compared, 0 differ      with BLOOD_RT_GUARD=1
 python3 linux.py x7 window-oracle WORK
-    X7 on Linux: 13 cases, 1240 lines compared, 0 differ
-    X7 on Linux: 13 cases, 1240 lines compared, 0 differ      with BLOOD_RT_GUARD=1
-    X7 on Linux: 13 cases, 1240 lines compared, 0 differ      with BLOOD_RT_SCRUB=1, on 5b4dac2d1b (*)
+    X7 on Linux: 15 cases, 1375 lines compared, 0 differ
+    X7 on Linux: 15 cases, 1375 lines compared, 0 differ      with BLOOD_RT_GUARD=1
 Not against the Rust program, but against what follows from the C headers, the input itself or winit's source: headers, sound, the
 addresses of fetch, hold on Windows, methods, themes, wayland, scroll, cursors, and on Linux fingers and pick. On Linux `keys` leaves out the lines about modifiers alone (see
 the allowed differences).
