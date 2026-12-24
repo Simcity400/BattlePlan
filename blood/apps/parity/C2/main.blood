@@ -13,11 +13,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if args[0] == "registry" {
             registry(mut out, words, args[1])?
         } else if args[0] == "rest" {
-            provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { rest_of(mut out, args[1], args[2])? }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } { rest_of(mut out, args[1], args[2])? }
         } else if args[0] == "odd" {
-            provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { odd_stack(mut out, args[1], args[2], args[4])? }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } { odd_stack(mut out, args[1], args[2], args[4])? }
         } else if args[0] == "names" {
-            provide { std.tasks.PoolTasks, codec.zstd.Library, lua.Native } { named_stack(mut out, args[1], args[2], args[4])? }
+            provide { std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } { named_stack(mut out, args[1], args[2], args[4])? }
         } else {
             let names = key_names(args[1], args[4], words)?
             match args[0] {

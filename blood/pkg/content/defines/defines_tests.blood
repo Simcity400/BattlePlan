@@ -7,7 +7,7 @@ priv fn numbers(folder: str, files: [(str, str)]) -> content.defines_values.Defi
     read(mount.layers())?
 }
 test "a later file of defines changes what an earlier one says" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-defines")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let own = numbers(folder.join("two")?, [("common/defines/00_made.lua", "NDefines = { NMade = { FIRST = 1, SECOND = 2, TEXT = 'a' } }"), ("common/defines/01_made.lua", "NDefines.NMade.SECOND = NDefines.NMade.FIRST + 6")])?

@@ -13,7 +13,7 @@ priv fn modifier_names(effects: content.names.unit_leader.TraitEffects) -> Vec<s
     names
 }
 test "the recording settles whether a commander's block value belongs to a modifier" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let open = leaders(folder.join("open")?, { _ => .None })?
@@ -39,7 +39,7 @@ priv fn registered_traits(folder: str) -> content.names.unit_leader.Traits needs
     content.names.unit_leader.Traits.registered(mount.layers())?
 }
 test "traits have a number for each definition and one spelling" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let traits = registered_traits(folder.path())?
@@ -59,7 +59,7 @@ priv fn products(folder: str, files: [(str, str)]) -> content.names.key_name_pro
     content.names.key_name_products.KeyNameProducts.read(mount.layers(), .Err(content.Failure.content("no defines")))?
 }
 test "the names say which buildings stand in provinces" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let found = products(folder.path(), [("common/buildings/made.txt", BUILDINGS), ("common/country_tags/made.txt", "GER = \"x\""), ("common/scripted_triggers/made.txt", "Made_Rule = { always = yes }"), ("common/resources/made.txt", "resources = { made_ore = { icon_frame = 1 } }")])?
@@ -102,7 +102,7 @@ priv fn body_of(template: content.script.scripted_trigger_grammar.Template) -> s
 }
 priv fn lazy_closed(move lazy: content.names.scripted_triggers.LazyScriptedTriggers) { lazy.close() }
 test "a trigger looked up alone has the body that reading all of them gives" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let told = looked_up(folder.path(), ["made_second", "MADE_THIRD", "made_fourth", "made_fifth", "made_first", "nothing"])?
@@ -122,7 +122,7 @@ priv fn equipment(folder: str, unproven: Option<str>) -> (content.names.equipmen
     (database, packed)
 }
 test "equipment takes stats and slots from its archetype and its parent" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let (database, packed) = equipment(folder.path(), .None)?
@@ -143,7 +143,7 @@ test "equipment takes stats and slots from its archetype and its parent" {
     }
 }
 test "needs that nobody proved are withheld, and cut ones refused" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let (_, withheld) = equipment(folder.join("unproven")?, .Some("the game never said so"))?
@@ -172,7 +172,7 @@ priv fn name_of(people: content.names.characters.Characters, who: str) -> str {
     }
 }
 test "characters that are defined twice and differently are not known" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let found = people(folder.path(), [("common/characters/a.txt", PEOPLE), ("common/characters/b.txt", MORE)])?
@@ -190,7 +190,7 @@ test "characters that are defined twice and differently are not known" {
     }
 }
 test "after a character that cannot be read on nobody can say who is not there" {
-    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let found = people(folder.path(), [("common/characters/a.txt", PEOPLE), ("common/characters/b.txt", CUT)])?

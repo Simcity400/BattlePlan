@@ -2,7 +2,7 @@
 namespace parity_c2
 
 fn odd_stack(mut out: std.bytes.Bytes, work: str, game_dir: str, stack: str) needs { content.Reading, lua.Native } fails { std.sys.IoError, content.Failure } {
-    let words = content.script.Vocabulary.of(exe.tables.Tables.of_game(game_dir)?.tables)
+    let words = content.script.Vocabulary.of(exe.tables.Tables.from_game(game_dir)?.tables)
     let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: game_dir.clone(), user_dir: "$work/stacks/$stack", cache_dir: "$work/cache", dlc_order: .None })?
     mount.words = words
     let done = try odd_told(mut out, mount.layers())
