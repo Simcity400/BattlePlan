@@ -46,3 +46,14 @@ priv fn tighten_into(container: record.file.Container, into: str) needs { record
     let fd = std.sys.Fs.open(into, .ReadWriteCreate) catch { error => fail .File(error) }
     record.write.tighten(container, move fd, { => true })?
 }
+
+/// Whether a treated recording tells the same as the one that it was made from.
+fn say_same(path: str, treated: str, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { record.write.NotWritten } {
+    let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
+    defer container.close()
+    let other = record.file.Container.open(treated, .Today) catch { why => fail .Held(why) }
+    defer other.close()
+    record.write.tells_the_same(container, other, { => true })?
+    out.push_str("every cell of both is the same at every hour\n")
+    0
+}

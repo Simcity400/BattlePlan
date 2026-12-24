@@ -96,6 +96,7 @@ test "a treated recording holds the same cells, and tables that save too little 
         defer laid.close()
         let unpacker = laid.unpacker()
         defer unpacker.close()
+        tells_the_same(container, laid, { => true })?
         assert laid_out_by(laid, mut unpacker) == .Some(record.layout.VERSION.to_u64()) && laid_out_by(container, mut unpacker) == .None
         // A table as large as the recording itself.
         let second = treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [large_table(160_000)?, dear], [], SHARES, { => true })?

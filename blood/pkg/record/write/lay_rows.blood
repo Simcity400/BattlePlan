@@ -150,7 +150,7 @@ priv fn Laying.write_log(mut laying: Laying, mut table: record.file.TableDirecto
     table.log_blocks.push(block)
 }
 
-priv fn copy_log_row(mut to: record.file.LogRows, rows: record.file.LogRows, row: u64) fails { record.file.Refused } {
+fn copy_log_row(mut to: record.file.LogRows, rows: record.file.LogRows, row: u64) fails { record.file.Refused } {
     let cells: Vec<Cell> = Vec.with_capacity(rows.columns.len())
     for at in 0..rows.columns.len() { cells.push(Cell.in_plane(rows.columns[at], row)) }
     add_log_row(mut to, rows.born[row], rows.keys[row], cells)?

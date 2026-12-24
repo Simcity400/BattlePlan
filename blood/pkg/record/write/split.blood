@@ -50,14 +50,15 @@ priv fn SourceEpoch.told(epoch: SourceEpoch, container: record.file.Container, k
     retell_epoch(container.sections([part.section.extent for part in epoch.parts], mut unpacker), kind, epoch.entry, epoch.parts, epoch.entry.last)?
 }
 
-/// Goes on with the epoch that begins where the last one ends. Its state is what the cells are already.
-fn Replay.follow(mut replay: Replay, container: record.file.Container, epoch: SourceEpoch, mut unpacker: record.file.Unpacker) needs { record.file.Reading } fails { record.file.Refused } {
+/// Goes on with the epoch that begins where the last one ends. Its state, which is returned, is what the cells are already.
+fn Replay.follow(mut replay: Replay, container: record.file.Container, epoch: SourceEpoch, mut unpacker: record.file.Unpacker) -> record.file.Plane needs { record.file.Reading } fails { record.file.Refused } {
     let told = epoch.told(container, replay.column.kind, mut unpacker)?
     replay.run = told.run(epoch.entry.first)?
     replay.steps = replay.run.steps.all()
     replay.next = 0
     replay.edit = 0
     replay.column.rows = std.num.max(replay.column.rows, epoch.entry.keys.to_u64())
+    told.opening
 }
 
 /// Changes the cells of the `i`th hour with changes. Returns what the changes take in the file, unpacked, roughly.

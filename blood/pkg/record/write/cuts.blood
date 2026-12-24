@@ -113,7 +113,7 @@ priv fn Cuts.cut_chain(
     let cut = Cut { first: epochs[from].entry.first, through: 0, rows: replay.column.rows.to_u32(), changes: 0, raw: state, from, to: from + 1 }
     for number in from..to {
         if number > from {
-            replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
+            let _ = replay.follow(container, epochs[number], mut unpacker) catch { why => fail .Held(why) }
             if cut.first == epochs[number].entry.first { cut.from = number }
             cut.to = number + 1
         }

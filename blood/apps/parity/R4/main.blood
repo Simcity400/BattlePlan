@@ -4,7 +4,7 @@ namespace parity_r4
 struct Failed { message: str }
 
 const USAGE: str = "anew FILE [EVERY]\n    decodes every EVERYth section, writes it again from its cells and compares the bytes
-state FILE\n    how much a writer has to hold at the last hour of each run\ntreat FILE INTO [TOGETHER_KB APART_KB time|column BUNDLED openings|everything|rows UNREAD_KB KAPPA_TIMES]\n    writes a finished recording anew as our app reads it\ntighten FILE INTO\n    packs a finished recording smaller as it is\nweigh FILE [HOURS]\n    what a read of one hour has to unpack and replay\ntell FILE\n    lists every section and who names it\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust\nhours PREFIX FROM TO\n    the same for PREFIXn.hours, which fill the recorder's store hour by hour\ntake-up FILE PREFIX\n    goes on with a recording that is still written, ends it and compares with PREFIX.rust"
+state FILE\n    how much a writer has to hold at the last hour of each run\ntreat FILE INTO [TOGETHER_KB APART_KB time|column BUNDLED openings|everything|rows UNREAD_KB KAPPA_TIMES]\n    writes a finished recording anew as our app reads it\ntighten FILE INTO\n    packs a finished recording smaller as it is\nsame FILE TREATED\n    compares every cell of both at every hour\nweigh FILE [HOURS]\n    what a read of one hour has to unpack and replay\ntell FILE\n    lists every section and who names it\nplay SCRIPT FILE [--trace]\n    writes a recording as a script says\nseeds PREFIX FROM TO\n    replays PREFIXn.script and compares with PREFIXn.rust\nhours PREFIX FROM TO\n    the same for PREFIXn.hours, which fill the recorder's store hour by hour\ntake-up FILE PREFIX\n    goes on with a recording that is still written, ends it and compares with PREFIX.rust"
 
 /// 0 when everything was equal, 1 when something differs, 2 when it was called wrongly.
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
@@ -58,6 +58,10 @@ priv fn run(command: str, path: str, options: Vec<str>, mut out: std.bytes.Bytes
         "treat" => {
             if options.is_empty() { fail Failed { message: USAGE } }
             treat_file(path, options[0], options, mut out) catch { why => fail Failed { message: why.text() } }
+        }
+        "same" => {
+            if options.is_empty() { fail Failed { message: USAGE } }
+            say_same(path, options[0], mut out) catch { why => fail Failed { message: why.text() } }
         }
         "weigh" => weigh_hours(path, if options.is_empty() { 60u64 } else { std.num.parse_u64(options[0]) ?? 60 }, mut out) catch { refused => fail Failed { message: refused.text() } }
         "state" => state(path, mut out) catch { refused => fail Failed { message: refused.text() } }

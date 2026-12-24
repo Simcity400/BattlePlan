@@ -1,0 +1,232 @@
+/// Compares a treated recording with the one that it was made from. Its sections hold other hours than before, so the cells
+/// themselves are compared, hour by hour. Whoever puts a treated recording into the place of the old one asks this first.
+namespace record.write
+
+/// Fails unless both recordings hold the same facts, records, runs, words, rows and logs, and every cell the same at every hour. Only
+/// tables that can be worked out again, those with which a recorder goes on, and columns of the recorder's own may be missing.
+pub fn tells_the_same(container: record.file.Container, treated: record.file.Container, go_on: () -> bool) needs { Writing } fails { NotWritten } {
+    let unpacker = record.file.Unpacker.open()
+    let done = try tells(container, treated, mut unpacker, go_on)
+    unpacker.close()
+    done?
+}
+
+/// A table of a run, by its place in both files.
+@derive(Copy)
+priv struct Pair {
+    table: u64
+    other: u64
+}
+
+priv fn tells(container: record.file.Container, treated: record.file.Container, mut unpacker: record.file.Unpacker, go_on: () -> bool) needs { Writing } fails { NotWritten } {
+    if container.runs.len() != treated.runs.len() { fail differs("its runs") }
+    if !same_facts(container, treated, mut unpacker)? { fail differs("its facts") }
+    if records_of(container, mut unpacker)? != records_of(treated, mut unpacker)? { fail differs("the recorder's records") }
+    for at in 0..container.runs.len() {
+        let run = container.runs[at].run
+        let one = container.run_directory(container.runs[at], mut unpacker) catch { why => fail .Held(why) }
+        let other = treated.run_directory(treated.runs[at], mut unpacker) catch { why => fail .Held(why) }
+        if one.run != other.run || one.first != other.first || one.through != other.through || !same_start(one.start, other.start) { fail differs("the hours of run $run") }
+        let words = container.lexicon(one, mut unpacker) catch { why => fail .Held(why) }
+        let others = treated.lexicon(other, mut unpacker) catch { why => fail .Held(why) }
+        if words != others { fail differs("the words of run $run") }
+        let pairs: Vec<Pair> = []
+        for table in 0..one.tables.len() {
+            let name = form_name(container, one.tables[table].table)
+            let found: Option<u64> = other.tables.find_index({ held => name_matches(treated, held.table, one.tables[table].table, name) })
+            if found is .Some(place) { pairs.push(Pair { table, other: place }) } else if one.tables[table].table is .Recorded(_) { fail differs("the tables of run $run") }
+        }
+        if !go_on() { fail .Stopped }
+        let told = std.tasks.par_map_dynamic(pairs, 1) { pair => try same_table(container, one.tables[pair.table], treated, other.tables[pair.other]) }
+        for i in 0..pairs.len() { if !(told[i].clone()?) { fail differs("${hours_table_text(one.tables[pairs[i].table].table)} of run $run") } }
+    }
+}
+
+priv fn hours_table_text(table: record.file.TableId) -> str { match table { .Recorded(id) => "table $id", .Form(id) => "form $id", .Carry(id) => "carry table $id" } }
+
+/// The name of a table that is no recorded one. Its number may be another in the other file.
+priv fn form_name(container: record.file.Container, table: record.file.TableId) -> str {
+    match table {
+        .Recorded(_) => ""
+        .Form(id) | .Carry(id) => container.root.forms[id.to_u64()].name.clone()
+    }
+}
+
+priv fn name_matches(treated: record.file.Container, held: record.file.TableId, wanted: record.file.TableId, name: str) -> bool {
+    match (held, wanted) {
+        (.Recorded(id), .Recorded(other)) => id == other
+        (.Form(id), .Form(_)) | (.Carry(id), .Carry(_)) => treated.root.forms[id.to_u64()].name == name
+        _ => false
+    }
+}
+
+priv fn same_facts(container: record.file.Container, other: record.file.Container, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { NotWritten } {
+    let (facts, others) = (container.root.facts.clone(), other.root.facts.clone())
+    if facts.len() != others.len() { return false }
+    for at in 0..facts.len() {
+        if facts[at].name != others[at].name || facts[at].format != others[at].format { return false }
+        if !same_section(container, facts[at].extent, other, others[at].extent, mut unpacker)? { return false }
+    }
+    true
+}
+
+/// What the links of the recorder's records hold, without where the one before each lies.
+priv fn records_of(container: record.file.Container, mut unpacker: record.file.Unpacker) -> Vec<Vec<u8>> needs { record.file.Reading } fails { NotWritten } {
+    let records: Vec<Vec<u8>> = []
+    for link in container.record_links(mut unpacker) catch { why => fail .Held(why) } {
+        let (_, at) = read_link(link) catch { why => fail .Held(why) }
+        records.push(link[at..].to_vec())
+    }
+    records
+}
+
+priv fn same_start(start: record.file.RunStart, other: record.file.RunStart) -> bool { encoded_start(start) == encoded_start(other) }
+
+priv fn encoded_start(start: record.file.RunStart) -> Vec<u8> {
+    let nothing = record.file.RunDirectory { run: 0, start: start.clone(), first: 0, through: 0, finished: true, lexicon: [], tables: [] }
+    encode_run_directory(nothing)
+}
+
+priv fn same_table(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory) -> bool needs { record.file.Reading } fails { NotWritten } {
+    let unpacker = container.unpacker()
+    let second = treated.unpacker()
+    let told = try tells_of_table(container, table, treated, other, mut unpacker, mut second)
+    unpacker.close()
+    second.close()
+    match told {
+        .Ok(same) => same
+        .Err(why) => fail .Held(why)
+    }
+}
+
+priv fn tells_of_table(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    if table.shape != other.shape || table.capture != other.capture || table.refresh != other.refresh || table.owner != other.owner || table.standings != other.standings { return false }
+    if table.shape == .Log { return same_log(container, table, treated, other, mut unpacker, mut second)? }
+    if table_keys(container, table, mut unpacker)? != table_keys(treated, other, mut second)? { return false }
+    for column in table.columns {
+        let .Some(at) = other.columns.find_index({ held => held.field == column.field }) else {
+            if column.field is .Slot | .Read { continue }
+            return false
+        }
+        if column.kind != other.columns[at].kind || !same_column(container, column, treated, other.columns[at], mut unpacker, mut second)? { return false }
+    }
+    true
+}
+
+priv fn table_keys(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> Vec<record.file.Key> needs { record.file.Reading } fails { record.file.Refused } {
+    let sections = container.sections([block.section.extent for block in table.key_blocks], mut unpacker)
+    sections.keys(table.key_blocks)?
+}
+
+/// A column that is told hour by hour, from epoch to epoch.
+priv struct Following {
+    epochs: Vec<SourceEpoch>
+    at: u64
+    replay: Replay
+    /// The next of the epoch's hours with changes.
+    next: u64
+    /// Whether every epoch opened with the cells that the one before it ended with.
+    is_even: bool
+}
+
+/// Whether two columns hold the same cells in the same hours.
+priv fn same_column(container: record.file.Container, column: record.file.ColumnDirectory, treated: record.file.Container, other: record.file.ColumnDirectory, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let one = stretches_of(all_epochs(container, column, mut unpacker)?)
+    let two = stretches_of(all_epochs(treated, other, mut second)?)
+    if one.len() != two.len() { return false }
+    for at in 0..one.len() {
+        if one[at][0].entry.first != two[at][0].entry.first || one[at][one[at].len() - 1].entry.last != two[at][two[at].len() - 1].entry.last { return false }
+        let a = follow_stretch(container, one[at], column.kind, mut unpacker)?
+        let b = follow_stretch(treated, two[at], column.kind, mut second)?
+        for row in 0..std.num.max(a.replay.column.rows, b.replay.column.rows) { if !a.same_cell(mut b, row.to_u32())? { return false } }
+        loop {
+            let (here, there) = (a.next_hour(container, mut unpacker)?, b.next_hour(treated, mut second)?)
+            if !a.is_even || !b.is_even { return false }
+            if here is .None && there is .None { break }
+            let hour = std.num.min(here ?? std.i32.MAX, there ?? std.i32.MAX)
+            let changed: Vec<u32> = []
+            if here == .Some(hour) { a.apply(mut changed)? }
+            if there == .Some(hour) { b.apply(mut changed)? }
+            for row in changed { if !a.same_cell(mut b, row)? { return false } }
+        }
+    }
+    true
+}
+
+/// Epochs that follow each other without a gap, together.
+priv fn stretches_of(epochs: [SourceEpoch]) -> Vec<Vec<SourceEpoch>> {
+    let stretches: Vec<Vec<SourceEpoch>> = []
+    for at in 0..epochs.len() {
+        if at == 0 || epochs[at].entry.first != epochs[at - 1].entry.last { stretches.push([]) }
+        stretches[stretches.len() - 1].push(SourceEpoch { entry: epochs[at].entry, parts: epochs[at].parts.clone() })
+    }
+    stretches
+}
+
+priv fn follow_stretch(container: record.file.Container, epochs: Vec<SourceEpoch>, kind: record.file.ColumnKind, mut unpacker: record.file.Unpacker) -> Following needs { record.file.Reading } fails { record.file.Refused } {
+    let replay = Replay.of(container, epochs[0], kind, LIVE_RULES.rare, mut unpacker)?
+    Following { epochs: epochs.clone(), at: 0, replay, next: 0, is_even: true }
+}
+
+/// The next hour with changes. The epochs in between are opened, each with a look at whether it opens as the last one ended.
+priv fn Following.next_hour(mut following: Following, container: record.file.Container, mut unpacker: record.file.Unpacker) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+    while following.next == following.replay.run.hours.len() {
+        if following.at + 1 == following.epochs.len() { return .None }
+        following.at += 1
+        following.next = 0
+        let opening = following.replay.follow(container, following.epochs[following.at], mut unpacker)?
+        for row in 0..std.num.max(following.replay.column.rows, opening.len()) {
+            if !following.replay.column.cell(row.to_u32())?.same(Cell.in_plane(opening, row)) { following.is_even = false }
+        }
+    }
+    .Some(following.replay.run.hours[following.next])
+}
+
+/// Changes the cells of the next hour and says which rows they are of.
+priv fn Following.apply(mut following: Following, mut changed: Vec<u32>) fails { record.file.Refused } {
+    let from = following.replay.next
+    let _ = following.replay.hour(following.next)?
+    following.next += 1
+    for at in from..following.replay.next { changed.push(following.replay.run.rows[at]) }
+}
+
+priv fn Following.same_cell(mut following: Following, mut other: Following, row: u32) -> bool fails { record.file.Refused } { following.replay.column.cell(row)?.same(other.replay.column.cell(row)?) }
+
+/// Whether two logs have the same rows, and the same changes of them. In which blocks they lie doesn't matter.
+priv fn same_log(container: record.file.Container, table: record.file.TableDirectory, treated: record.file.Container, other: record.file.TableDirectory, mut unpacker: record.file.Unpacker, mut second: record.file.Unpacker) -> bool needs { record.file.Reading } fails { record.file.Refused } {
+    let (one, two) = (whole_log(container, table, mut unpacker)?, whole_log(treated, other, mut second)?)
+    if one.born != two.born || one.keys != two.keys || one.columns.len() != two.columns.len() { return false }
+    for at in 0..one.columns.len() { if !same_planes(one.columns[at], two.columns[at]) { return false } }
+    let (changes, others) = (all_amendments(container, table, mut unpacker)?, all_amendments(treated, other, mut second)?)
+    changes.hours == others.hours && changes.rows == others.rows && changes.columns == others.columns && same_planes(changes.cells, others.cells)
+}
+
+priv fn same_planes(plane: record.file.Plane, other: record.file.Plane) -> bool {
+    if plane.kind != other.kind || plane.len() != other.len() { return false }
+    for row in 0..plane.len() { if !Cell.in_plane(plane, row).same(Cell.in_plane(other, row)) { return false } }
+    true
+}
+
+priv fn whole_log(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> record.file.LogRows needs { record.file.Reading } fails { record.file.Refused } {
+    let kinds: Vec<record.file.ColumnKind> = [column.kind for column in table.columns]
+    let whole = new_log_rows(0, kinds)
+    for block in table.log_blocks {
+        let rows = container.log_rows(table, block, mut unpacker)?
+        for row in 0..rows.born.len() { copy_log_row(mut whole, rows, row)? }
+    }
+    whole
+}
+
+priv fn all_amendments(container: record.file.Container, table: record.file.TableDirectory, mut unpacker: record.file.Unpacker) -> record.file.Amendments needs { record.file.Reading } fails { record.file.Refused } {
+    let all = no_amendments()
+    for block in table.amendments {
+        let held = container.log_amendments(table, block, mut unpacker)?
+        for i in 0..held.rows.len() {
+            all.cells.push_cell(held.cells, i)?
+            all.hours.push(held.hours[i])
+            all.rows.push(held.rows[i])
+            all.columns.push(held.columns[i])
+        }
+    }
+    settled_amendments(all)?
+}

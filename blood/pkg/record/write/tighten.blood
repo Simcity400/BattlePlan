@@ -298,7 +298,7 @@ pub fn holds_the_same(container: record.file.Container, other: record.file.Conta
 }
 
 @cold
-priv fn differs(what: str) -> NotWritten { .Held(record.file.inconsistent("the tightened recording differs in $what")) }
+fn differs(what: str) -> NotWritten { .Held(record.file.inconsistent("the tightened recording differs in $what")) }
 
 priv fn is_same(container: record.file.Container, other: record.file.Container, mut unpacker: record.file.Unpacker, go_on: () -> bool) needs { record.file.Reading } fails { NotWritten } {
     if container.runs.len() != other.runs.len() || container.root.forms != other.root.forms { fail differs("its runs") }
@@ -318,7 +318,7 @@ priv fn is_same(container: record.file.Container, other: record.file.Container, 
     }
 }
 
-priv fn same_section(container: record.file.Container, extent: record.file.Extent, other: record.file.Container, second: record.file.Extent, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { NotWritten } {
+fn same_section(container: record.file.Container, extent: record.file.Extent, other: record.file.Container, second: record.file.Extent, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading } fails { NotWritten } {
     let one = container.section(extent, mut unpacker) catch { why => fail .Held(why) }
     let two = other.section(second, mut unpacker) catch { why => fail .Held(why) }
     one == two

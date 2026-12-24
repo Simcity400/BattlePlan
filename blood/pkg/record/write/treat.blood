@@ -16,9 +16,11 @@ pub struct Treated {
     pub left_out: u64
 }
 
-/// New states and found tables may take this many hundredths of what the recording takes without them. When they would take more,
-/// each state must pay off twice as much, at most this many times over, and then the tables that save least are left out.
+/// New states and found tables may take this many hundredths of what the recording takes without them. The tables that save least
+/// are left out when they would take more.
 const MOST_ADDED: u64 = 9
+/// So many of them are for the states. When those would take more, each must pay off twice as much, at most this many times over.
+priv const MOST_STATES: u64 = 4
 priv const DOUBLINGS: u64 = 3
 
 /// With which version of the list of readers a treated recording was laid out.
@@ -81,17 +83,18 @@ priv fn Writer.treat_with(
     let rest = container.length
     for is_sure in [false, true] {
         let plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
-        while treated.kappa < last && states_of(plans) + bytes_of(pressed) > most_of(rest) {
+        while treated.kappa < last && states_of(plans) > rest / 100 * MOST_STATES {
             treated.kappa *= 2
             plans = plan_runs(container, forms, treated.kappa, mut tightener, go_on)?
         }
         treated.states = states_of(plans)
-        while !pressed.is_empty() && treated.states + bytes_of(pressed) > most_of(rest) { drop_least(mut pressed, found) }
+        while !pressed.is_empty() && treated.states + bytes_of(pressed) > rest / 100 * MOST_ADDED { drop_least(mut pressed, found) }
         treated.found = bytes_of(pressed)
         writer.treat_runs(container, forms, plans, found, pressed, mut tightener, go_on)?
         let added = treated.states + treated.found
         rest = (writer.len() - start).saturating_sub(added)
-        if is_sure || added <= most_of(rest) || (treated.kappa >= last && pressed.is_empty()) { break }
+        let fits = (treated.states <= rest / 100 * MOST_STATES || treated.kappa >= last) && (added <= rest / 100 * MOST_ADDED || pressed.is_empty())
+        if is_sure || fits { break }
         writer.file.cut(start)?
         writer.finished = []
         tightener.bases = Map.new()
@@ -99,8 +102,6 @@ priv fn Writer.treat_with(
     treated.left_out = all - pressed.len()
     treated
 }
-
-priv fn most_of(rest: u64) -> u64 { rest / 100 * MOST_ADDED }
 
 priv fn Writer.treat_runs(
     mut writer: Writer, container: record.file.Container, forms: [Option<u16>], move plans: Vec<Cuts>, found: [FoundTable], pressed: [PressedTable], mut tightener: Tightener, go_on: () -> bool,
