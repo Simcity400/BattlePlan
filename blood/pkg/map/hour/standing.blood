@@ -45,6 +45,17 @@ fn Seen.of(standing: record.hour.Standing, table: record.file.TableId, hour: i32
     }
 }
 
+/// A line of the map's report: what goes missing with the table. None while it is whole, and when nobody read it.
+pub fn Seen.note(seen: Seen, table: record.tables.Table, affected: str) -> Option<str> {
+    let name = table.name()
+    match seen {
+        .Complete | .NotRead => .None
+        .Truncated { missing } => .Some("Table $name truncated ($missing missing rows): $affected")
+        .Unavailable { reason } => .Some("Table $name unavailable: $reason: $affected")
+        .NotRecorded { capture } => .Some("Table $name not recorded in a ${if capture == .Full { "full" } else { "map" }} recording: $affected")
+    }
+}
+
 /// Why a table has no whole rows, or nothing when it has them.
 fn Seen.refusal(seen: Seen, table: record.file.TableId) -> Option<Withheld> {
     let name = name_of(table)

@@ -7,3 +7,6 @@ pub struct Orders {}
 pub fn Orders.nothing() -> Orders { Orders {} }
 
 pub fn Orders.build(mut out: Orders, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the report of the map says about it.
+pub fn Orders.notes(made: Orders, hour: map.hour.Hour) -> map.layers.run.Notes { sys.missing() }

@@ -140,7 +140,7 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
             let key = one[0].due(scene, earlier, part)
             if key is .Some(wanted) {
                 let begun = std.perf.now_ns()
-                let made = try build(scene.given(earlier), one[0].layer, mut one[0].out)
+                let made = try build_layer(scene.given(one[0].layer, earlier), one[0].layer, mut one[0].out)
                 one[0].done(wanted, made, std.perf.now_ns() - begun)
             }
         }
@@ -149,8 +149,8 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
 }
 
 /// What the layers of a wave are given.
-fn Scene.given(scene: Scene, earlier: Layers) -> LayerGiven from { scene, earlier } {
-    LayerGiven { hour: scene.hour, world: scene.world, options: scene.options, camera: scene.camera, ground: scene.ground, earlier }
+fn Scene.given(scene: Scene, layer: Layer, earlier: Layers) -> LayerGiven from { scene, earlier } {
+    LayerGiven { layer, hour: scene.hour, world: scene.world, options: scene.options, camera: scene.camera, ground: scene.ground, earlier }
 }
 
 /// Whether the layer has to be built for the scene, and the key its result will have. That may be none: then it is built again next
@@ -188,4 +188,12 @@ pub fn Layers.refusals(layers: Layers) -> Vec<(Layer, str)> {
         if layers.slot(Layer.of(at)) is .Some(slot) && slot.fault is .Some(why) { refusals.push((slot.layer, why.why.clone())) }
     }
     refusals
+}
+
+/// How long each layer took when it was built last, on its own thread, the longest first.
+pub fn Layers.times(layers: Layers) -> Vec<(Layer, u64)> {
+    let times: Vec<(Layer, u64)> = []
+    for wave in layers.waves { for slot in wave { times.push((slot.layer, slot.took)) } }
+    times.sort_by { a, b => b.1.cmp(a.1).then(a.0.index().cmp(b.0.index())) }
+    times
 }

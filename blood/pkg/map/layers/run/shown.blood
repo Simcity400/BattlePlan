@@ -44,7 +44,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
 /// What a layer refuses before it has seen an hour.
 pub fn Layer.refuses(layer: Layer, options: MapOptions) -> Option<map.hour.Withheld> {
     if layer == .Political && options.mode is .Scripted(_) {
-        return .Some(map.hour.Withheld { why: "scripted map mode ${options.mode.token()} keeps its borders from one refresh to the next, which no layer follows yet" })
+        return .Some(map.hour.Withheld { why: "The political layer is refused: scripted map mode ${options.mode.token()} keeps its borders from one refresh to the next, which no layer follows yet" })
     }
     .None
 }

@@ -56,7 +56,7 @@ test "a scripted mode refuses the country colours in the app's words" {
     let set = LayerSet.of(options("scripted:mine"), Heights { height: 1800.0f32, target: .None }, LIMITS)
     let .Some(at) = set.layers.find_index({ layer => layer == .Political }) else { assert false; return }
     assert set.refused[at] is .Some(_)
-    assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
+    assert Layer.Political.refuses(options("scripted:mine")) is .Some(why) && why.why == "The political layer is refused: scripted map mode scripted:mine keeps its borders from one refresh to the next, which no layer follows yet"
     for token in ["default", "strategic_air", "raids", "scripted:mine"] { assert (map.modes.MapMode.parse(token) ?? .Stock(.States)).token() == token }
     assert map.modes.MapMode.parse("scripted:") is .None && map.modes.MapMode.parse("nothing") is .None
 }
@@ -66,7 +66,6 @@ priv fn pretend(given: LayerGiven, layer: Layer) -> () fails { map.hour.Withheld
     if layer == .Radar { fail map.hour.Withheld { why: "no rings today" } }
     if layer == .Naval { let _ = given.viewer()? }
     if layer == .Political { let _ = given.naval()? }
-    if layer == .Snow { let _ = given.viewer()? }
 }
 
 /// The waves of `Layers.build` with layers that build nothing, because the real ones are not here yet.
@@ -75,7 +74,7 @@ priv fn Layers.pretend_all(mut layers: Layers, scene: Scene) {
         let now = std.mem.replace(mut layers.waves[wave], [])
         for at in 0..now.len() {
             if now[at].due(scene, layers, .Every) is .Some(key) {
-                let made = try pretend(scene.given(layers), now[at].layer)
+                let made = try pretend(scene.given(now[at].layer, layers), now[at].layer)
                 now[at].done(key, made, 1)
             }
         }
@@ -128,7 +127,22 @@ test "a layer is built when something it reads has changed, and a failure takes 
         assert steps[0] == "viewer 1, political 1, radar 1: no rings today, naval 1"
         // The same hour builds nothing, and neither does another one in which no column changed.
         assert steps[1] == steps[0]
-        for step in steps { dbg(step.clone()) }
+        assert steps[2] == "viewer 1, political 2, radar 1: no rings today, naval 2"
+        assert steps[3] == "viewer 1, political 3, radar 1: no rings today, naval 3"
+        // Other options build everything anew.
+        assert steps[4] == "viewer 2, political 4, radar 2: no rings today, naval 4"
         assert layers.refusals() == [(Layer.Radar, "no rings today")]
+        let (facts, missing) = row_facts(shown.look(history))
+        assert facts.ship_counters is .None && missing.len() == 7
+        assert missing[0] == "Map limitations: not given at the playback head: Field Naval base access lists: not read by the map's layers here"
+        let lines = layers.report(shown.look(history), ["a table"], missing)
+        assert lines.len() == 9 && lines[0] == "a table" && lines[8] == "Layer radar is refused: no rings today"
+        assert layers.times().len() == 4
+        // Layers that refuse the options are not built: this is the app's own way through the waves.
+        set.refused = [.Some(map.hour.withheld("a")), .Some(map.hour.withheld("b")), .Some(map.hour.withheld("c")), .Some(map.hour.withheld("d"))]
+        layers.adopt(set, shown)
+        let scene = Scene { hour: shown.look(history), world, options: chosen_options, camera: Heights { height: 1800.0f32, target: .None }, ground: Ground { west: 0.0f32, east: 1.0f32, south: 0.0f32, north: 1.0f32 }, choice: 3 }
+        for part in [Part.Front, Part.Beside, Part.Every] { layers.build(scene, part) }
+        assert told(layers) == "viewer 2: a, political 4: b, radar 2: c, naval 4: d"
     }
 }

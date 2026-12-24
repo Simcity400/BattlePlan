@@ -123,7 +123,7 @@ fn LayerOut.of(layer: Layer) -> LayerOut {
 
 /// Builds a layer for the hour, from the start: nothing of the hour before may be left in it but room for its lists. On a failure
 /// `out` is not shown.
-fn build(given: LayerGiven, layer: Layer, mut out: LayerOut) needs { Building } fails { map.hour.Withheld } {
+fn build_layer(given: LayerGiven, layer: Layer, mut out: LayerOut) needs { Building } fails { map.hour.Withheld } {
     match layer {
         .Viewer => map.reads.Viewer.build(mut out.viewer[0], given)?
         .Political => map.layers.political.Political.build(mut out.political[0], given)?
