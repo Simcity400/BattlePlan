@@ -5,8 +5,6 @@
 NOT_HERE(DwmGetWindowAttribute)
 NOT_HERE(GetWindowDisplayAffinity)
 NOT_HERE(IsZoomed)
-NOT_HERE(GetProcAddress)
-NOT_HERE(VirtualProtect)
 NOT_HERE(GetWindowThreadProcessId)
 NOT_HERE(GetGUIThreadInfo)
 #endif

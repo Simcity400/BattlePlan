@@ -199,7 +199,7 @@ fn shown(event: &egui::Event, (repeat, pad): (bool, bool)) -> Option<String> {
         E::Copy => "copy".into(),
         E::Paste(text) => format!("paste {text:?}"),
         E::WindowFocused(on) => format!("focused {on}"),
-        E::Touch { .. } => return None,
+        E::Touch { id, phase, pos, .. } => format!("finger {} {phase:?} {:?} {:?}", id.0, pos.x, pos.y),
         _ => "another".into(),
     })
 }
@@ -547,9 +547,9 @@ fn icons(folder: &str) {
 
 #[cfg(windows)]
 mod settings {
-    use std::{ffi::OsStr, os::windows::ffi::OsStrExt};
+    use std::{ffi::{OsStr, c_void}, os::windows::ffi::OsStrExt};
     use windows_sys::Win32::{Foundation::ERROR_SUCCESS, System::Registry::*};
-    include!(concat!(env!("OUT_DIR"), "/system_proxy.rs"));
+    include!(concat!(env!("OUT_DIR"), "/settings.rs"));
 
     pub fn system(path: &str, hive: &str) {
         let mut settings: HKEY = std::ptr::null_mut();
@@ -557,13 +557,15 @@ mod settings {
             assert_eq!(RegLoadAppKeyW(wide(OsStr::new(hive)).as_ptr(), &mut settings, KEY_ALL_ACCESS, REG_PROCESS_APPKEY as u32, 0), 0);
             assert_eq!(RegOverridePredefKey(HKEY_CURRENT_USER, settings), 0);
         }
-        let key = wide(OsStr::new(INTERNET_SETTINGS));
+        let (key, theme) = (wide(OsStr::new(INTERNET_SETTINGS)), wide(OsStr::new(PERSONALIZE_KEY)));
         for line in std::fs::read_to_string(path).unwrap().split('\n') {
             let parts: Vec<&str> = line.split('\t').collect();
-            if parts.len() != 4 {
-                continue;
-            }
-            for (name, value) in ["ProxyEnable", "ProxyServer", "ProxyOverride"].iter().zip(&parts) {
+            let (key, names): (_, &[&str]) = match parts.len() {
+                2 => (&theme, &["", "SystemUsesLightTheme"]),
+                4 => (&key, &["ProxyEnable", "ProxyServer", "ProxyOverride"]),
+                _ => continue,
+            };
+            for (name, value) in names.iter().zip(&parts).filter(|(name, _)| !name.is_empty()) {
                 let name = wide(OsStr::new(name));
                 unsafe {
                     if *value == "-" {
@@ -577,7 +579,11 @@ mod settings {
                     }
                 }
             }
-            super::show(system_proxy(), parts[3]);
+            if parts.len() == 2 {
+                println!("light taskbar {}", light_taskbar());
+            } else {
+                super::show(system_proxy(), parts[3]);
+            }
         }
     }
 }
@@ -670,6 +676,13 @@ fn main() {
             println!("{} {} {}", *key as u32, key.name(), key.symbol_or_name());
         }
         return;
+    }
+    #[cfg(windows)]
+    if std::env::args().nth(2).is_some_and(|with| with == "fingers") {
+        unsafe extern "C" {
+            fn parity_x7_fingers(module: *const u16) -> u32;
+        }
+        assert_eq!(unsafe { parity_x7_fingers(std::ptr::null()) }, 3);
     }
     let event_loop = EventLoop::<Ask>::with_user_event().build().unwrap();
     let mut main = Main { window: None, state: None, keys: what == "keys" || what == "speak" || what == "grab" || what == "hold", theme: what == "theme", popout: what == "popout", #[cfg(windows)] overlay: None, covers: what == "overlay", grab: what == "grab", hold: what == "hold", at: PhysicalPosition::new(0.0, 0.0), speak: (what == "speak").then(|| std::fs::read_to_string(std::env::args().nth(2).unwrap()).unwrap()), proxy: event_loop.create_proxy() };

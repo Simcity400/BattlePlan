@@ -5,7 +5,7 @@ xdotool, and prints what differs: `keys` compares every event, `shapes` what the
 `grab` how a press on our own title bar or corner moves and resizes it,
 `place` where a window opens that names no place, `hold` how far a held pointer was pulled, `methods` when an input method may write,
 `copy` what another program is given when it pastes a file. `wayland` drags the window and turns the wheel under weston, `scroll`
-strokes a touchpad under sway. `cursors` and `shapes of cursors` are the looks of the pointer on X11 and on Wayland.
+strokes a touchpad under sway while other devices come and go, `fingers` touches the window there. `cursors` and `shapes of cursors` are the looks of the pointer on X11 and on Wayland.
 `proxies` and `fetch` are the downloads, as in compare.py.
 Needs Xvfb, openbox, xdotool, xprop, xwininfo, xclip, weston and sway.
 """
@@ -22,6 +22,7 @@ import time
 
 import fetch
 import proxies
+import seat
 import swipe
 import wanted as source
 
@@ -30,7 +31,8 @@ MOVED = ["after a move the pointer is where it was in the window: True", "size 6
 WITHOUT_RUST = {
     "cursors": ["(no name)" if name in ("wait", "progress") else name for name, _ in source.CURSORS], "shapes of cursors": [str(number) for _, number in source.CURSORS],
     "wayland": MOVED, "methods": source.METHODS,
-    "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED)],
+    "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED, *source.CAME_AND_WENT)],
+    "fingers": source.TOUCHED * 2,
 }
 KEYS = """
 say pointer
@@ -407,6 +409,20 @@ def scroll(program):
     return [line for scale in (1, 2) for line in under_sway(scale, [program, "grab"], strokes)]
 
 
+def fingers(program):
+    """Places in the program's points, whatever the scale. The Rust test program could be asked if it were built for Linux again."""
+    return [line for scale in (1, 2) for line in under_sway(scale, [program, "keys"], touches)]
+
+
+def touches(scale, pointer, process, lines):
+    del scale, pointer, process
+    before = len(lines)
+    for step in source.TOUCHES:
+        SEAT[-1].finger(*step)
+    time.sleep(0.3)
+    return [re.sub(r"-?\d+\.\d+", lambda number: f"{float(number[0]):.2f}", line) for line in lines[before:]]
+
+
 def cursor_shapes(program):
     """The numbers our window asks the compositor for, as the Wayland library itself writes them down."""
     return under_sway(1, [program, "cursors"], shapes_asked, WAYLAND_DEBUG="client")
@@ -439,13 +455,23 @@ def strokes(scale, pointer, process, lines):
     pointer.turn(swipe.DOWN, 1)
     pointer.turn(swipe.DOWN, -2)
     pointer.turn(swipe.RIGHT, -1)
+    for what, there in source.DEVICES:
+        SEAT[-1].has(there)
+        for step in range(3):
+            pointer.go(700 + step, 450, 1400, 900)
+        lines.append(f"## {what}")
+        pointer.turn(swipe.DOWN, 1)
+        time.sleep(0.2)
     time.sleep(0.5)
     inside = any(line.startswith("at ") for line in lines[:before])
     return [f"at a scale of {scale}, pointer inside: {inside}", *[line for line in lines[before:] if not line.startswith("at ")]]
 
 
+SEAT = []
+
+
 def under_sway(scale, command, look, **more):
-    """Runs a program in a compositor that shows nothing, with a pointer of ours over its window."""
+    """Runs a program in a compositor that shows nothing, with a pointer of ours over its window and `seat.py` between them."""
     folder = Path(tempfile.mkdtemp(prefix="x7-sway-"))
     config = folder / "x7-sway"
     config.write_text(f"output * resolution 1400x900 scale {scale}\nxwayland disable\nfocus_follows_mouse no\n")
@@ -463,7 +489,9 @@ def under_sway(scale, command, look, **more):
         server.kill()
         return ["sway did not start: " + (folder / "x7-sway.log").read_text()[-600:]]
     pointer = swipe.Pointer(path)
-    os.environ.update(WAYLAND_DISPLAY=path.name, SDL_VIDEO_DRIVER="wayland", **more)
+    SEAT.append(seat.Seat(path))
+    SEAT[-1].start()
+    os.environ.update(WAYLAND_DISPLAY=SEAT[-1].path.name, SDL_VIDEO_DRIVER="wayland", **more)
     process, lines, ready, listener = begin(command)
     os.environ.clear()
     os.environ.update(held_before)
@@ -498,7 +526,7 @@ def main(arguments):
     time.sleep(1)
     compared = differ = count = 0
     try:
-        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("cursors", cursors), ("shapes of cursors", cursor_shapes), ("proxies", settings), ("fetch", None)]:
+        for name, case in [("keys", keys), ("shapes", shapes), ("grab", grab), ("place", place), ("hold", hold), ("methods", methods), ("copy", copy), ("wayland", wayland), ("scroll", scroll), ("fingers", fingers), ("cursors", cursors), ("shapes of cursors", cursor_shapes), ("proxies", settings), ("fetch", None)]:
             if wanted and name not in wanted:
                 continue
             if name == "fetch":

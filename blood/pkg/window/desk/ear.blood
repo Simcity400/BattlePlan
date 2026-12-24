@@ -132,7 +132,8 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 // On X11 SDL knows where it came in but says so only with the next move.
                 if ear.windows[at].held is .Free && ear.asked_pointer(at) is .Some((x, y)) { ear.pointer_at(at, x, y, mut events) }
             }
-            window.sdl.MOUSE_LEAVE => { if !(std.os.target() is .Windows) { ear.windows[at].reader.left(mut events) } }
+            // SDL says so too when the last finger went, which was told already.
+            window.sdl.MOUSE_LEAVE => { if !(std.os.target() is .Windows) && ear.windows[at].reader.inside() { ear.windows[at].reader.left(mut events) } }
             window.sdl.FOCUS_GAINED => {
                 ear.windows[at].reader.focused(true, mut events)
                 ear.tell_readers(at, true)

@@ -132,6 +132,13 @@ move 43 53
 key c press
 state CTRL up
 move 44 54
+say the window's own menu
+key ALT down
+key SPACE press
+menu
+key ALT up
+key SPACE press
+key b press
 say the keyboard goes and comes
 away
 back

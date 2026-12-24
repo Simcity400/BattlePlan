@@ -1,7 +1,7 @@
 /// The same as the Rust program `window-oracle`, through the window package:
 ///   x7 shapes | popout   opens a window, asks it for what a person can do to one and prints what Windows holds of it; on Linux
 ///                        `linux.py` looks and lets it go on after each step
-///   x7 keys              prints what arrives until the window is closed; `drive.py` sends the input
+///   x7 keys [fingers]    prints what arrives until the window is closed; `drive.py` sends the input, of fingers and pens too
 ///   x7 speak FILE        shows the nodes of a file to screen readers and prints what they ask; `reader.py` is one
 ///   x7 sound [FILE]      plays silence, or noise into a file, and compares what arrived there
 ///   x7 grab              a press moves the window, one near the lower right corner resizes it; prints size and pointer
@@ -39,7 +39,8 @@ pub fn main() -> u8 {
         if what == "sound" { return sound(if given.len() > 1 { .Some(given[1].clone()) } else { .None }) }
         if what == "headers" { headers(); return 0 }
         if std.os.target() is .Windows {
-            provide { std.Unsafe } { if away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 } }
+            if Look.away_from_the_person() != 3 { say("SDL would take the person's pointer"); return 2 }
+            if given.len() > 1 && given[1] == "fingers" && Look.play_fingers(window.win32.wide("SDL3.dll")) != 1 { say("SDL finds no fingers of ours"); return 2 }
         }
         let asks: std.sync.Channel<window.Ask> = std.sync.Channel.unbounded()
         let told: std.sync.Channel<window.Told> = std.sync.Channel.unbounded()
@@ -288,12 +289,12 @@ priv fn anywhere(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<wind
 priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     let other = window.Id { number: 2 }
     let wish = window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) }
-    let caret = window.Area { x: 10, y: 10, width: 2, height: 20 }
+    let caret = window.Area { x: 10, y: 12, width: 2, height: 20 }
     let steps: Vec<(str, window.Ask)> = [
         ("a window opens", window.Ask.Open { window: MAIN, wish: wish.clone() })
         ("it is shown", window.Ask.Show(MAIN))
         ("a text field asks", window.Ask.Write { window: MAIN, at: .Some(caret) })
-        ("its caret moves", window.Ask.Write { window: MAIN, at: .Some(window.Area { x: 50, ..caret }) })
+        ("its caret moves", window.Ask.Write { window: MAIN, at: .Some(window.Area { x: 50, y: 30, width: 3, height: 21 }) })
         ("it lets go", window.Ask.Write { window: MAIN, at: .None })
         ("another window opens", window.Ask.Open { window: other, wish: window.Wish { title: "X7 too", ..wish } })
         ("and is shown", window.Ask.Show(other))
@@ -339,7 +340,11 @@ priv fn cursors(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
     }
 }
 
-priv fn may_write(title: std.ffi.CStr) -> str needs { Look } { match Look.method(title) { 0 => "no", 1 => "yes", _ => "-" } }
+/// Where the caret is for the input method that may write in the window.
+priv fn may_write(title: std.ffi.CStr) -> str needs { Look } {
+    let area = window.sdl.Rect { x: 0, y: 0, w: 0, h: 0 }
+    match Look.method(title, mut area) { 0 => "no", 1 => "at ${area.x},${area.y} ${area.w}x${area.h}", _ => "-" }
+}
 
 const CONTROLS: window.Id = window.Id { number: 2 }
 

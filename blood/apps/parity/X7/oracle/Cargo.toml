@@ -21,6 +21,9 @@ winit.workspace = true
 arboard = { version = "3.6.1", default-features = false }
 ureq = { version = "3.6", default-features = false }
 
+[build-dependencies]
+cc = "1"
+
 [target.'cfg(windows)'.dependencies]
 rfd.workspace = true
 app_update = { package = "window-oracle-names", path = "names" }

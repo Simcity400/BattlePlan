@@ -1,0 +1,24 @@
+say one finger
+finger 1 down 100.5 50.25
+finger 1 moved 120 60
+finger 1 up 120 60
+say two that go apart, and the first one goes first
+finger 1 down 300 200
+finger 2 down 320 200
+finger 2 moved 400 210
+finger 1 moved 250 190
+finger 1 up 250 190
+finger 2 moved 410 220
+finger 2 up 410 220
+say a third one, in the corner
+finger 3 down 639 399
+finger 4 down 0 0
+finger 4 up 0 0
+finger 3 up 639 399
+say a pen
+pen moved 200 100
+pen moved 210 110
+pen down 210 110
+pen moved 220 120
+pen up 220 120
+pen moved 230 130

@@ -9,6 +9,9 @@ reaches it as the messages Windows itself would send, so both programs of the co
     away / back                  another window gets the keyboard, and this one again
     move X Y / button left|right|middle|back|forward down|up X Y / wheel|hwheel UNITS X Y / leave
     swift COUNT X Y U V MS       COUNT times to X Y and to U V, MS milliseconds apart; sent, because Windows merges posted moves
+    finger N down|moved|up X Y   a finger on a touch screen, for a program with oracle/src/touch.c, which makes WM_TOUCH of 0xBE40 and so on: Windows posts no finger that it doesn't know
+    pen down|moved|up X Y        a pen, which is over the window before it is down
+    menu                         prints whether the window's own menu is open, and shuts it
     message NUMBER WPARAM LPARAM
     say TEXT                     prints a line between the program's own
 """
@@ -33,6 +36,8 @@ NAMED = {
 }
 EXTENDED = {"LEFT", "UP", "RIGHT", "DOWN", "INSERT", "DELETE", "HOME", "END", "PRIOR", "NEXT", "APPS", "DIVIDE", "LWIN", "RCTRL", "RALT", "PADENTER", "BROWSER_BACK"}
 SIDES = {"SHIFT": 0xA0, "RSHIFT": 0xA1, "CTRL": 0xA2, "RCTRL": 0xA3, "ALT": 0xA4, "RALT": 0xA5}
+TOUCHED = {"moved": 1, "down": 2, "up": 4}
+WRITTEN = {"moved": 0xBE45, "down": 0xBE46, "up": 0xBE47}
 BUTTONS = {"left": (0x201, 1, 0), "right": (0x204, 2, 0), "middle": (0x207, 16, 0), "back": (0x20B, 32, 1), "forward": (0x20B, 64, 2)}
 
 user32.FindWindowW.restype, user32.FindWindowW.argtypes = wintypes.HWND, [wintypes.LPCWSTR, wintypes.LPCWSTR]
@@ -99,12 +104,28 @@ def active(window):
     user32.PostMessageW(window, 0x86, 1, 0)
 
 
+def on_screen(window, x, y):
+    at = wintypes.POINT(0, 0)
+    user32.ClientToScreen(window, ctypes.byref(at))
+    return at.x + float(x), at.y + float(y)
+
+
+def menu_open(window):
+    state = (wintypes.DWORD * 18)(72)
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        if user32.GetGUIThreadInfo(user32.GetWindowThreadProcessId(window, None), ctypes.byref(state)) and state[1] & 4:
+            return True
+        time.sleep(0.02)
+    return False
+
+
 def place(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
 
 def play(window, script, say):
-    keyboard, held = Keyboard(window), 0
+    keyboard, held, pen = Keyboard(window), 0, None
     other = user32.CreateWindowExW(0, "Static", "another", 0x80000000, 0, 0, 10, 10, None, None, None, None)
     keyboard.set()
     for line in script.read_text(encoding="utf-8").splitlines():
@@ -138,6 +159,18 @@ def play(window, script, say):
             at = wintypes.POINT(int(rest[1]), int(rest[2]))
             user32.ClientToScreen(window, ctypes.byref(at))
             user32.PostMessageW(window, 0x20A if what == "wheel" else 0x20E, (int(rest[0]) & 0xFFFF) << 16 | held, place(at.x, at.y))
+        elif what == "finger":
+            x, y = (round(at * 100) for at in on_screen(window, *rest[2:]))
+            apart.made(user32.PostMessageW(window, 0xBE40, 1, TOUCHED[rest[1]] | int(rest[0]) << 8 | x << 16 | y << 40), line)
+        elif what == "pen":
+            at = place(*on_screen(window, *rest[1:]))
+            if pen is None:
+                user32.PostMessageW(window, 0xBE49, 0x2_0007, at)
+            pen = rest[0] == "down" or rest[0] == "moved" and bool(pen)
+            apart.made(user32.PostMessageW(window, WRITTEN[rest[0]], 0x16_0007 if pen else 0x2_0007, at), line)
+        elif what == "menu":
+            say(f"the window's own menu is {'open' if menu_open(window) else 'SHUT'}")
+            user32.SendMessageTimeoutW(window, 0x1F, 0, 0, 0, 5000, None)
         elif what == "leave":
             user32.PostMessageW(window, 0x2A3, 0, 0)
         elif what == "message":
@@ -182,8 +215,10 @@ def main(arguments):
         time.sleep(0.3)
         # What it says about being shown differs with how much of it the system tells here.
         out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
-        play(window, script, out.append)
-        user32.PostMessageW(window, 0x10, 0, 0)
+        try:
+            play(window, script, out.append)
+        finally:
+            user32.PostMessageW(window, 0x10, 0, 0)
     code = apart.wait(process, 20)
     listener.join(5)
     sys.stdout.reconfigure(encoding="utf-8", newline="\n")

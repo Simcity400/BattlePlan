@@ -132,11 +132,12 @@ PASTS = ["-", "", "<local>", "*.example.com;<local>", "www.*; example.com", "www
 
 
 def system(path):
-    """The settings of Windows' registry: `#` begins a number, `-` is no value."""
+    """The settings of Windows' registry: `#` begins a number, `-` is no value. Two words are the colour of the taskbar."""
     lines = [f"#1\t{server}\t-\twww.example.com" for server in SERVERS]
     lines += [f"{on}\tproxy:8080\t-\twww.example.com" for on in ("-", "#0", "#1", "#2", "1", "")]
     lines += ["#1\t-\t-\twww.example.com", "#1\t#5\t-\twww.example.com", "#1\tproxy:1\t#5\twww.example.com"]
     lines += [f"#1\tproxy:1\t{past}\t{host}" for past in PASTS for host in (*HOSTS, "localhost", "LocalHost")]
+    lines += [f"light\t{value}" for value in ("-", "#0", "#1", "#2", "1", "")]
     with open(path, "w", encoding="utf-8", newline="\n") as file:
         file.write("\n".join(lines) + "\n")
 

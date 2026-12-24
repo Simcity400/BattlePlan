@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+uint32_t parity_x7_instead(void *module, void *asked, void *ours);
+bool SDL_GetTextInputArea(void *window, int32_t *area, int32_t *cursor);
 void **SDL_GetWindows(int *count);
 const char *SDL_GetWindowTitle(void *window);
 void SDL_free(void *memory);
@@ -27,9 +29,12 @@ static BOOL WINAPI clipped(RECT *area) {
     *area = kept;
     return TRUE;
 }
-uint64_t parity_x7_stand_in(int32_t which) {
+uint32_t parity_x7_away(void) {
+    HMODULE user = GetModuleHandleW(L"user32.dll"), sdl = GetModuleHandleW(L"SDL3.dll");
     clip(NULL);
-    return which == 0 ? (uint64_t)(uintptr_t)clip : (uint64_t)(uintptr_t)clipped;
+    return parity_x7_instead(sdl, (void *)GetProcAddress(user, "GetForegroundWindow"), (void *)GetProcAddress(user, "GetActiveWindow"))
+        + parity_x7_instead(sdl, (void *)GetProcAddress(user, "ClipCursor"), (void *)clip)
+        + parity_x7_instead(sdl, (void *)GetProcAddress(user, "GetClipCursor"), (void *)clipped);
 }
 static HKEY settings;
 int32_t parity_x7_own_settings(const wchar_t *file) {
@@ -37,7 +42,8 @@ int32_t parity_x7_own_settings(const wchar_t *file) {
     return RegOverridePredefKey(HKEY_CURRENT_USER, settings) == ERROR_SUCCESS;
 }
 void parity_x7_setting(const wchar_t *name, const wchar_t *value) {
-    static const wchar_t path[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+    const wchar_t *path = wcscmp(name, L"SystemUsesLightTheme") == 0 ? L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
+                                                                     : L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
     if (wcscmp(value, L"-") == 0) {
         RegDeleteKeyValueW(settings, path, name);
     } else if (value[0] == L'#') {
@@ -56,16 +62,19 @@ uint32_t parity_x7_kept(void *area) {
 #else
 bool SDL_TextInputActive(void *window);
 static bool writes(void *window) { return SDL_TextInputActive(window); }
-uint64_t parity_x7_stand_in(int32_t which) { return (uint64_t)which; }
+uint32_t parity_x7_away(void) { return 0; }
 uint32_t parity_x7_kept(void *area) { return area != NULL; }
 int32_t parity_x7_own_settings(const uint16_t *file) { return file == NULL; }
 void parity_x7_setting(const uint16_t *name, const uint16_t *value) { (void)name, (void)value; }
 #endif
-int32_t parity_x7_method(const char *title) {
+int32_t parity_x7_method(const char *title, void *area) {
     int32_t found = -1;
     void **windows = SDL_GetWindows(NULL);
     for (void **at = windows; at && *at; at++) {
-        if (strcmp(SDL_GetWindowTitle(*at), title) == 0) found = writes(*at);
+        if (strcmp(SDL_GetWindowTitle(*at), title) == 0) {
+            found = writes(*at);
+            SDL_GetTextInputArea(*at, area, NULL);
+        }
     }
     SDL_free(windows);
     return found;

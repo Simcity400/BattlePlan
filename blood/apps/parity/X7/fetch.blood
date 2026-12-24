@@ -47,6 +47,10 @@ priv fn system(path: str, hive: str) -> u8 needs { Look, window.win32.Win32, std
     let text = (try std.sys.Fs.read_text(path)).ok() ?? ""
     for line in text.split("\n") {
         let parts: Vec<str> = ["$part" for part in line.split("\t")]
+        if parts.len() == 2 {
+            Look.setting(window.win32.wide("SystemUsesLightTheme"), window.win32.wide(parts[1]))
+            say("light taskbar ${window.tray.light_taskbar()}")
+        }
         if parts.len() != 4 { continue }
         for i in 0..3u64 { Look.setting(window.win32.wide(["ProxyEnable", "ProxyServer", "ProxyOverride"][i]), window.win32.wide(parts[i])) }
         if window.download.proxy_of_windows() is .Some((proxy, past)) { say(proxy_text(proxy, past, parts[3])) } else { say("none") }

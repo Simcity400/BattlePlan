@@ -92,6 +92,18 @@ def counted(lines):
     return reader(out)
 
 
+def fingers(lines):
+    """Fingers numbered as they come, because every library counts from another number, and places to the hundredth."""
+    seen, out = [], []
+    for line in lines:
+        words = [f"{float(word):.2f}" if re.fullmatch(r"-?\d+\.\d+", word) else word for word in line.split(" ")]
+        if words[0] == "finger":
+            seen += [words[1]] if words[1] not in seen else []
+            words[1] = str(seen.index(words[1]))
+        out.append(" ".join(words))
+    return out
+
+
 def names(lines):
     return sorted(lines, key=lambda line: int(line.split()[0]))
 
@@ -120,6 +132,7 @@ def cases(work):
     yield "system", [], ["system", of_windows, str(work / "settings-of-blood")], ["system", of_windows, str(work / "settings-of-rust")], None
     hidden = [*PYTHON, str(HERE / "apart.py")]
     yield "keys", [*PYTHON, str(HERE / "drive.py"), str(HERE / "keys.txt")], ["keys"], ["keys"], None
+    yield "fingers", [*PYTHON, str(HERE / "drive.py"), str(HERE / "fingers.txt")], ["keys", "fingers"], ["keys", "fingers"], fingers
     yield "shapes", hidden, ["shapes"], ["shapes"], shapes
     yield "popout", hidden, ["popout"], ["popout"], shapes
     yield "names", [], ["names"], ["names"], names
