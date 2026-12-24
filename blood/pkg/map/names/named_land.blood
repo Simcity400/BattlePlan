@@ -39,6 +39,9 @@ pub struct NamedLand {
     priv values: Vec<i64>
     /// Since when the names of states hold.
     priv named_from: Option<map.hour.LastChange>
+    /// The groups of countries, if there are any, and since when they hold.
+    priv groups: Vec<map.modes.GroupLabels>
+    priv grouped_from: Option<GroupsFrom>
     /// Why no group has a name.
     priv refusal: Option<str>
     /// What `warnings` was made of: the numbers of owners with a note, and of areas without a name.
@@ -60,6 +63,15 @@ pub struct NamedArea {
     pub font_size: f32
     /// How many blanks stand between two letters.
     pub spaces: u32
+}
+
+/// When what groups are read from changed last, and which numbers stood for which slots.
+@derive(Copy, Eq)
+priv struct GroupsFrom {
+    groups: Option<map.hour.LastChange>
+    members: Option<map.hour.LastChange>
+    words: Option<map.hour.LastChange>
+    viewer: u64
 }
 
 /// Somebody whose land has a name.
@@ -103,11 +115,16 @@ priv const GROUPS: u64 = 1u64 << 63
 priv const STATE_OF: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
 priv const CUSTOM_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "custom_name")
 priv const OWNER_NAME: map.hour.ByteColumn = map.hour.bytes(.States, "owner_name")
+// What M6's `NameLayer.wants` names for the two kinds of groups.
+priv const FACTIONS_OF: [record.file.Column; 2] = [map.hour.column(.Factions, "name"), map.hour.column(.Factions, "template_token")]
+priv const MEMBERS_OF: [record.file.Column; 1] = [map.hour.column(.FactionMembers, "faction")]
+priv const WORDS_OF: [record.file.Column; 1] = [map.hour.column(.LexicalTokens, "literal")]
+priv const PLAYERS_OF: [record.file.Column; 3] = [map.hour.column(.Players, "country"), map.hour.column(.Players, "name"), map.hour.column(.Players, "ordinal")]
 
 fn NamedLand.nothing() -> NamedLand {
     NamedLand {
         writing: GroundTexts.new(), areas: [], area_of: [], warnings: [], owners: [], marks: [], marks_before: [], touched: [], places: [], provinces: [], areas_before: [], area_before: [], places_before: []
-        provinces_before: [], texts_before: [], pieces: [], looked: [], sorted: [], seen: [], numbers: [], listed: [], rows: [], values: [], named_from: .None, refusal: .None, told: [], told_before: [], is_changed: false, is_renamed: false
+        provinces_before: [], texts_before: [], pieces: [], looked: [], sorted: [], seen: [], numbers: [], listed: [], rows: [], values: [], named_from: .None, groups: [], grouped_from: .None, refusal: .None, told: [], told_before: [], is_changed: false, is_renamed: false
     }
 }
 
@@ -124,7 +141,19 @@ fn NamedLand.forget(mut land: NamedLand) {
     land.warnings.clear()
     land.told_before.clear()
     land.named_from = .None
+    land.groups.clear()
+    land.grouped_from = .None
     land.refusal = .None
+}
+
+/// None when a table is not whole: what is told of it may be another thing at every hour.
+priv fn GroupsFrom.of(layer: map.modes.NameLayer, hour: map.hour.Hour, viewer: map.reads.Viewer) -> Option<GroupsFrom> fails { map.hour.Withheld } {
+    if layer != .Factions {
+        if hour.seen(.Players)? != .Complete { return .None }
+        return .Some(GroupsFrom { groups: hour.known(.Players)?.last_change(PLAYERS_OF)?, members: .None, words: .None, viewer: viewer.version })
+    }
+    for table in [record.tables.Table.Factions, record.tables.Table.FactionMembers, record.tables.Table.LexicalTokens] { if hour.seen(table)? != .Complete { return .None } }
+    .Some(GroupsFrom { groups: hour.known(.Factions)?.last_change(FACTIONS_OF)?, members: hour.known(.FactionMembers)?.last_change(MEMBERS_OF)?, words: hour.known(.LexicalTokens)?.last_change(WORDS_OF)?, viewer: viewer.version })
 }
 
 /// Whose land is where, and which of it has a name already. The others wait for `Names.fit_new`.
@@ -138,22 +167,30 @@ fn NamedLand.read(mut land: NamedLand, layer: map.modes.NameLayer, source: NameS
         return
     }
     std.mem.swap(mut land.marks, mut land.marks_before)
-    if layer == .States { land.read_states(source)? } else if layer == .Countries { land.read_countries(source, mut countries, slot_of, .None) } else {
-        let read = if layer == .Factions { try map.modes.GroupLabels.of_factions(source.hour, source.viewer, source.modes, source.basis.texts) } else { try map.modes.GroupLabels.of_players(source.hour, source.viewer) }
-        match move read {
-            .Ok(groups) => {
-                land.refusal = .None
-                land.read_countries(source, mut countries, slot_of, .Some(groups))
+    if layer == .States { land.read_states(source)? } else if layer == .Countries { land.read_countries(source, mut countries, slot_of, []) } else {
+        // The names of factions may need all words of the recording, so they are asked for only when something they are made of changed.
+        let from_ = GroupsFrom.of(layer, source.hour, source.viewer)?
+        if from_ is .None || land.groups.is_empty() || from_ != land.grouped_from {
+            land.groups.clear()
+            land.grouped_from = .None
+            let read = if layer == .Factions { try map.modes.GroupLabels.of_factions(source.hour, source.viewer, source.modes, source.basis.texts) } else { try map.modes.GroupLabels.of_players(source.hour, source.viewer) }
+            match move read {
+                .Ok(groups) => land.groups.push(groups)
+                .Err(refused) => {
+                    let why = "The map mode's group names are refused: ${refused.why}"
+                    if land.refusal is .Some(before) && before == why { return }
+                    land.forget()
+                    land.refusal = .Some(why)
+                    land.is_changed = true
+                    return
+                }
             }
-            .Err(refused) => {
-                let why = "The map mode's group names are refused: ${refused.why}"
-                if land.refusal is .Some(before) && before == why { return }
-                land.forget()
-                land.refusal = .Some(why)
-                land.is_changed = true
-                return
-            }
+            land.grouped_from = from_
         }
+        land.refusal = .None
+        let groups = std.mem.replace(mut land.groups, [])
+        land.read_countries(source, mut countries, slot_of, groups)
+        land.groups = groups
     }
     land.find_pieces(source.letters)
 }
@@ -197,10 +234,11 @@ priv fn NamedLand.count_marks(mut land: NamedLand) {
     for number in land.marks { if number != 0 { land.owners[number.to_u64() - 1].count = land.owners[number.to_u64() - 1].count + 1 } }
 }
 
-/// The land of countries, or of the groups that they form. Countries come first, by slot, then the groups by their number.
-priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut countries: CountryNames, slot_of: Vec<u32>, groups: Option<map.modes.GroupLabels>) {
+/// The land of countries, or of the groups that they form: `groups` holds one list of them or none. Countries come first, by slot, then the
+/// groups by their number.
+priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut countries: CountryNames, slot_of: Vec<u32>, groups: Vec<map.modes.GroupLabels>) {
     let own = countries.countries.len()
-    let others_named = if groups is .Some(labels) { labels.others_named } else { true }
+    let others_named = groups.is_empty() || groups[0].others_named
     land.numbers.clear()
     for at in 0..own {
         land.seat(at, countries.countries[at].slot.to_u64())
@@ -208,7 +246,7 @@ priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut co
     }
     // Each group with the place of its first label.
     let named: Vec<(u64, u64)> = []
-    if groups is .Some(labels) {
+    for labels in groups {
         for at in 0..labels.groups.len() { named.push((labels.groups[at].group, at)) }
         named.sort()
         named.dedup_by { a, b => a.0 == b.0 }
@@ -229,7 +267,7 @@ priv fn NamedLand.read_countries(mut land: NamedLand, source: NameSource, mut co
         countries.settle(at, source.basis.texts)
         if land.owners[at].version != countries.countries[at].version { land.call(at, countries.countries[at].tag, countries.countries[at].text, true, countries.countries[at].version) }
     }
-    if groups is .Some(labels) {
+    for labels in groups {
         for at in 0..named.len() {
             let text: Result<str, str> = labels.groups[named[at].1].name.clone()
             let facts = facts_of(text)
