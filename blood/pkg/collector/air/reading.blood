@@ -10,7 +10,7 @@ fn read_or_none<T: std.Copy>(read: Result<T, engine.memory.Refused>) -> Option<T
         .Err(_) => .None
     }
 }
-fn reason_of<T>(read: Result<T, engine.memory.Refused>) -> Vec<u8> { if read is .Err(refused) { std.bytes.of_str(refused.why).to_vec() } else { [] } }
+fn reason_of<T>(read: Result<T, engine.memory.Refused>) -> Vec<u8> { if read is .Err(refused) { std.bytes.of_str(refused.why) } else { [] } }
 /// The reason alone, in the record of a note.
 fn note_reason<T>(mut words: collector.projection.Record, read: Result<T, engine.memory.Refused>) { if read is .Err(refused) { words.text(std.bytes.of_str(refused.why)) } else { words.number(0) } }
 
@@ -28,10 +28,10 @@ fn Flights.join(mut flights: Flights, at: collector.observe.events.market.At, mo
     times.timed(.WingEquipment, { mut _times => flights.equipment.begin(flights.wings.listed(), flights.wings.is_same_list, at.look) })
 }
 /// Takes the aircraft, and reads the missions and all that follows from them.
-fn Flights.finish(mut flights: Flights, at: collector.observe.events.market.At, wanted: [collector.air.wings.Wanted], move read: Vec<collector.air.wings.Aircraft>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+fn Flights.finish(mut flights: Flights, at: collector.observe.events.market.At, wanted: [collector.air.wings.Wanted], mut read: Vec<collector.air.wings.Aircraft>, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
     let identities: Option<Vec<engine.air.WingIdentity>> = .None
     if flights.wings.end is .Rows(_) {
-        times.timed(.WingEquipment, { mut _times => flights.equipment.finish(wanted, move read, mut withheld) })
+        times.timed(.WingEquipment, { mut _times => flights.equipment.finish(wanted, mut read, mut withheld) })
         identities = .Some(flights.wings.identities())
     }
     flights.missions.read(at, move identities, flights.wings.is_same_list, mut withheld, mut times)
@@ -56,7 +56,7 @@ priv fn Flights.read(mut flights: Flights, asked: Asked, mut withheld: collector
         }) else { return false }
         read = move all
     }
-    flights.finish(asked.at, wanted, move read, mut withheld, mut times)
+    flights.finish(asked.at, wanted, mut read, mut withheld, mut times)
     true
 }
 priv fn shares<T: std.Copy>(all: [T], size: u64) -> Vec<Vec<T>> {
@@ -70,18 +70,21 @@ priv fn shares<T: std.Copy>(all: [T], size: u64) -> Vec<Vec<T>> {
     parts
 }
 
+priv fn asks_of(game: u64, wanted: [collector.air.bases.Place]) -> Vec<collector.air.bases.Ask> {
+    let asks: Vec<collector.air.bases.Ask> = []
+    for places in shares(wanted, BASES_AT_HAND) { asks.push(collector.air.bases.Ask { game, places: places.clone() }) }
+    asks
+}
 priv fn read_bases(mut bases: collector.air.bases.Bases, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld, mut times: collector.timing.TableTimes) -> bool needs { collector.core.Reading, collector.workers.Crews } {
     let wanted = times.timed(.AirBases, { mut _times => withheld.reading(.AirBases, { => bases.begin(at) }) })
     let read: Vec<collector.air.bases.Read> = []
     if wanted.len() <= BASES_AT_HAND {
         times.timed(.AirBaseRegistrations, { mut _times => read.push(collector.air.bases.read_land(collector.air.bases.Ask { game: at.game, places: wanted.clone() })) })
     } else {
-        let asks: Vec<collector.air.bases.Ask> = []
-        for places in shares(wanted, BASES_AT_HAND) { asks.push(collector.air.bases.Ask { game: at.game, places: places.clone() }) }
-        let .Some(all) = times.timed(.AirBaseRegistrations, { mut _times => collector.workers.Crew.Readers.map<collector.air.bases.Ask, collector.air.bases.Read>(collector.workers.Crews.air_bases(), move asks) }) else { return false }
+        let .Some(all) = times.timed(.AirBaseRegistrations, { mut _times => collector.workers.Crew.Readers.map<collector.air.bases.Ask, collector.air.bases.Read>(collector.workers.Crews.air_bases(), asks_of(at.game, wanted)) }) else { return false }
         read = move all
     }
-    times.timed(.AirBaseRegistrations, { mut _times => bases.finish(at, wanted, move read, mut withheld) })
+    times.timed(.AirBaseRegistrations, { mut _times => bases.finish(at, wanted, mut read, mut withheld) })
     true
 }
 
@@ -154,23 +157,28 @@ fn read_statistics(mut statistics: collector.air.sightings.Statistics, asked: As
 priv fn Errand.run(move errand: Errand) -> Errand needs { collector.core.Reading, collector.workers.Crews } {
     let Errand { asked, flights, bases, aces, raids, countries, supply, radars, volunteers, theatres, statistics, .. } = move errand
     let done = Errand.of(asked)
-    if move flights is .Some(own) {
+    if move flights is .Some(given) {
+        let own = move given
         done.is_whole = own.read(asked, mut done.withheld, mut done.times)
         done.flights = .Some(move own)
     }
-    if move bases is .Some(own) {
+    if move bases is .Some(given) {
+        let own = move given
         done.is_whole = read_bases(mut own, asked.at, mut done.withheld, mut done.times)
         done.bases = .Some(move own)
     }
-    if move aces is .Some(own) {
+    if move aces is .Some(given) {
+        let own = move given
         read_aces(mut own, asked, mut done.withheld, mut done.times)
         done.aces = .Some(move own)
     }
-    if move raids is .Some(own) {
+    if move raids is .Some(given) {
+        let own = move given
         read_raids(mut own, asked, mut done.withheld, mut done.times)
         done.raids = .Some(move own)
     }
-    if move countries is .Some(own) {
+    if move countries is .Some(given) {
+        let own = move given
         read_countries(mut own, asked, mut done.withheld, mut done.times)
         done.countries = .Some(move own)
     }
@@ -178,19 +186,23 @@ priv fn Errand.run(move errand: Errand) -> Errand needs { collector.core.Reading
         let found = done.withheld.reading(.AirGroundCrews, { => read_supply(asked.at.game) })
         done.supply = .Some(move found)
     }
-    if move radars is .Some(own) {
+    if move radars is .Some(given) {
+        let own = move given
         read_radars(mut own, asked, mut done.withheld, mut done.times)
         done.radars = .Some(move own)
     }
-    if move volunteers is .Some(own) {
+    if move volunteers is .Some(given) {
+        let own = move given
         read_volunteers(mut own, asked, mut done.withheld, mut done.times)
         done.volunteers = .Some(move own)
     }
-    if move theatres is .Some(own) {
+    if move theatres is .Some(given) {
+        let own = move given
         read_theatres(mut own, asked, mut done.withheld, mut done.times)
         done.theatres = .Some(move own)
     }
-    if move statistics is .Some(own) {
+    if move statistics is .Some(given) {
+        let own = move given
         read_statistics(mut own, asked, mut done.withheld, mut done.times)
         done.statistics = .Some(move own)
     }

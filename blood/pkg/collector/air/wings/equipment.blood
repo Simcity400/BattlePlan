@@ -184,10 +184,11 @@ priv fn reference_of(design: u64, mut designs: Map<u64, u64>) -> u64 needs { eng
     reference
 }
 
-/// Takes what was read of the wanted wings, in their order.
-fn Equipment.finish(mut equipment: Equipment, wanted: [Wanted], move read: Vec<Aircraft>, mut withheld: collector.memory.Withheld) {
+/// Takes what was read of the wanted wings, in their order. It leaves `read` empty.
+fn Equipment.finish(mut equipment: Equipment, wanted: [Wanted], mut read: Vec<Aircraft>, mut withheld: collector.memory.Withheld) {
     let next: u64 = 0
-    for some in move read {
+    let all = std.mem.take(mut read)
+    for some in all {
         withheld.add(some.withheld)
         if some.failure is .Some(why) {
             equipment.drop(why)
@@ -224,7 +225,7 @@ priv fn Equipment.take(mut equipment: Equipment, wing: Wanted, rows: [record.tab
     equipment.changed.push(Changed { id: wing.id, place: .Some(wing.place) })
 }
 /// Lays the rows anew without those that nobody points at.
-priv fn Equipment.tidy(mut equipment: Equipment) {
+fn Equipment.tidy(mut equipment: Equipment) {
     let rows = equipment.all_rows()
     let first: u32 = 0
     for wing in mut equipment.wings {
@@ -234,7 +235,7 @@ priv fn Equipment.tidy(mut equipment: Equipment) {
     equipment.rows = move rows
 }
 /// All rows in the order of the walk.
-priv fn Equipment.all_rows(equipment: Equipment) -> Vec<record.tables.domains.air.WingEquipmentRow> {
+fn Equipment.all_rows(equipment: Equipment) -> Vec<record.tables.domains.air.WingEquipmentRow> {
     let rows: Vec<record.tables.domains.air.WingEquipmentRow> = Vec.with_capacity(equipment.live)
     for wing in equipment.wings { for row in equipment.rows[wing.first.to_u64()..wing.first.to_u64() + wing.count.to_u64()] { rows.push(row) } }
     rows

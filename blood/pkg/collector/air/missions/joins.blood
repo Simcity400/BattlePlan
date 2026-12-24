@@ -23,7 +23,7 @@ fn Census.renew(mut census: Census, move wings: Vec<engine.air.WingIdentity>, is
 fn Census.enlist(mut census: Census, rows: [engine.air.AirRegionalMissionRow]) fails { engine.memory.Refused } {
     census.on_duty.clear()
     for row in rows {
-        let at = census.by_wing.partition_point({ one => one.0 < row.wing })
+        let at = std.slice.partition_point(census.by_wing) { one => one.0 < row.wing }
         if at == census.by_wing.len() || census.by_wing[at].0 != row.wing { fail engine.memory.Refused { why: "registered mission missing from the wing census" } }
         census.on_duty.push(census.by_wing[at].1)
     }

@@ -33,18 +33,16 @@ priv fn base_at(place: Place, capacity: i32, no_row: Option<str>) -> Base {
     own
 }
 priv struct Hour { wanted: Vec<u64>, told: Told }
+priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 /// An hour in which the threads find this capacity, or this fault, at every base that they are asked for.
-priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capacity: i32, no_row: Option<str>) -> Hour {
-    provide {
-        engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
-        std.sys.Clock.Live
-    } {
+priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capacity: i32, no_row: Option<str>) -> Hour needs { Playing } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
         let at = collector.sorties.hour_of(number)
         at.look = collector.timing.Marking.look()
         let withheld = collector.memory.Withheld.nothing()
         let wanted = bases.begin(at)
-        let read = Read { bases: [base_at(place, capacity, no_row.clone()) for place in wanted], withheld: collector.memory.Withheld.nothing() }
-        bases.finish(at, wanted, [move read], mut withheld)
+        let read: Vec<Read> = [Read { bases: [base_at(place, capacity, no_row) for place in wanted], withheld: collector.memory.Withheld.nothing() }]
+        bases.finish(at, wanted, mut read, mut withheld)
         let told = bases.tell(at, collector.sorties.since(5))
         bases.settled()
         Hour { wanted: [place.pointer for place in wanted], told: move told }
@@ -53,7 +51,7 @@ priv fn hour(mut bases: Bases, number: i32, made: collector.sorties.Made, capaci
 priv fn fuel_of(told: collector.projection.Told<record.tables.domains.air.AirBaseRegistrationRow>) -> Vec<(u64, record.rows.Recorded<Option<i64>>)> { [(row.base, row.fuel_allocated_raw) for row in collector.sorties.rows_of(told)] }
 
 test "a base is read when it is new or was touched, and in every hour the fuel of all" {
-    provide { collector.timing.Marking } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let watch = collector.observe.changes.air_bases.AIR_BASES
         let _ = collector.observe.changes.begin([watch])
         let bases = Bases.new()
@@ -81,21 +79,23 @@ test "a base is read when it is new or was touched, and in every hour the fuel o
     }
 }
 test "a base that can't be read costs its table the hour, and is read again in the next" {
-    provide { collector.timing.Marking } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let watch = collector.observe.changes.air_bases.AIR_BASES
         let _ = collector.observe.changes.begin([watch])
         let bases = Bases.new()
+        let rows: Vec<engine.air.AirBaseRow> = []
         let _ = hour(mut bases, 5, field_of([FIRST, SECOND], [10, 20]), 3, .None)
         watch.touch_also(FIRST / 16)
         let seen = hour(mut bases, 6, field_of([FIRST, SECOND], [10, 20]), 3, .Some("air base fields unreadable or address overflow"))
-        assert collector.sorties.why_of(seen.told.bases) == "air base fields unreadable or address overflow" && seen.told.registrations == .Same { on: 5 } && bases.sources().is_none()
+        assert collector.sorties.why_of(seen.told.bases) == "air base fields unreadable or address overflow" && seen.told.registrations == .Same { on: 5 } && !bases.push_sources(mut rows)
         seen = hour(mut bases, 7, field_of([FIRST, SECOND], [10, 20]), 3, .None)
-        assert seen.wanted == [FIRST] && seen.told.bases is .Whole(rows) && rows.len() == 2 && bases.sources() is .Some(all) && all.len() == 2
-        // Without the lists there is nothing, and then all are read.
+        rows.clear()
+        assert seen.wanted == [FIRST] && seen.told.bases is .Whole(told) && told.len() == 2 && bases.push_sources(mut rows) && rows.len() == 2
+        // Without the lists there is nothing to tell. What was read before stands all the same.
         seen = hour(mut bases, 8, collector.sorties.Made.new(), 3, .None)
         assert collector.sorties.why_of(seen.told.bases) == "air base pointer unreadable or address overflow" && collector.sorties.why_of(seen.told.registrations) == "air base pointer unreadable or address overflow"
         seen = hour(mut bases, 9, field_of([FIRST, SECOND], [10, 20]), 3, .None)
-        assert seen.wanted == [FIRST, SECOND] && seen.told.bases is .Whole(_) && seen.told.registrations is .Whole(_)
+        assert seen.wanted.is_empty() && seen.told.bases is .Whole(_) && seen.told.registrations is .Whole(_)
         collector.observe.changes.end([watch])
     }
 }
@@ -124,12 +124,12 @@ test "an ace is told again when one of his texts is another one" {
     assert aces.tell(collector.sorties.since(5).at(.AirAces, 5)) is .NotRead
     for (hour, names) in [(5i32, "AbeBeeCee"), (6, "AbeBeeCee"), (7, "AbeBeeCue")] {
         aces.rows = [ace([span(0), span(3), span(6)], .None)]
-        aces.names = std.bytes.of_str(names).to_vec()
+        aces.names = std.bytes.of_str(names)
         aces.end = .Some(.Rows(1))
         let told = aces.tell(collector.sorties.since(5).at(.AirAces, hour))
         if hour == 6 { assert told == .Same { on: 5 } } else {
             let rows = collector.sorties.rows_of(told)
-            assert rows.len() == 1 && rows[0].surname == std.bytes.of_str("Bee").to_vec() && rows[0].callsign == std.bytes.of_str(names)[6..].to_vec()
+            assert rows.len() == 1 && rows[0].surname == std.bytes.of_str("Bee") && rows[0].callsign == std.bytes.of_str(if hour == 7 { "Cue" } else { "Cee" })
         }
     }
 }

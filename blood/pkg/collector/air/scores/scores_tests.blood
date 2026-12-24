@@ -15,11 +15,8 @@ priv fn wars(is_there: bool) -> collector.sorties.Made {
     made
 }
 /// Brings the air sites to an hour, and answers what is known of each country.
-priv fn known(mut countries: Countries, made: collector.sorties.Made) -> Vec<engine.air.AirState> {
-    provide {
-        engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
-        std.sys.Clock.Live
-    } {
+priv fn known(mut countries: Countries, made: collector.sorties.Made) -> Vec<engine.air.AirState> needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing } {
         let at = collector.sorties.hour_of(5)
         at.look = collector.timing.Marking.look()
         countries.reuse = collector.air.Reuse { kept: 0, read: 0 }
@@ -28,7 +25,7 @@ priv fn known(mut countries: Countries, made: collector.sorties.Made) -> Vec<eng
     [own.read.state for own in countries.sites]
 }
 test "the air sites of all countries are read again when somebody's were touched" {
-    provide { collector.timing.Marking } {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let watch = collector.observe.changes.raids.AIR_SITES
         let _ = collector.observe.changes.begin([watch])
         let countries = Countries.new()
@@ -59,10 +56,10 @@ priv fn counted(mut countries: Countries, hour: i32, access: Result<bool, engine
 test "a country's row says why a number is missing, and is told again when only the reason is another one" {
     let countries = Countries.new()
     let rows = collector.sorties.rows_of(counted(mut countries, 5, .Ok(true), "no navy"))
-    assert rows.len() == 2 && rows[0].army_count == .Some(4) && rows[0].navy_count.is_none() && rows[0].navy_error == std.bytes.of_str("no navy").to_vec() && rows[0].fleets.len() == 1 && rows[0].fleets[0].task_forces == .Some(2)
+    assert rows.len() == 2 && rows[0].army_count == .Some(4) && rows[0].navy_count.is_none() && rows[0].navy_error == std.bytes.of_str("no navy") && rows[0].fleets.len() == 1 && rows[0].fleets[0].task_forces == .Some(2)
     assert rows[0].first_sites.len() == 1 && rows[0].first_sites[0].access == record.tables.domains.wars.GameScoreAirSite.ACCESS_TRUE && rows[0].air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT
     // Slot 2 has nothing in the list.
-    assert rows[1].air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN && rows[1].air_error == std.bytes.of_str(NOT_WITNESSED).to_vec()
+    assert rows[1].air_state == record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN && rows[1].air_error == std.bytes.of_str(NOT_WITNESSED)
     assert counted(mut countries, 6, .Ok(true), "no navy") == .Same { on: 5 }
     assert collector.sorties.rows_of(counted(mut countries, 7, .Ok(true), "a broken list")).len() == 1
     let rows = collector.sorties.rows_of(counted(mut countries, 8, .Ok(false), "a broken list"))

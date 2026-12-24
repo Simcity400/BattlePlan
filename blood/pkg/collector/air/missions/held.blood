@@ -131,7 +131,7 @@ fn Labels.renew(mut labels: Labels, held: Held, wings: [engine.air.WingIdentity]
     labels.all.sort_by { a, b => a.wing.cmp(b.wing) }
 }
 fn Labels.of(labels: Labels, wing: u64) -> Option<u64> {
-    let at = labels.all.partition_point({ one => one.wing < wing })
+    let at = std.slice.partition_point(labels.all) { one => one.wing < wing }
     if at < labels.all.len() && labels.all[at].wing == wing { .Some(labels.all[at].label) } else { .None }
 }
 
@@ -144,13 +144,13 @@ priv fn read_order(order: Order, registrations: [engine.air.AirRegionalMissionRe
     expected.sort_unstable()
     let members: Vec<Label> = Vec.with_capacity(expected.len())
     list.pointers(unreadable) { _, pointer =>
-        let at = expected.partition_point({ one => one < pointer })
+        let at = std.slice.partition_point(expected) { one => one < pointer }
         if at == expected.len() || expected[at] != pointer { fail engine.memory.Refused { why: "Air all-active order mission is absent from regional registrations" } }
-        let place = wings.partition_point({ wing => wing.mission_pointer < pointer })
+        let place = std.slice.partition_point(wings) { wing => wing.mission_pointer < pointer }
         if place == wings.len() || wings[place].mission_pointer != pointer { fail engine.memory.Refused { why: "Air all-active order mission is absent from wing census" } }
         if wings[place].owner_slot != order.slot { fail engine.memory.Refused { why: "Air all-active order mission belongs to another country" } }
         let wing = wings[place].wing
-        let old = order.members.partition_point({ one => one.wing < wing })
+        let old = std.slice.partition_point(order.members) { one => one.wing < wing }
         members.push(Label { wing, label: if old < order.members.len() && order.members[old].wing == wing { order.members[old].label } else { 0 } })
     }?
     assign_labels(mut members)

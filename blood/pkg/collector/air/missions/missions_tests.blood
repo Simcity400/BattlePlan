@@ -97,10 +97,7 @@ test "every mission needs a wing, and every wing on duty a base" {
     census.renew(wings.clone(), false)
     let rows: Vec<engine.air.AirRegionalMissionRow> = [engine.air.AirRegionalMissionRow { wing: 11, ordinal: 0 }, engine.air.AirRegionalMissionRow { wing: 12, ordinal: 1 }]
     assert (try census.enlist(rows)).is_ok() && census.on_duty == [1u32, 0]
-    provide {
-        engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
-        std.sys.Clock.Live
-    } {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let bases = Bases.new()
         assert (try bases.witnesses(collector.sorties.hour_of(5), census)) is .Err(refused) && refused.why == "registered wing has a null pool base"
     }
@@ -168,7 +165,8 @@ priv fn flight(list: [u64], first_progress: i64) -> collector.sorties.Made {
         made.i64(PLANES + i * 0x1000 + engine.parts.AirWing.RELOCATION_PROGRESS.offset, if i == 0 { first_progress } else { (i.to_i64() + 1) * 100_000 })
         made.i64(PLANES + i * 0x1000 + engine.parts.AirWing.RELOCATION_DISTANCE.offset, 1_000_000)
     }
-    if !list.is_empty() { made.longs(BASE + engine.parts.AirBase.INCOMING_WINGS.offset, LIST, [PLANES + place * 0x1000 for place in list]) }
+    let pointers: Vec<u64> = [PLANES + place * 0x1000 for place in list]
+    if !list.is_empty() { made.longs(BASE + engine.parts.AirBase.INCOMING_WINGS.offset, LIST, pointers) }
     made
 }
 priv fn landing(mut incoming: Incoming, made: collector.sorties.Made, wings: [engine.air.WingIdentity]) -> Vec<(u64, Option<u32>, Option<i64>)> needs { collector.timing.Marking } {
@@ -220,10 +218,7 @@ test "wings come by their references, wherever they lie" {
 }
 
 test "without missions every table says what it lacks" {
-    provide {
-        engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping
-        std.sys.Clock.Live
-    } {
+    provide { engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(collector.sorties.made_program()), engine.memory.Known.Nothing, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
         let missions = Missions.new()
         let withheld = collector.memory.Withheld.nothing()
         let times = collector.timing.TableTimes.new()

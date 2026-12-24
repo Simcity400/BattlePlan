@@ -46,7 +46,7 @@ priv fn wing(id: u64, slot: u32, pointer: u64, name: Option<engine.memory.Span>)
 priv fn part(first: u32, move sources: Vec<engine.air.AirWingSource>, names: str, move owners: Vec<u32>) -> Part {
     let count = sources.len()
     Part {
-        first, sources, names: std.bytes.of_str(names).to_vec(), walk: engine.air.AirWingWalk { rows: .Rows(count), score: .Rows(0), has_ended: false }, unnamed: 0
+        first, sources, names: std.bytes.of_str(names), walk: engine.air.AirWingWalk { rows: .Rows(count), score: .Rows(0), has_ended: false }, unnamed: 0
         cumulative: [], no_cumulative: .None, members: [], no_members: .None, scores: [], owners, operands: .None
         withheld: collector.memory.Withheld.nothing(), times: collector.timing.TableTimes.new()
     }
@@ -56,7 +56,7 @@ priv fn joined(mut wings: Wings, move parts: Vec<Part>) {
     let times = collector.timing.TableTimes.new()
     wings.join(move parts, mut withheld, mut times)
 }
-priv fn text(name: str) -> record.rows.Recorded<Option<Vec<u8>>> { .Value(.Some(std.bytes.of_str(name).to_vec())) }
+priv fn text(name: str) -> record.rows.Recorded<Option<Vec<u8>>> { .Value(.Some(std.bytes.of_str(name))) }
 priv fn at_place(start: u64, length: u64) -> Option<engine.memory.Span> { .Some(engine.memory.Span { start, length }) }
 
 test "wings come together in the order of their countries, and only what a row says counts" {
@@ -101,7 +101,8 @@ priv struct Flown { wanted: Vec<u64>, told: collector.projection.Told<record.tab
 priv fn flown(mut equipment: Equipment, hour: i32, list: [(u64, u64)], is_same_list: bool, move read: Vec<Aircraft>) -> Flown needs { collector.timing.Marking } {
     let withheld = collector.memory.Withheld.nothing()
     let wanted = equipment.begin(list, is_same_list, collector.timing.Marking.look())
-    equipment.finish(wanted, move read, mut withheld)
+    let given = move read
+    equipment.finish(wanted, mut given, mut withheld)
     Flown { wanted: [one.id for one in wanted], told: equipment.tell(collector.sorties.since(5).at(.WingEquipment, hour), false) }
 }
 

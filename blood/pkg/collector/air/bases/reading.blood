@@ -132,10 +132,12 @@ priv fn read_members(pointer: u64, handle: u64, countries: engine.country.Countr
     let base: engine.memory.Object<engine.parts.AirBase> = engine.memory.Object { address: pointer }
     let .Some(dense) = base.list(engine.parts.AirBase.REGISTERED_CONTAINERS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
     let .Some(indexed) = base.list(engine.parts.AirBase.COUNTRY_CONTAINERS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
+    let addresses: Vec<u64> = []
+    dense.pointers("state air-base dense occurrence unavailable") { _, address => addresses.push(address) }?
     let members: Vec<Member> = []
-    dense.pointers("state air-base dense occurrence unavailable") { _, address =>
+    for address in addresses {
         if address == 0 { fail engine.memory.Refused { why: "state air-base dense occurrence unavailable" } }
-        if members.any({ member => member.pointer == address }) { return }
+        if members.any({ member => member.pointer == address }) { continue }
         let container: engine.memory.Object<engine.parts.CountryAirContainer> = engine.memory.Object { address }
         if !container.is_at(engine.parts.CountryAirContainer.VTABLE_RVA) { fail engine.memory.Refused { why: NO_CONTAINER } }
         let country = container.expect(engine.parts.CountryAirContainer.COUNTRY, "state air-base metadata field unreadable")?
@@ -148,7 +150,7 @@ priv fn read_members(pointer: u64, handle: u64, countries: engine.country.Countr
         let known = try read_pools(container, engine.air.IndexedContainer { base: handle, pointer: address, country, slot }, countries, mut resolved, mut database, mut member.pools)
         if known is .Ok(wings) { member.wings = .Some(wings) }
         members.push(move member)
-    }?
+    }
     members
 }
 /// The pools of a country, one kind of aircraft each. Answers how many wings they have together.
@@ -160,7 +162,7 @@ priv fn read_pools(
     let .Some(list) = container.list(engine.parts.CountryAirContainer.POOLS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }
     let wings: u64 = 0
     list.pointers(unavailable) { _, address =>
-        if address == 0 { fail engine.memory.Refused { why: unavailable } }
+        if address == 0 { fail engine.memory.Refused { why: unavailable.clone() } }
         let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address }
         if !pool.is_at(engine.parts.AirWingPool.VTABLE_RVA) { fail engine.memory.Refused { why: "state air-base pool identity mismatch" } }
         let .Some(planes) = pool.list(engine.parts.AirWingPool.WINGS, 8) else { fail engine.memory.Refused { why: NO_VECTOR } }

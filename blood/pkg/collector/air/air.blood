@@ -208,8 +208,9 @@ pub fn Air.tell(mut air: Air, at: collector.observe.events.market.At, stretch: c
     let wings = times.timed(.AirWings, { mut _times => air.flights.wings.tell(at, stretch, mode, is_scored, groups) })
     let equipment = times.timed(.WingEquipment, { mut _times => air.flights.equipment.tell(stretch.at(.WingEquipment, at.hour), at.is_forced) })
     let bases = times.timed(.AirBaseRegistrations, { mut _times => air.bases.tell(at, stretch) })
-    let sources = air.bases.sources()
-    let standing: Option<[engine.air.AirBaseRow]> = if sources is .Some(all) { .Some(all.view_of()) } else { .None }
+    let sources: Vec<engine.air.AirBaseRow> = []
+    let are_known = air.bases.push_sources(mut sources)
+    let standing: Option<[engine.air.AirBaseRow]> = if are_known { .Some(sources.view_of()) } else { .None }
     let missions = times.timed(.AirRegionalMissions, { mut _times => air.flights.missions.tell(at, stretch, standing) })
     let scores = times.timed(.CountryGameScoreInputs, { mut _times => air.countries.tell(at, stretch, mode, is_scored) })
     air.withheld.add(air.flights.missions.withheld())

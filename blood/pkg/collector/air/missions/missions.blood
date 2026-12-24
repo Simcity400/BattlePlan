@@ -62,7 +62,10 @@ fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At,
         missions.lack(at, has_wings, move listed, mut withheld)
         return
     }
-    let enlisted = if listed is .Ok(rows) { try missions.census.enlist(rows) } else { refusal(NO_CENSUS) }
+    let enlisted = match listed {
+        .Ok(rows) => try missions.census.enlist(rows)
+        .Err(_) => refusal(NO_CENSUS)
+    }
     if enlisted is .Err(refused) {
         missions.lack_joins(refused.why, has_wings)
         missions.hour.missions = move listed
@@ -70,10 +73,15 @@ fn Missions.read(mut missions: Missions, at: collector.observe.events.market.At,
     }
     let patrols = times.timed(.AirNavalPatrolCombats, { mut _times => withheld.reading(.AirNavalPatrolCombats, { => try patrol_rows(at.game, missions.census) }) })
     let witnesses = times.timed(.AirReferenceWitnesses, { mut _times => withheld.reading(.AirReferenceWitnesses, { => try missions.bases.witnesses(at, missions.census) }) })
-    if witnesses is .Ok(found) { times.timed(.AirMissionInputs, { mut _times => read_sorties(at, mut missions.sorties, mut missions.crews, missions.census, found) }) } else { missions.sorties.missed(NO_WITNESSES) }
+    match witnesses {
+        .Ok(found) => times.timed(.AirMissionInputs, { mut _times => read_sorties(at, mut missions.sorties, mut missions.crews, missions.census, found) })
+        .Err(_) => missions.sorties.missed(NO_WITNESSES)
+    }
     let crews = times.timed(.AirGroundCrews, { mut _times => withheld.reading(.AirGroundCrews, { => try crew_rows(mut missions.crews, missions.census) }) })
-    let transfers: Result<Vec<record.tables.domains.air.AirTransferInputRow>, engine.memory.Refused> = refusal(NO_TRANSFER_BASES)
-    if witnesses is .Ok(found) { transfers = .Ok(times.timed(.AirTransferInputs, { mut _times => withheld.reading(.AirTransferInputs, { => missions.incoming.rows(at.look, missions.census, found) }) })) }
+    let transfers: Result<Vec<record.tables.domains.air.AirTransferInputRow>, engine.memory.Refused> = match witnesses {
+        .Ok(found) => .Ok(times.timed(.AirTransferInputs, { mut _times => withheld.reading(.AirTransferInputs, { => missions.incoming.rows(at.look, missions.census, found) }) }))
+        .Err(_) => refusal(NO_TRANSFER_BASES)
+    }
     missions.hour = Hour { missions: move listed, patrols: move patrols, witnesses: move witnesses, crews: move crews, transfers: move transfers }
 }
 priv const NO_WITNESSES: str = "air sortie inputs lack the complete base witnesses"

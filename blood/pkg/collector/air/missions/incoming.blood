@@ -28,7 +28,7 @@ fn Incoming.rows(mut incoming: Incoming, look: u32, census: Census, witnesses: [
         let handle = flying[first].0
         let end = first
         while end < flying.len() && flying[end].0 == handle { end += 1 }
-        let at = witnesses.partition_point({ one => one.handle < handle })
+        let at = std.slice.partition_point(witnesses) { one => one.handle < handle }
         let base: Option<engine.raids.BaseReference> = if at < witnesses.len() && witnesses[at].handle == handle { witnesses[at].base } else { .None }
         let list = KeptList { object: 0, since: 0, is_known: false, members: [] }
         if base is .Some(found) {
@@ -58,7 +58,7 @@ fn Incoming.rows(mut incoming: Incoming, look: u32, census: Census, witnesses: [
 priv fn transfer_row(wing: engine.air.WingIdentity, base: u64, list: KeptList) -> Option<record.tables.domains.air.AirTransferInputRow> needs { engine.memory.Game } {
     let ordinal: Option<u32> = .None
     if list.is_known {
-        let at = list.members.partition_point({ one => one.0 < wing.wing })
+        let at = std.slice.partition_point(list.members) { one => one.0 < wing.wing }
         if at == list.members.len() || list.members[at].0 != wing.wing { return .None }
         ordinal = .Some(list.members[at].1)
     }
@@ -79,7 +79,7 @@ priv fn read_list(object: u64, handle: u64, wings: [engine.air.WingIdentity], fl
     list.pointers("Air incoming-wing vector unreadable") { ordinal, pointer =>
         let mission = pointer.wrapping_add(engine.parts.AirWing.MISSION.offset)
         // `flying` rises by its places, and the wings rise by their missions.
-        let at = flying.partition_point({ one => wings[one.1.to_u64()].mission_pointer < mission })
+        let at = std.slice.partition_point(flying) { one => wings[one.1.to_u64()].mission_pointer < mission }
         if at == flying.len() || wings[flying[at].1.to_u64()].mission_pointer != mission { fail engine.memory.Refused { why: "Air incoming wing is absent from the complete census" } }
         members.push((wings[flying[at].1.to_u64()].wing, ordinal))
     }?

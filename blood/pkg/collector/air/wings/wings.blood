@@ -151,9 +151,9 @@ priv fn setting_of(wing: u64) -> Option<u8> needs { engine.memory.Game } {
 
 /// The mission of wings that train (`AirMission.TRAINING_MASK` as the recording has it).
 priv const TRAINING: u32 = record.tables.domains.air.AIR_MISSION_TRAINING
-priv const TRAINING_STOP: u64 = 0
-priv const COVERAGE: u64 = 2
-priv const ON_RAID: u64 = 4
+priv const TRAINING_STOP: u32 = 0
+priv const COVERAGE: u32 = 2
+priv const ON_RAID: u32 = 4
 
 /// Each answer is two bits: that it is known, and what it is. An answer that doesn't matter for this wing isn't asked for and stays unknown.
 priv fn map_flags(
@@ -174,7 +174,7 @@ priv fn map_flags(
     if on_raid { row.raid_reference = .Some(engine.air.RaidReference { raw: reference, resolves: true }) }
     flags | known_as(on_raid) << ON_RAID
 }
-priv fn answer(byte: Option<u8>, place: u64) -> u32 {
+priv fn answer(byte: Option<u8>, place: u32) -> u32 {
     let .Some(value) = byte else { return 0 }
     known_as(value != 0) << place
 }
@@ -366,7 +366,7 @@ fn Wings.identities(wings: Wings) -> Vec<engine.air.WingIdentity> {
     let all: Vec<engine.air.WingIdentity> = Vec.with_capacity(wings.order.len())
     for (_, place) in wings.order {
         let at = place.to_u64()
-        let part = starts.partition_point({ start => start <= at }) - 1
+        let part = std.slice.partition_point(starts, { start => start <= at }) - 1
         all.push(engine.air.WingIdentity.new(wings.parts[part].sources[at - starts[part]]))
     }
     all
@@ -422,7 +422,7 @@ fn Wings.tell(mut wings: Wings, at: collector.observe.events.market.At, stretch:
 }
 priv fn Wings.tell_cumulative(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, failure: Option<str>, move rows: Vec<record.tables.domains.air.WingCumulativeRow>) -> collector.projection.Told<record.tables.domains.air.WingCumulativeRow> {
     if !collector.air.is_due(.WingCumulative, at, mode) { return .NotRead }
-    let end = if wings.end is .Unavailable(why) { engine.memory.Outcome.Unavailable(why.clone()) } else if failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows.len()) }
+    let end: engine.memory.Outcome = if wings.end is .Unavailable(why) { .Unavailable(why.clone()) } else if failure is .Some(why) { .Unavailable(why.clone()) } else { .Rows(rows.len()) }
     wings.cumulative.tell(stretch.at(.WingCumulative, at.hour), end, move rows)
 }
 priv fn Wings.tell_scores(mut wings: Wings, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, mode: record.file.CaptureMode, is_scored: bool, scores: [engine.air.WingRow]) -> collector.projection.Told<record.tables.domains.wars.AirWingGameScoreStatsRow> {

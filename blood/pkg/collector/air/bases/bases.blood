@@ -178,11 +178,12 @@ priv fn Bases.gone(mut bases: Bases, id: u64, is_on_ship: bool) {
 
 /// Takes the bases that were read, in the order of `wanted`, and reads what nobody vouches for.
 ///
-/// It costs a whole read for each base on a ship, and 16 bytes for each country at each base on land, copied 64 at a time.
-fn Bases.finish(mut bases: Bases, at: collector.observe.events.market.At, wanted: [Place], move read: Vec<Read>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+/// It costs a whole read for each base on a ship, and 16 bytes for each country at each base on land, copied 64 at a time. It leaves `read` empty.
+fn Bases.finish(mut bases: Bases, at: collector.observe.events.market.At, wanted: [Place], mut read: Vec<Read>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     if bases.failure.is_some() { return }
     let next: u64 = 0
-    for some in move read {
+    let all = std.mem.take(mut read)
+    for some in move all {
         let Read { bases: found, withheld: seen } = move some
         withheld.add(seen)
         for base in move found {
@@ -233,7 +234,7 @@ priv fn are_alike(a: [record.tables.domains.air.AirBaseRegistrationRow], b: [rec
     for i in 0..a.len() { if a[i].base != b[i].base || a[i].slot != b[i].slot || a[i].capacity_raw != b[i].capacity_raw || a[i].wings != b[i].wings || a[i].carrier != b[i].carrier { return false } }
     true
 }
-priv fn Bases.take_ships(mut bases: Bases, move ships: Vec<Base>) {
+fn Bases.take_ships(mut bases: Bases, move ships: Vec<Base>) {
     let before = std.mem.take(mut bases.ships)
     let old: Map<u64, u32> = Map.new()
     for i in 0..before.len() { if before[i].id() != 0 { old.insert(before[i].id(), i.to_u32()) } }
@@ -280,17 +281,17 @@ priv fn Bases.read_tanks(mut bases: Bases) needs { engine.memory.Memory } {
     }
 }
 
-/// The rows of all bases, for `AirReferenceWitnesses`. `.None` when one couldn't be read.
-fn Bases.sources(bases: Bases) -> Option<Vec<engine.air.AirBaseRow>> {
-    if bases.failure.is_some() { return .None }
-    let all: Vec<engine.air.AirBaseRow> = Vec.with_capacity(bases.land.len() + bases.ships.len())
+/// Pushes the rows of all bases, for `AirReferenceWitnesses`. False when one couldn't be read; they don't count then.
+fn Bases.push_sources(bases: Bases, mut all: Vec<engine.air.AirBaseRow>) -> bool {
+    if bases.failure.is_some() { return false }
+    all.reserve(bases.land.len() + bases.ships.len())
     for list in [bases.land.view_of(), bases.ships.view_of()] {
         for base in list {
-            if base.no_row.is_some() { return .None }
+            if base.no_row.is_some() { return false }
             all.push(base.source)
         }
     }
-    .Some(move all)
+    true
 }
 
 struct Told {
@@ -342,9 +343,8 @@ priv fn Bases.tell_registrations(mut bases: Bases, moment: collector.projection.
     for (base, one) in bases.changed_fuel {
         // Its base was told whole.
         if told.contains(base) { continue }
-        let row: view record.tables.domains.air.AirBaseRegistrationRow = bases.land[base.to_u64()].registrations[one.to_u64()]
-        covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
-        rows.push(row.clone())
+        covers.push(collector.projection.Range.one(record.rows.Row.key(bases.land[base.to_u64()].registrations[one.to_u64()])))
+        rows.push(bases.land[base.to_u64()].registrations[one.to_u64()].clone())
     }
     bases.registration_keys.tell(moment, covers, move rows)
 }
