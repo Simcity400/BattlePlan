@@ -1,0 +1,129 @@
+namespace facts.naval
+
+/// Four regions: 1, 2 and 4 are seas, 3 is land. A sea asks for a score of 1, and three quarters of all count as control.
+priv layer Seas: facts.kit.Content {
+    fn text(key: str) -> facts.kit.Looked { .Text("The $key") }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str> { if id == 0 || id > 4 { .Ok(.None) } else { .Ok(.Some(facts.rules.Area { name_key: "AREA_$id", sea: .Ok(id != 3), naval_terrain: .None })) } }
+    fn terrain_dominance(_name: str) -> Result<Option<i64>, str> { .Ok(.Some(100_000)) }
+    fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Ok(75_000) }
+}
+priv fn seen_by(viewer: u32, area: u32, friendly: i64, enemy: i64, refusal: str) -> MadeRow {
+    made_row((viewer.to_u64() << 32) | area.to_u64(), [(FRIENDLY, cell(friendly)), (ENEMY, cell(enemy)), (RATIO_FRIENDLY, cell(friendly)), (RATIO_ENEMY, cell(enemy)), (OWN, cell(friendly)), (CONTROL_REFUSAL, facts.kit.text(refusal))])
+}
+/// Germany holds region 1, is weaker in region 2 and sees nobody in region 4, where others are seen by everybody.
+priv fn sea_world(hour: i32) -> facts.kit.Tables {
+    let reads = supremacy_reads()
+    let control = table_of(reads, facts.kit.NAVAL_REGION_CONTROL, .Complete, [
+        seen_by(1, 1, 900_000, 100_000, ""), seen_by(1, 2, 200_000, 600_000, ""), seen_by(1, 4, 0, 0, ""), seen_by(2, 1, 100_000, 900_000, "The region was busy"), seen_by(EVERY_VIEWER, 4, 300_000, 0, "")
+    ])
+    // Germany's task force 70 has two ships and lies in region 1, Italy's 80 one there too.
+    let ships = table_of(reads, facts.kit.SHIPS, .Complete, [made_row(5, [(SHIP_FORCE, cell(70))]), made_row(6, [(SHIP_FORCE, cell(80))]), made_row(7, [(SHIP_FORCE, cell(70))])])
+    let ledgers = table_of(reads, facts.kit.NAVAL_MISSION_LEDGERS, .Complete, [made_row((11u64 << 32) | 1, [(LEDGER_FORCES, forces([0, 70]))]), made_row((12u64 << 32) | 1, [(LEDGER_FORCES, forces([80]))])])
+    let countries = table_of(reads, facts.kit.COUNTRIES, .Complete, [made_row(11, [(COUNTRY_SLOT, cell(1))]), made_row(12, [(COUNTRY_SLOT, cell(2))])])
+    let relations = table_of(reads, facts.kit.AIR_COUNTRY_RELATIONS, .Complete, [MadeRow { key: enemy_key(1, 0), cells: [(RELATION_OTHER, cell(12))] }])
+    made_world(hour, reads, [control, ships, ledgers, countries, relations])
+}
+priv fn forces(numbers: [u64]) -> facts.kit.Made {
+    let bytes: Vec<u8> = []
+    for number in numbers { for at in 0..8u64 { bytes.push(((number >> (at * 8)) & 0xff).to_u8()) } }
+    .Bytes(bytes)
+}
+
+test "supremacy has a row for the country and one for whoever has none" {
+    provide { Seas } {
+        let answer = supremacy(sea_world(70), made_at(70), facts.kit.Which.countries([1, EVERY_VIEWER]))
+        assert [supremacy_key(key) for key in answer.keys] == ["1>1", "1>2", "1>4", "*>4"]
+        assert answer.figures[SUPREMACY_CONTROL].units.slice(0, 2) == [1, 2] && answer.figure(SUPREMACY_CONTROL, 2) is .Absent { gap, .. } && gap == .NotApplicable
+        assert answer.figures[SUPREMACY_SHARE].units == [90_000, 25_000, 0, 75_000]
+        assert answer.figures[SUPREMACY_OWN_SHIPS].units.slice(0, 3) == [2, 0, 0] && answer.figures[SUPREMACY_ENEMY_SHIPS].units.slice(0, 3) == [1, 0, 0]
+        assert answer.figure(SUPREMACY_OWN_SHIPS, 3) is .Absent { reason, .. } && reason.text() == EVERY_VIEWER_SHIPS && answer.is_nothing(SUPREMACY_VIEWER, 3)
+        let italy = supremacy(sea_world(70), made_at(70), facts.kit.Which.countries([2]))
+        assert italy.figure(SUPREMACY_FRIENDLY, 0) is .Absent { reason: refused, .. } && refused.text() == "The region was busy" && italy.figures[SUPREMACY_SHARE].units == [10_000]
+        assert region_names(answer, [0], NOT_A_REGION).texts[0][0] is .Some(.Known(name)) && name.text() == "The AREA_1"
+    }
+}
+
+test "the lines of supremacy leave out a region without anybody" {
+    provide { Seas } {
+        let tables = sea_world(70)
+        let drawing = SupremacyDrawing.new(SeaRules.read())
+        let lines = facts.sweep.rows_of(tables, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut drawing, [.Decimal(0)], made_at(70))
+        // Three for each of the four rows in which somebody is.
+        assert lines.keys.len() == 12
+        let main = facts.shared.side_line(1, 2, .Main) ?? 0
+        let at = lines.keys.find_index({ key => key.high == main >> 32 && key.low == main & 0xffff_ffff })
+        assert at is .Some(place) && lines.figures[0].units[place] == 2
+    }
+}
+
+priv fn route(country: u32, class: u8, other: u32, kind: i64, path: [u32]) -> MadeRow {
+    let bytes: Vec<u8> = []
+    for area in path { for at in 0..4u32 { bytes.push(((area >> (at * 8)) & 0xff).to_u8()) } }
+    MadeRow { key: route_key(country, class, other), cells: [(ROUTE_KIND, cell(kind)), (ROUTE_FROM, cell(9)), (ROUTE_TO, cell(8)), (ROUTE_PATH, .Bytes(bytes))] }
+}
+priv fn client(at: u64, category: i64, owner: i64, other: i64, country: i64, route_other: i64, assigned: i64) -> MadeRow {
+    made_row(at, [(CLIENT_CATEGORY, cell(category)), (CLIENT_OWNER, cell(owner)), (CLIENT_OTHER, cell(other)), (CLIENT_CLASS, cell(1)), (CLIENT_COUNTRY, cell(country)), (CLIENT_ROUTE_OTHER, cell(route_other)), (CLIENT_CONVOYS, cell(assigned))])
+}
+priv fn convoy_world(hour: i32) -> facts.kit.Tables {
+    let reads = convoys_reads()
+    let clients = table_of(reads, facts.kit.CONVOY_CLIENTS, .Complete, [client(1, 1, 11, 0, 11, 40, 5), client(2, 4, 11, 12, 11, 41, 3), client(3, 1, 11, 0, 11, 42, 0), client(4, 1, 12, 0, 12, 99, 2)])
+    let routes = table_of(reads, facts.kit.TRADE_ROUTES, .Complete, [route(11, 1, 40, 2, [1, 2]), route(11, 1, 41, 2, [2, 4]), route(11, 1, 42, 2, [77])])
+    let efficiency = table_of(reads, facts.kit.REGIONAL_CONVOY_EFFICIENCY, .Complete, [made_row((11u64 << 32) | 2, [(EFFICIENCY, cell(64_000))]), made_row((12u64 << 32) | 5, [(EFFICIENCY, cell(-1))])])
+    made_world(hour, reads, [clients, routes, efficiency])
+}
+test "convoys get through every region that a route crosses, unless the recording says how many" {
+    let tables = convoy_world(70)
+    let answer = convoys(tables, made_at(70), .All)
+    // What was bought travels in the buyer's convoys, and a client without convoys crosses nothing.
+    assert [convoys_key(key) for key in answer.keys] == ["1>1", "1>2", "2>2", "2>4", "2>5"]
+    assert answer.figures[CONVOYS_EFFICIENCY].units.slice(0, 4) == [100_000, 64_000, 100_000, 100_000]
+    assert answer.figure(CONVOYS_EFFICIENCY, 4) is .Absent { reason, .. } && reason.text() == NEGATIVE_EFFICIENCY
+    let drawing = ConvoysDrawing.new()
+    let lines = facts.sweep.rows_of(tables, facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false }, mut drawing, [.Decimal(3)], made_at(70))
+    // Italy's other route was not recorded.
+    assert lines.keys.len() == 6 && lines.keys.any({ key => key.high == 2 && key.low == UNKNOWN_TRAFFIC.to_u64() })
+}
+test "a region whose efficiency moves gets its line anew, and one that is no longer told is safe again" {
+    let tables = convoy_world(70)
+    let past = facts.sweep.Past.starting(tables.held_copy())
+    let drawing = ConvoysDrawing.new()
+    let points = facts.kit.Points.new(70, 71, .None)
+    let (found, entry) = (facts.all.Found.nothing(0), facts.all.Entry { brought: .Nothing, lost: false })
+    past.becomes(70, 70, tables.held_copy())
+    points.start_over()
+    facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut points)
+    points.end_hour()
+    let next: Vec<facts.kit.TableAt> = [if own.table == facts.kit.REGIONAL_CONVOY_EFFICIENCY.id { facts.kit.without(own.clone(), 0) } else { own.clone() } for own in tables.held_copy()]
+    past.becomes(71, 70, next)
+    points.hour = 71
+    facts.sweep.Drawing.put_lines(mut drawing, found, entry, mut past, mut points)
+    points.end_hour()
+    let told = points.rows([.Decimal(3)], made_at(71))
+    let at = told.keys.find_index({ key => key.high == 1 && key.low == 2 })
+    assert at is .Some(place) && told.figures[0].units[place] == SAFE
+}
+
+/// A country's list of minefields: how far it goes, and the fields. The key has 31 bits of nothing, the country, one bit of the kind, and the place.
+priv fn extent(country: u32, end: u32) -> MadeRow { MadeRow { key: mine_key(country, 0, end), cells: [] } }
+priv fn field_of(country: u32, area: u32, mines: i64) -> MadeRow { MadeRow { key: mine_key(country, 1, area), cells: [(MINE_AMOUNT, cell(mines))] } }
+priv fn mine_key(country: u32, kind: u64, place: u32) -> record.file.Key { record.file.Key { high: country.to_u64() >> 31, low: (country.to_u64() << 33) | (kind << 32) | place.to_u64() } }
+test "a minefield's total is only told when every country's list goes so far" {
+    let reads = mines_reads()
+    let table = table_of(reads, facts.kit.NAVAL_REGIONAL_MINES, .Complete, [extent(11, 10), field_of(11, 1, 500_000), field_of(11, 4, 200_000), extent(12, 3), field_of(12, 1, 100_000)])
+    let answer = mines(made_world(70, reads, [table]), made_at(70))
+    assert [key.low for key in answer.keys] == [1u64, 4] && [part.key.clone() for part in answer.parts] == ["part:1", "part:2"]
+    assert answer.figures[MINES_TOTAL].units == [600_000, 0] && answer.figures[MINES_UNKNOWN_OWNERS].units == [0, 1]
+    assert answer.figure(MINES_TOTAL, 1) is .Absent { reason, .. } && reason.text() == "1 country had unrecorded minefields here"
+    assert answer.figures[answer.parts[0].figures].units == [500_000, 200_000] && answer.figure(answer.parts[1].figures, 1) is .Absent { reason: short, .. } && short.text() == OWNER_EXTENT_SHORT
+    assert mines_part_names(answer).labels[1] is .Known(label) && label.text() == "2"
+}
+
+test "sea regions are all but those that the game's files call land" {
+    provide { Seas } {
+        let reads = sea_regions_reads()
+        let tables = made_world(70, reads, [facts.kit.made_table(reads, .Complete, [(facts.kit.key(0, at), [cell(0)]) for at in [1u64, 3, 9]])])
+        let answer = sea_regions(tables, made_at(70))
+        assert [key.low for key in answer.keys] == [1u64, 9]
+        assert region_names(answer, [1], NOT_A_REGION).texts[0][0] is .Some(.Part { value: name, reason, .. }) && name.text() == "Region 9" && reason.text() == NOT_A_REGION
+    }
+}

@@ -1,0 +1,87 @@
+namespace facts.naval
+
+/// A destroyer (token 7) that one country lost to a ship of another.
+fn sunk_ship(name: str, victim: u32, killer: u32, hour: i32, battle: u64) -> record.tables.base.SunkShipEntry {
+    record.tables.base.SunkShipEntry {
+        ship_name: std.bytes.of_str(name), attribution_name: std.bytes.of_str("Scharnhorst"), class_name: std.bytes.of_str("Zerst\u{f6}rer"), attribution_class_name: [], victim_country: victim, attacker_country: killer, sink_hour: hour, class_token: 7
+        attribution_class_token: 0, attribution_class_present: 0, model_level: 0, victim_equipment_variant: 0, damage_source_reference: 0, province: 5521, province_present: 1, battle, cause_record: 0, assisted_kill: 0
+    }
+}
+/// The list of sunk ships as a table, and the one word that a class needs.
+fn sunk_table(reads: [facts.kit.Field], stand: facts.kit.Stand, entries: [record.tables.base.SunkShipEntry]) -> facts.kit.TableAt { table_of(reads, facts.kit.SUNK_SHIPS, stand, [made_row(0, [(SUNK_ENTRIES, .Bytes(list_cell(entries)))])]) }
+fn class_word(reads: [facts.kit.Field]) -> facts.kit.TableAt { table_of(reads, facts.kit.LEXICAL_TOKENS, .Complete, [made_row(7, [(facts.shared.LITERAL, facts.kit.text("destroyer"))])]) }
+
+test "the list of sunk ships tells what it has more than before, between others and twice" {
+    let list = SunkList.new()
+    let (hood, barham, nelson) = (sunk_ship("Hood", 12, 11, 100, 0), sunk_ship("Barham", 12, 11, 101, 0), sunk_ship("Nelson", 11, 12, 102, 0))
+    assert list.take([0u8]) is .Some(nothing) && nothing.is_empty()
+    assert list.take(list_cell([hood, nelson])) is .Some(first) && first == [MoreSunk { ship: 0, nth: 1 }, MoreSunk { ship: 1, nth: 1 }]
+    assert list.take(list_cell([hood, barham, nelson])) is .Some(between) && between == [MoreSunk { ship: 2, nth: 1 }]
+    assert list.take(list_cell([hood, barham, barham, nelson])) is .Some(twice) && twice == [MoreSunk { ship: 2, nth: 2 }]
+    assert list.take(list_cell([barham, nelson])) is .Some(fewer) && fewer.is_empty() && list.counts == [0u32, 1, 1]
+    assert list.take(list_cell([hood, barham, nelson])) is .Some(again) && again == [MoreSunk { ship: 0, nth: 1 }]
+    // A cell that is cut off leaves the last reading as it was.
+    let whole = list_cell([hood, barham, nelson, barham])
+    assert list.take(whole.slice(0, whole.len() - 1)) is .None
+    assert list.take(whole) is .Some(rest) && rest == [MoreSunk { ship: 2, nth: 2 }]
+}
+
+test "whatever happens to the list, each ship is counted as often as it stands there" {
+    let pool: Vec<record.tables.base.SunkShipEntry> = [sunk_ship("Ship $at", 11 + at % 2, 12, 100 + at.to_i32(), 0) for at in 0..5u32]
+    let list = SunkList.new()
+    let (held, before, seed): (Vec<u64>, Vec<u32>, u64) = ([], [0u32, 0, 0, 0, 0], 7)
+    for _ in 0..200u64 {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648
+        let (which, at) = ((seed >> 8) % 5, if held.is_empty() { 0 } else { (seed >> 16) % held.len() })
+        if (seed >> 4) % 3 == 0 && !held.is_empty() { let _ = held.remove(at) } else { held.insert(at, which) }
+        let more = list.take(list_cell([pool[ship].clone() for ship in held]))
+        let now: Vec<u32> = [0u32, 0, 0, 0, 0]
+        for ship in held { now[ship] += 1 }
+        let gained: u64 = 0
+        for ship in 0..5u64 { if now[ship] > before[ship] { gained += (now[ship] - before[ship]).to_u64() } }
+        assert more is .Some(own) && own.len() == gained && list.ships.len() == held.len()
+        for place in 0..held.len() { assert list.known[list.ships[place].to_u64()] == pool[held[place]] }
+        before = now
+    }
+}
+
+fn found_sinkings(hours: [(i32, facts.kit.Stand, Vec<record.tables.base.SunkShipEntry>)], through: i32) -> NavalSinkings {
+    let sweep = SinkingSweep.new()
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let led: Vec<(i32, Vec<facts.kit.TableAt>)> = [(own.0, [sunk_table(reads, own.1, own.2), class_word(reads)]) for own in hours]
+    go_through(mut sweep, led, through)
+    sweep.found()
+}
+test "a run notes each ship that the list gains, and the hours that nobody could read" {
+    let (hood, barham) = (sunk_ship("Hood", 12, 11, 5, 0), sunk_ship("Barham", 12, 11, 11, 88))
+    let found = found_sinkings([(10, .Complete, [hood]), (12, .Complete, [hood, barham]), (13, .InPart, [hood, barham]), (15, .Complete, [hood, barham, barham])], 20)
+    assert [reading.hour for reading in found.readings] == [10i32, 12, 15] && found.ships.len() == 2 && [copy.nth for copy in found.copies] == [1u32, 1, 2]
+    assert [(dark.first, dark.last) for dark in found.dark] == [(13i32, 14i32)] && found.dark_at(12) is .None && found.dark_at(14) is .Some(_)
+    assert NavalSinkings.is_sound(found, 10, 20) && !NavalSinkings.is_sound(found, 11, 20)
+    assert found.places == [SunkPlace { slot: 2, ids: [12] }, SunkPlace { slot: 1, ids: [11] }]
+    // What the run met in its first hour counts for nothing.
+    assert found.classes(.Lost, std.i32.MIN, 14) == [ClassCount { holder: holder_of(2, 12), token: 7, count: 1 }]
+    assert found.classes(.SunkBy, 12, 20) == [ClassCount { holder: holder_of(1, 11), token: 7, count: 1 }]
+    assert found.held(12).from == 12 && found.held(12).until == 13 && found.held(16).from == 15
+}
+
+test "the log tells a ship once, also when the game still lists it after a load" {
+    let (hood, barham) = (sunk_ship("Hood", 12, 11, 5, 0), sunk_ship("Barham", 12, 11, 11, 88))
+    let found = found_sinkings([(10, .Complete, [hood]), (12, .Complete, [hood, barham])], 20)
+    let log = sinkings_log(found, 10, 20, SeenSinkings.nothing())
+    assert log.rows.len() == 2 && [(chosen.row, chosen.value) for chosen in log.log.chosen].len() == 4
+    let again = sinkings_log(found, 10, 20, sinkings_seen(found, log, 10, 20))
+    assert again.rows.is_empty()
+    // Of a line that left the run at hour 11 Barham is new.
+    assert sinkings_log(found, 10, 20, sinkings_seen(found, log, 10, 11)).rows.len() == 1
+    let answer = facts.kit.Answer.new(made_at(20), SINKINGS_DECIMALS)
+    assert log.put(found, 0, 1, mut answer) == 1
+    assert answer.figures[SINKINGS_DATE].units == [11] && answer.figures[SINKINGS_VICTIM].units == [2] && answer.figures[SINKINGS_KILLER].units == [1]
+    assert sinking_combat(answer, 0) is .Ok(combat) && combat.combat == 88
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = sinkings_names(answer, [0])
+        assert names.texts[SINKINGS_SHIP_TEXT][0] is .Some(.Known(ship)) && ship.text() == "The Barham"
+        assert names.texts[SINKINGS_CLASS_TEXT][0] is .Some(.Known(class)) && class.text() == "The destroyer"
+        assert names.texts[SINKINGS_CAUSE_TEXT][0] is .Some(.Known(cause)) && cause.text() == "Sunk by The Scharnhorst"
+    }
+}

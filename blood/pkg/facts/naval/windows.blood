@@ -15,7 +15,7 @@ namespace facts.naval
 pub fn battle_asked(key: game.model.battle_link.NavalBattleKey) -> facts.kit.PageAsk {
     match key {
         .Live { combat, .. } => all_rows(LINKS_COMBAT, combat)
-        .Result(id) => all_rows(LINKS_RESULT, id)
+        .Result { id } => all_rows(LINKS_RESULT, id)
     }
 }
 /// Every row of `naval.battle-links` about a combat that a sinking names.
@@ -127,9 +127,9 @@ pub fn battle_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, o
         let told = LinkRow.at(links.answer, row, as_of_hour, dark)
         match key {
             .Live { combat: wanted, first_hour } => {
-                if own == key { is_there = true; merged.join(told) } else if own is .Result(_) && told.sources.any({ span => span.combat == wanted && span.start_hour == first_hour }) { alone.push(told) }
+                if own == key { is_there = true; merged.join(told) } else if own is .Result { .. } && told.sources.any({ span => span.combat == wanted && span.start_hour == first_hour }) { alone.push(told) }
             }
-            .Result(id) => {
+            .Result { id } => {
                 let is_own = if told.result is .Some(result) { result.id == id } else { false }
                 if !is_own { continue }
                 is_there = true
@@ -144,7 +144,7 @@ pub fn battle_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, o
             if merged.result is .None && alone.len() == 1 { merged.join(alone[0]) }
             merged.link(scope, occurrence, .Some(wanted), merged.result, first_hour)
         }
-        .Result(_) => {
+        .Result { .. } => {
             let .Some(result) = merged.result else { return unlinked(scope, occurrence, game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR) }
             merged.link(scope, occurrence, combat, .Some(result), start ?? result.result_hour)
         }
@@ -229,7 +229,7 @@ priv fn side_at(answer: facts.kit.Answer, at: u64) -> (Vec<u32>, Option<str>) { 
 pub fn battle_detail(details: facts.kit.Page, names: facts.kit.Names, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> Option<game.model.naval_battle.NavalBattleDetail> {
     let answer: view facts.kit.Answer = details.answer
     let rows: Vec<facts.kit.PageRow> = []
-    for row in details.rows { if key is .Result(_) || row_key(answer, row.first.to_u64() * DETAIL_IDS + 1) == .Some(key) { rows.push(row) } }
+    for row in details.rows { if key is .Result { .. } || row_key(answer, row.first.to_u64() * DETAIL_IDS + 1) == .Some(key) { rows.push(row) } }
     if rows.is_empty() { return .None }
     rows.sort_by_key { row => (row.born, row.id) }
     let last = rows[rows.len() - 1].first.to_u64()

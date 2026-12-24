@@ -458,7 +458,9 @@ pub fn detail_row(answer: facts.kit.Answer, row: u64) -> DetailRow { match numbe
 /// its course: status; its countries: attackers, defenders; its fleets: the same
 /// a ship: its name, the spelling of its class, the name that the list has for the class, whether something else than a ship sank it, what sank it,
 /// whether the class of that is known, its spelling, the list's name for it, whether it was an aircraft.
-const DETAIL_IDS: u64 = 10
+/// The last one of a row below a battle is the hour from which on it was told.
+const DETAIL_IDS: u64 = 11
+fn detail_hour(answer: facts.kit.Answer, row: u64) -> i32 { number_at(answer, row * DETAIL_IDS + DETAIL_IDS - 1).to_i64().to_i32() }
 
 /// Puts the row as it is after its last change, with all rows below it, at the end of an answer, and returns how many these are, for
 /// `Dataset.put_log_row`. `changes`: the places of the row's changes up to the asked hour.
@@ -509,7 +511,7 @@ priv fn BattleDetails.put_child(details: BattleDetails, child: DetailChild, key:
     let place = child.place.to_u64()
     answer.keys.push(key)
     answer.ids.push(.Number(child.kind.to_u64()))
-    let ids = answer.ids.len() + DETAIL_IDS - 1
+    let ids = answer.ids.len() + DETAIL_IDS - 2
     let figures: [facts.kit.Figure; 8] = [.Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, .Nothing]
     if child.kind == COURSE {
         let own = details.courses[place]
@@ -547,6 +549,7 @@ priv fn BattleDetails.put_child(details: BattleDetails, child: DetailChild, key:
     }
     for at in 0..DETAILS_FIGURES { answer.push(at, figures[at]) }
     while answer.ids.len() < ids { answer.ids.push(.Nothing) }
+    answer.ids.push(.Number(child.hour.to_i64().to_u64()))
 }
 priv fn count_or_nothing(count: Option<u32>) -> facts.kit.Figure { if count is .Some(number) { .Known(number.to_i64()) } else { .Nothing } }
 /// Behind the five texts of the columns stand three for the cells of rows below a battle, which have texts where the battle has figures.

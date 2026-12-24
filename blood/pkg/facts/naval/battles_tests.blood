@@ -1,0 +1,130 @@
+namespace facts.naval
+
+/// A made-up battle: a German ship (5) attacks an Italian one (6) and a convoy. `stage`: 0 it has not begun, 1 it goes on, 2 the Italian ship is
+/// sunk, 3 it is over and has a result. `began`: the hour that the recorder has for its beginning.
+priv fn battle_tables(reads: [facts.kit.Field], stage: u32, began: i32) -> Vec<facts.kit.TableAt> {
+    let (goes_on, is_over, is_lost) = (stage == 1 || stage == 2, stage == 3, stage >= 2)
+    let lost = cell(if is_lost { 1 } else { 0 })
+    let battles = table_of(reads, facts.kit.NAVAL_BATTLES, .Complete, [made_row(88, [(BATTLE_BEGAN, cell(began.to_i64())), (BATTLE_SUNK[1], lost)])])
+    let combats = table_of(reads, facts.kit.NAVAL_COMBATS, .Complete, [made_row(88, [(COMBAT_PROVINCE, cell(5521))])])
+    let members = table_of(reads, facts.kit.NAVAL_COMBAT_PARTICIPANTS, .Complete, [
+        MadeRow { key: member_key(88, 0, 0), cells: [(MEMBER_SHIP, cell(5)), (MEMBER_OWNER, cell(11))] }
+        MadeRow { key: member_key(88, 1, 0), cells: [(MEMBER_SHIP, cell(6)), (MEMBER_OWNER, cell(12)), (MEMBER_STATE, cell(if is_lost { SUNK_FLAG } else { 0 }))] }
+        MadeRow { key: member_key(88, 1, 1), cells: [(MEMBER_OWNER, cell(12))] }
+    ])
+    let hulls = table_of(reads, facts.kit.NAVAL_COMBAT_SHIPS, .Complete, [MadeRow { key: member_key(88, 1, 0), cells: [(MEMBER_VARIANT, cell(3))] }])
+    let costs = table_of(reads, facts.kit.VARIANT_STATS, .Complete, [made_row(3, [(VARIANT_COST, cell(700_000))])])
+    let ships = table_of(reads, facts.kit.SHIPS, .Complete, [made_row(5, [(SHIP_STRENGTH, cell(100))]), made_row(6, [(SHIP_STRENGTH, cell(if is_lost { 0 } else { 100 }))])])
+    let results = table_of(reads, facts.kit.NAVAL_RESULTS, .Complete, [made_row(300, [(RESULT_PROVINCE, cell(5521)), (RESULT_HOUR, cell(14)), (RESULT_WINNER, cell(1))])])
+    let seen = table_of(reads, facts.kit.NAVAL_RESULT_OBSERVATIONS, .Complete, [
+        made_row(300, [(SEEN_COMBAT, cell(88)), (SEEN_BEGAN, cell(began.to_i64())), (SEEN_SHIPS[0], cell(1)), (SEEN_SHIPS[1], cell(1)), (SEEN_CONVOYS[1], cell(1)), (SEEN_SUNK[1], cell(1))])
+    ])
+    let nations = table_of(reads, facts.kit.NAVAL_RESULT_COUNTRIES, .Complete, [made_row((300u64 << 40) | 11, []), made_row((300u64 << 40) | (1u64 << 32) | 12, [])])
+    let sources = table_of(reads, facts.kit.NAVAL_RESULT_SOURCES, .Complete, [made_row(1, [(SOURCE_HOUR, cell(14)), (SOURCE_RESULT, cell(300)), (SOURCE_COMBAT, cell(88)), (SOURCE_CREATED, cell(began.to_i64()))])])
+    let sinkings: Vec<record.tables.base.SunkShipEntry> = if is_lost { [sunk_ship("Barham", 12, 11, 12, 88)] } else { [] }
+    [
+        there_if(battles, goes_on), there_if(combats, goes_on), there_if(members, goes_on), there_if(hulls, goes_on), costs, ships
+        there_if(results, is_over), there_if(seen, is_over), there_if(nations, is_over), there_if(sources, is_over), sunk_table(reads, .Complete, sinkings), class_word(reads)
+    ]
+}
+/// The table with all its rows, or with none of them there.
+fn there_if(table: facts.kit.TableAt, is_there: bool) -> facts.kit.TableAt {
+    let own = table.clone()
+    if !is_there { for at in 0..table.keys.len() { own = facts.kit.without(own, at) } }
+    own
+}
+fn found_battles(run: u32, began: i32, stages: [(i32, u32)], through: i32) -> NavalBattles {
+    let sweep = BattleSweep.new(run)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let led: Vec<(i32, Vec<facts.kit.TableAt>)> = [(own.0, battle_tables(reads, own.1, began)) for own in stages]
+    go_through(mut sweep, led, through)
+    sweep.found()
+}
+/// The battle in one run, from beginning to end.
+fn whole_battle() -> NavalBattles { found_battles(0, 10, [(9, 0), (10, 1), (12, 2), (14, 3)], 20) }
+
+test "a battle is one row from its beginning to its result" {
+    let found = whole_battle()
+    assert found.lives == [LiveBattle { combat: 88, first_hour: 10 }] && [sight.hour for sight in found.live] == [10i32, 12] && NavalBattles.is_sound(found, 9, 20)
+    assert found.fallen == [FallenShip { hour: 12, battle: 0, loss: FoundLoss { side: 1, place: 0, cost: .Some(700_000) } }] && found.gone == [LiveGone { hour: 14, battle: 0, unharmed: false }]
+    let log = battles_log(found, BattleSpan { run: 0, first: 9, last: 20 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && log.log.amended == [facts.kit.Amended { run: 0, row: 0, hour: 12 }, facts.kit.Amended { run: 0, row: 0, hour: 14 }]
+    assert [(chosen.value, chosen.row) for chosen in log.log.chosen] == [(1u64, 0u32), (2, 0)]
+    let answer = facts.kit.Answer.new(made_at(20), BATTLES_FIGURES)
+    let now = BattleNow.of(log, 0)
+    now.change(log, 0)
+    let _ = now.put(0, mut answer)
+    now.change(log, 1)
+    let _ = now.put(0, mut answer)
+    assert answer.figures[BATTLES_ATTACKER].units == [1, 1] && answer.figures[BATTLES_DEFENDER].units == [2, 2] && answer.figures[BATTLES_DEFENDER_CONVOYS].units == [1, 1]
+    // While it goes on its losses are a lower bound.
+    assert answer.figure(BATTLES_DEFENDER_SUNK, 0) is .Part { bound, .. } && bound == .AtLeast && answer.figure(BATTLES_DEFENDER_SUNK, 1) is .Known(_)
+    assert answer.figures[BATTLES_DEFENDER_IC].units == [700_000, 700_000] && answer.figures[BATTLES_ATTACKER_IC].units == [0, 0]
+    assert battle_status(answer, 0) == .Ongoing && battle_status(answer, 1) == .AttackerWon && battle_key_of(answer, 1) == .Some(game.model.battle_link.NavalBattleKey.Live { combat: 88, first_hour: 10 })
+}
+priv const BATTLES_FIGURES: [u8; 14] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 5, 0]
+
+test "a battle goes on in the run that loaded the game" {
+    let first = whole_battle()
+    let span = BattleSpan { run: 0, first: 9, last: 11 }
+    let before = battles_log(first, span, OpenBattles.nothing())
+    // The recorder meets it anew in the first hour of its run.
+    let second = found_battles(1, 12, [(12, 1), (13, 2), (15, 3)], 20)
+    let log = battles_log(second, BattleSpan { run: 1, first: 12, last: 20 }, battles_open(first, before, span))
+    assert log.rows.is_empty() && [change.hour for change in log.log.amended] == [12i32, 13, 15] && log.log.amended.all({ change => change.run == 0 && change.row == 0 })
+    let answer = facts.kit.Answer.new(made_at(20), BATTLES_FIGURES)
+    let now = BattleNow.of(before, 0)
+    now.change(log, 2)
+    let _ = now.put(0, mut answer)
+    assert battle_status(answer, 0) == .AttackerWon && answer.figures[BATTLES_DATE].units == [10] && answer.figures[BATTLES_DEFENDER_SUNK].units == [1]
+    // Whole hours between the runs end it: the later run has a row of its own.
+    let cut = battles_open(first, before, span)
+    cut.breaks_off()
+    assert battles_log(second, BattleSpan { run: 1, first: 12, last: 20 }, cut).rows.len() == 1
+}
+
+test "hours in which the battles were not whole are dark, and a battle is still the same one behind them" {
+    let sweep = BattleSweep.new(0)
+    let reads = facts.sweep.Sweep.reads(sweep)
+    let blind = battle_tables(reads, 1, 10)
+    blind[0] = blind[0].clone()
+    blind[0].stand = .InPart
+    go_through(mut sweep, [(10, battle_tables(reads, 1, 10)), (11, blind), (13, battle_tables(reads, 1, 10))], 20)
+    let found = sweep.found()
+    assert [(dark.first, dark.last) for dark in found.dark] == [(11i32, 12i32)] && found.lives.len() == 1
+    let log = battles_log(found, BattleSpan { run: 0, first: 10, last: 20 }, OpenBattles.nothing())
+    assert log.rows.len() == 1 && log.log.dark.len() == 1
+    // What could be watched has the hole in it.
+    let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
+    let _ = found.links.put(0, 0, [at.to_u32() for at in 0..found.links.changes.len()], mut answer)
+    assert word_at(answer, 2) == "10:10" && answer.figures[LINKS_OPEN_LIVE].units == [13]
+}
+const LINKS_DECIMALS: [u8; 11] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+test "the row of a link has the hours, the leader, the result and where it came from" {
+    let links = whole_battle().links
+    assert links.rows.len() == 1 && BattleLinks.is_sound(links, 9, 20) && links.log.chosen.any({ chosen => chosen.column == LINKS_RESULT.to_u32() && chosen.value == 300 && chosen.since == 14 })
+    let answer = facts.kit.Answer.new(made_at(20), LINKS_DECIMALS)
+    let _ = links.put(0, 0, [], mut answer)
+    let _ = links.put(0, 0, [at.to_u32() for at in 0..links.changes.len()], mut answer)
+    assert [word_at(answer, at) for at in 0..5u64] == ["combat:88:10", "GER", "", "", ""] && answer.figures[LINKS_OPEN_LIVE].units[0] == 10 && answer.figures[LINKS_LEAD_SLOT].units == [1, 1]
+    assert [word_at(answer, at) for at in 5..10u64] == ["combat:88:10", "GER", "10:13", "300:14:14", "88:10:14"]
+    assert answer.figures[LINKS_END].units[1] == 14 && answer.figures[LINKS_DELETION].units[1] == 14 && answer.is_nothing(LINKS_OPEN_LIVE, 1) && answer.is_nothing(LINKS_END, 0)
+}
+
+test "the details tell the course, the countries and the ship that was named" {
+    let details = whole_battle().details
+    assert details.rows.len() == 1 && BattleDetails.is_sound(details, 9, 20)
+    let answer = facts.kit.Answer.new(made_at(20), DETAILS_DECIMALS)
+    let count = details.put(0, 0, [at.to_u32() for at in 0..details.changes.len()], mut answer)
+    assert count.to_u64() == answer.keys.len() && answer.ids.len() == answer.keys.len() * DETAIL_IDS
+    let kinds: Vec<DetailRow> = [detail_row(answer, at) for at in 0..answer.keys.len()]
+    assert kinds[0] == .Battle && kinds[1] == .Course && kinds[2] == .Countries && kinds[3] == .Fleets && kinds[4] == .Course && kinds[5] == .Ship && kinds[kinds.len() - 1] == .Course
+    assert detail_hour(answer, 1) == 10 && detail_hour(answer, 5) == 12 && detail_hour(answer, answer.keys.len() - 1) == 14
+    provide { facts.kit.Plain(.Ok(12)) } {
+        let names = battle_details_names(answer, [0, 5])
+        assert names.texts[2][0] is .Some(.Known(status)) && status.text() == "Attacker Won"
+        assert names.texts[5][1] is .Some(.Known(ship)) && ship.text() == "The Barham" && names.texts[7][1] is .Some(.Known(cause)) && cause.text() == "Sunk by The Scharnhorst"
+    }
+}
+const DETAILS_DECIMALS: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]

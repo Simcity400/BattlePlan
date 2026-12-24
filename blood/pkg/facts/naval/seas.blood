@@ -268,16 +268,18 @@ pub fn supremacy_key(key: facts.kit.RowKey) -> str { if key.high == EVERY_VIEWER
 /// From which score on each sea region counts as controlled. Terrain and defines of the game's files say it, so it is asked for once and
 /// lent to whoever draws lines: `Drawing` cannot ask `Content`.
 pub struct SeaRules { minima: Result<Map<u32, Result<i64, str>>, str>, ratio: Result<i64, str> }
+/// The regions of the game's files are counted from 1 on without a gap, as the game keeps them in a list by number.
 pub fn SeaRules.read() -> SeaRules needs { facts.kit.Content } {
-    let minima: Result<Map<u32, Result<i64, str>>, str> = match facts.kit.Content.strategic_areas() {
-        .Err(why) => .Err(why)
-        .Ok(areas) => {
-            let held: Map<u32, Result<i64, str>> = Map.new()
-            for area in areas { held.insert(area, minimum_of(area)) }
-            .Ok(held)
-        }
+    let held: Map<u32, Result<i64, str>> = Map.new()
+    let area: u32 = 1
+    loop {
+        let told = facts.kit.Content.strategic_area(area)
+        if told is .Err(why) { return SeaRules { minima: .Err(why), ratio: threshold_ratio() } }
+        let .Ok(.Some(own)) = told else { break }
+        held.insert(area, facts.shared.naval_minimum(own.naval_terrain))
+        area += 1
     }
-    SeaRules { minima, ratio: threshold_ratio() }
+    SeaRules { minima: .Ok(held), ratio: threshold_ratio() }
 }
 priv fn SeaRules.minimum(rules: SeaRules, area: u32) -> Result<i64, str> {
     match rules.minima {
