@@ -16,12 +16,12 @@ priv fn themed(design: draw.style.Design, name: str) -> Themed needs { sys.maths
 /// `fonts`: the app's own, or behind it the families of a theme.
 priv fn letters_of(fonts: str, side: u32, ground: draw.shapes.Ground) -> draw.shapes.Letters needs { glyph.fill.Processor, glyph.fonts.Folders, glyph.shape.HarfBuzz, std.sys.Fs } {
     let names = std.text.split(fonts, "|")
-    if names.len() < 6 { return draw.shapes.Letters.open(.App(draw.shapes.OwnFonts {}), side, ground) }
+    if names.len() < 6 { return draw.shapes.Letters.open(.App(draw.shapes.OwnFonts {}), side, ground, 0) }
     let own: Vec<Option<str>> = [.Some(std.text.replace(names[i], "_", " ")) for i in 1..6u64]
     let text = glyph.Text.open(.BuiltIn)
     let found = draw.shapes.OwnFonts.of(text, glyph.Families { interface: own[0].clone(), display: own[1].clone(), tables: own[2].clone(), diagnostics: own[3].clone(), figures: own[4].clone() })
     text.close()
-    draw.shapes.Letters.open(.App(found), side, ground)
+    draw.shapes.Letters.open(.App(found), side, ground, 0)
 }
 
 /// One frame of a page: what is drawn, what can be pressed, and where the next thing goes.

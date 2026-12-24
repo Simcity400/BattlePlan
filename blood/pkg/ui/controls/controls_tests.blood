@@ -98,7 +98,7 @@ test "the details of a status box are opened, marked, scrolled and copied" {
         let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
         let styles = tokens.styles(design)
         let drawings = draw.icons.Drawings.new()
-        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark)
+        let letters = draw.shapes.Letters.open(.Recorder([]), 2048, .Dark, 0)
         let is_read = true
         look_and_read(Look { c: styles.chrome, frame: styles.frame, tokens, drawings, scale: 1.0 }, mut letters) catch { draw.shapes.Outdated {} => is_read = false }
         letters.close()
