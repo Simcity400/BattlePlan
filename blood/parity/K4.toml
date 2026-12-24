@@ -1,0 +1,68 @@
+unit = "K4"
+note = """The Rust collector's own callbacks run beside ours (blood/apps/parity/K4; `reference.py` says how its program is made: the callbacks are called through the arrays that install them, and each mark that a registry
+is given is noted). Both have the same memory, the same calls and a game's function that changes what was read. After each step the touched rows of every watch and all that was told must be the same.
+What the hooks of other units say to these watches (relations, party leaders, buildings, parts of characters, politics, templates, models of ships, destruction of equipment) is said by the test in their place, and
+on the Rust side by the functions that those hooks call."""
+folders = ["pkg/collector/observe/changes"]
+
+[[case]]
+kind = "vectors"
+inputs = "hoi4.exe"
+what = "made games of 200 steps: a hook of this unit, or what another unit's hook says, is called with fitting or any arguments, over a small whole game (E11's) in which whatever is read first is made up then; in three of four games some of it can't be read. The game's function changes what was read and calls other hooked functions, up to three deep: a strike its damage, wars and annexations their states"
+rust = "changes made GAME_FILE FIRST COUNT 200 INPUT OUT"
+blood = "parity_k4 made GAME_FILE INPUT OUT"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe and day.trace of Z6"
+what = "the recorded day: each of its 177,581 calls of these functions with its registers, nested and on its own thread, and the memory as today's collector saw it there"
+rust = "changes day GAME_FILE TRACE INPUT OUT MARKS WALKS"
+blood = "parity_k4 day GAME_FILE INPUT OUT"
+
+[[case]]
+kind = "trace"
+inputs = "hoi4.exe and day.trace of Z6"
+what = "the walk over the provinces and their areas at the day's 26 captures with the touches of the hours between: every row, every area, and how many rows were carried, read and refreshed"
+rust = "changes day, its WALKS"
+blood = "parity_k4 walks GAME_FILE TRACE MARKS OUT"
+
+[[case]]
+kind = "cost"
+what = "the callbacks of an hour of the recorded day, over real memory and with a game's function that does nothing: both programs in turn, five rounds of the middle of 21"
+rust = "changes cost GAME_FILE DAY HOUR 21 OUT"
+blood = "parity_k4 cost GAME_FILE DAY HOUR 21 OUT"
+
+[[case]]
+kind = "controls"
+what = "27 mistakes in one build, one in each folder (wrong.py)"
+
+[[allowed]]
+where = "PoliticsStructure, Popularities"
+why = "Ours names the country, or all when it can't be told. The app has one mark for all countries."
+
+[[allowed]]
+where = "watches with one key"
+why = "`it` and `all of it` are the same."
+
+[[allowed]]
+where = "what a track of a doctrine gains in a day"
+why = """The app taps the two places where the game's workers store it. Here a tap must lie inside a hooked function of its own thread, and there is none: the recording would end at midnight. The game's own function goes over the
+same statuses right after, on the thread of the hour (`CDoctrineSystem::DailyUpdate`), and that hook tells that the status's folders are new. On the recorded day: 2,984 gains and 440 statuses in one midnight."""
+
+[[allowed]]
+where = "more rows than the app, never fewer"
+why = """Ours looks a second time after the function where the receiver can be another one then; a deleted army is told to both readers of orders; an opinion or a command for wings that can't be read is touched, where the app
+passes over it. A row that is touched without need is read again and is the same."""
+
+[[allowed]]
+where = "why an hour is refused"
+why = """When two things in one hour can't be read, the app names the one of the inner call and ours the first. For an address beyond the last one the words differ. Rust reads a building's health with four unused bytes between
+its numbers and refuses when only those can't be read. Both refuse the hour in the first two cases; the third needs half an object to be gone."""
+
+[[allowed]]
+where = "the hour after a refused one"
+why = "The app gives it up as well, because a writer may have run into it. Behind the gate no writer is under way, so it is told. The comparison lets the app's books go on by three hours after each step."
+
+[[allowed]]
+where = "the reset of a diplomacy at address 0"
+why = "The app reads on from 0 and touches all, ours touches 0. The game would have crashed before."
