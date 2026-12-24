@@ -43,10 +43,10 @@ pub fn Packet.pack(head: PacketHead, batch: Batch) -> Packet needs { codec.zstd.
     if head.from_qpc > head.to_qpc || head.world == 0 || head.capture == 0 { fail record.Invalid { why: "invalid command packet interval" } }
     let raw = std.bytes.Bytes.new()
     batch.put(head.from_qpc, head.to_qpc, .Clock, mut raw)?
-    Packet.of(head, .None, .Clock, raw)?
+    Packet.stored(head, .None, .Clock, raw)?
 }
 
-priv fn Packet.of(head: PacketHead, phase: Option<Phase>, layout: Layout, raw: [u8]) -> Packet needs { codec.zstd.Library } fails { record.Invalid } {
+fn Packet.stored(head: PacketHead, phase: Option<Phase>, layout: Layout, raw: [u8]) -> Packet needs { codec.zstd.Library } fails { record.Invalid } {
     if raw.len() > LARGEST { fail record.Invalid { why: "command packet exceeds record bound" } }
     let packed: Vec<u8> = []
     if raw.len() > PACK_FROM {
@@ -85,7 +85,7 @@ priv fn Packet.renewed(packet: Packet) -> Packet needs { codec.zstd.Library } fa
     let batch = Batch.take(raw, packet.head.from_qpc, packet.head.to_qpc, packet.layout)?
     let again = std.bytes.Bytes.new()
     batch.put(packet.head.from_qpc, packet.head.to_qpc, packet.layout, mut again)?
-    if again.view_of() == raw.view_of() { packet.clone() } else { Packet.of(packet.head, packet.phase, packet.layout, again)? }
+    if again.view_of() == raw.view_of() { packet.clone() } else { Packet.stored(packet.head, packet.phase, packet.layout, again)? }
 }
 
 fn Packet.put(packet: Packet, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
