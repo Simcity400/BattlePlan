@@ -1302,8 +1302,8 @@ mod store {
                 if reload { journal = asked.journal(); journal.load(&state)?; }
                 if rebuilt {
                     match again(asked, &mut store, &journal, &pinned) {
-                        Err(error) if damage => { say(out, &format!("refused: {error}")); return Ok(()) }
-                        made => (store, journal) = made?,
+                        Err(error) => { say(out, &format!("refused: {error}")); return Ok(()) }
+                        Ok(made) => (store, journal) = made,
                     }
                 }
             }
