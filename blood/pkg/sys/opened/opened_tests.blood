@@ -1,0 +1,39 @@
+namespace sys.opened
+
+priv fn refusal(path: str, how: How) -> Option<Refused> needs { Native, std.sys.Fs } {
+    let opened = try write_alone(path, how)
+    match move opened {
+        .Ok(file) => {
+            std.sys.Fs.close_quiet(move file)
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+}
+
+test "one writes and the others read" {
+    provide { std.sys.Host, Native } {
+        let folder = std.r#test.TempDir.with_prefix("opened")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, moved) = (std.path.join(folder.path(), "a file \u{e4}.battleplan"), std.path.join(folder.path(), "another.battleplan"))
+        assert refusal(path, .Existing) is .Some(.File(_))
+        let file = write_alone(path, .New)?
+        assert refusal(path, .New) is .Some(.File(_))
+        let _ = std.sys.Fs.write_at(file, 0, b"one")?
+        assert refusal(path, .Existing) is .Some(.Busy { .. })
+        assert std.sys.Fs.read_text(path)? == "one"
+        let .Some(reader) = read_again(file) else { fail std.sys.IoError { kind: .NotFound, path: path.clone() } }
+        assert is_at(file, path) && are_same(file, reader)
+        assert path_of(file) is .Some(now) && now.ends_with("a file \u{e4}.battleplan")
+        std.sys.Fs.rename(path, moved)?
+        assert !is_at(file, path) && is_at(reader, moved)
+        assert path_of(reader) is .Some(now) && now.ends_with("another.battleplan")
+        let _ = std.sys.Fs.write_at(file, 3, b" two")?
+        let read = std.bytes.Bytes.new()
+        assert std.sys.Fs.read_at(reader, 0, 7, mut read)? == 7 && read.view_of() == b"one two"
+        std.sys.Fs.close(move file)?
+        let next = write_alone(moved, .Either)?
+        std.sys.Fs.close(move next)?
+        std.sys.Fs.close(move reader)?
+    }
+}

@@ -1,0 +1,131 @@
+/// Writes a capture. Every record is with the system when its call returns; the caller brings ended segments to the disk.
+namespace record.journal
+
+pub linear struct JournalWriter {
+    folder: str
+    capture: u32
+    segment: u32
+    file: std.os.Fd
+    /// Where the last whole record ends. What a write that failed left behind it is written over by the next one.
+    at: u64
+    /// Whether the segment holds a record.
+    used: bool
+    head: std.bytes.Bytes
+}
+
+/// Begins a capture in a folder that is there. `identity` is what `CaptureIdentity.put` writes.
+pub fn JournalWriter.create(folder: str, capture: u32, identity: [u8], record_: Capture) -> JournalWriter needs { std.sys.Fs } fails { Failed } {
+    let file = open_segment(folder, SegmentName { capture, segment: 0 })?
+    let writer = JournalWriter { folder: folder.clone(), capture, segment: 0, file: move file, at: MAGIC.len(), used: false, head: std.bytes.Bytes.new() }
+    let body = std.bytes.Bytes.new()
+    put_field(mut body, identity)
+    record_.put([], mut body)
+    if (try writer.append(BEGIN, body, [])) is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer
+}
+
+priv fn open_segment(folder: str, name: SegmentName) -> std.os.Fd needs { std.sys.Fs } fails { Failed } {
+    let file = std.sys.Fs.open(std.path.join(folder, name.text()), .CreateNew) catch { error => fail .File(error) }
+    if (try std.sys.Fs.write_at(file, 0, MAGIC)) is .Err(error) {
+        std.sys.Fs.close_quiet(move file)
+        fail .File(error)
+    }
+    file
+}
+
+pub fn JournalWriter.capture(writer: JournalWriter) -> u32 { writer.capture }
+
+priv fn JournalWriter.write(writer: JournalWriter, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let _ = std.sys.Fs.write_at(writer.file, at, bytes) catch { error => fail .File(error) }
+}
+
+/// Writes a record whose bytes are `body` and then `rest`.
+priv fn JournalWriter.append(mut writer: JournalWriter, kind: u8, body: [u8], rest: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let length = body.len() + rest.len()
+    if length > MOST_RECORD_BYTES { fail wrong("A journal record passes the largest record") }
+    writer.head.clear()
+    writer.head.push_byte(kind)
+    writer.head.push_u32_le(length.to_u32())
+    writer.head.push_bytes(body)
+    let sum = std.hash.crc32_from(std.hash.crc32(writer.head.view_of()), rest)
+    let at = writer.at
+    if rest.is_empty() { writer.head.push_u32_le(sum) }
+    writer.write(at, writer.head.view_of())?
+    at += writer.head.len()
+    if !rest.is_empty() {
+        writer.write(at, rest)?
+        at += rest.len()
+        writer.head.clear()
+        writer.head.push_u32_le(sum)
+        writer.write(at, writer.head.view_of())?
+        at += 4
+    }
+    writer.at = at
+    writer.used = true
+}
+
+/// Ends the segment and begins the next, and returns the ended one: it is on the disk only once its file is synced. Nothing when
+/// the segment holds no record.
+pub fn JournalWriter.next_segment(mut writer: JournalWriter) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Failed } {
+    if !writer.used { return .None }
+    if writer.segment == std.u32.MAX { fail wrong("A journal's segments pass 2^32") }
+    writer.append(NEXT, [], [])?
+    let next = open_segment(writer.folder, SegmentName { capture: writer.capture, segment: writer.segment + 1 })?
+    let ended = std.mem.replace(mut writer.file, move next)
+    writer.segment += 1
+    writer.at = MAGIC.len()
+    writer.used = false
+    .Some(move ended)
+}
+
+/// Begins a run: hours of one branch that follow each other. `why` is one of `RUN_START` and its neighbours.
+pub fn JournalWriter.run(mut writer: JournalWriter, branch: u64, why: u8, first_hour: i32) needs { std.sys.Fs } fails { Failed } {
+    if writer.used { fail wrong("A run starts in a segment of its own") }
+    let body = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut body, branch)
+    body.push_byte(why)
+    record.codec.push_varint_u64(mut body, ((first_hour << 1) ^ (first_hour >> 31)).to_u32().to_u64())
+    writer.append(RUN, body, [])?
+}
+
+/// Writes an hour: its manifest, and its sections one behind the other.
+pub fn JournalWriter.hour(mut writer: JournalWriter, witness: Option<Witness>, manifest: [u8], sections: [u8]) needs { std.sys.Fs } fails { Failed } {
+    let body = std.bytes.Bytes.with_capacity(manifest.len() + 27)
+    Witness.put(witness, mut body)
+    put_field(mut body, manifest)
+    writer.append(HOUR, body, sections)?
+}
+
+/// Writes records of the spool that belong to no hour.
+pub fn JournalWriter.controls(mut writer: JournalWriter, controls: [Vec<u8>]) needs { std.sys.Fs } fails { Failed } {
+    if controls.is_empty() { return }
+    let body = std.bytes.Bytes.new()
+    record.codec.push_varint_u64(mut body, controls.len())
+    for control in controls { put_field(mut body, control) }
+    writer.append(CONTROLS, body, [])?
+}
+
+/// Ends the capture, and has its last segment on the disk. The writer is gone afterwards also when that fails.
+pub fn JournalWriter.finish(move writer: JournalWriter, stop: Option<JournalStop>) needs { std.sys.Fs } fails { Failed } {
+    let body = std.bytes.Bytes.new()
+    JournalStop.put(stop, mut body)
+    let ended = try writer.end(body)
+    writer.close()
+    ended?
+}
+
+priv fn JournalWriter.end(mut writer: JournalWriter, body: [u8]) needs { std.sys.Fs } fails { Failed } {
+    writer.append(FINISH, body, [])?
+    // An hour that could not be written whole may have left more behind it.
+    std.sys.Fs.truncate(writer.file, writer.at) catch { error => fail .File(error) }
+    std.sys.Fs.sync(writer.file, .Ordered) catch { error => fail .File(error) }
+}
+
+/// Lets go of the capture where it is, as a stop of the program would.
+pub fn JournalWriter.close(move writer: JournalWriter) needs { std.sys.Fs } {
+    let JournalWriter { file, .. } = move writer
+    std.sys.Fs.close_quiet(move file)
+}

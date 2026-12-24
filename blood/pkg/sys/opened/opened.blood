@@ -1,0 +1,90 @@
+/// Files that somebody else may have open as well: writing one that others only read, opening the same one again though its name has
+/// changed, and asking where an open file is by now.
+namespace sys.opened
+
+pub shareable extern service Native {
+    /// Whether anybody has the file open to write it. Linux can't tell.
+    fn by_a_writer(file: u64) -> u32 = "sys_opened_by_a_writer"
+    /// Marks an open file as ours to write, until it is closed. Not when another open file has that mark.
+    fn claim(file: u64) -> u32 = "sys_opened_claim"
+    fn path(file: u64, mut to: [u8]) -> u64 = "sys_opened_path"
+}
+
+/// Why a file was not opened.
+pub enum Refused {
+    /// Another writer has it open.
+    Busy { path: str }
+    File(std.sys.IoError)
+}
+
+pub fn Refused.text(refused: Refused) -> str {
+    match refused {
+        .Busy { path } => "$path: another writer has this recording open"
+        .File(error) => std.text.show(error)
+    }
+}
+
+@derive(Copy, Eq)
+pub enum How {
+    Existing
+    /// Refused when there is one.
+    New
+    /// Made when there is none.
+    Either
+}
+
+/// Opens a file for reading and writing, as its only writer. Others may read it, rename it and delete it meanwhile. The Rust app's
+/// writers are kept out by Windows, because they share nothing with a writer, and ours by the mark.
+pub fn write_alone(path: str, how: How) -> std.os.Fd needs { Native, std.sys.Fs } fails { Refused } {
+    if how != .New && (try std.sys.Fs.open(path, .Read)) is .Ok(looked) {
+        let is_written = number_of(looked) { number => Native.by_a_writer(number).to_u64() } != 0
+        std.sys.Fs.close_quiet(move looked)
+        if is_written { fail .Busy { path: path.clone() } }
+    }
+    let file = std.sys.Fs.open(path, match how { .Existing => .ReadWrite, .New => .ReadWriteCreateNew, .Either => .ReadWriteCreate }) catch { error => fail .File(error) }
+    // Whoever renamed or replaced it between the two steps may write it as well.
+    let is_ours = number_of(file) { number => Native.claim(number).to_u64() } != 0
+    if !is_ours || !is_at(file, path) {
+        std.sys.Fs.close_quiet(move file)
+        fail .Busy { path: path.clone() }
+    }
+    file
+}
+
+/// The same open file once more, for reading, whatever its name is by now. None when it has no name any more.
+pub fn read_again(file: std.os.Fd) -> Option<std.os.Fd> needs { Native, std.sys.Fs } {
+    // It may get another name between asking for it and opening it, but not again and again.
+    for _ in 0..3u8 {
+        let .Some(path) = path_of(file) else { return .None }
+        if (try std.sys.Fs.open(path, .Read)) is .Ok(again) {
+            if are_same(file, again) { return .Some(move again) }
+            std.sys.Fs.close_quiet(move again)
+        }
+    }
+    .None
+}
+
+/// Hands on the system's own number of an open file.
+priv fn number_of(file: std.os.Fd, use: u64 -> u64) -> u64 {
+    if std.os.target() is .Windows { std.os.with_win32_handle(file.borrow()) { handle => use(handle) } ?? 0 } else { use(file.borrow().raw_fd().to_u64()) }
+}
+
+/// Where an open file is by now, if the system can tell.
+pub fn path_of(file: std.os.Fd) -> Option<str> needs { Native } {
+    // Windows' longest path has 32,767 units, and none of them takes more than three bytes.
+    let room: Vec<u8> = Vec.filled(98_304, 0)
+    let length = number_of(file) { number => Native.path(number, mut room[..]) }
+    if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(room[..length])) }
+}
+
+/// Whether this name still leads to the open file.
+pub fn is_at(file: std.os.Fd, path: str) -> bool needs { std.sys.Fs } {
+    let (held, named) = (try std.sys.Fs.stat_fd(file), try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)))
+    if held is .Ok(held) && named is .Ok(named) { held.file_id().is_some() && held.file_id() == named.file_id() } else { false }
+}
+
+/// Whether both are the same file.
+pub fn are_same(a: std.os.Fd, b: std.os.Fd) -> bool needs { std.sys.Fs } {
+    let (a, b) = (try std.sys.Fs.stat_fd(a), try std.sys.Fs.stat_fd(b))
+    if a is .Ok(a) && b is .Ok(b) { a.file_id().is_some() && a.file_id() == b.file_id() } else { false }
+}
