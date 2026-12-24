@@ -2,6 +2,7 @@
 Package {
     name: "map"
     caps: [.Fs, .Scheduler]
+    test_caps: [.Fs, .Env, .Scheduler]
     ffi: Ffi {}
     deps: [
         Dep { name: "uint", source: .Blood }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "game" }

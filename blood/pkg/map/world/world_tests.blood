@@ -1,0 +1,89 @@
+namespace map.world
+
+priv const LIMITS: map.layers.run.Limits = map.layers.run.Limits {
+    counters: 900.0f32, units: 120.0f32, ships: 240.0f32, unit_arrows: 875.0f32, land_combats: 1500.0f32, naval_combats: 1500.0f32, naval_missions: 1600.0f32
+    bases: 900.0f32, map_objects: 1100.0f32, sprawl: 220.0f32, railways: 300.0f32, weather: 1500.0f32, fog: 400.0f32, map_text: 500.0f32, labels: 1100.0f32
+    names: 260.0f32, snow_grade: 700.0f32
+}
+
+priv fn options() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}
+
+priv fn at(height: f32) -> map.layers.run.Heights { map.layers.run.Heights { height, target: .None } }
+
+test "the first picture asks for what its camera shows, and the rest comes later" {
+    let far = needed_at(options(), at(1800.0f32), LIMITS, 700.0f32, true)
+    assert far.contains(.Relief) && far.contains(.Fills) && far.contains(.Letters) && far.contains(.Table)
+    for step in [Step.Trees, Step.Figures, Step.Aircraft, Step.Trains, Step.Buildings, Step.Weather, Step.Cards, Step.Sounds] { assert !far.contains(step) }
+    let near = needed_at(options(), at(100.0f32), LIMITS, 700.0f32, true)
+    for step in [Step.Trees, Step.Figures, Step.Aircraft, Step.Trains, Step.Buildings, Step.Weather, Step.LandCounters] { assert near.contains(step) }
+    // A free camera has no interface of its own.
+    assert !needed_at(options(), at(1800.0f32), LIMITS, 700.0f32, false).contains(.Controls)
+    let rest = later(far)
+    assert far.len() + rest.len() == STEPS
+    for step in rest { assert !far.contains(step) }
+}
+
+test "every part has a name of its own" {
+    let names: Set<str> = Set.new()
+    for place in 0..STEPS {
+        assert Step.of(place).index() == place
+        assert names.insert(Step.of(place).name().clone())
+    }
+}
+
+test "the longest job goes first, and a part waits for its shaders" {
+    let steps = [Step.Sounds, Step.Relief, Step.Trees].to_vec()
+    let plan = Plan { steps, texts: [], open: [0, 0, 2], waiters: [[2], [2]], ready: [.Read(0), .Read(1)] }
+    assert plan.next() is .Some(first) && first is .Read(1)
+    plan.done(.Read(1))
+    assert plan.next() is .Some(second) && second is .Read(0) && plan.next() is .None
+    plan.done(.Compile(0))
+    assert plan.next() is .None
+    plan.done(.Compile(1))
+    assert plan.next() is .Some(last) && last is .Read(2)
+}
+
+test "a part that is not there says why" {
+    let parts = Parts.nothing()
+    assert parts.awaits([Step.Trees, Step.Relief]) == [Step.Trees, Step.Relief]
+    assert (try parts.bare().trees()) is .Err(why) && why.why == "The map's trees are still being read"
+    parts.faults[Step.Trees.index()] = .Some("no tree.shader")
+    assert (try parts.bare().trees()) is .Err(why) && why.why == "The map's trees are not shown: no tree.shader"
+    assert parts.awaits([Step.Trees, Step.Relief]) == [Step.Relief] && parts.refusals() == [(Step.Trees, "no tree.shader")]
+    assert !Step.Trees.is_needed() && Step.Relief.is_needed()
+}
+
+test "a kept piece comes back for the same files only, and a damaged one not at all" {
+    provide { std.sys.Host } {
+        let place = std.r#test.TempDir.with_prefix("battleplan-kept")?
+        defer std.r#test.TempDir.close_quiet(move place)
+        let folder = place.join("map")?
+        let kept = Kept { folder: .Some(folder), key: [7u8; 32], stack: "one" }
+        kept.write(.States, [1u8, 2u8, 3u8])?
+        assert kept.read(.States) == .Some([1u8, 2u8, 3u8]) && kept.read(.Texts) == .None
+        assert Kept { key: [8u8; 32], ..kept.clone() }.read(.States) == .None && Kept { stack: "two", ..kept.clone() }.read(.States) == .None
+        let path = std.path.join(folder, "states-one.bin")
+        let whole = std.sys.Fs.read(path)?
+        for at in 0..whole.len() {
+            let torn = whole.clone()
+            torn[at] = torn[at] ^ 1
+            std.sys.Fs.write(path, torn)?
+            assert kept.read(.States) == .None
+        }
+        std.sys.Fs.write(path, whole[..whole.len() - 1].to_vec())?
+        assert kept.read(.States) == .None
+        assert Kept.none().read(.States) == .None
+    }
+}
+
+test "a kept piece of another form is refused" {
+    let out = Found {}
+    assert (try unpack_piece(.Regions, [255u8, 255u8, 255u8], mut out)) is .Err(_)
+    assert (try unpack_piece(.Provinces, [2u8, 2u8, 1u8, 1u8, 1u8, 9u8, 0u8], mut out)) is .Err(_)
+}

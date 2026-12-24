@@ -39,16 +39,20 @@ pub linear struct Arrival {
 /// The parts that a picture with these options from this height needs. Every other part may come later. In doubt a part is needed: one
 /// too many costs time, one too few leaves something out.
 pub fn needed(basis: Basis, options: map.layers.run.MapOptions, camera: map.layers.run.Heights, interface: bool) -> Vec<Step> {
+    needed_at(options, camera, basis.limits, basis.camera.tree_fade[1] + map.base.WATER_HEIGHT, interface)
+}
+
+/// The same from the numbers themselves. Trees have faded out at the height `trees_until`.
+fn needed_at(options: map.layers.run.MapOptions, camera: map.layers.run.Heights, limits: map.layers.run.Limits, trees_until: f32, interface: bool) -> Vec<Step> {
     let graphics = options.graphics
     let wanted: Vec<bool> = Vec.filled(STEPS, false)
     // What is drawn whatever the hour says: the land, how its colours are laid on, the table with the Great Wall, and what finishes it.
     for step in [Step.Relief, Step.Ground, Step.Snow, Step.Fills, Step.Intel, Step.Table, Step.Finish] { wanted[step.index()] = true }
     if graphics.borders { wanted[Step.Borders.index()] = true }
     if graphics.rivers { wanted[Step.Rivers.index()] = true }
-    // Trees fade out by the height of the eye above the water.
-    if graphics.trees && camera.below(basis.camera.tree_fade[1] + map.base.WATER_HEIGHT) { wanted[Step.Trees.index()] = true }
+    if graphics.trees && camera.below(trees_until) { wanted[Step.Trees.index()] = true }
     if interface { for step in [Step.Sprites, Step.Controls] { wanted[step.index()] = true } }
-    for layer in map.layers.run.LayerSet.of(options, camera, basis.limits).layers { for step in layer.steps(options) { wanted[step.index()] = true } }
+    for layer in map.layers.run.LayerSet.of(options, camera, limits).layers { for step in layer.steps(options) { wanted[step.index()] = true } }
     [Step.of(at) for at in 0..STEPS if wanted[at]]
 }
 
