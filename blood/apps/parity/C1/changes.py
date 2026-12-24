@@ -195,10 +195,18 @@ def workshop(name):
     return f"~/{name}/steamapps/common/Game", place[1]
 
 
+def beside(name):
+    """A campaign whose mod lies in the player's own folder, named from there."""
+    place = campaign(name)
+    (base / name / "game/mods/zz").rename(base / name / "player/mod/files")
+    descriptor(base / name / "player", "zz.mod", "zz", 'path="mod/files"\n')
+    return place
+
+
 for name, made, kept, asked in (
     ("mod-returns", campaign, ["player/mod/zz.mod"], FLAG), ("dlc-returns", campaign, ["game/dlc/dlc001_one"], "gfx/flags/ONE.tga"), ("mod-folder-returns", campaign, ["game/mods/zz"], FLAG),
     ("integrated-returns", campaign, ["game/integrated_dlc/dlc002_two"], "common/two.txt"), ("player-returns", campaign, ["player"], FLAG), ("mods-return", campaign, ["player/mod"], FLAG),
-    ("workshop-item-returns", workshop, ["steamapps/workshop/content/394360/111"], FLAG), ("workshop-returns", workshop, ["steamapps/workshop", "player/mod/zz.mod"], FLAG)):
+    ("own-folder-returns", beside, ["player/mod/files"], FLAG), ("workshop-item-returns", workshop, ["steamapps/workshop/content/394360/111"], FLAG), ("workshop-returns", workshop, ["steamapps/workshop", "player/mod/zz.mod"], FLAG)):
     for way in ("looked", "heard"):
         case = f"{name}-{way}"
         place = made(case)
@@ -236,6 +244,22 @@ for how in ("mount", "carried", "bare", "installed"):
         steps_there = led_elsewhere(name, link)
         do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
         hear("mount" if how == "carried" else how, *place, then=[("read", FLAG), ("read", "gfx/flags/ONE.tga")]), after(*steps_there)
+for how in ("mount", "installed"):
+    name = f"unlinked-mod-{how}"
+    place = campaign(name)
+    elsewhere(name, "game/mods/zz", "far/zz")
+    do("case", name), do("record", *place)
+    hear(how, *place, then=[("read", FLAG)]), after(("move", f"{place[0]}/mods/zz", f"~/{name}/aside"))
+for name, deeper in (("relinked-look", None), ("linked-look", None), ("linked-look-deep", "game/mods/look/gfx/flags")):
+    place = campaign(name)
+    if deeper:
+        elsewhere(name, deeper, "far/flags"), elsewhere(name, "game/mods/look", "far/look")
+        links[-2:] = [links[-1], row("folder", f"~/{name}/far/look/gfx/flags", f"~/{name}/far/flags")]
+    steps_there = led_elsewhere(name, "game/mods/look") if name == "relinked-look" else [("write", f"{place[0]}/mods/look/gfx/flags/LOOK.tga", "look_b")]
+    if name == "linked-look":
+        elsewhere(name, "game/mods/look", "far/look")
+    do("case", name), do("record", *place)
+    hear("mount", *place, then=[("looks", *place, "mod/look.mod"), ("shown", "gfx/flags/LOOK.tga")]), after(*steps_there)
 for how in ("mount", "carried", "bare", "installed"):
     for name, asked, change in (("beside", ("uncovered", "music/deep/m.txt"), ("write", "music/other.txt", "new")), ("within", ("uncovered", "music/deep/m.txt"), ("write", "music/deep/other.txt", "new")), ("above-missing", ("has", "music/none/m.txt"), ("write", "music/other.txt", "new")), ("missing-comes", ("has", "music/none/m.txt"), ("folder", "music/none")),
                                 ("listed-overwritten", ("list", "music", ".txt"), ("write", "music/deep/m.txt", "b")), ("listed-gains", ("list", "music", ".txt"), ("write", "music/deep/other.txt", "new"))):

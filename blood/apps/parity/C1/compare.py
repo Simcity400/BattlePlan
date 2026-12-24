@@ -131,8 +131,8 @@ def folders_that_change(work, rust, env):
 OVER, STANDS = "  over", "  stands"
 KINDS = ("mount", "carried", "bare", "installed")
 LISTED = {"changes": {(f"> case {case}", ours, theirs): lines for ours, theirs, cases in (
-    (OVER, STANDS, {"linked-missing": 1, "linked-listing": 1, "exe-mounted-twice": 2, "relinked-game-installed": 2}),
-    (OVER, STANDS, {f"{what}-{way}": lines for what in ("mod-returns", "mod-folder-returns", "mods-return", "workshop-item-returns", "workshop-returns", "integrated-returns") for way, lines in (("looked", 1), ("heard", 2))}),
+    (OVER, STANDS, {"linked-missing": 1, "linked-listing": 1, "exe-mounted-twice": 2, "relinked-game-installed": 2, "relinked-look": 2, "unlinked-mod-mount": 2, "unlinked-mod-installed": 2}),
+    (OVER, STANDS, {f"{what}-{way}": lines for what in ("mod-returns", "mod-folder-returns", "mods-return", "own-folder-returns", "workshop-item-returns", "workshop-returns", "integrated-returns") for way, lines in (("looked", 1), ("heard", 2))}),
     (OVER, STANDS, {f"relinked-{what}-{how}": 2 for what in ("mod", "player-mods") for how in KINDS if (what, how) != ("player-mods", "installed")}),
     (STANDS, OVER, {f"listed-overwritten-{how}": 2 for how in KINDS}),
 ) for case, lines in cases.items()}}

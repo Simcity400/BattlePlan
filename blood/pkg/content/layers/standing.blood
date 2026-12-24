@@ -413,9 +413,9 @@ priv fn look_again(mount: Mount, all: bool) needs { content.Reading } fails { co
     let asked: Vec<(str, Witness)> = mount.standing.held.with { mut held =>
         let quiet = !all && held.watched is .Some(_) && held.quiet == .Some(held.stirred)
         if quiet { held.outside.clone() } else {
-            let all = held.seen.rows()
-            for one in held.kept.rows() { all.push(one.clone()) }
-            all
+            let rows = held.seen.rows()
+            for one in held.kept.rows() { rows.push(one.clone()) }
+            rows
         }
     }
     let answers = std.tasks.par_map(asked) { one => still(one.0, one.1) }
