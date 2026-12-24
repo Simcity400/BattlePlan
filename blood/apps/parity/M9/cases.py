@@ -124,9 +124,18 @@ def scene(draw, out, kinds, states, steps, quality, place, spread, count, size, 
         out.lights([m5.light(draw, x, z + 60) for _ in range(draw.choice([0, 3, 30]))])
         out.u(draw.random() < 0.6)
         for kind, names in kinds:
-            changes = step == 0 or draw.random() < 0.4
+            changes = 1 if step == 0 or draw.random() < 0.4 else 2 if draw.random() < 0.5 else 0
             out.u(changes)
-            if changes:
+            if changes == 2:
+                moved = [at for at in range(len(held[kind])) if draw.random() < 0.3]
+                out.u(len(moved))
+                for at in moved:
+                    one = held[kind][at]
+                    px, py, pz = one["position"]
+                    one["position"], one["turn"] = (px + draw.uniform(-40, 40), py, pz + draw.uniform(-40, 40)), draw.uniform(-3, 3)
+                    out.u(at)
+                    put_figure(out, one)
+            if changes == 1:
                 own = [one for one in held[kind] if draw.random() < 0.8]
                 while len(own) < count:
                     serial += 1

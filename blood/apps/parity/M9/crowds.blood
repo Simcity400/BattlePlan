@@ -49,6 +49,26 @@ priv fn looked(library: map.models.Library, mut crowd: map.models.Crowd, eyes: m
         out.push("look ${look.copy} ${look.figure} ${look.body} ${look.level} ${sum.told()}")
     }
     for line in crowd.told(library, label) { out.push(line.clone()) }
+    crowd.counted.drawn = 1
+    out.push("moves ${crowd.is_moving(library, eyes)}")
+    for at in 0u32..std.num.min(crowd.len(), 4).to_u32() {
+        let key = crowd.figure(at).key()
+        let told = "none"
+        match (try crowd.root_joints(library, key)) {
+            .Ok(joints) => if joints is .Some(list) {
+                let sum = Sum {}
+                for own in list { sum.floats(own) }
+                told = "${list.len()} ${sum.told()}"
+            }
+            .Err(refused) => told = refused.why.clone()
+        }
+        let progress = match crowd.progress(library, key) {
+            .Unknown => "unknown"
+            .Still => "still"
+            .At(position, length) => hex([position, length])
+        }
+        out.push("joints $at $told $progress")
+    }
 }
 
 fn crowds(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {

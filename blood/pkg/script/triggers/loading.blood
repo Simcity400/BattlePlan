@@ -4,19 +4,21 @@ namespace script.triggers
 /// Entries of a block that are settings of the trigger around it and no triggers.
 @derive(Copy, Eq)
 enum Skip { Nothing, Tooltips, Tooltip, Count, Array, ArrayCount, OriginalTag, Weights }
-priv fn Skip.passes(skip: Skip, given: Given, place: Place) -> bool {
+fn Skip.passes(skip: Skip, given: Given, place: Place) -> bool {
     if skip == .Nothing { return false }
-    let word = lossy(given.word(place))
-    match skip {
-        .Nothing => false
-        .Tooltips => word is "tooltip" | "not_tooltip"
-        .Tooltip => word == "tooltip"
-        .Count => word is "count" | "tooltip"
-        .Array => word is "array" | "tooltip"
-        .ArrayCount => word is "array" | "count" | "tooltip"
-        .OriginalTag => word is "original_tag_to_check" | "original_tag" | "count" | "tooltip"
-        .Weights => word is "factor" | "add"
+    let words: [[u8]] = match skip {
+        .Nothing => []
+        .Tooltips => [b"tooltip", b"not_tooltip"]
+        .Tooltip => [b"tooltip"]
+        .Count => [b"count", b"tooltip"]
+        .Array => [b"array", b"tooltip"]
+        .ArrayCount => [b"array", b"count", b"tooltip"]
+        .OriginalTag => [b"original_tag_to_check", b"original_tag", b"count", b"tooltip"]
+        .Weights => [b"factor", b"add"]
     }
+    let own = given.word(place)
+    for word in words { if word == own { return true } }
+    false
 }
 
 /// How many of something a trigger counts.
@@ -37,8 +39,8 @@ fn Count.scopes(count: Count) -> u32 { match count { .Building { .. } | .Resourc
 enum Child {
     /// A value without a name.
     Keyless
-    /// One of the game's own triggers.
-    Coded(u32)
+    /// One of the game's own triggers, with the kinds of scope it can be asked of.
+    Coded { token: u32, mask: Option<u32> }
     Scope(content.script.scopes.Scope)
     Count(Count)
     /// The place in the list of scripted triggers.
@@ -100,7 +102,31 @@ priv fn Evaluator.last_has_else(e: Evaluator, units: [u32]) -> bool {
 
 /// The triggers of a block. They stay in `units` and `branches` until whoever asked cuts those back.
 fn Evaluator.load(mut e: Evaluator, given: Given, block: Block, skip: Skip) -> Vec<u32> {
-    let open: Vec<Loading> = [Loading.list(.Root, block)]
+    let first = Loading.list(.Root, block)
+    // Most blocks have no condition in them.
+    first.units.reserve(block.len.to_u64())
+    while first.at < block.len.to_u64() {
+        let place = block.place(first.at)
+        if !skip.passes(given, place) {
+            if alternative(given, place) is .Some(_) { break }
+            let unit: Unit = match (try e.child(given, place)) {
+                .Ok(.None) => {
+                    first.at += 1
+                    continue
+                }
+                .Ok(.Some(child)) => {
+                    if child is .Coded { token, .. } && given.words.is_fixed(token, .ConditionalEffect) { break }
+                    .One { place, child }
+                }
+                .Err(why) => .Unknown(why)
+            }
+            let id = e.add_unit(unit)
+            first.units.push(id)
+        }
+        first.at += 1
+    }
+    if first.at >= block.len.to_u64() { return first.units }
+    let open: Vec<Loading> = [first]
     loop () {
         let top = open.len() - 1
         if open[top].at < open[top].block.len.to_u64() {
@@ -118,7 +144,7 @@ fn Evaluator.load(mut e: Evaluator, given: Given, block: Block, skip: Skip) -> V
             match (try e.child(given, place)) {
                 .Ok(.None) => ()
                 .Ok(.Some(child)) => {
-                    if child is .Coded(token) && given.words.is_fixed(token, .ConditionalEffect) { e.load_branch(given, place, .If, .NewChain, mut open) } else {
+                    if child is .Coded { token, .. } && given.words.is_fixed(token, .ConditionalEffect) { e.load_branch(given, place, .If, .NewChain, mut open) } else {
                         let id = e.add_unit(.One { place, child })
                         open[top].units.push(id)
                     }
@@ -213,11 +239,12 @@ priv fn Evaluator.attach(mut e: Evaluator, given: Given, place: Place, goal: Goa
 
 /// What the entry is, in the order the game asks: its own triggers, scopes, counts, scripted triggers. Nothing: the game skips it.
 fn Evaluator.child(mut e: Evaluator, given: Given, place: Place) -> Option<Child> fails { Failure } {
+    if given.settled(place, mut e.notes) is .Some(child) { return child }
     if !given.has_key(place) { return .Some(.Keyless) }
     let word = given.word(place)
     if word.len() > 0 {
         let coded = given.words.trigger(word) catch { content.Refused { why } => fail e.notes.refuse(why) }
-        if coded is .Some(token) { return .Some(.Coded(token)) }
+        if coded is .Some(token) { return .Some(.Coded { token, mask: mask_of(given.words, token) }) }
     }
     let name = given.key_text(place)
     let unless_scope: Option<Failure> = .None

@@ -169,11 +169,16 @@ fn Curve.sample(curve: Curve, age: f32) -> f32 {
     curve.samples[at] + (curve.samples[at + 1] - curve.samples[at]) * (x - at.to_f32())
 }
 
-fn Curve.apply(curve: Curve, value: f32, time: f32) -> f32 {
+/// The same for a curve that may begin again and again.
+fn Curve.sample_at(curve: Curve, time: f32) -> f32 {
+    if !curve.repeats { return curve.sample(time) }
     let end = curve.start + curve.duration
-    let sample = curve.sample(if curve.repeats && end != 0.0f32 { time % end } else { time })
-    match curve.way { .Add => value + sample, .Multiply => value * sample, .Replace => sample }
+    curve.sample(if end != 0.0f32 { time % end } else { time })
 }
+
+fn CurveWay.on(way: CurveWay, value: f32, sample: f32) -> f32 { match way { .Add => value + sample, .Multiply => value * sample, .Replace => sample } }
+
+fn Curve.apply(curve: Curve, value: f32, time: f32) -> f32 { curve.way.on(value, curve.sample_at(time)) }
 
 /// A value of a particle file.
 @derive(Copy, Eq)
@@ -209,6 +214,47 @@ fn Parameter.now(parameter: Parameter, curves: [Curve], value: f32, age: f32, li
         .Life => curve.apply(value, age / life)
         .Age => curve.apply(value, age)
         .System => curve.apply(value, system_age)
+    }
+}
+
+/// How a value goes on for all particles of an emitter in one step, looked up once.
+@derive(Copy)
+struct Course {
+    way: CourseWay
+    curve: u64 = 0
+    /// For `Fixed` what the curve gives to all of them, and what it does with that.
+    sample: f32 = 0.0f32
+    does: CurveWay = .Replace
+}
+
+@derive(Copy, Eq)
+priv enum CourseWay {
+    /// Each keeps the value that it began with.
+    Kept
+    /// The curve runs over the system's age.
+    Fixed
+    Life
+    Age
+}
+
+fn Course.of(parameter: Parameter, curves: [Curve], system_age: f32) -> Course {
+    if parameter.curve == NO_CURVE { return Course { way: .Kept } }
+    let at = parameter.curve.to_u64()
+    match curves[at].time {
+        .Spawn => Course { way: .Kept }
+        .Life => Course { way: .Life, curve: at }
+        .Age => Course { way: .Age, curve: at }
+        .System => Course { way: .Fixed, sample: curves[at].sample_at(system_age), does: curves[at].way }
+    }
+}
+
+/// The value of a particle that began with `value`. `share` is its age as a part of its life.
+fn Course.at(course: Course, curves: [Curve], value: f32, age: f32, share: f32) -> f32 {
+    match course.way {
+        .Kept => value
+        .Fixed => course.does.on(value, course.sample)
+        .Life => curves[course.curve].apply(value, share)
+        .Age => curves[course.curve].apply(value, age)
     }
 }
 

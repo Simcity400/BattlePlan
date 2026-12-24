@@ -176,7 +176,14 @@ pub fn Facts.read(layers: content.layers.Layers, before: ReadBefore, rules: Resu
     facts.buildings = if known.buildings is .Some(buildings) { part_of(try buildings_of(buildings, known.defines)) } else { Part.refused("the building definitions were not read") }
     facts.surrender = part_of(try SurrenderLimits.read(known.defines))
     facts.invasion_days = part_of(try known.defines.int32("NNavy", "NAVAL_INVASION_PREPARE_DAYS"))
+    facts.settle(layers.words())
     facts
+}
+/// Looks up what the entries of all scripted triggers and tag aliases are. Everything else has to be there.
+fn Facts.settle(mut facts: Facts, words: content.script.Vocabulary) {
+    let code = std.mem.replace(mut facts.code, Code.new(.Content))
+    code.settle(words, facts)
+    facts.code = code
 }
 
 priv fn read_first(layers: content.layers.Layers, piece: Piece, before: ReadBefore) -> Found needs { content.Reading, lua.Native } {

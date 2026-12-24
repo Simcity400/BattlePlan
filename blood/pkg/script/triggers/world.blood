@@ -17,32 +17,48 @@ pub struct World {
     lists: Lists
     /// The files in which characters were made while the game ran, and what was read in them (`World.learn`).
     placed: Placed
+    priv marks: Marks
 }
 
 priv const CORE: [record.tables.Table; 4] = [.CountryLinks, .Countries, .Provinces, .States]
 
-pub fn World.of(move rows: Rows) -> World { World.with(move rows, Lists.none(), Unchanged.nothing(), Placed.nothing()) }
-priv fn World.with(move rows: Rows, move before: Lists, same: Unchanged, move placed: Placed) -> World {
+pub fn World.of(move rows: Rows) -> World {
+    let nothing = World { rows: Rows.default(), gaps: [], countries: [], slots: [], numbers: [], lists: Lists.none(), placed: Placed.nothing(), marks: Marks.nothing() }
+    nothing.follow(move rows, Unchanged.nothing())
+}
+/// The world of these rows. What `before` has made out of tables that are the same stays.
+fn World.follow(move before: World, move rows: Rows, same: Unchanged) -> World {
+    let World { countries: old_countries, slots: old_slots, numbers: old_numbers, lists: old_lists, placed, marks, .. } = move before
     let notes = Notes.new()
     let gaps: Vec<(record.tables.Table, Failure)> = []
     for table in CORE { if rows.state(table).lack(table) is .Some(why) { gaps.push((table, notes.input(table, "", .None, why))) } }
-    let every = [(rows.countries[at].canonical_slot, at.to_u32()) for at in 0..rows.countries.len()]
-    every.sort()
-    let countries = [every[at] for at in 0..every.len() if at + 1 == every.len() || every[at + 1].0 != every[at].0]
-    let links = [(link.canonical_slot, link.id) for link in rows.country_links]
-    links.sort()
-    let lists = Lists.after(move before, same, rows)
-    World { rows, gaps, countries, slots: [link.0 for link in links], numbers: [link.1 for link in links], lists, placed }
+    let countries = old_countries
+    if !same.holds([.Countries]) {
+        let every = [(rows.countries[at].canonical_slot, at.to_u32()) for at in 0..rows.countries.len()]
+        every.sort()
+        countries = [every[at] for at in 0..every.len() if at + 1 == every.len() || every[at + 1].0 != every[at].0]
+    }
+    let slots = old_slots
+    let numbers = old_numbers
+    if !same.holds([.CountryLinks]) {
+        let links = [(link.canonical_slot, link.id) for link in rows.country_links]
+        links.sort()
+        slots = [link.0 for link in links]
+        numbers = [link.1 for link in links]
+    }
+    let lists = Lists.after(move old_lists, same, rows)
+    World { rows, gaps, countries, slots, numbers, lists, placed, marks }
 }
 
 /// Reads the rows of an hour. `floor`: see `Rows.read`. Call `World.learn` before anybody asks it.
-pub fn World.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } { World.of(Rows.read(on, kept, at, floor)) }
+pub fn World.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } { World.after(World.of(Rows.empty(at.hour)), on, kept, at, floor) }
 /// The same when there is a world of another hour that nobody needs any more: tables in which nothing has changed between the hours are
 /// not read again, and what was made out of them stays.
 pub fn World.after(move before: World, on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } {
-    let World { rows, lists, placed, .. } = move before
-    let (rows, same) = Rows.after(move rows, on, kept, at, floor)
-    World.with(move rows, move lists, same, move placed)
+    let earlier = before
+    let old = std.mem.replace(mut earlier.rows, Rows.default())
+    let (rows, same) = Rows.after(move old, mut earlier.marks, on, kept, at, floor)
+    earlier.follow(move rows, same)
 }
 
 pub fn World.hour(world: World) -> i32 { world.rows.hour }
