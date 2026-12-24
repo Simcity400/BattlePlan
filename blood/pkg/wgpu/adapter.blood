@@ -197,15 +197,13 @@ priv fn limits_of(adapter: CAdapter) -> CLimits needs { Gpu } {
     limits
 }
 
-/// The addresses of every adapter behind `instance`. Whoever asks gives them back.
+/// Every adapter behind `instance`. Whoever asks gives them back.
 priv fn adapters_of(instance: CInstance) -> Vec<CAdapter> needs { Gpu } {
-    let room = Room.open()
-    defer Room.close(move room)
-    // The library writes all it finds, and a card may be plugged in between the two calls.
-    let count = Calls.adapters(instance, 0, 0).to_u64() + 16
-    let place = room.space(count * 8)
-    let given = Calls.adapters(instance, 0, place).to_u64()
-    [CAdapter { at } for at in longs_at(place, given)]
+    let list = CAdapterList { count: 0, adapters: 0 }
+    Calls.adapters(instance, mut list)
+    let found = [CAdapter { at } for at in longs_at(list.adapters, list.count)]
+    Calls.free_adapters(list)
+    found
 }
 
 priv fn about(adapter: CAdapter) -> About needs { Gpu } {

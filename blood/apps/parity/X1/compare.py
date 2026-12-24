@@ -7,7 +7,7 @@ Each --card is a part of the adapter's name and vulkan, dx12 or gl; without one 
 programs run there with the same environment. --quick leaves out the runs with freed memory overwritten and guarded.
 The cases come from cases.py, which knows nothing of either side. With --z5 the frames that the capturing viewer wrote
 (--reference as for Z5's run.py) are drawn as well: by the oracle, by z5 from the same inputs, and by z5 from SPIR-V of its
-own. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
+own, which the driver gets as it is and once more translated by the library. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
 
 `memory` is asked of the oracle without wgpu's check of indirect draws, which has a buffer of its own: ours goes without it,
 except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
@@ -25,10 +25,11 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
 sys.path.append(str(HERE.parent / "Z5"))
-import run as z5_run  # noqa: E402
+import run as z5_run
 
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
+UNREAD = {"view-layers", "view-small-layers", "storage-read-only-r32float", "storage-read-write-r32uint", "storage-read-write-rgba8unorm"}
 FAILED = []
 HOME = Path(tempfile.gettempdir()) / "x1-home"
 
@@ -111,7 +112,11 @@ def on_card(ask, card, plans):
         print(done.stdout, end="")
         say(done.returncode == 0 and "FAIL" not in done.stdout, f"{where}: {side} ran every case and left nothing on the card")
     compare_cases(answers(out / "theirs"), answers(out / "ours"), where)
-    for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), run(ask.program, "card", **env)):
+    finished(ask, where, env, out, plans)
+    told, translated = run(ask.program, "card", **env), "finished shaders are translated by the graphics library"
+    say((translated in told.stdout) == ("dx12" in card), f"{where}: whether the driver takes finished shaders is said")
+    told.stdout = "".join(line for line in told.stdout.splitlines(True) if translated not in line)
+    for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), told):
         print(f"  {line}")
     its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
@@ -150,28 +155,58 @@ def on_card(ask, card, plans):
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
 
 
+def finished(ask, where, env, out, plans):
+    """The jobs that the oracle drew, with its shaders as finished SPIR-V: once as the driver's own matter, once translated again.
+    A job that the library refuses stays out, because nobody looks at a finished shader before the driver does. Five shaders the
+    library's translator writes and cannot read again (UNREAD): it says so, and only those five may be missing."""
+    folder, sheet, theirs = out / "spirv", json.loads(plans.read_text(encoding="utf-8")), answers(out / "theirs")
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    cases = [case for case in sheet["cases"] if isinstance(theirs[case["name"]], bytes)]
+    used = {at for case in cases for at in case["modules"]}
+    shaders = [code if at in used else "@compute @workgroup_size(1) fn work() {}" for at, code in enumerate(sheet["shaders"])]
+    (out / "drawn.json").write_text(json.dumps({**sheet, "cases": cases, "shaders": shaders}), encoding="utf-8", newline="\n")
+    made = run(ask.oracle, "spirv", out / "drawn.json", folder)
+    say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(shaders), f"{where}: {len(used)} shaders are finished")
+    drawn = {name: data for name, data in theirs.items() if isinstance(data, bytes)}
+    for way, note in (("1", "the library translates the shaders" if "dx12" in where else "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
+        side = out / f"finished-{way}"
+        side.mkdir(exist_ok=True)
+        done = run(ask.program, "cases", out / "drawn.json", side, folder, **env, OWN_SPIRV=way)
+        say(done.returncode == 0 and note in done.stdout, f"{where}: finished shaders with OWN_SPIRV={way}: {done.stdout.strip()}")
+        mine, before = answers(side), drawn
+        if "translates" in note:
+            unread = {name for name in mine if any("Shader validation error" in line for line in mine[name] if isinstance(line, str))}
+            say(unread == UNREAD, f"{where} with OWN_SPIRV={way}: the translator cannot read {len(unread)} shaders of its own")
+            before, mine = ({name: data for name, data in side.items() if name not in UNREAD} for side in (drawn, mine))
+        compare_cases(before, mine, f"{where} with OWN_SPIRV={way}")
+
+
 def waiting(ask, where, env):
-    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels."""
-    (few, one), (many, other) = (z5_run.held_on_card(ask.program, "waiting", latency, **env) for latency in ("1", "3"))
-    say(one == other == 0 and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
+    """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels. It sometimes holds more than it
+    needs and never less, so the least of three measurements counts."""
+    seen = {latency: [z5_run.held_on_card(ask.program, "waiting", latency, **env) for _ in range(3)] for latency in ("1", "3")}
+    few, many = (min(held for held, _ in seen[latency]) for latency in ("1", "3"))
+    say(all(code == 0 for ran in seen.values() for _, code in ran) and many - few >= 2 * 3840 * 2160 * 4, f"{where}: with one picture waiting at most it holds {few} bytes, with three {many}")
 
 
 def pictures(ask, where, env, out):
     for scene, camera in SCENES.items():
         inputs, found = ask.reference / "capture" / f"{scene}-inputs", {}
-        for side, program, words in (("theirs", ask.oracle, ("frame", inputs, "OUT")), ("ours", ask.z5, ("captured", inputs, "OUT")),
-                                     ("direct", ask.z5, ("direct", inputs, "OUT", ask.game, camera, ask.compiler))):
-            if (scene, side) == ("wall", "direct"):
+        direct = ("direct", inputs, "OUT", ask.game, camera, ask.compiler)
+        for side, program, words, way in (("theirs", ask.oracle, ("frame", inputs, "OUT"), "1"), ("ours", ask.z5, ("captured", inputs, "OUT"), "1"),
+                                          ("direct", ask.z5, direct, "1"), ("translated", ask.z5, direct, "0")):
+            if scene == "wall" and words is direct:
                 continue
             folder = out / side / scene
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
-            run(program, *(folder if word == "OUT" else word for word in words), **env)
+            run(program, *(folder if word == "OUT" else word for word in words), **env, OWN_SPIRV=way)
             found[side] = {path.name: path.read_bytes() for path in folder.glob("*.bin")}
         for side in found:
             if side == "theirs":
                 continue
-            apart = {name: sum(a != b for a, b in zip(data, found[side].get(name, b""))) for name, data in found["theirs"].items()}
+            apart = {name: sum(a != b for a, b in zip(data, found[side][name])) if len(found[side].get(name, b"")) == len(data) else "all, there is no such picture" for name, data in found["theirs"].items()}
             say(len(found["theirs"]) == 2 and found[side] == found["theirs"], f"{where}: {scene} {side}: bytes that differ {apart} of {[len(data) for data in found['theirs'].values()]}")
         viewer = (ask.reference / "first" / f"{scene}.rgba16f").read_bytes()
         same = found["theirs"].get("rgba16float.bin") == viewer
@@ -205,6 +240,7 @@ def main():
     for library in (PACKAGE / "lib").glob("*wgpu_native.*"):
         if library.suffix in (".dll", ".so"):
             for program in (ask.program, ask.z5) if ask.z5 else (ask.program,):
+                (program.parent / library.name).unlink(missing_ok=True)
                 shutil.copy2(library, program.parent)
     for script, what in ((HERE.parent / "Z5" / "numbers.py", "the word lists stand in the header's order"), (HERE / "abi.py", "every record lies as the header says")):
         say(subprocess.run([sys.executable, str(script), str(PACKAGE)]).returncode == 0, what)

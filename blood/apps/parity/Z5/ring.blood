@@ -51,13 +51,13 @@ priv fn record_round(card: wgpu.Card, mut ring: wgpu.Ring, target: wgpu.Buffer, 
 const FAILED_FRAMES: u64 = 200
 const MIB: u64 = 1 << 20
 
-/// A frame that cannot be finished, because it copies past the end, or only not sent, because `open` is.
+/// A frame that cannot be finished, because it copies past the end of any target of up to a MiB, or only not sent, because `open` is.
 priv fn record_wrongly(card: wgpu.Card, mut ring: wgpu.Ring, open: wgpu.Span, target: wgpu.Buffer, late: bool) -> (wgpu.Piece, wgpu.CommandBuffer) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let piece = ring.take(card, MIB)?
     errdefer ring.give_back(move piece)
     let span = piece.write { mut part => part.put_words([1, 2, 3, 4]) }
     let encoder = card.encoder()
-    encoder.copy_span(span, target, if late { 0 } else { PARTS * SHARE - 8 })
+    encoder.copy_span(span, target, if late { 0 } else { MIB - 8 })
     encoder.copy_span(open, target, 0)
     let commands = encoder.finish()?
     (move piece, move commands)

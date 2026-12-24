@@ -188,6 +188,7 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     if !card.has(Feature.DUAL_SOURCE_BLENDING) {
         missing.push("the adapter lacks DUAL_SOURCE_BLENDING: compiled effects whose blend state reads the second source colour are not drawn on this device (a viewer hardware requirement, not missing replay data)")
     }
+    if !card.has(Feature.OWN_SPIRV) { missing.push("finished shaders are translated by the graphics library before the driver gets them: loading takes longer, and the pictures are the same") }
     missing
 }
 
@@ -292,6 +293,13 @@ pub fn CommandBuffer.discard(move commands: CommandBuffer) needs { Gpu } {
     Calls.release_commands(raw)
 }
 
+/// What `Card.write` put aside waits for work that the card takes, and would pile up while every frame fails.
+fn let_go_of_writes(device: CDevice, queue: CQueue) needs { Gpu } {
+    let _ = Calls.submit(queue, std.ffi.CSize.from_u64(0), [])
+    // Only the reason why the frame failed counts.
+    let _ = fault_of(device)
+}
+
 /// Sends `work` in its order, behind everything written since the last send.
 pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
     let raws: Vec<CCommandBuffer> = []
@@ -302,10 +310,7 @@ pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { 
     let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(raws.len()), raws)
     for raw in raws { Calls.release_commands(raw) }
     if fault_of(card.device) is .Some(fault) {
-        // What `Card.write` put aside waits for work that the card takes, and would pile up while every send fails.
-        let _ = Calls.submit(card.queue, std.ffi.CSize.from_u64(0), [])
-        // Only the first reason counts.
-        let _ = fault_of(card.device)
+        let_go_of_writes(card.device, card.queue)
         fail fault
     }
     Sent { number }

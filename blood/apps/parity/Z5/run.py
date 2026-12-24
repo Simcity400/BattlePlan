@@ -102,7 +102,7 @@ def main():
     run(0, "reach", "reach")
     if os.name == "nt":
         held, code = held_on_card(ask.program, "hold")
-        say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 200 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
+        say(code == 0 and 0 < held <= MOST_HELD, f"hold: exit {code}, after 400 frames that failed it holds {held} bytes of the card, wanted at most {MOST_HELD}")
     run(0, "rules", "rules", ask.compiler)
     run(0, "shaders", "shaders", capture / "shaders", ask.game, ask.compiler)
     for scene in ("europe", "siberia", "slant"):

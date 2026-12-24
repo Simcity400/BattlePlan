@@ -24,7 +24,12 @@ what = "the card's name, driver, limits, features, sample counts and clock; what
 [[case]]
 name = "pictures"
 kind = "pictures"
-what = "the four captured frames of the map, floats and finished picture, from the captured WGSL and from SPIR-V of our own"
+what = "the four captured frames of the map, floats and finished picture, from the captured WGSL and from SPIR-V of our own, handed to the driver as it is and translated"
+
+[[case]]
+name = "finished"
+kind = "passes"
+what = "the jobs that Rust draws, with its shaders as finished SPIR-V: handed to the driver as they are, and translated by the library"
 
 [[allowed]]
 part = "memory"
@@ -37,6 +42,13 @@ part = "cases"
 reason = """
 A picture in the format rgb9e5ufloat: AMD's cards offer it, and wgpu 30 ends the Rust program over it. Ours refuses it, and
 `x1 asks` holds it to that."""
+
+[[allowed]]
+part = "cases"
+reason = """
+Finished SPIR-V that the library translates (OWN_SPIRV=0, and always with DirectX 12): naga 30.0.2 refuses to read five shaders
+that it wrote itself, with bounds checks around layers and storage pictures. The driver takes the same five as they are."""
+lines = 5
 
 [[allowed]]
 part = "card"

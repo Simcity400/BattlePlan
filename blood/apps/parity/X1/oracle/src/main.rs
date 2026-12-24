@@ -466,6 +466,30 @@ fn cases(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     Ok(())
 }
 
+fn spirv(plans: &Path, out: &Path) -> Answer<()> {
+    use wgpu::naga::{back::spv, front::wgsl, proc, valid};
+    let sheet: plan::Sheet = serde_json::from_slice(&fs::read(plans)?)?;
+    let options = spv::Options {
+        flags: spv::WriterFlags::FORCE_POINT_SIZE,
+        bounds_check_policies: proc::BoundsCheckPolicies {
+            index: proc::BoundsCheckPolicy::Restrict,
+            buffer: proc::BoundsCheckPolicy::Restrict,
+            image_load: proc::BoundsCheckPolicy::Restrict,
+            binding_array: proc::BoundsCheckPolicy::Unchecked,
+        },
+        zero_initialize_workgroup_memory: spv::ZeroInitializeWorkgroupMemoryMode::Polyfill,
+        force_loop_bounding: true,
+        ..Default::default()
+    };
+    for (at, code) in sheet.shaders.iter().enumerate() {
+        let module = wgsl::parse_str(code)?;
+        let info = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module)?;
+        let words = spv::write_vec(&module, &info, &options, None)?;
+        fs::write(out.join(format!("{at}.spv")), words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
 fn told(card: &Card) {
     let (info, limits, features) = (card.adapter.get_info(), card.device.limits(), card.device.features());
     println!("name {}", info.name);
@@ -626,6 +650,9 @@ fn main() -> Answer<()> {
     let path = |at: usize| Path::new(&words[at]);
     if words[0] == "choose" {
         return choose(path(1));
+    }
+    if words[0] == "spirv" {
+        return spirv(path(1), path(2));
     }
     #[cfg(windows)]
     if words[0] == "window" {

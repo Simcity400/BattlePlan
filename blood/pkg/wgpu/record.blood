@@ -20,21 +20,25 @@ priv fn raw_texels(place: Texels) -> CTexelTexture { CTexelTexture { texture: pl
 /// Commands being recorded, on any task. Descriptors of its passes live until it is finished.
 pub linear struct Encoder {
     priv device: CDevice
+    priv queue: CQueue
     priv raw: CCommandEncoder
     priv room: Room
 }
 
 pub fn Card.encoder(card: Card) -> Encoder needs { Gpu } {
-    Encoder { device: card.device, raw: Calls.create_encoder(card.device, CNamed.nameless()), room: Room.open() }
+    Encoder { device: card.device, queue: card.queue, raw: Calls.create_encoder(card.device, CNamed.nameless()), room: Room.open() }
 }
 
 pub fn Encoder.finish(move encoder: Encoder) -> CommandBuffer needs { Gpu } fails { CardFault } {
-    let Encoder { device, raw, room } = move encoder
+    let Encoder { device, queue, raw, room } = move encoder
     let commands = CommandBuffer { raw: Calls.finish(raw, CNamed.nameless()) }
-    errdefer commands.discard()
     Calls.release_encoder(raw)
     Room.close(move room)
-    check_device(device)?
+    if fault_of(device) is .Some(fault) {
+        commands.discard()
+        let_go_of_writes(device, queue)
+        fail fault
+    }
     commands
 }
 
