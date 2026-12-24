@@ -176,7 +176,7 @@ CONTROLS = {
     "frees-at-once": ("undone", "crash", "the code of hooks that stood in the game for a moment is freed at once", [
         ("hookup.blood", "    if gone && !has_stood {", "    if gone && (has_stood || !has_stood) {")]),
     "takes-open-for-closed": ("undone", "that page is closed again too", "a page of the game that didn't close stays writable", [
-        ("hook/publication.blood", "        if before != EXECUTE_READ_WRITE || hooks[i].protection == 0 { hooks[i].protection = before }\n", "        hooks[i].protection = before\n")]),
+        ("hook/publication.blood", "        if hooks[i].protection == 0 { hooks[i].protection = before }\n", "        hooks[i].protection = before\n")]),
     "sees-a-batch-that-went": ("undone", "and that batches were unproven", "batches count as seen although their hook was taken out again", [
         ("unseen.blood", "{ Core.family_is_there(family) != 0 && Core.family_refused(family) == 0 }", "{ Core.family_is_there(family) != 0 }")]),
     "names-the-last-hour": ("witness-hook", "names no hour", "the witness names the hour that was read last, whoever fails", [

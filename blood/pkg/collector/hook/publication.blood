@@ -268,8 +268,8 @@ priv fn open_sites(mut hooks: [Hook]) -> u64 needs { Windows } {
     for i in 0..hooks.len() {
         let before: u32 = 0
         if Windows.protect(hooks[i].site, hooks[i].checked, EXECUTE_READ_WRITE, mut before) == 0 { return i }
-        // A page that didn't close the last time is open still. What it was before that is what it must become again.
-        if before != EXECUTE_READ_WRITE || hooks[i].protection == 0 { hooks[i].protection = before }
+        // One that we couldn't close the last time is open on our account: it owes still what it was before that.
+        if hooks[i].protection == 0 { hooks[i].protection = before }
     }
     hooks.len()
 }
@@ -278,9 +278,9 @@ priv fn open_sites(mut hooks: [Hook]) -> u64 needs { Windows } {
 priv fn close_sites(mut hooks: [Hook], opened: u64) -> bool needs { Windows } {
     let closed = true
     for i in 0..opened {
-        let h = hooks[opened - 1 - i]
+        let at = opened - 1 - i
         let ignored: u32 = 0
-        closed = Windows.protect(h.site, h.checked, h.protection, mut ignored) != 0 && closed
+        if Windows.protect(hooks[at].site, hooks[at].checked, hooks[at].protection, mut ignored) != 0 { hooks[at].protection = 0 } else { closed = false }
     }
     closed
 }
