@@ -1,14 +1,14 @@
 //! Made-up objects for what no recorded run holds: operations, pools, projects, the registry, parties, what factions share,
-//! names, war goals and figures of air wings. Every number has a value of its own, and many are the last ones of their type.
+//! names, war goals, figures of air wings, and designs with the named bonuses of their countries. Every number has a value of its own, and many are the last ones of their type.
 use super::{Every, Put, Text, count_of, done};
 use engine_native::{
-    air_wing_mission_stats as wing_stats, allocation_equipment_row, cdoctrine_folder_template, cdoctrine_sharing_status, cequipment_type as kinds, cequipment_variant as designs, chuman_layout, coperation,
-    coperation_instance as operations, cpolitical_party_layout as party, cprovince, creference_registry as registry, ctechnology_sharing_faction as sharing, cwar_goal_type, equipment_entry, equipment_variant_identity,
+    air_wing_mission_stats as wing_stats, allocation_equipment_row, ccountry, cdoctrine_folder_template, cdoctrine_sharing_status, cequipment_type as kinds, cequipment_variant as designs, chuman_layout, coperation,
+    cgame_state, cname_group_member, coperation_instance as operations, cpolitical_party_layout as party, cproduction_status, cprovince, creference_registry as registry, ctechnology_sharing_faction as sharing, cwar_goal_type, equipment_entry, equipment_variant_identity,
     nproject_cprogram_status, nproject_cproject_pool as projects, stored_string::StoredString,
 };
 use engine_native::{cequipment_variant::{mutations, source_mutations}, cpdx_lexer, cproduction_status::design_templates};
 use engine_native_memory::{Memory, cpdx_array::Array, memory::SliceMemory};
-use engine_native_parts::{cair_wing_layout, cideology_group, nproject_cproject_layout, reference_bucket};
+use engine_native_parts::{cair_wing_layout, cequipment_module, cidea, cideology_group, nproject_cproject_layout, reference_bucket};
 
 pub const PROGRAM: usize = 0x1400_0000;
 const OBJECTS: usize = 0x10_0000;
@@ -77,6 +77,14 @@ impl Builder {
         let spare = self.r.below(9);
         self.word(at + 24, if text.len() <= 15 { 15 } else { text.len() as u64 + spare });
     }
+    fn get(&self, at: usize) -> u64 { u64::from_le_bytes(self.bytes[at - OBJECTS..at - OBJECTS + 8].try_into().unwrap()) }
+    /// A list of anything, `stride` bytes each.
+    fn amounts(&mut self, at: usize, stride: usize) {
+        let count = self.r.below(COUNTS) as usize;
+        let data = self.room(count * stride);
+        for place in 0..count * stride / 4 { let value = self.r.any() as u32; self.half(data + place * 4, value) }
+        self.list(at, data, count);
+    }
     fn some<T: Copy>(&mut self, of: &[T]) -> Vec<T> { let count = self.r.below(COUNTS); (0..count).map(|_| of[self.r.below(of.len() as u64) as usize]).collect() }
 }
 
@@ -86,20 +94,21 @@ pub struct Places { pub all: Vec<u64> }
 
 pub fn game(seed: u64) -> (Made, Places) {
     let mut b = Builder { bytes: Vec::new(), r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1) };
+    let late = engine_sites::after_strength;
     // Kinds of equipment, of which each names another one, or itself, as its archetype.
-    let types: Vec<usize> = (0..4).map(|place| b.object(0x620, if place == 3 { kinds::NULL_VTABLE_RVA } else { kinds::VTABLE_RVA })).collect();
+    let types: Vec<usize> = (0..4).map(|place| b.object(0x628, if place == 3 { kinds::NULL_VTABLE_RVA } else { kinds::VTABLE_RVA })).collect();
     for (place, &at) in types.iter().enumerate() {
         let archetype = if place == 0 || b.r.below(2) == 0 { types[0] } else { types[b.r.below(4) as usize] };
-        b.word(at + kinds::ARCHETYPE, archetype as u64);
+        b.word(at + late(kinds::ARCHETYPE), archetype as u64);
         let flags = if b.r.below(2) == 0 { 0 } else { b.r.next() };
-        b.word(at + 0x5a0, flags);
+        b.word(at + late(kinds::PRIMARY_CATEGORY_FLAGS), flags);
     }
     let variants: Vec<usize> = (0..5).map(|_| {
         let at = b.object(0x500, equipment_variant_identity::VTABLE_RVA);
         let number = b.r.below(1 << 32);
         b.word(at + 8, number << 32 | u64::from(designs::REFERENCE_TYPE));
         let kind = types[b.r.below(4) as usize];
-        b.word(at + designs::DEFINITION, kind as u64);
+        b.word(at + late(designs::DEFINITION), kind as u64);
         at
     }).collect();
     let mut pool = |b: &mut Builder, at: usize| {
@@ -168,10 +177,7 @@ pub fn game(seed: u64) -> (Made, Places) {
     let shared = b.object(0x50, sharing::VTABLE_RVA);
     b.word(shared + sharing::OWNER, faction as u64);
     for (offset, stride) in [(sharing::COUNTRIES, 4), (sharing::BONUSES, 8)] {
-        let count = b.r.below(COUNTS) as usize;
-        let data = b.room(count * stride);
-        for place in 0..count * stride / 4 { let value = b.r.any() as u32; b.half(data + place * 4, value) }
-        b.list(shared + offset, data, count);
+        b.amounts(shared + offset, stride);
     }
 
     let goal = b.object(0x20, cwar_goal_type::VTABLE_RVA);
@@ -182,8 +188,8 @@ pub fn game(seed: u64) -> (Made, Places) {
     let wing = b.object(0xa00, cair_wing_layout::VTABLE_RVA);
     let indexes: Vec<u8> = (0..32).map(|_| (b.r.below(5) as i8 - 1) as u8).collect();
     let data = b.room(3 * wing_stats::mission_stat_stride());
-    b.list(wing + cair_wing_layout::MISSION_STATS, data, 3);
-    b.put(wing + cair_wing_layout::MISSION_STATS + cair_wing_layout::MISSION_STAT_INDEXES, &indexes);
+    b.list(wing + late(cair_wing_layout::MISSION_STATS), data, 3);
+    b.put(wing + late(cair_wing_layout::MISSION_STATS) + cair_wing_layout::MISSION_STAT_INDEXES, &indexes);
 
     // A pool of projects with its index from tokens to places.
     let status = b.room(0xa0);
@@ -215,7 +221,7 @@ pub fn game(seed: u64) -> (Made, Places) {
     let buckets = b.room(14 * reference_bucket::STRIDE);
     let mut cells: Vec<Option<(u8, u64, u64)>> = vec![None; 13];
     for &variant in &variants {
-        let handle = u64::from_le_bytes(b.bytes[variant + 8 - OBJECTS..variant + 16 - OBJECTS].try_into().unwrap());
+        let handle = b.get(variant + 8);
         let hash = handle.rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER);
         let (mut slot, mut own) = (((hash >> 32) as u32 ^ hash as u32) as usize & 7, (1_u8, handle, variant as u64));
         while slot < 13 {
@@ -241,11 +247,113 @@ pub fn game(seed: u64) -> (Made, Places) {
     }
     let texts: Vec<usize> = (0..3).map(|_| { let at = b.room(32); b.text(at); at }).collect();
 
+    let (state, bonuses) = world(&mut b, &types, &variants);
+
     let mut places = Places::default();
     places.all.extend([operation, definition, political, doctrine, faction, shared, goal, human, wing, status].map(|at| at as u64));
-    places.all.extend(types.iter().chain(&variants).chain(&texts).map(|&at| at as u64));
+    places.all.extend(types.iter().chain(&variants).chain(&texts).chain(&bonuses).map(|&at| at as u64));
     let root = PROGRAM + registry::LOW_ROOTS_RVA.0 + designs::REFERENCE_TYPE as usize * 8;
-    (Made { stretches: vec![(OBJECTS, b.bytes), (root, (table as u64).to_le_bytes().to_vec())] }, places)
+    let singleton = PROGRAM + cgame_state::SINGLETON_RVA.0;
+    (Made { stretches: vec![(OBJECTS, b.bytes), (root, (table as u64).to_le_bytes().to_vec()), (singleton, (state as u64).to_le_bytes().to_vec())] }, places)
+}
+
+/// Fills the designs, and makes the countries whose named bonuses they have. Answers the game state and all bonuses: four of
+/// ideas and traits, then the named ones.
+fn world(b: &mut Builder, types: &[usize], variants: &[usize]) -> (usize, Vec<usize>) {
+    let late = engine_sites::after_strength;
+    let ideas = [0, 1].map(|_| { let at = b.object(0x40, cidea::VTABLE_RVA); b.text(at + cidea::TOKEN); at });
+    let mut bonuses = Vec::new();
+    for place in 0..4 {
+        let at = b.object(0xa0, if place % 2 == 0 { designs::SPECIFIC_BONUS_VTABLE_RVA } else { designs::TRAIT_BONUS_VTABLE_RVA });
+        b.amounts(at + designs::BONUS_STATS, 16);
+        b.amounts(at + designs::BONUS_TERRAIN, 8);
+        let idea = if b.r.below(3) == 0 { 0 } else { ideas[place / 2] };
+        b.word(at + designs::BONUS_IDEA, idea as u64);
+        b.text(at + designs::TRAIT_BONUS_NAME);
+        bonuses.push(at);
+    }
+
+    let state = b.room(0x400);
+    let mut countries = vec![0];
+    for slot in 1..4 {
+        let country = b.object(0x1000, ccountry::VTABLE_RVA);
+        b.half(country + ccountry::ID, slot);
+        let status = b.object(0x300, cproduction_status::VTABLE_RVA);
+        b.word(country + ccountry::PRODUCTION_STATUS, status as u64);
+        b.word(status + cproduction_status::COUNTRY, country as u64);
+        let count = b.r.below(6) as usize;
+        let data = b.room(count * designs::NAMED_BONUS_STRIDE);
+        for place in 0..count {
+            let at = data + place * designs::NAMED_BONUS_STRIDE;
+            for word in 0..designs::NAMED_BONUS_STRIDE / 8 { let value = b.r.any(); b.word(at + word * 8, value) }
+            b.word(at, (PROGRAM + designs::NAMED_BONUS_VTABLE_RVA.0) as u64);
+            b.word(at + 8, (PROGRAM + designs::SPECIFIC_BONUS_VTABLE_RVA.0) as u64);
+            let handle = b.r.below(6) as u32;
+            b.half(at + designs::NAMED_BONUS_HANDLE, handle);
+            b.text(at + designs::NAMED_BONUS_NAME);
+            b.text(at + designs::NAMED_BONUS_DESCRIPTION);
+            b.amounts(at + 8 + designs::BONUS_STATS, 16);
+            b.amounts(at + 8 + designs::BONUS_TERRAIN, 8);
+            if b.r.below(20) == 0 { let table = b.r.below(2) as usize * 8; let other = b.r.any(); b.word(at + table, other) }
+            bonuses.push(at);
+        }
+        b.list(status + designs::COUNTRY_NAMED_BONUSES, data, count);
+        countries.push(country);
+    }
+    b.pointers(state + cgame_state::COUNTRIES, &countries);
+    let links = b.room(20);
+    for (place, slot) in [0, 1, 2, 3, 1].into_iter().enumerate() { b.half(links + place * 4, slot) }
+    b.list(state + cgame_state::COUNTRY_LINKS, links, 5);
+
+    let modules = [0, 1].map(|_| b.object(0x20, cequipment_module::VTABLE_RVA));
+    let group = b.object(0x40, cname_group_member::GROUP_VTABLE_RVA);
+    b.text(group + cname_group_member::GROUP_KEY);
+    for &kind in types { for word in 0..12 { b.word(kind + 0x3c0 + word * 8, 0) } }
+    for &at in variants {
+        let kind = b.get(at + late(designs::DEFINITION)) as usize;
+        let token = b.get(kind + kinds::TOKEN) as u32;
+        b.half(at + designs::EQUIPMENT_TOKEN, token);
+        let origin = b.r.below(6) as i32 - 1;
+        b.half(at + designs::ORIGIN_LINK, origin as u32);
+        let creator = 1 + b.r.below(4) as u32;
+        b.half(at + designs::CREATOR_LINK, creator);
+        for offset in [designs::DISPLAY_NAME, designs::VARIANT_NAME, late(designs::EXPLICIT_ENTITY), late(designs::ICON_OVERRIDE_TOKEN)] { b.text(at + offset); }
+        let parent = if b.r.below(3) == 0 { 0 } else { variants[b.r.below(5) as usize] };
+        b.word(at + late(designs::PARENT), parent as u64);
+        let names = if b.r.below(3) == 0 { 0 } else { group };
+        b.word(at + late(designs::DIVISION_NAMES_GROUP), names as u64);
+        let other = variants[b.r.below(5) as usize];
+        let known = b.get(other + 8);
+        let team = [0, known, known ^ 1 << 32][b.r.below(3) as usize];
+        b.word(at + late(designs::DESIGN_TEAM), team);
+        for word in 0..4 { b.word(at + designs::UPGRADES + word * 8, 0); b.word(at + designs::MODULES + word * 8, 0) }
+        for (offset, stride) in [(designs::TERRAIN_ATTRITION, 8), (designs::NICHES, 4), (0x3d8, 16), (0x498, 16)] { b.amounts(at + late(offset), stride) }
+        if b.r.below(3) != 0 { b.list(at + late(0x498), 0, 0) }
+
+        let handles: Vec<u32> = (0..b.r.below(5)).map(|_| match b.r.below(8) { 6 | 7 => u32::MAX, handle => handle as u32 }).collect();
+        let data = b.room(handles.len() * 4);
+        for (place, &handle) in handles.iter().enumerate() { b.half(data + place * 4, handle) }
+        b.list(at + designs::NAMED_BONUSES, data, handles.len());
+        let own = b.some(&bonuses[..4]);
+        b.pointers(at + designs::BONUS_SOURCES, &own);
+        let without = b.some(&modules);
+        let data = b.room(without.len() * 16);
+        for (place, &module) in without.iter().enumerate() {
+            b.word(data + place * 16, module as u64);
+            let mask = b.r.any();
+            b.word(data + place * 16 + 8, mask);
+        }
+        b.list(at + late(0x388), data, without.len());
+        let missions = b.r.below(COUNTS) as usize;
+        let data = b.room(missions * 40);
+        for place in 0..missions {
+            let mask = b.r.any();
+            b.word(data + place * 40, mask);
+            b.amounts(data + place * 40 + 16, 16);
+        }
+        b.list(at + late(0x370), data, missions);
+    }
+    (state, bonuses)
 }
 
 fn string(out: &mut String, tag: &str, memory: &impl Memory, read: Result<StoredString, game_base::raids::operands::NameReadError>) {
@@ -265,9 +373,9 @@ fn string(out: &mut String, tag: &str, memory: &impl Memory, read: Result<Stored
 pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
     let base = PROGRAM;
     let at = |place: usize| places.all[place] as usize;
-    let (types, variants, texts) = (&places.all[10..14], &places.all[14..19], &places.all[19..]);
+    let (types, variants, texts, bonuses) = (&places.all[10..14], &places.all[14..19], &places.all[19..22], &places.all[22..]);
 
-    for m in mutations::MUTATIONS { line!(out, "hook", m.name, m.rva.0, m.receiver as u32, m.witness) }
+    for m in mutations::MUTATIONS { line!(out, "hook", m.name, m.rva.0, m.receiver as u32, m.witness.map(engine_sites::after_strength)) }
     for m in source_mutations::MUTATIONS.iter().chain(source_mutations::ORGANISATIONS) { line!(out, "source hook", m.name, m.rva.0) }
     for m in design_templates::MUTATIONS { line!(out, "budget hook", m.name, m.rva.0, m.receiver as u32) }
     line!(out, "hooks", mutations::WRITER_AUDIT_REFUSAL);
@@ -332,6 +440,21 @@ pub fn objects<M: Memory>(memory: &M, places: &Places, out: &mut String) {
             line!(out, "reference", handle, registry::resolve(memory, base, handle), registry::entry_count(memory, base, handle as u32), scoped.resolve(memory, handle));
             line!(out, "reference held", held.holds(base, handle), held.resolve(memory, base, handle), held.holds(base, handle));
         }
+    }
+    let mut rows = Vec::new();
+    for &variant in variants {
+        let row = designs::RegistryRow::read(memory, base, variant as usize);
+        line!(out, "design", row.map(|row| (row.id, row.pointer())));
+        let Ok(row) = row else { continue };
+        let (mut found, mut bytes) = (Vec::new(), Vec::new());
+        let walk = designs::walk_definitions_with(memory, base, &[row], &mut found, &mut bytes, |design| Ok(Some(design)));
+        super::definition_rows(out, "definition", walk, &found, &bytes);
+        rows.push(row);
+    }
+    super::figure_lines(memory, base, &rows, out);
+    for &at in bonuses {
+        let at = at as usize;
+        line!(out, "bonus source", at, designs::bonus_source_size(memory, base, at), designs::read_bonus_source(memory, base, at), designs::read_named_bonus_source(memory, base, at, 7, u32::MAX));
     }
     for &text in texts {
         string(out, "name", memory, StoredString::read(memory, text as usize));

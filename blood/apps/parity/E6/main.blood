@@ -63,7 +63,7 @@ pub fn main() -> u8 {
             return 2
         }
         try {
-            if is_made { compare_made(args)? } else { provide { std.tasks.PoolTasks } { compare(args)? } }
+            if is_made { compare_made(args)? } else { provide { std.tasks.PoolTasks, sys.files.Native } { compare(args)? } }
             0
         } catch {
             Failure { text } => {
@@ -79,7 +79,7 @@ priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
 }
 priv fn number(text: str) -> u64 fails { Failure } { std.num.parse_u64(text) ?? { fail Failure { text: "not a number: $text" } } }
 
-priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
+priv fn compare(args: [str]) needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks, sys.files.Native } fails { Failure } {
     let captures = number(args[2])?
     let seeds = number(args[3])?
     let rate = number(args[4])?
@@ -140,6 +140,8 @@ priv fn compare_made(args: [str]) needs { std.sys.Fs } fails { Failure } {
     let at: u64 = 8
     let out = ""
     for game in 0..games {
+        let is_postern = std.bytes.load_u64_le(file, at) == 1
+        at += 8
         let count = std.bytes.load_u64_le(file, at)
         let places: Vec<u64> = [std.bytes.load_u64_le(file, at + 8 + i * 8) for i in 0..count]
         at += 8 + count * 8
@@ -155,7 +157,7 @@ priv fn compare_made(args: [str]) needs { std.sys.Fs } fails { Failure } {
         provide { engine.memory.Memory.Recorded(engine.memory.Image.new(move stretches)) } {
             for seed in 0..=seeds {
                 out.push(if seed == 0 { "hour $game\n" } else { "seed ${game * 1000 + seed}\n" })
-                provide { Damaged(if seed == 0 { 0 } else { game * 1000 + seed }, rate, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM }), engine.memory.Known.Nothing } { push_objects(places, mut out) }
+                provide { Damaged(if seed == 0 { 0 } else { game * 1000 + seed }, rate, none), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: PROGRAM, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing } { push_objects(places, mut out) }
             }
         }
     }
