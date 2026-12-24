@@ -14,8 +14,8 @@
     python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
-CASE is campaign, uk, modded, odd or older. The scripts that long8 was made with differ from the installed ones: DIR holds them as
-pack-long8.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
+CASE is campaign, uk, modded, odd, fixture6, fixture8 or open8. The scripts that a recording was made with differ from the installed ones: DIR
+holds them as pack-RECORDING.bin, the pack that `oracle.exe cut-packs` of unit C1 cuts out of the recording. The answers of the Rust side are asked of its own reading of every scripted trigger. With
 S1_AS_SHIPPED=1 it reads single ones as the released app does, which takes some for empty and so for always true.
 """
 import argparse
@@ -33,7 +33,9 @@ CASES = {
     "uk": ("uk8", "uk", "uk.10.txt", None, None),
     "modded": ("long8", "campaign", "campaign.10.txt", "modded", None),
     "odd": ("long8", "campaign", "campaign.3.txt", "odd/stack", None),
-    "older": ("main7", "campaign", "older.txt", None, None),
+    "fixture6": ("fixture6", "campaign", "fixture6.1.txt", None, "pack-fixture6.bin"),
+    "fixture8": ("fixture8", "campaign", "fixture8.1.txt", None, "pack-fixture8.bin"),
+    "open8": ("open8", "campaign", "open8.1.txt", None, "pack-open8.bin"),
 }
 
 
