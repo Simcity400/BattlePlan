@@ -407,6 +407,38 @@ test "another option builds the layers that asked for it, and no others" {
     }
 }
 
+test "only what a layer asked for the last time counts" {
+    let file = provide { std.sys.Host } { made_recording()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let bench = Bench.new(on, set_of([(.Radar, named([])), (.Viewer, named([]))]))
+        // First it asks for everything, then for the sound alone.
+        let made = Pretended.new()
+        made.choices = [(.Radar, .Selected), (.Radar, .Fog)]
+        made.readings = [(.Radar, record.tables.Table.of(200) ?? .Clock)]
+        made.hour = [.Radar]
+        made.camera = [.Radar]
+        made.ground = [.Radar]
+        assert bench.turn(on, 1_200, mut made) == "viewer 1, radar 1"
+        let less = Pretended.new()
+        less.choices = [(.Radar, .Sound)]
+        bench.options.selected = .Some(18)
+        assert bench.turn(on, 1_200, mut less) == "viewer 1, radar 2"
+        bench.options.selected = .Some(19)
+        bench.options.fog = !bench.options.fog
+        bench.camera.height = 1700.0f32
+        bench.ground.west = 0.25f32
+        assert bench.turn(on, 1_300, mut less) == "viewer 1, radar 2"
+        bench.options.sound = !bench.options.sound
+        assert bench.turn(on, 1_300, mut less) == "viewer 1, radar 3"
+    }
+}
+
 test "a layer that asks when tables were read is built when one of them was read again" {
     let file = provide { std.sys.Host } { made_recording()? }
     provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
