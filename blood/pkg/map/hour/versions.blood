@@ -68,9 +68,9 @@ fn Versions.push_whole(mut versions: Versions, value: [u8]) {
 }
 
 /// Adds a value as its difference from the whole one with the number `base`, or whole when that is no shorter. Returns the bytes that
-/// the difference took, or nothing when the value was added whole.
-fn Versions.push_after(mut versions: Versions, value: [u8], base: u64) -> Option<u64> {
-    let record: Vec<u8> = []
+/// the difference took, or nothing when the value was added whole. `record` is room.
+fn Versions.push_after(mut versions: Versions, value: [u8], base: u64, mut record: Vec<u8>) -> Option<u64> {
+    record.clear()
     push_varint(mut record, base.to_u32() + 1)
     push_varint(mut record, value.len().to_u32())
     describe(versions.whole(base), value, mut record)
@@ -99,12 +99,13 @@ fn Versions.of(trace: record.file.Trace) -> Versions {
     let values = Versions.new()
     if trace.kind != .Bytes { return values }
     let bases: Vec<Base> = Vec.filled(trace.rows(), Base { cell: 0, weight: 0 })
+    let room: Vec<u8> = []
     values.push_whole([])
     // The cells are numbered in the order in which they come, so the next new one is always the one with the next number.
-    for row in 0..trace.start.len() { if trace.start[row].to_u64() == values.ends.len() { values.push_next(trace, mut bases[row]) } }
+    for row in 0..trace.start.len() { if trace.start[row].to_u64() == values.ends.len() { values.push_next(trace, mut bases[row], mut room) } }
     let at: u64 = 0
     for run in trace.runs {
-        for change in trace.changes()[at..at + run.changes.to_u64()] { if change & 0xffff_ffff == values.ends.len() { values.push_next(trace, mut bases[run.row.to_u64()]) } }
+        for change in trace.changes()[at..at + run.changes.to_u64()] { if change & 0xffff_ffff == values.ends.len() { values.push_next(trace, mut bases[run.row.to_u64()], mut room) } }
         at += run.changes.to_u64()
     }
     values
@@ -117,13 +118,13 @@ priv struct Base {
     weight: u64
 }
 
-priv fn Versions.push_next(mut values: Versions, trace: record.file.Trace, mut base: Base) {
+priv fn Versions.push_next(mut values: Versions, trace: record.file.Trace, mut base: Base, mut room: Vec<u8>) {
     let cell = values.ends.len()
     let value = trace.cells.bytes(cell)
     if trace.cells.states[cell] != .Value { return values.push_whole([]) }
     // A whole value again once the differences from the last one weigh as much: that bounds what both take together.
     if base.cell != 0 && base.weight < values.whole(base.cell.to_u64()).len() {
-        if values.push_after(value, base.cell.to_u64()) is .Some(bytes) {
+        if values.push_after(value, base.cell.to_u64(), mut room) is .Some(bytes) {
             base.weight += bytes
             return
         }
@@ -174,6 +175,8 @@ priv fn describe(base: [u8], value: [u8], mut out: Vec<u8>) {
         }
         let (passed, added) = goes_on(base[from..base.len()], value[at..value.len()])
         push_piece(mut out, kept, passed, value[at..at + added])
+        // No shorter than the value already, so nobody will use it.
+        if out.len() >= value.len() { return }
         from += passed
         at += added
     }
