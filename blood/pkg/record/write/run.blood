@@ -56,6 +56,12 @@ pub struct ChangeRun {
 
 pub fn ChangeRun.after(hour: i32) -> ChangeRun { ChangeRun { after: hour, hours: [], ends: [], rows: [], states: [], steps: Steps.new(), edits: std.bytes.Bytes.new() } }
 
+/// The same with room for so many changes, and for so many bytes of edits.
+fn ChangeRun.with_room(hour: i32, changes: u64, edits: u64) -> ChangeRun {
+    let steps = Steps { near: Vec.with_capacity(changes), far: [] }
+    ChangeRun { rows: Vec.with_capacity(changes), steps, edits: std.bytes.Bytes.with_capacity(edits), ..ChangeRun.after(hour) }
+}
+
 pub fn ChangeRun.len(run: ChangeRun) -> u64 { run.rows.len() }
 
 pub fn ChangeRun.is_empty(run: ChangeRun) -> bool { run.rows.is_empty() }

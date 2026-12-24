@@ -233,6 +233,9 @@ pub fn HourWriter.hour(mut writer: HourWriter, mut store: record.columnar.store.
     writer.file.end_hour(at, hour)?
 }
 
+/// Commits more often or less often from now on: a recorder that falls behind waits longer.
+pub fn HourWriter.set_cadence(mut writer: HourWriter, cadence: Cadence) { writer.cadence = cadence }
+
 /// Whether so much was written since the last commit that the next one is due.
 pub fn HourWriter.is_due(writer: HourWriter) -> bool {
     let .Some(going) = writer.going else { return false }

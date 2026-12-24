@@ -31,7 +31,11 @@ pub enum Admits {
     Loads { admitted: Vec<i64>, refused: Vec<i64>, is_over: bool }
 }
 
-pub fn Admits.answer(admits: Admits, asked: Asked) -> Admit { sys.missing() }
+pub fn Admits.answer(admits: Admits, asked: Asked) -> Admit {
+    let .Loads { admitted, refused, is_over } = admits else { return .Write }
+    let .Some(load) = asked.load else { return if asked.is_last || (is_over && asked.is_hour) { .Skip } else { .Wait } }
+    if admitted.contains(load) { .Write } else if is_over || refused.contains(load) { .Skip } else { .Wait }
+}
 
 /// Where the game facts come from that the recording has to carry.
 @derive(Eq)
@@ -83,6 +87,12 @@ pub fn Orders.everything() -> Orders { Orders { admits: .Everything, saves: true
 @derive(Copy, Eq)
 pub struct Hours { pub count: u64 = 0, pub span: Option<(i32, i32)> = .None }
 
+fn Hours.add(mut hours: Hours, hour: i32) {
+    hours.count += 1
+    let (first, last) = hours.span ?? (hour, hour)
+    hours.span = .Some((std.num.min(first, hour), std.num.max(last, hour)))
+}
+
 /// How many people played in the hours that were written.
 @derive(Copy, Eq)
 pub struct Players {
@@ -122,4 +132,22 @@ pub struct Heard {
 
 pub fn Heard.nothing() -> Heard {
     Heard { written: Hours {}, unsaved: Hours {}, latest: .None, players: Players {}, loads: [], left_out: [], commits: [], compactions: [] }
+}
+
+/// Takes note of an hour that went into the recording. `several`: whether several people played in it, if the hour says it.
+fn Heard.hour(mut heard: Heard, branch: u64, hour: i32, several: Option<bool>) {
+    heard.written.add(hour)
+    heard.unsaved.add(hour)
+    heard.latest = .Some((branch, hour))
+    if several is .Some(is_multiplayer) { heard.players.is_multiplayer = heard.players.is_multiplayer || is_multiplayer } else { heard.players.is_unsure = true }
+}
+
+fn Heard.commit(mut heard: Heard, committed: Committed) {
+    if committed.is_saved { heard.unsaved = Hours {} }
+    heard.commits.push(committed)
+}
+
+/// Hours of a load that nobody wanted.
+fn Heard.leave_out(mut heard: Heard, load: Option<i64>, hours: u64) {
+    if heard.left_out.find_index({ held => held.0 == load }) is .Some(at) { heard.left_out[at].1 += hours } else { heard.left_out.push((load, hours)) }
 }

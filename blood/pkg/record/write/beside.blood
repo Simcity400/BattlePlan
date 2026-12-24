@@ -108,8 +108,8 @@ struct TightJob {
     /// The section of an earlier run that it may build on, and its raw bytes.
     base: Option<record.file.Extent>
     whole: Vec<u8>
-    /// The longest section that builds on another, or that others build on.
-    most: u64
+    /// From which length on it, or the other one, counts as long.
+    long: u64
 }
 
 enum TightSource {
@@ -150,6 +150,6 @@ priv fn tighten_one(container: record.file.Container, job: TightJob, mut presses
         .Made(_) => proven(presses.press_tight(raw.clone(), stop)?, raw, mut unpacker)?
         .Taken(extent) => smaller(Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }, raw, mut presses, mut unpacker, stop)?
     }
-    let packed = smaller_on(alone, raw, job.base, job.whole, job.most, mut presses, mut unpacker, stop)?
-    TightMade { packed, may_carry: raw.len() <= job.most }
+    let packed = smaller_on(alone, raw, job.base, job.whole, job.long, mut presses, mut unpacker, stop)?
+    TightMade { packed, may_carry: raw.len() <= BASE_MOST }
 }

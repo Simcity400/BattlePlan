@@ -22,7 +22,14 @@ pub struct GameProcess {
 @derive(Copy, Eq)
 pub struct ThreadState { pub state: u32, pub wait_reason: u32 }
 
-pub fn GameState.of(threads: [ThreadState], is_deleting: bool, has_exited: bool) -> GameState { sys.missing() }
+priv const WAITING: u32 = 5
+priv const SUSPENDED: u32 = 5
+priv const SUSPENDED_IN_KERNEL: u32 = 12
+
+pub fn GameState.of(threads: [ThreadState], is_deleting: bool, has_exited: bool) -> GameState {
+    if is_deleting || has_exited { return .Exiting }
+    if threads.all({ thread => thread.state == WAITING && (thread.wait_reason == SUSPENDED || thread.wait_reason == SUSPENDED_IN_KERNEL) }) { .Frozen } else { .Running }
+}
 
 @derive(Eq)
 pub enum Discovery {
@@ -32,14 +39,35 @@ pub enum Discovery {
 }
 
 /// Only games that run count.
-pub fn choose_game(found: [GameProcess]) -> Discovery { sys.missing() }
+pub fn choose_game(found: [GameProcess]) -> Discovery {
+    let running: Vec<GameProcess> = [game for game in found if game.state == .Running]
+    if running.is_empty() { return .Nothing }
+    if running.len() == 1 { .One(running[0]) } else { .Several(SeveralGames { games: running }) }
+}
 
 @derive(Eq)
 pub struct SeveralGames { pub games: Vec<GameProcess> }
 
+priv fn two_digits(number: u16) -> str { if number < 10 { "0$number" } else { "$number" } }
+
+/// The games as a sentence lists them.
+priv fn named(games: [GameProcess], clock: u64 -> Option<(u16, u16)>) -> str {
+    let each: Vec<str> = []
+    for game in games {
+        each.push(if clock(game.start_time) is .Some((hour, minute)) { "PID ${game.pid}, started ${two_digits(hour)}:${two_digits(minute)}" } else { "PID ${game.pid}, start time unknown" })
+    }
+    let .Some(last) = each.try_pop() else { return "" }
+    if each.is_empty() { last } else { "${std.text.join(each, ", ")}, and $last" }
+}
+
 /// `Two games are running: PID 4, started 09:05, and PID 8, started 10:15. Close one to record.` `clock` gives the hour and the
 /// minute of a start time: `{ at => local_clock(at) }`.
-pub fn SeveralGames.text(several: SeveralGames, clock: u64 -> Option<(u16, u16)>) -> str { sys.missing() }
+pub fn SeveralGames.text(several: SeveralGames, clock: u64 -> Option<(u16, u16)>) -> str {
+    let count = several.games.len()
+    let (many, close) = if count == 2 { ("Two", "Close one") } else { ("$count", "Close all but one") }
+    let games = named(several.games, clock)
+    "$many games are running: $games. $close to record."
+}
 
 /// Remembers which other games were told of while one is recorded.
 @derive(Eq)
@@ -48,4 +76,13 @@ pub struct OtherGames { priv pids: Vec<u32> }
 pub fn OtherGames.nothing() -> OtherGames { OtherGames { pids: [] } }
 
 /// A sentence for the log when other games run than the last time somebody asked.
-pub fn OtherGames.notice(mut others: OtherGames, chosen: u32, found: [GameProcess], clock: u64 -> Option<(u16, u16)>) -> Option<str> { sys.missing() }
+pub fn OtherGames.notice(mut others: OtherGames, chosen: u32, found: [GameProcess], clock: u64 -> Option<(u16, u16)>) -> Option<str> {
+    let running: Vec<GameProcess> = [game for game in found if game.state == .Running && game.pid != chosen]
+    running.sort_by_key { game => game.pid }
+    let pids: Vec<u32> = [game.pid for game in running]
+    if pids == others.pids { return .None }
+    others.pids = pids
+    if running.is_empty() { return .None }
+    let games = named(running, clock)
+    .Some(if running.len() == 1 { "Another game is running and will not be recorded: $games." } else { "Other games are running and will not be recorded: $games." })
+}

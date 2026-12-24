@@ -1,0 +1,625 @@
+/// Hours that a collector had and that never reached the disk, because it failed. Its last words say which they were, and the
+/// recording says so as a gap, so that nobody takes them for hours in which nothing happened.
+///
+/// Rust's code can also read the collector's spool for this. Everybody calls it with nothing but the session's start and, for a
+/// recording that is there, the last branch of the session, so only that is here.
+namespace publish.session
+
+priv const LOST_REASON: str = "collector allocation failed"
+
+/// Every record that the collector left when it failed. None when it did not.
+fn failure_witnesses(session: str) -> Vec<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } {
+    let path = game.text.join_path(session, record.witness.FILE_NAME)
+    let config = game.text.join_path(session, COLLECTOR_FILE)
+    let is_modern = is_file(config)
+    let .Some(bytes) = read_if_there(path)? else {
+        if is_modern { fail failure(path, "precreated terminal witness is missing") }
+        return []
+    }
+    if bytes.len() < record.witness.BYTES || bytes.len() % record.witness.BYTES != 0 { fail failure(path, "terminal witness has the wrong length") }
+    if bytes.all({ byte => byte == 0 }) {
+        if is_modern { fail failure(path, "modern terminal witness is uninitialised") }
+        return []
+    }
+    if (try record.witness.decode_prepared(bytes)) is .Ok((number, started)) {
+        if is_modern {
+            let (id, own) = configured_session(config)?
+            if number != id || started != own.process_start_time || id != own.id { fail failure(path, "prepared witness belongs to a different process session") }
+        }
+        return []
+    }
+    record.witness.decode_bundle(bytes) catch { record.Invalid { why } => fail failure(path, why) }
+}
+
+/// The session as the recorder prepared it for the collector, and the number that it gave it.
+priv fn configured_session(config: str) -> (u64, record.records.Session) needs { publish.Outside } fails { publish.Failed } {
+    let bytes = std.sys.Fs.read(config) catch { error => fail refused(config, error) }
+    let value = game.json.read(bytes) catch { unread => fail failure(config, unread.text()) }
+    let .Some(id) = game.json.u64_at(value, "session_id") else { fail failure(config, "collector configuration has no session id") }
+    let .Some(.List { items }) = value.get_view("session_start") else { fail failure(config, "collector configuration has no session start") }
+    let encoded: Vec<u8> = Vec.with_capacity(items.len())
+    for at in 0..items.len() {
+        let number = items[at].as_u64() ?? 256
+        if number > 255 { fail failure(config, "collector configuration has no session start") }
+        encoded.push(number.to_u8())
+    }
+    let session = session_in(encoded) catch { record.Invalid { why } => fail failure(config, why) }
+    (id, session)
+}
+
+priv fn session_in(encoded: [u8]) -> record.records.Session fails { record.Invalid } {
+    let at: u64 = 0
+    let session = record.records.Session.take(encoded, mut at)?
+    record.codec.finish(encoded, at)?
+    session
+}
+
+/// What was lost of one campaign.
+priv struct Lost {
+    witness: record.witness.TerminalWitness
+    ranges: Vec<record.witness.UncommittedRange>
+    /// Whether the collector left several records, one for each stretch that it still held.
+    is_bundle: bool
+}
+
+priv fn is_same_campaign(id: [u8; 36], campaign: str) -> bool { id == std.bytes.of_str(campaign).view_of() }
+
+/// The records of a campaign, with the stretches of each branch joined.
+priv fn lost_of(session: str, campaign: str, primary: record.witness.TerminalWitness) -> Lost needs { publish.Outside } fails { publish.Failed } {
+    let records: Vec<record.witness.TerminalWitness> = if is_file(game.text.join_path(session, record.witness.FILE_NAME)) { failure_witnesses(session)? } else { [] }
+    if records.is_empty() { records.push(primary) } else if records[0] != primary { fail failure(session, "terminal witness changed during finalization") }
+    let ranges: Vec<record.witness.UncommittedRange> = []
+    for one in records {
+        let .Some(range) = one.uncommitted else { continue }
+        if !is_same_campaign(range.campaign, campaign) { continue }
+        let .Some(at) = ranges.find_index({ known => known.branch == range.branch }) else {
+            ranges.push(range)
+            continue
+        }
+        if ranges[at].load_signal != range.load_signal { fail failure(session, "conflicting terminal range load signals") }
+        ranges[at].first_hour = std.num.min(ranges[at].first_hour, range.first_hour)
+        ranges[at].last_hour = std.num.max(ranges[at].last_hour, range.last_hour)
+    }
+    ranges.sort_by_key({ range => range.branch })
+    Lost { witness: primary, ranges, is_bundle: records.len() > 1 }
+}
+
+/// Whether hours that follow this load were to be recorded. Those of an unknown load are told of as well.
+priv fn is_wanted(admissions: Option<Admissions>, campaign: str, load: Option<i64>) -> bool {
+    let .Some(own) = load else { return true }
+    let .Some(decided) = admissions else { return true }
+    decided.loads.get_view(campaign) is .Some(admitted) && admitted.contains(own)
+}
+
+/// Writes the lost hours of a campaign into its recording. Makes one that only tells of them when there is none, and returns where.
+fn name_lost_hours(places: Places, campaign: str, located: Option<str>, primary: record.witness.TerminalWitness, admissions: Option<Admissions>) -> Option<str> needs { publish.Outside } fails { publish.Failed } {
+    let lost = lost_of(places.session, campaign, primary)?
+    let witness = lost.witness
+    let is_failing = witness.campaign is .Some(id) && is_same_campaign(id, campaign) && is_wanted(admissions, campaign, witness.load_signal)
+    lost.ranges.retain({ range => is_wanted(admissions, campaign, range.load_signal) })
+    if lost.ranges.is_empty() && !(is_failing && witness.failed_hour.is_some()) { return .None }
+    let .Some(path) = located else {
+        let session = failure_session(places.session, witness)?
+        let telling = Telling { witness, held: .None, found: [.SessionStart(session.clone())] }
+        telling.apply(lost, is_failing) catch { record.Invalid { why } => fail publish.Failed { why } }
+        let records = telling.new_records()
+        if records.gaps.is_empty() && records.controls.is_empty() { return .None }
+        let _ = record.settings.create_unsaved_folder(places.recordings) catch { why => fail failure(places.recordings, why.why) }
+        let made = record.settings.unsaved_path(places.recordings, campaign)
+        let _ = publish.live.create(made, records, session.capture_mode, std.bytes.of_str(campaign)) catch { why => fail failure(made, why.text()) }
+        return .Some(made)
+    }
+    let .Some(records) = lost_from(path, lost, is_failing)? else { return .None }
+    if !records.is_empty() { let _ = publish.live.revise(path, publish.live.Added { records, ..publish.live.Added.nothing() }) catch { why => fail failure(path, why.text()) } }
+    .None
+}
+
+/// The session that the last words belong to.
+priv fn failure_session(session: str, witness: record.witness.TerminalWitness) -> record.records.Session needs { publish.Outside } fails { publish.Failed } {
+    let config = game.text.join_path(session, COLLECTOR_FILE)
+    if !is_file(config) { fail failure(session, "terminal ranges have no surviving process session identity") }
+    let (id, own) = configured_session(config)?
+    if id != own.id || own.id != witness.session || own.process_start_time != witness.process_start_time { fail failure(config, "terminal witness does not match the prepared process session") }
+    own
+}
+
+/// What a recording that is there does not say yet, or nothing when it says everything or knows nothing of the session.
+priv fn lost_from(path: str, lost: Lost, is_failing: bool) -> Option<record.records.CampaignRecords> needs { publish.Outside } fails { publish.Failed } {
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_newest(path, mut unpacker) catch { why => fail failure(path, why.text()) }
+    defer recording.close()
+    let own = record.session.RecordedCampaign.of(recording, mut unpacker) catch { why => fail failure(path, why.text()) }
+    let .Some(at) = own.records.sessions.find_index({ session => session.id == lost.witness.session }) else { return .None }
+    let told = try own.history(recording)
+    let history: Result<record.session.CampaignHistory, str> = match told {
+        .Ok(history) => .Ok(history)
+        .Err(why) => .Err(failure(path, why.text()).why)
+    }
+    // Only these branches can be asked about.
+    let branches: Vec<u64> = [range.branch for range in lost.ranges]
+    if lost.witness.branch is .Some(branch) { branches.push(branch) }
+    for back in 0..own.records.branches.len() {
+        let start = own.records.branches[own.records.branches.len() - 1 - back]
+        if start.session == lost.witness.session {
+            branches.push(start.id)
+            break
+        }
+    }
+    let signals: Vec<(u64, Option<i64>)> = []
+    for branch in branches { if !signals.any({ known => known.0 == branch }) { signals.push((branch, recorded_signal(recording, own, branch))) } }
+    let telling = Telling { witness: lost.witness, held: .Some(Earlier { records: own.records.clone(), spans: own.spans.clone(), signals, history }), found: [.SessionStart(own.records.sessions[at].clone())] }
+    if !lost.is_bundle && lost.ranges.len() <= 1 {
+        if telling.is_told(lost, is_failing) { return .None }
+        // The one that began last is where the collector was.
+        for back in 0..own.records.branches.len() {
+            let start = own.records.branches[own.records.branches.len() - 1 - back]
+            if start.session == lost.witness.session {
+                telling.found.push(.BranchStart(start))
+                break
+            }
+        }
+    }
+    let before = telling.found.len()
+    telling.apply(lost, is_failing) catch { record.Invalid { why } => fail publish.Failed { why } }
+    if telling.found.len() == before { return .None }
+    .Some(telling.new_records())
+}
+
+/// What the recording says already.
+priv struct Earlier {
+    records: record.records.CampaignRecords
+    spans: Vec<record.session.Span>
+    /// The marks of the loads that the branches follow which may be asked about.
+    signals: Vec<(u64, Option<i64>)>
+    /// Or why nobody can go on from the recording, which matters only when a branch has to be found that it doesn't name.
+    history: Result<record.session.CampaignHistory, str>
+}
+
+/// The records that tell of the loss, as they come together. First stands the session.
+priv struct Telling {
+    witness: record.witness.TerminalWitness
+    held: Option<Earlier>
+    found: Vec<record.spool.SpoolRecord>
+}
+
+priv fn invalid(why: str) -> record.Invalid { record.Invalid { why: why.clone() } }
+
+/// Where the collector was: the branch, the mark of its load, and whether an hour of it was seen.
+@derive(Copy)
+priv struct Context { branch: Option<record.records.BranchStart>, signal: Option<i64>, is_observed: bool }
+
+/// One question: a stretch of hours, or the hour in which it failed, or both.
+@derive(Copy)
+priv struct Asking {
+    is_failing: bool
+    range: Option<record.witness.UncommittedRange>
+    /// Whether several stretches are told one after the other.
+    is_bundle: bool
+}
+
+priv fn partial_of(witness: record.witness.TerminalWitness, is_failing: bool) -> record.records.Control { .Partial { session: witness.session, reason: LOST_REASON.clone(), failed_hour: if is_failing { witness.failed_hour } else { .None } } }
+
+/// Whether the recording says all of it: a gap over every lost hour, and that the capture is partial.
+priv fn Telling.is_told(telling: Telling, lost: Lost, is_failing: bool) -> bool {
+    let .Some(held) = telling.held else { return false }
+    if !held.records.controls.contains(partial_of(telling.witness, is_failing)) { return false }
+    if !lost.ranges.is_empty() && !held.has_gap(telling.witness.session, .Some(lost.ranges[0].branch), lost.ranges[0].first_hour, lost.ranges[0].last_hour) { return false }
+    if is_failing && telling.witness.failed_hour is .Some(hour) { held.has_gap(telling.witness.session, telling.witness.branch, hour, hour) } else { true }
+}
+
+/// Whether gaps of the session cover all of these hours.
+priv fn Earlier.has_gap(held: Earlier, session: u64, branch: Option<u64>, first: i32, last: i32) -> bool {
+    let gaps: Vec<(i32, i32)> = []
+    for gap in held.records.gaps {
+        let is_its = branch.is_none() || branch == .Some(gap.branch)
+        if is_its && held.records.branches.any({ known => known.id == gap.branch && known.session == session }) { gaps.push((gap.first_hour, gap.last_hour)) }
+    }
+    gaps.sort_by_key({ gap => gap.0 })
+    let next = first.to_i64()
+    for gap in gaps { if gap.0.to_i64() <= next && gap.1.to_i64() >= next { next = gap.1.to_i64() + 1 } }
+    next > last.to_i64()
+}
+
+/// Adds what has to be said to `found`.
+priv fn Telling.apply(mut telling: Telling, lost: Lost, is_failing: bool) fails { record.Invalid } {
+    let partial = partial_of(telling.witness, is_failing)
+    if !lost.is_bundle && lost.ranges.len() <= 1 {
+        let told = telling.answer(Asking { is_failing, range: if lost.ranges.is_empty() { .None } else { .Some(lost.ranges[0]) }, is_bundle: false }, partial, lost.ranges)?
+        // A branch that begins with the loss takes the place of the one that was assumed.
+        if telling.found.len() == 2 && !told.is_empty() && told[0] is .BranchStart(_) && telling.held.is_some() { telling.found.truncate(1) }
+        for one in move told { telling.found.push(one) }
+        return
+    }
+    let ranges = lost.ranges.clone()
+    if is_failing && telling.witness.failed_hour is .Some(hour) {
+        for range in mut ranges {
+            let touches = hour.to_i64() >= range.first_hour.to_i64() - 1 && hour.to_i64() <= range.last_hour.to_i64() + 1
+            if telling.witness.branch == .Some(range.branch) && telling.witness.load_signal == range.load_signal && touches {
+                range.first_hour = std.num.min(range.first_hour, hour)
+                range.last_hour = std.num.max(range.last_hour, hour)
+                break
+            }
+        }
+    }
+    for range in ranges {
+        let told = telling.answer(Asking { is_failing: false, range: .Some(range), is_bundle: true }, partial, ranges)?
+        told.retain({ one => !(one is .Control(.Partial { .. })) })
+        telling.insert(told, .Some(range.branch))
+    }
+    // At last the hour in which it failed, and that the capture is partial.
+    let last = telling.answer(Asking { is_failing, range: .None, is_bundle: true }, partial, ranges)?
+    telling.insert(last, if is_failing { telling.witness.branch } else { .None })
+}
+
+/// Puts records behind those of their branch, or before the first later branch, or at the end.
+priv fn Telling.insert(mut telling: Telling, move told: Vec<record.spool.SpoolRecord>, branch: Option<u64>) {
+    if told.is_empty() { return }
+    let place: Option<u64> = .None
+    if branch is .Some(own) {
+        let active: Option<u64> = .None
+        for at in 0..telling.found.len() {
+            if telling.found[at] is .BranchStart(start) {
+                if active == .Some(own) { place = .Some(at) }
+                active = .Some(start.id)
+            }
+        }
+        if active == .Some(own) { place = .Some(telling.found.len()) }
+        if place.is_some() && told[0] is .BranchStart(start) && start.id == own { let _ = told.try_remove(0) }
+        if place.is_none() { place = telling.found.find_index({ one => one is .BranchStart(start) && start.id > own }) }
+    }
+    let at = place ?? telling.found.len()
+    let behind = telling.found.view_of()[at..].to_vec()
+    telling.found.truncate(at)
+    for one in move told { telling.found.push(one) }
+    for one in move behind { telling.found.push(one) }
+}
+
+/// The mark of the load that a branch follows, as its last recorded hour has it.
+priv fn Earlier.signal_of(held: Earlier, branch: u64) -> Option<i64> {
+    let .Some(at) = held.signals.find_index({ known => known.0 == branch }) else { return .None }
+    held.signals[at].1
+}
+
+/// The last recorded hour of a branch.
+priv fn Earlier.last_hour(held: Earlier, branch: u64) -> Option<i32> {
+    let last: Option<i32> = .None
+    for span in held.spans { if span.branch == branch && !(last is .Some(before) && before >= span.last_hour) { last = .Some(span.last_hour) } }
+    last
+}
+
+priv fn marker(signal: Option<i64>) -> Option<i64> { if signal is .Some(raw) { record.records.load_marker(raw) } else { .None } }
+
+/// The mark that the clock had in the last hour of a branch, or that players' commands had when no hour of it is recorded.
+priv fn recorded_signal(recording: record.file.Recording, own: record.session.RecordedCampaign, branch: u64) -> Option<i64> needs { publish.Outside } {
+    for back in 0..own.spans.len() {
+        let span = own.spans[own.spans.len() - 1 - back]
+        if span.branch != branch { continue }
+        let (frame, _) = record.derive.read_frame(recording, record.hour.Kept.nothing(), [record.derive.Reads { table: .Clock, columns: "play_session_started_at" }], record.file.RunHour { run: span.run, hour: span.last_hour })
+        let .Ok(clock) = try frame.complete<record.tables.domains.world.ClockRow>() else { return .None }
+        return if clock.is_empty() { .None } else { record.records.load_marker(clock[0].play_session_started_at) }
+    }
+    for back in 0..own.records.controls.len() {
+        if own.records.controls[own.records.controls.len() - 1 - back] is .PlayerCommands { packet, .. } && packet.head.branch == branch && packet.phase is .Some(phase) { return record.records.load_marker(phase.load_signal) }
+    }
+    .None
+}
+
+/// Every gap that is known of a branch and ends before an hour.
+priv fn Telling.gaps_of(telling: Telling, branch: Option<u64>, before: i32) -> Vec<record.records.Gap> {
+    let gaps: Vec<record.records.Gap> = []
+    for one in telling.found { if one is .Gap(gap) && branch == .Some(gap.branch) && gap.last_hour < before { gaps.push(gap.clone()) } }
+    if telling.held is .Some(held) { for gap in held.records.gaps { if branch == .Some(gap.branch) && gap.last_hour < before { gaps.push(gap.clone()) } } }
+    gaps
+}
+
+/// The start of a branch that somebody told of, and the mark of its load. `contexts` are the stretches of a bundle.
+priv fn Telling.known(telling: Telling, branch: u64, contexts: [record.witness.UncommittedRange]) -> Option<(record.records.BranchStart, Option<i64>)> fails { record.Invalid } {
+    let start: Option<record.records.BranchStart> = .None
+    for one in telling.found { if start.is_none() && one is .BranchStart(own) && own.id == branch { start = .Some(own) } }
+    if start.is_none() && telling.held is .Some(held) && held.records.branches.find_index({ own => own.id == branch }) is .Some(at) { start = .Some(held.records.branches[at]) }
+    let .Some(found) = start else { return .None }
+    if found.session != telling.witness.session { fail invalid("failure witness does not match the saved branch session") }
+    let signal: Option<i64> = if telling.held is .Some(held) { held.signal_of(branch) } else { .None }
+    if signal.is_none() { signal = signal_in(contexts, branch) }
+    .Some((found, signal))
+}
+
+priv fn signal_in(contexts: [record.witness.UncommittedRange], branch: u64) -> Option<i64> {
+    let .Some(at) = contexts.find_index({ range => range.branch == branch }) else { return .None }
+    marker(contexts[at].load_signal)
+}
+
+/// Where the branches stand, as the collector's own tracker had them.
+priv fn Telling.tracker(telling: Telling, contexts: [record.witness.UncommittedRange]) -> record.records.BranchTracker fails { record.Invalid } {
+    let tracker = record.records.BranchTracker.new()
+    let session = telling.witness.session
+    let missing: Vec<(u64, i32)> = []
+    let begun: Vec<record.records.BranchStart> = []
+    for one in telling.found { if one is .BranchStart(start) && !begun.any({ known => known.id == start.id }) { begun.push(start) } }
+    let history: Option<record.session.CampaignHistory> = .None
+    if telling.held is .Some(held) {
+        match held.history {
+            .Ok(own) => history = .Some(own.clone())
+            .Err(why) => fail invalid(why)
+        }
+    }
+    if history is .Some(held) {
+        for branch in held.branches {
+            if begun.find_index({ known => known.id == branch.start.id }) is .Some(at) && begun[at] != branch.start { fail invalid("spool branch conflicts with saved branch history") }
+            if latest_hour(branch.last_missing_hour, telling.last_lost(branch.start.id)) is .Some(hour) { missing.push((branch.start.id, hour)) }
+            tracker.seed(branch.start, branch.hours)?
+        }
+    }
+    for start in begun {
+        if history is .Some(held) && held.branches.any({ known => known.start.id == start.id }) { continue }
+        if telling.last_lost(start.id) is .Some(hour) { missing.push((start.id, hour)) }
+        tracker.seed(start, [])?
+    }
+    let tail: Option<record.session.SessionTail> = if history is .Some(held) { held.tail(session) } else { .None }
+    let newest: Option<u64> = .None
+    for start in begun { if start.session == session && !(newest is .Some(before) && before > start.id) { newest = .Some(start.id) } }
+    if newest is .Some(branch) && !(tail is .Some(seen) && seen.branch >= branch) && !contexts.is_empty() {
+        let at = contexts.find_index({ range => range.branch == branch })
+        let seen = telling.last_lost(branch)
+        if seen.is_none() && at is .Some(own) { seen = .Some(contexts[own].last_hour) }
+        let .Some(hour) = seen else { fail invalid("gap-only branch has no witnessed observation") }
+        tracker.resume(session, branch, hour, signal_in(contexts, branch), .Observed)?
+        return tracker
+    }
+    let .Some(seen) = tail else {
+        tracker.begin_session(session)?
+        return tracker
+    }
+    let lost: Option<i32> = if missing.find_index({ known => known.0 == seen.branch }) is .Some(at) { .Some(missing[at].1) } else { .None }
+    if lost is .Some(hour) && hour >= seen.hour { tracker.resume(session, seen.branch, hour, seen.load_signal, .Observed)? } else {
+        tracker.resume(session, seen.branch, seen.hour, seen.load_signal, if seen.is_recorded { .Recorded } else { .Commands })?
+    }
+    tracker
+}
+
+priv fn latest_hour(one: Option<i32>, other: Option<i32>) -> Option<i32> {
+    if one is .Some(first) && other is .Some(second) { return .Some(std.num.max(first, second)) }
+    if one.is_some() { one } else { other }
+}
+
+/// The last hour of a branch that `found` names as lost.
+priv fn Telling.last_lost(telling: Telling, branch: u64) -> Option<i32> {
+    let last: Option<i32> = .None
+    for one in telling.found { if one is .Gap(gap) && gap.branch == branch { last = latest_hour(last, .Some(gap.last_hour)) } }
+    last
+}
+
+/// Which branch an hour belongs to that the collector saw. In a bundle it may have gone on to the next world without a sign.
+priv fn observe(mut tracker: record.records.BranchTracker, hour: i32, signal: Option<i64>, gaps: [record.records.Gap], expected: Option<u64>, is_bundle: bool) -> record.records.Observation fails { record.Invalid } {
+    let seen = tracker.observe(.None, hour, marker(signal), gaps)?
+    if !is_bundle || expected.is_none() || seen.start.is_some() { return seen }
+    let starts = tracker.starts()
+    let is_next = !starts.is_empty() && starts[starts.len() - 1].id != std.u64.MAX && expected == .Some(starts[starts.len() - 1].id + 1)
+    if !is_next { return seen }
+    tracker.note_other_world()
+    tracker.observe(.None, hour, marker(signal), [])?
+}
+
+/// What has to be said for one question. `partial` is what the recording has to say of the whole capture.
+priv fn Telling.answer(telling: Telling, asking: Asking, partial: record.records.Control, ranges: [record.witness.UncommittedRange]) -> Vec<record.spool.SpoolRecord> fails { record.Invalid } {
+    let witness = telling.witness
+    let contexts: Vec<record.witness.UncommittedRange> = if asking.is_bundle { ranges.to_vec() } else { [] }
+    let at = telling.context(asking, contexts)?
+    // The branch that `found` names last: only records of another one need its start before them.
+    let tail: Option<u64> = .None
+    for one in telling.found { if one is .BranchStart(start) { tail = .Some(start.id) } }
+    let tracker: Option<record.records.BranchTracker> = .None
+    let (range_start, range_gap): (Option<record.records.BranchStart>, Option<record.records.Gap>) = (.None, .None)
+    if asking.range is .Some(range) {
+        if telling.names(range.branch) {
+            if !at.is_in(range.branch) {
+                if !asking.is_bundle && at.branch.is_some() { fail invalid("uncommitted range branch is not the last committed context") }
+                let .Some((start, signal)) = telling.known(range.branch, contexts)? else { fail invalid("uncommitted range has no recorded branch") }
+                range_start = .Some(start)
+                at.branch = .Some(start)
+                at.signal = signal
+            }
+            if marker(range.load_signal) is .Some(expected) && at.signal is .Some(known) && expected != known { fail invalid("uncommitted range load signal has no matching committed context") }
+        } else {
+            let own = telling.tracker(contexts)?
+            let gaps = telling.gaps_of(current_of(own), range.first_hour)
+            let seen = observe(mut own, range.first_hour, range.load_signal, gaps, .Some(range.branch), asking.is_bundle)?
+            tracker = .Some(own)
+            if !(seen.start is .Some(start) && start.id == range.branch) { fail invalid("uncommitted range branch differs from the witnessed clock context") }
+            at.branch = seen.start
+            range_start = seen.start
+        }
+        if tail != .Some(range.branch) { range_start = at.branch }
+        if at.branch is .Some(start) && range.first_hour < start.first_hour { fail invalid("uncommitted range precedes the recorded branch context") }
+        if marker(range.load_signal) is .Some(signal) { at.signal = .Some(signal) }
+        at.is_observed = true
+        range_gap = telling.new_gap(range)?
+    }
+    let is_failing = asking.is_failing
+    if is_failing && at.branch.is_none() && witness.branch is .Some(branch) && telling.known(branch, contexts)? is .Some((start, signal)) {
+        at = Context { branch: .Some(start), signal, is_observed: telling.held is .Some(held) && (held.last_hour(branch).is_some() || held.records.gaps.any({ gap => gap.branch == branch })) }
+    }
+    let resolved = witness.branch
+    let failed_start: Option<record.records.BranchStart> = .None
+    if asking.is_bundle && is_failing && witness.branch is .Some(branch) && !at.is_in(branch) && telling.known(branch, contexts)? is .Some((start, signal)) {
+        failed_start = .Some(start)
+        at = Context { branch: .Some(start), signal, is_observed: true }
+    }
+    if is_failing && witness.failed_hour is .Some(hour) {
+        if asking.range is .Some(range) && holds_failure(range, witness, hour) {
+            resolved = .Some(range.branch)
+            if at.signal.is_none() { at.signal = marker(witness.load_signal) }
+        } else if !(witness.branch is .Some(branch) && at.is_in(branch)) {
+            let own = if tracker is .Some(made) { made.clone() } else { telling.tracker(contexts)? }
+            let gaps = telling.gaps_of(current_of(own), hour)
+            if asking.range is .Some(range) && current_of(own) == .Some(range.branch) && range.last_hour < hour { gaps.push(record.records.Gap { branch: range.branch, first_hour: range.first_hour, last_hour: range.last_hour, reason: LOST_REASON }) }
+            let seen = observe(mut own, hour, witness.load_signal, gaps, witness.branch, asking.is_bundle)?
+            if witness.branch is .Some(expected) && expected != seen.branch { fail invalid("failure witness branch differs from the witnessed clock context") }
+            resolved = .Some(seen.branch)
+            if marker(witness.load_signal) is .Some(signal) { at.signal = .Some(signal) }
+            if seen.start.is_some() {
+                at.branch = seen.start
+                failed_start = seen.start
+            }
+        }
+    }
+    if is_failing && tail != resolved { failed_start = at.branch }
+    let failed_gap: Option<record.records.Gap> = if is_failing { telling.failed_gap(at, resolved)? } else { .None }
+    let told = joined(if range_gap.is_some() { range_start } else { .None }, range_gap, if failed_gap.is_some() { failed_start } else { .None }, failed_gap)
+    if !telling.says(partial)? { told.push(.Control(partial.clone())) }
+    told
+}
+
+priv fn current_of(tracker: record.records.BranchTracker) -> Option<u64> { if tracker.last_seen() is .Some((branch, _)) { .Some(branch) } else { .None } }
+
+priv fn Context.is_in(at: Context, branch: u64) -> bool { at.branch is .Some(start) && start.id == branch }
+
+/// Whether the hour in which it failed is one of the stretch.
+priv fn holds_failure(range: record.witness.UncommittedRange, witness: record.witness.TerminalWitness, hour: i32) -> bool {
+    let is_other_load = marker(witness.load_signal) is .Some(attempted) && marker(range.load_signal) is .Some(own) && attempted != own
+    hour >= range.first_hour && hour <= range.last_hour && (witness.branch.is_none() || witness.branch == .Some(range.branch)) && !is_other_load
+}
+
+/// Whether `found` or the recording tells of the branch.
+priv fn Telling.names(telling: Telling, branch: u64) -> bool {
+    for one in telling.found { if one is .BranchStart(start) && start.id == branch { return true } }
+    telling.held is .Some(held) && held.records.branches.any({ start => start.id == branch })
+}
+
+/// Where the collector was by what is said already.
+priv fn Telling.context(telling: Telling, asking: Asking, contexts: [record.witness.UncommittedRange]) -> Context fails { record.Invalid } {
+    let at = Context { branch: .None, signal: .None, is_observed: false }
+    for one in telling.found {
+        match one {
+            .SessionStart(session) => if session.id != telling.witness.session || session.process_start_time != telling.witness.process_start_time { fail invalid("failure witness does not match the spool session") }
+            .BranchStart(start) => {
+                if start.session != telling.witness.session { fail invalid("failure witness does not match the spool branch session") }
+                if !at.is_in(start.id) { at.is_observed = false }
+                at.branch = .Some(start)
+            }
+            .Gap(_) => at.is_observed = true
+            .Control(_) => ()
+        }
+    }
+    let .Some(held) = telling.held else { return at.with_signal(asking, contexts) }
+    if at.branch is .Some(start) {
+        if held.last_hour(start.id).is_some() {
+            at.is_observed = true
+            at.signal = held.signal_of(start.id)
+        }
+        if held.records.gaps.any({ gap => gap.branch == start.id }) { at.is_observed = true }
+    } else if asking.is_bundle {
+        for start in held.records.branches { if start.session == telling.witness.session { at = Context { branch: .Some(start), signal: held.signal_of(start.id), is_observed: true } } }
+    }
+    at.with_signal(asking, contexts)
+}
+
+/// A bundle's stretches say which load they follow, for a branch of which nothing else is known.
+priv fn Context.with_signal(at: Context, asking: Asking, contexts: [record.witness.UncommittedRange]) -> Context {
+    if !asking.is_bundle || at.signal.is_some() { return at }
+    let .Some(start) = at.branch else { return at }
+    Context { signal: signal_in(contexts, start.id), ..at }
+}
+
+/// The hours of a stretch that no gap covers yet, as a gap.
+priv fn Telling.new_gap(telling: Telling, range: record.witness.UncommittedRange) -> Option<record.records.Gap> fails { record.Invalid } {
+    if telling.held is .Some(held) && held.last_hour(range.branch) is .Some(last) && last >= range.first_hour { fail invalid("uncommitted range overlaps or precedes a committed frame") }
+    let gaps = telling.gaps_of(.Some(range.branch), std.i32.MAX)
+    let first = range.first_hour
+    while gaps.find_index({ gap => gap.first_hour <= first && gap.last_hour >= first }) is .Some(at) {
+        if gaps[at].last_hour >= range.last_hour { return .None }
+        first = gaps[at].last_hour + 1
+    }
+    if gaps.any({ gap => gap.first_hour <= range.last_hour && gap.last_hour >= first }) { fail invalid("uncommitted range overlaps a recorded gap") }
+    .Some(record.records.Gap { branch: range.branch, first_hour: first, last_hour: range.last_hour, reason: LOST_REASON })
+}
+
+/// The hour in which it failed as a gap, unless one covers it already. Refuses what contradicts the recording.
+priv fn Telling.failed_gap(telling: Telling, at: Context, resolved: Option<u64>) -> Option<record.records.Gap> fails { record.Invalid } {
+    let witness = telling.witness
+    if witness.branch is .Some(expected) && !at.is_in(expected) { fail invalid("failure witness branch has no matching committed context") }
+    if marker(witness.load_signal) is .Some(expected) && at.signal != .Some(expected) {
+        // The very first clock of a branch may be what failed.
+        let is_first_clock = !at.is_observed && at.signal.is_none() && at.branch is .Some(start) && witness.branch == .Some(start.id) && witness.failed_hour == .Some(start.first_hour)
+        if !is_first_clock { fail invalid("failure witness load signal has no matching committed context") }
+    }
+    let .Some(hour) = witness.failed_hour else { return .None }
+    if !(at.branch is .Some(own) && resolved == .Some(own.id)) { fail invalid("known failure hour has no unambiguous recorded branch context") }
+    let .Some(start) = at.branch else { return .None }
+    if hour < start.first_hour { fail invalid("failure hour precedes the recorded branch context") }
+    if telling.held is .Some(held) && held.last_hour(start.id) is .Some(last) && last >= hour { fail invalid("failure hour overlaps or precedes a committed frame") }
+    let is_covered = false
+    // A gap may well end at the last hour that there is.
+    let gaps: Vec<record.records.Gap> = []
+    for one in telling.found { if one is .Gap(gap) { gaps.push(gap.clone()) } }
+    if telling.held is .Some(held) { for gap in held.records.gaps { gaps.push(gap.clone()) } }
+    for gap in gaps {
+        if gap.branch != start.id || gap.first_hour > hour || gap.last_hour < hour { continue }
+        if gap.reason != LOST_REASON { fail invalid("failure hour already belongs to a gap with a different reason") }
+        is_covered = true
+    }
+    if is_covered { .None } else { .Some(record.records.Gap { branch: start.id, first_hour: hour, last_hour: hour, reason: LOST_REASON }) }
+}
+
+/// Whether it is said already that the capture is partial. Refused when something else is said.
+priv fn Telling.says(telling: Telling, partial: record.records.Control) -> bool fails { record.Invalid } {
+    let said: Vec<record.records.Control> = []
+    for one in telling.found { if one is .Control(control) && control is .Partial { .. } { said.push(control.clone()) } }
+    if telling.held is .Some(held) { for control in held.records.controls { if control is .Partial { session, .. } && session == telling.witness.session { said.push(control.clone()) } } }
+    for control in said { if control != partial { fail invalid("recorded partial outcome differs from the failure witness") } }
+    !said.is_empty()
+}
+
+/// The two gaps in their order, each behind the start of its branch where that has to be said. Two that touch are one.
+priv fn joined(range_start: Option<record.records.BranchStart>, range: Option<record.records.Gap>, failed_start: Option<record.records.BranchStart>, failed: Option<record.records.Gap>) -> Vec<record.spool.SpoolRecord> {
+    let told: Vec<record.spool.SpoolRecord> = []
+    if range_start is .Some(start) { told.push(.BranchStart(start)) }
+    if range is .Some(lost) && failed is .Some(attempt) && lost.branch == attempt.branch {
+        if attempt.first_hour.to_i64() <= lost.last_hour.to_i64() + 1 && lost.first_hour.to_i64() <= attempt.last_hour.to_i64() + 1 {
+            told.push(.Gap(record.records.Gap { branch: lost.branch, first_hour: std.num.min(lost.first_hour, attempt.first_hour), last_hour: std.num.max(lost.last_hour, attempt.last_hour), reason: lost.reason.clone() }))
+        } else if attempt.first_hour < lost.first_hour {
+            told.push(.Gap(attempt.clone()))
+            told.push(.Gap(lost.clone()))
+        } else {
+            told.push(.Gap(lost.clone()))
+            told.push(.Gap(attempt.clone()))
+        }
+        return told
+    }
+    if range is .Some(lost) { told.push(.Gap(lost.clone())) }
+    if failed_start is .Some(start) { told.push(.BranchStart(start)) }
+    if failed is .Some(attempt) { told.push(.Gap(attempt.clone())) }
+    told
+}
+
+/// What of `found` the recording does not say yet.
+priv fn Telling.new_records(telling: Telling) -> record.records.CampaignRecords {
+    let records = record.records.CampaignRecords.none()
+    let known: record.records.CampaignRecords = if telling.held is .Some(held) { held.records.clone() } else { record.records.CampaignRecords.none() }
+    for one in telling.found {
+        match one {
+            .SessionStart(session) => if !known.sessions.any({ held => held.id == session.id }) { records.sessions.push(session.clone()) }
+            .BranchStart(start) => if !known.branches.any({ held => held.id == start.id }) && !records.branches.any({ held => held.id == start.id }) { records.branches.push(start) }
+            .Gap(gap) => for lost in telling.not_recorded(gap) { if !known.gaps.contains(lost) { records.gaps.push(lost.clone()) } }
+            .Control(control) => if !known.controls.contains(control) { records.controls.push(control.clone()) }
+        }
+    }
+    records
+}
+
+/// The stretches of a gap that no recorded hour lies in.
+priv fn Telling.not_recorded(telling: Telling, gap: record.records.Gap) -> Vec<record.records.Gap> {
+    let spans: Vec<(i64, i64)> = []
+    if telling.held is .Some(held) { for span in held.spans { if span.branch == gap.branch { spans.push((span.first_hour.to_i64(), span.last_hour.to_i64())) } } }
+    spans.sort()
+    let left: Vec<record.records.Gap> = []
+    let (first, last) = (gap.first_hour.to_i64(), gap.last_hour.to_i64())
+    for (from, to) in spans {
+        if to < first || from > last { continue }
+        if from > first { left.push(record.records.Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: (from - 1).to_i32(), reason: gap.reason.clone() }) }
+        first = to + 1
+    }
+    if first <= last { left.push(record.records.Gap { branch: gap.branch, first_hour: first.to_i32(), last_hour: last.to_i32(), reason: gap.reason.clone() }) }
+    left
+}

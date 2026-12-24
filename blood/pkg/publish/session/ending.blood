@@ -31,10 +31,181 @@ pub fn Finalized.nothing() -> Finalized { Finalized { recordings: [], saved_camp
 /// `lent.pace` before. `go_on` is asked after every record: when it says no, the journals stay and the session can be ended later.
 /// Findings are not made here (`publish.live.add_found`): the recording is whole and saved without them.
 pub fn finalize_session(places: Places, move live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+    let done = try finalize(places, mut live, naming, lent, destination, go_on)
     live.close()
-    sys.missing()
+    (move done)?
+}
+
+priv fn interrupted(path: str) -> publish.Failed { failure(path, "the save was interrupted; journal retained") }
+
+priv fn finalize(places: Places, mut live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+    if !go_on() { fail interrupted(places.session) }
+    std.sys.Fs.make_dir_all(places.recordings) catch { error => fail refused(places.recordings, error) }
+    reconcile_session(places)?
+    let admissions = session_admissions(places.session)?
+    let witness = session_witness(places.session)?
+    let campaigns = written_campaigns(places.session)?
+    let has_ended = is_file(game.text.join_path(places.session, SessionEnd.file_name(.Completed))) || is_file(game.text.join_path(places.session, SessionEnd.file_name(.Waiting)))
+    if campaigns.is_empty() && admissions.is_none() && !has_ended { fail failure(places.session, "no campaign journal found") }
+    let finalized = Finalized.nothing()
+    for campaign in campaigns {
+        let to = destination(campaign)
+        if to == .Neither { continue }
+        let began = std.sys.Clock.now()
+        let ended = try end_campaign(mut live, places, campaign, to == .Recording, naming, lent, admissions, witness, go_on)
+        match ended {
+            .Ok(one) => {
+                if one.unrenamed is .Some(why) { finalized.unrenamed.push(why.clone()) }
+                if admissions is .Some(decided) { for (load, hours) in one.left_out { finalized.omitted.push(decided.omission(campaign, load, hours)) } }
+                let .Some(path) = one.recording else { continue }
+                if !one.is_saved {
+                    finalized.unsaved.push(path.clone())
+                    continue
+                }
+                report(path, one.hours, began, lent.pace)
+                finalized.saved_campaigns.insert(campaign.clone())
+                finalized.recordings.push(path.clone())
+            }
+            .Err(publish.Failed { why }) => {
+                finalized.failed_campaigns.insert(campaign.clone())
+                finalized.errors.push(why.clone())
+            }
+        }
+    }
+    if (!campaigns.is_empty() || !has_ended) && admissions.is_some() && finalized.recordings.is_empty() && finalized.unsaved.is_empty() && finalized.errors.is_empty() { say("No admitted load recorded an hour; nothing published.") }
+    for omission in finalized.omitted {
+        let load = if omission.load is .Some(own) { "$own" } else { "unidentified" }
+        say("${omission.campaign}: ${omission.hours} hours of load $load left out (${if omission.refusal is .Some(refusal) { refusal.name() } else { "not admitted" }})")
+    }
+    for why in finalized.unrenamed { say(why) }
+    finalized
+}
+
+/// What the recorder's log says of a recording that was saved.
+priv fn report(path: str, hours: u64, began: u64, pace: record.session.Pace) needs { publish.Outside } {
+    let since = std.sys.Clock.now()
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let opened = try record.file.Container.open(path, .Today)
+    let container = match move opened {
+        .Ok(container) => container
+        .Err(_) => return
+    }
+    defer container.close()
+    let recorded: u64 = 0
+    for run in container.runs { recorded += std.num.max(run.through.to_i64() - run.first.to_i64() + 1, 0).to_u64() }
+    let read = try record.session.read_records(container, mut unpacker)
+    let .Ok((records, _)) = read else { return }
+    let damaged: u64 = 0
+    for note in records.notes { if !is_restart(note) { damaged += 1 } }
+    pace.count(.Readback, since)
+    say("Finalization evidence: $hours hours written at the end; $recorded recorded hours in the recording.")
+    say("finalize_s=${game.text.fixed((std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0, 3)} replay_bytes=${container.length} hours_saved=$hours")
+    say("gaps=${records.gaps.len()} damaged_segments=$damaged")
+}
+
+/// What became of one campaign.
+priv struct Ended {
+    recording: Option<str>
+    is_saved: bool
+    unrenamed: Option<str>
+    left_out: Vec<(Option<i64>, u64)>
+    /// The hours that were written at the end.
+    hours: u64
+}
+
+priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool, naming: Naming, lent: publish.live.Lent, admissions: Option<Admissions>, witness: Option<record.witness.TerminalWitness>, go_on: () -> bool) -> Ended needs { publish.Outside } fails { publish.Failed } {
+    if live.loads.is_empty() { live.loads = session_loads(places.session) }
+    let held = live.take_out(campaign)
+    held.error = .None
+    let is_saved = saves || held.is_saving
+    let done = try finish(mut held, places, mut live.loads, is_saved, lent, go_on)
+    if done is .Err(why) {
+        // Whoever comes later finds the journal and what was committed.
+        held.close()
+        fail why
+    }
+    let hours: u64 = 0
+    for one in held.heard.commits { hours += one.hours }
+    let ended = Ended { recording: .None, is_saved: false, unrenamed: .None, left_out: held.heard.left_out.clone(), hours }
+    let since = std.sys.Clock.now()
+    let locked = try names_lock(places.recordings)
+    let lock = match move locked {
+        .Ok(lock) => lock
+        .Err(why) => {
+            held.close()
+            fail why
+        }
+    }
+    let placed = try held.keep_chosen_name(places, naming)
+    let own = held.own_place()
+    let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole() }
+    held.close()
+    if placed is .Ok(_) { placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended) }
+    lock.release()
+    lent.pace.count(.Write, since)
+    placed?
+    let folder = places.campaign(campaign)
+    trim_spool(folder, true)
+    for name in [STATE_FILE, WRITING_FILE] { let _ = try std.sys.Fs.remove(game.text.join_path(folder, name)) }
+    ended
+}
+
+/// Takes over what is left in the campaign's journal, and lets go of the writer.
+priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } fails { publish.Failed } {
+    // Only what is written from now on counts as written at the end.
+    held.heard.commits.clear()
+    let since = std.sys.Clock.now()
+    let way = Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }
+    let written = try held.write(places, mut loads, way, lent, { => !go_on() })
+    lent.pace.count(.Pack, since)
+    let folder = places.campaign(held.name)
+    if !go_on() { fail interrupted(folder) }
+    let reached = written?
+    match reached {
+        .Journal => ()
+        .Paused => fail interrupted(folder)
+        .Undecided => fail failure(folder, "a load of it was never decided; journal retained")
+    }
+    held.let_go()
+}
+
+/// Names the hours that were lost, gives the recording the game facts, and saves it. Who calls has the lock on names.
+priv fn end_locked(places: Places, campaign: str, saves: bool, own: Option<str>, naming: Naming, named: Named, admissions: Option<Admissions>, witness: Option<record.witness.TerminalWitness>, mut ended: Ended) needs { publish.Outside } fails { publish.Failed } {
+    let writing = read_writing(places.campaign(campaign))?
+    let located = recording_for(own, places.recordings, campaign)?
+    let created: Option<str> = if witness is .Some(told) { name_lost_hours(places, campaign, located, told, admissions)? } else { .None }
+    let found: Option<str> = if created.is_some() { created } else { located }
+    let .Some(path) = found else { return }
+    let before = newest_of(path)?
+    let is_changed = created.is_some() || (writing is .Some(noted) && noted.before != .Some(before.revision))
+    if is_changed { let _ = attach_session_facts(places.session, path)? }
+    if saves {
+        let placed = save_located(places, campaign, path, naming, named)?
+        ended.unrenamed = placed.unrenamed
+        path = placed.path
+    }
+    let left = newest_of(path)?
+    if is_changed || left.revision != before.revision {
+        ended.is_saved = left.saved == .Some(left.revision)
+        ended.recording = .Some(path)
+    }
 }
 
 /// The last words of a collector that failed. Nothing when it did not. Refused when a session that should have them doesn't, or
 /// has those of another one.
-pub fn read_failure_witness(session: str) -> Option<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+pub fn read_failure_witness(session: str) -> Option<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } {
+    let witnesses = failure_witnesses(session)?
+    if witnesses.is_empty() { .None } else { .Some(witnesses[0]) }
+}
+
+/// The same, but a session that says that its capture failed must have them.
+priv fn session_witness(session: str) -> Option<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } {
+    let witness = read_failure_witness(session)?
+    if witness.is_some() { return witness }
+    for name in ["status.json", "completed.json"] {
+        let has_failed = read_json_if_whole(game.text.join_path(session, name)) is .Some(status) && (game.json.bool_at(status, "capture_failed") ?? false)
+        if has_failed { fail failure(session, "capture failed without a valid terminal witness; spool retained") }
+    }
+    .None
+}

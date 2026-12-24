@@ -12,10 +12,24 @@ pub enum Failed {
     Wrong { why: str }
 }
 
-pub fn Failed.text(failed: Failed) -> str { sys.missing() }
+pub fn Failed.text(failed: Failed) -> str {
+    match failed {
+        .Recording(why) => why.text()
+        .Journal(why) => why.text()
+        .Unopened(why) => why.text()
+        .Wrong { why } => why.clone()
+    }
+}
 
 /// Whether the file or the journal is at fault and not the system: trying again won't help.
-pub fn Failed.is_wrong(failed: Failed) -> bool { sys.missing() }
+pub fn Failed.is_wrong(failed: Failed) -> bool {
+    match failed {
+        .Wrong { .. } | .Journal(.Wrong { .. }) => true
+        .Recording(.Held(why)) => !(why is .Unopened { .. } | .Unreadable { .. } | .CutShort)
+        .Recording(why) => !(why is .File(_) | .Stopped)
+        .Journal(_) | .Unopened(_) => false
+    }
+}
 
 /// How much of the recording a session must be able to go back to. No compaction moves a byte before it. The last saved revision
 /// stays as well, which nobody has to say: `record.write.hours.Compactions` takes it from every commit, so a player who has the
@@ -56,13 +70,13 @@ pub enum Progress {
 /// Nanoseconds since the writer was opened.
 @derive(Copy, Eq)
 pub struct Spent {
-    pub journal: u64
+    pub journal: u64 = 0
     /// Taking the hours' sections into the store.
-    pub store: u64
+    pub store: u64 = 0
     /// The writers of derived tables, all together.
-    pub derived: u64
+    pub derived: u64 = 0
     /// Writing hours, commits and compactions.
-    pub recording: u64
+    pub recording: u64 = 0
 }
 
 /// Writes one capture. A session has one for each campaign that is being written.
@@ -85,33 +99,139 @@ pub struct Spent {
 /// }
 /// ```
 pub linear struct LiveWriter {
-    path: str
+    wrote: Wrote
     source: str
     capture: u32
+    /// The revision to which the session must be able to go back.
+    kept: Option<record.file.RevisionPlace>
     segments: u32
+    /// How many records of the segment were taken over.
+    read: u64
+    /// Where the recording stands in the journal, as long as the records before it are passed over.
+    catching: Option<record.session.JournalPlace>
     is_finished: bool
     /// None before the first hour, and once the capture is in the recording to its end.
     file: Option<record.write.hours.HourWriter>
-    /// The same file for reading, which still knows it when somebody gives it another name.
-    wrote: Option<std.os.Fd>
+    cadence: record.write.hours.Cadence
     compactions: record.write.hours.Compactions
-    laid: Option<std.sync.Channel<Laid>>
+    /// The compaction that is being laid out.
+    laid: Option<Awaited>
+    begun: Option<Begun>
+    /// The number of its session. Every hour asks for it, and a look into `begun` copies all that it holds.
+    session_id: Option<u64>
+    known: Known
+    branches: Vec<Branch>
+    /// The branch of which the journal told last.
+    context: Option<u64>
+    told_loads: Vec<i64>
+    run: Option<RunNow>
+    started: Option<record.session.RunStarted>
+    /// Why the run that was taken up ends and its branch goes on in a new one.
+    continuing: Option<record.records.RecoveryNote>
+    /// What the next commit adds to the recorder's records.
+    pending: record.records.CampaignRecords
+    pending_runs: Vec<record.session.RunStarted>
+    /// Every run of the recording. The next one gets their count as its number.
+    runs: Vec<record.session.RunStarted>
+    /// The hours since the last commit.
+    hours: u64
+    /// How many columns each table has, for reading manifests.
+    columns: Vec<u64>
     store: record.columnar.store.Store
     intake: record.columnar.store.Intake
     writers: derived.kit.Writers<derived.AnyWriter>
+    /// Whether the writers of derived tables have their definitions of the game, or need none.
+    is_defined: bool
+    /// Whether `orders` named facts of other content in this call.
+    refused_facts: bool
     spent: Spent
+}
+
+/// The run of the journal that is being read.
+@derive(Copy)
+struct RunNow {
+    branch: u64
+    why: u8
+    first_hour: i32
+    hours: u32
+    /// Nobody wants its hours.
+    is_left_out: bool
+    /// Whether an hour of it was taken into the store.
+    has_started: bool
+}
+
+/// The tables that somebody here reads in the store. The derived ones and those of a recording's name are added. All others may be
+/// packed while few hours change them.
+priv const UNPACKED: [record.tables.Table; 20] = [
+    .Campaign, .Clock, .Players, .LocalPlayer, .TagHolders, .TagNames, .Countries, .Divisions, .DivisionMovement, .DivisionStatus
+    .DivisionTransportSpeeds, .LexicalTokens, .ModifierDefinitions, .NavalCombatDetails, .NavalCombatShips, .NavalModifierTrees
+    .NavalModifierTreeSamples, .PowerBalanceModifierBreakdowns, .SimulationFeatures, .WeatherProvinces
+]
+
+fn table_at(table: record.tables.Table) -> u64 { table.id().to_u64() }
+
+priv fn LiveWriter.new(opening: Opening) -> LiveWriter {
+    let writers = derived.writers()
+    let made = writers.tables()
+    let unpacked = UNPACKED.to_vec()
+    for table in made { unpacked.push(table) }
+    for table in publish.names.tables() { unpacked.push(table) }
+    let store = record.columnar.store.Store.new(record.journal.store_shapes(unpacked))
+    let own: Vec<u64> = [table_at(table) for table in made]
+    let intake = record.columnar.store.Intake.new(store.tables.len(), own)
+    let columns: Vec<u64> = [held.shape.kinds.len() for held in store.tables]
+    let kept: Option<record.file.RevisionPlace> = if opening.kept is .Through(place) { place } else { .None }
+    LiveWriter {
+        wrote: Wrote.at(opening.path), source: opening.source.clone(), capture: opening.capture, kept, segments: 0, read: 0, catching: .None, is_finished: false
+        file: .None, cadence: opening.rhythm.cadence, compactions: compactions_of(opening.path, opening.rhythm.compacts, kept), laid: .None
+        begun: .None, session_id: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, continuing: .None
+        pending: record.records.CampaignRecords.none(), pending_runs: [], runs: [], hours: 0, columns, store, intake, writers
+        is_defined: false, refused_facts: false, spent: Spent {}
+    }
+}
+
+fn compactions_of(path: str, hours: u64, kept: Option<record.file.RevisionPlace>) -> record.write.hours.Compactions {
+    record.write.hours.Compactions.of(path, hours, record.write.PIECES, if kept is .Some(place) { place.length } else { 0 }, .ByReader)
 }
 
 /// Opens the recording as its only writer and goes on where the last recorder committed, or begins with the first hour. A run
 /// that this build can't go on with ends there, and the recording says why.
-pub fn LiveWriter.open(opening: Opening, lent: Lent) -> LiveWriter needs { publish.Outside } fails { Failed } { sys.missing() }
+pub fn LiveWriter.open(opening: Opening, lent: Lent) -> LiveWriter needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.new(opening)
+    let done = try writer.find(opening, lent)
+    if done is .Err(why) {
+        writer.close()
+        fail why
+    }
+    writer
+}
+
+priv fn LiveWriter.find(mut writer: LiveWriter, opening: Opening, lent: Lent) needs { publish.Outside } fails { Failed } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(opening.path))) is .Err(error) {
+        if error.kind == .NotFound { return }
+        fail .Unopened(.File(error))
+    }
+    writer.take_up(opening, lent)?
+}
 
 /// Lets go of the recording. What was not committed is still in the journal.
 pub fn LiveWriter.close(move writer: LiveWriter) needs { publish.Outside } {
-    let LiveWriter { file, wrote, laid, .. } = move writer
-    if move file is .Some(file) { file.close() }
-    if move wrote is .Some(wrote) { std.sys.Fs.close_quiet(move wrote) }
-    if move laid is .Some(laid) { laid.release() }
+    let left = writer.into_wrote()
+    if move left is .Some(wrote) { wrote.close() }
+}
+
+/// The same, but its file is still known if something was written.
+fn LiveWriter.into_wrote(move writer: LiveWriter) -> Option<Wrote> needs { publish.Outside } {
+    let LiveWriter { file, wrote, laid, is_finished, .. } = move writer
+    let is_written = is_finished
+    if move file is .Some(file) {
+        is_written = is_written || file.file.revision() > 0
+        file.close()
+    }
+    if move laid is .Some(laid) { laid.give_up(.None) }
+    if is_written && wrote.has_file() { return .Some(move wrote) }
+    wrote.close()
+    .None
 }
 
 /// The segment of the journal that comes next: `record.journal.Journal.start` takes it.
@@ -120,22 +240,62 @@ pub fn LiveWriter.segments(writer: LiveWriter) -> u32 { writer.segments }
 pub fn LiveWriter.is_finished(writer: LiveWriter) -> bool { writer.is_finished }
 
 /// Whether the recording holds the game facts already.
-pub fn LiveWriter.carries_facts(writer: LiveWriter) -> bool { sys.missing() }
+pub fn LiveWriter.carries_facts(writer: LiveWriter) -> bool { writer.known.has_facts }
 
-/// Takes over what the journal holds, commits when it is time, and lets go of segments that are committed. After each record
-/// `stop` is asked, with what was heard until then.
-pub fn LiveWriter.advance(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, stop: Heard -> bool) -> Progress needs { publish.Outside } fails { Failed } { sys.missing() }
+/// Whether the recording is there.
+fn LiveWriter.has_file(writer: LiveWriter) -> bool { writer.wrote.has_file() }
 
-/// Ends a capture whose collector went away without ending it. The recording keeps `reason`, and where the journal is damaged.
-pub fn LiveWriter.finish_stopped(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, reason: str) needs { publish.Outside } fails { Failed } { sys.missing() }
+/// Whether a commit counted as saved, now or before.
+fn LiveWriter.has_saved(writer: LiveWriter) -> bool { if writer.file is .Some(file) { file.saved().is_some() } else { false } }
+
+/// Which tables the session records, once it is known.
+fn LiveWriter.capture_mode(writer: LiveWriter) -> Option<record.file.CaptureMode> { if writer.begun is .Some(begun) { .Some(begun.session.capture_mode) } else { .None } }
 
 /// Tells the recording something about how it came about. It is written with the next commit.
-pub fn LiveWriter.note(mut writer: LiveWriter, note: record.records.RecoveryNote) fails { Failed } { sys.missing() }
+pub fn LiveWriter.note(mut writer: LiveWriter, note: record.records.RecoveryNote) fails { Failed } {
+    if game.text.trim(note.reason) == "" { fail wrong("empty recovery reason") }
+    writer.pending.notes.push(note.clone())
+}
 
 pub fn LiveWriter.spent(writer: LiveWriter) -> Spent { writer.spent }
 
+/// The nanoseconds that each writer of derived tables took, by its name.
+fn LiveWriter.derived_spent(writer: LiveWriter) -> Vec<(str, u64)> { writer.writers.spent() }
+
 /// The bytes that the writer's parts hold, by name, for reports.
-pub fn LiveWriter.held(writer: LiveWriter) -> Vec<(str, u64)> { sys.missing() }
+pub fn LiveWriter.held(writer: LiveWriter) -> Vec<(str, u64)> {
+    let held: Vec<(str, u64)> = [("store", writer.store.bytes()), ("of the store, strings", writer.store.strings.bytes()), ("past log keys", writer.intake.given_bytes())]
+    if writer.file is .Some(file) { held.push(("the recording's writer", file.file.held().total())) }
+    held
+}
+
+/// Takes the recording's writer out, for something that changes it. `put_back` comes next, whatever became of that.
+fn LiveWriter.take_file(mut writer: LiveWriter) -> record.write.hours.HourWriter fails { Failed } {
+    let taken = std.mem.replace(mut writer.file, .None)
+    let .Some(file) = move taken else { fail wrong("A run under way writes its file") }
+    file
+}
+
+fn LiveWriter.put_back(mut writer: LiveWriter, move file: record.write.hours.HourWriter) needs { publish.Outside } { if std.mem.replace(mut writer.file, .Some(move file)) is .Some(before) { before.close() } }
+
+fn LiveWriter.close_file(mut writer: LiveWriter) needs { publish.Outside } { if std.mem.replace(mut writer.file, .None) is .Some(file) { file.close() } }
+
+/// Makes the recording if there is none yet.
+fn LiveWriter.make_file(mut writer: LiveWriter) needs { publish.Outside } fails { Failed } {
+    if writer.file.is_some() { return }
+    let .Some(mode) = writer.capture_mode() else { fail wrong("A recording's tables are declared once its session is known") }
+    let fd = sys.opened.write_alone(writer.wrote.path, .New) catch { why => fail .Unopened(why) }
+    if (try writer.wrote.hold(fd)) is .Err(why) {
+        std.sys.Fs.close_quiet(move fd)
+        fail why
+    }
+    let file = record.write.hours.HourWriter.create(move fd, record.write.LIVE_RULES, writer.cadence, record.write.hours.recorded_tables(mode)) catch { why => fail .Recording(why) }
+    writer.put_back(move file)
+}
+
+/// The name of the game facts in a recording, and the version of their layout.
+const FACTS_NAME: str = "session facts"
+const FACTS_FORMAT: u32 = 1
 
 /// Reads what the writers of derived tables must know of the game out of the recording's facts. What can't be read stops only
 /// those that need it.
@@ -143,4 +303,28 @@ fn LiveWriter.define(mut writer: LiveWriter, move pack: content.layers.PackPlace
     let wanted = writer.writers.wanted()
     let definitions = derived.kit.read_definitions(move pack, length, identity, lent.installed, wanted)
     writer.writers.define(move definitions)
+    writer.is_defined = true
+}
+
+/// The same, out of the facts that the recording holds already.
+fn LiveWriter.define_from_recording(mut writer: LiveWriter, on: record.file.Container, identity: record.identity.Identity, lent: Lent) needs { publish.Outside } fails { Failed } {
+    if writer.is_defined { return }
+    let .Some(at) = on.root.facts.find_index({ fact => fact.name == FACTS_NAME }) else { return }
+    if writer.writers.wanted().is_empty() {
+        writer.is_defined = true
+        return
+    }
+    let extent = on.root.facts[at].extent
+    // One byte says that these are facts. A pack that lies in the file as it is, is read there.
+    if extent.codec == .Packed && extent.stored > 1 { return writer.define(.At { path: on.path.clone(), offset: extent.offset + 1 }, extent.stored.to_u64() - 1, identity, lent) }
+    let unpacker = on.unpacker()
+    let read = try on.fact(FACTS_NAME, mut unpacker)
+    unpacker.close()
+    let fact = match move read {
+        .Ok(fact) => fact
+        .Err(why) => fail .Recording(.Held(why))
+    }
+    let .Some(record.file.Fact { bytes, .. }) = fact else { return }
+    let length = bytes.len()
+    writer.define(.Held(bytes), length, identity, lent)
 }

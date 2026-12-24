@@ -44,6 +44,9 @@ priv fn Stretch.retell(stretch: Stretch, container: record.file.Container, kind:
     let through = stretch.through()
     if !stretch.sources.is_empty() {
         let told = Retold.opening_at(kind, stretch.entry.first)
+        let changes: u64 = 0
+        for source in stretch.sources { changes += source.entry.changes.to_u64() }
+        told.expect(changes)
         for source in stretch.sources {
             stop.check()?
             let sections = container.sections([part.section.extent for part in source.parts], mut unpacker)
@@ -53,6 +56,9 @@ priv fn Stretch.retell(stretch: Stretch, container: record.file.Container, kind:
     }
     let sections = stretch.sections(container, mut unpacker)
     let told = Retold.after(kind, if stretch.from == 0 { std.i32.MIN } else { stretch.parts[stretch.from].after })
+    let changes: u64 = 0
+    for part in stretch.parts[stretch.from..] { changes += part.changes.to_u64() }
+    told.expect(changes)
     stop.check()?
     let _ = sections.watch(stretch.entry, stretch.parts, through, record.file.EVERY_CHUNK, mut told) catch { why => fail .Held(why) }
     told

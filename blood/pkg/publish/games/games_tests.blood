@@ -1,0 +1,87 @@
+namespace publish.games
+
+priv fn a_game(pid: u32, state: GameState) -> GameProcess { GameProcess { pid, start_time: pid.to_u64() * 100, state } }
+
+/// Nine o'clock and a minute for each number of a process, and no time for the ninth.
+priv fn a_clock(at: u64) -> Option<(u16, u16)> { if at == 900 { .None } else { .Some((9, (at / 100).to_u16())) } }
+
+test "a game is frozen when all its threads are suspended" {
+    let (suspended, in_kernel, working) = (ThreadState { state: 5, wait_reason: 5 }, ThreadState { state: 5, wait_reason: 12 }, ThreadState { state: 5, wait_reason: 6 })
+    assert GameState.of([suspended, in_kernel], false, false) == .Frozen && GameState.of([], false, false) == .Frozen
+    assert GameState.of([suspended, working], false, false) == .Running && GameState.of([ThreadState { state: 2, wait_reason: 5 }], false, false) == .Running
+    assert GameState.of([working], true, false) == .Exiting && GameState.of([suspended], false, true) == .Exiting
+}
+
+test "only a game that runs is chosen, and several are named" {
+    let (four, eight, nine) = (a_game(4, .Running), a_game(8, .Running), a_game(9, .Running))
+    assert choose_game([]) == .Nothing && choose_game([a_game(3, .Frozen), a_game(5, .Exiting)]) == .Nothing
+    assert choose_game([a_game(3, .Frozen), four]) == .One(four)
+    let .Several(two) = choose_game([four, a_game(3, .Exiting), eight]) else { assert false; return }
+    assert two.text({ at => a_clock(at) }) == "Two games are running: PID 4, started 09:04, and PID 8, started 09:08. Close one to record."
+    let .Several(three) = choose_game([four, eight, nine]) else { assert false; return }
+    assert three.text({ at => a_clock(at) }) == "3 games are running: PID 4, started 09:04, PID 8, started 09:08, and PID 9, start time unknown. Close all but one to record."
+}
+
+test "other games are told of once, by number, and again when they are others" {
+    let others = OtherGames.nothing()
+    let (four, eight, nine) = (a_game(4, .Running), a_game(8, .Running), a_game(9, .Running))
+    assert others.notice(4, [four, a_game(7, .Frozen)], { at => a_clock(at) }).is_none()
+    assert others.notice(4, [four, eight], { at => a_clock(at) }) == .Some("Another game is running and will not be recorded: PID 8, started 09:08.")
+    assert others.notice(4, [eight, four], { at => a_clock(at) }).is_none()
+    assert others.notice(4, [nine, four, eight], { at => a_clock(at) }) == .Some("Other games are running and will not be recorded: PID 8, started 09:08, and PID 9, start time unknown.")
+    // When they are gone nothing is said, and the next one is new again.
+    assert others.notice(4, [four], { at => a_clock(at) }).is_none()
+    assert others.notice(4, [four, eight], { at => a_clock(at) }).is_some()
+}
+
+test "Windows shows a process its own program, memory and modules, and Linux says that it doesn't" {
+    provide { std.sys.Host, Native, sys.files.Native, sys.places.Native } {
+        let opened = try Process.open(sys.places.process(), .Look)
+        if !(std.os.target() is .Windows) {
+            assert (move opened) is .Err(_) && (try game_processes()).is_err() && local_clock(1).is_none()
+            return
+        }
+        let process = (move opened)?
+        defer process.close()
+        assert is_file(process.path) && process.start_time > 0 && !process.has_exited()?
+        let head: [u8; 2] = [0; 2]
+        let base = process.image_base()?
+        assert process.read_bytes(base, mut head) && head == b"MZ" && !process.read_bytes(0, mut head)
+        assert process.has_module(process.path)?
+        let modules = process.modules()?
+        assert modules.found.any({ held => held.base == base })
+        // The listing of all processes names this one too.
+        let listed = processes_named(game.text.path_name(process.path))?
+        assert listed.any({ held => held.pid == process.pid && held.start_time == process.start_time && held.state == .Running })
+        assert local_clock(process.start_time) is .Some((hour, minute)) && hour < 24 && minute < 60
+        let gone = GameProcess { pid: process.pid, start_time: process.start_time + 1, state: .Running }
+        let other = Process.open_game(gone, .Look)?
+        assert other.is_none()
+        if move other is .Some(other) { other.close() }
+    }
+}
+
+test "events and claims are found by their names" {
+    provide { std.sys.Host, Native, sys.files.Native, sys.places.Native } {
+        let name = "Local\\BattlePlan.Test.${sys.places.process()}"
+        let made = try Event.create("$name.event")
+        if !(std.os.target() is .Windows) {
+            assert (move made) is .Err(_)
+            return
+        }
+        let event = (move made)?
+        defer event.close()
+        let same = Event.open("$name.event")?
+        defer same.close()
+        assert !event.is_set()?
+        same.set()?
+        assert event.is_set()? && (try Event.open("$name.nothing")) is .Err(_)
+        let .Some(claim) = Claim.take("$name.claim")? else { assert false; return }
+        let again = Claim.take("$name.claim")?
+        assert again.is_none()
+        if move again is .Some(again) { again.release() }
+        claim.release()
+        let .Some(later) = Claim.take("$name.claim")? else { assert false; return }
+        later.release()
+    }
+}
