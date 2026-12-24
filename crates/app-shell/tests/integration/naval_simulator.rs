@@ -282,11 +282,11 @@ fn an_admiral_new_to_the_fleet_or_with_too_many_task_forces_gives_nothing() {
 }
 
 #[test]
-fn an_admiral_new_to_the_fleet_already_holds_the_enemy_and_brings_more_ships_at_once() {
+fn an_admiral_new_to_the_fleet_or_over_the_limit_still_holds_the_enemy_and_brings_more_ships_at_once() {
     let bench = Bench::new("sim-grip");
     let mut battle = navy::battle([navy::fleet(OWN, "Patrol", TO_THE_END, &[(CRUISER, 12)]), navy::fleet(RIVAL, LINE, "Low", &[(CRUISER, 3)])], FIGHT);
     let mut fought = |name: &str, traits: Value| {
-        battle["sides"][0]["commander"] = json!({ "name": "Grapp", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": traits, "rests": 9_000 });
+        battle["sides"][0]["commander"] = json!({ "name": "Grapp", "level": 1, "attack": 1, "defence": 1, "maneuvering": 1, "coordination": 1, "traits": traits, "rests": 9_000, "fleet_task_forces": 40 });
         let hours = bench.run(name, &battle)["hours"].clone();
         let standing = |hour: &Value, side: usize, wanted: &str| hour["sides"][side]["tokens"].as_array().unwrap().iter().filter(|token| token["standing"] == wanted).count();
         let hours = hours.as_array().unwrap();
