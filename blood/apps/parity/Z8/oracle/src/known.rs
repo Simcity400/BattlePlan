@@ -26,6 +26,14 @@ pub fn round(kind: usize, at: usize, held: &mut Vec<u8>) {
             std::thread::sleep(Duration::from_millis(3));
             pace::timer(3_000_000);
         }
+        6 => {
+            pace::mark();
+            std::thread::scope(|scope| {
+                for units in [1, 2, 3] {
+                    scope.spawn(move || black_box(work(units)));
+                }
+            });
+        }
         5 if held.is_empty() => *held = vec![1; HELD],
         _ => {}
     }

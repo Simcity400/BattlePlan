@@ -24,7 +24,7 @@ static Sample *samples;
 static size_t sample_room;
 static Stage *stages;
 static size_t stage_count, stage_room;
-static Threads before, now;
+static Threads before, now, ended;
 static uint64_t start_thread, start_wall, start_process, stage_wall, stage_process, stage_timer;
 static double thread_hz, wall_hz, loops_a_ns;
 static volatile uint64_t sink;
@@ -47,7 +47,7 @@ static int64_t linux_call(int64_t number, int64_t a, int64_t b, int64_t c) {
     return answer;
 }
 
-enum { LINUX_OPEN = 2, LINUX_CLOSE = 3, LINUX_LIST = 217, LINUX_CLOCK = 228, LINUX_OWN_ID = 186, LINUX_FOLDER = 0x10000 };
+enum { LINUX_READ = 0, LINUX_OPEN = 2, LINUX_CLOSE = 3, LINUX_LIST = 217, LINUX_CLOCK = 228, LINUX_OWN_ID = 186, LINUX_FOLDER = 0x10000 };
 enum { MONOTONIC = 1, WHOLE_PROCESS = 2, THIS_THREAD = 3 };
 
 static uint64_t linux_clock(int64_t which) {
@@ -74,6 +74,21 @@ static void linux_threads(Threads *found) {
         }
     }
     linux_call(LINUX_CLOSE, folder, 0, 0);
+}
+
+static Memory linux_memory(void) {
+    char told[4096];
+    int64_t file = linux_call(LINUX_OPEN, (int64_t)(uintptr_t) "/proc/self/status", 0, 0);
+    int64_t size = file < 0 ? 0 : linux_call(LINUX_READ, file, (int64_t)(uintptr_t)told, sizeof told - 1);
+    if (file >= 0) linux_call(LINUX_CLOSE, file, 0, 0);
+    told[size > 0 ? size : 0] = 0;
+    static const char *const names[] = {"VmData:", "RssAnon:", "VmRSS:", "VmHWM:"};
+    uint64_t bytes[4] = {0};
+    for (int at = 0; at < 4; at++) {
+        const char *line = strstr(told, names[at]);
+        if (line) bytes[at] = strtoull(line + strlen(names[at]), NULL, 10) * 1024;
+    }
+    return (Memory){.committed = bytes[0], .private_set = bytes[1], .whole_set = bytes[2], .peak_committed = bytes[3]};
 }
 
 #ifdef _WIN32
@@ -113,6 +128,26 @@ static double wall_rate(void) {
 }
 
 static uint64_t own_id(void) { return in_wine() ? (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0) : GetCurrentThreadId(); }
+
+static SRWLOCK ending = SRWLOCK_INIT;
+
+static void lock_ended(void) { AcquireSRWLockExclusive(&ending); }
+static void unlock_ended(void) { ReleaseSRWLockExclusive(&ending); }
+
+static void NTAPI at_thread(void *module, DWORD why, void *reserved) {
+    (void)module, (void)reserved;
+    if (why != DLL_THREAD_DETACH || !turn.running || !turn.marks) return;
+    lock_ended();
+    ended.at = room_for(ended.at, &ended.room, ended.count + 1, sizeof *ended.at);
+    ended.at[ended.count++] = (Thread){own_id(), thread_clock()};
+    unlock_ended();
+}
+
+#pragma section(".CRT$XLP", long, read)
+__declspec(allocate(".CRT$XLP")) extern const PIMAGE_TLS_CALLBACK pace_at_thread;
+const PIMAGE_TLS_CALLBACK pace_at_thread = at_thread;
+#pragma comment(linker, "/INCLUDE:_tls_used")
+#pragma comment(linker, "/INCLUDE:pace_at_thread")
 
 typedef LONG(NTAPI *NextThread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
 
@@ -172,6 +207,7 @@ static void card_memory(Memory *out) {
 }
 
 static Memory memory_now(void) {
+    if (in_wine()) return linux_memory();
     Memory out = {0};
     PROCESS_MEMORY_COUNTERS_EX2 told = {.cb = sizeof told};
     if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&told, sizeof told)) {
@@ -201,26 +237,9 @@ static double wall_rate(void) { return 1e9; }
 static uint64_t own_id(void) { return (uint64_t)linux_call(LINUX_OWN_ID, 0, 0, 0); }
 static void look_at_threads(Threads *found) { linux_threads(found); }
 
-static uint64_t field_of(const char *path, const char *name) {
-    FILE *file = fopen(path, "r");
-    char line[256];
-    uint64_t kib = 0;
-    if (!file) return 0;
-    while (fgets(line, sizeof line, file)) {
-        if (!strncmp(line, name, strlen(name))) kib += strtoull(line + strlen(name), NULL, 10);
-    }
-    fclose(file);
-    return kib * 1024;
-}
-
-static Memory memory_now(void) {
-    return (Memory){
-        .committed = field_of("/proc/self/status", "VmData:"),
-        .private_set = field_of("/proc/self/smaps_rollup", "Private_Clean:") + field_of("/proc/self/smaps_rollup", "Private_Dirty:"),
-        .whole_set = field_of("/proc/self/status", "VmRSS:"),
-        .peak_committed = field_of("/proc/self/status", "VmHWM:"),
-    };
-}
+static void lock_ended(void) {}
+static void unlock_ended(void) {}
+static Memory memory_now(void) { return linux_memory(); }
 
 static uint32_t processors(void) {
     cpu_set_t mine;
@@ -238,7 +257,7 @@ static uint64_t burn(uint64_t loops) {
     return value;
 }
 
-enum { TRIAL_LOOPS = 100000, TRIALS = 300, QUICKEST = 60 };
+enum { TRIAL_LOOPS = 100000, TRIALS = 300, UNDISTURBED = TRIALS * 9 / 10 };
 
 static int by_size(const void *a, const void *b) {
     uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
@@ -251,21 +270,19 @@ static int by_rate(const void *a, const void *b) {
 }
 
 static void calibrate(void) {
-    static uint64_t tries[TRIALS][2];
-    static double rates[QUICKEST];
+    static double rates[TRIALS];
+    uint64_t least = UINT64_MAX;
+    wall_hz = wall_rate();
     for (int trial = 0; trial < TRIALS; trial++) {
         uint64_t t = thread_clock(), w = wall_clock();
         sink = burn(TRIAL_LOOPS);
         uint64_t w2 = wall_clock(), t2 = thread_clock();
-        tries[trial][0] = w2 - w;
-        tries[trial][1] = t2 - t;
+        if (w2 - w < least) least = w2 - w;
+        rates[trial] = (double)(t2 - t) / (double)(w2 - w) * wall_hz;
     }
-    qsort(tries, TRIALS, sizeof *tries, by_size);
-    wall_hz = wall_rate();
-    for (int at = 0; at < QUICKEST; at++) rates[at] = (double)tries[at][1] / (double)tries[at][0] * wall_hz;
-    qsort(rates, QUICKEST, sizeof *rates, by_rate);
-    thread_hz = rates[QUICKEST / 2];
-    loops_a_ns = TRIAL_LOOPS / ((double)tries[0][0] / wall_hz * 1e9);
+    qsort(rates, TRIALS, sizeof *rates, by_rate);
+    thread_hz = rates[UNDISTURBED];
+    loops_a_ns = TRIAL_LOOPS / ((double)least / wall_hz * 1e9);
 }
 
 static void probe(void) {
@@ -284,7 +301,8 @@ static void probe(void) {
 }
 
 static void report(void) {
-    for (uint32_t at = 0; at < turn.count; at++) {
+    uint32_t did = turn.round <= turn.warm ? 0 : turn.round - turn.warm;
+    for (uint32_t at = 0; at < turn.count && at < did; at++) {
         const Sample *one = &samples[at];
         printf("sample %" PRIu64 " %" PRIu64 " %" PRIu64 " %016" PRIx64 " %.1f", one->thread, one->wall, one->process, one->answer, one->card);
         for (size_t stage = one->first; stage < one->first + one->stages; stage++) {
@@ -337,22 +355,29 @@ static Sample *current(void) {
     return &samples[turn.round - turn.warm - 1];
 }
 
+static uint64_t since_the_mark(Thread thread) {
+    for (size_t old = 0; old < before.count; old++) {
+        if (before.at[old].id == thread.id && before.at[old].clock <= thread.clock) return thread.clock - before.at[old].clock;
+    }
+    return thread.clock;
+}
+
 static void end_stage(uint64_t wall) {
     Stage stage = {.wall = wall - stage_wall, .timer = stage_timer, .total = process_clock() - stage_process};
+    lock_ended();
     look_at_threads(&now);
     uint64_t me = own_id(), seen = 0;
-    for (size_t at = 0; at < now.count; at++) {
-        uint64_t ran = now.at[at].clock;
-        for (size_t old = 0; old < before.count; old++) {
-            if (before.at[old].id == now.at[at].id) {
-                ran -= before.at[old].clock;
-                break;
-            }
+    for (size_t at = 0; at < now.count + ended.count; at++) {
+        Thread thread = at < now.count ? now.at[at] : ended.at[at - now.count];
+        uint64_t ran = since_the_mark(thread);
+        for (size_t gone = 0; at < now.count && gone < ended.count; gone++) {
+            if (ended.at[gone].id == thread.id) ran = 0;
         }
         seen += ran;
         if (ran > stage.busiest) stage.busiest = ran;
-        if (now.at[at].id == me) stage.own = ran;
+        if (thread.id == me) stage.own = ran;
     }
+    unlock_ended();
     if (stage.total > seen && stage.total - seen > stage.busiest) stage.busiest = stage.total - seen;
     stages = room_for(stages, &stage_room, stage_count + 1, sizeof *stages);
     stages[stage_count++] = stage;
@@ -362,7 +387,10 @@ static void end_stage(uint64_t wall) {
 
 static void begin_stage(void) {
     stage_timer = 0;
+    lock_ended();
+    ended.count = 0;
     look_at_threads(&before);
+    unlock_ended();
     stage_process = process_clock();
     stage_wall = wall_clock();
 }

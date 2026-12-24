@@ -24,7 +24,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
         return 2
     }
     try {
-        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory } { serve(args)? }
+        provide { std.tasks.PoolTasks, codec.zstd.Library, pace.Harness, wgpu.Calls, wgpu.Memory, sys.threads.Native, Entries } { serve(args)? }
         0u8
     } catch {
         Failed { why } => {
@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
     }
 }
 
-priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock } fails { Failed } {
+priv fn serve(args: Vec<str>) needs { record.file.Reading, std.tasks.Tasks, pace.Harness, wgpu.Gpu, std.sys.Clock, sys.threads.Native, Entries } fails { Failed } {
     let asked = Asked.of(args[0], args[1], args[2])?
     let pictures: Vec<Vec<u8>> = []
     for path in args[5..] { pictures.push(std.sys.Fs.read(path) catch { _ => fail Failed { why: "$path cannot be read" } }) }

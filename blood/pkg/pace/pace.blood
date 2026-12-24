@@ -18,13 +18,14 @@
 ///
 /// `EXTRA` nanoseconds of work are added inside the clock on request, to see that the method finds them again. How many
 /// steps they take is worked out from the shortest of 300 tries by the computer's clock, so it does not rest on the cycles
-/// that are being tested. The sixty shortest say how many cycles a second has.
+/// that are being tested. How many cycles a second has is what nine in ten of the tries stay below: whoever is disturbed counts
+/// too few and never too many.
 ///
 /// With `MARKS` the threads are counted one by one at `start`, at every `mark` and at `stop`. That takes time of its own, so
 /// only the stages of such a round are used. A mark stands where everything
 /// before it is finished and nothing after it has begun. For each stage between two marks that gives the cycles of the
-/// busiest thread and of all, and the timers that were waited for: what a computer with free cores would need. Threads that
-/// ended within a stage cannot be told apart any more and count as one.
+/// busiest thread and of all, and the timers that were waited for: what a computer with free cores would need. A
+/// thread that ends within a stage is counted as it ends; on Linux itself such threads cannot be told apart and count as one.
 namespace pace
 
 pub shareable extern service Harness {

@@ -11,13 +11,22 @@ priv fn work(units: u64) -> u64 {
     value
 }
 
+@c_fn("z8_known_worker")
+fn worker(units: u64) -> u32 {
+    let _ = std.u64.black_box(work(units))
+    1
+}
+
+pub shareable extern service Entries { @c_symbol("z8_known_worker") priv fn worker() -> std.ffi.CFn<fn(u64) -> u32> }
+
 /// A round of one of these kinds, where `at` counts the rounds of its turn:
 ///
 ///     1  one unit of work, 2 two units
 ///     3  one unit, then two times two units side by side, then a timer of 3 ms
 ///     4  five units in the first round, one in the others
 ///     5  one unit, and 64 MiB that are kept from then on
-pub fn known_round(kind: u32, at: u32, mut held: Vec<u8>) needs { pace.Harness, std.tasks.Tasks, std.sys.Clock } {
+///     6  one unit, then one, two and three units side by side in threads that begin and end within the stage
+pub fn known_round(kind: u32, at: u32, mut held: Vec<u8>) needs { pace.Harness, std.tasks.Tasks, std.sys.Clock, sys.threads.Native, Entries } {
     pace.start()
     let found = if kind == 2 { work(2) } else if kind == 4 && at == 0 { work(5) } else { work(1) }
     if kind == 3 {
@@ -27,6 +36,12 @@ pub fn known_round(kind: u32, at: u32, mut held: Vec<u8>) needs { pace.Harness, 
         pace.mark()
         std.sys.Clock.sleep(std.time.Duration { ns: 3_000_000 })
         pace.timer(3_000_000)
+    }
+    if kind == 6 {
+        pace.mark()
+        let threads = Vec.new_linear<sys.threads.Thread>()
+        for units in 1u64..4 { if sys.threads.Thread.start(Entries.worker(), units, Entries.worker()) is .Some(thread) { threads.push_linear(move thread) } }
+        Vec.drain_with(move threads) { move thread => thread.join() }
     }
     if kind == 5 && held.is_empty() { held = Vec.filled(HELD, 1) }
     pace.stop()

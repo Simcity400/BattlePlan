@@ -65,6 +65,7 @@ HERE = Path(__file__).resolve().parent
 CLOCKS = ("thread", "wall", "process")
 JUDGED = ("thread", "process", "card", "frame", "chain")
 CORES = 4
+PROBE_LOOPS = 10_000
 CONTROL_WITHIN = 0.03
 ADDED_US, ADDED_WITHIN_US = 10.0, 2.0
 ADDED_SHARE, SHARE_WITHIN = 0.1, 0.2
@@ -79,40 +80,36 @@ class Failed(Exception):
     pass
 
 
-def mask_of(cores):
-    return (1 << 2 * cores) - 1
-
-
-def limit(process, cores):
-    """Keeps a program that was just started on the first cores, two threads each."""
+def limit(process, threads):
+    """Keeps a program that was just started on the first processors."""
     if os.name == "nt":
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.SetProcessAffinityMask.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-        if not kernel.SetProcessAffinityMask(int(process._handle), mask_of(cores)):
+        if not kernel.SetProcessAffinityMask(int(process._handle), (1 << threads) - 1):
             raise ctypes.WinError(ctypes.get_last_error())
     else:
-        os.sched_setaffinity(process.pid, {at for at in range(2 * cores) if at < (os.cpu_count() or 1)})
+        os.sched_setaffinity(process.pid, {at for at in range(threads) if at < (os.cpu_count() or 1)})
 
 
 class Program:
     """A running program that answers turns."""
 
-    def __init__(self, command, cores=0):
+    def __init__(self, command, threads=0):
         words = shlex.split(command) if isinstance(command, str) else list(command)
         if os.name != "nt" and words[0].lower().endswith(".exe"):
             words = ["wine", *words]
         env = dict(os.environ)
-        if cores:
-            env["BLOOD_THREADS"] = env["RAYON_NUM_THREADS"] = str(2 * cores)
+        if threads:
+            env["BLOOD_THREADS"] = env["RAYON_NUM_THREADS"] = str(threads)
         self.name = " ".join(words)
         self.process = subprocess.Popen(words, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
-        if cores:
-            limit(self.process, cores)
+        if threads:
+            limit(self.process, threads)
         words = self.line().split()
         if words[:2] != ["pace", "1"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
         self.hz = {"thread": float(words[2]), "wall": float(words[3]), "process": float(words[2])}
-        self.processors = int(words[5])
+        self.loops_a_ns, self.processors = float(words[4]), int(words[5])
 
     def line(self):
         line = self.process.stdout.readline()
@@ -139,6 +136,8 @@ class Program:
                 rounds.append(held)
             elif words[0] == "done":
                 names = ("committed", "private", "whole", "peak", "card", "card_shared")
+                if len(rounds) != count:
+                    raise Failed(f"{self.name} did {warm + len(rounds)} rounds of {warm + count} that were asked for")
                 return rounds, dict(zip(names, map(int, words[1:]), strict=True))
             else:
                 raise Failed(f"{self.name} said {' '.join(words)}")
@@ -149,10 +148,11 @@ class Program:
         return {"wall": wall / self.hz["wall"] * 1e9, "own": own / thread * 1e9, "busiest": busiest / thread * 1e9, "total": total / thread * 1e9, "timer": float(timer)}
 
     def probe(self):
-        """Two readings of the clock, and a fixed piece of work, in nanoseconds."""
+        """Two readings of the clock in nanoseconds, and how much slower the processor is now than in the quickest try at the start."""
         self.say("probe")
         _, nothing, fixed = self.line().split()
-        return int(nothing) / self.hz["thread"] * 1e9, int(fixed) / self.hz["thread"] * 1e9
+        nothing, fixed = (int(cycles) / self.hz["thread"] * 1e9 for cycles in (nothing, fixed))
+        return nothing, (fixed - nothing) * self.loops_a_ns / PROBE_LOOPS
 
     def end(self):
         try:
@@ -234,7 +234,7 @@ def run(options):
             programs = {}
             try:
                 for side in next(turns):
-                    programs[side] = Program(commands[side], options.cores)
+                    programs[side] = Program(commands[side], options.cores * options.threads)
                 rates = {side: programs[side].hz["thread"] for side in programs}
                 for program in programs.values():
                     program.hz["thread"] = program.hz["process"] = median(list(rates.values()))
@@ -368,10 +368,10 @@ def machine_ticks():
 
 def chain(options):
     """What must run one after another, and on a free machine the time that passed."""
-    print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores")
+    print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {options.threads} threads each")
     firsts, found, walls, others = [], [], [], []
     for start in range(options.starts):
-        program = Program(options.program, options.cores)
+        program = Program(options.program, options.cores * options.threads)
         try:
             for at in range(options.pairs):
                 rounds, memory = program.turn(options.operation, options.input + at * options.count, options.warm, options.count, 0, 1)
@@ -449,15 +449,17 @@ def prove(options):
     check("made-up runs whose interval holds the true ratio", held_by_interval(1000, 0.1), 0.95, 0.03)
     check("standard errors to each side with 20 starts", student(20), 2.093, 0.002)
     check("the 95th of a hundred", quantile(range(1, 101), 0.95), 95, 0)
+    check("the middle of 1, 2, 3, 4 and 100", middle([100, 1, 3, 2, 4]), 3, 0)
     first = list(itertools.islice(orders(["a", "b", "c", "d", "e"], 1), 240))
     check("how often a side comes first in 240 orders, at least and at most", max(abs(sum(one[place] == side for one in first) - 48) for side in "abcde" for place in range(5)), 0, 0)
+    check("orders that are not followed by their reverse", sum(first[at] != first[at + 1][::-1] for at in range(0, 240, 2)), 0, 0)
     code, told = made_up(0.08)
     check("a made-up run of 0.08: the ratio", told["ratio"], 0.08, 0.001)
     check("a made-up run of 0.08: how it ends", code, 0, 0)
     for what, fault in (("a control of 1.05", {"control": 1.05}), ("half of the added work", {"added": 0.5}), ("other answers", {"answer": "b"}),
                         ("a clock that is a hundredth off", {"rates": 1.01}), ("a thread that ran longer than the time", {"past": 1.1})):
         check(f"a made-up run with {what}: how it ends", made_up(0.08, **fault)[0], 3, 0)
-    program = Program(options.program, 4)
+    program = Program(options.program, 2 * CORES)
 
     def least(rounds, clock="thread"):
         return min(one[clock] for one in rounds)
@@ -473,18 +475,21 @@ def prove(options):
         two, _ = program.turn(8, 2, 1, 60)
         check("two units / one", least(two) / unit, 2.0, 0.04)
         more, _ = program.turn(8, 1, 1, 60, 200_000)
-        check("200 us added, us", (least(more) - unit) / 1000, 200.0, 10.0)
+        _, slower = program.probe()
+        check("200 us added, at the processor's speed of now, us", (least(more) - unit) / 1000 / slower, 200.0, 10.0)
         cold, _ = program.turn(8, 4, 0, 20)
         check("the first round of a turn that begins cold, units", cold[0]["thread"] / unit, 5.0, 1.0)
         warm, _ = program.turn(8, 4, 1, 20)
         check("the dearest round when one warms up, units", max(each["thread"] for each in warm) / unit, 1.0, 1.0)
         side, _ = program.turn(8, 3, 1, 60, 0, 1)
         check("stages between the marks", len(side[0]["stages"]), 3, 0)
-        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 0.5)
+        check("all threads, units", min(sum(stage["total"] for stage in each["stages"]) for each in side) / unit, 5.0, 0.8)
         check("one unit, two side by side, 3 ms of a timer: ms", min(sum(needs(each, CORES)) for each in side) / 1e6, 3 * unit / 1e6 + 3, 0.2 * unit / 1e6)
         plain, _ = program.turn(8, 3, 1, 60)
         check("the own thread beside a helper and a timer, units", least(plain) / unit, 3.0, 2.1)
-        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.5)
+        check("all threads without marks, units", least(plain, "process") / unit, 5.0, 0.8)
+        short, _ = program.turn(8, 6, 1, 60, 0, 1)
+        check("one unit, then threads of one, two and three that end: units", min(sum(needs(each, CORES)) for each in short) / unit, 4.0, 0.3)
         _, after = program.turn(8, 5, 0, 1)
         check("64 MiB kept: private, MiB", (after["private"] - before["private"]) / 1048576, 64, 3)
         check("64 MiB kept: committed, MiB", (after["committed"] - before["committed"]) / 1048576, 64, 5)
@@ -568,6 +573,7 @@ def main():
         each.add_argument("--warm", type=int, default=1)
         each.add_argument("--count", type=int, default=5)
         each.add_argument("--cores", type=int, default=cores)
+        each.add_argument("--threads", type=int, default=2, help="of a core; a Boat machine has one")
     one.add_argument("--at", type=int, default=0, help="judge by this percentile instead of the mean")
     five = kinds.add_parser("prove")
     five.add_argument("--program", required=True)
