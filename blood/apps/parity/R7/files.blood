@@ -107,7 +107,7 @@ priv fn inside(folder: str, mut out: Lines) needs { std.sys.Fs } {
     }
 }
 
-fn tell_files(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, sys.files.Native, sys.places.Native, std.sys.Fs } fails { Failed } {
+fn tell_files(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, sys.files.Native, sys.places.Native, std.sys.Fs, std.sys.Clock } fails { Failed } {
     let (root, inputs) = (options[0].clone(), options[1].clone())
     let tell = Tell.new(options)
     make(root)
@@ -224,7 +224,7 @@ priv fn what_name(what: record.settings.What) -> str {
     }
 }
 /// Asks for leave and gives it back at once unless it is refused. The caller counts what it holds.
-priv fn exits(folder: str) -> Lines needs { std.sys.Fs, sys.places.Native, sys.files.Native } {
+priv fn exits(folder: str) -> Lines needs { std.sys.Fs, std.sys.Clock, sys.places.Native, sys.files.Native } {
     let out = Lines.new()
     let all: [record.settings.What; 6] = [.Change, .Export, .Install, .Recording, .WaitingRecording, .Recovery]
     for first in all { for second in all { exit_pair(mut out, first, second) } }
@@ -260,7 +260,7 @@ priv fn exits(folder: str) -> Lines needs { std.sys.Fs, sys.places.Native, sys.f
     exit.close()
     out
 }
-priv fn exit_pair(mut out: Lines, first: record.settings.What, second: record.settings.What) {
+priv fn exit_pair(mut out: Lines, first: record.settings.What, second: record.settings.What) needs { std.sys.Clock } {
     let exit = record.settings.Exit.new()
     let one = try exit.admit(first)
     match move one {

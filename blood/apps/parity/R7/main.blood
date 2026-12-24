@@ -38,7 +38,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Cloc
     0
 }
 
-priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, sys.files.Native, sys.places.Native } fails { Failed } {
+priv fn run(command: str, options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks, std.sys.Clock, sys.files.Native, sys.places.Native } fails { Failed } {
     match command {
         "rows" => tell_rows(options)?
         "folds" => tell_folds(options)?
