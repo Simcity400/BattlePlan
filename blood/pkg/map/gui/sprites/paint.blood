@@ -181,6 +181,9 @@ priv fn Room.fit(mut room: Room, card: wgpu.Card, label: str, bytes: u64) -> boo
     true
 }
 
+/// Whether the card has all that `fill` worked out, so that `write` has nothing to copy.
+pub fn Painter.is_sent(painter: Painter) -> bool { painter.strokes.is_empty() || !(painter.fresh.rows || painter.fresh.records || painter.fresh.corners || painter.fresh.plain || painter.fresh.composites || painter.fresh.uniforms) }
+
 /// Copies what `fill` worked out and the card lacks to the card, at the head of the picture's commands.
 pub fn Painter.write(mut painter: Painter, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if painter.strokes.is_empty() { return }

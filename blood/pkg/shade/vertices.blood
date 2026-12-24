@@ -42,6 +42,8 @@ pub struct Packing {
     priv words: Vec<Source>
     /// How many words of the game's vertex are read, from its first on.
     priv reach: u64
+    /// The stage takes just these words, in their order.
+    priv as_is: bool
 }
 
 priv fn place_in(declaration: Declaration, semantic: str) -> Option<(u64, u64, Lies)> {
@@ -73,7 +75,7 @@ priv fn kind_word(kind: NumberKind) -> str { match kind { .Real => "Float", .Sig
 
 /// An input with more numbers than the declaration has gets 0, 0, 0, 1 for the rest.
 pub fn Packing.of(declaration: Declaration, inputs: Vec<VertexInput>) -> Packing fails { ShaderFault } {
-    let out = Packing { declaration, inputs: [], words: [], reach: 0 }
+    let out = Packing { declaration, inputs: [], words: [], reach: 0, as_is: false }
     for input in inputs {
         if input.kind != .Real && declaration != .LineChart {
             fail ShaderFault { why: "native ${declaration.name()} declaration supplies floats for ${game.text.quoted(input.semantic)}, shader expects ${kind_word(input.kind)}" }
@@ -91,17 +93,24 @@ pub fn Packing.of(declaration: Declaration, inputs: Vec<VertexInput>) -> Packing
         out.reach = std.num.max(out.reach, (from + size) / 4)
         out.inputs.push(Taken { semantic: input.semantic.clone(), from, size })
     }
+    let at: u64 = 0
+    while at < out.words.len() && out.words[at] is .Same(from) && from.to_u64() == at { at += 1 }
+    out.as_is = at == out.words.len() && at == out.reach
     out
 }
 
 /// Puts `count` vertices of `given`, `stride` words from one to the next, behind `out`, and `last` behind each of them.
 pub fn Packing.put(packing: Packing, given: [u32], stride: u64, count: u64, last: Option<u32>, mut out: Vec<u32>) fails { ShaderFault } {
+    out.items.reserve(std.num.min(count.saturating_mul(packing.words.len() + 1), given.len() * 4))
     for vertex in 0..count {
         // The words are there, so the place of the vertex is no larger than they are many, and nothing here runs over.
         let from = if packing.reach == 0 { 0 } else { vertex.saturating_mul(stride) }
         if from > given.len() || packing.reach > given.len() - from { fail packing.beyond(given.len() * 4, vertex, from.saturating_mul(4)) }
         let own = given[from..from + packing.reach]
-        for word in packing.words {
+        if packing.as_is {
+            let had = out.len()
+            out.items.copy_from_slice(had, own, 0, own.len())
+        } else { for word in packing.words {
             out.push(match word {
                 .Same(at) => own[at.to_u64()]
                 .Fixed(value) => value
@@ -111,7 +120,7 @@ pub fn Packing.put(packing: Packing, given: [u32], stride: u64, count: u64, last
                     if real { whole.to_f32().to_bits() } else { whole.to_u32() }
                 }
             })
-        }
+        } }
         if last is .Some(value) { out.push(value) }
     }
 }

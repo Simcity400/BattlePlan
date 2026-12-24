@@ -33,10 +33,19 @@ fn Matrix.turning(angle: f32) -> Matrix needs { sys.maths.C } {
 /// First `b`, then `a`.
 fn Matrix.times(a: Matrix, b: Matrix) -> Matrix {
     let out = Matrix { of: ONE }
-    for at in 0u64..16 {
-        let (row, column) = (at % 4, at / 4 * 4)
-        out.of[at] = a.of[row] * b.of[column] + a.of[4 + row] * b.of[column + 1] + a.of[8 + row] * b.of[column + 2] + a.of[12 + row] * b.of[column + 3]
+    for step in 0u64..4 {
+        let column = step * 4
+        let (x, y, z, w) = (b.of[column], b.of[column + 1], b.of[column + 2], b.of[column + 3])
+        for row in 0u64..4 { out.of[column + row] = a.of[row] * x + a.of[4 + row] * y + a.of[8 + row] * z + a.of[12 + row] * w }
     }
+    out
+}
+/// The same as `times` with a matrix that only moves, for one that only scales and moves itself.
+fn Matrix.then_moving(a: Matrix, x: f32, y: f32, z: f32) -> Matrix {
+    let out = a
+    out.of[12] = a.of[0] * x + a.of[12]
+    out.of[13] = a.of[5] * y + a.of[13]
+    out.of[14] = a.of[10] * z + a.of[14]
     out
 }
 /// Where a corner lies in the window, with y downwards.

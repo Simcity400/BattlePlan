@@ -150,7 +150,7 @@ priv fn labels(art: map.gui.sprites.Art, mut out: Vec<str>) needs { All } {
     for round in 0..ROUNDS {
         let (begin, before) = (sys.process.Native.thread_cycles(), std.perf.heap_allocs())
         for _ in 0..40 { for name in names {
-            sum += map.gui.sprites.measure(font, name)
+            sum += map.gui.sprites.measure(font, name, mut room)
             map.gui.sprites.lay_label(font, art.text_colors(), name, [10.0, 20.0], .Centre, .Some(400.0), true, [1.0, 1.0, 1.0, 1.0], mut room, mut glyphs)
             sum += glyphs.len().to_f32()
         } }
@@ -273,14 +273,18 @@ priv fn on_card_with(mut card: wgpu.Card, passes: shade.Passes, given: map.gui.s
 /// Works a picture out and sends what it needs to the card.
 priv fn send_one(mut card: wgpu.Card, mut ring: wgpu.Ring, passes: shade.Passes, art: map.gui.sprites.Art, mut painter: map.gui.sprites.Painter) needs { All } fails { Broken } {
     painter.fill(card, passes, art, [1280, 720], 1.0) catch { fault => fail faulted(fault) }
-    let encoder = card.encoder()
     let pieces = Vec.new_linear<wgpu.Piece>()
-    let written = try painter.write(card, mut ring, mut pieces, mut encoder)
     let work = Vec.new_linear<wgpu.CommandBuffer>()
-    match move (try encoder.finish()) { .Ok(commands) => work.push_linear(move commands), .Err(_) => () }
+    let failed: Option<wgpu.CardFault> = .None
+    // As in the Rust app nothing is recorded where nothing is new; what there is of a picture is sent all the same.
+    if !painter.is_sent() {
+        let encoder = card.encoder()
+        if (try painter.write(card, mut ring, mut pieces, mut encoder)) is .Err(fault) { failed = .Some(fault.clone()) }
+        match move (try encoder.finish()) { .Ok(commands) => work.push_linear(move commands), .Err(_) => () }
+    }
     let sent = try ring.send(mut card, mut pieces, mut work)
     pieces.drain_with { move piece => ring.give_back(move piece) }
     work.drain_with { move left => left.discard() }
-    if written is .Err(fault) { fail faulted(fault) }
+    if failed is .Some(fault) { fail faulted(fault) }
     if sent is .Err(fault) { fail faulted(fault) }
 }

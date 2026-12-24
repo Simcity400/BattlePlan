@@ -47,7 +47,7 @@ fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 line.f([limit])
                 line.n(which)
                 line.b(dots)
-                line.f([map.gui.sprites.measure(own, sample)])
+                line.f([map.gui.sprites.measure(own, sample, mut room)])
                 line.n(glyphs.len())
                 for one in glyphs {
                     teller.picture(mut line, one.picture)
@@ -63,7 +63,9 @@ fn texts(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) ne
                 line.s(sample)
                 line.s(map.gui.sprites.strip_markup(sample))
                 if map.gui.sprites.unsupported_control(sample) is .Some(why) { line.s(why) } else { line.raw("-") }
-                for one in map.gui.sprites.color_runs(sample, { code => if code == 'x' { .None } else { .Some([0.5, 0.25, code.to_f32() / 255.0f32, 1.0]) } }) {
+                let runs: Vec<map.gui.sprites.StyledLetter> = []
+                map.gui.sprites.color_runs(sample, { code => if code == 'x' { .None } else { .Some([0.5, 0.25, code.to_f32() / 255.0f32, 1.0]) } }, mut room, mut runs)
+                for one in runs {
                     line.n(one.letter.to_u64())
                     if one.color is .Some(color) { line.f(color) } else { line.raw("-") }
                     line.b(one.breaks_pair)

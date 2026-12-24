@@ -122,6 +122,8 @@ pub linear struct Painter {
     pages_used: u64
     /// Groups of pictures, by the shelf and its pictures' stacks.
     bound: Map<ShelfKey, u32>
+    /// The same for the most frequent, one picture of a shader that joins, by the shelf and the stack.
+    bound_to_one: Map<u64, u32>
     last_shelf: Option<LastShelf>
     bound_groups: Vec<wgpu.BindGroup>
     plain_groups: Vec<(u32, wgpu.BindGroup)>
@@ -178,7 +180,7 @@ pub fn Painter.open(card: wgpu.Card, passes: shade.Passes, art: Art, format: wgp
         batch: Batch.new(), pens: Pens { format }, own, seen: std.u64.MAX, is_layer: false, filled: .None, moves: 0, fresh: ALL_FRESH, spots: [], holds_still: false
         order: [], keys: [], groups: [], floats: [], rows: [], records: [], corners: [], plain: [], composites: [], uniforms: [], packed: [], strokes: [], shelves: Shelves { page: [0, 0], extents: [], x: 0, y: 0, row: 0 }
         ready: Ready.nothing(), passed: .None
-        texts: [], pages: [], pages_used: 0, bound: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
+        texts: [], pages: [], pages_used: 0, bound: Map.new(), bound_to_one: Map.new(), last_shelf: .None, bound_groups: [], plain_groups: [], single_views: []
         row_rooms: [], record_room: Room.none(wgpu.BufferUsage.STORAGE), corner_room: Room.none(wgpu.BufferUsage.VERTEX), plain_room: Room.none(wgpu.BufferUsage.VERTEX)
         composite_room: Room.none(wgpu.BufferUsage.VERTEX), uniform_room: Room.none(wgpu.BufferUsage.UNIFORM), rooms: 1, told: std.BTreeMap.new(), refusing: [], judged: .None
     }
@@ -214,6 +216,7 @@ priv fn Painter.forget_groups(mut painter: Painter) needs { wgpu.Gpu } {
     for own in painter.plain_groups { own.1.release() }
     for own in painter.single_views { own.1.release() }
     painter.bound.clear()
+    painter.bound_to_one.clear()
     painter.last_shelf = .None
     painter.bound_groups.clear()
     painter.plain_groups.clear()
@@ -821,22 +824,26 @@ priv fn Painter.shelf_group(mut painter: Painter, card: wgpu.Card, art: Art) -> 
     }
     if pen.made.is_empty() { return 0 }
     let layout = pen.made[0].layouts[1]
-    let key = ShelfKey { shelf: shelf * 2 + if joins { 0 } else { 1 }, stacks: [NO_STACK; 16], layers: [0; 16] }
-    for at in 0..many.to_u64() {
-        key.stacks[at] = painter.ready.pictures[at].stack
-        if !joins { key.layers[at] = painter.ready.pictures[at].layer }
-    }
+    let to_one = shelf.to_u64() << 32 | painter.ready.pictures[0].stack.to_u64()
     let number: u32 = 0
-    if painter.bound.lookup(key) is .Some(known) { number = known } else {
-        let entries: Vec<wgpu.Entry> = []
+    if joins && many == 1 && painter.bound_to_one.lookup(to_one) is .Some(known) { number = known } else {
+        let key = ShelfKey { shelf: shelf * 2 + if joins { 0 } else { 1 }, stacks: [NO_STACK; 16], layers: [0; 16] }
         for at in 0..many.to_u64() {
-            let view_ = if joins { painter.stack_view(art, painter.ready.pictures[at]) } else { painter.single_view(card, art, painter.ready.pictures[at])? }
-            entries.push(wgpu.Entry { binding: painter.pens.shelves[shelf.to_u64()][at].place, bound: .View(view_) })
+            key.stacks[at] = painter.ready.pictures[at].stack
+            if !joins { key.layers[at] = painter.ready.pictures[at].layer }
         }
-        let group = card.new_group(layout, entries)?
-        painter.bound_groups.push(group)
-        number = (painter.bound_groups.len() - 1).to_u32()
-        painter.bound.insert(key, number)
+        if painter.bound.lookup(key) is .Some(known) { number = known } else {
+            let entries: Vec<wgpu.Entry> = []
+            for at in 0..many.to_u64() {
+                let view_ = if joins { painter.stack_view(art, painter.ready.pictures[at]) } else { painter.single_view(card, art, painter.ready.pictures[at])? }
+                entries.push(wgpu.Entry { binding: painter.pens.shelves[shelf.to_u64()][at].place, bound: .View(view_) })
+            }
+            let group = card.new_group(layout, entries)?
+            painter.bound_groups.push(group)
+            number = (painter.bound_groups.len() - 1).to_u32()
+            painter.bound.insert(key, number)
+        }
+        if joins && many == 1 { painter.bound_to_one.insert(to_one, number) }
     }
     painter.last_shelf = .Some(LastShelf { shelf, joins, pictures: painter.ready.pictures, many, number })
     number

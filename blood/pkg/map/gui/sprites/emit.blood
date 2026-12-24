@@ -129,7 +129,7 @@ pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32
                 let own_from = batch.now.pictures.len()
                 batch.now.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
                 let local = [tile.rect[0] - native_origin[0], native_origin[1] - tile.rect[1] - tile.rect[3], tile.rect[2], tile.rect[3]]
-                batch.paint(own, points(local, 1.0), corners_of(tile.uv), Matrix.moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, order, own_from)
+                batch.paint(own, points(local, 1.0), corners_of(tile.uv), brush.parent.then_moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, order, own_from)
             }
         }
         .MaskedFlag { sprite, flag, flag_coords, rect, native_origin } => {
@@ -138,7 +138,7 @@ pub fn emit(layout: map.gui.files.Layout, part: map.gui.files.Part, origin: [i32
             batch.now.pictures.push(Slotted { slot: 1, picture: .Some(mask.picture) })
             let local = [rect[0] - native_origin[0], native_origin[1] - rect[1] - rect[3], rect[2], rect[3]]
             let tail: [f32; 8] = [flag_coords[0], flag_coords[1], flag_coords[2], flag_coords[3], 0.0, 0.0, 0.0, 0.0]
-            batch.paint(Brush { pixel_constants: false, visible: 0x60, ..brush }, points(local, 1.0), corners_of([0.0, 0.0, 1.0, 1.0]), Matrix.moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, SPRITE_STRIP, from)
+            batch.paint(Brush { pixel_constants: false, visible: 0x60, ..brush }, points(local, 1.0), corners_of([0.0, 0.0, 1.0, 1.0]), brush.parent.then_moving(native_origin[0], -native_origin[1], -1.0), tail, NO_COLORS, SPRITE_STRIP, from)
         }
         .Fan { sprite, centre, radius, rotation, weights } => batch.paint_fan(Brush { pixel_constants: false, visible: 0x40, ..brush }, art, sprite, centre, radius, rotation, weights)?
         .Inline { source, rect, uv, modulate, font_viewport, .. } => {
@@ -184,13 +184,14 @@ priv fn Batch.paint_turned(mut batch: Batch, brush: Brush, g: map.gui.files.Geom
     let bottom = g.rect[1] + g.local[1] + g.local[3]
     let x = g.rect[0] - g.local[0]
     let pivot = [g.pivot[0], -g.pivot[1]]
-    let matrix = Matrix.moving(pivot[0], pivot[1], 0.0).times(Matrix.turning(g.rotation)).times(Matrix.moving(-pivot[0], -pivot[1], -0.0)).times(Matrix.moving(x, -bottom, -1.0))
-    batch.paint(brush, points(g.local, 1.0), uv, matrix, tail, NO_COLORS, SPRITE_STRIP, from)
+    // Nearly nothing is turned, and then going to the pivot and back changes nothing.
+    let world = if g.rotation.to_bits() == 0 { brush.parent.then_moving(x, -bottom, -1.0) } else { brush.parent.times(Matrix.moving(pivot[0], pivot[1], 0.0).times(Matrix.turning(g.rotation)).times(Matrix.moving(-pivot[0], -pivot[1], -0.0)).times(Matrix.moving(x, -bottom, -1.0))) }
+    batch.paint(brush, points(g.local, 1.0), uv, world, tail, NO_COLORS, SPRITE_STRIP, from)
 }
 
 /// One draw of a rectangle, with the pictures noted from `from` on.
-priv fn Batch.paint(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], matrix: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) {
-    let (draw, corners) = batch.note(brush, positions, uv, matrix, tail, colors, order, from)
+priv fn Batch.paint(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], world: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) {
+    let (draw, corners) = batch.note(brush, positions, uv, world, tail, colors, order, from)
     batch.put_quad(brush, draw, corners)
 }
 
@@ -204,9 +205,8 @@ priv fn Batch.put_quad(mut batch: Batch, brush: Brush, draw: Draw, corners: [[f3
     })
 }
 
-/// Writes a draw's vertices and constants down, and tells where its corners lie in the window.
-priv fn Batch.note(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], matrix: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) -> (Draw, [[f32; 2]; 4]) {
-    let world = brush.parent.times(matrix)
+/// Writes a draw's vertices and constants down, where `world` puts them, and tells where its corners lie in the window.
+priv fn Batch.note(mut batch: Batch, brush: Brush, positions: [[f32; 3]; 4], uv: [[f32; 2]; 4], world: Matrix, tail: [f32], colors: Colors, order: Order, from: u64) -> (Draw, [[f32; 2]; 4]) {
     let first = batch.now.vertices.len()
     batch.put_vertices(positions, uv, brush.has_colors, colors, order)
     let begin = batch.now.constants.len()
@@ -262,7 +262,7 @@ priv fn Batch.paint_fan(mut batch: Batch, brush: Brush, art: Art, sprite: map.gu
     if slots > 1 { batch.now.pictures.push(Slotted { slot: 1, picture: .Some(pair.1.picture) }) }
     let nowhere: [[f32; 3]; 4] = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     let first = batch.now.vertices.len()
-    let (draw, corners) = batch.note(brush, nowhere, corners_of([0.0, 0.0, 0.0, 0.0]), Matrix.moving(centre[0], -centre[1], 0.0), [], NO_COLORS, QUAD_LIST, from)
+    let (draw, corners) = batch.note(brush, nowhere, corners_of([0.0, 0.0, 0.0, 0.0]), brush.parent.then_moving(centre[0], -centre[1], 0.0), [], NO_COLORS, QUAD_LIST, from)
     batch.now.vertices.truncate(first)
     let before = [sys.maths.C.cos(rotation), sys.maths.C.sin(rotation)]
     let step: i32 = 0
@@ -288,7 +288,7 @@ priv fn Batch.paint_inline(mut batch: Batch, brush: Brush, art: Art, source: map
     let from = batch.now.pictures.len()
     batch.now.pictures.push(Slotted { slot: 0, picture: .Some(picture) })
     let positions = lifted(points([rect[0], -rect[1] - rect[3], rect[2], rect[3]], 0.0), lift, z)
-    batch.paint(brush, positions, corners_of(uv), Matrix.none(), modulate, Colors { color: [1.0, 1.0, 1.0, 1.0], border: 0 }, if is_ground { QUAD_LIST } else { INLINE_STRIP }, from)
+    batch.paint(brush, positions, corners_of(uv), brush.parent, modulate, Colors { color: [1.0, 1.0, 1.0, 1.0], border: 0 }, if is_ground { QUAD_LIST } else { INLINE_STRIP }, from)
 }
 
 priv fn lifted(positions: [[f32; 3]; 4], lift: f32, z: f32) -> [[f32; 3]; 4] {
@@ -303,8 +303,8 @@ priv fn Batch.paint_letters(mut batch: Batch, brush: Brush, letters: [map.gui.fi
         let first = letters[at]
         let from = batch.now.pictures.len()
         batch.now.pictures.push(Slotted { slot: 0, picture: .Some(first.picture) })
-        let (draw, corners) = batch.note(brush, letter_points(first, lift, z), corners_of(first.uv), Matrix.none(), modulate, Colors { color: first.color, border }, QUAD_LIST, from)
-        let world = brush.parent.times(Matrix.none())
+        let (draw, corners) = batch.note(brush, letter_points(first, lift, z), corners_of(first.uv), brush.parent, modulate, Colors { color: first.color, border }, QUAD_LIST, from)
+        let world = brush.parent
         at += 1
         while joins && at < letters.len() && letters[at].picture == first.picture {
             let own = letters[at]
