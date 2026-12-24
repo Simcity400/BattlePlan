@@ -1,0 +1,58 @@
+/// Keeps the numbers that the recorder gave its texts. A cell holds a text by its bytes, and most texts have one number only. Where
+/// a cell holds another number of the same text, a table of its own says which one: a recorder that takes the recording up again
+/// must have every number again, because the journal names texts by them.
+namespace record.write.hours
+
+/// The name of the table, one of the recorder's own.
+pub const TEXTS: str = "recorder.texts"
+
+/// Stands for a column where the text says why a table can't be read.
+const REASON: u16 = std.u16.MAX
+
+/// The key of the cell in a column of a table of the store.
+fn text_key(table: u64, column: u16, row: u32) -> record.file.Key { record.file.Key { high: table << 32 | column.to_u64(), low: row.to_u64() } }
+
+fn texts_table(mut writer: record.write.Writer) -> record.file.TableDirectory {
+    let form = writer.form(record.file.Form { name: TEXTS, kind: POINTS, carry: 0, seed: SEED_RUN, carry_table: true, version: 0, derived: false })
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2), (.Value(0), .Number, 2)]
+    record.write.table_of(.Carry(form), .State, columns)
+}
+
+struct TextNumbers {
+    /// The place of the table among the run's.
+    place: u64
+    /// The texts whose bytes an earlier one has.
+    again: record.columnar.table.Flags
+    /// How many texts have been looked at.
+    known: u64
+}
+
+fn TextNumbers.at(place: u64) -> TextNumbers { TextNumbers { place, again: record.columnar.table.Flags.none(), known: 0 } }
+
+/// Looks at the texts that came since the last time.
+fn TextNumbers.learn(mut numbers: TextNumbers, mut strings: record.columnar.store.Strings) {
+    for id in numbers.known..strings.next() {
+        if !strings.is_first(id.to_u32()) { numbers.again.set(id) }
+    }
+    numbers.known = strings.next()
+}
+
+/// Notes the number of a cell's text, or that the cell needs none.
+fn TextNumbers.note(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key, value: record.columnar.table.Value) fails { record.write.NotWritten } {
+    // A text that a writer of derived tables pinned to a number never has the first one.
+    if value is .Text(id) && (id.to_u64() >= numbers.known || numbers.again.get(id.to_u64())) {
+        let row = run.states[numbers.place].born(key)?
+        return run.states[numbers.place].set(row, 0, .Number(id.to_i64()))?
+    }
+    numbers.forget(mut run, key)?
+}
+
+/// Notes that the cell needs no number any more.
+fn TextNumbers.forget(numbers: TextNumbers, mut run: record.write.OpenRun, key: record.file.Key) fails { record.write.NotWritten } {
+    if run.states[numbers.place].rows() == 0 { return }
+    let .Some(row) = run.states[numbers.place].row_of(key)? else { return }
+    if run.states[numbers.place].is_alive(row) { run.states[numbers.place].died(row)? }
+}
+
+/// Whether no earlier text has the same bytes.
+priv fn record.columnar.store.Strings.is_first(mut strings: record.columnar.store.Strings, id: u32) -> bool { strings.texts.find(strings.texts.at(id.to_u64()).to_vec()) == .Some(id) }

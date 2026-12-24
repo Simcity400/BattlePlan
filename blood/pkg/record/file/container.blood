@@ -71,6 +71,22 @@ priv fn open_revision(path: str, cells: Cells) -> Container needs { Reading } fa
     Container { fd: move fd, path: path.clone(), format, cells, decoder: .Library, length: footer.end, root_bytes: footer.stored + FOOTER_BYTES, digest: footer.digest, damaged_roots, newest: (RevisionPlace { number: root.revision, length: footer.end, digest: footer.digest }, damaged_roots), root, runs: [] }
 }
 
+/// The recording as it was when it was `length` bytes long, which is where one of its revisions ended.
+pub fn Container.open_until(path: str, length: u64) -> Container needs { Reading } fails { Refused } {
+    let container = open_revision(path, .Today)?
+    errdefer container.close()
+    if container.length != length {
+        let Newest { footer, root, .. } = find_root(container.fd, length)?
+        if footer.end != length { fail inconsistent("the recording's newest revision is not the one its compaction began from") }
+        container.root = Root.decode(root)?
+        container.length = footer.end
+        container.root_bytes = footer.stored + FOOTER_BYTES
+        container.digest = footer.digest
+    }
+    container.runs = container.all_runs()?
+    container
+}
+
 /// Opens the recording at the revision that is wanted, and reads the entry the recorder goes on from.
 fn Container.open_at(path: str, revision: Revision, cells: Cells, mut unpacker: Unpacker) -> Container needs { Reading } fails { NotOpened } {
     let container = Container.open(path, cells) catch { refused => fail .File(refused) }

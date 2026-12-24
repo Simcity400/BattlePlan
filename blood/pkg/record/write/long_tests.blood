@@ -1,0 +1,293 @@
+/// Recordings of many hours and many rows, each read back at hours all over it.
+namespace record.write
+
+/// One table with a number for each of some keys, as `value` gives it: nothing while the row is not there.
+priv fn write_numbers(path: str, hours: i32, keys: u64, rules: CloseRules, commits: i32, stops_at: i32, value: |u64, i32| -> Option<i64>) needs { Writing } fails { NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = Writer.create(move fd, rules)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))?
+    for hour in 0..hours {
+        for key in 0..keys {
+            let named = record.file.Key { high: 0, low: key }
+            if value(key, hour) is .Some(number) {
+                let row = writer.runs[0].states[0].born(named)?
+                writer.runs[0].states[0].set(row, 0, .Number(number))?
+            } else if writer.runs[0].states[0].row_of(named)? is .Some(row) && writer.runs[0].states[0].is_alive(row) {
+                writer.runs[0].states[0].died(row)?
+            }
+        }
+        writer.end_hour(0, hour)?
+        if (hour + 1) % commits == 0 { writer.commit()? }
+        if hour == stops_at { return }
+    }
+    writer.finish_run(0, [])?
+}
+
+/// The first of some hours at which the recording says something else than `value`, or none. Rows are numbered as their keys.
+priv fn first_wrong(path: str, hours: [i32], keys: u64, value: |u64, i32| -> Option<i64>) -> Option<i32> needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    for hour in hours {
+        if hour > directory.through { continue }
+        let alive = record.write.hours.cells_at(container, directory, 0, .Alive, hour, mut unpacker)?
+        let numbers = record.write.hours.cells_at(container, directory, 0, .Value(0), hour, mut unpacker)?
+        for key in 0..keys {
+            let told: Option<i64> = if alive.state(key) == .Value { .Some(numbers.numbers[key]) } else { .None }
+            if told != value(key, hour) { return .Some(hour) }
+        }
+    }
+    .None
+}
+
+priv fn yearly(key: u64, hour: i32) -> Option<i64> {
+    match key {
+        0 => .Some(hour.to_i64())
+        1 => .Some((hour / 1_000).to_i64())
+        _ => if hour < 5_000 || hour >= 12_000 { .Some(42) } else { .None }
+    }
+}
+
+test "a run over years reads back from its finished file and from commits part way" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let hours: Vec<i32> = [0, 4_999, 5_000, 8_759, 8_760, 8_761, 11_999, 12_000, 17_519, 17_520, 17_521, 19_999]
+        for at in 0..540i32 { hours.push(at * 37) }
+        let ways: Vec<(str, i32)> = [("a", 8_999), ("b", 17_999), ("c", -1)]
+        for (path, stops_at) in ways {
+            write_numbers(path, 20_000, 3, LIVE_RULES, 500, stops_at) { key, hour => yearly(key, hour) }?
+            assert first_wrong(path, hours, 3) { key, hour => yearly(key, hour) }? == .None
+        }
+        let container = record.file.Container.open("c", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        assert directory.through == 19_999 && directory.finished
+        // The hours of a year that is over are named by a page of its own.
+        assert directory.tables[0].columns[1].years.len() >= 2 && directory.tables[0].columns[1].recent.entries.len() <= 2
+    }
+}
+
+test "a recording packed small holds the same, is known by its first name and packs no smaller again" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 5_000, true)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, Stop.new())?
+        let small = record.file.Container.open("b", .Today)?
+        defer small.close()
+        holds_the_same(container, small, Stop.new())?
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        assert small.length < container.length
+        assert is_tight(small, mut unpacker) && !is_tight(container, mut unpacker)
+        assert identity(small, mut unpacker) == container.revision() && identity(container, mut unpacker) == container.revision()
+        write_first("c", 4_990, true)?
+        let other = record.file.Container.open("c", .Today)?
+        defer other.close()
+        assert (try holds_the_same(container, other, Stop.new())) is .Err(_)
+        // Whatever is written later makes it worth packing again.
+        let writer = Writer.resume(std.sys.Fs.open("b", .ReadWrite)?, small, LIVE_RULES)?
+        defer writer.close()
+        writer.put_named("later", b"recorded since")?
+        writer.commit()?
+        let later = record.file.Container.open("b", .Today)?
+        defer later.close()
+        assert !is_tight(later, mut unpacker) && identity(later, mut unpacker) == later.revision()
+    }
+}
+
+test "packing small stops when it is told to" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("a", 3_000, true)?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let stopped = Stop.new()
+        stopped.ask()
+        assert (try tighten(container, std.sys.Fs.open("b", .ReadWriteCreate)?, stopped)) is .Err(.Stopped)
+        assert (try treat(container, std.sys.Fs.open("c", .ReadWriteCreate)?, [], [], SHARES, stopped)) is .Err(.Stopped)
+    }
+}
+
+test "a compaction keeps keys that don't end at a whole block" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(0, table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0)]))?
+        let count: u64 = 0
+        let hour: i32 = 0
+        for new in [KEY_ROWS * 2 - 348, 348 + 4 * KEY_ROWS, 5, KEY_ROWS] {
+            for _ in 0..new {
+                let row = writer.runs[0].states[0].born(record.file.Key { high: count, low: count * 7_919 })?
+                writer.runs[0].states[0].set(row, 0, .Number(count.to_i64()))?
+                count += 1
+            }
+            writer.end_hour(0, hour)?
+            writer.commit()?
+            if writer.begin_compaction(0, false)? is .Some(begun) {
+                let image = writer.lay_out_here("a", begun, Manner { ends: false, groups: .ByTable, budget: 8_388_608 })?
+                assert writer.compact(image, 0)? is .Installed { .. }
+            }
+            hour += 1
+        }
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let blocks = directory.tables[0].key_blocks
+        let sections = container.sections([block.section.extent for block in blocks], mut unpacker)
+        let keys = sections.keys(blocks)?
+        assert keys.len() == count && directory.tables[0].keys.to_u64() == count
+        for at in 0..count { assert keys[at] == record.file.Key { high: at, low: at * 7_919 } }
+    }
+}
+
+priv fn busy(key: u64, hour: i32) -> Option<i64> { if (hour.to_u64() + key) % 3 == 0 { .Some(hour.to_i64() * 3) } else { .Some((key * 5).to_i64()) } }
+
+test "an epoch that grew far too long is cut, and reads as before" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // No rule ends an epoch before the run does.
+        let never = CloseRule { times: 1_000_000, least_hours: 1_000_000, most_hours: 1_000_000 }
+        write_numbers("a", 900, 400, CloseRules { hourly: never, daily: never, rare: never }, 100, -1) { key, hour => busy(key, hour) }?
+        let hours: Vec<i32> = [at * 13 for at in 0..69i32]
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let writer = Writer.resume(std.sys.Fs.open("a", .ReadWrite)?, container, LIVE_RULES)?
+        defer writer.close()
+        assert epochs_of("a", 1)? == 1
+        let _ = writer.compact_end("a", .ByTable, PIECES, 0)?
+        assert epochs_of("a", 1)? > 2
+        assert first_wrong("a", hours, 400) { key, hour => busy(key, hour) }? == .None
+        // The treatment cuts it where reading an hour would cost most.
+        let settled = record.file.Container.open("a", .Today)?
+        defer settled.close()
+        let treated = treat(settled, std.sys.Fs.open("b", .ReadWriteCreate)?, [], [], SHARES, Stop.new())?
+        assert treated.kappa >= record.layout.KAPPA
+        assert first_wrong("b", hours, 400) { key, hour => busy(key, hour) }? == .None
+    }
+}
+
+/// How many epochs a column of the first table has.
+priv fn epochs_of(path: str, column: u64) -> u64 needs { record.file.Reading } fails { record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
+    let directory = container.run_directory(container.runs[0], mut unpacker)?
+    let count: u64 = 0
+    let held = directory.tables[0].columns[column]
+    for year in 0..=held.years.len() { count += container.epochs_written(held, year, held.years.len(), mut unpacker)?.entries.len() }
+    count
+}
+
+/// Bytes that don't pack, others for each column and hour.
+priv fn big_value(column: u64, hour: i32, bytes: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(bytes)
+    let dice: u64 = (hour.to_u64() * 64 + column) * 2 + 1
+    while out.len() < bytes {
+        dice = dice.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(0x1405_7b7e_f767_814f)
+        out.push_u64_le((dice ^ (dice >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd))
+    }
+    out.into_vec()
+}
+
+/// Begins a run of one row with so many columns of `big_value`.
+priv fn begin_big(mut writer: Writer, first: i32, columns: u64) needs { Writing } fails { NotWritten } {
+    let _ = writer.begin_run(0, record.file.RunStart { first, ..record.file.RunStart.nowhere() })?
+    let fields: Vec<(record.file.Field, record.file.ColumnKind, u8)> = [(.Alive, .Number, 2)]
+    for at in 0..columns { fields.push((.Value(at.to_u16()), .Bytes, 0)) }
+    let _ = writer.declare(0, table_of(.Recorded(3), .State, fields))?
+}
+
+priv fn write_big_hour(mut writer: Writer, hour: i32, columns: u64, bytes: u64) needs { Writing } fails { NotWritten } {
+    let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: 1 })?
+    for at in 0..columns { writer.runs[0].states[0].set(row, at.to_u16(), .Bytes(big_value(at, hour, bytes)))? }
+    writer.end_hour(0, hour)?
+}
+
+/// The first cell that is another than was written, or why the recording can't be read.
+priv fn wrong_big(path: str, first: i32, to: i32, columns: u64, bytes: u64) -> str needs { record.file.Reading } {
+    let read = try {
+        let container = record.file.Container.open(path, .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let found = if directory.through != to - 1 { "ends at ${directory.through}" } else { "" }
+        for hour in first..to {
+            for at in 0..columns {
+                if !found.is_empty() { break }
+                let cells = record.write.hours.cells_at(container, directory, 0, .Value(at.to_u16()), hour, mut unpacker)?
+                if cells.len() == 0 || cells.bytes(0) != big_value(at, hour, bytes).view_of() { found = "column $at at hour $hour is another" }
+            }
+        }
+        found
+    }
+    match read { .Ok(found) => found, .Err(why) => why.text() }
+}
+
+test "much that waits between two commits is written early and reads back" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // 12 columns of 300 KB an hour: none reaches the most of one column before all together are too much.
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, LIVE_RULES)?
+        defer writer.close()
+        begin_big(mut writer, 1_012, 12)?
+        let most: u64 = 0
+        for hour in 1_012..1_045i32 {
+            write_big_hour(mut writer, hour, 12, 300_000)?
+            most = std.num.max(most, writer.held().waiting)
+        }
+        // No commit came, and still less waits than the hours between two looks bring.
+        assert most <= MOST_HELD + 17 * 12 * 300_100 && writer.len() > 60_000_000
+        writer.finish_run(0, [])?
+        assert wrong_big("a", 1_012, 1_045, 12, 300_000) == ""
+        // One column alone: it is written as soon as it keeps 4 MiB waiting.
+        let one = Writer.create(std.sys.Fs.open("b", .ReadWriteCreate)?, LIVE_RULES)?
+        defer one.close()
+        begin_big(mut one, 1_000, 1)?
+        most = 0
+        for hour in 1_000..1_014i32 {
+            write_big_hour(mut one, hour, 1, 500_000)?
+            most = std.num.max(most, one.held().waiting)
+        }
+        assert most < MOST_WAITING + 600_000 && one.len() > 4_000_000
+        one.finish_run(0, [])?
+        assert wrong_big("b", 1_000, 1_014, 1, 500_000) == ""
+    }
+}
+
+test "when rows go, the epoch of a column in which nothing changed ends as soon as its state is worth less" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        // 3,000 rows make a state of 24,000 bytes; after 2,000 went it counts as the least, 8,192.
+        let rule = CloseRule { times: 1, least_hours: 4, most_hours: 1_000_000 }
+        let writer = Writer.create(std.sys.Fs.open("a", .ReadWriteCreate)?, CloseRules { hourly: rule, daily: rule, rare: rule })?
+        defer writer.close()
+        let _ = writer.begin_run(0, record.file.RunStart { first: 0, ..record.file.RunStart.nowhere() })?
+        let _ = writer.declare(0, table_of(.Recorded(3), .State, [(.Alive, .Number, 2), (.Value(0), .Number, 0), (.Value(1), .Number, 0)]))?
+        for hour in 0..20i32 {
+            for key in 0..3_000u64 {
+                if hour >= 10 && key >= 1_000 { continue }
+                let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: key })?
+                // The first column changes in 1,500 rows in one early hour, the second one never.
+                writer.runs[0].states[0].set(row, 0, .Number(if hour >= 2 && key < 1_500 { 1 } else { 0 }))?
+                writer.runs[0].states[0].set(row, 1, .Number(7))?
+            }
+            if hour == 10 { for row in 1_000..3_000u32 { writer.runs[0].states[0].died(row)? } }
+            writer.end_hour(0, hour)?
+        }
+        writer.finish_run(0, [])?
+        let container = record.file.Container.open("a", .Today)?
+        defer container.close()
+        let unpacker = container.unpacker()
+        defer unpacker.close()
+        let directory = container.run_directory(container.runs[0], mut unpacker)?
+        let firsts: Vec<i32> = [held.entry.first for held in all_epochs(container, directory.tables[0].columns[1], mut unpacker)?]
+        assert firsts == [0, 10]
+    }
+}
