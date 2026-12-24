@@ -1,0 +1,123 @@
+/// How the game reads what its authors wrote: each test stands for one rule.
+namespace content.script
+
+@derive(Copy)
+priv enum Place { Top, Inner }
+/// Fields called `block`, `passed` and `list` are read as that, all others as one value.
+priv fn placed(text: str) -> content.script.native.Read {
+    content.script.native.read<Place>(Vocabulary.none(), text, .KeepMark, .File(Place.Top), .None, { _, field => match field.word() { "block" => .Object(Place.Inner), "passed" => .Skip, "list" => .List, _ => .One } })
+}
+
+test "fields, blocks, lists and comments" {
+    let read = placed("a = 1 # b = 2\nblock = { c < 3 \"d e\" = f } list = { x \"y z\" } passed = { g = { h = 1 } } i = 4")
+    assert shown(read.items) == "a=1 block(c=3 d e=f) list(-=x -=y z) passed() i=4"
+    assert read.misreads.is_empty() && read.unsettled is .None && !read.has_variables
+    let .Some(inner) = read.items[1].value.items() else { fail content.Refused { why: "no block" } }
+    assert inner[0].operator == .Less && inner[1].key_quoted
+}
+test "a block where one value belongs spills into the enclosing block" {
+    let read = placed("block = { a = { b = 1 } c = 2 }")
+    assert shown(read.items[..1]) == "block(a={ b=1)"
+    assert shown(read.items[1..2]) == "c=2"
+    assert read.misreads.len() > 0 && read.misreads[0].text().starts_with("line 1: field `a` is a block where its reader takes one value")
+}
+test "a key without an operator takes the next word for one, and the value before" {
+    let read = placed("first = 7 lone word next = 8")
+    assert shown(read.items) == "first=7 lone=7 next=8"
+    assert read.misreads.len() == 1 && read.misreads[0].what.starts_with("key `lone` has no operator: the reader consumes `word`")
+}
+test "a variable stands for its value from its definition on" {
+    let read = placed("a = @x @x = 5 b = @x block = { @y = 6 c = @y } d = @y")
+    assert shown(read.items) == "a=@x b=5 block(c=6) d=6"
+    assert read.has_variables
+}
+test "a definition at the end of a block takes the closing brace for the next key" {
+    let read = placed("block = { a = 1 @x = 5 } b = 2 } c = 3")
+    assert shown(read.items) == "block(a=1 }=1 ==1) c=3"
+}
+test "the first definition of a variable counts" {
+    let read = placed("@x = 5 @x = 6 a = @x")
+    assert shown(read.items[read.items.len() - 1..]) == "a=5"
+    assert read.misreads.len() > 0 && read.misreads[0].what.contains("already taken")
+}
+test "a byte order mark belongs to the first word unless it is skipped" {
+    let marked = b"\xef\xbb\xbfa = 1"
+    let kept = content.script.native.read<()>(Vocabulary.none(), marked, .KeepMark, .File(()), .None, { _, _ => .One })
+    let skipped = content.script.native.read<()>(Vocabulary.none(), marked, .SkipMark, .File(()), .None, { _, _ => .One })
+    assert kept.items[0].key != skipped.items[0].key && shown(skipped.items) == "a=1"
+}
+test "tokens end a text and a block" {
+    let tokens = content.script.native.lex("a }", .KeepMark).tokens
+    assert !tokens[0].is_end() && !tokens[0].ends_block() && tokens[1].ends_block() && !tokens[1].is_end()
+    let last = content.script.native.lex("a", .KeepMark).tokens
+    assert last[0].is_end() && last[0].ends_block()
+}
+
+priv fn effects(text: str, names: Option<view content.script.key_names.KeyNames>) -> content.script.native.Read {
+    let words = sample_words()
+    content.script.native.read<()>(words, text, .KeepMark, .File(()), names, { _, field => content.script.effect_keys.shape(words, names, field) })
+}
+priv fn conditions(text: str, names: Option<view content.script.key_names.KeyNames>) -> content.script.native.Read {
+    let words = sample_words()
+    let shaper = content.script.trigger_grammar.Shaper.new(words, names)
+    content.script.native.read<content.script.trigger_grammar.Node>(words, text, .KeepMark, .File(.Trigger), names, { node, field => shaper.shape(node, field) })
+}
+
+test "effects are the game's own, scopes and those of the content; anything else is passed over" {
+    let read = effects("give_points = 3 made_gift = yes unknown = { give_points = 1 } GER = { GIVE_POINTS = 2 unknown = 1 }", .Some(sample_names()))
+    assert shown(read.items) == "give_points=3 made_gift=yes unknown() GER(GIVE_POINTS=2 unknown=1)"
+    assert read.misreads.is_empty() && read.unsettled is .None
+}
+test "without names an unknown block ends the reading" {
+    let read = effects("give_points = 3 unknown = { a = 1 } give_points = 4", .None)
+    assert shown(read.items) == "give_points=3 unknown()"
+    assert read.unsettled is .Some(cause) && cause.what.contains("no content names")
+}
+test "a body with a slip is refused as a whole" {
+    let words = sample_words()
+    assert shown(content.script.effect_keys.read_body(words, "give_points = 3", sample_names())?) == "give_points=3"
+    assert (try content.script.effect_keys.read_body(words, "give_points = { a = 1", sample_names())) is .Err(_)
+}
+test "conditions are the game's own, scopes and those of the content" {
+    let read = conditions("always = yes made_rule = no unknown = { always = no } GER = { has_war = yes }", .Some(sample_names()))
+    assert shown(read.items) == "always=yes made_rule=no unknown() GER(has_war=yes)"
+}
+test "a second limit is read only into an empty first one" {
+    let names = sample_names()
+    assert shown(conditions("if = { limit = { always = yes } limit = { has_war = yes } always = no }", .Some(names)).items) == "if(limit(always=yes) limit() always=no)"
+    assert shown(conditions("if = { limit = { } limit = { has_war = yes } }", .Some(names)).items) == "if(limit() limit(has_war=yes))"
+}
+test "a group that is one value is an empty group, and tooltips are no conditions" {
+    let items = sample_items("not = yes custom_trigger_tooltip = { tooltip = x always = yes } and = { or = no }")
+    let logged: Vec<str> = []
+    content.script.trigger_grammar.empty_scalar_groups("here", mut items, mut logged)
+    assert shown(items) == "not() custom_trigger_tooltip(always=yes) and(or())"
+    assert logged.len() == 2 && logged[0].starts_with("here: not = yes is not a block")
+}
+
+priv fn scope_of(text: str, quoted: bool) -> content.script.scopes.Scope {
+    content.script.scopes.parse(text, quoted, { tag => tag == "GER" }, { token => token == "made_person" }, { word => word is "mio" | "scope" })
+}
+test "scopes" {
+    assert scope_of("12", false) == .State(12) && scope_of("0", false) == .ZeroNumber("0")
+    assert scope_of("GER", false) == .Country("GER") && scope_of("ger", false) == .Unknown("ger")
+    assert scope_of("made_person", false) == .Character("made_person")
+    assert scope_of("Root", false) == .Keyword(.Root) && scope_of("Root", true) == .Unknown("Root")
+    assert scope_of("FROM.capital_scope", false).text() == "from.capital_scope"
+    assert scope_of("event_target:x.PREV", false).text() == "event_target:x.prev"
+    assert scope_of("mio:maker", false) == .Prefixed { prefix: "mio", value: "maker" }
+    assert scope_of("scope:faction", false) == .Prefixed { prefix: "scope", value: "faction" } && scope_of("scope:other", false) == .Unknown("scope:other")
+    assert content.script.scopes.mask_accepts(0, { _ => false }) && !content.script.scopes.mask_accepts(4, { kind => kind == .State }) && content.script.scopes.mask_accepts(6, { kind => kind == .State })
+}
+
+test "a trigger that calls itself is told by its way" {
+    let template = content.script.scripted_trigger_grammar.Template { name: std.bytes.of_str("Made_Rule"), body: .Ok([]) }
+    let stack: Vec<Vec<u8>> = [std.bytes.of_str("other"), std.bytes.of_str("made_rule"), std.bytes.of_str("third")]
+    assert (content.script.trigger_keys.cycle(stack, template) ?? "").contains("(made_rule -> third -> made_rule)")
+    assert content.script.trigger_keys.cycle(stack[..1], template) is .None
+}
+
+test "country tags end at a lone brace" {
+    let tags = content.script.key_names.file_tags(sample_words(), "GER = \"a\" long = \"b\" SOV = \"c\" } ITA = \"d\"")
+    assert tags == [std.bytes.of_str("GER"), std.bytes.of_str("SOV")]
+}

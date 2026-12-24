@@ -152,9 +152,9 @@ def odd_people(files):
 
 
 def differences(ours, theirs, shown=6):
-    """How many lines differ, how many there are, and how many differ as they may: where the Rust app looks a scripted
-    trigger up and gets an empty body, ours must be the body that its own `read` gives."""
-    count = lines = allowed = 0
+    """How many lines differ, how many there are, and how many of the Rust app's were put right first: where it looks a
+    scripted trigger up and gets an empty body, the body that its own `read` gives is wanted."""
+    count = lines = righted = 0
     bodies = {}
     with open(ours, encoding="utf-8", errors="surrogateescape", newline="\n") as a, open(theirs, encoding="utf-8", errors="surrogateescape", newline="\n") as b:
         for lines, (x, y) in enumerate(itertools.zip_longest(a, b), 1):
@@ -162,17 +162,19 @@ def differences(ours, theirs, shown=6):
             if word == "trigger" and " | " in rest:
                 name, _, body = rest.partition(" | ")
                 bodies[name] = body
+            if word == "lookup":
+                name, _, body = rest.partition(" | ")
+                if " 0 0 " in body and bodies.get(name, body) != body:
+                    righted += 1
+                    y = f"lookup {name} | {bodies[name]}"
             if x != y:
-                if word == "lookup" and x is not None and bodies.get(rest.partition(" | ")[0]) == x.partition(" | ")[2] and " 0 0 " in y:
-                    allowed += 1
-                    continue
                 count += 1
                 if count <= shown:
                     parts = [(p, q) for p, q in itertools.zip_longest((x or "").split(" | "), (y or "").split(" | ")) if p != q]
                     print(f"  line {lines}: {(y or '').split(' | ')[0][:200]!r}")
                     for p, q in parts[:3]:
                         print(f"    blood {(p or '')[:500]!r}\n    rust  {(q or '')[:500]!r}")
-    return count, lines, allowed
+    return count, lines, righted
 
 
 def main():
@@ -208,8 +210,8 @@ def main():
                 print(f"{kind}: the Blood program ended with {run.returncode}")
                 failed += 1
                 continue
-            count, lines, allowed = differences(ours, theirs)
-            print(f"{kind}: {count} of {lines} lines differ" + (f", and {allowed} lookups as they may" if allowed else ""), flush=True)
+            count, lines, righted = differences(ours, theirs)
+            print(f"{kind}: {count} of {lines} lines differ" + (f" ({righted} empty lookups of the Rust app put right first)" if righted else ""), flush=True)
             failed += count > 0
     raise SystemExit(1 if failed else 0)
 

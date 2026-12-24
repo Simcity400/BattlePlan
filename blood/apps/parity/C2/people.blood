@@ -159,7 +159,8 @@ fn show_leaders(mut out: std.bytes.Bytes, leaders: content.names.unit_leader.Lea
     out.push_str("component | ${given(try skills.component_modifiers(.Attack, 3, 1))} | ${given(try skills.component_modifiers(.Planning, 3, 7))}\n")
 }
 fn commanders(mut out: std.bytes.Bytes, layers: content.layers.Layers, database: content.names.equipment.Database, names: content.script.key_names.KeyNames) needs { content.Reading } fails { content.Failure } {
-    let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(terrains_of(layers)?), { _ => .None })?
+    let terrains = terrains_of(layers)?
+    let leaders = content.names.unit_leader.Leaders.load(layers, names, .Some(terrains), { _ => .None })?
     show_leaders(mut out, leaders)
     out.push_str("spellings | ${yes(content.names.unit_leader.Traits.registered(layers)?.spellings() == leaders.traits.spellings())}\n")
     if names.sub_units is .Some(units) {
