@@ -59,7 +59,7 @@ test "numbers as a text asks for them" {
     for (value, format, shown) in [
         (Argument.Int32(5), "", "5"), (Argument.Int32(5), "%", "500%"), (Argument.Int32(5), "%%", "5%"), (Argument.Int32(-5), "+", "\x11R-5\x11!"), (Argument.Int32(-5), "-", "\x11G-5\x11!"), (Argument.Int32(0), "+", "\x11Y0\x11!")
         (Argument.Int32(5), "=", "+5"), (Argument.Int32(0), "_", ""), (Argument.Int32(5), "Y", "\x11Y5\x11!"), (Argument.Int32(999), "*", "999"), (Argument.Int32(1_234_567), "*", "1.23M"), (Argument.Int32(-1_500), "^0", "-1K"), (Argument.Int32(2_000_000_000), "^1", "2.0B"), (Argument.Int32(2_000_000_000), "*1", "2.0G")
-        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5")
+        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5"), (Argument.Fixed5(100_000_000), "*1", "1.0K")
         (Argument.Float32(1.5f32.to_bits()), "1", "1.5"), (Argument.Float32(0.25f32.to_bits()), "%0", "25%"), (Argument.Text("word"), "U", "Word"), (Argument.Text("Word"), "l", "word"), (Argument.Text(""), "Y", "\x11Y\x11!")
     ] { assert format_argument(value, format)? == shown }
     let exact = try format_argument(Argument.Float32(1), "7")

@@ -119,7 +119,7 @@ test "transforms: one after the other, and back" {
 
 const ENTITIES: str = "entity = { name = \"base\" pdxmesh = \"made_mesh\" scale = 2 default_state = \"idle\" cull_radius = 9 state = { name = \"idle\" animation = \"walk\" looping = yes } state = { name = \"move\" animation = \"run\" } attach = { gun = \"weapon\" } }
 entity = { name = \"copy\" clone = \"base\" scale = 3 state = { name = \"move\" animation = \"walk\" } state = { name = \"move\" animation = \"run\" } attach = { gun = \"other\" } }
-entity = { name = \"round\" clone = \"round\" } entity = { name = \"weapon\" pdxmesh = \"gone\" } entity = { name = \"slow\" pdxmesh = \"made_mesh\" state = { name = \"idle\" animation_speed = 0 } }"
+entity = { name = \"round\" clone = \"round\" } entity = { name = \"weapon\" pdxmesh = \"gone\" } entity = { name = \"slow\" pdxmesh = \"made_mesh\" state = { name = \"idle\" animation = \"walk\" animation_speed = 0 } }"
 const MESHES: str = "objectTypes = { pdxmesh = { name = \"made_mesh\" file = \"gfx/models/made.mesh\" scale = 0.5 animation = { id = \"walk\" type = \"made_walk\" } meshsettings = { name = \"body\" index = 0 texture_diffuse = \"other.dds\" shader = \"Made\" } } }"
 priv fn roster_of(folder: str) -> content.map.mesh.descriptors.Roster needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
     let mount = content.script.sample_mount(folder, [("gfx/entities/a.asset", ENTITIES), ("gfx/models/a.gfx", MESHES), ("gfx/models/a.asset", "animation = { name = \"made_walk\" file = \"walk.anim\" }")])?
@@ -140,6 +140,8 @@ test "entities: what a clone takes over, and the model that is shown in the end"
         // Its own scale, the parent's model; its two states of one name take the place of the parent's.
         assert copy.scale == .Some(3.0) && copy.mesh is .Some(mesh) && mesh == "made_mesh" && copy.states_named("move").len() == 2 && copy.states_named("idle").len() == 1 && copy.attachments.len() == 1 && copy.attachments[0].entity == "other"
         assert found.resolve_entity("copy") is .Some(shown) && shown.scale == 1.5 && shown.definition.file == "gfx/models/made.mesh" && shown.animation is .Some(walk) && walk.file == "gfx/models/walk.anim"
+        // Without a word of its own an entity stands idle.
+        assert found.resolve_entity("slow") is .Some(idle) && idle.animation is .Some(_)
         assert found.resolve_entity("made_mesh") is .Some(plain) && plain.scale == 0.5 && found.resolve_entity("weapon") is .None && found.resolve_entity("nothing") is .None && found.inherit("round") is .None
         assert (roster.refused_declaration("slow") ?? "") == "state idle has unsupported non-positive animation_speed 0"
         assert (roster.refused_declaration("copy") ?? "") == ""
