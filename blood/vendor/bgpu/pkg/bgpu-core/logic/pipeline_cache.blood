@@ -53,7 +53,7 @@ pub fn with_cache_header(data: [u8], info: bgpu_types.AdapterInfo, validation_ke
     for b in validation_key { out.push(b) }
     push_big_endian(mut out, data.len(), 8)
     push_big_endian(mut out, CACHE_HASH, 8)
-    out.append_copy(data)
+    out.push_bytes(data)
     .Some(out)
 }
 
