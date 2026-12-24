@@ -244,6 +244,10 @@ for how in ("mount", "carried", "bare", "installed"):
         steps_there = led_elsewhere(name, link)
         do("case", name), do("pack", f"~/{name}.pack") if how == "carried" else do("record", *place)
         hear("mount" if how == "carried" else how, *place, then=[("read", FLAG), ("read", "gfx/flags/ONE.tga")]), after(*steps_there)
+for name, link in (("relinked-unread", "game/mods/zz/music"), ("relinked-one-dlc", "game/dlc/dlc001_one")):
+    place = campaign(name, [("mods/zz/music/deep/m.txt", "a")])
+    steps_there = led_elsewhere(name, link)
+    do("case", name), do("record", *campaign(f"{name}-before")), hear("mount", *place, then=[("read", "gfx/flags/ONE.tga")]), after(*steps_there)
 for how in ("mount", "installed"):
     name = f"unlinked-mod-{how}"
     place = campaign(name)

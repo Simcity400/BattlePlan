@@ -260,14 +260,21 @@ test "a path that is looked at in several ways is known by each of them" {
     let _ = standing.take(first)
     let shown = standing.begin()
     let _ = shown.note("mod", .Files(.Some((names, names))))
-    shown.link(at("mod/gfx"), folder_link(at("far/gfx"), true))
+    let gfx = at("library/mod/gfx")
+    shown.link(gfx, folder_link(at("far/gfx"), true))
+    let _ = shown.note(gfx, .Files(.Some((names, names))))
     standing.show(shown)
-    assert standing.held.with { mut held => held.seen.rows().len() } == 2
-    let _ = standing.reads_alike(at("mod/gfx/a.tga"), "", b"a", true)
+    assert standing.held.with { mut held => held.seen.rows().len() } == 3
+    let _ = standing.reads_alike(at("library/mod/gfx/a.tga"), "", b"a", true)
     standing.forget_shown()
     assert standing.held.with { mut held => held.seen.rows() } == [("mod", Witness.Names(.Some(names)))] && standing.begin().links.len() == 0
     // Something was read through the link, so where it led still matters.
-    assert standing.held.with { mut held => held.kept.rows() } == [(at("mod/gfx"), Witness.Leads(.Some(at("far/gfx"))))]
+    let kept = standing.held.with { mut held => held.kept.clone() }
+    assert kept.rows().len() == 2
+    for (path, witness) in kept.rows() {
+        assert path == gfx && (witness is .Leads(_) || !kept.told(path, witness, watching("library/mod* library")))
+        assert kept.told(path, witness, watching("library/mod* library far/gfx* far"))
+    }
 }
 
 test "a file that was read otherwise than its stamp said is read again" {

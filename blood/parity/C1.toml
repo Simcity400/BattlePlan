@@ -109,8 +109,13 @@ why = "The same with a DLC that comes with the game: while its folder is missing
 approved = false
 
 [[allowed]]
-where = "changes: `relinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
-why = "A mod's own folder, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
+where = "changes: `relinked-mod-*`, `relinked-look`, `unlinked-mod-*`, `relinked-player-mods-*`, `relinked-game-installed`, two lines each"
+why = "The own folder of a mod or of a visual mod, the player's folder `mod`, or under a mount of the installation the game's folder is a link, and somebody leads it to another folder or takes it away while the mount is open. Rust, which looks at the folder that the link led to at first, says that the mount stands. Ours says that it is over, as both do when the folder of the DLC or the one that holds the mods is led elsewhere. A user meets it only when he moves his mods to another drive while the app is open; then he sees the new files sooner."
+approved = false
+
+[[allowed]]
+where = "changes: `relinked-unread`, `relinked-one-dlc`, two lines each"
+why = "A link is led elsewhere, and nothing that was read lies behind it: a folder of a mod outside the content identity that nobody asked for, or the folder of one DLC, which neither side shows as long as it is a link. Rust says that the mount is over, because the folder that holds the link has another date. Ours goes by the names in it and stands: a new mount would hold the same."
 approved = false
 
 [[allowed]]
