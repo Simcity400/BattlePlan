@@ -15,7 +15,7 @@
   {"keep": "window"},
   ["app", "hover", "at:392,430"],
   {"keep": "commander-hovered"},
-  ["app", "hover", "at:484,618"],
+  ["app", "hover", "at:533,681"],
   {"keep": "division-hovered"},
   {"click": "Tactics"},
   ["app", "wait", "--seconds", "1"],

@@ -61,6 +61,7 @@ LOOKS = ("dark@1", "light@1.5")
 SIZE = (1500, 950)
 MINUTES = 15
 ROWS_FAR = 80
+PATIENCE = 300
 REST = 600
 SWINGING = 16
 CHANCE = 0.001
@@ -68,6 +69,7 @@ PIECE = 0.5
 NO_TIME = 1e-6
 BETWEEN_TURNS = 0.1
 FADES = 20
+TURNS = 4
 NEW_VIEW = 10
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -100,11 +102,12 @@ class App:
         self.quiet = None
         self.known = False
 
-    def ask(self, words, keep=True):
-        """Runs one command and returns its reply. The reply is kept unless it is only the harness's own."""
+    def ask(self, words, keep=True, more=()):
+        """Runs one command and returns its reply. The reply is kept, with the words of the script and without `more`, unless
+        it is only the harness's own."""
         started = time.monotonic()
         # `battleplan-cli` only starts the app beside it with this mark; starting it ourselves saves a process a command.
-        done = subprocess.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, "--data", str(self.data)],
+        done = subprocess.run([str(self.cli.with_name(f"battleplan{reference.EXE}")), *words, *more, "--data", str(self.data)],
                               env={**self.environment, "BATTLEPLAN_CLI_SHIM": "1"}, capture_output=True,
                               stdin=subprocess.DEVNULL, timeout=MINUTES * 60)
         said = done.stdout.decode("utf-8", "replace").strip()
@@ -154,13 +157,32 @@ class App:
             raise Refused(f"`{' '.join(words)}` was refused: {json.dumps(reply.get('error'), ensure_ascii=False)}")
         return reply["result"]
 
+    def profile(self):
+        """Settings that name the content stack, for the session to start with: made by a short session before it. Without
+        them, and whatever is set later, a session reads the game that is installed on this computer."""
+        if not self.stack:
+            return []
+        first = self.told(["session", "start", "profile", "--keep"], keep=False)
+        folders = [word for part, folder in self.stack.items() for word in ("--set", f"folders.{part}={folder}")]
+        self.told(["app", "settings", *folders, "--session", "profile"], keep=False)
+        self.told(["session", "stop", "profile"], keep=False)
+        for path in (Path(first["folder"]) / "data").rglob("*.json"):
+            target = self.data / path.relative_to(Path(first["folder"]) / "data")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+        return ["--from-profile"]
+
     def __enter__(self):
         wide, high = self.size
-        started = self.told(["session", "start", "e2e", "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
+        profile = self.profile()
+        started = self.told(["session", "start", "e2e", *profile, "--size", f"{wide}x{high}", "--scale", self.scale, "--scheme", self.scheme, "--idle", str(MINUTES)], keep=False)
         self.session, self.card, self.process = True, started.get("gpu"), at_rest.Program(started["pid"])
-        folders = [f"folders.{part}={folder}" for part, folder in (self.stack or {}).items()]
-        if folders:
-            self.told(["app", "settings", *(word for folder in folders for word in ("--set", folder)), "--session", "e2e"], keep=False)
+        used = json.loads(Path(self.own(["app", "state", "--debug"])["path"]).read_text(encoding="utf-8"))["app"]["settings"]
+        for part, folder in (self.stack or {}).items():
+            took = used["session"].get(part) or used["folders"].get(part)
+            if took is None or Path(took) != folder:
+                self.__exit__()
+                raise Refused(f"the session reads {took} as the {part} folder, not {folder}")
         return self
 
     def __exit__(self, *_):
@@ -202,8 +224,16 @@ class App:
 
     def still(self):
         """A picture that stays the same while the app's own time stands, the program has nothing left to do and a turn of the
-        app brings nothing new. Two pictures that come in turns are one, if next to nothing swings."""
+        app brings nothing new. Two pictures that come in turns are one, if next to nothing swings. A page fades its widgets in
+        while its time runs, so there a turn always changes a hair, and `resting` judges it after a whole second."""
         if self.quiet is not None:
+            return self.quiet
+        if not self.on_map:
+            for _ in range(TURNS):
+                self.turn()
+            if not self.process.rest(REST):
+                raise Refused(f"the program was still busy after {REST} s")
+            self.quiet = Path(self.own(["app", "shot"])["path"]).read_bytes()
             return self.quiet
         self.map_whole()
         until, last, before = time.monotonic() + REST, None, None
@@ -254,7 +284,8 @@ class App:
         if self.on_map:
             self.still()
         self.quiet = None
-        reply = self.ask([*words, "--session", "e2e"])
+        # Left alone, a command gives the app 10 seconds to settle, which are over quickly on a busy computer.
+        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):
             self.on_map = words[2] == "map"

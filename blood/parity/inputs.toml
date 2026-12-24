@@ -3,7 +3,7 @@
 
 [reference]
 app = "19f46a0997"       # battleplan, battleplan-cli, battleplan-recorder and viewer, as they are at this commit
-exporter = "f9dbc16b06"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
+exporter = "7270d3776a"  # the commit of the branch blood-reference that built `reference` and the capturing viewer
 pictures = "f9dbc16b06"  # the commit of blood-reference that built the app whose map stands still between commands, for blood/e2e
 
 # A new exporter makes every kept answer stale, unless its command stands here with the commit since which it answers the

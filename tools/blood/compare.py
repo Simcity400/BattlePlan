@@ -2,6 +2,7 @@
 
     python tools/blood.py compare UNIT [CASE ...]     blood/parity/UNIT.toml, or some of its cases
         --rust-only       makes and keeps the Rust side's answers, runs nothing of ours
+        --again           makes them once more and compares them with the kept ones: for a new exporter
         --program FILE    a finished program of ours in place of building blood/apps/parity/UNIT
         --done            writes blood/parity/UNIT.done when every case passes on a committed tree
 
@@ -133,12 +134,23 @@ class Unit:
             kept.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
                 staged = Path(staged)
-                program = reference.program(words[0])
-                answer(program, [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
+                self.make(name, staged)
                 (staged / "asked.json").write_text(json.dumps(words, indent=1), encoding="utf-8")
                 (staged / "answer").rename(kept)
                 shutil.copyfile(staged / "asked.json", kept.with_suffix(".asked.json"))
         return kept
+
+
+    def make(self, name, staged):
+        words = self.cases[name]["rust"]
+        answer(reference.program(words[0]), [self.put(word, staged / "cache") for word in words[1:]], staged, f"{name}: the Rust side", self.cases[name])
+
+    def again(self, name):
+        """The Rust side's answer made once more, against the kept one."""
+        kept = self.rust(name)
+        with tempfile.TemporaryDirectory(dir=kept.parent, prefix="new-") as staged:
+            self.make(name, Path(staged))
+            return agree.folders(Path(staged) / "answer", kept)
 
 
 def reply(program, words, folder):
@@ -245,6 +257,7 @@ def main(argv):
     parser.add_argument("unit")
     parser.add_argument("cases", nargs="*")
     parser.add_argument("--rust-only", action="store_true")
+    parser.add_argument("--again", action="store_true")
     parser.add_argument("--program", type=Path)
     parser.add_argument("--done", action="store_true")
     asked = parser.parse_args(argv)
@@ -258,6 +271,13 @@ def main(argv):
         for case in cases:
             print(f"{case['name']}: {len(agree.files(unit.rust(case['name'])))} files in {unit.rust(case['name'])}", flush=True)
         return 0
+    if asked.again:
+        parted = 0
+        for case in cases:
+            found = unit.again(case["name"])
+            parted += bool(found.differ)
+            print(f"{'FAIL' if found.differ else 'same'} {case['name']}: {found}", flush=True)
+        return 1 if parted else 0
     programs = {kind: asked.program or ours(unit, kind) for kind in ("replies", "others") if any((case["kind"] == "replies") == (kind == "replies") for case in cases)}
     diffs = blood.TREE / "build" / "parity" / f"{unit.name}-differs"
     shutil.rmtree(diffs, ignore_errors=True)

@@ -1,0 +1,16 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-offers.nodes.json": "58eeb6c61a8ffcf5a4ec5ded84f90362105d2336b778d0d7c39f17f61421b7b4",
+   "01-offers.png": "1500x950 dcf42d5351741f1b39164f13d473a899b265f2bcfe290d895853b87edebc2159",
+   "01-offers.state.json": "90b92d3ca41958a2a7c593071caf9ca4b41bcf6ac0d25c7682b240a653ce622c",
+   "replies.json": "719f97985d0e5cf47fe1b40c4d2185838f36c8fe0563b9de8fb85b1c29a29055"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "f9dbc16b06"
+}
