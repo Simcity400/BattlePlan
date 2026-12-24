@@ -25,7 +25,7 @@ pub struct Prices {
     /// The least that a 4x4 block can cost: nothing at all, or a level, which has at least a sign.
     least: i32
     /// The least that one of its levels other than 0 can cost, wherever it stands.
-    least_level: i16
+    least_level: i32
 }
 
 pub fn Prices.new() -> Prices { Prices { tables: [[[0; 256]; 8]; 4], large: [[[0; 4]; 8]; 4], least: 0, least_level: 0 } }
@@ -132,9 +132,9 @@ pub fn Prices.set(mut prices: Prices, probabilities: [u8; 1056], levels_too: boo
     for start in [64u64, 128, 192] { least = std.num.min(least, prices.tables[FOURS][0][start]) }
     prices.least = least.to_i32()
     // Row 3 is never below row 0, and a level from 67 on costs over 1,500 more than its row has in common.
-    let level: u32 = 32767 / 15
+    let level = std.u32.MAX
     for band in 0..8u64 { for context in 0..3u64 { for value in 2..64u64 { level = std.num.min(level, prices.tables[FOURS][band][64 * context + value]) } } }
-    prices.least_level = level.to_i16()
+    prices.least_level = level.to_i32()
 }
 
 /// The levels 0 to 62 behind a level of the given context. Answers what those from 67 on have in common.
@@ -214,6 +214,12 @@ pub fn paid(table: [[u32; 256]; 8], places: [i16; 128], k: u64) -> u32 {
 }
 @inline(always)
 priv fn entry(row: [u32; 256], place: i16) -> u32 { row[place.to_u16().to_u64() & 255] }
+
+/// The price of each of the eight blocks.
+@inline(never) @overflow(wrap)
+pub fn paid_each(table: [[u32; 256]; 8], places: [i16; 128], mut out: [i32; 8]) {
+    for k in 0..8u64 { out[k] = paid(table, places, k).to_i32() }
+}
 
 /// The price of all eight blocks.
 @inline(never) @overflow(wrap)

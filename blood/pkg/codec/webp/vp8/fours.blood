@@ -213,11 +213,15 @@ priv fn Room.block(
     // A guess that is close enough is worth a look at all ten without a transform.
     let likely = CHEAPEST[(named >> 4) & 255].to_u64()
     if near(own, room.guesses[0], s) || near(own, room.guesses[likely], s) {
-        let still = room.without_levels(own, texture, named, start, s, prices, mut rows)
-        if still.score < std.i32.MAX {
+        let best = room.without_levels(own, texture, named, start, s, prices)
+        if best.mode < 10 {
             std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut luma, at)
             std.simd.i16x8.store_slice(std.simd.i16x8.splat(0), mut luma, at + 8)
-            return still
+            let p = room.guesses[best.mode]
+            let a = codec.webp.vp8.lanes.half(p, 0)
+            let b = codec.webp.vp8.lanes.half(p, 1)
+            for j in 0..4u64 { rows[j] = row((a >> (8 * j).to_u32()) & 255, (a >> (32 + 8 * j).to_u32()) & 255, (b >> (8 * j).to_u32()) & 255, (b >> (32 + 8 * j).to_u32()) & 255) }
+            return best
         }
     }
     let source = codec.webp.vp8.pair.beside(own, own)
@@ -225,92 +229,111 @@ priv fn Room.block(
     room.last_two(source, texture, named, start, s, prices, at, mut best, mut rows, mut luma)
     if best.mode < 8 {
         let k = best.mode & 7
-        for j in 0..4u64 { rows[j] = row(room.seen[32 * j + k], room.seen[32 * j + 8 + k], room.seen[32 * j + 16 + k], room.seen[32 * j + 24 + k]) }
+        for j in 0..4u64 { rows[j] = row(room.seen[32 * j + k].to_u64(), room.seen[32 * j + 8 + k].to_u64(), room.seen[32 * j + 16 + k].to_u64(), room.seen[32 * j + 24 + k].to_u64()) }
         for n in 0..16u64 { luma[at + n] = room.levels.signed[8 * n + k] }
     }
     best
 }
 
-/// Whether a guess may be so close to the block that all levels become 0: the squares of sixteen differences come to at least a sixteenth of the
-/// square of their sum.
+/// Whether a guess may be so close to the block that all levels become 0. The sixteenth part of the squared sum of sixteen sizes is never above the
+/// sum of their squares, and that is at most the sixteenth part of what `Still` allows.
 @inline(always) @overflow(wrap)
 priv fn near(own: simd<u8, 16>, guess: simd<u8, 16>, s: codec.webp.vp8.Settings) -> bool {
-    let sum = std.simd.i16x8.reduce_add(codec.webp.vp8.lanes.widen_low(gap(own, guess)) + codec.webp.vp8.lanes.widen_high(gap(own, guess))).to_i32()
-    sum * sum <= 16 * s.still
+    let gap = std.simd.u8x16.sat_sub(own, guess) | std.simd.u8x16.sat_sub(guess, own)
+    let sum = std.simd.i16x8.reduce_add(codec.webp.vp8.lanes.widen_low(gap) + codec.webp.vp8.lanes.widen_high(gap)).to_i32()
+    sum * sum <= s.still.rest + s.still.sum * s.still.sum
 }
 
-/// The differences of sixteen bytes without their signs.
-@inline(always)
-priv fn gap(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<u8, 16> { std.simd.u8x16.sat_sub(a, b) | std.simd.u8x16.sat_sub(b, a) }
-
-/// The sums of squared differences between the block and four guesses.
+/// The differences between the block and four guesses: the sums of their squares, and the sizes of their sums.
 @inline(always) @overflow(wrap)
-priv fn four_squares(own: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>) -> simd<i32, 4> {
-    let p = squares(own, a)
-    let q = squares(own, b)
-    let r = squares(own, c)
-    let t = squares(own, d)
-    let e = codec.webp.vp8.lanes.zip_low_fours(p, r) + codec.webp.vp8.lanes.zip_high_fours(p, r)
-    let f = codec.webp.vp8.lanes.zip_low_fours(q, t) + codec.webp.vp8.lanes.zip_high_fours(q, t)
-    codec.webp.vp8.lanes.zip_low_fours(e, f) + codec.webp.vp8.lanes.zip_high_fours(e, f)
+priv fn four(
+    own: simd<u8, 16>, a: simd<u8, 16>, b: simd<u8, 16>, c: simd<u8, 16>, d: simd<u8, 16>, mut squares: simd<i32, 4>, mut sums: simd<i32, 4>
+) {
+    let zero = std.simd.i32x4.splat(0)
+    let e = zero
+    let f = zero
+    let g = zero
+    let h = zero
+    let p = squares_and_sum(own, a, mut e)
+    let q = squares_and_sum(own, b, mut f)
+    let r = squares_and_sum(own, c, mut g)
+    let t = squares_and_sum(own, d, mut h)
+    squares = across(p, q, r, t)
+    let sum = across(e, f, g, h)
+    let sign = sum >> std.simd.i32x4.splat(31)
+    sums = (sum ^ sign) - sign
 }
 @inline(always) @overflow(wrap)
-priv fn squares(a: simd<u8, 16>, b: simd<u8, 16>) -> simd<i32, 4> {
-    let d = gap(a, b)
-    let low = codec.webp.vp8.lanes.widen_low(d)
-    let high = codec.webp.vp8.lanes.widen_high(d)
+priv fn squares_and_sum(a: simd<u8, 16>, b: simd<u8, 16>, mut sum: simd<i32, 4>) -> simd<i32, 4> {
+    let low = codec.webp.vp8.lanes.widen_low(a) - codec.webp.vp8.lanes.widen_low(b)
+    let high = codec.webp.vp8.lanes.widen_high(a) - codec.webp.vp8.lanes.widen_high(b)
+    sum = std.simd.i16x8.madd(low + high, std.simd.i16x8.splat(1))
     std.simd.i16x8.madd(low, low) + std.simd.i16x8.madd(high, high)
 }
+/// The sum of each of four vectors.
+@inline(always) @overflow(wrap)
+priv fn across(p: simd<i32, 4>, q: simd<i32, 4>, r: simd<i32, 4>, t: simd<i32, 4>) -> simd<i32, 4> {
+    let a = codec.webp.vp8.lanes.zip_low_fours(p, r) + codec.webp.vp8.lanes.zip_high_fours(p, r)
+    let b = codec.webp.vp8.lanes.zip_low_fours(q, t) + codec.webp.vp8.lanes.zip_high_fours(q, t)
+    codec.webp.vp8.lanes.zip_low_fours(a, b) + codec.webp.vp8.lanes.zip_high_fours(a, b)
+}
 
-/// Looks for a mode whose levels are all 0, proved by its squares alone, that is better than all others can be. Then its pixels are the guess
-/// itself. The score of the answer is the highest there is if no mode can be told to win this way.
+/// Looks for a mode whose levels are all 0, proved by its differences alone, that is better than all others can be. Then its pixels are the
+/// guess itself. Answers mode 10 if no mode can be told to win this way.
 @inline(never) @overflow(wrap)
 priv fn Room.without_levels(
-    room: Room, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices, mut rows: [u32; 4]
+    room: Room, own: simd<u8, 16>, texture: i16, named: u64, start: u32, s: codec.webp.vp8.Settings, prices: codec.webp.vp8.prices.Prices
 ) -> Best {
-    let g = room.guesses
-    let off: [i32; 12] = [0; 12]
-    std.simd.i32x4.store_slice(four_squares(own, g[0], g[1], g[2], g[3]), mut off, 0)
-    std.simd.i32x4.store_slice(four_squares(own, g[4], g[5], g[6], g[7]), mut off, 4)
-    std.simd.i32x4.store_slice(four_squares(own, g[8], g[9], g[9], g[9]), mut off, 8)
-    // What each mode costs at least: with its squares and no levels, or with some level.
+    let zero = std.simd.i32x4.splat(0)
+    let squares = [zero, zero, zero]
+    let sums = [zero, zero, zero]
+    four(own, room.guesses[0], room.guesses[1], room.guesses[2], room.guesses[3], mut squares[0], mut sums[0])
+    four(own, room.guesses[4], room.guesses[5], room.guesses[6], room.guesses[7], mut squares[1], mut sums[1])
+    four(own, room.guesses[8], room.guesses[9], room.guesses[9], room.guesses[9], mut squares[2], mut sums[2])
     let nothing = prices.nothing(codec.webp.vp8.prices.FOURS, start).to_i32()
-    let floors: [i32; 10] = [0; 10]
+    let by = std.simd.i16x8.splat(s.lambda_fours.to_i16())
+    let all = std.simd.i32x4.splat(-1)
+    // What each mode costs at least: its squares if it has no levels, and otherwise one level.
+    let floors: [i32; 12] = [0; 12]
+    let still: u32 = 0
+    for i in 0..3u64 {
+        let n = std.simd.i32x4.from_array([
+            NAMES[named + 4 * i].to_i32() + (if i == 0 { 0 } else { 140 }), NAMES[named + 4 * i + 1].to_i32() + 140, NAMES[named + 4 * i + 2].to_i32() + 140
+            NAMES[named + 4 * i + 3].to_i32() + 140])
+        let empty = (squares[i] << std.simd.i32x4.splat(8)) + std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(n + std.simd.i32x4.splat(nothing)), by)
+        let level = std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(n + std.simd.i32x4.splat(prices.least_level)), by)
+        let size = codec.webp.vp8.lanes.words_of_doubles(sums[i])
+        let rest = (squares[i] << std.simd.i32x4.splat(4)) - std.simd.i16x8.madd(size, size)
+        let moves = std.simd.i32x4.select(rest > std.simd.i32x4.splat(s.still.rest), all, zero) | std.simd.i32x4.select(sums[i] > std.simd.i32x4.splat(s.still.sum), all, zero)
+        still = still | ((moves == zero).bitmask() << (4 * i).to_u32())
+        std.simd.i32x4.store_slice(std.simd.i32x4.select(moves == zero, empty, least(empty, level)), mut floors, 4 * i)
+    }
     let best = Best { mode: 10, score: std.i32.MAX, bits: 0, some: false }
-    let chosen: u64 = 0
+    let first: u64 = 10
+    for k in 0..10u64 { if ((still >> k.to_u32()) & 1) != 0 && floors[k] < best.score { best.score = floors[k]; first = k } }
+    if first == 10 { return best }
+    best = room.still_score(first, floors[first], texture, named, nothing, s)
     for k in 0..10u64 {
-        let bits = NAMES[named | k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY.to_i32() })
-        let floor = 256 * off[k] + bits * s.lambda_fours
-        floors[k] = floor
-        if off[k] <= s.still && floor < best.score { best = Best { mode: k, score: floor, bits, some: false } }
+        if floors[k] > best.score || k == first { continue }
+        if ((still >> k.to_u32()) & 1) == 0 { return Best { mode: 10, score: std.i32.MAX, bits: 0, some: false } }
+        let other = room.still_score(k, floors[k], texture, named, nothing, s)
+        if other.score < best.score || (other.score == best.score && k < best.mode) { best = other }
     }
-    let none = Best { mode: 10, score: std.i32.MAX, bits: 0, some: false }
-    if best.mode == 10 { return none }
-    let won = none
-    // The likeliest first; with it the next one, whose texture comes for nothing.
-    let first = best.mode
-    for i in 0..10u64 {
-        let k = if i == 0 { first } else if i <= first { i - 1 } else { i }
-        let limit = if won.mode == 10 { std.i32.MAX } else { won.score }
-        if off[k] > s.still {
-            let with_level = (NAMES[named | k].to_i32() + prices.least_level.to_i32()) * s.lambda_fours
-            if std.num.min(floors[k], with_level) <= limit { return none }
-            continue
-        }
-        if floors[k] > limit { continue }
-        let change = ((codec.webp.vp8.pair.textures(g[k], g[k]).to_array()[0] - texture.to_i32()) << 16) >> 16
-        let score = floors[k] + 256 * ((s.lambda_texture * ((if change < 0 { -change } else { change }) >> 5) + 128) >> 8)
-        if score < limit || (score == limit && k < won.mode) {
-            won = Best { mode: k, score, bits: NAMES[named | k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY.to_i32() }), some: false }
-        }
-    }
-    let p = g[won.mode].to_array()
-    for j in 0..4u64 { rows[j] = p[j].to_u32() | (p[4 + j].to_u32() << 8) | (p[8 + j].to_u32() << 16) | (p[12 + j].to_u32() << 24) }
-    won
+    best
+}
+
+/// The score of mode k without levels, `floor` being all of it but the change of texture.
+@inline(always) @overflow(wrap)
+priv fn Room.still_score(room: Room, k: u64, floor: i32, texture: i16, named: u64, nothing: i32, s: codec.webp.vp8.Settings) -> Best {
+    let g = room.guesses[k]
+    let change = ((codec.webp.vp8.pair.textures(g, g).to_array()[0] - texture.to_i32()) << 16) >> 16
+    let size = (if change < 0 { -change } else { change }) >> 5
+    let bits = NAMES[named + k].to_i32() + nothing + (if k == 0 { 0 } else { PENALTY.to_i32() })
+    Best { mode: k, score: floor + ((s.lambda_texture * size + 128) & -256), bits, some: false }
 }
 
 @inline(always) @overflow(wrap)
-priv fn row(a: i16, b: i16, c: i16, d: i16) -> u32 { a.to_u32() | (b.to_u32() << 8) | (c.to_u32() << 16) | (d.to_u32() << 24) }
+priv fn row(a: u64, b: u64, c: u64, d: u64) -> u32 { (a | (b << 8) | (c << 16) | (d << 24)).to_u32() }
 
 /// The modes 0 to 7.
 @inline(always) @overflow(wrap)
@@ -328,39 +351,29 @@ priv fn Room.eight(
     let largest = codec.webp.vp8.prices.places(room.levels.sizes, std.simd.i16x8.splat(start.to_i16()), true, mut room.places)
     let penalty = std.simd.i16x8.splat(PENALTY) & std.simd.i16x8.select(empty > std.simd.i16x8.from_array([99, 11, 11, 11, 11, 11, 11, 11]), std.simd.i16x8.splat(-1), zero)
     let names = std.simd.i16x8.load_slice(NAMES, named) + penalty
-    // The least that the levels of each way can cost: so much for each that isn't 0, and never less than nothing at all.
-    let filled = (std.simd.i16x8.splat(15) - empty) * std.simd.i16x8.splat(prices.least_level)
-    let floor = names + std.simd.i16x8.max(filled, std.simd.i16x8.splat(prices.least.to_i16()))
     if codec.webp.vp8.transform.far_off(marks.squares) { return room.eight_exactly(names, start, s, prices) }
-    // Below that limit squares and texture fit into words together, and one product does for both halves of a score.
+    if (largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any() { return room.eight_exactly(names, start, s, prices) }
+    let sums: [i32; 8] = [0; 8]
+    codec.webp.vp8.prices.paid_each(prices.tables[codec.webp.vp8.prices.FOURS], room.places, mut sums)
+    let low = std.simd.i32x4.load_slice(sums, 0) + codec.webp.vp8.lanes.low_numbers(names)
+    let high = std.simd.i32x4.load_slice(sums, 4) + codec.webp.vp8.lanes.high_numbers(names)
+    if ((low | high) > std.simd.i32x4.splat(32767)).any() { return room.eight_exactly(names, start, s, prices) }
+    // Below that limit squares and texture fit into words together.
     let off = marks.squares + changed(marks.texture, s)
-    let by = codec.webp.vp8.lanes.both(256, s.lambda_fours.to_i16())
-    let low = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_low(off, floor), by)
-    let high = std.simd.i16x8.madd(codec.webp.vp8.lanes.zip_high(off, floor), by)
-    let far: [i16; 8] = [0; 8]
-    std.simd.i16x8.store_slice(off, mut far, 0)
-    let bits: [i16; 8] = [0; 8]
-    std.simd.i16x8.store_slice(names, mut bits, 0)
+    let by = std.simd.i16x8.splat(s.lambda_fours.to_i16())
+    let eight = std.simd.i32x4.splat(8)
+    let bits: [i32; 8] = [0; 8]
+    std.simd.i32x4.store_slice(low, mut bits, 0)
+    std.simd.i32x4.store_slice(high, mut bits, 4)
+    low = (codec.webp.vp8.lanes.low_numbers(off) << eight) + std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(low), by)
+    high = (codec.webp.vp8.lanes.high_numbers(off) << eight) + std.simd.i16x8.madd(codec.webp.vp8.lanes.words_of_doubles(high), by)
+    let scores: [i32; 8] = [0; 8]
+    std.simd.i32x4.store_slice(low, mut scores, 0)
+    std.simd.i32x4.store_slice(high, mut scores, 4)
     let sizes: [i16; 8] = [0; 8]
     std.simd.i16x8.store_slice(largest, mut sizes, 0)
-    let trusted = !(largest > std.simd.i16x8.splat(codec.webp.vp8.prices.MOST)).any()
-    // First the way that can become the best, then those that can still be better than it.
-    let left = lowest(low, high)
-    let best = Best { mode: 8, score: std.i32.MAX, bits: 0, some: false }
-    while left != 0 {
-        let k = left.trailing_zeros().to_u64() & 7
-        left = left & (left - 1)
-        let price = if trusted { codec.webp.vp8.prices.paid(prices.tables[codec.webp.vp8.prices.FOURS], room.places, k) } else { room.long_price(k, start, prices) }
-        let paid = price.to_i32() + bits[k].to_i32()
-        let score = 256 * far[k].to_i32() + paid * s.lambda_fours
-        let first = best.mode == 8
-        if score < best.score || (score == best.score && k < best.mode) { best = Best { mode: k, score, bits: paid, some: sizes[k] != 0 } }
-        if first {
-            let most = std.simd.i32x4.splat(best.score)
-            left = ((low <= most).bitmask() | ((high <= most).bitmask() << 4)) & ~(1u32 << k.to_u32())
-        }
-    }
-    best
+    let k = lowest(low, high).trailing_zeros().to_u64() & 7
+    Best { mode: k, score: scores[k], bits: bits[k], some: sizes[k] != 0 }
 }
 
 /// (texture * lambda_texture + 128) >> 8 for textures below 1024.
@@ -504,7 +517,7 @@ priv fn Room.pair_order(room: Room, way: u64) -> (simd<i16, 8>, simd<i16, 8>) {
 @inline(always)
 priv fn Room.pair_rows(room: Room, way: u64, mut rows: [u32; 4]) {
     let w = way & 1
-    for j in 0..4u64 { rows[j] = row(room.pair_seen[2 * j + w], room.pair_seen[8 + 2 * j + w], room.pair_seen[16 + 2 * j + w], room.pair_seen[24 + 2 * j + w]) }
+    for j in 0..4u64 { rows[j] = row(room.pair_seen[2 * j + w].to_u64(), room.pair_seen[8 + 2 * j + w].to_u64(), room.pair_seen[16 + 2 * j + w].to_u64(), room.pair_seen[24 + 2 * j + w].to_u64()) }
 }
 
 /// Thirteen equal neighbours: all ten guesses are the same block, so one is tried, and what the names cost decides.

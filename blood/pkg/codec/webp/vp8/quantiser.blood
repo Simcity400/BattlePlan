@@ -29,22 +29,21 @@ priv fn Matrix.added(m: Matrix, i: u64) -> i16 {
 }
 priv fn Matrix.sharpened(m: Matrix, far: u64) -> i16 { (if m.coarse() { m.sharpening(far) << 5 } else { m.sharpening(far) }).to_i16() }
 
-/// The largest sum of squared differences between a block and its guess that proves all sixteen levels to be 0, or -1 if there is none.
+/// What proves that all sixteen levels of a block are 0, from its differences to the guess alone: their sum is at most `sum` in size, and
+/// 16 times the sum of their squares, less the square of their sum, is at most `rest`.
 ///
-/// `FTransform` is a linear map plus what its roundings add. Each of its rows has a norm of at most 2.0003, and the roundings add between
-/// -0.94 and 1.3225, so a coefficient is at most 2.0003 * sqrt(sum) + 1.33. It becomes 0 up to the size z that libwebp calls `zthresh_`, less
-/// the sharpening, and it is whole: 2.0003 * sqrt(sum) < z - 0.33 is enough.
-pub fn Matrix.still(m: Matrix) -> i32 {
-    let z = std.i32.MAX
-    for far in 0..4u64 {
-        let first = far == 0
-        let bias = (if first { m.first_bias } else { m.bias }) << 9
-        let inverse = 131072 / (if first { m.first } else { m.step })
-        z = std.num.min(z, ((131071 - bias) / inverse).to_i32() - m.sharpening(far).to_i32())
-    }
-    if z < 1 { return -1 }
-    let room = (100 * z - 33) * (100 * z - 33) - 1
-    room / 40013
+/// The first coefficient is (8 * sum + 7) >> 4 exactly. The others see only what is left when the mean is taken off, the sixteenth part of
+/// `rest`. `FTransform` is a linear map plus what its roundings add. Each of its rows has a norm of at most 2.0003, and the roundings add between
+/// -0.94 and 1.3225, so these coefficients are at most 2.0003 * sqrt(rest / 16) + 1.33. A coefficient becomes 0 up to the size that libwebp calls
+/// `zthresh_`, less the sharpening, and it is whole: 2.0003 * sqrt(rest / 16) < that size - 0.33 is enough.
+@derive(Copy)
+pub struct Still { pub sum: i32, pub rest: i32 }
+
+pub fn Matrix.still(m: Matrix) -> Still {
+    let first = (131071 - (m.first_bias << 9)) / (131072 / m.first)
+    let others = (131071 - (m.bias << 9)) / (131072 / m.step) - m.sharpening(3)
+    let room = 100 * others.to_i32() - 33
+    Still { sum: 2 * first.to_i32(), rest: room * room / 2501 - 1 }
 }
 
 /// The quantiser for eight blocks side by side: entry 0 for the first coefficient, entry 1 for the others, and `sharpen` by x + y, at

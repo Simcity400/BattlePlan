@@ -22,8 +22,8 @@ pub struct Settings {
     lambda_mode: i32
     /// The weight of a change in texture, `tlambda_`.
     lambda_texture: i32
-    /// Up to this many squared differences between a 4x4 block of luma and its guess all levels are 0, see `quantiser.Matrix.still`.
-    still: i32
+    /// What proves that a 4x4 block of luma has no levels.
+    still: codec.webp.vp8.quantiser.Still
     /// Above this many squared differences a macroblock without details counts for `Chooser.sharpest`.
     least_squares: i32
 }
