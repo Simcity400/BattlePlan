@@ -51,7 +51,6 @@ pub struct ReservedVisibilityObservation {
 }
 
 pub const Country.COSMETIC_TAG: engine.memory.Field<Country, engine.memory.Text> = engine.memory.Field { offset: 0x1488 }
-priv const LEADER_COUNT: engine.memory.Field<engine.equipment.PoliticalParty, u32> = engine.equipment.PoliticalParty.COUNTRY_LEADER_COUNT
 priv const LEADERS: engine.memory.Field<engine.equipment.PoliticalParty, u64> = engine.memory.Field { offset: engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset }
 priv const LEADER_CHARACTER: engine.memory.Field<engine.parts.CountryLeader, u64> = engine.memory.Field { offset: engine.parts.CountryLeader.CHARACTER.offset }
 
@@ -81,7 +80,7 @@ priv fn ruling_party(country: u64) -> engine.memory.Object<engine.equipment.Poli
 }
 /// The leader that a party puts forward, or 0.
 priv fn first_leader(party: engine.memory.Object<engine.equipment.PoliticalParty>) -> engine.memory.Object<engine.parts.CountryLeader> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if party.expect(LEADER_COUNT, "country leader count unreadable")? == 0 { return object(0) }
+    if party.expect(engine.equipment.PoliticalParty.COUNTRY_LEADER_COUNT, "country leader count unreadable")? == 0 { return object(0) }
     let .Some(leader) = engine.memory.read<u64>(party.expect(LEADERS, NAMING_POINTER)?) else { return refused(NAMING_POINTER)? }
     expect_table(object<engine.parts.CountryLeader>(leader), engine.parts.CountryLeader.VTABLE_RVA, NAMING_OBJECT, NAMING_OBJECT)?
     object(leader)
