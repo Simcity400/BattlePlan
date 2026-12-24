@@ -22,7 +22,7 @@ pub fn pages(on: record.file.Recording, kept: record.hour.Kept, found: [Found], 
     for place in 0..questions.len() {
         let question: view PageQuestion = questions[place]
         let runs = runs_until(line, question.hour ?? hour)
-        let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
+        let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
         let at = record.file.RunHour { run: if runs.is_empty() { 0 } else { runs[runs.len() - 1].run }, hour: question.hour ?? hour }
         if place < out.pages.len() {
             let given: view GivenPage = out.pages[place]
@@ -63,7 +63,7 @@ priv fn runs_until(line: record.hour.Line, hour: i32) -> Vec<facts.kit.RunHours>
 /// How many rows of a log are found under each value of an indexed column at an hour, by value. `.None` for a log that nobody made ready.
 pub fn count_log(found: [Found], line: record.hour.Line, dataset: Dataset, column: u8, hour: i32) -> Option<Vec<(u64, u64)>> {
     let runs = runs_until(line, hour)
-    let places: Vec<u64> = [found.find_index({ held => held.run == run.run }) ?? found.len() for run in runs]
+    let places: Vec<u64> = [place_of_run(found, run.run) ?? found.len() for run in runs]
     if !places.all({ own => own < found.len() && dataset.log_rows(found[own]) is .Some(_) }) { return .None }
     .Some(facts.kit.count_chosen(FoundLog { dataset, found, places: places.view_of() }, runs, hour, column))
 }

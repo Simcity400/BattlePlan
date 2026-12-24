@@ -74,7 +74,7 @@ pub struct Descriptor {
 pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
     match dataset {
         .ProductionLines => Descriptor { name: "production.lines", version: 13, choices: "", columns: [
-            Column { key: "name", label: "Name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
+            Column { key: "name", label: "name", kind: .Text }, Column { key: "art", label: "art", kind: .Art }, Column { key: "equipment", label: "Equipment", kind: .Text }
             Column { key: "factory", label: "Factories", kind: .Text }, Column { key: "category", label: "Category", kind: .Text }
             Column { key: "category-art", label: "category-art", kind: .Art }, Column { key: "category-key", label: "category-key", kind: .Text }
             Column { key: "active", label: "Factories", kind: .Figure }, Column { key: "max", label: "Max Factories", kind: .Figure }
@@ -108,8 +108,8 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             let of = if currency == .Political { "political" } else { "command" }
             Descriptor { name: "politics.power-spending", version: 12, choices: "currency=$of", title: "Power spending", needs_content: true, columns: [
                 Column { key: "owner", label: "owner", kind: .Text }, Column { key: "part", label: "part", kind: .Text }, Column { key: "parent", label: "parent", kind: .Text }
-                Column { key: "name", label: "Name", kind: .Text }, Column { key: "paint", label: "paint", kind: .Paint }, Column { key: "art", label: "art", kind: .Art }
-                Column { key: "value", label: "Spent", kind: .Figure, unit: "Points", decimals: 5 }, Column { key: "composition", label: "Composition", kind: .Text }
+                Column { key: "name", label: "name", kind: .Text }, Column { key: "paint", label: "paint", kind: .Paint }, Column { key: "art", label: "art", kind: .Art }
+                Column { key: "value", label: "Spent", kind: .Figure, unit: "Points", decimals: 5 }, Column { key: "composition", label: "composition", kind: .Text }
                 Column { key: "last", label: "Last", kind: .Figure, unit: "Hour" }, Column { key: "gained", label: "Gained", kind: .Figure, unit: "Points", decimals: 5 }
                 Column { key: "lost-at-cap", label: "Lost At Cap", kind: .Figure, unit: "Points", decimals: 5 }
             ] }
@@ -118,7 +118,7 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             let of = match ledger { .Combat => "combat", .Attrition => "attrition", .Recovered => "recovered", .Enemy => "enemy" }
             Descriptor { name: "land.equipment-losses-months", version: 10, choices: "ledger=$of&stack=${if stack == .Type { "type" } else { "army-group" }}", columns: [
                 Column { key: "slot", label: "Slot", kind: .Figure }, Column { key: "month", label: "Month", kind: .Figure }
-                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "Name", kind: .Text }
+                Column { key: "part", label: "Part", kind: .Text }, Column { key: "name", label: "name", kind: .Text }
                 Column { key: "amount", label: "Equipment", kind: .Figure, unit: "Items", decimals: 5 }
             ] }
         }
@@ -202,8 +202,10 @@ pub fn Dataset.only(dataset: Dataset) -> Vec<facts.kit.KeyRange> { match dataset
 pub fn every_dataset() -> Vec<Dataset> {
     let all: Vec<Dataset> = [.ProductionLines, .PoliticalPower, .Score, .Fuel, .OccupationReserve]
     all.append_copy(every_land())
+    all.append_copy(every_politics())
     all
 }
+fn every_politics() -> Vec<Dataset> { [.PowerSpending { currency: facts.politics.Currency.Political }, .PowerSpending { currency: facts.politics.Currency.Command }, .EventChoices, .Decisions, .Feed] }
 fn every_land() -> Vec<Dataset> {
     let all: Vec<Dataset> = []
     for ledger in [facts.land.Ledger.Combat, .Attrition, .Recovered, .Enemy] { for stack in [facts.land.Stack.Type, .ArmyGroup] { all.push(.EquipmentLossesMonths { ledger, stack }) } }

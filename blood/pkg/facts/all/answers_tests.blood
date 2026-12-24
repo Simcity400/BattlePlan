@@ -23,8 +23,10 @@ test "every dataset shows an hour that cannot be told as the app does" {
     found.spending = .Some(sweep.found())
     provide { facts.kit.Plain(.Ok(12)) } {
         for dataset in every_dataset() {
+            // A log is asked for its pages.
+            if dataset.descriptor().shape == .Log { continue }
             let nothing = facts.kit.Tables.nothing(facts.kit.wanted(dataset.reads()), 50)
-            let answer = answer(nothing, [], [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)), .None)
+            let answer = answer(nothing, dataset.reads(), [found.clone()], [dataset.begins(3, 0, false, [found.clone()])], asked(dataset, .Some(0)), .None)
             let says = answer.missing is .Some(_)
             match dataset.untold() ?? .Reason {
                 .Reason => assert says && answer.keys.is_empty()
@@ -37,7 +39,7 @@ test "every dataset shows an hour that cannot be told as the app does" {
     let names: Vec<str> = [dataset.descriptor().name.clone() for dataset in every_dataset()]
     names.sort()
     names.dedup()
-    assert names.len() == 6 && every_dataset().len() == 13
+    assert names.len() == 10 && every_dataset().len() == 18
 }
 
 test "rows beside a reason are left out only where the app has none" {

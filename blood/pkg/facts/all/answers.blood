@@ -177,7 +177,7 @@ priv fn drawn_rows(tables: facts.kit.Tables, found: [Found], entry: Entry, ask: 
     let scales = scales_of(ask.dataset)
     let .Drawn(drawing) = ask.dataset.over_time(ask.lists) else { return facts.kit.Answer.with_scales(ask.at, scales) }
     let own = drawing
-    let place = found.find_index({ held => held.run == ask.at.run }) ?? found.len()
+    let place = place_of_run(found, ask.at.run) ?? found.len()
     if place < found.len() { return facts.sweep.rows_of(tables, found[place], entry, mut own, scales, ask.at) }
     let nothing = Found.nothing(ask.at.run)
     facts.sweep.rows_of(tables, nothing, entry, mut own, scales, ask.at)

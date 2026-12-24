@@ -62,7 +62,7 @@ priv fn over_line(found: [Found], entries: [Entry], line: record.hour.Line, data
     let stretches: Vec<facts.kit.SpanStretch> = []
     for at in 0..line.stretches.len() {
         let run = line.stretches[at].run
-        let place = found.find_index({ held => held.run == run })?
+        let place = place_of_run(found, run)?
         let entry = brought[at]?
         let rows = dataset.span_rows(found[place], entries[entry])?
         stretches.push(facts.kit.SpanStretch { first: line.stretches[at].first, last: line.stretches[at].last, rows })
