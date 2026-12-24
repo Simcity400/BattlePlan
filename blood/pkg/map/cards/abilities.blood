@@ -96,9 +96,9 @@ priv fn Desk.formation_count(desk: Desk, leader: record.tables.domains.intellige
     // The groups that are open above the one that is looked at, and what is still to do.
     let open: Vec<u64> = []
     let left: Vec<(u64, bool)> = [(top, false)]
-    while left.pop() is .Some((reference, done)) {
+    while (try left.pop()).ok() is .Some((reference, done)) {
         if done {
-            open.pop()
+            open.truncate(open.len() - 1)
             continue
         }
         if open.contains(reference) { fail refused("CountFormationDivisions has a recursive group cycle at $reference") }

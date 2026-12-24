@@ -46,7 +46,7 @@ priv const TORN_FACTION: str = "allied-plan FactionMembers has inconsistent fact
 priv fn rosters_of(frame: record.derive.Frame, links: record.derive.Links) -> Rosters {
     let out = Rosters { known: [], missing: .None }
     let lacking = "allied-plan FactionMembers unavailable"
-    let read = try frame.available<record.tables.domains.politics.FactionMemberRow>()
+    let read = try frame.available<record.tables.domains.world.FactionMemberRow>()
     let .Ok(found) = read else { return Rosters { known: [], missing: .Some(lacking) } }
     if !found.complete { out.missing = .Some(lacking) }
     for row in found.rows {

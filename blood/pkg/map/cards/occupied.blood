@@ -93,7 +93,7 @@ fn Lines.new() -> Lines { Lines { text: [], refused: [] } }
 fn Lines.refuse(mut lines: Lines, key: str, why: str) { lines.refused.push((key.clone(), why.clone())) }
 /// Ends a paragraph: exactly one empty line stands behind it.
 fn Lines.gap(mut lines: Lines) {
-    while !lines.text.is_empty() && lines.text[lines.text.len() - 1].is_empty() { lines.text.pop() }
+    while !lines.text.is_empty() && lines.text[lines.text.len() - 1].is_empty() { lines.text.truncate(lines.text.len() - 1) }
     lines.text.push("")
 }
 /// The text without empty lines at its end.
@@ -185,7 +185,7 @@ priv fn Desk.amount_line(desk: Desk, mut lines: Lines, key: str, value: Result<i
     }
 }
 priv fn Desk.stability_term(desk: Desk, rules: OccupationDefines, state: u32) -> i64 fails { content.Refused } {
-    let own = present(record.tables.country_stability.stability(desk.holder_stability(state)?).value, "the controller's stability modifier read was refused")?
+    let own = present(record.tables.country.stability(desk.holder_stability(state)?).value, "the controller's stability modifier read was refused")?
     share_of_points(rules.of_stability(own))
 }
 priv fn Desk.peace_term(desk: Desk, state: u32, points: i64) -> i64 fails { content.Refused } { if desk.holder_stability(state)?.at_war == 0 { share_of_points(points) } else { 0 } }
@@ -307,7 +307,7 @@ priv fn Desk.resistance_sections(desk: Desk, row: record.tables.domains.politics
     let claim = desk.has_claim(row.state)?
     let holder = desk.holder_stability(row.state)?
     let peace = holder.at_war == 0
-    let stability = present(record.tables.country_stability.stability(holder).value, "controller stability was refused")?
+    let stability = present(record.tables.country.stability(holder).value, "controller stability was refused")?
     let .Value(population) = state.population else { fail refused("state population is not recorded") }
     let legitimacy = if rules.max_legitimacy == 0 || !map.reads.air.is_finite(hover.legitimacy) { NO_QUOTIENT } else { hover.legitimacy.wrapping_mul(ONE) / rules.max_legitimacy }
     // The parts of the target stand below its line, so they are gathered first.

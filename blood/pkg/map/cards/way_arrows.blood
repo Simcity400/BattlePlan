@@ -49,12 +49,12 @@ priv const UNIT_READS: [record.derive.Reads; 5] = [
     record.derive.Reads { table: .TaskForces, columns: "roster_owner logical_owner province mission" }
     record.derive.Reads { table: .TaskForceMapMotion, columns: "*" }
 ]
-priv const LAND_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .Provinces, columns: "controller fort_positive state" }]
+priv const GROUND_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .Provinces, columns: "controller fort_positive state" }]
 /// The columns that `build` and `picked_provinces` read, for whoever shows the hour to them.
 pub fn way_columns() -> Vec<record.file.Column> {
     let out: Vec<record.derive.Reads> = []
     join_reads(mut out, UNIT_READS)
-    join_reads(mut out, LAND_READS)
+    join_reads(mut out, GROUND_READS)
     join_reads(mut out, record.derive.wars.READS)
     join_reads(mut out, [record.derive.Reads { table: .Countries, columns: "canonical_slot" }, record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }])
     columns_of(out)
@@ -145,7 +145,7 @@ priv struct WayHour {
     war_frame: Option<record.derive.Frame>
 }
 priv fn WayHour.province(own: WayHour, id: u32) -> Option<record.tables.domains.world.ProvinceRow> fails { content.Refused } {
-    let frame = as_refused(try map.reads.frame_of_rows(own.hour, LAND_READS, { _, key => key.low == id.to_u64() }))?
+    let frame = as_refused(try map.reads.frame_of_rows(own.hour, GROUND_READS, { _, key => key.low == id.to_u64() }))?
     told(try frame.find_by(id.to_u64()))?
 }
 priv fn as_refused<T>(move answer: Result<T, map.hour.Withheld>) -> T fails { content.Refused } {

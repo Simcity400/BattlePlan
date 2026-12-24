@@ -168,6 +168,8 @@ pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
             join_reads(mut out, script.texts.templates.READS)
             join_reads(mut out, map.base.sight.TEMPLATE_READS)
             add_modifiers(mut out)
+            // Which templates of an enemy we know, for the setting that tells them.
+            add_relations(mut out)
             if own.is_gun { add_ways(mut out) }
             if own.control is .Attrition { add_wear(mut out) }
             if own.control is .Action { add_wars(mut out) }
@@ -184,7 +186,10 @@ pub fn Ask.reads(ask: Ask) -> Vec<record.derive.Reads> {
         .FactionTheatre { .. } => join_reads(mut out, THEATRE_READS)
         .Location(_) => join_reads(mut out, LAND_READS)
         .Mines(_) => add_mines(mut out)
-        .Accidents(_) => join_reads(mut out, ACCIDENT_READS)
+        .Accidents(_) => {
+            join_reads(mut out, ACCIDENT_READS)
+            join_reads(mut out, record.derive.naval.CONTROL_READS)
+        }
         .Occupation { .. } => join_reads(mut out, OCCUPATION_READS)
         .Province { card, routes, units, .. } => {
             join_reads(mut out, card.reads())
@@ -212,6 +217,8 @@ priv fn ModeCard.reads(card: ModeCard) -> Vec<record.derive.Reads> {
             join_reads(mut out, map.reads.air.RANGE_READS)
             join_reads(mut out, map.reads.air.DETECTION_READS)
             join_reads(mut out, record.derive.air.BASE_READS)
+            add_modifiers(mut out)
+            add_relations(mut out)
             add_mines(mut out)
         }
         .StrategicNavy => {
@@ -242,7 +249,6 @@ priv fn add_wear(mut out: Vec<record.derive.Reads>) {
     join_reads(mut out, map.base.sight.IDENTITY_READS)
     join_reads(mut out, map.base.sight.AT_WAR_READS)
     join_reads(mut out, map.base.sight.BORDER_READS)
-    add_relations(mut out)
 }
 priv fn add_relations(mut out: Vec<record.derive.Reads>) {
     join_reads(mut out, record.derive.visibility.SHARED_READS)
@@ -267,6 +273,9 @@ priv fn add_bases(mut out: Vec<record.derive.Reads>) {
 priv fn add_mines(mut out: Vec<record.derive.Reads>) {
     join_reads(mut out, MINE_CARD_READS)
     join_reads(mut out, MINE_SHARE_READS)
+    join_reads(mut out, record.derive.naval.CONTROL_READS)
+    join_reads(mut out, map.base.sight.NATIVE_READS)
+    add_wars(mut out)
 }
 priv fn add_dominance(mut out: Vec<record.derive.Reads>) {
     join_reads(mut out, DOMINANCE_READS)

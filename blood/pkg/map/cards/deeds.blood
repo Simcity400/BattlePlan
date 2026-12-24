@@ -143,7 +143,7 @@ fn Desk.gun_text(desk: Desk, ask: LandAsk, moves: Option<view map.reads.moves.Mo
     for id in ask.members { if (try desk.gun(id)) is .Ok(own) { members.push(own.clone()) } }
     let answer = try desk.known_guns(members)
     let handled: Result<bool, str> = .Ok(ask.coarse)
-    if !ask.coarse && !members[0].ordinary_path.is_empty() && members[0].target == 0 {
+    if !ask.coarse && !members.is_empty() && !members[0].ordinary_path.is_empty() && members[0].target == 0 {
         handled = desk.gun_arrival(ask, members[0], moves, mut out)
         desk.put(mut out, true, "railway gun next location", try desk.next_gun_line(members))
     }

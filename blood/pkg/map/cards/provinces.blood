@@ -186,7 +186,7 @@ priv fn Place.site_line(place: Place, kind: i32, key: str) -> str fails { conten
 priv fn Place.facility_line(place: Place) -> str fails { content.Refused } {
     let desk = place.desk
     desk.whole(.LexicalTokens)?
-    let rows = [row.clone() for row in told(try desk.frame().of_first<record.tables.domains.economy.ProvinceBuildingRow>(place.id))? if row.active]
+    let rows = [row.clone() for row in told(try desk.frame().between_in<record.tables.domains.economy.BuildingRow>(.ProvinceBuildings, record.derive.pair_key(place.id, 0), record.derive.pair_key(place.id, 0xffff_ffff)))? if row.active]
     rows.sort_by { a, b => a.ordinal.cmp(b.ordinal) }
     let stands = false
     for row in rows {

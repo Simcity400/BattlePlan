@@ -148,7 +148,7 @@ pub struct Card {
     pub held: record.hour.Held
 }
 
-/// What stays from card to card, for one thread: the rows of the last hour, the world of the scripts, the temperatures as far as they are worked out, and what texts are put
+/// What stays from card to card, for one thread and one recording: the rows of the last hour, the world of the scripts, the temperatures as far as they are worked out, and what texts are put
 /// together in. A second card of the same hour reads only the columns that the first one did not.
 pub struct CardRoom {
     at: Option<record.file.RunHour>
@@ -188,8 +188,9 @@ priv fn CardRoom.fill(mut room: CardRoom, given: CardGiven, reads: [record.deriv
     let missing = missing_of(room.read, wanted)
     let wishes = [own.wish() for own in missing]
     let held = record.hour.Held.EVER
+    let tables = record.hour.read(given.on, given.kept, wishes, [at])
     let next: u64 = 0
-    for planes in record.hour.read(given.on, given.kept, wishes, [at]) {
+    for planes in move tables {
         held = held.and(planes.held)
         let own = missing[next]
         next += 1
