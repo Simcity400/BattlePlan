@@ -1,0 +1,32 @@
+unit = "R7"
+folders = ["pkg/record/derive", "pkg/record/settings", "pkg/sys/places"]
+places = "INPUTS holds the reference recordings, HOURS are blood/parity/hours, GAME_EXE is the game's program, NAMES what `parity-r7 words` writes out of it"
+rust = "crates/parity-r7 out of blood/parity/R7/reference (blood/parity/R7/compare.py says how)"
+build = "python tools/blood.py build parity_r7.main -o OURS"
+run = "python blood/parity/R7/compare.py RUST OURS GAME_EXE NAMES COMMAND ARG .."
+wrong = "python blood/parity/R7/wrong.py"
+inputs = "Every rule is asked by the columns that its own list of reads names, so that a rule that reads more than it says is found. What the game's files would say (terrain, crossings, texts, sub-units) is made up the same way on both sides"
+
+[[case]]
+kind = "vectors"
+what = "`rows long8.battleplan campaign.300.txt`: 29 topics at 300 hours of 8 runs: links, families, relations, access, intelligence, sight, wars, transports, mines, repairs, control of the sea, spelling of modifiers, registry and power balance, factories, fuel, land battles, patrol histories, wings, sorties, losses over regions, movement, infrastructure, railway guns, attacks, names, chosen names, original tags, flags and looks, models and capitals"
+
+[[case]]
+kind = "vectors"
+what = "the same for the modded recording, `rows uk8.battleplan uk8.300.txt`"
+
+[[case]]
+kind = "vectors"
+what = "`rows spain1.battleplan` in format 1 against the Rust app's answers for `long6.battleplan`, its copy in format 6, because the app does not open format 1"
+
+[[case]]
+kind = "vectors"
+what = "`folds .. --steps 40`: the marks and pictures of battles over 40 hours from each asked hour, with loads, restarts, hours without a table and steady hours; at the first hour also the sides, icons and censuses by themselves"
+
+[[case]]
+kind = "vectors"
+what = "`pure SEED COUNT`: 40 rounds a seed of made-up operands: dominance, naval missions, speed, fights, air, marks, relations, mines, map modes over six steps, colours, playhead over 40 steps, names of files"
+
+[[case]]
+kind = "bytes"
+what = "`files WORK INPUTS`: 300 settings files and 300 folder files, whole and damaged, read, changed and written; every pair of works on the exit; replacing and publishing; names, campaigns, unsaved ones, locks, deletion. WORK must be byte for byte the same on both sides"

@@ -263,7 +263,7 @@ fn mines(out: &mut Lines, seed: u64) {
         }
         let count = small(seed, 10 + u64::from(country), 5, 0) as u32;
         if made(seed, 20 + u64::from(country)) % 7 != 0 {
-            rows.push(NavalRegionalMineRow { country: country + 100, kind: 0, region: 0, amount: i64::from(count) });
+            rows.push(NavalRegionalMineRow { country: country + 100, kind: 0, region: count, amount: i64::from(made(seed, 30 + u64::from(country)) % 60 == 0) });
         }
         for region in 0..count {
             let number = made(seed, 100 + u64::from(country) * 10 + u64::from(region));
