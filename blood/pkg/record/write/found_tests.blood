@@ -12,30 +12,32 @@ priv fn found_table(name: str, is_log: bool, version: u32) -> FoundTable fails {
     FoundTable { run: 0, name: name.clone(), version, keys, columns: [numbers, texts], born: if is_log { .Some([1_002, 1_002, 1_050]) } else { .None }, worth: 1 }
 }
 
-/// What the recording says of a found table: its rows and the last cell.
+/// What the recording says of the found tables of its runs: their rows and the last cell.
 priv fn told(path: str) -> str needs { record.file.Reading } fails { record.file.Refused } {
     let container = record.file.Container.open(path, .Today)?
     defer container.close()
     let unpacker = container.unpacker()
     defer unpacker.close()
-    let directory = container.run_directory(container.runs[0], mut unpacker)?
     let out = std.bytes.Bytes.new()
-    for table in directory.tables {
-        let .Form(form) = table.table else { continue }
-        out.push_str("${container.root.forms[form.to_u64()].name} ${container.root.forms[form.to_u64()].version}: ")
-        if table.shape == .Log {
-            let rows = container.log_rows(table, table.log_blocks[0], mut unpacker)?
-            out.push_str("${rows.born.len()} rows, ${rows.born[2]} ${rows.columns[0].numbers[2]} ${std.text.from_utf8_lossy(rows.columns[1].bytes(2))}; ")
-            continue
+    for run in container.runs {
+        let directory = container.run_directory(run, mut unpacker)?
+        for table in directory.tables {
+            let .Form(form) = table.table else { continue }
+            out.push_str("${container.root.forms[form.to_u64()].name} ${container.root.forms[form.to_u64()].version}: ")
+            if table.shape == .Log {
+                let rows = container.log_rows(table, table.log_blocks[0], mut unpacker)?
+                out.push_str("${rows.born.len()} rows, ${rows.born[2]} ${rows.columns[0].numbers[2]} ${std.text.from_utf8_lossy(rows.columns[1].bytes(2))}; ")
+                continue
+            }
+            let cells = std.bytes.Bytes.new()
+            for column in 0..3u64 {
+                let .Some(place) = container.epoch_at(table.columns[column], directory.first, 1_050, mut unpacker)? else { continue }
+                let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
+                let plane = sections.cells_at(place.entry, place.parts, 1_050)?
+                cells.push_str(if plane.kind == .Bytes { " ${std.text.from_utf8_lossy(plane.bytes(2))}" } else { " ${plane.numbers[2]}" })
+            }
+            out.push_str("${table.keys} rows,${std.text.from_utf8_lossy(cells.view_of())}; ")
         }
-        let cells = std.bytes.Bytes.new()
-        for column in 0..3u64 {
-            let .Some(place) = container.epoch_at(table.columns[column], directory.first, 1_050, mut unpacker)? else { continue }
-            let sections = container.sections([part.section.extent for part in place.parts], mut unpacker)
-            let plane = sections.cells_at(place.entry, place.parts, 1_050)?
-            cells.push_str(if plane.kind == .Bytes { " ${std.text.from_utf8_lossy(plane.bytes(2))}" } else { " ${plane.numbers[2]}" })
-        }
-        out.push_str("${table.keys} rows,${std.text.from_utf8_lossy(cells.view_of())}; ")
     }
     out.to_str() ?? ""
 }
@@ -57,7 +59,27 @@ test "tables that were found in a run stand in the recording, and a new version 
         assert told("a")? == "finding.one 1: 3 rows, 0 193 finding.one 2; finding.two 1: 3 rows, 1050 193 finding.two 2; "
         add_and_commit("a", [found_table("finding.one", false, 2)?])?
         assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
+        // It counts for the tables of every run, also of those that get none.
+        write_second("a")?
+        let later = found_table("finding.one", false, 2)?
+        later.run = 1
+        add_and_commit("a", [later])?
+        assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 2: 3 rows, 0 193 finding.one 2; finding.one 2: 3 rows, 0 193 finding.one 2; "
+        add_and_commit("a", [found_table("finding.one", false, 3)?])?
+        assert told("a")? == "finding.two 1: 3 rows, 1050 193 finding.two 2; finding.one 3: 3 rows, 0 193 finding.one 2; "
     }
+}
+
+/// Adds a second run of a hundred hours.
+priv fn write_second(path: str) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    let at = writer.begin_run(1, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(at, made_table(3, true))?
+    write_hours(mut writer, 1_000, 1_100)?
+    writer.finish_run(1, [])?
 }
 
 test "a treated recording holds the same cells, and tables that save too little a byte are left out" {
