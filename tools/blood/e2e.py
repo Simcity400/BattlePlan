@@ -314,13 +314,14 @@ class App:
 
     def step(self, words, fails=None):
         """One command of the script. Before it, on the map, everything has to have arrived, because an animation begins when
-        its data does. Left alone the app gives a command 10 seconds to settle, which are soon over on a busy computer."""
+        its data does. Left alone the app gives a command 10 seconds to settle, which are soon over on a busy computer. Only a
+        hover keeps them, because over a window of the game it waits in vain for a text to tell, for as long as it may."""
         if words[:3] == ["app", "wait", "--seconds"]:
             return self.run(float(words[3]))
         if self.on_map:
             self.arrived()
         self.here = False
-        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words else ("--timeout", str(PATIENCE)))
+        reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words or words[1] == "hover" else ("--timeout", str(PATIENCE)))
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
         if words[:2] == ["app", "show"] and reply.get("ok"):
             self.on_map = words[2] == "map"

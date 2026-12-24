@@ -12,7 +12,7 @@
   ["app", "click", "Search"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "empty"},
-  ["app", "type", "Madrid"],
+  ["app", "type", "Reykjavik"],
   ["app", "wait", "--seconds", "1"],
   {"keep": "typed"},
   ["app", "key", "Enter"],

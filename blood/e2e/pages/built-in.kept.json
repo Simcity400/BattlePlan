@@ -1,0 +1,47 @@
+{
+ "looks": {
+  "dark@1": {
+   "01-overview.nodes.json": "8644802ef9e3528d246234291c56dc4df5ac488b3218543eb6019ddc401d08ee",
+   "01-overview.png": "1500x950 7ecdea2f1281d81a4ed2d8b371b4d6f319e01b8bf6cd45e3aa782772566e3252",
+   "01-overview.state.json": "45c0da5d312316f650c0ff898d7eea863b90514d93b0a0b09c0df90ddb00396c",
+   "02-country-overview.nodes.json": "dba2f0b3d1e3165e3fa4c4697020ebf5704d696ef306d221f6d3f567a151e0b0",
+   "02-country-overview.png": "1500x950 83e07810803b3ac295bd911fa622f855169c4f5ebd1332d55a31f3dd72b614cd",
+   "02-country-overview.state.json": "8430e517aa872e4dd7ac8c6c914bf4ac28a1ca9459dcba33f86bd8cd1749811b",
+   "03-politics.nodes.json": "2b81b4fdfc035a77a50e9b2ef2e1db565ca0d86a73229e3168d53e4961325ac2",
+   "03-politics.png": "1500x950 5101191b37dd5e8a4f1aca0ac55694c740aa6caf7f2ad2021a01b2085ae4b280",
+   "03-politics.state.json": "fb82a73943d8bc733141fe642f1148466b359a10b1dec121ae08ea4e2ca5e412",
+   "04-diplomacy.nodes.json": "a12ec76df9c428b47bfbcd0e270e32a7d1944ee719d1d35d6ce2e57bbb26a534",
+   "04-diplomacy.png": "1500x950 d53d6bd9fa628ec9aecdf302d0001b2a37388a9ce460d25e21ed2d76e86dd9bb",
+   "04-diplomacy.state.json": "22a952e4e356311f968b83fd3ec4b93635e983ec70194b8953c361f14c6be660",
+   "05-economy.nodes.json": "d7e9f396e60f09b60aefccfdf10c8fec2654ca434bd3748d23078e37f91f086a",
+   "05-economy.png": "1500x950 c71c98f214962b44ced7189e421ce779d442d8247f68c2a53216b3b07111c066",
+   "05-economy.state.json": "bb66c628c9ff6b6ee246955dc4f1083c0a66e5e203b8089aafb817959aa7a658",
+   "06-research.nodes.json": "0667bccda846d09dc6586689a8e83ded4b057102c29e0fe2f421a8555edf6f91",
+   "06-research.png": "1500x950 841887ed9c6f239d2d04ce01fbe20ca6b353d4d5025ba930a0e4946d7a75c976",
+   "06-research.state.json": "0528ba463c574e97d08aecd3b9406c22dc51ddb859f9e5edd4b7042327633695",
+   "07-army.nodes.json": "f6de991092df764051eff561db1f998477b6f46f7601695bf81e34a33bf0a9f3",
+   "07-army.png": "1500x950 6804ef2b5e6ff095a9aece011b726947b7430dcc3703015bf9f92019fde0d4e4",
+   "07-army.png.or": "4f1a813c317b767be0dad057c40289f0171a65f66259b2ffe1fdb3906b621d45",
+   "07-army.state.json": "9535dcfc8c452642fc6ade3b6c57259ddf1c22dbe939fbade69b8d4cdfe71065",
+   "08-air.nodes.json": "c24df54c31f661d8f7749c9fce93455f9d41b4a5c99707c82683553054b8bb6e",
+   "08-air.png": "1500x950 a6e87e963caed1829f74b71da5fa946139199831106f0becd655cb82903d4421",
+   "08-air.state.json": "4468a026180ca121ad44ea7b3acd10e5bcaf6f8a78a033ec388c5db0c8fba32d",
+   "09-navy.nodes.json": "05e99a348448518e82efbb15fc83a8b45618c558aa86ad8d79288360d622461c",
+   "09-navy.png": "1500x950 b1281bbf2ec178c2884747b73895b5230ff1127b2d66fa65a133b86cfdfafeac",
+   "09-navy.state.json": "4d827a0142d6c3bb999942df106b92cb63491366aa7a8012d759c06ce2b6c1c3",
+   "10-occupation.nodes.json": "35771ac1b5e3e6078cd1f1652d4afb2b16af0577b03db09aa97ec66b6f626e2d",
+   "10-occupation.png": "1500x950 e92898c1b73d3cedc4015e714a5cd901d37e8fe892ab04a4d97cbc81bcd640be",
+   "10-occupation.state.json": "38a323432e01ae07a36d284d12016fbce9413e31b879e387d9d17f1edd68bb85",
+   "11-intelligence.nodes.json": "fa6937f7a034fa0e1fab26c8e62f55874effec055e1e4e1c38b5a83b9febad09",
+   "11-intelligence.png": "1500x950 18109de885e99833e1b0b515e029b43ca6a5118415cf5942e35b8f015db1682e",
+   "11-intelligence.state.json": "1deedc52d6b423efac034e02473703f33ca81a35d92b23bd98b59623a2c062fb",
+   "replies.json": "7d31d1b6d51a7c63994500520dfa25f83addb26d690a8b3835add06e602b9174"
+  }
+ },
+ "card": {
+  "adapter": "NVIDIA GeForce RTX 5090",
+  "backend": "vulkan",
+  "software": false
+ },
+ "program": "f9dbc16b06"
+}
