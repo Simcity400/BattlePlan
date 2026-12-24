@@ -1,15 +1,34 @@
+/// Where a battle gives a country experience.
 namespace engine.events
 
 @derive(Copy)
 pub struct ExperienceGainSites {}
 
-pub fn ExperienceGainSites.sites() -> [ExperienceGainSitesSite; 6] { sys.missing() }
+/// `branch` is 0 for the army, 1 for the navy and 2 for the air force. `air_argument`: the call is made with the air force's
+/// own argument.
+pub struct ExperienceGainSitesSite { pub rva: exe.Rva, pub branch: u64, pub air_argument: bool }
+pub fn ExperienceGainSites.sites() -> [ExperienceGainSitesSite; 6] { [
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x13363bf }, branch: 0, air_argument: false }
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x133664a }, branch: 1, air_argument: false }
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x1336246 }, branch: 2, air_argument: true }
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x1337f60 }, branch: 0, air_argument: false }
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x133805f }, branch: 1, air_argument: false }
+    ExperienceGainSitesSite { rva: exe.Rva { at: 0x1338152 }, branch: 2, air_argument: false }
+] }
 
-@derive(Copy, Eq)
+/// The country that a gain is for.
+@derive(Copy, Eq, Hash)
 pub struct ExperienceGainSitesOwner { pub pointer: u64, pub country: u32 }
 
-@derive(Copy)
-pub struct ExperienceGainSitesSite { pub rva: exe.Rva, pub branch: u64, pub air_argument: bool }
-
-pub fn ExperienceGainSites.owner(pointer: u64) -> (ExperienceGainSitesOwner, u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn ExperienceGainSitesOwner.same_owner(owner: ExperienceGainSitesOwner, other: ExperienceGainSitesOwner) -> bool { sys.missing() }
+/// The country of the experience at an address, which must be its own.
+pub fn ExperienceGainSites.owner(status: u64) -> ExperienceGainSitesOwner needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let head: [u8; 16] = [0; 16]
+    fill(status, mut head, "experience gain status header unreadable")?
+    if exe.sites.at(CountryExperienceStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("experience gain status vtable mismatch")? }
+    let pointer = held(head, CountryExperienceStatus.COUNTRY)
+    fill(pointer, mut head, "experience gain owner identity unreadable")?
+    if exe.sites.at(engine.country.Country.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("experience gain owner vtable mismatch")? }
+    let country = held(head, engine.country.Country.ID)
+    if country == 0 || object<engine.country.Country>(pointer).read(engine.country.Country.EXPERIENCE_STATUS) != .Some(status) { return refused("experience gain owner backlink mismatch")? }
+    ExperienceGainSitesOwner { pointer, country }
+}
