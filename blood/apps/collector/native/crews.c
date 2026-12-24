@@ -25,6 +25,7 @@ u32 core_readers_start(u32 threads, u32 beside) {
     return readers;
 }
 void core_readers_beside(u32 processor) {
+    crew_hurry(CREW_READERS, 0);
     atomic_store(&away_from, processor);
     crew_width(CREW_READERS, beside_width);
 }
@@ -33,7 +34,6 @@ void core_readers_hurry(void) {
     crew_width(CREW_READERS, readers);
     crew_hurry(CREW_READERS, 1);
 }
-void core_readers_rest(void) { crew_hurry(CREW_READERS, 0); }
 
 int core_crew_stop(u32 crew) { return (int)crew_stop(crew, core_patience()); }
 

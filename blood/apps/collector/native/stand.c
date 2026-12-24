@@ -82,6 +82,7 @@ static DWORD WINAPI watch(void *longest) {
     uint32_t holding = HOLDING;
     if (!atomic_compare_exchange_strong(&state, &holding, LET_GO)) return 0;
     let_all_go();
+    hooks_goes_on();
     until = now();
     return 0;
 }

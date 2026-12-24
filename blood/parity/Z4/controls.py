@@ -16,7 +16,7 @@ CONTROLS = {
         ("capture/reader.blood", "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    let ready = collector.core.stage(encode_frame(frame))\n"),
         ("capture/reader.blood", "names.drop_front(frame.names.len()) }\n    true\n}\n", "names.drop_front(frame.names.len()) }\n    ready\n}\n")]),
     "takes-too-early": ("double-hour", "no hour is recorded twice", "the hour is taken when it is asked for, before the writers are out", [
-        ("native/gate.c", "    if (may_read() && atomic_load(waits)) return 1;", "    if (may_read() && (waits == &core_hour_waits ? atomic_exchange(waits, 0) : atomic_load(waits))) return 1;"),
+        ("native/gate.c", "wanted = closed && may_read() && waits();", "wanted = closed && may_read() && (waits == hour_waits ? atomic_exchange(&core_hour_waits, 0) : waits());"),
         ("native/gate.c", "        atomic_fetch_add(&refused, 1);\n", "        atomic_fetch_add(&refused, 1);\n        atomic_store(&core_hour_waits, 1);\n"),
         ("native/ledger.c", "u32 hour = atomic_exchange(&core_hour_waits, 0), loaded = !hour && world != captured_world;", "u32 hour = hours.ended != 0, loaded = !hour && world != captured_world;")]),
     "forgets-running-hours": ("inside-update", "that hour is counted, and lost", "an hour still under way at the end isn't counted", [
@@ -74,7 +74,7 @@ CONTROLS = {
     "keeps-ticking": ("throw-3", "the recorder may work again", "an exception leaves the hour under way", [
         ("native/shells.c", "    if (call->counted) core_hour_ends(call->row);\n    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(", "    if (rules->duty & WRITES) writer_leaves(call->thread, call->depth);\n    bump(")]),
     "keeps-priority": ("held", "the game's thread has its own priority", "a held capture leaves the game's thread raised", [
-        ("native/gate.c", "        if (priority != THREAD_PRIORITY_ERROR_RETURN) SetThreadPriority(GetCurrentThread(), priority);\n", "        (void)priority;\n")]),
+        ("native/gate.c", "static void lower_own(int priority) { if (priority != THREAD_PRIORITY_ERROR_RETURN) ", "static void lower_own(int priority) { if (priority == THREAD_PRIORITY_IDLE) ")]),
     "lowers-on-escape": ("passing", "the DLL stays while Windows unwinds", "the in-flight count goes down when an exception passes", [
         ("native/shells.c", "    bump(&call->thread->escaped[rules->family]);\n", "    bump(&call->thread->left[rules->family]);\n")]),
     "counts-behind-gate": ("parked", "the DLL stays as long as one thread is still at the gate", "a thread at the gate isn't counted, as today", [
@@ -122,7 +122,7 @@ CONTROLS = {
     "counts-loads-as-hours": ("load", "each of", "a world before its first update counts as an hour", [
         ("native/ledger.c", "    frame->hours = !capture->loaded;\n", "    frame->hours = 1;\n")]),
     "misses-the-loaded-world": ("load", "frames show a world before its first update", "a loaded world is first read when its first hour is over", [
-        ("native/gate.c", "    if (!core_world_unread() || !may_read() || !close_gate()) return;\n", "    if (core_world_unread() || !may_read() || !close_gate()) return;\n")]),
+        ("native/gate.c", "    close_and(read_held, core_world_unread);\n", "")]),
     "forgets-the-events-world": ("load", "each event says in which world it happened", "an event doesn't say where it belongs", [
         ("native/ledger.c", "    event->world = world;\n", "    event->world = 0;\n")]),
     "vouches-without-hooks": ("refused-family", "its table is read whole at each", "the marks of a family that isn't there still count", [
@@ -174,7 +174,23 @@ CONTROLS = {
     "counts-the-backlog-as-lost": ("backlog", "hours that wait for it aren't lost", "an hour that isn't written yet counts as lost", [
         ("native/ledger.c", "    u64 pending = hours.open ? ", "    u64 pending = hours.open > 1 ? ")]),
     "lowers-before-it-opens": ("opens-first", "the gate was open before it gave its priority up", "the reader gives its priority up behind the closed gate", [
-        ("native/gate.c", "    open_gate();\n    if (placement == BESIDE) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_readers_rest();\n    if (placement == BESIDE) core_reach(AT_LOWERED);\n", "    if (placement == BESIDE) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_readers_rest();\n    if (placement == BESIDE) core_reach(AT_LOWERED);\n    open_gate();\n")]),
+        ("native/gate.c", "    open_gate();\n    if (placement == HELD) return;\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n", "    if (placement == HELD) { open_gate(); return; }\n    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    core_reach(AT_LOWERED);\n    open_gate();\n")]),
+    "closes-at-its-own-pace": ("still-closing", "goes before all others already then", "whoever shuts the gate does so at the game's own priority", [
+        ("native/gate.c", "priority < THREAD_PRIORITY_HIGHEST && ", "priority < THREAD_PRIORITY_IDLE && ")]),
+    "closes-before-it-is-raised": ("still-closing", "goes before all others already then", "the gate is shut first and its thread raised behind that", [
+        ("native/gate.c", "int priority = raise_own(), closed = close_gate(), wanted", "int closed = close_gate(), priority = raise_own(), wanted")]),
+    "wakes-the-reader-last": ("still-closing", "and until the reader is awake", "whoever shut the gate gives his priority up before he wakes the reader", [
+        ("native/gate.c", "    if (wanted) reads(); else", "    if (wanted) lower_own(priority), reads(); else")]),
+    "opens-behind-it": ("still-closing", "and until the gate is open again", "the game's own thread gives its priority up before it opens the gate", [
+        ("native/gate.c", "    open_gate();\n    if (placement == HELD) return;\n", "    if (placement == HELD) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);\n    open_gate();\n    if (placement == HELD) return;\n")]),
+    "forgets-who-waits": ("still-hurried", "takes it again", "a reader gives its priority up although somebody waits for the next hour already", [
+        ("native/gate.c", "    if (atomic_load(&core_gate) && core_waiting()) hurry_reader();\n", "")]),
+    "keeps-the-gate-shut": ("still-late-out", "goes on with the rest of the game", "a stop that is let go keeps the gate shut until its own thread is back", [
+        ("native/stand.c", "    hooks_goes_on();\n", "")]),
+    "opens-another-gate": ("still-late-out", "keeps its gate shut", "the end of a stop opens the gate, whoever has shut it", [
+        ("native/gate.c", "{ if (atomic_exchange(&for_a_stop, 0)) open_gate(); }", "{ atomic_store(&for_a_stop, 0); open_gate(); }")]),
+    "counts-from-the-first-try": ("still-late-then-busy still-late-then-busy-out still-late-then-inside", "after the threads didn't stop in time for six seconds", "the five seconds for somebody in the way begin with the first try, though nobody could see him yet", [
+        ("hookup.blood", "    if p.seen is .None { p.seen = .Some(now) }\n", "    if p.seen is .None { p.seen = .Some(p.since) }\n")]),
     "counts-out-early": ("still-inside", "the DLL stays as long as a call is in its last steps", "a call counts as out before our part behind it", [
         ("native/shells.c", "        after(&call, rules); \\\n        count_out(&call, FAMILY_##family); \\\n", "        count_out(&call, FAMILY_##family); \\\n        after(&call, rules); \\\n")]),
     "leaves-the-counter-asked": ("exceptions", "is still asked", "the exception counter stays registered with Windows", [
