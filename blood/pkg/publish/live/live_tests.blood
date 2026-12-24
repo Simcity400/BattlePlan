@@ -99,6 +99,39 @@ test "programs that stop one after the other write every hour once" {
     }
 }
 
+/// Writes three commits that count as saved, and everything behind them as hours that wait. Returns the last saved revision.
+priv fn write_waiting_rest(path: str, folder: str, lent: Lent, mut heard: Heard) -> record.file.RevisionPlace needs { publish.Outside } fails { Failed } {
+    let writer = LiveWriter.open(Opening { path: path.clone(), source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }, lent)?
+    defer writer.close()
+    let journal = record.journal.Journal.open(folder, 0, false)
+    defer journal.close()
+    journal.start(writer.segments()) catch { why => fail .Journal(why) }
+    let _ = writer.advance(mut journal, Orders.everything(), mut heard, lent, { so_far => so_far.commits.len() >= 3 })?
+    let saved = heard.commits[heard.commits.len() - 1].revision
+    let _ = writer.advance(mut journal, orders_of(.Everything, false), mut heard, lent, { _ => false })?
+    saved
+}
+
+test "the last save stays where a player opened it while the hours behind it are compacted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
+        let folder = std.r#test.TempDir.with_prefix("stays")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (path, journal) = (std.path.join(folder.path(), "a.battleplan"), std.path.join(folder.path(), "journal"))
+        let segment = publish.made.a_segment(1, [publish.made.Stretch { branch: 1, first: publish.made.FIRST, count: 600, load: 0, players: 1 }])?
+        publish.made.write_journal(journal, 0, std.bytes.of_str(publish.made.CAMPAIGN), [segment], true)?
+        let (pace, installed, heard) = (record.session.Pace.new(), publish.made.an_installation(), Heard.nothing())
+        defer pace.close()
+        let saved = write_waiting_rest(path, journal, Lent { pace, beside: .None, installed }, mut heard)?
+        // Compactions came, also the one at the end, and none of them touched the save.
+        assert heard.compactions.any({ one => one is .Installed { .. } }) && heard.commits[heard.commits.len() - 1].is_finished
+        assert record.session.holds_revision(path, saved) && record.session.Newest.of(path)?.saved == .Some(saved)
+        assert publish.made.count_right_saved_hours(path)? == 72 && publish.made.count_right_hours(path)? == 600
+        // So the hours that wait can still be taken away.
+        discard_tail(path, record.session.Newest.of(path)?.revision, saved, .Some("session"))?
+        assert publish.made.count_right_hours(path)? == 72
+    }
+}
+
 test "hours of a load that nobody wants are left out, and those of an open question wait" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, lua.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.process.Native } {
         let folder = std.r#test.TempDir.with_prefix("wanted")?
