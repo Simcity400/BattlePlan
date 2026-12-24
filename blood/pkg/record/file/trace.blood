@@ -32,7 +32,10 @@ pub struct Trace {
     priv refused: Option<Refused>
 }
 
-pub fn Trace.new() -> Trace { Trace { kind: .Number, first: 0, last: 0, cells: CellBook.new(), start: [], runs: [], changes: [], count: 0, now: [], numbers: [], refused: .None } }
+pub fn Trace.new() -> Trace { Trace.over(0, 0) }
+
+/// An empty one for these hours, for whoever tells it the cells himself, as a `Watcher` is told them.
+pub fn Trace.over(first: i32, last: i32) -> Trace { Trace { kind: .Number, first, last, cells: CellBook.new(), start: [], runs: [], changes: [], count: 0, now: [], numbers: [], refused: .None } }
 
 /// The changes, run by run: the hours after the first one in the upper half, the number of the new cell in the lower.
 @inline
@@ -489,7 +492,7 @@ priv fn Trace.walk_bundled(mut trace: Trace, shared: SharedChanges, raw: [u8], s
         if chunk.present >> own & 1 == 0 || !wanted.wants(chunk.number) { continue }
         let (states, values) = find_bundled_planes(Cursor.over(body[chunk.planes..chunk.end]), chunk.present, own)?
         let first = trace.runs.len()
-        let changes = trace.pick(shared, chunk, own)
+        let changes = trace.pick(shared, chunk, own, (entry.last.to_i64() - entry.first.to_i64()).to_u64())?
         let marks = Marks.flagged(states, changes)?
         if states.remaining() != 1 + marks.bits.len() { fail damaged("a table bundle chunk", "holds states of another length than its changes need") }
         trace.take_values(first, marks, values, column.law)?
@@ -497,9 +500,10 @@ priv fn Trace.walk_bundled(mut trace: Trace, shared: SharedChanges, raw: [u8], s
     if trace.count != column.changes { fail damaged(BUNDLE, "extracted a different change count than declared") }
 }
 
-/// Takes the rows and hours of one column out of a chunk's events, and answers how many they are.
+/// Takes the rows and hours of one column out of a chunk's events, and answers how many they are. The hours of a bundle may go on after
+/// the epoch's last one, `through`, but only for other columns.
 @overflow(wrap)
-priv fn Trace.pick(mut trace: Trace, shared: SharedChanges, chunk: SharedChunk, own: u64) -> u64 {
+priv fn Trace.pick(mut trace: Trace, shared: SharedChanges, chunk: SharedChunk, own: u64, through: u64) -> u64 fails { Refused } {
     let hours = shared.hours.view_of()[chunk.events..chunk.events_end]
     let masks = shared.masks.view_of()[chunk.events..chunk.events_end]
     // One more, because an event of another column is written as well, and then written over.
@@ -519,7 +523,9 @@ priv fn Trace.pick(mut trace: Trace, shared: SharedChanges, chunk: SharedChunk, 
             }
         }
         at = end
-        if picked > before { trace.runs.push(RowRun { row: run.row, changes: (picked - before).to_u32() }) }
+        if picked == before { continue }
+        if out[picked - 1] >> 32 > through { fail damaged(BUNDLE, "holds a change outside its part or out of hour order") }
+        trace.runs.push(RowRun { row: run.row, changes: (picked - before).to_u32() })
     }
     picked
 }
