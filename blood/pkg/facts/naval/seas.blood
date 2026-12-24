@@ -292,7 +292,7 @@ pub struct SupremacyDrawing { rules: SeaRules }
 pub fn SupremacyDrawing.new(move rules: SeaRules) -> SupremacyDrawing { SupremacyDrawing { rules } }
 impl facts.sweep.Drawing for SupremacyDrawing {
     fn looks_at(_drawing: SupremacyDrawing) -> Vec<facts.kit.Field> { [field for field in CONTROL_READS] }
-    fn put_lines(mut drawing: SupremacyDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: SupremacyDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let control: view facts.kit.TableAt = past.at(facts.kit.NAVAL_REGION_CONTROL)
         if !control.complete() { out.blind(control.stand.refused("Naval supremacy is").why); return }
         let moves: view facts.sweep.Moves = past.moves(facts.kit.NAVAL_REGION_CONTROL)
@@ -534,7 +534,7 @@ pub struct ConvoysDrawing { crossed: Vec<u64>, countries: Vec<(u32, u32)> }
 pub fn ConvoysDrawing.new() -> ConvoysDrawing { ConvoysDrawing { crossed: [], countries: [] } }
 impl facts.sweep.Drawing for ConvoysDrawing {
     fn looks_at(_drawing: ConvoysDrawing) -> Vec<facts.kit.Field> { convoys_reads() }
-    fn put_lines(mut drawing: ConvoysDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
+    fn put_lines(mut drawing: ConvoysDrawing, _found: facts.all.Found, _entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let efficiency: view facts.kit.TableAt = past.at(facts.kit.REGIONAL_CONVOY_EFFICIENCY)
         let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
         if convoys_refused(efficiency, links) is .Some(refused) { out.blind(refused.why); return }

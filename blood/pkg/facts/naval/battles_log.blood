@@ -1,0 +1,431 @@
+/// `naval.battles-log`: every battle at sea, with its losses as far as they are known, and how it ended.
+///
+/// The rows of each run are put together from what its sweep saw (`NavalBattles`), run after run: a battle that went on when a game was saved is
+/// the same one in the run that loaded it, and a result that came later changes the row of the run that saw the battle begin.
+namespace facts.naval
+
+/// The figures and texts of a row. Of the attacker and the defender the figure is the slot of the leading country.
+pub const BATTLES_DATE: u64 = 0
+pub const BATTLES_ATTACKER: u64 = 1
+pub const BATTLES_DEFENDER: u64 = 2
+pub const BATTLES_ATTACKER_SHIPS: u64 = 3
+pub const BATTLES_DEFENDER_SHIPS: u64 = 4
+pub const BATTLES_ATTACKER_CONVOYS: u64 = 5
+pub const BATTLES_DEFENDER_CONVOYS: u64 = 6
+pub const BATTLES_ATTACKER_SUNK: u64 = 7
+pub const BATTLES_DEFENDER_SUNK: u64 = 8
+pub const BATTLES_ATTACKER_CONVOYS_SUNK: u64 = 9
+pub const BATTLES_DEFENDER_CONVOYS_SUNK: u64 = 10
+pub const BATTLES_ATTACKER_IC: u64 = 11
+pub const BATTLES_DEFENDER_IC: u64 = 12
+pub const BATTLES_PLACE_TEXT: u64 = 0
+pub const BATTLES_RESULT_TEXT: u64 = 1
+/// The column that a page is chosen by, counted as in the descriptor: `facts.kit.Filter.of(facts.naval.BATTLES_COUNTRY, [slot])`. Those
+/// that a page is ordered by are counted the same way.
+pub const BATTLES_COUNTRY: u8 = 15
+pub const BATTLES_DATE_COLUMN: u8 = 0
+pub const BATTLES_ATTACKER_IC_COLUMN: u8 = 12
+pub const BATTLES_DEFENDER_IC_COLUMN: u8 = 13
+/// Behind the figures above stands the country by which rows are only looked up.
+priv const BATTLES_LOOKUP: u64 = 13
+
+priv const SO_FAR: str = "Observed losses so far: a lower bound until the battle result is recorded"
+priv const SHIPS_MISSING: str = "Engaged ships were not recorded"
+priv const CONVOYS_MISSING: str = "Engaged convoys were not recorded"
+priv const SUNK_MISSING: str = "Ships sunk were not recorded"
+priv const CONVOYS_SUNK_MISSING: str = "Convoys sunk were not recorded"
+priv const IC_MISSING: str = "IC lost was not recorded"
+
+/// Everything that a row shows. `why`: the places of the reasons why a side has no country, in the log's `reasons`. `so_far`: the losses may go on.
+/// `is_result`: the row is known from its result alone, whose number is in `combat`.
+@derive(Copy, Eq)
+struct BattleShown {
+    date: i32
+    province: Option<u32>
+    port_strike: bool
+    leads: [Option<u32>; 2]
+    why: [Option<u32>; 2]
+    ships: [Option<u32>; 2]
+    convoys: [Option<u32>; 2]
+    sunk: [Option<u32>; 2]
+    convoys_sunk: [Option<u32>; 2]
+    ic: [Option<i64>; 2]
+    status: u8
+    so_far: bool
+    is_result: bool
+    combat: u64
+    first_hour: i32
+}
+
+/// A battle that something may still happen to. `run`, `row`: where its row stands. `result`: the number of its result.
+struct OpenBattle { run: u32, row: u32, shown: Option<BattleShown>, now: BattleShown, slots: [Vec<u32>; 2], lost: Vec<FoundLoss>, result: Option<u64> }
+/// One that goes on, with its warships in the last hour that could be told. `place`: among the open battles.
+struct ActiveBattle { combat: u64, first_hour: i32, place: u32, ships: Vec<RosterShip>, convoy_only: bool }
+/// Everything that goes from hour to hour, and from a run into the next.
+pub struct OpenBattles {
+    battles: Vec<OpenBattle>
+    /// By combat and first hour, and by the number of the result.
+    lives: Map<(u64, i32), u32>
+    results: Map<u64, u32>
+    active: Vec<ActiveBattle>
+    /// The last hour that could be told.
+    lit: Option<i32>
+    next: u64
+    reasons: Vec<str>
+}
+pub fn OpenBattles.nothing() -> OpenBattles { OpenBattles { battles: [], lives: Map.new(), results: Map.new(), active: [], lit: .None, next: 0, reasons: [] } }
+priv fn OpenBattles.twin(open: OpenBattles) -> OpenBattles {
+    OpenBattles {
+        battles: [own.twin() for own in open.battles], lives: open.lives.clone(), results: open.results.clone(), active: [own.twin() for own in open.active]
+        lit: open.lit, next: open.next, reasons: open.reasons.clone()
+    }
+}
+priv fn OpenBattle.twin(own: OpenBattle) -> OpenBattle { OpenBattle { run: own.run, row: own.row, shown: own.shown, now: own.now, slots: own.slots.clone(), lost: own.lost.clone(), result: own.result } }
+priv fn ActiveBattle.twin(own: ActiveBattle) -> ActiveBattle { ActiveBattle { combat: own.combat, first_hour: own.first_hour, place: own.place, ships: own.ships.clone(), convoy_only: own.convoy_only } }
+/// Whole hours were not recorded before the next run: no battle is followed over them, and a result that is still listed is a row of its own.
+pub fn OpenBattles.breaks_off(mut open: OpenBattles) { open = OpenBattles { next: open.next, reasons: open.reasons.clone(), ..OpenBattles.nothing() } }
+
+/// The rows of the log in one run, ready for pages, with what the run did to those of the runs before it. It is made once, when a recording is
+/// opened. `log`: what `Dataset.log_rows` answers. `changes`: one for each of `log.amended`.
+pub struct BattlesLog { pub log: facts.kit.LogRows, rows: Vec<BattleShown>, changes: Vec<BattleShown>, reasons: Vec<str>, start: OpenBattles }
+/// The hours of a run that a line has of it.
+@derive(Copy)
+pub struct BattleSpan { pub run: u32, pub first: i32, pub last: i32 }
+/// The rows of a run, which begins with what the runs before it left open.
+///
+///     let start = facts.naval.battles_open(before, log_before, span_before)
+///     let log = facts.naval.battles_log(found, span, move start)
+pub fn battles_log(found: NavalBattles, span: BattleSpan, move start: OpenBattles) -> BattlesLog {
+    let begun = start.twin()
+    let (log, _) = replay_battles(found, span, move start)
+    BattlesLog { start: move begun, ..log }
+}
+/// What was open at the end of the span of a run.
+pub fn battles_open(found: NavalBattles, log: BattlesLog, span: BattleSpan) -> OpenBattles {
+    let (_, open) = replay_battles(found, span, log.start.twin())
+    open
+}
+
+/// The log of a run on its way. `places`: by the place in `NavalBattles.lives`, that of the open battle. `next`: how much of each list is done:
+/// live, fallen, rosters, gone, results and results that are gone. `touched`: the open battles that this hour may have changed.
+priv struct BattleReplay { run: u32, found: view NavalBattles, book: facts.sweep.LogBook, rows: Vec<BattleShown>, changes: Vec<BattleShown>, places: Vec<Option<u32>>, next: [u64; 6], touched: Vec<u32> }
+priv fn replay_battles(found: NavalBattles, span: BattleSpan, move start: OpenBattles) -> (BattlesLog, OpenBattles) {
+    let open = move start
+    let replay = BattleReplay { run: span.run, found, book: facts.sweep.LogBook.new(), rows: [], changes: [], places: [.None for _ in found.lives], next: [0, 0, 0, 0, 0, 0], touched: [] }
+    tell_dark(found.dark, found.reasons, span.first, span.last, mut replay.book)
+    // In the first hour that can be told every battle of the hour is met, so what the runs before left open goes on now or never.
+    let meets = first_lit(found.dark, span.first)
+    if meets <= span.last { replay.meet(mut open, meets) }
+    loop {
+        let hour = replay.next_hour()
+        if hour > span.last { break }
+        replay.go_through(mut open, hour)
+        replay.publish(mut open, hour)
+    }
+    if last_lit(found.dark, span) is .Some(hour) { open.lit = .Some(hour) }
+    let (log, order) = replay.book.finish(span.last)
+    let changes: Vec<BattleShown> = [replay.changes[at.to_u64()] for at in order]
+    (BattlesLog { log, rows: replay.rows.clone(), changes, reasons: open.reasons.clone(), start: OpenBattles.nothing() }, open)
+}
+/// The first hour from one on that is not dark, or the largest number there is.
+priv fn first_lit(dark: [facts.kit.DarkHours], from: i32) -> i32 {
+    let hour = from
+    for hours in dark { if hours.first <= hour && hour <= hours.last { hour = hours.last.saturating_add(1) } }
+    hour
+}
+/// The last hour of the span that is not dark.
+priv fn last_lit(dark: [facts.kit.DarkHours], span: BattleSpan) -> Option<i32> {
+    let hour = span.last
+    for at in 0..dark.len() { let hours = dark[dark.len() - 1 - at]; if hours.first <= hour && hour <= hours.last { hour = hours.first.saturating_sub(1) } }
+    if hour >= span.first { .Some(hour) } else { .None }
+}
+priv fn BattleReplay.next_hour(replay: BattleReplay) -> i32 {
+    let found: view NavalBattles = replay.found
+    let next = std.i32.MAX
+    if replay.next[0] < found.live.len() { next = std.num.min(next, found.live[replay.next[0]].hour) }
+    if replay.next[1] < found.fallen.len() { next = std.num.min(next, found.fallen[replay.next[1]].hour) }
+    if replay.next[2] < found.rosters.len() { next = std.num.min(next, found.rosters[replay.next[2]].hour) }
+    if replay.next[3] < found.gone.len() { next = std.num.min(next, found.gone[replay.next[3]].hour) }
+    if replay.next[4] < found.results.len() { next = std.num.min(next, found.results[replay.next[4]].hour) }
+    if replay.next[5] < found.results_gone.len() { next = std.num.min(next, found.results_gone[replay.next[5]].hour) }
+    next
+}
+/// The run's first hour that can be told, and whatever lies before it.
+priv fn BattleReplay.meet(mut replay: BattleReplay, mut open: OpenBattles, hour: i32) {
+    let before = std.mem.replace(mut open.active, [])
+    let results: Set<u64> = Set.new()
+    for own in replay.found.results { if own.hour <= hour { let _ = results.insert(own.result) } }
+    // Those that go on under another first hour are found among `before` by their ships.
+    let is_first = !replay.found.first.is_empty() && replay.found.first[0].hour == hour && open.lit == .Some(hour - 1)
+    let resumed: Vec<u32> = if is_first { replay.resume(mut open, before, hour) } else { [] }
+    let left: Vec<u32> = []
+    for at in 0..before.len() {
+        let place = before[at].place
+        if resumed.contains(place) || replay.found.live.any({ own => own.hour <= hour && replay.found.lives[own.battle.to_u64()].combat == before[at].combat && replay.found.lives[own.battle.to_u64()].first_hour == before[at].first_hour }) { continue }
+        left.push(at.to_u32())
+    }
+    replay.go_through(mut open, hour)
+    for at in left {
+        let own: view ActiveBattle = before[at.to_u64()]
+        open.end(own.place, is_first && replay.is_unharmed_over_load(own))
+        replay.touch(own.place)
+    }
+    let gone: Vec<u64> = []
+    open.results.for_each { result, _ => if !results.contains(result) { gone.push(result) } }
+    for result in gone { let _ = open.results.remove(result) }
+    replay.publish(mut open, hour)
+}
+/// After a load the recorder meets every battle anew, in the run's first hour. It is the one of the hour before when its combat has the same
+/// number, lies in the same province and has the same ships, none of which sank a convoy since. Returns the open battles that go on so.
+priv fn BattleReplay.resume(replay: BattleReplay, mut open: OpenBattles, before: [ActiveBattle], hour: i32) -> Vec<u32> {
+    let found: view NavalBattles = replay.found
+    let resumed: Vec<u32> = []
+    for sight in found.live {
+        if sight.hour > hour { break }
+        let live = found.lives[sight.battle.to_u64()]
+        if live.first_hour != hour || sight.province is .None { continue }
+        let .Some(crew) = found.rosters.find_index({ own => own.battle == sight.battle && own.hour <= hour }) else { continue }
+        let ships: view Vec<RosterShip> = found.crews[found.rosters[crew].roster.to_u64()].ships
+        if ships.is_empty() { continue }
+        let .Some(at) = before.find_index({ own => own.combat == live.combat && own.ships == ships && !resumed.contains(own.place) }) else { continue }
+        let place = before[at].place
+        if open.battles[place.to_u64()].now.status != GOES_ON || open.battles[place.to_u64()].now.province != sight.province { continue }
+        open.lives.insert((live.combat, live.first_hour), place)
+        open.battles[place.to_u64()].now.combat = live.combat
+        open.battles[place.to_u64()].now.first_hour = live.first_hour
+        resumed.push(place)
+    }
+    resumed
+}
+/// Whether a battle of the run before is gone in this run's first hour without a result, and every ship is afloat that sank nothing since.
+priv fn BattleReplay.is_unharmed_over_load(replay: BattleReplay, own: ActiveBattle) -> bool {
+    let first: view FirstHour = replay.found.first[0]
+    if !own.convoy_only || own.ships.is_empty() { return false }
+    let (.Some(combats), .Some(sources)) = (first.combats, first.sources) else { return false }
+    !combats.contains(own.combat) && !sources.contains(own.combat) && own.ships.all({ ship => first.ships.contains(ship) })
+}
+priv fn BattleReplay.touch(mut replay: BattleReplay, place: u32) { if !replay.touched.contains(place) { replay.touched.push(place) } }
+
+/// Takes in everything up to an hour.
+priv fn BattleReplay.go_through(mut replay: BattleReplay, mut open: OpenBattles, through: i32) {
+    let found: view NavalBattles = replay.found
+    while replay.next[0] < found.live.len() && found.live[replay.next[0]].hour <= through {
+        let sight = found.live[replay.next[0]]
+        replay.next[0] += 1
+        replay.see(mut open, sight)
+    }
+    while replay.next[1] < found.fallen.len() && found.fallen[replay.next[1]].hour <= through {
+        let own = found.fallen[replay.next[1]]
+        replay.next[1] += 1
+        if replay.places[own.battle.to_u64()] is .Some(place) { open.lose(place, own.loss); replay.touch(place) }
+    }
+    while replay.next[2] < found.rosters.len() && found.rosters[replay.next[2]].hour <= through {
+        let own = found.rosters[replay.next[2]]
+        replay.next[2] += 1
+        let live = found.lives[own.battle.to_u64()]
+        let .Some(at) = open.active.find_index({ held => held.combat == live.combat && held.first_hour == live.first_hour }) else { continue }
+        open.active[at].ships = found.crews[own.roster.to_u64()].ships.clone()
+        open.active[at].convoy_only = own.convoy_only
+    }
+    while replay.next[3] < found.gone.len() && found.gone[replay.next[3]].hour <= through {
+        let own = found.gone[replay.next[3]]
+        replay.next[3] += 1
+        let live = found.lives[own.battle.to_u64()]
+        open.active.retain { held => held.combat != live.combat || held.first_hour != live.first_hour }
+        if replay.places[own.battle.to_u64()] is .Some(place) { open.end(place, own.unharmed); replay.touch(place) }
+    }
+    while replay.next[5] < found.results_gone.len() && found.results_gone[replay.next[5]].hour <= through {
+        let _ = open.results.remove(found.results_gone[replay.next[5]].result)
+        replay.next[5] += 1
+    }
+    while replay.next[4] < found.results.len() && found.results[replay.next[4]].hour <= through {
+        let sight = found.results[replay.next[4]]
+        replay.next[4] += 1
+        replay.take_result(mut open, sight)
+    }
+}
+priv fn blank_battle(date: i32) -> BattleShown {
+    BattleShown {
+        date, province: .None, port_strike: false, leads: [.None, .None], why: [.None, .None], ships: [.None, .None], convoys: [.None, .None], sunk: [.None, .None], convoys_sunk: [.None, .None]
+        ic: [.None, .None], status: GOES_ON, so_far: true, is_result: false, combat: 0, first_hour: 0
+    }
+}
+priv fn OpenBattles.add(mut open: OpenBattles, now: BattleShown, result: Option<u64>) -> u32 {
+    open.battles.push(OpenBattle { run: 0, row: 0, shown: .None, now, slots: [[], []], lost: [], result })
+    open.battles.len().to_u32() - 1
+}
+/// A battle that goes on, as an hour shows it.
+priv fn BattleReplay.see(mut replay: BattleReplay, mut open: OpenBattles, sight: LiveSight) {
+    let live = replay.found.lives[sight.battle.to_u64()]
+    let known = open.lives.get_cloned((live.combat, live.first_hour))
+    let place: u32 = if known is .Some(own) { own } else { open.add(BattleShown { combat: live.combat, first_hour: live.first_hour, ..blank_battle(live.first_hour) }, .None) }
+    if known is .None { open.lives.insert((live.combat, live.first_hour), place) }
+    replay.places[sight.battle.to_u64()] = .Some(place)
+    if !open.active.any({ held => held.combat == live.combat && held.first_hour == live.first_hour }) { open.active.push(ActiveBattle { combat: live.combat, first_hour: live.first_hour, place, ships: [], convoy_only: false }) }
+    replay.touch(place)
+    let at = place.to_u64()
+    if open.battles[at].result is .Some(_) { return }
+    if sight.province is .Some(_) { open.battles[at].now.province = sight.province }
+    open.battles[at].now.ships = sight.ships
+    open.battles[at].now.convoys = sight.convoys
+    open.battles[at].now.sunk = sight.sunk
+    open.battles[at].now.convoys_sunk = sight.convoys_sunk
+    open.battles[at].now.status = GOES_ON
+    for side in 0..2u64 { replay.place_side(mut open, at, side, sight.sides[side]) }
+    open.count_ic(at)
+}
+/// Takes the countries of a side. One that names none leaves those that were known.
+priv fn BattleReplay.place_side(replay: BattleReplay, mut open: OpenBattles, at: u64, side: u64, place: u32) {
+    let own: view FoundCountries = replay.found.sides[place.to_u64()]
+    if own.slots.is_empty() && !open.battles[at].slots[side].is_empty() { return }
+    let why: Option<u32> = .None
+    if own.why is .Some(reason) {
+        let text = std.text.from_utf8_lossy(replay.found.reasons[reason.to_u64()])
+        let held = open.reasons.find_index({ known => known == text }) ?? open.reasons.len()
+        if held == open.reasons.len() { open.reasons.push(text) }
+        why = .Some(held.to_u32())
+    }
+    open.battles[at].slots[side] = own.slots.clone()
+    open.battles[at].now.leads[side] = if own.slots.is_empty() { .None } else { .Some(own.slots[0]) }
+    // With a country the row does not say that others are missing.
+    open.battles[at].now.why[side] = if own.slots.is_empty() { why } else { .None }
+}
+priv fn OpenBattles.count_ic(mut open: OpenBattles, at: u64) {
+    let ic = lost_ic(open.battles[at].lost, open.battles[at].now.sunk)
+    open.battles[at].now.ic = ic
+}
+/// A ship was sunk. What it cost when it was seen so first stays.
+priv fn OpenBattles.lose(mut open: OpenBattles, place: u32, loss: FoundLoss) {
+    let at = place.to_u64()
+    if open.battles[at].result is .Some(_) || open.battles[at].lost.any({ held => held.side == loss.side && held.place == loss.place }) { return }
+    open.battles[at].lost.push(loss)
+    open.count_ic(at)
+}
+/// The battle is over, and no result says how. `unharmed`: nothing speaks for a loss that nobody saw.
+priv fn OpenBattles.end(mut open: OpenBattles, place: u32, unharmed: bool) {
+    let at = place.to_u64()
+    if open.battles[at].result is .Some(_) || open.battles[at].now.status != GOES_ON { return }
+    let nothing: [Option<u32>; 2] = [.Some(0), .Some(0)]
+    let is_sure = unharmed && open.battles[at].now.sunk == nothing && open.battles[at].now.convoys_sunk == nothing && open.battles[at].lost.is_empty()
+    open.battles[at].now.status = if is_sure { NO_LOSS } else { ENDED }
+}
+priv fn BattleReplay.take_result(mut replay: BattleReplay, mut open: OpenBattles, sight: ResultSight) {
+    let known = open.results.get_cloned(sight.result)
+    let linked: Option<u32> = if known is .None && sight.combat != 0 { open.lives.get_cloned((sight.combat, sight.first_hour)) } else { known }
+    let place: u32 = if linked is .Some(own) { own } else {
+        open.add(BattleShown { province: sight.province, port_strike: sight.port_strike, status: sight.status, is_result: true, combat: sight.result, ..blank_battle(sight.result_hour) }, .Some(sight.result))
+    }
+    open.results.insert(sight.result, place)
+    replay.touch(place)
+    let at = place.to_u64()
+    if sight.province is .Some(_) { open.battles[at].now.province = sight.province }
+    if sight.port_strike { open.battles[at].now.port_strike = true }
+    open.battles[at].now.status = sight.status
+    let is_first = open.battles[at].result is .None
+    open.battles[at].result = .Some(sight.result)
+    if sight.is_seen || is_first {
+        open.battles[at].now.ships = sight.ships
+        open.battles[at].now.convoys = sight.convoys
+        open.battles[at].now.sunk = sight.sunk
+        open.battles[at].now.convoys_sunk = sight.convoys_sunk
+        open.count_ic(at)
+    }
+    for side in 0..2u64 { replay.place_side(mut open, at, side, sight.sides[side]) }
+}
+/// Writes down everything that the hour changed.
+priv fn BattleReplay.publish(mut replay: BattleReplay, mut open: OpenBattles, hour: i32) {
+    let touched = std.mem.replace(mut replay.touched, [])
+    touched.sort()
+    for place in touched {
+        let at = place.to_u64()
+        open.battles[at].now.so_far = open.battles[at].result is .None && open.battles[at].now.status != NO_LOSS
+        let now = open.battles[at].now
+        if open.battles[at].shown == .Some(now) { continue }
+        if open.battles[at].shown is .None {
+            let row = replay.book.born(hour, open.next)
+            open.next += 1
+            open.battles[at].run = replay.run
+            open.battles[at].row = row
+            replay.rows.push(now)
+            let slots: Vec<u32> = open.battles[at].slots[0].clone()
+            slots.append_copy(open.battles[at].slots[1])
+            slots.sort()
+            slots.dedup()
+            for slot in slots { replay.book.choose(row, BATTLES_COUNTRY, slot.to_u64(), hour) }
+        } else {
+            replay.changes.push(now)
+            replay.book.amend(open.battles[at].run, open.battles[at].row, hour)
+        }
+        open.battles[at].shown = .Some(now)
+    }
+}
+
+/// A battle's row as it is at an hour: as it was born, with every change up to then. For `Dataset.put_log_row`:
+///
+///     let now = facts.naval.BattleNow.of(own, row.row)
+///     for change in row.changes { now.change(logs[change.run], change.at) }
+///     now.put(run, mut answer)          // how many rows it put there, 1
+pub struct BattleNow { row: u32, shown: BattleShown, whys: [str; 2] }
+pub fn BattleNow.of(log: BattlesLog, row: u32) -> BattleNow { let shown = log.rows[row.to_u64()]; BattleNow { row, shown, whys: whys_of(log, shown) } }
+/// `later`: the log of the run that changed it. `at`: the place of the change in its `log.amended`.
+pub fn BattleNow.change(mut now: BattleNow, later: BattlesLog, at: u32) {
+    now.shown = later.changes[at.to_u64()]
+    now.whys = whys_of(later, now.shown)
+}
+priv fn whys_of(log: BattlesLog, shown: BattleShown) -> [str; 2] { [why_of(log, shown.why[0]), why_of(log, shown.why[1])] }
+priv fn why_of(log: BattlesLog, place: Option<u32>) -> str { if place is .Some(own) { log.reasons[own.to_u64()].clone() } else { "" } }
+/// The ids of a row: the province, whether it was a port strike, how it stands, and the battle's key.
+priv const BATTLE_IDS: u64 = 4
+pub fn BattleNow.put(now: BattleNow, run: u32, mut answer: facts.kit.Answer) -> u32 {
+    let own = now.shown
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | now.row.to_u64(), low: 0 })
+    answer.push(BATTLES_DATE, .Known(own.date.to_i64()))
+    for side in 0..2u64 {
+        let lead: facts.kit.Figure = if own.leads[side] is .Some(slot) { .Known(slot.to_i64()) } else if own.why[side] is .Some(_) { facts.kit.Figure.missing(now.whys[side]) } else { .Nothing }
+        answer.push(BATTLES_ATTACKER + side, lead)
+        answer.push(BATTLES_ATTACKER_SHIPS + side, count_figure(own.ships[side], false, SHIPS_MISSING))
+        answer.push(BATTLES_ATTACKER_CONVOYS + side, count_figure(own.convoys[side], false, CONVOYS_MISSING))
+        answer.push(BATTLES_ATTACKER_SUNK + side, count_figure(own.sunk[side], own.so_far, SUNK_MISSING))
+        answer.push(BATTLES_ATTACKER_CONVOYS_SUNK + side, count_figure(own.convoys_sunk[side], own.so_far, CONVOYS_SUNK_MISSING))
+        answer.push(BATTLES_ATTACKER_IC + side, so_far_figure(own.ic[side], own.so_far, IC_MISSING))
+    }
+    answer.push(BATTLES_LOOKUP, .Nothing)
+    answer.ids.push(if own.province is .Some(province) { .Number(province.to_u64()) } else { .Nothing })
+    answer.ids.push(.Number(if own.port_strike { 1 } else { 0 }))
+    answer.ids.push(.Number(own.status.to_u64()))
+    let key: game.model.battle_link.NavalBattleKey = if own.is_result { .Result { id: own.combat } } else { .Live { combat: own.combat, first_hour: own.first_hour } }
+    let word = answer.word(key.encode())
+    answer.ids.push(word)
+    1
+}
+priv fn count_figure(count: Option<u32>, so_far: bool, missing: str) -> facts.kit.Figure { so_far_figure(if count is .Some(number) { .Some(number.to_i64()) } else { .None }, so_far, missing) }
+priv fn so_far_figure(units: Option<i64>, so_far: bool, missing: str) -> facts.kit.Figure {
+    let .Some(number) = units else { return facts.kit.Figure.missing(missing) }
+    if so_far { .Incomplete { units: number, remark: .AtLeast, why: SO_FAR } } else { .Known(number) }
+}
+
+/// Place, result and the battle's key.
+pub fn battles_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(3, 0)
+    for row in rows {
+        let at = row.to_u64() * BATTLE_IDS
+        names.texts[0].push(.Some(battle_place(if answer.ids[at] is .Number(province) { .Some(province.to_u32()) } else { .None }, number_at(answer, at + 1) != 0)))
+        names.texts[1].push(.Some(known_or(battle_status(answer, row.to_u64()).name(), "")))
+        names.texts[2].push(.Some(known_or(word_at(answer, at + 3), "")))
+    }
+    names
+}
+/// How a battle stands, without its words: a view colours it.
+pub fn battle_status(answer: facts.kit.Answer, row: u64) -> game.model.naval_battle.NavalBattleStatus { status_of(number_at(answer, row * BATTLE_IDS + 2)) }
+pub fn battle_key_of(answer: facts.kit.Answer, row: u64) -> Option<game.model.battle_link.NavalBattleKey> { game.model.battle_link.NavalBattleKey.parse(word_at(answer, row * BATTLE_IDS + 3)) }
+
+/// `Eastern North Sea`, `Port strike · Eastern North Sea`, or in part `Sea zone 5521`.
+fn battle_place(province: Option<u32>, port_strike: bool) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let own = province ?? 0
+    if own == 0 { return not_known(game.model.naval_battle.LOCATION_NOT_RECORDED) }
+    let before = if port_strike { "Port strike \u{b7} " } else { "" }
+    match facts.shared.province_area_name(own) {
+        .Ok(area) => known_or("$before$area", game.model.naval_battle.LOCATION_NOT_RECORDED)
+        .Err(why) => in_part("${before}Sea zone $own", why)
+    }
+}

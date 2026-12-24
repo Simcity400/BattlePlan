@@ -64,6 +64,17 @@ fn slot_rows(table: facts.kit.TableAt, which: facts.kit.Which) -> Vec<u32> {
     }
     rows
 }
+/// The slots in which a country stands, in their order: those that somebody holds, but for places that are only kept free. The desk needs
+/// `Holding` and `Vacant`. It is `facts.kit.standing_slots` for whoever has a desk.
+fn standing(desk: facts.shared.Desk) -> Vec<u32> {
+    let holding: view facts.kit.Holding = desk.holding()
+    let vacant = desk.vacant()
+    [slot for slot in holding.slots() if !(is_among(vacant, slot) && holding.holder(slot) is .One { .. })]
+}
+priv fn is_among(slots: [u32], slot: u32) -> bool {
+    let at = slots.partition_point({ own => own < slot })
+    at < slots.len() && slots[at] == slot
+}
 /// A number of the game that has to lie between 0 and `most`; any other is taken as not recorded.
 fn number_within(table: facts.kit.TableAt, field: facts.kit.Field, row: u32, most: i64) -> Option<i64> {
     let number = table.number(field, row)?

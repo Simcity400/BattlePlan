@@ -1,0 +1,536 @@
+/// Ships sunk, one by one, as the game's own list names them.
+///
+/// `naval.sinkings-log`, `naval.sunk-classes` and `naval.battle-details` each have their own rule for what is new in that list. The first two are
+/// told from one finding, which keeps how many equal entries every reading of the list had. The log asks for more than any reading before it on
+/// the line had, the classes for more than the last one.
+namespace facts.naval
+
+const SUNK_ENTRIES: facts.kit.Field = facts.kit.SUNK_SHIPS.field("entries")
+const SUNK_UNREADABLE: str = "Sunk ships could not be read from the recording"
+
+/// The game's list of all sunk ships, read each time it has changed. It is one cell that grows to thousands of ships, of which nearly all are
+/// the same as before: only what lies between the two parts that are alike is read. Rust read all of it, once for each of its three folds.
+struct SunkList {
+    /// The entries without their number in front, where each begins, with the end behind them, and which ship each is.
+    bytes: Vec<u8>
+    starts: Vec<u64>
+    ships: Vec<u32>
+    /// By ship: how many entries are this one.
+    counts: Vec<u32>
+    /// Every different entry in the order in which they came, and their places by their bytes.
+    known: Vec<record.tables.base.SunkShipEntry>
+    places: Map<Vec<u8>, u32>
+}
+/// An entry that is more than the last reading had: which one, and how many equal ones the list has with it.
+@derive(Copy, Eq)
+struct MoreSunk { ship: u32, nth: u32 }
+fn SunkList.new() -> SunkList { SunkList { bytes: [], starts: [0], ships: [], counts: [], known: [], places: Map.new() } }
+/// Takes a reading of the list and returns what it has more than the one before, in the list's order. Nothing when it cannot be read: then the
+/// one before stays the last.
+fn SunkList.take(mut list: SunkList, cell: [u8]) -> Option<Vec<MoreSunk>> {
+    let head: u64 = 0
+    let counted = try record.codec.take_varint_u32(cell, mut head)
+    let .Ok(count) = counted else { return .None }
+    let next: [u8] = cell[head..]
+    let held = list.ships.len()
+    let alike = same_start(list.bytes, next)
+    let front = list.starts.view_of().partition_point({ start => start <= alike }) - 1
+    let from = list.starts[front]
+    let tail = same_end(list.bytes, next, std.num.min(list.bytes.len(), next.len()) - from)
+    let back = std.num.max(list.starts.view_of().partition_point({ start => start < list.bytes.len() - tail }), front)
+    if back > held { back = held }
+    let end = next.len() - (list.bytes.len() - list.starts[back])
+    let (at, starts): (u64, Vec<u64>) = (from, [])
+    let entries: Vec<record.tables.base.SunkShipEntry> = []
+    while at < end {
+        starts.push(at)
+        let read: Result<record.tables.base.SunkShipEntry, record.Invalid> = try record.rows.Value.take(next, mut at)
+        let .Ok(entry) = move read else { return .None }
+        entries.push(entry)
+        // The entries behind do not begin where the bytes begin to be alike.
+        if at > end { end = next.len(); back = held }
+    }
+    if front + entries.len() + (held - back) != count.to_u64() { return .None }
+    starts.push(at)
+    let gone: Map<u32, u32> = Map.new()
+    for place in front..back { gone.insert(list.ships[place], (gone.get_cloned(list.ships[place]) ?? 0) + 1) }
+    let ships: Vec<u32> = []
+    let more: Vec<MoreSunk> = []
+    let place: u64 = 0
+    for entry in move entries {
+        let bytes = next[starts[place]..starts[place + 1]].to_vec()
+        let known = list.places.get_cloned(bytes) ?? list.known.len().to_u32()
+        if known.to_u64() == list.known.len() {
+            list.places.insert(bytes, known)
+            list.known.push(entry)
+            list.counts.push(0)
+        }
+        ships.push(known)
+        let left = gone.get_cloned(known) ?? 0
+        if left > 0 { gone.insert(known, left - 1) } else {
+            list.counts[known.to_u64()] += 1
+            more.push(MoreSunk { ship: known, nth: list.counts[known.to_u64()] })
+        }
+        place += 1
+    }
+    for ship in gone.keys_view() { list.counts[ship.to_u64()] -= gone.get_cloned(ship) ?? 0 }
+    let all: Vec<u32> = list.ships.slice(0, front)
+    all.append_copy(ships)
+    for old in back..held { all.push(list.ships[old]) }
+    let begins: Vec<u64> = list.starts.slice(0, front)
+    for old in 0..entries_in(starts) { begins.push(starts[old]) }
+    for old in back..held { begins.push(next.len() - (list.bytes.len() - list.starts[old])) }
+    begins.push(next.len())
+    list.ships = all
+    list.starts = begins
+    list.bytes = next.to_vec()
+    .Some(more)
+}
+/// The last of the starts is an end.
+priv fn entries_in(starts: [u64]) -> u64 { starts.len() - 1 }
+/// How many bytes are the same from the start on.
+priv fn same_start(a: [u8], b: [u8]) -> u64 {
+    let least = std.num.min(a.len(), b.len())
+    let at: u64 = 0
+    while at + 8 <= least && std.bytes.load_u64_le(a, at) == std.bytes.load_u64_le(b, at) { at += 8 }
+    while at < least && a[at] == b[at] { at += 1 }
+    at
+}
+/// The same from the end back, of the last `most` bytes.
+priv fn same_end(a: [u8], b: [u8], most: u64) -> u64 {
+    let at: u64 = 0
+    while at + 8 <= most && std.bytes.load_u64_le(a, a.len() - at - 8) == std.bytes.load_u64_le(b, b.len() - at - 8) { at += 8 }
+    while at < most && a[a.len() - at - 1] == b[b.len() - at - 1] { at += 1 }
+    at
+}
+
+/// A slot, and the numbers that its countries had in the game when a ship was seen to be sunk.
+@derive(Eq, record.rows.Value)
+pub struct SunkPlace { pub slot: u32, pub ids: Vec<u32> }
+/// The spelling of a ship class at the hour. `state`: 0 it is `text`, 1 none was recorded, 2 it could not be read, for the reason in `text`.
+@derive(Eq, record.rows.Value)
+pub struct SunkWord { pub state: u8, pub text: Vec<u8> }
+const SPELLED: u8 = 0
+const UNSPELLED: u8 = 1
+const UNREAD: u8 = 2
+/// An hour in which the list had more than before, and the first one of the run in which it could be read. `first`: the place of its first copy.
+/// `counted_from`: from when on the recorder counted ships then. `links`: 0, or one more than the place of the reason why no country has a slot.
+@derive(Copy, Eq, record.rows.Value)
+pub struct SunkReading { pub hour: i32, pub first: u32, pub counted_from: Option<i32>, pub links: u32 }
+/// An entry that the reading before did not have, `nth` of equal ones. `victim`, `killer`: places in `places`. `word`, `killer_word`: the classes
+/// of both ships, places in `words`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct SunkCopy { pub ship: u32, pub nth: u32, pub victim: Option<u32>, pub killer: Option<u32>, pub word: u32, pub killer_word: u32 }
+
+/// Every ship that the game's list of sunk ships gained in a run, by hour, with the countries' slots and the spelled class as they were then, and
+/// the hours in which the list could not be read.
+@derive(Eq, record.rows.Value)
+pub struct NavalSinkings {
+    /// Every different entry of the run.
+    pub ships: Vec<record.tables.base.SunkShipEntry>
+    pub readings: Vec<SunkReading>
+    pub copies: Vec<SunkCopy>
+    pub places: Vec<SunkPlace>
+    pub words: Vec<SunkWord>
+    pub dark: Vec<facts.kit.DarkHours>
+    pub reasons: Vec<Vec<u8>>
+}
+priv fn NavalSinkings.nothing() -> NavalSinkings { NavalSinkings { ships: [], readings: [], copies: [], places: [], words: [], dark: [], reasons: [] } }
+impl facts.sweep.Lasting for NavalSinkings {
+    fn name() -> str { "naval-sinkings" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: NavalSinkings, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [reading.hour for reading in found.readings]
+        let next: u32 = 0
+        for reading in found.readings {
+            if reading.first < next || reading.first.to_u64() > found.copies.len() || reading.links.to_u64() > found.reasons.len() { return false }
+            next = reading.first
+        }
+        let (places, words) = (found.places.len(), found.words.len())
+        facts.sweep.in_hours(hours, first, through) && facts.sweep.is_sound_dark(found.dark, found.reasons.len(), first, through)
+            && found.copies.all({ copy => copy.ship.to_u64() < found.ships.len() && (copy.victim ?? 0).to_u64() < std.num.max(places, 1) && (copy.killer ?? 0).to_u64() < std.num.max(places, 1) && copy.word.to_u64() < words && copy.killer_word.to_u64() < words })
+            && (places > 0 || found.copies.all({ copy => copy.victim is .None && copy.killer is .None }))
+    }
+}
+/// The copies of a reading, from place to place.
+priv fn NavalSinkings.span(found: NavalSinkings, reading: u64) -> (u64, u64) {
+    (found.readings[reading].first.to_u64(), if reading + 1 < found.readings.len() { found.readings[reading + 1].first.to_u64() } else { found.copies.len() })
+}
+/// Why the list could not be read at an hour.
+fn NavalSinkings.dark_at(found: NavalSinkings, hour: i32) -> Option<str> {
+    let at = found.dark.view_of().partition_point({ hours => hours.last < hour })
+    if at < found.dark.len() && found.dark[at].first <= hour { .Some(std.text.from_utf8_lossy(found.reasons[found.dark[at].why.to_u64()])) } else { .None }
+}
+
+/// Goes through a run for `NavalSinkings`.
+pub struct SinkingSweep {
+    found: NavalSinkings
+    list: SunkList
+    /// By word and by country, as the tables spell and place them now.
+    words: Map<u32, u32>
+    places: Map<u32, Option<u32>>
+    ids: SlotIds
+    is_lit: bool
+}
+pub fn SinkingSweep.new() -> SinkingSweep { SinkingSweep { found: NavalSinkings.nothing(), list: SunkList.new(), words: Map.new(), places: Map.new(), ids: SlotIds { pairs: [] }, is_lit: false } }
+pub fn SinkingSweep.found(move sweep: SinkingSweep) -> NavalSinkings {
+    let SinkingSweep { found, list, .. } = move sweep
+    let SunkList { known, .. } = move list
+    NavalSinkings { ships: known, ..found }
+}
+/// The key of the row that says how ships are counted: the slot and the country are 32 bits each that stand for the run, side and kind are 0.
+priv const SHIPS_OF_THE_RUN: record.file.Key = record.file.Key { high: 0xffff, low: 0xffff_ffff_ffff_0000 }
+impl facts.sweep.Sweep for SinkingSweep {
+    fn reads(_sweep: SinkingSweep) -> Vec<facts.kit.Field> { [SUNK_ENTRIES, LINK_SLOT, facts.shared.LITERAL, facts.kit.TAG_HOLDERS.rows(), COUNTED_FROM] }
+    fn only(_sweep: SinkingSweep) -> Vec<facts.kit.KeyRange> { [facts.kit.NAVAL_LOSS_TOTALS.between(SHIPS_OF_THE_RUN, SHIPS_OF_THE_RUN)] }
+    fn hour(mut sweep: SinkingSweep, mut past: facts.sweep.Past) {
+        if past.whole || stirred(past, facts.kit.TAG_HOLDERS) {
+            sweep.ids = SlotIds.at(past.at(facts.kit.TAG_HOLDERS))
+            sweep.places = Map.new()
+        }
+        if stirred(past, facts.kit.COUNTRY_LINKS) { sweep.places = Map.new() }
+        if stirred(past, facts.kit.LEXICAL_TOKENS) { sweep.words = Map.new() }
+        let table: view facts.kit.TableAt = past.at(facts.kit.SUNK_SHIPS)
+        let dark: Option<str> = .None
+        if !table.complete() { dark = .Some(table.stand.refused("Ships sunk are").why) } else if !sweep.is_lit || stirred(past, facts.kit.SUNK_SHIPS) {
+            let more = sweep.list.take(sunk_cell(table))
+            if more is .Some(copies) { sweep.note(past, copies) } else { dark = .Some(SUNK_UNREADABLE) }
+        }
+        sweep.is_lit = dark is .None
+        let why: Option<u32> = if dark is .Some(text) { .Some(facts.sweep.place_of(mut sweep.found.reasons, text)) } else { .None }
+        darken(mut sweep.found.dark, past.hour, why)
+    }
+    fn wake(_sweep: SinkingSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: SinkingSweep) -> i32 { std.i32.MAX }
+    fn end(mut sweep: SinkingSweep, through: i32) { facts.sweep.close(mut sweep.found.dark, through.saturating_add(1)) }
+}
+/// The list's cell, or one that holds none.
+fn sunk_cell(table: facts.kit.TableAt) -> [u8] from { table } {
+    let rows = table.rows()
+    if rows.is_empty() { return NOTHING_SUNK }
+    table.bytes(SUNK_ENTRIES, rows[0]) ?? NOTHING_SUNK
+}
+priv const NOTHING_SUNK: [u8; 1] = [0]
+priv fn SinkingSweep.note(mut sweep: SinkingSweep, past: facts.sweep.Past, more: [MoreSunk]) {
+    if more.is_empty() && !sweep.found.readings.is_empty() { return }
+    let links: view facts.kit.TableAt = past.at(facts.kit.COUNTRY_LINKS)
+    let totals: view facts.kit.TableAt = past.at(facts.kit.NAVAL_LOSS_TOTALS)
+    let no_links: u32 = if links.complete() { 0 } else { facts.sweep.place_of(mut sweep.found.reasons, links.refusal().why) + 1 }
+    let counted_from: Option<i32> = if totals.complete() && totals.find(SHIPS_OF_THE_RUN.high, SHIPS_OF_THE_RUN.low) is .Some(row) { totals.small_number(COUNTED_FROM, row) } else { .None }
+    sweep.found.readings.push(SunkReading { hour: past.hour, first: sweep.found.copies.len().to_u32(), counted_from, links: no_links })
+    if sweep.found.words.is_empty() { sweep.found.words.push(SunkWord { state: UNSPELLED, text: [] }) }
+    for own in more {
+        let ship = own.ship.to_u64()
+        let (victim, killer) = (sweep.list.known[ship].victim_country, sweep.list.known[ship].attacker_country)
+        let (class, killer_class) = (sweep.list.known[ship].class_token, if sweep.list.known[ship].attribution_class_present != 0 { sweep.list.known[ship].attribution_class_token } else { 0 })
+        let (its_place, its_killer) = (sweep.place(links, victim), sweep.place(links, killer))
+        let (word, killer_word) = (sweep.word(past.tables, class), sweep.word(past.tables, killer_class))
+        sweep.found.copies.push(SunkCopy { ship: own.ship, nth: own.nth, victim: its_place, killer: its_killer, word, killer_word })
+    }
+}
+/// Where the slot of a country stands among the places of the finding.
+priv fn SinkingSweep.place(mut sweep: SinkingSweep, links: facts.kit.TableAt, country: u32) -> Option<u32> {
+    if !links.complete() { return .None }
+    if sweep.places.get_cloned(country) is .Some(known) { return known }
+    let place: Option<u32> = .None
+    if facts.kit.slot_of(links, country) is .Some(slot) {
+        let own = SunkPlace { slot, ids: sweep.ids.of(slot) }
+        let at = sweep.found.places.find_index({ held => held == own }) ?? sweep.found.places.len()
+        if at == sweep.found.places.len() { sweep.found.places.push(own) }
+        place = .Some(at.to_u32())
+    }
+    sweep.places.insert(country, place)
+    place
+}
+/// The same for the spelling of a class. 0 is no word.
+priv fn SinkingSweep.word(mut sweep: SinkingSweep, tables: facts.kit.Tables, token: u32) -> u32 {
+    if token == 0 { return 0 }
+    if sweep.words.get_cloned(token) is .Some(known) { return known }
+    let own = SunkWord.of(facts.shared.spelling(tables, token))
+    let at = sweep.found.words.find_index({ held => held == own }) ?? sweep.found.words.len()
+    if at == sweep.found.words.len() { sweep.found.words.push(own) }
+    sweep.words.insert(token, at.to_u32())
+    at.to_u32()
+}
+fn SunkWord.of(spelled: Result<Option<str>, str>) -> SunkWord {
+    match spelled {
+        .Ok(.Some(text)) => SunkWord { state: SPELLED, text: std.bytes.of_str(text) }
+        .Ok(.None) => SunkWord { state: UNSPELLED, text: [] }
+        .Err(why) => SunkWord { state: UNREAD, text: std.bytes.of_str(why) }
+    }
+}
+/// Goes on with the last dark hours, or ends them and begins others.
+fn darken(mut dark: Vec<facts.kit.DarkHours>, hour: i32, why: Option<u32>) {
+    let count = dark.len()
+    let open: Option<u32> = if count > 0 && dark[count - 1].last == std.i32.MAX { .Some(dark[count - 1].why) } else { .None }
+    if open == why { return }
+    facts.sweep.close(mut dark, hour)
+    if why is .Some(place) { dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: place }) }
+}
+
+/// The game listed it with a number that no sinking has.
+priv fn is_refused(entry: record.tables.base.SunkShipEntry, hour: i32) -> bool { entry.sink_hour > hour || entry.cause_record > 1 || entry.assisted_kill > 1 || entry.province_present > 1 || entry.attribution_class_present > 1 }
+/// How many ships of a class (`token`, the game's word) a country lost or sank. `holder`: `holder_of`.
+@derive(Copy, Eq)
+struct ClassCount { holder: u64, token: u32, count: i64 }
+/// The ships of each class that a run saw sunk after an hour and up to another, by holder and class. What the list had when the run could read it
+/// first counts for nothing, nor does what was sunk before the recorder began to count.
+fn NavalSinkings.classes(found: NavalSinkings, side: LossSide, after: i32, through: i32) -> Vec<ClassCount> {
+    let counted: Vec<ClassCount> = []
+    if found.readings.is_empty() { return counted }
+    let begins = found.readings[0].counted_from ?? found.readings[0].hour
+    for at in 1..found.readings.len() {
+        let reading = found.readings[at]
+        if reading.hour > through { break }
+        if reading.hour <= after { continue }
+        let from = reading.counted_from ?? begins
+        let (first, end) = found.span(at)
+        for place in first..end {
+            let copy = found.copies[place]
+            let entry: view record.tables.base.SunkShipEntry = found.ships[copy.ship.to_u64()]
+            if entry.sink_hour < from || is_refused(entry, reading.hour) { continue }
+            let of: Option<u32> = if side == .Lost { copy.victim } else if entry.cause_record == 0 && entry.assisted_kill == 0 { copy.killer } else { .None }
+            let .Some(own) = of else { continue }
+            let slot = found.places[own.to_u64()].slot
+            if found.places[own.to_u64()].ids.is_empty() { counted.push(ClassCount { holder: holder_of(slot, NO_COUNTRY), token: entry.class_token, count: 1 }) }
+            for id in found.places[own.to_u64()].ids { counted.push(ClassCount { holder: holder_of(slot, id), token: entry.class_token, count: 1 }) }
+        }
+    }
+    summed(counted)
+}
+/// One entry for each key, in their order.
+fn summed(counted: [ClassCount]) -> Vec<ClassCount> {
+    let sorted = counted.to_vec()
+    sorted.sort_by_key { held => (held.holder, held.token) }
+    let each: Vec<ClassCount> = []
+    for held in sorted {
+        let last = each.len()
+        if last > 0 && each[last - 1].holder == held.holder && each[last - 1].token == held.token { each[last - 1].count = each[last - 1].count.saturating_add(held.count) } else { each.push(held) }
+    }
+    each
+}
+
+/// `naval.sinkings-log`.
+pub const SINKINGS_DATE: u64 = 0
+pub const SINKINGS_VICTIM: u64 = 1
+pub const SINKINGS_KILLER: u64 = 2
+pub const SINKINGS_SHIP_TEXT: u64 = 0
+pub const SINKINGS_CLASS_TEXT: u64 = 1
+pub const SINKINGS_SEA_TEXT: u64 = 2
+pub const SINKINGS_CAUSE_TEXT: u64 = 3
+/// The column that a page is chosen by, counted as in the descriptor: whoever lost the ship or sank it.
+pub const SINKINGS_COUNTRY: u8 = 8
+/// The figures of a row are the hour, both slots, and the country again, by which rows are only looked up.
+const SINKINGS_DECIMALS: [u8; 4] = [0, 0, 0, 0]
+
+const SHIP_NAME_MISSING: str = "Ship name was not recorded"
+const CLASS_MISSING: str = "Ship class was not recorded"
+priv const VICTIM_MISSING: str = "Victim country was not recorded"
+priv const ATTACKER_MISSING: str = "Killer country was not recorded"
+priv const SEA_ZONE_MISSING: str = "Sea zone was not recorded"
+const CAUSE_MISSING: str = "Sinking cause was not recorded"
+priv const SUB_UNIT_FALLBACK: str = "Recorded definitions do not carry sub-unit canonicalisation yet; showing recorded class name"
+priv const COUNTRY_UNKNOWN: str = "This country is not known"
+priv const CLASS_UNSPELLED: str = "This ship class's name was not recorded"
+
+/// The sinkings that a line has shown already: how many equal entries it has seen of each. The game goes on listing them after a load, and they
+/// are not to be told twice, whatever lies between the runs.
+pub struct SeenSinkings { seen: Map<Vec<u8>, u32>, next: u64 }
+pub fn SeenSinkings.nothing() -> SeenSinkings { SeenSinkings { seen: Map.new(), next: 0 } }
+priv fn SeenSinkings.twin(seen: SeenSinkings) -> SeenSinkings { SeenSinkings { seen: seen.seen.clone(), next: seen.next } }
+/// The rows of the log in one run, ready for pages. It is made once, when a recording is opened.
+pub struct SinkingsLog {
+    /// What `Dataset.log_rows` answers.
+    pub log: facts.kit.LogRows
+    rows: Vec<SunkRow>
+    start: SeenSinkings
+}
+@derive(Copy)
+priv struct SunkRow { reading: u32, copy: u32 }
+/// The rows of hours `first` to `last` of a run, which begins with what the runs before it have shown.
+pub fn sinkings_log(found: NavalSinkings, first: i32, last: i32, move start: SeenSinkings) -> SinkingsLog {
+    let begun = start.twin()
+    let (log, _) = replay_sinkings(found, first, last, move start)
+    SinkingsLog { start: move begun, ..log }
+}
+/// What had been shown at the end of an hour of a run.
+pub fn sinkings_seen(found: NavalSinkings, log: SinkingsLog, first: i32, last: i32) -> SeenSinkings {
+    let (_, seen) = replay_sinkings(found, first, last, log.start.twin())
+    seen
+}
+priv fn replay_sinkings(found: NavalSinkings, first: i32, last: i32, move start: SeenSinkings) -> (SinkingsLog, SeenSinkings) {
+    let seen = move start
+    let book = facts.sweep.LogBook.new()
+    let rows: Vec<SunkRow> = []
+    tell_dark(found.dark, found.reasons, first, last, mut book)
+    // The bytes of an entry are the same in every run.
+    let keys: Vec<Vec<u8>> = [entry_bytes(entry) for entry in found.ships]
+    for at in 0..found.readings.len() {
+        let reading = found.readings[at]
+        if reading.hour > last { break }
+        let hour = std.num.max(reading.hour, first)
+        let (from, end) = found.span(at)
+        for place in from..end {
+            let copy = found.copies[place]
+            let ship = copy.ship.to_u64()
+            if copy.nth <= (seen.seen.get_cloned(keys[ship]) ?? 0) { continue }
+            seen.seen.insert(keys[ship].clone(), copy.nth)
+            let row = book.born(hour, seen.next)
+            seen.next += 1
+            rows.push(SunkRow { reading: at.to_u32(), copy: place.to_u32() })
+            let entry: view record.tables.base.SunkShipEntry = found.ships[ship]
+            let slots: Vec<u32> = []
+            if entry.victim_country != 0 && copy.victim is .Some(own) { slots.push(found.places[own.to_u64()].slot) }
+            if entry.attacker_country != 0 && copy.killer is .Some(own) { slots.push(found.places[own.to_u64()].slot) }
+            slots.sort()
+            slots.dedup()
+            for slot in slots { book.choose(row, SINKINGS_COUNTRY, slot.to_u64(), hour) }
+        }
+    }
+    let (log, _) = book.finish(last)
+    (SinkingsLog { log, rows, start: SeenSinkings.nothing() }, seen)
+}
+priv fn entry_bytes(entry: record.tables.base.SunkShipEntry) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(entry, mut out) catch { _ => assert false }
+    out.view_of().to_vec()
+}
+/// Says for hours `first` to `last` which of them a log cannot tell.
+fn tell_dark(dark: [facts.kit.DarkHours], reasons: [Vec<u8>], first: i32, last: i32, mut book: facts.sweep.LogBook) {
+    for hours in dark {
+        if hours.last < first || hours.first > last { continue }
+        book.tell(std.num.max(hours.first, first), .Some(std.text.from_utf8_lossy(reasons[hours.why.to_u64()])))
+        if hours.last < last { book.tell(hours.last + 1, .None) }
+    }
+}
+
+/// The ids of a row: the ship's name, its class (word, recorded name, spelling), the province, `FLAGS`, the name of what sank it, the class of that
+/// (the same three), and the battle.
+priv const SINKING_IDS: u64 = 11
+/// Something other than a country sank it; the class of the ship that did is known; it was an aircraft.
+priv const BY_CAUSE: u64 = 1
+priv const WITH_KILLER_CLASS: u64 = 2
+priv const FROM_THE_AIR: u64 = 4
+/// Puts a row at the end of an answer and returns 1, for `Dataset.put_log_row`. A sinking never changes. `found`: of the run that saw it.
+pub fn SinkingsLog.put(log: SinkingsLog, found: NavalSinkings, run: u32, row: u32, mut answer: facts.kit.Answer) -> u32 {
+    let own = log.rows[row.to_u64()]
+    let copy = found.copies[own.copy.to_u64()]
+    let reading = found.readings[own.reading.to_u64()]
+    let entry: view record.tables.base.SunkShipEntry = found.ships[copy.ship.to_u64()]
+    answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | row.to_u64(), low: 0 })
+    answer.push(SINKINGS_DATE, .Known(entry.sink_hour.to_i64()))
+    answer.push(SINKINGS_VICTIM, found.country(reading, entry.victim_country, copy.victim, VICTIM_MISSING))
+    answer.push(SINKINGS_KILLER, if entry.attacker_country == 0 && entry.cause_record != 0 { .Nothing } else { found.country(reading, entry.attacker_country, copy.killer, ATTACKER_MISSING) })
+    answer.push(3, .Nothing)
+    push_bytes(entry.ship_name, mut answer)
+    push_class(entry.class_token, entry.class_name, found.words[copy.word.to_u64()], mut answer)
+    answer.ids.push(if entry.province_present != 0 { .Number(entry.province.to_u64()) } else { .Nothing })
+    let has_class = entry.cause_record == 0 && entry.attribution_class_present != 0
+    answer.ids.push(.Number((if entry.cause_record != 0 { BY_CAUSE } else { 0 }) | (if has_class { WITH_KILLER_CLASS } else { 0 }) | (if entry.damage_source_reference != 0 { FROM_THE_AIR } else { 0 })))
+    push_bytes(entry.attribution_name, mut answer)
+    if has_class { push_class(entry.attribution_class_token, entry.attribution_class_name, found.words[copy.killer_word.to_u64()], mut answer) } else { for _ in 0..3u64 { answer.ids.push(.Nothing) } }
+    answer.ids.push(.Number(entry.battle))
+    1
+}
+priv fn NavalSinkings.country(found: NavalSinkings, reading: SunkReading, country: u32, place: Option<u32>, missing: str) -> facts.kit.Figure {
+    if country == 0 { return facts.kit.Figure.missing(missing) }
+    if reading.links != 0 { return facts.kit.Figure.missing(std.text.from_utf8_lossy(found.reasons[reading.links.to_u64() - 1])) }
+    if place is .Some(own) { .Known(found.places[own.to_u64()].slot.to_i64()) } else { facts.kit.Figure.missing(COUNTRY_UNKNOWN) }
+}
+/// A text of the recording as an id, or nothing for one that is empty or no text.
+fn push_bytes(bytes: [u8], mut answer: facts.kit.Answer) {
+    let read = try std.text.from_utf8_slice(bytes)
+    let id: facts.kit.NameId = if read is .Ok(text) && !text.is_empty() { answer.word(text) } else { .Nothing }
+    answer.ids.push(id)
+}
+/// A class of ships in three ids: its word, the name that the game's list has for it, and how the word is spelled.
+priv fn push_class(token: u32, recorded: [u8], word: SunkWord, mut answer: facts.kit.Answer) {
+    answer.ids.push(.Number(token.to_u64()))
+    push_bytes(recorded, mut answer)
+    push_spelled(word, mut answer)
+}
+fn push_spelled(word: SunkWord, mut answer: facts.kit.Answer) {
+    let text = std.text.from_utf8_lossy(word.text)
+    let id: facts.kit.NameId = if word.state == SPELLED { answer.word(text) } else if word.state == UNREAD { .Said(answer.say(.NotRecorded, value.Reason.of(text))) } else { .Nothing }
+    answer.ids.push(id)
+}
+/// The text of an id, empty where it is none.
+fn word_at(answer: facts.kit.Answer, at: u64) -> str { if answer.ids[at] is .Word(place) { answer.words[place.to_u64()].clone() } else { "" } }
+fn number_at(answer: facts.kit.Answer, at: u64) -> u64 { if answer.ids[at] is .Number(number) { number } else { 0 } }
+/// The words of an id that says why something is missing.
+fn said_at(answer: facts.kit.Answer, at: u64) -> Option<str> { if answer.ids[at] is .Said(said) { .Some(answer.sayings[said.to_u64() - 1].reason.text().to_owned()) } else { .None } }
+
+/// Ship, class, sea zone, cause and the battle's reference, and the picture of the class.
+pub fn sinkings_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(5, 1)
+    for row in rows {
+        let at = row.to_u64() * SINKING_IDS
+        names.texts[0].push(.Some(if stored_name(std.bytes.of_str(word_at(answer, at))) is .Some(ship) { known_or(ship, SHIP_NAME_MISSING) } else { not_known(SHIP_NAME_MISSING) }))
+        let (class, art) = class_name(answer, at + 1)
+        names.texts[1].push(.Some(class))
+        names.arts[0].push(art)
+        names.texts[2].push(.Some(if answer.ids[at + 4] is .Number(province) { facts.shared.sea_zone_name(province.to_u32()) } else { not_known(SEA_ZONE_MISSING) }))
+        names.texts[3].push(.Some(cause_of(answer, at + 5)))
+        let combat = sinking_combat(answer, row.to_u64())
+        let battle: value.Value<value.Text> = match combat {
+            .Ok(reference) => known_or(reference.encode(), game.model.battle_link.NO_BATTLE_FOR_SINKING)
+            .Err(why) => not_known(why)
+        }
+        names.texts[4].push(.Some(battle))
+    }
+    names
+}
+/// The combat that the recording names for a sinking, or why it names none.
+pub fn sinking_combat(answer: facts.kit.Answer, row: u64) -> Result<game.model.battle_link.NavalCombatRef, str> {
+    let combat = number_at(answer, row * SINKING_IDS + SINKING_IDS - 1)
+    if combat == 0 { .Err(game.model.battle_link.NO_BATTLE_FOR_SINKING) } else { .Ok(game.model.battle_link.NavalCombatRef { combat }) }
+}
+fn in_part(text: str, why: str) -> value.Value<value.Text> {
+    let reason = value.Reason.of(why)
+    if (try value.Text.of(text)) is .Ok(held) { .Part { value: held, reason, bound: .Partial } } else { value.not_recorded(reason) }
+}
+/// The name of a class out of its three ids, and its picture.
+priv fn class_name(answer: facts.kit.Answer, at: u64) -> (value.Value<value.Text>, Option<facts.kit.Art>) needs { facts.kit.Content } {
+    let recorded = clean_text(std.bytes.of_str(word_at(answer, at + 1)))
+    if number_at(answer, at) == 0 { return (recorded_or(recorded, SUB_UNIT_FALLBACK, CLASS_MISSING), .None) }
+    if said_at(answer, at + 2) is .Some(why) { return (recorded_or(recorded, why, why), .None) }
+    let spelling = word_at(answer, at + 2)
+    if spelling.is_empty() { return (recorded_or(recorded, CLASS_UNSPELLED, CLASS_UNSPELLED), .None) }
+    let withheld = facts.kit.Content.withheld(spelling)
+    let sprite = "GFX_unit_${spelling}_icon_medium"
+    let art: Option<facts.kit.Art> = if facts.kit.Content.sprite(sprite) is .Ok(.Some(_)) { .Some(facts.kit.Art.sprite(sprite, spelling)) } else { .None }
+    if withheld is .Some(why) { return (recorded_or(recorded, why, why), art) }
+    let label: value.Value<value.Text> = match facts.kit.Content.text(spelling) {
+        .Text(text) => known_or(text, CLASS_MISSING)
+        .Absent => if recorded is .Some(text) { in_part(text, SUB_UNIT_FALLBACK) } else { known_or(spelling, CLASS_MISSING) }
+        .Failed(why) => recorded_or(recorded, why, why)
+    }
+    (label, art)
+}
+/// The name that the list has, which is not the class's own, or why there is none.
+priv fn recorded_or(recorded: Option<str>, why: str, missing: str) -> value.Value<value.Text> { if recorded is .Some(text) { in_part(text, why) } else { not_known(missing) } }
+priv fn cause_of(answer: facts.kit.Answer, at: u64) -> value.Value<value.Text> needs { facts.kit.Content } {
+    let flags = number_at(answer, at)
+    let by = stored_name(std.bytes.of_str(word_at(answer, at + 1)))
+    if flags & BY_CAUSE != 0 { return if by is .Some(text) { known_or(text, CAUSE_MISSING) } else { not_known(CAUSE_MISSING) } }
+    let class: Option<str> = .None
+    if flags & WITH_KILLER_CLASS != 0 {
+        let (name, _) = class_name(answer, at + 2)
+        class = text_in(name)
+    }
+    if sunk_by(by, class, flags & FROM_THE_AIR != 0) is .Some(told) { known_or(told, CAUSE_MISSING) } else { not_known(CAUSE_MISSING) }
+}
+/// `Sunk by Bismarck (Battleship)`, `Aircraft from Akagi`, or nothing for a ship that nobody named.
+fn sunk_by(by: Option<str>, class: Option<str>, from_the_air: bool) -> Option<str> {
+    let behind = if class is .Some(name) { " ($name)" } else { "" }
+    let .Some(ship) = by else { return if from_the_air { .Some("Air attack") } else { .None } }
+    .Some(if from_the_air { "Aircraft from $ship$behind" } else { "Sunk by $ship$behind" })
+}
+/// The text of a name, whatever is said about it.
+fn text_in(name: value.Value<value.Text>) -> Option<str> {
+    match name {
+        .Known(text) => .Some(text.text().to_owned())
+        .Part { value: text, .. } => .Some(text.text().to_owned())
+        .Absent { .. } => .None
+    }
+}
