@@ -1,0 +1,2 @@
+technology_categories = { zz_category ZZ_category }
+technology_folders = { zz_folder = { available = { has_dlc = "No Step Back" } ledger = army } zz_folder = { } zz_open = { available = { NOT = { has_dlc = "Man the Guns" } } } "" = { } infantry_folder = { } }
