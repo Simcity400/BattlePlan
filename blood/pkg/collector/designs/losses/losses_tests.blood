@@ -142,17 +142,15 @@ priv fn division_with(amount: i64) -> engine.memory.Image {
     made.image()
 }
 /// The events of a fight that leaves so much of a hundred, and one of a hook that nobody here hears.
-priv fn fight(left: i64) -> Vec<[u64; 6]> needs { collector.slots.Native, collector.memory.Keeping } {
-    provide { collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
-        // The way back into the function that fights on land.
-        let call = collector.core.Call.made(.LandEquipmentLoss, 0xce7bb8, [UNIT, 1, 0, 0, 0, 0, 0, 0])
-        provide { engine.memory.Memory.Recorded(division_with(100)) } { assert do_step(mut call, .PoolBegins(.Land)) }
-        provide { engine.memory.Memory.Recorded(division_with(left)) } { assert do_step(mut call, .LandEnds) }
-        collector.observe.events.notes.Told.taken()
-    }
+priv fn fight(left: i64) -> Vec<[u64; 6]> needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, exe.sites.Sites, engine.memory.Known } {
+    // The way back into the function that fights on land.
+    let call = collector.core.Call.made(.LandEquipmentLoss, 0xce7bb8, [UNIT, 1, 0, 0, 0, 0, 0, 0])
+    provide { engine.memory.Memory.Recorded(division_with(100)) } { assert do_step(mut call, .PoolBegins(.Land)) }
+    provide { engine.memory.Memory.Recorded(division_with(left)) } { assert do_step(mut call, .LandEnds) }
+    collector.observe.events.notes.Told.taken()
 }
 test "a fight that costs equipment is told once, and one that costs nothing not at all" {
-    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live } {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
         assert fight(100).is_empty()
         let told = fight(40)
         assert told.len() == 1
