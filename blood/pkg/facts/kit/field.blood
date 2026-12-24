@@ -30,12 +30,6 @@ priv fn same_bytes(text: str, from: u64, to: u64, name: str) -> bool {
     for at in 0..name.len() { if text.byte(from + at) != name.byte(at) { return false } }
     true
 }
-/// Every column of a table, in its order.
-pub fn Table.every_field(table: Table) -> Vec<Field> {
-    let fields: Vec<Field> = []
-    for at in 0..table.columns.len() { if table.columns.byte(at) == ':' { fields.push(Field { table: table.id, column: fields.len().to_u16(), letter: table.columns.byte(at + 1) }) } }
-    fields
-}
 /// The rows of a table without any of its columns.
 pub fn Table.rows(table: Table) -> Field { Field { table: table.id, column: ROWS_ONLY, letter: 'n' } }
 

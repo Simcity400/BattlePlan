@@ -3,10 +3,10 @@ namespace facts.all
 
 /// The rows of a dataset. `hour`: another hour than the page's, such as the first one of the range that a chart shows.
 pub struct Question { pub dataset: Dataset, pub which: facts.kit.Which = .All, pub hour: Option<i32> = .None }
-/// Its lines over time, up to the page's hour or another one.
-pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach, pub hour: Option<i32> = .None }
-/// A page of a log, as it is at the page's hour or at another one.
-pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk, pub hour: Option<i32> = .None }
+/// Its lines over time.
+pub struct LinesQuestion { pub dataset: Dataset, pub reach: facts.kit.Reach }
+/// A page of a log.
+pub struct PageQuestion { pub dataset: Dataset, pub ask: facts.kit.PageAsk }
 
 /// Each is called by its place in its list; that is where its answer stands afterwards (`Answers.of`, `.charts`, `.pages`).
 pub struct Questions { pub rows: Vec<Question> = [], pub lines: Vec<LinesQuestion> = [], pub pages: Vec<PageQuestion> = [] }

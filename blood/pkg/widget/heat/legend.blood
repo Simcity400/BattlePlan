@@ -1,0 +1,378 @@
+/// The legend of matrices and lanes: a ramp with the figures at its ends, what else is met among the cells, and categories that
+/// a click hides.
+namespace widget.heat
+
+/// How an entry shows its colour. `Own`: the cell in which a row meets itself.
+@derive(Copy, Eq)
+pub enum Sample { Fill(draw.marks.Rgba), Shade(Ramp, f32), Hatch, Missing, Unaccounted, Outline(draw.marks.Rgba), Own }
+@derive(Eq)
+pub struct LegendItem { pub label: str, pub look: Sample, pub art: Option<value.Art> = .None, pub id: Option<str> = .None, pub hidden: bool = false }
+/// The ends of a ramp in words.
+@derive(Eq)
+pub struct RampKey { pub ramp: Ramp, pub reversed: bool, pub low: (str, value.format.Look), pub high: (str, value.format.Look) }
+/// `states_last`: what else is met stands behind the categories. `is_open`: what does not fit is shown all the same.
+@derive(Eq)
+pub struct Legend { pub ramp: Option<RampKey> = .None, pub unit: Option<str> = .None, pub states: Vec<LegendItem> = [], pub entries: Vec<LegendItem> = [], pub states_last: bool = false, pub is_open: bool = false }
+pub const NOT_ACCOUNTED: str = "Not accounted for"
+priv const FEWER: str = "Fewer"
+
+priv fn kind_of(ramp: Ramp) -> draw.style.RampKind { if ramp is .Diverging { .Diverging } else { .Sequential } }
+/// The colour `t` of the way along a ramp.
+pub fn ramp_colour(ramp: Ramp, t: f32, cx: widget.core.Cx) -> draw.marks.Rgba needs { sys.maths.C64 } { if ramp is .Status { status_colour(t, cx) } else { draw.marks.Rgba.from_colour(cx.tokens.ramp(kind_of(ramp)).at(t)) } }
+priv fn status_middle(cx: widget.core.Cx) -> f32 { cx.styles.heat_lanes.status_warn_ratio }
+/// From bad over a warning to good.
+priv fn status_colour(t: f32, cx: widget.core.Cx) -> draw.marks.Rgba {
+    let middle = status_middle(cx).clamp(std.f32.EPSILON, 1.0 - std.f32.EPSILON)
+    let at: f32 = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 }
+    if at <= middle { widget.core.mix(cx.ink(.StateBad), cx.ink(.StateCaution), at / middle) } else { widget.core.mix(cx.ink(.StateCaution), cx.ink(.StateGood), (at - middle) / (1.0 - middle)) }
+}
+/// The fill of a cell `t` of the way along a ramp, now and at the next hour.
+pub fn shade(ramp: Ramp, t: draw.marks.Tween<f32>, alpha: f32, cx: widget.core.Cx) -> draw.marks.RectStyle {
+    if ramp is .Status { draw.marks.RectStyle.filled(status_colour(t.from, cx)) } else { draw.marks.RectStyle.painted(.Ramp { ramp: widget.core.ramp_of(kind_of(ramp)), t, alpha }) }
+}
+
+/// Deals out the colours of categories, clear of those on a ramp.
+pub fn deal_categories(all: [Category], tokens: draw.style.Tokens) -> widget.core.Dealt<str> needs { sys.maths.C64 } {
+    let wanted: Vec<(str, widget.core.Paint)> = []
+    for own in all {
+        if category_place(own) is .Some(place) {
+            if !(place.0 is .Status) { wanted.push((own.key.clone(), .Recorded(draw.marks.Rgba.from_colour(tokens.ramp(kind_of(place.0)).at(place.1))))) }
+        } else if own.paint is .Some(paint) { wanted.push((own.key.clone(), paint)) }
+    }
+    let book = widget.core.SeriesColours.new()
+    book.deal(wanted, tokens)
+}
+/// The colour of a category; nothing for one that has neither a paint nor a place on a ramp.
+pub fn category_colour(own: Category, dealt: widget.core.Dealt<str>, cx: widget.core.Cx) -> Option<draw.marks.Rgba> needs { sys.maths.C64 } {
+    let .Some(place) = category_place(own) else {
+        let .Some(paint) = own.paint else { return .None }
+        return .Some(if dealt.paint(own.key, paint) is .Some(held) { held.colour(cx.tokens) } else { cx.ink(cx.styles.breakdown.other_mark) })
+    }
+    let c = ramp_colour(place.0, place.1, cx)
+    let seen = cx.tokens.marks.floored(draw.style.Srgb8 { r: c.r(), g: c.g(), b: c.b() })
+    .Some(draw.marks.Rgba.of(seen.r, seen.g, seen.b, c.a()))
+}
+
+/// A figure in a narrow place.
+pub fn compact_text(figure: value.Value<value.number.Fixed>, format: value.format.Format) -> (str, value.format.Look) needs { value.missing.Met } {
+    let text = value.format.printed(figure, format)
+    if figure.figure() is .Some(x) { if (try value.format.format_compact(x, format)) is .Ok(short) { return (short.text.clone(), text.look) } }
+    (text.drawn.clone(), text.look)
+}
+/// `ends`: words for the ends instead of their figures.
+pub fn RampKey.of(span: Span, format: value.format.Format, ends: Option<(str, str)>) -> RampKey needs { value.missing.Met } {
+    if ends is .Some(own) { return RampKey { ramp: span.ramp, reversed: span.reversed, low: (own.0.clone(), .Figure), high: (own.1.clone(), .Figure) } }
+    RampKey { ramp: span.ramp, reversed: span.reversed, low: compact_text(span.low, format), high: compact_text(span.high, format) }
+}
+pub fn states_of(met: Met) -> Vec<LegendItem> {
+    let out: Vec<LegendItem> = []
+    if met.is_unaccounted { out.push(LegendItem { label: NOT_ACCOUNTED.clone(), look: .Unaccounted }) }
+    if met.has_gap { out.push(LegendItem { label: value.missing.NOT_RECORDED.clone(), look: .Hatch }) }
+    out
+}
+pub fn Legend.is_empty(legend: Legend) -> bool { legend.ramp is .None && legend.entries.is_empty() && legend.states.is_empty() && legend.unit is .None }
+/// All that is said of it, also of what there is no room for.
+pub fn Legend.feed(legend: Legend, mut d: draw.marks.Digest) {
+    if legend.ramp is .Some(key) { draw.marks.Keyed.feed((key.low.0.clone(), key.high.0.clone()), mut d) }
+    for own in legend.states { d.text(own.label) }
+    for own in legend.entries { draw.marks.Keyed.feed((own.label.clone(), own.id.clone(), own.hidden), mut d) }
+}
+/// The sample of a category for a hover card.
+pub fn Legend.swatch(legend: Legend, key: str) -> Option<widget.core.Swatch> {
+    for own in legend.entries {
+        if own.id != .Some(key.clone()) { continue }
+        return match own.look {
+            .Fill(colour) => .Some(.Legend(colour, .Solid))
+            .Outline(colour) => if colour == draw.marks.Rgba.TRANSPARENT { .None } else { .Some(.Legend(colour, .Outlined)) }
+            _ => .None
+        }
+    }
+    .None
+}
+/// What of the ramp is shown, for scripts.
+pub fn Legend.drawn(legend: Legend) -> Vec<widget.family.Drawn> {
+    let .Some(own) = legend.ramp else { return [] }
+    [widget.family.Drawn { subject: "legend", fact: "range low", shown: widget.family.Shown.of(own.low.1) }, widget.family.Drawn { subject: "legend", fact: "range high", shown: widget.family.Shown.of(own.high.1) }]
+}
+
+// The items of a legend are its ramp and then its entries, by their number.
+
+priv fn legend_count(l: Legend) -> u64 { (if l.ramp is .Some(_) { 1u64 } else { 0u64 }) + l.states.len() + l.entries.len() }
+priv fn legend_entry(l: Legend, i: u64) -> Option<view LegendItem> from { l } {
+    let at = i
+    if l.ramp is .Some(_) {
+        if at == 0 { return .None }
+        at -= 1
+    }
+    let first = if l.states_last { l.entries.view_of() } else { l.states.view_of() }
+    let last = if l.states_last { l.states.view_of() } else { l.entries.view_of() }
+    if at < first.len() { .Some(first[at]) } else { .Some(last[at - first.len()]) }
+}
+priv fn high_label(key: RampKey, unit: Option<str>) -> str { if unit is .Some(own) && !key.high.0.ends_with(own) { "${key.high.0} $own" } else { key.high.0.clone() } }
+priv fn ramp_width(ramp: Ramp, step: f32, cx: widget.core.Cx) -> f32 { std.num.max(cx.tokens.ramp(kind_of(ramp)).steps().len().saturating_sub(1), 1).to_f32() * step }
+priv fn item_width(l: Legend, i: u64, step: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.legend
+    if legend_entry(l, i) is .Some(own) {
+        let flag: f32 = if own.art is .Some(_) { cx.styles.frame.chip_flag_w + st.swatch_gap } else { 0.0 }
+        return st.swatch + st.swatch_gap + flag + cx.width(own.label, st.font)
+    }
+    let .Some(key) = l.ramp else { return 0.0 }
+    cx.width(key.low.0, st.font) + st.swatch_gap + ramp_width(key.ramp, step, cx) + st.swatch_gap + cx.width(high_label(key, l.unit), st.font)
+}
+
+/// Which items stand in each row; the number behind the last is the word that folds the legend again.
+priv fn legend_flow(l: Legend, is_open: bool, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> Vec<Vec<u64>> needs { draw.text.Measure } {
+    let st = cx.styles.legend
+    let n = legend_count(l)
+    let widths = [item_width(l, i, step, cx) for i in 0..n]
+    let unfolds = false
+    if is_open {
+        let shut: u64 = 0
+        for row in legend_flow(l, false, width, most, step, cx) { shut += row.len() }
+        unfolds = shut < n
+    }
+    if unfolds { widths.push(cx.width(FEWER, st.font)) }
+    let limit = if unfolds { std.u64.MAX } else { std.num.max(most, 1) }
+    let rows: Vec<Vec<u64>> = [[]]
+    let x: f32 = 0.0
+    for i in 0..widths.len() {
+        if x > 0.0 && x + st.entry_gap + widths[i] > width {
+            if rows.len() == limit { break }
+            rows.push([])
+            x = 0.0
+        }
+        x += (if x > 0.0 { st.entry_gap } else { 0.0 }) + widths[i]
+        rows[rows.len() - 1].push(i)
+    }
+    let shown: u64 = 0
+    for row in rows { shown += row.len() }
+    if shown >= n { return rows }
+    // The last row makes room for how many more there are.
+    let last = rows.len() - 1
+    let used: f32 = st.entry_gap * rows[last].len().saturating_sub(1).to_f32()
+    let sum: f32 = -0.0
+    for i in rows[last] { sum += widths[i] }
+    used = sum + used
+    while rows[last].len() > 1 && used + (st.entry_gap + cx.width(widget.core.more_label(n - shown), st.font)) > width {
+        let gone = rows[last][rows[last].len() - 1]
+        let _ = rows[last].try_pop()
+        shown -= 1
+        used -= widths[gone] + st.entry_gap
+    }
+    rows
+}
+pub fn Legend.row_count(legend: Legend, width: f32, most: u64, step: f32, cx: widget.core.Cx) -> u64 needs { draw.text.Measure } { std.num.max(legend_flow(legend, legend.is_open, width, most, step, cx).len(), 1) }
+
+@derive(Eq)
+priv enum HeatMark {
+    Ramp { rect: draw.marks.Rect, ramp: Ramp, reversed: bool, radius: f32 }
+    Swatch { rect: draw.marks.Rect, look: Sample }
+    Flag { rect: draw.marks.Rect, art: value.Art }
+    Words { at: draw.marks.Point, said: str, line_width: f32, ink: draw.marks.Rgba }
+    Strike { x: (f32, f32), y: f32, ink: draw.marks.Rgba }
+}
+/// A place of the legend that can be clicked. `hidden`: what it stands for is not shown.
+@derive(Eq)
+pub struct LegendHit { pub rect: draw.marks.Rect, pub id: str, pub hidden: bool }
+/// A legend laid out. `more`: the entry for the items that are left out.
+pub struct LegendPlaced { priv marks: Vec<HeatMark> = [], priv lines: Vec<draw.text.Line> = [], pub has_ramp: bool = false, pub hits: Vec<LegendHit> = [], priv more: Option<widget.core.LegendEntry> = .None }
+
+pub fn LegendPlaced.new() -> LegendPlaced { LegendPlaced {} }
+
+priv fn sample_swatch(look: Sample, cx: widget.core.Cx) -> widget.core.Swatch needs { sys.maths.C64 } {
+    let m = cx.styles.missing
+    match look {
+        .Fill(colour) => .Legend(colour, .Solid)
+        .Shade(ramp, t) => .Legend(ramp_colour(ramp, t, cx), .Solid)
+        .Hatch => .Legend(cx.ink(m.hatch_line), .Missing)
+        .Missing => .Legend(cx.ink(m.hatch_line), .MissingCell)
+        .Unaccounted => .Legend(cx.ink(m.hatch_ground), .Solid)
+        .Outline(colour) => .Legend(if colour == draw.marks.Rgba.TRANSPARENT { cx.ink(cx.styles.heat_lanes.track_ground) } else { colour }, .Outlined)
+        .Own => .Legend(cx.ink(cx.styles.heat_matrix.own_mark), .Dot)
+    }
+}
+priv fn item_look(own: LegendItem, cx: widget.core.Cx) -> Sample { if own.hidden { .Outline(cx.ink(cx.styles.legend.hidden_ink)) } else { own.look } }
+/// Writes in a row and answers where the words end.
+priv fn LegendPlaced.write(mut p: LegendPlaced, x: f32, row: (f32, f32), said: str, room: f32, ink: draw.marks.Rgba, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let line = cx.fit_whole(said, cx.styles.legend.font, room.max(0.0))
+    let end = x + line.width
+    p.marks.push(.Words { at: draw.marks.Point { x: x.round(), y: widget.core.baseline(row.0, row.1, line) }, said: said.clone(), line_width: line.width, ink })
+    p.lines.push(line)
+    end
+}
+priv fn LegendPlaced.put(mut p: LegendPlaced, l: Legend, i: u64, from: f32, row: (f32, f32), right: f32, step: f32, radius: f32, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let st = cx.styles.legend
+    let ink = cx.ink(st.ink)
+    let top = (row.0 + row.1 * 0.5 - st.swatch * 0.5).round()
+    let x = from
+    let .Some(own) = legend_entry(l, i) else {
+        let .Some(key) = l.ramp else { return x }
+        p.has_ramp = true
+        x = p.write(x, row, key.low.0, right - x, ink, cx) + st.swatch_gap
+        let high = high_label(key, l.unit)
+        let width = ramp_width(key.ramp, step, cx).min((right - x - st.swatch_gap - cx.width(high, st.font)).floor()).max(st.swatch)
+        p.marks.push(.Ramp { rect: draw.marks.Rect.from_size(x, top, width, st.swatch), ramp: key.ramp, reversed: key.reversed, radius })
+        x += width + st.swatch_gap
+        return p.write(x, row, high, right - x, ink, cx)
+    }
+    p.marks.push(.Swatch { rect: draw.marks.Rect.from_size(x, top, st.swatch, st.swatch), look: item_look(own, cx) })
+    x = x + st.swatch + st.swatch_gap
+    let f = cx.styles.frame
+    if own.art is .Some(art) && x + f.chip_flag_w + st.swatch_gap < right {
+        p.marks.push(.Flag { rect: draw.marks.Rect.from_size(x, row.0 + draw.marks.midpoint(row.1, -f.chip_flag_h), f.chip_flag_w, f.chip_flag_h).rounded(), art: art.clone() })
+        x += f.chip_flag_w + st.swatch_gap
+    }
+    let own_ink = if own.hidden { cx.ink(st.hidden_ink) } else { ink }
+    let end = p.write(x, row, own.label, right - x, own_ink, cx)
+    if own.hidden { p.marks.push(.Strike { x: (x.round(), end.round()), y: (row.0 + row.1 * 0.5).round(), ink: own_ink }) }
+    if own.id is .Some(id) { p.hits.push(LegendHit { rect: draw.marks.Rect.of(from, row.0, end, row.0 + row.1), id: id.clone(), hidden: own.hidden }) }
+    end
+}
+/// The words that open or close the rest.
+priv fn LegendPlaced.put_more(mut p: LegendPlaced, x: f32, row: (f32, f32), said: str, room: f32, hidden: bool, cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let end = p.write(x, row, said, room, cx.ink(cx.styles.legend.hidden_ink), cx)
+    p.hits.push(LegendHit { rect: draw.marks.Rect.of(x, row.0, end, row.0 + row.1), id: widget.core.MORE_ID.clone(), hidden })
+    end
+}
+priv fn more_of(l: Legend, shown: u64, cx: widget.core.Cx) -> Option<widget.core.LegendEntry> needs { draw.icons.Atlas, sys.maths.C64 } {
+    let n = legend_count(l)
+    if shown >= n { return .None }
+    let rows: Vec<widget.core.TipRow> = []
+    for i in shown..n { if legend_entry(l, i) is .Some(own) { rows.push(widget.core.legend_row(own.label, .Some(sample_swatch(item_look(own, cx), cx)), own.art)) } else if l.ramp is .Some(key) { rows.push(widget.core.legend_row("${key.low.0} – ${key.high.0}", .None, .None)) } }
+    .Some(widget.core.legend_more(move rows))
+}
+/// Lays a legend out in rows across `rect`.
+pub fn Legend.place(legend: Legend, rect: draw.marks.Rect, most: u64, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let gap = cx.styles.legend.entry_gap
+    let rows = legend_flow(legend, legend.is_open, rect.width(), most, step, cx)
+    let n = legend_count(legend)
+    let height = rect.height() / std.num.max(rows.len(), 1).to_f32()
+    let shown: u64 = 0
+    for row in rows { for i in row { if i < n { shown += 1 } } }
+    let p = LegendPlaced {}
+    for r in 0..rows.len() {
+        let row = (rect.y0 + height * r.to_f32(), height)
+        let x = rect.x0
+        for i in rows[r] {
+            if x > rect.x0 { x += gap }
+            x = if i < n { p.put(legend, i, x, row, rect.x1, step, radius, cx) } else { p.put_more(x, row, FEWER, rect.x1 - x, false, cx) }
+        }
+        if r + 1 == rows.len() && shown < n {
+            if x > rect.x0 { x += gap }
+            let _ = p.put_more(x, row, widget.core.more_label(n - shown), rect.x1 - x, true, cx)
+        }
+    }
+    p.more = more_of(legend, shown, cx)
+    p
+}
+/// The same below each other, one in a row.
+pub fn Legend.place_beside(legend: Legend, rect: draw.marks.Rect, step: f32, radius: f32, cx: widget.core.Cx) -> LegendPlaced needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let height = cx.styles.legend.row_height
+    let n = legend_count(legend)
+    let fit = std.num.max((rect.height() / height.max(1.0)).floor().to_u64(), 1)
+    let is_folded = n > fit
+    let has_room = !is_folded || legend.is_open
+    let shown = if has_room { n } else { fit - 1 }
+    let p = LegendPlaced {}
+    for i in 0..shown { let _ = p.put(legend, i, rect.x0, (rect.y0 + height * i.to_f32(), height), rect.x1, step, radius, cx) }
+    if is_folded { let _ = p.put_more(rect.x0, (rect.y0 + height * shown.to_f32(), height), if has_room { FEWER } else { widget.core.more_label(n - shown) }, rect.width(), !has_room, cx) }
+    p.more = more_of(legend, shown, cx)
+    p
+}
+pub fn LegendPlaced.is_same(a: LegendPlaced, b: LegendPlaced) -> bool { a.marks == b.marks && a.hits == b.hits && a.has_ramp == b.has_ramp }
+pub fn LegendPlaced.has_more(p: LegendPlaced) -> bool { p.hits.any({ hit => hit.id == widget.core.MORE_ID }) }
+/// Whether an entry with this id can be pointed at.
+pub fn LegendPlaced.holds(p: LegendPlaced, id: str) -> bool { p.hits.any({ hit => hit.id == id }) }
+pub fn LegendPlaced.stops(p: LegendPlaced) -> Vec<draw.marks.Rect> { [hit.rect for hit in p.hits] }
+
+/// All of it that can be seen, for the stamp of the part that draws it.
+pub fn LegendPlaced.feed(p: LegendPlaced, mut d: draw.marks.Digest) {
+    d.u64(p.marks.len())
+    for mark in p.marks {
+        match mark {
+            .Ramp { rect, ramp, reversed, radius } => draw.marks.Keyed.feed((ramp_number(ramp), rect, reversed, radius), mut d)
+            .Swatch { rect, look } => { draw.marks.Keyed.feed((4u8, rect), mut d); feed_sample(look, mut d) }
+            .Flag { rect, art } => draw.marks.Keyed.feed((5u8, rect, art.handle.clone()), mut d)
+            .Words { at, said, line_width, ink } => draw.marks.Keyed.feed((6u8, (at.x, at.y), said.clone(), (line_width, ink)), mut d)
+            .Strike { x, y, ink } => draw.marks.Keyed.feed((7u8, x, y, ink), mut d)
+        }
+    }
+    for hit in p.hits { draw.marks.Keyed.feed((hit.rect, hit.id.clone(), hit.hidden), mut d) }
+}
+priv fn ramp_number(ramp: Ramp) -> u8 { match ramp { .Sequential => 0, .Diverging => 1, .Status => 2 } }
+priv fn feed_sample(look: Sample, mut d: draw.marks.Digest) {
+    match look {
+        .Fill(colour) => draw.marks.Keyed.feed((0u8, colour), mut d)
+        .Shade(ramp, t) => draw.marks.Keyed.feed((1u8, ramp_number(ramp), t), mut d)
+        .Outline(colour) => draw.marks.Keyed.feed((2u8, colour), mut d)
+        .Hatch => d.u8(3), .Missing => d.u8(4), .Unaccounted => d.u8(5), .Own => d.u8(6)
+    }
+}
+pub fn LegendPlaced.draw(p: LegendPlaced, mut out: draw.marks.Out, key: draw.marks.Key, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.legend
+    let radius = cx.radius(st.swatch_radius).min(st.swatch_radius_max)
+    let line: u64 = 0
+    for i in 0..p.marks.len() {
+        let k = key.child(i)
+        match p.marks[i] {
+            .Ramp { rect, ramp, reversed, radius: own } => draw_ramp(mut out, k, rect, ramp, reversed, own, cx)
+            .Swatch { rect, look } => if look is .Shade(ramp, t) { out.rect(k, rect, shade(ramp, draw.marks.still(t), 1.0, cx).with_radius(radius)) } else { widget.core.draw_swatch(mut out, k, rect, sample_swatch(look, cx), radius, cx) }
+            .Flag { rect, art } => widget.core.draw_flag(mut out, k, rect, art, cx)
+            .Words { at, ink, .. } => {
+                out.text(k, at, p.lines[line], ink)
+                line += 1
+            }
+            .Strike { x, y, ink } => out.line(k, draw.marks.Point { x: x.0, y }, draw.marks.Point { x: x.1, y }, cx.hairline(), ink)
+        }
+    }
+}
+priv fn end_corners(is_first: bool, is_last: bool) -> draw.marks.Corners { if is_first && is_last { .Round } else if is_first { .RoundLeft } else if is_last { .RoundRight } else { .Square } }
+priv fn draw_ramp(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Rect, ramp: Ramp, reversed: bool, radius: f32, cx: widget.core.Cx) {
+    if ramp is .Status {
+        let middle = status_middle(cx)
+        let x = rect.x0 + rect.width() * middle
+        out.gradient(key.child(0u64), rect.with_x(rect.x0, x), draw.marks.GradientStyle { from: status_colour(0.0, cx), to: status_colour(middle, cx), horizontal: true, radius, corners: .RoundLeft })
+        out.gradient(key.child(1u64), rect.with_x(x, rect.x1), draw.marks.GradientStyle { from: status_colour(middle, cx), to: status_colour(1.0, cx), horizontal: true, radius, corners: .RoundRight })
+        return
+    }
+    let steps = [draw.marks.Rgba.from_colour(step) for step in cx.tokens.ramp(kind_of(ramp)).steps()]
+    if reversed { steps.reverse() }
+    let n = steps.len().saturating_sub(1)
+    if n == 0 { return }
+    let width = rect.width() / n.to_f32()
+    for j in 0..n {
+        let end = if j + 1 == n { rect.x1 } else { rect.x0 + width * (j + 1).to_f32() }
+        let corners = end_corners(j == 0, j + 1 == n)
+        out.gradient(key.child(j), rect.with_x(rect.x0 + width * j.to_f32(), end), draw.marks.GradientStyle { from: steps[j], to: steps[j + 1], horizontal: true, radius: if corners is .Square { 0.0 } else { radius }, corners })
+    }
+    if ramp is .Diverging {
+        let own = cx.styles.heat_matrix.ramp_mid_width
+        let x = (rect.centre().x - own * 0.5).round()
+        out.rect(key.child("mid"), rect.with_x(x, x + own), draw.marks.RectStyle.filled(cx.ink(cx.styles.legend.ink)))
+    }
+}
+/// Its entries as buttons. `name`: whose legend it is; `key_of`: the key of a place in the body.
+pub fn LegendPlaced.say(p: LegendPlaced, mut out: draw.marks.Out, legend: Legend, name: str, key_of: str -> draw.marks.Key) {
+    for hit in p.hits {
+        out.hit(key_of(hit.id), hit.rect, .Named)
+        let is_more = hit.id == widget.core.MORE_ID
+        let label = if is_more { if hit.hidden { "More" } else { FEWER.clone() } } else { "" }
+        for own in legend.entries { if own.id == .Some(hit.id.clone()) { label = own.label.clone() } }
+        if is_more && hit.hidden { if p.more is .Some(more) { label = more.spoken() } }
+        let state = if is_more { if hit.hidden { "Collapsed" } else { "Expanded" } } else if hit.hidden { "Hidden" } else { "Shown" }
+        let pressed: Option<bool> = if is_more { .None } else { .Some(!hit.hidden) }
+        let _ = out.say_in(draw.acts.Said { key: draw.marks.Key.of((name.clone(), "legend-entry", hit.id.clone())), role: .Button, bounds: hit.rect, name: label, value: .Some(draw.acts.SpokenValue { printed: state.clone(), spoken: state }), pressed }, widget.core.region_key())
+    }
+}
+/// The hover card of an entry.
+pub fn LegendPlaced.tip(p: LegendPlaced, id: str) -> Option<widget.core.Tooltip> {
+    for hit in p.hits {
+        if hit.id != id { continue }
+        if id != widget.core.MORE_ID { return widget.core.legend_tip([widget.core.LegendEntry { id: .Some(id.clone()), hidden: hit.hidden, ..widget.core.LegendEntry.of("", draw.marks.Rgba.TRANSPARENT) }], id, hit.rect) }
+        if !hit.hidden { continue }
+        if p.more is .Some(more) { return widget.core.legend_tip([more.clone()], id, hit.rect) }
+    }
+    .None
+}
+/// The closer hatch of a missing cell, where it is large enough for one.
+pub fn draw_cell_hatch(mut out: draw.marks.Out, key: draw.marks.Key, rect: draw.marks.Tween<draw.marks.Rect>, radius: f32, cx: widget.core.Cx) { if cx.missing_cell_hatch(rect.to, radius) is .Some(hatch) { out.moving_hatch(key, rect, hatch) } }

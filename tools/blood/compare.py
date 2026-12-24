@@ -217,7 +217,7 @@ def ours(unit, kind):
     package = re.search(r'name:\s*"([^"]+)"', manifest.read_text(encoding="utf-8"))[1]
     program = blood.TREE / "build" / "parity" / f"{unit.name}{reference.EXE}"
     program.parent.mkdir(parents=True, exist_ok=True)
-    if blood.compiler("build", [f"{package}.main", "-o", str(program)], BLOOD_CPU="generic"):
+    if blood.build([f"{package}.main", "--final", "-o", str(program)]):
         raise Refused(f"blood/apps/parity/{unit.name} does not build")
     return program
 

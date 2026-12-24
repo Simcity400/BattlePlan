@@ -55,34 +55,6 @@ priv fn chosen_rows<S: LogSource>(source: S, runs: [RunHours], run: u64, hour: i
     rows.dedup()
     rows
 }
-/// How many rows of the log are found under each value of a column at an hour, by value.
-pub fn count_chosen<S: LogSource>(source: S, runs: [RunHours], hour: i32, column: u8) -> Vec<(u64, u64)> {
-    // Every row once under each of its values, wherever that was found out.
-    let found: Vec<(u64, u64, u32)> = []
-    for run in 0..runs.len() {
-        let last = std.num.min(runs[run].last, hour)
-        if runs[run].first > last { continue }
-        let log = source.log_of(run)
-        for own in log.chosen { if own.column == column.to_u32() && own.since <= last && is_born(source, runs, run, own.row, hour) { found.push((own.value, run, own.row)) } }
-        for own in log.chosen_before {
-            if own.column != column.to_u32() || own.since > last || own.since < runs[run].first { continue }
-            let .Some(of) = runs.find_index({ held => held.run == own.run }) else { continue }
-            if is_born(source, runs, of, own.row, hour) { found.push((own.value, of, own.row)) }
-        }
-    }
-    found.sort_by { a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) }
-    let counts: Vec<(u64, u64)> = []
-    for at in 0..found.len() {
-        if at > 0 && found[at] == found[at - 1] { continue }
-        let last = counts.len()
-        if last > 0 && counts[last - 1].0 == found[at].0 { counts[last - 1].1 += 1 } else { counts.push((found[at].0, 1)) }
-    }
-    counts
-}
-priv fn is_born<S: LogSource>(source: S, runs: [RunHours], run: u64, row: u32, hour: i32) -> bool {
-    let born = source.log_of(run).born[row.to_u64()].hour
-    born >= runs[run].first && born <= std.num.min(runs[run].last, hour)
-}
 fn Filter.holds(filter: Filter, value: u64) -> bool {
     let at = filter.values.view_of().partition_point({ held => held < value })
     at < filter.values.len() && filter.values[at] == value

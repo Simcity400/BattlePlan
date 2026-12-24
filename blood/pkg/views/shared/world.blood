@@ -1,0 +1,82 @@
+/// Who is who: the countries as widgets show them. Every view that names a country asks here and not a dataset, so a country is named
+/// once for all widgets of a page.
+namespace views.shared
+
+/// The countries of the page's hour.
+pub struct World {
+    hour: i32
+    held: record.hour.Held
+    /// By slot.
+    countries: Vec<WorldCountry>
+    refused: Option<value.missing.Missing>
+}
+struct WorldCountry { slot: u32, key: str, tag: str, shown_tag: str, who: Who }
+/// A country, or whoever else a row is about.
+@derive(Eq)
+pub struct Who { pub name: value.Value<value.Text>, pub paint: Option<widget.core.Paint>, pub art: Option<value.Art> }
+
+pub fn World.nobody() -> World { World { hour: 0, held: record.hour.Held { from: 1, until: 0 }, countries: [], refused: .None } }
+/// Takes the world to an hour. In a frame: one comparison, unless a country came, went, or is called or painted otherwise; then the
+/// names of all countries are made anew.
+pub fn World.go_to(mut world: World, recording: record.file.Recording, kept: record.hour.Kept, mut tables: facts.kit.Tables, at: record.file.RunHour) needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { record.file.Refused } { sys.missing() }
+/// The hours in which all of it stays so.
+pub fn World.held(world: World) -> record.hour.Held { world.held }
+/// Why countries cannot be told at this hour.
+pub fn World.refused(world: World) -> Option<view value.missing.Missing> { sys.missing() }
+
+/// The slots that a tag stands for: none, one, or several after a civil war. `GER#1` names one of them.
+pub fn World.slots(world: World, tag: str) -> Vec<u32> { sys.missing() }
+/// Every slot that somebody holds, in their order.
+pub fn World.all_slots(world: World) -> Vec<u32> { sys.missing() }
+/// The key of the country's rows, `GER#1`, the tag that people read, and the tag alone.
+pub fn World.key(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
+pub fn World.shown_tag(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
+pub fn World.tag(world: World, slot: u32) -> Option<view str> from { world } { sys.missing() }
+/// The country in a slot. One that nobody holds is a reason without a name.
+pub fn World.who(world: World, slot: u32) -> Who { sys.missing() }
+/// The names of some tags on one line, for a title: "Germany, Italy".
+pub fn World.names_of(world: World, tags: [str]) -> Option<str> { sys.missing() }
+/// The rank of each slot's name among all, for a log that is sorted by country.
+pub fn World.name_ranks(world: World) -> Vec<(i64, u32)> { sys.missing() }
+
+/// Who held a slot at an hour before.
+@derive(Copy, Eq)
+pub enum SlotHolder { Nobody, One(u32), Many }
+/// A stretch of hours in which a slot had one holder. `One`: the place of the tenure in `Tenures.list`.
+@derive(Copy, Eq)
+pub struct HolderSpan { pub first: i32, pub last: i32, pub by: SlotHolder }
+/// Who held a slot from one hour to another, without holes.
+pub fn holder_spans(tenures: facts.shared.Tenures, slot: u32, first: i32, last: i32) -> Vec<HolderSpan> { sys.missing() }
+/// The country as it was called then: what a line of a chart or a row of a log is named by.
+pub fn who_then(tenures: facts.shared.Tenures, slot: u32, hour: i32) -> Who needs { facts.kit.Content } { sys.missing() }
+/// The slot that the chosen country had at an hour, or nothing when it had none.
+pub fn slot_then(options: Options, tenures: facts.shared.Tenures, hour: i32) -> Option<u32> fails { Fault } { sys.missing() }
+
+// What a view of one country begins with.
+/// The slot of the country chosen in `COUNTRY`. Fails with what the widget asks for: a country is not chosen, not there, or stands for two.
+///
+///     let slot = chosen_slot(options, on.world)?
+pub fn chosen_slot(options: Options, world: World) -> u32 fails { Fault } { sys.missing() }
+pub fn choose_country() -> Fault { sys.missing() }
+pub fn country_absent() -> Fault { sys.missing() }
+/// A tag that two countries have: one of them has to be chosen.
+pub fn shared_tag() -> Fault { sys.missing() }
+/// The part that a widget had been opened at is not there any more. `label`: what it was called.
+pub fn drill_gone(label: str) -> Fault { sys.missing() }
+/// The control that leads out of it: "Leave Infantry Equipment".
+pub fn leave(label: str) -> value.body.Action { sys.missing() }
+
+/// Whose rows a widget shows that has `SCOPE`.
+@derive(Eq)
+pub enum CountryScope { One(str), Every, Among(Vec<str>) }
+/// Fails while the scope names nobody. `choose`: the words of the control.
+pub fn country_scope(options: Options, choose: str) -> CountryScope fails { Fault } { sys.missing() }
+/// Whether a tag is meant, also as `GER#1` while `GER` is chosen.
+pub fn CountryScope.holds(scope: CountryScope, tag: str) -> bool { sys.missing() }
+
+/// The words for a number of days that a country has banked.
+pub fn banked_days(days: Option<value.Value<value.number.Fixed>>) -> value.Value<value.Text> { sys.missing() }
+/// `GER` of `GER#1`.
+pub fn tag_part(key: str) -> view str { sys.missing() }
+/// A colour that data has, and nothing for one that only stands in for a missing one.
+pub fn data_paint(paint: Option<widget.core.Paint>) -> Option<widget.core.Paint> { if paint is .Some(own) && !(own is .Role(_)) { .Some(own) } else { .None } }

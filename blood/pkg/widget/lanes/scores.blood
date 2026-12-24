@@ -1,0 +1,159 @@
+/// What both sides counted over time, below a lane that is opened: columns upwards for the one and downwards for the other.
+namespace widget.lanes
+
+priv const FRIENDLY: str = "Friendly"
+priv const ENEMY: str = "Enemy"
+priv const PEAK: str = "Peak"
+priv const SHIPS_AT: str = "Ships At"
+priv const OWN: str = "Own"
+priv const SHARE: str = "Share"
+priv const SEPARATOR: str = " · "
+priv const VERSUS: str = " : "
+
+priv fn whole_text(figure: value.Value<value.number.Fixed>) -> value.format.Formatted needs { value.missing.Met } { value.format.printed(figure, .Integer) }
+/// Both figures: `1,200 : 800`.
+priv fn pair_words(score: Score) -> str needs { value.missing.Met } { "${whole_text(score.friendly).drawn}$VERSUS${whole_text(score.enemy).drawn}" }
+/// What a lane says with who has how much of both: `Won · Share 62%`, or `Contested · Enemy 58%`.
+priv fn state_and_share(state: str, score: Score) -> Option<str> {
+    let .Some(friendly) = score.friendly.figure() else { return .None }
+    let .Some(enemy) = score.enemy.figure() else { return .None }
+    if friendly.is_negative() || enemy.is_negative() { return .None }
+    let is_own = friendly >= enemy
+    let whole = friendly.checked_add(enemy) catch { std.Overflow {} => return .None }
+    let ratio = value.share(.Known(if is_own { friendly } else { enemy }), .Known(whole)) catch { std.Overflow {} => return .None }
+    let .Some(share) = ratio.figure() else { return .None }
+    let .Ok(words) = try value.format.format_share_ratio(share.numerator(), share.denominator()) else { return .None }
+    let side = if is_own { FRIENDLY.clone() } else { ENEMY.clone() }
+    .Some("$state$SEPARATOR${if state == side { SHARE.clone() } else { side }} $words")
+}
+
+/// A column of both sides, now and at the next hour.
+priv struct ScoreColumn { at: u64, friendly: draw.marks.Tween<draw.marks.Rect>, enemy: draw.marks.Tween<draw.marks.Rect> }
+/// Words at a place.
+priv struct Placed { at: draw.marks.Point, line: draw.text.Line, text: str }
+/// `area`: all of it; `plot`: the columns.
+priv struct ScoreDetail {
+    area: draw.marks.Rect
+    keys: widget.heat.LegendPlaced
+    peak: Option<Placed>
+    peak_shown: widget.family.Shown
+    plot: draw.marks.Rect
+    middle: f32
+    columns: Vec<ScoreColumn>
+    missing: Vec<draw.marks.Rect>
+    ships: Option<(Placed, widget.family.Shown)>
+    said: str
+    spoken: str
+}
+/// The largest figure of each side in every column.
+priv struct Bins { friendly: Vec<f64>, enemy: Vec<f64>, missing: Vec<(f32, f32)>, top: f64, peak: Option<value.Value<value.number.Fixed>> }
+priv fn height_of(figure: value.Value<value.number.Fixed>) -> Option<f64> { if figure.figure() is .Some(x) { .Some(x.approx_f64().max(0.0)) } else { .None } }
+priv fn is_unread(figure: value.Value<value.number.Fixed>) -> bool { figure is .Absent { gap: .NotRecorded, .. } }
+priv fn bins_of(own: Lanes, lane: Lane, geo: Geo, plot: draw.marks.Rect, step: f32) -> Bins {
+    let n = (plot.width() / step).ceil().max(0.0).to_u64()
+    let bins = Bins { friendly: Vec.filled(n, 0.0), enemy: Vec.filled(n, 0.0), missing: [], top: -1.0, peak: .None }
+    let playhead = geo_x(geo, own.hour + 1)
+    for score in lane.scores {
+        let last = last_of(score.end, own.hour)
+        if last < geo.start { continue }
+        let x0 = geo_x(geo, std.num.max(score.start, geo.start))
+        let x1 = geo_x(geo, last + 1).min(playhead).max(x0)
+        if is_unread(score.friendly) || is_unread(score.enemy) { bins.missing.push((x0, x1)) }
+        let (a, b) = (height_of(score.friendly), height_of(score.enemy))
+        if a is .Some(x) { if x > bins.top { bins.top = x; bins.peak = .Some(score.friendly.clone()) } }
+        if b is .Some(x) { if x > bins.top { bins.top = x; bins.peak = .Some(score.enemy.clone()) } }
+        if n == 0 { continue }
+        let first = std.num.min(((x0 - plot.x0) / step).floor().max(0.0).to_u64(), n - 1)
+        let end = std.num.clamp(((x1 - plot.x0) / step).ceil().max(0.0).to_u64().saturating_sub(1), first, n - 1)
+        for i in first..end + 1 {
+            bins.friendly[i] = bins.friendly[i].max(a ?? 0.0)
+            bins.enemy[i] = bins.enemy[i].max(b ?? 0.0)
+        }
+    }
+    bins
+}
+priv fn column_height(bins: Bins, figure: f64, half: f32) -> f32 { if bins.top > 0.0 { (figure / bins.top).to_f32() * half } else { 0.0 } }
+priv fn ships_words(own: Lanes) -> Option<(str, widget.family.Shown)> needs { value.missing.Met } {
+    let .Some(ships) = own.spec.ships else { return .None }
+    let (mine, theirs) = (whole_text(ships.0), whole_text(ships.1))
+    let (a, b) = (widget.family.Shown.of(mine.look), widget.family.Shown.of(theirs.look))
+    .Some(("$SHIPS_AT ${value.date.format_day(own.hour)}: ${mine.drawn} $OWN$SEPARATOR${theirs.drawn} $ENEMY", if a > b { a } else { b }))
+}
+
+priv fn place_scores(given: Given, geo: Geo, area: draw.marks.Rect, cx: widget.core.Cx) -> Option<ScoreDetail> needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let own = given.now
+    let .Some(unit) = own.spec.scores else { return .None }
+    if own.lanes.is_empty() { return .None }
+    let st = cx.styles.heat_lanes
+    let lane = own.lanes[0]
+    let row = cx.styles.legend.row_height
+    let head = draw.marks.Rect.of(area.x0, area.y0, geo.plot.x1, area.y0 + row)
+    let ships = ships_words(own)
+    let ships_height: f32 = if ships is .Some(_) { row } else { 0.0 }
+    let plot = draw.marks.Rect.of(geo.plot.x0, head.y1 + st.plot_top_pad, geo.plot.x1, area.y1 - ships_height)
+    if plot.height() < st.score_min || plot.width() <= 0.0 { return .None }
+    let step = st.score_column + st.score_column_gap
+    let bins = bins_of(own, lane, geo, plot, step)
+    let peak: Option<Placed> = .None
+    let (peak_shown, spoken): (widget.family.Shown, str) = (.Exact, "")
+    let keys_width = head.width()
+    if bins.peak is .Some(figure) {
+        let text = whole_text(figure)
+        let words = "$PEAK ${text.drawn}"
+        let line = cx.shape(words, .Label, .None)
+        keys_width = head.width() - (line.width + st.pad)
+        peak_shown = widget.family.Shown.of(text.look)
+        spoken = "$PEAK ${text.spoken}"
+        peak = .Some(Placed { at: draw.marks.Point { x: (head.x1 - line.width).round(), y: widget.core.baseline(head.y0, head.height(), line) }, line, text: words })
+    }
+    let entries: Vec<widget.heat.LegendItem> = [widget.heat.LegendItem { label: "$FRIENDLY $unit", look: .Shade(.Diverging, 1.0) }, widget.heat.LegendItem { label: "$ENEMY $unit", look: .Shade(.Diverging, 0.0) }]
+    let said = std.text.join([entry.label.clone() for entry in entries], ", ")
+    let keys = (widget.heat.Legend { entries }).place(head.with_x(head.x0, head.x0 + keys_width.max(0.0)), 1, st.legend_step_width, st.legend_ramp_radius, cx)
+    let middle = draw.marks.midpoint(plot.y0, plot.y1).round()
+    let half = plot.height() * 0.5
+    let later: Option<Bins> = .None
+    for next in given.next { if next.position(lane.key.text) is .Some(at) { later = .Some(bins_of(next, next.lanes[at], geo, plot, step)) } else { later = .Some(bins_of(next, Lane { key: lane.key.clone(), name: lane.name.clone() }, geo, plot, step)) } }
+    let columns: Vec<ScoreColumn> = []
+    for i in 0..bins.friendly.len() {
+        let (f0, e0) = (column_height(bins, bins.friendly[i], half), column_height(bins, bins.enemy[i], half))
+        let (f1, e1) = (f0, e0)
+        if later is .Some(then) { f1 = column_height(then, then.friendly[i], half); e1 = column_height(then, then.enemy[i], half) }
+        if !(f0 > 0.0 || e0 > 0.0 || f1 > 0.0 || e1 > 0.0) { continue }
+        let x0 = plot.x0 + i.to_f32() * step
+        let x1 = (x0 + st.score_column).min(plot.x1)
+        columns.push(ScoreColumn { at: i, friendly: draw.marks.Tween { from: draw.marks.Rect.of(x0, middle - f0, x1, middle), to: draw.marks.Rect.of(x0, middle - f1, x1, middle) }, enemy: draw.marks.Tween { from: draw.marks.Rect.of(x0, middle, x1, middle + e0), to: draw.marks.Rect.of(x0, middle, x1, middle + e1) } })
+    }
+    let ships_placed: Option<(Placed, widget.family.Shown)> = .None
+    if ships is .Some(words) {
+        let line = cx.fit_whole(words.0, .Label, plot.width())
+        ships_placed = .Some((Placed { at: draw.marks.Point { x: plot.x0, y: widget.core.baseline(plot.y1, ships_height, line) }, line, text: words.0.clone() }, words.1))
+    }
+    .Some(ScoreDetail { area: area.with_y(area.y0, plot.y1 + ships_height), keys, peak, peak_shown, plot, middle, columns, missing: [draw.marks.Rect.of(own.0, plot.y0, own.1.max(own.0 + cx.hairline()), plot.y1) for own in bins.missing], ships: ships_placed, said, spoken })
+}
+priv fn score_key(part: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", "scores", part.clone())) }
+priv fn feed_scores(d: ScoreDetail, mut digest: draw.marks.Digest) {
+    draw.marks.Keyed.feed((d.area, d.plot, d.middle), mut digest)
+    d.keys.feed(mut digest)
+    if d.peak is .Some(own) { digest.text(own.text); draw.marks.Keyed.feed((own.at.x, own.at.y), mut digest) }
+    if d.ships is .Some(own) { digest.text(own.0.text); draw.marks.Keyed.feed((own.0.at.x, own.0.at.y, own.0.line.width), mut digest) }
+    for own in d.columns { draw.marks.Keyed.feed((own.at, own.friendly.from, own.friendly.to), mut digest); draw.marks.Keyed.feed((own.enemy.from, own.enemy.to), mut digest) }
+    for rect in d.missing { draw.marks.Keyed.feed((1u8, rect), mut digest) }
+    draw.marks.Keyed.feed((d.said.clone(), d.spoken.clone()), mut digest)
+}
+priv fn draw_scores(d: ScoreDetail, lane: str, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.heat_lanes
+    d.keys.draw(mut out, score_key("keys"), cx)
+    let muted = cx.ink(st.muted_ink)
+    if d.peak is .Some(own) { out.text(score_key("peak"), own.at, own.line, muted) }
+    out.rect(score_key("mid"), d.plot.with_y(d.middle, d.middle + cx.hairline()), draw.marks.RectStyle.filled(cx.ink(st.axis_rule)))
+    let friendly = widget.heat.shade(.Diverging, draw.marks.still(1.0f32), 1.0, cx)
+    let enemy = widget.heat.shade(.Diverging, draw.marks.still(0.0f32), 1.0, cx)
+    for i in 0..d.columns.len() {
+        out.moving_rect(draw.marks.Key.of(("heat-lanes", "score-up", i)), d.columns[i].friendly, friendly)
+        out.moving_rect(draw.marks.Key.of(("heat-lanes", "score-down", i)), d.columns[i].enemy, enemy)
+    }
+    for i in 0..d.missing.len() { widget.heat.draw_cell_hatch(mut out, draw.marks.Key.of(("heat-lanes", "score-missing", i)), draw.marks.still(d.missing[i]), 0.0, cx) }
+    if d.ships is .Some(own) { out.text(score_key("ships"), own.0.at, own.0.line, muted) }
+    out.hit(Target.Lane(lane.clone()).key(), d.plot, .Named)
+    let _ = out.say_in(draw.acts.Said { key: score_key("node"), role: .Image, bounds: d.plot, name: d.said.clone(), value: .Some(draw.acts.SpokenValue { printed: d.spoken.clone(), spoken: d.spoken.clone() }) }, widget.core.region_key())
+}

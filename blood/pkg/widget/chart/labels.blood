@@ -1,0 +1,431 @@
+/// The names and figures at the ends of the lines, beside the plot.
+namespace widget.chart
+
+/// A piece of the line before its name, where a line and the one it is compared with share a colour.
+@derive(Copy, Eq)
+pub enum Sample { Solid, Dashed((f32, f32)) }
+/// The label of a line, and of others that stand at the same figure. `also`, `with` and `flags` are those others. `is_figure_only`:
+/// the legend names the line. `room`: how much of its name fits.
+pub struct EndLabel {
+    pub line: u64
+    pub colour: draw.marks.Rgba
+    pub also: Vec<draw.marks.Rgba>
+    pub with: Vec<u64>
+    flags: Vec<value.Art>
+    pub is_strong: bool
+    pub is_figure_only: bool
+    pub sample: Option<Sample>
+    pub art: Option<value.Art>
+    pub is_unshown: bool
+    pub full_name: str
+    pub name: Option<draw.text.Line>
+    pub figure: draw.text.Line
+    ink: draw.marks.Rgba
+    opacity: f32
+    pub anchor: draw.marks.Tween<f32>
+    pub width: f32
+    pub shown: widget.family.Shown
+    reading: Option<Answer>
+    pub printed: str
+    pub drawn: str
+}
+/// Whether the line from the plot to the label has the colour of what it speaks of.
+priv fn has_colour_leader(label: EndLabel) -> bool { if label.is_figure_only { return true }; if label.art is .Some(art) { !art.is_flag() } else { false } }
+/// How many squares of colour stand before the name.
+priv fn swatch_count(label: EndLabel) -> u64 { if label.sample is .Some(_) && label.also.is_empty() { 0 } else { 1 + label.also.len() } }
+priv fn has_flag(label: EndLabel) -> bool { if label.art is .Some(art) { art.is_flag() } else { false } }
+priv fn label_font(strong: bool, st: draw.style.TimeChartStyle) -> draw.style.TypeRole { if strong { st.end_label_focus_font } else { st.end_label_font } }
+priv fn figure_font(strong: bool, st: draw.style.TimeChartStyle) -> draw.style.TypeRole { if strong { st.end_label_focus_font } else { .Data } }
+/// `+3 More` at the lower end, for lines without a label.
+pub struct MoreLabel { pub lines: Vec<u64>, pub line: draw.text.Line, pub rect: draw.marks.Rect }
+
+/// The widest a figure on this axis can get, kept as long as the axis is the same.
+pub struct FigureWidths { priv of: Option<draw.marks.Stamp> = .None, priv width: f32 = 0.0f32 }
+priv fn figure_slot(mut held: FigureWidths, form: Form, format: value.format.Format, low: f64, high: f64, cx: widget.core.Cx) -> f32 needs { draw.text.Measure, value.missing.Met } {
+    let texts = figure_texts(form, format, low, high)
+    let of = draw.marks.Stamp.of(texts)
+    if held.of != .Some(of) { held = FigureWidths { of: .Some(of), width: widest_figure(texts, cx) } }
+    held.width
+}
+/// The shapes that figures between these can have, every digit as a 0.
+priv fn figure_texts(form: Form, format: value.format.Format, low: f64, high: f64) -> Vec<str> needs { value.missing.Met } {
+    let out: Vec<str> = [value.missing.BLANK.clone()]
+    if form is .Share {
+        for part in [(1i64, 1i64), (99i64, 100i64), (995i64, 1000i64), (1i64, 1000i64)] { if (try value.format.format_share_ratio(game.number.Wide.from_i64(part.0), game.number.Wide.from_i64(part.1))) is .Ok(text) { add_figure(mut out, text) } }
+    } else {
+        for bound in [low, high] {
+            if !bound.is_finite() || bound == 0.0 { continue }
+            for sample in value.format.compact_samples(bound) {
+                let .Ok(x) = try value.number.Fixed.from_f64(sample) else { continue }
+                if (try value.format.format_value(.Known(x), format, value.format.Options { compact: true })) is .Ok(text) { add_figure(mut out, text.drawn) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+priv fn add_figure(mut out: Vec<str>, text: str) {
+    let plain: str = ""
+    for c in text.chars() { if c >= '0' && c <= '9' { plain.push("0") } else { std.text.push_scalar(mut plain, c) } }
+    if !out.contains(plain) { out.push(plain) }
+}
+priv fn widest_figure(texts: [str], cx: widget.core.Cx) -> f32 needs { draw.text.Measure } {
+    let digit: f32 = 0.0
+    for n in 0..10 { digit = digit.max(cx.width("$n", .Data)) }
+    let widths: Map<str, f32> = Map.new()
+    let widest: f32 = 0.0
+    for text in texts {
+        // Rust adds up from -0.
+        let sum: f32 = -0.0
+        for c in text.chars() {
+            if c >= '0' && c <= '9' { sum += digit; continue }
+            let letter: str = ""
+            std.text.push_scalar(mut letter, c)
+            if widths.lookup(letter) is .None { let own = cx.width(letter, .Data); let _ = widths.insert(letter.clone(), own) }
+            sum += widths.lookup(letter) ?? 0.0
+        }
+        widest = widest.max(sum)
+    }
+    widest
+}
+
+/// The labels as they are before the room for them is known. They stay the same while only the window moves.
+pub struct LabelBases { priv of: Option<draw.marks.Stamp> = .None, priv labels: Vec<EndLabel> = [] }
+priv fn take_labels(mut held: LabelBases, given: ChartGiven, keys: [u64], spoken: [NamedLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let digest = draw.marks.Digest.new()
+    digest.u64(given.stamp.bits)
+    draw.marks.Keyed.feed((lit, form is .Lines, form is .Share), mut digest)
+    // A layer without a height still has a label where it had one in the window.
+    if !(form is .Lines) { draw.marks.Keyed.feed(window, mut digest) }
+    let of = digest.stamp()
+    if held.of != .Some(of) { held = LabelBases { of: .Some(of), labels: first_labels(given, keys, spoken, form, window, lit, paints, cx) } }
+    held.labels.clone()
+}
+priv fn first_labels(given: ChartGiven, keys: [u64], spoken: [NamedLine], form: Form, window: (f32, f32), lit: Option<u64>, paints: Paints, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let labels: Vec<EndLabel> = []
+    let named: u64 = 0
+    for line in keys { if !(c.lines[line].role is .Tail | .Part) { named += 1 } }
+    let has_band_names = spec.bands.any({ band => band.label is .Some(_) })
+    let bands = c.bands_at(keys, form is .Share, c.hour(), false)
+    let shares: Vec<(u64, str)> = if form is .Share { c.share_texts() } else { [] }
+    for i in 0..keys.len() {
+        let line = keys[i]
+        let role = c.lines[line].role
+        if role is .Tail { continue }
+        let reading = c.answer(line, c.hour())
+        let level: Option<f32> = if reading is .Some(answer) { height_of(answer) } else { .None }
+        if level is .None && form is .Lines && reading is .Some(.Listed { .. }) {
+            let all = c.trace(line, .Linear).range(0, c.covered())
+            if all.has_value() { level = .Some(all.last) }
+        }
+        let .Some(y) = level else { continue }
+        let anchor = y
+        if !(form is .Lines) && !(role is .Ceiling) {
+            let .Some(band) = bands[i] else { continue }
+            if band.1 > band.0 { anchor = draw.marks.midpoint(band.0, band.1) } else if is_drawn_in(c, line, window) { anchor = band.0 } else { continue }
+        }
+        let next_anchor = anchor
+        if (form is .Lines || role is .Ceiling) && !spec.steps && given.next is .Some(next) { if c.glides(next, line) { if next.position(c.lines[line].key) is .Some(there) { next_anchor = level_now(next, there) ?? anchor } } }
+        let printed = spoken[i].said.printed.clone()
+        for own in shares { if own.0 == line { printed = own.1.clone() } }
+        let drawn = printed.clone()
+        let has_figure = false
+        if reading is .Some(.At { figure, .. }) {
+            has_figure = !figure.is_absent()
+            if !(form is .Share) { if (try value.format.format_value(figure, spec.format, value.format.Options { compact: true })) is .Ok(text) { drawn = text.drawn.clone() } }
+        }
+        let is_strong = if lit is .Some(own) { own == line } else { spec.emphasis && is_followed(c, line) }
+        let name = line_name(c, line).drawn
+        if named == 1 && has_band_names { for band in spec.bands {
+            let (a, z) = (band.min.plotted(), band.max.plotted())
+            if a.min(z) <= y && y <= a.max(z) { if band.label is .Some(words) { name = words.clone() }; break }
+        } }
+        let sample: Option<Sample> = .None
+        if paints.is_paired { sample = if paints_dash(paints, line, st) is .Some(dash) { .Some(.Dashed(dash)) } else { .Some(.Solid) } }
+        // A figure is written once it is known how all of them are.
+        let figure_line = if has_figure && !(form is .Share) { draw.text.Line {} } else { cx.shape(drawn, figure_font(is_strong, st), .None) }
+        labels.push(EndLabel {
+            line, colour: paints.line(line).colour(cx.tokens), also: [], with: [], flags: [], is_strong, is_figure_only: false, sample, art: .None, is_unshown: false, full_name: name, name: .None, width: figure_line.width, figure: figure_line
+            ink: cx.ink(if y < 0.0 { st.negative_value_ink } else { st.value_ink }), opacity: if lit is .Some(own) && own != line { st.dim_opacity } else { 1.0 }, anchor: draw.marks.Tween { from: anchor, to: next_anchor }, shown: spoken[i].said.shown ?? .Missing, reading, printed, drawn
+        })
+    }
+    if !(form is .Share) { write_figures(mut labels, spec.format, cx) }
+    labels
+}
+priv fn known_figure(label: EndLabel) -> Option<value.number.Fixed> { if label.reading is .Some(.At { figure, .. }) { figure.figure() } else { .None } }
+priv fn is_at_least(label: EndLabel) -> bool { if label.reading is .Some(.At { figure, .. }) { figure is .Part { bound: .AtLeast, .. } } else { false } }
+/// Writes all figures in one way: whole while they have room, and otherwise all short.
+priv fn write_figures(mut labels: Vec<EndLabel>, format: value.format.Format, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.time_chart
+    let figures: Vec<value.number.Fixed> = []
+    let (low, high): (f64, f64) = (0.0, 0.0)
+    for label in labels {
+        let .Some(x) = known_figure(label) else { continue }
+        figures.push(x)
+        low = low.min(x.plotted().to_f64())
+        high = high.max(x.plotted().to_f64())
+    }
+    if figures.is_empty() { return }
+    let forms = value.format.set_forms(figures, format)
+    let room = widest_figure(figure_texts(.Lines, format, low, high), cx)
+    let first_compact = forms.len() - 1
+    for i in 0..forms.len() { if forms[i].is_compact() { first_compact = i; break } }
+    let texts: Vec<Option<str>> = []
+    for i in 0..forms.len() {
+        texts = []
+        let widest: f32 = 0.0
+        for label in labels {
+            let text: Option<str> = .None
+            if known_figure(label) is .Some(x) && !is_at_least(label) { text = (try value.format.format_shared(x, format, forms[i])).ok() }
+            if text is .Some(own) { widest = widest.max(cx.width(own, figure_font(label.is_strong, st))) }
+            texts.push(text)
+        }
+        if i >= first_compact || widest <= room { break }
+    }
+    for i in 0..labels.len() {
+        if known_figure(labels[i]) is .None { continue }
+        let text = texts[i].clone() ?? labels[i].drawn.clone()
+        let line = cx.shape(text, figure_font(labels[i].is_strong, st), .None)
+        labels[i].width += line.width - labels[i].figure.width
+        labels[i].figure = line
+        labels[i].drawn = text
+    }
+}
+
+priv struct LabelRoom { form: Form, window: (f32, f32), body: draw.marks.Rect, top: f32, bottom: f32, is_small: bool, is_keyed: bool, names_all: bool, lit: Option<u64>, listed: Vec<u64> }
+/// The labels that have room, and what the column for them has to hold. `order`: the lines of all labels before some were left out.
+priv struct ShownLabels { labels: Vec<EndLabel>, order: Vec<value.RowKey>, missing: Vec<u64>, more: Option<draw.text.Line>, has_labels: bool, named: f32, has_named_flags: bool, keep: f32 }
+/// How wide the column is, with figures this wide.
+priv fn labels_column(own: ShownLabels, figure: f32, body: draw.marks.Rect, cx: widget.core.Cx) -> f32 {
+    let st = cx.styles.time_chart
+    if !own.has_labels { return st.plot_right_pad }
+    let wanted = st.end_label_min_column.max((st.end_label_offset + own.named + figure + st.end_label_pad).ceil())
+    if own.has_named_flags { wanted = wanted.min((body.width() * st.end_label_max_ratio).floor()).max(st.end_label_min_column) }
+    widget.core.label_beside(body.width() - st.y_axis_min_width, wanted, own.keep)
+}
+priv fn is_flag_named(label: EndLabel) -> bool { label.name is .Some(_) && has_flag(label) }
+priv fn name_width(label: EndLabel) -> f32 { if label.name is .Some(name) { name.width } else { 0.0 } }
+priv fn drop_name(mut label: EndLabel, st: draw.style.TimeChartStyle) {
+    if label.name is .None { return }
+    label.width -= name_width(label) + st.end_label_inner_gap
+    label.name = .None
+}
+priv fn fit_labels(given: ChartGiven, state: ChartState, move labels: Vec<EndLabel>, keys: [u64], room: LabelRoom, paints: Paints, cx: widget.core.Cx) -> ShownLabels needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let form = room.form
+    let body = room.body
+    let lane_from = room.top - st.end_label_height * 0.5
+    let lane_until = room.bottom.max(room.top + 1.0)
+    let places = widget.core.lane_capacity((lane_from, lane_until + st.end_label_overhang), st.end_label_height, st.end_label_gap)
+    let has_icons = true
+    for label in labels { if c.lines[label.line].art is .Some(art) { if art.is_flag() || widget.core.is_unavailable(art) { has_icons = false } } else { has_icons = false } }
+    let step = cx.styles.legend.swatch + cx.styles.legend.swatch_gap
+    for label in mut labels {
+        if c.lines[label.line].art is .Some(art) { if art.is_flag() || has_icons { label.art = .Some(art.clone()) } }
+        let is_flagged = if label.art is .Some(art) { art.is_flag() } else { false }
+        if label.art is .Some(_) && !is_flagged { label.sample = .None }
+        if room.is_keyed && form is .Lines && !is_flagged {
+            label.is_figure_only = label.art is .None
+            if !label.is_figure_only { label.width += st.end_label_art }
+            continue
+        }
+        if label.art is .Some(art) { label.is_unshown = widget.core.unshown(art) is .Some(_) }
+        label.width += if label.art is .Some(_) { st.end_label_art } else { step * (if label.sample is .Some(_) && label.also.is_empty() { 0.0 } else { 1.0 + label.also.len().to_f32() }) }
+        if label.sample is .Some(_) { label.width += st.end_label_sample + st.end_label_inner_gap }
+        let is_dotted = room.is_keyed && label.art is .None && !(form is .Lines)
+        if is_dotted || !(label.art is .None || form is .Lines || !(room.is_small || room.is_keyed)) { continue }
+        let name = cx.shape(label.full_name, label_font(label.is_strong, st), .None)
+        label.width += name.width + st.end_label_inner_gap
+        label.name = .Some(name)
+    }
+    let column = st.end_label_offset + st.end_label_pad
+    for label in labels { column = column.max(st.end_label_offset + label.width + st.end_label_pad) }
+    if form is .Lines && labels.len() > places && column > body.width() * st.end_label_max_ratio { for label in mut labels { if label.art is .Some(art) { if !art.is_flag() { drop_name(mut label, st) } } } }
+    // Names beside flags stay only if there is room for all of them.
+    let flagged = [label.full_name.clone() for label in labels if is_flag_named(label)]
+    let least = cx.least_widths(flagged, st.end_label_font)
+    let (widest, at): (f32, u64) = (0.0, 0)
+    for label in labels {
+        let own = label.width
+        if is_flag_named(label) { own = label.width - name_width(label) + least[at]; at += 1 }
+        widest = widest.max(own)
+    }
+    let names_fit = cx.names && (st.end_label_offset + widest + st.end_label_pad).ceil() <= (body.width() - st.y_axis_min_width - cx.styles.frame.named_time_plot_least).min(body.width() * st.end_label_max_ratio)
+    if !names_fit { for label in mut labels { if is_flag_named(label) { drop_name(mut label, st) } } }
+    if !room.is_keyed && form is .Lines { labels = tied(c, move labels, state.labels, body.width() - st.y_axis_min_width - cx.styles.frame.time_plot_least - st.end_label_offset - st.end_label_pad, cx) }
+
+    let out = ShownLabels { labels: [], order: [], missing: [], more: .None, has_labels: false, named: 0.0, has_named_flags: false, keep: cx.styles.frame.time_plot_least }
+    let labelled: Set<u64> = Set.new()
+    for label in labels { for line in all_lines(label) { out.order.push(c.lines[line].key.clone()); let _ = labelled.insert(line) } }
+    if !room.names_all { out.missing = [line for line in keys if !(c.lines[line].role is .Tail) && !labelled.contains(line) && is_seen_in(c, line, form, room.window)] }
+    let keep = if labels.len() + out.missing.len() <= places { labels.len() } else if room.names_all { places } else { widget.core.lane_capacity((lane_from, lane_until), st.end_label_height, st.end_label_gap).saturating_sub(1) }
+    if labels.len() > keep {
+        let kept = most_wanted(c, labels, room.lit, paints.is_paired, keep)
+        for i in 0..labels.len() { if kept[i] { out.labels.push(labels[i].clone()) } else { for line in all_lines(labels[i]) { out.missing.push(line) } } }
+        out.missing.sort()
+    } else { out.labels = labels }
+    let listed = room.listed
+    out.missing.retain({ line => !line_words(c, line).is_empty() && !listed.contains(line) })
+    if !room.names_all && !out.missing.is_empty() && places > 0 { out.more = .Some(cx.shape(widget.core.more_label(out.missing.len()), st.end_label_font, .None)) }
+    let is_flagged_only = true
+    for label in out.labels {
+        out.named = out.named.max(label.width - label.figure.width)
+        if is_flag_named(label) { out.has_named_flags = true }
+        let is_flag_or_bare = if label.art is .Some(art) { art.is_flag() || label.name is .None } else { false }
+        if !(label.is_figure_only || is_flag_or_bare) { is_flagged_only = false }
+    }
+    out.has_labels = !out.labels.is_empty()
+    if is_flagged_only { out.keep = cx.styles.frame.time_plot_least.max((body.width() * cx.styles.frame.plot_least_ratio).floor()) }
+    out
+}
+priv fn all_lines(label: EndLabel) -> Vec<u64> {
+    let out = Vec.filled(1, label.line)
+    for line in label.with { out.push(line) }
+    out
+}
+/// The words of a name, empty where it is not known.
+priv fn line_words(c: TimeChart, line: u64) -> str needs { value.missing.Met } { line_name(c, line).drawn }
+/// Which labels stay when only `keep` have room: those that are lit, then followed, then the largest; with paired lines as many of
+/// one kind as of the other.
+priv fn most_wanted(c: TimeChart, labels: [EndLabel], lit: Option<u64>, is_paired: bool, keep: u64) -> Vec<bool> {
+    let (ranks, sizes): (Vec<u64>, Vec<f64>) = ([], [])
+    for label in labels {
+        let is_lit = if lit is .Some(own) { own == label.line || label.with.contains(own) } else { false }
+        ranks.push((if is_lit { 2 } else { 0 }) + (if is_followed(c, label.line) { 1 } else { 0 }))
+        sizes.push(if known_figure(label) is .Some(x) { x.plotted().abs().to_f64() } else { std.f64.NEG_INFINITY })
+    }
+    let order = [i for i in 0..labels.len()]
+    order.sort_by({ a, b => if ranks[a] != ranks[b] { if ranks[a] > ranks[b] { .Less } else { .Greater } } else { game.number.total_cmp(sizes[b], sizes[a]) } })
+    if is_paired {
+        let turns: Vec<u64> = Vec.filled(labels.len(), 0)
+        let (solid, dashed): (u64, u64) = (0, 0)
+        for i in order { if labels[i].sample is .Some(.Dashed(_)) { dashed += 1; turns[i] = dashed } else { solid += 1; turns[i] = solid } }
+        order.sort_by({ a, b => if ranks[a] != ranks[b] { if ranks[a] > ranks[b] { .Less } else { .Greater } } else { std.Ord.cmp(turns[a], turns[b]) } })
+    }
+    let kept: Vec<bool> = Vec.filled(labels.len(), false)
+    for n in 0..std.num.min(keep, order.len()) { kept[order[n]] = true }
+    kept
+}
+
+/// Lines that end at the same figure share one label if that is no wider than `widest`; otherwise their labels stand at one height.
+priv fn tied(c: TimeChart, move labels: Vec<EndLabel>, before: [value.RowKey], widest: f32, cx: widget.core.Cx) -> Vec<EndLabel> needs { draw.text.Measure } {
+    let st = cx.styles.time_chart
+    // Whether a line under the pointer is strong must not change what fits: widths are those without it.
+    let calm: Vec<bool> = [c.spec.emphasis && is_followed(c, label.line) for label in labels]
+    let column = (st.end_label_min_column - st.end_label_offset - st.end_label_pad).max(0.0)
+    for i in 0..labels.len() {
+        let label = labels[i]
+        let width = label.width
+        if label.is_strong != calm[i] {
+            let more: f32 = if label.name is .Some(name) { cx.width(label.full_name, label_font(calm[i], st)) - name.width } else { 0.0 }
+            width = label.width + more + cx.width(label.drawn, figure_font(calm[i], st)) - label.figure.width
+        }
+        column = column.max(width)
+    }
+    let most = widest.min(column)
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..labels.len() {
+        let b = labels[i]
+        let found: Option<u64> = .None
+        for g in 0..groups.len() {
+            let first = groups[g][0]
+            let a = labels[first]
+            if found is .None && a.drawn == b.drawn && a.sample == b.sample && a.ink == b.ink && calm[first] == calm[i] && (a.art is .Some(_)) == (b.art is .Some(_)) { found = .Some(g) }
+        }
+        if found is .Some(g) { groups[g].push(i) } else { groups.push(Vec.filled(1, i)) }
+    }
+    let out: Vec<EndLabel> = []
+    for group in groups {
+        if group.len() == 1 { out.push(labels[group[0]].clone()); continue }
+        let is_calm = calm[group[0]]
+        let members = group.clone()
+        let places: Vec<u64> = [before.find_index { key => key == c.lines[labels[i].line].key } ?? std.u64.MAX for i in 0..labels.len()]
+        members.sort_by_key({ i => places[i] })
+        let n = members.len().to_f32()
+        // Rust adds up from -0.
+        let (from, to, opacity): (f32, f32, f32) = (-0.0, -0.0, 0.0)
+        let names: Vec<str> = []
+        let face: u64 = 0
+        let is_face = false
+        let calm_width: Option<f32> = .None
+        let is_bare = true
+        for k in 0..members.len() {
+            let own = labels[members[k]]
+            from += own.anchor.from
+            to += own.anchor.to
+            opacity = opacity.max(own.opacity)
+            names.push(own.full_name.clone())
+            if own.is_strong != is_calm { if !is_face { face = k; is_face = true } } else if calm_width is .None { calm_width = .Some(own.figure.width) }
+            if own.name is .Some(_) { is_bare = false }
+        }
+        let anchor = draw.marks.Tween { from: from / n, to: to / n }
+        let one = labels[members[0]].clone()
+        let is_strong = labels[members[face]].is_strong
+        let figure = labels[members[face]].figure.clone()
+        let own_width = calm_width ?? cx.width(one.drawn, figure_font(is_calm, st))
+        let joined = std.text.join(names, " · ")
+        let sample: f32 = if one.sample is .Some(_) { st.end_label_sample + st.end_label_inner_gap } else { 0.0 }
+        let (is_merged, name, width): (bool, Option<draw.text.Line>, f32) = (false, .None, 0.0)
+        if one.art is .Some(art) {
+            is_merged = art.is_flag() && is_bare
+            width = st.end_label_art * n + sample + figure.width
+        } else {
+            let swatches = (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * n
+            let calm_name = cx.shape(joined, label_font(is_calm, st), .None)
+            is_merged = swatches + sample + calm_name.width + st.end_label_inner_gap + own_width <= most
+            let line = if is_strong == is_calm { calm_name } else { cx.shape(joined, label_font(is_strong, st), .None) }
+            width = swatches + sample + line.width + st.end_label_inner_gap + figure.width
+            name = .Some(line)
+        }
+        if !is_merged {
+            for i in members {
+                let own = labels[i].clone()
+                own.anchor = anchor
+                out.push(own)
+            }
+            continue
+        }
+        for k in 1..members.len() {
+            let own = labels[members[k]]
+            if own.art is .Some(flag) { one.flags.push(flag.clone()) } else { one.also.push(own.colour) }
+            one.with.push(own.line)
+        }
+        one.is_strong = is_strong
+        one.figure = figure
+        if name is .Some(_) { one.name = name }
+        one.full_name = joined
+        one.width = width
+        one.anchor = anchor
+        one.opacity = opacity
+        out.push(one)
+    }
+    out
+}
+
+/// Cuts names that are wider than what is left beside the plot.
+priv fn cut_labels(mut labels: Vec<EndLabel>, budget: f32, form: Form, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.time_chart
+    let (names, rooms): (Vec<str>, Vec<f32>) = ([], [])
+    for label in labels {
+        if !is_flag_named(label) { continue }
+        names.push(label.full_name.clone())
+        rooms.push(if label.width <= budget { std.f32.INFINITY } else { (budget - (label.width - name_width(label) - st.end_label_inner_gap) - st.end_label_inner_gap).max(0.0) })
+    }
+    let set = cx.flag_set(names, rooms, st.end_label_font)
+    for label in mut labels {
+        let is_flagged = if label.art is .Some(art) { art.is_flag() } else { false }
+        if label.name is .Some(name) && (label.width > budget || is_flagged && set is .Bare) {
+            label.width -= name.width + st.end_label_inner_gap
+            let room = (budget - label.width - st.end_label_inner_gap).max(0.0)
+            let cut = cx.fit_beside(label.full_name, label_font(label.is_strong, st), room, is_flagged, set)
+            if cut is .Some(line) { label.width += line.width + st.end_label_inner_gap }
+            label.name = cut
+        }
+        label.width = label.width.min(budget)
+    }
+    if !(form is .Lines) { labels.retain({ label => label.is_figure_only || label.name is .Some(_) || label.art is .Some(_) }) }
+}

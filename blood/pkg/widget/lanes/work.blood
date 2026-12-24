@@ -1,0 +1,104 @@
+/// What is worked out from the data of lanes alone: keys, readings, which lanes are another one. It is kept beside the layout,
+/// so that a pointer or a wheel works nothing of it out, and another hour only what is another in it.
+namespace widget.lanes
+
+/// The keys of a lane for the pointer, of its slot and of its two parts.
+@derive(Copy)
+priv struct LaneKeys { place: draw.marks.Key, remove: draw.marks.Key, readout: draw.marks.Key, slot: draw.marks.Key, done: draw.marks.Key, live: draw.marks.Key }
+priv fn LaneKeys.of(lane: str) -> LaneKeys {
+    LaneKeys {
+        place: Target.Lane(lane.clone()).key(), remove: Target.Remove(lane.clone()).key(), readout: Target.Readout(lane.clone()).key(), slot: lane_slot(lane)
+        done: draw.marks.Key.of(("heat-lanes", "done", lane.clone())), live: draw.marks.Key.of(("heat-lanes", "live", lane.clone()))
+    }
+}
+/// `data`: whose this is. `look`: how words are measured. `made_of`: a stamp of each lane with all of it that is over.
+/// `said_by`: one of what stands in each lane at this hour, and `readings` what it says.
+priv struct Work {
+    data: draw.marks.Stamp
+    look: draw.marks.Stamp
+    spec: Spec
+    names: Vec<str>
+    keys: Vec<LaneKeys>
+    made_of: Vec<draw.marks.Stamp>
+    said_by: Vec<draw.marks.Stamp>
+    readings: Vec<Reading>
+    census: Census
+    dealt: widget.core.Dealt<str>
+}
+priv fn look_stamp(cx: widget.core.Cx) -> draw.marks.Stamp { draw.marks.Stamp.of((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.names)) }
+/// `last`: the work of the layout before. Of other data it is taken over what is the same.
+priv fn work_of(given: Given, move last: Option<Work>, cx: widget.core.Cx) -> Work needs { value.missing.Met, sys.maths.C64 } {
+    let look = look_stamp(cx)
+    let before: Vec<Work> = []
+    if last is .Some(old) {
+        if old.data == given.stamp && old.look == look && old.names.len() == given.now.lanes.len() { return old }
+        if old.look == look { before.push(old) }
+    }
+    let own = given.now
+    let is_named = if before.is_empty() { false } else { is_same_names(before[0].names, own) }
+    let is_worded = if before.is_empty() { false } else { before[0].spec.scale == own.spec.scale && before[0].spec.categories == own.spec.categories && before[0].spec.hidden == own.spec.hidden }
+    let (made_of, said_by, readings): (Vec<draw.marks.Stamp>, Vec<draw.marks.Stamp>, Vec<Reading>) = ([], [], [])
+    let is_dark = gap_index(own, own.hour) is .Some(_)
+    for i in 0..own.lanes.len() {
+        let lane = own.lanes[i]
+        made_of.push(lane_stamp(lane))
+        let said = said_stamp(own, lane, is_dark)
+        let is_same = is_named && is_worded && before[0].said_by[i] == said
+        readings.push(if is_same { before[0].readings[i].clone() } else { read_lane(own, lane) })
+        said_by.push(said)
+    }
+    Work {
+        data: given.stamp, look, spec: own.spec.clone(), names: if is_named { before[0].names.clone() } else { [lane.key.text.clone() for lane in own.lanes] }, keys: if is_named { before[0].keys.clone() } else { [LaneKeys.of(lane.key.text) for lane in own.lanes] }
+        made_of, said_by, readings, census: census_of(own), dealt: if is_worded { before[0].dealt.clone() } else { widget.heat.deal_categories(own.spec.categories, cx.tokens) }
+    }
+}
+priv fn is_same_names(before: [str], own: Lanes) -> bool {
+    if before.len() != own.lanes.len() { return false }
+    for i in 0..before.len() { if before[i] != own.lanes[i].key.text { return false } }
+    true
+}
+
+/// A lane and all of its runs that are over.
+priv fn lane_stamp(lane: Lane) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_text(lane.name, mut d)
+    if lane.art is .Some(art) { d.u8(1); d.text(art.handle); d.text(art.short) }
+    d.u8(if lane.is_section { 2 } else { 3 })
+    for run in lane.runs { if run.end is .Some(last) { d.u32(run.start.to_u32()); d.u32(last.to_u32()); feed_tile(run.tile, mut d) } }
+    d.stamp()
+}
+/// What a lane says at this hour. `is_dark`: the recording does not hold it.
+priv fn said_stamp(own: Lanes, lane: Lane, is_dark: bool) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    d.u8(if is_dark { 1 } else if lane.is_section { 2 } else { 3 })
+    if run_at(own, lane, own.hour) is .Some(i) { feed_tile(lane.runs[i].tile, mut d) }
+    d.stamp()
+}
+priv fn feed_text(text: value.Value<value.Text>, mut d: draw.marks.Digest) {
+    match text {
+        .Known(own) => { d.u8(0); d.text(own.text()) }
+        .Part { value: own, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); d.text(own.text()); d.text(reason.text()) }
+        .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
+    }
+}
+priv fn feed_number(x: value.number.Fixed, mut d: draw.marks.Digest) {
+    let units = x.units()
+    let low = units.to_i64_wrapping()
+    d.u64(low.to_u64())
+    // Scales end far below 128.
+    if units == game.number.Wide.from_i64(low) { d.u8(x.scale()) } else { d.u8(x.scale() + 128); d.u64(units.shr(64).to_i64_wrapping().to_u64()) }
+}
+priv fn feed_amount(figure: value.Value<value.number.Fixed>, mut d: draw.marks.Digest) {
+    match figure {
+        .Known(x) => { d.u8(0); feed_number(x, mut d) }
+        .Part { value: x, reason, bound } => { d.u8(if bound is .AtLeast { 1 } else { 2 }); feed_number(x, mut d); d.text(reason.text()) }
+        .Absent { gap, reason } => { d.u8(match gap { .NotRecorded => 3, .NotApplicable => 4, .Pending => 5 }); d.text(reason.text()) }
+    }
+}
+priv fn feed_tile(tile: Tile, mut d: draw.marks.Digest) {
+    match tile {
+        .Level(figure) => { d.u8(0); feed_amount(figure, mut d) }
+        .Category(key) => { d.u8(1); d.text(key) }
+        .Parts(parts) => { d.u8(2); d.u64(parts.len()); for part in parts { d.text(part.0); feed_amount(part.1, mut d) } }
+    }
+}

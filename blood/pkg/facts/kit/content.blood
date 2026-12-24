@@ -30,139 +30,123 @@ pub shareable service Content {
     /// The hour at which a new game starts.
     fn first_hour() -> Option<i32>
     fn define(group: str, name: str) -> Result<i32, str>
-    fn idea(token: str) -> Result<Option<Idea>, str>
-    /// The category of ideas that a slot belongs to.
-    fn idea_category(slot: str) -> Result<Option<str>, str>
-    fn decision(token: str) -> Result<Option<Decision>, str>
-    fn event(token: str) -> Result<Option<Event>, str>
-    /// An effect of one of the game's own modifiers, in hundred thousandths.
+
+    // What follows is told as the Rust app's source of definitions tells it, one function for one of its own, so that a comparison can
+    // answer from what that app said. Everything here is asked while names are made, never while figures are.
+    /// Whether the texts have the key itself, whatever can be made of it.
+    fn declares_text(key: str) -> bool
+    /// The same as `text`, `withheld`, `scripted` and `elided` for a text with blanks (`facts.shared.text_with`).
+    fn text_filled(key: str, fills: [facts.rules.Fill]) -> Looked
+    fn withheld_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    fn scripted_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    fn elided_filled(key: str, fills: [facts.rules.Fill]) -> Option<str>
+    /// Whether the text cannot do without a word for this blank.
+    fn needs_fill(key: str, name: str, fills: [facts.rules.Fill]) -> bool
+    fn expand_for(scope: facts.rules.Scope, hour: i32, key: str, text: str) -> Result<str, str>
+    /// The picture of a national focus that the game chooses from the state of the world.
+    fn scripted_focus_icon(tag: str, hour: i32, token: str, continuous: bool) -> Result<str, str>
+
+    /// How a country is called and looks at an hour. Without a slot the only country that has the tag then.
+    fn country(tag: str, slot: Option<u32>, hour: i32) -> facts.rules.Identity
+    /// The hours around an hour in which no country gets another name, colour or flag.
+    fn countries_held(hour: i32) -> record.hour.Held
+    /// The first hour from `first` to `last` in which the tag stands for a country and not for a place that is kept free.
+    fn country_from(tag: str, slot: u32, first: i32, last: i32) -> Option<i32>
+    /// The first hour after `hour`, up to `through`, in which the country in the slot is gone, or in which it looks another way.
+    fn country_gone_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32>
+    fn country_changed_after(tag: str, slot: u32, hour: i32, through: i32) -> Option<i32>
+
+    fn define_fixed5(group: str, name: str) -> Result<i64, str>
+    fn define_text(group: str, name: str) -> Result<str, str>
+    fn define_numbers(group: str, name: str) -> Result<Vec<f64>, str>
+    fn define_fixed5_list(group: str, name: str) -> Result<Vec<i64>, str>
     fn static_modifier(name: str, effect: str) -> Result<i64, str>
 
-    // From here on (H2) every question has an answer of its own for whoever has no game: a layer names only those that it knows.
-    // Types: definitions.blood.
+    fn idea(token: str) -> Result<Option<facts.rules.Idea>, str>
+    fn idea_category(slot: str) -> Result<Option<str>, str>
+    fn idea_categories() -> Result<facts.rules.IdeaCategories, str>
+    fn idea_category_info(name: str) -> Result<Option<facts.rules.IdeaCategory>, str>
+    fn idea_name(query: facts.rules.IdeaQuery) -> Result<Option<facts.rules.IdeaName>, str>
+    fn idea_description_key(token: str) -> Result<Option<str>, str>
+    fn idea_icon(token: str, character: Option<str>, tag: Option<str>) -> Result<Option<facts.rules.IconAsset>, str>
+    fn decision(token: str) -> Result<Option<facts.rules.Decision>, str>
+    fn decision_name_key(token: str, tag: str, cosmetic: str, ruling_group: str) -> Result<Option<str>, str>
+    fn decision_icon(token: str) -> Result<Option<str>, str>
+    /// The key of its name.
+    fn focus(token: str) -> Result<Option<str>, str>
+    fn focus_details(token: str, continuous: bool, tag: Option<str>) -> Result<Option<facts.rules.FocusDetails>, str>
+    fn event(token: str) -> Result<Option<facts.rules.Event>, str>
+    fn ace_event(token: str) -> Result<bool, str>
+    fn ideology(token: str) -> Result<Option<facts.rules.Ideology>, str>
+    fn autonomy_tiers() -> Result<Vec<str>, str>
+    fn occupation_law(token: str) -> Result<Option<facts.rules.Admission>, str>
+    fn power_balance(token: str) -> Result<Option<facts.rules.PowerBalance>, str>
+    fn ability_name_key(token: str) -> Result<Option<str>, str>
+    fn war_goal_name_prefix(goal: str) -> Result<str, str>
+    fn country_name_with(chain: [facts.rules.NamingLook], suffix: str) -> Result<str, str>
 
-    /// The text of a key with its gaps filled.
-    fn text_with(_key: str, _fills: [(str, Fill)]) -> Filled { Filled { withheld: .None, looked: .Failed(NO_CONTENT.clone()), elided: .None } }
-    /// Whether a text has a gap of this name that none of the others fills.
-    fn requires_fill(_key: str, _name: str, _fills: [(str, Fill)]) -> bool { false }
-    /// Whether the game has the text itself. `holds_text` also says yes when the recording withholds it.
-    fn is_text_present(_key: str) -> bool { false }
-    /// `expand` for more than a tag.
-    fn expand_about(_about: About, _hour: i32, key: str, _text: str) -> Result<str, str> { .Err("localisation $key: $NOT_SCRIPTED") }
+    /// `words`: the numbers under which the recording has the words of the game at this hour.
+    fn faction_template(template: str, words: game.values.lexicon.Spellings) -> Result<Option<str>, str>
+    fn faction_goal(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.Goal>, str>
+    fn faction_goal_details(goal: str, words: game.values.lexicon.Spellings) -> Result<Option<facts.rules.GoalDetails>, str>
+    fn faction_goal_icon(goal: str) -> Result<Option<str>, str>
+    fn faction_upgrade_name_key(token: str) -> Result<Option<str>, str>
+    fn faction_upgrade_group_name_key(token: str) -> Result<Option<str>, str>
 
-    fn country(tag: str, _hour: i32) -> Country { Country.unknown(tag, NO_COUNTRIES) }
-    /// The same where two countries may stand under one tag.
-    fn country_at(tag: str, _slot: u32, _hour: i32) -> Country { Country.unknown(tag, NO_COUNTRIES) }
-    /// The hours around this one in which no country's name, colour or flag changes. Whoever names countries narrows `Names.held` with it.
-    fn countries_held(_hour: i32) -> record.hour.Held { record.hour.Held.EVER }
-    /// Which slots hold which tags, by the hour at which each began, then by slot.
-    fn tags_held(_hour: i32) -> Result<Vec<(u32, str)>, str> { .Err(NO_HOLDERS.clone()) }
-    fn country_name_with(_chain: [NamingLook], _suffix: str) -> Result<str, str> { .Err(NO_CONTENT.clone()) }
+    fn operation(token: str) -> Result<Option<facts.rules.Operation>, str>
+    fn agency_upgrades() -> Result<Vec<facts.rules.AgencyBranch>, str>
 
-    fn unit_group(sub_unit: str) -> UnitGroup { UnitGroup.unknown(sub_unit) }
-    fn unit_group_order(_key: str) -> Option<u32> { .None }
-    fn sub_unit(_token: str) -> Result<Option<SubUnit>, str> { .Err(NO_CONTENT.clone()) }
-    fn sub_unit_name(_index: u32) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn unit_category_mask(_name: str) -> Result<Option<u64>, str> { .Err(NO_CONTENT.clone()) }
-    fn division_name(_group: [u8], _order: i32, _is_ordered: bool) -> Result<str, str> { .Err(NO_CONTENT.clone()) }
-    fn medal(_ordinal: i32, _token: str) -> Result<Option<Medal>, str> { .Err(NO_CONTENT.clone()) }
+    fn strategic_area(id: u32) -> Result<Option<facts.rules.Area>, str>
+    fn strategic_area_empty(id: u32) -> Result<bool, str>
+    /// The least naval dominance that a kind of sea asks for.
+    fn terrain_dominance(name: str) -> Result<Option<i64>, str>
+    /// The key of its name.
+    fn state(id: u32) -> Result<Option<Result<str, str>>, str>
+    fn province_area(province: u32) -> Result<Option<u32>, str>
+    fn province_state(province: u32) -> Result<Option<u32>, str>
+    fn province_terrain(province: u32) -> Result<Option<str>, str>
+    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str>
 
-    fn leader_trait(_ordinal: u32) -> Result<Option<LeaderTrait>, str> { .Err(NO_CONTENT.clone()) }
-    fn leader_trait_name_key(_token: str, _tag: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn leader_trait_required(_token: str) -> Result<Option<i32>, str> { .Err(NO_CONTENT.clone()) }
-    /// The experience that the next level takes.
-    fn leader_skill_cost(_skill: i32, _category: i32) -> Result<Option<i32>, str> { .Err(NO_CONTENT.clone()) }
-    fn leader_trait_values() -> Result<Vec<LeaderTraitValues>, str> { .Err(NO_CONTENT.clone()) }
-    fn leader_skill_values() -> Result<Vec<LeaderSkillValues>, str> { .Err(NO_CONTENT.clone()) }
+    fn building(token: str) -> Result<Option<facts.rules.Building>, str>
+    fn buildings() -> Result<Vec<(str, facts.rules.Building)>, str>
+    fn factory_buildings() -> Result<Vec<facts.rules.FactoryBuilding>, str>
+    fn sprite(name: str) -> Result<Option<facts.rules.Sprite>, str>
+    fn button_tooltip(window: str, button: str) -> Result<Option<str>, str>
+    fn window_icon(window: str, icon: str) -> Result<Option<str>, str>
+    fn window_icon_frame(window: str, containers: [str], icon: str) -> Result<(str, u32), str>
 
-    fn equipment_logistics(_archetype: str) -> Result<EquipmentLogistics, str> { .Err(NO_CONTENT.clone()) }
-    /// Nothing when some of them may be missing.
-    fn equipment_in_category(_category: str) -> Result<Option<Vec<str>>, str> { .Err(NO_CONTENT.clone()) }
-    fn equipment_stat(_index: u32) -> Result<Option<EquipmentStat>, str> { .Err(NO_CONTENT.clone()) }
-    fn equipment_rank(_query: EquipmentRankQuery) -> Result<Option<EquipmentRank>, str> { .Err(NO_CONTENT.clone()) }
-    fn equipment_reworkable(_token: str, _target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str> { .Err(NO_CONTENT.clone()) }
-    /// The sprite of a type of equipment, for a country if it has one of its own.
-    fn equipment_type_icon(_archetype: str, _tag: Option<str>) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn air_archetype_order(_archetype: str) -> Result<Option<u32>, str> { .Err(NO_CONTENT.clone()) }
-    fn building(_token: str) -> Result<Option<Building>, str> { .Err(NO_CONTENT.clone()) }
-    fn buildings() -> Result<Vec<(str, Building)>, str> { .Err(NO_CONTENT.clone()) }
-    fn factory_buildings() -> Result<Vec<FactoryBuilding>, str> { .Err(NO_CONTENT.clone()) }
+    fn sub_unit(token: str) -> Result<Option<facts.rules.SubUnit>, str>
+    fn sub_unit_name(index: u32) -> Result<Option<str>, str>
+    fn unit_group(sub_unit: str) -> facts.rules.UnitGroup
+    fn unit_category_mask(name: str) -> Result<Option<u64>, str>
+    fn air_archetype_order(archetype: str) -> Result<Option<u32>, str>
+    fn equipment_logistics(archetype: str) -> Result<facts.rules.EquipmentLogistics, str>
+    fn archetypes_in_category(category: str) -> Result<Option<Vec<str>>, str>
+    fn equipment_stat(index: u32) -> Result<Option<facts.rules.EquipmentStat>, str>
+    fn equipment_rank(query: facts.rules.RankQuery) -> Result<Option<facts.rules.EquipmentRank>, str>
+    fn equipment_reworkable(token: str, target: game.values.equipment.ReworkTarget) -> Result<Option<bool>, str>
+    fn equipment_type_icon(archetype: str, tag: Option<str>) -> Result<Option<str>, str>
 
-    fn define_fixed5(_group: str, _name: str) -> Result<i64, str> { .Err(NO_CONTENT.clone()) }
-    fn define_numbers(_group: str, _name: str) -> Result<Vec<f64>, str> { .Err(NO_CONTENT.clone()) }
-    fn define_fixed5_list(_group: str, _name: str) -> Result<Vec<i64>, str> { .Err(NO_CONTENT.clone()) }
+    fn division_name_group(group: [u8], order: i32, ordered: bool) -> Result<str, str>
+    fn medal(ordinal: i32, token: str) -> Result<Option<facts.rules.Medal>, str>
+    fn character_info(token: str) -> Result<Option<facts.rules.CharacterInfo>, str>
+    fn advisor_character(idea: str) -> Result<Option<facts.rules.AdvisorRole>, str>
+    fn leader_trait(ordinal: u32) -> Result<Option<facts.rules.LeaderTrait>, str>
+    fn leader_trait_name_key(token: str, tag: str) -> Result<Option<str>, str>
+    fn leader_trait_required(token: str) -> Result<Option<i32>, str>
+    fn leader_trait_values() -> Result<Vec<facts.rules.LeaderTraitValues>, str>
+    fn leader_skill_values() -> Result<Vec<facts.rules.LeaderSkillValues>, str>
+    fn leader_skill_cost(skill: i32, category: i32) -> Result<Option<i32>, str>
 
-    fn sprite(_name: str) -> Result<Option<SpriteDefinition>, str> { .Err(NO_CONTENT.clone()) }
-    fn button_tooltip(_window: str, _button: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn window_icon(_window: str, _icon: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    /// The sprite and its frame, counted from 0.
-    fn window_icon_frame(_window: str, _containers: [str], _icon: str) -> Result<(str, u32), str> { .Err(NO_CONTENT.clone()) }
-
-    fn idea_name(_query: IdeaNameQuery) -> Result<Option<IdeaName>, str> { .Err(NO_CONTENT.clone()) }
-    fn idea_categories() -> Result<IdeaCategories, str> { .Err(NO_CONTENT.clone()) }
-    fn idea_category_info(_name: str) -> Result<Option<IdeaCategory>, str> { .Err(NO_CONTENT.clone()) }
-    fn idea_icon(_token: str, _character: Option<str>, _tag: Option<str>) -> Result<Option<IconAsset>, str> { .Err(NO_CONTENT.clone()) }
-    fn idea_description_key(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn character(_script_token: str) -> Result<Option<CharacterInfo>, str> { .Err(NO_CONTENT.clone()) }
-    fn advisor(_idea_token: str) -> Result<Option<AdvisorRole>, str> { .Err(NO_CONTENT.clone()) }
-    fn decision_name_key(_token: str, _tag: str, _cosmetic: str, _ruling_group: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn decision_icon(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn decision_cost(_token: str) -> Result<Option<value.number.Fixed>, str> { .Err(NO_CONTENT.clone()) }
-    /// The key of a national focus's name.
-    fn focus_name_key(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn focus_details(_token: str, _is_continuous: bool, _tag: Option<str>) -> Result<Option<FocusDetails>, str> { .Err(NO_CONTENT.clone()) }
-    /// The sprite of a focus whose picture triggers choose.
-    fn focus_icon(_tag: str, _hour: i32, _token: str, _is_continuous: bool) -> Result<str, str> { .Err(NOT_SCRIPTED.clone()) }
-    fn event_texts(_token: str) -> Result<Option<EventTexts>, str> { .Err(NO_CONTENT.clone()) }
-    fn is_ace_event(_token: str) -> Result<bool, str> { .Err(NO_CONTENT.clone()) }
-    fn ability_name_key(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn ideology(_token: str) -> Result<Option<Ideology>, str> { .Err(NO_CONTENT.clone()) }
-    fn occupation_law(_token: str) -> Result<Option<Admission>, str> { .Err(NO_CONTENT.clone()) }
-    fn power_balance(_token: str) -> Result<Option<PowerBalance>, str> { .Err(NO_CONTENT.clone()) }
-    fn autonomy_tiers() -> Result<Vec<str>, str> { .Err(NO_CONTENT.clone()) }
-
-    fn research_folders() -> Result<Vec<ResearchFolder>, str> { .Err(NO_CONTENT.clone()) }
-    fn technology(_token: str, _database_index: Option<u32>) -> Result<Option<TechnologyDetails>, str> { .Err(NO_CONTENT.clone()) }
-    fn doctrine_folders() -> Result<Vec<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn doctrine_folder(_token: str) -> Result<Option<DoctrineChoice>, str> { .Err(NO_CONTENT.clone()) }
-    fn grand_doctrine(_token: str) -> Result<Option<DoctrineChoice>, str> { .Err(NO_CONTENT.clone()) }
-    fn doctrine_track_name_key(_grand_doctrine: str, _track: u64) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn subdoctrine(_token: str) -> Result<Option<DoctrineSub>, str> { .Err(NO_CONTENT.clone()) }
-    fn special_project(_token: str, _tag: Option<str>) -> Result<Option<SpecialProject>, str> { .Err(NO_CONTENT.clone()) }
-
-    /// The name that a faction got from a template. The hour says which words of the game it may hold.
-    fn faction_template(_template: str, _hour: i32) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn faction_goal(_goal: str, _hour: i32) -> Result<Option<FactionGoalDetails>, str> { .Err(NO_CONTENT.clone()) }
-    fn faction_goal_icon(_goal: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn faction_upgrade_name_key(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn faction_upgrade_group_name_key(_token: str) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    fn war_goal_prefix(_goal_type: str) -> Result<str, str> { .Err(NO_CONTENT.clone()) }
-    fn operation(_token: str) -> Result<Option<Operation>, str> { .Err(NO_CONTENT.clone()) }
-    fn agency_upgrades() -> Result<Vec<AgencyUpgradeBranch>, str> { .Err(NO_CONTENT.clone()) }
-
-    /// The key of a state's name, or why it has none.
-    fn state_name_key(_id: u32) -> Result<Option<Result<str, str>>, str> { .Err(NO_CONTENT.clone()) }
-    fn strategic_region(_id: u32) -> Result<Option<StrategicRegion>, str> { .Err(NO_CONTENT.clone()) }
-    /// Whether the game knows the region and it has no provinces.
-    fn is_region_empty(_id: u32) -> Result<bool, str> { .Err(NO_CONTENT.clone()) }
-    fn province_region(_province: u32) -> Result<Option<u32>, str> { .Err(NO_CONTENT.clone()) }
-    fn province_state(_province: u32) -> Result<Option<u32>, str> { .Err(NO_CONTENT.clone()) }
-    fn province_terrain(_province: u32) -> Result<Option<str>, str> { .Err(NO_CONTENT.clone()) }
-    /// How much dominance a sea zone of this terrain takes at least.
-    fn terrain_dominance(_terrain: str) -> Result<Option<i64>, str> { .Err(NO_CONTENT.clone()) }
-    /// All that the weather of the map follows from. It is large: ask once and keep it.
-    fn temperature_content() -> Result<record.tables.domains.weather.temperature.Content, str> { .Err(NO_CONTENT.clone()) }
+    fn research_folders() -> Result<Vec<facts.rules.ResearchFolder>, str>
+    fn technology_details(token: str, index: Option<u32>) -> Result<Option<facts.rules.TechnologyDetails>, str>
+    fn doctrine_folders() -> Result<Vec<str>, str>
+    fn doctrine_folder(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str>
+    fn doctrine_grand(token: str) -> Result<Option<facts.rules.DoctrineChoice>, str>
+    fn doctrine_track_name_key(grand: str, track: u64) -> Result<Option<str>, str>
+    fn doctrine_sub(token: str) -> Result<Option<facts.rules.DoctrineSub>, str>
+    fn special_project(token: str, tag: Option<str>) -> Result<Option<facts.rules.SpecialProject>, str>
 }
-/// An idea of the game's files: the key of its name if it has one of its own, whether it is a law, and where it stands.
-@derive(Eq)
-pub struct Idea { pub name_key: Option<str>, pub law: bool, pub slot: str }
-/// A decision: its category, and whether a state can stand in its title.
-@derive(Eq)
-pub struct Decision { pub category: str, pub state_in_title: bool }
-
-/// An event: how many choices it offers, and whether the game never shows it.
-@derive(Copy, Eq)
-pub struct Event { pub options: u64, pub is_hidden: bool }
 
 @derive(Eq)
 pub enum Picture { Sprite(str), Path(str) }

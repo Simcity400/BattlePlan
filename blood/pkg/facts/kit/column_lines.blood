@@ -115,7 +115,6 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
         if read.start.standing is .Unreadable(damage) {
             if damage.why is .Some(why) && why is .Superseded { .. } { fail why.clone() }
             // The damage lies somewhere in these hours; which of them it spares is not looked for.
-            out.lost = true
             let reason = out.why(Stand.Unavailable.refused("This was").why)
             out.light(.Blind(reason))
             return
@@ -132,8 +131,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     for read in steps { for step in read.alive.steps { moved.push(step.hour) } }
     moved.sort()
     moved.dedup()
-    // What the run before held and this one does not have is gone.
-    let shown = out.standing()
+    let shown: Vec<u64> = []
     for at in 0..moved.len() {
         let (from, end) = (moved[at], if at + 1 < moved.len() { moved[at + 1] - 1 } else { last })
         rows.go_to(steps[0], from)
