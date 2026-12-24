@@ -23,6 +23,10 @@ draws   on the card of WGPU_ADAPTER_NAME and WGPU_BACKEND: every program in six 
         keeps for --texts: loops.py looks in them for loops that might not end and valid.py for broken rules, and nothing is drawn
         that either of them finds. --kept takes the Rust side's pictures of an earlier run
 
+Of the names below, STRICTER_DRAWN is drawn by the Rust app and refused by ours, because an NVIDIA driver ended the program over a function
+beside main; UNSTEADY are shaders of a mod that the Rust app itself draws differently from run to run on the AMD chip; WRONG_MADE stands in
+the same program as WRONG, but only made-up shaders show it, as no loop of the game is left in the middle.
+
 What our words for a pass say in their own way is brought to what both sides know: names of a form, and what became rows. Each side
 refuses in its own words, so only the fact of it counts. What Rust alone writes (`bounds`, `flag`) is not of this unit."""
 import argparse, ast, collections, json, os, random, re, shutil, subprocess, sys
@@ -58,7 +62,6 @@ WRONG = [
     ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
-# In the same program, but only the made-up shaders show it: no loop of the game is left in the middle.
 WRONG_MADE = [
     ("scopes.blood", "if left.is_empty() { return known }", "if left.len() < 9 { return known }", "rules"),
 ]
@@ -78,12 +81,10 @@ LOOSER = {
 # Those that ours refuses for an ability no card is asked for, with its name. The Rust app compiles them and is refused by wgpu when it
 # makes the pipeline, which `draws` over the same files shows.
 STRICTER = {"Prim": "Geometry", "Long": "Int64", "Doub": "64-bit floats"}
-# This one is drawn by the Rust app. Ours refuses a function beside main, over which an NVIDIA driver ended the program.
 STRICTER_DRAWN = {"NoInline": "function of its own"}
 # Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
 # value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
-# Shaders of a mod whose pictures the Rust app itself draws differently from run to run on the AMD chip.
 UNSTEADY = {"gfx_FX_radar.shader", "gfx_FX_radar5_2.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader"}
 
 
