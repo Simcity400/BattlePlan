@@ -101,8 +101,9 @@ impl<M: Memory> Graft<'_, M> {
         if len <= 15 { self.put(at, &bytes); self.u64(at + 24, 15) } else { let far = self.room(len + 1); self.put(far, &bytes); self.u64(at, far as u64); self.u64(at + 24, (len + len / 2) as u64) }
         self.u64(at + 16, len as u64);
     }
-    fn modifiers(&mut self, at: usize) {
-        let mut some: Vec<u32> = KEYS.into_iter().chain(engine_executable::native_values::naval_modifiers::KEYS).filter(|_| self.r.one_in(2)).collect();
+    fn modifiers(&mut self, at: usize) { self.modifiers_with(at, &[]) }
+    fn modifiers_with(&mut self, at: usize, more: &[u32]) {
+        let mut some: Vec<u32> = KEYS.into_iter().chain(more.iter().copied()).chain(engine_executable::native_values::naval_modifiers::KEYS).filter(|_| self.r.one_in(2)).collect();
         some.extend((0..self.r.below(4)).map(|_| 1 + self.r.below(0x700) as u32));
         some.sort_unstable();
         if !self.r.one_in(12) { some.dedup() }
@@ -706,6 +707,8 @@ impl<M: Memory> Graft<'_, M> {
         let global = engine_sites::at(self.base, engine_native_parts::cstrategic_resource_database_layout::SINGLETON_RVA).and_then(|at| read::<u64>(&self.memory, at)).unwrap_or(0) as usize;
         let resources = Array::read(&self.memory, global + 0x40, 4).unwrap();
         let tokens: Vec<u32> = (0..resources.count).map(|i| read::<u32>(&self.memory, resources.element(i, 4).unwrap()).unwrap()).collect();
+        let mut keys = Vec::new();
+        for item in pointers(&self.memory, global + 0x28).into_iter().skip(1) { for place in [0xf0, 0xf4, 0xfc] { keys.extend(read::<u32>(&self.memory, item + place)) } }
         let modifiers: Vec<usize> = (0..3).map(|_| { let at = self.object(0x1d0, engine_native::cdynamic_modifier::VTABLE_RVA); while self.word(at + 0x38) == 0 { self.text(at + 0x28) } at }).collect();
         for i in 0..self.states.len() {
             let at = self.states[i];
@@ -720,7 +723,7 @@ impl<M: Memory> Graft<'_, M> {
             self.table(at + 0x1b8, Rva(0x029c_e1e8));
             let pool = self.list(at + 0x1c0, tokens.len() + 1, 16);
             for (nth, token) in tokens.iter().enumerate() { let value = if self.r.one_in(2) { 0 } else { self.r.raw() }; self.u64(pool + 16 + nth * 16, value as u64); self.u32(pool + 24 + nth * 16, *token) }
-            self.modifiers(at + 0x558);
+            self.modifiers_with(at + 0x558, &keys);
             self.table(at + 0x788, Rva(0x0285_3f18)); self.u32(at + 0x788 + 0x18, i as u32 + 1);
             let count = self.r.below(4);
             let entries = self.list(at + 0x788 + 0x28, count, 0x40);
@@ -730,7 +733,7 @@ impl<M: Memory> Graft<'_, M> {
                 self.table(entry, Rva(0x0285_3ec8)); self.u32(entry + 8, country); self.small(entry + 12, 9); self.u64(entry + 0x18, modifier as u64); self.flag(entry + 0x20);
             }
             let buckets = self.room(9 * 0xd0);
-            for bucket in 0..8 { if self.r.one_in(2) { let (country, distance) = (self.country(), 1 + self.r.below(3) as u8); self.u8(buckets + bucket * 0xd0 + 4, distance); self.u32(buckets + bucket * 0xd0 + 8, country); self.modifiers(buckets + bucket * 0xd0 + 0x20) } }
+            for bucket in 0..8 { if self.r.one_in(2) { let (country, distance) = (self.country(), 1 + self.r.below(3) as u8); self.u8(buckets + bucket * 0xd0 + 4, distance); self.u32(buckets + bucket * 0xd0 + 8, country); self.modifiers_with(buckets + bucket * 0xd0 + 0x20, &keys) } }
             self.u64(at + 0x8d0, buckets as u64); self.u32(at + 0x8dc, 7); self.u8(at + 0x8e0, 1);
         }
         for country in &countries {
@@ -795,6 +798,10 @@ impl<M: Memory> Graft<'_, M> {
             let locked = u32::from(self.r.one_in(9));
             self.zero(memo, 0x28);
             self.u64(memo + 8, cells as u64); self.u32(memo + 0x10, count); self.u32(memo + 0x14, mask as u32); self.u8(memo + 0x18, extra as u8); self.u32(memo + 0x20, locked);
+        }
+        for country in self.known.clone() {
+            let status = self.word(country.pointer + ccountry::PROGRAM_STATUS);
+            for program in pointers(&self.memory, status + 0x20) { if status != 0 && self.r.one_in(2) { let owner = self.country(); self.u32(program + 0x18, owner) } }
         }
         self.intel();
         self.scores();
