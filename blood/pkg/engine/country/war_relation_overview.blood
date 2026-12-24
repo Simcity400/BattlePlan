@@ -73,6 +73,7 @@ pub fn DiscoveryCache.carried(cache: DiscoveryCache) -> bool { cache.is_carried 
 pub const Country.IS_DYNAMIC_MAJOR: engine.memory.Field<Country, u8> = engine.memory.Field { offset: 0x145a }
 
 priv const OVERVIEW_RECORD: str = "war overview record gather unreadable or address overflow"
+priv const OVERVIEW_PAGE: str = "war overview owned pointer page unreadable"
 priv const OVERVIEW_FIELD: str = "war overview field unreadable or address overflow"
 priv const OVERVIEW_LIST: str = "war overview array invalid or unreadable"
 priv const OVERVIEW_TABLE: str = "war overview vtable mismatch"
@@ -158,33 +159,33 @@ priv fn discover(mut cache: DiscoveryCache, countries: CountryReader, owners: (e
         expect_whole(fields, OVERVIEW_RECORD)?
         let heads = engine.memory.gather([fields.get(i, Country.DIPLOMACY_STATUS) ?? 0 for i in 0..known.len()], DIPLOMACY_HEAD)
         expect_whole(heads, OVERVIEW_RECORD)?
+        // The first 64 relations of each country, one country behind the other. The rest of a longer list comes with its country.
         let relations: Vec<u64> = []
-        // Where the relations of each country end.
-        let ends: Vec<u64> = []
         let lists: Vec<engine.memory.List> = []
         for i in 0..heads.len() { lists.push(overview_list(heads, i, OWNED_RELATIONS.offset)?) }
-        for list in lists {
-            push_relations(list, mut relations, "war overview owned pointer page unreadable", OVERVIEW_RECORD)?
-            ends.push(relations.len())
-        }
+        for list in lists { push_page(list, 0, mut relations, OVERVIEW_PAGE)? }
         let kinds = engine.memory.gather(move relations, RELATION_KIND)
         expect_whole(kinds, OVERVIEW_RECORD)?
+        let start: u64 = 0
         for i in 0..known.len() {
             let country = known[i]
             let diplomacy = heads.object(i).address
             if heads.get(i, DIPLOMACY_TABLE) != .Some(table) { return refused(OVERVIEW_TABLE)? }
             if heads.get(i, engine.parts.DiplomacyStatus.COUNTRY) != .Some(country.pointer) { return refused("war overview diplomacy owner mismatch")? }
             owners(country, diplomacy)
-            let has_war = false
-            let start = if i == 0 { 0 } else { ends[i - 1] }
-            for at in start..ends[i] {
-                if kinds.get(at, Relation.TYPE_ID) != .Some(exe.sites.fixed(.WarRelation)) { continue }
-                has_war = true
-                found.push(FoundWar { owner: country, diplomacy, ordinal: (at - start).to_u32(), relation: kinds.object(at).address })
-                if found.len() == WARS_AT_ONCE {
-                    push_wars(mut cache, countries, found)?
-                    found.clear()
-                }
+            let owner = FoundWar { owner: country, diplomacy, ordinal: 0, relation: 0 }
+            let end = start + std.num.min(lists[i].count, ENTRIES_AT_ONCE).to_u64()
+            let has_war = find_wars(mut cache, countries, mut found, owner, kinds, (start, end))?
+            start = end
+            let first = ENTRIES_AT_ONCE
+            while first < lists[i].count {
+                let page: Vec<u64> = []
+                push_page(lists[i], first, mut page, OVERVIEW_PAGE)?
+                let more = engine.memory.gather(move page, RELATION_KIND)
+                expect_whole(more, OVERVIEW_RECORD)?
+                let has_more = find_wars(mut cache, countries, mut found, FoundWar { ordinal: first, ..owner }, more, (0, more.len()))?
+                has_war = has_war || has_more
+                first += ENTRIES_AT_ONCE
             }
             cache.visits.push(Visit { country, diplomacy, has_war })
         }
@@ -196,6 +197,21 @@ priv const OVERVIEW_COUNTRY: engine.memory.Shape<Country> = engine.memory.Shape.
 @derive(Copy)
 priv struct FoundWar { owner: engine.memory.Country, diplomacy: u64, ordinal: u32, relation: u64 }
 priv const WARS_AT_ONCE: u64 = 64
+/// Adds the wars among the relations of `rows` to those that were found, and reads these when they are 64. `first` is the
+/// country with the place of the first relation in its list. Answers whether there was a war.
+priv fn find_wars(mut cache: DiscoveryCache, countries: CountryReader, mut found: Vec<FoundWar>, first: FoundWar, kinds: engine.memory.Gathered<Relation>, rows: (u64, u64)) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let has_war = false
+    for at in rows.0..rows.1 {
+        if kinds.get(at, Relation.TYPE_ID) != .Some(exe.sites.fixed(.WarRelation)) { continue }
+        has_war = true
+        found.push(FoundWar { ordinal: first.ordinal + (at - rows.0).to_u32(), relation: kinds.object(at).address, ..first })
+        if found.len() == WARS_AT_ONCE {
+            push_wars(mut cache, countries, found)?
+            found.clear()
+        }
+    }
+    has_war
+}
 /// A war as far as the overview shows it, in one copy, so that every part that is missing has the same words.
 priv const OVERVIEW_WAR: engine.memory.Shape<Relation> = engine.memory.Shape.new([RELATION_TABLE.part(), Relation.TYPE_ID.part(), Relation.FIRST_COUNTRY.part(), Relation.SECOND_COUNTRY.part(), Relation.RETIRED.part(), engine.memory.Part { from: WarRelation.FIRST_GOALS.offset, length: engine.memory.List.HEADER }, engine.memory.Part { from: WarRelation.SECOND_GOALS.offset, length: engine.memory.List.HEADER }])
 

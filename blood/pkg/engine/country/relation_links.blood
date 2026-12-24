@@ -162,26 +162,31 @@ priv fn is_link(kind: u32) -> bool needs { exe.sites.Sites } {
 
 /// Pushes the rows of one country. Answers whether one of its wars has ended.
 priv fn push_links(mut ends: RelationEnds, country: engine.memory.Country, diplomacy: engine.memory.Object<engine.parts.DiplomacyStatus>, mut output: Vec<RelationStatusLinkRow>, hour: i32) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let relations = owned_relations(diplomacy, OWNED_SHAPE)?
+    let owned = owned_relations(diplomacy)?
     let start = output.len()
     output.push(RelationStatusLinkRow { country: country.id, target: country.canonical_slot, links: 0, transport_subject: .Some(.Ok(TransportSubject { sample_hour: hour, complete_owner: true, target_raw: .None, subject: .None })) })
     let has_ended_war = false
     let subjects_failed = false
-    for i in 0..relations.len() {
-        let kind = relations.get(i, Relation.TYPE_ID) ?? 0
-        let first = relations.get(i, Relation.FIRST_COUNTRY) ?? 0
-        let second = relations.get(i, Relation.SECOND_COUNTRY) ?? 0
-        if is_link(kind) {
-            push_link(mut ends, country, diplomacy, first, second, mut output, start, hour)?
-            continue
+    let from: u32 = 0
+    while from < owned.count {
+        let relations = owned_page(owned, from, OWNED_SHAPE)?
+        for i in 0..relations.len() {
+            let kind = relations.get(i, Relation.TYPE_ID) ?? 0
+            let first = relations.get(i, Relation.FIRST_COUNTRY) ?? 0
+            let second = relations.get(i, Relation.SECOND_COUNTRY) ?? 0
+            if is_link(kind) {
+                push_link(mut ends, country, diplomacy, first, second, mut output, start, hour)?
+                continue
+            }
+            if kind == exe.sites.fixed(.WarRelation) && relations.get(i, Relation.RETIRED) != .Some(0) { has_ended_war = true }
+            if subjects_failed || kind != exe.sites.fixed(.SubjectRelation) { continue }
+            let pushed = try push_subject(mut ends, country, diplomacy, first, second, mut output, start, hour)
+            if pushed is .Err(refusal) {
+                subjects_failed = true
+                output[start].transport_subject = .Some(.Err(refusal.clone()))
+            }
         }
-        if kind == exe.sites.fixed(.WarRelation) && relations.get(i, Relation.RETIRED) != .Some(0) { has_ended_war = true }
-        if subjects_failed || kind != exe.sites.fixed(.SubjectRelation) { continue }
-        let pushed = try push_subject(mut ends, country, diplomacy, first, second, mut output, start, hour)
-        if pushed is .Err(refusal) {
-            subjects_failed = true
-            output[start].transport_subject = .Some(.Err(refusal.clone()))
-        }
+        from += ENTRIES_AT_ONCE
     }
     has_ended_war
 }
