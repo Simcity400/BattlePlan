@@ -131,16 +131,17 @@ fn LetterRuns.release(mut runs: LetterRuns) needs { wgpu.Gpu } {
 struct FontPages { priv held: Vec<FontPageView> = [] }
 
 @derive(Copy)
-priv struct FontPageView { picture: map.gui.files.PictureId, place: map.gui.sprites.Place, texture: wgpu.Texture, view_: wgpu.TextureView }
+priv struct FontPageView { picture: map.gui.files.PictureId, version: u64, view_: wgpu.TextureView }
 
-/// The view of a page. It stays the same for as long as the page lies in the same texture.
+/// The view of a page. It stays the same for as long as the interface's pictures do. A page that did not load is a transparent texel.
 fn FontPages.shown(mut pages: FontPages, art: map.gui.sprites.Art, picture: map.gui.files.PictureId, card: wgpu.Card) -> wgpu.TextureView needs { wgpu.Gpu } fails { wgpu.CardFault } {
-    let place = art.pictures.place(picture) ?? art.pictures.fixed[0]
-    let stack = art.pictures.shown_stack(place)
     let at = std.slice.find_index(pages.held, { own => own.picture == picture }) ?? pages.held.len()
-    if at < pages.held.len() && pages.held[at].place == place && pages.held[at].texture == stack.texture { return pages.held[at].view_ }
-    let view_ = card.new_view(stack.texture, wgpu.ViewAsk { format: stack.format, base_layer: place.layer, mips: stack.mips, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
-    let own = FontPageView { picture, place, texture: stack.texture, view_ }
+    if at < pages.held.len() && pages.held[at].version == art.version { return pages.held[at].view_ }
+    let .Some(view_) = art.plain_view(card, picture)? else {
+        assert picture != map.gui.files.PictureId.NONE
+        return pages.shown(art, map.gui.files.PictureId.NONE, card)?
+    }
+    let own = FontPageView { picture, version: art.version, view_ }
     if at < pages.held.len() {
         pages.held[at].view_.release()
         pages.held[at] = own

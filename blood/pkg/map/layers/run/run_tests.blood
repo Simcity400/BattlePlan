@@ -396,8 +396,8 @@ test "another option builds the layers that asked for it, and no others" {
             for _ in 0..2 { let _ = bench.turn(on, 1_200, mut made) }
             for at in 0..LAYER_COUNT {
                 let .Some(slot) = bench.layers.slot(Layer.of(at)) else { continue }
-                // Who reads the viewer's result goes with it: the convoys do.
-                let is_asked = if choice is .Some(one) { slot.layer == asking[std.arena.Ordinal.index(one)] || (slot.layer == both && (one == .Fog || one == .Selected || one == .Mode)) || (slot.layer == alone && one == .Mode) } else { false }
+                // Who reads the viewer's result goes with it: the convoys and the names do.
+                let is_asked = if choice is .Some(one) { slot.layer == asking[std.arena.Ordinal.index(one)] || (slot.layer == both && (one == .Fog || one == .Selected || one == .Mode)) || ((slot.layer == alone || slot.layer == .Names) && one == .Mode) } else { false }
                 assert slot.version == versions[at] + (if is_asked { 1u64 } else { 0u64 })
             }
         }

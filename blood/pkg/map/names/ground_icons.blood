@@ -10,7 +10,32 @@ pub struct GroundIcons {
     pub marks: Result<OccupationRules, str>
     pub straits: Straits
     /// By state where its icons stand, or why nobody knows it for any.
-    states: Result<Vec<Option<[f32; 3]>>, str>
+    states: Result<Vec<StatePlace>, str>
+    /// Which icon lies over which, for labels and straits.
+    priorities: map.counters.land.Priorities
+}
+
+/// Lent, for they are long. None where they could not be read.
+fn GroundIcons.resource_rules(icons: GroundIcons) -> Option<view ResourceRules> from { icons } { match icons.resources { .Ok(rules) => .Some(rules), .Err(_) => .None } }
+fn GroundIcons.occupation_rules(icons: GroundIcons) -> Option<view OccupationRules> from { icons } { match icons.marks { .Ok(rules) => .Some(rules), .Err(_) => .None } }
+
+/// Where the icons of a state stand; and why nobody knows it for any.
+fn GroundIcons.state_place(icons: GroundIcons, state: u32) -> StatePlace {
+    match icons.states {
+        .Ok(places) => if state.to_u64() < places.len() { places[state.to_u64()] } else { .Unknown }
+        .Err(_) => .Unknown
+    }
+}
+fn GroundIcons.state_fault(icons: GroundIcons) -> Option<view str> from { icons } { match icons.states { .Err(why) => .Some(why), .Ok(_) => .None } }
+
+/// Where the icons of a state stand.
+@derive(Copy, Eq)
+enum StatePlace {
+    /// The game's files know no such state.
+    Unknown
+    /// They give it no province.
+    Empty
+    At([f32; 3])
 }
 
 /// The capitals and towns: how each is drawn, from how far it is seen, and where it stands.
@@ -23,27 +48,56 @@ pub struct LabelRules {
     pub max_points_for_percent: f32
     /// The same for the mark and the name of a capital.
     pub capital_cutoff: [f32; 2]
-    /// By province.
+    /// By province; and whether it is land, for no label stands on water.
     anchors: Vec<Option<[f32; 3]>>
+    lands: Vec<bool>
 }
 
+priv const FRAMES_A_SHAPE: u32 = 5
+
 /// Where the label of a province stands. None for one that does not exist.
-pub fn LabelRules.anchor(rules: LabelRules, province: u32) -> Option<[f32; 3]> { sys.missing() }
+pub fn LabelRules.anchor(rules: LabelRules, province: u32) -> Option<[f32; 3]> { if province.to_u64() < rules.anchors.len() { rules.anchors[province.to_u64()] } else { .None } }
+
+/// The same, and none for water, where the map shows no label.
+fn LabelRules.on_land(rules: LabelRules, province: u32) -> Option<[f32; 3]> { if province.to_u64() < rules.lands.len() && rules.lands[province.to_u64()] { rules.anchors[province.to_u64()] } else { .None } }
 
 /// The frame of the mark's sprite, from 1 on: its shape by its points, its colour by who holds it.
 ///
 ///     let icon = icons.labels.frame(false, place.victory_points, place.side)          // the search shows a capital as a town too
-pub fn LabelRules.frame(rules: LabelRules, capital: bool, victory_points: i32, side: map.base.sight.Allegiance) -> i32 { sys.missing() }
+pub fn LabelRules.frame(rules: LabelRules, capital: bool, victory_points: i32, side: map.base.sight.Allegiance) -> i32 {
+    let shape: u32 = 0
+    if !capital {
+        let level: u64 = 0
+        for at in 1..rules.after.len() {
+            if !(victory_points.to_f32() >= rules.after[at]) { break }
+            level += 1
+        }
+        shape = (rules.after.len() - level).to_u32()
+    }
+    (shape * FRAMES_A_SHAPE + side.index()).to_i32() + 1
+}
+
+/// The distance from which on the mark is not shown any more, and the name.
+fn LabelRules.cutoffs(rules: LabelRules, capital: bool, victory_points: i32) -> [f32; 2] {
+    if capital { return rules.capital_cutoff }
+    let (dot, text) = (rules.dot_cutoff, rules.text_cutoff)
+    let points = victory_points.to_f32()
+    let step = (1.0 / rules.max_points_for_percent.to_f64()).to_f32()
+    [(points / rules.max_points_for_percent * (dot[1] - dot[0]) + dot[0]).min(dot[1]), (text[1] - text[0]) * step * points + text[0]]
+}
 
 pub struct ResourceRules {
     pub content: map.base.sight.ResourceContent
     /// The heights at which the icon and its words vanish.
     pub icons_cutoff: f32
     pub text_cutoff: f32
+    priorities: map.counters.land.Priorities
+    /// What the game's files say of buildings, some of which give resources.
+    buildings: content.names.buildings.Buildings
 }
 
 /// Whether the icon of a state is shown at a distance, and then whether with its words. None when it is not.
-pub fn ResourceRules.shown(rules: ResourceRules, shows: map.modes.Visibility, distance: f32) -> Option<bool> { sys.missing() }
+pub fn ResourceRules.shown(rules: ResourceRules, shows: map.modes.Visibility, distance: f32) -> Option<bool> { if shows.resource_icons && distance < rules.icons_cutoff { .Some(distance < rules.text_cutoff) } else { .None } }
 
 pub struct OccupationRules {
     definitions: content.politics.occupation_modifiers.Definitions
@@ -63,10 +117,29 @@ pub struct OccupationRules {
 pub struct ModifierId { at: u32 }
 
 /// What the game's files say of all of them, for the card that a pointer brings up. Refused in the words that the marks are refused with.
-pub fn GroundIcons.occupation(icons: GroundIcons) -> view content.politics.occupation_modifiers.Definitions from { icons } fails { content.Refused } { sys.missing() }
+pub fn GroundIcons.occupation(icons: GroundIcons) -> view content.politics.occupation_modifiers.Definitions from { icons } fails { content.Refused } {
+    match icons.marks {
+        .Ok(rules) => rules.definitions
+        .Err(why) => fail content.Refused { why: why.clone() }
+    }
+}
 
 /// The word that the files know a modifier by. `GroundIcons.occupation()?.find(token)` has the rest.
-pub fn OccupationRules.token(rules: OccupationRules, modifier: ModifierId) -> str from { rules } { sys.missing() }
+pub fn OccupationRules.token(rules: OccupationRules, modifier: ModifierId) -> str from { rules } { rules.tokens[modifier.at.to_u64()].clone() }
+
+/// The number of a modifier. Why there is none is told in the words of the files that could not be read.
+fn OccupationRules.modifier(rules: OccupationRules, token: str) -> ModifierId fails { content.Refused } {
+    let (low, high) = (0u64, rules.tokens.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if rules.tokens[middle] < token { low = middle + 1 } else { high = middle }
+    }
+    if low < rules.tokens.len() && rules.tokens[low] == token { return ModifierId { at: low.to_u32() } }
+    let _ = rules.definitions.find(token)?
+    fail content.Refused { why: "occupation map active definition $token is absent from the recorded content" }
+}
+
+fn OccupationRules.definition(rules: OccupationRules, modifier: ModifierId) -> Option<view content.politics.occupation_modifiers.Definition> from { rules } { rules.definitions.definitions.get_view(rules.tokens[modifier.at.to_u64()]) }
 
 /// The icons of straits and canals. Several rules may name one province; the last of them says where the icon stands.
 pub struct Straits {
@@ -84,15 +157,43 @@ pub struct Straits {
 pub struct Strait {
     pub province: u32
     pub offset: [f32; 3]
+    /// Where the icon stands: so far from where units of the province stand. None for a province without such a place.
+    world: Option<[f32; 3]>
     first: u32
     count: u32
 }
 
 /// The provinces whose holder decides who passes. They are lit up while the pointer is on the icon.
-pub fn Straits.provinces_of(straits: Straits, strait: Strait) -> [u32] from { straits } { sys.missing() }
+pub fn Straits.provinces_of(straits: Straits, strait: Strait) -> [u32] from { straits } { straits.provinces[strait.first.to_u64()..(strait.first + strait.count).to_u64()] }
 
 /// `notes` gets the labels without a place of their own, resources and occupation that cannot be read, and rules of straits that cannot.
-pub fn GroundIcons.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> GroundIcons needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub fn GroundIcons.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> GroundIcons needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis = given.basis
+    let layers = basis.layers()
+    let marks = marks_or_why(basis, layers)
+    match marks {
+        .Ok(rules) => {
+            for line in rules.definitions.notes { notes.push(line.clone()) }
+            for line in rules.definitions.refusals { notes.push(line.clone()) }
+        }
+        .Err(why) => notes.push("Occupation map icons: 1 content refusal: $why")
+    }
+    let resources = resources_or_why(basis, layers, mut notes)
+    if resources is .Err(why) { notes.push("The resources map mode draws no state icons: $why") }
+    let straits = Straits.of(rules_of_straits(basis, layers, mut notes), strait_cutoff(basis.rules), basis.game_version)
+    for at in 0..straits.icons.len() {
+        let own = straits.icons[at]
+        if basis.stacks.at(own.province, map.base.STANDSTILL) is .Some(stand) { straits.icons[at].world = .Some([stand[0] + own.offset[0], stand[1] + own.offset[1], stand[2] + own.offset[2]]) }
+    }
+    let read = layers.graphics_define("map labels", shown_rules(basis), basis.rules, { rules => try label_rules(rules) })
+    let (labels, priorities) = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let guessed = labels.place(basis)
+    if guessed != 0 { notes.push("$guessed provinces author neither a victory-point nor a defending unit stack, so their label stands at the engine's seeded default, the integer pixel centroid.") }
+    GroundIcons { labels, resources, marks, straits, states: state_places(basis), priorities }
+}
 
 /// They are drawn with the interface's shaders.
 pub fn GroundIcons.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
@@ -100,6 +201,228 @@ pub fn GroundIcons.programs(given: map.world.LoadGiven) -> Vec<map.world.Program
 /// It holds nothing on the card.
 pub fn GroundIcons.release(part: GroundIcons) needs { wgpu.Gpu } {}
 
+/// The rules of the visual mods, if there are any.
+priv fn shown_rules(basis: map.world.Basis) -> Option<view content.defines_values.Defines> from { basis } { if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) } }
+
+priv fn label_rules(rules: content.defines_values.Defines) -> (LabelRules, map.counters.land.Priorities) fails { content.Failure } {
+    let levels = finite_number(rules, "VICTORY_POINT_LEVELS")?
+    let after = rules.numbers("NGraphics", "VICTORY_POINT_MAP_ICON_AFTER")?
+    if levels < 1.0f32 || levels.trunc() != levels || after.len() < levels.to_u64() { fail content.Failure.invalid("NDefines.NGraphics.VICTORY_POINT_MAP_ICON_AFTER has fewer entries than VICTORY_POINT_LEVELS") }
+    let own = LabelRules {
+        after: [after[at].to_f32() for at in 0..levels.to_u64()]
+        dot_cutoff: [finite_number(rules, "VICTORY_POINT_MAP_ICON_DOT_CUTOFF_MIN")?, finite_number(rules, "VICTORY_POINT_MAP_ICON_DOT_CUTOFF_MAX")?]
+        text_cutoff: [finite_number(rules, "VICTORY_POINT_MAP_ICON_TEXT_CUTOFF_MIN")?, finite_number(rules, "VICTORY_POINT_MAP_ICON_TEXT_CUTOFF_MAX")?]
+        max_points_for_percent: finite_number(rules, "VICTORY_POINT_MAP_ICON_MAX_VICTORY_POINTS_FOR_PERCENT")?
+        capital_cutoff: [finite_number(rules, "CAPITAL_ICON_CUTOFF")?, finite_number(rules, "VICTORY_POINT_MAP_ICON_CAPITAL_CUTOFF_MAX")?], anchors: [], lands: []
+    }
+    (own, map.counters.land.Priorities.read(rules)?)
+}
+
+priv fn finite_number(rules: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } {
+    let value = rules.number("NGraphics", name)?.to_f32()
+    if !value.is_finite() { fail content.Failure.invalid("NDefines.NGraphics.$name is outside f32") }
+    value
+}
+
+/// Finds the place of every label, and tells how many are only guessed.
+priv fn LabelRules.place(mut rules: LabelRules, basis: map.world.Basis) -> u64 {
+    let guessed: u64 = 0
+    let anchors: Vec<Option<[f32; 3]>> = []
+    let lands: Vec<bool> = []
+    basis.provinces.definitions.for_each { province, own =>
+        if basis.stacks.at(province, map.base.VICTORY_POINT) is .Some(at) && province != 0 && province < 65_536 {
+            while anchors.len() <= province.to_u64() {
+                anchors.push(.None)
+                lands.push(false)
+            }
+            anchors[province.to_u64()] = .Some(at)
+            lands[province.to_u64()] = !(own.kind is .Sea | .Lake)
+            if basis.stacks.is_seeded(province, map.base.VICTORY_POINT) { guessed += 1 }
+        }
+    }
+    rules.anchors = anchors
+    rules.lands = lands
+    guessed
+}
+
+priv fn resources_or_why(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> Result<ResourceRules, str> needs { map.world.Loading } {
+    match move (try resource_rules(basis, layers, mut notes)) {
+        .Ok(rules) => .Ok(rules)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+priv fn resource_rules(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> ResourceRules needs { map.world.Loading } fails { content.Failure } {
+    let (resources, told) = content.names.resources.read(layers)?
+    let own = map.base.sight.ResourceContent.of(resources, basis.rules)?
+    let rules = ResourceRules {
+        content: own, icons_cutoff: (basis.rules.fixed5("NGraphics", "UNITS_ICONS_DISTANCE_CUTOFF")?.to_f64() / 100_000.0).to_f32(), text_cutoff: basis.rules.int32("NGraphics", "RESOURCE_MAP_ICON_TEXT_CUTOFF")?.to_f32()
+        priorities: map.counters.land.Priorities.read(basis.rules)?, buildings: if basis.names.buildings is .Some(buildings) { buildings.clone() } else { content.names.buildings.Buildings.default() }
+    }
+    for line in told { notes.push(line.text.clone()) }
+    rules
+}
+
+priv fn marks_or_why(basis: map.world.Basis, layers: content.layers.Layers) -> Result<OccupationRules, str> needs { map.world.Loading } {
+    match move (try occupation_rules(basis, layers)) {
+        .Ok(rules) => .Ok(rules)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+priv fn occupation_rules(basis: map.world.Basis, layers: content.layers.Layers) -> OccupationRules needs { map.world.Loading } fails { content.Failure } {
+    let read = layers.graphics_define("occupation map icons", shown_rules(basis), basis.rules, { rules => try mark_numbers(rules) })
+    let own = match move read {
+        .Ok(numbers) => numbers
+        .Err(failure) => fail failure
+    }
+    let definitions = content.politics.occupation_modifiers.read(layers, basis.names.names)?
+    let tokens: Vec<str> = []
+    definitions.definitions.for_each { token, _ => tokens.push(token.clone()) }
+    own.tokens = tokens
+    own.definitions = definitions
+    own
+}
+
+/// Everything but the modifiers themselves.
+priv fn mark_numbers(rules: content.defines_values.Defines) -> OccupationRules fails { content.Failure } {
+    OccupationRules {
+        definitions: content.politics.occupation_modifiers.Definitions { definitions: std.BTreeMap.new(), notes: [], refusals: [] }, tokens: []
+        cutoff: rules.number("NGraphics", "RESISTANCE_MAP_ICON_DISTANCE_CUTOFF")?.to_f32(), badge_cutoff: rules.number("NGraphics", "RESISTANCE_MAP_ICON_MODIFIERS_DISTANCE_CUTOFF")?.to_f32()
+        reenable: rules.fixed5("NResistance", "RESISTANCE_TARGET_TO_REENABLE_RESISTANCE")?, priority: map.counters.land.top_map_icon(rules)?
+        resistance_colors: color_list(rules, "OCCUPATION_RESISTANCE_MAP_MODE_COLORS")?, compliance_colors: color_list(rules, "OCCUPATION_COMPLIANCE_MAP_MODE_COLORS")?
+    }
+}
+
+priv fn color_list(rules: content.defines_values.Defines, name: str) -> Vec<f32> fails { content.Failure } {
+    let out: Vec<f32> = []
+    for number in rules.numbers("NGraphics", name)? { out.push(number.to_f32()) }
+    out
+}
+
+priv fn rules_of_straits(basis: map.world.Basis, layers: content.layers.Layers, mut notes: Vec<str>) -> Vec<content.map.adjacency_rules.AdjacencyRule> needs { map.world.Loading } {
+    match move (try content.map.adjacency_rules.read_map(layers, basis.files, basis.names.names)) {
+        .Ok(rules) => rules
+        .Err(failure) => {
+            notes.push("No strait or canal icons are drawn: the adjacency rules cannot be read: ${failure.why}")
+            []
+        }
+    }
+}
+
+priv fn strait_cutoff(rules: content.defines_values.Defines) -> Result<f32, str> {
+    match move (try rules.number("NGraphics", "ADJACENCY_RULE_DISTANCE_CUTOFF")) {
+        .Ok(value) => if value.to_f32().is_finite() { .Ok(value.to_f32()) } else { .Err("NDefines.NGraphics.ADJACENCY_RULE_DISTANCE_CUTOFF is not finite") }
+        .Err(failure) => .Err(failure.why.clone())
+    }
+}
+
+/// A province belongs to the first rule that names it, whether that rule has an icon or not.
+fn Straits.of(rules: Vec<content.map.adjacency_rules.AdjacencyRule>, move cutoff: Result<f32, str>, build: str) -> Straits {
+    let out = Straits { icons: [], cutoff, provinces: [], refused: [], build: build.clone() }
+    let assigned: Set<u32> = Set.new()
+    for rule in rules {
+        let first = out.provinces.len()
+        for province in rule.required_provinces { if province != 0 && assigned.insert(province) { out.provinces.push(province) } }
+        let count = out.provinces.len() - first
+        match rule.icon {
+            .Ok(.Some(placement)) => {
+                let own = Strait { province: placement.province, offset: placement.offset, world: .None, first: first.to_u32(), count: count.to_u32() }
+                if std.slice.find_index(out.icons, { icon => icon.province == own.province }) is .Some(at) { out.icons[at] = own } else { out.icons.push(own) }
+            }
+            .Ok(.None) => {}
+            .Err(reason) => count_line(mut out.refused, "an adjacency rule's icon: $reason", 1)
+        }
+    }
+    out.refused.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+/// Counts a line among others.
+fn count_line(mut lines: Vec<(str, u64)>, line: str, count: u64) {
+    if std.slice.find_index(lines, { own => own.0 == line }) is .Some(at) { lines[at].1 = lines[at].1 + count } else { lines.push((line.clone(), count)) }
+}
+
+/// Where the icons of states stand: at the middle of the province that lies nearest to the middle of all of them.
+priv fn state_places(basis: map.world.Basis) -> Result<Vec<StatePlace>, str> {
+    let out: Vec<StatePlace> = []
+    let fault: Option<str> = .None
+    let (field, width) = (basis.heights(), basis.provinces.width.to_f32())
+    basis.states.definitions().for_each { state, own =>
+        if fault is .None && state < 65_536 {
+            while out.len() <= state.to_u64() { out.push(.Unknown) }
+            let points: Vec<[f32; 2]> = []
+            for province in own.provinces {
+                if basis.geometry.centroid(province) is .Some(middle) { points.push(if points.is_empty() { middle } else { [nearer_copy(middle[0].to_i32(), points[0][0].to_i32(), width.to_i32()).to_f32(), middle[1]] }) } else if fault is .None { fault = .Some("resource icon state $state: province $province has no centroid") }
+            }
+            if fault is .None {
+                out[state.to_u64()] = if points.is_empty() { .Empty } else {
+                    let middle = basis.geometry.centroid(own.provinces[middle_point(points, width)]) ?? [0.0f32, 0.0f32]
+                    .At([middle[0], field.surface_height(middle[0], middle[1]), middle[1]])
+                }
+            }
+        }
+    }
+    if fault is .Some(why) { .Err(why) } else { .Ok(out) }
+}
+
+/// The copy of a column that lies at most half a map away from another one.
+@overflow(wrap)
+fn nearer_copy(x_: i32, reference: i32, width: i32) -> i32 {
+    let x = x_
+    loop {
+        let apart = reference - x
+        if content.map.lines.wrapping_abs(apart) <= width / 2 { return x }
+        x = if apart < 0 { x - width } else { x + width }
+    }
+}
+
+priv fn on_map(x: f32, width: f32) -> f32 { if x < 0.0f32 { x + width } else if x >= width { x - width } else { x } }
+
+/// Which of the points lies nearest to their mean. The game reckons in 32 bits, whose sums may go over.
+@overflow(wrap)
+fn middle_point(points: Vec<[f32; 2]>, width: f32) -> u64 {
+    // A sum of floats begins at -0 in Rust.
+    let sum: [f32; 2] = [-0.0f32, -0.0f32]
+    for point in points { for axis in 0u64..2 { sum[axis] += point[axis] } }
+    let count = points.len().to_f32()
+    let mean: [i32; 2] = [(on_map(sum[0] / count, width) + 0.5f32).to_i32(), (sum[1] / count + 0.5f32).to_i32()]
+    let best: u64 = 0
+    let least = squared(points[0], mean, width)
+    for at in 1..points.len() {
+        let own = squared(points[at], mean, width)
+        if least < 0 || own < least {
+            best = at
+            least = own
+        }
+    }
+    best
+}
+@overflow(wrap)
+priv fn squared(point: [f32; 2], mean: [i32; 2], width: f32) -> i32 {
+    let (dx, dz) = (on_map(point[0], width).to_i32() - mean[0], point[1].to_i32() - mean[1])
+    dx * dx + dz * dz
+}
+
+const RESOURCE_STRIP: str = "resources_strip"
+const RISING_ARROW: str = "increase_reversed_texticon"
+const FALLING_ARROW: str = "decrease_reversed_texticon"
+/// The mark in a text behind which the name of an icon stands, and the one for a colour.
+const ICON_MARK: str = "\u{13}"
+const COLOR_MARK: str = "\u{11}"
+
 /// Adds the sprites and fonts that this folder draws by name and that no window of the map shows: the strip of resources, the arrows and
 /// badges of resistance, and the fonts of floating texts. `map.gui.sprites` asks it before the first picture.
-pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn want_sprites(basis: map.world.Basis, layers: content.layers.Layers, mut wanted: map.gui.sprites.Wanted) needs { content.Reading } fails { content.Failure } {
+    let assets = map.gui.files.Assets.new()
+    assets.add_text("$ICON_MARK$RESOURCE_STRIP|1 $ICON_MARK$RISING_ARROW $ICON_MARK$FALLING_ARROW ")
+    for name in assets.sprites.to_vec_cloned() { let _ = wanted.sprites.insert(name) }
+    let read = try content.politics.occupation_modifiers.read(basis.layers(), basis.names.names)
+    if read is .Ok(modifiers) {
+        modifiers.definitions.for_each { _, own =>
+            let _ = wanted.sprites.insert(std.bytes.of_str(own.sprite))
+        }
+    }
+    let (objects, refusals) = basis.interface.registry.objects_and_refusals()
+    for name in ["CombatLoss", "siegeinfo"] { if style_named(objects, refusals, name) is .Ok(style) { let _ = wanted.fonts.insert(style.text.text_block.font.clone()) } }
+}

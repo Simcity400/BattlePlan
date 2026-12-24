@@ -153,7 +153,30 @@ priv const STRIKES: [record.file.Column; 2] = [
     c(.NuclearStrikes, "nuke_type")
 ]
 
-priv const MAP_TEXT_ROWS: [record.tables.Table; 27] = [.MapEvents, .CountryLinks, .LocalPlayer, .Countries, .CountryVisibility, .LexicalTokens, .ReservedCountryNaming, .FactionMembers, .CountryCounterInputs, .WarRelations, .RelationLinks, .Subjects, .UnitIntel, .CountryIntel, .Provinces, .Divisions, .DivisionMovement, .RadarCoverage, .SimulationFeatures, .StateVisibility, .States, .Fleets, .TaskForces, .StationedUnits, .LandTheatres, .TheatreAreas, .VolunteerHosts]
+priv const MAP_TEXT: [record.file.Column; 22] = [
+    c(.MapEvents, "epoch")
+    c(.MapEvents, "from_hour")
+    c(.MapEvents, "to_hour")
+    c(.MapEvents, "first_sequence")
+    c(.MapEvents, "next_sequence")
+    c(.MapEvents, "health")
+    c(.MapEvents, "events")
+    c(.CountryLinks, "canonical_slot")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+    c(.Countries, "canonical_slot")
+    c(.CountryVisibility, "unit_modifier")
+    c(.LexicalTokens, "literal")
+    c(.ReservedCountryNaming, "faction")
+    c(.ReservedCountryNaming, "reverse_visibility")
+    c(.FactionMembers, "faction")
+    c(.CountryCounterInputs, "zero_war")
+    c(.CountryCounterInputs, "zero_subject")
+    c(.CountryCounterInputs, "forward_visibility")
+    c(.WarRelations, "")
+    c(.RelationLinks, "links")
+    c(.Subjects, "")
+]
 
 priv const CONVOYS: [record.file.Column; 28] = [
     c(.ResourceOrigins, "list")
@@ -668,6 +691,7 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
         .Snow => SNOW.to_vec()
         .Sounds => SOUNDS.to_vec()
         .Strikes => STRIKES.to_vec()
+        .MapText => MAP_TEXT.to_vec()
         .Convoys => CONVOYS.to_vec()
         .Ships => SHIPS.to_vec()
         .Units => UNITS.to_vec()
@@ -696,7 +720,6 @@ fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
     match layer {
         .ModeFills => MODE_FILLS_ROWS.to_vec()
         .Scripts => SCRIPTS_ROWS.to_vec()
-        .MapText => MAP_TEXT_ROWS.to_vec()
         .Ships => SHIPS_ROWS.to_vec()
         .Aircraft => AIRCRAFT_ROWS.to_vec()
         .Units => UNITS_ROWS.to_vec()

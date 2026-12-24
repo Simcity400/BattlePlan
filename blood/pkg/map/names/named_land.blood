@@ -155,7 +155,7 @@ fn NamedLand.read(mut land: NamedLand, layer: map.modes.NameLayer, source: NameS
 }
 
 /// Makes `owners[at]` the place of somebody. What stood there for another one is forgotten.
-priv fn NamedLand.seat(mut land: NamedLand, at: u64, id: u64) {
+fn NamedLand.seat(mut land: NamedLand, at: u64, id: u64) {
     if at < land.owners.len() && land.owners[at].id == id { return }
     let nobody = Owner { id, key: "", shown: "", note: .None, is_withheld: false, version: 0, facts: [], count: 0 }
     if at < land.owners.len() { land.owners[at] = nobody } else { land.owners.push(nobody) }
@@ -165,7 +165,7 @@ priv fn NamedLand.seat(mut land: NamedLand, at: u64, id: u64) {
 }
 
 /// What an owner is called, or why that is not known. A country without a name shows its tag, a group without one nothing.
-priv fn NamedLand.call(mut land: NamedLand, at: u64, key: str, text: Result<str, str>, is_country: bool, version: u64) {
+fn NamedLand.call(mut land: NamedLand, at: u64, key: str, text: Result<str, str>, is_country: bool, version: u64) {
     let shown = key.clone()
     let note: Option<str> = .None
     match text {
@@ -386,7 +386,7 @@ priv fn NamedLand.put_area(mut land: NamedLand, move own: NamedArea, place: Area
 
 /// Puts the areas of the hour together out of `marks`. Whoever holds the same land as before under the same name keeps his areas; of the
 /// others each piece keeps its name that is the same.
-priv fn NamedLand.find_pieces(mut land: NamedLand, letters: Letters) {
+fn NamedLand.find_pieces(mut land: NamedLand, letters: Letters) {
     let is_known = land.marks_before.len() == land.marks.len()
     let is_same = is_known
     if is_known {

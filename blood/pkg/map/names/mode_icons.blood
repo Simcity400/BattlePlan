@@ -18,19 +18,26 @@ pub struct StraitHit {
     pub strait: Strait
 }
 
-/// These icons as one view paints them.
+/// These icons as one view paints them. Make a new one for another recording.
 pub struct ModeIconsShown {
-    resources: map.gui.sprites.PoolView<u32>
-    occupation: map.gui.sprites.PoolView<u32>
+    resources: ResourceWindows
+    occupation: OccupationWindows
     straits: map.gui.sprites.PoolView<u32>
+    strait_icons: Vec<RankedIcon>
+    strait_owners: Vec<map.gui.sprites.Owner<u32>>
+    strait_order: Vec<(u32, u32)>
+    no_straits: bool
     /// What a pointer can hit in the last picture, in the order in which it was painted.
     pub occupation_hits: Vec<OccupationHit>
     pub strait_hits: Vec<StraitHit>
     refused: std.BTreeMap<str, u64>
 }
 
+priv const STRAIT_ALIGNMENT: u8 = 0x0a
+priv const STRAIT_CONTROL: str = "province_required_rule"
+
 pub fn ModeIconsShown.new() -> ModeIconsShown {
-    ModeIconsShown { resources: map.gui.sprites.PoolView.new(), occupation: map.gui.sprites.PoolView.new(), straits: map.gui.sprites.PoolView.new(), occupation_hits: [], strait_hits: [], refused: std.BTreeMap.new() }
+    ModeIconsShown { resources: ResourceWindows.new(), occupation: OccupationWindows.new(), straits: map.gui.sprites.PoolView.new(), strait_icons: [], strait_owners: [], strait_order: [], no_straits: true, occupation_hits: [], strait_hits: [], refused: std.BTreeMap.new() }
 }
 
 /// Paints them in this order: resources, occupation, straits. They come behind the icons of bases and before those of raids. A layer that is
@@ -41,13 +48,96 @@ pub fn ModeIconsShown.new() -> ModeIconsShown {
 ///     if hit.badge is .Some(badge) && icons.marks is .Ok(rules) { ask_about(hit.state, rules.token(badge)) }
 ///
 /// In a map mode without any of them it costs three questions.
-pub fn ModeIconsShown.paint(mut shown: ModeIconsShown, icons: GroundIcons, resources: Option<view ResourceIcons>, marks: Option<view OccupationMarks>, ours: u32, mode: map.modes.MapMode, given: IconsGiven, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } { sys.missing() }
+pub fn ModeIconsShown.paint(mut shown: ModeIconsShown, icons: GroundIcons, resources: Option<view ResourceIcons>, marks: Option<view OccupationMarks>, ours: u32, mode: map.modes.MapMode, given: IconsGiven, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } {
+    shown.refused.clear()
+    shown.occupation_hits.clear()
+    shown.strait_hits.clear()
+    shown.resources.paint(icons, if given.shows.resource_icons { resources } else { .None }, given, mut walk, mut batch, mut shown.refused)
+    let is_compliance = mode.is(.Compliance)
+    shown.occupation.paint(icons, if is_compliance || mode.is(.Resistance) { marks } else { .None }, ours, is_compliance, given, mut shown.occupation_hits, mut walk, mut batch, mut shown.refused)
+    for (why, count) in icons.straits.refused { map.gui.sprites.count_note(mut shown.refused, why, count) }
+    shown.paint_straits(icons, given, mut walk, mut batch)
+}
+
+priv fn ModeIconsShown.paint_straits(mut shown: ModeIconsShown, icons: GroundIcons, given: IconsGiven, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch) needs { sys.maths.C, sys.maths.C64 } {
+    shown.strait_icons.clear()
+    let cutoff = shown.place_straits(icons.straits, given)
+    if shown.strait_icons.is_empty() && shown.no_straits { return }
+    shown.no_straits = shown.strait_icons.is_empty()
+    let plan = map.gui.sprites.Plan { name: map.gui.files.ADJACENCY_RULE_WINDOW, kind: .AdjacencyRule, alignment: STRAIT_ALIGNMENT, regions: true, for_build: true, build: .Some(icons.straits.build) }
+    shown.strait_owners.clear()
+    for icon in shown.strait_icons { shown.strait_owners.push(map.gui.sprites.Owner { id: icon.id, screen: icon.screen, dirty: false, version: .Some(1) }) }
+    // Nothing in these windows is written by the app.
+    shown.straits.present(given.now, plan, shown.strait_owners, { _, _, mut _, _ => .None }, mut walk, mut shown.refused)
+    shown.strait_order.clear()
+    for at in 0..shown.straits.drawn.len() {
+        let owner = shown.straits.drawn[at].owner
+        if std.slice.find_index(shown.strait_icons, { icon => icon.id == owner }) is .Some(ordinal) { shown.strait_order.push((ordinal.to_u32(), at.to_u32())) }
+    }
+    shown.strait_order.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    let control: Option<map.gui.files.Spot> = if shown.straits.window() is .Some(window) { window.named_path(STRAIT_CONTROL) } else { .None }
+    let priority = icons.priorities.of(given.shows.priorities, .AdjacencyRule)
+    for place in 0..shown.strait_order.len() {
+        let (ordinal, at) = shown.strait_order[place]
+        let window = shown.straits.drawn[at.to_u64()]
+        let icon = shown.strait_icons[ordinal.to_u64()]
+        let layer = map.gui.sprites.layer(priority, ordinal, 0)
+        batch.at_layer(layer)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: icon.world, cutoff, family: .AdjacencyRules }))
+        let painted = try shown.straits.paint(window, given.now.given.pictures.art, mut batch)
+        if painted is .Err(lacking) {
+            map.gui.sprites.count_lacking(mut shown.refused, map.gui.files.ADJACENCY_RULE_WINDOW, given.now.given.interface, lacking)
+            continue
+        }
+        let .Some(spot) = control else { continue }
+        let .Some(instance) = shown.straits.instance(window.slot) else { continue }
+        let .Some(layout) = instance.layout() else { continue }
+        if region_of(layout, spot) is .Some(region) && hit_in(layout, region, window.origin) is .Some(area) { shown.strait_hits.push(StraitHit { area, layer, strait: icons.straits.icons[icon.at.to_u64()] }) }
+    }
+    batch.at_anchor(.None)
+}
+
+/// Finds the straits that are shown. The distance from which on they are not.
+priv fn ModeIconsShown.place_straits(mut shown: ModeIconsShown, straits: Straits, given: IconsGiven) -> f32 needs { sys.maths.C } {
+    if !given.shows.adjacency_rules || straits.icons.is_empty() { return 0.0f32 }
+    let cutoff: f32 = match straits.cutoff {
+        .Ok(own) => own
+        .Err(why) => {
+            map.gui.sprites.count_note(mut shown.refused, "${map.gui.files.ADJACENCY_RULE_WINDOW} is not drawn: $why", straits.icons.len())
+            return 0.0f32
+        }
+    }
+    if !given.camera.is_free() && !(given.camera.height < cutoff) { return cutoff }
+    let matrix = given.camera.view_projection(given.size)
+    for at in 0..straits.icons.len() {
+        let own = straits.icons[at]
+        let .Some(world) = own.world else {
+            map.gui.sprites.count_note(mut shown.refused, "${map.gui.files.ADJACENCY_RULE_WINDOW} is not drawn: its province has no map position", 1)
+            continue
+        }
+        if !(given.camera.icon_distance(world) < cutoff) { continue }
+        let .Some(seen) = given.camera.project_map_icon_with(matrix, world, given.now.viewport) else { continue }
+        shown.strait_icons.push(RankedIcon { id: own.province, at: at.to_u32(), world, screen: seen.position, depth: seen.depth, is_near: true })
+    }
+    rank_icons(mut shown.strait_icons)
+    cutoff
+}
 
 /// Whether the next picture shows something else although nobody changes anything.
-pub fn ModeIconsShown.is_running(shown: ModeIconsShown) -> bool { sys.missing() }
+pub fn ModeIconsShown.is_running(shown: ModeIconsShown) -> bool { shown.resources.pool.is_running() || shown.occupation.is_running || shown.straits.is_running() }
 
 /// The windows that no icon got yet: a picture that has to be whole is made again.
-pub fn ModeIconsShown.retries(shown: ModeIconsShown) -> Vec<map.gui.files.Retry> { sys.missing() }
+pub fn ModeIconsShown.retries(shown: ModeIconsShown) -> Vec<map.gui.files.Retry> {
+    let out: Vec<map.gui.files.Retry> = []
+    if shown.resources.pool.retry() is .Some(own) { out.push(own) }
+    if shown.occupation.pool.retry() is .Some(own) { out.push(own) }
+    if shown.straits.retry() is .Some(own) { out.push(own) }
+    out
+}
 
 /// What the list of limitations says about the icons of the last picture.
-pub fn ModeIconsShown.warnings(shown: ModeIconsShown) -> Vec<str> { sys.missing() }
+pub fn ModeIconsShown.warnings(shown: ModeIconsShown) -> Vec<str> {
+    let out: Vec<str> = []
+    shown.refused.for_each { why, count => out.push("Map icons: $count not drawn: $why.") }
+    out
+}

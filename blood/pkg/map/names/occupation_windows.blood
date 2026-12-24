@@ -1,0 +1,327 @@
+/// The windows over occupied states: how much resistance or compliance there is, and a badge for each modifier that it brings.
+namespace map.names
+
+struct OccupationWindows {
+    pool: map.gui.sprites.PoolView<u32>
+    icons: Vec<RankedIcon>
+    owners: Vec<map.gui.sprites.Owner<u32>>
+    /// By state its place among `icons`. Only those of states that are there now are right.
+    ordinals: Vec<u32>
+    /// By slot.
+    items: Vec<ItemWindows>
+    /// The window of a badge, once it is made, or why it cannot be.
+    badge: Vec<map.gui.files.Window>
+    controls: Result<OccupationControls, str>
+    viewport: [i32; 2]
+    version: u64
+    is_empty: bool
+    last: Option<f32>
+    is_running: bool
+    order: Vec<(u32, u32)>
+    pen: map.gui.files.Walk
+}
+
+/// Where the parts lie that change.
+@derive(Copy)
+struct OccupationControls { text: map.gui.files.Spot, grid: map.gui.files.Spot, badge: map.gui.files.Spot }
+
+priv const OCCUPATION_ALIGNMENT: u8 = 0x12
+priv const BADGE_GRID: str = "modifier_grid_list"
+priv const LONGEST_TICK: f32 = 0.1f32
+
+fn OccupationWindows.new() -> OccupationWindows {
+    OccupationWindows { pool: map.gui.sprites.PoolView.new(), icons: [], owners: [], ordinals: [], items: [], badge: [], controls: .Err(""), viewport: [0, 0], version: 0, is_empty: true, last: .None, is_running: false, order: [], pen: map.gui.files.Walk.new() }
+}
+
+/// Paints the icons of the states that `ours` holds, and writes down where a pointer hits them. `made` is none in map modes without them.
+fn OccupationWindows.paint(mut own: OccupationWindows, icons: GroundIcons, made: Option<view OccupationMarks>, ours: u32, is_compliance: bool, given: IconsGiven, mut hits: Vec<OccupationHit>, mut walk: map.gui.files.Walk, mut batch: map.gui.sprites.Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C, sys.maths.C64 } {
+    own.icons.clear()
+    own.is_running = false
+    if made is .Some(marks) && icons.occupation_rules() is .Some(rules) { own.place(icons, rules, marks, ours, is_compliance, given, mut notes) }
+    if own.icons.is_empty() && own.is_empty { return }
+    own.is_empty = own.icons.is_empty()
+    let now = given.now
+    let plan = map.gui.sprites.Plan { name: map.gui.files.OCCUPATION_WINDOW, kind: .Occupation, alignment: OCCUPATION_ALIGNMENT, padded: false, regions: true }
+    own.make_ready(now, plan, mut walk)
+    own.owners.clear()
+    for at in 0..own.icons.len() {
+        let icon = own.icons[at]
+        while own.ordinals.len() <= icon.id.to_u64() { own.ordinals.push(0) }
+        own.ordinals[icon.id.to_u64()] = at.to_u32()
+        let version: u64 = if made is .Some(marks) { mixed(mixed(marks.marks[icon.at.to_u64()].seen, marks.world), (if is_compliance { 1u64 } else { 0u64 }) | (if icon.is_near { 2u64 } else { 0u64 })) } else { 0 }
+        own.owners.push(map.gui.sprites.Owner { id: icon.id, screen: icon.screen, dirty: false, version: .Some(version) })
+    }
+    let (items, pen) = (std.mem.replace(mut own.items, []), std.mem.replace(mut own.pen, map.gui.files.Walk.new()))
+    if made is .Some(marks) && icons.occupation_rules() is .Some(rules) {
+        let (placed, ordinals, badge, controls): (view Vec<RankedIcon>, view Vec<u32>, view Vec<map.gui.files.Window>, view Result<OccupationControls, str>) = (own.icons, own.ordinals, own.badge, own.controls)
+        own.pool.present(now, plan, own.owners, { owner, slot, mut instance, window =>
+            let icon = placed[ordinals[owner.to_u64()].to_u64()]
+            let at = make_items(mut items, slot)
+            match controls {
+                .Ok(parts) => write_occupation(rules, marks.marks[icon.at.to_u64()], is_compliance, icon.is_near, parts, now, badge[0], mut instance, window, mut items[at], mut pen)
+                .Err(why) => .Some(why.clone())
+            }
+        }, mut walk, mut notes)
+    } else { own.pool.present(now, plan, own.owners, { _, _, mut _, _ => .None }, mut walk, mut notes) }
+    own.items = items
+    own.pen = pen
+    own.tick_badges(now)
+    own.is_running = own.is_running || own.pool.is_running()
+    if made is .Some(marks) && icons.occupation_rules() is .Some(rules) { own.draw(rules, marks, is_compliance, given, mut hits, mut batch, mut notes) }
+}
+
+/// Finds the icons that are shown, and says why others are not.
+priv fn OccupationWindows.place(mut own: OccupationWindows, icons: GroundIcons, rules: OccupationRules, marks: OccupationMarks, ours: u32, is_compliance: bool, given: IconsGiven, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    if !given.camera.is_free() && !(given.camera.height < rules.cutoff) { return }
+    let done = try own.place_all(icons, rules, marks, ours, is_compliance, given, mut notes)
+    if done is .Err(refused) {
+        own.icons.clear()
+        map.gui.sprites.count_note(mut notes, "${map.gui.files.OCCUPATION_WINDOW}: ${refused.why}", 1)
+    }
+    rank_icons(mut own.icons)
+}
+priv fn OccupationWindows.place_all(mut own: OccupationWindows, icons: GroundIcons, rules: OccupationRules, marks: OccupationMarks, ours: u32, is_compliance: bool, given: IconsGiven, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } fails { content.Refused } {
+    if marks.withheld is .Some(why) { fail content.Refused { why: why.clone() } }
+    let seat = std.slice.partition_point(marks.viewers, { one => one.0 < ours })
+    if seat >= marks.viewers.len() || marks.viewers[seat].0 != ours { fail content.Refused { why: "Countries lacks occupation viewing slot $ours" } }
+    let viewing = marks.viewers[seat].1
+    if marks.missing is .Some(why) { fail content.Refused { why: why.clone() } }
+    if icons.state_fault() is .Some(why) { fail content.Refused { why: why.to_owned() } }
+    let matrix = given.camera.view_projection(given.size)
+    for at in 0..marks.marks.len() {
+        let mark: view OccupationMark = marks.marks[at]
+        if mark.controller != viewing {
+            if mark.controller == 0 || viewing == 0 { continue }
+            let .Some(slot) = mark.slot else { fail content.Refused { why: "CountryLinks lacks occupation controller ${mark.controller}" } }
+            if slot != ours { continue }
+        }
+        let state = mark.state
+        match mark.kind {
+            .Free => continue
+            .Absent => {
+                of_state(mut notes, state, ": StateResistance is absent", 1)
+                continue
+            }
+            .Refused => {
+                if mark.refused is .Some(why) { of_state(mut notes, state, ": $why", 1) }
+                continue
+            }
+            .Occupied => {}
+        }
+        let world: [f32; 3] = [0.0f32, 0.0f32, 0.0f32]
+        match icons.state_place(state) {
+            .At(found) => { world = found }
+            .Empty => {}
+            .Unknown => {
+                of_state(mut notes, state, ": recorded state members are absent", 1)
+                continue
+            }
+        }
+        let .Some(seen) = given.camera.project_map_icon_with(matrix, world, given.now.viewport) else { continue }
+        let distance = given.camera.icon_distance(world)
+        if distance >= rules.cutoff { continue }
+        let is_near = distance < rules.badge_cutoff
+        if is_near { for unknown in mark.unknown { if unknown.is_compliance == is_compliance { of_state(mut notes, state, " badges: ${unknown.why}", unknown.count) } } }
+        own.icons.push(RankedIcon { id: state, at: at.to_u32(), world, screen: seen.position, depth: seen.depth, is_near })
+    }
+}
+priv fn of_state(mut notes: std.BTreeMap<str, u64>, state: u32, rest: str, count: u64) { map.gui.sprites.count_note(mut notes, "${map.gui.files.OCCUPATION_WINDOW} state $state$rest", count) }
+
+/// Makes the windows and finds their parts, unless that is done.
+priv fn OccupationWindows.make_ready(mut own: OccupationWindows, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, plan: map.gui.sprites.Plan, mut walk: map.gui.files.Walk) {
+    if own.viewport != now.viewport && now.time is .Some(_) {
+        own.viewport = now.viewport
+        own.items.clear()
+        own.badge.clear()
+    }
+    own.pool.prepare(now, plan, { mut _, _ => () }, mut walk)
+    if !own.badge.is_empty() { return }
+    let made = try map.gui.files.Window.new(now.given, map.gui.files.OCCUPATION_ITEM_WINDOW)
+    match move made {
+        .Ok(window) => {
+            own.controls = match move (try occupation_controls(own.pool.window(), window)) {
+                .Ok(parts) => .Ok(parts)
+                .Err(refused) => .Err(refused.why.clone())
+            }
+            own.badge.push(window)
+        }
+        .Err(_) => { own.controls = .Err("no GUI template ${map.gui.files.OCCUPATION_ITEM_WINDOW} is registered") }
+    }
+}
+priv fn occupation_controls(held: Option<view map.gui.files.Window>, badge: map.gui.files.Window) -> OccupationControls fails { content.Refused } {
+    let .Some(window) = held else { fail content.Refused { why: "no GUI template ${map.gui.files.OCCUPATION_WINDOW} is registered" } }
+    OccupationControls { text: part_named(window, .TextBox, TEXT)?, grid: part_named(window, .Grid, BADGE_GRID)?, badge: part_named(badge, .Icon, ICON)? }
+}
+
+/// Fills the window of a state and those of its badges, and puts these into a row whose middle lies where the grid begins. Says why it is not
+/// drawn, if it is not.
+priv fn write_occupation(rules: OccupationRules, mark: OccupationMark, is_compliance: bool, is_near: bool, parts: OccupationControls, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, badge: map.gui.files.Window, mut instance: map.gui.files.Instance, window: map.gui.files.Window, mut item: ItemWindows, mut pen: map.gui.files.Walk) -> Option<str> needs { sys.maths.C } {
+    item.is_written = true
+    item.count = 0
+    // Nobody needs to be told that the grid is shown: its badges are shown and hidden here.
+    let _ = instance.take_held()
+    let (raw, colors): (i64, view Vec<f32>) = if is_compliance { (mark.compliance, rules.compliance_colors) } else { (mark.level, rules.resistance_colors) }
+    let color = listed_color(colors, raw.to_f32() / 100_000.0f32)
+    color[3] = 1.0f32
+    instance.set_text(now.given, window, parts.text, occupation_percentage(raw, mark.speed, is_compliance), mut pen)
+    instance.control(window, parts.text, { mut own => own.color = .Some(color) })
+    let badges = if is_near { mark.badges_in(is_compliance) } else { mark.badges.view_of()[0..0] }
+    for at in 0..badges.len() {
+        if item.entries.len() <= at {
+            let made = try map.gui.files.Instance.new(now.given, badge, now.viewport, mut pen)
+            match move made {
+                .Ok(entry) => {
+                    item.entries.push(entry)
+                    item.badges.push(.None)
+                }
+                .Err(refused) => return .Some(refused.why.clone())
+            }
+        }
+        item.entries[at].gui_show(badge, badge.root())
+        if item.badges[at] == .Some(badges[at]) { continue }
+        if rules.definition(badges[at]) is .Some(own) {
+            item.entries[at].set_sprite(now.given, badge, parts.badge, std.bytes.of_str(own.sprite), .Icon)
+            item.entries[at].set_frame(badge, parts.badge, own.frame)
+        }
+        item.badges[at] = .Some(badges[at])
+    }
+    for at in badges.len()..item.entries.len() { item.entries[at].hide(badge, badge.root()) }
+    item.count = badges.len()
+    let _ = instance.lay(now.given, window, map.gui.files.LayFor { regions: true, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut pen)
+    if !instance.refused().is_empty() { return .Some(described(instance.refused())) }
+    let held: Option<map.gui.files.Holder> = if instance.layout() is .Some(layout) && holder_of(layout, parts.grid) is .Some(at) { .Some(layout.holders[at]) } else { .None }
+    let .Some(holder) = held else { return .None }
+    let set = try line_up(mut item, holder, badge, now.viewport, mut instance, window, parts)
+    if set is .Err(refused) { return .Some(refused.why.clone()) }
+    let scrolled = try instance.synchronize_scroll(now.given, window, window.root(), false, mut pen)
+    match scrolled {
+        .Ok(_) => .None
+        .Err(refused) => .Some(described(refused.all))
+    }
+}
+
+/// Moves the grid so far to the left that the badges stand around its place, and each badge into its slot.
+@overflow(wrap)
+priv fn line_up(mut item: ItemWindows, holder: map.gui.files.Holder, badge: map.gui.files.Window, viewport: [i32; 2], mut instance: map.gui.files.Instance, window: map.gui.files.Window, parts: OccupationControls) fails { content.Refused } {
+    let element = window.element(parts.grid)
+    let .Some(grid) = element.grid() else { fail content.Refused { why: "occupation badge list is not a grid" } }
+    let own = map.gui.files.grid_geometry(grid, holder.content, element.path) catch { map.gui.files.NoParent { why } => fail content.Refused { why } }
+    let slots = map.gui.files.grid_slots(grid, holder.content, item.count, .None, element.path) catch { map.gui.files.NoParent { why } => fail content.Refused { why } }
+    let current = instance.control_of(window, parts.grid).position ?? own.position
+    let middle: [i32; 2] = [own.position[0] - slots.len().to_i32() * own.cell[0] / 2, current[1]]
+    instance.control(window, parts.grid, { mut control => control.position = .Some(middle) })
+    let frame = badge.frame(badge.root(), viewport) catch { refused => fail content.Refused { why: refused.text() } }
+    let items: Vec<map.gui.files.GridItem> = Vec.filled(item.count, map.gui.files.GridItem { at: frame.at, size: frame.size, slot: .None })
+    let laid = instance.finalize_grid(window, holder, items) catch { refused => fail content.Refused { why: described(refused.all) } }
+    for at in 0..std.num.min(item.entries.len(), laid.items.len()) {
+        item.entries[at].set_position(badge, badge.root(), laid.place(at))
+        item.entries[at].set_opacity(badge, badge.root(), holder.opacity, true)
+    }
+}
+
+/// Lets time pass in the badges, whose pictures may move.
+priv fn OccupationWindows.tick_badges(mut own: OccupationWindows, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) needs { sys.maths.C, sys.maths.C64 } {
+    let .Some(time) = now.time else { return }
+    let dt = if own.last is .Some(before) { (time - before).clamp(0.0f32, LONGEST_TICK) } else { 0.0f32 }
+    own.last = .Some(time)
+    if own.badge.is_empty() { return }
+    let tick = map.gui.files.Tick { time, dt }
+    for item in mut own.items {
+        for at in 0..item.entries.len() {
+            if !item.entries[at].idle(own.badge[0]) { item.entries[at].tick(now.given, own.badge[0], tick, mut own.pen) }
+            if at < item.count && item.entries[at].active(own.badge[0]) { own.is_running = true }
+        }
+    }
+}
+
+/// Paints the windows, the farthest first, and notes what a pointer can hit.
+priv fn OccupationWindows.draw(mut own: OccupationWindows, rules: OccupationRules, marks: OccupationMarks, is_compliance: bool, given: IconsGiven, mut hits: Vec<OccupationHit>, mut batch: map.gui.sprites.Batch, mut notes: std.BTreeMap<str, u64>) needs { sys.maths.C } {
+    let .Ok(parts) = own.controls else { return }
+    own.order.clear()
+    for at in 0..own.pool.drawn.len() { own.order.push((own.ordinals[own.pool.drawn[at].owner.to_u64()], at.to_u32())) }
+    own.order.sort_unstable_by { a, b => a.0.cmp(b.0) }
+    for place in 0..own.order.len() {
+        let (ordinal, at) = own.order[place]
+        let window = own.pool.drawn[at.to_u64()]
+        let icon = own.icons[ordinal.to_u64()]
+        let slot = make_items(mut own.items, window.slot)
+        let badges = if icon.is_near { marks.marks[icon.at.to_u64()].badges_in(is_compliance) } else { marks.marks[icon.at.to_u64()].badges.view_of()[0..0] }
+        if !own.items[slot].stands(window.version, given.now) || own.badges_changed(slot, given.now) {
+            own.version += 1
+            let item = std.mem.replace(mut own.items[slot], ItemWindows.new())
+            item.begin(window.version, given.now, own.version)
+            fill_badges(mut item, mut own.pool, own.badge[0], badges, parts, given.now, window.slot, mut own.pen)
+            own.items[slot] = item
+        }
+        own.items[slot].tell(mut notes)
+        if own.items[slot].is_refused { continue }
+        let layer = map.gui.sprites.layer(rules.priority, ordinal, 0)
+        batch.at_layer(layer)
+        batch.at_anchor(.Some(map.gui.sprites.IconAnchor { world: icon.world, cutoff: rules.cutoff, family: .Occupation }))
+        let painted = try own.pool.paint(map.gui.sprites.Drawn { version: own.items[slot].version, ..window }, given.now.given.pictures.art, mut batch)
+        if painted is .Err(lacking) {
+            map.gui.sprites.count_lacking(mut notes, map.gui.files.OCCUPATION_WINDOW, given.now.given.interface, lacking)
+            continue
+        }
+        let .Some(instance) = own.pool.instance(window.slot) else { continue }
+        let .Some(layout) = instance.layout() else { continue }
+        if own.items[slot].text_region is .Some(region) && hit_in(layout, region, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .None }) }
+        for (region, badge) in own.items[slot].badge_regions { if hit_in(layout, region, window.origin) is .Some(area) { hits.push(OccupationHit { area, layer, state: icon.id, badge: .Some(badge) }) } }
+    }
+    batch.at_anchor(.None)
+}
+/// Where a pointer hits a region of a window at this place, if it can.
+fn hit_in(layout: map.gui.files.Layout, region: map.gui.files.Region, origin: [i32; 2]) -> Option<map.gui.files.HitArea> { if layout.hit_area(region, origin) is .Some(area) && area.form != .Through { .Some(area) } else { .None } }
+
+/// Lays the badges out where one of them changed by itself. Whether one did.
+priv fn OccupationWindows.badges_changed(mut own: OccupationWindows, slot: u64, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>) -> bool needs { sys.maths.C } {
+    let changed = false
+    for at in 0..own.items[slot].count { if own.items[slot].entries[at].lay(now.given, own.badge[0], map.gui.files.LayFor { regions: true, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut own.pen) { changed = true } }
+    changed
+}
+
+/// Puts the badges into the grid of the state's window.
+priv fn fill_badges(mut item: ItemWindows, mut pool: map.gui.sprites.PoolView<u32>, badge: map.gui.files.Window, badges: [ModifierId], parts: OccupationControls, now: map.gui.sprites.Presenting<map.gui.sprites.WindowArt>, slot: map.gui.files.SlotId, mut pen: map.gui.files.Walk) needs { sys.maths.C } {
+    let (into, count): (Option<u64>, u64) = (.None, 0)
+    if pool.instance(slot) is .Some(instance) && instance.layout() is .Some(layout) {
+        item.text_region = region_of(layout, parts.text)
+        into = holder_of(layout, parts.grid)
+        if into is .Some(at) && pool.window() is .Some(window) {
+            let element = window.element(parts.grid)
+            if element.grid() is .Some(grid) {
+                let holder = layout.holders[at]
+                let slots = try map.gui.files.grid_slots(grid, holder.content, badges.len(), holder.position, element.path)
+                match slots {
+                    .Ok(places) => { count = std.num.min(places.len(), item.entries.len()) }
+                    .Err(missing) => {
+                        map.gui.sprites.count_note(mut item.told, "${map.gui.files.OCCUPATION_WINDOW}: ${missing.why}", 1)
+                        item.is_refused = true
+                        return
+                    }
+                }
+                // A window that is written to is laid out again, so nothing is written that stands there already.
+                for index in 0..count { if item.entries[index].opacity() != holder.opacity { item.entries[index].set_opacity(badge, badge.root(), holder.opacity, true) } }
+            }
+        }
+    }
+    for index in 0..count {
+        let _ = item.entries[index].lay(now.given, badge, map.gui.files.LayFor { regions: true, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut pen)
+        if !item.entries[index].refused().is_empty() { map.gui.sprites.count_refused(mut item.told, map.gui.files.OCCUPATION_ITEM_WINDOW, item.entries[index].refused()) } else if item.entries[index].layout() is .Some(layout) { map.gui.sprites.count_noted(mut item.told, map.gui.files.OCCUPATION_ITEM_WINDOW, layout.diagnostics) }
+    }
+    let regions: Vec<(map.gui.files.Region, ModifierId)> = []
+    let entries: view Vec<map.gui.files.Instance> = item.entries
+    let _ = pool.pools[0].with(slot, { mut instance => instance.place_items({ mut layout =>
+        layout.clear_placed()
+        if into is .Some(holder) {
+            for index in 0..count {
+                let .Some(inner) = entries[index].layout() else { continue }
+                let place = entries[index].position()
+                layout.place(holder, place, inner)
+                if region_of(inner, parts.badge) is .Some(own) { regions.push((layout.place_region(layout.holders[holder], place, inner, own), badges[index])) }
+            }
+        }
+    }) })
+    item.badge_regions = regions
+}
+/// The first region of an element that a pointer can hit.
+fn region_of(layout: map.gui.files.Layout, spot: map.gui.files.Spot) -> Option<map.gui.files.Region> { if std.slice.find_index(layout.regions, { own => own.path == spot }) is .Some(at) { .Some(layout.regions[at]) } else { .None } }

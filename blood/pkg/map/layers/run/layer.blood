@@ -92,11 +92,11 @@ pub fn Layer.after(layer: Layer) -> [Option<Layer>; 2] {
     match layer {
         .Political => [.Some(.Naval), .None]
         .Intel | .MapText | .Ships | .Aircraft | .Units | .Buildings | .BaseCounters | .AirMissionCounters => [.Some(.Vision), .None]
-        .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Labels => [.Some(.Viewer), .None]
+        .ModeFills | .Vision | .Scripts | .Radar | .Convoys | .Orders | .Naval | .Engagements | .IntelIcons | .Relations | .Names | .Labels => [.Some(.Viewer), .None]
         .Counters | .GunCounters => [.Some(.Relations), .Some(.Vision)]
         .LandMarkers | .NavalMarkers => [.Some(.Engagements), .Some(.Vision)]
         .Trains => [.Some(.Rails), .Some(.Viewer)]
-        .Viewer | .Weather | .Snow | .Sounds | .Strikes | .ResourceIcons | .OccupationMarks | .Rails | .Names => [.None, .None]
+        .Viewer | .Weather | .Snow | .Sounds | .Strikes | .ResourceIcons | .OccupationMarks | .Rails => [.None, .None]
     }
 }
 

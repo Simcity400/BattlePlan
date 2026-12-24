@@ -38,7 +38,7 @@ pub fn Layer.shows(layer: Layer, options: MapOptions, camera: Heights, limits: L
         .AirMissionCounters => seen.priorities == .StrategicAir
         .Rails => (graphics.rails() || graphics.railway_bridges()) && camera.below(limits.railways)
         .Trains => graphics.supply_trains() && camera.below(limits.railways)
-        .Names => camera.reaches(limits.names)
+        .Names => camera.reaches(limits.names) || options.mode.has_near_names()
         .Labels => options.overlay.labels && camera.below(limits.labels)
     }
 }
@@ -68,15 +68,35 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
             if options.mode is .Stock(stock) { for table in stock.tables() { wanted.rows(table) } }
             if options.mode.is(.Resistance) || options.mode.is(.Compliance) || options.mode.is(.Operatives) { for table in COUNTRY_NAMES { wanted.rows(table) } }
         }
-        .Names => if !options.mode.is(.Default) { for table in OTHER_NAMES { wanted.rows(table) } }
+        .Names => if options.mode.has_near_names() {
+            for column in OTHER_NAMES { wanted.add(column) }
+            if options.mode.is(.Factions) || options.mode is .Scripted(_) { map.modes.NameLayer.Factions.wants(mut wanted) }
+            if options.mode.is(.Players) || options.mode is .Scripted(_) { map.modes.NameLayer.Players.wants(mut wanted) }
+        }
         _ => ()
     }
 }
 
 priv const RAW_SNOW: record.file.Column = map.hour.column(.WeatherProvinces, "snow")
 
-/// What names over other areas than the countries' may be made from (crates/viewer-layers-political/src/names.rs, `row_tables`).
-priv const OTHER_NAMES: [record.tables.Table; 7] = [.Campaign, .States, .ReservedCountryNaming, .LexicalTokens, .Players, .Factions, .FactionMembers]
+/// Whether a mode shows names near the ground as well, or other names than those of the countries (crates/viewer-map-modes/src/map_mode.rs,
+/// `name_layers`). What a mod's own mode names is not known here, so it counts as one that does.
+priv fn map.modes.MapMode.has_near_names(mode: map.modes.MapMode) -> bool { !(mode is .Stock(stock) && stock is .Default | .Supply | .Resistance | .Compliance | .Resources) }
+
+/// What names over states are made from, and those of the country without a number, which only the plain map leaves out.
+priv const OTHER_NAMES: [record.file.Column; 11] = [
+    map.hour.column(.Provinces, "state")
+    map.hour.column(.States, "custom_name")
+    map.hour.column(.States, "owner_name")
+    map.hour.column(.ReservedCountryNaming, "tag")
+    map.hour.column(.ReservedCountryNaming, "name_tag")
+    map.hour.column(.ReservedCountryNaming, "cosmetic_tag")
+    map.hour.column(.ReservedCountryNaming, "leader_ideology")
+    map.hour.column(.ReservedCountryNaming, "group")
+    map.hour.column(.ReservedCountryNaming, "overlord")
+    map.hour.column(.ReservedCountryNaming, "autonomy")
+    map.hour.column(.ReservedCountryNaming, "built")
+]
 
 /// The tables that colour a mode (crates/viewer-map-modes/src/map_mode.rs, `Stock::tables`).
 priv fn map.modes.Stock.tables(stock: map.modes.Stock) -> Vec<record.tables.Table> {
