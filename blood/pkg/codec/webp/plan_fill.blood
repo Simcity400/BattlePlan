@@ -1,0 +1,189 @@
+/// The planes of one patch where every pixel of the picture is opaque: whole rows at once, then the blocks that are left out.
+namespace codec.webp
+
+/// Makes room for a rectangle, and keeps the room there was.
+fn Planes.fit(mut planes: Planes, width: u64, height: u64, sheer: bool) {
+    let quarter = (width + 1) / 2 * ((height + 1) / 2)
+    grow(mut planes.y, width * height)
+    grow(mut planes.u, quarter)
+    grow(mut planes.v, quarter)
+    if sheer { grow(mut planes.a, width * height) }
+    planes.width = width
+    planes.height = height
+    planes.sheer = sheer
+}
+
+priv fn grow(mut plane: Vec<u8>, size: u64) { if plane.len() < size { plane.resize_u8(size, 0) } }
+
+/// What a stretch without any alpha holds, U in the low byte of `chroma` and V in the second.
+@derive(Copy)
+struct Fill { luma: u8, chroma: u32 }
+
+/// Fills the planes for a rectangle of opaque pixels, as `WebPPictureARGBToYUVA` and `WebPCleanupTransparentArea` leave them. With `sheer`
+/// some blocks are left out.
+fn Canvas.convert(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes, sheer: bool) {
+    planes.fit(r.width, r.height, sheer)
+    let top: u64 = 0
+    while top < r.height {
+        let rows = std.num.min(8, r.height - top)
+        if sheer { c.convert_band(rgba, r, mut planes, top, rows) } else { c.convert_rows(rgba, r, mut planes, 0, r.width, top, rows) }
+        top += rows
+    }
+}
+
+/// Up to eight rows, `from` to `to` counted from the rectangle's left edge.
+priv fn Canvas.convert_rows(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes, from: u64, to: u64, top: u64, rows: u64) {
+    let stride = c.width * 4
+    let half = (r.width + 1) / 2
+    let start = (r.y + top) * stride + (r.x + from) * 4
+    let bytes = (to - from) * 4
+    for y in 0..rows {
+        let at = start + y * stride
+        let out = (top + y) * r.width
+        luma_row(rgba[at..at + bytes], mut planes.y.slice_mut(out + from, out + to))
+    }
+    for y in 0..(rows + 1) / 2 {
+        let at = start + 2 * y * stride
+        let below = if 2 * y + 1 < rows { at + stride } else { at }
+        let out = (top / 2 + y) * half
+        chroma_rows(rgba[at..at + bytes], rgba[below..below + bytes], to - from, mut planes.u.slice_mut(out + from / 2, out + (to + 1) / 2), mut planes.v.slice_mut(out + from / 2, out + (to + 1) / 2))
+    }
+}
+
+/// The same in a picture that has an alpha plane.
+fn Canvas.convert_opaque(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes, from: u64, to: u64, top: u64, rows: u64) {
+    c.convert_rows(rgba, r, mut planes, from, to, top, rows)
+    for y in top..top + rows { set(mut planes.a.slice_mut(y * r.width + from, y * r.width + to), 255) }
+}
+
+/// Eight rows in which some blocks are left out.
+priv fn Canvas.convert_band(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes, top: u64, rows: u64) {
+    let whole = if rows == 8 { r.width / 8 } else { 0 }
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < whole {
+        if c.clear_corners(r, i * 8, 8, top, rows) != 4 {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < whole && c.clear_corners(r, end * 8, 8, top, rows) == 4 { end += 1 }
+        c.convert_mixed(rgba, r, mut planes, from * 8, i * 8, top, rows)
+        planes.fill_clear(i * 8, end * 8, top, c.behind((r.x + i * 8) / 8, (r.y + top) / 8))
+        i = end
+        from = end
+    }
+    c.convert_mixed(rgba, r, mut planes, from * 8, r.width, top, rows)
+}
+
+/// Blocks of which something shows: all of them as if nothing were left out, then the parts that are.
+priv fn Canvas.convert_mixed(c: Canvas, rgba: [u8], r: Rect, mut planes: Planes, from: u64, to: u64, top: u64, rows: u64) {
+    if from == to { return }
+    c.convert_opaque(rgba, r, mut planes, from, to, top, rows)
+    let at = from
+    while at < to {
+        let across = std.num.min(8, to - at)
+        if c.clear_corners(r, at, across, top, rows) != 0 { c.leave_out_parts(r, mut planes, at, across, top, rows) }
+        at += across
+    }
+}
+
+/// The blocks that are left out lie on the canvas's grid, those of the encoder begin at the rectangle's corner. So each of the encoder's
+/// holds up to four parts, and this is one of them, counted from the rectangle's corner. An empty one is never `clear`.
+@derive(Copy)
+struct Part { left: u64, right: u64, top: u64, bottom: u64, column: u64, row: u64, clear: bool }
+
+/// Left and right above, left and right below.
+fn Canvas.parts(c: Canvas, r: Rect, from: u64, across: u64, top: u64, rows: u64) -> [Part; 4] {
+    let (to, bottom) = (from + across, top + rows)
+    let (x, y) = (from + std.num.min(8 - (r.x + from) % 8, across), top + std.num.min(8 - (r.y + top) % 8, rows))
+    let (column, row) = ((r.x + from) / 8, (r.y + top) / 8)
+    [c.part(from, x, top, y, column, row), c.part(x, to, top, y, column + 1, row), c.part(from, x, y, bottom, column, row + 1), c.part(x, to, y, bottom, column + 1, row + 1)]
+}
+
+@inline(always)
+priv fn Canvas.part(c: Canvas, left: u64, right: u64, top: u64, bottom: u64, column: u64, row: u64) -> Part {
+    Part { left, right, top, bottom, column, row, clear: left < right && top < bottom && c.clear[row * c.across + column] == 1 }
+}
+
+/// How many corners of a block of the encoder lie in blocks that are left out: with 0 all of it shows, with 4 nothing.
+@inline
+fn Canvas.clear_corners(c: Canvas, r: Rect, from: u64, across: u64, top: u64, rows: u64) -> u8 {
+    let upper = (r.y + top) / 8 * c.across
+    let lower = (r.y + top + rows - 1) / 8 * c.across
+    let left = (r.x + from) / 8
+    let right = (r.x + from + across - 1) / 8
+    c.clear[upper + left] + c.clear[upper + right] + c.clear[lower + left] + c.clear[lower + right]
+}
+
+/// Takes the parts that are left out from one block of the encoder. They get the mean luma of what does show of it (`SmoothenBlock`), or
+/// their own where nothing does.
+@inline(never) @overflow(wrap)
+priv fn Canvas.leave_out_parts(c: Canvas, r: Rect, mut planes: Planes, from: u64, across: u64, top: u64, rows: u64) {
+    let parts = c.parts(r, from, across, top, rows)
+    let sum: u32 = 0
+    let count: u32 = 0
+    for part in parts {
+        if part.clear { continue }
+        for y in part.top..part.bottom { for luma in planes.y[y * r.width + part.left..y * r.width + part.right] { sum += luma.to_u32() } }
+        count += ((part.right - part.left) * (part.bottom - part.top)).to_u32()
+    }
+    let half = (r.width + 1) / 2
+    for part in parts {
+        if !part.clear { continue }
+        let fill = c.behind(part.column, part.row)
+        if count > 0 { fill.luma = (sum / count).to_u8() }
+        for y in part.top..part.bottom {
+            set(mut planes.y.slice_mut(y * r.width + part.left, y * r.width + part.right), fill.luma)
+            set(mut planes.a.slice_mut(y * r.width + part.left, y * r.width + part.right), 0)
+        }
+        for y in part.top / 2..(part.bottom + 1) / 2 {
+            set(mut planes.u.slice_mut(y * half + part.left / 2, y * half + (part.right + 1) / 2), fill.chroma.to_u8())
+            set(mut planes.v.slice_mut(y * half + part.left / 2, y * half + (part.right + 1) / 2), (fill.chroma >> 8).to_u8())
+        }
+    }
+}
+
+/// `std.slice.fill`, but built into its caller: most stretches are short.
+@inline(always)
+priv fn set(mut bytes: [u8], value: u8) { for byte in mut bytes { byte = value } }
+
+/// Eight rows of whole blocks that nothing shows of.
+fn Planes.fill_clear(mut planes: Planes, from: u64, to: u64, top: u64, fill: Fill) {
+    let width = planes.width
+    let half = (width + 1) / 2
+    for y in top..top + 8 {
+        set(mut planes.y.slice_mut(y * width + from, y * width + to), fill.luma)
+        set(mut planes.a.slice_mut(y * width + from, y * width + to), 0)
+    }
+    for y in top / 2..top / 2 + 4 {
+        set(mut planes.u.slice_mut(y * half + from / 2, y * half + to / 2), fill.chroma.to_u8())
+        set(mut planes.v.slice_mut(y * half + from / 2, y * half + to / 2), (fill.chroma >> 8).to_u8())
+    }
+}
+
+/// What a block that is left out leaves behind.
+fn Canvas.behind(c: Canvas, column: u64, row: u64) -> Fill {
+    let colour = c.colour_behind(column, row)
+    Fill { luma: luma_of(colour), chroma: chroma_alone(colour) }
+}
+
+/// The colour of a block that is left out: the mean of the picture BEFORE, with no alpha.
+@inline(never) @overflow(wrap)
+fn Canvas.colour_behind(c: Canvas, column: u64, row: u64) -> u32 {
+    let mask: simd<u32, 4> = std.simd.u32x4.splat(0x00ff_00ff)
+    let red_blue: simd<u32, 4> = std.simd.u32x4.splat(0)
+    let green: simd<u32, 4> = std.simd.u32x4.splat(0)
+    for y in row * 8..row * 8 + 8 {
+        let at = (y * c.width + column * 8) * 4
+        let a = std.simd.u32x4.load(c.shown, at)
+        let b = std.simd.u32x4.load(c.shown, at + 16)
+        red_blue = red_blue + (a & mask) + (b & mask)
+        green = green + ((a >> 8) & mask) + ((b >> 8) & mask)
+    }
+    let e: [u32; 4] = red_blue.to_array()
+    let o: [u32; 4] = green.to_array()
+    let both = e[0] + e[1] + e[2] + e[3]
+    let other = o[0] + o[1] + o[2] + o[3]
+    (both >> 6 & 255) | (other >> 6 & 255) << 8 | (both >> 22 & 255) << 16
+}

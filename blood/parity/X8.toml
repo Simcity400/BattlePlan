@@ -1,0 +1,74 @@
+how = """
+The other side is the C library libwebp 1.5.0 itself, as the Rust crate webp-animation 0.10.0 calls it, so `blood.py compare` has no program
+for it. The scripts lie in apps/parity/X8 and each says more about itself. `tools/blood.py setup` lays the library's source in. WORK is a
+folder outside the repository. The scripts need numpy where films are made, and Clang with its LLVM tools.
+
+Is every file the same? Two minutes.
+  python build.py WORK/build reference watched covered rival
+  python tools/blood.py build parity_x8.main -o WORK/build/X8.exe --symbols
+  python cases.py WORK/set
+  python compare.py WORK/build/reference.exe WORK/build/X8.exe WORK/set --watched WORK/build/watched.exe
+  python cases.py WORK/cuts --frames FRAMES                       films cut out of rendered frames, FRAMES/NAME.rgbx, then compare.py
+  python cases.py WORK/x5 --x5 FOLDER-OF-X5                       films whose answers came from the Rust app's own library, then compare.py
+
+Also in branches that hardly a film reaches? lowered.toml lowers their limits in C and in Blood alike, so that small films go through them.
+  python build.py WORK/build lowered
+  python cases.py WORK/small tiny still boxes limit clear packed veiled sized steady stretches
+  python compare.py WORK/build/lowered.exe WORK/build/X8-lowered.exe WORK/small
+
+Can these cases judge an encoder?
+  python cover.py WORK/build/covered.exe WORK/set/cases.tsv       which lines of the C encoder they reach; reached.toml says why not all
+  python wrong.py build wrong-c.toml WORK/build/wrong-c.exe
+  python wrong.py run wrong-c.toml WORK/build/wrong-c.exe WORK/build/reference.exe WORK/set
+  python wrong.py build wrong-blood.toml WORK/build/wrong.exe     the same with wrong values in the Blood encoder, then run
+  python wrong.py build wrong-blood.toml WORK/build/wrong-lowered.exe --lowered      those that only show with lowered limits
+  python wrong.py run wrong-blood.toml WORK/build/wrong-lowered.exe WORK/build/lowered.exe WORK/small --lowered
+Each finds every wrong value of its list: 79 in C, 80 in Blood and 2 more with lowered limits. A run asks the whole set once for each of them;
+numbers behind the folder share it out. wrong-blood.toml begins with the rules whose mistakes nothing here would notice.
+
+Are the kernels still in one piece? Ask this of every program that holds the encoder, above all the app, whatever was changed in it.
+  python inlined.py WORK/build/X8.exe
+
+Is it faster? Ten minutes on a busy computer.
+  python times.py WORK/build/X8.exe FRAMES --raw WORK/times.tsv
+  python times.py WORK/build/X8.exe FRAMES --slowed 30 --settings 75 --threads 1 4        does this see a difference of 3 percent?
+On 25 December 2026, on a Ryzen 7 9800X3D of which other programs took 92 percent, 152 of 162 rows said faster and 10 not shown, all ten with
+films of the small sizes on four cores, six pairs each. Asked again with 24 pairs they all said faster. Blood took this share of C, at quality 75 and with a
+wished size, from the best film to the worst:
+                                                    1920x1080       960x540         480x270
+  one thread, cycles                                0.18 to 0.34    0.24 to 0.35    0.31 to 0.42
+  four threads, against C as the app uses it        0.10 to 0.24    0.12 to 0.30    0.10 to 0.33
+  four threads, against C on as many                0.26 to 0.38    0.32 to 0.40    0.29 to 0.40
+A loop is usually exported in the small sizes, so their columns are the ones to quote. All of this is for opaque pictures, the only ones the app
+makes. Scenes with made alpha took 0.42 to 0.82 of C's cycles on one thread, but one single picture with a smooth alpha took 1.13.
+
+An answer is the size and the SHA-256 of the file, or the words of the refusal. The films of the first set are made from a seed; none comes
+from Blood code or from the game.
+"""
+
+folders = ["pkg/codec/webp"]
+
+[[case]]
+name = "answers"
+kind = "bytes"
+what = "3,297 cases of 2,772 made films of 1 to 100 pictures, 1x1 to 3840x2160 and up to 16,383 a side: whole files, and 39 refusals by their words, on 1 and on 4 threads"
+
+[[case]]
+name = "planes"
+kind = "bytes"
+what = "Y, U, V and A of every picture that is encoded, also of the one that is encoded again as a whole canvas: finds faults that quantizing hides"
+
+[[case]]
+name = "cuts"
+kind = "bytes"
+what = "3,000 films cut out of frames of the app rendered at 1920x1080, 960x540 and 480x270, and 36 of whole frames, kept outside the repository"
+
+[[case]]
+name = "lowered"
+kind = "bytes"
+what = "2,457 cases of ten kinds of the made films, by a C and a Blood encoder whose rare limits are lowered alike: files and planes"
+
+[[case]]
+name = "x5"
+kind = "bytes"
+what = "the 240 WebP cases of unit X5, whose answers the Rust app's own library gave"
