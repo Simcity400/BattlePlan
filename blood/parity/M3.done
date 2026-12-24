@@ -58,6 +58,11 @@ the sample with the last program
     columns: 30000 lines equal, 0 differ, 4000 withheld with the same standing, 0 that only ours has, 34 tables
     walk: 57 steps, 0 into another run, 3 into a gap; 24188290 cells compared; 164881 differences, 45567 ticking; 3014 times a table without a change; 0 wrong
     walk: 38 steps, 0 into another run, 3 into a gap; 20393431 cells compared; 129691 differences, 235 ticking; 2118 times a table without a change; 0 wrong
+the first picture (`History.at_first`; `walk` has it since this commit): both ends of every run of loads8, open8, fixture8, joined7, main7 and
+    damaged-fixture8 (every table), half of uk8's tables and an eighth of long8's, from a recording that was only just opened: each cell
+    against a fresh read, the rows against the whole history. 53 walks, 1,932,953,314 cells with those of the walks themselves, 0 wrong
+    One call with eight walks over loads8 had not ended after 480 s, where it takes 50. The same walks were then run 500 times, 86 of them
+    on Windows itself: none stood still, all 0 wrong, the longest on Windows 8.4 s. What held that one call up is not known
 python blood/parity/M3/reads.py --check
     33 layers, 504 columns and 167 tables with whole rows: as the Rust app declares them
 
