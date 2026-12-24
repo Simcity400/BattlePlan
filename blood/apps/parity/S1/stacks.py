@@ -138,8 +138,9 @@ def chained(r, keys):
         parts = " ".join(f"modifier = {{ {r.choice(['factor', 'add'])} = {number()} {r.choice(['always = yes', 'has_war = yes', 'NOT = { has_war = yes }', 'lost_name = yes'])} }}" for _ in range(r.randrange(3)))
         return f"{r.choice(['mean_time_to_happen', 'ai_will_do'])} = {{ {base} {parts} }}"
     if kind == 5:
-        # What is decided already: the changes behind it count for nothing.
-        change = lambda: f"set_temp_variable = {{ x = {number()} }}"
+        # What is decided already: the changes behind it count for nothing. `skill` tells the variable's value in words.
+        change = lambda: f"set_temp_variable = {{ x = {r.choice([number(), '0.2', '0.9'])} }}"
+        test = r.choice([test, "has_stability > x", "skill > x", "skill < x"])
         inside = " ".join(r.choice(["always = yes", "always = no", "has_war = yes", "lost_name = yes", change(), change(), test]) for _ in range(r.randrange(2, 6)))
         return f"limit = {{ {change()} {r.choice(['OR', 'AND', 'NOT', 'hidden_trigger', 'if'])} = {{ {inside} }} {test} }}"
     if kind == 6:

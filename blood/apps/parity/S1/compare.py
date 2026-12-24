@@ -11,6 +11,7 @@
 
     python blood/apps/parity/S1/compare.py wrong-tree CHECKOUT    puts a wrong value for each file into another checkout; build there
     python blood/apps/parity/S1/compare.py asked RUST             the numbers of blocks of every kind; ask the Rust side for these with --only
+                                                                  (with AT.. behind it: many for these wrong values alone)
     python blood/apps/parity/S1/compare.py wrongs RUST WRONG.EXE PART ARGUMENTS..   which of them the answers to these show, each switched on alone
     python blood/apps/parity/S1/stacks.py GAME WORK/odd           makes the mod of the case `odd`
 
@@ -178,7 +179,7 @@ WRONG = [
     ("coded", "leaders.any({ leader => leader.character == .Some(man) })", "(ON != leaders.any({ leader => leader.character == .Some(man) }))", "c:has_country_leader"),
     ("collections", "target: made[made.len() - 1 - at]", "target: made[if ON { at } else { made.len() - 1 - at }]", "l:"),
     ("description", 'std.text.repeat("   ", indent)', 'std.text.repeat(if ON { "    " } else { "   " }, indent)', "c:OR"),
-    ("description", "if frame.any { e.either(held, value) }", "if frame.any != ON { e.either(held, value) }", "c:OR+set_temp_variable"),
+    ("description", "if frame.any { e.either(held, value) }", "if frame.any != ON { e.either(held, value) }", "c:OR+set_temp_variable+skill c:AND+set_temp_variable+skill"),
     ("each", "if !each.all && each.remaining < 1 { .Some(.True) }", "if !each.all && each.remaining < (if ON { 0 } else { 1 }) { .Some(.True) }", "c:any_owned_state"),
     ("entering", ".Greater => actual > required\n", ".Greater => actual > required || (ON && actual == required)\n", "c:num_of_nukes c:has_stability"),
     ("entering", "if fixed { actual > required } else { actual == required }", "if fixed != ON { actual > required } else { actual == required }", "c:num_of_controlled_states c:check_variable"),
@@ -235,7 +236,7 @@ def wrong_tree(checkout):
     return 0
 
 
-def asked(folder, each=64, most=3900):
+def asked(folder, each=64, most=3900, only=None):
     """The numbers of blocks for `--only`: those that could tell a wrong value, first the ones that hold for some scopes and not for others."""
     held, truths = blocks(folder), {}
     for path in sorted(pathlib.Path(folder).glob("[0-9]*.txt")):
@@ -243,7 +244,7 @@ def asked(folder, each=64, most=3900):
             at, truth = line.split(" ")[:2]
             truths[at] = truths.get(at, "") + truth
     wanted = []
-    for *_, tellers in WRONG:
+    for *_, tellers in WRONG if only is None else [WRONG[at] for at in only]:
         for teller in tellers.split(" "):
             kind, _, key = teller.partition(":")
             found = [at for at in truths if at[0] == kind] if kind in "mk" else [at for at, (name, _, every) in held.items() if at[0] == kind and (all(one in every for one in key.lower().split("+")) if kind in "cw" else key in name)]
@@ -255,19 +256,19 @@ def asked(folder, each=64, most=3900):
 
 
 def wrongs(rust, exe, part, *arguments):
-    """Runs the program with each wrong value alone, `arguments` being its own, with OUT for the folder of answers. `part` is `0/1` for all of them,
-    `1/4` for the second quarter, and so on."""
-    at, parts = map(int, part.split("/"))
-    mine = [-1, *range(at, len(WRONG), parts)]
+    """Runs the program with each wrong value alone, `arguments` being its own, with OUT for the folder of answers. `part` is `0-38` for those with
+    these numbers."""
+    first, last = map(int, part.split("-"))
+    mine = [-1, *range(first, last + 1)]
     held = pathlib.Path(exe).read_bytes()
     if held.count(SWITCH.encode()) < 1:
         sys.exit("the program holds no switch")
 
     def answers(at):
-        own, out = pathlib.Path(f"wrong-{part[0]}-{at}.exe"), pathlib.Path(f"wrong-{part[0]}-{at}")
+        own, out = pathlib.Path(f"wrong-{part}-{at}.exe"), pathlib.Path(f"wrong-{part}-{at}")
         own.write_bytes(held.replace(SWITCH.encode() + b"!", SWITCH.encode() + bytes([at + 35])) if at >= 0 else held)
         own.chmod(0o755)
-        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part[0]}-{at}") for one in arguments]], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([*(["wine"] if sys.platform == "linux" else []), f"./{own}", *[out.as_posix() if one == "OUT" else one.replace("CACHE", f"cache-{part}-{at}") for one in arguments]], check=True, stdout=subprocess.DEVNULL)
         own.unlink()
         differ, blocks_asked, first = 0, 0, ""
         for path in sorted(pathlib.Path(rust).glob("[0-9]*.txt")):
@@ -294,6 +295,8 @@ def wrongs(rust, exe, part, *arguments):
 
 
 def main():
+    if len(sys.argv) > 3 and sys.argv[1] == "asked":
+        return asked(sys.argv[2], each=3000, only=[int(at) for at in sys.argv[3:]])
     if len(sys.argv) == 3 and sys.argv[1] in ("wrong-tree", "asked"):
         return {"wrong-tree": wrong_tree, "asked": asked}[sys.argv[1]](sys.argv[2])
     if len(sys.argv) > 3 and sys.argv[1] in ("files", "words", "shipped"):
