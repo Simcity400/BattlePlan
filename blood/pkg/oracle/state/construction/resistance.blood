@@ -71,7 +71,8 @@ priv fn compare_markers(row: record.tables.domains.politics.StateResistanceRow, 
     if place == states.len() || states[place].id != row.state { fail oracle.invalid("$subject: captured state controller is absent") }
     let .Some(saved) = save.construction.state_resistance.get_view(row.state) else { fail oracle.invalid("$subject: saved resistance is absent") }
     let .Some(occupied) = oracle.there(saved.country) else { fail oracle.invalid("$subject: saved occupied country is absent") }
-    report.equal({ => "$subject.occupied" }, map_tag(row.country, tags, "$subject.occupied", mut report)?.view_of(), occupied.view_of())
+    let recorded = map_tag(row.country, tags, "$subject.occupied", mut report)?
+    report.equal({ => "$subject.occupied" }, recorded.view_of(), occupied.view_of())
     let controller = controller_of(state, states[place].controller, subject, countries, mut report)?
     let .Some(settings) = save.construction.occupation_settings.get_view(controller) else { fail oracle.invalid("$subject: saved controller occupation status is absent") }
     let core: Option<view content.save.construction.ActiveOccupationDefinitions> = .None
