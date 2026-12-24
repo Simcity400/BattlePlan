@@ -72,6 +72,8 @@ pub struct Moves {
 /// What two countries are to each other is asked again and again in a search. An answer stands at a place that follows from the question, in one
 /// word with it, so that several threads may ask and put answers there at once.
 priv struct Answer { word: std.sync.Atomic<u64> }
+priv fn Answer.held(answer: Answer) -> u64 { answer.word.load(.Relaxed) }
+priv fn Answer.put(answer: Answer, word: u64) { answer.word.store(word, .Relaxed) }
 priv enum Asked { Friendly, Fights, Relation }
 priv const ANSWERS: u64 = 1_024
 @overflow(wrap)
@@ -83,10 +85,10 @@ priv fn question(kind: Asked, a: u32, b: u32) -> Option<u64> {
 }
 priv fn Moves.known(moves: Moves, question: Option<u64>) -> Option<u8> {
     let .Some(own) = question else { return .None }
-    let word = moves.answers[place_of(own)].word.load(.Relaxed)
+    let word = moves.answers[place_of(own)].held()
     if word & 0xffff_ffff_ff00_0000 == own { .Some(word.to_u8()) } else { .None }
 }
-priv fn Moves.remember(moves: Moves, question: Option<u64>, answer: u8) { if question is .Some(own) { moves.answers[place_of(own)].word.store(own | answer.to_u64(), .Relaxed) } }
+priv fn Moves.remember(moves: Moves, question: Option<u64>, answer: u8) { if question is .Some(own) { moves.answers[place_of(own)].put(own | answer.to_u64()) } }
 
 /// The columns of which a search asks one cell at a time.
 priv const STATE: u64 = record.derive.column_at(.Provinces, "state")
@@ -260,8 +262,9 @@ priv fn wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<(
 }
 priv fn country_wars_of(frame: record.derive.Frame, links: record.derive.Links) -> Vec<OwnWars> fails { content.Refused } {
     let out: Vec<OwnWars> = []
-    let (may_occupy, are_read) = (told(try frame.column(.CountryWars, "can_occupy_non_war"))?, told(try frame.column(.CountryWars, "enemies_read"))?)
-    let enemies_of = told(try frame.loose_column(.CountryWars, "enemies"))?
+    let may_occupy = frame.column(.CountryWars, "can_occupy_non_war") catch { record.Invalid { why } => fail content.Refused { why } }
+    let are_read = frame.column(.CountryWars, "enemies_read") catch { record.Invalid { why } => fail content.Refused { why } }
+    let enemies_of = frame.loose_column(.CountryWars, "enemies") catch { record.Invalid { why } => fail content.Refused { why } }
     for place in 0..may_occupy.len() {
         let slot = slot_in(links, may_occupy.keys()[place].low.to_u32())?
         let enemies: Option<Vec<u32>> = .None

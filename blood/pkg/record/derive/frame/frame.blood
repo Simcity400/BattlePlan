@@ -259,6 +259,12 @@ pub fn Frame.spot(frame: Frame, table: record.tables.Table, key: record.file.Key
 pub fn Spot.state(spot: Spot, column: u64) -> record.file.State { if column < spot.held.columns.len() { spot.held.columns[column].state(spot.place) } else { .Absent } }
 /// The number of a cell as it was recorded, or 0 as in a row when it has none.
 pub fn Spot.number(spot: Spot, column: u64) -> i64 { if spot.state(column) == .Value { spot.held.columns[column].numbers[spot.place] } else { 0 } }
+/// The amount that the row has there: some numbers are recorded in steps. Nothing for a cell without a value.
+pub fn Spot.amount(spot: Spot, column: u64) -> Option<i64> fails { record.Invalid } {
+    if spot.state(column) != .Value { return .None }
+    let units = spot.held.columns[column].numbers[spot.place]
+    if spot.held.table.columns()[column].step is .Some(step) { .Some(step.value(units)?) } else { .Some(units) }
+}
 /// The bytes of a text, a list or a nested value.
 pub fn Spot.bytes(spot: Spot, column: u64) -> [u8] from { spot } { spot.held.columns[column].bytes(spot.place) }
 
