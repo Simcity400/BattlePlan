@@ -1,0 +1,289 @@
+/// The windows with details over the page: where they stand, which belongs to which, and which stop the clock.
+namespace settings.details
+
+pub const GAP: f32 = 4.0f32
+const CASCADE: f32 = 24.0f32
+pub const HEADER: f32 = 32.0f32
+/// So much of a window stays within reach when it is dragged to a side.
+const REACH: f32 = 48.0f32
+pub const NUDGE: f32 = 16.0f32
+pub const NOTHING_SHOWN: str = "Open a campaign first: a detail shows facts from the campaign on screen."
+const NO_SUBJECT: str = "That item names nothing to open."
+
+@derive(Copy, Eq, Ord, Hash, game.json.Serde)
+@game.json.Serde(transparent: true)
+pub struct DetailId { pub number: u64 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+pub fn Area.right(area: Area) -> f32 { area.x + area.w }
+pub fn Area.bottom(area: Area) -> f32 { area.y + area.h }
+pub fn Area.contains(area: Area, x: f32, y: f32) -> bool { x >= area.x && x < area.right() && y >= area.y && y < area.bottom() }
+/// What two of them share.
+pub fn Area.meet(area: Area, other: Area) -> Option<Area> {
+    let (left, top) = (area.x.max(other.x), area.y.max(other.y))
+    let (right, bottom) = (area.right().min(other.right()), area.bottom().min(other.bottom()))
+    if right > left && bottom > top { .Some(Area { x: left, y: top, w: right - left, h: bottom - top }) } else { .None }
+}
+priv fn Area.is_finite(area: Area) -> bool { area.x.is_finite() && area.y.is_finite() && area.w.is_finite() && area.h.is_finite() && area.w >= 0.0f32 && area.h >= 0.0f32 }
+
+@derive(Copy, Eq, game.json.Serde)
+pub struct FromWidget { pub placement: settings.pages.PlacementId, pub key: u64 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct FromDetail { pub id: DetailId, pub key: u64 }
+/// Where a window was opened from, so that the keyboard goes back there.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Origin { @game.json.Serde(fields: true) Widget(FromWidget), @game.json.Serde(fields: true) Detail(FromDetail), Map, Chrome }
+/// The campaign that the windows are about.
+@derive(Eq, Ord, game.json.Serde)
+pub struct Shown { pub recording: settings.campaigns.RecordingId, pub revision: str, pub branch: u64 }
+pub fn Shown.of(now: settings.campaigns.Shown) -> Shown { Shown { recording: now.recording.id.clone(), revision: now.recording.revision.clone(), branch: now.branch.id } }
+/// Whether the same is shown as before.
+pub fn is_still(before: Option<Shown>, now: Option<settings.campaigns.Shown>) -> bool {
+    let .Some(own) = now else { return before.is_none() }
+    before is .Some(held) && held.branch == own.branch.id && held.recording == own.recording.id && held.revision == own.recording.revision
+}
+@derive(Copy, Eq, game.json.Serde)
+pub enum Fit { Anchored, Centred, Popup }
+/// Whether a window stays at its hour or goes with the clock.
+@derive(Copy, Eq, game.json.Serde)
+pub enum Clock { Fixed, Playhead }
+@derive(Eq, game.json.Serde)
+pub struct Opening {
+    pub endpoint: str
+    pub subject: str
+    pub title: str
+    pub from: Origin
+    /// What was clicked.
+    pub source: Option<Area>
+    pub size: (f32, f32)
+    pub fit: Fit
+    pub shown: Shown
+    pub hour: i32
+    pub stamp: u64
+    pub parent: Option<DetailId>
+    pub pauses: bool
+    @game.json.Serde(default: true) pub playing: bool
+    @game.json.Serde(default: true) pub clock: Clock
+}
+@derive(Eq, game.json.Serde)
+pub struct Window {
+    pub id: DetailId
+    pub endpoint: str
+    pub subject: str
+    pub title: str
+    pub from: Origin
+    pub rect: Area
+    /// Where it goes back to.
+    pub home: Area
+    pub fit: Fit
+    pub hour: i32
+    pub stamp: u64
+    pub parent: Option<DetailId>
+    pub pauses: bool
+    @game.json.Serde(default: true) pub clock: Clock
+}
+@derive(Copy, Eq, game.json.Serde)
+pub struct Dragged { pub id: DetailId, pub dx: f32, pub dy: f32 }
+@derive(Copy, Eq, game.json.Serde)
+pub struct Resized { pub id: DetailId, pub rect: Area }
+@derive(Eq, game.json.Serde)
+pub enum DetailsEvent {
+    Open(Opening)
+    Raise(DetailId)
+    @game.json.Serde(skip: true) Retarget { id: DetailId, subject: str }
+    @game.json.Serde(fields: true) Drag(Dragged)
+    @game.json.Serde(fields: true) Resize(Resized)
+    Home(DetailId)
+    Close(DetailId)
+    Escape
+    Viewport(Area)
+    @game.json.Serde(skip: true) Playhead(i32)
+}
+@derive(Eq)
+pub enum DetailsEffect {
+    Focus(DetailId)
+    Closed { ids: Vec<DetailId>, back: Origin }
+    /// The clock stops while such a window is open, and goes on afterwards.
+    Pause
+    Resume
+}
+
+/// The topmost last.
+@derive(Eq)
+pub struct Details { priv windows: Vec<Window>, priv last: u64, priv viewport: Option<Area>, priv shown: Option<Shown>, priv holds_clock: bool }
+pub fn Details.new() -> Details { Details { windows: [], last: 0, viewport: .None, shown: .None, holds_clock: false } }
+pub fn Details.windows(details: Details) -> [Window] { details.windows }
+pub fn Details.window(details: Details, id: DetailId) -> Option<view Window> from { details } { if details.at(id) is .Some(at) { .Some(details.windows[at]) } else { .None } }
+pub fn Details.top(details: Details) -> Option<view Window> from { details } { if details.windows.is_empty() { .None } else { .Some(details.windows[details.windows.len() - 1]) } }
+pub fn Details.shown(details: Details) -> Option<view Shown> from { details } { if details.shown is .Some(shown) { .Some(shown) } else { .None } }
+/// Whether the windows are about what is shown now.
+pub fn Details.is_about(details: Details, now: Option<settings.campaigns.Shown>) -> bool { is_still(details.shown, now) }
+/// Whether a window has stopped the clock.
+pub fn Details.is_holding(details: Details) -> bool { details.holds_clock }
+pub fn Details.viewport(details: Details) -> Option<Area> { details.viewport }
+pub fn Details.kind(details: Details) -> str { if details.windows.is_empty() { "closed" } else if details.holds_clock { "holding" } else { "open" } }
+priv fn Details.at(details: Details, id: DetailId) -> Option<u64> { details.windows.find_index({ window => window.id == id }) }
+/// A window with all that were opened from it.
+priv fn Details.family(details: Details, id: DetailId) -> Vec<DetailId> {
+    let ids: Vec<DetailId> = [id]
+    let at: u64 = 0
+    while at < ids.len() {
+        for window in details.windows { if window.parent == .Some(ids[at]) { ids.push(window.id) } }
+        at += 1
+    }
+    ids
+}
+
+/// All of it inside.
+priv fn fitted(area: Area, within: Area) -> Area {
+    let (w, h) = (area.w.min(within.w), area.h.min(within.h))
+    Area { x: area.x.clamp(within.x, (within.right() - w).max(within.x)), y: area.y.clamp(within.y, (within.bottom() - h).max(within.y)), w, h }
+}
+/// Its header can be reached.
+priv fn reachable(area: Area, within: Area) -> Area {
+    let reach = REACH.min(area.w)
+    let left = within.x - area.w + reach
+    Area { x: area.x.clamp(left, (within.right() - reach).max(left)), y: area.y.clamp(within.y, (within.bottom() - HEADER).max(within.y)), ..area }
+}
+/// Where a new window goes: below what was clicked or above it, beside its parent, or in the middle.
+pub fn place(size: (f32, f32), fit: Fit, source: Option<Area>, parent: Option<Area>, viewport: Area) -> Area {
+    let (w, h) = (size.0.min(viewport.w).max(1.0f32), size.1.min(viewport.h).max(1.0f32))
+    let (x, y) = (viewport.x + (viewport.w - w) / 2.0f32, viewport.y + (viewport.h - h) / 2.0f32)
+    if !(fit is .Centred) {
+        if source is .Some(near) {
+            let (below, above) = (near.bottom() + GAP, near.y - GAP - h)
+            y = if below + h <= viewport.bottom() || above < viewport.y { below } else { above }
+            x = if near.x + w <= viewport.right() { near.x } else { near.right() - w }
+        } else if parent is .Some(own) {
+            x = own.x + CASCADE
+            y = own.y + CASCADE
+        }
+    }
+    fitted(Area { x, y, w, h }, viewport)
+}
+
+priv fn Details.close(mut details: Details, id: DetailId) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
+    let at = details.at(id) ?? fail settings.machine.Undone.Stale
+    let back = details.windows[at].from
+    let ids = details.family(id)
+    let did_pause = details.windows.any({ window => window.pauses })
+    details.windows.retain({ window => !ids.contains(window.id) })
+    let effects: Vec<DetailsEffect> = [.Closed { ids, back }]
+    if details.holds_clock && did_pause && !details.windows.any({ window => window.pauses }) {
+        details.holds_clock = false
+        effects.push(.Resume)
+    }
+    effects
+}
+priv fn Details.raise(mut details: Details, at: u64) -> Vec<DetailsEffect> {
+    let window = details.windows[at].clone()
+    let _ = try details.windows.remove(at)
+    let id = window.id
+    details.windows.push(window)
+    [.Focus(id)]
+}
+priv fn Details.open(mut details: Details, asked: Opening) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
+    let .Some(shown) = details.shown() else { fail settings.machine.refused(NOTHING_SHOWN) }
+    if shown != asked.shown { fail .Stale }
+    if asked.endpoint.is_empty() || asked.subject.is_empty() { fail settings.machine.refused(NO_SUBJECT) }
+    let above: Option<Area> = .None
+    if asked.parent is .Some(parent) {
+        let at = details.at(parent) ?? fail settings.machine.Undone.Stale
+        above = .Some(details.windows[at].rect)
+    }
+    let is_sized = asked.size.0.is_finite() && asked.size.1.is_finite() && asked.size.0 > 0.0f32 && asked.size.1 > 0.0f32
+    if !is_sized || (asked.source is .Some(source) && !source.is_finite()) { fail settings.machine.refused(NO_SUBJECT) }
+    let known = details.windows.find_index({ window => window.endpoint == asked.endpoint && window.subject == asked.subject && window.hour == asked.hour })
+    if known is .Some(at) { return details.raise(at) }
+    let rect = place(asked.size, asked.fit, asked.source, above, details.viewport ?? Area { x: 0.0f32, y: 0.0f32, w: asked.size.0, h: asked.size.1 })
+    details.last += 1
+    let id = DetailId { number: details.last }
+    let effects: Vec<DetailsEffect> = []
+    if asked.pauses && asked.playing && !details.holds_clock {
+        details.holds_clock = true
+        effects.push(.Pause)
+    }
+    details.windows.push(Window {
+        id, endpoint: asked.endpoint.clone(), subject: asked.subject.clone(), title: asked.title.clone(), from: asked.from, rect, home: rect, fit: asked.fit, hour: asked.hour, stamp: asked.stamp,
+        parent: asked.parent, pauses: asked.pauses, clock: asked.clock,
+    })
+    effects.push(.Focus(id))
+    effects
+}
+
+pub fn Details.step(mut details: Details, event: DetailsEvent) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
+    match event {
+        .Open(asked) => return details.open(asked)?
+        .Retarget { id, subject } => {
+            if subject.is_empty() { fail settings.machine.refused(NO_SUBJECT) }
+            let at = details.at(id) ?? fail settings.machine.Undone.Stale
+            details.windows[at].subject = subject.clone()
+            return details.raise(at)
+        }
+        .Raise(id) => return details.raise(details.at(id) ?? fail settings.machine.Undone.Stale)
+        .Drag(e) => {
+            let at = details.at(e.id) ?? fail settings.machine.Undone.Stale
+            if !(e.dx.is_finite() && e.dy.is_finite()) || (e.dx == 0.0f32 && e.dy == 0.0f32) { fail .Unchanged }
+            let rect = details.windows[at].rect
+            let moved = reachable(Area { x: rect.x + e.dx, y: rect.y + e.dy, ..rect }, details.viewport ?? rect)
+            if moved == rect { fail .Unchanged }
+            details.windows[at].rect = moved
+        }
+        .Resize(e) => {
+            let at = details.at(e.id) ?? fail settings.machine.Undone.Stale
+            if !e.rect.is_finite() || e.rect.w <= 0.0f32 || e.rect.h <= 0.0f32 { fail .NotNow }
+            let rect = fitted(e.rect, details.viewport ?? e.rect)
+            if details.windows[at].rect == rect { fail .Unchanged }
+            details.windows[at].rect = rect
+            details.windows[at].home = rect
+        }
+        .Home(id) => {
+            let at = details.at(id) ?? fail settings.machine.Undone.Stale
+            if details.windows[at].rect == details.windows[at].home { fail .Unchanged }
+            details.windows[at].rect = details.windows[at].home
+        }
+        .Close(id) => return details.close(id)?
+        .Escape => {
+            if details.windows.is_empty() { fail .NotNow }
+            // A popup goes first, wherever it lies.
+            let at = details.windows.len() - 1
+            for i in 0..details.windows.len() { if details.windows[i].fit is .Popup { at = i } }
+            return details.close(details.windows[at].id)?
+        }
+        .Playhead(hour) => {
+            let moved = false
+            for i in 0..details.windows.len() {
+                if !(details.windows[i].clock is .Playhead) || details.windows[i].hour == hour { continue }
+                details.windows[i].hour = hour
+                moved = true
+            }
+            if !moved { fail .Unchanged }
+        }
+        .Viewport(viewport) => {
+            if !viewport.is_finite() || viewport.w <= 0.0f32 || viewport.h <= 0.0f32 { fail .NotNow }
+            if details.viewport == .Some(viewport) { fail .Unchanged }
+            details.viewport = .Some(viewport)
+            for i in 0..details.windows.len() {
+                let rect = details.windows[i].rect
+                details.windows[i].home = fitted(details.windows[i].home, viewport)
+                details.windows[i].rect = reachable(Area { w: rect.w.min(viewport.w), h: rect.h.min(viewport.h), ..rect }, viewport)
+            }
+        }
+    }
+    []
+}
+/// Another campaign is shown, or another history of it: the windows go. A newer revision of the same one keeps them.
+pub fn Details.follow(mut details: Details, shown: Option<Shown>) -> Vec<DetailsEffect> fails { settings.machine.Undone } {
+    if details.shown == shown { fail .Unchanged }
+    let is_followed = details.shown is .Some(held) && shown is .Some(next) && held.recording == next.recording && held.branch == next.branch
+    details.shown = shown.clone()
+    if is_followed { return [] }
+    details.holds_clock = false
+    if details.windows.is_empty() { return [] }
+    let back = details.windows[details.windows.len() - 1].from
+    let ids = [window.id for window in details.windows]
+    details.windows = []
+    [.Closed { ids, back }]
+}
+/// The user plays or stops, so the clock doesn't go on by itself any more.
+pub fn Details.let_go(mut details: Details) { details.holds_clock = false }
