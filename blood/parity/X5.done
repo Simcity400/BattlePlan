@@ -1,0 +1,79 @@
+commit     e2454b8381, the unit with the joined branch (X6, Z5, B1) merged into it; since then only this file changed. The whole tree
+           passes check there.
+reference  19f46a0997, whose Cargo.lock pins lz4_flex 0.14.2, miniz_oxide 0.9.1, fdeflate 0.3.7, png 0.18.1, gif 0.14.2, weezl 0.1.12,
+           color_quant 2.0.0, image 0.25.10, webp-animation 0.10.0 with libwebp 1.5.0, zstd 1.6.0, symphonia 0.6.1
+compiler   Blood 0.0.19 with our patches (toolchain-patched, fourth stage of 2026-12-24, 03:41)
+reader     read by a second agent on 2026-12-24; both findings are repaired, and the repair itself still has to be read by another
+
+python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory      (Blood built with BLOOD_CPU=generic)
+    lz4: 351 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    zstd: 760 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    inflate: 3600 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    png: 7580 cases, 2569 of them refused, 4 where Rust stops, 0 differ
+    encode: 1200 cases, 66 of them refused, 0 where Rust stops, 0 differ
+    picture: 20980 cases, 7723 of them refused, 0 where Rust stops, 0 differ
+    jpeg: 18585 cases, 6954 of them refused, 0 where Rust stops, 0 differ
+    wave: 15096 cases, 6771 of them refused, 0 where Rust stops, 0 differ
+    madeogg: 9282 cases, 7129 of them refused, 0 where Rust stops, 0 differ
+    ogg: 1485 cases, 592 of them refused, 0 where Rust stops, 0 differ
+    memory: 58 cases, 2 of them refused, 0 where Rust stops, 0 differ
+Among them, whole, every picture and sound of the game's copy but DDS, which is C1's: 6,895 .tga, 980 .png, 100 .jpg and .jpeg,
+11 .ico, 10 .bmp, 4,896 .wav, 165 .ogg.
+
+python memory.py x5-oracle X5 WORK
+    written to    asked for, MiB
+      rust  blood   rust  blood      (12 of the 58 rows)
+      57.6   57.3   58.1   58.2  png expand,alpha Montmartre-4K-Square.png
+      89.3   57.1   90.2   58.2  picture png Montmartre-4K-Square.png
+       1.7    0.2  367.3    0.6  png - claims-1.png
+      41.7   41.5   42.2   42.2  picture tga garamond_24.tga
+     109.6   76.2  110.2   77.1  picture - provinces.bmp
+      27.0   26.8   27.4   27.5  jpeg - HoI4_DD_1_map.jpg
+     130.8  130.4  131.5  131.5  wave - the_struggle_for_power.wav
+      38.7   38.1   40.3   39.1  wave - ima.wav
+      17.6   13.8   22.4   15.4  pngwrite - smooth.rgba
+      19.7   18.5   21.3   19.5  gif colours=256,frames=2 smooth.rgba
+     112.6  112.0  114.3  114.6  webp quality=75,frames=2 smooth.rgba
+      15.3   14.9   16.6   15.9  lz4 - smooth.rgba
+    memory: 58 cases, 0 differ, 0 hold more than Rust
+The most memory each side holds for one large file of each form. The code before this commit held more than Rust in 13 of the
+pictures, 6 of the WAVE files and 2 LZ4 blocks: 73 MiB instead of 41 for the game's largest font, 366 instead of 1 for a small PNG file
+that claims to be large, 250 instead of 132 asked for by the game's largest WAVE file.
+
+"Where Rust stops": the png crate panics on a palette whose length is no multiple of three. Blood refuses the file.
+NaN: a damaged Vorbis stream can make samples that are no number. Rust leaves their bits open, so both sides write one NaN.
+
+wrong values, one put into each folder's code, and how many cases showed it
+    lz4      END 6 -> 5                             351 of 351
+    deflate  PROBES 44 -> 43 (packer)               131 of 1200 encode
+    deflate  a distance 385 -> 386 (inflater)       186 of 3600
+    png      filter > 4 -> > 5                       12 of 7580
+    gif      longer[run] != 16 -> != 15              68 of 1200 encode
+    webp     noise 50 -> 49                         174 of 1200 encode
+    picture  a 3-bit colour 146 -> 145               56 of 20980
+    jpeg     rounding 2048 -> 2047                    1 of 18585
+    sound    a Microsoft ADPCM step 307 -> 306      161 of 15096 wave
+    sound    last bit of a turn of the transform    732 of 9202 madeogg
+A first one for gif (longer[run] < 17 -> < 18) was found by nothing, because it changes nothing: only the value 16 is asked for.
+
+and for the code of the repair, three in one program
+    png      MOST_PACKED 1032 -> 1000                 1 of 58 memory (the picture packed as tightly as deflate can)
+    picture  one colour less in a TGA file's table  125 of 20980, and 2 of 58 memory
+    sound    a wrong block before the first page     34 of 80, the last of madeogg. The 9,202 before them noticed nothing, so
+             these were made for it: streams at the lowest position there is
+
+scrubbed and guarded: 1,612 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
+tests:  the package's 24 pass with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard. Put back the readers as they were before
+        the repair, and exactly the four new ones fail: 'a picture gets its room once', 'a small file that claims to be a large
+        picture gets no room', 'a picture is held once', 'samples get their room once'.
+unit tests of the old code: it has none for these parts.
+
+public functions that no case reaches: codec.sound.Pcm.frames and Pcm.frame (only the package's own test).
+not reached: codec.webp's errors after the encoder has begun (libwebp failing for want of memory).
+
+catch_unwind of the old code
+    content-reader-sound/src/ogg.rs:165 (guarded: open, decode, decode_next): every place where symphonia panics is a check that
+    fails with Fault.Panic, which becomes the app's own words "the Ogg Vorbis decoder failed on it". Reached by the cases.
+    viewer-audio/src/system.rs:502, content-art/src/equipment_icon.rs:724 and :766, app-capture/src/lib.rs:206 call these decoders
+    and belong to other units; the decoders answer them with a failure as a value.
+speed: not timed. Linux: not run.

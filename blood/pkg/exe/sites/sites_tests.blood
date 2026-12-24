@@ -112,6 +112,23 @@ test "a section that cannot be read withholds every site until it can" {
     assert (try live.layouts()).is_ok() && live.withheld() == on_disk.withheld()
 }
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn is_none_of(located: Located, address: u64, candidates: [exe.Rva]) -> bool {
+    let found = try located.classify(address, candidates)
+    found is .Ok(.None)
+}
+test "sites that are found answer by one lookup, also when the object is none of them" {
+    let laid = FileImage.new(empty_image().into_vec(), FILE_BASE)?
+    let located = provide { Source.File(laid) } { Located.locate(laid.image(), true) }
+    let site = exe.Rva { at: key_row(3).rva.to_u64() }
+    let other = exe.Rva { at: key_row(4).rva.to_u64() }
+    // Nothing is found in an empty image, so an address can only come from the lookup.
+    assert (try located.resolve(site)).is_err() && located.find(site).is_none()
+    located.places = pairs_of([(key_row(3).rva, 0x500), (key_row(4).rva, 0x600)])
+    assert located.resolve(site)? == located.base() + 0x500 && located.find(other) == .Some(located.base() + 0x600)
+    assert is_none_of(located, located.base() + 0x700, [site, other]) && is_none_of(located, 5, [site, other])
+}
+
 /// Reads only whole words that begin before the end of the text.
 layer Source.Words(data: view Vec<u8>, move last: u64): Source {
     fn copy(rva: u64, mut to: [u8]) -> bool {
