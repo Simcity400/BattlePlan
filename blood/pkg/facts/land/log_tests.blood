@@ -32,10 +32,12 @@ test "entries of one design add up over the days of a month" {
 }
 
 test "a day without entries is empty only while the log had room for it" {
-    // The last two days hold entries, the first has none: at most one newer day was read, so nothing can have been pushed out.
+    // Read before the later days, then read with two newer days that hold entries, then with an empty day that is the newest.
     assert read(tables(day(3), [(entry(0, 1, 3), [made(day(3).to_i64()), made(50)])])).months[0].unknown == .AfterRead
     assert read(tables(day(9), [(entry(0, 1, 3), [made(day(3).to_i64()), made(50)]), (entry(0, 2, 3), [made(day(4).to_i64()), made(7)])])).months[0].unknown == .NotKept
     assert read(tables(day(9), [(entry(0, 0, 3), [made(day(2).to_i64()), made(1)]), (entry(0, 1, 3), [made(day(3).to_i64()), made(2)])])).months[0].unknown == .Nothing
+    // The middle day has none and only one newer day was read: that one can't have pushed it out.
+    assert read(tables(day(9), [(entry(0, 0, 3), [made(day(2).to_i64()), made(1)]), (entry(0, 2, 3), [made(day(4).to_i64()), made(2)])])).months[0].unknown == .Nothing
 }
 
 test "an amount or a design that was not recorded is told" {
