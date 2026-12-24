@@ -72,7 +72,7 @@ priv fn mark_researched(page: [u64], status: u64, mut previous: Option<i32>, fir
     for pointer in page {
         let known = definitions.row_of(pointer)
         let handle = if known is .Some(row) { rows[first + row.to_u64()].technology_handle } else { technology_identity(strangers, 0, table, status)?.0 }
-        if previous is .Some(before) && before >= handle.to_i32() { return refused("researched technology roster is not strictly ordered")? }
+        if previous is .Some(before) { if before >= handle.to_i32() { return refused("researched technology roster is not strictly ordered")? } }
         previous = .Some(handle.to_i32())
         let .Some(row) = known else {
             for i in first..rows.len() { if rows[i].technology_handle == handle { return refused("researched technology pointer disagrees with country roster")? } }

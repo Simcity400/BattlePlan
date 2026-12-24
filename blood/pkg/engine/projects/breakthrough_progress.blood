@@ -74,7 +74,7 @@ priv fn push_breakthroughs(address: u64, table: u64, owner: u32, mut output: Vec
         let entry = need(engine.memory.read<u64>(current.wrapping_add(NODE_ENTRY_AT)), "breakthrough node payload unreadable")?
         let specialization = entry.to_u32()
         // The game compares them as signed numbers.
-        if previous is .Some(before) && before >= specialization.to_i32() { return refused("breakthrough keys duplicated or unordered")? }
+        if previous is .Some(before) { if before >= specialization.to_i32() { return refused("breakthrough keys duplicated or unordered")? } }
         previous = .Some(specialization.to_i32())
         output.push(BreakthroughProgressRow { owner, specialization, points: (entry >> 32).to_i32() })
         let last = current
