@@ -5,6 +5,7 @@ pub const RUN: u8 = 1;
 pub const HOUR: u8 = 2;
 pub const RESUME: u8 = 3;
 pub const END: u8 = 4;
+pub const DEFINE: u8 = 5;
 
 pub const PLAIN: u32 = 1 << 31;
 

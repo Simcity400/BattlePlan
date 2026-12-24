@@ -1,10 +1,11 @@
 /// `parity_v1 answer CASE OUT [TABLE FROM TO]`: feeds our writers with the hours of a case that blood/parity/V1/reference
-/// wrote, and tells what they made in the words of the Rust side. With a table and two hours it also shows the rows.
+/// wrote, and tells what they made in the words of the Rust side. With a table and two hours it also shows the rows. With
+/// TIMES it writes what each writer took in each hour.
 /// `parity_v1 define RECORDING GAME USER CACHE RUST OUT`: the definitions of the game that a recording's writers need, those
 /// that the Rust side told in the file RUST.
 namespace parity_v1
 
-const USAGE: str = "parity_v1 answer CASE OUT [TABLE FROM TO]\nparity_v1 define RECORDING GAME USER CACHE RUST OUT"
+const USAGE: str = "parity_v1 answer CASE OUT [TABLE FROM TO | TIMES]\nparity_v1 define RECORDING GAME USER CACHE RUST OUT"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -31,5 +32,6 @@ priv fn answered(args: Vec<str>) -> Result<str, str> needs { std.sys.Fs, codec.z
     }
     let told = answer(args[1], show) catch { record.Invalid { why } => return .Err(why) }
     std.sys.Fs.write(args[2], told.out.view_of().to_vec()) catch { std.sys.IoError { .. } => return .Err("cannot write ${args[2]}") }
+    if args.len() == 4 { std.sys.Fs.write(args[3], told.times.view_of().to_vec()) catch { std.sys.IoError { .. } => return .Err("cannot write ${args[3]}") } }
     .Ok("ours: ${told.hours} hours, ${told.lines} lines")
 }
