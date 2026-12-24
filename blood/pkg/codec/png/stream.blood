@@ -404,7 +404,6 @@ priv fn Stream.take_profile(mut s: Stream) {
     }
     if at == raw.len() || raw[at] != 0 { return }
     let profile = s.unpack.all(raw[at + 1..], s.limit) catch { codec.deflate.Corrupt { .. } => return }
-    s.unpack.restart()
     if profile is .Some(profile) { s.limit -= profile.len() }
 }
 

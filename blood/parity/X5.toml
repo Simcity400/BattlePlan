@@ -44,6 +44,11 @@ kind = "bytes"
 what = "600 larger PNG files with two faults, a filter that isn't one and a stream that breaks some rows further: how much the crate unpacks before it looks at a row decides which it names"
 
 [[case]]
+name = "profile"
+kind = "bytes"
+what = "300 whole PNG files behind a colour profile that doesn't unpack, which the crate drops without a word"
+
+[[case]]
 name = "encode"
 kind = "bytes"
 what = "PNG (three packings), GIF and WebP written from pixels of the game's pictures and from made ones"

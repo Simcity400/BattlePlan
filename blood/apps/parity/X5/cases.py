@@ -1,6 +1,6 @@
 """Writes the inputs of unit X5's comparison and the list of its cases. The same seed gives the same cases.
 
-usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png far inflate picture jpeg wave ogg madeogg pixels encode memory
+usage: python cases.py GAME FOLDER KIND...     KIND: lz4 zstd png far profile inflate picture jpeg wave ogg madeogg pixels encode memory
 GAME is a copy of the game. FOLDER gets the made files and KIND.tsv; it holds game content, so it lies outside the repository.
 A case is a line: kind, options, file, what to do to the file first (see `changed` in oracle/src/main.rs).
 """
@@ -182,6 +182,22 @@ def far(rng):
         out = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
         for at in range(0, len(body), piece): out += chunk(b"IDAT", body[at:at + piece])
         yield "png", rng.choice(["-", "expand,alpha", "check", "strip,buffered"]), made(f"far/{i}.png", out + chunk(b"IEND", b"")), "-"
+
+
+def profile(rng):
+    """Whole pictures behind a colour profile that doesn't unpack: the crate drops the profile and reads the picture."""
+    for i in range(300):
+        raw = b"".join(rng.choice([rng.randbytes(8), b"profile "]) for _ in range(rng.choice([1, 20, 300, 6000])))
+        body = bytearray(zlib.compress(raw, rng.choice([0, 1, 6, 9])))
+        how = rng.randrange(5)
+        if how == 0: del body[rng.randrange(1, len(body)):]
+        elif how == 1: body[-1] ^= 1
+        elif how == 2: body = body[:2] + rng.randbytes(rng.randrange(1, 60))
+        elif how == 3: body[0] = 0
+        elif how == 4:
+            for _ in range(3): body[rng.randrange(2, len(body))] ^= 1 << rng.randrange(8)
+        data = random_png(rng, extra=[(b"iCCP", b"name\0\0" + bytes(body))])
+        yield "png", rng.choice(READINGS), made(f"profile/{i}.png", data), "-"
 
 
 def inflate(rng):
@@ -537,7 +553,7 @@ def memory(rng):
         yield "lz4", "-", path, "-"
 
 
-CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "far": far, "inflate": inflate}
+CASES = {"memory": memory, "zstd": zstd, "wave": wave, "ogg": ogg, "madeogg": madeogg, "jpeg": jpeg, "picture": picture, "pixels": pixels, "encode": encode, "lz4": lz4, "png": png_cases, "far": far, "profile": profile, "inflate": inflate}
 
 if __name__ == "__main__":
     for kind in KINDS:

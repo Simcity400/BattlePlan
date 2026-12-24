@@ -46,6 +46,12 @@ test "a stream that ends early or has a wrong checksum is refused" {
     let last = stored.len() - 1
     stored[last] = stored[last] ^ 1
     assert (try u.all(stored, 2_000)) is .Err(_)
+    // It goes on as if nothing had been, also behind a stream that is longer than allowed.
+    stored[last] = stored[last] ^ 1
+    assert u.all(stored, 10)? is .None
+    let out = Vec.zeroed_u8(1_001)
+    let (_, made) = u.read(stored, mut out, 0, true)?
+    assert out[..made] == sample(1_000)
 }
 
 /// Bytes that repeat what came before in every length from 3 to 70, from near and far away, with a few new ones between.

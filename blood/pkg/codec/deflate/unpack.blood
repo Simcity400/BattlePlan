@@ -725,8 +725,10 @@ priv fn next_code(code: u64, end: u64) -> u64 {
     code & (bit - 1) | bit
 }
 
-/// A whole zlib stream of at most `limit` bytes, checked by its sum. None when it would be longer.
+/// A whole zlib stream of at most `limit` bytes, checked by its sum. None when it would be longer. Whatever comes of it, the unpacker
+/// is ready for another stream afterwards.
 fn Unpack.all(mut u: Unpack, input: [u8], limit: u64) -> Option<Vec<u8>> fails { Corrupt } {
+    defer u.restart()
     if !u.strict && (try u.all_once(input, limit)) is .Ok(.Some(out)) { return .Some(out) }
     // Whether a fault is met before the limit, only fdeflate's own steps tell.
     let strict = std.mem.replace(mut u.strict, true)
