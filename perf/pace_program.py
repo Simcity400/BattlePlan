@@ -48,9 +48,12 @@ def started_with(command):
 
 class Program:
     def __init__(self, command, threads=0):
+        """Starts it. Several may be started before the first of them is `ready`: on a full computer that takes seconds each."""
         words = started_with(command)
         self.name = " ".join(words)
         self.start(words, threads)
+
+    def ready(self):
         words = self.line().split()
         if words[:2] != ["pace", "2"]:
             raise Failed(f"{self.name} does not answer turns: {' '.join(words)}")
@@ -58,6 +61,7 @@ class Program:
         if not self.hz["thread"]:
             raise Failed(f"{self.name}: the clock of a thread stands still here. Wine 12 is like that, Wine 9 is not")
         self.loops_a_ns, self.processors, self.cache = float(words[4]), int(words[5]), int(words[6])
+        return self
 
     def start(self, words, threads):
         env = dict(os.environ)

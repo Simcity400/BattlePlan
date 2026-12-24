@@ -367,7 +367,7 @@ def prove(command, with_card):
     prove_judging(check)
     prove_commands(check)
     if command:
-        program = Program(command, 2 * CORES)
+        program = Program(command, 2 * CORES).ready()
         try:
             prove_clocks(check, program, with_card)
         finally:

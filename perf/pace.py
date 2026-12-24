@@ -152,6 +152,8 @@ def run(options, begin):
             try:
                 for side in next(turns):
                     programs[side] = begin(commands[side], options.cores * options.threads)
+                for program in programs.values():
+                    program.ready()
                 rates = {side: programs[side].hz["thread"] for side in programs}
                 for program in programs.values():
                     program.hz["thread"] = median(list(rates.values()))
@@ -215,7 +217,7 @@ def chain(options, begin):
         return 1 - (idle2 - idle) / max(whole2 - whole, 1e-9)
 
     for _ in range(options.starts):
-        program = begin(options.program, options.cores * options.threads)
+        program = begin(options.program, options.cores * options.threads).ready()
         resting.append(busy_for(REST_S))
         try:
             for at in range(options.pairs):
