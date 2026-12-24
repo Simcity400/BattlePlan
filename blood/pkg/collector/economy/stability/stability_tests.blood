@@ -1,0 +1,84 @@
+namespace collector.economy.stability
+
+priv fn country(id: u32) -> engine.memory.Country { engine.memory.Country { pointer: 0x1000 * id.to_u64(), canonical_slot: id, id } }
+priv fn input(country: u32, stability_raw: i64) -> engine.politics.InputRow {
+    engine.politics.InputRow {
+        country, manpower: engine.country.CountryManpowerRow { ratio: .Some(9), host: .None }, stability_raw, war_support_raw: 2, at_war: true, offensive_war: false, defensive_war: true, ruling_party_popularity_raw: 3
+        propaganda_stability_q15: 4, coastal_protection_stability_raw: 5, bombing_q15: 6, heroes_q15: 7, convoys_q15: 8, propaganda_war_support_q15: 10, interception_sum_raw: 11, totals: [.Some(12), .None, .None, .None, .None, .None, .None, .Some(13)]
+        children: 1
+    }
+}
+priv fn line(country: u32, number: u32, value: i64) -> engine.politics.LineRow {
+    engine.politics.LineRow {
+        country, line: number, key: 5, kind: .Idea, identity: engine.politics.CountryStabilitySpan { start: 1, len: 3 }, identity_id: 4, secondary: 0, value, text: engine.politics.CountryStabilitySpan { start: 0, len: 0 }
+    }
+}
+/// An hour that has read these countries, the first ones with a line of this value and the others without theirs.
+priv fn read(mut stability: Stability, hour: i32, is_whole: bool, there: [u32], lined: [(u32, i64)], others: [u32]) {
+    let selection = collector.workers.owners.Selection.hooked(hour, is_whole)
+    let prints = collector.workers.owners.Prints.new()
+    for id in there { selection.scan(mut prints, id, .Some(0)) }
+    selection.finish(mut prints, true)
+    stability.chosen = move selection
+    stability.shared = Shared { tension: 70, defines: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], keys: [5, std.u32.MAX], language: std.bytes.of_str("l_english") }
+    let first = Walked.nothing()
+    first.bytes = std.bytes.of_str("xone")
+    for (id, value) in lined {
+        first.inputs.push(input(id, 100))
+        first.lines.push(line(id, 0, value))
+        first.lined.push((id, 1))
+    }
+    let second = Walked.nothing()
+    for id in others { second.inputs.push(input(id, 200)) }
+    stability.parts = [move first, move second]
+    stability.end = .Some(.Rows(0))
+}
+priv fn at_hour(hour: i32) -> collector.observe.events.market.At { collector.observe.events.market.At { game: 0x10000, world: 1, hour, look: 1, is_forced: false } }
+
+test "a country's lines stand when only its numbers were read, and go with the country" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let stability = Stability.new()
+        let times = collector.timing.TableTimes.new()
+        let stretch = collector.projection.Stretch.from_hour(1, 1)
+        assert stability.tell(at_hour(1), stretch, mut times).inputs == .NotRead
+        read(mut stability, 1, true, [1, 2, 3], [(1, 50), (2, 60), (3, 70)], [])
+        let first = stability.tell(at_hour(1), stretch, mut times)
+        assert first.inputs is .Whole(rows) && rows.len() == 3 && rows[0].world_tension_raw == 70 && rows[0].min_stability == 2 && rows[0].keys == [5, std.u32.MAX] && rows[0].stability_factor == .Some(12) && rows[0].war_support_weekly == .Some(13)
+        assert first.inputs is .Whole(rows) && rows[0].recruitment_ratio == .Value(.Some(9)) && rows[0].at_war == 1 && rows[0].offensive_war == 0 && rows[0].bombing_war_support_q15 == 6 && rows[0].base_max_command_power == 11
+        assert first.lines is .Whole(rows) && rows.len() == 3 && rows[1].identity == std.bytes.of_str("one") && rows[1].value == 60 && rows[1].kind == 1 && rows[1].text.is_empty()
+        stability.settled()
+        read(mut stability, 2, false, [1, 2, 3], [], [2])
+        let second = stability.tell(at_hour(2), stretch, mut times)
+        assert second.inputs is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].stability_raw == 200 && gone.is_empty()
+        assert second.lines == .Same { on: 1 }
+        stability.settled()
+        read(mut stability, 3, false, [1, 2], [(1, 55)], [])
+        let third = stability.tell(at_hour(3), stretch, mut times)
+        assert third.inputs is .Changed { rows, gone, .. } && rows.len() == 1 && gone.len() == 1
+        assert third.lines is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].value == 55 && gone.len() == 1
+        // After a frame that was lost there is nothing that a part could be added to.
+        stability.forget()
+        read(mut stability, 4, false, [1, 2], [], [1])
+        assert stability.tell(at_hour(4), stretch, mut times).inputs is .Unavailable(_)
+    }
+}
+
+test "a world that can't be read has neither table, and says why" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.workers.Crews, engine.memory.Memory.Recorded(engine.memory.Image.new([])), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let stability = Stability.new()
+        let times = collector.timing.TableTimes.new()
+        stability.read(at_hour(5), true, mut times)
+        let told = stability.tell(at_hour(5), collector.projection.Stretch.from_hour(1, 5), mut times)
+        assert told.inputs is .Unavailable(_) && told.lines is .Unavailable(_) && stability.selection().read_owners().is_empty()
+        stability.settled()
+    }
+}
+
+test "the walk is divided by the countries whose lines have to be read" {
+    let wanted = [Wanted { country: country(i), print: if i % 3 == 0 { .None } else { .Some(1) } } for i in 1u32..=20]
+    let parts = divided(wanted, 3)
+    assert [part.len() for part in parts] == [8u64, 6, 6]
+    let order: Vec<u32> = []
+    for part in parts { for one in part { order.push(one.country.id) } }
+    assert order == [i for i in 1u32..=20]
+}

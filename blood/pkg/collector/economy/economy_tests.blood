@@ -43,7 +43,7 @@ fn Subjects.read(mut subjects: Subjects, given: Given, mut times: collector.timi
     subjects.supply.read(given.at, mut times)
     subjects.resources.read(given.at, mut times)
     subjects.experience.read(given.at, given.events, given.hour(true), mut times)
-    subjects.stability.read(given.at, mut times)
+    subjects.stability.read(given.at, true, mut times)
     subjects.peace.read(given.at, given.events, given.hour(true), mut times)
     subjects.wars.read(given.at, given.events, given.hour(true), mut times)
     subjects.tension.read(given.at, mut times)

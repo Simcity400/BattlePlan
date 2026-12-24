@@ -45,7 +45,7 @@ priv fn receiver(kind: u32, reference: u64) -> engine.fuel.FuelAwardsRecipient {
 priv fn begun(country: u32, status: u64) -> engine.fuel.FuelAwardsStarted {
     engine.fuel.FuelAwardsStarted { status, country, country_instance: country * 7, pending_gain: 0, pending_consumed: 0, pending_other: 0, base: 0, states: 0, cost: 0, lend_lease_in: 0, history_index: 0, remaining_hours: 0 }
 }
-priv fn give(kind: u32, reference: u64, name: str, amount: i64) needs { Tested } {
+priv fn award(kind: u32, reference: u64, name: str, amount: i64) needs { Tested } {
     let page: [u8; 256] = [0; 256]
     let text = std.bytes.of_str(name)
     for i in 0..text.len() { page[48 + i] = text[i] }
@@ -55,7 +55,7 @@ priv fn give(kind: u32, reference: u64, name: str, amount: i64) needs { Tested }
 priv fn turn(country: u32, status: u64, awards: [(u32, u64, str, i64)], short: i64) -> collector.core.Event needs { Tested } {
     let received: [i64; 3] = [short, 0, 0]
     for (kind, reference, name, amount) in awards {
-        give(kind, reference, name, amount)
+        award(kind, reference, name, amount)
         received[kind.to_u64()] = received[kind.to_u64()] + amount
     }
     let settled = engine.fuel.FuelAwardsSettled { gains: [100, 20, 3, 0], own_gain: 100_000, transfers: [1, 2, 3, 5], consumed: 9, received, current: 0 }
@@ -134,7 +134,7 @@ test "a country begins anew when anything about its turns isn't sure" {
 
 test "more for the same one is added to him, and a long name or the reason for none comes out of its note" {
     provide { collector.slots.Native, collector.memory.Keeping } {
-        give(1, 8, "", 5)
+        award(1, 8, "", 5)
         assert keep_more(6) && keep_more(-2)
         for is_long in [true, false] {
             let note = collector.observe.events.notes.Note.new()
