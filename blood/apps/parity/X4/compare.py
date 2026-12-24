@@ -37,7 +37,7 @@ WRONG = [
     ("constants.blood", "DIVIDE => for k", "999 => for k", "words div for c"),
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
-    ("batch.blood", "whole = edit.make(FROM_SIGNED, part, [whole])", "whole = edit.make(112, part, [whole])", "words uto for sto"),
+    ("batch.blood", "slot.kind != .D2", "slot.kind == .D3", "joined"),
     ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
 ]
 
