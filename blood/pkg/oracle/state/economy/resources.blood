@@ -1,0 +1,223 @@
+/// What countries have of each resource, and what they trade.
+namespace oracle.state.economy
+
+/// The game's resources. Two may have one name: the game adds one for each time that its files declare it.
+priv struct Names {
+    /// The word of each, by the number of the resource.
+    tokens: std.BTreeMap<u32, u32>
+    /// The numbers behind each name.
+    spelled: std.BTreeMap<Vec<u8>, Vec<u32>>
+    /// Those whose word the recording can't spell.
+    unspelled: std.BTreeMap<u32, u32>
+}
+priv fn tokens_of(rows: [record.tables.domains.economy.ResourceDefinitionRow]) -> std.BTreeMap<u32, u32> fails { record.Invalid } {
+    let tokens: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for row in rows {
+        if tokens.contains(row.id) { fail oracle.invalid("duplicate resource definition id") }
+        tokens.insert(row.id, row.token)
+    }
+    tokens
+}
+priv fn names_of(rows: [record.tables.domains.economy.ResourceDefinitionRow], words: oracle.Tokens) -> Names fails { record.Invalid } {
+    let tokens = tokens_of(rows)?
+    let spelled: std.BTreeMap<Vec<u8>, Vec<u32>> = std.BTreeMap.new()
+    let unspelled: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    tokens.for_each { id, token =>
+        if words.word(token) is .Some(name) {
+            let own = spelled.remove(name) ?? []
+            own.push(id)
+            spelled.insert(name.to_owned(), own)
+        } else { unspelled.insert(id, token) }
+    }
+    Names { tokens, spelled, unspelled }
+}
+/// How the report calls a resource of a country. The number is only told where the name says too little.
+priv fn Names.label(names: Names, tag: [u8], id: u32, words: oracle.Tokens) -> str {
+    let country = std.text.from_utf8_lossy(tag)
+    let token = names.tokens.get_cloned(id) ?? 0
+    let .Some(name) = words.word(token) else { return "$country.resources token=$token" }
+    let is_shared = names.spelled.get_view(name) is .Some(ids) && ids.len() > 1
+    if is_shared { "$country.resources[${oracle.shown(name)} id=$id]" } else { "$country.resources[${oracle.shown(name)}]" }
+}
+
+/// The amounts that both sides have, in the order of `recorded_amount` and `saved_pool`.
+priv const POOLS: [str; 9] = ["produced", "adjustment", "imported", "used", "special_total - used", "production_demand", "to_export", "base_export", "exported"]
+priv fn recorded_amount(row: record.tables.domains.economy.CountryResourceRow, pool: u64) -> i64 {
+    match pool {
+        0 => row.produced
+        1 => row.adjustment
+        2 => row.imported
+        3 => row.used
+        4 => row.special_total.wrapping_sub(row.used)
+        5 => row.production_demand
+        6 => row.to_export
+        7 => row.base_export
+        _ => row.exported
+    }
+}
+priv fn saved_pool(pools: content.save.economy.ResourcePools, pool: u64) -> [(Vec<u8>, content.parser.Decimal)] from { pools } {
+    match pool {
+        0 => pools.produced.view_of()
+        1 => pools.transfer_overlord_subject.view_of()
+        2 => pools.imported.view_of()
+        3 => pools.to_use[0].view_of()
+        4 => pools.to_use[1].view_of()
+        5 => pools.to_use[2].view_of()
+        6 => pools.to_export.view_of()
+        7 => pools.base_export.view_of()
+        _ => pools.exported.view_of()
+    }
+}
+
+fn compare_resources(captured: oracle.Captured, save: content.save.Save, definitions: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid>, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let names = names_of(record.derive.kept(definitions)?.view_of(), tokens)?
+    let rows: Vec<record.tables.domains.economy.CountryResourceRow> = captured.frame.complete()?
+    let places: std.BTreeMap<(Vec<u8>, u32), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let tag = countries.required_tag(rows[at].country)?
+        let id = rows[at].resource
+        if !names.tokens.contains(id) { fail oracle.invalid("country resource row ${oracle.shown(tag)} references absent resource definition $id") }
+        let key = (tag.to_owned(), id)
+        if places.contains(key) { fail oracle.invalid("two country resource rows resolve to ${oracle.shown(tag)} and resource definition $id") }
+        places.insert(key, at)
+    }
+    for country in countries.rows {
+        names.tokens.for_each { id, _ =>
+            if !places.contains((country.tag.clone(), id)) { report.difference(names.label(country.tag, id, tokens), "absent", "one row per captured country and resource definition") }
+        }
+    }
+    let count: u64 = 0
+    for country in countries.rows {
+        names.unspelled.for_each { id, token =>
+            if places.contains((country.tag.clone(), id)) { report.limitation("resource name comparison lacks the captured lexical token spelling", "${std.text.from_utf8_lossy(country.tag)}.resources token=$token") }
+        }
+        let pools: Option<view content.save.economy.ResourcePools> = if save.economy.countries.get_view(country.tag) is .Some(own) { oracle.there(own.pools) } else { .None }
+        names.spelled.for_each { name, ids =>
+            let own: Vec<record.tables.domains.economy.CountryResourceRow> = Vec.with_capacity(ids.len())
+            for id in ids { if places.get_cloned((country.tag.clone(), id)) is .Some(at) { own.push(rows[at]) } }
+            if own.len() == ids.len() {
+                if pools is .Some(saved) {
+                    count += ids.len()
+                    compare_resource(country.tag, name, ids, own, saved, names, tokens, mut report)
+                } else { for id in ids { report.difference(names.label(country.tag, id, tokens), "present", "save resources object absent") } }
+            }
+        }
+    }
+    save.economy.countries.for_each { tag, country => if report.is_canonical(tag) && oracle.there(country.pools) is .Some(pools) { tell_unmatched(tag, pools, countries.of_tag(tag).is_some(), names, mut report) } }
+    report.compared("CountryResources", count)
+}
+/// Names the saved resources that the recording does not know.
+priv fn tell_unmatched(tag: [u8], pools: content.save.economy.ResourcePools, is_captured: bool, names: Names, mut report: oracle.Report) {
+    let unmatched: std.BTreeSet<Vec<u8>> = std.BTreeSet.new()
+    for pool in 0..POOLS.len() { for entry in saved_pool(pools, pool) { if !is_captured || !names.spelled.contains(entry.0) { let _ = unmatched.insert(entry.0.clone()) } } }
+    unmatched.for_each { name =>
+        let subject = "${std.text.from_utf8_lossy(tag)}.resources[${std.text.from_utf8_lossy(name)}]"
+        if is_captured && !names.unspelled.is_empty() {
+            report.limitation("saved resource name matches no spelled resource definition while some definitions lack the captured lexical token spelling", subject)
+        } else { report.difference(subject, "absent", "present") }
+    }
+}
+/// All amounts of one name of a country. The save leaves out amounts of 0, so of several resources with one name nobody can tell which it
+/// left out: then the amounts that are not 0 are compared in their order.
+priv fn compare_resource(tag: [u8], name: [u8], ids: [u32], rows: [record.tables.domains.economy.CountryResourceRow], pools: content.save.economy.ResourcePools, names: Names, tokens: oracle.Tokens, mut report: oracle.Report) {
+    let group = "${std.text.from_utf8_lossy(tag)}.resources[${std.text.from_utf8_lossy(name)}]"
+    let ambiguous: Vec<str> = []
+    for pool in 0..POOLS.len() {
+        let field = POOLS[pool].clone()
+        let saved: Vec<i64> = []
+        for entry in saved_pool(pools, pool) { if entry.0.view_of() == name { saved.push(entry.1.raw) } }
+        let recorded = [recorded_amount(row, pool) for row in rows]
+        if saved.len() == ids.len() {
+            for at in 0..ids.len() { report.equal({ => "${names.label(tag, ids[at], tokens)}.$field" }, recorded[at], saved[at]) }
+            continue
+        }
+        if ids.len() == 1 && saved.is_empty() {
+            report.equal({ => "${names.label(tag, ids[0], tokens)}.$field" }, recorded[0], 0)
+            continue
+        }
+        if saved.len() > ids.len() {
+            report.difference("$group.$field (${ids.len()} definitions)", recorded, "${saved.len()} saved occurrences ${oracle.debugged(saved)}")
+            continue
+        }
+        ambiguous.push("$field ${saved.len()}/${ids.len()}")
+        let nonzero = [amount for amount in recorded if amount != 0]
+        report.equal({ => "$group.$field nonzero in index order" }, nonzero, saved)
+    }
+    if ambiguous.is_empty() { return }
+    report.limitation(
+        "a resource name declared more than once (loader appends each declaration) repeats in the saved pools, and the pool writer omits zero amounts, so a pool with fewer occurrences than declarations cannot attribute its amounts to declarations; its nonzero amounts are compared in index order instead",
+        "$group ids ${oracle.debugged(ids.to_vec())}: ${std.text.join(ambiguous, ", ")} (saved occurrences/definitions)"
+    )
+}
+
+fn compare_exchanges(captured: oracle.Captured, save: content.save.Save, definitions: Result<Vec<record.tables.domains.economy.ResourceDefinitionRow>, record.Invalid>, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let resources = tokens_of(record.derive.kept(definitions)?.view_of())?
+    let rows: Vec<record.tables.domains.economy.ResourceExchangeRow> = captured.frame.complete()?
+    let left = by_handle(rows.len(), { at => rows[at].id }, "null or duplicate full resource exchange handle")?
+    let count: u64 = 0
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) {
+            if oracle.there(country.exports) is .Some(exports) {
+                for expected in exports {
+                    if !seen.insert(expected.id) { fail oracle.invalid("duplicate full resource exchange handle across saved countries") }
+                    let label = "resource exchange ${typed(expected.id)}"
+                    let .Some(at) = left.remove(expected.id) else {
+                        report.difference(label, "absent", "present")
+                        continue
+                    }
+                    count += 1
+                    compare_exchange(rows[at], expected, tag, label, resources, countries, tokens, mut report)?
+                }
+            } else { report.difference("${std.text.from_utf8_lossy(tag)}.resources", "captured resource census", "save resources object absent") }
+        }
+    }
+    left.for_each { id, _ => report.difference("resource exchange 0x${sixteen_digits(id)}", "present", "absent") }
+    report.compared("ResourceExchanges", count)
+    report.limitation("resource exchange no_trade_influence/no_resources bytes and directional native vector ordinals are not directly serialized", "ResourceExchanges")
+    report.limitation("save resource names and country tags cannot certify equivalent raw numeric token/resource identities or country-link alias bits", "ResourceExchanges")
+}
+priv fn compare_exchange(row: record.tables.domains.economy.ResourceExchangeRow, saved: content.save.economy.ResourceExchange, tag: Vec<u8>, label: str, resources: std.BTreeMap<u32, u32>, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.exporter" }, countries.required_tag(row.exporter)?, tag)
+    let importer: Option<view Vec<u8>> = .Some(countries.required_tag(row.importer)?)
+    report.equal({ => "$label.importer" }, importer, oracle.lent(saved.receiver))
+    let .Some(token) = resources.get_cloned(row.resource) else { fail oracle.invalid("exchange references absent resource definition") }
+    if saved.resource is .Some(expected) {
+        if tokens.word(token) is .Some(name) { report.equal_text({ => "$label.resource" }, name.view_of(), expected) } else {
+            report.limitation("resource name comparison lacks the captured lexical token spelling", "$label.resource token=$token")
+        }
+    } else { report.difference("$label.resource", "present", "absent") }
+    report.equal({ => "$label.efficiency_a" }, row.efficiency_a, saved.efficiency.raw)
+    report.equal({ => "$label.efficiency_b" }, row.efficiency_b, saved.efficiency_due_to_lost_convoys.raw)
+    report.equal({ => "$label.delivered" }, row.delivered, saved.delivered.raw)
+    report.equal({ => "$label.required_factories" }, row.required_factories, saved.required_cic)
+    report.equal({ => "$label.assigned_factories" }, row.assigned_factories, saved.lended_cic)
+    report.equal({ => "$label.convoys_assigned" }, row.convoys_assigned, saved.convoys.assigned)
+    report.equal({ => "$label.convoys_required" }, row.convoys_required, saved.convoys.required)
+}
+
+priv fn amount(raw: i64) -> content.parser.Decimal { content.parser.Decimal { raw, fractional_digits: 0, lexeme: [] } }
+test "resources with one name are compared by their order" {
+    let words = oracle.Tokens { rows: [record.tables.domains.politics.LexicalTokenRow { token: 7, literal: b"oil".to_vec() }, record.tables.domains.politics.LexicalTokenRow { token: 8, literal: b"steel".to_vec() }] }
+    let definitions = [
+        record.tables.domains.economy.ResourceDefinitionRow { id: 1, token: 7, active: 1, factory_cost: 0 }
+        record.tables.domains.economy.ResourceDefinitionRow { id: 2, token: 8, active: 1, factory_cost: 0 }
+        record.tables.domains.economy.ResourceDefinitionRow { id: 3, token: 7, active: 1, factory_cost: 0 }
+        record.tables.domains.economy.ResourceDefinitionRow { id: 4, token: 9, active: 1, factory_cost: 0 }
+    ]
+    let names = names_of(definitions, words)?
+    assert names.label(b"GER", 1, words) == "GER.resources[oil id=1]" && names.label(b"GER", 2, words) == "GER.resources[steel]" && names.label(b"GER", 4, words) == "GER.resources token=9"
+    let row = record.tables.domains.economy.CountryResourceRow { country: 5, resource: 1, produced: 0, adjustment: 0, imported: 0, used: 3, special_total: 3, production_demand: 0, to_export: 0, base_export: 0, exported: 0 }
+    let second = record.tables.domains.economy.CountryResourceRow { resource: 3, produced: 50, used: 0, special_total: 0, ..row }
+    let pools = content.save.economy.ResourcePools {
+        produced: [(b"oil".to_vec(), amount(50))], transfer_overlord_subject: [], imported: [], to_use: [[(b"oil".to_vec(), amount(4))], [], []], to_export: [], base_export: [], exported: []
+    }
+    let report = oracle.Report.new(.None)
+    compare_resource(b"GER", b"oil", [1, 3], [row, second], pools, names, words, mut report)
+    assert report.differences == ["GER.resources[oil].used nonzero in index order: replay [3], save [4]"]
+    assert report.limitations.len() == 1
+    compare_resource(b"GER", b"oil", [1], [row], pools, names, words, mut report)
+    assert report.differences.len() == 3 && report.differences[1] == "GER.resources[oil id=1].produced: replay 0, save 50"
+    tell_unmatched(b"GER", pools, false, names, mut report)
+    assert report.differences[3] == "GER.resources[oil]: replay \"absent\", save \"present\""
+}

@@ -1,0 +1,225 @@
+/// The market for equipment: what is offered, bought and lent.
+namespace oracle.state.economy
+
+/// Four groups, one for each table. Answers whether all went through.
+fn compare_market(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) -> bool {
+    let whole = true
+    if !report.attempt("economy CountryMarket", { mut report => try compare_offers(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("economy MarketContractTerms", { mut report => try compare_terms(captured, save, countries, tokens, mut report) }) { whole = false }
+    if !report.attempt("economy LendLeaseAgreements", { mut report => try compare_leases(captured, save, countries, mut report) }) { whole = false }
+    if !report.attempt("economy MarketEvents", { mut report => try check_events(captured, mut report) }) { whole = false }
+    whole
+}
+
+priv fn compare_pool(actual: record.tables.domains.economy.MarketPool, saved: content.save.production.Pool, label: str, name: str, mut report: oracle.Report) {
+    let allows_zero: Option<bool> = .Some(actual.allow_zero)
+    report.equal({ => "$label.$name.allow_zero_entries" }, allows_zero, saved.allow_zero_entries)
+    let recorded: Vec<(u64, i64)> = [(row.variant, row.amount_raw) for row in actual.items if actual.allow_zero || row.amount_raw != 0]
+    let expected: Vec<(u64, i64)> = [(row.variant, row.amount.raw) for row in saved.equipment]
+    report.equal({ => "$label.$name.equipment" }, recorded, expected)
+}
+/// The save names only prices that are not the normal one.
+priv fn compare_levels(actual: [record.tables.domains.economy.MarketPriceLevel], saved: [content.save.economy.market.Level], label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let recorded: Vec<(u64, Vec<u8>)> = []
+    for row in actual {
+        if row.level == 1 { continue }
+        if row.level != 0 && row.level != 2 { fail oracle.invalid("unsupported market price level") }
+        let token: game.values.fixed_tokens.FixedToken = if row.level == 0 { .MarketLowPrice } else { .MarketHighPrice }
+        let .Some(name) = tokens.fixed(token) else { fail oracle.invalid(token.mismatch()) }
+        recorded.push((row.variant, name.to_owned()))
+    }
+    let expected: Vec<(u64, Vec<u8>)> = [(row.variant, row.level.clone()) for row in saved]
+    report.equal({ => "$label.levels" }, recorded, expected)
+}
+/// A subsidy names the countries it is for or the condition they must meet.
+priv fn compare_subsidies(actual: [record.tables.domains.economy.MarketSubsidy], saved: [content.save.economy.market.Subsidy], label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let recorded: Vec<(i64, Vec<u8>, Option<Vec<Vec<u8>>>, Option<Vec<u8>>)> = []
+    for row in actual {
+        let .Some(archetype) = tokens.word(row.archetype) else { fail oracle.invalid("market subsidy archetype token unresolved") }
+        if row.kind > 1 { fail oracle.invalid("unsupported market subsidy alternative") }
+        let targets: Option<Vec<Vec<u8>>> = .None
+        let trigger: Option<Vec<u8>> = .None
+        if row.kind == 1 { trigger = .Some(content.parser.c_string(row.trigger).to_vec()) } else if !row.targets.is_empty() {
+            let tags: Vec<Vec<u8>> = Vec.with_capacity(row.targets.len())
+            for owner in row.targets { tags.push(countries.required_tag(owner)?.to_owned()) }
+            targets = .Some(tags)
+        }
+        recorded.push((row.cic_raw, archetype.to_owned(), targets, trigger))
+    }
+    let expected: Vec<(i64, Vec<u8>, Option<Vec<Vec<u8>>>, Option<Vec<u8>>)> = [(row.cic.raw, row.archetype.clone(), row.targets.clone(), row.trigger.clone()) for row in saved]
+    report.equal({ => "$label.subsidies" }, recorded, expected)
+}
+
+priv fn compare_offers(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.CountryMarketRow> = captured.frame.complete()?
+    let left = by_tag(rows.len(), { at => rows[at].country }, countries, "duplicate market country")?
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.market) is .Some(expected) {
+            let label = "${std.text.from_utf8_lossy(tag)}.market"
+            if left.remove(tag) is .Some(at) {
+                let actual: view record.tables.domains.economy.CountryMarketRow = rows[at]
+                compare_pool(actual.inventory, expected.inventory, label, "inventory", mut report)
+                compare_levels(actual.prices, expected.prices, label, tokens, mut report)?
+                compare_subsidies(actual.subsidies, expected.subsidies, label, countries, tokens, mut report)?
+                report.equal({ => "$label.auto_send_market_access" }, actual.auto_send_market_access, expected.auto_send_market_access)
+                count += 1
+            } else { report.difference(label, "absent", "present") }
+        }
+    }
+    left.for_each { tag, _ => report.difference("${std.text.from_utf8_lossy(tag)}.market", "present", "absent") }
+    report.compared("CountryMarket", count)
+}
+
+priv fn compare_terms(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.MarketContractTermsRow> = captured.frame.complete()?
+    let .Some(terms) = oracle.there(save.economy.market_terms) else { fail oracle.invalid("saved equipment market absent") }
+    // By handle, with 0 for a request and 1 for a contract.
+    let left: std.BTreeMap<(u64, u8), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (rows[at].id, rows[at].kind)
+        if left.contains(key) { fail oracle.invalid("duplicate market terms reference") }
+        left.insert(key, at)
+    }
+    for expected in terms {
+        let label = "market contract ${sixteen_digits(expected.id)}"
+        let kind: u8 = if expected.request { 0 } else { 1 }
+        let .Some(at) = left.remove((expected.id, kind)) else {
+            report.difference(label, "absent", "present")
+            continue
+        }
+        let actual: view record.tables.domains.economy.MarketContractTermsRow = rows[at]
+        report.equal({ => "$label.seller" }, countries.required_tag(actual.country)?, expected.seller)
+        report.equal({ => "$label.buyer" }, countries.required_tag(actual.buyer)?, expected.buyer)
+        report.equal({ => "$label.speed" }, actual.speed, expected.speed)
+        compare_pool(actual.equipment, expected.equipment, label, "equipment", mut report)
+        compare_pool(actual.prices, expected.prices, label, "prices", mut report)
+        compare_levels(actual.price_levels, expected.levels, label, tokens, mut report)?
+        compare_subsidies(actual.subsidies, expected.subsidies, label, countries, tokens, mut report)?
+        if expected.request { continue }
+        let .Some(runtime) = oracle.there(expected.runtime) else { fail oracle.invalid("saved contract runtime absent") }
+        compare_runtime(actual, runtime, label, countries, mut report)?
+    }
+    left.for_each { key, _ => report.difference("market contract ${oracle.debugged(key)}", "present", "absent") }
+    report.compared("MarketContractTerms", terms.len())
+}
+/// The deliveries of a contract that runs.
+priv fn compare_runtime(row: record.tables.domains.economy.MarketContractTermsRow, saved: content.save.economy.market.Runtime, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    compare_pool(row.runtime_route_equipment, saved.route_equipment, label, "in_transit", mut report)
+    report.equal({ => "$label.route_country" }, countries.required_tag(row.buyer)?, saved.route_country)
+    report.equal({ => "$label.route_type" }, row.runtime_route_type, saved.route_type)
+    report.equal({ => "$label.route_length" }, row.runtime_route_length, saved.route_length)
+    report.equal({ => "$label.route_request" }, row.runtime_route_request, saved.route_request)
+    report.equal({ => "$label.period_days" }, row.runtime_period_days, saved.period_days)
+    report.equal({ => "$label.sunk_convoys" }, row.runtime_route_sunk_convoys_raw, saved.route_sunk_convoys.raw)
+    report.equal({ => "$label.meta_cic" }, row.runtime_meta_cic_raw, saved.meta_cic.raw)
+    report.equal({ => "$label.meta_convoys" }, row.runtime_meta_convoys_raw, saved.meta_convoys.raw)
+    report.equal({ => "$label.meta_efficiency" }, row.runtime_meta_efficiency_raw, saved.meta_efficiency.raw)
+    report.equal({ => "$label.history_factory" }, row.runtime_history_factory_raw, saved.history_factory.raw)
+    report.equal({ => "$label.history_equipment" }, row.runtime_history_equipment_raw, saved.history_equipment.raw)
+    report.equal({ => "$label.history_collected" }, row.runtime_history_collected_raw, saved.history_collected.raw)
+    let recorded: Vec<(Vec<u8>, i64)> = [(variable.name.clone(), variable.amount_raw) for variable in row.variables]
+    let expected: Vec<(Vec<u8>, i64)> = []
+    for variable in saved.variables { expected.push((variable.0.clone(), variable.1.raw)) }
+    expected.sort_by { a, b => a.0.cmp(b.0) }
+    report.equal({ => "$label.variables" }, recorded, expected)
+    report.equal({ => "$label.variable_state" }, random_state(row.variable_state), saved.variable_state)
+}
+/// The two words of the game's random numbers. A contract that never drew one has 1 in the second and saves neither.
+priv fn random_state(state: u64) -> Option<[u32; 2]> {
+    let words: [u32; 2] = [(state >> 32).to_u32(), state.to_u32()]
+    if words[1] == 1 { .None } else { .Some(words) }
+}
+
+priv fn compare_leases(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.LendLeaseAgreementRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(Vec<u8>, u64), u64> = std.BTreeMap.new()
+    for at in 0..rows.len() {
+        let key = (countries.required_tag(rows[at].country)?.to_owned(), rows[at].id)
+        if left.contains(key) { fail oracle.invalid("duplicate lend-lease agreement") }
+        left.insert(key, at)
+    }
+    let count: u64 = 0
+    save.economy.countries.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.lend_lease) is .Some(leases) {
+            for expected in leases {
+                let label = "${std.text.from_utf8_lossy(tag)}.lend-lease ${sixteen_digits(expected.id)}"
+                let .Some(at) = left.remove((tag.clone(), expected.id)) else {
+                    report.difference(label, "absent", "present")
+                    continue
+                }
+                compare_lease(rows[at], expected, label, countries, mut report)?
+                count += 1
+            }
+        }
+    }
+    left.for_each { key, _ => report.difference("lend-lease ${oracle.debugged(key)}", "present", "absent") }
+    report.compared("LendLeaseAgreements", count)
+}
+priv fn compare_lease(row: record.tables.domains.economy.LendLeaseAgreementRow, saved: content.save.economy.LendLease, label: str, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.receiver" }, countries.required_tag(row.receiver)?, saved.receiver)
+    compare_pool(row.delivered, saved.delivered, label, "delivered", mut report)
+    compare_pool(row.sunk, saved.sunk, label, "sunk", mut report)
+    let .Some(terms) = oracle.there(saved.terms) else { fail oracle.invalid("saved lend-lease terms absent") }
+    compare_pool(row.monthly, terms.monthly, label, "monthly", mut report)
+    compare_pool(row.percentage, terms.percentage, label, "percentage", mut report)
+    compare_pool(row.once, terms.once, label, "once", mut report)
+    report.equal({ => "$label.active_since" }, row.active_since, terms.active_since)
+    report.equal({ => "$label.last_delivery" }, row.last_delivery, terms.last_delivery)
+    report.equal({ => "$label.fuel_daily" }, row.fuel_daily_raw, terms.fuel_daily)
+    report.equal({ => "$label.fuel_percentage" }, row.fuel_percentage_raw, terms.fuel_percentage.raw)
+    report.equal({ => "$label.fuel_sent" }, row.fuel_sent_raw, terms.fuel_sent)
+    report.equal({ => "$label.fuel_sunk" }, row.fuel_sunk_raw, terms.fuel_sunk)
+    report.equal({ => "$label.last_fuel_delivered" }, row.last_fuel_delivered_raw, terms.last_fuel_delivered)
+}
+
+/// The kinds of a market event that say what became of a request, and the flag of one.
+priv const REQUEST_REMOVED: u8 = 12
+priv const REQUEST_TERMS_COPIED: u8 = 35
+priv const REQUEST: u8 = 0
+/// Whether the events are in order and each delivery has its amount. The save has no events.
+priv fn check_events(captured: oracle.Captured, mut report: oracle.Report) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.economy.MarketEventRow> = captured.frame.complete()?
+    let incomplete = event_gaps(rows)
+    let missing: u64 = 0
+    for row in rows { if row.delivery_unavailable_reason().is_some() { missing += 1 } }
+    report.compared("MarketEvents", rows.len() - missing)
+    if !incomplete.is_empty() { fail oracle.invalid(std.text.join(incomplete, "\n")) }
+}
+priv fn event_gaps(rows: [record.tables.domains.economy.MarketEventRow]) -> Vec<str> {
+    let gaps: Vec<str> = []
+    let copied: std.BTreeSet<(u32, u64)> = std.BTreeSet.new()
+    for at in 0..rows.len() {
+        let row = rows[at]
+        if at > 0 && rows[at - 1].id >= row.id { gaps.push("market occurrence ids not ordered") }
+        let request = (row.country, row.agreement)
+        if row.kind == REQUEST_TERMS_COPIED && row.flags == REQUEST { let _ = copied.insert(request) }
+        if row.kind == REQUEST_REMOVED && row.flags == REQUEST && !copied.remove(request) {
+            gaps.push("MarketEvents row ${row.id} hour ${row.hour} country ${row.country} request ${sixteen_digits(row.agreement)} ended with no terms copied, so a request posted and ended within one hour holds no equipment")
+        }
+        let .Some(reason) = row.delivery_unavailable_reason() else { continue }
+        let (holder, source) = match row.mode {
+            3 => ("agreement", "delivered total")
+            4 => ("agreement", "sunk total")
+            20 => ("contract", "purchase delivery")
+            _ => ("holder", "unsupported amount source")
+        }
+        gaps.push("MarketEvents row ${row.id} occurrence ${row.occurrence} hour ${row.hour} country ${row.country} $holder ${sixteen_digits(row.agreement)} source $source (mode ${row.mode}) reason ${row.ordinal}: $reason")
+    }
+    gaps
+}
+
+test "handles are written with all their digits" { assert sixteen_digits(0x1f) == "000000000000001f" && sixteen_digits(std.u64.MAX) == "ffffffffffffffff" && typed(0x5_0000_0007) == "type=7 id=5" }
+test "a contract that never drew a number has no random state" { assert random_state(0x5_0000_0001) == .None && random_state(0x5_0000_0007) == .Some([5, 7]) }
+test "a request that ends in its first hour is told, and a delivery without its amount" {
+    let row = record.tables.domains.economy.MarketEventRow {
+        id: 1, occurrence: 9, hour: 5, agreement: 0x1f, country: 7, receiver: 0, kind: REQUEST_TERMS_COPIED, mode: 0, ordinal: 0, variant: 0, amount_raw: 0, auxiliary_raw: 0, date: 0, flags: REQUEST, total_raw: 0, lost_total_raw: 0
+    }
+    let removed = record.tables.domains.economy.MarketEventRow { id: 2, kind: REQUEST_REMOVED, ..row }
+    assert event_gaps([row, removed]).is_empty()
+    let delivery = record.tables.domains.economy.MarketEventRow { id: 2, kind: 34, mode: 20, ordinal: 4, ..row }
+    let gaps = event_gaps([removed, delivery])
+    assert gaps.len() == 3 && gaps[0] == "MarketEvents row 2 hour 5 country 7 request 000000000000001f ended with no terms copied, so a request posted and ended within one hour holds no equipment"
+    assert gaps[1] == "market occurrence ids not ordered"
+    assert gaps[2] == "MarketEvents row 2 occurrence 9 hour 5 country 7 contract 000000000000001f source purchase delivery (mode 20) reason 4: Delivery amount unavailable: purchase manifest not acquired before removal"
+}
