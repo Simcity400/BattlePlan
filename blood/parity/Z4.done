@@ -1,14 +1,17 @@
 Unit Z4: pkg/collector (core, hook, world; politics and capture only as small stand-ins), apps/collector, the test game
-commit       ae597e3c2a on blood/Z4, with the joined branch at 7f4e2948d4 merged; after it only game.py, standin.py and this file changed
+commit       b11e3334d2 on blood/Z4 (the DLL's own code; after it only tests, notes and this file changed)
 reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb
-compiler     our patched one (stage three, 6e0d934b) for everything below, on Windows; check and lint of the whole tree with the patched
-             one on Linux
-state        done but for the game: nothing here has run inside it. Three independent reviews are worked in. Not timed
+compiler     our patched one (stage three, 6e0d934b) for everything below, on Windows; check of the whole tree with the patched one on Linux
+state        B1 has passed in the game (24 December, 17:38). B2 stopped there, because the game stood still while the hooks were placed; that
+             is repaired and hasn't run in the game yet. The repair has had no independent review
 
 python blood/parity/Z4/run.py, with HOI4_EXE, RUST_CLI and Z4_TRACES
-scenarios: 340 runs, 4364 PASS, 0 FAIL, 0 NOT RUN                      85 scenarios as built, for an old processor, with freed memory
+scenarios: 384 runs, 5315 PASS, 1 FAIL, 0 NOT RUN, in 323 s            96 scenarios as built, for an old processor, with freed memory
                                                                        overwritten, and with guard pages
-hooks: 392 PASS, 0 FAIL, 0 NOT RUN                                     and 5 mistakes, one in each file of pkg/collector/hook, all found
+scenarios: 16 runs, 156 PASS, 0 FAIL, 0 NOT RUN, in 8 s                the one FAIL was trap-nobody: 4 hours recorded and 41 lost by count,
+                                                                       where the test wanted 25 recorded. It waits for them now; it and
+                                                                       three beside it again in the four variants
+hooks: 400 PASS, 0 FAIL, 0 NOT RUN                                     and 5 mistakes, one in each file of pkg/collector/hook, all found
 ship: 12 of 12 checks                                                  no export and no place that fails on purpose, 0 AVX instructions
                                                                        but those that keep the game's registers; loaded into a program
                                                                        that isn't the game it withholds all sites by name and leaves
@@ -16,18 +19,27 @@ sites: 8 of 8 hooks have their place in hoi4.exe 1.20.2.1; of all functions in t
 eng_day and eng_paused: hour, campaign and 439 capitals in the memory of a real game are those that today's app recorded, every read
 at a place where today's collector read the same
 
-controls: 90 runs of 86 controls, 90 fail as they must, 0 don't        on deb0b8aa18. Since then one rule in hook/publication.blood
-controls: 9 runs of 9 controls, 9 fail as they must, 0 don't           changed; the 9 that stand on it or beside it ran again on ae597e3c2a
+controls: 104 runs of 100 controls, 100 fail as they must, 4 don't     on 5228f8bf06. Their scenarios showed them only on some computers
+controls: 37 runs of 37 controls, 36 fail as they must, 1 doesn't      on 7d473c3357: those 4, and all whose files had changed since. The
+                                                                       one, forgets-who-slept, is found by its new scenario on 9542e9f48b
+controls: 25 runs of 25 controls, 25 fail as they must, 0 don't, in 266 s all whose files had changed since, and the new ones, on b11e3334d2
 
-the game run: 21 of 21 checks of game.py that need no game
-the stand-in: 24 checks PASS, 0 FAIL, 0 NOT RUN; 9 of 9 controls         all nine steps, and what must stop them; with Z4_BUILT also
-                                                                       today's own recorder and the DLL of the build below that only looks
+the game run: 22 of 22 checks of game.py that need no game
+the stand-in: 25 checks PASS, 0 FAIL; 11 of 11 controls                          all nine steps, and what must stop them; also today's own recorder
+                                                                       and the DLL of the build below that only looks
 
-THE DLLS FOR THE FIRST GAME RUN, built from ae597e3c2a into an empty folder, for any processor, each finished file looked over (AVX,
-exports, loaded into a program that isn't the game)
-few         c3ab99b22a44e51f949a9941e5c333ae486bd8cc7d1481878c1e8382a0fda821
-ship        c96ad5ad7c61acdca5644da92f76203a690b04bdf20104dc16022938b62bba1d
-rehearsal   958eecba9df930e96dcba4fa8ffe1b25245dc177f0dffb5b8e80fd28585bced1
+HOW LONG THE GAME STANDS STILL while hooks are placed, on a computer whose processor was full all the time
+the test's game, 95 threads, three times more to do than the processor can: 0.48 to 1.15 ms, one stop for all hooks, 4 variants
+the same in a job that forbids raising a thread: 0.28 to 0.33 ms at the longest; the collector of 448d146d34 there: 50,443 ms
+170 hooks and 95 threads, the middle of 30 stops, in 8 rounds: 0.41 to 0.95 ms; beside it the way of today's collector, rebuilt, 1.4 to 3.3 ms
+the same with the processor 55 % busy: 0.41 and 1.2 ms. Never timed on an idle computer
+today's collector in the real game, by its own count in two runs of Z6: 9.5 and 16.6 ms, all its families in one stop
+
+THE DLLS FOR THE NEXT GAME RUN, built from b11e3334d2 into L:/battleplan-blood/captures/z4/third, for any processor, each finished file looked
+over (AVX, exports, loaded into a program that isn't the game)
+few         d30951bba3b90cd26bd9ea62cda0ef07dc9ef7f737d524beeab07f99477b1aae
+ship        92808548aefb07acd626c0483d4eae54b73fbffe8d3d2d864692be9a376cd355
+rehearsal   f7c9b636002efa3f94b5534aa1d2ceee737eca4fe237997e0fbc0e577f0254f5
 
 TESTS
 blood test pkg/collector on Windows: executed=11 passed=11, also with --guard and with BLOOD_RT_SCRUB=1. Slots, hooks and the DLL are
@@ -48,12 +60,27 @@ FOUND BY THE REVIEWS, AND REPAIRED (each with a scenario, a control or a case of
   be taken; B1's failures didn't keep B2 from hooking; a crash behind the last step went unseen; a killed script left the game open; the
   test game got the user's settings; B6, B8 and B3 couldn't fail; the DLLs were built for AVX2.
 
+FOUND BY THE FIRST RUN IN THE GAME, AND REPAIRED
+- All 105 threads of the game stood still until each had said where it stands. 48 of them belong to the graphics driver and get no turn on
+  a full computer; raising them did nothing in the job that game.py had made (still-full, still-limited, still-asleep, still-late,
+  still-late-list, still-woken, still-queued; controls a-stop-for-each-family, asks-every-thread, raises-nobody,
+  takes-everyone-for-asleep, trusts-an-old-look, waits-for-its-turn, never-lets-go, changes-a-running-game, keeps-them-raised,
+  stops-again-at-once).
+- The look for calls under way, right behind it, waited for the same threads one by one: seconds, on every full computer
+  (still-full, still-asleep; looks-at-every-stack, forgets-who-slept, looks-without-raising, forgets-who-sleeps-inside).
+- The reader ran below the game's own priority behind the closed gate (still-reading, still-reading-limited; lowers-the-reader,
+  reads-beside-at-any-price), and gave up on writers although it kept nobody waiting (slow-writer; gives-writers-no-time, waits-for-ever).
+
 FOUND ON THE WAY, AND REPAIRED
+- A priority that read wrong for a moment, because somebody changed the priority class of the process, cost the recording its reader
+  (still-classes; trusts-one-reading).
+- Families placed in one stop share pages of the game's code: a page was left writable by whoever had found it open already.
+- game.py stopped a good run when the game ended between two of its questions.
 - A page of the game's code that didn't close once stayed writable for good.
 - Looking for other recorders kept the script from looking at the game for seconds.
 
 NOT REACHED BY ANY CASE
-Sites found in the running image of the real game (in another program find_sites finds none, as it must), the frames, end and status fields
+The frames, end and status fields
 of the small stand-in for K19 (collector.capture), set_capital_before, and the world hooks at their real sites: B1 to B9 of game.py are for
 these. Attaching while a thread is inside a tapped function; a thread killed with TerminateThread inside a hook; a stack overflow in our own
 code, which ends the game (K17 to K19 have to bound their depth); our DLL beside today's collector.
