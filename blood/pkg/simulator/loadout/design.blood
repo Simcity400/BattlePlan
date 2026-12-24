@@ -1,0 +1,41 @@
+/// A design: what it sails as, its stats and its crew, and what a recording says that the files don't.
+///
+/// Whatever is refused here says why in a sentence for the user, such as `ship_hull_light_9 is not in these files`. Equipment is found
+/// whatever the letters of its key; what a module does to the type and the parts of a ship is found by its key in small letters alone.
+namespace simulator.loadout
+
+/// The types that a hull can sail as, in the order of their keys. For a catalogue:
+///
+///     let kinds: Vec<naval.setup.Kind> = [unit.kind.clone() for unit in own.classes(hull)]
+pub fn Content.classes(own: Content, hull: content.names.equipment.Equipment) -> Vec<view UnitType> from { own } { sys.missing() }
+/// The type that a design sails as.
+pub fn Content.sails(own: Content, design: naval.setup.Design) -> view UnitType from { own } fails { content.Refused } { sys.missing() }
+/// Whether a module makes a capital ship of its hull. In small letters.
+pub fn Content.makes_capital(own: Content, module: str) -> bool { sys.missing() }
+
+/// Whether the hull is a convoy that sails, not the archetype of one.
+pub fn Content.is_convoy(own: Content, hull: content.names.equipment.Equipment) -> bool fails { content.Refused } { sys.missing() }
+/// The first such hull. None when these files define no convoys.
+pub fn Content.convoy(own: Content) -> Option<view content.names.equipment.Equipment> from { own } fails { content.Refused } { sys.missing() }
+
+/// All stats of a design by their numbers, with its modules, upgrades and maker but without anything its country adds; for that ask
+/// `Drafts.stats`. Some ten microseconds each time (estimated): nothing is kept.
+///
+///     let room = own.stats(design)?[content.script.equipment_stats.CARRIER_SIZE_STAT] / naval.setup.SCALE
+pub fn Content.stats(own: Content, design: naval.setup.Design) -> Vec<i64> fails { content.Refused } { sys.missing() }
+/// What the maker of a design adds to its stats, by their numbers; nothing without one. For planes too: it is `Drawing.designer`.
+pub fn Content.maker_bonuses(own: Content, design: naval.setup.Design) -> Vec<(u64, i64)> fails { content.Refused } { sys.missing() }
+/// The men aboard, 0 when the files don't say.
+pub fn Content.crew(own: Content, design: naval.setup.Design) -> i32 { sys.missing() }
+
+// A recorded side, once for each country: first `apart` for every design, then `damaged` for its groups, which stands on it.
+
+/// How far the recorded stats of a design (`Design.drawn`) are from those worked out, as bonuses that make up for it: the roundest that
+/// give the recorded numbers. It goes into `Design.apart`. Works the design out five times.
+///
+///     let drawn = std.mem.take(mut design.drawn)
+///     design.apart = apart(own, bonuses, design, drawn) ?? std.BTreeMap.new()
+pub fn apart(own: Content, bonuses: Bonuses, design: naval.setup.Design, drawn: [(u32, i64)]) -> std.BTreeMap<str, i64> fails { content.Refused } { sys.missing() }
+/// Which parts of a recorded ship are broken and how often: of all ways that fit what each broken part takes, the one that comes nearest
+/// to the attacks and the armour she has left. It goes into `Group.damage`. The ways multiply with every part that is broken.
+pub fn damaged(own: Content, bonuses: Bonuses, design: naval.setup.Design, harm: naval.setup.Harm) -> std.BTreeMap<str, u32> fails { content.Refused } { sys.missing() }

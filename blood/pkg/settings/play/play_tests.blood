@@ -1,0 +1,43 @@
+namespace settings.play
+
+priv fn open() -> Playback {
+    let playback = Playback.new()
+    let _ = try playback.step(.Open { branch: 1, extent: game.time.Extent { first: 0, last: 100 }, at: 100 })
+    playback
+}
+test "playing on from the last hour begins at the first" {
+    let playback = open()
+    assert (try playback.step(.Play)) is .Err(.NotNow) && playback.replays_from() == .Some(0)
+    playback.step(.Toggle)?
+    assert playback.kind() == "playing" && playback.sample() is .Some(sample) && sample.hour() == 0
+}
+test "a finger on the timeline shows the hour under it and stops the clock" {
+    let playback = open()
+    playback.step(.ScrubBegin(40.5))?
+    assert playback.kind() == "scrubbing" && playback.sample() is .Some(sample) && sample.position == 40.5 && !sample.playing
+    playback.step(.ScrubEnd)?
+    assert playback.kind() == "paused" && playback.sample() is .Some(rest) && rest.hour() == 40
+}
+test "a speed is a number of the list or its hours" {
+    assert game.json.from_bytes<Speed>("3")?.hours_per_second() == 24.0 && game.json.to_text(Speed.custom(2.5)?) == "{\"hours_per_second\":2.5}"
+    let refused = try game.json.from_bytes<Speed>("9")
+    assert refused is .Err(why) && why.text() == "There is no speed 9; the speeds are 0 to 7."
+}
+priv fn why_not(text: str) -> str fails { game.json.Unread } {
+    let value = game.json.read(text)?
+    let read = try game.json.from_value<Speed>(value)
+    if read is .Err(refused) { refused.text() } else { "" }
+}
+test "a speed beside a number beyond 64 bits is refused" {
+    assert why_not("{\"hours_per_second\":2.5,\"x\":[18446744073709551616]}")? == "invalid type: integer `18446744073709551616` as u128, expected any value"
+    assert why_not("-9223372036854775809")? == "invalid type: integer `-9223372036854775809` as i128, expected any value"
+    let other = "data did not match any variant of untagged enum SpeedForm"
+    assert why_not("340282366920938463463374607431768211456")? == other && why_not("18446744073709551615")? == other && why_not("1e30")? == other
+    assert why_not("{\"hours_per_second\":1e400}")? == other && why_not("{\"hours_per_second\":1e300}")? == "Choose a speed between 0.25 and 1440 game hours per second."
+    assert why_not("{\"hours_per_second\":2.5,\"x\":18446744073709551615}")? == ""
+}
+test "a level of the game that is too fast is capped" {
+    let scale = Scale.of(.Map, MapLevels.from_define([2.0, 0.5, 0.2, 0.0001, 0.0]))
+    assert scale.levels()[3].fit is .TooFast && scale.levels()[4].fit is .Unbound && scale.stepped(.Level(5), true).is_none()
+    assert MapLevels.from_define([1.0]) is .Missing(_)
+}

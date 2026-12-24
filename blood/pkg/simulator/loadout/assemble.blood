@@ -1,0 +1,108 @@
+/// From a battle that is plain data (`naval.setup`) and the game's files to ships, bonuses, planes and waters that the engine can
+/// fight with. Everything here runs in jobs, nothing in a frame.
+///
+/// This file: the battle itself.
+///
+///     let own = Content.read(mount.layers(), rules)?                 // once for a set of mods
+///     let drafts = Drafts.new()                                      // one for each task that assembles
+///     let battle = assemble(own, setup, mut drafts)?
+///     let trial = simulator.battle.Trial.new(battle.rules, battle.operation, battle.wings)
+namespace simulator.loadout
+
+/// Where a ship of the battle comes from, as places in the lists of the setup's side. `class` is the place in `Assembled.classes`.
+@derive(Copy, Eq)
+pub struct Berth { pub nation: u64, pub force: u64, pub group: u64, pub design: u64, pub class: u64 }
+
+/// The ships of one design of one country. What is told of them is that of the first group that sails it.
+@derive(Eq)
+pub struct Class {
+    pub nation: u64
+    pub design: u64
+    /// The type of ship it sails as, that type's picture, and where the battle window lists it.
+    pub unit: str
+    pub sprite: str
+    pub rank: [i32; 2]
+    pub role: naval.setup.Role
+    /// Before and after what the player changed.
+    pub designed: simulator.battle.Stats
+    pub stats: simulator.battle.Stats
+    /// All bonuses together. `explain` says where they come from.
+    pub factors: simulator.battle.Factors
+    /// The names of the bonuses and stats that the player changed for it.
+    pub edited: std.BTreeSet<str>
+}
+
+/// A battle ready to be fought. Lists of two are the setup's sides.
+@derive(Eq)
+pub struct Assembled {
+    pub rules: simulator.battle.Rules
+    pub operation: simulator.battle.Operation
+    pub wings: simulator.battle.Wings
+    /// For each ship of `operation.plan.sides[side].ships`; none for a convoy.
+    pub berths: [Vec<Option<Berth>>; 2]
+    /// In the order in which the setup first sails them.
+    pub classes: [Vec<Class>; 2]
+    /// What of the setup can't be used and is left out, a sentence each, in the order in which it was met. A search passes over such a
+    /// fleet.
+    pub problems: Vec<str>
+    /// Technologies, doctrines, spirits, traits, medals and aces that the setup names and the files don't have.
+    pub unknown: std.BTreeSet<str>
+}
+
+/// Makes a battle of a setup. Fails when a setting that the engine needs is missing in the game's files or can't be used, and for more
+/// ships than there is room for; that is asked before any room is made.
+///
+/// The first battle of a set of designs costs about a millisecond, one that differs from the last in a single thing a few
+/// microseconds for a group of ships. Estimated from reading, not timed.
+pub fn assemble(own: Content, setup: naval.setup.Setup, mut drafts: Drafts) -> Assembled fails { content.Failure } { sys.missing() }
+
+/// What was worked out for settings, countries, admirals and designs, each kept under everything it was made from. A search tries
+/// hundreds of fleets that differ in one thing, against the same enemies: it finds the rest here.
+///
+/// Each task has its own, like the engine's `Room`. It belongs to one `Content`; one that meets another begins anew.
+pub struct Drafts { priv round: u64 }
+pub fn Drafts.new() -> Drafts { sys.missing() }
+/// Lets go of what nobody asked for since the last call. A search calls it after each brood, or it keeps every fleet it ever tried.
+///
+///     for side in brood { judge(assemble(own, setup_of(side), mut drafts)?) }
+///     drafts.forget_unused()
+pub fn Drafts.forget_unused(mut drafts: Drafts) { sys.missing() }
+/// All stats of a design of the country with what its technologies, doctrines and spirits add, by the numbers of
+/// `content.script.equipment_stats`, but without the ship type's own and without what the player changed. This is what a ship costs
+/// before a battle is made of it. A look into the kept ones, or as much as a new design in `assemble`.
+///
+///     let stats = drafts.stats(own, nation, at) catch { content.Refused { .. } => return std.f64.MAX }
+///     let cost = stats[content.script.equipment_stats.BUILD_COST_IC_STAT]
+pub fn Drafts.stats(mut drafts: Drafts, own: Content, nation: naval.setup.Nation, design: u64) -> [i64] from { drafts } fails { content.Refused } { sys.missing() }
+
+/// Where the bonuses of a battle come from and what it was fought with, for its report. Lists of two are the setup's sides.
+@derive(Eq)
+pub struct Explained {
+    /// For each class: what its country gives, what its admiral gives unless he rests, then experience, weather, terrain, mines and
+    /// headquarters.
+    pub classes: [Vec<Vec<Source>>; 2]
+    /// What counts for a whole side: the terrain, then all that its first country has.
+    pub command: [Vec<Source>; 2]
+    /// For each admiral, in the order of `Side.commanders`: what is left of him with so many task forces.
+    pub leaders: [Vec<Vec<Source>>; 2]
+    /// Every setting that the engine asks for, as the files have it and not as the player changed it, in the order in which it asks. Two
+    /// come twice.
+    pub settings: Vec<naval.setup.Setting>
+}
+/// `battle` is what `assemble` made of this setup. Once a run, before the first report; a search never asks. With the same `drafts`
+/// it only copies.
+pub fn explain(own: Content, setup: naval.setup.Setup, battle: Assembled, mut drafts: Drafts) -> Explained fails { content.Failure } { sys.missing() }
+
+/// Whether a change of the player reaches this design. `side` is 0 or 1.
+pub fn applies(reach: naval.setup.Reach, side: u64, tag: str, design: str) -> bool {
+    match reach {
+        .Everyone => true
+        .Side(wanted) => wanted.to_u64() == side
+        .Design(wanted, country, name) => wanted.to_u64() == side && country == tag && name == design
+    }
+}
+
+/// The engine's word for what a ship is, as setups, catalogue and report have it.
+pub fn shown_role(role: simulator.battle.Role) -> naval.setup.Role {
+    match role { .Screen => .Screen, .Capital => .Capital, .Carrier => .Carrier, .Support => .Support, .Submarine => .Submarine, .Convoy => .Convoy }
+}

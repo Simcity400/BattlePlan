@@ -1,0 +1,40 @@
+/// What technologies, doctrines, spirits, admirals and the sea give.
+namespace simulator.loadout
+
+/// One thing that gives bonuses, by its name in the game's files.
+@derive(Eq)
+pub struct Source {
+    pub origin: naval.setup.Origin
+    pub key: str
+    /// Those that are not 0, in the order of `Factor.ALL`.
+    pub gives: Vec<(simulator.battle.Factor, i64)>
+}
+
+/// Everything that a country's research, doctrines and spirits do for its ships and planes.
+pub struct Bonuses {
+    pub sources: Vec<Source>
+    /// The sum of the sources.
+    pub total: simulator.battle.Factors
+    /// What the country names and the files don't have.
+    pub unknown: std.BTreeSet<str>
+    /// For single kinds of equipment.
+    priv equipment: Vec<content.script.modifiers.EquipmentBonus>
+    /// For the types and categories of ships and wings: stats by their numbers.
+    priv units: Vec<(str, Vec<(u64, i64)>)>
+    /// Modifiers that the engine doesn't know and the loadout asks for by name.
+    priv others: std.BTreeMap<str, i64>
+    /// Against one country only; what stands there is a tag, or a variable that `Nation.targets` resolves.
+    priv rivals: Vec<(str, simulator.battle.Against)>
+}
+
+/// The bonuses of a country before a battle: technologies, doctrines, ideas, then the bonuses it brings along itself.
+///
+/// Tens of microseconds for a country of 1939 (estimated), because it goes through all it has researched. `assemble` and
+/// `Drafts.stats` keep it by themselves; this is for whoever settles a recorded side, once for each country.
+pub fn nation_bonuses(own: Content, nation: naval.setup.Nation) -> Bonuses { sys.missing() }
+
+/// The bonuses in a block of modifiers that a naval battle knows, with those of the blocks inside. The same name twice adds up.
+///
+///     let is_naval = !gathered(medal.ship).is_empty()
+///     let is_fighter = gathered(ace.effect).of(.AceSpeed) != 0
+pub fn gathered(modifiers: content.script.modifiers.Modifiers) -> simulator.battle.Factors { sys.missing() }

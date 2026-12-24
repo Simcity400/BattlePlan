@@ -1,0 +1,131 @@
+/// A ship as she enters the battle.
+namespace simulator.battle
+
+@derive(Copy, Eq, Hash)
+pub enum Role { Screen, Capital, Carrier, Support, Submarine, Convoy }
+
+/// How much a task force dares, in the order in which the settings list it.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Risk { DoNotEngage, Low, Medium, High, AlwaysEngage }
+
+@derive(Copy, Eq, Default)
+pub struct Stats {
+    pub strength: i64, pub organisation: i64, pub morale: i64, pub reliability: i64
+    pub light_attack: i64, pub heavy_attack: i64, pub torpedo_attack: i64, pub depth_charges: i64, pub anti_air: i64
+    pub light_piercing: i64, pub heavy_piercing: i64, pub armour: i64, pub speed: i64
+    pub surface_detection: i64, pub submarine_detection: i64, pub surface_visibility: i64, pub submarine_visibility: i64, pub profile_factor: i64
+    pub light_hit_chance: i64, pub heavy_hit_chance: i64, pub torpedo_hit_chance: i64, pub torpedo_reduction: i64, pub torpedo_critical: i64
+    pub carrier_size: i64, pub carrier_surface_detection: i64, pub carrier_submarine_detection: i64, pub mine_sweeping: i64
+    /// Men, not in 100,000.
+    pub crew: i32
+    pub cost: i64
+}
+
+/// A value of `Stats` that a file, a broken part or the player can name. `profile_factor` and `crew` have no name.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Stat {
+    Strength, Organisation, Morale, Reliability, LightAttack, HeavyAttack, TorpedoAttack, DepthCharges, AntiAir, LightPiercing, HeavyPiercing, Armour, Speed,
+    SurfaceDetection, SubmarineDetection, SurfaceVisibility, SubmarineVisibility, LightHitChance, HeavyHitChance, TorpedoHitChance, TorpedoReduction,
+    TorpedoCritical, CarrierSize, CarrierSurfaceDetection, CarrierSubmarineDetection, MineSweeping, Cost,
+}
+pub const Stat.ALL: [Stat; 27] = [
+    .Strength, .Organisation, .Morale, .Reliability, .LightAttack, .HeavyAttack, .TorpedoAttack, .DepthCharges, .AntiAir, .LightPiercing, .HeavyPiercing, .Armour,
+    .Speed, .SurfaceDetection, .SubmarineDetection, .SurfaceVisibility, .SubmarineVisibility, .LightHitChance, .HeavyHitChance, .TorpedoHitChance,
+    .TorpedoReduction, .TorpedoCritical, .CarrierSize, .CarrierSurfaceDetection, .CarrierSubmarineDetection, .MineSweeping, .Cost,
+]
+priv const Stat.NAMES: [str; 27] = [
+    "max_strength", "max_organisation", "default_morale", "reliability", "lg_attack", "hg_attack", "torpedo_attack", "sub_attack", "anti_air_attack",
+    "lg_armor_piercing", "hg_armor_piercing", "armor_value", "naval_speed", "surface_detection", "sub_detection", "surface_visibility", "sub_visibility",
+    "naval_light_gun_hit_chance_factor", "naval_heavy_gun_hit_chance_factor", "naval_torpedo_hit_chance_factor", "naval_torpedo_damage_reduction_factor",
+    "naval_torpedo_enemy_critical_chance_factor", "carrier_size", "carrier_surface_detection", "carrier_sub_detection", "mines_sweeping", "build_cost_ic",
+]
+/// As the game's files write it: `lg_attack`.
+pub fn Stat.name(stat: Stat) -> str { sys.missing() }
+/// The value with this name, to the letter.
+pub fn Stat.named(name: str) -> Option<Stat> { sys.missing() }
+
+pub fn Stats.of(stats: Stats, stat: Stat) -> i64 { sys.missing() }
+pub fn Stats.set(mut stats: Stats, stat: Stat, value: i64) { sys.missing() }
+/// What is left when a part is broken `hits` times. Each penalty is for one hit, and none takes a value below 0.
+///
+///     stats.harm(2, [(.Speed, -20_000)])        // 60% of the speed
+pub fn Stats.harm(mut stats: Stats, hits: u32, penalties: [(Stat, i64)]) { sys.missing() }
+
+/// A part of a ship that a critical hit can break.
+@derive(Eq)
+pub struct Part {
+    pub key: str
+    pub weight: i64
+    /// How often it can break; without a limit always once more.
+    pub limit: Option<u32>
+    /// How often it is broken when the battle begins.
+    pub hits: u32
+    pub strength_factor: i64, pub strength_loss: i64, pub organisation_factor: i64, pub organisation_loss: i64
+    /// What each hit on it adds to the ship's bonuses.
+    pub factors: Factors
+    /// What each hit on it takes from the ship's stats.
+    pub penalties: Vec<(Stat, i64)>
+}
+
+/// What an admiral gives to one kind of ship. `rests`: hours until he gives it.
+@derive(Copy, Eq, Default)
+pub struct Lead { pub factors: Factors, pub attack: i64, pub night_attack: i64, pub rests: i32 }
+
+/// What all ships of a group have in common, held once in `Force.builds`: their parts, and what each admiral of the side
+/// gives to them, in the order of `Force.admirals`.
+@derive(Eq, Default)
+pub struct Build { pub parts: Vec<Part>, pub leads: Vec<Lead> }
+
+/// The organisation an hour at sea costs, by what the ship does.
+@derive(Copy, Eq, Default)
+pub struct Course { pub hunting: i64, pub coming: i64, pub fighting: i64, pub ordered_out: i64 }
+/// `leaving`: the task force was on its way out of the region. `country` are the bonuses of the ship's own country.
+pub fn Course.of(rules: Sailing, mission: Mission, leaving: bool, country: Factors) -> Course { sys.missing() }
+
+/// A row of places in a list: from `start` up to, not including, `end`.
+@derive(Copy, Eq, Default)
+pub struct Span { pub start: u64, pub end: u64 }
+
+@derive(Eq)
+pub struct Ship {
+    pub name: str
+    /// Places in the setup's lists; a convoy has no design (`0xffff_ffff`).
+    pub design: u32
+    pub country: u32
+    pub role: Role
+    /// The pride of the fleet.
+    pub pride: bool
+    /// Without broken parts.
+    pub stats: Stats
+    /// All her bonuses, with those of her own admiral if he does not rest.
+    pub factors: Factors
+    /// From the terrain.
+    pub attack_bonus: i64, pub defence_bonus: i64, pub speed_bonus: i64
+    pub fuel: i64
+    /// Of the most she can have.
+    pub strength_ratio: i64, pub organisation_ratio: i64, pub crew_ratio: i64, pub experience: i64
+    /// The place in `Force.builds`.
+    pub build: u64
+    pub part_vulnerability: i64
+    /// Whether she fires at all.
+    pub offensive: bool
+    pub risk: Risk
+    pub convoy_raider: bool
+    /// The place in `Rules.stance_ratios`.
+    pub stance: u64
+    /// How much of the weather reaches her.
+    pub exposure: i64
+    /// Her own admiral, a place in `Force.admirals`.
+    pub admiral: Option<u64>
+    pub course: Course
+    /// The hour in which she turns away by order.
+    pub ordered_out: Option<i32>
+    /// Ships of one task force have the same number, also when it is split over several forces of the setup.
+    pub squad: u64
+    pub support_need: i64
+    /// The support she gives: places in `Force.supports`, and how much of each.
+    pub supports: Vec<(u64, i64)>
+    pub rescue_chance: i64, pub rescue_factor: i64
+}
+/// What the ships cost, without convoys.
+pub fn cost(ships: [Ship]) -> i64 { sys.missing() }

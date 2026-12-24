@@ -1,0 +1,81 @@
+/// The two sides, before the first shot.
+namespace simulator.battle
+
+/// Help that support ships give: what it does for a ship that gets all she needs, and how much stronger its amount counts.
+@derive(Eq)
+pub struct Support { pub effect: Factors, pub growth: i64 }
+
+@derive(Eq)
+pub struct Admiral {
+    pub level: i32
+    /// What he gives to the whole side when he commands it.
+    pub effect: Factors
+    /// What he has learned in the battle; empty before it.
+    pub gained: Factors
+    pub experience: i64
+    /// The experience for each further level.
+    pub costs: Vec<i64>
+    /// Attack, defence, maneuvering, coordination: his grade in each, what every grade gives (grade 0 first), and how likely
+    /// he is to improve in it.
+    pub skills: [u64; 4]
+    pub grades: [Vec<Factors>; 4]
+    pub weights: [i64; 4]
+    pub ships: i64
+    pub task_forces: i64
+    /// Hours until he gives anything, because he has just changed fleets.
+    pub rests: i32
+}
+
+/// What green and veteran crews change, all ships first, then carriers besides.
+@derive(Eq, Default)
+pub struct Crews { pub raw: [Factors; 2] = [NO_FACTORS; 2], pub veteran: [Factors; 2] = [NO_FACTORS; 2] }
+/// The bonuses of a crew of this level (`Rules.crew_level`).
+pub fn Crews.bonus(crews: Crews, rules: Rules, level: i64, role: Role) -> Factors { sys.missing() }
+
+/// Bonuses that count against one country only. The lists are for submarines, capitals and screens.
+@derive(Copy, Eq, Default)
+pub struct Against { pub spotting: i64, pub hit_chance: i64, pub critical_chance: i64, pub attack: [i64; 3] = [0; 3], pub armour: [i64; 3] = [0; 3] }
+pub fn Against.add(mut against: Against, more: Against) { sys.missing() }
+/// Adds to the bonus that the game's files write so; answers whether there is one.
+///
+///     against.raise("naval_hit_chance_against", 5_000)        // true
+pub fn Against.raise(mut against: Against, name: str, more: i64) -> bool { sys.missing() }
+
+/// For each country of a side (`Ship.country`) what it has against each country of the other.
+@derive(Eq, Default)
+pub struct Rivalries { priv held: Vec<Vec<Against>> }
+/// A table in which all is 0 is kept as none, so that battles without such bonuses don't look.
+pub fn Rivalries.new(move held: Vec<Vec<Against>>) -> Rivalries { sys.missing() }
+
+@derive(Eq, Default)
+pub struct Force {
+    /// Convoys stand behind all warships.
+    pub ships: Vec<Ship>
+    pub builds: Vec<Build>
+    /// The bonuses of the side's first country, and those of weather and terrain.
+    pub country: Factors
+    pub setting: Factors
+    pub admirals: Vec<Admiral>
+    pub controls_region: bool
+    /// Hours in which the whole side turns away by order.
+    pub disengages: Vec<i32>
+    pub supports: Vec<Support>
+    pub rivalries: Rivalries
+}
+
+@derive(Eq)
+pub struct Plan {
+    pub sides: [Force; 2]
+    /// How dark each hour is from midnight on, 0 by day; after the last it begins again. Never empty.
+    pub darkness: Vec<i64>
+    /// The hour of the day in which it begins.
+    pub start_hour: u8
+    pub night: Factors
+    pub screening_bonus: Factors
+    pub rear_screening_bonus: Factors
+    /// From which hour of the battle on the weather differs from the first, and by how much. In the order of the hours.
+    pub weather_changes: Vec<(i32, Factors)>
+    /// The first hour in which planes strike; without one the seed decides.
+    pub first_strike: Option<i32>
+    pub crews: Crews
+}

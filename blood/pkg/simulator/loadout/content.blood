@@ -1,0 +1,54 @@
+/// What the game's files and mods say about ships, admirals and bonuses. Read once for a set of mods, then lent to everybody and never
+/// changed.
+namespace simulator.loadout
+
+pub struct Content {
+    /// The names of stats, categories and missions, which every question about equipment wants: `own.library.equipment.selected(own.words,
+    /// own.groups, name, at)`. Nothing else is in it, so no script can be read with it.
+    pub words: content.script.Vocabulary
+    /// Names, equipment, ideas, admirals, advisors, and how a country starts.
+    pub library: simulator.loadout.history.Library
+    pub defines: content.defines_values.Defines
+    pub groups: content.names.equipment.groups.Groups
+    pub doctrines: content.military.doctrines.Database
+    pub leaders: content.names.unit_leader.Leaders
+    pub terrain: content.script.terrain.TerrainDefinitions
+    pub organisations: content.military.mio_traits.Catalog
+    pub units: Units
+    /// By their names as the files write them.
+    pub medals: std.BTreeMap<str, content.military.unit_medals.Medal>
+    /// By their names in small letters.
+    pub aces: std.BTreeMap<str, Ace>
+    /// The year of each technology that has one, by its name in small letters.
+    pub years: std.BTreeMap<str, i32>
+    /// The special projects, in small letters. A setup may name them among its technologies; they are not unknown then.
+    pub projects: std.BTreeSet<str>
+    /// The ideas, in small letters, with naval bonuses against a country that a variable names, and those variables in capitals.
+    pub aimed_by_variable: std.BTreeMap<str, std.BTreeSet<str>>
+    /// What the traits of advisors and ideas give.
+    priv traits: content.military.leader_traits.LeaderTraits
+    /// Night, screening, weather, crews and all that support ships give, already gathered.
+    priv statics: std.BTreeMap<str, simulator.battle.Factors>
+}
+
+/// An ace that a pilot can become.
+@derive(Eq)
+pub struct Ace {
+    /// The categories of planes that can have one, as a mask.
+    pub planes: u64
+    /// How likely it is beside the others.
+    pub weight: i64
+    pub effect: content.script.modifiers.Modifiers
+}
+
+/// Reads all of it from the files of a recording or an installation. `rules` are those of the same program, as
+/// `content.politics.ideas.read` wants them.
+///
+/// By far the longest step here: most folders below `common`, with the names of all keys, the equipment, the ideas and the characters. In a
+/// job, and the user waits for it. Files are read side by side.
+pub fn Content.read(layers: content.layers.Layers, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Content needs { content.Reading, lua.Native } fails { content.Failure } { sys.missing() }
+
+/// The type of wing that flies a plane, by the plane's name in any letters. One from carriers comes first.
+///
+///     let unit = if own.flyer("cv_fighter_equipment_1") is .Some(flyer) { flyer.key.clone() } else { "" }
+pub fn Content.flyer(own: Content, plane: str) -> Option<view Flyer> from { own } { sys.missing() }

@@ -1,0 +1,178 @@
+/// Paths as Rust's `PathBuf` holds them: the text stays as it was written, and two are equal, or in order, by their parts.
+namespace settings.paths
+
+/// A file or a folder.
+pub struct Path { pub text: str }
+pub fn Path.of(text: str) -> Path { Path { text: text.clone() } }
+
+/// A part of a path: which kind of part, in Rust's order, and what it says.
+priv struct Part { rank: u8, text: str }
+priv const PREFIX: u8 = 0
+priv const ROOT: u8 = 1
+priv const HERE: u8 = 2
+priv const ABOVE: u8 = 3
+priv const NAME: u8 = 4
+
+priv fn on_windows() -> bool { std.os.target() is .Windows }
+priv fn separates(byte: u8, only_back: bool) -> bool { (byte == '\\' && on_windows()) || (byte == '/' && !only_back) }
+
+/// Where the name that begins at `from` ends.
+priv fn name_end(bytes: [u8], from: u64, only_back: bool) -> u64 {
+    let end = from
+    while end < bytes.len() && !separates(bytes[end], only_back) { end += 1 }
+    end
+}
+/// What names the drive or the server on Windows: how long it is, its part, whether only `\` separates behind it.
+priv struct Prefix { len: u64, part: Part, is_verbatim: bool, is_drive: bool }
+priv fn named(kind: str, text: str) -> Part { Part { rank: PREFIX, text: "$kind$text" } }
+priv fn drive_at(bytes: [u8], at: u64) -> Option<str> {
+    if bytes.len() < at + 2 || bytes[at + 1] != ':' || !std.text.is_ascii_alpha(bytes[at]) { return .None }
+    .Some(std.text.from_utf8_lossy([std.text.ascii_upper(bytes[at])]))
+}
+priv fn prefix_of(path: str) -> Option<Prefix> {
+    if !on_windows() { return .None }
+    let bytes: [u8] = path
+    if drive_at(bytes, 0) is .Some(letter) { return .Some(Prefix { len: 2, part: named("5", letter), is_verbatim: false, is_drive: true }) }
+    if bytes.len() < 2 || !separates(bytes[0], false) || !separates(bytes[1], false) { return .None }
+    if bytes.len() >= 4 && path.starts_with("\\\\?\\") {
+        if path[4..].starts_with("UNC\\") {
+            let server = name_end(bytes, 8, true)
+            let share = std.num.min(server + 1, bytes.len())
+            let end = name_end(bytes, share, true)
+            return .Some(Prefix { len: end, part: named("1", "${path[8..server]}\u{0}${path[share..end]}"), is_verbatim: true, is_drive: false })
+        }
+        let end = name_end(bytes, 4, true)
+        if end == 6 && drive_at(bytes, 4) is .Some(letter) { return .Some(Prefix { len: 6, part: named("2", letter), is_verbatim: true, is_drive: false }) }
+        return .Some(Prefix { len: end, part: named("0", "${path[4..end]}"), is_verbatim: true, is_drive: false })
+    }
+    if bytes.len() >= 4 && bytes[2] == '.' && separates(bytes[3], false) {
+        let end = name_end(bytes, 4, false)
+        return .Some(Prefix { len: end, part: named("3", "${path[4..end]}"), is_verbatim: false, is_drive: false })
+    }
+    let server = name_end(bytes, 2, false)
+    let share = std.num.min(server + 1, bytes.len())
+    let end = name_end(bytes, share, false)
+    if server == 2 || end == share { return .None }
+    .Some(Prefix { len: end, part: named("4", "${path[2..server]}\u{0}${path[share..end]}"), is_verbatim: false, is_drive: false })
+}
+
+priv fn parts(path: str) -> Vec<Part> {
+    let bytes: [u8] = path
+    let out: Vec<Part> = []
+    let (at, only_back, is_rooted): (u64, bool, bool) = (0, false, false)
+    if prefix_of(path) is .Some(prefix) {
+        out.push(Part { rank: prefix.part.rank, text: prefix.part.text.clone() })
+        at = prefix.len
+        only_back = prefix.is_verbatim
+        is_rooted = !prefix.is_drive
+    }
+    if is_rooted || (at < bytes.len() && separates(bytes[at], only_back)) { out.push(Part { rank: ROOT, text: "" }) }
+    let is_front = at == 0 || !is_rooted
+    while at < bytes.len() {
+        if separates(bytes[at], only_back) {
+            at += 1
+            is_front = false
+            continue
+        }
+        let end = name_end(bytes, at, only_back)
+        let name: view str = path[at..end]
+        if name == "." {
+            // It says nothing but at the very front, and behind a verbatim prefix, where nothing is tidied up.
+            if (is_front && out.is_empty()) || only_back { out.push(Part { rank: HERE, text: "" }) }
+        } else { out.push(if name == ".." { Part { rank: ABOVE, text: "" } } else { Part { rank: NAME, text: "$name" } }) }
+        is_front = false
+        at = end
+    }
+    out
+}
+impl std.Ord for Path {
+    fn cmp(a: Path, b: Path) -> Ordering {
+        let (one, other) = (parts(a.text), parts(b.text))
+        for i in 0..std.num.min(one.len(), other.len()) {
+            let rank = one[i].rank.cmp(other[i].rank)
+            if !(rank is .Equal) { return rank }
+            let text = one[i].text.cmp(other[i].text)
+            if !(text is .Equal) { return text }
+        }
+        one.len().cmp(other.len())
+    }
+    fn unordered(_x: Path) -> bool { false }
+}
+impl std.Eq for Path { fn eq(a: Path, b: Path) -> bool { a.text == b.text || std.Ord.cmp(a, b) is .Equal } }
+
+impl game.json.Serde for Path {
+    fn read(mut r: game.json.Reader, bytes: [u8]) -> Path fails { game.json.Unread } {
+        if r.begin(bytes)? != '"' { fail r.unexpected(bytes, "path string") }
+        Path { text: r.quoted(bytes)? }
+    }
+    fn write(x: Path, mut out: str) { game.json.Serde.write<str>(x.text, mut out) }
+    fn blank() -> Path { Path { text: "" } }
+}
+
+/// `Path::file_name`: nothing when the path ends in a folder that has no name.
+pub fn Path.name(path: Path) -> Option<str> {
+    let all = parts(path.text)
+    if all.is_empty() || all[all.len() - 1].rank != NAME { return .None }
+    .Some(all[all.len() - 1].text.clone())
+}
+/// The name of the folder it lies in, `Path::parent` and its `file_name`.
+pub fn Path.folder_name(path: Path) -> Option<str> {
+    let all = parts(path.text)
+    if all.len() < 2 || all[all.len() - 1].rank == ROOT || all[all.len() - 2].rank != NAME { return .None }
+    .Some(all[all.len() - 2].text.clone())
+}
+/// Where the ending of a name begins, its dot. A name that begins with its only dot has none.
+priv fn dot_of(name: str) -> Option<u64> {
+    if name == ".." { return .None }
+    let at = name.len()
+    while at > 1 {
+        at -= 1
+        if name.byte(at) == '.' { return .Some(at) }
+    }
+    .None
+}
+/// `Path::file_stem`.
+pub fn Path.stem(path: Path) -> Option<str> {
+    let name = path.name()?
+    if dot_of(name) is .Some(dot) { .Some("${name[..dot]}") } else { .Some(name) }
+}
+/// `Path::extension`.
+pub fn Path.ending(path: Path) -> Option<str> {
+    let name = path.name()?
+    let dot = dot_of(name)?
+    .Some("${name[dot + 1..]}")
+}
+/// `Path::with_extension`.
+pub fn Path.with_ending(path: Path, ending: str) -> Path {
+    let .Some(name) = path.name() else { return path.clone() }
+    let stem = path.stem() ?? name
+    // The name lies at the end, but for separators and dots that say nothing.
+    let bytes: [u8] = path.text
+    let end = bytes.len()
+    loop {
+        if end > 0 && separates(bytes[end - 1], false) { end -= 1; continue }
+        if end > 1 && bytes[end - 1] == '.' && separates(bytes[end - 2], false) { end -= 1; continue }
+        break
+    }
+    let from_ = end - name.len()
+    Path { text: "${path.text[..from_]}$stem.$ending" }
+}
+
+/// How full paths begin on the computer that the app runs on.
+@derive(Copy, Eq, game.json.Serde)
+pub enum PathSyntax { Windows, Unix }
+pub fn PathSyntax.here() -> PathSyntax { if on_windows() { .Windows } else { .Unix } }
+pub fn PathSyntax.is_full(syntax: PathSyntax, path: Path) -> bool {
+    let bytes: [u8] = path.text
+    if syntax is .Unix { return path.text.starts_with("/") }
+    if bytes.len() >= 3 && std.text.is_ascii_alpha(bytes[0]) && bytes[1] == ':' && is_slash(bytes[2]) { return true }
+    if bytes.len() <= 2 || !is_slash(bytes[0]) || !is_slash(bytes[1]) { return false }
+    let (names, inside): (u64, bool) = (0, false)
+    for i in 2..bytes.len() {
+        let is_name = !is_slash(bytes[i])
+        if is_name && !inside { names += 1 }
+        inside = is_name
+    }
+    names >= 2
+}
+priv fn is_slash(byte: u8) -> bool { byte == '\\' || byte == '/' }
