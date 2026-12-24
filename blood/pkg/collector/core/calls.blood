@@ -114,9 +114,9 @@ pub bundle Reading = { engine.memory.Game, collector.slots.Native, collector.tim
 pub bundle Afterwards = { exe.sites.Sites, engine.memory.Known, collector.slots.Native, collector.memory.Keeping, std.sys.Clock }
 /// What `collector.capture` may use besides: it begins the look, takes the events and hands the frame over, and gives the readers what they
 /// need of that as values. Only the DLL has it. A unit whose reading is worth sharing among threads takes `{ Reading, collector.workers.Crews }`.
-pub bundle Capturing = { Reading, collector.workers.Crews, collector.workers.Observing, Core, Rehearsal }
+pub bundle Capturing = { Reading, collector.workers.Crews, collector.workers.Observing, Core, Words, Rehearsal }
 /// What there is before anybody has looked where the game's parts lie.
-bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock, Core, Rehearsal }
+bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock, Core, Words, Rehearsal }
 
 /// What a callback may say to C, and ask of it.
 pub shareable extern service Words {
@@ -135,7 +135,8 @@ pub fn refuse(why: str) -> bool needs { Words } {
 }
 
 /// For hooks that don't wait at the gate, and copy for a capture what they are about to change: the number of the closing under
-/// which one may be reading right now, or 0. Always 0 for a thread that is inside a hooked writer: no capture reads then. Whoever
+/// which one may be reading right now, or 0. Always 0 for a thread that is inside a hooked writer: no capture reads then, unless it is this very
+/// thread that reads. A capture hears the number of its own closing, wherever it runs. Whoever
 /// notes in a slot that he is at work before he asks, and the capture that shuts the gate before it looks into that slot, can't both miss
 /// each other.
 pub fn reading_now() -> u32 needs { Words } { Words.now_read() }
