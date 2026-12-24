@@ -129,13 +129,13 @@ priv fn remember("""),
 WATCH, TEXTS, TIMES, SHELLS = "pkg/collector/native/watch.c", "pkg/collector/native/texts.c", "apps/collector/native/times.c", "apps/collector/native/shells.c"
 TIMING, CAPTURE = "pkg/collector/timing/watch.blood", "pkg/collector/capture/reader.blood"
 CONTROLS = {
-    "forgets-touches": ("play", "no value is older than its hour", [(WATCH, "    else if (find_or_add(w, key + 1, &at)) stamp(w, at, when);\n", "    else if (find_or_add(w, key + 1, &at)) (void)when;\n")]),
+    "forgets-touches": ("play", "no value is older than its hour", [(WATCH, "    else if (GET(w->entries[at].touched) != when) stamp(w, at, when);\n", "")]),
     "touches-too-early": ("play", "no value is older than its hour", [(WATCH, "    uint32_t when = GET(coming);\n    uint64_t at;\n", "    uint32_t when = GET(coming) - 1;\n    uint64_t at;\n")]),
     "trusts-everybody": ("unnamed", "neither change is missing", [(TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
     "remembers-unstaged": ("frame-memory", "the next frame has what the lost one held", [
         (CAPTURE, "    if !collector.core.stage(encode_frame(frame)) { return false }\n", "    r.looked = look\n    if !collector.core.stage(encode_frame(frame)) { return false }\n"),
         (TIMING, "collector.core.take_marks(table, 1) is .None { Marking.touch_all(table) }", "collector.core.take_marks(table, 1) is .None { }")]),
-    "overlaps-texts": ("play", "crash", [(TEXTS, "atomic_fetch_add(&page->used, need) % TIMES;", "atomic_fetch_add(&page->used, need - 16) % TIMES;")]),
+    "overlaps-texts": ("play", "no error is reported", [(TEXTS, "FILLED(atomic_fetch_add(&page->state, need + ONE));", "FILLED(atomic_fetch_add(&page->state, need - 16 + ONE));")]),
     "counts-the-wait": ("times", "the wait is nobody's work", [(SHELLS, "    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n    time_ours(call);\n", "    time_ours(call);\n    if (rules->duty & WRITES) writer_enters(call->thread, call->depth, rules->duty, rules->family);\n")]),
     "counts-the-game": ("times", "the game's own work is told apart from ours", [(SHELLS, "        time_original(&call); \\\n        call.result", "        call.result")]),
     "forgets-the-others": ("times", "one call in 4,096 is timed", [(SHELLS, "earlier % TIMED_OF == 0", "earlier == 0")]),

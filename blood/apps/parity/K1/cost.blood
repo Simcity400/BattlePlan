@@ -139,15 +139,10 @@ priv fn hooks(mut report: Report) needs { collector.timing.Marking, collector.me
 }
 priv fn push_touched(since: u32, mut keys: Vec<u64>) -> bool needs { collector.timing.Marking } {
     if collector.timing.Marking.vouches(TABLE, since) == 0 { return false }
-    let from: u64 = 0
-    let room: u64 = 128
-    while from < collector.timing.Marking.places(TABLE) {
-        let some: Vec<u64> = Vec.filled(room, 0u64)
-        let count = collector.timing.Marking.touched(TABLE, since, mut from, mut some)
-        some.truncate(count)
-        keys.append_move(move some)
-        room *= 2
-    }
+    let some: Vec<u64> = Vec.filled(collector.timing.Marking.most(TABLE, since), 0u64)
+    let count = collector.timing.Marking.touched(TABLE, since, mut some)
+    some.truncate(count)
+    keys.append_move(move some)
     true
 }
 
