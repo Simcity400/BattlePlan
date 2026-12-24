@@ -6,7 +6,7 @@ const TIGHT_NAME: str = "format.tight"
 const RESUME_NAME: str = "recorder.resume"
 
 /// The longest section that another one may build on, and the bytes that name it.
-priv const BASE_MOST: u64 = 4_194_304
+const BASE_MOST: u64 = 4_194_304
 priv const BASE_NAME: u64 = 25
 
 linear struct Tightener {
@@ -194,42 +194,46 @@ priv fn add_uses(mut uses: Vec<Use>, epochs: record.file.EpochList, first: i32, 
 }
 
 /// Takes a section over, packed as small as it gets.
-fn Writer.take_tight(mut writer: Writer, container: record.file.Container, extent: record.file.Extent, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
+priv fn Writer.take_tight(mut writer: Writer, container: record.file.Container, extent: record.file.Extent, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
     if !go_on() { fail .Stopped }
     let raw = container.section(extent, mut tightener.unpacker) catch { why => fail .Held(why) }
     let best = Pressed { bytes: container.stored(extent) catch { why => fail .Held(why) }, raw: extent.raw, codec: extent.codec }
     writer.store_tight(best, raw, names, mut tightener, go_on)?
 }
 
-/// Stores a new section, packed as small as it gets. A short one that LZ4 makes shorter stays with that, which opens faster.
-fn Writer.put_tight(mut writer: Writer, move raw: Vec<u8>, names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
-    if !go_on() { fail .Stopped }
-    let best = tightener.presses.press(.Settled, raw.clone())?
-    writer.store_tight(best, raw, names, mut tightener, go_on)?
-}
-
 /// Stores a section on its own, or on the same one of an earlier run when that saves a quarter. `best` is how it is packed so far.
 priv fn Writer.store_tight(mut writer: Writer, move best: Pressed, raw: [u8], names: [u64], mut tightener: Tightener, go_on: () -> bool) -> record.file.Extent needs { Writing } fails { NotWritten } {
+    let base = tightener.base_of(names)
+    let whole: Vec<u8> = if base is .Some(extent) { writer.read(extent, mut tightener.unpacker)? } else { [] }
+    let packed = smallest(best, raw, base, whole, mut tightener.presses, mut tightener.unpacker, go_on)?
+    let placed = writer.file.store(packed)?
+    if raw.len() <= BASE_MOST { tightener.carry(names, placed) }
+    placed
+}
+
+/// Lets sections of later runs build on a section, unless it builds on one itself.
+fn Tightener.carry(mut tightener: Tightener, names: [u64], placed: record.file.Extent) { if placed.codec != .ZstdOn { for name in names { tightener.bases.insert(name, placed) } } }
+
+/// The shortest of how a section is packed so far, how it is packed as small as it gets, and how on `base`, whose raw bytes are
+/// `whole`. What doesn't unpack to the same is not taken.
+fn smallest(move best: Pressed, raw: [u8], base: Option<record.file.Extent>, whole: [u8], mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Pressed needs { codec.zstd.Library } fails { NotWritten } {
     let smallest = move best
     if smallest.codec is .Zstd | .ZstdOn {
-        let alone = tightener.press_on(.Tight, .None, [], raw, go_on)?
+        let alone = press_on(.Tight, .None, [], raw, mut presses, mut unpacker, go_on)?
         if alone is .Some(packed) && (packed.len() < smallest.bytes.len() || smallest.codec == .ZstdOn) {
             smallest = Pressed { bytes: packed, raw: smallest.raw, codec: .Zstd }
         } else if smallest.codec == .ZstdOn {
             smallest = Pressed { bytes: raw.to_vec(), raw: smallest.raw, codec: .Packed }
         }
     }
-    if tightener.base_of(names) is .Some(base) && raw.len() <= BASE_MOST && smallest.bytes.len() > 4 * BASE_NAME {
-        let whole = writer.read(base, mut tightener.unpacker)?
-        let packed = tightener.press_on(.TightOnBase, .Some(base), whole, raw, go_on)?
+    if base is .Some(_) && raw.len() <= BASE_MOST && smallest.bytes.len() > 4 * BASE_NAME {
+        let packed = press_on(.TightOnBase, base, whole, raw, mut presses, mut unpacker, go_on)?
         if packed is .Some(bytes) && bytes.len() < smallest.bytes.len() / 4 * 3 { smallest = Pressed { bytes, raw: smallest.raw, codec: .ZstdOn } }
     }
-    let placed = writer.file.store(smallest)?
-    if placed.codec != .ZstdOn && raw.len() <= BASE_MOST { for name in names { tightener.bases.insert(name, placed) } }
-    placed
+    smallest
 }
 
-priv fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> {
+fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.file.Extent> {
     for name in names {
         if tightener.bases.get_cloned(name) is .Some(extent) { return .Some(extent) }
     }
@@ -237,16 +241,16 @@ priv fn Tightener.base_of(tightener: Tightener, names: [u64]) -> Option<record.f
 }
 
 /// Packs a section, on `whole` when it has a base, and unpacks it again. Nothing when that doesn't give the same.
-priv fn Tightener.press_on(mut tightener: Tightener, press: Press, base: Option<record.file.Extent>, whole: [u8], raw: [u8], go_on: () -> bool) -> Option<Vec<u8>> needs { codec.zstd.Library } fails { NotWritten } {
+priv fn press_on(press: Press, base: Option<record.file.Extent>, whole: [u8], raw: [u8], mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Option<Vec<u8>> needs { codec.zstd.Library } fails { NotWritten } {
     let out = std.bytes.Bytes.new()
     if base is .Some(extent) { push_link(mut out, extent) }
-    let packed = tightener.presses.press_on(press, whole, raw, out.into_vec(), go_on)?
-    let proof = tightener.proof(base is .Some(_), whole, packed, raw.len().to_u32()) catch { why => fail .Held(why) }
+    let packed = presses.press_on(press, whole, raw, out.into_vec(), go_on)?
+    let proof = unpacked(base is .Some(_), whole, packed, raw.len().to_u32(), mut unpacker) catch { why => fail .Held(why) }
     if proof == raw { .Some(packed) } else { .None }
 }
 
-priv fn Tightener.proof(mut tightener: Tightener, is_based: bool, whole: [u8], packed: [u8], raw: u32) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
-    if is_based { tightener.unpacker.unpack_on(whole, packed, raw)? } else { tightener.unpacker.unpack(.Zstd, packed.to_vec(), raw)? }
+priv fn unpacked(is_based: bool, whole: [u8], packed: [u8], raw: u32, mut unpacker: record.file.Unpacker) -> Vec<u8> needs { codec.zstd.Library } fails { record.file.Refused } {
+    if is_based { unpacker.unpack_on(whole, packed, raw)? } else { unpacker.unpack(.Zstd, packed.to_vec(), raw)? }
 }
 
 /// Notes which recording this one was packed from, and that nothing in it is to be laid out anew.

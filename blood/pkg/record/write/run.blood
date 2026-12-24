@@ -126,30 +126,6 @@ fn push_edit(mut out: std.bytes.Bytes, next: [u8], before: [u8]) -> u64 {
     next.len() - kept.front - kept.back
 }
 
-/// Takes back the changes of the last hour when that hour is `hour`.
-pub fn ChangeRun.drop_hour(mut run: ChangeRun, hour: i32, kind: record.file.ColumnKind) {
-    let hours = run.hours.len()
-    if hours == 0 || run.hours[hours - 1] != hour { return }
-    let keep = if hours == 1 { 0u64 } else { run.ends[hours - 2].to_u64() }
-    if kind == .Bytes {
-        let end: u64 = 0
-        for at in 0..keep {
-            if run.state(at) == .Value { end += edit_at(run.edits, end).length }
-        }
-        run.edits.truncate(end)
-    }
-    run.hours.truncate(hours - 1)
-    run.ends.truncate(hours - 1)
-    let far: u64 = 0
-    for at in keep..run.rows.len() {
-        if run.steps.near[at] == FAR { far += 1 }
-    }
-    run.steps.near.truncate(keep)
-    run.steps.far.truncate(run.steps.far.len() - far)
-    run.rows.truncate(keep)
-    run.states.truncate(keep)
-}
-
 /// Where the edit that begins at `from` lies.
 fn edit_at(edits: [u8], from: u64) -> Piece {
     let at = from

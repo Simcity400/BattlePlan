@@ -273,7 +273,10 @@ priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, path: s
         }
         13 => {
             writer.commit()?
-            if trace { out.push_str("commit ${writer.revision()} at ${stand.hour - 1}: ${writer.len()} bytes\n") }
+            if trace {
+                let held = writer.held()
+                out.push_str("commit ${writer.revision()} at ${stand.hour - 1}: ${writer.len()} bytes\nmemory ${held.total()} keys ${held.keys} open ${held.open} packed ${held.packed} waiting ${held.waiting}\n")
+            }
         }
         14 => {
             let leaves_out: Vec<u32> = []

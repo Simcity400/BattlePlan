@@ -217,8 +217,6 @@ priv fn Staged.cell(staged: Staged, kind: record.file.ColumnKind, bytes: [u8]) -
     }
 }
 
-fn Column.has_staged(column: Column) -> bool { !column.staged.is_empty() }
-
 /// Puts the hour's cells into their places and the changes among them into the epoch. The table has `rows` rows.
 fn Column.apply(mut column: Column, hour: i32, rows: u64) fails { record.file.Refused } {
     if column.staged.is_empty() { return }

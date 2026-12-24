@@ -266,15 +266,31 @@ fn StateTable.rest(mut table: StateTable, hour: i32) fails { NotWritten } {
     for column in mut table.columns { column.rest(hour) catch { why => fail .Held(why) } }
 }
 
-/// The memory of the table: keys, cells that lie open, packed cells, and what waits to be written.
-pub fn StateTable.memory(table: StateTable) -> (u64, u64, u64, u64) {
-    let (open, packed, waiting) = (0u64, 0u64, 0u64)
+/// The bytes that a table or a writer holds: keys, cells that lie open, packed cells, and what waits to be written.
+@derive(Copy)
+pub struct Held {
+    pub keys: u64
+    pub open: u64
+    pub packed: u64
+    pub waiting: u64
+}
+
+pub fn Held.total(held: Held) -> u64 { held.keys + held.open + held.packed + held.waiting }
+
+fn StateTable.held(table: StateTable) -> Held {
+    let held = Held { keys: table.keys.size(), open: 0, packed: 0, waiting: 0 }
     for column in table.columns {
-        for chunk in column.open { open += chunk.size() }
-        for chunk in column.chunks { packed += chunk.packed.len() + 64 }
-        waiting += column.unsaved()
+        for chunk in column.open { held.open += chunk.size() }
+        for chunk in column.chunks { held.packed += chunk.packed.len() + 64 }
+        held.waiting += column.unsaved()
     }
-    (table.keys.size(), open, packed, waiting)
+    held
+}
+
+/// Hands over what one column keeps waiting, without a commit.
+fn StateTable.flush_column(mut table: StateTable, column: u64, hour: i32, mut out: Vec<Waiting>) fails { NotWritten } {
+    let piece = table.columns[column].commit(hour) catch { why => fail .Held(why) }
+    if piece is .Some(held) { out.push(Waiting.of(table.index, column.to_u32(), held)) }
 }
 
 /// The declaration of a table: its columns with their fields, kinds and classes.

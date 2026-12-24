@@ -44,22 +44,38 @@ fn Cuts.of(cuts: Cuts, column: record.file.Column, first: i32) -> Option<[Cut]> 
 /// What an epoch takes in the directory.
 priv const ENTRY_BYTES: u64 = 60
 
-/// Decides about every epoch of a run. Asks `go_on` before each column.
-fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+/// Decides about every epoch of a run, its tables side by side.
+fn plan_cuts(container: record.file.Container, directory: record.file.RunDirectory, kappa: u64) -> Cuts needs { Writing } fails { NotWritten } {
+    let tables: Vec<u64> = [at for at in 0..directory.tables.len() if directory.tables[at].shape == .State]
+    let planned = std.tasks.par_map_dynamic(tables, 1) { at => try plan_table(container, directory.tables[at], kappa) }
+    let all = Cuts.none()
+    for made in move planned { all.take((move made)?) }
+    all
+}
+
+/// Adds what was decided about another table.
+priv fn Cuts.take(mut cuts: Cuts, more: Cuts) {
+    let before = cuts.cuts.len()
+    for key in more.places.keys_view() { if more.places.get_cloned(key) is .Some((from, to)) { let _ = cuts.places.insert(key, (from + before, to + before)) } }
+    cuts.cuts.append_copy(more.cuts)
+    cuts.added += more.added
+}
+
+priv fn plan_table(container: record.file.Container, table: record.file.TableDirectory, kappa: u64) -> Cuts needs { record.file.Reading } fails { NotWritten } {
+    let presses = Presses.new()
+    defer presses.close()
+    let unpacker = container.unpacker()
+    defer unpacker.close()
     let cuts = Cuts.none()
-    for table in directory.tables {
-        if table.shape != .State { continue }
-        for column in table.columns {
-            let named = record.file.Column { table: table.table, field: column.field }
-            if record.layout.reader_of(named) == .Nobody { continue }
-            if !go_on() { fail .Stopped }
-            for year in 0..=column.years.len() {
-                let epochs = container.epochs_written(column, year, column.years.len(), mut unpacker) catch { why => fail .Held(why) }
-                for entry in epochs.entries {
-                    if entry.changes == 0 || entry.last <= entry.first + 1 { continue }
-                    let epoch = LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, source: .None, raw: 0 }
-                    cuts.cut_epoch(container, epoch, named, column.kind, kappa, mut presses, mut unpacker)?
-                }
+    for column in table.columns {
+        let named = record.file.Column { table: table.table, field: column.field }
+        if record.layout.reader_of(named) == .Nobody { continue }
+        for year in 0..=column.years.len() {
+            let epochs = container.epochs_written(column, year, column.years.len(), mut unpacker) catch { why => fail .Held(why) }
+            for entry in epochs.entries {
+                if entry.changes == 0 || entry.last <= entry.first + 1 { continue }
+                let epoch = LaidEpoch { entry, parts: epochs.parts_of(entry).to_vec(), is_done: false, source: .None, raw: 0 }
+                cuts.cut_epoch(container, epoch, named, column.kind, kappa, mut presses, mut unpacker)?
             }
         }
     }

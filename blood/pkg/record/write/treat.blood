@@ -135,11 +135,12 @@ priv const GONE: u16 = std.u16.MAX
 
 priv fn new_form(forms: [Option<u16>], id: u16) -> u16 { if id.to_u64() < forms.len() { forms[id.to_u64()] ?? GONE } else { GONE } }
 
-priv fn plan_runs(container: record.file.Container, kappa: u64, mut tightener: Tightener, go_on: () -> bool) -> Vec<Cuts> needs { record.file.Reading } fails { NotWritten } {
+priv fn plan_runs(container: record.file.Container, kappa: u64, mut tightener: Tightener, go_on: () -> bool) -> Vec<Cuts> needs { Writing } fails { NotWritten } {
     let plans: Vec<Cuts> = []
     for run in container.runs {
+        if !go_on() { fail .Stopped }
         let directory = container.run_directory(run, mut tightener.unpacker) catch { why => fail .Held(why) }
-        plans.push(plan_cuts(container, directory, kappa, mut tightener.presses, mut tightener.unpacker, go_on)?)
+        plans.push(plan_cuts(container, directory, kappa)?)
     }
     plans
 }
@@ -166,21 +167,47 @@ priv fn Writer.treat_run(mut writer: Writer, container: record.file.Container, m
     for at in 0..laying.works.len() { works.insert(laying.works[at].part, at) }
     let order = laying.image.order()
     let placed: Vec<record.file.Extent> = Vec.filled(laying.image.parts.len(), nowhere())
+    let jobs: Vec<TightJob> = []
+    let waiting: Vec<u64> = []
+    let bytes: u64 = 0
     for at in order.parts {
-        placed[at] = if works.get_cloned(at) is .Some(work) {
-            let raw = make_raw(container, laying.works[work].work, mut tightener.unpacker) catch { why => fail .Held(why) }
-            writer.put_tight(raw, names[at], mut tightener, go_on)?
-        } else {
-            match laying.image.parts[at].source {
-                .Copied(extent) => writer.take_tight(container, extent, names[at], mut tightener, go_on)?
-                .Page(epochs) => writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed_at(placed, extent) })))?
-                _ => fail .Misused { why: "a run's layout holds a piece it never laid" }
-            }
-        }
+        let source: TightSource = if works.get_cloned(at) is .Some(work) {
+            .Made(std.mem.replace(mut laying.works[work].work, .Raw([])))
+        } else if laying.image.parts[at].source is .Copied(extent) {
+            .Taken(extent)
+        } else { break }
+        let base = tightener.base_of(names[at])
+        let whole: Vec<u8> = if base is .Some(extent) { writer.read(extent, mut tightener.unpacker)? } else { [] }
+        bytes += whole.len() + match source { .Made(work) => work.length(), .Taken(extent) => extent.raw.to_u64() }
+        jobs.push(TightJob { source, names: std.mem.take(mut names[at]), base, whole })
+        waiting.push(at)
+        if bytes < ROUND { continue }
+        if !go_on() { fail .Stopped }
+        writer.store_round(container, std.mem.take(mut jobs), std.mem.take(mut waiting), mut placed, mut tightener)?
+        bytes = 0
+    }
+    writer.store_round(container, jobs, waiting, mut placed, mut tightener)?
+    for at in order.parts {
+        if laying.image.parts[at].source is .Page(epochs) { placed[at] = writer.put(.Live, encode_year_page(moved_epochs(epochs, { extent => placed_at(placed, extent) })))? }
     }
     move_directory(mut laid, { extent => placed_at(placed, extent) })
     for table in move found { laid.tables.push(writer.store_found(table)?) }
     writer.put_finished(mut laid)?
+}
+
+/// How many raw bytes are packed before somebody is asked whether to go on.
+priv const ROUND: u64 = 33_554_432
+
+/// Packs some sections side by side and stores them in their order.
+priv fn Writer.store_round(mut writer: Writer, container: record.file.Container, move jobs: Vec<TightJob>, move parts: Vec<u64>, mut placed: Vec<record.file.Extent>, mut tightener: Tightener) needs { Writing } fails { NotWritten } {
+    let next: u64 = 0
+    let all = tighten_beside(container, jobs)?
+    for made in move all {
+        let extent = writer.file.store(made.packed)?
+        if made.may_carry { tightener.carry(jobs[next].names, extent) }
+        placed[parts[next]] = extent
+        next += 1
+    }
 }
 
 priv fn placed_at(placed: [record.file.Extent], extent: record.file.Extent) -> record.file.Extent { if part_of(extent) is .Some(at) { placed[at] } else { extent } }

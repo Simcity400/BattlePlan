@@ -187,20 +187,73 @@ impl<'a> Read<'a> {
 const CHAIN: &str = "recorder.records";
 const RESUME: &str = "recorder.resume";
 
+#[derive(Clone, Default)]
+struct Shared {
+    bytes: Arc<std::sync::RwLock<Vec<u8>>>,
+    is_file: bool,
+}
+
+impl Shared {
+    fn all(&self) -> Vec<u8> {
+        self.bytes.read().expect("the bytes").clone()
+    }
+}
+
+impl ReadAt for Shared {
+    fn len(&self) -> io::Result<u64> {
+        Ok(self.bytes.read().expect("the bytes").len() as u64)
+    }
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        out.copy_from_slice(self.bytes.read().expect("the bytes").get(at as usize..at as usize + out.len()).ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+}
+
+impl recording_format::Sink for Shared {
+    fn len(&self) -> u64 {
+        self.bytes.read().expect("the bytes").len() as u64
+    }
+    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.bytes.write().expect("the bytes").extend_from_slice(bytes);
+        Ok(())
+    }
+    fn sync(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn read_at(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        ReadAt::read_at(self, at, out)
+    }
+    fn write_at(&mut self, at: u64, bytes: &[u8]) -> io::Result<()> {
+        self.bytes.write().expect("the bytes")[at as usize..at as usize + bytes.len()].copy_from_slice(bytes);
+        Ok(())
+    }
+    fn set_len(&mut self, length: u64) -> io::Result<()> {
+        self.bytes.write().expect("the bytes").resize(length as usize, 0);
+        Ok(())
+    }
+    fn reader(&self) -> Option<Arc<dyn ReadAt + Send + Sync>> {
+        self.is_file.then(|| Arc::new(self.clone()) as Arc<dyn ReadAt + Send + Sync>)
+    }
+}
+
+fn empty() -> Shared {
+    Shared { bytes: Arc::default(), is_file: std::env::var_os("R4_FILE").is_some() }
+}
+
 struct Play {
-    writer: Option<FileWriter<Vec<u8>>>,
+    writer: Option<FileWriter<Shared>>,
     rules: CloseRules,
     codec: Codec,
     floor: u64,
 }
 
 impl Play {
-    fn writer(&mut self) -> &mut FileWriter<Vec<u8>> {
+    fn writer(&mut self) -> &mut FileWriter<Shared> {
         self.writer.as_mut().expect("a writer")
     }
 
     fn open(&mut self, length: u64) -> Res<RecordingFile> {
-        let bytes = self.writer().sink()[..length as usize].to_vec();
+        let bytes = self.writer().sink().all()[..length as usize].to_vec();
         Ok(RecordingFile::open(Arc::new(bytes) as Arc<dyn ReadAt + Send + Sync>)?)
     }
 
@@ -224,7 +277,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             continue;
         }
         if play.writer.is_none() {
-            let mut writer = FileWriter::create(Vec::new())?.with_codec(play.codec).with_rules(play.rules);
+            let mut writer = FileWriter::create(empty())?.with_codec(play.codec).with_rules(play.rules);
             writer.set_parallel_compression(false);
             play.writer = Some(writer);
         }
@@ -300,7 +353,8 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             13 => {
                 play.writer().commit()?;
                 if trace {
-                    println!("commit {} at {}: {} bytes", play.writer().revision(), hour - 1, play.writer().sink().len());
+                    println!("commit {} at {}: {} bytes", play.writer().revision(), hour - 1, play.writer().sink().all().len());
+                    println!("memory {}", play.writer().memory_bytes().total());
                 }
             }
             14 => {
@@ -327,10 +381,9 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             }
             18 => {
                 let writer = play.writer.take().expect("a writer");
-                let bytes = writer.into_sink();
-                let file = RecordingFile::open(Arc::new(bytes.clone()) as Arc<dyn ReadAt + Send + Sync>)?;
-                let mut sink = bytes;
-                sink.truncate(file.revision().length as usize);
+                let mut sink = writer.into_sink();
+                let file = RecordingFile::open(Arc::new(sink.all()) as Arc<dyn ReadAt + Send + Sync>)?;
+                recording_format::Sink::set_len(&mut sink, file.revision().length)?;
                 let mut writer = FileWriter::resume(sink, &file, play.codec, play.rules)?;
                 writer.set_parallel_compression(false);
                 play.writer = Some(writer);
@@ -348,7 +401,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
                 play.writer().named(CHAIN, &body)?;
             }
             21 => {
-                let length = play.writer().sink().len() as u64;
+                let length = play.writer().sink().all().len() as u64;
                 let floor = play.floor;
                 let from = play.writer().settled()?.from(false).max(floor);
                 if from < length {
@@ -380,7 +433,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
                     if !had_pending && settled.moving.is_none() && settled.revision == play.writer().revision() && settled.hours == play.writer().hours() {
                         break;
                     }
-                    let length = play.writer().sink().len() as u64;
+                    let length = play.writer().sink().all().len() as u64;
                     let from = settled.from(true).max(floor);
                     if from >= length {
                         break;
@@ -396,8 +449,8 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             }
             25 => play.floor = play.writer().facts_floor(),
             26 => {
-                let file = RecordingFile::open(Arc::new(play.writer().sink().clone()) as Arc<dyn ReadAt + Send + Sync>)?;
-                let mut out = FileWriter::create(Vec::new())?;
+                let file = RecordingFile::open(Arc::new(play.writer().sink().all()) as Arc<dyn ReadAt + Send + Sync>)?;
+                let mut out = FileWriter::create(empty())?;
                 out.set_parallel_compression(false);
                 let mut go = || true;
                 out.copy_facts(&file)?;
@@ -416,10 +469,10 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
     if trace {
         println!("memory {:?}", play.writer().memory_bytes());
     }
-    Ok(play.writer.take().map(FileWriter::into_sink).unwrap_or_default())
+    Ok(play.writer.take().map(|writer| writer.into_sink().all()).unwrap_or_default())
 }
 
-fn copy_beside_runs(file: &RecordingFile, out: &mut FileWriter<Vec<u8>>) -> Res<()> {
+fn copy_beside_runs(file: &RecordingFile, out: &mut FileWriter<Shared>) -> Res<()> {
     let mut chunks = Vec::new();
     let mut next = file.root().named.iter().find(|(name, _)| name == CHAIN).map(|(_, extent)| *extent);
     while let Some(extent) = next {

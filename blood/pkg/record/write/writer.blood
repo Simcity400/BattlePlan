@@ -129,14 +129,23 @@ pub fn Writer.declare(mut writer: Writer, at: u64, move table: record.file.Table
 }
 
 /// The raw bytes that are packed in one go.
-priv const BATCH: u64 = 2_097_152
+priv const BATCH: u64 = 8_388_608
 
 /// Stores sections in their order and enters them into the directory of a run.
 fn Writer.store_all(mut writer: Writer, at: u64, move waiting: Vec<Waiting>) needs { Writing } fails { NotWritten } {
+    let raws: Vec<Vec<u8>> = Vec.with_capacity(waiting.len())
+    let places: Vec<(u32, Place)> = Vec.with_capacity(waiting.len())
     for held in move waiting {
         let Waiting { table, place, raw } = held
-        let extent = if raw.is_empty() { nowhere() } else { writer.put(.Live, raw)? }
-        writer.runs[at].enter(table, place, extent)?
+        raws.push(raw)
+        places.push((table, place))
+    }
+    let packed = press_beside(raws, .Live)?
+    let next: u64 = 0
+    for section in move packed {
+        let extent = if section.raw == 0 { nowhere() } else { writer.file.store(section)? }
+        writer.runs[at].enter(places[next].0, places[next].1, extent)?
+        next += 1
     }
 }
 
@@ -199,6 +208,46 @@ pub fn Writer.end_hour(mut writer: Writer, at: u64, hour: i32) needs { Writing }
     }
     writer.runs[at].ended = .Some(hour)
     writer.store_all(at, waiting)?
+    if hour % WEIGHED_HOURS == 0 { writer.hold_down(at, hour)? }
+}
+
+/// How many bytes may wait for the next commit, and how often that is looked at. The recorder runs beside the game.
+priv const MOST_HELD: u64 = 25_165_824
+priv const WEIGHED_HOURS: i32 = 16
+
+/// Writes the columns that keep most waiting, until half of what may wait is left.
+priv fn Writer.hold_down(mut writer: Writer, at: u64, hour: i32) needs { Writing } fails { NotWritten } {
+    let total: u64 = 0
+    let columns: Vec<(u64, u64, u64)> = []
+    for place in 0..writer.runs[at].states.len() {
+        for column in 0..writer.runs[at].states[place].columns.len() {
+            let bytes = writer.runs[at].states[place].columns[column].unsaved()
+            total += bytes
+            if bytes > 0 { columns.push((std.u64.MAX - bytes, place, column)) }
+        }
+    }
+    if total <= MOST_HELD { return }
+    columns.sort()
+    let waiting: Vec<Waiting> = []
+    for (left, place, column) in columns {
+        if total <= MOST_HELD / 2 { break }
+        writer.runs[at].states[place].flush_column(column, hour, mut waiting)?
+        total -= std.u64.MAX - left
+        writer.store_batch(at, mut waiting)?
+    }
+    writer.store_all(at, waiting)?
+}
+
+/// The memory that the writer's tables take.
+pub fn Writer.held(writer: Writer) -> Held {
+    let held = Held { keys: 0, open: 0, packed: 0, waiting: 0 }
+    for run in writer.runs {
+        for table in run.states {
+            let own = table.held()
+            held = Held { keys: held.keys + own.keys, open: held.open + own.open, packed: held.packed + own.packed, waiting: held.waiting + own.waiting }
+        }
+    }
+    held
 }
 
 /// Writes everything of a run that the file doesn't hold yet, and its directory. `leaves_out` are tables that a run that ends

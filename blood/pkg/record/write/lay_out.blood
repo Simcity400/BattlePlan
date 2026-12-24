@@ -21,7 +21,7 @@ const RECOVERY_FORMS: [str; 2] = ["recorder.strings", "recorder.texts"]
 pub const RECORDS_NAME: str = "recorder.records"
 
 /// Lays out what `begun` names. `container` is the recording as it was then. Asks `go_on` before each section that it makes.
-pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, go_on: () -> bool) -> Image needs { record.file.Reading } fails { NotWritten } {
+pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
     let unpacker = record.file.Unpacker.open()
     let laid = try plan(container, begun, manner, mut unpacker)
     let made: Result<Image, NotWritten> = match move laid {
@@ -39,9 +39,20 @@ pub fn lay_out(container: record.file.Container, begun: Begun, manner: Manner, g
     image
 }
 
-priv fn make_all(container: record.file.Container, move laying: Laying, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Image needs { record.file.Reading } fails { NotWritten } {
+priv fn make_all(container: record.file.Container, move laying: Laying, mut presses: Presses, mut unpacker: record.file.Unpacker, go_on: () -> bool) -> Image needs { Writing } fails { NotWritten } {
     let Laying { image, works, ends, .. } = laying
     let press: Press = if ends { .Settled } else { .Live }
+    if ends {
+        // The session is over and somebody waits, so all threads take part.
+        if !go_on() { fail .Stopped }
+        let next: u64 = 0
+        let made = make_beside(container, works, press)?
+        for pressed in move made {
+            image.parts[works[next].part].source = .Pressed(pressed)
+            next += 1
+        }
+        return image
+    }
     for held in move works {
         if !go_on() { fail .Stopped }
         let pressed = make(container, held.work, press, mut presses, mut unpacker)?
