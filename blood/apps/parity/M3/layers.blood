@@ -265,7 +265,8 @@ fn walk_layers(path: str, seed: u64, steps: u64, other: str, commits: [u64]) -> 
     }
     let camera = map.layers.run.Heights { height: 100.0f32, target: .None }
     let ground = map.layers.run.Ground { west: 0.0f32, east: 9.0f32, south: 0.0f32, north: 1.0f32 }
-    let world = map.world.World {}
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
     let made: Vec<u64> = Vec.filled(64, 0u64)
     let met = Met { turns: 0, built: 0, kept: 0, refused: 0, gaps: 0, joined: 0, grown: 0, adopted: 0, changed: 0, wrong: [] }
     let hour = one.runs[0].directory.through

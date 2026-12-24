@@ -210,7 +210,8 @@ priv fn Bench.turn(mut bench: Bench, on: record.file.Recording, hour: i32, mut m
 
 priv fn Bench.part(mut bench: Bench, on: record.file.Recording, hour: i32, part: Part, mut made: Pretended) needs { record.file.Reading, std.tasks.Tasks } {
     map.hour.show(on, bench.history, map.hour.Near.nothing(), map.hour.Moment { at: record.file.RunHour { run: 1, hour }, read_from: 1_000 }, bench.chosen, mut bench.shown)
-    let world = map.world.World {}
+    let nothing = map.world.Parts.nothing()
+    let world = nothing.bare()
     let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
     // The real layers are not here yet, so none of these builds anything.
     bench.layers.build_with(scene, part) { given => try made.build(given) }
@@ -257,7 +258,8 @@ test "a layer is built when something it reads has changed, and a failure takes 
         let refusing = set_of([(.Viewer, named([])), (.Political, named([])), (.Radar, named([])), (.Naval, named([MOVING]))])
         refusing.refused = [.Some(map.hour.withheld("a")), .Some(map.hour.withheld("b")), .Some(map.hour.withheld("c")), .Some(map.hour.withheld("d"))]
         bench.layers.adopt(refusing, bench.shown)
-        let world = map.world.World {}
+        let nothing = map.world.Parts.nothing()
+        let world = nothing.bare()
         let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         provide { sys.maths.C, sys.maths.C64 } { for part in [Part.Front, Part.Beside, Part.Every] { bench.layers.build(scene, part) } }
         assert told(bench.layers) == "viewer 3: a, political 3: b, radar 3: c, naval 3: d"
@@ -300,7 +302,8 @@ test "a layer gets no column that only another one named" {
         }
         // No layer gets the result of one that it does not name.
         let used = Used.nothing()
-        let world = map.world.World {}
+        let nothing = map.world.Parts.nothing()
+        let world = nothing.bare()
         let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         let given = scene.given(.Snow, bench.chosen, used, bench.layers)
         assert (try given.viewer()) is .Err(why) && why.why == "The snow layer is refused: it reads the viewer layer, which it does not name among those it needs"
@@ -699,7 +702,8 @@ test "each layer gets the result of the ones it names" {
         let bench = Bench.new(on, set_of([(.Viewer, named([])), (.Vision, named([])), (.Naval, named([])), (.Engagements, named([])), (.Relations, named([])), (.Rails, named([]))]))
         let made = Pretended.new()
         let _ = bench.turn(on, 1_200, mut made)
-        let world = map.world.World {}
+        let nothing = map.world.Parts.nothing()
+        let world = nothing.bare()
         let scene = Scene { hour: bench.shown.look(bench.history), world, options: bench.options, camera: bench.camera, ground: bench.ground }
         let used = Used.nothing()
         assert (try scene.given(.Trains, bench.chosen, used, bench.layers).viewer()) is .Ok(_) && (try scene.given(.Trains, bench.chosen, used, bench.layers).rails()) is .Ok(_)

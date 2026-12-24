@@ -1,0 +1,400 @@
+/// With whose eyes the map is seen, and what they see: units, bases, provinces, battles.
+namespace map.base.sight
+
+/// How it came to the country that looks.
+@derive(Eq)
+pub enum Resolution {
+    Recorded
+    Requested
+    /// The recording names no player, so the first country looks.
+    NoPlayer
+    /// The country that was asked for is not there.
+    Absent(str)
+}
+
+/// The slot of the country that looks at the map. `tags` are the countries by slot. Nothing when there is none.
+pub fn resolve(recorded: Option<u32>, tags: std.BTreeMap<u32, str>, country: map.layers.run.Country) -> Option<(u32, Resolution)> {
+    let first: Option<u32> = if tags.first_key_value_cloned() is .Some((slot, _)) { .Some(slot) } else { .None }
+    let fallback = if recorded is .Some(_) { recorded } else { first }
+    let asked = match country {
+        .Recorded => {
+            let .Some(slot) = fallback else { return .None }
+            return .Some((slot, if recorded is .Some(_) { .Recorded } else { .NoPlayer }))
+        }
+        .Tag(tag) => {
+            let found: Option<u32> = .None
+            tags.for_each { slot, name => if found is .None && std.text.ascii_lower_str(name) == std.text.ascii_lower_str(tag) { found = .Some(slot) } }
+            if found is .Some(slot) { return .Some((slot, .Requested)) }
+            tag.clone()
+        }
+        .Slot { slot, tag } => {
+            if tags.contains(slot) { return .Some((slot, .Requested)) }
+            if tag.is_empty() { "country slot $slot" } else { tag.clone() }
+        }
+    }
+    let .Some(slot) = fallback else { return .None }
+    .Some((slot, .Absent(asked)))
+}
+
+pub const VIEWER_READS: [record.derive.Reads; 1] = [record.derive.Reads { table: .LocalPlayer, columns: "country observer_country" }]
+const VIEWER_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(VIEWER_READS)
+
+/// The slot of the country that the recording's own player saw the map as. Needs `VIEWER_READS`.
+pub fn recorded_viewer(frame: record.derive.Frame, links: record.derive.Links) -> Option<u32> fails { record.Invalid } {
+    frame.check_reads(VIEWER_NEEDS)?
+    let rows: Option<Vec<record.tables.domains.presentation.LocalPlayerRow>> = frame.whole()?
+    let .Some(players) = rows else { return .None }
+    if players.len() != 1 { return .None }
+    let .Some(raw) = players[0].viewing_country() else { return .None }
+    links.slot(raw)
+}
+
+/// How much of a unit is seen.
+@derive(Copy, Eq)
+pub enum Sight { Full, Partial, None }
+
+/// From here a unit is seen whole, and from here at all.
+pub const FULL_VISIBILITY: u16 = 250
+pub const SHOWN_VISIBILITY: u16 = 150
+/// From here the things of a province are seen.
+pub const MAP_OBJECT_VISIBILITY: u8 = 50
+/// How well a unit has to be known for that.
+pub const LAND_FULL_LEVEL: i8 = 2
+pub const LAND_SEEN_LEVEL: i8 = 1
+priv const NAVAL_FULL_LEVEL: i8 = 3
+priv const NAVAL_SEEN_LEVEL: i8 = 2
+
+/// Why nobody can say whether two countries see the same.
+@derive(Eq)
+pub enum SharingUnknown {
+    Reference
+    Relations(str)
+    Census(str)
+}
+pub fn SharingUnknown.describe(unknown: SharingUnknown) -> str {
+    match unknown {
+        .Reference => "a country reference is not in CountryLinks"
+        .Relations(input) => "the viewer's relations are not whole this hour ($input)"
+        .Census(input) => input.clone()
+    }
+}
+pub fn SharingUnknown.clause(unknown: SharingUnknown) -> str { if unknown is .Census(input) { input.clone() } else { "vision sharing unknown, ${unknown.describe()}" } }
+
+/// What a country sees at an hour.
+pub struct Vision {
+    pub ours: u32
+    pub resolution: Resolution
+    pub fog: bool
+    /// The table that would have to be there to tell what is seen. While it is missing everything is shown.
+    undecided: Option<str>
+    /// Slots that see what we see, and slots that we fight, rising.
+    shares: Vec<u32>
+    wars: Vec<u32>
+    relations_gap: Option<str>
+    /// How well each unit is known, by unit.
+    levels: Vec<(u64, i8)>
+    unit_modifier: i64
+    /// By province. A province that is not there has none.
+    provinces: Vec<Option<u8>>
+    visibility_gap: Option<str>
+    /// Divisions at sea that are about to land, with the province by which they are seen.
+    landing: Vec<(u64, u32)>
+    truncated: Vec<str>
+    air_intel: Option<Vec<(u32, i64)>>
+    air_defines: Option<AirDefines>
+    navy_intel: Option<Vec<(u32, i64)>>
+    naval_defines: Option<NavalDefines>
+    /// Slots whose air bases we may use.
+    air_access: Option<Vec<u32>>
+    /// The slot of who holds each province of the map, by province. `beyond` has those that the map does not know, rising.
+    controllers: Vec<Option<u32>>
+    beyond: Vec<(u64, Option<u32>)>
+}
+
+priv const FOG_TABLES: [record.tables.Table; 5] = [.UnitIntel, .CountryVisibility, .CountryIntel, .StateVisibility, .RadarCoverage]
+
+/// What `Vision.read` looks at, besides what the rules of `record.derive.visibility` do, and with fog also `FOG_READS`.
+pub const VISION_READS: [record.derive.Reads; 6] = [
+    record.derive.Reads { table: .UnitIntel, columns: "viewer level" }
+    record.derive.Reads { table: .CountryVisibility, columns: "unit_modifier" }
+    record.derive.Reads { table: .CountryIntel, columns: "air navy" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask" }
+    record.derive.Reads { table: .RelationLinks, columns: "links" }
+    record.derive.Reads { table: .Provinces, columns: "controller" }
+]
+
+const VISION_NEEDS: Vec<record.derive.Wanted> = record.derive.gathered(VISION_READS)
+
+priv fn find<T: std.Copy>(rows: [(u64, T)], key: u64) -> Option<T> {
+    let at = std.slice.partition_point(rows, { row => row.0 < key })
+    if at < rows.len() && rows[at].0 == key { .Some(rows[at].1) } else { .None }
+}
+priv fn intel_of(lanes: Option<Vec<(u32, i64)>>, slot: u32) -> Option<i64> {
+    let .Some(rows) = lanes else { return .None }
+    let at = rows.view_of().partition_point({ row => row.0 < slot })
+    .Some(if at < rows.len() && rows[at].0 == slot { rows[at].1 } else { 0 })
+}
+priv fn holds(slots: Vec<u32>, slot: u32) -> bool {
+    let at = slots.view_of().partition_point({ own => own < slot })
+    at < slots.len() && slots[at] == slot
+}
+
+/// `viewer` comes from `resolve`, `slots` are the countries of the hour. `fog` is what the files say, or why it could not be read.
+pub fn Vision.read(frame: record.derive.Frame, links: record.derive.Links, slots: [u32], fog_on: bool, viewer: (u32, Resolution), fog: Result<view FogContent, str>) -> Vision fails { record.Invalid } {
+    frame.check_reads(VISION_NEEDS)?
+    // Without this a table that nobody read would pass for one that the recording lacks, and everything would be shown.
+    if fog_on { frame.check_reads(FOG_NEEDS)? }
+    let (ours, resolution) = viewer
+    let recorded = true
+    for table in FOG_TABLES { if frame.table(table) is .Some(held) && held.stand is .NotRecorded { .. } { recorded = false } }
+    let seen = Vision {
+        ours, resolution: resolution.clone(), fog: fog_on && recorded, undecided: .None, shares: [ours], wars: [], relations_gap: .None, levels: [], unit_modifier: 0, provinces: [], visibility_gap: .None
+        landing: [], truncated: [], air_intel: .None, air_defines: .None, navy_intel: .None, naval_defines: .None, air_access: .None, controllers: [], beyond: []
+    }
+    let between = Between.read(frame, links)?
+    match between.relations {
+        .Ok(own) => {
+            for slot in slots { if own.shared(slot, ours) { seen.shares.push(slot) } }
+            seen.shares.sort()
+            seen.shares.dedup()
+            seen.wars = [slot for slot in own.enemies(ours) if slot != ours]
+        }
+        .Err(gap) => {
+            seen.relations_gap = .Some(gap.why.clone())
+            seen.undecided = .Some(gap.why.clone())
+        }
+    }
+    seen.read_units(frame, links)?
+    seen.read_intel(frame, links)?
+    if fog is .Ok(content) {
+        let features: Option<Vec<record.tables.domains.presentation.SimulationFeatureRow>> = frame.whole()?
+        if features is .Some(rows) && rows.len() == 1 {
+            seen.air_defines = .Some(AirDefines.of(content.defines, rows[0].dlc_mask))
+            seen.naval_defines = .Some(NavalDefines.of(content.defines, rows[0].dlc_mask))
+        }
+    }
+    let access: Option<Vec<record.tables.domains.politics.RelationLinkRow>> = frame.whole()?
+    if access is .Some(rows) {
+        let open = [row.target_index for row in rows if row.links & record.tables.domains.politics.RelationLinkRow.AIR_BASE_ACCESS != 0 && links.slot(row.country) == .Some(ours)]
+        open.sort()
+        seen.air_access = .Some(open)
+    }
+    let provinces = ProvinceColumns { ids: [], controllers: [], holders: [] }
+    if frame.is_complete(.Provinces) {
+        // The ids come from the recording: only those of the map have a place of their own.
+        seen.controllers = Vec.filled(if fog is .Ok(content) { content.topology.count() } else { 0 }, Option<u32>.None)
+        provinces = ProvinceColumns.read(frame, links)?
+        for at in 0..provinces.ids.len() {
+            let (id, holder) = (provinces.ids[at], provinces.holders[at])
+            if id < seen.controllers.len() { seen.controllers[id] = holder } else { seen.beyond.push((id, holder)) }
+        }
+    }
+    if seen.fog {
+        match (try seen.read_fog(frame, links, provinces, between, fog)) {
+            .Ok((bytes, landing)) => {
+                seen.provinces = bytes.clone()
+                seen.landing = landing.clone()
+            }
+            .Err(gap) => seen.visibility_gap = .Some(gap.why.clone())
+        }
+    }
+    seen
+}
+
+/// How well units are known, and how much easier or harder they are to see.
+priv fn Vision.read_units(mut seen: Vision, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
+    let stand: record.derive.Stand = if frame.table(.UnitIntel) is .Some(held) { held.stand.clone() } else { .Unavailable { reason: record.derive.NOT_SELECTED } }
+    match stand {
+        .Unavailable { .. } | .NotRecorded { .. } => if seen.undecided is .None { seen.undecided = .Some("UnitIntel") }
+        .Truncated { .. } => seen.truncated.push("UnitIntel")
+        .Complete => {}
+    }
+    if frame.table(.UnitIntel) is .Some(held) && held.stand.has_rows() {
+        let (viewers, levels) = (held.numbers(frame.hour, "viewer")?, held.numbers(frame.hour, "level")?)
+        // The rows stand by unit and then by place: the last 32 bits of the key. The first of ours counts.
+        for at in 0..viewers.len() {
+            if viewers[at].to_u32() != seen.ours { continue }
+            let unit = held.keys[at].high << 32 | held.keys[at].low >> 32
+            if !seen.levels.is_empty() && seen.levels[seen.levels.len() - 1].0 == unit { continue }
+            seen.levels.push((unit, levels[at].to_i8()))
+        }
+    }
+    let modifiers: Option<Vec<record.tables.domains.presentation.CountryVisibilityRow>> = frame.whole()?
+    if modifiers is .Some(rows) {
+        for row in rows {
+            if links.slot(row.country) == .Some(seen.ours) {
+                seen.unit_modifier = row.unit_modifier
+                break
+            }
+        }
+    } else if seen.undecided is .None { seen.undecided = .Some("CountryVisibility") }
+}
+
+/// What is known of other countries' planes and ships.
+priv fn Vision.read_intel(mut seen: Vision, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
+    let .Some(held) = frame.table(.CountryIntel) else { return }
+    if held.stand is .Truncated { .. } { seen.truncated.push("CountryIntel") }
+    if held.stand != .Complete { return }
+    let (air, navy): (Vec<(u32, i64)>, Vec<(u32, i64)>) = ([], [])
+    for raw in links.raws_of(seen.ours) {
+        let rows: Vec<record.tables.domains.intelligence.CountryIntelRow> = frame.between(record.file.Key { high: 0, low: raw.to_u64() << 32 }, record.file.Key { high: 0, low: raw.to_u64() << 32 | 0xffff_ffff })?
+        for row in rows {
+            if air.find_index({ own => own.0 == row.target_index }) is .Some(_) { continue }
+            air.push((row.target_index, row.air))
+            navy.push((row.target_index, row.navy))
+        }
+    }
+    air.sort()
+    navy.sort()
+    seen.air_intel = .Some(air)
+    seen.navy_intel = .Some(navy)
+}
+
+priv fn Vision.read_fog(seen: Vision, frame: record.derive.Frame, links: record.derive.Links, provinces: ProvinceColumns, between: Between, fog: Result<view FogContent, str>) -> (Vec<Option<u8>>, Vec<(u64, u32)>) fails { record.Invalid } {
+    if fog is .Err(why) { fail record.Invalid { why: why.clone() } }
+    let .Ok(content) = fog else { return ([], []) }
+    let own = record.derive.settled(between.relations)?
+    // The attaches count for the fog alone.
+    own.families.read_attaches(frame, links)?
+    let bytes = seen_provinces(frame, links, provinces, between, seen.ours, content, own)?
+    let landing = seen.landing_units(frame, links, content.topology, own)?
+    (bytes, landing)
+}
+
+/// A division at sea that is about to land on an enemy's shore is seen by the province it goes to.
+priv fn Vision.landing_units(seen: Vision, frame: record.derive.Frame, links: record.derive.Links, topology: Topology, relations: record.derive.visibility.Relations) -> Vec<(u64, u32)> fails { record.Invalid } {
+    let (ids, provinces, owners) = (ids_of(frame, .Divisions), column(frame, .Divisions, "province")?, column(frame, .Divisions, "logical_owner")?)
+    if !frame.is_complete(.DivisionMovement) { fail record.Invalid { why: "DivisionMovement" } }
+    let landing: Vec<(u64, u32)> = []
+    for at in 0..ids.len() {
+        // Few divisions are at sea, and only their ways are looked up.
+        if !topology.is_sea(provinces[at].to_u32()) { continue }
+        let found: Option<record.tables.domains.land.DivisionMovementRow> = frame.find_by(ids[at]) catch { record.Invalid { .. } => refused("DivisionMovement")? }
+        let .Some(movement) = found else { fail record.Invalid { why: "DivisionMovement division" } }
+        if movement.path.is_empty() { continue }
+        let next = movement.path[0]
+        if !topology.is_land(next) { continue }
+        let .Some(controller) = seen.province_controller(next) else { fail record.Invalid { why: "invasion target controller" } }
+        let owner = links.slot_or(owners[at].to_u32(), "invasion division owner")?
+        if relations.at_war(controller, owner) { landing.push((ids[at], next)) }
+    }
+    landing
+}
+
+pub fn Vision.undecided(seen: Vision) -> Option<str> { if seen.fog { seen.undecided.clone() } else { .None } }
+pub fn Vision.visibility_gap(seen: Vision) -> Option<str> { if seen.fog { seen.visibility_gap.clone() } else { .None } }
+pub fn Vision.truncated(seen: Vision) -> Vec<str> { if seen.fog { seen.truncated.clone() } else { [] } }
+pub fn Vision.revealed_provinces(seen: Vision) -> u64 {
+    let count: u64 = 0
+    for own in seen.provinces { if (own ?? 0) > 0 { count += 1 } }
+    count
+}
+/// How well each province is seen, unless there is no fog or nobody knows.
+pub fn Vision.province_fog(seen: Vision) -> Option<[Option<u8>]> from { seen } { if seen.fog && seen.visibility_gap is .None { .Some(seen.provinces) } else { .None } }
+
+priv fn Vision.held_byte(seen: Vision, province: u32) -> Option<u8> { if province.to_u64() < seen.provinces.len() { seen.provinces[province.to_u64()] } else { .None } }
+pub fn Vision.province_byte(seen: Vision, province: u32) -> Option<u8> { if seen.fog { seen.held_byte(province) } else { .Some(255) } }
+pub fn Vision.sees_province_object(seen: Vision, province: u32, always_shown: bool) -> Option<bool> {
+    if always_shown { return .Some(true) }
+    if seen.province_byte(province) is .Some(own) { .Some(own >= MAP_OBJECT_VISIBILITY) } else { .None }
+}
+pub fn Vision.province_controller(seen: Vision, province: u32) -> Option<u32> { if province.to_u64() < seen.controllers.len() { seen.controllers[province.to_u64()] } else { find(seen.beyond, province.to_u64()) ?? .None } }
+
+/// How much a counter of an air base of `owner` tells.
+pub fn Vision.air_port_level(seen: Vision, owner: u32) -> Option<u8> {
+    let shared = holds(seen.shares, owner)
+    if seen.fog && seen.undecided is .Some(_) && !shared { return .None }
+    let .Some(defines) = seen.air_defines else { return .None }
+    defines.level(intel_of(seen.air_intel, owner), shared, seen.fog)
+}
+pub fn Vision.sees_air_port_detail(seen: Vision, owner: u32) -> Option<bool> { if seen.air_port_level(owner) is .Some(level) { .Some(level > 0) } else { .None } }
+pub fn Vision.air_count_range(seen: Vision, controller: u32, count: i32, seed: u32, hour: i32) -> Option<([i32; 2], bool)> {
+    let known = try seen.shares_vision_or_fog(controller)
+    let .Ok(shared) = known else { return .None }
+    let .Some(defines) = seen.air_defines else { return .None }
+    defines.count_range(count, intel_of(seen.air_intel, controller), shared, seen.fog, seed, hour)
+}
+pub fn Vision.sees_air_base(seen: Vision, province: u32, controller: u32) -> Option<bool> {
+    if !seen.fog || controller == seen.ours { return .Some(true) }
+    let access: Option<bool> = if seen.air_access is .Some(open) { .Some(holds(open, controller)) } else { .None }
+    let intel: Option<bool> = if seen.air_defines is .Some(defines) { defines.show_ports(intel_of(seen.air_intel, controller), holds(seen.shares, controller), seen.fog) } else { .None }
+    let near: Option<bool> = if seen.province_byte(province) is .Some(own) { .Some(own >= MAP_OBJECT_VISIBILITY) } else { .None }
+    if access == .Some(true) || intel == .Some(true) || near == .Some(true) { return .Some(true) }
+    if seen.undecided is .None && access is .Some(_) && intel is .Some(_) && near is .Some(_) { .Some(false) } else { .None }
+}
+pub fn Vision.naval_port_detail(seen: Vision, owner: u32) -> Option<u8> {
+    let .Some(defines) = seen.naval_defines else { return .None }
+    defines.level(intel_of(seen.navy_intel, owner), holds(seen.shares, owner), seen.fog)
+}
+
+/// Whether a country sees what we see.
+pub fn Vision.shares_vision_proven(seen: Vision, slot: u32) -> bool fails { SharingUnknown } {
+    if holds(seen.shares, slot) { return true }
+    if seen.relations_gap is .Some(input) { fail .Relations(input.clone()) }
+    false
+}
+pub fn Vision.shares_vision_or_fog(seen: Vision, slot: u32) -> bool fails { SharingUnknown } { if seen.fog { seen.shares_vision_proven(slot)? } else { true } }
+pub fn Vision.at_war_proven(seen: Vision, slot: u32) -> bool fails { SharingUnknown } {
+    if holds(seen.wars, slot) { return true }
+    if slot == seen.ours { return false }
+    if seen.relations_gap is .Some(input) { fail .Relations(input.clone()) }
+    false
+}
+
+priv fn Vision.in_full(seen: Vision, owner: u32) -> bool { !seen.fog || owner == seen.ours || seen.undecided is .Some(_) }
+priv fn Vision.is_detection_known(seen: Vision, unit: u64, owner: u32) -> bool { holds(seen.shares, owner) || find(seen.levels, unit) is .Some(_) || !seen.truncated.contains("UnitIntel") }
+priv fn Vision.detection(seen: Vision, unit: u64, owner: u32) -> i8 { if holds(seen.shares, owner) { 3 } else { find(seen.levels, unit) ?? 0 } }
+priv fn land_ladder(level: i8) -> u16 { if level >= LAND_FULL_LEVEL { FULL_VISIBILITY } else if level >= LAND_SEEN_LEVEL { SHOWN_VISIBILITY } else { 0 } }
+priv fn Vision.land_byte(seen: Vision, unit: u64, owner: u32, province: u32) -> u16 {
+    let ladder = land_ladder(seen.detection(unit, owner))
+    let own = seen.held_byte(find(seen.landing, unit) ?? province) ?? 0
+    unit_byte(std.num.max(ladder, own.to_u16()), seen.unit_modifier)
+}
+priv fn sight_of(own: u16) -> Sight { if own >= FULL_VISIBILITY { .Full } else if own >= SHOWN_VISIBILITY { .Partial } else { .None } }
+
+/// How much is seen of a division of `owner` in `province`. What nobody can tell is shown.
+pub fn Vision.sees_land(seen: Vision, unit: u64, owner: u32, province: u32) -> Sight {
+    if seen.in_full(owner) || seen.visibility_gap is .Some(_) || !seen.is_detection_known(unit, owner) { return .Full }
+    sight_of(seen.land_byte(unit, owner, province))
+}
+pub fn Vision.land_byte_known(seen: Vision, unit: u64, owner: u32, province: u32) -> Option<u16> {
+    if !seen.fog || owner == seen.ours { return .Some(255) }
+    if seen.undecided is .Some(_) || seen.visibility_gap is .Some(_) || (!holds(seen.shares, owner) && seen.relations_gap is .Some(_)) || !seen.is_detection_known(unit, owner) { return .None }
+    .Some(seen.land_byte(unit, owner, province))
+}
+pub fn Vision.sees_navy(seen: Vision, unit: u64, owner: u32) -> Sight { sight_of(seen.navy_byte(unit, owner)) }
+pub fn Vision.navy_byte(seen: Vision, unit: u64, owner: u32) -> u16 {
+    if seen.in_full(owner) || !seen.is_detection_known(unit, owner) { return 255 }
+    let level = seen.detection(unit, owner)
+    unit_byte(if level >= NAVAL_FULL_LEVEL { 250 } else if level >= NAVAL_SEEN_LEVEL { 150 } else if level == 1 { 100 } else { 0 }, seen.unit_modifier)
+}
+pub fn Vision.navy_byte_known(seen: Vision, unit: u64, owner: u32) -> Option<u16> { if seen.in_full(owner) || seen.is_detection_known(unit, owner) { .Some(seen.navy_byte(unit, owner)) } else { .None } }
+
+/// Whether a battle of these countries is seen. `missing` names what is not known of who takes part.
+pub fn Vision.sees_combat(seen: Vision, countries: [Option<u32>], missing: Option<str>) -> bool fails { SharingUnknown } {
+    let unplaced = false
+    let unrelated: Option<SharingUnknown> = .None
+    for country in countries {
+        let .Some(slot) = country else {
+            unplaced = true
+            continue
+        }
+        match (try seen.shares_vision_proven(slot)) {
+            .Ok(shared) => if shared { return true }
+            .Err(cause) => unrelated = .Some(cause.clone())
+        }
+    }
+    if missing is .Some(input) { fail .Census(input.clone()) }
+    if unplaced { fail .Reference }
+    if unrelated is .Some(cause) { fail cause.clone() }
+    false
+}
+/// Whether the bar of a naval battle is drawn from our side.
+pub fn Vision.turns_naval_progress(seen: Vision, attackers: [Option<u32>]) -> bool fails { SharingUnknown } {
+    for country in attackers {
+        let .Some(slot) = country else { fail .Reference }
+        if seen.shares_vision_proven(slot)? { return true }
+        if seen.at_war_proven(slot)? { return false }
+    }
+    false
+}

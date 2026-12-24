@@ -123,9 +123,9 @@ pub struct Limits {
     pub sprawl: f32
     /// RAILWAY_CAMERA_CUTOFF
     pub railways: f32
-    /// WEATHER_DISTANCE_CUTOFF with WEATHER_DISTANCE_FADE_LENGTH
+    /// WEATHER_DISTANCE_CUTOFF, or WEATHER_ZOOM_IN_CUTOFF where a mod puts that higher
     pub weather: f32
-    /// DRAW_FOW_CUTOFF with DRAW_FOW_FADE_LENGTH
+    /// DRAW_FOW_CUTOFF
     pub fog: f32
     /// PROVINCE_ANIM_TEXT_DISTANCE_CUTOFF
     pub map_text: f32
