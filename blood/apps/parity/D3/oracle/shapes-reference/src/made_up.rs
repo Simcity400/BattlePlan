@@ -196,7 +196,7 @@ pub fn all(to: &mut Record, seed: u32, count: u32) {
         let mut r = Random((u64::from(seed) << 32) | u64::from(number));
         let (name, definitions, families) = fonts(r.below(5));
         let (scale, _) = r.one(&crate::surfaces::SCALES);
-        let side = r.one(&[2048, 2048, 16384]);
+        let side = r.one(&[2048, 2048, 16384, 1024]);
         let scale = if r.below(6) == 0 { 0.6 + r.share() * 2.4 } else { scale };
         let mut laid = egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions { max_texture_side: side, ..Default::default() }, definitions.clone());
         let mut shapes = Vec::new();
@@ -254,7 +254,8 @@ pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>, 
             }
         };
         let (scale, _) = r.one(&crate::surfaces::SCALES);
-        let mut laid = egui::epaint::text::Fonts::new(Default::default(), definitions.clone());
+        let side = if number % 2 == 0 { 2048 } else { 1024 };
+        let mut laid = egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions { max_texture_side: side, ..Default::default() }, definitions.clone());
         let shapes = some
             .iter()
             .map(|text| {
@@ -266,6 +267,6 @@ pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>, 
                 ClippedShape { clip_rect: everywhere(), shape: Shape::Text(TextShape::new(r.at(), galley, Color32::from_rgb(9, 8, 7))) }
             })
             .collect();
-        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: &name, definitions: &definitions, scale, side: 2048, selected: None }, shapes);
+        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: &name, definitions: &definitions, scale, side, selected: None }, shapes);
     }
 }
