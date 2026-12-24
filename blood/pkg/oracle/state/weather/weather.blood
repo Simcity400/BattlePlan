@@ -34,10 +34,10 @@ pub fn ProvinceModifierContent.read(layers: content.layers.Layers, names: conten
 }
 
 /// Group "weather" with WeatherProvinces and WeatherRegions inside. `temperature` is what `content.weather.temperature.read_with` gives.
-pub fn compare(captured: oracle.Captured, save: content.save.Save, temperature: Result<content.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) {
+pub fn compare(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) {
     let _ = report.attempt("weather") { mut report => try compare_all(captured, save, temperature, province_modifiers, mut report) }
 }
-priv fn compare_all(captured: oracle.Captured, save: content.save.Save, temperature: Result<content.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
+priv fn compare_all(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
     let provinces = report.attempt("WeatherProvinces") { mut report => try compare_provinces(captured, save, temperature, province_modifiers, mut report) }
     let areas = report.attempt("WeatherRegions") { mut report => try compare_areas(captured, save, mut report) }
     report.limitation("the save holds neither the snow ceiling nor permanent snow; a load recomputes both from content", "WeatherRegions.max_snow, WeatherProvinces.permanent_snow: census only")
@@ -63,9 +63,9 @@ priv fn compare_truth(mut report: oracle.Report, label: () -> str, captured: u8,
 }
 
 /// The temperature of every province, worked out as the game goes on from its last whole reading, or why that is not possible.
-priv fn temperatures_of(captured: oracle.Captured, rows: Vec<record.tables.domains.weather.WeatherProvinceRow>, read: Result<content.weather.temperature.Content, str>) -> Result<Vec<i64>, str> {
+priv fn temperatures_of(captured: oracle.Captured, rows: Vec<record.tables.domains.weather.WeatherProvinceRow>, read: Result<game.weather.temperature.Content, str>) -> Result<Vec<i64>, str> {
     let plan: Result<record.tables.domains.weather.temperature.Plan, str> = match read {
-        .Ok(own) => .Ok(record.tables.domains.weather.temperature.Plan.new(oracle.temperature_content(own)))
+        .Ok(own) => .Ok(record.tables.domains.weather.temperature.Plan.new(own))
         .Err(why) => .Err(why.clone())
     }
     let memo = record.tables.domains.weather.temperature.Memo.new()
@@ -73,7 +73,7 @@ priv fn temperatures_of(captured: oracle.Captured, rows: Vec<record.tables.domai
     .Ok([state.temperature for state in states])
 }
 
-priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, temperature: Result<content.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
+priv fn compare_provinces(captured: oracle.Captured, save: content.save.Save, temperature: Result<game.weather.temperature.Content, str>, province_modifiers: Result<ProvinceModifierContent, str>, mut report: oracle.Report) fails { record.Invalid } {
     let rows: Vec<record.tables.domains.weather.WeatherProvinceRow> = captured.frame.complete()?
     let rebuild = Rebuild.prepare(captured, rows, province_modifiers, mut report)
     let is_unrecorded = rows.all({ row => (try row.temperature().known()) is .Ok(.NotRecorded) })
@@ -148,7 +148,7 @@ priv fn compare_province(actual: record.tables.domains.weather.WeatherProvinceRo
 priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut counts: Counts, mut report: oracle.Report) {
     let field = "weather province ${saved.slot}.static_modifiers"
     let .Some(kept) = report.recorded(actual.static_modifiers, "WeatherProvinces.static_modifiers", { => field.clone() }) else { return }
-    let .Some(recorded) = kept else {
+    let .Some(recorded) = oracle.there(kept) else {
         report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
         return
     }
@@ -167,7 +167,7 @@ priv fn compare_statics(actual: record.tables.domains.weather.WeatherProvinceRow
 priv fn compare_modifiers(actual: record.tables.domains.weather.WeatherProvinceRow, saved: content.save.weather.Province, mut rebuild: Option<Rebuild>, mut counts: Counts, mut report: oracle.Report) {
     let field = "weather province ${saved.slot}.modifiers"
     let .Some(kept) = report.recorded(actual.modifiers, "WeatherProvinces.modifiers", { => field.clone() }) else { return }
-    let .Some(recorded) = kept else {
+    let .Some(recorded) = oracle.there(kept) else {
         report.failed_comparisons.insert(field.clone(), "$field: read refused, not compared")
         return
     }
