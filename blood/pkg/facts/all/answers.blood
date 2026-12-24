@@ -51,12 +51,13 @@ priv fn answer(tables: facts.kit.Tables, held: record.hour.Held, found: [Found],
     answer.held = answer.held.and(held)
     answer
 }
-/// Without what the runs before gave, every sum would be too small and look right. So there is no answer.
+/// Without what the runs before gave, every sum would be too small and look right. So there is no answer, and it holds for no
+/// hour: the next question asks again, for the dataset may be ready by then.
 priv fn not_ready(ask: Ask) -> facts.kit.Answer {
     let descriptor = ask.dataset.descriptor()
     let decimals: Vec<u8> = [column.decimals for column in descriptor.columns if column.kind == .Figure]
     let answer = facts.kit.Answer.refused(ask.at, decimals, value.missing.Missing.whole("${descriptor.name} was asked before the recording was made ready for it"))
-    answer.held = record.hour.Held.at(ask.at.hour)
+    answer.held = record.hour.Held { from: ask.at.hour, until: ask.at.hour }
     answer
 }
 

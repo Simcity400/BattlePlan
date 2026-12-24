@@ -9,7 +9,7 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
         for dataset in [Dataset.ProductionLines, LOSSES] {
             let answer = answer(nothing, record.hour.Held.EVER, [], [], asked(dataset, .None))
             assert answer.missing is .Some(why) && why.why == "${dataset.descriptor().name} was asked before the recording was made ready for it"
-            assert answer.held == record.hour.Held.at(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
+            assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
         assert answer(nothing, record.hour.Held.EVER, [], [LOSSES.begins(0)], asked(LOSSES, .Some(0))).missing is .Some(_)

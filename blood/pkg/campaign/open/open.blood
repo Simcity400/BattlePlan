@@ -65,7 +65,7 @@ pub fn Campaign.make_ready(mut campaign: Campaign, datasets: [facts.all.Dataset]
     campaign.find(fresh)?
     campaign.enter(fresh)
 }
-priv fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
+fn Campaign.is_ready(campaign: Campaign, dataset: facts.all.Dataset) -> bool {
     campaign.lines.is_empty() || campaign.places.contains(EntryKey { line: campaign.lines[0].id, stretch: 0, dataset })
 }
 
@@ -222,7 +222,8 @@ priv fn Campaign.shown(campaign: Campaign, line: record.hour.Line, stretch: u64,
     let (left, from) = (line.stretches[stretch - 1], line.stretches[stretch].first)
     let .Some(before) = campaign.entry(line.id, stretch - 1, dataset) else { return .Lost }
     let seam = facts.kit.Seam { last: left.last, first: from, handed: left.last }
-    // An hour that the run read again counts as missed here, as in the Rust app (`carry::gaps` in `monthly.rs`).
+    // An hour that the run read again counts as missed here, as in the Rust app (`carry::gaps` in `monthly.rs`). That is harsher
+    // than the truth: the month of every such load is told as not read from its first day, though no hour is missing.
     if join_into(line, stretch) is .Some(join) && campaign.recording.run(left.run) is .Some(parent) { seam.handed = hour_before(parent.directory, join) }
     let over = facts.kit.Handover { at: record.file.RunHour { run: left.run, hour: left.last }, from, whole: true, joined: seam.handed.to_i64() + 1 >= from.to_i64(), seam }
     let place = leaving.tables(campaign, over.at)

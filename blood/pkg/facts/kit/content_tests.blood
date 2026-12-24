@@ -3,7 +3,7 @@
 namespace facts.kit
 
 /// `months`: what the game's files say about how long the combat log keeps a month.
-layer Plain(months: Result<i32, str>): Content {
+pub layer Plain(months: Result<i32, str>): Content {
     fn text(key: str) -> Looked { .Text("The $key") }
     fn withheld(key: str) -> Option<str> { let _ = key; .None }
     fn scripted(key: str) -> Option<str> { if key == "SCRIPTED" { .Some("[GetName]") } else { .None } }

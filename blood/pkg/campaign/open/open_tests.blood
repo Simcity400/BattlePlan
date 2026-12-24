@@ -62,3 +62,39 @@ test "an answer holds only while the line asks the same run" {
     let held = line([(0, 0, 99), (1, 100, 150)])
     assert answered_by(held, 0) == (record.hour.Held { from: 0, until: 100 }) && answered_by(held, 1) == (record.hour.Held { from: 100, until: 151 })
 }
+
+/// A made-up recording that has none of the tables that these datasets read.
+test "a dataset answers once it was made ready, whichever page asks first" {
+    let losses = facts.all.Dataset.EquipmentLossesMonths { ledger: facts.land.Ledger.Combat, stack: facts.land.Stack.Type }
+    let file = provide { std.sys.Host } { std.sys.Fs.read("pkg/record/vectors/saved.recording")? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic, facts.kit.Plain(.Ok(12)) } {
+        std.sys.Fs.write("made.battleplan", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let opened = Campaign.open("made.battleplan", [losses], mut unpacker)?
+        defer opened.close()
+        assert opened.lines.len() == 1 && opened.lines[0].stretches.len() == 1
+        let line = opened.lines.len() - 1
+        let hour = opened.lines[line].through()
+        let given: Vec<facts.kit.Answer> = []
+        opened.answers(line, hour, [losses, .ProductionLines], mut given)?
+        assert given[0].missing is .Some(lacks) && lacks.why == "This was not available at this hour"
+        assert given[1].missing is .Some(early) && early.why == "production.lines was asked before the recording was made ready for it"
+        // The second page: the lines are worked out, and what was there stays.
+        let before = opened.entries.len()
+        opened.show([.ProductionLines, losses, .ProductionLines])?
+        assert opened.entries.len() > before && opened.is_ready(.ProductionLines) && opened.is_ready(losses)
+        opened.answers(line, hour, [losses, .ProductionLines], mut given)?
+        assert given[1].missing is .Some(told) && told.why == "Countries are not available at this hour"
+        // Making ready what is ready adds nothing, and letting go of the sections changes no answer.
+        let count = opened.entries.len()
+        opened.make_ready([losses, .ProductionLines])?
+        assert opened.entries.len() == count
+        opened.release()
+        assert opened.kept.bytes() == 0
+        let again: Vec<facts.kit.Answer> = []
+        opened.answers(line, hour, [losses, .ProductionLines], mut again)?
+        assert again[0].shows_the_same(given[0]) && again[1].shows_the_same(given[1])
+        assert opened.keys(line, losses, again[0]).spelled.is_empty() && opened.names(line, losses, again[0], []).held == answered_by(opened.lines[line], opened.lines[line].stretches.len() - 1)
+    }
+}
