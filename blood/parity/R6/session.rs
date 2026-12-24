@@ -132,6 +132,15 @@ fn told(recording: &str, out: &str) -> io::Result<()> {
     fs::write(out, text)
 }
 
+fn facts(recording: &str, held: &str, out: &str) -> io::Result<()> {
+    let identity = Recorded::open_newest(Path::new(recording))?.identity;
+    let bytes = fs::read(held)?;
+    let pack = session_facts_for(&bytes, &identity).map_or("-".to_owned(), |pack| format!("{} {}", pack.len(), sum(pack)));
+    let mut file = fs::File::open(held)?;
+    let place = replay::campaign::session_facts_place(&mut file, &identity)?.map_or("-".to_owned(), |(at, length)| format!("{at} {length}"));
+    fs::write(out, format!("facts {pack} at {place}\n"))
+}
+
 fn recover(bytes: &[u8]) -> io::Result<Recovery<Recovered>> {
     let tail: Tail<Recovered> = Tail::default();
     Ok(tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before"))
@@ -484,12 +493,29 @@ fn history_of(records: &Records, held: &[(u64, i32, i32, Option<i64>)]) -> io::R
     Ok(out)
 }
 
+fn hold(path: &str, go: &str) -> io::Result<()> {
+    let path = Path::new(path);
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true);
+    let file = match file::open_for_writing(&options, path) {
+        Ok(file) => file,
+        Err(error) => return fs::write(format!("{go}.said"), if error.kind() == io::ErrorKind::ResourceBusy { "busy" } else { "refused" }),
+    };
+    fs::write(format!("{go}.said"), "held")?;
+    while !Path::new(go).exists() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    fs::write(format!("{go}.place"), file::place_of(&file, path).map_or("-".to_owned(), |path| path.display().to_string()))
+}
+
 fn run() -> io::Result<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let number = |word: &str| word.parse::<u64>().map_err(io::Error::other);
     match words.as_slice() {
         ["told", recording, out] => told(recording, out),
+        ["facts", recording, held, out] => facts(recording, held, out),
+        ["hold", path, go] => hold(path, go),
         ["spool", folder, out] => spool(folder, out),
         ["damaged", recording, folder, seed, count] => damaged(recording, folder, number(seed)?, number(count)?),
         ["commands", folder, seed, count] => commands(folder, number(seed)?, number(count)?),

@@ -18,7 +18,7 @@ priv fn fill_synced(mut writer: JournalWriter, sections: [u8]) needs { std.sys.F
     if move ended is .Some(file) {
         let done = try std.sys.Fs.sync(file, .Ordered)
         std.sys.Fs.close_quiet(move file)
-        done catch { error => fail .File(error) }
+        if done is .Err(error) { fail .File(error) }
     }
     writer.run(7, RUN_WHY, -3)?
     for witness in WITNESSES { writer.hour(witness, b"manifest", sections)? }
@@ -72,7 +72,9 @@ test "a disk that is full keeps every hour it took, and the journal goes on when
             assert taken.is_err()
         }
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
-        assert told(SESSION, 100)?.len() == 3
+        // The beginning of the hour that did not fit is left, and says that there was more.
+        let stopped = told(SESSION, 100)?
+        assert stopped.len() == 4 && stopped[2] == "run 7 3 -3" && stopped[3].starts_with("damage 1 ")
         writer.hour(.None, b"manifest", b"sections")?
         let words = told(SESSION, 100)?
         assert words.len() == 4 && words[3].starts_with("hour unseen manifest 8")

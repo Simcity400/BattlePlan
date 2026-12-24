@@ -3,5 +3,5 @@ Package {
     name: "parity_r6"
     entry: "parity_r6.main"
     caps: [.Clock, .Env, .Fs, .Stdio, .Scheduler]
-    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }]
+    deps: [Dep { name: "uint", source: .Blood }, Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }, Dep { name: "codec", allow_ffi: true }, Dep { name: "sys", allow_ffi: true }]
 }

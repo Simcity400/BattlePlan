@@ -34,6 +34,8 @@ priv fn while_open(file: std.os.Fd, path: str, moved: str) needs { Native, std.s
     std.sys.Fs.rename(path, moved)?
     assert !is_at(file, path) && is_at(file, moved) && path_of(file) is .Some(now) && now.ends_with("another.battleplan")
     let _ = std.sys.Fs.write_at(file, 3, b" two")?
+    assert place_of(file, path) is .Some(now) && now.ends_with("another.battleplan")
+    assert !is_thrown_away("C:\\a\\Recycle.Bin\\b") && is_thrown_away("C:\\\u{24}RECYCLE.BIN\\S-1-5\\b.battleplan")
     let .Some(reader) = read_again(file) else { fail std.sys.IoError { kind: .NotFound, path: moved.clone() } }
     let is_one = are_same(file, reader)
     let read = std.bytes.Bytes.new()

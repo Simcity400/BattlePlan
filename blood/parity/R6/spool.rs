@@ -1,11 +1,11 @@
 use replay::campaign::recorded::Recorded;
 use replay_capture_spool::spool::{FileBackend, Record, Recovered, Recovery, SealedRecord, SegmentedSpool, Tail, encode_record};
 use replay_columnar::{envelope, manifest::Status};
-use replay_data::{cadence, format::FormatVersion, rows::{DeltaRow, TABLE_COUNT, TableId, TableRows}, sliced::SliceUpdate};
+use replay_data::{cadence, format::FormatVersion, rows::{DeltaRow, RailCooldownRow, Recorded as Cell, TABLE_COUNT, TableId, TableRows}, sliced::SliceUpdate};
 use replay_frame::frame::{BaselineRetention, FrameDecoder, FrameEncoder, FrameInput, Metrics, TableInput, TableView};
 use replay_journal::{capture::{Capture, Stop}, columnar_journal::{Journal, JournalWriter, Record as Written, Source, Witness, segments}, native_frame::{FrameWriter, OneThread, RowFrame}, schema::schema};
 use replay_recording::{control::ControlRecord, identity::IdentityCodec};
-use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io, path::Path, sync::Arc};
 
 const ALWAYS: [TableId; 12] = [
     TableId::Clock, TableId::Campaign, TableId::Players, TableId::LocalPlayer, TableId::LexicalTokens, TableId::Countries, TableId::CountryLinks, TableId::CountryAppearance,
@@ -16,9 +16,26 @@ fn spooled(table: TableId) -> bool {
     ALWAYS.contains(&table) || table.index() % 5 == 3
 }
 
+fn is_owned(table: TableId) -> bool {
+    table.index() % 7 == 2 && table != TableId::RailCooldowns
+}
+
+fn rail(r: &mut Random, cooldowns: &mut BTreeMap<u32, i32>, hour: i32) -> TableRows {
+    for province in 1..60 {
+        match r.below(20) {
+            0 => { cooldowns.remove(&province); }
+            1 | 2 => { cooldowns.insert(province, r.below(500) as i32); }
+            _ => {}
+        }
+    }
+    TableRows::RailCooldowns(cooldowns.iter().map(|(&province, &cooldown_ticks)| RailCooldownRow {
+        province, cooldown_ticks, building: Cell::Value(None), selection: Cell::Value(None), selection_hour: Cell::Value((hour % 9 != 0).then_some(hour)), building_bound: Cell::Value(None),
+    }).collect())
+}
+
 fn retention(table: TableId) -> BaselineRetention {
     match table.index() % 3 {
-        _ if spooled(table) => BaselineRetention::Full,
+        _ if spooled(table) || is_owned(table) || table == TableId::RailCooldowns => BaselineRetention::Full,
         0 => BaselineRetention::Full,
         1 => BaselineRetention::Meta,
         _ => BaselineRetention::Drop,
@@ -129,7 +146,7 @@ fn put_slice(out: &mut Vec<u8>, update: &SliceUpdate) -> io::Result<()> {
 }
 
 #[derive(Default)]
-struct Forms([u64; 9]);
+struct Forms([u64; 11]);
 
 fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<()> {
     let recorded = Recorded::open_newest(Path::new(recording))?;
@@ -161,7 +178,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     encoder.set_unencoded_filter(Some(|table| !spooled(table)));
     let mut writer = FrameWriter::new()?;
     let mut last: Vec<Option<Arc<TableRows>>> = vec![None; TABLE_COUNT];
-    let (mut done, mut ordinal, mut before) = (0, 0_u32, None);
+    let (mut done, mut ordinal, mut before, mut cooldowns) = (0, 0_u32, None, BTreeMap::new());
     'all: for span in &recorded.index {
         let mut start = recorded.branches.iter().find(|branch| branch.id == span.branch).expect("a run's branch").clone();
         start.session = session.id;
@@ -190,7 +207,8 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                 let kept_time = !table.retired() && replay_data::scope::records(session.capture_mode, table) && r.below(4) != 0;
                 metrics.table_ns[at] = if kept_time { 1 + r.below(1 << 20) } else { 0 };
                 given.extend_from_slice(&metrics.table_ns[at].to_le_bytes());
-                let input: TableInput = match &*frame.tables[at] {
+                let made = (table == TableId::RailCooldowns).then(|| TableView::Complete(rail(r, &mut cooldowns, hour)));
+                let input: TableInput = match made.as_ref().unwrap_or(&*frame.tables[at]) {
                     TableView::Complete(rows) => {
                         let mut rows = rows.try_clone()?;
                         rows.round_to_display();
@@ -217,6 +235,30 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                             put_rows(&mut given, &rows)?;
                             forms.0[4] += 1;
                             TableView::Truncated { rows, missing: 7 }.into()
+                        } else if let (true, false, Some(token), Some(known)) = (is_owned(table) && chance < 8, is_same, same, &known)
+                            && token.allows_row_updates() && encoder.shared_baseline(table).is_none() && keys(known) == keys(&rows) && tells_all(&rows)
+                        {
+                            let named = differing(&rows, known);
+                            let indices = keys(&rows).iter().enumerate().filter(|(_, key)| named.binary_search(key).is_ok()).map(|(at, _)| at).collect();
+                            let update = SliceUpdate::keyed(named.clone(), only(&rows, |key| named.binary_search(&key).is_ok())?);
+                            given.extend_from_slice(&[3, 1]);
+                            put_slice(&mut given, &update)?;
+                            forms.0[9] += 1;
+                            last[at] = Some(Arc::new(rows.try_clone()?));
+                            TableInput::ComparedChanges { token, indices, rows: only(&rows, |key| named.binary_search(&key).is_ok())? }
+                        } else if let (true, Some(token), Some(known)) = (table == TableId::RailCooldowns && chance < 8, part, &known) {
+                            let value = (hour % 9 != 0).then_some(hour);
+                            let mut filled = known.try_clone()?;
+                            filled.fill_optional_i32(3, value)?;
+                            let named = differing(&rows, &filled);
+                            let update = SliceUpdate::keyed(named.clone(), only(&rows, |key| named.binary_search(&key).is_ok())?);
+                            given.extend_from_slice(&[6, 1]);
+                            put_slice(&mut given, &update)?;
+                            given.extend_from_slice(&[3, u8::from(value.is_some())]);
+                            given.extend_from_slice(&value.unwrap_or(0).to_le_bytes());
+                            forms.0[10] += 1;
+                            last[at] = Some(Arc::new(rows.try_clone()?));
+                            TableInput::UniformOptionalI32 { token, column: 3, value, update: Arc::new(update) }
                         } else {
                             let update = match (part.or(untracked), &known) {
                                 (Some(token), Some(known)) if chance < 8 && table.key_bits() > 0 && tells_all(&rows) => {
@@ -239,7 +281,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
                                 given.push(1);
                                 put_rows(&mut given, &rows)?;
                                 forms.0[1] += 1;
-                                TableInput::SharedComplete(Arc::new(rows))
+                                if is_owned(table) { TableView::Complete(rows).into() } else { TableInput::SharedComplete(Arc::new(rows)) }
                             } else {
                                 given.push(5);
                                 field(&mut given, b"some columns are not recorded");
@@ -319,7 +361,7 @@ fn hours(recording: &str, folder: &str, seed: u64, limit: usize) -> io::Result<(
     journal.controls(&[encode_record(&detach)?])?;
     journal.finish(Some(&Stop { branch: 7, last_hour: Some(-4), reason: "the end".to_owned() }))?;
     fs::write(folder.join("given"), &given)?;
-    let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone"];
+    let names = ["left out", "whole", "unchanged", "in part", "truncated", "unavailable", "without all columns", "in part with columns left out", "in part for the recording alone", "rows replaced", "one number for a whole column"];
     println!("{done} hours, {refused} tables refused");
     names.iter().zip(forms.0).for_each(|(name, count)| println!("  {name}: {count}"));
     Ok(())
@@ -434,6 +476,91 @@ fn damaged(folder: &str, seed: u64, count: u64) -> io::Result<()> {
     Ok(())
 }
 
+fn tables_told(bytes: &[u8]) -> io::Result<String> {
+    let tail: Tail<Recovered> = Tail::default();
+    let found = tail.finish(&mut io::Cursor::new(bytes), bytes.len(), Recovered::keep, |_| Ok(()))?.expect("nothing was held before");
+    let mut out = String::new();
+    let mut decoder = FrameDecoder::new();
+    for record in &found.records {
+        let frame = match record {
+            Recovered::Frame(frame) => frame,
+            Recovered::SessionStart(_) | Recovered::BranchStart(_) => {
+                decoder = FrameDecoder::new();
+                continue;
+            }
+            _ => continue,
+        };
+        let decoded = decoder.advance(&frame.frame()?)?;
+        let (mut words, mut reasons) = (Vec::new(), BTreeSet::new());
+        for table in TableId::ALL {
+            let mut rows_of = |tag: u8, rows: &TableRows| -> io::Result<()> {
+                words.push(tag);
+                let mut held = Vec::new();
+                rows.encode_rows(&mut held)?;
+                words.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+                words.extend_from_slice(&crc32fast::hash(&held).to_le_bytes());
+                Ok(())
+            };
+            match &*decoded.tables[table.index()] {
+                TableView::Complete(rows) => rows_of(1, rows)?,
+                TableView::Truncated { rows, missing } => {
+                    rows_of(2, rows)?;
+                    words.extend_from_slice(&missing.to_le_bytes());
+                }
+                TableView::Unavailable { reason } => {
+                    words.push(3);
+                    field(&mut words, reason.as_bytes());
+                    reasons.insert(reason.clone());
+                }
+                TableView::NotRecorded { .. } => words.push(4),
+            }
+        }
+        out.push_str(&format!("tables {} {:08x} {}\n", decoded.hour, crc32fast::hash(&words), reasons.into_iter().collect::<Vec<_>>().join(" / ")));
+        let metrics = &decoded.metrics;
+        let times: Vec<u8> = metrics.table_ns.iter().flat_map(|time| time.to_le_bytes()).collect();
+        out.push_str(&format!("metrics {} {} {} {:08x}\n", metrics.total_ns, metrics.pool_bytes, metrics.dropped_frames, crc32fast::hash(&times)));
+        if let TableView::Complete(TableRows::CountryFuel(rows)) = &*decoded.tables[TableId::CountryFuel.index()] {
+            let whole = TableRows::CountryFuel(replay_frame::rows::with_demand_parts(rows, &decoded.tables[TableId::FuelDemandParts.index()], FormatVersion::CURRENT)?);
+            let mut held = Vec::new();
+            whole.encode_rows(&mut held)?;
+            out.push_str(&format!("demand {} {:08x}\n", whole.len(), crc32fast::hash(&held)));
+        }
+    }
+    Ok(out)
+}
+
+fn resealed(folder: &str, seed: u64, count: u64) -> io::Result<()> {
+    let folder = Path::new(folder);
+    let mut spools: Vec<String> = fs::read_dir(folder.join("rust"))?.map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect::<io::Result<_>>()?;
+    spools.retain(|name| name.starts_with("spool."));
+    spools.sort();
+    let r = &mut Random(seed);
+    let (mut cases, mut told) = (String::new(), String::new());
+    for case in 0..=count {
+        let name = &spools[r.below(spools.len() as u64) as usize];
+        let mut bytes = fs::read(folder.join("rust").join(name))?;
+        let (mut places, mut at) = (Vec::new(), 0_usize);
+        while at < bytes.len() {
+            let length = u32::from_le_bytes(bytes[at + 6..at + 10].try_into().unwrap()) as usize;
+            places.push((at, length));
+            at += 14 + length;
+        }
+        let (at, length) = places[r.below(places.len() as u64) as usize];
+        let most = if r.below(2) == 0 { length as u64 } else { (length as u64).min(5000) };
+        let within = at + 14 + r.below(most) as usize;
+        let by = if case == 0 { 0 } else { 1 + r.below(255) as u8 };
+        bytes[within] ^= by;
+        let sum = crc32fast::hash(&bytes[at + 14..at + 14 + length]);
+        bytes[at + 10..at + 14].copy_from_slice(&sum.to_le_bytes());
+        cases.push_str(&format!("{name} {at} {length} {within} {by}\n"));
+        told.push_str(&format!("case {case} {name} {within}\n{}{}", spool_told(&bytes)?, tables_told(&bytes)?));
+    }
+    fs::write(folder.join("sealed"), cases)?;
+    fs::write(folder.join("sealed.rust"), &told)?;
+    println!("{count} resealed, {} lines", told.lines().count());
+    Ok(())
+}
+
 fn read(folder: &str, out: &str) -> io::Result<()> {
     let folder = Path::new(folder);
     let mut told = journal_told(folder);
@@ -452,6 +579,7 @@ fn run() -> io::Result<()> {
     match words.as_slice() {
         ["hours", recording, folder, seed, limit] => hours(recording, folder, number(seed)?, number(limit)? as usize),
         ["damaged", folder, seed, count] => damaged(folder, number(seed)?, number(count)?),
+        ["resealed", folder, seed, count] => resealed(folder, number(seed)?, number(count)?),
         ["read", folder, out] => read(folder, out),
         _ => Err(io::Error::other("hours RECORDING FOLDER SEED HOURS | damaged FOLDER SEED COUNT | read FOLDER OUT")),
     }

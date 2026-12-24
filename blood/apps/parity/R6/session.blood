@@ -15,6 +15,16 @@ fn compare_told(recording: str, answers: str) -> str needs { std.sys.Fs, codec.z
     same_text(out, read_text(answers)?)?
 }
 
+fn compare_facts(recording: str, held: str, answers: str) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+    let identity = identity_of(recording)?
+    let pack = if record.session.facts_for(read_whole(held)?, identity) is .Some(pack) { "${pack.len()} ${sum(pack)}" } else { "-" }
+    let file = std.sys.Fs.open(held, .Read) catch { std.sys.IoError { .. } => fail Differs { why: "cannot open $held" } }
+    defer std.sys.Fs.close_quiet(move file)
+    let found = record.session.facts_place(file, identity) catch { std.sys.IoError { .. } => fail Differs { why: "cannot read $held" } }
+    let where_ = if found is .Some((at, length)) { "$at $length" } else { "-" }
+    same_text("facts $pack at $where_\n", read_text(answers)?)?
+}
+
 priv fn length_of(pack: Option<Vec<u8>>) -> str { if pack is .Some(bytes) { "Some(${bytes.len()})" } else { "None" } }
 
 priv fn identity_of(recording: str) -> record.identity.Identity needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {

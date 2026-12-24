@@ -10,6 +10,8 @@ pub shareable extern service Native {
     fn path(file: u64, mut to: [u8]) -> u64 = "sys_opened_path"
 }
 
+priv const RECYCLE_BIN: str = "\u{24}Recycle.Bin"
+
 /// Why a file was not opened.
 pub enum Refused {
     /// Another writer has it open.
@@ -88,6 +90,18 @@ pub fn path_of(file: std.os.Fd) -> Option<str> needs { Native } {
     let room: Vec<u8> = Vec.filled(98_304, 0)
     let length = number_of(file) { number => Native.path(number, mut room[..]) }
     if length == 0 { .None } else { .Some(std.text.from_utf8_lossy(room[..length])) }
+}
+
+/// Where a person finds the open file: under the name it has by now, or under the one it was `known` by. Nothing when it was deleted,
+/// also when it lies in the recycle bin.
+pub fn place_of(file: std.os.Fd, known: str) -> Option<str> needs { Native, std.sys.Fs } {
+    for path in [path_of(file) ?? "", known.clone()] { if path != "" && !is_thrown_away(path) && is_at(file, path) { return .Some(path.clone()) } }
+    .None
+}
+
+priv fn is_thrown_away(path: str) -> bool {
+    for folder in std.text.split(path, "\\") { if std.text.eq_ignore_ascii_case(folder, RECYCLE_BIN) { return true } }
+    false
 }
 
 /// Whether this name still leads to the open file.

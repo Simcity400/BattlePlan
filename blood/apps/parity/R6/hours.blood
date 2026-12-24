@@ -141,6 +141,15 @@ priv fn Given.table(mut given: Given, encoder: record.frame.FrameEncoder, table:
             let .Some(since) = since else { fail Differs { why: "hour $hour: Rust takes ${table.name()} in part and ours does not" } }
             .Part { since, slice: given.slice(table)?, fill: .None }
         }
+        6 => {
+            let _ = given.u8()
+            let .Some(since) = encoder.baseline(table, branch, hour, restarts) else { fail Differs { why: "hour $hour: Rust fills ${table.name()} and ours does not" } }
+            let slice = given.slice(table)?
+            let column = given.u8().to_u64()
+            let is_told = given.u8() == 1
+            let value = given.u32().to_i32()
+            .Part { since, slice, fill: .Some(record.frame.ColumnFill { column, value: if is_told { .Some(value) } else { .None } }) }
+        }
         4 => {
             let missing = given.u32()
             .Truncated { rows: given.rows(table)?, missing }

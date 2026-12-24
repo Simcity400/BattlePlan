@@ -2,28 +2,31 @@
 /// code.
 namespace parity_r6
 
-const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust\nhistory FOLDER ..\norders FOLDER ..\n    what FOLDER/given holds, compared with FOLDER/history.rust or FOLDER/orders.rust\ntold RECORDING ANSWERS\nspool FOLDER ANSWERS\ndamaged-files RECORDING FOLDER"
+const USAGE: str = "hours FOLDER ..\n    makes the journal and the spool of FOLDER/given in FOLDER/blood and compares them with FOLDER/rust\ndamaged FOLDER ..\n    reads the damaged files of FOLDER/cases and compares what they tell with FOLDER/damaged.rust\nresealed FOLDER ..\n    the same with sums that are right, and every table of every frame\nhistory FOLDER ..\norders FOLDER ..\n    what FOLDER/given holds, compared with FOLDER/history.rust or FOLDER/orders.rust\ntold RECORDING ANSWERS\nspool FOLDER ANSWERS\ndamaged-files RECORDING FOLDER\nfacts RECORDING FILE ANSWERS\nhold FILE GO\n    opens a recording as its writer until there is a file GO"
 
 struct Differs { why: str }
 
 fn differs(why: str) -> Differs { Differs { why: why.clone() } }
 
-priv fn compare(command: str, args: [str]) -> str needs { std.sys.Fs, codec.zstd.Library, std.tasks.Tasks } fails { Differs } {
+priv fn compare(command: str, args: [str]) -> str needs { std.sys.Fs, std.sys.Clock, codec.zstd.Library, std.tasks.Tasks, sys.opened.Native } fails { Differs } {
     match command {
+        "hold" => hold(args[0], args[1])?
         "hours" => compare_hours(args[0])?
         "damaged" => compare_damaged(args[0])?
+        "resealed" => compare_resealed(args[0])?
         "history" => compare_history(args[0])?
         "orders" => compare_orders(args[0])?
         "told" => compare_told(args[0], args[1])?
         "spool" => compare_spool(args[0], args[1])?
+        "facts" => compare_facts(args[0], args[1], args[2])?
         _ => compare_damaged_files(args[0], args[1])?
     }
 }
 
 /// 0 when nothing differs, 1 when something does, 2 when it was called wrongly.
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
-    let takes: u64 = if args.is_empty() { 0 } else { match args[0] { "hours" | "damaged" | "history" | "orders" => 1, "told" | "spool" | "damaged-files" => 2, _ => 0 } }
+    let takes: u64 = if args.is_empty() { 0 } else { match args[0] { "hours" | "damaged" | "resealed" | "history" | "orders" => 1, "told" | "spool" | "damaged-files" | "hold" => 2, "facts" => 3, _ => 0 } }
     if takes == 0 || args.len() < 2 || (args.len() - 1) % takes != 0 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
@@ -32,7 +35,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let good = true
     let next: u64 = 1
     while next < args.len() {
-        let said = provide { std.tasks.PoolTasks, codec.zstd.Library } { try compare(args[0], args.slice(next, next + takes)) }
+        let said = provide { std.tasks.PoolTasks, codec.zstd.Library, sys.opened.Native } { try compare(args[0], args.slice(next, next + takes)) }
         match said {
             .Ok(told) => out.push_str("${args[next]}: $told, 0 differ\n")
             .Err(Differs { why }) => {
@@ -55,3 +58,24 @@ fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } fails { Differs } {
     names.sort()
     names
 }
+
+/// Opens a recording as its writer until there is a file `go`, and tells how that went and where the recording is by then.
+priv fn hold(path: str, go: str) -> str needs { std.sys.Fs, std.sys.Clock, sys.opened.Native } fails { Differs } {
+    let opened = try sys.opened.write_alone(path, .Existing)
+    match move opened {
+        .Err(why) => {
+            let word = if why is .Busy { .. } { "busy" } else { "refused" }
+            tell(go, ".said", word)?
+            word
+        }
+        .Ok(file) => {
+            defer std.sys.Fs.close_quiet(move file)
+            tell(go, ".said", "held")?
+            while !((try std.sys.Fs.exists(go)).ok() ?? false) { std.sys.Clock.sleep(std.time.millis(5)) }
+            tell(go, ".place", sys.opened.place_of(file, path) ?? "-")?
+            "held"
+        }
+    }
+}
+
+priv fn tell(go: str, ending: str, word: str) needs { std.sys.Fs } fails { Differs } { std.sys.Fs.write("$go$ending", std.bytes.of_str(word)) catch { std.sys.IoError { .. } => fail Differs { why: "cannot write beside $go" } } }

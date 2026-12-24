@@ -157,3 +157,37 @@ test "a run refuses a table in part that it does not hold" {
         assert (try writer.prepare(later, encoder)) is .Err(record.Invalid { why }) && why == "A failed hour ended this columnar run"
     }
 }
+
+priv fn tokens(count: u32) -> Vec<record.tables.domains.politics.LexicalTokenRow> fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.LexicalTokenRow> = []
+    for id in 0..count {
+        let row: record.tables.domains.politics.LexicalTokenRow = record.rows.blank_row(uint.U128.from_u32(id))?
+        row.literal = std.bytes.of_str("repeated_lexical_token_$id")
+        rows.push(row)
+    }
+    rows
+}
+
+test "a table that rests is packed, and one that woke soon afterwards waits longer the next time" {
+    provide { codec.zstd.Library } {
+        let encoder = record.frame.FrameEncoder.new(3, Vec.filled(record.tables.TABLE_COUNT, false))
+        let writer = RunWriter.new()
+        let id = std.arena.Ordinal.index(record.tables.Table.LexicalTokens)
+        let packed_at: Vec<i32> = []
+        for step in 0..20i32 {
+            let hour = FIRST_HOUR + step
+            let given = an_hour(hour)?
+            // In the seventh hour there is one more.
+            given.tables[id] = .Rows(.LexicalTokens(tokens(if step < 6 { 30_000 } else { 30_001 })?))
+            let made = encoder.prepare(move given, false, []) { _, why => why.clone() }?
+            let ready = writer.prepare(made, encoder)?
+            let _ = encoder.commit(move made) { _ => .Rows }?
+            writer.commit(ready)?
+            let was_packed = !packed_at.is_empty() && packed_at[packed_at.len() - 1] == step - 1
+            if writer.lanes[id].writer.is_frozen() { packed_at.push(step) }
+            assert writer.lanes[id].writer.is_frozen() || !was_packed || step == 6
+        }
+        assert packed_at[0] == 4 && packed_at[1] == 5 && packed_at[2] == 6 + 8
+        assert writer.rows(.LexicalTokens)? is .Some(.LexicalTokens(rows)) && rows == tokens(30_001)?
+    }
+}

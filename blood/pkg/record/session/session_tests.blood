@@ -103,7 +103,8 @@ test "a session goes on where it was last seen" {
 
 test "a history that contradicts itself is refused" {
     let records = some_records()
-    for held in [[hours(4, 0, 1)], [hours(1, START, START + 5), hours(1, START + 5, START + 6)], [hours(1, START + 5, START)]] { assert (try CampaignHistory.of([], an_identity("1.20.2"), records, held)).is_err() }
+    let wrong: Vec<Vec<HoursHeld>> = [[hours(4, 0, 1)], [hours(1, START, START + 5), hours(1, START + 5, START + 6)], [hours(1, START + 5, START)]]
+    for held in wrong { assert (try CampaignHistory.of([], an_identity("1.20.2"), records, held)).is_err() }
     let history = CampaignHistory.of([], an_identity("1.20.2"), records, [hours(1, START, START)])?
     let other = a_session(1)
     other.identity = an_identity("1.20.3")
@@ -125,7 +126,7 @@ priv fn refuses(records: record.records.CampaignRecords) -> bool {
 test "records that nobody can read are taken out with a warning, and others refuse the recording" {
     let good = some_records()
     good.gaps = [record.records.Gap { branch: 1, first_hour: START, last_hour: START, reason: "" }]
-    assert check_records(mut good, an_identity("1.20.2"), []) is .Ok(check) && check.warnings.is_empty() && good.gaps.len() == 1
+    assert check_records(mut good, an_identity("1.20.2"), [])?.warnings.is_empty() && good.gaps.len() == 1
     good.gaps.push(record.records.Gap { branch: 8, first_hour: START, last_hour: START, reason: "" })
     good.controls = [.Detach { session: 4, last_hour: .None }]
     let check = check_records(mut good, an_identity("1.20.2"), [])?
@@ -171,7 +172,7 @@ test "packing pays for its bytes only while the game runs" {
     // After a rest 8 MiB are free, then each MiB takes a 32nd of a second.
     assert due_after(0, 10 * quarter, 8 << 20) == 10 * quarter && due_after(10 * quarter, 10 * quarter, 8 << 20) == 11 * quarter
     assert due_after(20 * quarter, 10 * quarter, 32 << 20) == 24 * quarter && due_after(0, 0, 1 << 20) == quarter / 8
-    provide { std.sys.Clock.Live } {
+    provide { std.sim.SimClockStore, std.sim.SimClock } {
         let pace = Pace.new()
         assert pace.manner().name() == "background" && pace.piece(1 << 20) == 64 << 10 && pace.piece(9) == 9
         pace.count(.Pack, 0)
@@ -188,5 +189,35 @@ test "packing pays for its bytes only while the game runs" {
         pace.count(.Pack, 0)
         assert pace.timings()[1].is_some() && pace.timings()[0].is_none()
         pace.close()
+    }
+}
+
+/// How long it takes to pay for so many bytes.
+priv fn time_to_spend(pace: Pace, bytes: u64) -> u64 needs { std.sys.Clock } {
+    let before = std.sys.Clock.now()
+    pace.spend(bytes)
+    std.sys.Clock.now() - before
+}
+
+test "whoever waits for the disk goes on when the game ends" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let pace = Pace.new()
+        errdefer pace.close()
+        // 8 MiB take a quarter of a second.
+        let short = scope {
+            let waits = fork { time_to_spend(pace, 8 << 20) }
+            waits.join_ok()
+        }
+        let long = scope {
+            let waits = fork { time_to_spend(pace, 1 << 40) }
+            pace.promote()
+            waits.join_ok()
+        }
+        let after = scope {
+            let waits = fork { time_to_spend(pace, 1 << 40) }
+            waits.join_ok()
+        }
+        pace.close()
+        assert short >= 200_000_000 && short < 10_000_000_000 && long < 20_000_000_000 && after < 20_000_000_000
     }
 }
