@@ -1,0 +1,314 @@
+/// Elections and capitals, parties, who leads them, and the ideas in force. What was read of a country stands until a hook names the country, one of its parties or somebody who leads one.
+///
+/// Rust asks for all countries at once whether anybody was touched (`QuietWalk`), and when somebody was it goes through all of them again, with the rows of each party's names and leaders carried by
+/// certificates (`PartyStore`, `LeaderStore`). Here one touched country costs one country.
+namespace collector.governance.politics
+
+/// The four tables, by their places in `StatusRead.whys`.
+const POLITICS: u64 = 0
+const PARTIES: u64 = 1
+const LEADERS: u64 = 2
+const IDEAS: u64 = 3
+
+struct Status {
+    /// In the order of the slots.
+    held: Vec<HeldStatus>
+    read: StatusRead
+    politics: collector.governance.Owned<record.tables.domains.politics.PoliticsRow>
+    parties: collector.governance.Owned<record.tables.domains.politics.PoliticalPartyRow>
+    leaders: collector.governance.Owned<record.tables.domains.politics.PartyLeaderRow>
+    ideas: collector.governance.Owned<record.tables.domains.politics.ActiveIdeaRow>
+}
+fn Status.new() -> Status { Status { held: [], read: StatusRead.new(), politics: collector.governance.Owned.new(), parties: collector.governance.Owned.new(), leaders: collector.governance.Owned.new(), ideas: collector.governance.Owned.new() } }
+
+/// What has to be asked about a country that was read, to know whether its rows stand.
+struct HeldStatus {
+    country: engine.memory.Country
+    /// Its parties by their address, each at the place of its row.
+    parties: Vec<u64>
+    /// The characters who lead them.
+    characters: Vec<u64>
+    /// Whether all of it could be read.
+    is_whole: bool
+    /// It has a forecast of its next election. The game makes one whenever somebody looks at it, and no hook tells.
+    has_forecast: bool
+}
+fn HeldStatus.unread(country: engine.memory.Country) -> HeldStatus { HeldStatus { country, parties: [], characters: [], is_whole: false, has_forecast: false } }
+
+/// Which parts of a country are read.
+@derive(Copy)
+struct Wanted { row: bool, parties: bool, leaders: bool, ideas: bool }
+
+/// What one hour has read, still as the game has it.
+struct StatusRead {
+    rows: Vec<(u32, engine.politics.PoliticalStatusRow)>
+    parties: Vec<engine.politics.PoliticalPartyRow>
+    party_text: Vec<u8>
+    leaders: Vec<engine.politics.LeaderRow>
+    ideas: Vec<engine.politics.IdeaRow>
+    idea_text: Vec<u8>
+    /// Whose rows lie where in these lists.
+    found: Vec<StatusFound>
+    /// How popular the parties are of countries of which nothing else was read: whose, and how many of the numbers.
+    shared: Vec<(u32, u64)>
+    shares: Vec<i64>
+    /// Countries that aren't there any more.
+    gone: Vec<u32>
+    whys: [Option<str>; 4]
+}
+@derive(Copy)
+struct StatusFound { country: u32, table: u64, first: u64, last: u64 }
+fn StatusRead.new() -> StatusRead { StatusRead { rows: [], parties: [], party_text: [], leaders: [], ideas: [], idea_text: [], found: [], shared: [], shares: [], gone: [], whys: [.None, .None, .None, .None] } }
+
+priv const NO_SHARES: str = "political popularity unreadable"
+
+/// Behind the closed gate. `look` is the one whose values stand. `sees_elections`: the hooks vouch for the politics of all countries, so that the forecast of an election may be recorded.
+fn Status.read(mut own: Status, at: collector.observe.events.market.At, countries: [engine.memory.Country], look: Option<u32>, is_map: bool, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    own.read = StatusRead.new()
+    let structure = collector.governance.Touches.since(collector.observe.changes.political_status.STRUCTURE, look)
+    let shares = collector.governance.Touches.since(collector.observe.changes.political_status.POPULARITIES, look)
+    let names = collector.governance.Touches.since(PARTY_NAMES, look)
+    let lists = collector.governance.Touches.since(PARTY_LEADERS, look)
+    let characters = collector.governance.Touches.since(collector.observe.changes.characters.CHARACTERS, look)
+    let ideologies = collector.governance.Touches.since(collector.observe.changes.characters.LEADER_IDEOLOGIES, look)
+    let is_quiet = !at.is_forced && structure.is_quiet() && names.is_quiet() && lists.is_quiet() && ideologies.is_quiet() && own.knows(countries)
+    if is_quiet && shares.is_quiet() && characters.is_quiet() { return }
+    let has_stranger = own.has_stranger(names, lists)
+    // Whether Rust would have gone through all countries again.
+    let is_walked = !is_quiet
+    let places: Vec<u64> = []
+    let old = std.mem.replace(mut own.held, [])
+    let next: u64 = 0
+    for country in countries {
+        while next < old.len() && old[next].country.canonical_slot < country.canonical_slot {
+            own.read.gone.push(old[next].country.id)
+            next += 1
+        }
+        let held = HeldStatus.unread(country)
+        let wanted = Wanted { row: true, parties: true, leaders: !is_map, ideas: !is_map }
+        if next < old.len() && old[next].country.canonical_slot == country.canonical_slot {
+            let was = std.mem.replace(mut old[next], HeldStatus.unread(country))
+            next += 1
+            if was.country.id != country.id { own.read.gone.push(was.country.id) }
+            if !at.is_forced && !has_stranger && was.is_whole && was.country == country && !structure.has(country.id.to_u64()) {
+                let is_led = was.characters.any({ character => characters.has(character) })
+                if is_led { is_walked = true }
+                wanted = Wanted {
+                    row: false
+                    parties: was.parties.any({ party => names.has(party) })
+                    leaders: !is_map && (is_led || !ideologies.is_quiet() || was.parties.any({ party => lists.has(party) }))
+                    ideas: false
+                }
+                held = move was
+                if !wanted.parties && shares.has(country.id.to_u64()) {
+                    own.read.shared.push((country.id, held.parties.len()))
+                    for party in held.parties { places.push(party) }
+                }
+            }
+        }
+        if wanted.row || wanted.parties || wanted.leaders { own.read_country(mut held, wanted, sees_elections, mut withheld) }
+        own.held.push(move held)
+    }
+    while next < old.len() {
+        own.read.gone.push(old[next].country.id)
+        next += 1
+    }
+    if !places.is_empty() { own.read_shares(places) }
+    if is_walked { own.read_forecasts(sees_elections, mut withheld) }
+}
+/// The list of the countries couldn't be read. All of them are read in the next hour, which also finds who is gone.
+fn Status.refuse(mut own: Status, why: str) {
+    own.read = StatusRead.new()
+    for held in mut own.held { held.is_whole = false }
+    for table in 0u64..4 { own.read.whys[table] = .Some(why.clone()) }
+}
+
+/// Whether these are the countries of the last hour, and all of them were read.
+priv fn Status.knows(own: Status, countries: [engine.memory.Country]) -> bool {
+    if own.held.len() != countries.len() { return false }
+    for i in 0..countries.len() { if !own.held[i].is_whole || own.held[i].country != countries[i] { return false } }
+    true
+}
+/// Whether a party was touched that no country had. It may be a new one of anybody's, so then everybody is read.
+priv fn Status.has_stranger(own: Status, names: collector.governance.Touches, lists: collector.governance.Touches) -> bool {
+    if !names.is_vouched || !lists.is_vouched { return true }
+    if names.keys.is_empty() && lists.keys.is_empty() { return false }
+    let (named, led): (u64, u64) = (0, 0)
+    for held in own.held {
+        for party in held.parties {
+            if names.has(party) { named += 1 }
+            if lists.has(party) { led += 1 }
+        }
+    }
+    named < names.keys.len() || led < lists.keys.len()
+}
+
+/// Notes the characters that lead parties, and the parties themselves, as the readers come to them.
+priv struct SeenLeaders { characters: Vec<u64> }
+impl engine.politics.LeaderCarry for SeenLeaders {
+    fn plan(mut _own: SeenLeaders, _parties: engine.politics.PoliticalStatusParties) -> (u64, Option<u64>) { (0u64, .None) }
+    fn carry(mut _own: SeenLeaders, _token: u64, mut _rows: [engine.politics.LeaderRow]) {}
+    fn party(mut _own: SeenLeaders, _token: u64, _party: u64) {}
+    fn character(mut own: SeenLeaders, _token: u64, character: u64) { own.characters.push(character) }
+    fn read(mut _own: SeenLeaders, _token: u64, _rows: [engine.politics.LeaderRow]) {}
+}
+priv struct SeenParties { parties: Vec<u64> }
+impl engine.politics.PartyCarry for SeenParties {
+    fn plan(mut _own: SeenParties, _parties: engine.politics.PoliticalStatusParties) -> (u64, Option<(u64, u64)>) { (0u64, .None) }
+    fn same_parties(mut _own: SeenParties, _token: u64, _first: u64, _chunk: [u64]) -> bool { false }
+    fn carry(mut _own: SeenParties, _token: u64, mut _rows: [engine.politics.PoliticalPartyRow], mut _text: [u8]) {}
+    fn party(mut own: SeenParties, _token: u64, party: u64) { own.parties.push(party) }
+    fn read(mut _own: SeenParties, _token: u64, _rows: [engine.politics.PoliticalPartyRow], _text: [u8]) {}
+}
+
+/// Reads parts of a country, in Rust's order. One that fails takes its own table with it and nothing else.
+priv fn Status.read_country(mut own: Status, mut held: HeldStatus, wanted: Wanted, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    let country = held.country
+    held.is_whole = true
+    let opened = withheld.reading(.Politics, { => try engine.politics.PoliticalStatusReader.new(country.pointer) })
+    let .Ok(status) = opened else {
+        if opened is .Err(refused) { for table in 0u64..4 { own.read.whys[table] = .Some(refused.why.clone()) } }
+        held.is_whole = false
+        return
+    }
+    if wanted.leaders {
+        let first = own.read.leaders.len()
+        let seen = SeenLeaders { characters: [] }
+        let read = withheld.reading(.PartyLeaders, { => try status.party_leaders_carried(country.id, mut own.read.leaders, mut seen) })
+        if read is .Err(refused) {
+            own.read.leaders.truncate(first)
+            collector.governance.refuse_first(mut own.read.whys[LEADERS], refused.why)
+            held.is_whole = false
+        } else {
+            held.characters = move seen.characters
+            own.read.found.push(StatusFound { country: country.id, table: LEADERS, first, last: own.read.leaders.len() })
+        }
+    }
+    if wanted.row { own.read_row(mut held, status, sees_elections, mut withheld) }
+    if wanted.parties {
+        let (first, text) = (own.read.parties.len(), own.read.party_text.len())
+        let seen = SeenParties { parties: [] }
+        let read = withheld.reading(.Politics, { => try status.parties_carried(country.id, mut own.read.parties, mut own.read.party_text, mut seen) })
+        if read is .Err(refused) {
+            own.read.parties.truncate(first)
+            own.read.party_text.truncate(text)
+            collector.governance.refuse_first(mut own.read.whys[PARTIES], refused.why)
+            held.is_whole = false
+        } else {
+            held.parties = move seen.parties
+            own.read.found.push(StatusFound { country: country.id, table: PARTIES, first, last: own.read.parties.len() })
+        }
+    }
+    if wanted.ideas {
+        let (first, text) = (own.read.ideas.len(), own.read.idea_text.len())
+        let read = withheld.reading(.Politics, { => try status.ideas(mut own.read.ideas, mut own.read.idea_text) })
+        if read is .Err(refused) {
+            own.read.ideas.truncate(first)
+            own.read.idea_text.truncate(text)
+            collector.governance.refuse_first(mut own.read.whys[IDEAS], refused.why)
+            held.is_whole = false
+        } else { own.read.found.push(StatusFound { country: country.id, table: IDEAS, first, last: own.read.ideas.len() }) }
+    }
+}
+priv fn Status.read_row(mut own: Status, mut held: HeldStatus, status: engine.politics.PoliticalStatusReader, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    match (withheld.reading(.Politics, { => try status.row_with_election_cache(sees_elections) })) {
+        .Ok(row) => {
+            held.has_forecast = row.next_election_cache.is_some()
+            own.read.rows.push((held.country.id, row))
+        }
+        .Err(refused) => {
+            collector.governance.refuse_first(mut own.read.whys[POLITICS], refused.why)
+            held.is_whole = false
+        }
+    }
+}
+
+/// How popular these parties are now, eight bytes each in one go.
+priv fn Status.read_shares(mut own: Status, parties: [u64]) needs { engine.memory.Game } {
+    let bytes = Vec.zeroed_u8(parties.len() * 8)
+    let parts: [engine.memory.Part; 1] = [engine.memory.Part { from: engine.equipment.PoliticalParty.POPULARITY.offset, length: 8 }]
+    if engine.memory.Memory.rows(parties, parts, 8, mut bytes) == parties.len() {
+        for i in 0..parties.len() { own.read.shares.push(std.bytes.load_u64_le(bytes, i * 8).to_i64()) }
+        return
+    }
+    // One of them is gone, so nothing that is known of these countries can be trusted.
+    collector.governance.refuse_first(mut own.read.whys[PARTIES], NO_SHARES)
+    for (country, _) in own.read.shared { for held in mut own.held { if held.country.id == country { held.is_whole = false } } }
+    own.read.shared.clear()
+}
+
+/// Reads the forecasts anew that stand in rows of an earlier hour, as Rust does whenever it goes through all countries.
+priv fn Status.read_forecasts(mut own: Status, sees_elections: bool, mut withheld: collector.memory.Withheld) needs { engine.memory.Game } {
+    for i in 0..own.held.len() {
+        let country = own.held[i].country
+        if !own.held[i].is_whole || !own.held[i].has_forecast || own.read.rows.any({ one => one.0 == country.id }) { continue }
+        let held = std.mem.replace(mut own.held[i], HeldStatus.unread(country))
+        own.read_country(mut held, Wanted { row: true, parties: false, leaders: false, ideas: false }, sees_elections, mut withheld)
+        own.held[i] = move held
+    }
+}
+
+/// Puts what was read into the tables, once the game goes on.
+fn Status.take(mut own: Status) -> [Option<str>; 4] {
+    let read = std.mem.replace(mut own.read, StatusRead.new())
+    own.politics.drop(read.gone)
+    own.parties.drop(read.gone)
+    own.leaders.drop(read.gone)
+    own.ideas.drop(read.gone)
+    for (country, row) in read.rows { own.politics.put(country, [politics_row(country, row)]) }
+    for one in read.found {
+        if one.table == PARTIES { own.parties.put(one.country, [party_row(one.country, row, read.party_text) for row in read.parties[one.first..one.last]]) }
+        else if one.table == LEADERS { own.leaders.put(one.country, [leader_row(row) for row in read.leaders[one.first..one.last]]) }
+        else { own.ideas.put(one.country, [idea_row(one.country, row, read.idea_text) for row in read.ideas[one.first..one.last]]) }
+    }
+    let first: u64 = 0
+    for (country, count) in read.shared {
+        let shares: [i64] = read.shares[first..first + count]
+        first += count
+        own.parties.edit(country, { mut rows => put_shares(mut rows, shares) })
+    }
+    [read.whys[0].clone(), read.whys[1].clone(), read.whys[2].clone(), read.whys[3].clone()]
+}
+/// The rows stand in the order in which their parties were read. Whether one of them changed.
+priv fn put_shares(mut rows: [record.tables.domains.politics.PoliticalPartyRow], shares: [i64]) -> bool {
+    let has_changed = false
+    for i in 0..std.num.min(rows.len(), shares.len()) {
+        if rows[i].popularity == shares[i] { continue }
+        rows[i].popularity = shares[i]
+        has_changed = true
+    }
+    has_changed
+}
+priv fn politics_row(country: u32, row: engine.politics.PoliticalStatusRow) -> record.tables.domains.politics.PoliticsRow {
+    record.tables.domains.politics.PoliticsRow {
+        country
+        last_election: row.last_election
+        election_frequency: record.rows.Retired { value: 0 }
+        elections_allowed: record.rows.Retired { value: 0 }
+        capital: row.capital
+        ruling_party: row.ruling_party
+        original_capital: row.original_capital
+        has_elections: .Value(row.has_elections)
+        election_interval: .Value(row.election_interval)
+        next_election_cache: .Value(row.next_election_cache)
+    }
+}
+priv fn party_row(country: u32, row: engine.politics.PoliticalPartyRow, text: [u8]) -> record.tables.domains.politics.PoliticalPartyRow {
+    record.tables.domains.politics.PoliticalPartyRow {
+        country
+        id: row.id
+        popularity: row.popularity
+        is_ruling: row.is_ruling
+        token: text[row.token_start..row.token_start + row.token_len].to_vec()
+        tag: row.tag
+        name_default: row.name_default
+        name: text[row.name_start..row.name_start + row.name_len].to_vec()
+        long_name: text[row.long_name_start..row.long_name_start + row.long_name_len].to_vec()
+    }
+}
+priv fn leader_row(row: engine.politics.LeaderRow) -> record.tables.domains.politics.PartyLeaderRow {
+    record.tables.domains.politics.PartyLeaderRow { country: row.country, party: row.party, ordinal: row.ordinal, character: row.character, leader_id: row.leader_id, role: row.role }
+}
+priv fn idea_row(country: u32, row: engine.politics.IdeaRow, text: [u8]) -> record.tables.domains.politics.ActiveIdeaRow {
+    record.tables.domains.politics.ActiveIdeaRow { country, ordinal: row.ordinal, token: text[row.token_start..row.token_start + row.token_len].to_vec() }
+}

@@ -1,5 +1,3 @@
-FAMILY(party_leader_changes, "party_leader_changes", OPTIONAL)
-FAMILY(politics_changes, "politics_changes", OPTIONAL)
 FAMILY(template_changes, "template_changes", OPTIONAL)
 FAMILY(ship_model_changes, "ship_model_changes", OPTIONAL)
 FAMILY(equipment_destruction, "equipment_destruction", OPTIONAL)

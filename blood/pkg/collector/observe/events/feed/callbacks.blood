@@ -88,8 +88,18 @@ pub fn scripted_activation_before(mut call: collector.core.Call) -> bool needs {
 pub fn scripted_activation_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ScriptedActivation, true, mut call, seen_of(call)) }
 pub fn timed_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedSelection, false, mut call, seen_of(call)) }
 pub fn timed_selection_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TimedSelection, true, mut call, seen_of(call)) }
-pub fn targeted_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedSelection, false, mut call, seen_of(call)) }
-pub fn targeted_selection_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.TargetedSelection, true, mut call, seen_of(call)) }
+/// Politics (K9) puts down to the decision what is paid within it: it comes first here, and goes last.
+pub fn targeted_selection_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    collector.governance.power.targeted_decision_begins(mut call)
+    let seen = seen_of(call)
+    look(.TargetedSelection, false, mut call, seen)
+}
+pub fn targeted_selection_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } {
+    let seen = seen_of(call)
+    let is_told = look(.TargetedSelection, true, mut call, seen)
+    collector.governance.power.targeted_decision_ends(call)
+    is_told
+}
 pub fn ignore_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreCommand, false, mut call, seen_of(call)) }
 pub fn ignore_command_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreCommand, true, mut call, seen_of(call)) }
 pub fn ignore_all_command_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.IgnoreAllCommand, false, mut call, seen_of(call)) }

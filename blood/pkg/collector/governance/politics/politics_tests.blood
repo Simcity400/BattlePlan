@@ -1,0 +1,48 @@
+namespace collector.governance.politics
+
+priv fn party(id: u32, popularity: i64) -> record.tables.domains.politics.PoliticalPartyRow {
+    record.tables.domains.politics.PoliticalPartyRow { country: 5, id, popularity, is_ruling: 0, token: [], tag: 0, name_default: 1, name: [], long_name: [] }
+}
+
+test "new shares change the rows of a party in place, and only those that differ" {
+    let status = Status.new()
+    status.parties.put(5, [party(1, 100), party(2, 900)])
+    let stretch = collector.projection.Stretch.from_hour(1, 10)
+    assert status.parties.tell(stretch.at(.PoliticalParties, 10)) is .Whole(_)
+    status.read.shared.push((5, 2))
+    status.read.shares.push(150)
+    status.read.shares.push(850)
+    let _ = status.take()
+    assert status.parties.tell(stretch.at(.PoliticalParties, 11)) == .Changed { on: 10, rows: [party(1, 150), party(2, 850)], gone: [], kept: [] }
+    status.read.shared.push((5, 2))
+    status.read.shares.push(150)
+    status.read.shares.push(850)
+    let _ = status.take()
+    assert status.parties.tell(stretch.at(.PoliticalParties, 12)) == .Same { on: 11 }
+}
+
+test "a list of countries that can't be read makes nobody go away, and everybody is read the next time" {
+    let status = Status.new()
+    status.held.push(HeldStatus { country: engine.memory.Country { id: 5, canonical_slot: 1, pointer: 0x1000 }, parties: [], characters: [], is_whole: true, has_forecast: false })
+    status.parties.put(5, [party(1, 100)])
+    status.refuse("no list")
+    let whys = status.take()
+    assert whys[PARTIES] == .Some("no list") && whys[IDEAS] == .Some("no list")
+    assert status.held.len() == 1 && !status.held[0].is_whole
+    assert status.parties.owners == [5u32]
+}
+
+test "a party is touched by its address, and one that gets another's leaders touches both" {
+    let (one, other): (u64, u64) = (0x7000, 0x8000)
+    provide { collector.timing.Marking } {
+        let look = collector.observe.changes.begin([PARTY_NAMES, PARTY_LEADERS])
+        let named = collector.observe.changes.call_of(.NameParty, [one])
+        PARTY_NAMES.touch(mut named, one)
+        assert collector.observe.changes.taken(PARTY_NAMES, mut look) == [one]
+        let led = collector.observe.changes.call_of(.TransferLeaders, [one, other])
+        PARTY_LEADERS.touch_also(other)
+        PARTY_LEADERS.touch(mut led, one)
+        assert collector.observe.changes.taken(PARTY_LEADERS, mut look) == [one, other]
+        collector.observe.changes.end([PARTY_NAMES, PARTY_LEADERS])
+    }
+}

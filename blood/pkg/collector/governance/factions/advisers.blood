@@ -1,0 +1,95 @@
+/// The seats that a faction has for advisers, with what each of them brings (Rust: `faction_advisors.rs`). A seat is touched by its own address, and all of them by the address of their status.
+namespace collector.governance.factions
+
+struct Advisers {
+    kept: Kept<Seats>
+    /// The date that stands for none. It is read once, as soon as there is a seat.
+    unset: Option<i32>
+    last: collector.projection.Rows<record.tables.domains.wars.FactionAdvisorModifierRow>
+}
+fn Advisers.new() -> Advisers { Advisers { kept: Kept.new(), unset: .None, last: collector.projection.Rows.new() } }
+
+/// The seats of a faction, and the list in which they lie.
+struct Seats { status: Option<engine.politics.FactionUpgradeStatus>, list: engine.memory.List, all: Vec<engine.politics.FactionUpgradeStatusSlot> }
+impl std.Default for Seats { fn default() -> Seats { Seats { status: .None, list: engine.memory.List { data: 0, count: 0 }, all: [] } } }
+
+/// Behind the closed gate.
+fn Advisers.read(mut advisers: Advisers, known: [KnownFaction], at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let touches = advisers.kept.touches(ADVISERS, at.is_forced)
+    if !touches.is_vouched { advisers.unset = .None }
+    withheld.reading(.FactionAdvisorModifiers, { =>
+        advisers.kept.read(known, touches, at.look, engine.politics.FactionUpgradeStatus.STATUS.offset, { faction, mut seats => try read_seats(faction, mut seats) }, { mut seats => try read_touched(touches, mut seats) })
+        if advisers.unset.is_none() && advisers.kept.all.any({ one => !one.value.all.is_empty() }) { advisers.unset = unset_date() }
+    })
+}
+priv fn unset_date() -> Option<i32> needs { engine.memory.Game } { engine.memory.read<i32>(exe.sites.at(engine.politics.FactionUpgradeStatus.UNSET_CHANGE_HOUR_RVA)?) }
+priv fn read_seats(faction: KnownFaction, mut seats: Seats) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.politics.FactionUpgradeStatus.authenticate(faction.address)?
+    let list = status.slots()?
+    seats.status = .Some(status)
+    seats.list = list
+    seats.all.clear()
+    for i in 0..list.count {
+        let seat = engine.politics.FactionUpgradeStatusSlot.new()
+        status.slot_into(list, i, mut seat)?
+        seats.all.push(move seat)
+    }
+}
+/// Reads the seats that were touched. Whether there was one.
+priv fn read_touched(touches: collector.governance.Touches, mut seats: Seats) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(status) = seats.status else { return false }
+    let list = seats.list
+    let has_read = false
+    for i in 0..list.count {
+        let .Some(place) = list.element(i, engine.politics.FactionUpgradeStatus.SLOT_STRIDE) else { continue }
+        if !touches.has(place) { continue }
+        status.slot_into(list, i, mut seats.all[i.to_u64()])?
+        has_read = true
+    }
+    has_read
+}
+
+/// The kinds of rows that a seat has. The name of a modifier comes before its entries.
+const SEAT: u32 = 0
+const SPYMASTER: u32 = 1
+const MODIFIER: u32 = 3
+
+fn Advisers.tell(mut advisers: Advisers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>) -> collector.projection.Told<record.tables.domains.wars.FactionAdvisorModifierRow> {
+    let moment = stretch.at(.FactionAdvisorModifiers, at.hour)
+    let refusal = if why.is_some() { why.clone() } else { advisers.kept.why() }
+    if refusal.is_none() && advisers.unset.is_none() && advisers.kept.all.any({ one => !one.value.all.is_empty() }) { refusal = .Some("faction advisor null-date operand unavailable") }
+    let is_changed = advisers.kept.is_changed
+    advisers.kept.is_changed = false
+    if stands_on(mut advisers.last, moment, refusal, is_changed) is .Some(on) { return .Same { on } }
+    let rows: Vec<record.tables.domains.wars.FactionAdvisorModifierRow> = []
+    if refusal.is_none() { for one in advisers.kept.all { for i in 0..one.value.all.len() { push_seat(one.id, i.to_u32(), one.value.all[i], advisers.unset, mut rows) } } }
+    tell_rows(mut advisers.last, .FactionAdvisorModifiers, moment, at.is_forced, refusal, move rows)
+}
+fn push_seat(faction: u64, slot: u32, seat: engine.politics.FactionUpgradeStatusSlot, unset: Option<i32>, mut rows: Vec<record.tables.domains.wars.FactionAdvisorModifierRow>) {
+    let first = seat_row(faction, slot, 0, SEAT)
+    first.country = seat.owner_country
+    first.character = seat.advisor_character
+    first.date = seat.spymaster_change_hour
+    first.date_present = if unset == .Some(seat.spymaster_change_hour) { 0 } else { 1 }
+    rows.push(move first)
+    let next: u32 = 1
+    push_modifier(faction, slot, SPYMASTER, seat.spymaster, mut next, mut rows)
+    push_modifier(faction, slot, MODIFIER, seat.modifier, mut next, mut rows)
+}
+/// `next` is the number of the seat's next row.
+priv fn push_modifier(faction: u64, slot: u32, kind: u32, modifier: engine.world.ModifierSnapshot, mut next: u32, mut rows: Vec<record.tables.domains.wars.FactionAdvisorModifierRow>) {
+    let title = seat_row(faction, slot, next, kind)
+    title.name = modifier.name.clone()
+    rows.push(move title)
+    next += 1
+    for part in modifier.entries {
+        let row = seat_row(faction, slot, next, kind + 1)
+        row.modifier = part.key
+        row.raw = part.raw
+        rows.push(move row)
+        next += 1
+    }
+}
+priv fn seat_row(faction: u64, slot: u32, ordinal: u32, kind: u32) -> record.tables.domains.wars.FactionAdvisorModifierRow {
+    record.tables.domains.wars.FactionAdvisorModifierRow { faction, slot, ordinal, kind, country: 0, character: .None, date: 0, name: [], modifier: 0, raw: 0, date_present: 0 }
+}

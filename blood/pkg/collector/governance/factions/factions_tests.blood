@@ -1,0 +1,254 @@
+/// From what the hooks tell to the tables: one made-up faction with the accounts of three countries. Its lists aren't there at all, so those tables can't be told.
+namespace collector.governance.factions
+
+priv const GAME: u64 = 0x10000
+priv const SYSTEM: u64 = 0x20000
+priv const ACCOUNTS_AT: u64 = 0x30000
+priv const STATISTICS: u64 = 0x40000
+priv const FACTION: u64 = 0x50000
+priv const AMOUNTS: u64 = 0x60000
+priv const COUNTRY: u64 = 0x70000
+priv const GOAL_AT: u64 = 0x80000
+/// `StrategicResourcePool.VTABLE_RVA`, which only its reader knows.
+priv const POOL_TABLE: u64 = 0x29ce1e8
+priv const HERE: [KnownFaction; 1] = [KnownFaction { address: FACTION, id: 7 }]
+
+/// What every account has contributed, and how much there is of the one resource.
+@derive(Copy)
+priv struct World { contribution: i64, amount: i64 }
+priv fn both(count: u64) -> u64 { count | count << 32 }
+priv fn account_at(slot: u64) -> u64 { ACCOUNTS_AT + slot * engine.country.FactionMemberStatus.STRIDE }
+priv fn World.image(world: World) -> engine.memory.Image {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(GAME + engine.world.GameState.FACTION_SYSTEM.offset, SYSTEM)
+    made.put_64(SYSTEM, engine.country.FactionSystem.VTABLE_RVA.at)
+    made.put_64(SYSTEM + engine.country.FactionMemberStatus.ACCOUNTS.offset, ACCOUNTS_AT)
+    made.put_64(SYSTEM + engine.country.FactionMemberStatus.ACCOUNTS.offset + 8, both(3))
+    for slot in 0u64..3 {
+        // Four kinds of influence and four terms of the projection, all 10. The initiative is 50.
+        let words: [u64; 26] = [0; 26]
+        words[0] = slot
+        words[engine.country.FactionMemberStatus.INFLUENCE.offset / 8] = STATISTICS
+        words[engine.country.FactionMemberStatus.INFLUENCE.offset / 8 + 1] = both(4)
+        words[engine.country.FactionMemberStatus.POWER_PROJECTION.offset / 8] = STATISTICS
+        words[engine.country.FactionMemberStatus.POWER_PROJECTION.offset / 8 + 1] = both(4)
+        words[engine.country.FactionMemberStatus.INITIATIVE.offset / 8] = 50
+        words[engine.country.FactionMemberStatus.CONTRIBUTION.offset / 8] = world.contribution.to_u64()
+        for i in 0u64..26 { made.put_64(account_at(slot) + i * 8, words[i]) }
+    }
+    for i in 0u64..4 { made.put_64(STATISTICS + i * 8, 10) }
+    for i in 0u64..7 { made.put_64(engine.country.FactionMemberStatus.PROJECTION_FACTORS[i].at, i + 1) }
+    made.put_32(FACTION + engine.country.Faction.MEMBER_COUNT.offset, 2)
+    for i in 0u64..3 { made.put_64(FACTION + engine.country.Faction.POWER_PROJECTION_TOTAL.offset + i * 8, 100 + i) }
+    for pool in [SYSTEM + engine.country.FactionSystem.EXTRACTED_RESOURCES.offset, FACTION + engine.country.Faction.EXTRACTED_RESOURCES.offset] {
+        made.put_64(pool, POOL_TABLE)
+        made.put_64(pool + 8, AMOUNTS)
+        made.put_64(pool + 16, both(1))
+    }
+    made.put_64(AMOUNTS, world.amount.to_u64())
+    made.put_64(AMOUNTS + 8, 33)
+    made.image()
+}
+
+priv const WATCHES: [collector.timing.Watch; 2] = [ACCOUNTS, POOLS]
+priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+/// An hour whose look has begun. The game stands like `world` when it is read.
+priv fn hour(mut factions: Factions, world: World, now: i32, look: u32, events: [collector.core.Event]) -> Tables needs { Playing } {
+    let at = collector.observe.events.market.At { game: GAME, world: 1, hour: now, look, is_forced: false }
+    let times = collector.timing.TableTimes.new()
+    provide { engine.memory.Memory.Recorded(world.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        factions.read(at, HERE, true, [], events, Hooks { goals: .None, companions: .None }, collector.timing.Watch.of(.CapitalMarks), mut times)
+        factions.tell(collector.projection.Stretch.from_hour(1, 10), mut times)
+    }
+}
+/// These things happened one after the other on thread 7.
+priv fn happened(first: u64, all: [[u64; 6]]) -> Vec<collector.core.Event> {
+    let hook = std.arena.Ordinal.index<collector.timing.Hook>(.ResetAccount).to_u32()
+    [collector.core.Event { number: first + i, hook, thread: 7, fields: all[i], world: 1 } for i in 0..all.len()]
+}
+priv fn begins(phase: Phase) -> [u64; 6] { [head(.Begins, std.arena.Ordinal.index(phase)), FACTION, 2, 0, 0, 0] }
+/// The row of an account that isn't one of its statistics.
+priv fn main_row(rows: [record.tables.domains.wars.FactionAccountRow], account: u32) -> record.tables.domains.wars.FactionAccountRow {
+    for row in rows { if row.account == account && row.kind == ACCOUNT { return row.clone() } }
+    assert false
+    rows[0].clone()
+}
+
+test "an account is read once, then followed, and read again when it is named" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let factions = Factions.new()
+        let look = collector.observe.changes.begin(WATCHES)
+        let first = hour(mut factions, World { contribution: 100, amount: 5 }, 10, look, [])
+        let .Whole(rows) = first.accounts else { return assert false }
+        assert rows.len() == 3 * 9 && rows[0].contribution_raw == 100 && rows[0].initiative_raw == 50 && rows[1].kind == INFLUENCE_KINDS && rows[1].statistic_raw == 10
+        assert first.rules is .Unavailable(_) && first.goals is .Unavailable(_)
+        // The memory says something else by now, but nobody has told.
+        let later = World { contribution: 999, amount: 6 }
+        look = collector.timing.Marking.look()
+        let second = hour(mut factions, later, 11, look, [])
+        assert second.accounts == .Same { on: 10 } && second.resources == .Same { on: 10 } && second.projections == .Same { on: 10 }
+        look = collector.timing.Marking.look()
+        let events = happened(1, [amount_seen(.Added, .Contribution, account_at(1), 7), influence_seen(.Set, account_at(1), 3, 12), amount_seen(.Added, .Contribution, account_at(1) + 8, 7)])
+        let third = hour(mut factions, later, 12, look, events)
+        let .Changed { on, rows: changed, gone, .. } = third.accounts else { return assert false }
+        assert on == 11 && gone.is_empty() && changed.len() == 2 && changed[0].account == 1 && changed[0].contribution_raw == 107 && changed[1].ordinal == 3 && changed[1].statistic_raw == 12
+        // The same events once more, as after a frame that was lost.
+        look = collector.timing.Marking.look()
+        assert hour(mut factions, later, 13, look, events).accounts == .Same { on: 12 }
+        ACCOUNTS.touch_also(account_at(2))
+        POOLS.touch_also(collector.observe.changes.ONLY)
+        look = collector.timing.Marking.look()
+        let last = hour(mut factions, later, 14, look, [])
+        let .Changed { rows: again, .. } = last.accounts else { return assert false }
+        assert again.len() == 1 && again[0].account == 2 && again[0].contribution_raw == 999
+        let .Changed { rows: amounts, .. } = last.resources else { return assert false }
+        assert amounts.len() == 2 && amounts[0].faction == 0 && amounts[1].faction == 7 && amounts[1].token == 33 && amounts[1].raw == 6
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "a refresh gives the influence and the ranks to those who can work them out again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let factions = Factions.new()
+        let world = World { contribution: 100, amount: 5 }
+        let look = collector.observe.changes.begin(WATCHES)
+        let _ = hour(mut factions, world, 10, look, [])
+        for slot in 1u32..3 { factions.accounts.growth.members.push(Member { raw: slot, country: engine.memory.Country { pointer: COUNTRY + slot.to_u64(), canonical_slot: slot, id: slot }, values: [.None, .None] }) }
+        look = collector.timing.Marking.look()
+        let events = happened(1, [
+            begins(.Influence),
+            share_seen(.InfluenceShare, account_at(1), 30, .Some(90)),
+            share_seen(.InfluenceShare, account_at(2), 60, .Some(90)),
+            phase_seen(.Ends, .Influence, FACTION),
+            total_seen(.Total, FACTION, INFLUENCE, 90),
+            total_seen(.Awarded, FACTION, INFLUENCE, 4),
+            begins(.Rank),
+            [head(.RankInput, 0) | above(1), COUNTRY + 1, 8, 0, 0, 0],
+            [head(.RankInput, 0) | above(2), COUNTRY + 2, 9, 0, 0, 0],
+            [head(.Ranked, 0), account_at(1), 2, 0, 0, 0],
+            [head(.Ranked, 0), account_at(2), 1, 0, 0, 0],
+            phase_seen(.Ends, .Rank, FACTION),
+            phase_seen(.Passed, .Projection, FACTION),
+        ])
+        let tables = hour(mut factions, world, 11, look, events)
+        let .Changed { rows: totals, .. } = tables.projections else { return assert false }
+        assert totals.len() == 1 && totals[0].influence_raw == 0 && totals[0].influence_phase == 1 && totals[0].influence_members == 2 && totals[0].influence_awards_raw == 4 && totals[0].influence_accounts == [1u32, 2]
+        assert totals[0].rank_phase == 2 && totals[0].rank_members == 2 && totals[0].projection_phase == 3 && totals[0].projection_raw == 100 && totals[0].effects_raw == 102
+        let .Changed { rows, .. } = tables.accounts else { return assert false }
+        let one = main_row(rows, 1)
+        assert one.influence_refresh == 1 && one.influence_numerator_raw == 30 && one.influence_denominator_raw == 90 && one.influence_supplied == 1 && one.influence_total_raw == 30 && one.influence_faction == 7
+        assert one.rank_derived == 1 && one.projection_rank == 0 && one.rank_input_raw == 8 && one.rank_input_order == 1 && one.rank_members == 2 && one.rank_faction == 7
+        // Only one of them is sorted the next time, so neither rank follows from the other any more.
+        look = collector.timing.Marking.look()
+        let again = hour(mut factions, world, 12, look, happened(20, [begins(.Rank), phase_seen(.Ends, .Rank, FACTION)]))
+        let .Changed { rows: unranked, .. } = again.accounts else { return assert false }
+        let two = main_row(unranked, 1)
+        assert unranked.len() == 2 && two.rank_derived == 0 && two.projection_rank == 2
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "a term is told with the numbers behind it, and without them everything is read again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        keep_operand(.Resource, 500_000)
+        keep_factories(.Some(12))
+        keep_operand(.HeavyShips, 0xffff_fffd)
+        keep_operand(.OtherShips, 4)
+        let first = term_seen(account_at(1), 0, 77)
+        assert first == [head(.Term, 0) | IS_WHOLE, account_at(1), 77, 500_000, 7, 0]
+        let third = term_seen(account_at(1), 2, 78)
+        assert third[3].to_i64() == -3 && third[4] == 4 && third[0] >> 32 == 2
+        // They are used up, and factories without resources are nobody's.
+        assert term_seen(account_at(1), 0, 77)[0] & IS_WHOLE == 0
+        keep_factories(.Some(12))
+        assert collector.slots.Local.FactionOperands.load() == 0
+        let factions = Factions.new()
+        let look = collector.observe.changes.begin(WATCHES)
+        let _ = hour(mut factions, World { contribution: 100, amount: 5 }, 10, look, [])
+        look = collector.timing.Marking.look()
+        let tables = hour(mut factions, World { contribution: 999, amount: 5 }, 11, look, happened(1, [first, third]))
+        let .Changed { rows, .. } = tables.accounts else { return assert false }
+        let one = main_row(rows, 1)
+        assert one.projection_derived == 5 && one.contribution_raw == 100
+        // Two terms count as 0 now. Seven sources of the account and seven factors of all are new.
+        let sources = [row.statistic_raw for row in rows if row.kind == PROJECTION_SOURCES]
+        assert sources == [500_000i64, 7, 0, -3, 4, 0, 0]
+        assert rows.len() == 1 + 2 + 7 + 7
+        look = collector.timing.Marking.look()
+        let lost = hour(mut factions, World { contribution: 999, amount: 5 }, 12, look, happened(3, [term_seen(account_at(1), 1, 5)]))
+        let .Changed { rows: all, gone, .. } = lost.accounts else { return assert false }
+        assert gone.len() == 14 && main_row(all, 0).contribution_raw == 999 && main_row(all, 1).projection_derived == 0
+        collector.observe.changes.end(WATCHES)
+    }
+}
+
+test "the same gain day by day changes one number of a row" {
+    let accounts = Accounts.new()
+    accounts.list = engine.memory.List { data: ACCOUNTS_AT, count: 1 }
+    accounts.all.push(Account.blank())
+    accounts.stores(amount_seen(.Set, .Initiative, account_at(0), 5), false)
+    accounts.goes_on(amount_seen(.Passive, .Initiative, account_at(0), 3))
+    accounts.goes_on(amount_seen(.Passive, .Initiative, account_at(0), 3))
+    let row = main_row(rows_of(0, accounts.all[0], .None), 0)
+    assert row.initiative_raw == 5 && row.initiative_product_raw == 300_000 && row.initiative_steps == 2 && accounts.all[0].now.initiative_raw == 11
+    accounts.goes_on(amount_seen(.Passive, .Initiative, account_at(0), 4))
+    assert accounts.all[0].anchor == 11 && accounts.all[0].steps == 1 && accounts.all[0].now.initiative_raw == 15
+    // There is no fifth kind of influence.
+    assert !accounts.is_lost
+    accounts.stores(influence_seen(.Added, account_at(0), 4, 1), true)
+    assert accounts.is_lost
+}
+
+/// Reads a faction for the test below. The one with the number `refused` can't be read.
+priv fn read_made(faction: KnownFaction, refused: u64, mut read: Vec<u64>, mut rows: Vec<u32>) fails { engine.memory.Refused } {
+    read.push(faction.id)
+    if faction.id == refused { fail engine.memory.Refused { why: "no" } }
+    rows.push(1)
+}
+
+test "only a faction that is new, lies elsewhere, was touched or couldn't be read is read" {
+    let kept: Kept<Vec<u32>> = Kept.new()
+    let read: Vec<u64> = []
+    let quiet = collector.governance.Touches { is_vouched: true, keys: [] }
+    let known: Vec<KnownFaction> = [KnownFaction { address: 0x2000, id: 9 }, KnownFaction { address: 0x1000, id: 4 }]
+    kept.read(known, quiet, 1, 0x10, { faction, mut rows => try read_made(faction, 9, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    assert read == [9u64, 4] && kept.why() == .Some("no") && kept.all[0].id == 4 && kept.all[0].value == [1u32]
+    kept.is_changed = false
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x1010] }, 2, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    assert read == [9u64, 4, 9, 4] && kept.why().is_none() && kept.is_changed
+    kept.is_changed = false
+    kept.read(known, quiet, 3, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    assert read.len() == 4 && !kept.is_changed
+    // Somebody else was touched, so each is asked for its parts.
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x5000] }, 4, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    assert read.len() == 4 && kept.is_changed
+    kept.read([KnownFaction { address: 0x3000, id: 4 }], quiet, 5, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    assert read.len() == 5 && kept.all.len() == 1 && kept.look == .Some(5)
+}
+
+test "a goal, a seat and the rows of both" {
+    let made = collector.observe.changes.Made.new()
+    made.put_64(GOAL_AT + engine.country.FactionGoalStatus.GOAL_PROGRESS.offset, 40)
+    made.put_64(FACTION + engine.politics.FactionUpgradeStatus.SLOTS.offset, 0x9000)
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        let progress = GOAL_AT + engine.country.FactionGoalStatus.GOAL_PROGRESS_STATUS.offset
+        assert is_as_far(progress, 40) && !is_as_far(progress, 41) && !is_as_far(progress + 8, 40)
+        assert slot_at(FACTION, 2) == .Some(0x9000 + 2 * engine.politics.FactionUpgradeStatus.SLOT_STRIDE) && slot_at(GOAL_AT, 0).is_none()
+    }
+    let snapshot: engine.country.FactionGoalStatusSnapshot = std.Default.default()
+    snapshot.goals.push(engine.country.FactionGoalStatusGoal { token: 3, status: 1, progress_raw: 40, date: 9 })
+    snapshot.active_sections.push([2, 5])
+    snapshot.cancelled.push(.None)
+    snapshot.term_dates.push(77)
+    let entries: Vec<record.tables.domains.wars.FactionGoalEntryRow> = []
+    push_entries(7, snapshot, mut entries)
+    assert entries.len() == 3 && entries[0].token == .Some(3) && entries[0].active_sections == [2u32, 5] && entries[1].kind == CANCELLED && entries[1].token.is_none() && entries[2].kind == TERM_DATE && entries[2].date == 77
+    let seat = engine.politics.FactionUpgradeStatusSlot.new()
+    seat.owner_country = 5
+    seat.spymaster_change_hour = 12
+    seat.modifier.entries.push(engine.world.ModifierEntry { key: 8, raw: 20 })
+    let rows: Vec<record.tables.domains.wars.FactionAdvisorModifierRow> = []
+    push_seat(7, 1, seat, .Some(12), mut rows)
+    assert [row.kind for row in rows] == [SEAT, SPYMASTER, MODIFIER, MODIFIER + 1] && [row.ordinal for row in rows] == [0u32, 1, 2, 3]
+    assert rows[0].country == 5 && rows[0].date_present == 0 && rows[3].modifier == 8 && rows[3].raw == 20 && rows[3].country == 0
+}

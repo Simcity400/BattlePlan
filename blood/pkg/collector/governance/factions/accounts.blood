@@ -1,0 +1,456 @@
+/// The accounts that the countries have with their factions (Rust: `faction_accounts.rs`, `mirror.rs`, `subject.rs`).
+///
+/// An account is read once. From then on its amounts change by the events of the hooks alone, until a function comes by that sets an account up anew: that one is read again. The game's list of accounts goes by the slots
+/// of the countries, so the number of an account is the slot of its country.
+namespace collector.governance.factions
+
+struct Accounts {
+    list: engine.memory.List
+    /// Where that list has its head, by which the hooks name all accounts at once.
+    header: u64
+    /// The look in which all of it was right. `.None`: everything is read.
+    look: Option<u32>
+    /// An event told of something that no account has, or lacked a number. So nothing that is known can be trusted.
+    is_lost: bool
+    /// Why one of them couldn't be read. Then all are read again in the next hour.
+    why: Option<str>
+    all: Vec<Account>
+    /// What the game weighs the numbers behind a power projection with. It is read when the first of them comes by.
+    factors: Option<[i64; 7]>
+    /// An account isn't as it was told last.
+    is_changed: bool
+    growth: Growth
+    rows: collector.governance.Owned<record.tables.domains.wars.FactionAccountRow>
+}
+struct Account {
+    /// As the game has them now, but for the shares: those count only as long as nobody has told what they are worked out from.
+    now: engine.country.FactionMemberStatusSnapshot
+    is_changed: bool
+    /// Whether the rows say that its rank follows from the others' (`Standing`).
+    is_ranked: bool
+    /// The initiative was `anchor`, and then `product` hundred thousandths were added to it so many times.
+    anchor: i64
+    product: i64
+    steps: u32
+    influence: Share
+    projection: Share
+    /// In which refresh its influence was summed up, and how much it was then.
+    influence_faction: u64
+    influence_phase: u64
+    influence_total: i64
+    /// The numbers behind its power projection, and a bit for each term that they stand for.
+    sources: [i64; 7]
+    derived: u8
+    pending: Standing
+    standing: Standing
+    subject_gain: Option<i64>
+    population_growth: Option<i64>
+}
+@derive(Copy, Eq)
+struct Share { is_told: bool, part: i64, whole: i64 }
+/// What a member's place in its faction rests on: its own part, where it stood in the list, and the refresh that sorted so many members.
+@derive(Copy, Eq)
+struct Standing { part: i64, order: u32, faction: u64, phase: u64, members: u32 }
+priv const NO_SHARE: Share = Share { is_told: false, part: 0, whole: 0 }
+priv const NOWHERE: Standing = Standing { part: 0, order: 0, faction: 0, phase: 0, members: 0 }
+
+fn Accounts.new() -> Accounts { Accounts { list: engine.memory.List { data: 0, count: 0 }, header: 0, look: .None, is_lost: false, why: .None, all: [], factors: .None, is_changed: true, growth: Growth.new(), rows: collector.governance.Owned.new() } }
+fn Account.blank() -> Account {
+    Account {
+        now: engine.country.FactionMemberStatusSnapshot.blank(), is_changed: true, is_ranked: false, anchor: 0, product: 0, steps: 0, influence: NO_SHARE, projection: NO_SHARE, influence_faction: 0, influence_phase: 0
+        influence_total: 0, sources: [0; 7], derived: 0, pending: NOWHERE, standing: NOWHERE, subject_gain: .None, population_growth: .None
+    }
+}
+/// It was read whole, so nothing is known of what the hooks have told before.
+fn Account.begin_anew(mut account: Account) {
+    account.anchor = account.now.initiative_raw
+    account.product = 0
+    account.steps = 0
+    account.influence = NO_SHARE
+    account.projection = NO_SHARE
+    account.influence_faction = 0
+    account.influence_phase = 0
+    account.influence_total = 0
+    account.sources = [0; 7]
+    account.derived = 0
+    account.pending = NOWHERE
+    account.standing = NOWHERE
+}
+
+/// Whose account begins at this address.
+fn Accounts.place(accounts: Accounts, address: u64) -> Option<u64> {
+    if address < accounts.list.data || (address - accounts.list.data) % engine.country.FactionMemberStatus.STRIDE != 0 { return .None }
+    let at = (address - accounts.list.data) / engine.country.FactionMemberStatus.STRIDE
+    if at < accounts.all.len() { .Some(at) } else { .None }
+}
+priv fn Accounts.changes(mut accounts: Accounts, at: u64) {
+    accounts.all[at].is_changed = true
+    accounts.is_changed = true
+}
+
+/// An amount was set, or something was added to it.
+fn Accounts.stores(mut accounts: Accounts, fields: [u64; 6], is_added: bool) {
+    let .Some(at) = accounts.place(fields[1]) else { return }
+    let value = fields[2].to_i64()
+    let amount: Amount = std.arena.Ordinal.of(fields[0] >> 8 & 0xff)
+    match amount {
+        .Initiative => {
+            accounts.all[at].now.initiative_raw = value
+            accounts.all[at].anchor = value
+            accounts.all[at].product = 0
+            accounts.all[at].steps = 0
+        }
+        .Contribution => accounts.all[at].now.contribution_raw = after(accounts.all[at].now.contribution_raw, value, is_added)
+        .FirstGain => accounts.all[at].now.contribution_gain[0] = after(accounts.all[at].now.contribution_gain[0], value, is_added)
+        .SecondGain => accounts.all[at].now.contribution_gain[1] = after(accounts.all[at].now.contribution_gain[1], value, is_added)
+        .PreviousScore => accounts.all[at].now.previous_war_score_raw = after(accounts.all[at].now.previous_war_score_raw, value, is_added)
+        .Influence => {
+            let kind = fields[0] >> 32
+            if kind >= accounts.all[at].now.influence.len() {
+                accounts.is_lost = true
+                return
+            }
+            accounts.all[at].now.influence[kind] = after(accounts.all[at].now.influence[kind], value, is_added)
+        }
+    }
+    accounts.changes(at)
+}
+priv fn after(before: i64, value: i64, is_added: bool) -> i64 { if is_added { before.wrapping_add(value) } else { value } }
+/// A day has passed. The rows say how often the same was added, so that they stay the same but for one number.
+fn Accounts.goes_on(mut accounts: Accounts, fields: [u64; 6]) {
+    let .Some(at) = accounts.place(fields[1]) else { return }
+    let product = fields[2].to_i64().wrapping_mul(100_000)
+    let now = accounts.all[at].now.initiative_raw
+    if accounts.all[at].product != product || accounts.all[at].steps == std.u32.MAX {
+        accounts.all[at].anchor = now
+        accounts.all[at].product = product
+        accounts.all[at].steps = 0
+    }
+    accounts.all[at].steps += 1
+    accounts.all[at].now.initiative_raw = std.num.max(now.wrapping_add(product / 100_000), 0)
+    accounts.changes(at)
+}
+/// `refresh` is the one of the faction's influence that is under way on the thread that told it.
+fn Accounts.shares(mut accounts: Accounts, fields: [u64; 6], is_influence: bool, refresh: Option<Refresh>) {
+    let .Some(at) = accounts.place(fields[1]) else { return }
+    let share = Share { is_told: true, part: fields[2].to_i64(), whole: fields[3].to_i64() }
+    if is_influence {
+        accounts.all[at].influence = share
+        accounts.all[at].influence_total = share.part
+        accounts.all[at].influence_faction = if refresh is .Some(one) { one.faction } else { 0 }
+        accounts.all[at].influence_phase = if refresh is .Some(one) { one.number } else { 0 }
+    } else { accounts.all[at].projection = share }
+    accounts.changes(at)
+}
+/// The whole couldn't be read when a share was worked out.
+fn Accounts.loses_share(mut accounts: Accounts, account: u64) { if accounts.place(account).is_some() { accounts.is_lost = true } }
+/// A term of a power projection, and the numbers it was worked out from.
+fn Accounts.projects(mut accounts: Accounts, fields: [u64; 6]) {
+    let .Some(at) = accounts.place(fields[1]) else { return }
+    let term = fields[0] >> 32
+    if fields[0] & IS_WHOLE == 0 || term >= accounts.all[at].now.power_projection.len() {
+        accounts.is_lost = true
+        return
+    }
+    let (first, second) = (fields[3].to_i64(), fields[4].to_i64())
+    if term == 0 {
+        accounts.all[at].sources[0] = first
+        accounts.all[at].sources[1] = second
+        accounts.all[at].derived |= 1
+    } else if term == 1 {
+        accounts.all[at].sources[2] = first
+        accounts.all[at].derived |= 2
+    } else if term == 2 {
+        accounts.all[at].sources[3] = first
+        accounts.all[at].sources[4] = second
+        accounts.all[at].derived |= 4
+    } else {
+        accounts.all[at].sources[5] = first
+        accounts.all[at].sources[6] = second
+        accounts.all[at].derived |= 8
+    }
+    accounts.all[at].now.power_projection[term] = fields[2].to_i64()
+    accounts.changes(at)
+}
+/// The members are being sorted, and this is what the one in slot `slot` has. It counts when its rank is stored.
+fn Accounts.compares(mut accounts: Accounts, fields: [u64; 6], slot: Option<u32>, refresh: Option<Refresh>) {
+    let .Some(own) = slot else { return }
+    let at = own.to_u64()
+    if at >= accounts.all.len() { return }
+    let sorted = refresh ?? Refresh.none()
+    accounts.all[at].pending = Standing { part: std.num.max(fields[2].to_i64(), 0), order: (fields[0] >> 32).to_u32(), faction: sorted.faction, phase: sorted.number, members: sorted.members }
+}
+fn Accounts.ranks(mut accounts: Accounts, fields: [u64; 6]) {
+    let .Some(at) = accounts.place(fields[1]) else { return }
+    accounts.all[at].standing = accounts.all[at].pending
+    accounts.all[at].now.power_projection_rank = fields[2].to_u32().to_i32()
+    accounts.changes(at)
+}
+
+/// Behind the closed gate, after the events of the hour were played.
+fn Accounts.read(mut accounts: Accounts, at: collector.observe.events.market.At, members: [engine.country.MemberRow], mut withheld: collector.memory.Withheld) needs { engine.memory.Game, collector.timing.Marking } {
+    let touches = collector.governance.Touches.since(ACCOUNTS, if at.is_forced || accounts.is_lost || accounts.why.is_some() { .None } else { accounts.look })
+    let is_baseline = !touches.is_vouched || touches.has(accounts.header)
+    if is_baseline {
+        accounts.factors = .None
+        accounts.is_lost = false
+        accounts.is_changed = true
+    }
+    let done = withheld.reading(.FactionAccounts, { => try accounts.read_from(at.game, touches, is_baseline) })
+    accounts.why = if done is .Err(refused) { .Some(refused.why.clone()) } else { .None }
+    accounts.look = .Some(at.look)
+    if accounts.why.is_none() { withheld.reading(.FactionAccounts, { => accounts.read_growth(at, members, is_baseline) }) }
+}
+priv fn Accounts.read_from(mut accounts: Accounts, game: u64, touches: collector.governance.Touches, is_baseline: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if is_baseline {
+        let system = system_of(game, "faction member accounting system unavailable", "faction member accounting system vtable mismatch")?
+        accounts.header = system.wrapping_add(engine.country.FactionMemberStatus.ACCOUNTS.offset)
+        let .Some(list) = engine.memory.List.read(accounts.header, engine.country.FactionMemberStatus.STRIDE) else { fail engine.memory.Refused { why: "faction member array invalid" } }
+        accounts.list = list
+        accounts.all.truncate(list.count.to_u64())
+        for i in 0..list.count {
+            // Memory is taken for one account after the other, for nobody has checked yet that there are so many.
+            if i.to_u64() == accounts.all.len() { accounts.all.push(Account.blank()) }
+            accounts.read_one(i, true)?
+        }
+    } else {
+        for key in touches.keys {
+            if key < accounts.list.data { continue }
+            let lane = (key - accounts.list.data) % engine.country.FactionMemberStatus.STRIDE
+            let at = (key - accounts.list.data) / engine.country.FactionMemberStatus.STRIDE
+            if at >= accounts.all.len() || (lane != 0 && lane != engine.country.FactionMemberStatus.UPGRADES.offset) { continue }
+            accounts.read_one(at.to_u32(), lane == 0)?
+        }
+    }
+    if accounts.factors.is_none() && accounts.all.any({ account => account.derived != 0 }) {
+        accounts.factors = .Some(engine.country.FactionMemberStatus.projection_factors()?)
+        accounts.changes(0)
+    }
+}
+/// Reads an account, or only what the country has chosen and which goals it helped to reach.
+priv fn Accounts.read_one(mut accounts: Accounts, index: u32, is_whole: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let list = accounts.list
+    let at = index.to_u64()
+    accounts.changes(at)
+    if !is_whole { return engine.country.FactionMemberStatus.read_selections_into(list, index, mut accounts.all[at].now)? }
+    engine.country.FactionMemberStatus.read_into(list, index, mut accounts.all[at].now)?
+    accounts.all[at].begin_anew()
+}
+/// Where the game's faction system lies.
+fn system_of(game: u64, missing: str, mismatch: str) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let system = engine.memory.read<u64>(game.wrapping_add(engine.world.GameState.FACTION_SYSTEM.offset)) ?? 0
+    if system == 0 { fail engine.memory.Refused { why: missing.clone() } }
+    let table = exe.sites.at(engine.country.FactionSystem.VTABLE_RVA)
+    if table.is_none() || engine.memory.read<u64>(system) != table { fail engine.memory.Refused { why: mismatch.clone() } }
+    system
+}
+
+/// Two of a member's modifiers: what its subjects add to its contribution, and how its population grows.
+priv const KEYS: [u32; 2] = [0x288, 0x48]
+struct Growth {
+    look: Option<u32>
+    /// In the order of `KEYS`: how the game applies them, as far as somebody has one.
+    definitions: [Option<game.values.modifiers.Operands>; 2]
+    members: Vec<Member>
+    /// Where the one stands that is asked for next, if the game goes through the members in their order.
+    next: u64
+}
+@derive(Copy)
+struct Member { raw: u32, country: engine.memory.Country, values: [Option<engine.memory.ModifierValue>; 2] }
+fn Growth.new() -> Growth { Growth { look: .None, definitions: [.None, .None], members: [], next: 0 } }
+/// The slot of a member, by the address of the country.
+fn Growth.slot(mut growth: Growth, address: u64) -> Option<u32> {
+    let count = growth.members.len()
+    for i in 0..count {
+        let at = (growth.next + i) % count
+        if growth.members[at].country.pointer != address { continue }
+        growth.next = at + 1
+        return .Some(growth.members[at].country.canonical_slot)
+    }
+    .None
+}
+
+/// Rust asks all members again as soon as any country in the world was touched. Here only those are asked who were.
+priv fn Accounts.read_growth(mut accounts: Accounts, at: collector.observe.events.market.At, members: [engine.country.MemberRow], is_baseline: bool) needs { engine.memory.Game, collector.timing.Marking } {
+    let touches = collector.governance.Touches.since(collector.observe.changes.countries.ACCUMULATORS, if at.is_forced { .None } else { accounts.growth.look })
+    let definitions = [definition_of(0, accounts.growth.members), definition_of(1, accounts.growth.members)]
+    let is_same = !is_baseline && definitions == accounts.growth.definitions && accounts.growth.is_of(members)
+    if is_same && touches.is_quiet() {
+        accounts.growth.look = .Some(at.look)
+        return
+    }
+    if !accounts.growth.is_of(members) && !accounts.resolve(at.game, members) {
+        // Without the list of the countries nobody's is known, and the next hour tries again.
+        accounts.growth.look = .None
+        return
+    }
+    for i in 0..accounts.growth.members.len() {
+        let country = accounts.growth.members[i].country
+        if touches.has(country.pointer) || accounts.growth.members[i].values == [.None, .None] { accounts.growth.members[i].values = [value_of(country.pointer, KEYS[0]), value_of(country.pointer, KEYS[1])] }
+    }
+    // One that nobody had before.
+    accounts.growth.definitions = [definition_of(0, accounts.growth.members), definition_of(1, accounts.growth.members)]
+    for i in 0..accounts.growth.members.len() {
+        let member = accounts.growth.members[i]
+        let slot = member.country.canonical_slot.to_u64()
+        if slot >= accounts.all.len() { continue }
+        accounts.grows(slot, applied(member.values[0], accounts.growth.definitions[0]), applied(member.values[1], accounts.growth.definitions[1]))
+    }
+    accounts.growth.look = .Some(at.look)
+}
+priv fn Growth.is_of(growth: Growth, members: [engine.country.MemberRow]) -> bool {
+    if growth.members.len() != members.len() { return false }
+    for i in 0..members.len() { if growth.members[i].raw != members[i].country { return false } }
+    true
+}
+/// Finds the countries of the members. Whoever is none any more has neither value. False when the game's list of countries can't be read.
+priv fn Accounts.resolve(mut accounts: Accounts, game: u64, members: [engine.country.MemberRow]) -> bool needs { engine.memory.Game } {
+    let old = std.mem.replace(mut accounts.growth.members, [])
+    let countries = try engine.country.CountryReader.new(game)
+    let is_listed = countries.is_ok()
+    if countries is .Ok(reader) {
+        for row in members {
+            // Somebody who can't be found is looked for again, for then the members aren't those of the rows.
+            let .Ok(country) = (try reader.resolve(row.country)) else { continue }
+            let known: [Option<engine.memory.ModifierValue>; 2] = [.None, .None]
+            for one in old { if one.country == country { known = one.values } }
+            accounts.growth.members.push(Member { raw: row.country, country, values: known })
+        }
+    }
+    for one in old {
+        let slot = one.country.canonical_slot
+        let is_member = accounts.growth.members.any({ member => member.country.canonical_slot == slot })
+        if !is_member && slot.to_u64() < accounts.all.len() { accounts.grows(slot.to_u64(), .None, .None) }
+    }
+    members.is_empty() || is_listed
+}
+priv fn Accounts.grows(mut accounts: Accounts, at: u64, subject_gain: Option<i64>, population_growth: Option<i64>) {
+    if accounts.all[at].subject_gain == subject_gain && accounts.all[at].population_growth == population_growth { return }
+    accounts.all[at].subject_gain = subject_gain
+    accounts.all[at].population_growth = population_growth
+    accounts.changes(at)
+}
+priv fn value_of(country: u64, key: u32) -> Option<engine.memory.ModifierValue> needs { engine.memory.Game } {
+    (try engine.world.ModifierAccumulator.lookup_key_at(country.wrapping_add(engine.parts.Country.MODIFIER_ACCUMULATOR.offset), key)).ok()
+}
+/// The game may load its modifiers anew, and no hook tells. So they are asked every hour, as long as a member has one.
+priv fn definition_of(which: u64, members: [Member]) -> Option<game.values.modifiers.Operands> needs { engine.memory.Game } {
+    if !members.any({ member => is_there(member.values[which]) }) { return .None }
+    (try engine.world.ModifierDefinition.operands(KEYS[which])).ok()
+}
+priv fn is_there(value: Option<engine.memory.ModifierValue>) -> bool { if value is .Some(one) { one.present } else { false } }
+/// A modifier that nobody has set counts as 0. One that can't be read, or that nobody knows how to apply, isn't known.
+priv fn applied(value: Option<engine.memory.ModifierValue>, definition: Option<game.values.modifiers.Operands>) -> Option<i64> {
+    let one = value?
+    if !one.present { return .Some(0) }
+    .Some(definition?.effective(one.raw))
+}
+
+/// Which accounts had their influence summed up in the refresh `number` of a faction, rising. Nobody's is known before the first one, and in an hour without accounts.
+fn Accounts.summed_up(accounts: Accounts, faction: u64, number: u64) -> Option<Vec<u32>> {
+    if accounts.why.is_some() || number == 0 { return .None }
+    let found: Vec<u32> = []
+    for i in 0..accounts.all.len() { if accounts.all[i].influence_phase == number && accounts.all[i].influence_faction == faction { found.push(i.to_u32()) } }
+    .Some(found)
+}
+
+/// The rows of a table that can be told: those of accounts that changed. `pools` know which refresh of a faction was the last.
+fn Accounts.tell(mut accounts: Accounts, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: Option<str>, pools: Pools) -> collector.projection.Told<record.tables.domains.wars.FactionAccountRow> {
+    let refusal = if why.is_some() { why.clone() } else { accounts.why.clone() }
+    if refusal.is_none() && (accounts.is_changed || pools.is_changed) {
+        accounts.rank(pools)
+        let count = accounts.all.len()
+        for i in 0..count {
+            if !accounts.all[i].is_changed { continue }
+            accounts.all[i].is_changed = false
+            accounts.rows.put(i.to_u32(), rows_of(i.to_u32(), accounts.all[i], if i == 0 { accounts.factors } else { .None }))
+        }
+        let gone = accounts.rows.strangers({ owner => owner.to_u64() < count })
+        accounts.rows.drop(gone)
+        accounts.is_changed = false
+    }
+    accounts.rows.tell_or_miss(.FactionAccounts, stretch.at(.FactionAccounts, at.hour), at.is_forced, refusal)
+}
+/// A rank follows from the others' only if all are there that were sorted with it, and nobody was sorted since.
+priv fn Accounts.rank(mut accounts: Accounts, pools: Pools) {
+    // No two factions have a refresh with the same number.
+    let sorted: Vec<u64> = []
+    for account in accounts.all { if account.standing.phase != 0 { sorted.push(account.standing.phase) } }
+    sorted.sort()
+    for i in 0..accounts.all.len() {
+        let standing = accounts.all[i].standing
+        let is_ranked = false
+        if standing.phase != 0 && pools.is_last_ranking(standing.faction, standing.phase, standing.members) {
+            let first = std.slice.partition_point(sorted) { one => one < standing.phase }
+            let end = std.slice.partition_point(sorted) { one => one <= standing.phase }
+            is_ranked = end - first == standing.members.to_u64()
+        }
+        if is_ranked != accounts.all[i].is_ranked {
+            accounts.all[i].is_ranked = is_ranked
+            accounts.all[i].is_changed = true
+        }
+    }
+}
+
+/// The kinds of rows that an account has.
+const ACCOUNT: u32 = 0
+const INFLUENCE_KINDS: u32 = 1
+const PROJECTION_TERMS: u32 = 2
+const PROJECTION_SOURCES: u32 = 3
+/// These are the same for all, and stand with the first account.
+const PROJECTION_FACTORS: u32 = 4
+
+fn rows_of(number: u32, account: Account, factors: Option<[i64; 7]>) -> Vec<record.tables.domains.wars.FactionAccountRow> {
+    let rows: Vec<record.tables.domains.wars.FactionAccountRow> = []
+    let row = account_row(number, ACCOUNT, 0, 0)
+    row.country = account.now.country
+    row.contribution_subject_gain = account.subject_gain
+    row.population_growth = account.population_growth
+    row.initiative_raw = account.anchor
+    row.initiative_product_raw = account.product
+    row.initiative_steps = account.steps
+    row.contribution_raw = account.now.contribution_raw
+    row.contribution_gain_a_raw = account.now.contribution_gain[0]
+    row.contribution_gain_b_raw = account.now.contribution_gain[1]
+    row.previous_war_score_raw = account.now.previous_war_score_raw
+    row.upgrade_groups = [upgrade.group for upgrade in account.now.upgrades]
+    row.upgrade_tokens = [upgrade.token for upgrade in account.now.upgrades]
+    row.completed_goals = [goal_word(goal) for goal in account.now.completed_goals]
+    row.influence_share_raw = if account.influence.is_told { 0 } else { account.now.influence_share_raw }
+    row.influence_numerator_raw = account.influence.part
+    row.influence_denominator_raw = account.influence.whole
+    row.influence_refresh = if account.influence.is_told { 1 } else { 0 }
+    row.influence_faction = account.influence_faction
+    row.influence_supplied = if account.influence_phase != 0 { 1 } else { 0 }
+    row.influence_total_raw = account.influence_total
+    row.projection_share_raw = if account.projection.is_told { 0 } else { account.now.power_projection_share_raw }
+    row.projection_numerator_raw = account.projection.part
+    row.projection_denominator_raw = account.projection.whole
+    row.projection_refresh = if account.projection.is_told { 1 } else { 0 }
+    row.projection_derived = account.derived
+    row.projection_rank = if account.is_ranked { 0 } else { account.now.power_projection_rank }
+    row.rank_derived = if account.is_ranked { 1 } else { 0 }
+    row.rank_faction = account.standing.faction
+    row.rank_input_raw = account.standing.part
+    row.rank_input_order = account.standing.order
+    row.rank_members = account.standing.members
+    rows.push(move row)
+    for i in 0..account.now.influence.len() { rows.push(account_row(number, INFLUENCE_KINDS, i.to_u32(), account.now.influence[i])) }
+    for i in 0..account.now.power_projection.len() {
+        let is_derived = i < 4 && (account.derived.to_u64() >> i) & 1 != 0
+        rows.push(account_row(number, PROJECTION_TERMS, i.to_u32(), if is_derived { 0 } else { account.now.power_projection[i] }))
+    }
+    if account.derived != 0 { for i in 0u64..7 { rows.push(account_row(number, PROJECTION_SOURCES, i.to_u32(), account.sources[i])) } }
+    if factors is .Some(weights) { for i in 0u64..7 { rows.push(account_row(number, PROJECTION_FACTORS, i.to_u32(), weights[i])) } }
+    rows
+}
+/// The game has goals in this list that name nothing.
+priv fn goal_word(goal: Option<u32>) -> u64 { if goal is .Some(token) { token.to_u64() } else { std.u64.MAX } }
+priv fn account_row(account: u32, kind: u32, ordinal: u32, statistic: i64) -> record.tables.domains.wars.FactionAccountRow {
+    record.tables.domains.wars.FactionAccountRow {
+        account, kind, ordinal, country: 0, statistic_raw: statistic, initiative_raw: 0, contribution_raw: 0, contribution_gain_a_raw: 0, contribution_gain_b_raw: 0, previous_war_score_raw: 0, upgrade_groups: [], upgrade_tokens: []
+        completed_goals: [], influence_share_raw: 0, projection_share_raw: 0, projection_rank: 0, initiative_product_raw: 0, initiative_steps: 0, influence_numerator_raw: 0, influence_denominator_raw: 0, influence_refresh: 0
+        projection_numerator_raw: 0, projection_denominator_raw: 0, projection_refresh: 0, projection_derived: 0, influence_faction: 0, rank_derived: 0, rank_faction: 0, rank_input_raw: 0, rank_input_order: 0, rank_members: 0
+        influence_supplied: 0, influence_total_raw: 0, contribution_subject_gain: .None, population_growth: .None
+    }
+}

@@ -1,0 +1,245 @@
+/// What each country has researched, and what the technologies are.
+///
+/// A country is read whole when a hook has named it. At its turn, one hour of 24, only the progress of the technologies in its slots is read, for it runs on and no hook tells. Rust keeps the rows of all technologies of all
+/// countries for that, packed; here only those that run on are kept, and the table is told by single rows (`collector.workers.owners.Drift`).
+namespace collector.governance.research
+
+struct Technologies {
+    prints: collector.workers.owners.Prints
+    certificate: collector.workers.owners.Certificate
+    /// Who was read in the hour at hand.
+    selection: collector.workers.owners.Selection
+    drift: collector.workers.owners.Drift<record.tables.domains.politics.ResearchTechnologyRow>
+    /// The countries of the last hour, rising, and those of them that are gone in this one.
+    owners: Vec<u32>
+    gone: Vec<u32>
+    found: Vec<TechnologiesFound>
+    /// Of whom only the progress was read.
+    carried: Vec<u32>
+    why: Option<str>
+    /// The table couldn't be told the last time, so everybody is read.
+    is_lost: bool
+    keys: collector.projection.Keys
+    /// Every definition that a country has named, from hour to hour: each is read once, until everybody is read anew.
+    dictionary: engine.research.TechnologyTemplateDictionary
+    /// Another number whenever the dictionary has changed.
+    version: u64
+    definitions: collector.projection.Rows<record.tables.domains.politics.TechnologyDefinitionRow>
+}
+fn Technologies.new() -> Technologies {
+    Technologies {
+        prints: collector.workers.owners.Prints.new(), certificate: collector.workers.owners.Certificate.none(), selection: collector.workers.owners.Selection.staggered(0, false), drift: collector.workers.owners.Drift.new()
+        owners: [], gone: [], found: [], carried: [], why: .None, is_lost: false, keys: collector.projection.Keys.new(), dictionary: engine.research.TechnologyTemplateDictionary.new(), version: 1, definitions: collector.projection.Rows.new()
+    }
+}
+
+/// What a stretch of the countries came to.
+struct TechnologiesFound {
+    countries: Vec<ReadTechnologies>
+    rows: Vec<engine.research.TechnologyRow>
+    /// The definitions that these countries name.
+    admissions: Vec<engine.research.TechnologyTemplateAdmission>
+    withheld: collector.memory.Withheld
+}
+/// A country and the places of its rows, or why it couldn't be read.
+struct ReadTechnologies { country: u32, first: u64, last: u64, why: Option<str>, running: Option<Running> }
+/// What of a country runs on: its technologies in research, by their places among its rows, and where the progress of each lies.
+struct Running { identity: [u64; 4], rows: Vec<u64>, places: Vec<u64> }
+
+priv const NO_FIELDS: str = "technology fields unreadable"
+fn refused<T>(why: str) -> T fails { engine.memory.Refused } { fail engine.memory.Refused { why: why.clone() } }
+
+/// Behind the closed gate. False when a thread that helps has trapped.
+fn Technologies.read(mut own: Technologies, at: collector.observe.events.market.At, countries: [engine.memory.Country], mut withheld: collector.memory.Withheld) -> bool needs { collector.core.Reading, collector.workers.Crews } {
+    own.begin(countries)
+    own.selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced || own.is_lost)
+    let changed = own.certificate.look_at(collector.observe.changes.countries.TECHNOLOGIES, 0)
+    own.selection.mark_changed(changed)
+    for country in countries { own.selection.scan_lazily(mut own.prints, country.id, { => collector.observe.changes.countries.drifts(country.pointer) }) }
+    own.selection.finish(mut own.prints, true)
+    own.drift.keep_only(own.selection)
+    let due: Vec<engine.memory.Country> = []
+    for country in countries {
+        if !own.selection.contains(country.id) { continue }
+        if own.selection.is_whole || !changed.carries(country.id) {
+            due.push(country)
+            continue
+        }
+        match (withheld.reading(.ResearchTechnologies, { => try own.go_on(country) })) {
+            .Ok(true) => own.carried.push(country.id)
+            .Ok(false) => due.push(country)
+            .Err(refusal) => {
+                own.drift.drop(country.id)
+                collector.governance.refuse_first(mut own.why, refusal.why)
+            }
+        }
+    }
+    if due.is_empty() { return true }
+    // Whoever loads the technologies anew names every country, and then no definition stands.
+    if due.len() == countries.len() { own.forget_definitions() }
+    let parts = collector.governance.parts_for(due.len())
+    if parts == 1 {
+        own.found.push(read_technologies(due))
+    } else {
+        let done = collector.workers.Crew.Readers.map<Vec<engine.memory.Country>, Option<TechnologiesFound>>(collector.workers.Crews.technology_part(), collector.governance.stretches(due, parts))
+        let .Some(all) = move done else { return false }
+        for one in move all { if move one is .Some(found) { own.found.push(move found) } else { return false } }
+    }
+    own.take_definitions()
+    for part in own.found { withheld.add(part.withheld) }
+    true
+}
+fn Technologies.begin(mut own: Technologies, countries: [engine.memory.Country]) {
+    own.found.clear()
+    own.carried.clear()
+    own.why = .None
+    let now: Vec<u32> = [country.id for country in countries]
+    now.sort()
+    // Whoever wasn't told as gone is gone still.
+    for owner in own.owners { if (try now.binary_search(owner)).is_err() { own.gone.push(owner) } }
+    own.owners = move now
+}
+/// The list of the countries couldn't be read.
+fn Technologies.refuse(mut own: Technologies, at: collector.observe.events.market.At, why: str) {
+    own.found.clear()
+    own.carried.clear()
+    own.selection = collector.workers.owners.Selection.staggered(at.hour, true)
+    own.selection.finish(mut own.prints, false)
+    own.why = .Some(why.clone())
+}
+priv fn Technologies.forget_definitions(mut own: Technologies) {
+    own.dictionary.clear()
+    own.version += 1
+}
+/// Reads the definitions that nobody had named before.
+priv fn Technologies.take_definitions(mut own: Technologies) needs { engine.memory.Memory } {
+    let before = own.dictionary.names.len()
+    for part in own.found { own.dictionary.merge(part.admissions) }
+    if own.dictionary.names.len() != before || (try own.dictionary.rows()).is_err() { own.version += 1 }
+}
+
+/// Only the progress of what a country is researching. False when that isn't enough.
+priv fn Technologies.go_on(mut own: Technologies, country: engine.memory.Country) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if !own.drift.holds(country.id) { return false }
+    let identity = identity_of(country, engine.parts.TechnologyStatus.TECHNOLOGIES_DATA.offset, "technology roster header invalid")?
+    match (try own.drift.read(country.id, identity) { mut row, _place, number => row.progress_raw = number }) {
+        .Ok(is_done) => is_done
+        .Err(_) => refused(NO_FIELDS)?
+    }
+}
+/// Where a country, its status and a list in that lie. As long as these are the same, so are the objects in the list, unless a hook says otherwise.
+fn identity_of(country: engine.memory.Country, list_at: u64, why: str) -> [u64; 4] needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = engine.research.TechnologyStatus.of_country(country.pointer)?
+    let .Some(list) = engine.memory.List.read(status.wrapping_add(list_at), 8) else { return refused(why)? }
+    [country.pointer, status, list.data, list.count.to_u64()]
+}
+
+/// One job of the readers' crew: a stretch of the countries.
+@c_fn("collector_technology_part")
+fn technology_part(job: u64) -> u32 {
+    provide { engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native } {
+        collector.workers.work<Vec<engine.memory.Country>, Option<TechnologiesFound>>(job, { move countries =>
+            collector.core.LOCATED.look { game => provide { exe.sites.Sites.Installed(game.sites, game.words), engine.memory.Known.Nothing } { read_technologies(countries) } }
+        })
+    }
+}
+fn read_technologies(countries: [engine.memory.Country]) -> TechnologiesFound needs { engine.memory.Game } {
+    let withheld = collector.memory.Withheld.nothing()
+    let definitions = engine.research.TechnologyTemplateDictionary.new_part()
+    let rows: Vec<engine.research.TechnologyRow> = []
+    let read: Vec<ReadTechnologies> = []
+    for country in countries {
+        let first = rows.len()
+        let pointers: Vec<u64> = []
+        let walked = withheld.reading(.ResearchTechnologies, { => try engine.research.TechnologyStatus.walk_technologies(country.pointer, country.id, mut rows, mut pointers, mut definitions) })
+        if walked is .Err(refusal) {
+            rows.truncate(first)
+            read.push(ReadTechnologies { country: country.id, first, last: first, why: .Some(refusal.why.clone()), running: .None })
+            continue
+        }
+        let running: Option<Running> = .None
+        if collector.observe.changes.countries.drifts(country.pointer) { running = (withheld.reading(.ResearchTechnologies, { => try running_of(country, rows[first..], pointers) })).ok() ?? .None }
+        read.push(ReadTechnologies { country: country.id, first, last: rows.len(), why: .None, running: move running })
+    }
+    TechnologiesFound { countries: move read, rows: move rows, admissions: definitions.admissions().to_vec(), withheld: move withheld }
+}
+/// Which of a country's technologies lie in its slots. `.None` when one of them isn't among the rows. Rust only finds them in the one hour of a day in which it reads the slots for a table of their own, and goes by those of an earlier
+/// day until then, so a technology that was finished since stands in its recording as if it weren't.
+priv fn running_of(country: engine.memory.Country, rows: [engine.research.TechnologyRow], pointers: [u64]) -> Option<Running> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let slots: Vec<engine.research.ResearchSlotRow> = []
+    engine.research.TechnologyStatus.walk_slots(country.pointer, country.id, mut slots)?
+    let running = Running { identity: identity_of(country, engine.parts.TechnologyStatus.TECHNOLOGIES_DATA.offset, NO_FIELDS)?, rows: [], places: [] }
+    for slot in slots {
+        if slot.technology_present == 0 { continue }
+        let at: u64 = 0
+        while at < rows.len() && rows[at].database_index != slot.database_index { at += 1 }
+        if at == rows.len() { return .None }
+        if running.rows.contains(at) { continue }
+        running.rows.push(at)
+        running.places.push(pointers[at].wrapping_add(engine.research.Technology.LIVE_PROGRESS.offset))
+    }
+    .Some(move running)
+}
+
+/// The two tables, once the game goes on.
+fn Technologies.tell(mut own: Technologies, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> (collector.projection.Told<record.tables.domains.politics.ResearchTechnologyRow>, collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow>) {
+    let found = std.mem.take(mut own.found)
+    let covers: Vec<collector.projection.Range> = []
+    let rows: Vec<record.tables.domains.politics.ResearchTechnologyRow> = []
+    for part in found {
+        for one in part.countries {
+            if one.why is .Some(why) { collector.governance.refuse_first(mut own.why, why) }
+            covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.ResearchTechnologyRow>(one.country))
+            let own_rows = [technology_row(row) for row in part.rows[one.first..one.last]]
+            if one.running is .Some(running) { own.drift.hold(one.country, running.identity, running.places, [own_rows[at] for at in running.rows]) } else { own.drift.drop(one.country) }
+            rows.append_move(move own_rows)
+        }
+    }
+    let moment = stretch.at(.ResearchTechnologies, at.hour)
+    let told = if own.why is .Some(why) { own.keys.missed(.ResearchTechnologies, moment, at.is_forced, why) } else if own.selection.is_whole {
+        own.keys.tell_whole(moment, .Rows(rows.len()), move rows)
+    } else {
+        for owner in own.gone { covers.push(collector.projection.Range.from_owner<record.tables.domains.politics.ResearchTechnologyRow>(owner)) }
+        for owner in own.carried {
+            for row in own.drift.rows(owner) {
+                covers.push(collector.projection.Range.one(record.rows.Row.key(row)))
+                rows.push(row)
+            }
+        }
+        own.keys.tell(moment, covers, move rows)
+    }
+    own.is_lost = told is .Unavailable(_)
+    if !own.is_lost { own.gone.clear() }
+    let definitions = own.tell_definitions(stretch.at(.TechnologyDefinitions, at.hour), at)
+    (told, definitions)
+}
+fn technology_row(row: engine.research.TechnologyRow) -> record.tables.domains.politics.ResearchTechnologyRow {
+    record.tables.domains.politics.ResearchTechnologyRow {
+        country: row.country, database_index: row.database_index, classifier: row.classifier, level: row.level, researched: row.researched, progress_raw: row.progress_raw, ahead_reduction_years_raw: row.ahead_reduction_years_raw
+        technology_handle: row.technology_handle, applied_bonus_count: row.applied_bonus_count
+    }
+}
+priv fn Technologies.tell_definitions(mut own: Technologies, at: collector.projection.Moment, hour: collector.observe.events.market.At) -> collector.projection.Told<record.tables.domains.politics.TechnologyDefinitionRow> {
+    if own.definitions.carried(at, [own.version]) is .Some(on) { if own.why is .None { return .Same { on } } }
+    match (try own.dictionary.rows()) {
+        .Err(refusal) => {
+            // The next country that is read whole names them all again.
+            own.forget_definitions()
+            own.definitions.missed(.TechnologyDefinitions, at, hour.is_forced, refusal.why)
+        }
+        .Ok(all) => {
+            if own.why is .Some(_) { return own.definitions.missed(.TechnologyDefinitions, at, hour.is_forced, "technology definition source census incomplete") }
+            if all.is_empty() { return .NotRead }
+            let names = own.dictionary.names.view_of()
+            let rows: Vec<record.tables.domains.politics.TechnologyDefinitionRow> = [record.tables.domains.politics.TechnologyDefinitionRow {
+                database_index: row.database_index, technology_handle: row.technology_handle, year: row.year, max_level: row.max_level, research_cost_raw: row.research_cost_raw, id: names[row.id_start..row.id_start + row.id_len].to_vec()
+            } for row in all]
+            let told = own.definitions.tell(at, .Rows(rows.len()), move rows)
+            own.definitions.vouch([own.version])
+            told
+        }
+    }
+}
+
+/// The frame is staged: whoever was read stands until a hook names him.
+fn Technologies.settled(mut own: Technologies, look: u32) { if own.is_lost { own.certificate.forget() } else { own.certificate.stands(look, 0) } }
