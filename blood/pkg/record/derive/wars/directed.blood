@@ -1,0 +1,183 @@
+/// Whether one country is at war with another, as the game's own tables of the first country say.
+namespace record.derive.wars
+
+/// What this folder looks at.
+pub const READS: [record.derive.Reads; 5] = [
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "directed_wars" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "reverse_visibility" }
+]
+
+/// Whom each country fights, worked out from the wars of the hour.
+pub struct WarIndex { by_slot: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>> }
+
+pub fn WarIndex.read(frame: record.derive.Frame, links: record.derive.Links) -> WarIndex fails { record.Invalid } {
+    let wars: Vec<record.tables.domains.world.WarRelationRow> = frame.complete()?
+    let pairs = [(row.first_country, row.second_country) for row in wars]
+    WarIndex.of(pairs, links)
+}
+/// `wars` names countries by number. A war with a country that has no link refuses the answer for the other side only.
+pub fn WarIndex.of(wars: [(u32, u32)], links: record.derive.Links) -> WarIndex {
+    let found: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>> = std.BTreeMap.new()
+    for war in wars {
+        let (first, second) = (links.slot(war.0), links.slot(war.1))
+        if first is .Some(slot) { note_war(mut found, slot, war.1, second) }
+        if second is .Some(slot) && first != second { note_war(mut found, slot, war.0, first) }
+    }
+    let index = WarIndex { by_slot: std.BTreeMap.new() }
+    found.for_each { slot, targets =>
+        let sorted: Result<Vec<u32>, record.Invalid> = match targets {
+            .Ok(held) => .Ok(sorted_once(held))
+            .Err(record.Invalid { why }) => .Err(record.Invalid { why: why.clone() })
+        }
+        index.by_slot.insert(slot, move sorted)
+    }
+    index
+}
+priv fn sorted_once(targets: [u32]) -> Vec<u32> {
+    let sorted = targets.to_vec()
+    sorted.sort()
+    sorted.dedup()
+    sorted
+}
+/// The first refusal of a country stays.
+priv fn note_war(mut found: std.BTreeMap<u32, Result<Vec<u32>, record.Invalid>>, slot: u32, other: u32, other_slot: Option<u32>) {
+    let targets: Vec<u32> = match found.remove(slot) {
+        .None => []
+        .Some(.Ok(held)) => held.clone()
+        .Some(.Err(refused)) => {
+            found.insert(slot, .Err(refused.clone()))
+            return
+        }
+    }
+    let answer: Result<Vec<u32>, record.Invalid> = match other_slot {
+        .None => .Err(record.Invalid { why: "WarRelations names country $other, which CountryLinks lacks" })
+        .Some(target) => if target == slot {
+            .Err(record.Invalid { why: "WarRelations joins country slot $slot to itself" })
+        } else if target == 0 {
+            .Err(record.Invalid { why: "WarRelations links country $other to the reserved slot" })
+        } else {
+            targets.push(target)
+            .Ok(targets)
+        }
+    }
+    found.insert(slot, move answer)
+}
+/// The slots that `slot` fights, rising.
+pub fn WarIndex.targets(index: WarIndex, slot: u32) -> Vec<u32> fails { record.Invalid } {
+    if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
+    let .Some(held) = index.by_slot.get_view(slot) else { return [] }
+    let targets: view Vec<u32> = record.derive.kept(held)?
+    [target for target in targets.view_of()]
+}
+
+/// What decides about the wars of one country: the packet that the recorder made of the game's own list, or, where there is none, the
+/// wars of the hour; for the country without a number the cells kept about it.
+priv enum Context {
+    Packet(record.tables.domains.presentation.DirectedWars)
+    Wars(Vec<u32>)
+    Zero(Vec<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>>)
+}
+
+/// One country as the side that is asked.
+pub struct Owner {
+    raw: i32
+    slot: u32
+    /// Refused only when somebody asks about a war.
+    context: Result<Context, record.Invalid>
+}
+
+/// Everything that `owner` needs, read once for all countries of an hour.
+pub struct Owners {
+    links: Result<record.derive.Links, record.Invalid>
+    /// The number of each slot in Countries, or why it is not one.
+    numbers: Result<std.BTreeMap<u32, Result<u32, record.Invalid>>, record.Invalid>
+    wars: Result<WarIndex, record.Invalid>
+}
+
+/// Needs `READS`.
+pub fn Owners.read(frame: record.derive.Frame) -> Owners {
+    let links = try record.derive.Links.read(frame)
+    let wars = try wars_by(frame, links)
+    Owners { links, numbers: try numbers_by_slot(frame), wars }
+}
+/// The game's wars first: their refusal comes before that of the links.
+priv fn wars_by(frame: record.derive.Frame, links: Result<record.derive.Links, record.Invalid>) -> WarIndex fails { record.Invalid } {
+    frame.check_complete(.WarRelations)?
+    WarIndex.read(frame, record.derive.kept(links)?)?
+}
+priv fn numbers_by_slot(frame: record.derive.Frame) -> std.BTreeMap<u32, Result<u32, record.Invalid>> fails { record.Invalid } {
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let numbers: std.BTreeMap<u32, Result<u32, record.Invalid>> = std.BTreeMap.new()
+    for row in countries {
+        numbers.insert(row.canonical_slot, if numbers.contains(row.canonical_slot) { .Err(record.Invalid { why: "directed-war receiver Countries row duplicated" }) } else { .Ok(row.id) })
+    }
+    numbers
+}
+priv fn slot_in(links: Result<record.derive.Links, record.Invalid>, raw: u32) -> u32 fails { record.Invalid } {
+    if raw == 0 { return 0 }
+    record.derive.kept(links)?.slot_or(raw, "directed-war raw country link missing")?
+}
+
+pub fn Owners.owner(owners: Owners, frame: record.derive.Frame, receiver: u32) -> Owner fails { record.Invalid } {
+    let slot = slot_in(owners.links, receiver)?
+    if slot == 0 { return Owner { raw: 0, slot, context: try zero_context(frame) } }
+    let .Some(number) = record.derive.kept(owners.numbers)?.get_view(slot) else { fail record.Invalid { why: "directed-war receiver Countries row missing" } }
+    let raw = record.derive.settled(number)?.to_i32()
+    Owner { raw, slot, context: try context_of(owners, frame, raw, slot) }
+}
+/// For a single question. Whoever asks about several countries keeps an `Owners`.
+pub fn Owner.read(frame: record.derive.Frame, receiver: u32) -> Owner fails { record.Invalid } { Owners.read(frame).owner(frame, receiver)? }
+
+priv fn zero_context(frame: record.derive.Frame) -> Context fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = frame.complete()?
+    if rows.len() != 1 { fail record.Invalid { why: "directed-war actual-zero naming singleton missing or duplicated" } }
+    let .Some(packet) = rows[0].reverse_visibility.require("ReservedCountryNaming.reverse_visibility")? else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility capture refused" } }
+    if !packet.sample_hour.fresh_at(frame.hour) { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility sample hour mismatch" } }
+    if packet.cells.len() > 65_536 { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility matrix domain invalid" } }
+    .Zero(packet.cells.clone())
+}
+priv fn context_of(owners: Owners, frame: record.derive.Frame, raw: i32, slot: u32) -> Context fails { record.Invalid } {
+    if packet_of(frame, raw) is .Some(packet) {
+        record.derive.told(try packet.admit(frame.hour, raw, slot))?
+        return .Packet(packet.clone())
+    }
+    if slot == 0 { fail record.Invalid { why: "derived direct wars need a positive receiver" } }
+    .Wars(record.derive.kept(owners.wars)?.targets(slot)?)
+}
+/// The packet of a country, where the recorder made one.
+priv fn packet_of(frame: record.derive.Frame, raw: i32) -> Option<record.tables.domains.presentation.DirectedWars> {
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = (try frame.find_by<record.tables.domains.presentation.CountryCounterInputRow>(raw.to_u32().to_u64())).ok() ?? .None
+    let .Some(held) = row else { return .None }
+    if held.directed_wars is .Value(.Some(packet)) { .Some(packet.clone()) } else { .None }
+}
+
+pub fn Owner.slot(owner: Owner) -> u32 { owner.slot }
+/// Whether the game's list of the country holds a running war with `target`, a slot.
+pub fn Owner.pointer_active(owner: Owner, target: u32) -> bool fails { record.Invalid } {
+    match owner.context {
+        .Err(record.Invalid { why }) => fail record.Invalid { why: why.clone() }
+        .Ok(.Packet(packet)) => record.derive.told(try packet.pointer_active(target))?
+        .Ok(.Wars(targets)) => targets.contains(target)
+        .Ok(.Zero(cells)) => {
+            if target.to_u64() >= cells.len() { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused or outside observed matrix" } }
+            let .Some(cell) = cells[target.to_u64()] else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility cell capture refused or outside observed matrix" } }
+            let .Some(war) = cell.war else { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility war capture refused" } }
+            if war[0] == 1 { return war[1] == 0 }
+            if war[0] != 0 || war[1] != 0 { fail record.Invalid { why: "ReservedCountryNaming.reverse_visibility war presence invalid" } }
+            false
+        }
+    }
+}
+/// The same for a country by its number.
+pub fn Owners.pointer_active(owners: Owners, owner: Owner, target: u32) -> bool fails { record.Invalid } { owner.pointer_active(slot_in(owners.links, target)?)? }
+pub fn Owners.same_country(owners: Owners, owner: Owner, target: u32) -> bool fails { record.Invalid } {
+    if target.to_i32() == owner.raw { return true }
+    target != 0 && owner.raw != 0 && slot_in(owners.links, target)? == owner.slot
+}
+pub fn Owners.at_war(owners: Owners, owner: Owner, target: u32) -> bool fails { record.Invalid } {
+    if owners.same_country(owner, target)? || owner.raw <= 0 { return false }
+    owners.pointer_active(owner, target)?
+}

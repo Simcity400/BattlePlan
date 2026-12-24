@@ -1,0 +1,359 @@
+/// Links of countries, families, wars, sight, the sea: the questions of `world.rs`.
+namespace parity_r7
+
+struct World { frame: view record.derive.Frame, links: record.derive.Links, slots: Vec<u32>, raws: Vec<u32> }
+
+fn slots_of(links: record.derive.Links) -> Vec<u32> {
+    let slots: Vec<u32> = [0]
+    links.for_each { _, slot => slots.push(slot) }
+    slots.sort()
+    slots.dedup()
+    slots.push(slots[slots.len() - 1] + 1)
+    slots
+}
+fn raws_of(links: record.derive.Links) -> Vec<u32> {
+    let raws: Vec<u32> = [0, 999_999]
+    links.for_each { raw, _ => raws.push(raw) }
+    raws.sort()
+    raws.dedup()
+    raws
+}
+
+priv fn such(slots: [u32], asked: u32 -> bool) -> str {
+    let held = [slot for slot in slots if asked(slot)]
+    numbers(held)
+}
+
+fn tell_world(mut tell: Tell, at: str, frame: record.derive.Frame) {
+    let read = try record.derive.Links.read(frame)
+    if read is .Err(refused) {
+        let lines = Lines.new()
+        lines.refused(refused)
+        if tell.wants("links") { tell.topic(at, "links", lines) }
+        return
+    }
+    let .Ok(links) = read else { return }
+    let world = World { frame, links: links.clone(), slots: slots_of(links), raws: raws_of(links) }
+    if tell.wants("links") { tell.topic(at, "links", links_told(world)) }
+    if tell.wants("families") { tell.topic(at, "families", families(world)) }
+    if tell.wants("relations") { tell.topic(at, "relations", relations(world)) }
+    if tell.wants("access") { tell.topic(at, "access", access(world)) }
+    if tell.wants("intel") { tell.topic(at, "intel", intel(world)) }
+    if tell.wants("shared") { tell.topic(at, "shared", shared(world)) }
+    if tell.wants("wars") { tell.topic(at, "wars", wars(world)) }
+    if tell.wants("transport") { tell.topic(at, "transport", transport(world)) }
+    if tell.wants("mines") { tell.topic(at, "mines", mines(world)) }
+    if tell.wants("repairs") { tell.topic(at, "repairs", repairs(world)) }
+    if tell.wants("control") { tell.topic(at, "control", control(world)) }
+}
+
+priv fn links_told(world: World) -> Lines {
+    let out = Lines.new()
+    world.links.for_each { raw, slot => out.say("$raw>$slot") }
+    for slot in world.slots { out.say("$slot: ${numbers(world.links.raws_of(slot))} ${bit(world.links.holds_slot(slot))}") }
+    for raw in world.raws { out.say("$raw ${maybe(world.links.slot(raw))} ${answer(try record.derive.visibility.map_slot(world.links, raw))}") }
+    out
+}
+
+priv fn families(world: World) -> Lines {
+    let out = Lines.new()
+    let slots = world.slots.view_of()
+    let read = try record.derive.visibility.Families.read(world.frame, world.links)
+    let held = record.derive.visibility.Families.none()
+    match move read {
+        .Ok(families) => held = families
+        .Err(refused) => out.refused(refused)
+    }
+    let members = ["${member.0}:${member.1}" for member in held.members()]
+    out.say(words(members))
+    let factions = [member.1 for member in held.members()]
+    factions.sort()
+    factions.dedup()
+    for a in slots {
+        out.say("$a faction ${maybe(held.faction(a))} partners ${numbers(held.partners(a))}")
+        out.say("family ${such(slots, { b => held.family(a, b) })} same ${such(slots, { b => held.same_faction(a, b) })} shared ${such(slots, { b => held.counter_shared(a, b) })}")
+        let bits = [bit(held.member_of(a, faction)) for faction in factions]
+        out.say(words(bits))
+    }
+    match (try held.read_attaches(world.frame, world.links)) {
+        .Ok(_) => for a in slots { out.say("fog ${such(slots, { b => held.allied_for_fog(a, b) })}") }
+        .Err(refused) => out.refused(refused)
+    }
+    out
+}
+
+priv fn relations(world: World) -> Lines {
+    let out = Lines.new()
+    let slots = world.slots.view_of()
+    match (try record.derive.visibility.Relations.read(world.frame, world.links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => for a in slots {
+            out.say("$a enemies ${numbers(held.enemies(a))} war ${such(slots, { b => held.at_war(a, b) })}")
+            out.say("same ${such(slots, { b => held.same_faction(a, b) })} shared ${such(slots, { b => held.shared(a, b) })} fog ${such(slots, { b => held.allied_for_fog(a, b) })}")
+        }
+    }
+    out
+}
+
+priv fn relations_or_none(world: World) -> record.derive.visibility.Relations { (try record.derive.visibility.Relations.read(world.frame, world.links)).ok() ?? record.derive.visibility.Relations.none() }
+
+priv fn access(world: World) -> Lines {
+    let out = Lines.new()
+    let slots = world.slots.view_of()
+    let read = try record.derive.visibility.AccessLinks.read(world.frame, world.links)
+    if read is .Err(refused) {
+        out.refused(refused)
+        return out
+    }
+    let .Ok(held) = read else { return out }
+    let relations = relations_or_none(world)
+    for a in slots { out.say("$a military ${such(slots, { b => held.military(a, b) })} docking ${such(slots, { b => held.docking(a, b) })} port ${such(slots, { b => relations.known_port(held, a, b) })}") }
+    let provinces: Result<Vec<record.tables.domains.world.ProvinceRow>, record.Invalid> = try world.frame.complete()
+    let states: Result<Vec<record.tables.domains.world.StateRow>, record.Invalid> = try world.frame.complete()
+    if provinces.is_err() || states.is_err() {
+        out.say("no provinces")
+        return out
+    }
+    let owners: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    if states is .Ok(rows) { for row in rows { if world.links.slot(row.owner) is .Some(owner) { owners.insert(row.id, owner) } } }
+    if provinces is .Ok(rows) {
+        for viewer in some(slots, 90, world.frame.hour) {
+            let entered: Vec<u32> = []
+            for row in rows {
+                let province = record.derive.visibility.ProvinceAccess { lake: row.id % 97 == 0, sea: row.id % 11 == 0, state_owner: owners.get_cloned(row.state), controller: world.links.slot(row.controller) }
+                if relations.province_access(held, viewer, province) { entered.push(row.id) }
+            }
+            out.say("$viewer enters ${numbers(entered)}")
+        }
+    }
+    out
+}
+
+priv fn known(held: Result<i64, record.Invalid>, id: u32, mut said: Vec<str>) {
+    if held is .Ok(value) && value == 0 { return }
+    said.push("$id=${answer(held)}")
+}
+priv fn intel(world: World) -> Lines {
+    let out = Lines.new()
+    let owners = some(world.slots, 5, world.frame.hour)
+    let branches: [(str, record.derive.visibility.IntelBranch); 3] = [("army", .Army), ("navy", .Navy), ("air", .Air)]
+    for branch in branches {
+        for owner in owners {
+            let said: Vec<str> = []
+            for target in world.slots { known(try record.derive.visibility.intel(world.frame, world.links, owner, target, branch.1), target, mut said) }
+            out.say("${branch.0} $owner ${words(said)}")
+        }
+        let said: Vec<str> = []
+        for raw in world.raws { known(try record.derive.visibility.zero_intel(world.frame, raw, world.links.slot(raw) ?? 0, branch.1), raw, mut said) }
+        out.say("${branch.0} zero ${words(said)}")
+    }
+    out
+}
+
+priv fn reserved_faction(frame: record.derive.Frame) -> u64 fails { record.Invalid } { record.derive.visibility.reserved_faction(record.derive.visibility.reserved(frame)?)? }
+priv fn numbered(world: World, raw: u32) -> Result<u32, record.Invalid> { if world.links.slot(raw) is .Some(slot) { .Ok(slot) } else { .Err(record.Invalid { why: "no $raw" }) } }
+
+priv fn shared(world: World) -> Lines {
+    let out = Lines.new()
+    let (frame, hour) = (world.frame, world.frame.hour)
+    out.say(answer(try reserved_faction(frame)))
+    for a in some(world.raws, 17, hour) {
+        let facts = Facts.new()
+        for b in world.raws { facts.add(b, try record.derive.visibility.same_slot(world.links, a, b)) }
+        out.say("$a is ${facts.text()}")
+    }
+    let (reverse, forward) = (Facts.new(), Facts.new())
+    for slot in world.slots {
+        reverse.add(slot, try record.derive.visibility.reverse_zero_shared(frame, world.links, slot))
+        forward.add(slot, try record.derive.visibility.forward_zero_shared(frame, world.links, slot))
+    }
+    out.say("reverse ${reverse.text()}")
+    out.say("forward ${forward.text()}")
+    for receiver in some(world.raws, 23, hour) {
+        for military in [false, true] {
+            let facts = Facts.new()
+            for target in world.raws { facts.add(target, try record.derive.visibility.event_shared(frame, world.links, receiver, target, military)) }
+            out.say("$receiver ${bit(military)} hears of ${facts.text()}")
+        }
+    }
+    let zero = record.derive.visibility.ZeroVisibility.read(frame, world.links)
+    out.say("stale ${bit(zero.reverse_stale_at(hour))} ${bit(zero.reverse_stale_at(hour + 1))} ${bit(zero.reverse_stale_at(hour + 24))}")
+    let (all_forward, all_reverse) = (Facts.new(), Facts.new())
+    for slot in world.slots {
+        all_forward.add(slot, try zero.forward_shared(slot))
+        all_reverse.add(slot, try zero.reverse_shared(slot))
+    }
+    out.say("all forward ${all_forward.text()}")
+    out.say("all reverse ${all_reverse.text()}")
+    let rows: Result<Vec<record.tables.domains.presentation.CountryCounterInputRow>, record.Invalid> = try frame.complete()
+    let nobody: Result<u32, record.Invalid> = .Err(record.Invalid { why: "nobody" })
+    if rows is .Ok(held) {
+        for row in held {
+            let .Value(.Some(subject)) = row.zero_subject else { continue }
+            let targets = some(world.slots, 40, hour)
+            let (seen, matched) = (Facts.new(), Facts.new())
+            for target in targets {
+                seen.add(target, try record.derive.visibility.subject_shared(subject, world.links, .Ok(target)))
+                matched.add(target, try record.derive.wars.subject_matches(subject, .Ok(target), { raw => numbered(world, raw) }))
+            }
+            out.say("${row.country} subject ${seen.text()}")
+            out.say(yes(try record.derive.visibility.subject_shared(subject, world.links, nobody)))
+            out.say(matched.text())
+            out.say(yes(try record.derive.wars.subject_matches(subject, nobody, { raw => numbered(world, raw) })))
+        }
+    }
+    out
+}
+
+priv fn fought(index: record.derive.wars.WarIndex, slot: u32) -> str fails { record.Invalid } { numbers(index.targets(slot)?) }
+priv fn wars(world: World) -> Lines {
+    let out = Lines.new()
+    let index = try record.derive.wars.WarIndex.read(world.frame, world.links)
+    match index {
+        .Err(refused) => for slot in world.slots { out.say("$slot !${refused.why}") }
+        .Ok(held) => for slot in world.slots { out.say("$slot ${answer(try fought(held, slot))}") }
+    }
+    let owners = record.derive.wars.Owners.read(world.frame)
+    for raw in some(world.raws, 9, world.frame.hour) {
+        match (try owners.owner(world.frame, raw)) {
+            .Err(refused) => out.say("$raw !${refused.why}")
+            .Ok(owner) => {
+                out.say("$raw is ${owner.slot()}")
+                let (active, slots, same, war) = (Facts.new(), Facts.new(), Facts.new(), Facts.new())
+                for target in world.raws {
+                    active.add(target, try owners.pointer_active(owner, target))
+                    same.add(target, try owners.same_country(owner, target))
+                    war.add(target, try owners.at_war(owner, target))
+                }
+                for target in world.slots { slots.add(target, try owner.pointer_active(target)) }
+                out.say("active ${active.text()}")
+                out.say("slots ${slots.text()}")
+                out.say("same ${same.text()}")
+                out.say("war ${war.text()}")
+            }
+        }
+    }
+    for raw in some(world.raws, 97, world.frame.hour) {
+        match (try record.derive.wars.Owner.read(world.frame, raw)) {
+            .Err(refused) => out.say("$raw !${refused.why}")
+            .Ok(owner) => {
+                let slots = Facts.new()
+                for target in world.slots { slots.add(target, try owner.pointer_active(target)) }
+                out.say("$raw alone ${owner.slot()} ${slots.text()}")
+            }
+        }
+    }
+    out
+}
+
+priv fn transport(world: World) -> Lines {
+    let out = Lines.new()
+    let read: Result<Vec<record.tables.domains.politics.RelationLinkRow>, record.Invalid> = try world.frame.complete()
+    match read {
+        .Err(refused) => out.refused(refused)
+        .Ok(rows) => world.links.for_each { raw, slot =>
+            let said: Vec<str> = []
+            for target in world.slots {
+                match (try record.derive.wars.transport_subject(rows, raw, slot, target, world.frame.hour)) {
+                    .Ok(.None) => {}
+                    .Ok(.Some(held)) => said.push("$target:${bit(held.complete_owner)}${maybe(held.target_raw)}:${held.subject.is_some()}")
+                    .Err(refused) => said.push("$target!${refused.why}")
+                }
+            }
+            out.say("$raw ${words(said)}")
+        }
+    }
+    out
+}
+
+priv fn mines(world: World) -> Lines {
+    let out = Lines.new()
+    match (try record.derive.naval.MineLevels.read(world.frame, world.links)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => for raw in world.raws {
+            let said: Vec<str> = []
+            for area in 0..331u32 { known(try held.amount(world.links, raw, area), area, mut said) }
+            out.say("$raw ${words(said)}")
+        }
+    }
+    out
+}
+
+priv fn repairs(world: World) -> Lines {
+    let out = Lines.new()
+    let held = record.derive.naval.RepairSources.read(world.frame, world.links)
+    let read: Result<Vec<record.tables.domains.presentation.NavalBaseRow>, record.Invalid> = try world.frame.complete()
+    match read {
+        .Err(refused) => out.refused(refused)
+        .Ok(bases) => for base in bases {
+            match (try record.derive.naval.repair_capacity(held, base, world.links)) {
+                .Ok(full) => {
+                    let colour = match full.colour {
+                        .Plain => "-"
+                        .Yellow => "Y"
+                        .Red => "R"
+                    }
+                    out.say("${base.province} ${full.used} of ${full.level} $colour")
+                }
+                .Err(refused) => out.say("${base.province} !${refused.why}")
+            }
+            match (try record.derive.naval.selected_repairs(held, base, world.links)) {
+                .Ok(chosen) => {
+                    let said = ["${one.ordinal}:${one.ship}" for one in chosen]
+                    out.say(words(said))
+                }
+                .Err(refused) => out.refused(refused)
+            }
+            out.say(yes(try record.derive.naval.country_list_contains(base.countries, base.country, world.links)))
+        }
+    }
+    out
+}
+
+priv fn roster(frame: record.derive.Frame, viewer: u32, kind: u8) -> str fails { record.Invalid } { numbers(record.derive.naval.raw_roster(frame, viewer, kind)?) }
+priv fn control(world: World) -> Lines {
+    let out = Lines.new()
+    let frame = world.frame
+    let rows: Result<Vec<record.tables.domains.weather.NavalSupremacyRow>, record.Invalid> = try frame.complete()
+    let areas: Vec<u32> = [1]
+    if rows is .Ok(held) { areas = [row.area for row in held] }
+    areas.sort()
+    areas.dedup()
+    let sea = record.derive.naval.NavalWorld.read(frame, world.links)
+    for viewer in some(world.slots, 60, frame.hour) {
+        for kind in 0..4u8 { out.say("$viewer roster $kind ${answer(try roster(frame, viewer, kind))}") }
+        let families = Facts.new()
+        for source in world.slots { families.add(source, try sea.family(frame, source, viewer)) }
+        out.say("family ${families.text()}")
+        let context = record.derive.naval.ControlContext.new(sea, frame, viewer)
+        for area in areas {
+            let read = try record.derive.naval.regional_rows(frame, area)
+            match read {
+                .Err(refused) => {
+                    out.say("$area rows !${refused.why}")
+                    out.say("sums !${refused.why}")
+                    for _ in 0..3 { out.say("share !${refused.why}") }
+                }
+                .Ok(held) => {
+                    let countries = [row.country for row in held]
+                    out.say("$area rows ${numbers(countries)}")
+                    match (try context.sums(sea, frame, held)) {
+                        .Ok(sums) => out.say("sums ${sums.friendly} ${sums.enemy} ${answer(try sums.control(100_000, 50_000))} ${answer(try sums.share())}")
+                        .Err(refused) => out.say("sums !${refused.why}")
+                    }
+                    for minimum in [0i64, 100_000, 5_000_000] {
+                        match (try context.share(sea, held, minimum)) {
+                            .Ok(share) => out.say("share ${share.friendly} ${share.enemy}")
+                            .Err(refused) => out.say("share !${refused.why}")
+                        }
+                    }
+                }
+            }
+            match (try record.derive.naval.ControlSnapshot.read(sea, frame, viewer, area, 100_000)) {
+                .Ok(all) => out.say("all ${all.rows.len()} ${all.sums.friendly} ${all.sums.enemy} ${all.ratio.friendly} ${all.ratio.enemy} ${all.raw_enemy} control ${answer(try all.control(100_000, 70_000))} share ${answer(try all.share())}")
+                .Err(refused) => out.say("all !${refused.why}")
+            }
+        }
+    }
+    out
+}

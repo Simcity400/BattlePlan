@@ -1,0 +1,72 @@
+namespace record.derive
+
+priv fn link(id: u32, slot: u32) -> record.tables.domains.world.CountryLinkRow { record.tables.domains.world.CountryLinkRow { id, canonical_slot: slot } }
+priv fn war(first: u32, second: u32) -> record.tables.domains.world.WarRelationRow {
+    record.tables.domains.world.WarRelationRow { first_country: first, second_country: second, start_hour: 5, end_hour: 0, cancel: 0, first_casualties: 7, second_casualties: 0, first_unknown_casualties: 0, second_unknown_casualties: 0, first_was_instigator: 1 }
+}
+priv fn why_of<T>(answer: Result<T, record.Invalid>) -> str { if answer is .Err(refused) { refused.why.clone() } else { "answered" } }
+priv fn links_of(frame: Frame) -> Result<Vec<record.tables.domains.world.CountryLinkRow>, record.Invalid> { try frame.complete() }
+
+test "a frame gives rows by key and refuses what it does not hold" {
+    let frame = Frame.empty(100)
+    assert why_of(links_of(frame)) == "hour 100 CountryLinks is unavailable: table was not selected"
+    frame.put(Held.of_rows([war(3, 4), war(3, 9), war(5, 1)], .Complete, .Some(90))?)
+    frame.put(Held.of_rows([link(2, 1), link(7, 1), link(9, 4)], .Complete, .None)?)
+    let found: Option<record.tables.domains.world.CountryLinkRow> = frame.find_by(7)?
+    assert found is .Some(row) && row == link(7, 1)
+    let missing: Option<record.tables.domains.world.CountryLinkRow> = frame.find_by(8)?
+    assert missing.is_none()
+    let wars: Vec<record.tables.domains.world.WarRelationRow> = frame.of_first(3)?
+    assert wars.len() == 2 && wars[1] == war(3, 9)
+    let between: Vec<record.tables.domains.world.WarRelationRow> = frame.between(pair_key(3, 5), pair_key(5, 1))?
+    assert between.len() == 2 && between[0].second_country == 9
+    let single: Option<record.tables.domains.world.CountryLinkRow> = frame.single()?
+    assert single.is_none()
+    let .Some(held) = frame.table(.WarRelations) else { assert false }
+    assert held.len() == 3 && held.sampled == .Some(90) && held.holds_first(5) && !held.holds_first(4)
+    assert held.records("first_casualties") && !held.records("no_such_column")
+    let first: Option<record.tables.domains.world.WarRelationRow> = held.first(100)?
+    assert first is .Some(row) && row == war(3, 4)
+    // A table that is put in again takes the place of the first.
+    frame.put(Held.of_rows([link(4, 4)], .Complete, .None)?)
+    let only: Option<record.tables.domains.world.CountryLinkRow> = frame.single()?
+    assert only is .Some(row) && row.id == 4
+}
+
+test "a table that is not whole gives its rows only to those who ask for what is there" {
+    let frame = Frame.empty(100)
+    frame.put(Held.of_rows([link(2, 1)], .Truncated { missing: 3 }, .None)?)
+    assert why_of(links_of(frame)) == "hour 100 CountryLinks is truncated (3 missing rows)"
+    let there: Available<record.tables.domains.world.CountryLinkRow> = frame.available()?
+    assert there.rows.len() == 1 && !there.complete && !frame.is_complete(.CountryLinks)
+    let found: Option<record.tables.domains.world.CountryLinkRow> = frame.find_available(2)?
+    assert found.is_some()
+    let whole: Option<Vec<record.tables.domains.world.CountryLinkRow>> = frame.whole()?
+    assert whole.is_none()
+    frame.put(Held.without(.CountryLinks, .NotRecorded { capture: .Map }))
+    assert why_of(links_of(frame)) == "hour 100 CountryLinks is not recorded in a map recording"
+    frame.put(Held.without(.CountryLinks, .Unavailable { reason: "the block is damaged" }))
+    assert why_of(links_of(frame)) == "hour 100 CountryLinks is unavailable: the block is damaged"
+    let none: Available<record.tables.domains.world.CountryLinkRow> = frame.available()?
+    assert none.rows.is_empty() && !none.complete
+}
+
+test "of two links of one number the later counts, and a slot knows all its numbers" {
+    let links = Links.of([(9, 2), (4, 1), (9, 3), (6, 1)])
+    assert links.slot(9) == .Some(3) && links.slot(5) is .None && links.len() == 3
+    assert links.raws_of(1) == [4, 6] && links.holds_slot(3) && !links.holds_slot(2)
+    let answer = try links.slot_or(5, "nobody")
+    assert answer is .Err(refused) && refused.why == "nobody"
+}
+
+test "what several rules read is asked for once" {
+    let asked = gathered([Reads { table: .CountryLinks, columns: "" }, Reads { table: .WarRelations, columns: "cancel" }, Reads { table: .CountryLinks, columns: "canonical_slot" }])
+    assert asked.len() == 2 && asked[0].table == .CountryLinks
+    let all = mask_of(Reads { table: .CountryLinks, columns: "*" })
+    assert asked[0].mask != 0 && asked[0].mask & all == asked[0].mask && asked[1].wish().fields.len() == 1
+}
+
+test "numbers are told as Rust tells them" {
+    assert hex(0) == "0x0" && hex(666) == "0x29a" && hex(std.u64.MAX) == "0xffffffffffffffff"
+    assert small_letters(std.bytes.of_str("Ab\u{c9}")) == std.bytes.of_str("ab\u{c9}")
+}

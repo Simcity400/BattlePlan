@@ -1,0 +1,289 @@
+/// The inputs of the preview out of the tables of an hour. Older recordings hold them in packets of their own, newer ones in the
+/// columns that other rules use too.
+namespace record.derive.attack
+
+/// What the map and the game's files know of the preview's inputs.
+pub trait AttackContext {
+    /// The kind of terrain of a province, and what it adds to an attack.
+    fn terrain(of: Self, province: u32) -> Result<TerrainAttack, record.Invalid>
+    fn crossing(of: Self, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid>
+    /// The strategic region.
+    fn area(of: Self, province: u32) -> Result<Option<u32>, record.Invalid>
+    /// How many levels of a fort a building counts for.
+    fn land_fort(of: Self, building_type: u32) -> Result<i32, record.Invalid>
+    fn night_factor(of: Self, province: u32) -> Result<i64, record.Invalid>
+    fn at_war(of: Self, receiver: u32, target: u32) -> Result<bool, record.Invalid>
+}
+@derive(Copy, Eq)
+pub struct TerrainAttack { pub index: i32, pub attack: i64 }
+
+/// What this file looks at.
+pub const READS: [record.derive.Reads; 14] = [
+    record.derive.Reads { table: .Divisions, columns: "roster_owner logical_owner expeditionary_owner province orders_group" }
+    record.derive.Reads { table: .DivisionStatus, columns: "attack attack_stats weather_factor" }
+    record.derive.Reads { table: .Provinces, columns: "controller attack fort_bunker" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "attack attack_modifiers" }
+    record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "attack commander_attack" }
+    record.derive.Reads { table: .ProvinceBuildings, columns: "healthy_level active" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "snow permanent_snow" }
+    record.derive.Reads { table: .WeatherRegions, columns: "max_snow attack combat" }
+    record.derive.Reads { table: .RaidAirScores, columns: "enemy" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "token flags feature_selector eligibility" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask runtime_scalars" }
+]
+
+/// One division that would attack.
+pub struct FrameAttack<C> { pub frame: view record.derive.Frame, pub context: view C, pub names: view record.derive.modifiers.ModifierNames, pub division: u64 }
+
+// A borrowed context answers through these.
+priv fn terrain_in<C: AttackContext>(of: C, province: u32) -> Result<TerrainAttack, record.Invalid> { AttackContext.terrain(of, province) }
+priv fn crossing_in<C: AttackContext>(of: C, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { AttackContext.crossing(of, from_, to) }
+priv fn area_in<C: AttackContext>(of: C, province: u32) -> Result<Option<u32>, record.Invalid> { AttackContext.area(of, province) }
+priv fn levels_in<C: AttackContext>(of: C, building_type: u32) -> Result<i32, record.Invalid> { AttackContext.land_fort(of, building_type) }
+priv fn night_in<C: AttackContext>(of: C, province: u32) -> Result<i64, record.Invalid> { AttackContext.night_factor(of, province) }
+priv fn war_in<C: AttackContext>(of: C, receiver: u32, target: u32) -> Result<bool, record.Invalid> { AttackContext.at_war(of, receiver, target) }
+
+priv fn told_when_recorded<T: std.Clone>(value: Option<T>, name: str) -> T fails { record.Invalid } {
+    let .Some(held) = value else { fail record.Invalid { why: "$name was refused when recorded" } }
+    held.clone()
+}
+priv fn check_fresh(frame: record.derive.Frame, hour: record.tables.base.PacketHour, name: str) fails { record.Invalid } {
+    if hour.fresh_at(frame.hour) { return }
+    let .Some(stamp) = hour.stamp() else { return }
+    fail record.Invalid { why: "$name sample hour Stamped($stamp) differs from frame hour ${frame.hour}" }
+}
+priv fn row_of<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame, key: u64) -> T from {} fails { record.Invalid } {
+    let .Some(row) = frame.find_by<T>(key)? else { fail record.Invalid { why: "${record.derive.Tabled.table<T>().name()} has no row $key" } }
+    row
+}
+priv fn slot_in(frame: record.derive.Frame, raw: u32) -> u32 fails { record.Invalid } {
+    if raw == 0 { return 0 }
+    let link: record.tables.domains.world.CountryLinkRow = row_of(frame, raw.to_u64())?
+    link.canonical_slot
+}
+
+priv fn stats_of(frame: record.derive.Frame, division: u64) -> Option<record.tables.base.DivisionAttackStats> fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionStatusRow = row_of(frame, division)?
+    match row.attack_stats {
+        .NotRecorded => .None
+        .Value(held) => .Some(told_when_recorded(held, "DivisionStatus.attack_stats")?)
+    }
+}
+priv fn packet_of(frame: record.derive.Frame, division: u64) -> record.tables.base.DivisionAttackInputs fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionStatusRow = row_of(frame, division)?
+    let .Some(packet) = row.attack.require("DivisionStatus.attack")?.value else { fail record.Invalid { why: "DivisionStatus.attack holds no operands" } }
+    check_fresh(frame, packet.sample_hour, "DivisionStatus.attack")?
+    packet.clone()
+}
+priv fn defines_of(frame: record.derive.Frame) -> AttackDefines fails { record.Invalid } {
+    let .Some(row) = frame.single<record.tables.domains.presentation.SimulationFeatureRow>()? else { fail record.Invalid { why: "SimulationFeatures has no complete singleton" } }
+    let held: view record.tables.base.PoliticalRuntimeScalars = row.runtime_scalars.require("SimulationFeatures.runtime_scalars")?
+    check_fresh(frame, held.sample_hour, "SimulationFeatures.runtime_scalars")?
+    AttackDefines { river_small: try told_when_recorded(held.river_small, "RIVER_CROSSING_PENALTY"), river_large: try told_when_recorded(held.river_large, "RIVER_CROSSING_PENALTY_LARGE"), night: try told_when_recorded(held.night, "BASE_NIGHT_ATTACK_PENALTY"), fort: try told_when_recorded(held.fort, "BASE_FORT_PENALTY") }
+}
+priv fn counted(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames, key: u32, raw: Option<i64>, family: record.derive.modifiers.Family) -> i64 fails { record.Invalid } {
+    record.derive.modifiers.check_recording(frame, family, names)?
+    if raw is .None { return 0 }
+    let definition: record.tables.domains.politics.ModifierDefinitionRow = row_of(frame, key.to_u64())?
+    record.derive.modifiers.effective(definition, record.derive.modifiers.features_of(frame), raw)?
+}
+@derive(Copy)
+priv enum CountryScalar { Night, Bunker }
+/// One of the two modifiers of a country that attacks look at.
+priv fn country_scalar(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames, raw: u32, which: CountryScalar) -> i64 fails { record.Invalid } {
+    let slot = slot_in(frame, raw)?
+    if slot == 0 { fail record.Invalid { why: "country $raw is the reserved country, whose attack modifiers are not recorded" } }
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let id: Option<u32> = .None
+    for row in countries {
+        if row.canonical_slot != slot { continue }
+        if id.is_some() { fail record.Invalid { why: "Countries duplicates canonical slot $slot" } }
+        id = .Some(row.id)
+    }
+    let .Some(number) = id else { fail record.Invalid { why: "Countries lacks canonical slot $slot" } }
+    let row: record.tables.domains.presentation.CountryCounterInputRow = row_of(frame, number.to_u64())?
+    let family: view record.derive.modifiers.Family = if which is .Night { record.derive.modifiers.SELECTED_ATTACK_NIGHT } else { record.derive.modifiers.SELECTED_ATTACK_FORT }
+    match row.attack_modifiers {
+        .Value(held) => {
+            let modifiers = told_when_recorded(held, "CountryCounterInputs.attack_modifiers")?
+            match which {
+                .Night => counted(frame, names, game.values.modifier_keys.LAND_NIGHT_ATTACK, modifiers.land_night_attack, family)?
+                .Bunker => counted(frame, names, game.values.modifier_keys.LAND_BUNKER_EFFECTIVENESS_FACTOR, modifiers.land_bunker_effectiveness_factor, family)?
+            }
+        }
+        .NotRecorded => {
+            record.derive.modifiers.check_recording(frame, family, names)?
+            let .Some(packet) = row.attack.require("CountryCounterInputs.attack")?.value else { fail record.Invalid { why: "CountryCounterInputs.attack holds no operands" } }
+            check_fresh(frame, packet.sample_hour, "CountryCounterInputs.attack")?
+            told_when_recorded(if which is .Night { packet.land_night_attack } else { packet.land_bunker_effectiveness_factor }, "CountryCounterInputs.attack")?
+        }
+    }
+}
+priv fn leader_terrain(terrain: [i64], index: i32) -> i64 fails { record.Invalid } {
+    if index >= 0 && index.to_u64() < terrain.len() { return terrain[index.to_u64()] }
+    if terrain.is_empty() { fail record.Invalid { why: "the commander's terrain adjuster vector has no storage" } }
+    terrain[0]
+}
+priv fn bunker_packet(frame: record.derive.Frame, province: record.tables.domains.world.ProvinceRow) -> record.tables.base.ProvinceAttackInputs fails { record.Invalid } {
+    let .Some(packet) = province.attack.require("Provinces.attack")?.value else { fail record.Invalid { why: "Provinces.attack holds no operands" } }
+    packet
+}
+
+priv fn controller_of(frame: record.derive.Frame, province: u32) -> u32 fails { record.Invalid } {
+    let row: record.tables.domains.world.ProvinceRow = row_of(frame, province.to_u64())?
+    row.controller
+}
+priv fn same_slot(frame: record.derive.Frame, first: u32, second: u32) -> bool fails { record.Invalid } { slot_in(frame, first)? == slot_in(frame, second)? }
+priv fn wars_with<C: AttackContext>(of: FrameAttack<C>, target: u32) -> bool fails { record.Invalid } {
+    let division: record.tables.domains.land.DivisionRow = row_of(of.frame, of.division)?
+    let answer = war_in<C>(of.context, division.logical_owner, target)
+    record.derive.settled(answer)?
+}
+priv fn terrain_of<C: AttackContext>(of: FrameAttack<C>, target: u32) -> i64 fails { record.Invalid } {
+    let answer = terrain_in<C>(of.context, target)
+    let terrain: TerrainAttack = record.derive.settled(answer)?
+    if stats_of(of.frame, of.division)? is .Some(stats) {
+        if terrain.index < 1 || terrain.index.to_u64() > stats.terrain.len() { fail record.Invalid { why: "terrain ${terrain.index} is outside the stat block's ${stats.terrain.len()} terrain entries" } }
+        return stats.terrain[terrain.index.to_u64() - 1].wrapping_add(terrain.attack)
+    }
+    let .Some(domain) = packet_of(of.frame, of.division)?.terrain else { fail record.Invalid { why: "DivisionStatus.attack terrain domain was refused when recorded" } }
+    told_when_recorded(record.tables.base.attack_terrain(domain, terrain.index)?, "DivisionStatus.attack terrain value")?
+}
+priv fn commander_of<C: AttackContext>(of: FrameAttack<C>, target: u32) -> Option<Commander> fails { record.Invalid } {
+    let division: record.tables.domains.land.DivisionRow = row_of(of.frame, of.division)?
+    if division.orders_group == 0 { return .None }
+    let group: record.tables.domains.presentation.OrdersGroupCounterInputRow = row_of(of.frame, division.orders_group)?
+    let answer = terrain_in<C>(of.context, target)
+    match group.commander_attack {
+        .Value(held) => {
+            let found: Option<record.tables.base.CommanderAttackStats> = told_when_recorded(held, "OrdersGroupCounterInputs.commander_attack")?
+            let .Some(stats) = found else { return .None }
+            .Some(Commander { terrain: try commander_ground(stats.terrain, answer), river: .Ok(stats.river), fort: .Ok(stats.fort), snow: .Ok(stats.snow), night: .Ok(stats.night) })
+        }
+        .NotRecorded => {
+            let .Some(packet) = group.attack.require("OrdersGroupCounterInputs.attack")?.value else { fail record.Invalid { why: "OrdersGroupCounterInputs.attack holds no operands" } }
+            check_fresh(of.frame, packet.sample_hour, "OrdersGroupCounterInputs.attack")?
+            let found: Option<record.tables.base.CommanderAttackInputs> = told_when_recorded(packet.commander, "OrdersGroupCounterInputs.attack commander")?
+            let .Some(inputs) = found else { return .None }
+            .Some(Commander { terrain: try commander_domain(inputs, answer), river: try told_when_recorded(inputs.river, "commander river attack"), fort: try told_when_recorded(inputs.fort, "commander fort attack"), snow: try told_when_recorded(inputs.snow, "commander snow attack"), night: try told_when_recorded(inputs.night, "commander night attack") })
+        }
+    }
+}
+priv fn commander_ground(terrain: [i64], answer: Result<TerrainAttack, record.Invalid>) -> i64 fails { record.Invalid } { leader_terrain(terrain, record.derive.kept(answer)?.index)? }
+priv fn commander_domain(inputs: record.tables.base.CommanderAttackInputs, answer: Result<TerrainAttack, record.Invalid>) -> i64 fails { record.Invalid } {
+    let index = record.derive.kept(answer)?.index
+    let .Some(domain) = inputs.terrain else { fail record.Invalid { why: "the commander's terrain domain was refused when recorded" } }
+    told_when_recorded(record.tables.base.attack_terrain(domain, index)?, "commander terrain value")?
+}
+priv fn snow_in(frame: record.derive.Frame, target: u32) -> bool fails { record.Invalid } {
+    let .Some(row) = frame.find_by<record.tables.domains.weather.WeatherProvinceRow>(target.to_u64())? else { return false }
+    frame.check_complete(.WeatherRegions)?
+    let first: Option<record.tables.domains.weather.WeatherRegionRow> = if frame.table(.WeatherRegions) is .Some(held) { held.first(frame.hour)? } else { .None }
+    let .Some(region_row) = first else { fail record.Invalid { why: "WeatherRegions holds no snow ceiling" } }
+    record.derive.movement.snow_lies(row.snow, row.permanent_snow, region_row.max_snow)
+}
+priv fn scalars_of(frame: record.derive.Frame, division: u64) -> Scalars fails { record.Invalid } {
+    if stats_of(frame, division)? is .Some(stats) { return Scalars { river: [.Ok(stats.river[0]), .Ok(stats.river[1])], fort: [.Ok(stats.fort[0]), .Ok(stats.fort[1])], snow: .Ok(stats.snow), night: .Ok(stats.night) } }
+    let stats = packet_of(frame, division)?.stats
+    let river = [try told_when_recorded(stats.river[0], "division river attack"), try told_when_recorded(stats.river[1], "division river breakthrough")]
+    let fort = [try told_when_recorded(stats.fort[0], "division fort attack"), try told_when_recorded(stats.fort[1], "division fort breakthrough")]
+    Scalars { river: move river, fort: move fort, snow: try told_when_recorded(stats.snow, "division snow attack"), night: try told_when_recorded(stats.night, "division night attack") }
+}
+priv fn fort_level_of<C: AttackContext>(of: FrameAttack<C>, target: u32) -> i32 fails { record.Invalid } {
+    let province: record.tables.domains.world.ProvinceRow = row_of(of.frame, target.to_u64())?
+    if province.fort_bunker is .NotRecorded {
+        let packet = bunker_packet(of.frame, province)?
+        check_fresh(of.frame, packet.sample_hour, "Provinces.attack")?
+        return told_when_recorded(packet.fort_sum, "Provinces.attack fort sum")?
+    }
+    let rows: Vec<record.tables.domains.economy.BuildingRow> = of.frame.between_in(.ProvinceBuildings, record.derive.pair_key(target, 0), record.derive.pair_key(target, 0xffff_ffff))?
+    let level: i32 = 0
+    for building in rows {
+        if !building.active { continue }
+        let answer = levels_in<C>(of.context, building.building_type)
+        level = level.wrapping_add(building.healthy_level.to_i32().wrapping_mul(record.derive.settled(answer)?))
+    }
+    level
+}
+priv fn fort_base_of<C: AttackContext>(of: FrameAttack<C>, target: u32) -> i64 fails { record.Invalid } {
+    let province: record.tables.domains.world.ProvinceRow = row_of(of.frame, target.to_u64())?
+    let defines = defines_of(of.frame)?
+    let define = record.derive.settled(defines.fort)?
+    let country = country_scalar(of.frame, of.names, province.controller, .Bunker)?
+    let state = match province.fort_bunker {
+        .Value(held) => told_when_recorded(held, "Provinces.fort_bunker")?
+        .NotRecorded => told_when_recorded(bunker_packet(of.frame, province)?.land_bunker_effectiveness_factor, "Provinces.attack state bunker factor")?
+    }
+    fort_base(.Some(country), state, define)
+}
+priv fn region_weather_of<C: AttackContext>(of: FrameAttack<C>, target: u32) -> Option<[i64; 2]> fails { record.Invalid } {
+    let answer = area_in<C>(of.context, target)
+    let found: Option<u32> = record.derive.settled(answer)?
+    let .Some(area) = found else { fail record.Invalid { why: "province $target has no strategic region" } }
+    let .Some(row) = of.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(area.to_u64())? else { return .None }
+    match row.combat {
+        .Value(held) => {
+            let combat = told_when_recorded(held, "WeatherRegions.combat")?
+            let attack = counted(of.frame, of.names, game.values.modifier_keys.ARMY_ATTACK_FACTOR, combat.army_attack_factor, record.derive.modifiers.SELECTED_ATTACK_WEATHER_ATTACK)?
+            .Some([attack, counted(of.frame, of.names, game.values.modifier_keys.BREAKTHROUGH_FACTOR, combat.breakthrough_factor, record.derive.modifiers.SELECTED_ATTACK_WEATHER_BREAKTHROUGH)?])
+        }
+        .NotRecorded => {
+            let .Some(packet) = row.attack.require("WeatherRegions.attack")?.value else { fail record.Invalid { why: "WeatherRegions.attack holds no operands" } }
+            check_fresh(of.frame, packet.sample_hour, "WeatherRegions.attack")?
+            record.derive.modifiers.check_recording(of.frame, record.derive.modifiers.SELECTED_ATTACK_WEATHER_ATTACK, of.names)?
+            record.derive.modifiers.check_recording(of.frame, record.derive.modifiers.SELECTED_ATTACK_WEATHER_BREAKTHROUGH, of.names)?
+            .Some([told_when_recorded(packet.attack, "region weather attack")?, told_when_recorded(packet.breakthrough, "region weather breakthrough")?])
+        }
+    }
+}
+priv fn weather_factor_of(frame: record.derive.Frame, division: u64) -> i64 fails { record.Invalid } {
+    let row: record.tables.domains.land.DivisionStatusRow = row_of(frame, division)?
+    match row.weather_factor {
+        .Value(held) => told_when_recorded(held, "DivisionStatus.weather_factor")?
+        .NotRecorded => told_when_recorded(packet_of(frame, division)?.acclimatization, "DivisionStatus.attack acclimatization factor")?
+    }
+}
+priv fn night_modifier_of<C>(of: FrameAttack<C>) -> i64 fails { record.Invalid } {
+    let division: record.tables.domains.land.DivisionRow = row_of(of.frame, of.division)?
+    country_scalar(of.frame, of.names, if division.expeditionary_owner.to_i32() > 0 { division.expeditionary_owner } else { division.roster_owner }, .Night)?
+}
+/// Whether enemy planes fly over the place that the division stands in. Rows of countries without a link don't count.
+priv fn enemy_air_of<C: AttackContext>(of: FrameAttack<C>) -> bool fails { record.Invalid } {
+    let division: record.tables.domains.land.DivisionRow = row_of(of.frame, of.division)?
+    let answer = area_in<C>(of.context, division.province)
+    let found: Option<u32> = record.derive.settled(answer)?
+    let .Some(area) = found else { return false }
+    let owner = slot_in(of.frame, division.logical_owner)?
+    of.frame.check_complete(.RaidAirScores)?
+    let links: Result<record.derive.Links, record.Invalid> = try record.derive.Links.read(of.frame)
+    let raws: Vec<u32> = if links is .Ok(held) { held.raws_of(owner) } else { [] }
+    if owner == 0 && !raws.contains(0) {
+        raws.push(0)
+        raws.sort()
+    }
+    let enemy: i64 = 0
+    for raw in raws { if of.frame.find<record.tables.domains.projects.RaidAirScoreRow>(record.derive.pair_key(raw, area))? is .Some(row) { enemy = row.enemy } }
+    enemy > 0
+}
+
+impl<C: AttackContext> AttackInputs for FrameAttack<C> {
+    fn controller(of: FrameAttack<C>, province: u32) -> Result<u32, record.Invalid> { try controller_of(of.frame, province) }
+    fn same_country(of: FrameAttack<C>, first: u32, second: u32) -> Result<bool, record.Invalid> { try same_slot(of.frame, first, second) }
+    fn at_war(of: FrameAttack<C>, target_controller: u32) -> Result<bool, record.Invalid> { try wars_with(of, target_controller) }
+    fn terrain_attack(of: FrameAttack<C>, target: u32) -> Result<i64, record.Invalid> { try terrain_of(of, target) }
+    fn commander(of: FrameAttack<C>, target: u32) -> Result<Option<Commander>, record.Invalid> { try commander_of(of, target) }
+    fn crossing(of: FrameAttack<C>, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { crossing_in<C>(of.context, from_, to) }
+    fn has_snow(of: FrameAttack<C>, target: u32) -> Result<bool, record.Invalid> { try snow_in(of.frame, target) }
+    fn scalars(of: FrameAttack<C>) -> Result<Scalars, record.Invalid> { try scalars_of(of.frame, of.division) }
+    fn defines(of: FrameAttack<C>) -> Result<AttackDefines, record.Invalid> { try defines_of(of.frame) }
+    fn fort_level(of: FrameAttack<C>, target: u32) -> Result<i32, record.Invalid> { try fort_level_of(of, target) }
+    fn fort_base(of: FrameAttack<C>, target: u32) -> Result<i64, record.Invalid> { try fort_base_of(of, target) }
+    fn region_weather(of: FrameAttack<C>, target: u32) -> Result<Option<[i64; 2]>, record.Invalid> { try region_weather_of(of, target) }
+    fn weather_factor(of: FrameAttack<C>) -> Result<i64, record.Invalid> { try weather_factor_of(of.frame, of.division) }
+    fn night_factor(of: FrameAttack<C>, target: u32) -> Result<i64, record.Invalid> { night_in<C>(of.context, target) }
+    fn night_modifier(of: FrameAttack<C>) -> Result<i64, record.Invalid> { try night_modifier_of(of) }
+    fn enemy_air(of: FrameAttack<C>) -> Result<bool, record.Invalid> { try enemy_air_of(of) }
+}

@@ -1,0 +1,123 @@
+/// The marks of battles from hour to hour: the questions of `folds.rs`.
+namespace parity_r7
+
+fn tell_folds(options: Vec<str>) -> std.bytes.Bytes needs { record.file.Reading, std.tasks.Tasks } fails { Failed } {
+    let asked = asked_hours(options)?
+    let steps: i32 = 30
+    if word_behind(options, "--steps") is .Some(word) { steps = whole(word)?.to_i32() }
+    let unpacker = record.file.Unpacker.open()
+    defer unpacker.close()
+    let recording = record.file.Recording.open_runs(options[0], .Today, mut unpacker) catch {
+        record.file.NotOpened.File(refused) => fail told(refused)
+        record.file.NotOpened.Contents(refused) => fail told(refused)
+    }
+    defer recording.close()
+    let kept = record.hour.Kept.nothing()
+    let tell = Tell.new(options)
+    for at in asked {
+        let .Some(run) = recording.run(at.run) else { fail Failed { message: "there is no run ${at.run}" } }
+        let fold = record.derive.engaged.EngagedFold.new(at.hour % 2 == 0)
+        for step in 0..steps {
+            let hour = at.hour + step
+            if hour > run.directory.through { break }
+            let (frame, _) = record.derive.read_frame(recording, kept, record.derive.engaged.READS, record.file.RunHour { run: at.run, hour })
+            let name = "${at.run} ${at.hour}+$step"
+            if step % 13 == 11 {
+                fold.advance(hour, .None, false, false)
+            } else if step % 19 == 17 {
+                fold.advance_steady(hour)
+            } else {
+                fold.advance(hour, .Some(frame), step % 17 == 9, step % 23 == 14)
+            }
+            if tell.wants("marks") { tell.topic(name, "marks", marks_told(fold)) }
+            if step == 0 {
+                if tell.wants("sides") { tell.topic(name, "sides", sides(frame)) }
+                if tell.wants("icons") { tell.topic(name, "icons", icons(frame)) }
+                if tell.wants("censuses") { tell.topic(name, "censuses", censuses(frame)) }
+            }
+        }
+    }
+    let Tell { out, .. } = move tell
+    move out
+}
+
+priv fn marks_told(fold: record.derive.engaged.EngagedFold) -> Lines {
+    let out = Lines.new()
+    let held = record.derive.engaged.MarksAtHour.of(fold)
+    let rows = held.rows()
+    out.say("${maybe(fold.player())} ${bit(fold.borrowed())}")
+    for row in rows { out.say("${hex64(row.key.high)}${hex64(row.key.low)} ${row.number}") }
+    let back = try record.derive.engaged.MarksAtHour.read(rows)
+    out.say(bit(back is .Ok(read) && read == held))
+    out
+}
+
+priv fn lists_told(held: Option<record.derive.engaged.TagLists>) -> str { if held is .Some(lists) { "${numbers(lists.primary)}/${numbers(lists.secondary)}" } else { "-" } }
+priv fn sides(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let kinds: [record.derive.engaged.CombatKind; 2] = [.Land, .Naval]
+    for kind in 0..2 {
+        match (try record.derive.engaged.sides_of(kinds[kind], frame)) {
+            .Err(refused) => out.say("$kind !${refused.why}")
+            .Ok(held) => {
+                out.say("$kind ${bit(held.complete)} ${bit(held.removal is .BothSides)}")
+                held.sides.for_each { key, side =>
+                    let added = match side.added {
+                        .NoTrigger => "none"
+                        .Unavailable => "unknown"
+                        .Observed(ids) => numbers(ids)
+                    }
+                    let units = if side.units is .Some(ids) { numbers(ids) } else { "-" }
+                    out.say("${key.combat} ${key.side} $units | $added | ${lists_told(side.lists)} | ${lists_told(side.unit_lists)}")
+                }
+            }
+        }
+    }
+    out
+}
+
+priv fn flag_of(place: u64) -> record.derive.engaged.Engaged { if place == 0 { .Yes } else if place == 1 { .No } else { .Unknown } }
+priv fn icons(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let kinds: [record.derive.engaged.CombatKind; 2] = [.Land, .Naval]
+    for kind in 0..2 {
+        match (try record.derive.engaged.icon_hour(kinds[kind], frame, { combat => flag_of(combat % 3) })) {
+            .Err(refused) => out.say("$kind !${refused.why}")
+            .Ok(held) => {
+                out.say("$kind ${bit(held.complete)}")
+                for one in held.combats { out.say("${one.combat} ${maybe(one.input.alive)} ${maybe(one.input.seen)} ${maybe(one.input.frame)}") }
+            }
+        }
+    }
+    match (try record.derive.engaged.recorded_marks(frame)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => held.for_each { combat, bytes =>
+            let settled: Vec<str> = []
+            for place in 0..3u64 { settled.push("${record.derive.engaged.settle(flag_of(place), .Some(bytes)).code()}") }
+            out.say("$combat ${numbers(bytes)} ${words(settled)}")
+        }
+    }
+    out
+}
+
+fn census_told(mut out: Lines, members: [record.derive.engaged.CensusMember]) {
+    for one in record.derive.engaged.censuses(members) {
+        if one.refused is .Some(why) {
+            out.say("${one.combat} !$why")
+            continue
+        }
+        let sides = ["${side.other}/${side.submarines}/${side.convoys}" for side in one.sides]
+        out.say("${one.combat} ${words(sides)} ${bit(record.derive.engaged.convoy_variant(one.sides))}")
+    }
+}
+priv fn censuses(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let ships: Result<Vec<record.tables.domains.land.NavalCombatShipRow>, record.Invalid> = try frame.complete()
+    if ships is .Ok(rows) {
+        let members = [record.derive.engaged.CensusMember.of(row) for row in rows]
+        census_told(mut out, members)
+    }
+    let details: Result<Vec<record.tables.domains.land.NavalCombatDetailsRow>, record.Invalid> = try frame.complete()
+    if details is .Ok(rows) { for row in rows { out.say("${row.combat} ${record.derive.engaged.is_admitted(row.sides[0].summary.countries, row.sides[1].summary.countries)}") } }
+    out
+}

@@ -1,0 +1,83 @@
+/// Which place in the country list each country number stands for, and pairs of places.
+namespace record.derive
+
+/// Several numbers may stand for one slot: after a civil war a country is known by an old and a new one.
+@derive(Eq)
+pub struct Links {
+    /// Rising, with the slot of each beside it.
+    raws: Vec<u32>
+    slots: Vec<u32>
+}
+
+/// When a number comes twice, the later slot counts.
+pub fn Links.of(pairs: [(u32, u32)]) -> Links {
+    let sorted = pairs.to_vec()
+    sorted.sort_by { a, b => a.0.cmp(b.0) }
+    let links = Links { raws: Vec.with_capacity(sorted.len()), slots: Vec.with_capacity(sorted.len()) }
+    for pair in sorted {
+        let count = links.raws.len()
+        if count > 0 && links.raws[count - 1] == pair.0 {
+            links.slots[count - 1] = pair.1
+        } else {
+            links.raws.push(pair.0)
+            links.slots.push(pair.1)
+        }
+    }
+    links
+}
+pub fn Links.of_rows(rows: [record.tables.domains.world.CountryLinkRow]) -> Links {
+    let pairs = [(row.id, row.canonical_slot) for row in rows]
+    Links.of(pairs)
+}
+pub fn Links.read(frame: Frame) -> Links fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.world.CountryLinkRow> = frame.complete()?
+    Links.of_rows(rows)
+}
+
+pub fn Links.slot(links: Links, raw: u32) -> Option<u32> {
+    let at = links.raws.view_of().partition_point({ held => held < raw })
+    if at < links.raws.len() && links.raws[at] == raw { .Some(links.slots[at]) } else { .None }
+}
+pub fn Links.len(links: Links) -> u64 { links.raws.len() }
+pub fn Links.is_empty(links: Links) -> bool { links.raws.is_empty() }
+/// Every number with its slot, by number.
+pub fn Links.for_each(links: Links, use: (u32, u32) -> ()) { for at in 0..links.raws.len() { use(links.raws[at], links.slots[at]) } }
+/// The numbers that stand for a slot, rising.
+pub fn Links.raws_of(links: Links, slot: u32) -> Vec<u32> { [links.raws[at] for at in 0..links.raws.len() if links.slots[at] == slot] }
+/// Whether some number stands for the slot.
+pub fn Links.holds_slot(links: Links, slot: u32) -> bool { links.slots.contains(slot) }
+
+/// The slot of a number, or a refusal in the caller's words.
+pub fn Links.slot_or(links: Links, raw: u32, why: str) -> u32 fails { record.Invalid } {
+    let .Some(slot) = links.slot(raw) else { fail record.Invalid { why: why.clone() } }
+    slot
+}
+
+/// Pairs of slots, each once.
+@derive(Eq)
+pub struct Pairs { held: Vec<u64> }
+
+pub fn Pairs.none() -> Pairs { Pairs { held: [] } }
+fn packed(a: u32, b: u32) -> u64 { a.to_u64() << 32 | b.to_u64() }
+/// Adds pairs, in one go because the list is sorted once.
+pub fn Pairs.add(mut pairs: Pairs, more: [(u32, u32)]) {
+    for pair in more { pairs.held.push(packed(pair.0, pair.1)) }
+    pairs.held.sort()
+    pairs.held.dedup()
+}
+pub fn Pairs.contains(pairs: Pairs, a: u32, b: u32) -> bool {
+    let wanted = packed(a, b)
+    let at = pairs.held.view_of().partition_point({ held => held < wanted })
+    at < pairs.held.len() && pairs.held[at] == wanted
+}
+/// The second slot of every pair that begins with `a`, rising.
+pub fn Pairs.with(pairs: Pairs, a: u32) -> Vec<u32> {
+    let first = pairs.held.view_of().partition_point({ held => held < packed(a, 0) })
+    let slots: Vec<u32> = []
+    let at = first
+    while at < pairs.held.len() && (pairs.held[at] >> 32).to_u32() == a {
+        slots.push(pairs.held[at].to_u32())
+        at += 1
+    }
+    slots
+}

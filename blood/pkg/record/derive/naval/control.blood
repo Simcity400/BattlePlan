@@ -1,0 +1,213 @@
+/// Who controls a sea region, as one country sees it.
+namespace record.derive.naval
+
+/// What this file looks at besides the links of countries and `record.derive.wars.READS`.
+pub const CONTROL_READS: [record.derive.Reads; 8] = [
+    record.derive.Reads { table: .NavalSupremacy, columns: "*" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .RelationTuples, columns: "first_country second_country" }
+    record.derive.Reads { table: .AirCountryRelations, columns: "other" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "forward_visibility" }
+]
+
+fn slot_of(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } {
+    if raw == 0 { return 0 }
+    let .Some(slot) = links.slot(raw) else { fail record.Invalid { why: "naval dominance raw country link $raw is missing" } }
+    slot
+}
+
+/// The rows of a region. The table is read once a day, and rows of another day than the asked hour are refused.
+pub fn regional_rows(frame: record.derive.Frame, area: u32) -> Vec<record.tables.domains.weather.NavalSupremacyRow> fails { record.Invalid } {
+    let sampled: Option<i32> = if frame.table(.NavalSupremacy) is .Some(held) { held.sampled } else { .None }
+    let .Some(read) = sampled else { fail record.Invalid { why: "NavalSupremacy acquisition provenance is unrecorded" } }
+    if read > frame.hour || game.number.div_euclid_i32(read, 24) != game.number.div_euclid_i32(frame.hour, 24) { fail record.Invalid { why: "NavalSupremacy is outside its native daily cache epoch" } }
+    frame.of_first(area)?
+}
+
+/// What is the same for every viewer at an hour.
+pub struct NavalWorld {
+    links: record.derive.Links
+    factions: Result<record.derive.visibility.Families, record.Invalid>
+    subjects: Result<record.derive.visibility.Families, record.Invalid>
+    /// By the number of a country that has a row somewhere.
+    owners: std.BTreeMap<u32, Result<record.derive.wars.Owner, record.Invalid>>
+    /// By the slot that is blockaded: who does it.
+    blockaders: Result<std.BTreeMap<u32, std.BTreeSet<u32>>, record.Invalid>
+}
+
+/// Needs `CONTROL_READS`, `record.derive.wars.READS`, and when NavalSupremacy was read (`record.derive.note_sampled`).
+pub fn NavalWorld.read(frame: record.derive.Frame, links: record.derive.Links) -> NavalWorld {
+    let owners: std.BTreeMap<u32, Result<record.derive.wars.Owner, record.Invalid>> = std.BTreeMap.new()
+    let rows: Result<Vec<record.tables.domains.weather.NavalSupremacyRow>, record.Invalid> = try frame.complete()
+    if rows is .Ok(held) {
+        let all = record.derive.wars.Owners.read(frame)
+        for row in held { if !owners.contains(row.country) { owners.insert(row.country, try all.owner(frame, row.country)) } }
+    }
+    NavalWorld { links: links.clone(), factions: try factions_only(frame, links), subjects: try subjects_only(frame, links), owners, blockaders: try blockaders_by_slot(frame, links) }
+}
+priv fn factions_only(frame: record.derive.Frame, links: record.derive.Links) -> record.derive.visibility.Families fails { record.Invalid } {
+    let families = record.derive.visibility.Families.none()
+    families.read_factions(frame, links)?
+    families
+}
+priv fn subjects_only(frame: record.derive.Frame, links: record.derive.Links) -> record.derive.visibility.Families fails { record.Invalid } {
+    let families = record.derive.visibility.Families.none()
+    families.read_subjects(frame, links)?
+    families
+}
+priv fn blockaders_by_slot(frame: record.derive.Frame, links: record.derive.Links) -> std.BTreeMap<u32, std.BTreeSet<u32>> fails { record.Invalid } {
+    let blockade = game.values.fixed_tokens.FixedToken.NavalBlockadeRelation.id()
+    let tuples: Vec<record.tables.domains.politics.RelationTupleRow> = frame.complete()?
+    let by: std.BTreeMap<u32, std.BTreeSet<u32>> = std.BTreeMap.new()
+    for tuple in tuples {
+        if tuple.type_id != blockade { continue }
+        let (blockaded, blockader) = (try slot_of(links, tuple.second_country), try slot_of(links, tuple.first_country))
+        if blockaded is .Ok(slot) && blockader is .Ok(other) {
+            let held = by.remove(slot) ?? std.BTreeSet.new()
+            held.insert(other)
+            by.insert(slot, move held)
+        }
+    }
+    by
+}
+
+/// Whether what `source` has counts for `viewer`, both slots: the same country, faction or subject relation.
+pub fn NavalWorld.family(world: NavalWorld, frame: record.derive.Frame, source: u32, viewer: u32) -> bool fails { record.Invalid } {
+    if source == viewer && source != 0 { return true }
+    let in_faction = if viewer == 0 {
+        let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = frame.complete()?
+        if rows.len() != 1 { fail record.Invalid { why: "Country0 naval family naming singleton missing or duplicated" } }
+        let .Some(faction) = rows[0].faction.require("ReservedCountryNaming.faction")? else { fail record.Invalid { why: "Country0 naval family faction capture refused" } }
+        if faction == 0 { source == 0 } else { record.derive.kept(world.factions)?.member_of(source, faction) }
+    } else {
+        record.derive.kept(world.factions)?.same_faction(source, viewer)
+    }
+    if in_faction { return true }
+    if source == 0 || viewer == 0 { return zero_subject(world.links, frame, source, viewer)? }
+    record.derive.kept(world.subjects)?.family(source, viewer)
+}
+priv fn zero_subject(links: record.derive.Links, frame: record.derive.Frame, source: u32, viewer: u32) -> bool fails { record.Invalid } {
+    if source == 0 {
+        let rows: Vec<record.tables.domains.presentation.ReservedCountryNamingRow> = frame.complete()?
+        if rows.len() != 1 { fail record.Invalid { why: "Country0 naval family naming singleton missing or duplicated" } }
+        let .Some(packet) = rows[0].reverse_visibility.require("ReservedCountryNaming.reverse_visibility")? else { fail record.Invalid { why: "Country0 naval family reverse visibility refused" } }
+        if !packet.sample_hour.fresh_at(frame.hour) { fail record.Invalid { why: "Country0 naval family reverse visibility stale" } }
+        if viewer.to_u64() >= packet.cells.len() { fail record.Invalid { why: "Country0 naval family target cell missing" } }
+        let .Some(cell) = packet.cells[viewer.to_u64()] else { fail record.Invalid { why: "Country0 naval family target cell missing" } }
+        return cached_subject(links, cell, "Country0 naval family cached subject pointer not recorded at the reached branch", "Country0 naval family target refused")?
+    }
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let .Some(at) = countries.find_index({ row => row.canonical_slot == source }) else { fail record.Invalid { why: "naval family source country missing" } }
+    let row: Option<record.tables.domains.presentation.CountryCounterInputRow> = frame.find_by(countries[at].id.to_u64())?
+    let .Some(inputs) = row else { fail record.Invalid { why: "Country0 naval family forward source missing" } }
+    let .Some(packet) = inputs.forward_visibility.require("CountryCounterInputs.forward_visibility")? else { fail record.Invalid { why: "Country0 naval family forward visibility refused" } }
+    cached_subject(links, packet, "naval family cached subject pointer not recorded at the reached branch", "naval family target refused")?
+}
+priv fn cached_subject(links: record.derive.Links, cell: record.tables.domains.presentation.ReverseZeroVisibilityInputs, without_subject: str, without_target: str) -> bool fails { record.Invalid } {
+    let .Some(subject) = cell.subject else { fail record.Invalid { why: without_subject.clone() } }
+    let target: Result<u32, record.Invalid> = if cell.target is .Some(number) { .Ok(number) } else { .Err(record.Invalid { why: without_target.clone() }) }
+    record.derive.wars.subject_matches(subject, target, { raw => try slot_of(links, raw) })?
+}
+
+/// A country's list of allies, enemies or donors: complete, in the game's order.
+pub fn raw_roster(frame: record.derive.Frame, viewer: u32, kind: u8) -> Vec<u32> fails { record.Invalid } {
+    let rows = roster_rows(frame, viewer, kind)?
+    for at in 0..rows.len() { if rows[at].ordinal.to_u64() != at { fail record.Invalid { why: "country diplomacy roster ordinal is incomplete" } } }
+    [row.other for row in rows]
+}
+priv fn roster_rows(frame: record.derive.Frame, viewer: u32, kind: u8) -> Vec<record.tables.domains.air.AirCountryRelationRow> fails { record.Invalid } {
+    let first = record.file.Key { high: (viewer >> 30).to_u64(), low: viewer.to_u64() << 34 | kind.to_u64() << 32 }
+    frame.between(first, record.file.Key { high: first.high, low: first.low | 0xffff_ffff })?
+}
+
+/// What one viewer, a slot, needs for every region.
+pub struct ControlContext {
+    viewer: u32
+    /// The viewer with allies, subjects, overlord and faction.
+    group: Result<std.BTreeSet<u32>, record.Invalid>
+    enemies: Result<Vec<u32>, record.Invalid>
+}
+pub fn ControlContext.new(world: NavalWorld, frame: record.derive.Frame, viewer: u32) -> ControlContext {
+    ControlContext { viewer, group: try group_of(world, frame, viewer), enemies: try enemies_of(world, frame, viewer) }
+}
+priv fn group_of(world: NavalWorld, frame: record.derive.Frame, viewer: u32) -> std.BTreeSet<u32> fails { record.Invalid } {
+    let group: std.BTreeSet<u32> = std.BTreeSet.new()
+    group.insert(viewer)
+    for row in roster_rows(frame, viewer, record.tables.domains.air.AirCountryRelationRow.ALLY)? { if row.other.to_i32() > 0 { group.insert(slot_of(world.links, row.other)?) } }
+    let factions: view record.derive.visibility.Families = record.derive.kept(world.factions)?
+    let subjects: view record.derive.visibility.Families = record.derive.kept(world.subjects)?
+    for slot in subjects.partners(viewer) { if world.links.holds_slot(slot) { group.insert(slot) } }
+    if factions.faction(viewer) is .Some(faction) {
+        for member in factions.members() { if member.1 == faction && world.links.holds_slot(member.0) { group.insert(member.0) } }
+    }
+    group
+}
+priv fn enemies_of(world: NavalWorld, frame: record.derive.Frame, viewer: u32) -> Vec<u32> fails { record.Invalid } {
+    let slots: Vec<u32> = []
+    for raw in raw_roster(frame, viewer, record.tables.domains.air.AirCountryRelationRow.ENEMY)? { slots.push(slot_of(world.links, raw)?) }
+    slots
+}
+
+/// What friends and enemies of the viewer have in a region.
+@derive(Copy, Eq)
+pub struct Sides { pub friendly: i64, pub enemy: i64 }
+
+pub fn ControlContext.sums(context: ControlContext, world: NavalWorld, frame: record.derive.Frame, rows: [record.tables.domains.weather.NavalSupremacyRow]) -> Sides fails { record.Invalid } {
+    let sides = Sides { friendly: 0, enemy: 0 }
+    for row in rows {
+        if row.current == 0 { continue }
+        let slot = slot_of(world.links, row.country)?
+        if world.family(frame, slot, context.viewer)? {
+            sides.friendly = sides.friendly.wrapping_add(row.current)
+            continue
+        }
+        let .Some(owner) = world.owners.get_view(row.country) else { fail record.Invalid { why: "naval dominance owner ${row.country} holds no NavalSupremacy row" } }
+        if record.derive.kept(owner)?.pointer_active(context.viewer)? { sides.enemy = sides.enemy.wrapping_add(row.current) }
+    }
+    sides
+}
+/// The two numbers whose ratio the map shows. The enemy's is not yet raised to the least that counts.
+pub fn ControlContext.share_raw(context: ControlContext, world: NavalWorld, rows: [record.tables.domains.weather.NavalSupremacyRow]) -> Sides fails { record.Invalid } {
+    let sides = Sides { friendly: 0, enemy: 0 }
+    if !rows.any({ row => row.current != 0 }) { return sides }
+    let group: view std.BTreeSet<u32> = record.derive.kept(context.group)?
+    let first_current: std.BTreeMap<u32, i64> = std.BTreeMap.new()
+    for row in rows {
+        let slot = slot_of(world.links, row.country)?
+        if !first_current.contains(slot) { first_current.insert(slot, row.current) }
+        if group.contains(slot) { sides.friendly = sides.friendly.wrapping_add(row.current) }
+    }
+    let enemies: view Vec<u32> = record.derive.kept(context.enemies)?
+    for slot in enemies.view_of() { sides.enemy = sides.enemy.wrapping_add(first_current.get_cloned(slot) ?? 0) }
+    if record.derive.kept(world.blockaders)?.get_view(context.viewer) is .Some(blockaders) {
+        for row in rows { if (try slot_of(world.links, row.country)) is .Ok(slot) && blockaders.contains(slot) { sides.enemy = sides.enemy.wrapping_add(row.current) } }
+    }
+    sides
+}
+/// The same with the enemy at `minimum` or more.
+pub fn ControlContext.share(context: ControlContext, world: NavalWorld, rows: [record.tables.domains.weather.NavalSupremacyRow], minimum: i64) -> Sides fails { record.Invalid } {
+    let sides = context.share_raw(world, rows)?
+    Sides { friendly: sides.friendly, enemy: std.num.max(sides.enemy, minimum) }
+}
+
+/// All about one region for one viewer.
+pub struct ControlSnapshot {
+    pub rows: Vec<record.tables.domains.weather.NavalSupremacyRow>
+    pub sums: Sides
+    pub ratio: Sides
+    pub raw_enemy: i64
+}
+pub fn ControlSnapshot.read(world: NavalWorld, frame: record.derive.Frame, viewer: u32, area: u32, minimum: i64) -> ControlSnapshot fails { record.Invalid } {
+    let rows = regional_rows(frame, area)?
+    let context = ControlContext.new(world, frame, viewer)
+    let sums = context.sums(world, frame, rows)?
+    let raw = context.share_raw(world, rows)?
+    ControlSnapshot { rows, sums, ratio: Sides { friendly: raw.friendly, enemy: std.num.max(raw.enemy, minimum) }, raw_enemy: raw.enemy }
+}
+pub fn ControlSnapshot.control(snapshot: ControlSnapshot, minimum: i64, ratio: i64) -> u8 fails { record.Invalid } { snapshot.sums.control(minimum, ratio)? }
+pub fn ControlSnapshot.share(snapshot: ControlSnapshot) -> i64 fails { record.Invalid } { snapshot.ratio.share()? }
+pub fn Sides.control(sides: Sides, minimum: i64, ratio: i64) -> u8 fails { record.Invalid } { record.derive.told(try game.values.naval_supremacy.control(sides.friendly, sides.enemy, minimum, ratio))? }
+pub fn Sides.share(sides: Sides) -> i64 fails { record.Invalid } { record.derive.told(try game.values.naval_supremacy.share(sides.friendly, sides.enemy))? }
