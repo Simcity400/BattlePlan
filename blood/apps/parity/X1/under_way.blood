@@ -134,15 +134,17 @@ priv fn window_first(mut marks: Marks, mut card: wgpu.Card) needs { wgpu.Gpu, Wi
             let before = show(mut card, mut surface, wanted)?
             let acquired = surface.acquire(card)?
             close_window(place)
+            let lost = false
             if acquired is .Ready { texture, .. } {
-                let _ = try draw_into(mut card, texture, wanted.format, .None)
-                let _ = try surface.present(card)
+                let drawn = try draw_into(mut card, texture, wanted.format, .None)
+                let shown = try surface.present(card)
+                lost = is_lost(drawn) || is_lost(shown)
                 texture.release()
             }
-            let _ = try frame(mut card, mut surface, wanted.format, .None)
+            let later = try frame(mut card, mut surface, wanted.format, .None)
             let again = try surface.configure(card, wanted)
             let next = try small_buffer(card)
-            marks.mark(before == 3 && again is .Err(fault) && !fault.lost && next is .Ok(_), "a window that goes while its picture is out cannot be set up again, and the card goes on")?
+            marks.mark(before == 3 && !lost && !is_lost(later) && again is .Err(fault) && !fault.lost && next is .Ok(_), "a window that goes while its picture is out cannot be set up again, and the card goes on")?
         }
     } else { () }
 }
