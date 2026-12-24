@@ -52,6 +52,7 @@ pub struct Image {
 }
 
 /// A run that ended, and the part that is its directory now.
+@derive(Copy)
 struct NewPlace {
     run: u32
     extent: record.file.Extent

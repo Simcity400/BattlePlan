@@ -106,6 +106,7 @@ pub fn HourWriter.open(writer: HourWriter) -> Option<HoursOpen> {
 }
 
 /// What became of a run that was taken up.
+@derive(Copy)
 pub enum Rebuilt {
     GoesOn
     /// Another build worked out tables of its own in it, which this one can't go on with. The run ends at its last commit, and

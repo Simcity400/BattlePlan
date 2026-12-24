@@ -76,6 +76,7 @@ struct StoreExtras {
 }
 
 /// When a table was read last, and when it was last read completely.
+@derive(Copy)
 struct TableRead {
     table: u32
     sampled: Option<i32>

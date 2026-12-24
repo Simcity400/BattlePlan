@@ -1,7 +1,7 @@
 /// How short epochs share sections in a recording that is laid out for reading one hour at a time.
 namespace record.write
 
-pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, unread: 524_288, kappa: record.layout.KAPPA, builds: .Openings }
+pub const SHARES: Shares = Shares { together: 262_144, apart: 32_768, by_column: false, bundled: 4_096, unread: 524_288, kappa: record.layout.KAPPA, builds: .Everything }
 
 /// What decides which short epochs share a section, and in which order.
 @derive(Copy, Eq, Ord)

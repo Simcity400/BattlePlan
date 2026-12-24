@@ -2,6 +2,7 @@
 /// store that was put together again must go on in the same way.
 namespace record.write.hours
 
+@derive(Copy)
 struct Dice { state: u64 }
 
 @overflow(wrap)
