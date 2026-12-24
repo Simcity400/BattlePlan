@@ -1,0 +1,13 @@
+namespace codec.webp.vp8
+
+/// What one thread needs to pack pictures one after another.
+pub struct Room { pub chooser: Chooser }
+
+pub fn Room.new() -> Room { Room { chooser: Chooser.new() } }
+
+/// The body of a `VP8 ` chunk, without the zero that makes its length even. With `frame_bytes` up to six passes look for a quality that
+/// comes near that size. Fails where libwebp does: the first partition reaches 2^19 bytes or the other one 2^24.
+pub fn pack(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, mut room: Room) -> Vec<u8> fails { codec.Refused } { sys.missing() }
+
+/// The same, and what a decoder will see.
+pub fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u64>, filter_strength: u32, mut room: Room) -> (Vec<u8>, Kept) fails { codec.Refused } { sys.missing() }

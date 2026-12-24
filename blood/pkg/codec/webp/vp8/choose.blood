@@ -1,0 +1,49 @@
+namespace codec.webp.vp8
+
+/// The quantiser of one pass and all that follows from it, `VP8SetSegmentParams` for one segment.
+pub struct Settings {
+    /// `quant_`, 0 to 127.
+    pub index: u32
+    /// The filter level before `Chooser.sharpest` is looked at.
+    pub filter_level: u32
+}
+
+/// `quality` is 0 to 100, also a broken number between two passes of the search for a size. `filter_strength` is 0 or 60.
+pub fn Settings.new(quality: f32, filter_strength: u32) -> Settings { sys.missing() }
+
+/// Decides macroblock after macroblock how it is coded: `VP8Decimate` with everything it carries along. It belongs to one thread and
+/// is used again for the next picture, so that nothing is allocated twice.
+pub struct Chooser { priv across: u64 }
+
+pub fn Chooser.new() -> Chooser { Chooser { across: 0 } }
+
+/// Begins a pass over a picture, from its first macroblock. `keep` also keeps what a decoder will see, for `kept`.
+pub fn Chooser.begin(mut c: Chooser, planes: codec.webp.Planes, settings: Settings, keep: bool) { sys.missing() }
+
+/// Takes new probabilities, in the order of `coeffs_[type][band][context][11]`. The costs of the levels are worked out again only if
+/// `costs_too`, as `VP8CalculateLevelCosts` does it.
+pub fn Chooser.reprice(mut c: Chooser, probabilities: [u8; 1056], costs_too: bool) { sys.missing() }
+
+/// Decides the next macroblock, from left to right and from the top down. `most_mode_bits` is `max_i4_header_bits_`.
+pub fn Chooser.next(mut c: Chooser, planes: codec.webp.Planes, most_mode_bits: u32, mut block: Block) { sys.missing() }
+
+/// `max_edge_` of the pass so far.
+pub fn Chooser.sharpest(c: Chooser) -> u32 { sys.missing() }
+
+/// The picture as a decoder has it before the loop filter, in whole macroblocks.
+pub struct Kept {
+    /// Macroblocks in a row, and rows.
+    pub across: u64
+    pub down: u64
+    /// Rows of `16 * across` bytes, and of `8 * across` for each chroma.
+    pub y: Vec<u8>
+    pub u: Vec<u8>
+    pub v: Vec<u8>
+    /// Whether the filter also works inside the macroblock: it goes by fours or holds a level.
+    pub inner: Vec<bool>
+    /// The level of the loop filter for the whole picture; `pack` puts it in.
+    pub filter_level: u32
+}
+
+/// Takes out what the last pass kept.
+pub fn Chooser.kept(mut c: Chooser) -> Kept { sys.missing() }

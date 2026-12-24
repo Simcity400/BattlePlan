@@ -1,0 +1,10 @@
+/// The alpha plane: libwebp's lossless coder for the one kind of image that the app gives it, with method 4 and quality 32.
+namespace codec.webp.mask
+
+/// What one thread needs to pack planes one after another.
+pub struct Room { priv used: u64 }
+
+pub fn Room.new() -> Room { Room { used: 0 } }
+
+/// The body of an `ALPH` chunk, without the zero that makes its length even. `plane` holds `width * height` bytes without gaps.
+pub fn pack(plane: [u8], width: u64, height: u64, mut room: Room) -> Vec<u8> { sys.missing() }
