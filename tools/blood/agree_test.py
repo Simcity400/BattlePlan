@@ -89,10 +89,10 @@ class Agree(unittest.TestCase):
         self.assertEqual(allowed[0][1][0], 2)
         self.assertEqual(self.folders({"a.txt": b"1\nnot made by us\n"}, {"a.txt": b"1\nmade by them\n"}, agree.rules([{"line": r"made by \w+"}])).differ, 1)
 
-    def test_masking_takes_out_only_the_named_values(self):
-        value = {"build": "x", "result": [{"path": "C:/run/a", "hour": 3}]}
-        self.assertEqual(agree.masked(value, {"build"}, [("C:/run", "(run)")]), {"build": "(masked)", "result": [{"path": "(run)/a", "hour": 3}]})
-
+    def test_masking_takes_out_only_what_stands_at_the_named_place(self):
+        value = {"build": "x", "result": [{"path": "C:/run/a", "ref": 1, "game": {"build": "1.20.2", "ref": 2}}]}
+        self.assertEqual(agree.masked(value, {"build", "result[].ref"}, [("C:/run", "(run)")]),
+                         {"build": "(masked)", "result": [{"path": "(run)/a", "ref": "(masked)", "game": {"build": "1.20.2", "ref": 2}}]})
 
     def test_two_pictures_in_turns_are_one_only_if_next_to_nothing_swings(self):
         one = numpy.full((40, 30, 3), 100, numpy.uint8)

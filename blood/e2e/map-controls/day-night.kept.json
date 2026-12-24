@@ -11,10 +11,10 @@
    "day": "2026-12-25",
    "files": {
     "01-open.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
-    "01-open.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-open.png": "a46b3575c42bf28d480b1de6cddee922784d1a8f29316df1e46f1752f8ecbed4",
     "01-open.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
     "02-day-night.nodes.json": "225c69b722a695f3b2a49b6764e51fd30c3eff2968ceddbbb39dc5d65c08cbee",
-    "02-day-night.png": "1500x950 c36437cc355ace743180a4087e7f868b2a4e596ec870fd77b64b6a623dc57ecd",
+    "02-day-night.png": "e82594112149e004ddf0b9336d382619fc223085ffab1898409651d54a34a639",
     "02-day-night.state.json": "a307fc3e2e5bd57aca5fef665566eee71190e296bc203fd889c39cb8d9172d45",
     "replies.json": "222bc82bebc4e939d0cc8e7e0da428f45e09c4b74a260cd23a1c03db223b1722"
    },

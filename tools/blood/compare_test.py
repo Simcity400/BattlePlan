@@ -112,6 +112,44 @@ class Compare(unittest.TestCase):
         self.assertEqual(before[()], after[()])
         self.assertNotEqual(before[("--every-hour", "on")], after[("--every-hour", "on")])
 
+    def said(self, run, text, built=1_766_600_000):
+        """What compare keeps of a reply by a program that was built at that second and works in the folder `run`."""
+        folder = self.home / run
+        folder.mkdir()
+        app = folder / f"battleplan{reference.EXE}"
+        app.write_bytes(b"")
+        os.utime(app, (built, built))
+        text = text.replace("FOLDER", json.dumps(str(folder))[1:-1]).replace("BUILT", str(built))
+        with mock.patch.object(compare, "ran", lambda *_: mock.Mock(returncode=0, stdout=text.encode(), stderr=b"")):
+            compare.reply(folder / f"battleplan-cli{reference.EXE}", [], folder, "ours", {"kind": "replies"})
+        return (folder / "answer" / "reply.txt").read_bytes()
+
+    def test_a_reply_differs_only_in_its_folders_and_in_when_it_was_built(self):
+        right = '{"build":"0.1.1+BUILT","result":{"game":{"build":"1.20.2.1 (d4f1)"},"sessions":[{"build":"1.20.2.1 (d4f1)"}],"folder":"FOLDER\\\\data"}}\n'
+        theirs = self.said("theirs", right)
+        self.assertEqual(self.said("later", right, 1_766_700_123), theirs)
+        self.assertIn(b"(run)", theirs)
+        for at, (old, new) in enumerate({'{"build":"1.20.2.1 (d4f1)"}]': '{"build":""}]', '"game":{"build":"1.20.2.1': '"game":{"build":"1.20.2.2', "0.1.1+": "+", '"result":': '"result": ',
+                                         "\n": "", "1.20.2.1 (d4f1)": "0.1.1+BUILT", "0.1.1+BUILT": "0.1.1+1766600001"}.items()):
+            self.assertIn(old, right)
+            self.assertNotEqual(self.said(f"wrong{at}", right.replace(old, new, 1)), theirs, new)
+
+    def test_replies_kept_with_values_left_out_judge_nobody(self):
+        unit = self.unit(kind="replies", rust=["battleplan-cli", "recording", "info"])
+        self.assertNotEqual(unit.key("one"), unit.asked(["battleplan-cli", "recording", "info"]))
+
+    def test_a_result_says_who_made_the_answer_it_is_judged_by(self):
+        unit = self.unit()
+        kept = unit.place("one")
+        kept.mkdir(parents=True)
+        (kept / "a.txt").write_bytes(b"1\n")
+
+        def answered(program, words, folder, who, case):
+            (folder / "answer").mkdir()
+            (folder / "answer" / "a.txt").write_bytes(b"1\n")
+        with mock.patch.object(compare, "answer", answered):
+            self.assertIn("by a program it does not name", compare.compare(unit, unit.cases["one"], None, self.home / "differs")[1])
+
     def test_a_side_that_hangs_is_stopped(self):
         with self.assertRaisesRegex(Refused, "ours had not ended after 0.03 minutes"):
             compare.ran(Path(sys.executable), ["-c", "import time; time.sleep(60)"], None, {"minutes": 0.03}, "ours")

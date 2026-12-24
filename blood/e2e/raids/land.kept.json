@@ -11,13 +11,13 @@
    "day": "2026-12-25",
    "files": {
     "01-as-spain.nodes.json": "c7f2f244bd439ad5251fa97bc156d813638e89c9920e5da63a644799900bd5b3",
-    "01-as-spain.png": "1500x950 6f68521f9107bf5f4a67e97ceb9540bf5dfeb4e2ae020a122d3374a3144154e3",
+    "01-as-spain.png": "c2fae134cb7f911a12f48cba1596aa9f15e10b6003d8f8c993d0870b604e198b",
     "01-as-spain.state.json": "9a44dd09492c77adae179be7b018c3d491a645c522bc87a15b6f9a4037aa9f95",
     "02-land-raid.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
-    "02-land-raid.png": "1500x950 435bd3f0f617bc665545ef77ddec7579fa3eb784ee36a14f5c735ecbbf6217c1",
+    "02-land-raid.png": "78417bdafed47b69fa52035d8985a778390687f4170bff6efae3d94241dbb4f0",
     "02-land-raid.state.json": "70f4252a435f924dcc7a4c456377cef4ea8329f5f357e7fd161c5769309f6f1e",
     "03-raidPaths.nodes.json": "5cee51a291848b91d639e8331f98515f84dbfd61195e7389f8d40847d7bc2700",
-    "03-raidPaths.png": "1500x950 b3031b4a04ae9ea5dfb723a0d3beaf29ba5a2c7aa0d1d1539e873086488db971",
+    "03-raidPaths.png": "85e2559d65975a0ec8f8cd00a5bdff3ca8deee47d9948075d7a88f995d06932b",
     "03-raidPaths.state.json": "affddddb5ba54a4861c3a0fc3b79bed5e83a22796a3d247146e1f992088da5b4",
     "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
    },
@@ -38,13 +38,13 @@
    "day": "2026-12-25",
    "files": {
     "01-as-spain.nodes.json": "980dccae1b8caab6b1273515e3cb0d09823fbc194dd067ef92ea42b0556f3f7d",
-    "01-as-spain.png": "2250x1425 b644fd292f39fb74bb53d92d4c2f8bf40ee3e589dc2cc2bb6c9e6908307b1b3d",
+    "01-as-spain.png": "7926307a458ab16b242523d2fb6321a33432032810fcc3262d6be8f3702d3cc0",
     "01-as-spain.state.json": "d49d27b7c0ad24bbb44b3ece42ce3e8c6141add17a79a9b5d18695522d9afb89",
     "02-land-raid.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
-    "02-land-raid.png": "2250x1425 1e9f90c63e5353bbac9fee293a7bddfe8203fc169a352dcf4a7e49e9f09eed7e",
+    "02-land-raid.png": "05634755616925ffbd59a297851c7fd5f20fd4bbadbd47926f5e39b6025310e6",
     "02-land-raid.state.json": "f05854335f0549ba63630aac74d73b5c723fab12ba41cb88366ae7281bb055f0",
     "03-raidPaths.nodes.json": "7c74d5f0563cedb91ac8cbb054c1ada10dd1a56a70fd0aad5354d8c0e53ac099",
-    "03-raidPaths.png": "2250x1425 095d3f17a4d1f874b55b31edbc2baaa5e0284a0223cb227afb9c371ca4bcb55e",
+    "03-raidPaths.png": "986e3d27c9c0092e9059ff24d8783cb04491efcf242cd835cadc7016209458d6",
     "03-raidPaths.state.json": "2daede20f5b08fb25abb00e2cb1e431d8ea68b1971449162345bbb06ee67a900",
     "replies.json": "0b4506cec228f6d13c64daf81a0a7ec16195b699763e61b37726b4eb701566f3"
    },

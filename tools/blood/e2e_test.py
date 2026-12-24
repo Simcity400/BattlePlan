@@ -1,4 +1,6 @@
 """A picture that does not show what its name says is not kept, and a changed one judges nobody (python tools/blood/e2e_test.py)."""
+import contextlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -8,7 +10,9 @@ from unittest import mock
 import numpy
 
 import agree
+import compare
 import e2e
+import blood
 import reference
 from tickets import Refused
 
@@ -118,6 +122,45 @@ class Shown(unittest.TestCase):
         self.take(["click", "hover"], (60, 60, 20, 12, 250), pointer=[55, 55])
         self.assertIn("no picture right before", self.wrong()[0])
 
+    def test_a_hover_before_the_first_picture_of_a_script_a_page_or_the_map_is_refused(self):
+        self.take(["open", "show", "hover"], (60, 60, 20, 12, 250), pointer=[55, 55])
+        self.assertIn("1-a1.png follows a hover that has no picture right before it", self.wrong()[0])
+        self.notes.clear()
+        self.take(["open", "show"])
+        self.take(["show", "hover"], pointer=[55, 55], on_map=False)
+        self.take(["show", "hover"], pointer=[55, 55])
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2-a2.png", "3-a3.png"])
+
+    def test_a_click_at_a_place_needs_a_picture_of_the_same_view(self):
+        self.take(["open", "show", "click at"], (60, 60, 20, 12, 250))
+        self.take(["move", "click at"], (90, 90, 20, 12, 250))
+        self.take(["click at"], (20, 20, 20, 12, 250))
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["1-a1.png", "2-a2.png"])
+        self.notes.clear()
+        self.take(["open", "show", "click"])
+        self.assertEqual(self.wrong(), [])
+
+    def test_a_map_mode_without_effect_is_no_new_view(self):
+        self.take(["map"])
+        self.take(["map"])
+        self.take(["map"], (5, 5, 200, 150, 0), against="a1")
+        self.take(["map"], (5, 5, 200, 150, 40), against="a1")
+        self.take(["map"], against="a1")
+        self.assertEqual([one.split(" ")[0] for one in self.wrong()], ["2-a2.png", "5-a5.png"])
+
+    def test_the_map_is_left_alone_once_more_after_everything_but_a_new_view(self):
+        for step, times in (("map", 1), ("click", 1), ("move", 0), ("open", 0)):
+            notes = [{"map": True, "clock": clock, "steps": steps} for clock, steps in ((1, []), (3, [step]))]
+            with mock.patch.object(e2e, "play") as play, mock.patch.object(e2e, "shown", lambda *_: ({}, [])):
+                e2e.measured({}, None, "dark@1", self.seen, notes, False)
+            self.assertEqual(play.call_count, times, step)
+
+    def test_what_a_step_is_called(self):
+        steps = {"app map --mode raids --report": "map", "app map --move 1,2,3": "move", "app map --frame province:3": "move", "app click at:1,2": "click at",
+                 "app click map:1,2": "click at", "app click Search": "click", "app hover at:1,2": "hover"}
+        self.assertEqual({words: e2e.called(words.split(" ")) for words in steps}, steps)
+        self.assertEqual(e2e.called(["app", "click", "at:1,2"], named=True), "click")
+
 
 class Judged(unittest.TestCase):
     def setUp(self):
@@ -158,6 +201,26 @@ class Judged(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "chance does not explain: 01-a.png.or1"):
             e2e.judge(self.script, was, self.folder, "dark@1")
         e2e.judge({**self.script, "chance": {"why": "it is said", "dark@1": {"*": [[4, 3, 9, 9]]}}}, was, self.folder, "dark@1")
+
+    def test_our_program_is_built_before_it_is_judged_and_named(self):
+        old = self.folder / "build" / "release" / f"battleplan{reference.EXE}"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"built last week")
+        built = []
+
+        def build(words):
+            built.append(words)
+            old.write_bytes(b"built now")
+            return 0
+        judged = io.StringIO()
+        with mock.patch.object(blood, "TREE", self.folder), mock.patch.object(reference, "home", lambda: self.folder), mock.patch.object(reference, "commit", lambda part="app": "c"), \
+             mock.patch.object(e2e, "scripts", lambda names: []), mock.patch.object(blood, "ticket", lambda *_: contextlib.nullcontext()):
+            with mock.patch.object(blood, "build", build), contextlib.redirect_stdout(judged):
+                self.assertEqual(e2e.main(["pages"]), 0)
+            self.assertEqual(built, [["battleplan"], ["cli"]])
+            self.assertIn(f"{blood.sha256(old)[:16]}, built now from {compare.git('rev-parse', '--short=10', 'HEAD')}", judged.getvalue())
+            with mock.patch.object(blood, "build", lambda words: 1), self.assertRaisesRegex(Refused, "does not build"):
+                e2e.main(["pages"])
 
     def test_a_script_without_a_stack_is_refused(self):
         path = self.folder / "one.json"

@@ -21,6 +21,7 @@ on the map: they keep their size in pixels and lie elsewhere at another scale.
 A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
+Our program is built from blood/ as it stands before anything is judged, and named by its bytes and its commit.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
 picture stays the same.
 The map's own moving parts, water, clouds, markers, follow the wall's clock in the app as it ships. With
@@ -34,7 +35,9 @@ of the wall. The other steps:
                                      "same": true says that the steps before it change nothing in the Rust program either;
                                      "still": true takes it without letting the app's time run, for a switch;
                                      "against": NAME measures what it shows against that earlier picture and not against
-                                     the one before, where another switch was off
+                                     the one before, where another switch was off or another map mode on;
+                                     "card": [X, Y], LOOK: [X, Y] says where the card of a hover stands, in the app's points,
+                                     if that is not at the pointer and the app does not name the card
     {"click": NAME, "in": WINDOW}    clicks the middle of a node that has this name and lies in that window or widget;
                                      "nth" picks among several, "role" narrows, "also" adds words like --double
     {"hover": NAME, ...}             the same with the pointer only
@@ -47,10 +50,11 @@ window that never opened look the same in every run. Each picture is compared wi
 with the one it names. On the map water and clouds have moved meanwhile, unless it was taken "still", so there the script runs
 once more and, after its first picture, does nothing but let the same time pass: what differs between the two at the same
 second is what the steps did. Where earlier steps have changed most of the map that can't be told any more, and the picture is
-refused. After a hover something new has to stand at the pointer, or anywhere if the app itself names the card it shows, and
-after anything else somewhere. A
+refused: a row of map modes is measured "against" the picture before the first of them. After a hover something new has to stand
+at the pointer, or anywhere if the app itself names the card it shows, and after anything else somewhere. A
 picture that shows nothing is refused, unless it says "same", and one that says so is refused when it shows something. So a
-hover needs a picture right before it.
+hover needs a picture right before it, and a click at a place one from the same page or the same view of the map, also when
+it is the first of the script. A row that lights up under the pointer counts as something new too, so look at what is kept.
 
 CASE.kept.json beside the script holds, for each look, the hash of all that was kept, the program, script and card it is from,
 and what each picture showed. Nothing is judged by a folder that does not have those hashes, or by one kept from another
@@ -81,6 +85,7 @@ sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tools" / "blood")]
 import agree
 import at_rest
 import blood
+import compare
 import reference
 from build_state import hold_lock
 from started import Programs
@@ -101,7 +106,7 @@ BETWEEN_TURNS = 0.1
 FADES = 20
 TURNS = 4
 NEW_VIEW = 10
-NEW_VIEWS = {"map", "open", "show"}
+NEW_VIEWS = {"move", "open", "show"}
 AT_POINTER = 60
 CARD = 300
 LEAST = 150
@@ -111,9 +116,9 @@ APP_FOLDER = "BattlePlan" if os.name == "nt" else "battleplan"
 GRAPHICS = {"multi_sampling": "4", "draw_sky": "yes", "high_gfx_shaders": "yes"}
 NUMBERS = {"limit", "seconds"}
 SPOKEN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
-HIDDEN = {"build", "started", "pid", "bytes", "waitedSeconds", "generation", "ref", "path", "folder", "out", "gpu"}
 KEPT_STATE = ("documents", "tooltips", "copied", "focus", "appearanceInUse", "themeInUse", "map")
-UNSTEADY = {"waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn", "revision", "memory", "seconds"}
+UNSTEADY = {"generation", "nodes[].ref", "state.recording.path", "[].reply.seconds", "[].reply.result.waitedSeconds", "[].reply.result.target.ref",
+            "[].reply.result.recording.path", "[].reply.result.report.side", *(f"map.{part}" for part in ("waits", "given", "opened", "revived", "destroyed", "ending", "popoutDrawn"))}
 
 
 def user_folder(stack, folder):
@@ -130,12 +135,12 @@ def user_folder(stack, folder):
     return folder
 
 
-def without_threads(value):
-    """The same without the `side` of a map report, which tells what one of the app's threads is doing just then. A setting
-    has that name too and stays."""
-    if isinstance(value, dict):
-        return {name: "(masked)" if name == "side" and "waiting" in value else without_threads(part) for name, part in value.items()}
-    return [without_threads(part) for part in value] if isinstance(value, list) else value
+def called(words, named=False):
+    """What a step is to `shown`: the command's own name, but a command that brings a new view of the map is `move`, and a click
+    at a place, where nothing says that something was hit, is `click at`."""
+    if words[1] == "map" and {"--move", "--frame"} & set(words):
+        return "move"
+    return "click at" if words[1] == "click" and not named and words[2].startswith(("at:", "map:")) else words[1]
 
 
 class App:
@@ -364,7 +369,7 @@ class App:
             self.run(1)
         raise Refused(f"the picture still moved after {FADES} s of the app's own time")
 
-    def step(self, words, fails=None):
+    def step(self, words, fails=None, named=False):
         """One command of the script. Before it, on the map, everything has to have arrived, because an animation begins when
         its data does. Left alone the app gives a command 10 seconds to settle, which are soon over on a busy computer. Only a
         hover keeps them, because over a window of the game it waits in vain for a text to tell, for as long as it may."""
@@ -375,7 +380,7 @@ class App:
         self.here = False
         reply = self.ask([*words, "--session", "e2e"], more=() if "--timeout" in words or words[1] == "hover" else ("--timeout", str(PATIENCE)))
         self.known &= words[1] in ("click", "hover", "key", "scroll", "type")
-        self.since.append(words[1])
+        self.since.append(called(words, named))
         if words[:2] == ["app", "show"] and reply.get("ok"):
             self.on_map = words[2] == "map"
         code = None if reply.get("ok") else reply["error"]["code"]
@@ -405,7 +410,7 @@ class App:
         found = self.nodes(name, step.get("in"), step.get("role"))
         if len(found) <= nth:
             raise Refused(f"{len(found)} nodes named {name!r} show in {step.get('in', 'the window')}, not {nth + 1}")
-        self.step(["app", "hover" if does == "hover" else "click", f"at:{found[nth][0]:.1f},{found[nth][1]:.1f}", *step.get("also", [])])
+        self.step(["app", does, f"at:{found[nth][0]:.1f},{found[nth][1]:.1f}", *step.get("also", [])], named=True)
 
     def row(self, step):
         for _ in range(ROWS_FAR):
@@ -448,7 +453,7 @@ class App:
         (out / note["picture"]).write_bytes(shot)
 
     def write(self, path, value):
-        Path(path).write_text(agree.printed(agree.masked(without_threads(value), HIDDEN | UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
+        Path(path).write_text(agree.printed(agree.masked(value, UNSTEADY, self.stand_ins)), encoding="utf-8", newline="\n")
 
 
 def words_of(step, script):
@@ -519,6 +524,8 @@ def play(script, program, look, out, marks=False, alone=None):
                 elif "click" in step or "hover" in step:
                     app.point(step, "click" if "click" in step else "hover")
                 else:
+                    if "card" in step:
+                        app.pointer = step.get(look, step["card"])
                     notes.append({**app.keep(out / f"{len(notes) + 1:02}-{step['keep']}", step.get("still", False)), "same": step.get("same", False), "against": step.get("against")})
                     if alone and app.on_map:
                         app.camera = notes[-1]["camera"]
@@ -532,7 +539,8 @@ def play(script, program, look, out, marks=False, alone=None):
 def shown(notes, folder, alone):
     """What each picture shows that the steps before it brought, and what is wrong with those that show nothing. `alone` holds
     the map undisturbed at the same clocks. After hovers the picture before the first of them is the measure, else a card
-    that goes away would count as something new."""
+    that goes away would count as something new. A pointer that may have met nothing is only believed when there is something to
+    measure it against, so those two rules come before all others."""
     told, wrong, base, taken = {}, [], None, {}
     for note in notes:
         name, hovers = note["picture"], bool(note["steps"]) and set(note["steps"]) == {"hover"}
@@ -540,7 +548,14 @@ def shown(notes, folder, alone):
         still = agree.pixels((alone / name).read_bytes()) if note["map"] and (alone / name).is_file() else None
         covered = numpy.ones(seen.shape[:2], bool) if still is None else agree.changed(seen, still)
         base = taken[note["against"]] if note["against"] else base
-        if base is None or base[2] != note["map"]:
+        unlike = base is None or base[2] != note["map"]
+        if note["steps"][-1:] == ["hover"] and (unlike or not hovers):
+            told[name] = "a hover, measured against nothing"
+            wrong.append(f"{name} follows a hover that has no picture right before it")
+        elif "click at" in note["steps"] and (unlike or NEW_VIEWS & set(note["steps"])):
+            told[name] = "a click at a place, measured against nothing"
+            wrong.append(f"{name} follows a click at a place that has no picture before it in the same view, so nothing shows that it met something")
+        elif unlike:
             told[name] = "the first of its kind, measured against nothing"
         else:
             wanted = base[0] if still is None or base[3] == note["clock"] else numpy.where(base[1][:, :, None], base[0], still)
@@ -556,11 +571,9 @@ def shown(notes, folder, alone):
                 there = numpy.count_nonzero(new)
             rows, columns = numpy.flatnonzero(new.any(axis=1)), numpy.flatnonzero(new.any(axis=0))
             told[name] = f"{numpy.count_nonzero(new):,} texels" + (f" from {columns[0]},{rows[0]} to {columns[-1]},{rows[-1]}" if len(rows) else "")
-            told[name] += (f", {there:,} at the pointer" if hovers and not note["said"] else "") + (f", says {note['said']!r}" if note["said"] else "")
+            told[name] += (f", {there:,} at the pointer; the app names no card" if hovers and not note["said"] else "") + (f", says {note['said']!r}" if note["said"] else "")
             if still is not None and base[3] != note["clock"] and not NEW_VIEWS & set(note["steps"]) and numpy.count_nonzero(base[1]) > seen.shape[0] * seen.shape[1] * TOO_MUCH:
                 wrong.append(f"{name} can't be measured: the steps before had changed most of the map, which has moved since; take it still, or earlier")
-            elif note["steps"][-1:] == ["hover"] and not hovers:
-                wrong.append(f"{name} follows a hover that has no picture right before it")
             elif (there >= least) == note["same"]:
                 wrong.append(f"{name} {'says that nothing changes, but shows' if note['same'] else 'shows nothing new, only'} {told[name]}")
         taken[name.partition("-")[2].removesuffix(".png")] = (seen, covered, note["map"], note["clock"])
@@ -570,16 +583,8 @@ def shown(notes, folder, alone):
 
 
 def digest(folder):
-    """Each kept thing by its hash: a picture by its pixels, text by its bytes."""
-    found = {}
-    for name, path in agree.files(folder).items():
-        held = path.read_bytes()
-        if path.suffix == ".png":
-            texels = agree.pixels(held)
-            found[name] = f"{texels.shape[1]}x{texels.shape[0]} {hashlib.sha256(texels.tobytes()).hexdigest()}"
-        else:
-            found[name] = hashlib.sha256(held).hexdigest()
-    return found
+    """Each kept thing by the hash of its bytes."""
+    return {name: blood.sha256(path) for name, path in agree.files(folder).items()}
 
 
 def scripts(names):
@@ -613,9 +618,7 @@ def main(argv):
     asked = parser.parse_args(argv)
     if (asked.freeze or asked.confirm) and asked.program != "rust":
         parser.error("only the Rust program's pictures are kept")
-    program = reference.program("battleplan-cli", "pictures") if asked.program == "rust" else blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
-    if not program.is_file():
-        raise Refused(f"{program} is missing: python tools/blood.py build battleplan, then build cli")
+    program = reference.program("battleplan-cli", "pictures") if asked.program == "rust" else ours()
     kept_in, part = reference.home() / ("marks" if asked.marks else "pictures") / reference.commit(), "marks" if asked.marks else "looks"
     failed = 0
     with blood.ticket(["card"], f"e2e {' '.join(asked.names)}"):
@@ -642,6 +645,15 @@ def main(argv):
                 finally:
                     print(f"     {name} {look} took {time.monotonic() - started:.0f} s", flush=True)
     return 1 if failed else 0
+
+
+def ours():
+    """Our command line, built now from what blood/ holds. Says which program is judged, so that a report can be believed."""
+    program = compare.command_line()
+    changed = len(compare.git("status", "--porcelain", "--", "blood").splitlines())
+    app = program.with_name(f"battleplan{reference.EXE}")
+    print(f"judged is {app.name} {blood.sha256(app)[:16]}, built now from {compare.git('rev-parse', '--short=10', 'HEAD')}" + (f" with {changed} changed files" if changed else ""), flush=True)
+    return program
 
 
 def fresh(folder):

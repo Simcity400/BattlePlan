@@ -11,13 +11,13 @@
    "day": "2026-12-25",
    "files": {
     "01-before.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
-    "01-before.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-before.png": "a46b3575c42bf28d480b1de6cddee922784d1a8f29316df1e46f1752f8ecbed4",
     "01-before.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
     "02-empty.nodes.json": "4d7c1fbbfc867e160d4586df4639414cfca62faaf0f38a8aa43ec3137985b89b",
-    "02-empty.png": "1500x950 db531f335cb6ff8ac6a4b99dd363180153d1387fb932630d20150cbb2558cee9",
+    "02-empty.png": "390e092f1e0f0ce8031d033a49160cf0d2fedd0a4155abcc0c222b1b66dcb938",
     "02-empty.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "03-typed.nodes.json": "59936744e5193f220e14771994d4a30ac31b18c14a79bdbff0840749288aea11",
-    "03-typed.png": "1500x950 ff241eb37c81759e579b1ba443d9d342aa9bedaa5c0091751bda60254e1a8cc2",
+    "03-typed.png": "d80c96567955d51b8fefd81c0c1699594aa17b8a2bdda80a529641cd4377c3bf",
     "03-typed.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "replies.json": "e9554a98151341d4c5e5b9625f2e1bb27531c1dfb8f5295228a55d8bbbc8ce9b"
    },
@@ -38,10 +38,10 @@
    "day": "2026-12-24",
    "files": {
     "01-empty.nodes.json": "51b51f01e652bdc75d4477460ebcfeebd3ebdb2839f5deb1734614f3a780eb03",
-    "01-empty.png": "2250x1425 58a267d560f33b338c4d5363f733ad46f9f2a4dd9645f9e9e33cb48fb0a6e3da",
+    "01-empty.png": "8775a0b33477efa26cae22612419d29c1b5e9adcbcc1a6a5227fc3ebc51faa01",
     "01-empty.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
     "02-typed.nodes.json": "5bd7a24c9ebd12eef088d41500d4f85a3c9c5d0407faaa39b3a02224a85b53b2",
-    "02-typed.png": "2250x1425 dba390d4cb89b663b21c570b04ae7f534ebe7f07cfaeb359b6fdd3339785172b",
+    "02-typed.png": "c61ed406b8e1835d49e9332a685aa7ebbdf316b0c66d4e02a8f6fa1998f36db3",
     "02-typed.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
     "replies.json": "da30ae6f35d8d9dde4f5fa93244c12f357839f14ebaa98e8b281d8dc16755823"
    },

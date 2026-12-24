@@ -11,13 +11,13 @@
    "day": "2026-12-24",
    "files": {
     "01-design.nodes.json": "1c0e0458ac60566a0f2478eda5e9c7aed5780a666ec0267b0180739b92bc0485",
-    "01-design.png": "1500x950 fda6c74bfef0e7974fdc8970704735ef0d977850deecec51e75be03d7f833318",
+    "01-design.png": "389adb736d892274354c80dee318f520656b2c4c886c0fa4930d1b3e8c1d266f",
     "01-design.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
     "02-team-hovered.nodes.json": "3bfe20d3f7979dd09afbe3ef4b461e9fd7f51af6914949e7917ce66382b8edf8",
-    "02-team-hovered.png": "1500x950 b73cb71c1df529d9e6c60a7e385bcdb0b141ee0f39e03436333e3ccf59ea764c",
+    "02-team-hovered.png": "4773ed90e9044b4bc05fcc8c408aa721f1b02f7ccd95e6216f3c2d2a1b472b5a",
     "02-team-hovered.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
     "03-teams.nodes.json": "af2d1374b8ab959fc6fd88dc10cfb32ee82ae0a23eab903a34a55c9f1df6f981",
-    "03-teams.png": "1500x950 b212770c454d734610d0b7d4ae5a7241ff92983c7ab06533a13f662863e673af",
+    "03-teams.png": "ec5e2f7d89e0d75c275ab014e4bbbf1f4d57fa01a839baf2e1549eacb8461948",
     "03-teams.state.json": "50226fac6947a7f107db6b683b9772b25feba69041d4dc7d3a4c9671c19991f6",
     "replies.json": "8ea2c4ef4392f5ad012073a5b54ae3928f530acf9dab0564799aa47db9bd0e39"
    },
@@ -38,13 +38,13 @@
    "day": "2026-12-24",
    "files": {
     "01-design.nodes.json": "5d62e74cc16e4a1340a790ee5a6378ef9727b48da332f787175423d71cb4450d",
-    "01-design.png": "2250x1425 a89ca0874034f76a8e8ac20db2af6b7bdff054476cad5117df73493365626545",
+    "01-design.png": "c8dffe7815583e97ad9a9db3f30e1fb2a3b77170b7c19a4f6b5af43c85b2882c",
     "01-design.state.json": "2404d5e32729318c087a0f76405989e5d0798d566de7a7a2182d71b9dbe6b839",
     "02-team-hovered.nodes.json": "a15220d34b7ffccd060916f6caa169f6aa0acb2b3343d80c77b53430b9593999",
-    "02-team-hovered.png": "2250x1425 5eca5462df8fcf741e1ce232ab745b12c6aae142e1551ffa7c93ef244705a47f",
+    "02-team-hovered.png": "d330fb8637d90ae171030c8b18aee205a19c715257153c24ad065451ebb4269a",
     "02-team-hovered.state.json": "2404d5e32729318c087a0f76405989e5d0798d566de7a7a2182d71b9dbe6b839",
     "03-teams.nodes.json": "8afde8f3d57507e7a5cd2be80773703a1f887f18a6062f391827511aa3afd1b7",
-    "03-teams.png": "2250x1425 8d19563d403cb1dd2269d77d6d5ec3de25bdcbbb42bc0f7eedc373a91b0945a0",
+    "03-teams.png": "8578890a3552859b8c45a45dbc92ebaee65382ad793070c26818853025fc88c3",
     "03-teams.state.json": "2404d5e32729318c087a0f76405989e5d0798d566de7a7a2182d71b9dbe6b839",
     "replies.json": "fd1d76b041c0cfb715bc56ad3010ec18c118f55ad6318824148a33e69779ead4"
    },

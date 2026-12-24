@@ -304,13 +304,15 @@ def folders(ours, theirs, allowed=(), diffs=None):
     return found
 
 
-def masked(value, hidden, stand_ins=()):
-    """A reply with the values of the `hidden` names taken out and each text of `stand_ins` replaced, so that two right
-    runs give the same text."""
+def masked(value, hidden, stand_ins=(), at=""):
+    """A reply with the values at the `hidden` places taken out, each written like `result.nodes[].ref`, and each text of
+    `stand_ins` replaced, so that two right runs give the same text. A place and never a name alone: what one reply calls its
+    `build` is the app's own, and in the next it is the game's version."""
     if isinstance(value, dict):
-        return {key: "(masked)" if key in hidden else masked(item, hidden, stand_ins) for key, item in value.items()}
+        places = {key: f"{at}.{key}" if at else key for key in value}
+        return {key: "(masked)" if places[key] in hidden else masked(item, hidden, stand_ins, places[key]) for key, item in value.items()}
     if isinstance(value, list):
-        return [masked(item, hidden, stand_ins) for item in value]
+        return [masked(item, hidden, stand_ins, f"{at}[]") for item in value]
     if isinstance(value, str):
         for written, name in stand_ins:
             value = value.replace(written, name)

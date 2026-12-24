@@ -11,13 +11,13 @@
    "day": "2026-12-25",
    "files": {
     "01-closed.nodes.json": "e12c1e150c9087b562ee14b72ea7b175254c3db8affd4ea2e6ba69ca9652d438",
-    "01-closed.png": "1500x950 d8333f7bdb08ca682bc35c9d28ed5322565d9bd9d6c062334f7fa1af65699440",
+    "01-closed.png": "a46b3575c42bf28d480b1de6cddee922784d1a8f29316df1e46f1752f8ecbed4",
     "01-closed.state.json": "d803511253ee8cb1a33ab2fcb8e91674c8bd5b3c4e755b1b0b0c5fec1db49529",
     "02-all-modes.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-    "02-all-modes.png": "1500x950 b5d73f9a5616edc58c267fd4cfe225619e50a78f4a809b78009f5a70779ba537",
+    "02-all-modes.png": "64b395717b5d4d0ec4758fcf3813b3582b8f422a461a011b42d4832de7fa2e88",
     "02-all-modes.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "03-supply-hovered.nodes.json": "d7d0154ed7f486a44177c8f0b1c5c6f169e8d4efdaefdda9109d096707805629",
-    "03-supply-hovered.png": "1500x950 379b31805a43eca9220633cd6e7494f97315e86c432280112363fc609e4ba780",
+    "03-supply-hovered.png": "9b9bcaac61c2efe48b2066b019b602f0a88ca8cb651926f6d982976a085babb2",
     "03-supply-hovered.state.json": "0897809e437ec21a6f2e112c6cbec05782de7c891245e9af16843b02a66282f5",
     "replies.json": "11254a3af5657a9e3d4cdf74224892a56e550b5c884e0fe443ecd0182e779e7b"
    },
@@ -38,10 +38,10 @@
    "day": "2026-12-24",
    "files": {
     "01-all-modes.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
-    "01-all-modes.png": "2250x1425 a0dd902be28b644dbde540ca99eaeaf60a5de1efaebc1d4991b6fe20b72be85c",
+    "01-all-modes.png": "d8c9a81ac96bc8908662778c9f2f376b193ab6ab6fb7f84df8cba8250cc51e49",
     "01-all-modes.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
     "02-supply-hovered.nodes.json": "46e6e39d6c2cd22802bb62327ef20d65f72943babf1c45729e6f62347412e6e9",
-    "02-supply-hovered.png": "2250x1425 72736f584f749b26a4b5222e77e09ab768e7f709d92d2a1608ae420aa4d6aa2c",
+    "02-supply-hovered.png": "73a90f2ec6d8291b771d29aad4680525aa81e452769e7e1935ef3bee3d3cf1f2",
     "02-supply-hovered.state.json": "308933a7e24cdfd3a5a5275e52bc8223ba8333c3c9509c2b71dea6a71de4b1fb",
     "replies.json": "ec5c383cbf7c839fdbca6485a2ad4734ba910d52f90f1b388c4b76d50783a2e2"
    },

@@ -34,7 +34,8 @@ blood/parity/UNIT.toml:
 Both commands get `--out DIR` behind their words and answer in files there; the names of the files are part of the answer.
 Words may hold {recording:NAME}, {hours:NAME}, {game:STACK}, {user:STACK}, {cache}, a folder that is empty at first, and
 {answer:CASE}, the Rust side's answer to another case of the unit, for input that both sides need. No input may come
-from our side. In a case of kind `replies` both sides are the command line itself: its reply and exit code are the answer.
+from our side. In a case of kind `replies` both sides are the command line itself: every byte it says and its exit code are the
+answer, but for the folders of the run and the second in which the program was built.
 In one of kind `passes` the Rust side is the exporter's viewer, and `passes` names the render passes to write down by their
 labels: our side takes inputs/ of that answer and draws picture.png and scene.rgba16f, so `files` names those two.
 
@@ -133,7 +134,7 @@ class Unit:
             raise Refused(f"{{{found[1]}}} is no place that compare knows")
         return re.sub(r"\{(\w+(?::[\w.-]+)?)\}", place, word)
 
-    def asked(self, words, passes=None, runs=1):
+    def asked(self, words, passes=None, runs=1, more=()):
         """What decides the Rust side's answer: the words, the inputs they name by hash, and the programs' commits."""
         inputs = []
         for what, name in re.findall(r"\{(\w+):([\w.-]+)\}", " ".join(words)):
@@ -146,11 +147,11 @@ class Unit:
             elif what == "answer":
                 inputs.append(self.key(name))
         by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1:] if words[0] == "reference" else words)
-        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else [])]).encode()).hexdigest()[:16]
+        return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else []), *more]).encode()).hexdigest()[:16]
 
     def key(self, name):
         case = self.cases[name]
-        return self.asked(case["rust"], case.get("passes"), case.get("runs", 1))
+        return self.asked(case["rust"], case.get("passes"), case.get("runs", 1), ["byte for byte"] if case["kind"] == "replies" else [])
 
     def place(self, name):
         """Where the Rust side's answer to a case is kept, or will be."""
@@ -243,17 +244,20 @@ def ran(program, words, environment, case, who):
 
 
 def reply(program, words, folder, who, case):
-    """What the command line says and how it ends, without what differs between two right runs. A refusal is an answer."""
+    """What the command line says, byte for byte, and how it ends. A refusal is an answer. Two right runs differ in the folders
+    they work in and in the second that ends the app's own build, `0.1.1+1766600000`: these are replaced by name wherever they
+    stand. No value is left out because of what it is called, for `build` is also the name of the game's version."""
     (folder / "answer").mkdir()
     environment = {**reference.private(folder / "private"), "BATTLEPLAN_SHADER_COMPILER_DIR": str(program.parent)}
     done = ran(program, [*words, "--data", str(folder / "data")], environment, case, who)
-    said = done.stdout.decode("utf-8", "replace")
-    stand_ins = [(str(folder), "(run)"), (folder.as_posix(), "(run)"), (str(reference.home()), "(reference)"), (reference.home().as_posix(), "(reference)")]
-    try:
-        text = agree.printed(agree.masked(json.loads(said), {"build"}, stand_ins))
-    except json.JSONDecodeError:
-        text = agree.masked(said, set(), stand_ins)
-    (folder / "answer" / "reply.json").write_text(text, encoding="utf-8", newline="\n")
+    said = done.stdout
+    for place, name in ((folder, b"(run)"), (reference.home(), b"(reference)")):
+        for written in (json.dumps(str(place), ensure_ascii=False)[1:-1], str(place), place.as_posix()):
+            said = said.replace(written.encode(), name)
+    for beside in (program, program.with_name(f"battleplan{reference.EXE}")):
+        if beside.is_file():
+            said = re.sub(rb"\+%d\b" % (beside.stat().st_mtime_ns // 10 ** 9), b"+(when it was built)", said)
+    (folder / "answer" / "reply.txt").write_bytes(said)
     (folder / "answer" / "exit.txt").write_text(f"{done.returncode}\n", encoding="utf-8", newline="\n")
 
 
@@ -288,12 +292,18 @@ def answer(program, words, folder, who, case=None):
         raise Refused(f"{who} wrote no answer")
 
 
+def command_line():
+    """Builds our app and its command line from blood/ as it stands now, and gives the latter's path. Whoever judges them calls
+    this and never takes what lies there: that may be from before the last change."""
+    if blood.build(["battleplan"]) or blood.build(["cli"]):
+        raise Refused("our command line does not build")
+    return blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
+
+
 def ours(unit, kind):
     """Builds the program of ours that answers cases of a kind, and gives its path."""
     if kind == "replies":
-        if blood.build(["battleplan"]) or blood.build(["cli"]):
-            raise Refused("our command line does not build")
-        return blood.TREE / "build" / "release" / f"battleplan-cli{reference.EXE}"
+        return command_line()
     manifest = blood.TREE / "apps" / "parity" / unit.name / "package.blood"
     if not manifest.is_file():
         raise Refused(f"blood/apps/parity/{unit.name} is not written yet")
@@ -338,7 +348,7 @@ def compare(unit, case, program, diffs):
         if used[0] != entry["lines"]:
             found.part(1, f"the allowed line {entry['line']!r} left out {used[0]} lines, but it was agreed for {entry['lines']}")
     left_out = sum(used[0] for _, used, _ in allowed)
-    return found, f", {left_out} lines left out as allowed" if left_out else ""
+    return found, (f", {left_out} lines left out as allowed" if left_out else "") + f"; the Rust side is by {maker(unit.place(case['name']))}"
 
 
 def undecided():
