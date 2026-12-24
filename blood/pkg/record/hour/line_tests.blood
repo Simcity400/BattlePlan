@@ -1,0 +1,90 @@
+namespace record.hour
+
+priv fn link(run: u32, first: i32, last: i32) -> RunLink {
+    RunLink { run, first, last, live: false, loaded: .None, parent: .None, carried: false, candidates: [], branch: .None, reread: [] }
+}
+
+priv fn from(run: u32, hour: i32) -> Candidate { Candidate { run, hour, evidence: .Counters } }
+
+/// Each hour from `low` to `high` as the number of the run that answers, `.` for a gap, `<` outside and `>` for beyond.
+priv fn runs_told(line: Line, low: i32, high: i32) -> str {
+    let text: str = ""
+    for hour in low..high + 1 {
+        text.push(match line.place(hour) {
+            .At(at) => "${at.run}"
+            .Gap(_) => "."
+            .Outside { .. } => "<"
+            .Beyond { .. } => ">"
+        })
+    }
+    text
+}
+
+test "where runs overlap, a line answers from the run that it goes through" {
+    // Run 2 was loaded from a save of hour 5, run 3 from one of hour 8 of run 1, and run 4 goes on from run 3 after a break.
+    let runs: Vec<RunLink> = [link(1, 0, 10), link(2, 5, 14), link(3, 8, 12), link(4, 15, 17)]
+    runs[1].parent = .Some(from(1, 5))
+    runs[2].parent = .Some(from(1, 8))
+    runs[3].parent = .Some(from(3, 13))
+    runs[3].live = true
+    let histories = Histories { runs }
+    assert [branch.tip for branch in histories.branches([])] == [1u32, 2, 4]
+    assert runs_told(histories.line(1, [])?, -1, 11) == "<11111111111<"
+    assert runs_told(histories.line(2, [])?, -1, 15) == "<111112222222222<"
+    assert runs_told(histories.line(4, [])?, -1, 18) == "<1111111133333..444>"
+    assert histories.line(4, [])?.joins.len() == 2 && histories.line(4, [])?.through() == 17
+    // Somebody chooses run 2 as the one before run 4. Then run 3 ends a history of its own.
+    let chosen = [Choice { run: 4, parent: .Some(from(2, 15)) }]
+    assert [branch.tip for branch in histories.branches(chosen)] == [1u32, 3, 4]
+    assert runs_told(histories.line(4, chosen)?, 0, 17) == "111112222222222444"
+    assert histories.line(4, chosen)?.id != histories.line(4, [])?.id
+    // The app opens with the history that has the newest run.
+    let .Some(main) = histories.main([])? else { assert false; return }
+    assert main.branch.tip == 4
+}
+
+test "an hour that was read again stays the older run's, and values count from it" {
+    let runs: Vec<RunLink> = [link(1, 0, 10), link(2, 10, 13)]
+    runs[1].parent = .Some(from(1, 10))
+    runs[1].reread = [from(1, 10)]
+    runs[1].loaded = .Some(10)
+    let histories = Histories { runs }
+    let line = histories.line(2, [])?
+    assert runs_told(line, 0, 14) == "11111111111222<"
+    assert line.stretches[1].read_from == 10 && line.stretches[1].first == 11 && line.joins[0].rereads
+    assert histories.loads(line) == [10i32]
+    assert line.read_within(1, 0, 20) == .Some((10, 13)) && line.read_within(1, 12, 20) == .Some((12, 13)) && line.read_within(1, 0, 10) is .None
+    // Until it has an hour of its own the run only shows where it will go on.
+    histories.runs[1].last = 10
+    let young = histories.line(2, [])?
+    assert young.stretches.len() == 2 && young.stretches[1].last == 10 && young.stretches[1].first == 11
+    assert runs_told(young, 9, 11) == "11<" && young.read_within(1, 0, 20) == .Some((10, 10))
+    // The number of a line does not change while its last run grows.
+    assert young.id == line.id
+}
+
+test "a line that can't be followed is refused by name" {
+    let runs: Vec<RunLink> = [link(1, 0, 10), link(2, 5, 14), link(7, 5, 14)]
+    runs[0].parent = .Some(from(2, 3))
+    runs[1].parent = .Some(from(1, 5))
+    runs[2].parent = .Some(from(4, 5))
+    let histories = Histories { runs }
+    assert why_not(histories, 3) == "no such branch: branch 3 names no session of this recording"
+    assert why_not(histories, 5_000_000_000) == "no such branch: branch 5000000000 names no session of this recording"
+    assert why_not(histories, 2) == "a session's parent loops: session 2 is its own ancestor on branch 2"
+    assert why_not(histories, 7) == "no such session: session 7 names parent 4, which this recording does not hold"
+}
+
+priv fn why_not(histories: Histories, branch: u64) -> str {
+    let line = try histories.line(branch, [])
+    if line is .Err(refused) { refused.text() } else { "" }
+}
+
+test "counters that go back show another game" {
+    let one: Vec<Option<u32>> = [.Some(5), .None, .Some(std.u32.MAX)]
+    // The last of them went past the end of its 32 bits.
+    assert follows(one, [.Some(5), .Some(1), .Some(3)])
+    assert !follows(one, [.Some(4), .Some(1), .Some(std.u32.MAX)])
+    assert !follows(one, [.None, .Some(9), .None])
+    assert !follows(one, [])
+}

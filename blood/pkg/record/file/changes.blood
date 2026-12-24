@@ -13,6 +13,7 @@ struct Replay {
     through: i32
     changes: u64
     upto: i32
+    wanted: Chunks
 }
 
 fn Plane.replay<W: Watcher>(mut plane: Plane, raw: [u8], coding: Coding, replay: Replay, mut watcher: W) fails { Refused } {
@@ -86,6 +87,16 @@ fn read_key_runs(mut c: Cursor, chunk: u64, changes: u64, what: str) -> Vec<KeyR
     runs
 }
 
+/// Learns from the hours of all changes in a chunk when each row changed last and when it changes next.
+fn Plane.note_runs(mut plane: Plane, runs: [KeyRun], hours: [i32], upto: i32) {
+    let from: u64 = 0
+    for run in runs {
+        if run.due > 0 { plane.note(hours[from + run.due - 1], upto) }
+        if run.due < run.changes { plane.note(hours[from + run.due], upto) }
+        from += run.changes
+    }
+}
+
 /// Reads the hour of every change, key by key, and counts the ones that are due.
 fn read_hours(mut c: Cursor, mut runs: Vec<KeyRun>, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
     let hours: Vec<i32> = Vec.with_capacity(std.num.min(replay.changes, c.remaining()))
@@ -110,14 +121,16 @@ priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: N
     check_total(heads, replay.changes)?
     for chunk in 0..heads.len() {
         let body = c.within(heads[chunk].bytes)?
+        if !replay.wanted.wants(chunk) { continue }
         if heads[chunk].changes == 0 {
             body.finish("an empty chunk")?
             continue
         }
-        let runs = read_key_runs(mut body, chunk, heads[chunk].changes, CHANGE_RUN)?
+        let runs = read_key_runs(mut body, chunk - replay.wanted.from, heads[chunk].changes, CHANGE_RUN)?
         let marks = Marks.flagged(body, heads[chunk].changes)?
         body.skip(1 + marks.bits.len())?
         let hours = read_hours(mut body, mut runs, replay, CHANGE_RUN)?
+        plane.note_runs(runs, hours, replay.upto)
         plane.replay_key_numbers(body, runs, hours, marks, law, mut watcher)?
     }
     c.finish(CHANGE_RUN)?
@@ -200,6 +213,7 @@ struct HourGroup {
 
 struct HourRun {
     groups: Vec<HourGroup>
+    wanted: Chunks
     rows: Vec<u64>
     marks: Marks
     numbers: Vec<i64>
@@ -207,7 +221,7 @@ struct HourRun {
 
 priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay: Replay, mut watcher: W) fails { Refused } {
     let c = rest
-    let groups = read_due_groups(mut c, replay)?
+    let groups = read_due_groups(mut c, replay, mut plane)?
     let rows = read_due_rows(mut c, groups)?
     let marks = Marks.flagged(c, replay.changes)?
     c.skip(1 + marks.bits.len())?
@@ -215,7 +229,7 @@ priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay:
     let carried = marks.carried(0, replay.changes)
     let numbers = read_due_numbers(mut c, encoding, carried, marks.carried(0, rows.len()))?
     if encoding == 2 { add_up_steps(rows, marks, mut numbers) }
-    let run = HourRun { groups, rows, marks, numbers }
+    let run = HourRun { groups, wanted: replay.wanted, rows, marks, numbers }
     if plane.kind == .Number {
         plane.replay_hour_numbers(run, .Nothing, mut watcher)
         c.finish(CHANGE_RUN)?
@@ -224,8 +238,8 @@ priv fn Plane.replay_by_hour<W: Watcher>(mut plane: Plane, rest: Cursor, replay:
     }
 }
 
-/// Reads how many changes each hour holds and keeps the hours that are due.
-fn read_due_groups(mut c: Cursor, replay: Replay) -> Vec<HourGroup> fails { Refused } {
+/// Reads how many changes each hour holds and keeps the hours that are due. The plane learns of the last one and of the next.
+fn read_due_groups(mut c: Cursor, replay: Replay, mut plane: Plane) -> Vec<HourGroup> fails { Refused } {
     let due: Vec<HourGroup> = []
     let hour = replay.after.to_i64()
     let total: u64 = 0
@@ -236,6 +250,7 @@ fn read_due_groups(mut c: Cursor, replay: Replay) -> Vec<HourGroup> fails { Refu
         hour = next
         let held = c.count()?
         total += held
+        if held > 0 { plane.note(hour.to_i32(), replay.upto) }
         if hour <= replay.upto.to_i64() { due.push(HourGroup { hour: hour.to_i32(), held }) }
     }
     if total != replay.changes { fail damaged(CHANGE_RUN, "holds another number of changes than its entry") }
@@ -304,6 +319,8 @@ fn Plane.replay_hour_numbers<W: Watcher>(mut plane: Plane, run: HourRun, rewrite
                 number = run.numbers[next]
                 next += 1
             }
+            if !run.wanted.wants(row / CHUNK) { continue }
+            row -= run.wanted.first_row()
             if state == .Value {
                 plane.step_number(row, number)
                 if rewrite.is_none(plane.numbers[row]) { watcher.emptied(row, group.hour, .Missing, NO_REASON) } else { watcher.number(row, group.hour, plane.numbers[row]) }

@@ -1,0 +1,171 @@
+/// Who belongs to whom: factions, subjects, attaches, wars and rights of passage, by slot.
+namespace record.derive.visibility
+
+/// Every row of a table that the rules here need whole. The refusal is the table's name.
+fn whole<T: record.rows.Row + record.derive.Tabled>(frame: record.derive.Frame) -> Vec<T> from {} fails { record.Invalid } {
+    frame.complete() catch { record.Invalid { .. } => fail record.Invalid { why: record.derive.Tabled.table<T>().name() } }
+}
+
+/// What `Families.read` looks at.
+pub const FAMILY_READS: [record.derive.Reads; 2] = [
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+]
+/// What `Relations.read` looks at besides `FAMILY_READS`.
+pub const WAR_READS: record.derive.Reads = record.derive.Reads { table: .WarRelations, columns: "" }
+pub const LINK_READS: record.derive.Reads = record.derive.Reads { table: .RelationLinks, columns: "links" }
+
+/// Factions and subjects.
+pub struct Families {
+    factions: std.BTreeMap<u32, u64>
+    /// Overlords and subjects, both ways round.
+    subjects: record.derive.Pairs
+    /// Who sent an attache to whom.
+    attaches: record.derive.Pairs
+}
+
+pub fn Families.none() -> Families { Families { factions: std.BTreeMap.new(), subjects: record.derive.Pairs.none(), attaches: record.derive.Pairs.none() } }
+/// Out of slots that somebody has at hand.
+pub fn Families.of(factions: [(u32, u64)], subjects: [(u32, u32)]) -> Families {
+    let families = Families.none()
+    for member in factions { families.factions.insert(member.0, member.1) }
+    families.subjects.add(both_ways(subjects))
+    families
+}
+priv fn both_ways(pairs: [(u32, u32)]) -> Vec<(u32, u32)> {
+    let both: Vec<(u32, u32)> = Vec.with_capacity(2 * pairs.len())
+    for pair in pairs {
+        both.push(pair)
+        both.push((pair.1, pair.0))
+    }
+    both
+}
+
+pub fn Families.read(frame: record.derive.Frame, links: record.derive.Links) -> Families fails { record.Invalid } {
+    let families = Families.none()
+    families.read_factions(frame, links)?
+    families.read_subjects(frame, links)?
+    families
+}
+pub fn Families.read_factions(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
+    let members: Vec<record.tables.domains.world.FactionMemberRow> = whole(frame)?
+    for row in members { families.add_faction(row.country, row.faction, links)? }
+}
+pub fn Families.add_faction(mut families: Families, country: u32, faction: u64, links: record.derive.Links) fails { record.Invalid } {
+    let slot = if country == 0 { 0u32 } else { links.slot_or(country, "FactionMembers country")? }
+    families.factions.insert(slot, faction)
+}
+pub fn Families.read_subjects(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
+    let subjects: Vec<record.tables.domains.politics.SubjectRow> = whole(frame)?
+    let pairs = [(row.overlord, row.subject) for row in subjects]
+    families.add_subjects(pairs, links)?
+}
+pub fn Families.add_subjects(mut families: Families, subjects: [(u32, u32)], links: record.derive.Links) fails { record.Invalid } {
+    let slots: Vec<(u32, u32)> = Vec.with_capacity(subjects.len())
+    for pair in subjects { slots.push((links.slot_or(pair.0, "Subjects country")?, links.slot_or(pair.1, "Subjects country")?)) }
+    families.subjects.add(both_ways(slots))
+}
+/// Takes in who sent whom an attache. Needs `LINK_READS`.
+pub fn Families.read_attaches(mut families: Families, frame: record.derive.Frame, links: record.derive.Links) fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
+    let sent: Vec<(u32, u32)> = []
+    for row in rows { if row.links & record.tables.domains.politics.RelationLinkRow.ATTACHE != 0 { sent.push((links.slot_or(row.country, "RelationLinks country")?, row.target_index)) } }
+    families.attaches.add(sent)
+}
+
+pub fn Families.faction(families: Families, slot: u32) -> Option<u64> { families.factions.get_cloned(slot) }
+/// Every country in a faction, by slot.
+pub fn Families.members(families: Families) -> Vec<(u32, u64)> {
+    let members: Vec<(u32, u64)> = []
+    families.factions.for_each { slot, faction => members.push((slot, faction)) }
+    members
+}
+/// The overlord and the subjects of a country, rising.
+pub fn Families.partners(families: Families, slot: u32) -> Vec<u32> { families.subjects.with(slot) }
+pub fn Families.family(families: Families, a: u32, b: u32) -> bool { a == b || families.subjects.contains(a, b) || families.same_faction(a, b) }
+pub fn Families.same_faction(families: Families, a: u32, b: u32) -> bool { if families.faction(a) is .Some(faction) { families.member_of(b, faction) } else { false } }
+pub fn Families.member_of(families: Families, slot: u32, faction: u64) -> bool { families.faction(slot) == .Some(faction) }
+/// As counters see it: a faction without a number binds nobody.
+pub fn Families.counter_shared(families: Families, a: u32, b: u32) -> bool {
+    if families.subjects.contains(a, b) { return true }
+    if families.faction(a) is .Some(faction) { faction != 0 && families.member_of(b, faction) } else { false }
+}
+pub fn Families.allied_for_fog(families: Families, source: u32, viewer: u32) -> bool { families.family(source, viewer) || families.attaches.contains(source, viewer) }
+
+/// Families and wars.
+pub struct Relations {
+    pub families: Families
+    wars: record.derive.Pairs
+}
+pub fn Relations.none() -> Relations { Relations { families: Families.none(), wars: record.derive.Pairs.none() } }
+/// Needs `FAMILY_READS` and `WAR_READS`.
+pub fn Relations.read(frame: record.derive.Frame, links: record.derive.Links) -> Relations fails { record.Invalid } {
+    let relations = Relations.none()
+    relations.families.read_factions(frame, links)?
+    let wars: Vec<record.tables.domains.world.WarRelationRow> = whole(frame)?
+    let pairs = [(row.first_country, row.second_country) for row in wars]
+    relations.add_wars(pairs, links)?
+    relations.families.read_subjects(frame, links)?
+    relations
+}
+/// Out of country numbers that somebody has at hand.
+pub fn Relations.of(factions: [(u32, u64)], wars: [(u32, u32)], subjects: [(u32, u32)], links: record.derive.Links) -> Relations fails { record.Invalid } {
+    let relations = Relations.none()
+    for member in factions { relations.families.add_faction(member.0, member.1, links)? }
+    relations.add_wars(wars, links)?
+    relations.families.add_subjects(subjects, links)?
+    relations
+}
+priv fn Relations.add_wars(mut relations: Relations, wars: [(u32, u32)], links: record.derive.Links) fails { record.Invalid } {
+    let slots: Vec<(u32, u32)> = Vec.with_capacity(wars.len())
+    for war in wars { slots.push((links.slot_or(war.0, "WarRelations country")?, links.slot_or(war.1, "WarRelations country")?)) }
+    relations.wars.add(both_ways(slots))
+}
+pub fn Relations.at_war(relations: Relations, a: u32, b: u32) -> bool { a != b && relations.wars.contains(a, b) }
+/// Whom a country fights, rising.
+pub fn Relations.enemies(relations: Relations, slot: u32) -> Vec<u32> { relations.wars.with(slot) }
+pub fn Relations.same_faction(relations: Relations, a: u32, b: u32) -> bool { relations.families.same_faction(a, b) }
+/// Whether two countries see what the other sees.
+pub fn Relations.shared(relations: Relations, a: u32, b: u32) -> bool { a == b || (!relations.wars.contains(a, b) && relations.families.family(a, b)) }
+pub fn Relations.allied_for_fog(relations: Relations, source: u32, viewer: u32) -> bool { relations.families.allied_for_fog(source, viewer) }
+
+/// Whether the ships of `viewer` may use the ports of `owner`.
+pub fn Relations.known_port(relations: Relations, access: AccessLinks, viewer: u32, owner: u32) -> bool {
+    viewer == owner || (!relations.wars.contains(viewer, owner) && (access.military(viewer, owner) || access.docking(viewer, owner) || relations.families.family(viewer, owner)))
+}
+
+/// Who may move troops through whom, and who may dock where.
+pub struct AccessLinks { military: record.derive.Pairs, docking: record.derive.Pairs }
+/// Needs `LINK_READS`.
+pub fn AccessLinks.read(frame: record.derive.Frame, links: record.derive.Links) -> AccessLinks fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.politics.RelationLinkRow> = whole(frame)?
+    let held = [(row.country, row.target_index, row.links) for row in rows]
+    AccessLinks.of(held, links)?
+}
+/// Each entry: the holder's number, the slot it has rights in, and the bits of `RelationLinkRow.links`.
+pub fn AccessLinks.of(rows: [(u32, u32, u8)], links: record.derive.Links) -> AccessLinks fails { record.Invalid } {
+    let (military, docking): (Vec<(u32, u32)>, Vec<(u32, u32)>) = ([], [])
+    for row in rows {
+        let holder = links.slot_or(row.0, "RelationLinks country")?
+        if row.2 & record.tables.domains.politics.RelationLinkRow.MILITARY_ACCESS != 0 { military.push((holder, row.1)) }
+        if row.2 & record.tables.domains.politics.RelationLinkRow.DOCKING_RIGHTS != 0 { docking.push((holder, row.1)) }
+    }
+    let access = AccessLinks { military: record.derive.Pairs.none(), docking: record.derive.Pairs.none() }
+    access.military.add(military)
+    access.docking.add(docking)
+    access
+}
+pub fn AccessLinks.military(access: AccessLinks, holder: u32, target: u32) -> bool { access.military.contains(holder, target) }
+pub fn AccessLinks.docking(access: AccessLinks, holder: u32, target: u32) -> bool { access.docking.contains(holder, target) }
+
+/// What decides whether a country's divisions may stand in a province.
+@derive(Copy, Eq)
+pub struct ProvinceAccess { pub lake: bool, pub sea: bool, pub state_owner: Option<u32>, pub controller: Option<u32> }
+pub fn Relations.province_access(relations: Relations, access: AccessLinks, viewer: u32, province: ProvinceAccess) -> bool {
+    if province.lake { return false }
+    let .Some(owner) = province.state_owner else { return true }
+    if owner == viewer || province.controller == .Some(viewer) { return true }
+    let .Some(controller) = province.controller else { return province.sea }
+    relations.at_war(viewer, controller) || access.military(viewer, controller) || access.docking(viewer, controller) || province.sea
+        || relations.same_faction(viewer, controller) || relations.families.subjects.contains(viewer, controller)
+}

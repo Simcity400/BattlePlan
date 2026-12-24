@@ -1,0 +1,231 @@
+/// Divisions on their way and their attacks, over a made-up map: the questions of `moves.rs`.
+namespace parity_r7
+
+const LAND: u8 = 1
+@derive(Copy)
+struct Ground { nothing: u8 = 0 }
+
+fn digest_of(name: [u8]) -> u64 { digest(std.bytes.of_str(std.text.from_utf8_lossy(name))) }
+impl record.derive.movement.SubUnits for Ground {
+    fn special_forces(units: Ground, name: [u8]) -> Result<bool, record.Invalid> {
+        let number = digest_of(name)
+        if number % 17 == 0 { .Err(record.Invalid { why: "a unit nobody knows" }) } else { .Ok(number % 3 == 0) }
+    }
+    fn types(units: Ground, name: [u8]) -> Result<u64, record.Invalid> {
+        let number = digest_of(name)
+        if number % 19 == 0 { .Err(record.Invalid { why: "a unit without types" }) } else { .Ok(number & 0xff) }
+    }
+}
+impl record.derive.movement.Geography for Ground {
+    fn terrain_index(map: Ground, province: u32) -> Option<i32> { terrain_at(province) }
+    fn terrain_flags(map: Ground, province: u32) -> Option<u8> { flags_at(province) }
+    fn terrain_movement(map: Ground, index: i32) -> Option<i64> { if index == 11 { .None } else { .Some((made(index.to_i64().to_u64(), 2) % 60_000).to_i64() - 40_000) } }
+    fn crossing_kind(map: Ground, from_: u32, to: u32) -> Option<u8> { crossing_at(from_, to) }
+    fn area(map: Ground, province: u32) -> Option<u32> { area_at(province) }
+}
+priv fn terrain_at(province: u32) -> Option<i32> { if province % 211 == 0 { .None } else { .Some((province % 12).to_i32()) } }
+priv fn flags_at(province: u32) -> Option<u8> {
+    if province % 197 == 0 { return .None }
+    let other = made(province.to_u64(), 1).to_u8() & 0xfe
+    .Some(if province % 13 == 0 { other } else { other | LAND })
+}
+priv fn crossing_at(from_: u32, to: u32) -> Option<u8> {
+    let kind = made(from_.to_u64(), to.to_u64()) % 9
+    if kind < 6 { .Some(kind.to_u8()) } else { .None }
+}
+priv fn area_at(province: u32) -> Option<u32> { if province % 199 == 0 { .None } else { .Some(province % 330) } }
+
+fn province_at(id: u32) -> Option<record.derive.movement.ProvinceOperands> {
+    if id % 189 == 0 { return .None }
+    .Some(record.derive.movement.ProvinceOperands { terrain_flags: flags_at(id)?, terrain_index: terrain_at(id)?, fort_positive: id % 9 == 0, state: id % 1000 })
+}
+fn distance_at(from_: u32, to: u32) -> Option<i64> {
+    let number = made(from_.to_u64(), to.to_u64())
+    if number % 140 == 0 { .None } else { .Some((number % 900_000).to_i64() + 10_000) }
+}
+fn rules_of(which: u64) -> record.derive.movement.MovementRules {
+    let rules = record.derive.movement.MovementRules { embark_distance: 300_000, transport_scale: 80_000, invasion_speed: 250_000, outer_scale: 90_000, river_crossing_two: -25_000, river_crossing_three: -50_000, noncore_supply: [.None, .Some(-10_000)] }
+    if which % 3 == 2 { return rules }
+    rules.organisation = .Some(record.derive.movement.OrganisationDefines { threshold: 25_000, penalty: -30_000 })
+    rules.rail = .Some(record.derive.movement.RailDefines { speed: game.values.railways.SupplySpeedDefines { road_base: 400_000, road_scale: 100_000, rail_base: 1_000_000, rail_scale: 250_000 }, maximum_level: 5 })
+    rules.noncore_supply = [.Some(-20_000), .Some(-10_000)]
+    rules.combat_movement = .Some(33_000)
+    rules
+}
+
+fn tell_moves(mut tell: Tell, at: str, frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) {
+    if tell.wants("movement") { tell.topic(at, "movement", movement(frame, names)) }
+    if tell.wants("infrastructure") { tell.topic(at, "infrastructure", infrastructure(frame, names)) }
+    if tell.wants("guns") { tell.topic(at, "guns", guns(frame.hour)) }
+    if tell.wants("attack") { tell.topic(at, "attack", attack(frame, names)) }
+}
+
+priv struct Moving { division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow }
+priv fn moving(frame: record.derive.Frame) -> Vec<Moving> fails { record.Invalid } {
+    let divisions: Vec<record.tables.domains.land.DivisionRow> = frame.complete()?
+    let movements: Vec<record.tables.domains.land.DivisionMovementRow> = frame.complete()?
+    let by_id: Map<u64, u64> = Map.new()
+    for at in 0..divisions.len() { by_id.insert(divisions[at].id, at) }
+    let all: Vec<Moving> = []
+    for row in movements { if by_id.get_cloned(row.division) is .Some(at) { all.push(Moving { division: divisions[at], movement: row.clone() }) } }
+    all
+}
+
+priv fn edge_told(mut out: Lines, terms: record.derive.movement.DivisionTerms, hour: record.derive.movement.HourTerms, rules: record.derive.movement.MovementRules, from_: u32, to: u32) {
+    match (try terms.edge(hour, Ground {}, rules, from_, to)) {
+        .Err(refused) => out.say("$from_-$to !${refused.why}")
+        .Ok(term) => match term {
+            .Scaled { speed, scale } => out.say("$from_-$to scaled $speed $scale")
+            .Fixed(speed) => out.say("$from_-$to fixed $speed")
+            _ => {
+                let known = terms.speed
+                known.base_speed = .Some(400_000)
+                out.say("$from_-$to on foot ${answer(try record.derive.movement.edge_speed(term, known, rules))} false")
+            }
+        }
+    }
+}
+priv fn times(terms: record.derive.movement.DivisionTerms, hour: record.derive.movement.HourTerms, rules: record.derive.movement.MovementRules, movement: record.tables.domains.land.DivisionMovementRow, location: u32) -> str fails { record.Invalid } {
+    let both = record.derive.movement.estimate(movement, location, { id => province_at(id) }, { from_, to => distance_at(from_, to) }, { from_, to => try terms.edge(hour, Ground {}, rules, from_, to) }, terms.speed, rules)?
+    "${both.0} ${both.1}"
+}
+priv fn detour(hour: record.derive.movement.HourTerms, rules: record.derive.movement.MovementRules, one: Moving, route: [u32]) -> i64 fails { record.Invalid } {
+    let terms = hour.terms(one.division, one.movement, route, Ground {}, rules)?
+    record.derive.movement.estimate_route(one.movement, one.division.province, route, { id => province_at(id) }, { from_, to => distance_at(from_, to) }, { from_, to => try terms.edge(hour, Ground {}, rules, from_, to) }, terms.speed, rules)?
+}
+
+priv fn movement(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> Lines {
+    let out = Lines.new()
+    let read = try moving(frame)
+    let .Ok(all) = read else {
+        out.say("no movement")
+        return out
+    }
+    let hour = record.derive.movement.HourTerms.read(frame, names)
+    let places = [at for at in 0..all.len()]
+    let on_the_way = [at for at in 0..all.len() if !all[at].movement.path.is_empty()]
+    let asked = some(places, 23, frame.hour)
+    for at in some(on_the_way, 3, frame.hour) { asked.push(at) }
+    for at in asked {
+        let one = all[at]
+        let (division, movement) = (one.division, one.movement.clone())
+        let rules = rules_of(division.id)
+        let location = division.province
+        out.say("${division.id} width ${answer(try hour.panel_width(division))} organisation ${answered(try hour.organisation(division, movement, rules))} attrition ${answered(try hour.attrition_supply(division, movement, 35_000, Ground {}))} ${answered(try hour.attrition_supply(division, movement, 100_000, Ground {}))}")
+        out.say("panel ${answer(try hour.panel_speed(division, movement, Ground {}, rules, .Ok(33_000)))} ${answer(try hour.panel_speed(division, movement, Ground {}, rules, .Err(record.Invalid { why: "no battle" })))}")
+        let there: Option<i64> = record.derive.movement.division_progress(movement, .Some(location), { id => province_at(id) }, { from_, to => distance_at(from_, to) }, rules)
+        let nowhere: Option<i64> = record.derive.movement.division_progress(movement, .None, { id => province_at(id) }, { from_, to => distance_at(from_, to) }, rules)
+        out.say("progress ${maybe(there)} ${maybe(nowhere)}")
+        match (try hour.terms(division, movement, movement.path, Ground {}, rules)) {
+            .Err(refused) => out.say("times !${refused.why}")
+            .Ok(terms) => {
+                out.say("terms ${terms.speed.modifier} ${maybe(terms.speed.organisation)} ${maybe(terms.speed.fuel)} ${maybe(terms.speed.base_speed)}")
+                let from_ = location
+                for to in movement.path {
+                    edge_told(mut out, terms, hour, rules, from_, to)
+                    from_ = to
+                }
+                out.say("times ${answer(try times(terms, hour, rules, movement, location))}")
+            }
+        }
+        out.say("detour ${answer(try detour(hour, rules, one, [location + 1, location + 2, location + 5]))}")
+    }
+    out
+}
+
+priv fn infrastructure(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> Lines {
+    let out = Lines.new()
+    let hour = record.derive.movement.HourTerms.read(frame, names)
+    let ids = [id for id in 0..14_000u32]
+    for id in some(ids, 29, frame.hour) { out.say("$id ${answer(try hour.infrastructure(id))}") }
+    out
+}
+
+priv fn guns(hour: i32) -> Lines {
+    let out = Lines.new()
+    let base = hour.to_i64().to_u64() * 1000
+    for gun in 0..200u64 {
+        let seed = base + gun
+        let at = (made(seed, 1) % 13_000).to_u32()
+        let first: Option<u32> = if made(seed, 2) % 5 != 0 { .Some((made(seed, 3) % 13_000).to_u32()) } else { .None }
+        let eta: Option<record.tables.domains.presentation.RailwayGunEtaOperands> = .None
+        if made(seed, 4) % 7 != 0 { eta = .Some(record.tables.domains.presentation.RailwayGunEtaOperands { numerator: (made(seed, 5) % 2_000_000).to_i64(), current_speed: (made(seed, 6) % 700_000).to_i64() - 20_000 }) }
+        let rules = rules_of(gun)
+        let edge: Option<i64> = record.derive.movement.railway_gun_first_edge(gun, at, first, eta, { id => province_at(id) }, { from_, to => distance_at(from_, to) }, rules)
+        out.say("$gun ${maybe(edge)}")
+        let unit: Option<i64> = record.derive.movement.unit_progress((made(seed, 7) % 5).to_u32(), (made(seed, 8) % 3_000_000).to_i64(), at, (made(seed, 9) % 13_000).to_u32(), { id => province_at(id) }, { from_, to => distance_at(from_, to) }, rules)
+        out.say("unit ${maybe(unit)}")
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Around { nothing: u8 = 0 }
+priv fn refused<T>(why: str) -> Result<T, record.Invalid> { .Err(record.Invalid { why: why.clone() }) }
+impl record.derive.attack.AttackContext for Around {
+    fn terrain(of: Around, province: u32) -> Result<record.derive.attack.TerrainAttack, record.Invalid> {
+        let .Some(index) = terrain_at(province) else { return refused("no terrain there") }
+        .Ok(record.derive.attack.TerrainAttack { index, attack: (made(index.to_i64().to_u64(), 21) % 60_000).to_i64() - 40_000 })
+    }
+    fn crossing(of: Around, from_: u32, to: u32) -> Result<Option<u8>, record.Invalid> { if (from_ + to) % 61 == 0 { refused("no such edge") } else { .Ok(crossing_at(from_, to)) } }
+    fn area(of: Around, province: u32) -> Result<Option<u32>, record.Invalid> { if province % 67 == 0 { refused("no region known") } else { .Ok(area_at(province)) } }
+    fn land_fort(of: Around, building_type: u32) -> Result<i32, record.Invalid> { if building_type % 23 == 0 { refused("no such building") } else { .Ok((building_type % 4).to_i32()) } }
+    fn night_factor(of: Around, province: u32) -> Result<i64, record.Invalid> { if province % 71 == 0 { refused("no sun known") } else { .Ok((made(province.to_u64(), 22) % 100_001).to_i64()) } }
+    fn at_war(of: Around, receiver: u32, target: u32) -> Result<bool, record.Invalid> { if (receiver + target) % 73 == 0 { refused("no war known") } else { .Ok(receiver != target) } }
+}
+
+priv fn attack(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> Lines {
+    let out = Lines.new()
+    let read = try moving(frame)
+    let .Ok(all) = read else {
+        out.say("no divisions")
+        return out
+    }
+    let links = try record.derive.Links.read(frame)
+    let countries: Vec<u32> = []
+    if links is .Ok(held) { countries = raws_of(held) }
+    let around = Around {}
+    let places = [at for at in 0..all.len()]
+    for at in some(places, 19, frame.hour) {
+        let one = all[at]
+        let inputs = record.derive.attack.FrameAttack<Around> { frame, context: around, names, division: one.division.id }
+        let from_ = one.division.province
+        let targets: Vec<u32> = [from_ + 1, from_ + 7, (made(one.division.id, 31) % 13_000).to_u32(), (made(one.division.id, 32) % 13_000).to_u32()]
+        if !one.movement.path.is_empty() { targets.push(one.movement.path[0]) }
+        for target in targets { attack_told(mut out, inputs, one.division.id, from_, target) }
+        match inputs.scalars() {
+            .Ok(own) => out.say("own ${answer(own.river[0])} ${answer(own.river[1])} ${answer(own.fort[0])} ${answer(own.fort[1])} ${answer(own.snow)} ${answer(own.night)}")
+            .Err(refused) => out.say("own !${refused.why}")
+        }
+        match inputs.defines() {
+            .Ok(held) => out.say("rules ${answer(held.river_small)} ${answer(held.river_large)} ${answer(held.night)} ${answer(held.fort)}")
+            .Err(refused) => out.say("rules !${refused.why}")
+        }
+        out.say("${answer(inputs.weather_factor())} ${answer(inputs.night_modifier())} ${yes(inputs.enemy_air())}")
+        let (a, b) = (countries[at % countries.len()], countries[(at * 7 + 3) % countries.len()])
+        out.say("${yes(inputs.same_country(a, b))} ${yes(inputs.same_country(a, a))} ${yes(inputs.at_war(b))}")
+    }
+    out
+}
+priv fn attack_told(mut out: Lines, inputs: record.derive.attack.FrameAttack<Around>, division: u64, from_: u32, target: u32) {
+    out.say("$division $from_>$target ${answer(inputs.controller(target))} ${answer(inputs.terrain_attack(target))} ${answered(inputs.crossing(from_, target))} ${yes(inputs.has_snow(target))} ${answer(inputs.fort_level(target))} ${answer(inputs.fort_base(target))} ${answer(inputs.night_factor(target))}")
+    match inputs.commander(target) {
+        .Ok(.Some(held)) => out.say("led ${answer(held.terrain)} ${answer(held.river)} ${answer(held.fort)} ${answer(held.snow)} ${answer(held.night)}")
+        .Ok(.None) => out.say("led by nobody")
+        .Err(refused) => out.say("led !${refused.why}")
+    }
+    match inputs.region_weather(target) {
+        .Ok(.Some(pair)) => out.say(numbers(pair))
+        .Ok(.None) => out.say("-")
+        .Err(refused) => out.refused(refused)
+    }
+    match (try record.derive.attack.preview(inputs, from_, target)) {
+        .Ok(.Some(held)) => {
+            let lines = ["${record.derive.hex(line.kind.to_u64()).replace("0x", "")}:${line.value}" for line in held.lines]
+            let refusals = ["${one.name}!${one.why}" for one in held.refusals]
+            out.say("preview ${words(lines)} | ${words(refusals)}")
+        }
+        .Ok(.None) => out.say("no attack")
+        .Err(refused) => out.say("preview !${refused.why}")
+    }
+}

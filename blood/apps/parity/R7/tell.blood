@@ -1,0 +1,105 @@
+/// What both programs print: for each hour and topic the number of lines and a digest of them, or the lines themselves.
+namespace parity_r7
+
+struct Tell { out: std.bytes.Bytes, only: Option<Vec<str>>, full: bool }
+
+@overflow(wrap)
+fn digest(text: [u8]) -> u64 {
+    let held: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in text { held = (held ^ byte.to_u64()) * 0x100_0000_01b3 }
+    held
+}
+
+fn Tell.new(options: Vec<str>) -> Tell {
+    let only: Option<Vec<str>> = .None
+    if word_behind(options, "--only") is .Some(names) { only = .Some(names.split(",")) }
+    Tell { out: std.bytes.Bytes.new(), only, full: options.contains("--full") }
+}
+fn Tell.wants(tell: Tell, name: str) -> bool { if tell.only is .Some(names) { names.contains(name) } else { true } }
+fn Tell.topic(mut tell: Tell, at: str, name: str, lines: Lines) {
+    tell.out.push_str("$at $name ${lines.count} ${hex64(digest(lines.text.view_of()))}\n")
+    if tell.full { tell.out.push_bytes(lines.text.view_of()) }
+}
+fn hex64(number: u64) -> str {
+    let text = "0000000000000000${record.derive.hex(number).replace("0x", "")}"
+    "${text[text.len() - 16..]}"
+}
+
+struct Lines { text: std.bytes.Bytes, count: u64 }
+fn Lines.new() -> Lines { Lines { text: std.bytes.Bytes.new(), count: 0 } }
+fn Lines.say(mut lines: Lines, line: str) {
+    lines.text.push_str("  ")
+    lines.text.push_str(line)
+    lines.text.push_str("\n")
+    lines.count += 1
+}
+fn Lines.refused(mut lines: Lines, why: record.Invalid) { lines.say("!${why.why}") }
+
+/// What stands behind an option.
+fn word_behind(options: Vec<str>, name: str) -> Option<str> {
+    let .Some(at) = options.find_index({ word => word == name }) else { return .None }
+    options.get_cloned(at + 1)
+}
+
+fn answer<T: std.Show>(held: Result<T, record.Invalid>) -> str {
+    match held {
+        .Ok(value) => "$value"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn bit(held: bool) -> str { if held { "1" } else { "0" } }
+fn yes(held: Result<bool, record.Invalid>) -> str {
+    match held {
+        .Ok(value) => bit(value)
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn maybe<T: std.Show>(held: Option<T>) -> str { if held is .Some(value) { "$value" } else { "-" } }
+fn answered<T: std.Show>(held: Result<Option<T>, record.Invalid>) -> str {
+    match held {
+        .Ok(value) => if value is .Some(there) { "$there" } else { "-" }
+        .Err(refused) => "!${refused.why}"
+    }
+}
+fn words(held: Vec<str>) -> str { std.text.join(held, " ") }
+fn numbers<T: std.Show>(held: [T]) -> str {
+    let texts = ["$one" for one in held]
+    words(texts)
+}
+fn text_of(bytes: [u8]) -> str {
+    let digits = "0123456789abcdef"
+    let out = std.bytes.Bytes.new()
+    for byte in bytes {
+        out.push_byte(digits.byte((byte >> 4).to_u64()))
+        out.push_byte(digits.byte((byte & 15).to_u64()))
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+@overflow(wrap)
+fn mix(number: u64) -> u64 {
+    let x = number
+    x = (x ^ (x >> 30)) * 0xbf58_476d_1ce4_e5b9
+    x = (x ^ (x >> 27)) * 0x94d0_49bb_1331_11eb
+    x ^ (x >> 31)
+}
+/// The same made-up number on both sides.
+@overflow(wrap)
+fn made(a: u64, b: u64) -> u64 { mix(mix(a + 0x9e37_79b9_7f4a_7c15) ^ b * 0x9e37_79b9_7f4a_7c15) }
+
+/// Every n-th, from another start each hour.
+fn some<T: std.Clone>(all: [T], every: u64, hour: i32) -> Vec<T> {
+    let from_ = game.number.rem_euclid_i32(hour, every.to_i32()).to_u64()
+    [all[at].clone() for at in 0..all.len() if at >= from_ && (at - from_) % every == 0]
+}
+
+/// Which of them are so, and which nobody can tell.
+struct Facts { held: Vec<str>, refused: Vec<str> }
+fn Facts.new() -> Facts { Facts { held: [], refused: [] } }
+fn Facts.add(mut facts: Facts, id: u32, held: Result<bool, record.Invalid>) {
+    match held {
+        .Ok(so) => if so { facts.held.push("$id") }
+        .Err(refused) => facts.refused.push("$id!${refused.why}")
+    }
+}
+fn Facts.text(facts: Facts) -> str { "${words(facts.held)}|${words(facts.refused)}" }

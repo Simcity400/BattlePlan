@@ -1,0 +1,611 @@
+/// The terms of a division's speed out of the tables of an hour.
+namespace record.derive.movement
+
+/// What the game's files say about sub-units.
+pub trait SubUnits {
+    fn special_forces(units: Self, name: [u8]) -> Result<bool, record.Invalid>
+    /// One bit for each type that the sub-unit has.
+    fn types(units: Self, name: [u8]) -> Result<u64, record.Invalid>
+}
+/// What the game's files say about the map.
+pub trait Geography {
+    fn terrain_index(map: Self, province: u32) -> Option<i32>
+    fn terrain_flags(map: Self, province: u32) -> Option<u8>
+    /// The movement modifier of a kind of terrain.
+    fn terrain_movement(map: Self, index: i32) -> Option<i64>
+    fn crossing_kind(map: Self, from_: u32, to: u32) -> Option<u8>
+    /// The strategic region of a province.
+    fn area(map: Self, province: u32) -> Option<u32>
+}
+const ARMOUR_TYPE: u64 = 4
+priv fn is_land<G: Geography>(map: G, province: u32) -> Option<bool> {
+    let .Some(flags) = Geography.terrain_flags(map, province) else { return .None }
+    .Some(flags & game.values.native.province.LAND_FLAG != 0)
+}
+
+/// What this file looks at.
+pub const READS: [record.derive.Reads; 24] = [
+    record.derive.Reads { table: .Provinces, columns: "state controller fort_positive" }
+    record.derive.Reads { table: .States, columns: "movement_infrastructure railway_infrastructure" }
+    record.derive.Reads { table: .DivisionStatus, columns: "supply_ratio move_flags supply_grace_maximum supply_grace_remaining weather_factor movement_stats out_of_supply_days commander_modifiers supply_ratio_exact supply_grace_exact combat_movement organisation_exact maximum_organisation_exact commander_width_factor" }
+    record.derive.Reads { table: .DivisionPanelStats, columns: "panel_stats[1] panel_stats[21]" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .Countries, columns: "canonical_slot" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "movement_modifiers combat_width_factor" }
+    record.derive.Reads { table: .OrdersGroupCounterInputs, columns: "commander_movement" }
+    record.derive.Reads { table: .WeatherProvinces, columns: "snow permanent_snow modifiers" }
+    record.derive.Reads { table: .WeatherRegions, columns: "max_snow combat" }
+    record.derive.Reads { table: .ModifierDefinitions, columns: "token flags feature_selector eligibility" }
+    record.derive.Reads { table: .LexicalTokens, columns: "literal" }
+    record.derive.Reads { table: .SimulationFeatures, columns: "dlc_mask movement_defines" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .RaidAirScores, columns: "friendly enemy impact" }
+    record.derive.Reads { table: .RailCooldowns, columns: "cooldown_ticks building" }
+    record.derive.Reads { table: .RailEdges, columns: "level" }
+    record.derive.Reads { table: .DivisionTemplateIcons, columns: "priority_unit_name subunits model_unreadable base_width speed_keys" }
+    record.derive.Reads { table: .MovementStateTerms, columns: "*" }
+    record.derive.Reads { table: .CoreSupplyAccess, columns: "*" }
+    record.derive.Reads { table: .CountryUnitSpeedEntries, columns: "*" }
+    record.derive.Reads { table: .RiverRelations, columns: "*" }
+    record.derive.Reads { table: .DivisionTransportSpeeds, columns: "*" }
+    record.derive.Reads { table: .DivisionMovement, columns: "*" }
+]
+
+pub const TRANSPORT_NOT_RECORDED: str = "the division moves by sea at its owner's transport speed, which DivisionTransportSpeeds does not hold for the edge's strategic region"
+pub const SUPPLY_DAYS_ZERO: str = "the supply-days define is zero, so the out-of-supply penalty reads the received supply at zero days out of supply, which is recorded only at its display step"
+pub const UNREADABLE_COMPOSITION: str = "the template's composition was unreadable when recorded, so its special-forces share is unknown"
+pub const STRATEGIC_REDEPLOYMENT: str = "the division is strategically redeploying, and its redeployment inputs were not recorded"
+
+/// Everything that is the same for all divisions of an hour.
+pub struct HourTerms {
+    pub frame: view record.derive.Frame
+    links: Result<record.derive.Links, record.Invalid>
+    /// The number of each slot in Countries.
+    numbers: Result<std.BTreeMap<u32, u32>, record.Invalid>
+    wars: Result<record.derive.wars.WarIndex, record.Invalid>
+    /// Whether the recording means the same modifiers as this program.
+    layout: Result<bool, record.Invalid>
+    features: Option<u32>
+    /// Whether the scores of the air can be asked at all.
+    air: Result<bool, record.Invalid>
+}
+
+/// Needs `READS`.
+pub fn HourTerms.read(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> HourTerms from { frame } {
+    let links = try record.derive.Links.read(frame)
+    let wars = try wars_of(frame, links)
+    let air = try air_readable(frame, links)
+    HourTerms { frame, links, numbers: try numbers_of(frame), wars, layout: try layout_of(frame, names), features: record.derive.modifiers.features_of(frame), air }
+}
+priv fn layout_of(frame: record.derive.Frame, names: record.derive.modifiers.ModifierNames) -> bool fails { record.Invalid } {
+    record.derive.modifiers.check_recording(frame, record.derive.modifiers.MOVEMENT, names)?
+    true
+}
+priv fn wars_of(frame: record.derive.Frame, links: Result<record.derive.Links, record.Invalid>) -> record.derive.wars.WarIndex fails { record.Invalid } {
+    frame.check_complete(.WarRelations)?
+    record.derive.wars.WarIndex.read(frame, record.derive.kept(links)?)?
+}
+priv fn numbers_of(frame: record.derive.Frame) -> std.BTreeMap<u32, u32> fails { record.Invalid } {
+    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete()?
+    let numbers: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    for row in countries { if !numbers.contains(row.canonical_slot) { numbers.insert(row.canonical_slot, row.id) } }
+    numbers
+}
+/// Every row has to tell its country and its impact, or no division is told of its air.
+priv fn air_readable(frame: record.derive.Frame, links: Result<record.derive.Links, record.Invalid>) -> bool fails { record.Invalid } {
+    frame.check_complete(.RaidAirScores)?
+    let .Some(held) = frame.table(.RaidAirScores) else { return false }
+    let before: Option<u32> = .None
+    let recorded = held.records("impact")
+    for key in held.keys {
+        if !recorded { fail record.Invalid { why: "RaidAirScores.impact not recorded" } }
+        let country = (key.low >> 32).to_u32()
+        if before != .Some(country) { let _ = slot_in(record.derive.kept(links)?, country)? }
+        before = .Some(country)
+    }
+    true
+}
+priv fn slot_in(links: record.derive.Links, raw: u32) -> u32 fails { record.Invalid } {
+    let .Some(slot) = links.slot(raw) else { fail record.Invalid { why: "CountryLinks has no country $raw" } }
+    slot
+}
+priv fn HourTerms.slot(hour: HourTerms, raw: u32) -> u32 fails { record.Invalid } { slot_in(record.derive.kept(hour.links)?, raw)? }
+
+priv fn HourTerms.province(hour: HourTerms, id: u32) -> record.tables.domains.world.ProvinceRow fails { record.Invalid } {
+    let .Some(row) = hour.frame.find_by<record.tables.domains.world.ProvinceRow>(id.to_u64())? else { fail record.Invalid { why: "Provinces has no row for province $id" } }
+    row
+}
+priv fn HourTerms.state(hour: HourTerms, id: u32) -> record.tables.domains.world.StateRow fails { record.Invalid } {
+    let .Some(row) = hour.frame.find_by<record.tables.domains.world.StateRow>(id.to_u64())? else { fail record.Invalid { why: "States has no row for state $id" } }
+    row
+}
+priv fn HourTerms.status(hour: HourTerms, division: u64) -> record.tables.domains.land.DivisionStatusRow fails { record.Invalid } {
+    let .Some(row) = hour.frame.find_by<record.tables.domains.land.DivisionStatusRow>(division)? else { fail record.Invalid { why: "DivisionStatus has no row for division ${record.derive.hex(division)}" } }
+    row
+}
+priv fn HourTerms.template(hour: HourTerms, division: record.tables.domains.land.DivisionRow) -> record.tables.domains.presentation.DivisionTemplateIconRow fails { record.Invalid } {
+    let .Some(row) = hour.frame.find_by<record.tables.domains.presentation.DivisionTemplateIconRow>(division.template)? else { fail record.Invalid { why: "DivisionTemplateIcons has no row for template ${record.derive.hex(division.template)}" } }
+    row
+}
+priv fn HourTerms.panel(hour: HourTerms, division: u64) -> Option<record.tables.domains.land.DivisionPanelStatsRow> { (try hour.frame.find_by<record.tables.domains.land.DivisionPanelStatsRow>(division)).ok() ?? .None }
+priv fn HourTerms.base_speed(hour: HourTerms, movement: record.tables.domains.land.DivisionMovementRow) -> Option<i64> { if movement.own_base_speed is .Some(own) { own } else { movement.base_speed(hour.panel(movement.division)) } }
+/// Whoever leads the division: the country it was sent to, or its own.
+fn owner_of(division: record.tables.domains.land.DivisionRow) -> u32 { if division.expeditionary_owner.to_i32() > 0 { division.expeditionary_owner } else { division.roster_owner } }
+
+/// The speed that the infrastructure of a province's state gives.
+pub fn HourTerms.infrastructure(hour: HourTerms, province: u32) -> i64 fails { record.Invalid } {
+    let state = hour.province(province)?.state
+    if state == 0 { 0 } else { hour.state(state)?.movement_infrastructure }
+}
+priv fn HourTerms.effective(hour: HourTerms, key: u32, raw: Option<i64>) -> i64 fails { record.Invalid } {
+    if raw is .None { return 0 }
+    let .Some(definition) = hour.frame.find_by<record.tables.domains.politics.ModifierDefinitionRow>(key.to_u64())? else { fail record.Invalid { why: "ModifierDefinitions has no row ${record.derive.hex(key.to_u64())}" } }
+    record.derive.modifiers.effective(definition, hour.features, raw)?
+}
+priv fn HourTerms.defines(hour: HourTerms) -> record.tables.domains.presentation.MovementDefines fails { record.Invalid } {
+    let .Some(row) = hour.frame.single<record.tables.domains.presentation.SimulationFeatureRow>()? else { fail record.Invalid { why: "SimulationFeatures has no singleton row" } }
+    row.movement_defines.require("SimulationFeatures.movement_defines")?.to_owned()
+}
+priv fn HourTerms.counter(hour: HourTerms, raw: u32) -> record.tables.domains.presentation.CountryCounterInputRow fails { record.Invalid } {
+    let slot = hour.slot(raw)?
+    let .Some(id) = record.derive.kept(hour.numbers)?.get_cloned(slot) else { fail record.Invalid { why: "Countries lacks canonical slot $slot" } }
+    let .Some(row) = hour.frame.find_by<record.tables.domains.presentation.CountryCounterInputRow>(id.to_u64())? else { fail record.Invalid { why: "CountryCounterInputs has no row for country $id" } }
+    row
+}
+priv fn HourTerms.country(hour: HourTerms, raw: u32) -> record.tables.base.CountryMovementModifiers fails { record.Invalid } {
+    let row = hour.counter(raw)?
+    let held: view Option<record.tables.base.CountryMovementModifiers> = row.movement_modifiers.require("CountryCounterInputs.movement_modifiers")?
+    known(held, "the country's movement modifier entries were refused when recorded")?
+}
+/// The terrain modifiers of the leader of a group of divisions, or nothing when nobody leads them.
+priv fn HourTerms.commander_terrain(hour: HourTerms, group: u64) -> Option<Vec<i64>> fails { record.Invalid } {
+    if group == 0 { return .None }
+    let .Some(row) = hour.frame.find_by<record.tables.domains.presentation.OrdersGroupCounterInputRow>(group)? else { fail record.Invalid { why: "OrdersGroupCounterInputs has no row for group ${record.derive.hex(group)}" } }
+    let .Some(held) = row.commander_movement.require("OrdersGroupCounterInputs.commander_movement")? else { fail record.Invalid { why: "the commander's movement operands were refused when recorded" } }
+    if held is .Some(stats) { .Some(stats.terrain.clone()) } else { .None }
+}
+priv fn leader_block(status: record.tables.domains.land.DivisionStatusRow) -> [Option<i64>; 6] fails { record.Invalid } {
+    let .Some(entries) = status.commander_modifiers.require("DivisionStatus.commander_modifiers")? else { fail record.Invalid { why: "the division's commander modifier entries were refused when recorded" } }
+    [entries[0], entries[1], entries[2], .None, entries[3], entries[4]]
+}
+
+/// Whether the division's way ends in a country that its own is at war with.
+priv fn HourTerms.attacking(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow) -> bool fails { record.Invalid } {
+    if movement.path.len() != movement.path_total.to_u64() { fail record.Invalid { why: "the division's recorded route is truncated, so its destination is unknown" } }
+    if movement.path.is_empty() { return false }
+    let controller = hour.province(movement.path[movement.path.len() - 1])?.controller
+    if controller.to_i32() <= 0 { return false }
+    let owner = hour.slot(division.logical_owner)?
+    let target = hour.slot(controller)?
+    if owner.to_i32() <= 0 || owner == target { return false }
+    record.derive.kept(hour.wars)?.targets(owner)?.contains(target)
+}
+
+/// The special forces among the battalions of a division.
+priv fn HourTerms.special_share<U: SubUnits>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, units: U) -> i64 fails { record.Invalid } {
+    let template = hour.template(division)?
+    if template.model_unreadable != 0 { fail record.Invalid { why: UNREADABLE_COMPOSITION } }
+    hour.frame.check_complete(.LexicalTokens)?
+    let (total, special): (i32, i32) = (0, 0)
+    for unit in template.subunits {
+        total = total.wrapping_add(unit.count)
+        if unit.token == 0 { continue }
+        let .Some(word) = hour.frame.find_by<record.tables.domains.politics.LexicalTokenRow>(unit.token.to_u64())? else { fail record.Invalid { why: "LexicalTokens has no token ${unit.token}" } }
+        let answer = SubUnits.special_forces(units, word.literal)
+        if record.derive.settled(answer)? { special = special.wrapping_add(unit.count) }
+    }
+    let denominator = total.to_i64().wrapping_mul(ONE)
+    if denominator == 0 { return 0 }
+    let numerator = special.to_i64().wrapping_mul(ONE).wrapping_mul(ONE)
+    if numerator == std.i64.MIN && denominator == -1 { fail record.Invalid { why: "the special-forces share overflows the native division" } }
+    numerator / denominator
+}
+priv fn HourTerms.transport_speed(hour: HourTerms, owner: u32, area: u32) -> i64 fails { record.Invalid } {
+    hour.frame.check_complete(.DivisionTransportSpeeds)?
+    let rows: Vec<record.tables.domains.world.OwnerTransportSpeedRow> = hour.frame.between_in(.DivisionTransportSpeeds, record.derive.pair_key(owner, area), record.derive.pair_key(owner, area))?
+    if rows.is_empty() { fail record.Invalid { why: TRANSPORT_NOT_RECORDED } }
+    known(rows[0].speed, "the owner's transport speed was refused when recorded")?
+}
+/// What the state of a division's place adds, for all speed and for attacks.
+priv fn HourTerms.state_speed(hour: HourTerms, division: record.tables.domains.land.DivisionRow, hostile: bool) -> [i64; 2] fails { record.Invalid } {
+    let state = hour.province(division.province)?.state
+    if state == 0 { return [0, 0] }
+    let key = record.file.Key { high: state.to_u64(), low: division.roster_owner.to_u64() << 32 | owner_of(division).to_u64() }
+    let .Some(row) = hour.frame.find<record.tables.domains.world.MovementStateTermRow>(key)? else { fail record.Invalid { why: "MovementStateTerms has no row for the division's location state, roster owner and owner" } }
+    let terms = known(row.terms, "the location state's movement speed entries were refused when recorded")?
+    let relation = match terms.branch & record.tables.domains.world.StateMovementTerms.RELATION_MASK {
+        0 => 0
+        1 => hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR_FOR_CONTROLLER, terms.relation_speed)?
+        2 => hour.effective(game.values.modifier_keys.ENEMY_ARMY_SPEED_FACTOR, terms.relation_speed)?
+        other => fail record.Invalid { why: "MovementStateTerms holds an unknown controller branch $other" }
+    }
+    let speed = hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR, terms.army_speed)?.wrapping_add(relation)
+    if !hostile { return [speed, 0] }
+    if terms.branch & record.tables.domains.world.StateMovementTerms.ATTACK_REFUSED != 0 { fail record.Invalid { why: "the location state's hostile-destination attack speed was refused when recorded" } }
+    [speed, hour.effective(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, terms.attack_speed)?]
+}
+/// What the country adds for the kind of unit that leads the template.
+priv fn HourTerms.unit_speed(hour: HourTerms, division: record.tables.domains.land.DivisionRow) -> i64 fails { record.Invalid } {
+    let template = hour.template(division)?
+    let .Some(keys) = template.speed_keys.require("DivisionTemplateIcons.speed_keys")? else { fail record.Invalid { why: "the template's movement priority sub-unit speed keys were refused when recorded" } }
+    let sum: i64 = 0
+    for key in keys {
+        let .Some(row) = hour.frame.find<record.tables.domains.world.CountryUnitSpeedEntryRow>(record.derive.pair_key(owner_of(division), key))? else { fail record.Invalid { why: "CountryUnitSpeedEntries has no row for the owner's sub-unit speed key" } }
+        let .Some(entry) = row.entry else { fail record.Invalid { why: "the owner's sub-unit speed entry was refused when recorded" } }
+        sum = sum.wrapping_add(hour.effective(key, entry)?)
+    }
+    sum
+}
+/// How much slower a division is where it is supplied on foreign ground.
+priv fn HourTerms.noncore(hour: HourTerms, division: record.tables.domains.land.DivisionRow, status: record.tables.domains.land.DivisionStatusRow, rules: MovementRules) -> i64 fails { record.Invalid } {
+    if status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_SUPPLY_BYPASS != 0 { return 0 }
+    let .Some(row) = hour.frame.find<record.tables.domains.world.CoreSupplyAccessRow>(record.derive.pair_key(owner_of(division), division.province))? else { fail record.Invalid { why: "CoreSupplyAccess has no row for the division's owner and location" } }
+    if known(row.access, "the owner's core supply access was refused when recorded")? { return 0 }
+    if status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_AIR_REFUSED != 0 { fail record.Invalid { why: "the division's noncore movement air-supply sign was refused when recorded" } }
+    if status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_NONCORE_AIR != 0 { return known(rules.noncore_supply[1], "the content's air noncore supply speed define failed to load")? }
+    known(rules.noncore_supply[0], "the content's ground noncore supply speed define failed to load")?
+}
+priv fn HourTerms.rail_speed(hour: HourTerms, from_: u32, to: u32, rail: RailDefines) -> i64 fails { record.Invalid } {
+    let state = hour.province(to)?.state
+    let infrastructure: i64 = 0
+    if state != 0 {
+        let row = hour.state(state)?
+        let .Some(own) = row.railway_infrastructure.require("States.railway_infrastructure")? else { fail record.Invalid { why: "state $state's railway infrastructure was refused when recorded" } }
+        infrastructure = own
+    }
+    let percentage: i64 = 0
+    if hour.frame.find_by<record.tables.domains.land.RailCooldownRow>(from_.to_u64())? is .Some(row) {
+        let edge: Option<i32> = .None
+        if row.cooldown_ticks <= 0 && hour.frame.find<record.tables.domains.land.RailEdgeRow>(record.derive.pair_key(from_, to))? is .Some(held) { edge = .Some(held.level) }
+        let health: Option<game.values.railways.RailwayBuildingState> = if edge.is_some() { row.building.require("RailCooldowns.building")?.to_owned() } else { .None }
+        percentage = record.derive.told(try game.values.railways.directed_percentage(row.cooldown_ticks, edge, health, rail.maximum_level))?
+    }
+    game.values.railways.road_or_rail_speed(infrastructure, percentage, rail.speed)
+}
+priv fn HourTerms.has_snow(hour: HourTerms, province: u32) -> bool fails { record.Invalid } {
+    let .Some(row) = hour.frame.find_by<record.tables.domains.weather.WeatherProvinceRow>(province.to_u64())? else { return false }
+    let regions: view record.derive.Held = known_weather(hour.frame)?
+    let .Some(first) = regions.first<record.tables.domains.weather.WeatherRegionRow>(hour.frame.hour)? else { fail record.Invalid { why: "WeatherRegions holds no snow ceiling" } }
+    snow_lies(row.snow, row.permanent_snow, first.max_snow)
+}
+priv fn known_weather(frame: record.derive.Frame) -> view record.derive.Held from { frame } fails { record.Invalid } {
+    frame.check_complete(.WeatherRegions)?
+    let .Some(held) = frame.table(.WeatherRegions) else { fail record.Invalid { why: "WeatherRegions holds no snow ceiling" } }
+    held
+}
+/// Whether snow counts in a province. There is never more of it than `ceiling`.
+pub fn snow_lies(snow: i64, permanent: i64, ceiling: i64) -> bool { std.num.min(permanent.wrapping_add(snow), ceiling) > 0 }
+
+/// Of the province and of the region, each for all speed and for attacks.
+priv fn HourTerms.weather<G: Geography>(hour: HourTerms, location: u32, map: G) -> [i64; 4] fails { record.Invalid } {
+    let values: [i64; 4] = [0; 4]
+    if hour.frame.find_by<record.tables.domains.weather.WeatherProvinceRow>(location.to_u64())? is .Some(row) {
+        let .Some(own) = row.modifiers.require("WeatherProvinces.modifiers")? else { fail record.Invalid { why: "the province's weather modifier entries were refused when recorded" } }
+        values[0] = hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR, own.get(game.values.modifier_keys.ARMY_SPEED_FACTOR))?
+        values[1] = hour.effective(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, own.get(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR))?
+    }
+    let .Some(area) = Geography.area(map, location) else { return values }
+    let .Some(region_row) = hour.frame.find_by<record.tables.domains.weather.WeatherRegionRow>(area.to_u64())? else { return values }
+    let .Some(combat) = region_row.combat.require("WeatherRegions.combat")? else { fail record.Invalid { why: "the region's weather modifier entries were refused when recorded" } }
+    values[2] = hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR, combat.army_speed_factor)?
+    values[3] = hour.effective(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, combat.army_attack_speed_factor)?
+    values
+}
+priv fn HourTerms.air_over<G: Geography>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, stats: record.tables.base.DivisionMovementStats, map: G, defines: record.tables.domains.presentation.MovementDefines) -> Option<AirOperands> fails { record.Invalid } {
+    let .Some(area) = Geography.area(map, division.province) else { return .None }
+    let owner = hour.slot(division.logical_owner)?
+    if owner.to_i32() <= 0 { fail record.Invalid { why: "the division's owner ${division.logical_owner} has no positive country slot" } }
+    if record.derive.kept(hour.wars)?.targets(owner)?.is_empty() { return .None }
+    let _ = record.derive.settled(hour.air)?
+    let .Some(scores) = hour.frame.table(.RaidAirScores) else { return .None }
+    let (listed, found): (bool, Option<record.tables.domains.projects.RaidAirScoreRow>) = (false, .None)
+    for raw in record.derive.kept(hour.links)?.raws_of(owner) {
+        if !scores.holds_first(raw) { continue }
+        listed = true
+        let row: Option<record.tables.domains.projects.RaidAirScoreRow> = hour.frame.find(record.derive.pair_key(raw, area))?
+        if row is .Some(_) { found = move row }
+    }
+    if !listed { fail record.Invalid { why: "RaidAirScores holds no row for the division's owner" } }
+    let operands = AirOperands { friendly: 0, enemy: 0, impact: 0, scale: 0, defense: 0 }
+    if found is .Some(row) {
+        operands.friendly = row.friendly
+        operands.enemy = row.enemy
+        operands.impact = row.impact.require("RaidAirScores.impact")?.to_owned()
+    }
+    if operands.enemy > 0 {
+        let (denominator, reduction) = (defined(defines.air_defense_denominator, "air defense denominator")?, defined(defines.air_defense_reduction, "air defense reduction")?)
+        operands.defense = record.derive.told(try game.values.movement.air_defense_value(stats.air_defense, denominator, reduction))?
+        operands.scale = defined(defines.air_speed, "air speed")?
+    }
+    .Some(operands)
+}
+/// `threshold` is given where attrition is asked, not speed.
+priv fn HourTerms.supply(hour: HourTerms, status: record.tables.domains.land.DivisionStatusRow, threshold: Option<i64>) -> SupplyOperands fails { record.Invalid } {
+    let defines = hour.defines()?
+    let .Some(days) = status.out_of_supply_days.require("DivisionStatus.out_of_supply_days")? else { fail record.Invalid { why: "the division's days out of supply were refused when recorded" } }
+    let supply_days = defined(defines.supply_days, "supply days")?
+    let grace_maximum = status.supply_grace_maximum.require("DivisionStatus.supply_grace_maximum")?.to_owned()
+    let supply_grace = defined(defines.supply_grace, "supply grace")?.to_i32()
+    let penalty = defined(defines.out_of_supply_speed, "out-of-supply speed")?
+    let held: [i64; 2] = [0, 0]
+    if status.supply_exact() is .Some(exact) {
+        held = exact
+    } else if days != 0 {
+        let _ = status.supply_ratio_exact.require("DivisionStatus.supply_ratio_exact")?
+        fail record.Invalid { why: "the division's exact supply was not recorded with its days out of supply" }
+    } else if supply_days != 0 {
+        let ratio = known(status.supply_ratio, "the division's supply ratio is not recorded")?
+        held = [ratio, status.supply_grace_remaining.require("DivisionStatus.supply_grace_remaining")?.to_owned()]
+    } else if grace_maximum >= 1 && threshold != .Some(0) {
+        let ratio = known(status.recorded_supply_ratio_bounds(), "the division's supply ratio is not recorded")?
+        let grace = known(status.recorded_supply_grace_bounds(supply_grace), "DivisionStatus.supply_grace_remaining is not recorded")?
+        let bounds = record.tables.domains.land.DivisionStatusRow.effective_supply_bounds(ratio, grace_maximum, grace, supply_grace)
+        let plenty = if threshold is .Some(least) { least > 0 && bounds[0] >= least } else { false }
+        if bounds[0] != bounds[1] && !plenty { fail record.Invalid { why: SUPPLY_DAYS_ZERO } }
+        held = [ratio[0], grace[0]]
+    }
+    SupplyOperands { grace_maximum, grace_remaining: held[1], ratio: held[0], days, supply_days: supply_days.to_i32(), supply_grace, penalty }
+}
+priv fn HourTerms.supply_factors(hour: HourTerms, country: record.tables.base.CountryMovementModifiers, leader: [Option<i64>; 6]) -> SupplyFactors fails { record.Invalid } {
+    let (all, special) = (game.values.modifier_keys.OUT_OF_SUPPLY_FACTOR, game.values.modifier_keys.SPECIAL_FORCES_OUT_OF_SUPPLY_FACTOR)
+    let own = hour.effective(all, country.out_of_supply_factor)?
+    let led = hour.effective(all, leader[2])?
+    let own_special = hour.effective(special, country.special_forces_out_of_supply_factor)?
+    SupplyFactors { country: own, leader: led, special_forces: [own_special, hour.effective(special, leader[5])?] }
+}
+
+/// The part of a division's attrition that comes from bad supply, or nothing.
+pub fn HourTerms.attrition_supply<U: SubUnits>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, threshold: i64, units: U) -> Option<i64> fails { record.Invalid } {
+    if movement.naval_transfer != 0 { return .None }
+    let _ = record.derive.settled(hour.layout)?
+    let status = hour.status(division.id)?
+    let operands = hour.supply(status, .Some(threshold))?
+    let country = hour.country(owner_of(division))?
+    let factors = hour.supply_factors(country, leader_block(status)?)?
+    let severity = attrition_supply_severity(operands, threshold, factors, { => try hour.special_share(division, units) })?
+    if severity == 0 { return .None }
+    let factor = known(hour.defines()?.out_of_supply_attrition, "the out-of-supply attrition define was refused when recorded")?
+    .Some(times(severity, factor))
+}
+
+/// How wide the division fights, as its panel shows it.
+pub fn HourTerms.panel_width(hour: HourTerms, division: record.tables.domains.land.DivisionRow) -> i64 fails { record.Invalid } {
+    if division.template == 0 { return 0 }
+    let template = hour.template(division)?
+    let .Some(base) = template.base_width.require("DivisionTemplateIcons.base_width")? else { fail record.Invalid { why: "deployed template width base unavailable" } }
+    let _ = hour.country(owner_of(division))?
+    let status = hour.status(division.id)?
+    let _ = leader_block(status)?
+    let led = status.commander_width_factor.require("DivisionStatus.commander_width_factor")?.to_owned()
+    let row = hour.counter(owner_of(division))?
+    let own = row.combat_width_factor.require("CountryCounterInputs.combat_width_factor")?.to_owned()
+    let key = game.values.modifier_keys.COMBAT_WIDTH_FACTOR
+    times(base, ONE.wrapping_add(hour.effective(key, own)?).wrapping_add(hour.effective(key, led)?))
+}
+priv fn HourTerms.panel_stat(hour: HourTerms, division: u64, index: u64) -> Option<i64> { if hour.panel(division) is .Some(row) { row.panel_stats()[index] } else { .None } }
+
+/// The factor of low organisation on a division's way.
+pub fn HourTerms.organisation(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, rules: MovementRules) -> Option<i64> fails { record.Invalid } {
+    let status = hour.status(division.id)?
+    let current = status.organisation_exact.require("DivisionStatus.organisation_exact")?.to_owned()
+    let maximum = status.maximum_organisation_exact.require("DivisionStatus.maximum_organisation_exact")?.to_owned()
+    if status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_ORGANISATION_REFUSED != 0 { fail record.Invalid { why: "the division's exact movement organisation operands were refused when recorded" } }
+    if status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_LOW_ORGANISATION == 0 {
+        if current.is_some() || maximum.is_some() { fail record.Invalid { why: "exact organisation operands were recorded outside their movement branch" } }
+        return .None
+    }
+    let missing = "the division's low-organisation movement factor needs its missing exact current and maximum organisation"
+    let pair = (known(current, missing)?, known(maximum, missing)?)
+    organisation_factor(.Ok(pair), { => try hour.attacking(division, movement) }, rules)?
+}
+
+/// The speed that a division's panel shows. `combat` is the part of its speed that a battle leaves it.
+pub fn HourTerms.panel_speed<G: Geography + SubUnits>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, map: G, rules: MovementRules, combat: Result<i64, record.Invalid>) -> i64 fails { record.Invalid } {
+    if movement.naval_transfer != 0 || is_land(map, division.province) == .Some(false) {
+        let .Some(speed) = movement.transport_speed.require("DivisionMovement.transport_speed")? else { fail record.Invalid { why: "deployed regional transport speed unavailable" } }
+        return share_of(times(speed, rules.transport_scale), rules.outer_scale)?
+    }
+    let status = hour.status(division.id)?
+    let base = known(hour.panel_stat(division.id, 21), "deployed maximum speed cache unavailable")?
+    let to: u32 = 0
+    if movement.path_total.to_i32() > 0 {
+        if movement.path.is_empty() { fail record.Invalid { why: "deployed speed first route province unavailable" } }
+        to = movement.path[0]
+    }
+    if to != 0 {
+        let part = if movement.combat_count == 0 { ONE } else { record.derive.settled(combat)? }
+        let terms = hour.division_terms(division, movement, movement.path, map, rules, .Some(part))?
+        let term = terms.edge(hour, map, rules, division.province, to)?
+        let speed = edge_speed(term, SpeedTerms { base_speed: .Some(base), ..terms.speed }, rules)?
+        return share_of(speed, rules.outer_scale)?
+    }
+    let maximum = std.num.max(known(hour.panel_stat(division.id, 1), "deployed maximum organisation cache unavailable")?, 100)
+    let organisation = organisation_factor(.Ok((division.organisation, maximum)), { => try hour.attacking(division, movement) }, rules)?
+    let defines = hour.defines()?
+    let .Some(stats) = status.movement_stats.require("DivisionStatus.movement_stats")? else { fail record.Invalid { why: "deployed fuel capacity cache unavailable" } }
+    let capacity = known(defines.fuel_capacity_scale, "fuel capacity scale unavailable")?
+    let fuel: Option<i64> = .None
+    if times(stats.fuel_rate, capacity) > 0 {
+        let .Some(current) = movement.fuel.require("DivisionMovement.fuel")? else { fail record.Invalid { why: "deployed current fuel unavailable" } }
+        fuel = fuel_factor(current, stats.fuel_rate, capacity, known(defines.out_of_fuel_speed, "out of fuel speed unavailable")?)?
+    }
+    let speed = base
+    if organisation is .Some(factor) { speed = times(speed, factor) }
+    if fuel is .Some(factor) { speed = times(speed, factor) }
+    share_of(times(std.num.max(speed, ONE), rules.outer_scale), rules.outer_scale)?
+}
+
+/// How a division gets over the edges of its way.
+pub struct DivisionTerms {
+    pub speed: SpeedTerms
+    logical_owner: u32
+    naval_transfer: bool
+    invasion: bool
+    inland: Inland
+}
+priv enum Inland {
+    /// The way has no edge between two provinces on land.
+    Nowhere
+    Rail(RailDefines)
+    Foot(FootTerms)
+}
+priv struct FootTerms { terrain: Vec<i64>, scalars: Option<[i64; 3]>, commander: Option<Vec<i64>>, river_leader: i64, owner: u32 }
+
+/// The terms for the way that is recorded, or for another `route` from the same place.
+pub fn HourTerms.terms<G: Geography + SubUnits>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, route: [u32], map: G, rules: MovementRules) -> DivisionTerms fails { record.Invalid } { hour.division_terms(division, movement, route, map, rules, .None)? }
+
+priv fn DivisionTerms.special_edge<G: Geography>(terms: DivisionTerms, hour: HourTerms, map: G, rules: MovementRules, from_: u32, to: u32) -> Option<EdgeTerm> fails { record.Invalid } {
+    for province in [from_, to] {
+        let .Some(land) = is_land(map, province) else { fail record.Invalid { why: "province $province has no content terrain" } }
+        if !land { return .Some(hour.transport(terms.logical_owner, map, rules, from_)?) }
+    }
+    if terms.invasion { .Some(.Fixed(rules.invasion_speed)) } else { .None }
+}
+priv fn HourTerms.transport<G: Geography>(hour: HourTerms, owner: u32, map: G, rules: MovementRules, from_: u32) -> EdgeTerm fails { record.Invalid } {
+    let .Some(area) = Geography.area(map, from_) else { fail record.Invalid { why: "province $from_ has no strategic region" } }
+    .Scaled { speed: hour.transport_speed(owner, area)?, scale: rules.transport_scale }
+}
+
+/// How the division gets from one province to its neighbour.
+pub fn DivisionTerms.edge<G: Geography>(terms: DivisionTerms, hour: HourTerms, map: G, rules: MovementRules, from_: u32, to: u32) -> EdgeTerm fails { record.Invalid } {
+    if terms.naval_transfer { return hour.transport(terms.logical_owner, map, rules, from_)? }
+    if terms.special_edge(hour, map, rules, from_, to)? is .Some(term) { return term }
+    match terms.inland {
+        .Nowhere => fail record.Invalid { why: "the requested edge is outside the division's sea or invasion itinerary" }
+        .Rail(rail) => .Scaled { speed: hour.rail_speed(from_, to, rail)?, scale: rules.outer_scale }
+        .Foot(foot) => .Normal(hour.foot_edge(foot, map, rules, from_, to)?)
+    }
+}
+priv fn scalar(foot: FootTerms, index: u64) -> i64 fails { record.Invalid } {
+    let .Some(held) = foot.scalars else { fail record.Invalid { why: "the stat block's fort, river and snow movement were refused when recorded" } }
+    held[index]
+}
+priv fn HourTerms.foot_edge<G: Geography>(hour: HourTerms, foot: FootTerms, map: G, rules: MovementRules, from_: u32, to: u32) -> game.values.movement.NormalEdgeOperands fails { record.Invalid } {
+    let .Some(index) = Geography.terrain_index(map, to) else { fail record.Invalid { why: "province $to has no content terrain" } }
+    if index < 1 || index.to_u64() > foot.terrain.len() { fail record.Invalid { why: "terrain $index is outside the stat block's ${foot.terrain.len()} terrain entries" } }
+    let unit = foot.terrain[index.to_u64() - 1]
+    let .Some(own) = Geography.terrain_movement(map, index) else { fail record.Invalid { why: "terrain $index is outside the content's terrain categories" } }
+    let ground = GroundTerms {}
+    ground.terrain = unit.wrapping_add(own)
+    if foot.commander is .Some(terrain) {
+        if terrain.is_empty() { fail record.Invalid { why: "the commander's terrain movement vector has no storage" } }
+        ground.leader_terrain = if index.to_u64() < terrain.len() { terrain[index.to_u64()] } else { terrain[0] }
+    }
+    let .Some(crossing) = Geography.crossing_kind(map, from_, to) else { fail record.Invalid { why: "route edge $from_->$to has no content crossing" } }
+    if crossing >= 1 && crossing <= 3 {
+        let controller = hour.province(to)?.controller
+        let .Some(row) = hour.frame.find<record.tables.domains.world.RiverRelationRow>(record.derive.pair_key(foot.owner, controller))? else { fail record.Invalid { why: "RiverRelations has no row for the owner and the crossing's destination controller" } }
+        let .Some(entry) = row.entry else { fail record.Invalid { why: "the owner's relation river crossing factor was refused when recorded" } }
+        let combined = foot.river_leader.wrapping_add(hour.effective(game.values.modifier_keys.RIVER_CROSSING_FACTOR_AGAINST, entry)?)
+        ground.river = .Some(game.values.movement.River { combined, adjustment: scalar(foot, 1)?, river: if crossing == 2 { rules.river_crossing_two } else if crossing == 3 { rules.river_crossing_three } else { 0 } })
+    }
+    if hour.province(to)?.fort_positive != 0 { ground.fort = .Some(scalar(foot, 0)?) }
+    if hour.has_snow(to)? { ground.snow = .Some(scalar(foot, 2)?) }
+    ground.infrastructure = hour.infrastructure(to)?
+    ground.operands()
+}
+
+/// `panel_combat` is given for the panel, which reads some values where they are shown, not where they are exact.
+priv fn HourTerms.division_terms<G: Geography + SubUnits>(hour: HourTerms, division: record.tables.domains.land.DivisionRow, movement: record.tables.domains.land.DivisionMovementRow, route: [u32], map: G, rules: MovementRules, panel_combat: Option<i64>) -> DivisionTerms fails { record.Invalid } {
+    let terms = DivisionTerms { speed: SpeedTerms { modifier: 0, organisation: .None, fuel: .None, base_speed: hour.base_speed(movement) }, logical_owner: division.logical_owner, naval_transfer: movement.naval_transfer != 0, invasion: false, inland: .Nowhere }
+    if terms.naval_transfer { return terms }
+    let .Some(flags) = Geography.terrain_flags(map, division.province) else { fail record.Invalid { why: "province ${division.province} has no content terrain" } }
+    let at_sea = flags & (game.values.native.province.LAND_FLAG | game.values.native.province.LAKE_FLAG) == 0
+    terms.invasion = at_sea && !movement.path.is_empty() && is_land(map, movement.path[0]) == .Some(true)
+    let on_foot = false
+    if !movement.path.is_empty() { on_foot = terms.special_edge(hour, map, rules, division.province, movement.path[0])?.is_none() }
+    let at = division.province
+    for to in route {
+        if at != to && terms.special_edge(hour, map, rules, at, to)?.is_none() { on_foot = true }
+        at = to
+    }
+    if !on_foot { return terms }
+    if movement.strategic_redeployment != 0 {
+        match movement.strategic_action.require("DivisionMovement.strategic_action")? {
+            .Available(inputs) => if !inputs.blocked() {
+                terms.inland = .Rail(known(rules.rail, "the content's strategic redeployment speed defines failed to load")?)
+                return terms
+            }
+            .Withheld(failure) => fail record.Invalid { why: "the division is strategically redeploying, and its ${without_prefix(failure.reason())}" }
+            .Unreached => fail record.Invalid { why: STRATEGIC_REDEPLOYMENT }
+        }
+    }
+    let .Some(withdrawal) = movement.withdrawal.require("DivisionMovement.withdrawal")? else { fail record.Invalid { why: "the division's withdrawal byte was refused when recorded" } }
+    let withdrawing = withdrawal != 0
+    let _ = record.derive.settled(hour.layout)?
+    let status = hour.status(division.id)?
+    let defines = hour.defines()?
+    let .Some(stats) = status.movement_stats.require("DivisionStatus.movement_stats")? else { fail record.Invalid { why: "the division's stat-block movement operands were refused when recorded" } }
+    let owner = owner_of(division)
+    let country = hour.country(owner)?
+    let commander = hour.commander_terrain(division.orders_group)?
+    let leader = leader_block(status)?
+    let common = CommonModifiers {}
+    if movement.combat_count != 0 && !withdrawing { common.combat_base = .Some(battle_base(status, rules)?) }
+    let hostile = hour.attacking(division, movement)?
+    let state_speed = hour.state_speed(division, hostile)?
+    let exiled = status.move_flags & record.tables.domains.land.DivisionStatusRow.MOVE_EXILED != 0
+    common.country_speed = hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR, country.army_speed_factor)?
+    common.leader_speed = hour.effective(game.values.modifier_keys.ARMY_SPEED_FACTOR, leader[0])?
+    let country_attack = hour.effective(game.values.modifier_keys.ARMY_ATTACK_SPEED_FACTOR, country.army_attack_speed_factor)?
+    common.state_speed = state_speed[0]
+    common.unit_speed = hour.unit_speed(division)?
+    if !exiled { common.noncore = hour.noncore(division, status, rules)? }
+    common.weather = hour.weather(division.province, map)?
+    let armour = game.values.modifier_keys.ARMY_ARMOR_SPEED_FACTOR
+    let own_armour = hour.effective(armour, country.army_armor_speed_factor)?
+    let led_armour = hour.effective(armour, leader[1])?
+    if (own_armour != 0 || led_armour != 0) && commander.is_some() {
+        let answer = SubUnits.types(map, hour.template(division)?.priority_unit_name)
+        if record.derive.settled(answer)? & ARMOUR_TYPE != 0 { common.armour_speed = [own_armour, led_armour] }
+    }
+    let acclimatization: i64 = 0
+    if common.weather != [0, 0, 0, 0] {
+        let .Some(factor) = status.weather_factor.require("DivisionStatus.weather_factor")? else { fail record.Invalid { why: "the division's acclimatization factor was refused when recorded" } }
+        acclimatization = factor
+    }
+    if hostile {
+        common.country_attack_speed = country_attack
+        common.state_attack_speed = state_speed[1]
+    }
+    let supply: i64 = 0
+    if !exiled {
+        let operands = hour.supply(status, .None)?
+        let factors = hour.supply_factors(country, leader)?
+        supply = times(operands.penalty, supply_severity(operands, factors, { => try hour.special_share(division, map) })?)
+    }
+    let retreating = movement.retreat != 0
+    let retreat: i64 = 0
+    if retreating || withdrawing {
+        let speed = defined(defines.retreat_speed, "retreat speed")?
+        let own = hour.effective(game.values.modifier_keys.ARMY_RETREAT_SPEED_FACTOR, country.army_retreat_speed_factor)?
+        retreat = retreat_term(retreating, withdrawing, speed, own, defined(defines.withdrawal_speed, "withdrawal speed")?)
+    }
+    let air = air_term(hour.air_over(division, stats, map, defines)?)?
+    terms.speed.modifier = common_modifier(common, hostile, acclimatization, supply, air, retreat).wrapping_add((panel_combat ?? ONE).wrapping_sub(ONE))
+    let capacity = defined(defines.fuel_capacity_scale, "fuel capacity scale")?
+    if times(stats.fuel_rate, capacity) > 0 {
+        let .Some(fuel) = movement.fuel.require("DivisionMovement.fuel")? else { fail record.Invalid { why: "the division's fuel was refused when recorded" } }
+        terms.speed.fuel = fuel_factor(fuel, stats.fuel_rate, capacity, defined(defines.out_of_fuel_speed, "out-of-fuel speed")?)?
+    }
+    if panel_combat.is_some() {
+        let held: Result<(i64, i64), record.Invalid> = if hour.panel_stat(division.id, 1) is .Some(maximum) { .Ok((division.organisation, std.num.max(maximum, 100))) } else { .Err(record.Invalid { why: "deployed maximum organisation cache unavailable" }) }
+        terms.speed.organisation = organisation_factor(held, { => .Ok(hostile) }, rules)?
+    } else {
+        terms.speed.organisation = hour.organisation(division, movement, rules)?
+    }
+    let river_leader = hour.effective(game.values.modifier_keys.RIVER_CROSSING_FACTOR, leader[4])?
+    terms.inland = .Foot(FootTerms { terrain: stats.terrain.clone(), scalars: stats.scalars, commander: move commander, river_leader, owner })
+    terms
+}
+priv fn battle_base(status: record.tables.domains.land.DivisionStatusRow, rules: MovementRules) -> i64 fails { record.Invalid } {
+    let .Some(entry) = status.combat_movement.require("DivisionStatus.combat_movement")? else { fail record.Invalid { why: "the division's combat movement operand was refused when recorded" } }
+    if entry is .None { return 0 }
+    combat_base(entry, known(rules.combat_movement, "the content's combat movement speed define failed to load")?)
+}
+priv fn without_prefix(reason: str) -> str {
+    let prefix = "strategic action "
+    let from: u64 = 0
+    while from + prefix.len() <= reason.len() && std.bytes.of_str(reason)[from..from + prefix.len()] == std.bytes.of_str(prefix)[..] { from += prefix.len() }
+    reason[from..]
+}
