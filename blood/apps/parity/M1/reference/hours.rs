@@ -218,7 +218,7 @@ fn made_up(frame: &mut DecodedFrame) {
     change::<tables::Countries>(frame, TableRows::Countries, |row| row.border_land_doctrine_level = Value(Some((row.canonical_slot % 5) as i32 - 1)));
     change::<tables::StateFlags>(frame, TableRows::StateFlags, |row| row.border_conflict_active = Value(u8::from(row.state % 3 == 0)));
     change::<tables::DivisionStatus>(frame, TableRows::DivisionStatus, |row| row.border_combat_stats = Value(Some([(row.division % 7) as i64 * 100_000, (row.division % 11) as i64 * 30_000, 70_000])));
-    change::<tables::DivisionPanelSources>(frame, TableRows::DivisionPanelSources, |row| if row.kind == 4 && let Some(node) = &mut row.node {
+    change::<tables::DivisionPanelSources>(frame, TableRows::DivisionPanelSources, |row| if row.kind == 4 && let row = Arc::make_mut(row) && let Some(node) = &mut row.node {
         let mut all = [keys::ATTRITION, keys::ATTRITION_FOR_CONTROLLER, keys::ENEMY_ATTRITION];
         all.sort();
         let mut value = node.values.first().cloned();
