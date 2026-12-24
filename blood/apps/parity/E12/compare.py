@@ -59,6 +59,7 @@ MUST_SHOW = {
     "a line that converts": rb"line converts 1",
     "a design from abroad": rb"modified line( -?\d+){9} 1",
     "a converting line's output": rb"modified line( -?\d+){10} 1",
+    "a line whose design is made of modules, which does not convert": rb"modified line( -?\d+){8} 1 \d 0 ",
     "another price for policies": rb"policy cost " + NUMBER,
     "the speed of a gun": rb"gun speed \d+ " + NUMBER,
     "the speed of a gun by sea": rb"gun( -?\d+){5} 1 [^\n]*\ngun way [^\n]*\ngun name [^\n]*\ngun speed \d+ [1-9]",

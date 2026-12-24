@@ -734,7 +734,11 @@ priv fn put_conversion(mut made: Made, places: Places, variant: u64, i: u64) nee
     if i == 2 { made.u64(variant + exe.sites.after_strength(engine.equipment.EquipmentVariantDesign.PARENT.original), places.variants[0].pointer()) }
     if i == 4 || i == 5 { made.u8(kind + exe.sites.after_strength(engine.equipment.EquipmentType.CONVERSION_FAMILY.original), 1) }
     if i == 1 || i == 7 { made.i32(kind + exe.sites.after_strength(engine.equipment.EquipmentType.CONVERT_FROM_COUNT.original), i.to_i32()) }
-    if i == 7 { made.i32(kind + engine.equipment.EquipmentType.SLOTS_COUNT.offset, 3) }
+    // With the expansion at hand this one is designed out of modules, and those are converted in another way.
+    if i == 7 {
+        made.i32(kind + engine.equipment.EquipmentType.SLOTS_COUNT.offset, 3)
+        made.u64(kind + exe.sites.after_strength(engine.equipment.EquipmentType.PRIMARY_CATEGORY_FLAGS.original), 0x40)
+    }
 }
 /// Rockets in the production of the fourth country: two that are built, one without a design, one of nobody, one whose design is
 /// none, and a building among them. The other readers of these lines refuse a rocket. `is_free` sets the cheat that builds
