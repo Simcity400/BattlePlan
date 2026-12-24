@@ -1,0 +1,167 @@
+namespace engine.events
+
+priv const PEACE: u64 = 0x100
+/// Where the demands lie, each 0x70 bytes long.
+priv const DEMANDS: u64 = 0x20000
+priv const PEACE_FROM: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const PEACE_WINNERS: u64 = PEACE + engine.parts.PeaceConference.WINNERS.offset
+priv const PEACE_HISTORY: u64 = PEACE + engine.parts.PeaceConference.HISTORY.offset
+
+/// A conference that is over, with so many winners, the first of whom has made so many demands for states in one turn.
+priv fn settled(winners: u64, demands: u64) -> engine.country.Made {
+    let turn = DEMANDS + demands * 0x70 + winners * 4 + 8
+    let made = engine.country.Made.new(0, turn + demands * 8 + 16)
+    made.put_table(PEACE, engine.parts.PeaceConference.VTABLE_RVA)
+    made.put_64(PEACE + 8, 0x1_2345_6789)
+    made.put_8(PEACE + engine.parts.PeaceConference.FINALIZED.offset, 1)
+    made.put_list(PEACE_WINNERS, DEMANDS + demands * 0x70, winners.to_u32())
+    for i in 0..winners { made.put_32(DEMANDS + demands * 0x70 + i * 4, 0xa000_0000 + i.to_u32()) }
+    made.put_64(PEACE_HISTORY, 0x500)
+    made.put_64(PEACE_HISTORY + 8, 1)
+    for at in [0x500u64, 0x508, 0x510] { made.put_64(at, 0x600) }
+    made.put_8(0x519, 1)
+    for at in [0x600u64, 0x608, 0x610] { made.put_64(at, 0x500) }
+    made.put_32(0x620, 0xa000_0000)
+    made.put_list(0x628, 0x800, 1)
+    made.put_64(0x800, 0x900)
+    made.put_table(0x900, PEACE_BIDDING_TURN_RVA)
+    made.put_32(0x908, 0xa000_0000)
+    made.put_list(0x910, turn, demands.to_u32())
+    for i in 0..demands {
+        let at = demand_at(i)
+        made.put_64(turn + i * 8, at)
+        made.put_table(at, ACTION_TABLES[0])
+        made.put_32(at + 8, 0x9000_0000 + i.to_u32())
+        made.put_64(at + 0x28, 15)
+        made.put_32(at + 0x30, 0xa000_0000)
+        made.put_32(at + 0x34, 0xb000_0000)
+        made.put_32(at + 0x38, 0xc000_0000)
+        made.put_32(at + 0x48, i.to_u32())
+        made.put_32(at + 0x4c, 0x0403_0201)
+    }
+    made
+}
+priv fn demand_at(i: u64) -> u64 { DEMANDS + i * 0x70 }
+priv fn settlement_of(made: engine.country.Made) -> (Option<str>, PeaceSettlementOutput) {
+    let output = PeaceSettlementOutput.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEACE_FROM), engine.memory.Known.Nothing } { return (PeaceSettlement.copy_to(PEACE, mut output).failure, output) }
+}
+priv fn bids_of(made: engine.country.Made) -> (Option<str>, PeaceSettlementOutput) {
+    let output = PeaceSettlementOutput.new()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEACE_FROM), engine.memory.Known.Nothing } { return (PeaceSettlement.copy_bids(PEACE, mut output).failure, output) }
+}
+priv fn demand_in(made: engine.country.Made) -> Result<PeaceActionRow, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(PEACE_FROM), engine.memory.Known.Nothing } { return try read_peace_action(DEMANDS) }
+}
+
+test "a settlement has its winners and the demands that are carried out, each with its place in the turn" {
+    let made = settled(2, 5)
+    made.put_32(demand_at(1) + 0x3c, 3)
+    made.put_32(demand_at(3) + 0x3c, 4)
+    let (failure, output) = settlement_of(made)
+    assert failure == .None && output.winners == [0xa000_0000u32, 0xa000_0001]
+    assert [action.ordinal for action in output.actions] == [0u32, 2, 4]
+    assert output.actions[2].operands.token == 0x9000_0004 && output.actions[0].operands.negotiator == 0xc000_0000
+    let flags: [u8; 4] = [1, 2, 3, 4]
+    assert output.actions[0].operands.flags == .Some(flags)
+}
+
+test "a settlement that can't be read to its end says why" {
+    let made = settled(0, 1)
+    assert settlement_of(made.with_64(DEMANDS, 99)).0 == .Some("peace action vtable unsupported")
+    let short = made.with_64(0xa00, DEMANDS)
+    short.put_list(0x910, 0xa00, 1)
+    assert settlement_of(short.until(DEMANDS + 0x4f)).0 == .Some("peace action operands unreadable")
+    assert settlement_of(made.with_64(0x610, 0x600)).0.is_some()
+    let endless = settled(3, 0).with_64(PEACE_HISTORY + 8, 65_537).with_64(0x600, 0x600).with_64(0x610, 0x600)
+    assert settlement_of(endless).0 == .Some("peace history cycle")
+}
+
+test "a demand that frees, subjects or changes a country names it, and a government is read no further than it is long" {
+    let made = settled(0, 1)
+    made.put_32(DEMANDS + 0x50, 0xf000_0000)
+    made.put_64(DEMANDS + 0x58, std.u64.MAX)
+    for i in 1u64..=3 {
+        made.put_table(DEMANDS, ACTION_TABLES[i])
+        let form = ACTION_FORMS[i]
+        let .Ok(row) = demand_in(if form == .Government { made.until(DEMANDS + 0x58) } else { made.clone() }) else { assert false; return }
+        assert row.form == form && row.country_operand == .Some(0xf000_0000)
+        assert row.puppet_auxiliary == (if form == .Puppet { Option<u64>.Some(std.u64.MAX) } else { Option<u64>.None })
+    }
+}
+
+test "a demand that isn't carried out is passed over unread but for its class" {
+    let made = settled(0, 3)
+    made.put_32(demand_at(1) + 0x3c, 3)
+    made.put_32(demand_at(2) + 0x3c, 4)
+    made.put_table(demand_at(2), ACTION_TABLES[4])
+    made.put_64(demand_at(2) + 0x48, 0xdead_0000)
+    let (failure, output) = settlement_of(made)
+    assert failure == .None && output.actions.len() == 1 && output.actions[0].ordinal == 0
+    let none = made.with_32(DEMANDS + 0x3c, 3)
+    let (none_failure, none_output) = settlement_of(none)
+    assert none_failure == .None && none_output.actions.len() == 0
+    assert settlement_of(none.with_64(demand_at(1), 99)).0 == .Some("peace action vtable unsupported")
+}
+
+test "bids of a conference that goes on keep the rejected ones, and it has no settlement yet" {
+    let made = settled(0, 2)
+    made.put_8(PEACE + engine.parts.PeaceConference.FINALIZED.offset, 0)
+    made.put_32(DEMANDS + 0x3c, 3)
+    let (failure, output) = bids_of(made)
+    assert failure == .None && output.actions.len() == 2 && output.actions[0].operands.status == 3
+    assert settlement_of(made).0 == .Some("peace settlement finalized byte differs")
+}
+
+test "a demand for a navy names its ship, its share and the key of its text" {
+    let made = settled(0, 1)
+    made.put_table(DEMANDS, ACTION_TABLES[4])
+    made.put_64(DEMANDS + 0x48, 0xe00)
+    made.put_table(0xe00, engine.ship.Ship.VTABLE_RVA)
+    made.put_64(0xe08, 0x99_0000_0011)
+    made.put_i64(DEMANDS + 0x50, -3)
+    let text: [u8; 24] = [0; 24]
+    sys.bytes.copy(mut text[..21], std.bytes.of_str("synthetic_navy_name_2"))
+    for i in 0u64..3 { made.put_elsewhere(NAVY_NAME_RVA.at + i * 8, std.bytes.load_u64_le(text, i * 8)) }
+    // The kit's stretches do not touch each other, so the text comes from one image that joins them.
+    let image = engine.memory.Image.joined(made.image().stretches().to_vec())
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(PEACE_FROM), engine.memory.Known.Nothing } {
+        let navy = read_peace_action(DEMANDS)?
+        assert (navy.ship, navy.ratio, navy.state) == (.Some(0x99_0000_0011), .Some(-3), .None)
+        let .Some(key) = navy.name_key else { assert false; return }
+        for i in 0u64..22 { assert key[i] == text[i] }
+    }
+}
+
+test "states that a winner keeps come after no demand, and those he is given are told apart" {
+    let made = settled(0, 0)
+    let table = exe.Rva { at: 0x2a3c848 }
+    made.put_list(PEACE + engine.parts.PeaceConference.WINNER_PARTICIPANTS.offset, 0xa00, 1)
+    made.put_64(0xa00, 0xb00)
+    made.put_table(0xb00, table)
+    made.put_32(0xb08, 0xe000_0001)
+    made.put_list(0xb00 + 0x148, 0xd00, 2)
+    made.put_32(0xd00, 7777)
+    made.put_32(0xd04, 42)
+    let (failure, output) = settlement_of(made)
+    assert failure == .None && output.actions.len() == 0
+    assert output.transfers == [PeaceSettlementTransfer { state: 7777, taker: 0xe000_0001, automatic: true }, PeaceSettlementTransfer { state: 42, taker: 0xe000_0001, automatic: true }]
+    made.put_table(0xe00, engine.world.State.VTABLE_RVA)
+    made.put_32(0xe00 + engine.world.State.ID.offset, 11)
+    made.put_64(0xd80, 0xe00)
+    made.put_list(0xb00 + 0x18, 0xd80, 1)
+    let (_, both) = settlement_of(made)
+    assert both.transfers.len() == 3 && PeaceSettlementTransfer { state: 11, taker: 0xe000_0001, automatic: false } == both.transfers[0]
+    // A list whose end isn't there.
+    for at in [PEACE_WINNERS, 0x628u64, 0x910, 0xb18, 0xc48] {
+        let torn = made.clone()
+        torn.put_list(at, 0xf00, std.i32.MAX.to_u32())
+        assert settlement_of(torn).0.is_some()
+    }
+}
+
+test "more winners and demands than sixteen bits can count" {
+    let (failure, output) = settlement_of(settled(65_537, 66_000))
+    assert failure == .None && output.winners.len() == 65_537 && output.actions.len() == 66_000
+    assert output.actions[65_999].ordinal == 65_999 && output.winners[65_536] == 0xa001_0000
+}

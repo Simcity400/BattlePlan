@@ -43,7 +43,7 @@ priv fn pool_with(entries: [(u64, i64)]) -> engine.country.Made {
         made.put_i64(LOST_POOL + 0x88 + i * 16, entries[i].1)
     }
     made.put_table(LOST_DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
-    made.put_64(LOST_DESIGN + 8, 5000u64 << 32 | )
+    made.put_64(LOST_DESIGN + 8, 5000u64 << 32 | game.values.native.equipment_variant.REFERENCE_TYPE.to_u64())
     made
 }
 priv fn amount_in(made: engine.country.Made, design: u64) -> Result<i64, engine.memory.Refused> {
