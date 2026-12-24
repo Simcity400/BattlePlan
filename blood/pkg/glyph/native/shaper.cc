@@ -83,6 +83,11 @@ template <typename T> static constexpr uint32_t glyph_flag(T bit) { return 1u <<
 #undef FLAG
 #define FLAG(x) (glyph_flag (x))
 
+#undef HB_MODIFIED_COMBINING_CLASS_CCC84
+#undef HB_MODIFIED_COMBINING_CLASS_CCC91
+#define HB_MODIFIED_COMBINING_CLASS_CCC84 0
+#define HB_MODIFIED_COMBINING_CLASS_CCC91 0
+
 #include "harfbuzz.cc"
 
 // The advance and the box of a glyph as harfrust takes them. A mark that the font cannot place itself goes by the box in the

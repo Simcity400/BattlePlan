@@ -56,7 +56,6 @@ def main():
         for file in rest[1:]:
             for text, expected in cases(file):
                 answer = next(answers)
-                # A text with a break in it is several paragraphs here and one line in the file.
                 if expected is None or "\u2029" in text[:-1]:
                     continue
                 checked += 1

@@ -1,5 +1,3 @@
-//! What the Rust app makes of fonts and texts, written as text for the Blood port's comparison (unit X3).
-
 mod masks;
 mod texts;
 mod unicode;
@@ -7,7 +5,6 @@ mod unicode;
 use std::io::Write;
 use std::path::Path;
 
-/// FNV-1a over 64 bits: short, and the same few lines on both sides.
 #[derive(Clone, Copy)]
 pub struct Digest(pub u64);
 
