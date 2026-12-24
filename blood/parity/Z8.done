@@ -49,7 +49,8 @@ PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust 
     a PNG of a window, 0.9 MB, chain             1.889 [1.879, 1.900]   control 0.998 [0.995, 1.001]   96 pairs, counted
         added: 1.092 ms read as 1.084 ms [1.040 ms, 1.129 ms]; 2.056 ms read as 2.121 ms [2.026 ms, 2.216 ms]
   held against a row, by operations that stand in for it: every one stays open, because its number is not the row's and nobody tells of
-  the card. What it showed is named beside it. In none of 2,976 rounds of Blood did the thread wait for more than 20 us without saying so
+  the card. What it showed is named beside it. In none of the 2,184 rounds of Blood in the five runs that count did the
+  thread wait for more than 20 us without saying so
     recording_first_open, the opening with an hour of the far columns, with the options for T4 (--rust-count 1 --starts 5 --pairs 1
     --count 20), three runs, the second with the cache emptied: 18.0, 18.6 and 17.3 ms at the 95th, goal 1,000; of 100 ms added 102.4,
     103.4 and 102.8 read back; memory beside Rust's fails, 3.6 to 3.7 times private and 3.6 committed, at most 1.7 and 2.0
@@ -59,9 +60,10 @@ PAIRS on this computer, others beside them all the time. Ratio of Blood to Rust 
     Rust showed the exact hour in 57, 31 and 60 percent of its frames
   The control is within 3 percent in one of these six. These rows are judged by Blood's length alone
   WHAT IS LEFT OUT of told waits, as the verdicts print it now: in the drag 1.3 ms at the median and 55 and 41 ms in half of the starts at
-  the worst place, in the opening 8.7 and 88.8. Looked into (z8-work/leftout.py): 21 percent of Blood's frames and 1 percent of Rust's
-  waited more than 20 ms longer than their helpers worked. It is the full computer: on the free machine the same frames waited 2.5 ms
-  longer. Blood spreads a frame over eight helpers and waits for the last, so it is held up as soon as one of them loses the processor
+  the worst place, in the opening 8.7 and 88.8. Looked into (z8-work/leftout.py): 21 and 23 percent of Blood's drag frames and 1 percent
+  of Rust's waited more than 20 ms longer than their helpers worked, with the cache emptied 19 and 13. Most likely it is the full computer:
+  on the free machine, with the programs of before, 95 of 100 such frames passed in 32.6 to 35.7 ms and half of them in 28.0 to 29.9.
+  Blood spreads a frame over eight helpers and waits for the last, so it is held up as soon as one of them loses the processor
   before, counted
     a small PNG, 436x24, thread                  1.771 [1.752, 1.790]   control 0.997 [0.988, 1.006]   600 pairs
         added: 10.00 us read as 10.79 us [10.11 us, 11.48 us]; 10.00 us read as 10.54 us [9.25 us, 11.84 us]
