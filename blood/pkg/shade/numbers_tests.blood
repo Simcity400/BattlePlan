@@ -119,6 +119,17 @@ test "an ability that no card is asked for is refused by its name" {
     }
 }
 
+test "a function beside main is refused by its name" {
+    let words = words_of(rising())?
+    let declared = Declared { blocks: [3], samplers: [] }
+    assert (try Spirv.of(words.clone())?.facts(.Pixel, declared)) is .Ok(_)
+    put(mut words, FUNCTION, [8, 50, 0, 9])
+    put(mut words, LABEL, [51])
+    put(mut words, 253, [])
+    put(mut words, FUNCTION_END, [])
+    assert (try Spirv.of(words)?.facts(.Pixel, declared)) is .Err(fault) && fault.why == "Pixel: keeps a function of its own beside main"
+}
+
 test "a cut module is refused" {
     let whole = rising()
     for length in 0..whole.len() {
