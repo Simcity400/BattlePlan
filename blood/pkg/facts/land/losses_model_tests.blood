@@ -12,7 +12,7 @@ priv fn late(since: i32, month: i32) -> bool { since >= game.time.month_first_ho
 
 /// One hour of the fold.
 priv fn Model.hour(mut model: Model, scene: Scene, hour: i32) {
-    // `refuse`
+    // `refuse`: the rows stay as they were.
     if !scene.readable { model.since = .None; return }
     let month = game.time.month_index(hour)
     let held: Vec<u32> = if scene.italy { [5, 6] } else { [5] }
@@ -105,9 +105,11 @@ priv fn compare_line(seed: u64) -> u64 needs { facts.kit.Content, std.test.Asser
             let scene = Scene { hour, ..scenes[at] }
             model.hour(scene, hour)
             let edge = hour <= entry.from + 1 || hour == last || hour == scenes[at].hour || hour == game.time.month_last_hour(game.time.month_index(hour))
-            if !scene.readable || !(edge || dice.one_in(90)) { continue }
+            if !(edge || dice.one_in(90)) { continue }
             compared += 1
+            // In an hour that cannot be read both still show what they had shown, and why it is not this hour's.
             assert told(found, scene, entry, .Type) == model.told()
+            assert (losses(facts.kit.Tables { hour, held: tables_of(scene) }, record.file.RunHour { run, hour }, found, entry, .Combat, .Type).missing is .Some(_)) == !scene.readable
         }
         // The next run follows at once, reads the last hour again, or leaves some out. Only then is something missing.
         let end = Scene { hour: last, ..scenes[scenes.len() - 1] }
@@ -124,5 +126,5 @@ priv fn compare_line(seed: u64) -> u64 needs { facts.kit.Content, std.test.Asser
 test "random campaigns show what the Rust fold shows when it is fed every hour" {
     let compared: u64 = 0
     for seed in 1..=120u64 { provide { facts.kit.Plain(if seed % 7 == 0 { .Ok(0) } else if seed % 11 == 0 { .Err("no such file") } else { .Ok(12) }) } { compared += compare_line(seed) } }
-    assert compared > 4_000
+    assert compared > 5_000
 }
