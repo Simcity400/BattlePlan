@@ -51,7 +51,6 @@ priv const ZERO_DIPLOMACY: DiplomacyWords = DiplomacyWords {
     unreadable: "country diplomacy unreadable"
     null: "country diplomacy is null"
     withheld: "module address overflow"
-    table_unreadable: "diplomacy vtable mismatch"
     table: "diplomacy vtable mismatch"
     owner_unreadable: "diplomacy country mismatch"
     owner: "diplomacy country mismatch"

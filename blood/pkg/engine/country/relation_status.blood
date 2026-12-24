@@ -50,15 +50,6 @@ priv fn RelationStatusWalk.failed(active: [bool; 2], why: str) -> RelationStatus
     RelationStatusWalk { opinions: if active[0] { .Unavailable(why.clone()) } else { .Rows(0) }, tuples: if active[1] { .Unavailable(why.clone()) } else { .Rows(0) } }
 }
 
-priv const STATUS_DIPLOMACY: DiplomacyWords = DiplomacyWords {
-    unreadable: "country diplomacy unreadable"
-    null: "country diplomacy is null"
-    withheld: "module address overflow"
-    table_unreadable: "country diplomacy unreadable"
-    table: "diplomacy vtable mismatch"
-    owner_unreadable: "country diplomacy unreadable"
-    owner: "diplomacy country mismatch"
-}
 priv const DISAGREE: str = "owned and serializable relations disagree"
 
 priv struct ShardOwner { slot: u32, country: engine.memory.Country, expected: Option<OwnerIdentity> }
@@ -161,7 +152,7 @@ priv struct OwnerIdentity { country: u64, id: u32, diplomacy: u64, matrix: engin
 priv fn read_owner(mut shard: WalkShard, mut ends: RelationEnds, index: u64, reads_owned: bool) -> ShardResult needs { engine.memory.Game } fails { engine.memory.Refused } {
     let slot = shard.owners[index].slot
     let country = shard.owners[index].country
-    let diplomacy = diplomacy_of(country.pointer, STATUS_DIPLOMACY)?
+    let diplomacy = owner_diplomacy(country.pointer)?
     let matrix = relation_matrix(diplomacy.address, "relation matrix unreadable or invalid")?
     if matrix.count <= shard.highest_slot { return refused("relation matrix does not cover country ordinals")? }
     let targets: Vec<bool> = []
@@ -187,6 +178,20 @@ priv fn read_owner(mut shard: WalkShard, mut ends: RelationEnds, index: u64, rea
     }
     ShardResult { slot, country: country.id, identity, is_replayed, opinions_end: shard.opinions.len(), tuples_end: shard.tuples.len(), owned_failure }
 }
+
+/// The diplomacy of a country. All that says whose it is comes in one copy, and what is missing is not another country's.
+priv fn owner_diplomacy(country: u64) -> engine.memory.Object<engine.parts.DiplomacyStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let unreadable = "country diplomacy unreadable"
+    let root = object<Country>(country).expect(Country.DIPLOMACY_STATUS, unreadable)?
+    if root == 0 { return refused("country diplomacy is null")? }
+    let head = engine.memory.gather([root], OWNER_HEAD)
+    expect_whole(head, unreadable)?
+    let .Some(table) = exe.sites.at(engine.parts.DiplomacyStatus.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    if head.get(0, DIPLOMACY_TABLE) != .Some(table) { return refused("diplomacy vtable mismatch")? }
+    if head.get(0, engine.parts.DiplomacyStatus.COUNTRY) != .Some(country) { return refused("diplomacy country mismatch")? }
+    head.object(0)
+}
+priv const OWNER_HEAD: engine.memory.Shape<engine.parts.DiplomacyStatus> = engine.memory.Shape.new([DIPLOMACY_TABLE.part(), engine.parts.DiplomacyStatus.COUNTRY.part()])
 
 priv const OWNED_SHAPE: engine.memory.Shape<Relation> = engine.memory.Shape.new([Relation.TYPE_ID.part(), Relation.FIRST_COUNTRY.part(), Relation.SECOND_COUNTRY.part(), Relation.RETIRED.part()])
 /// The relations in a country's own list.

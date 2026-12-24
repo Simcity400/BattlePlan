@@ -2,22 +2,22 @@
 
     python blood/apps/parity/E4/small.py TRACE OUT --game DIR --rust trace-replay.exe
 
-It takes the memory of the 26th capture of TRACE and leaves eleven countries in it (STAY: both sides of several wars, overlords with
-their subjects, members of a faction) and the reserved one, with the relations between them. A table
-then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage reach every place where a
-reader can refuse. Into this world it puts, each with its own values:
+It takes the memory of the 26th capture of TRACE and leaves thirteen countries in it (STAY: both sides of several wars, overlords
+with their subjects, members of a faction, countries that may use the land of another) and the reserved one, with the relations
+between them. A table then reads some hundred words instead of some ten thousand, so that a few thousand seeds of damage hit every
+word of it. Into this world it puts, each with its own values:
 - troops and volunteers sent, hosts of volunteers with a modifier, civil wars, advisors of a faction, deliveries, naval bases, a
-  modifier on rivers, a government in exile, a capitulation, a justified war goal;
+  modifier on rivers, a government in exile, a capitulation;
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
 - states that the reserved country owns, and numbers that mean another country's slot.
-While the memory is collected that war still goes on, so that the strength of every country in it can be read.
-What a reader asks for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is
-run until it misses nothing.
+While the memory is collected that war still goes on, so that the strength of every country in it can be read. What a reader asks
+for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is run until it misses
+nothing.
 
-OUT/small.trace has 26 captures of this world, because the Rust side damages the 26th. OUT/asks.trace has three captures in which
-words of the relations are changed or cannot be read; `compare.py --asks` compares only the single questions there, because a
-whole table has many faults at once then. No file of the game and nothing recorded goes into the repository.
+OUT/small.trace has 26 captures of this world, because the Rust side damages the 26th. In OUT/asks0.trace and those after it words
+of the relations are changed or cannot be read, other ones in each capture. `compare.py --asks` compares only the single questions
+there, because a whole table has many faults at once then. No file of the game and nothing recorded goes into the repository.
 """
 import argparse
 import os
@@ -39,7 +39,7 @@ TARGET, SUBRELATIONS, SERIALIZABLE, OWNER, WAR = 0x50, 0xd0, 0xe8, 0x1f0, 0x2e8
 MODIFIERS, SUBJECT, ACCESS, OPINION = 0x140, 0x288, 0x2a0, 0x300
 OWNED, ENEMIES, ALLIES, GOALS_UNUSED, GOALS = 0x20, 0x98, 0xb0, 0x68, 0x80
 VOLUNTEER_CAPACITY, RIVER_CROSSING = 0xf5, 0x16d
-STAY = [1, 2, 5, 77, 85, 33, 48, 52, 113, 343, 38]
+STAY = [1, 2, 5, 77, 85, 33, 48, 52, 113, 343, 38, 17, 47]
 
 
 class Memory:
@@ -225,8 +225,12 @@ class World:
                 factions.append(faction)
         memory.set_list(system + 0x20, factions)
         accounts, _, count = struct.unpack("<QII", self.recorded.get(system + 8, 16))
-        kept = [self.recorded.get(accounts + i * 0xd0, 0xd0) for i in range(count) if self.recorded.number(accounts + i * 0xd0, 4) in STAY]
-        memory.set_list(system + 8, [account for account in kept if account])
+        accounts = [accounts + i * 0xd0 for i in range(count) if self.recorded.number(accounts + i * 0xd0, 4) in STAY]
+        kept = memory.new(len(accounts) * 0xd0)
+        for index, account in enumerate(accounts):
+            for address, data in self.recorded.known(account, 0xd0):
+                memory.put(kept + index * 0xd0 + address - account, data)
+        memory.put(system + 8, struct.pack("<QII", kept, len(accounts), len(accounts)))
         self.factions = factions
 
     def fight(self, first, second):
@@ -306,6 +310,7 @@ class World:
         exiled = self.diplomacies[self.slots[85]]
         memory.set(exiled + 0x1f0, 2, 4)
         memory.put(exiled + 0x1f8, struct.pack("<qi", 5_432_100, 3))
+        memory.put(self.country(85) + 0x340, struct.pack("<ii", -9, 8123))
         memory.set(self.diplomacies[self.slots[113]] + 0x328, 1, 1)
         memory.set(self.diplomacies[self.slots[113]] + 0x338, -7, 4)
         for raw, offset, value in ((2, 0x10d0, -1), (5, 0x10d8, -(2 ** 40)), (33, 0x1f0, -123_456), (33, 0x1f8, -5)):
@@ -398,7 +403,8 @@ def main():
     options.add_argument("out", type=Path)
     options.add_argument("--game", type=Path, required=True)
     options.add_argument("--rust", type=Path, required=True)
-    options.add_argument("--seed", type=int, default=1, help="of the damage in asks.trace")
+    options.add_argument("--seed", type=int, default=1, help="the first seed of the damage in the traces of questions")
+    options.add_argument("--asks", type=int, default=8, help="how many traces of questions")
     options = options.parse_args()
     options.out.mkdir(parents=True, exist_ok=True)
     recorded, sites, last = last_capture(options.trace)
@@ -431,18 +437,14 @@ def main():
     else:
         raise SystemExit(f"the readers still miss {sorted(holes)[:5]}")
     all_of_it = whole(world.memory)
-    captures = []
-    for index in range(26):
-        spans, refused = broken(world, options.seed + index)
-        captures.append((spans, refused))
-    asks = []
-    before = {}
-    for index, (spans, refused) in enumerate(captures):
-        back = {address: world.memory.get(address, len(data)) for address, data in before.items()}
-        before = {**dict(spans), **{address: world.memory.get(address, width) for address, width in refused}}
-        now = {**back, **dict(spans)}
-        asks.append((merged(all_of_it, now) if index == 0 else sorted(now.items()), refused))
-    write(options.out / "asks.trace", base, sites, last, asks)
+    for number in range(options.asks):
+        asks, before = [], {}
+        for index in range(26):
+            spans, refused = broken(world, options.seed + number * 26 + index)
+            now = {**{address: world.memory.get(address, len(data)) for address, data in before.items()}, **dict(spans)}
+            before = {**dict(spans), **{address: world.memory.get(address, width) for address, width in refused}}
+            asks.append((merged(all_of_it, now) if index == 0 else sorted(now.items()), refused))
+        write(options.out / f"asks{number}.trace", base, sites, last, asks)
     print(f"{small}: {sum(len(data) for _, data in all_of_it)} bytes in {len(all_of_it)} stretches after {turn + 1} runs, {zeros} bytes that the trace does not hold are zero")
 
 
