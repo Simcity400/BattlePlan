@@ -1,0 +1,114 @@
+/// The rows that an hour gives of one table, column by column, before they are compared with the rows of the hour before.
+namespace record.columnar.writer
+
+/// What the rows of a batch say about the table.
+pub enum Coverage {
+    /// They are all its rows: any other row is gone.
+    Complete
+    /// They are the rows that could be read. Of the others nothing is known.
+    Partial
+    /// They are the rows that changed, and these keys are gone.
+    Changes { removed: Vec<uint.U128> }
+}
+
+/// One column of a batch.
+struct Given {
+    kind: record.rows.Kind
+    /// The rows that give this column, once a row has left it out. Without it every row gives it.
+    rows: Vec<u32>
+    sparse: bool
+    /// Empty as long as every cell holds a value.
+    states: Vec<record.file.State>
+    count: u64
+    numbers: Vec<i64>
+    /// Where the texts and lists end in `heap`.
+    ends: Vec<u32>
+    heap: Vec<u8>
+}
+
+/// A number that every row of a column gets, named or not.
+@derive(Copy)
+struct Fill { column: u64, value: Option<i32> }
+
+pub struct Batch {
+    keys: Vec<uint.U128>
+    columns: Vec<Given>
+    /// Whether texts are numbered column by column, not row by row. The Rust app does it where it was told which cells differ.
+    by_columns: bool
+    fill: Option<Fill>
+}
+
+pub fn Batch.new(kinds: [record.rows.Kind], by_columns: bool) -> Batch {
+    Batch {
+        keys: [], by_columns, fill: .None
+        columns: [Given { kind, rows: [], sparse: false, states: [], count: 0, numbers: [], ends: [], heap: [] } for kind in kinds]
+    }
+}
+
+/// Empties the batch for the next table and keeps its room.
+pub fn Batch.clear(mut batch: Batch) {
+    batch.keys.clear()
+    batch.fill = .None
+    for given in mut batch.columns {
+        given.rows.clear()
+        given.sparse = false
+        given.states.clear()
+        given.count = 0
+        given.numbers.clear()
+        given.ends.clear()
+        given.heap.clear()
+    }
+}
+
+pub fn Batch.len(batch: Batch) -> u64 { batch.keys.len() }
+
+/// Every row's number in this column becomes `value`, also of rows that the batch does not name. Rows that are new give it
+/// themselves.
+pub fn Batch.fill(mut batch: Batch, column: u64, value: Option<i32>) fails { record.Invalid } {
+    if column >= batch.columns.len() || batch.columns[column].kind != .OptionalI32 { fail record.Invalid { why: "A uniform fill targets another column kind" } }
+    batch.fill = .Some(Fill { column, value })
+}
+
+/// Adds a row. A cell that is `Absent` stays as it was, which a new row can't say.
+pub fn Batch.push(mut batch: Batch, key: uint.U128, cells: record.rows.Cells) fails { record.Invalid } {
+    let row = batch.keys.len()
+    if row >= std.u32.MAX.to_u64() { fail record.Invalid { why: "A batch holds more than 2^32 rows" } }
+    if cells.len() != batch.columns.len() { fail record.Invalid { why: "A batch row carries other than one cell per column" } }
+    batch.keys.push(key)
+    for i in 0..cells.len() { batch.columns[i].push(row, cells, i)? }
+}
+
+priv fn Given.push(mut given: Given, row: u64, cells: record.rows.Cells, column: u64) fails { record.Invalid } {
+    let state = cells.states[column]
+    if state == .Absent {
+        if !given.sparse {
+            given.sparse = true
+            for before in 0..row { given.rows.push(before.to_u32()) }
+        }
+        return
+    }
+    if given.sparse { given.rows.push(row.to_u32()) }
+    if state != .Value && given.states.is_empty() { for _ in 0..given.count { given.states.push(.Value) } }
+    if state != .Value || !given.states.is_empty() { given.states.push(state) }
+    given.count += 1
+    if given.kind.is_number() { given.numbers.push(cells.numbers[column]) } else {
+        if state == .Value { given.heap.push_bytes(cells.bytes(column)) }
+        if given.heap.len() > std.u32.MAX.to_u64() { fail record.Invalid { why: "Cell items exceed 32 bits" } }
+        given.ends.push(given.heap.len().to_u32())
+    }
+}
+
+@inline
+fn Given.state(given: Given, entry: u64) -> record.file.State { if given.states.is_empty() { .Value } else { given.states[entry] } }
+
+@inline
+fn Given.bytes(given: Given, entry: u64) -> [u8] from { given } {
+    let from = if entry == 0 { 0u64 } else { given.ends[entry - 1].to_u64() }
+    given.heap.view_of()[from..given.ends[entry].to_u64()]
+}
+
+@inline
+fn Given.row(given: Given, entry: u64) -> u64 { if given.sparse { given.rows[entry].to_u64() } else { entry } }
+
+/// The cell that a row gives, or `NONE`.
+fn Given.entry(given: Given, row: u64) -> u64 { if given.sparse { record.columnar.section.place_in(given.rows, row.to_u32()) } else { row } }

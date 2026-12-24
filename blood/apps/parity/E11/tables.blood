@@ -1,0 +1,386 @@
+/// The tables of `engine.events`: where hooks go, what each means, and the constants. `tables.rs` writes the same lines.
+namespace parity_e11
+
+priv fn sites(mut out: str, tag: str, list: [engine.events.MutationSite]) { for i in 0..list.len() { row(mut out, tag, (i, list[i].name.clone(), list[i].rva)) } }
+priv fn scripts(mut out: str, tag: str, list: [engine.events.MutationSite]) {
+    for i in 0..list.len() { row(mut out, tag, ((i, list[i].name.clone(), list[i].rva), engine.events.ScriptEventSites.label(list[i]), engine.events.ScriptEventSites.failure(list[i]))) }
+}
+priv fn pairs<R: E11Cells + std.Copy>(mut out: str, tag: str, list: [(engine.events.MutationSite, R)]) { for i in 0..list.len() { row(mut out, tag, ((i, list[i].0.name.clone(), list[i].0.rva), list[i].1)) } }
+priv fn triples<R: E11Cells + std.Copy, M: E11Cells + std.Copy>(mut out: str, tag: str, list: [(engine.events.MutationSite, R, M)]) {
+    for i in 0..list.len() { row(mut out, tag, ((i, list[i].0.name.clone(), list[i].0.rva), list[i].1, list[i].2)) }
+}
+priv fn callers(mut out: str, tag: str, list: [engine.events.EventFeedSitesProvenanceCaller]) { for one in list { row(mut out, tag, (one.return_rva, one.route.clone())) } }
+priv fn numbers(mut out: str, tag: str, list: [u64]) {
+    out.push(tag)
+    out.push(" :")
+    all(mut out, list)
+    out.push("\n")
+}
+
+fn push_tables(mut out: str) {
+    push_changes(mut out)
+    push_events(mut out)
+    push_numbers(mut out)
+}
+
+priv fn push_changes(mut out: str) {
+    sites(mut out, "adviser", engine.events.AdvisorMutations.mutations())
+    sites(mut out, "army_stat", engine.events.ArmyStatMutations.mutations())
+    sites(mut out, "census", engine.events.CensusMutations.mutations())
+    sites(mut out, "role", engine.events.CharacterRoleMutations.mutations())
+    sites(mut out, "engagement", engine.events.CombatEngagementMutations.mutations())
+    sites(mut out, "division_panel", engine.events.DivisionPanelMutations.mutations())
+    sites(mut out, "naval_tree", engine.events.NavalTreeMutations.mutations())
+    sites(mut out, "navy_ledger", engine.events.NavyLedgerMutations.mutations())
+    sites(mut out, "opinion", engine.events.OpinionMutations.mutations())
+    sites(mut out, "relation", engine.events.OpinionMutations.relations())
+    sites(mut out, "party", engine.events.PoliticalPartyMutations.mutations())
+    sites(mut out, "province_combat", engine.events.ProvinceCombatMutations.mutations())
+    sites(mut out, "province_unit", engine.events.ProvinceUnitMutations.mutations())
+    sites(mut out, "regional_mission", engine.events.RegionalMissionMutations.mutations())
+    sites(mut out, "ship_model", engine.events.ShipModelMutations.mutations())
+    sites(mut out, "leader", engine.events.UnitLeaderMutations.mutations())
+    sites(mut out, "wing_map", engine.events.AirWingEquipmentMutations.map_mutations())
+    sites(mut out, "diplomacy", engine.events.DiplomacyMutations.mutations())
+    sites(mut out, "strike", engine.events.NuclearStrikeSites.sites())
+    sites(mut out, "capacity", [engine.events.RaidMutations.daily_capacities()])
+    pairs(mut out, "adviser_pool", engine.events.AdvisorPoolMutations.mutations())
+    pairs(mut out, "air_base", engine.events.AirBaseMutations.mutations())
+    pairs(mut out, "wing", engine.events.AirWingEquipmentMutations.mutations())
+    pairs(mut out, "building", engine.events.BuildingMutations.mutations())
+    pairs(mut out, "roster", engine.events.CharacterRosterMutations.mutations())
+    pairs(mut out, "subunit", engine.events.LocalSubunitMutations.mutations())
+    pairs(mut out, "group", engine.events.OrdersGroupMutations.mutations())
+    pairs(mut out, "party_leader", engine.events.PartyLeaderMutations.mutations())
+    pairs(mut out, "raid", engine.events.RaidMutations.mutations())
+    pairs(mut out, "railway", engine.events.RailwayMutations.mutations())
+    pairs(mut out, "flag", engine.events.ScriptFlagMutations.mutations())
+    pairs(mut out, "template", engine.events.TemplateMutations.mutations())
+    pairs(mut out, "world", engine.events.WorldInputMutations.mutations())
+    pairs(mut out, "membership", engine.events.OrderMembershipMutations.mutations())
+    let territory = engine.events.TerritoryMutations.mutations()
+    for i in 0..territory.len() {
+        let (site, receiver) = territory[i]
+        row(mut out, "territory", (i, site.name.clone(), site.rva))
+        match receiver {
+            .Province => row(mut out, "territory rows", "Province")
+            .State(rows) => row(mut out, "territory rows", (rows.state, rows.provinces))
+            .EveryProvince => row(mut out, "territory rows", "EveryProvince")
+            .EveryState => row(mut out, "territory rows", "EveryState")
+        }
+    }
+    triples(mut out, "goal", engine.events.FactionGoalMutations.mutations())
+    triples(mut out, "companion", engine.events.FactionCompanionMutations.mutations())
+    triples(mut out, "politics", engine.events.PoliticalStatusMutations.mutations())
+    triples(mut out, "variable", engine.events.ScriptVariableMutations.mutations())
+    let inputs = engine.events.CountryInputMutations.mutations()
+    for i in 0..inputs.len() {
+        let (site, receiver, tables) = inputs[i]
+        row(mut out, "input", ((i, site.name.clone(), site.rva), (receiver, receiver.own(), receiver.renames()), tables))
+    }
+    let domains: [engine.events.PoliticalStatusMutationsDomain; 3] = [.Structure, .Popularity, .Both]
+    for domain in domains { row(mut out, "politics domain", (domain.structure(), domain.popularity())) }
+    let bases: [engine.events.AirBaseMutationsReceiver; 3] = [.Base, .Pool, .Manager]
+    for receiver in bases { row(mut out, "air base handle", receiver.handle()) }
+    let doctrines = engine.events.DoctrineMutations.sites()
+    for i in 0..doctrines.len() { row(mut out, "doctrine", ((i, doctrines[i].name.clone(), doctrines[i].rva), doctrines[i].domain)) }
+    let ledgers = engine.events.WarParticipationSites.sites()
+    for i in 0..ledgers.len() { row(mut out, "war_ledger", ((i, ledgers[i].name.clone(), ledgers[i].rva), ledgers[i].columns)) }
+}
+
+priv fn push_events(mut out: str) {
+    let gains = engine.events.ExperienceGainSites.sites()
+    for i in 0..gains.len() { row(mut out, "gain", ((i, gains[i].rva), (gains[i].branch, gains[i].air_argument))) }
+    let destructions = engine.events.EquipmentDestruction.sites()
+    for i in 0..destructions.len() {
+        let site = destructions[i]
+        let target = if site.kind is .Call { target } { Option<exe.Rva>.Some(target) } else { Option<exe.Rva>.None }
+        row(mut out, "destruction", ((i, std.arena.Ordinal.index(site.id), site.id.is_supplemental()), (site.name.clone(), site.rva), target))
+    }
+    let keys = engine.events.BuildingDamageSites.caller_keys()
+    for i in 0..keys.len() {
+        let (place, cause) = engine.events.BuildingDamageSites.CALLERS[i]
+        row(mut out, "damage", ((i, place), keys[i], cause))
+    }
+    scripts(mut out, "registry_entries", engine.events.ScriptEventSites.registry_entries())
+    scripts(mut out, "delayed_entries", engine.events.ScriptEventSites.delayed_entries())
+    scripts(mut out, "delayed_taps", engine.events.ScriptEventSites.delayed_taps())
+    scripts(mut out, "taps", engine.events.ScriptEventSites.taps())
+    scripts(mut out, "lifecycle_entries", engine.events.ScriptEventSites.lifecycle_entries())
+    scripts(mut out, "lifecycle_taps", engine.events.ScriptEventSites.lifecycle_taps())
+    scripts(mut out, "decision_entries", engine.events.ScriptEventSitesDecisions.entries())
+    scripts(mut out, "decision_calls", engine.events.ScriptEventSitesDecisions.calls())
+    scripts(mut out, "decision_taps", engine.events.ScriptEventSitesDecisions.taps())
+    scripts(mut out, "verdict", engine.events.EventWindowSites.verdict_taps())
+    scripts(mut out, "presentation", engine.events.EventWindowSites.presentation_taps())
+    scripts(mut out, "script_single", [
+        engine.events.ScriptEventSites.register()
+        engine.events.ScriptEventSites.remove_pending()
+        engine.events.ScriptEventSites.retire_pending()
+        engine.events.ScriptEventSites.insert_fired()
+        engine.events.ScriptEventSites.delayed_pass()
+        engine.events.ScriptEventSites.mission_reactivated()
+        engine.events.ScriptEventSites.activate_targeted()
+    ])
+    scripts(mut out, "decision_single", [
+        engine.events.ScriptEventSitesDecisions.clean_targeted()
+        engine.events.ScriptEventSitesDecisions.clean_targeted_timed()
+        engine.events.ScriptEventSitesDecisions.reactivate_targeted_days()
+        engine.events.ScriptEventSitesDecisions.reactivate_targeted_state()
+        engine.events.ScriptEventSitesDecisions.request_targeted()
+        engine.events.ScriptEventSitesDecisions.request_targeted_timed()
+        engine.events.ScriptEventSitesDecisions.timed_selection_result()
+        engine.events.ScriptEventSitesDecisions.targeted_selection_result()
+        engine.events.ScriptEventSitesDecisions.candidate_finalization()
+        engine.events.ScriptEventSitesDecisions.hourly_update()
+        engine.events.ScriptEventSitesDecisions.clear_candidates()
+    ])
+    scripts(mut out, "decision_effect", engine.events.Decision.event_feed_entries())
+    let entries = engine.events.EventFeedSitesProvenance.entries()
+    for i in 0..entries.len() {
+        row(mut out, "entry", (i, entries[i].name.clone(), entries[i].rva))
+        for caller in entries[i].callers { row(mut out, "entry caller", (i, caller.return_rva, caller.route.clone())) }
+    }
+    callers(mut out, "diplomacy caller", engine.events.EventFeedSitesProvenance.diplomacy_callers())
+    callers(mut out, "civil war caller", engine.events.EventFeedSitesProvenance.civil_war_callers())
+    callers(mut out, "state owner caller", engine.events.EventFeedSitesProvenance.state_owner_callers())
+    let hooks = [
+        engine.events.PoliticsSites.add_political_power()
+        engine.events.PoliticsSites.add_political_power_no_deficit()
+        engine.events.PoliticsSites.set_political_power()
+        engine.events.PoliticsSites.set_political_power_effect()
+        engine.events.PoliticsSites.clear_politics()
+        engine.events.PoliticsSites.reset_country()
+        engine.events.PoliticsSites.add_command_power()
+        engine.events.PoliticsSites.spend_command_power()
+        engine.events.PoliticsSites.allocate_command_power()
+        engine.events.PoliticsSites.release_command_power()
+        engine.events.PoliticsSites.activate_ability()
+        engine.events.PoliticsSites.ability_upkeep()
+        engine.events.PoliticsSites.ground_crew()
+        engine.events.PoliticsSites.set_ruling_party()
+        engine.events.PoliticsSites.force_ruling_party()
+        engine.events.PoliticsSites.setup_politics()
+        engine.events.PoliticsSites.fallback_ruling_party()
+        engine.events.PoliticsSites.daily_political_rate()
+        engine.events.PoliticsSites.daily_pp_modifier()
+        engine.events.PoliticsSites.pp_signal()
+        engine.events.PoliticsSites.pp_signal_no_deficit()
+    ]
+    for site in hooks { row(mut out, "power", (site.name.clone(), site.rva, site.commit)) }
+    for site in engine.events.PoliticsSites.scopes() { row(mut out, "power", (site.name.clone(), site.rva, site.commit)) }
+    for site in engine.events.PoliticsSites.charging_callers() { row(mut out, "charging", (site.name.clone(), site.rva)) }
+}
+
+priv fn push_numbers(mut out: str) {
+    let places: [exe.Rva] = [
+        engine.events.EventFeedSites.war().rva
+        engine.events.EventFeedSites.war().target_rva
+        engine.events.EventFeedSites.annex().rva
+        engine.events.EventFeedSites.annex().target_rva
+        engine.events.PoliticsSites.DAILY_PP_CALLER
+        engine.events.PoliticsSites.TIMED_PP_CALLER
+        engine.events.PoliticsSites.DAILY_CP_CALLER
+        engine.events.PoliticsSites.BLOCKADE_COST_DEFINE_RVA
+        engine.events.BuildingDamageSites.APPLY_DAMAGE_RVA
+        engine.events.OperationOutcomeSites.COMPLETION_RVA
+        engine.events.PeaceFinalizerSite.RVA
+        engine.events.PeaceFinalizerSite.RETURN_RVA
+        engine.events.MapEventSites.SCRIPTED_REFRESH_CALL_RVA
+        engine.events.MapEventSites.FAKE_REVEAL_VISIBILITY_CALL_RVA
+        engine.events.MapEventSites.RAILWAY_OVERRUN_RVA
+        engine.events.MapEventSites.CRITICAL_BOMBARDMENT_TAP_RVA
+        engine.events.MapEventSites.GENERAL_CAPTURE_CALL_RVA
+        engine.events.MapEventSites.PARADROP_LANDING_CALL_RVA
+        engine.events.MapEventSites.RESISTANCE_ACTIVITY_RVA
+        engine.events.MapEventSites.BUILDING_NOTIFICATION_RVA
+        engine.events.MapEventSites.FOG_OF_WAR_RVA
+        engine.events.WorldLifetimeSites.CONSTRUCT
+        engine.events.WorldLifetimeSites.RESET
+        engine.events.WorldLifetimeSites.DELETE
+        engine.events.WorldLifetimeSites.STATE_RELOAD
+        engine.events.WorldLifetimeSites.STRAITS_RELOAD
+        engine.events.EventWindowSites.WINDOW_VTABLE_RVA
+        engine.events.ScriptEventSites.OPTION_COMMAND_VTABLE_RVA
+        engine.events.Decision.MISSION_COMPLETION_RETURN_RVA
+        engine.events.DecisionRuntime.ADMISSION_OVERRIDE_RVA
+        engine.events.AirWingEquipmentMutations.SUBTRACT_VARIANT_RVA
+        engine.events.CombatEngagementMutations.COMBAT_MANAGER_VTABLE_RVA
+        engine.events.PoliticalStatusMutations.SET_POPULARITY_RVA
+        engine.events.ScriptVariableMutations.CLEAR_RVA
+        engine.events.ScriptVariableMutations.END_CONTEXT_RVA
+        engine.events.ScriptVariableMutations.TLS_INDEX_RVA
+        engine.events.CountryInputMutations.PROVINCE_WEATHER_REBUILD_RVA
+        engine.events.DoctrineMutations.EFFECTIVE_GAIN_STORES[0]
+        engine.events.DoctrineMutations.EFFECTIVE_GAIN_STORES[1]
+        engine.events.Event.VTABLE_RVA
+        engine.events.Nuke.VTABLE_RVA
+        engine.events.EventScope.VTABLE_RVA
+        engine.events.CountryExperienceStatus.VTABLE_RVA
+        engine.events.Decision.VTABLE_RVA
+        engine.events.DecisionCooldown.VTABLE_RVA
+        engine.events.DecisionStatus.VTABLE_RVA
+        engine.events.TimedDecision.VTABLE_RVA
+        engine.events.TargetedDecision.VTABLE_RVA
+        engine.events.TargetedDecision.TARGET_VTABLE_RVA
+    ]
+    out.push("places : ${places.len()} [")
+    all(mut out, places)
+    out.push(" ]\n")
+    numbers(mut out, "input numbers", [
+        engine.events.CountryInputMutations.SYNC_RESEARCH_SLOTS
+        engine.events.CountryInputMutations.GROW_INTEL_NETWORK
+        engine.events.CountryInputMutations.PROJECT_REWARD_OPTION
+        engine.events.CountryInputMutations.PROJECT_DATABASE_RESYNC
+        engine.events.CountryInputMutations.REBUILD_LOCALIZED_NAME
+        engine.events.CountryInputMutations.REMOVE_UNIT_LEADER
+        engine.events.CountryInputMutations.FACTION_SHARING_BASE
+        engine.events.CountryInputMutations.WEATHER_EXPIRY_REBUILD
+        engine.events.CountryInputMutations.RESEARCH_PROGRESS
+        engine.events.CountryInputMutations.SET_RECRUITMENT_TARGET
+        engine.events.CountryInputMutations.SET_RECRUITMENT_RATIO
+        engine.events.CountryInputMutations.ADD_EXILE_MANPOWER
+        engine.events.CountryInputMutations.RESTORE_EXILE_MANPOWER
+        engine.events.CountryInputMutations.USE_EXILE_MANPOWER
+        engine.events.CountryInputMutations.SET_EXILE_MANPOWER_CAP
+        engine.events.CountryInputMutations.ADD_EXILE_LEGITIMACY
+        engine.events.CountryInputMutations.SET_EXILE_LEGITIMACY
+        engine.events.CountryInputMutations.EXILE_EQUIPMENT_LEGITIMACY
+        engine.events.CountryInputMutations.REFRESH_WING_CREWS
+        engine.events.CountryInputMutations.REFRESH_SHIP_CREWS
+        engine.events.CountryInputMutations.REMOVE_SHIP_CREWS
+        engine.events.CountryInputMutations.ADD_SENT_EXPEDITIONARY
+        engine.events.CountryInputMutations.REMOVE_SENT_EXPEDITIONARY
+        engine.events.CountryInputMutations.EFFECT_PROGRESS_SOURCE.to_u64()
+        engine.events.CountryInputMutations.WEATHER_WRITERS.0
+        engine.events.CountryInputMutations.WEATHER_WRITERS.1
+        engine.events.CountryInputMutations.CREW_WRITERS.0
+        engine.events.CountryInputMutations.CREW_WRITERS.1
+    ])
+    numbers(mut out, "other numbers", [
+        engine.events.ArmyStatMutations.EXPERIENCE_FIRST
+        engine.events.ArmyStatMutations.HISTORY_FIRST
+        engine.events.ArmyStatMutations.EXPERIENCE_TEMPLATE_SITE
+        engine.events.BuildingMutations.DAMAGE_STEP
+        engine.events.NavalTreeMutations.COUNTRY_SITES
+        engine.events.OrdersGroupMutations.DAILY_UPDATE
+        engine.events.FactionCompanionMutations.ACCOUNT_STORE_FIRST
+        engine.events.RaidMutations.FIRST_ROUTE_SITE
+        engine.events.RaidMutations.ORIGIN_ROUTE_SITE
+        engine.events.UnitLeaderMutations.EXILE_GENERATION
+        engine.events.UnitLeaderMutations.EXILE_REMOVAL
+        engine.events.UnitLeaderMutations.DEPLOYMENT_PAYMENTS[0]
+        engine.events.UnitLeaderMutations.DEPLOYMENT_PAYMENTS[1]
+        engine.events.DoctrineMutations.DOMAINS
+        engine.events.WorldInputMutations.DOMAINS
+        engine.events.AirWingEquipmentMutations.RAID_LIFETIME_KEY
+        engine.events.PoliticsSites.DAILY_RECORDS
+        engine.events.NuclearStrikeSites.RAILWAY_GUN_CLASS.to_u64()
+    ])
+    numbers(mut out, "role numbers", [
+        engine.events.CharacterRoleMutations.COUNTRY_LEADER_MODIFIERS
+        engine.events.CharacterRoleMutations.COUNTRY_LEADER_DESTROY
+        engine.events.CharacterRoleMutations.COUNTRY_LEADER_MAP_INSERT
+        engine.events.CharacterRoleMutations.COUNTRY_LEADER_CREATE
+        engine.events.CharacterRoleMutations.ADVISOR_MODIFIERS
+        engine.events.CharacterRoleMutations.COUNTRY_LEADER_IDEOLOGY
+        engine.events.CharacterRoleMutations.CHARACTER_NAME
+        engine.events.CharacterRoleMutations.CHARACTER_REPAIR
+        engine.events.CharacterRosterMutations.PUSH
+        engine.events.CharacterRosterMutations.CLEAR
+        engine.events.CharacterRosterMutations.SCIENTIST_BUILD
+        engine.events.CharacterRosterMutations.SCIENTIST_ATTACH
+        engine.events.CharacterRosterMutations.SCIENTIST_CLEAR
+        engine.events.CharacterRosterMutations.SCIENTIST_TRAIT_ADD
+        engine.events.CharacterRosterMutations.SCIENTIST_TRAIT_REMOVE
+        engine.events.CharacterRosterMutations.SCIENTIST_TRAIT_RESET
+    ])
+    numbers(mut out, "offsets of changes", [
+        engine.events.AirWingEquipmentMutations.MISSION.offset
+        engine.events.AirWingEquipmentMutations.TRAINING_STOP.offset
+        engine.events.AirWingEquipmentMutations.POOL.offset
+        engine.events.AirWingEquipmentMutations.ATTACHMENT_COVERAGE.original
+        engine.events.AirWingEquipmentMutations.RAID_REFERENCE.original
+        engine.events.CombatEngagementMutations.CHANGE_CONTROLLER_TARGET.offset
+        engine.events.CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER.offset
+        engine.events.LocalSubunitMutations.BONUS_LIST.offset
+        engine.events.LocalSubunitMutations.CLONE_COUNT.offset
+        engine.events.PartyLeaderMutations.VECTOR.offset
+        engine.events.ScriptVariableMutations.TEMPORARY_STORE.offset
+        engine.events.TemplateMutations.DATA.offset
+        engine.events.TemplateMutations.OCCUPATION_PARENT.offset
+        engine.events.TemplateMutations.OCCUPATION_MEMBERSHIP.offset
+        engine.events.TemplateMutations.EFFECT_SCOPE_COUNTRY.offset
+        engine.events.TemplateMutations.COMMAND_COUNTRY.offset
+        engine.events.WorldInputMutations.CONTAINER_COUNTRY.offset
+    ])
+    numbers(mut out, "offsets of events", [
+        engine.events.ScriptEventSites.DISPATCH_ACTOR_HOME.offset
+        engine.events.ScriptEventSites.DISPATCH_SCOPE_HOME.offset
+        engine.events.ScriptEventSites.OPTION_COMMAND_INSTANCE.offset
+        engine.events.ScriptEventSites.OPTION_COMMAND_ACTOR.offset
+        engine.events.ScriptEventSites.OPTION_COMMAND_SCOPE.offset
+        engine.events.EventWindowSites.WINDOW_PENDING_INSTANCE.offset
+        engine.events.EventWindowSites.WINDOW_EVENT.offset
+        engine.events.EventWindowSites.WINDOW_ACTOR_TAG.offset
+        (-engine.events.EventWindowSites.TITLE_STRING_FROM_FRAME).to_u64()
+        (-engine.events.EventWindowSites.DESCRIPTION_STRING_FROM_FRAME).to_u64()
+        (-engine.events.EventWindowSites.PICTURE_RESOLVED_FROM_FRAME).to_u64()
+        engine.events.EventWindowSites.PICTURE_KEY_FROM_STACK.offset
+        engine.events.ScriptEventRegistry.PENDING_STRIDE
+        engine.events.ScriptEventRegistry.PENDING_INSTANCE.offset
+        engine.events.Event.REFERENCE.offset
+        engine.events.Event.TOKEN.offset
+        engine.events.Event.OPTIONS.offset
+        engine.events.Event.OPTION_COUNT.offset
+        engine.events.Event.OPERATIVE_CHROME.offset
+        engine.events.Event.LEADER_CHROME.offset
+        engine.events.Event.MAJOR.offset
+        engine.events.Event.HIDDEN.offset
+        engine.events.Event.NEWS_CHROME.offset
+        engine.events.Event.FIRE_FOR_SENDER.offset
+        engine.events.Event.OPTION_TRIGGER_COUNT.offset
+    ])
+    numbers(mut out, "offsets of decisions", [
+        engine.events.Decision.TOKEN.offset
+        engine.events.Decision.TARGETED_TIMED.offset
+        engine.events.DecisionCooldown.DEFINITION.offset
+        engine.events.DecisionCooldown.DAYS.offset
+        engine.events.TimedDecision.DEFINITION.offset
+        engine.events.TimedDecision.DAYS.offset
+        engine.events.TimedDecision.STATE.offset
+        engine.events.TimedDecision.STATE_ACTIVE.to_u64()
+        engine.events.TargetedDecision.DEFINITION.offset
+        engine.events.TargetedDecision.SELECTOR_VIEW.offset
+        engine.events.TargetedDecision.SELECTOR_COUNTRY.offset
+        engine.events.TargetedDecision.SELECTOR_NUMERIC.offset
+        engine.events.TargetedDecision.STATE.offset
+        engine.events.TargetedDecision.IGNORE.offset
+        engine.events.TargetedDecision.DAYS.offset
+        engine.events.DecisionStatus.COUNTRY.offset
+        engine.events.DecisionStatus.DECISIONS_TAKEN.offset
+        engine.events.DecisionStatus.RE_ENABLE.offset
+        engine.events.DecisionStatus.REMOVE.offset
+        engine.events.DecisionStatus.ACTIVE_TIMED.offset
+        engine.events.DecisionStatus.TARGETED.offset
+        engine.events.DecisionStatus.TARGETED_TIMED.offset
+        engine.events.DecisionStatus.RANDOM_ITEMS.offset
+        engine.events.DecisionStatus.RANDOM_ITEM_STRIDE
+        engine.events.DecisionStatus.RANDOM_ITEM_DEFINITION.offset
+        engine.events.DecisionStatus.RANDOM_ITEM_SEED.offset
+        engine.events.DecisionStatus.RANDOM_ITEM_TARGET.offset
+        engine.events.DecisionRuntime.CANDIDATE_HEADERS[0].offset
+        engine.events.DecisionRuntime.CANDIDATE_HEADERS[1].offset
+        engine.events.DecisionRuntime.CANDIDATE_HEADERS[2].offset
+        engine.events.DecisionRuntime.CANDIDATE_HEADERS[3].offset
+        engine.events.DecisionRuntime.CANDIDATE_STRIDE
+        engine.events.DecisionRuntime.CANDIDATE_DEFINITION.offset
+        engine.events.DecisionRuntime.CANDIDATE_ROOT.offset
+        engine.events.DecisionRuntime.IGNORED_TOKENS.offset
+        engine.events.DecisionRuntime.REMOVAL_PASS_ACTIVE.offset
+        engine.events.DecisionRuntime.EXPLICIT_TARGETS.offset
+        engine.events.DecisionRuntime.REMOVE_REQUESTED.offset
+    ])
+    numbers(mut out, "receiver arguments", engine.events.ShipModelMutations.RECEIVER_ARGUMENT)
+    row(mut out, "window failures", (engine.events.EventWindowSites.VERDICT_FAILURE, engine.events.EventWindowSites.PRESENTATION_FAILURE))
+}

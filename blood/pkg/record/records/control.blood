@@ -1,0 +1,118 @@
+/// What the collector tells beside the hours: commands, the clock, losses, and how recording ended.
+namespace record.records
+
+@derive(Eq)
+pub enum Control {
+    PlayerCommands { session: u64, packet: Packet }
+    /// The collector let go of the game.
+    Detach { session: u64, last_hour: Option<i32> }
+    /// At this tick of the computer's clock the game stood at this hour.
+    ClockWitness { session: u64, qpc: u64, hour: i32, load_signal: Option<i64> }
+    GapSummary { session: u64, dropped_frames: u64, reason: str }
+    /// Recording went on without some of its parts.
+    Partial { session: u64, reason: str, failed_hour: Option<i32> }
+    /// What happened after one hour and up to another is not known.
+    EventLoss { session: u64, branch: u64, after_hour: i32, hour: i32 }
+}
+
+const DETACH: u8 = 4
+const CLOCK_WITNESS: u8 = 5
+const GAP_SUMMARY: u8 = 6
+const PARTIAL: u8 = 7
+const EVENT_LOSS: u8 = 8
+const EARLIER_COMMANDS: u8 = 9
+const COMMANDS: u8 = 10
+
+pub fn Control.session(control: Control) -> u64 {
+    match control {
+        .PlayerCommands { session, .. } => session
+        .Detach { session, .. } => session
+        .ClockWitness { session, .. } => session
+        .GapSummary { session, .. } => session
+        .Partial { session, .. } => session
+        .EventLoss { session, .. } => session
+    }
+}
+
+priv fn put_head(mut out: std.bytes.Bytes, tag: u8, session: u64) {
+    out.push_byte(tag)
+    out.push_u64_le(session)
+}
+
+pub fn Control.put(control: Control, mut out: std.bytes.Bytes) needs { codec.zstd.Library } fails { record.Invalid } {
+    match control {
+        .PlayerCommands { session, packet } => {
+            put_head(mut out, if packet.layout == .Earlier { EARLIER_COMMANDS } else { COMMANDS }, session)
+            packet.put(mut out)?
+        }
+        .Detach { session, last_hour } => {
+            put_head(mut out, DETACH, session)
+            put_hour(mut out, last_hour)
+        }
+        .ClockWitness { session, qpc, hour, load_signal } => {
+            put_head(mut out, CLOCK_WITNESS, session)
+            out.push_u64_le(qpc)
+            put_i32(mut out, hour)
+            put_flag(mut out, load_signal.is_some())
+            if load_signal is .Some(signal) { out.push_u64_le(signal.to_u64()) }
+        }
+        .GapSummary { session, dropped_frames, reason } => {
+            if dropped_frames == 0 || is_blank(reason) { fail record.Invalid { why: "gap summary needs a count and reason" } }
+            put_head(mut out, GAP_SUMMARY, session)
+            out.push_u64_le(dropped_frames)
+            put_text(mut out, reason)?
+        }
+        .Partial { session, reason, failed_hour } => {
+            if is_blank(reason) { fail record.Invalid { why: "partial capture needs a reason" } }
+            put_head(mut out, PARTIAL, session)
+            put_text(mut out, reason)?
+            put_hour(mut out, failed_hour)
+        }
+        .EventLoss { session, branch, after_hour, hour } => {
+            if after_hour >= hour { fail record.Invalid { why: "event loss must end after it begins" } }
+            put_head(mut out, EVENT_LOSS, session)
+            out.push_u64_le(branch)
+            put_i32(mut out, after_hour)
+            put_i32(mut out, hour)
+        }
+    }
+}
+
+pub fn Control.take(bytes: [u8], mut at: u64) -> Control fails { record.Invalid } {
+    let tag = record.codec.take_byte(bytes, mut at)?
+    Control.take_tagged(tag, bytes, mut at)?
+}
+
+/// The same behind a tag that was read already.
+pub fn Control.take_tagged(tag: u8, bytes: [u8], mut at: u64) -> Control fails { record.Invalid } {
+    if tag < DETACH || tag > COMMANDS { fail record.Invalid { why: "unknown control record tag" } }
+    let session = take_u64(bytes, mut at)?
+    match tag {
+        DETACH => .Detach { session, last_hour: take_hour(bytes, mut at)? }
+        CLOCK_WITNESS => {
+            let qpc = take_u64(bytes, mut at)?
+            let hour = take_i32(bytes, mut at)?
+            .ClockWitness { session, qpc, hour, load_signal: if take_flag(bytes, mut at)? { .Some(take_u64(bytes, mut at)?.to_i64()) } else { .None } }
+        }
+        GAP_SUMMARY => {
+            let dropped_frames = take_u64(bytes, mut at)?
+            let reason = take_text(bytes, mut at)?
+            if dropped_frames == 0 || is_blank(reason) { fail record.Invalid { why: "gap summary needs a count and reason" } }
+            .GapSummary { session, dropped_frames, reason }
+        }
+        PARTIAL => {
+            let reason = take_text(bytes, mut at)?
+            if is_blank(reason) { fail record.Invalid { why: "partial capture needs a reason" } }
+            .Partial { session, reason, failed_hour: take_hour(bytes, mut at)? }
+        }
+        EVENT_LOSS => {
+            let branch = take_u64(bytes, mut at)?
+            let after_hour = take_i32(bytes, mut at)?
+            let hour = take_i32(bytes, mut at)?
+            if after_hour >= hour { fail record.Invalid { why: "event loss must end after it begins" } }
+            .EventLoss { session, branch, after_hour, hour }
+        }
+        EARLIER_COMMANDS => .PlayerCommands { session, packet: Packet.take(bytes, mut at, .Earlier)? }
+        _ => .PlayerCommands { session, packet: Packet.take(bytes, mut at, .Clock)? }
+    }
+}

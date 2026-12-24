@@ -1,0 +1,206 @@
+namespace engine.events
+
+priv const FEED_GAME: u64 = 0x1000
+priv const NOBODY: u64 = 0x10000
+priv const WARRIOR: u64 = 0x20000
+priv const ATTACKED: u64 = 0x30000
+/// What the warrior thinks of the attacked country and the other way round.
+priv const CHOSEN: u64 = 0x23000
+priv const RETURNED: u64 = 0x33000
+priv const NEW_WAR: u64 = 0x50000
+priv const STACK: u64 = 0x70000
+priv const EVENT_SCOPE: u64 = 0x80000
+priv const EVENT_FROM: u64 = 0x81000
+priv const TALKS: u64 = 0x90000
+priv const FEED_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+
+priv fn put_feed_country(mut made: engine.country.Made, country: u64, id: u32, instance: u32) {
+    let diplomacy = country + 0x1000
+    made.put_table(country, engine.country.Country.VTABLE_RVA)
+    made.put_32(country + engine.country.Country.ID.offset, id)
+    made.put_32(country + engine.country.Country.SURRENDER_TARGET.offset, instance)
+    made.put_64(country + engine.country.Country.DIPLOMACY_STATUS.offset, diplomacy)
+    made.put_table(diplomacy, engine.parts.DiplomacyStatus.VTABLE_RVA)
+    made.put_64(diplomacy + engine.parts.DiplomacyStatus.COUNTRY.offset, country)
+    made.put_list(diplomacy + engine.parts.DiplomacyStatus.RELATIONS.offset, country + 0x2000, 4)
+}
+priv fn put_feed_relation(mut made: engine.country.Made, status: u64, diplomacy: u64, target: u32) {
+    made.put_table(status, engine.country.RelationStatus.VTABLE_RVA)
+    made.put_64(status + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, diplomacy)
+    made.put_32(status + engine.country.RelationStatus.TARGET_COUNTRY.offset, target)
+}
+/// Country 1 declares war on country 2, to which the references 2 and 3 lead, and an event of 1 comes from 2.
+priv fn feed_world() -> engine.country.Made {
+    let made = engine.country.Made.new(0, 0x92000)
+    made.put_elsewhere(engine.world.GameState.SINGLETON_RVA.at, FEED_GAME)
+    made.put_32(FEED_GAME + engine.world.GameState.CURRENT_HOUR.offset, 60_828_400)
+    made.put_list(FEED_GAME + engine.world.GameState.COUNTRIES.offset, 0x4000, 4)
+    made.put_list(FEED_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x5000, 4)
+    for (raw, country, canonical) in [(0u64, NOBODY, 0u32), (1, WARRIOR, 1), (2, ATTACKED, 2), (3, ATTACKED, 2)] {
+        made.put_64(0x4000 + raw * 8, country)
+        made.put_32(0x5000 + raw * 4, canonical)
+    }
+    put_feed_country(mut made, NOBODY, 0, 0xaaaa)
+    put_feed_country(mut made, WARRIOR, 1, 0xbbbb)
+    put_feed_country(mut made, ATTACKED, 2, 0xcccc)
+    made.put_64(WARRIOR + 0x2000 + 2 * 8, CHOSEN)
+    made.put_64(ATTACKED + 0x2000 + 8, RETURNED)
+    put_feed_relation(mut made, CHOSEN, WARRIOR + 0x1000, 2)
+    put_feed_relation(mut made, RETURNED, ATTACKED + 0x1000, 1)
+    made.put_table(NEW_WAR, engine.country.WarRelation.VTABLE_RVA)
+    made.put_32(NEW_WAR + engine.country.Relation.TYPE_ID.offset, game.values.fixed_tokens.FixedToken.WarRelation.id())
+    made.put_32(NEW_WAR + engine.country.Relation.FIRST_COUNTRY.offset, 1)
+    made.put_32(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset, 2)
+    for (at, value) in [(0x1d8u64, 0xd8_1bffu64), (0x448, 0xd8_167d), (0x438, CHOSEN), (0x4a8, 0xd9_8a1e)] { made.put_64(STACK + at, value) }
+    made.put_table(EVENT_SCOPE, EventScope.VTABLE_RVA)
+    made.put_table(EVENT_FROM, EventScope.VTABLE_RVA)
+    made.put_64(EVENT_SCOPE + EventScope.FROM.offset, EVENT_FROM)
+    made.put_32(EVENT_SCOPE + EventScope.COUNTRY_TAG.offset, 1)
+    made.put_32(EVENT_FROM + EventScope.COUNTRY_TAG.offset, 2)
+    made
+}
+priv fn tie(mut made: engine.country.Made) { for status in [CHOSEN, RETURNED] { made.put_64(status + engine.country.RelationStatus.WAR_RELATION.offset, NEW_WAR) } }
+priv const CALL: WarFrame = WarFrame { rsp_before_call: STACK, rcx: CHOSEN, rdx: NEW_WAR, rdi: NEW_WAR }
+priv fn before_war(made: engine.country.Made, frame: WarFrame) -> Result<WarPending, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } { return try EventFeedSites.war_before(frame) }
+}
+priv fn no_war(made: engine.country.Made) -> str { if before_war(made, CALL) is .Err(refused) { refused.why.clone() } else { "" } }
+priv fn after_war(made: engine.country.Made, pending: WarPending) -> Result<EventFeedSitesOperands, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } { return try EventFeedSites.war_returned(pending) }
+}
+
+test "a war is told with who began it, how it came and the hour in which it was declared" {
+    for (caller, source) in [(0xd9_8a1eu64, EventFeedSitesSource.Declaration), (0xd9_ed0a, .Join), (0x116_8728, .CivilWarWarTransfer)] {
+        let made = feed_world().with_64(STACK + 0x4a8, caller)
+        let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+        tie(mut made)
+        made.put_32(FEED_GAME + engine.world.GameState.CURRENT_HOUR.offset, 60_828_520)
+        let told = EventFeedSitesOperands { source, hour: 60_828_400, actor: CountryIdentity { reference: 1, id: 1, instance: 0xbbbb }, target: CountryIdentity { reference: 2, id: 2, instance: 0xcccc } }
+        assert pending.operands() == told
+        assert after_war(made, pending) == .Ok(told)
+        // The same pair in the same hour is told again.
+        assert after_war(made, pending) == .Ok(told)
+    }
+}
+
+test "a call that doesn't look like the game's own is no war" {
+    let made = feed_world()
+    for at in [0x1d8u64, 0x448, 0x438] { assert no_war(made.with_64(STACK + at, 0)) == "event feed war creator frame mismatch" }
+    assert no_war(made.with_64(STACK + 0x4a8, 0x1234)) == "event feed war producer is unclassified"
+    assert before_war(made, WarFrame { rsp_before_call: STACK - 8, ..CALL }).is_err()
+}
+
+test "two numbers for one country are the same only if both lead to its object" {
+    let made = feed_world().with_32(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset, 3)
+    let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+    assert pending.operands().target.id == 2
+    assert no_war(made.with_32(0x5000 + 3 * 4, 1)) == "event feed creator and candidate pair mismatch"
+    // The number leads to a slot that holds another country's object.
+    let torn = no_war(made.with_32(0x5000 + 3 * 4, 3))
+    assert torn != "" && torn != "event feed creator and candidate pair mismatch"
+}
+
+test "countries behind the first thousands are found as well" {
+    for slots in [1500u64, 5000] {
+        let target = slots - 1
+        let made = feed_world()
+        let countries = made.alloc(slots * 8)
+        let links = made.alloc(slots * 4)
+        let mine = made.alloc(slots * 8)
+        let theirs = made.alloc(slots * 8)
+        made.put_list(FEED_GAME + engine.world.GameState.COUNTRIES.offset, countries, slots.to_u32())
+        made.put_list(FEED_GAME + engine.world.GameState.COUNTRY_LINKS.offset, links, slots.to_u32())
+        for (slot, country) in [(0u64, NOBODY), (1, WARRIOR), (target, ATTACKED)] {
+            made.put_64(countries + slot * 8, country)
+            made.put_32(links + slot * 4, slot.to_u32())
+        }
+        for at in [ATTACKED + engine.country.Country.ID.offset, CHOSEN + engine.country.RelationStatus.TARGET_COUNTRY.offset, NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset] { made.put_32(at, target.to_u32()) }
+        made.put_list(WARRIOR + 0x1000 + engine.parts.DiplomacyStatus.RELATIONS.offset, mine, slots.to_u32())
+        made.put_list(ATTACKED + 0x1000 + engine.parts.DiplomacyStatus.RELATIONS.offset, theirs, slots.to_u32())
+        made.put_64(mine + target * 8, CHOSEN)
+        made.put_64(theirs + 8, RETURNED)
+        let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+        tie(mut made)
+        let .Ok(told) = after_war(made, pending) else { assert false; return }
+        assert told.target.id == target.to_u32()
+    }
+}
+
+test "a war against nobody names the country with the number 0, which must have that number" {
+    let made = feed_world()
+    made.put_32(CHOSEN + engine.country.RelationStatus.TARGET_COUNTRY.offset, 0)
+    made.put_32(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset, 0)
+    made.put_64(WARRIOR + 0x2000, CHOSEN)
+    made.put_64(NOBODY + 0x2000 + 8, 0x13000)
+    put_feed_relation(mut made, 0x13000, NOBODY + 0x1000, 1)
+    let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+    for status in [CHOSEN, 0x13000] { made.put_64(status + engine.country.RelationStatus.WAR_RELATION.offset, NEW_WAR) }
+    let .Ok(told) = after_war(made, pending) else { assert false; return }
+    assert told.target == CountryIdentity { reference: 0, id: 0, instance: 0xaaaa }
+    assert no_war(made.with_32(NOBODY + engine.country.Country.ID.offset, 2)) == "event feed reserved country ID differs"
+}
+
+test "a war that is called off, not tied on both sides or half unreadable is not told" {
+    let made = feed_world()
+    let .Ok(pending) = before_war(made, CALL) else { assert false; return }
+    let tied = made.clone()
+    tie(mut tied)
+    for at in [engine.country.Relation.CANCEL.offset, engine.country.Relation.RETIRED.offset] {
+        let off = made.clone()
+        off.put_8(NEW_WAR + at, 1)
+        assert no_war(off) == "event feed candidate canceled or retired"
+        tie(mut off)
+        assert engine.country.why(after_war(off, pending)) == "event feed candidate canceled or retired"
+    }
+    for status in [CHOSEN, RETURNED] {
+        assert engine.country.why(after_war(tied.with_64(status + engine.country.RelationStatus.WAR_RELATION.offset, NEW_WAR + 0x1000), pending)) == "event feed candidate reciprocal attachment not proved"
+    }
+    assert engine.country.why(after_war(tied.without(NEW_WAR + engine.country.Relation.SECOND_COUNTRY.offset + 3, 1), pending)) == "event feed operand unreadable"
+}
+
+priv const ANNEX_CALL: AnnexFrame = AnnexFrame { rbp: EVENT_SCOPE - 0xa0, r8: EVENT_SCOPE, r9: 0 }
+priv fn annexed(made: engine.country.Made, frame: AnnexFrame) -> Result<EventFeedSitesOperands, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } { return try EventFeedSites.annex_before(frame) }
+}
+test "an annexation is told by its two scopes, and an incomplete one isn't told" {
+    let made = feed_world()
+    let .Ok(told) = annexed(made.with_32(EVENT_SCOPE + EventScope.COUNTRY_TAG.offset, 0).with_32(EVENT_FROM + EventScope.COUNTRY_TAG.offset, 3), ANNEX_CALL) else { assert false; return }
+    assert told.source == .Annex
+    assert told.actor == CountryIdentity { reference: 0, id: 0, instance: 0xaaaa }
+    assert told.target == CountryIdentity { reference: 3, id: 2, instance: 0xcccc }
+    assert told.target.same_country(CountryIdentity { reference: 2, id: 2, instance: 0 }) && !told.target.same_country(told.actor)
+    assert engine.country.why(annexed(made.with_64(EVENT_SCOPE + EventScope.FROM.offset, 0), ANNEX_CALL)) == "event feed object identity mismatch"
+    for frame in [AnnexFrame { r9: 1, ..ANNEX_CALL }, AnnexFrame { rbp: EVENT_SCOPE, ..ANNEX_CALL }] { assert engine.country.why(annexed(made, frame)) == "event feed annex register frame mismatch" }
+    assert engine.country.why(annexed(made.without(EVENT_FROM + EventScope.COUNTRY_TAG.offset + 3, 1), ANNEX_CALL)) == "event feed operand unreadable"
+}
+
+test "the world of a hook knows its countries, wars, conferences and states, each by what it is" {
+    let made = feed_world()
+    made.put_table(TALKS, engine.parts.PeaceConference.VTABLE_RVA)
+    made.put_64(TALKS + engine.parts.PeaceConference.REFERENCE.offset, 0x7_0000_0031)
+    made.put_32(TALKS + MAIN_LOSER_AT, 2)
+    made.put_32(TALKS + MAIN_WINNER_AT, 1)
+    let province_state = TALKS + 0x1000
+    made.put_table(province_state, engine.world.State.VTABLE_RVA)
+    made.put_32(province_state + engine.world.State.ID.offset, 64)
+    made.put_32(province_state + engine.world.State.OWNER.offset, 2)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } {
+        let world = EventFeedSitesProvenanceWorld.new()?
+        assert (world.state_pointer(), world.hour()?) == (FEED_GAME, 60_828_400)
+        assert world.country_object(WARRIOR)?.instance == 0xbbbb
+        assert world.country(3)?.id == 2
+        let sides = world.war_endpoints(NEW_WAR)?
+        assert (sides[0].id, sides[1].id) == (1, 2)
+        let (reference, pair) = world.conference(TALKS)?
+        assert (reference, pair[0].id, pair[1].id) == (0x7_0000_0031, 1, 2)
+        assert EventFeedSitesProvenance.conference_reference(TALKS)? == 0x7_0000_0031
+        assert (try world.war_endpoints(TALKS)).is_err()
+        assert (try world.country_object(NEW_WAR)).is_err()
+        assert EventFeedSitesProvenance.state_owner(province_state)? == (64, 2)
+        assert (try EventFeedSitesProvenance.state_owner(TALKS)).is_err()
+    }
+    provide { engine.memory.Memory.Recorded(made.with_64(TALKS + engine.parts.PeaceConference.REFERENCE.offset, 0).image()), exe.sites.Sites.Synthetic(FEED_HERE), engine.memory.Known.Nothing } {
+        let world = EventFeedSitesProvenanceWorld.new()?
+        assert (try world.conference(TALKS)) is .Err(refused) && refused.why == "event feed conference reference is null"
+    }
+}

@@ -1,8 +1,18 @@
+/// A decision that cannot be taken again yet, or that is still at work, `CDecisionCooldown`.
 namespace engine.events
 
 @derive(Copy)
 pub struct DecisionCooldown {}
 
-pub const DecisionCooldown.DAYS: engine.memory.Field<DecisionCooldown, engine.memory.Place> = engine.memory.Field { offset: 0x10 }
-pub const DecisionCooldown.DEFINITION: engine.memory.Field<DecisionCooldown, u64> = engine.memory.Field { offset: 0x8 }
 pub const DecisionCooldown.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x28685f0 }
+pub const DecisionCooldown.DEFINITION: engine.memory.Field<DecisionCooldown, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionCooldown.DAYS: engine.memory.Field<DecisionCooldown, i32> = engine.memory.Field { offset: 0x10 }
+
+/// Its definition and its days.
+fn DecisionCooldown.read(address: u64) -> (u64, i32) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(DecisionCooldown.VTABLE_RVA, "module address overflow")?
+    let bytes: [u8; 20] = [0; 20]
+    fill(address, mut bytes, "decision cooldown unreadable")?
+    if std.bytes.load_u64_le(bytes, 0) != table { return refused("decision cooldown vtable mismatch")? }
+    (held(bytes, DecisionCooldown.DEFINITION), held(bytes, DecisionCooldown.DAYS))
+}
