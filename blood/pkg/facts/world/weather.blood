@@ -1,0 +1,69 @@
+/// Weather over strategic regions: `world.weather`, what it is, `world.weather-modifiers`, what it does to those who fight in it, and
+/// `world.weather-modifier-names`. Also the weather of a battle day by day.
+namespace facts.world
+
+/// What is worst in a region at an hour. The numbers are those of the lines.
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub enum Condition { Clear, ArcticWater, LightRain, Snow, HeavyRain, Sandstorm, Blizzard }
+pub const CONDITIONS: [Condition; 7] = [Condition.Clear, Condition.ArcticWater, Condition.LightRain, Condition.Snow, Condition.HeavyRain, Condition.Sandstorm, Condition.Blizzard]
+/// `heavy_rain`, and "Heavy Rain".
+pub fn Condition.word(condition: Condition) -> str { sys.missing() }
+pub fn Condition.label(condition: Condition) -> str { sys.missing() }
+
+/// The place of the figure of both tables: the condition's number, or the modifier in percent with three decimals.
+pub const WEATHER_VALUE: u64 = 0
+
+pub fn weather_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn weather_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each strategic region, by number. In a frame: one pass over `WeatherRegions`, a row for each region of the map.
+pub fn weather(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// One text for each asked row of `weather`, `weather_modifiers` and `temperatures`: the region's name. No colour and no picture.
+pub fn weather_region_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// `#16`. The key of a modifier is its number times 2^32 and the region.
+pub fn weather_key(key: facts.kit.RowKey) -> str { sys.missing() }
+
+/// How many modifiers there are, and which definitions of the game they are: air detection, naval detection, air attack, air defence, army
+/// attack, breakthrough, army speed, army attack speed.
+pub const WEATHER_MODIFIERS: u64 = 8
+pub fn weather_modifier_definition(modifier: u64) -> u32 { sys.missing() }
+pub fn weather_modifiers_reads() -> Vec<facts.kit.Field> { sys.missing() }
+/// Eight rows for each region, the modifier above and the region below in the key.
+/// In a frame: one pass over `WeatherRegions`, of which two columns are values that have to be taken apart.
+pub fn weather_modifiers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+
+pub fn modifier_names_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn modifier_names_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The eight modifiers, whatever the hour. In a frame: nothing, they hold for as long as `ModifierDefinitions` does not move.
+pub fn modifier_names(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// One text: what the game calls the modifier.
+pub fn modifier_name_texts(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// The lines of both, by region, or by modifier times 2^32 and region. `unshown`: regions that have no line, in rising order; the game's
+/// files say which, so whoever draws asks once (`unshown_regions`).
+/// In a frame: nothing, unless a step of the chart ends.
+pub struct WeatherDrawing { of_modifiers: bool, unshown: Vec<u32> }
+pub fn WeatherDrawing.conditions(unshown: [u32]) -> WeatherDrawing { sys.missing() }
+pub fn WeatherDrawing.modifiers(unshown: [u32]) -> WeatherDrawing { sys.missing() }
+impl facts.sweep.Drawing for WeatherDrawing {
+    fn looks_at(drawing: WeatherDrawing) -> Vec<facts.kit.Field> { sys.missing() }
+    fn put_lines(mut drawing: WeatherDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+/// Which of these regions are left out (`facts.air.is_region_unshown`).
+pub fn unshown_regions(areas: [u32]) -> Vec<u32> needs { facts.kit.Content } { sys.missing() }
+
+/// The weather of a battle, for its window: what was worst in its region, hour by hour.
+///
+///     let weather = facts.world.BattleWeather.nothing()
+///     weather.push(hour, facts.world.condition_at(tables.at(facts.kit.WEATHER_REGIONS), area))
+///     for day in weather.days(hour) { .. }
+pub struct BattleWeather { hours: std.BTreeMap<i32, Result<Condition, str>> }
+pub fn BattleWeather.nothing() -> BattleWeather { sys.missing() }
+/// `weather` holds the columns of `weather_reads`. The reason stands for a region that is not there or not known whole.
+pub fn condition_at(weather: facts.kit.TableAt, area: u32) -> Result<Condition, str> { sys.missing() }
+pub fn BattleWeather.push(mut weather: BattleWeather, hour: i32, condition: Result<Condition, str>) { sys.missing() }
+/// A day of the calendar and what it was for most of its hours; of two that held equally long, the worse.
+pub struct WeatherDay { pub day: i32, pub condition: Result<Condition, str> }
+/// The days up to an hour. In a frame: one pass over the hours of the battle, only while its window is open and the hour moves.
+pub fn BattleWeather.days(weather: BattleWeather, until: i32) -> Vec<WeatherDay> { sys.missing() }
+pub fn weather_day_of(hour: i32) -> i32 { sys.missing() }
+pub fn first_hour_of_day(day: i32) -> i32 { sys.missing() }

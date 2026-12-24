@@ -1,19 +1,96 @@
-/// The findings of a run, and the one way to make them.
+/// The findings of a run, and the one way to come by them: out of the recording, and what it does not hold by a sweep.
 namespace facts.all
 
 @derive(Copy, Eq)
-pub enum Finding { EquipmentLosses }
+pub enum Finding { EquipmentLosses, PowerSpending, EventChoices, Aces, AirLossHoles, Bombing, Threats, Temperatures }
+/// Every finding, for whoever puts them into a recording. `Temperatures` stay out of it for good (they would take 7 percent of a file);
+/// `Aces`, `AirLossHoles`, `Bombing` and `Threats` come in with their sweeps, which are stubs.
+pub const FINDINGS: [Finding; 3] = [Finding.EquipmentLosses, Finding.PowerSpending, Finding.EventChoices]
+
+/// Its name in the recording and the version of its sweep.
+fn Finding.called(finding: Finding) -> (str, u32) {
+    match finding {
+        .EquipmentLosses => mark_of<facts.land.EquipmentLosses>()
+        .PowerSpending => mark_of<facts.politics.Spending>()
+        .EventChoices => mark_of<facts.politics.ChoiceEvents>()
+        .Aces => mark_of<facts.air.Aces>()
+        .AirLossHoles => mark_of<facts.air.AirLossHoles>()
+        .Bombing => mark_of<facts.air.Bombing>()
+        .Threats => mark_of<facts.world.Threats>()
+        // No recording has a table of this name.
+        .Temperatures => ("temperatures", 0)
+    }
+}
+
+/// Its name.
+pub fn name_of(finding: Finding) -> str { finding.called().0 }
+priv fn mark_of<T: facts.sweep.Lasting>() -> (str, u32) { (facts.sweep.Lasting.name<T>(), facts.sweep.Lasting.version<T>()) }
 
 /// What was found in one run. What is not there was not asked for yet.
-pub struct Found { pub run: u32, pub equipment_losses: Option<facts.land.EquipmentLosses> }
-pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None } }
+pub struct Found {
+    pub run: u32
+    pub equipment_losses: Option<facts.land.EquipmentLosses>
+    pub spending: Option<facts.politics.Spending>
+    pub choices: Option<facts.politics.ChoiceEvents>
+    /// The log that goes on through the runs of a line. It is put together when a recording is opened and stands in no file.
+    pub choice_log: Option<facts.politics.ChoiceLog> = .None
+    pub aces: Option<facts.air.Aces> = .None
+    pub air_loss_holes: Option<facts.air.AirLossHoles> = .None
+    pub bombing: Option<facts.air.Bombing> = .None
+    pub threats: Option<facts.world.Threats> = .None
+    /// Made when a page shows them first, and in no file.
+    pub temperatures: Option<facts.world.Temperatures> = .None
+}
+pub fn Found.nothing(run: u32) -> Found { Found { run, equipment_losses: .None, spending: .None, choices: .None } }
 pub fn Found.has(found: Found, finding: Finding) -> bool {
-    match finding { .EquipmentLosses => found.equipment_losses is .Some(_) }
+    match finding {
+        .EquipmentLosses => found.equipment_losses is .Some(_)
+        .PowerSpending => found.spending is .Some(_)
+        .EventChoices => found.choices is .Some(_)
+        .Aces => found.aces is .Some(_)
+        .AirLossHoles => found.air_loss_holes is .Some(_)
+        .Bombing => found.bombing is .Some(_)
+        .Threats => found.threats is .Some(_)
+        .Temperatures => found.temperatures is .Some(_)
+    }
 }
 /// Adds what was found later in the same run.
 pub fn Found.take_in(mut found: Found, move more: Found) {
-    let Found { equipment_losses, .. } = move more
+    let Found { equipment_losses, spending, choices, aces, air_loss_holes, bombing, threats, temperatures, .. } = move more
     if equipment_losses is .Some(_) { found.equipment_losses = move equipment_losses }
+    if spending is .Some(_) { found.spending = move spending }
+    if choices is .Some(_) { found.choices = move choices }
+    if aces is .Some(_) { found.aces = move aces }
+    if air_loss_holes is .Some(_) { found.air_loss_holes = move air_loss_holes }
+    if bombing is .Some(_) { found.bombing = move bombing }
+    if threats is .Some(_) { found.threats = move threats }
+    if temperatures is .Some(_) { found.temperatures = move temperatures }
+}
+/// Takes a finding from its bytes. It stays away when they are not those of a finding of a run with these hours.
+priv fn Found.take_bytes(mut found: Found, finding: Finding, bytes: [u8], first: i32, through: i32) {
+    match finding {
+        .EquipmentLosses => found.equipment_losses = facts.sweep.from_bytes(bytes, first, through)
+        .PowerSpending => found.spending = facts.sweep.from_bytes(bytes, first, through)
+        .EventChoices => found.choices = facts.sweep.from_bytes(bytes, first, through)
+        .Aces => found.aces = facts.sweep.from_bytes(bytes, first, through)
+        .AirLossHoles => found.air_loss_holes = facts.sweep.from_bytes(bytes, first, through)
+        .Bombing => found.bombing = facts.sweep.from_bytes(bytes, first, through)
+        .Threats => found.threats = facts.sweep.from_bytes(bytes, first, through)
+        .Temperatures => ()
+    }
+}
+/// Its table in the recording, or nothing when it was not found.
+priv fn Found.table(found: Found, finding: Finding, nanoseconds: u64) -> Option<record.write.FoundTable> {
+    match finding {
+        .EquipmentLosses => if found.equipment_losses is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .PowerSpending => if found.spending is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .EventChoices => if found.choices is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .Aces => if found.aces is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .AirLossHoles => if found.air_loss_holes is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .Bombing => if found.bombing is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .Threats => if found.threats is .Some(held) { (try facts.sweep.table_of(held, found.run, nanoseconds)).ok() } else { .None }
+        .Temperatures => .None
+    }
 }
 /// The losses that were found in a run, if they were asked for.
 fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses> {
@@ -21,25 +98,116 @@ fn losses_of(found: [Found], run: u32) -> Option<view facts.land.EquipmentLosses
     if found[at].equipment_losses is .Some(losses) { .Some(losses) } else { .None }
 }
 
+/// What was spent in a run, if it was asked for.
+fn spending_of(found: [Found], run: u32) -> Option<view facts.politics.Spending> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].spending is .Some(spending) { .Some(spending) } else { .None }
+}
+
 /// A finding on its way through a run.
 @derive(facts.sweep.Sweep)
-enum AnySweep { EquipmentLosses(Box<facts.land.LossSweep>) }
-
-/// Makes the wanted findings of one run in one pass.
-pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
-    let sweeps: Vec<AnySweep> = []
-    for finding in wanted {
-        match finding { .EquipmentLosses => sweeps.push(.EquipmentLosses(Box.new(facts.land.LossSweep.new()))) }
+enum AnySweep {
+    EquipmentLosses(Box<facts.land.LossSweep>), PowerSpending(Box<facts.politics.SpendingSweep>), EventChoices(Box<facts.politics.ChoiceSweep>)
+    Aces(Box<facts.air.AceSweep>), AirLossHoles(Box<facts.air.AirLossSweep>), Bombing(Box<facts.air.BombingSweep>), Threats(Box<facts.world.ThreatSweep>)
+}
+priv fn Finding.begin(finding: Finding) -> AnySweep {
+    match finding {
+        .EquipmentLosses => .EquipmentLosses(Box.new(facts.land.LossSweep.new()))
+        .PowerSpending => .PowerSpending(Box.new(facts.politics.SpendingSweep.new()))
+        .EventChoices => .EventChoices(Box.new(facts.politics.ChoiceSweep.new()))
+        .Aces => .Aces(Box.new(facts.air.AceSweep.new()))
+        .AirLossHoles => .AirLossHoles(Box.new(facts.air.AirLossSweep.new()))
+        .Bombing => .Bombing(Box.new(facts.air.BombingSweep.new()))
+        .Threats => .Threats(Box.new(facts.world.ThreatSweep.new()))
+        // They are no sweep: `find` has to call `facts.world.find_temperatures`, which goes through a run's whole readings side by side.
+        .Temperatures => sys.missing()
     }
-    facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
-    let found = Found.nothing(run.directory.run)
-    for sweep in move sweeps {
-        match move sweep {
-            .EquipmentLosses(boxed) => {
-                let held = move boxed
-                found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
-            }
+}
+priv fn Found.take_swept(mut found: Found, move sweep: AnySweep) {
+    match move sweep {
+        .EquipmentLosses(boxed) => {
+            let held = move boxed
+            found.equipment_losses = .Some(facts.land.LossSweep.found(held.take()))
+        }
+        .PowerSpending(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.spending = .Some(own.found())
+        }
+        .EventChoices(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.choices = .Some(own.found())
+        }
+        .Aces(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.aces = .Some(own.found())
+        }
+        .AirLossHoles(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.air_loss_holes = .Some(own.found())
+        }
+        .Bombing(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.bombing = .Some(own.found())
+        }
+        .Threats(boxed) => {
+            let held = move boxed
+            let own = held.take()
+            found.threats = .Some(own.found())
         }
     }
+}
+
+/// The wanted findings of one run: those that the recording holds, and the others made in one pass.
+pub fn found_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let found = held_in(on, run, wanted)
+    let left: Vec<Finding> = [finding for finding in wanted if !found.has(finding)]
+    if !left.is_empty() {
+        let Made { found: more, .. } = find(on, run, left, mut unpacker)?
+        found.take_in(move more)
+    }
     found
+}
+/// Those of the wanted findings that the recording holds for a run.
+pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [Finding]) -> Found needs { record.file.Reading, std.tasks.Tasks } {
+    let found = Found.nothing(run.directory.run)
+    let called: Vec<(str, u32)> = [finding.called() for finding in wanted]
+    let held = facts.sweep.held_in(on, run, called)
+    for at in 0..wanted.len() { if held[at] is .Some(bytes) { found.take_bytes(wanted[at], bytes, run.directory.first, run.directory.through) } }
+    found
+}
+
+/// What one pass over a run made. `is_whole`: whether everything that it looked at could be read.
+pub struct Made { pub found: Found, pub is_whole: bool }
+/// Makes the wanted findings of one run in one pass, whatever the recording holds.
+pub fn find(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Made needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let sweeps: Vec<AnySweep> = [finding.begin() for finding in wanted]
+    let is_whole = facts.sweep.sweep(on, run, mut sweeps, mut unpacker)?
+    let found = Found.nothing(run.directory.run)
+    for sweep in move sweeps { found.take_swept(move sweep) }
+    Made { found, is_whole }
+}
+
+/// The tables with the wanted findings of a run that ended, for `record.write.Writer.add_found` and `treat`. The recorder calls it when a
+/// run ended, and the pass after play for runs that lack some (`lacking`). A run in which something is damaged gets none: they are made
+/// whenever it is opened, and say so.
+pub fn tables_for(on: record.file.Recording, run: record.file.Run, wanted: [Finding], mut unpacker: record.file.Unpacker) -> Vec<record.write.FoundTable> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+    let made = find(on, run, wanted, mut unpacker)?
+    if !made.is_whole { return [] }
+    let tables: Vec<record.write.FoundTable> = []
+    for finding in wanted {
+        let nanoseconds = facts.sweep.work_of(on.container, run, facts.sweep.Sweep.reads(finding.begin()), mut unpacker)
+        if made.found.table(finding, nanoseconds) is .Some(table) { tables.push(table) }
+    }
+    tables
+}
+/// The findings that the recording does not hold for a run that ended, or holds of another version.
+pub fn lacking(on: record.file.Recording, run: record.file.Run) -> Vec<Finding> needs { record.file.Reading, std.tasks.Tasks } {
+    if !run.directory.finished { return [] }
+    let held = held_in(on, run, FINDINGS)
+    [finding for finding in FINDINGS if !held.has(finding)]
 }

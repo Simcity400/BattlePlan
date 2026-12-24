@@ -1,0 +1,38 @@
+/// How large navies are: `naval.navy-size`, lines that stand in columns, and `naval.navy-classes`, the same by ship class or by role.
+namespace facts.world
+
+@derive(Copy, Eq, Hash)
+pub enum NavyMeasure { Ships, Strength }
+/// For whom a fleet counts: for the country that holds it, or for the one it is assigned to.
+@derive(Copy, Eq, Hash)
+pub enum NavyOwner { Roster, Assigned }
+@derive(Copy, Eq, Hash)
+pub enum NavyGrouping { Class, Role }
+/// The words of the choices and of the options.
+pub fn NavyMeasure.word(measure: NavyMeasure) -> str { match measure { .Ships => "ships", .Strength => "strength" } }
+pub fn NavyOwner.word(owner: NavyOwner) -> str { match owner { .Roster => "roster", .Assigned => "logical" } }
+pub fn NavyGrouping.word(grouping: NavyGrouping) -> str { match grouping { .Class => "class", .Role => "type" } }
+
+/// Ships are counted in hundred-thousandths like the strength of the hulls, so that both have the same column.
+pub fn navy_size_lines(measure: NavyMeasure, owner: NavyOwner) -> facts.kit.ColumnLines { sys.missing() }
+
+/// The place of the figure; behind it stands a part column for each class or role that a shown country has. Strength has five decimals,
+/// ships none.
+pub const NAVY_SIZE: u64 = 0
+/// The place of the text behind a country's name and tag: why its classes are not told.
+pub const NAVY_COMPOSITION: u64 = 2
+
+pub fn navy_classes_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn navy_classes_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country that has a navy.
+///
+///     let answer = facts.world.navy_classes(tables, desk, at, .Ships, .Roster, .Class)
+///     answer.parts[0].key                    // "part:class:destroyer", or "part:type:5" for a role
+///
+/// In a frame: one pass over `NavyTotals` and over `NavyClasses`, a row for each country and class. The parts of a country are summed by
+/// `facts.shared.split_counts` and stand in the order of `facts.shared.sort_class_parts`.
+pub fn navy_classes(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, measure: NavyMeasure, owner: NavyOwner, grouping: NavyGrouping) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// Name, tag, colour and flag of each asked country, and why its classes are not told.
+pub fn navy_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// What the columns are called, with a colour by their place among the game's units.
+pub fn navy_part_names(answer: facts.kit.Answer) -> facts.kit.PartNames needs { facts.kit.Content } { sys.missing() }

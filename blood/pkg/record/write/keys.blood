@@ -1,0 +1,78 @@
+/// The keys of rows, split into lanes of 32 bits after a turn that makes their steps short.
+namespace record.write
+
+priv const LANES: u64 = 4
+
+/// This key turned right by 0 to 63 bits.
+priv fn turned(key: record.file.Key, turn: u32) -> record.file.Key {
+    if turn == 0 { return key }
+    let back = 64 - turn
+    record.file.Key { high: (key.high >> turn) | (key.low << back), low: (key.low >> turn) | (key.high << back) }
+}
+
+@inline
+priv fn lane_of(key: record.file.Key, lane: u64) -> u32 { ((if lane < 2 { key.low } else { key.high }) >> (32 * (lane & 1))).to_u32() }
+
+/// Which lanes hold anything but zeros, one bit for each.
+priv fn lanes_used(keys: [record.file.Key], turn: u32) -> u8 {
+    let all = record.file.Key { high: 0, low: 0 }
+    for key in keys {
+        let held = turned(key, turn)
+        all.high |= held.high
+        all.low |= held.low
+    }
+    let used: u8 = 0
+    for lane in 0..LANES {
+        if lane_of(all, lane) != 0 { used |= 1u8 << lane.to_u8() }
+    }
+    used
+}
+
+priv fn lane_steps(keys: [record.file.Key], turn: u32, lane: u64) -> Vec<i64> {
+    let steps: Vec<i64> = Vec.with_capacity(keys.len())
+    let before: u32 = 0
+    for key in keys { push_word_step(mut steps, mut before, lane_of(turned(key, turn), lane)) }
+    steps
+}
+
+priv fn lanes_size(keys: [record.file.Key], turn: u32, used: u8) -> u64 {
+    let total: u64 = 0
+    for lane in 0..LANES {
+        if (used >> lane.to_u8()) & 1 == 0 { continue }
+        let size = zigzags_size(lane_steps(keys, turn, lane))
+        total += size + varint_size(size)
+    }
+    total
+}
+
+/// Writes keys without their count.
+fn push_split_keys(mut out: std.bytes.Bytes, keys: [record.file.Key]) {
+    let best: u64 = 0
+    let used = lanes_used(keys, 0)
+    // Keys that fit into the lowest lane can't come out shorter.
+    if keys.len() >= FEW && used > 1 {
+        let least = lanes_size(keys, 0, used)
+        for i in 1..record.file.KEY_ROTATIONS.len() {
+            let lanes = lanes_used(keys, record.file.KEY_ROTATIONS[i])
+            let size = lanes_size(keys, record.file.KEY_ROTATIONS[i], lanes)
+            if size < least {
+                least = size
+                best = i
+                used = lanes
+            }
+        }
+    }
+    out.push_byte((best << 4).to_u8() | used)
+    for lane in 0..LANES {
+        if (used >> lane.to_u8()) & 1 == 1 { push_zigzags(mut out, lane_steps(keys, record.file.KEY_ROTATIONS[best], lane)) }
+    }
+}
+
+/// A block of the keys from row `first` on.
+pub fn encode_keys(first: u32, keys: [record.file.Key]) -> Vec<u8> {
+    let out = section(.Keys)
+    record.codec.push_varint_u64(mut out, first.to_u64())
+    record.codec.push_varint_u64(mut out, keys.len())
+    push_split_keys(mut out, keys)
+    out.into_vec()
+}

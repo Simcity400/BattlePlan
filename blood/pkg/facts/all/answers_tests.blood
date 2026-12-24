@@ -12,7 +12,7 @@ test "a dataset that nobody made ready is refused by its name, never answered wi
             assert !answer.held.holds(50) && answer.figures.len() == (if dataset == .ProductionLines { 8u64 } else { 3 })
         }
         // An entry without the finding of the run is no reason to guess either.
-        assert answer(nothing, [], [], [LOSSES.begins(0, false)], asked(LOSSES, .Some(0))).missing is .Some(_)
+        assert answer(nothing, [], [], [LOSSES.begins(3, 0, false, [])], asked(LOSSES, .Some(0))).missing is .Some(_)
     }
 }
 
@@ -33,12 +33,12 @@ test "an answer stands only for the question it was given for" {
 test "where the runs before could hand nothing over, a run tells its own, and what a dataset rests on must be there" {
     let tables = facts.kit.standing(50, Dataset.ProductionLines.reads(), [])
     provide { facts.kit.Plain(.Ok(12)) } {
-        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(50, true)], asked(.ProductionLines, .Some(0)))
+        let lost = answer(tables, [], [], [Dataset.ProductionLines.begins(3, 50, true, [])], asked(.ProductionLines, .Some(0)))
         assert lost.missing is .None && lost.keys.is_empty()
         let over = facts.kit.Handover { at: record.file.RunHour { run: 3, hour: 50 }, from: 51, whole: true, joined: true, seam: .Some(facts.kit.Seam { last: 50, first: 51, handed: 50 }) }
-        assert Dataset.ProductionLines.handed_on(tables, over, .Nothing, []) is .None
+        assert Dataset.ProductionLines.handed_on(tables, over, 4, .Nothing, []) is .None
         // Nobody made the finding of the run.
-        assert LOSSES.handed_on(tables, over, LOSSES.begins(0, false).brought, []) is .None
+        assert LOSSES.handed_on(tables, over, 4, LOSSES.begins(3, 0, false, []).brought, []) is .None
     }
 }
 

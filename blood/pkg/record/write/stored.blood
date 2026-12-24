@@ -1,0 +1,43 @@
+/// Sections that are in the file already, read for whoever writes them anew.
+namespace record.write
+
+/// The bytes of the root that a recording was opened at.
+pub fn stored_root(container: record.file.Container) -> Vec<u8> needs { std.sys.Fs } fails { record.file.Refused } {
+    let bytes = container.root_bytes - record.file.FOOTER_BYTES
+    container.raw_bytes(container.length - container.root_bytes, bytes)?
+}
+
+/// Whether an epoch's section, or a part of one, holds numbers or bytes.
+pub fn stored_kind(raw: [u8]) -> record.file.ColumnKind fails { record.file.Refused } {
+    let whole = record.file.SectionKind.of(raw)? == .Epoch
+    let c = record.file.open_section(if whole { record.file.SectionKind.Epoch } else { record.file.SectionKind.EpochPart }, raw)?
+    let .Some(kind) = record.file.ColumnKind.from_tag(c.u8()?) else { fail record.file.damaged("an epoch", "names an unknown column kind") }
+    kind
+}
+
+/// A block of keys: the row of the first one, and all of them.
+pub fn stored_keys(raw: [u8]) -> (u32, Vec<record.file.Key>) fails { record.file.Refused } {
+    let c = record.file.open_section(.Keys, raw)?
+    let first = c.count32()?
+    let count = c.count()?
+    let keys: Vec<record.file.Key> = []
+    record.file.read_split_keys(mut c, count, true, mut keys)?
+    c.finish("a key block")?
+    (first, keys)
+}
+
+/// A block of words: the number of the first one, and all of them.
+pub fn stored_words(raw: [u8]) -> (u64, Vec<str>) fails { record.file.Refused } {
+    let what = "a lexicon block"
+    let c = record.file.open_section(.Lexicon, raw)?
+    let first = c.count()?
+    let words: Vec<str> = []
+    for _ in 0..c.count()? {
+        words.push(std.text.from_utf8_slice(c.blob()?) catch {
+            std.Malformed { .. } => fail record.file.damaged(what, "holds text that is not UTF-8")
+            _ => ?
+        })
+    }
+    c.finish(what)?
+    (first, words)
+}

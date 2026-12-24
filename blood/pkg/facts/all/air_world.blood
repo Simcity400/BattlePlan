@@ -1,0 +1,324 @@
+/// Air and the world among all datasets: what each says of itself (`datasets.blood`), how it is answered (`answers.blood`)
+/// and what is found for it (`findings.blood`). Those files only pass on to here.
+///
+/// Lines that stand in columns (`Dataset.columns`) need nothing here.
+namespace facts.all
+
+/// Copied word for word from the Rust app.
+fn air_world_descriptor(dataset: Dataset) -> Descriptor {
+    match dataset {
+        .NavyClasses { measure, owner, grouping } => Descriptor {
+            name: "naval.navy-classes", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}&grouping=${grouping.word()}", title: "Navy mix by country", needs_content: true
+            key: "The holder's tag and recorded slot (TAG#slot); one row for every slot holding a tag that the recording holds navy totals for at the hour"
+            missing: "A ship count the recording does not hold is not recorded, never zero; a country whose class breakdown is absent, incomplete or does not reconcile with its total keeps its total and holds why in its composition cell; a class token without a recorded spelling stays separate; the hour is refused, naming why, while NavyTotals is not complete or who holds each tag is not known"
+            // Strength has five decimals though the Rust app names none: `Column.figure_decimals`, as soon as F1 has it.
+            columns: [
+                NAME, PAINT, ART, TAG
+                Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", meaning: "The chosen navy measure, ships or current hull strength (HP, in hundred-thousandths), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to" }
+                COMPOSITION
+                Column { key: "part:", label: "part:", kind: .Figure, unit: "Ships", is_family: true, meaning: "The chosen measure for one ship class, or for one role (the classes sharing the recorded content's unit categories, named by each category joined with \" / \"), labelled from the recording's own localisation; classes without a recorded spelling, and classes whose role the content does not give, remain separate; columns are ordered by the recording's sub-unit content order" }
+            ]
+        }
+        .NavySize { measure, owner } => Descriptor {
+            name: "naval.navy-size", version: 1, choices: "measure=${measure.word()}&ownership=${owner.word()}", shape: .Series, title: "Navy size by country"
+            key: "The country's holder slot, as the recording keys its navy totals (the slot of world.countries' TAG#slot rows, which give its name, colour and flag)"
+            missing: "A count the recording does not hold is not recorded; a country without a row is absent from the hour, never zero; the hour is dark while NavyTotals is not complete"
+            columns: [Column { key: "ships", label: "Ships", kind: .Figure, unit: "Ships", decimals: 5, meaning: "The chosen navy measure, ships or current hull strength (HP), counted for the chosen country: the one holding the fleet, or the one the fleet is assigned to; held in hundred-thousandths, so a ship count is whole" }]
+        }
+        _ => sys.missing()
+    }
+}
+
+/// All datasets of air and world with every combination of their choices, for whoever lists or compares them. Never in a frame.
+fn every_air_world() -> Vec<Dataset> {
+    let all: Vec<Dataset> = [
+        .AirAces, .AirBombing { direction: .Taken }, .AirBombing { direction: .Dealt }, .AirBombingTotals, .AirLossCauses, .AirLossRegions, .AirLosses, .AirMissions, .AirRegionWings
+        .AirStatisticChannels, .AirStatistics, .AirStrategicRegions, .AirSuperiority, .AirSuperioritySides, .AirTheatreRegions, .AirTheatres, .GameScoreMultipliers, .GameScores
+        .NuclearArsenal, .NuclearTypes, .WorldTension, .ThreatEvents, .Weather, .WeatherModifierNames, .WeatherModifiers, .WeatherTemperature
+    ]
+    let force: [facts.air.ForceMeasure; 4] = [.Aircraft, .Wings, .Manpower, .Worth]
+    let forces: [facts.air.ForceOwner; 2] = [.Roster, .Fighting]
+    for owner in forces {
+        for measure in force { all.push(.AirForceParts { measure, owner }) }
+        // The lines in columns have the first two measures alone.
+        for measure in force[..2] { all.push(.AirForceSize { measure, owner }) }
+    }
+    let navy: [facts.world.NavyMeasure; 2] = [.Ships, .Strength]
+    let navies: [facts.world.NavyOwner; 2] = [.Roster, .Assigned]
+    for owner in navies {
+        for measure in navy {
+            all.push(.NavySize { measure, owner })
+            all.push(.NavyClasses { measure, owner, grouping: .Class })
+            all.push(.NavyClasses { measure, owner, grouping: .Role })
+        }
+    }
+    let land: [facts.world.TerritoryMeasure; 4] = [.States, .Provinces, .VictoryPoints, .Area]
+    let rules: [facts.world.TerritoryRule; 3] = [.Controlled, .Owned, .Occupied]
+    for measure in land {
+        for rule in rules {
+            all.push(.Territory { measure, rule })
+            all.push(.TerritoryShare { measure, rule })
+        }
+        all.push(.TerritoryRegions { measure, rule: .Controlled })
+        all.push(.TerritoryRegions { measure, rule: .Owned })
+    }
+    all
+}
+
+/// Aces belong to a country too, but not by their key, so a question for some countries' rows gets none of them: ask for all.
+fn air_world_country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
+    match dataset {
+        .AirBombing { .. } => .Some((key.high >> 32).to_u32())
+        .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLosses | .AirMissions | .AirStatistics | .AirSuperiority
+            | .GameScores | .NavyClasses { .. } | .NavySize { .. } | .NuclearArsenal | .NuclearTypes | .Territory { .. } | .WorldTension => .Some(key.high.to_u32())
+        _ => .None
+    }
+}
+
+fn air_world_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .AirAces => facts.air.aces_reads()
+        .AirBombing { .. } => facts.air.bombing_reads()
+        .AirBombingTotals => facts.air.bombing_totals_reads()
+        .AirForceParts { measure, owner } => facts.air.force_parts_reads(measure, owner)
+        .AirLossCauses => facts.air.causes_reads()
+        .AirLossRegions => facts.air.regions_reads(.WithLosses)
+        .AirLosses => facts.air.air_losses_reads()
+        .AirMissions => facts.air.missions_reads()
+        .AirRegionWings => facts.air.region_wings_reads()
+        .AirStatisticChannels => facts.air.channels_reads()
+        .AirStatistics => facts.air.statistics_reads()
+        .AirStrategicRegions => facts.air.regions_reads(.All)
+        .AirSuperiority => facts.air.superiority_reads()
+        .AirSuperioritySides => facts.air.sides_reads()
+        .AirTheatreRegions => facts.air.theatre_regions_reads()
+        .AirTheatres => facts.air.theatres_reads()
+        .GameScoreMultipliers => facts.world.multipliers_reads()
+        .GameScores => facts.world.game_scores_reads()
+        .NavyClasses { .. } => facts.world.navy_classes_reads()
+        .NuclearTypes => facts.world.nuclear_types_reads()
+        .TerritoryRegions { measure, rule } => facts.world.territory_regions_reads(measure, rule)
+        .TerritoryShare { measure, rule } => facts.world.territory_share_reads(measure, rule)
+        .Weather => facts.world.weather_reads()
+        .WeatherModifierNames => facts.world.modifier_names_reads()
+        .WeatherModifiers => facts.world.weather_modifiers_reads()
+        .WeatherTemperature => facts.world.temperatures_reads()
+        .WorldTension => facts.sweep.Drawing.looks_at(facts.world.TensionDrawing {})
+        _ => []
+    }
+}
+/// What is asked of the desk for the figures and for the names. Superiority and statistics know a country by its slot alone.
+fn air_world_desk_parts(dataset: Dataset) -> Vec<facts.shared.DeskPart> {
+    match dataset {
+        .AirAces => [.Holding, .Vacant, .Designs]
+        .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .AirMissions | .GameScores | .NavyClasses { .. } | .NuclearTypes | .TerritoryRegions { .. } | .TerritoryShare { .. } => [.Holding, .Vacant]
+        .AirSuperioritySides => [.Holding, .Vacant, .Words, .Factions]
+        _ => []
+    }
+}
+fn air_world_name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .AirAces => facts.air.aces_name_reads()
+        .AirBombing { .. } => facts.air.bombing_name_reads()
+        .AirSuperioritySides => facts.air.sides_name_reads()
+        .WeatherModifierNames => facts.world.modifier_names_reads()
+        .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .GameScores | .NavyClasses { .. } | .NuclearTypes | .TerritoryRegions { .. } | .TerritoryShare { .. } => facts.shared.countries_reads()
+        _ => []
+    }
+}
+/// The keys of countries hold their tags.
+fn air_world_key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
+    match dataset {
+        .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .AirMissions | .GameScores | .NavyClasses { .. } | .NuclearTypes | .TerritoryRegions { .. } | .TerritoryShare { .. } => [field for field in facts.kit.HOLDING_READS]
+        _ => []
+    }
+}
+fn air_world_findings(dataset: Dataset) -> Vec<Finding> {
+    match dataset {
+        .AirAces => [.Aces]
+        .AirBombing { .. } | .AirBombingTotals => [.Bombing]
+        .AirLosses => [.AirLossHoles]
+        .ThreatEvents => [.Threats]
+        .WeatherTemperature => [.Temperatures]
+        _ => []
+    }
+}
+
+fn air_world_begins(dataset: Dataset, run: u32, from: i32, found: [Found]) -> Brought {
+    match dataset {
+        .AirAces => .Aces(Box.new(facts.air.AceEntry.first(from)))
+        .AirBombing { direction } => .Bombing(Box.new(facts.air.BombingEntry.first(from, bombing_of(found, run), direction)))
+        .AirBombingTotals => .BombingTotals(Box.new(facts.air.BombingTotalsEntry.first(from)))
+        .AirLosses => .AirLosses(Box.new(facts.air.AirLossEntry.first(from)))
+        _ => .Nothing
+    }
+}
+fn air_world_counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
+    match dataset {
+        .AirBombingTotals => [facts.kit.BOMBING_TOTALS]
+        .AirLosses => [facts.kit.AIR_LOSS_TOTALS]
+        _ => []
+    }
+}
+fn air_world_handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts.kit.Handover, into: u32, before: Brought, found: [Found]) -> Option<Brought> {
+    match dataset {
+        .AirAces => {
+            let .Aces(entry) = before else { return .None }
+            let .Some(own) = aces_of(found, over.at.run) else { return .None }
+            .Some(.Aces(Box.new(entry.view().handed_on(over, own))))
+        }
+        .AirBombing { direction } => {
+            let .Bombing(entry) = before else { return .None }
+            let .Some(own) = bombing_of(found, over.at.run) else { return .None }
+            .Some(.Bombing(Box.new(entry.view().handed_on(over, own, bombing_of(found, into), direction))))
+        }
+        .AirBombingTotals => {
+            let .BombingTotals(entry) = before else { return .None }
+            let .Some(own) = bombing_of(found, over.at.run) else { return .None }
+            .Some(.BombingTotals(Box.new(entry.view().handed_on(tables, over, own))))
+        }
+        .AirLosses => {
+            let .AirLosses(entry) = before else { return .None }
+            let .Some(own) = air_loss_holes_of(found, over.at.run) else { return .None }
+            .Some(.AirLosses(Box.new(entry.view().handed_on(tables, over, own))))
+        }
+        _ => .None
+    }
+}
+
+/// Lines that no column holds. Those of the losses count on from the runs before, those of the weather leave out regions that the game's
+/// files name, and those of the temperature come out of what was found: they need more than `Dataset.over_time` is given.
+fn air_world_over_time(dataset: Dataset) -> OverTime {
+    match dataset {
+        .AirForceParts { measure, owner } => .Drawn(.AirForce(Box.new(facts.air.ForceDrawing.of(measure, owner))))
+        .AirSuperiority => .Drawn(.AirSuperiority(Box.new(facts.air.SuperiorityDrawing {})))
+        .AirSuperioritySides => .Drawn(.AirSides(Box.new(facts.air.SidesDrawing.new())))
+        .WorldTension => .Drawn(.Tension(Box.new(facts.world.TensionDrawing {})))
+        .AirLosses | .Weather | .WeatherModifiers | .WeatherTemperature => sys.missing()
+        _ => .Never
+    }
+}
+
+/// The answer at an hour, or nothing when the dataset was not made ready. `place`: where the entry stands. The desk is laid out for each
+/// question until the page keeps one beside its tables.
+fn air_world_answer(tables: facts.kit.Tables, found: [Found], entries: [Entry], place: u64, ask: Ask) -> Option<facts.kit.Answer> needs { facts.kit.Content } {
+    let at = ask.at
+    let desk = facts.shared.Desk.of(tables, ask.dataset.desk_parts(), at)
+    let answer: facts.kit.Answer = match ask.dataset {
+        .AirAces => {
+            let .Aces(entry) = entries[place].brought else { return .None }
+            let .Some(own) = aces_of(found, at.run) else { return .None }
+            facts.air.aces(tables, desk, at, own, entry.view())
+        }
+        .AirBombing { direction } => {
+            let .Bombing(entry) = entries[place].brought else { return .None }
+            let .Some(own) = bombing_of(found, at.run) else { return .None }
+            facts.air.bombing(tables, desk, at, own, entry.view(), direction, ask.which)
+        }
+        .AirBombingTotals => {
+            let .BombingTotals(entry) = entries[place].brought else { return .None }
+            let .Some(own) = bombing_of(found, at.run) else { return .None }
+            facts.air.bombing_totals(tables, desk, at, own, entry.view())
+        }
+        .AirLosses => {
+            let .AirLosses(entry) = entries[place].brought else { return .None }
+            let .Some(own) = air_loss_holes_of(found, at.run) else { return .None }
+            // Until a question brings lists (needs/settled-charts.md, F1 entry 16) nobody can ask for some regions alone.
+            facts.air.air_losses(tables, desk, at, own, entry.view(), facts.air.LossesWanted.every())
+        }
+        .WeatherTemperature => {
+            let .Some(own) = temperatures_of(found, at.run) else { return .None }
+            facts.world.temperatures(at, own)
+        }
+        .AirForceParts { measure, owner } => facts.air.force_parts(tables, desk, at, measure, owner)
+        .AirLossCauses => facts.air.causes(tables, at)
+        .AirLossRegions => facts.air.regions(tables, at, .WithLosses)
+        .AirMissions => facts.air.missions(tables, desk, at, ask.which)
+        .AirRegionWings => facts.air.region_wings(tables, at)
+        .AirStatisticChannels => facts.air.channels(tables, at)
+        .AirStatistics => facts.air.statistics(tables, at, ask.which)
+        .AirStrategicRegions => facts.air.regions(tables, at, .All)
+        .AirSuperiority => facts.air.superiority(tables, at, ask.which)
+        .AirSuperioritySides => facts.air.sides(tables, desk, at)
+        .AirTheatreRegions => facts.air.theatre_regions(tables, at)
+        .AirTheatres => facts.air.theatres(tables, at)
+        .GameScoreMultipliers => facts.world.multipliers(tables, at)
+        .GameScores => facts.world.game_scores(tables, desk, at)
+        .NavyClasses { measure, owner, grouping } => facts.world.navy_classes(tables, desk, at, measure, owner, grouping)
+        .NuclearTypes => facts.world.nuclear_types(tables, desk, at)
+        .TerritoryRegions { measure, rule } => facts.world.territory_regions(tables, desk, at, measure, rule)
+        .TerritoryShare { measure, rule } => facts.world.territory_share(tables, desk, at, measure, rule)
+        .Weather => facts.world.weather(tables, at)
+        .WeatherModifierNames => facts.world.modifier_names(tables, at)
+        .WeatherModifiers => facts.world.weather_modifiers(tables, at)
+        // A log is asked for its pages.
+        _ => return .None
+    }
+    .Some(answer)
+}
+
+/// Name, tag, colour and flag of rows that are countries.
+priv fn country_names(desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.with(2, 1, 1, 0)
+    for row in rows { facts.shared.name_country(desk, .Some(answer.keys[row.to_u64()].high.to_u32()), answer.at.hour, facts.shared.CountrySpots.FIRST, mut names) }
+    names
+}
+fn air_world_names(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let desk = facts.shared.Desk.of(tables, dataset.desk_parts(), answer.at)
+    match dataset {
+        .AirAces => facts.air.ace_names(tables, desk, answer, rows)
+        .AirBombing { .. } => facts.air.bombing_names(tables, desk, answer, rows)
+        .AirBombingTotals | .AirLosses | .GameScores => country_names(desk, answer, rows)
+        .AirForceParts { .. } => facts.air.force_names(desk, answer, rows)
+        .AirLossCauses => facts.air.cause_names(answer, rows)
+        .AirLossRegions | .AirStrategicRegions => facts.air.region_names(answer, rows)
+        .AirMissions => facts.air.mission_names(answer, rows)
+        .AirStatisticChannels => facts.air.channel_names(answer, rows)
+        .AirStatistics => facts.air.statistic_region_names(answer, rows)
+        .AirSuperiority => facts.air.superiority_names(answer, rows)
+        .AirSuperioritySides => facts.air.side_names(tables, desk, answer, rows)
+        .AirTheatres => facts.air.theatre_names(answer, rows)
+        .NavyClasses { .. } => facts.world.navy_names(desk, answer, rows)
+        .NuclearTypes => facts.world.nuclear_names(desk, answer, rows)
+        .TerritoryRegions { .. } | .TerritoryShare { .. } => facts.world.territory_names(desk, answer, rows)
+        .ThreatEvents => facts.world.threat_names(answer, rows)
+        .Weather | .WeatherModifiers | .WeatherTemperature => facts.world.weather_region_names(answer, rows)
+        .WeatherModifierNames => facts.world.modifier_name_texts(tables, answer, rows)
+        _ => facts.kit.Names.of(0, 0)
+    }
+}
+fn air_world_keys(dataset: Dataset, tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> Vec<str> {
+    match dataset {
+        .AirAces => [facts.air.ace_key(answer.keys[row.to_u64()]) for row in rows]
+        .AirBombing { .. } => { let holding = facts.kit.Holding.at(tables); [facts.air.bombing_key(holding, answer, row.to_u64()) for row in rows] }
+        .AirMissions => { let holding = facts.kit.Holding.at(tables); [facts.air.mission_key(holding, answer.keys[row.to_u64()]) for row in rows] }
+        .AirStatistics => [facts.air.statistic_key(answer.keys[row.to_u64()]) for row in rows]
+        .AirSuperiority => [facts.air.superiority_key(answer.keys[row.to_u64()]) for row in rows]
+        .AirSuperioritySides => [facts.air.side_row_key(answer, row.to_u64()) for row in rows]
+        .AirTheatreRegions => [facts.air.theatre_region_key(answer.keys[row.to_u64()]) for row in rows]
+        .TerritoryRegions { .. } | .TerritoryShare { .. } => { let holding = facts.kit.Holding.at(tables); [facts.world.territory_key(holding, answer.keys[row.to_u64()]) for row in rows] }
+        .Weather | .WeatherModifiers | .WeatherTemperature => [facts.world.weather_key(answer.keys[row.to_u64()]) for row in rows]
+        .AirLossCauses | .AirLossRegions | .AirRegionWings | .AirStatisticChannels | .AirStrategicRegions | .AirTheatres | .WeatherModifierNames => [facts.air.number_key(answer.keys[row.to_u64()]) for row in rows]
+        .GameScoreMultipliers => ["multipliers" for _ in rows]
+        .AirBombingTotals | .AirForceParts { .. } | .AirLosses | .GameScores | .NavyClasses { .. } | .NuclearTypes => { let holding = facts.kit.Holding.at(tables); [facts.shared.country_key(holding, answer.keys[row.to_u64()].high.to_u32()) for row in rows] }
+        _ => []
+    }
+}
+
+/// What was found in a run, if it was asked for.
+fn aces_of(found: [Found], run: u32) -> Option<view facts.air.Aces> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].aces is .Some(own) { .Some(own) } else { .None }
+}
+fn bombing_of(found: [Found], run: u32) -> Option<view facts.air.Bombing> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].bombing is .Some(own) { .Some(own) } else { .None }
+}
+fn air_loss_holes_of(found: [Found], run: u32) -> Option<view facts.air.AirLossHoles> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].air_loss_holes is .Some(own) { .Some(own) } else { .None }
+}
+fn temperatures_of(found: [Found], run: u32) -> Option<view facts.world.Temperatures> {
+    let .Some(at) = found.find_index({ held => held.run == run }) else { return .None }
+    if found[at].temperatures is .Some(own) { .Some(own) } else { .None }
+}

@@ -1,0 +1,82 @@
+/// Tables out of the rows of an answer. A view with cells of its own makes its table with `widget.table.Builder` and takes from here what
+/// all tables have in common.
+namespace views.shared
+
+/// A column that a table shows, by the key it has in the dataset. Its label comes from there.
+pub enum ShownColumn {
+    /// With a bar behind the figure of the sorted column.
+    Figure(str)
+    Plain(str)
+    Measured { key: str, unit: Option<str>, short: Option<str> }
+    /// As the recording's own percents, and with so many decimals always.
+    Percent { key: str, decimals: u8 }
+    Decimals { key: str, decimals: u8 }
+    /// "3 / 5", with more figures in the hover card.
+    OutOf { key: str, of: str, label: Option<str>, tips: Vec<str> }
+    /// All part columns whose keys begin so.
+    Family(str)
+    Words(str)
+    /// `running`: the word that is drawn as going on.
+    Status { key: str, running: str }
+    Date(str)
+    Track(str)
+    Who { name: str, art: str }
+}
+/// `sorted_by`: another column by which it is put in order. `is_identity`: it names the row and is never left out. `word`: what stands
+/// where it does not apply.
+pub struct TableColumn { pub shown: ShownColumn, pub sorted_by: Option<str> = .None, pub is_identity: bool = false, pub word: Option<str> = .None, pub tone: Option<widget.table.Tone> = .None, pub label: Option<str> = .None, pub format: Option<value.format.Format> = .None }
+
+/// `who`: the head of the first column, "Country". `by_country`: each row is a country, so the options about countries hold.
+/// `absent`: what is said where a cell has nothing. `noun`: "3 designs".
+pub struct TableLook {
+    pub who: str
+    pub by_country: bool = true
+    pub columns: Vec<TableColumn>
+    pub sort: Option<(str, value.Direction)> = .None
+    pub is_ranked: bool = false
+    pub absent: str
+    pub empty: str
+    pub noun: Option<(str, str)> = .None
+    pub every_bar: bool = false
+    /// The window that a click on a row opens.
+    pub link: Option<TableLink> = .None
+    /// Columns that only the hover card shows.
+    pub tips: Vec<str> = []
+    /// What the figures are counted from: "since the start of the campaign".
+    pub basis: Option<str> = .None
+    /// The column that is summed in the foot, with its unit.
+    pub total: Option<(str, str)> = .None
+}
+/// `subject`: what the window is asked for, out of the row's key; nothing for a row without one.
+pub struct TableLink { pub detail: str, pub name: str, pub subject: fn(str) -> Option<str> }
+
+/// The table of the rows of question `ask_at`.
+///
+/// In a frame: nothing while the answer stands. When it changes: a cell for each row and column, and the names of all rows that were never
+/// named.
+pub fn table_of(on: Ground, options: Options, look: TableLook, ask_at: u64, mut work: Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The end of every table that a view makes itself: `Builder.build` with its fault as ours.
+pub fn built(move table: widget.table.Builder) -> widget.table.Model fails { Fault } { sys.missing() }
+/// What the options about countries do to such a table: the number of rows, the followed one, the emphasis, the note of an incomplete
+/// ranking.
+pub fn rank_countries(options: Options, on: Ground, answer: facts.kit.Answer, mut table: widget.table.Builder) { sys.missing() }
+
+/// The first cell of a country's row.
+pub fn country_cell(on: Ground, options: Options, slot: u32) -> widget.table.Who { sys.missing() }
+/// The same for a tag without a row: its name if the country is known, else the reason.
+pub fn unheld_cell(on: Ground, tag: str, why: str) -> widget.table.Who { sys.missing() }
+/// A row's first cell out of its names.
+pub fn who_cell(names: facts.kit.Names, place: u64, name: u64, paint: Option<u64>, art: Option<u64>) -> widget.table.Who { sys.missing() }
+/// A figure out of 100 with a bar in its cell.
+pub fn track_cell(figure: value.Value<value.number.Fixed>) -> widget.table.Figure { sys.missing() }
+
+/// The kinds of events and states that the tables about them can leave out, each an option of that name.
+pub enum RowKind {
+    Active, Available, Completed, Failed, Cancelled, TimedOut, Removed
+    CountryEvents, WorldNews, AirAceEvents
+    WarDeclared, WarStarted, JoinedWar, Capitulated, Annexed, CeasedToExist, Peace, PeaceConference, StateTransferred, Released, CivilWar, NuclearStrike
+    JoinedFaction, LeftFaction, BecameSubject, Guaranteed
+}
+pub fn RowKind.option(kind: RowKind) -> str { sys.missing() }
+/// "Events", "War And Peace": the heading of the settings that it stands under.
+pub fn RowKind.section(kind: RowKind) -> str { sys.missing() }

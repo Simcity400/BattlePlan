@@ -1,0 +1,110 @@
+/// Byte strings told apart by their contents.
+namespace record.write
+
+/// Where some bytes lie in a buffer that somebody else holds.
+@derive(Copy)
+struct Piece {
+    from: u64
+    length: u64
+}
+
+@inline
+fn Piece.of(piece: Piece, heap: [u8]) -> [u8] from { heap } { heap[piece.from..piece.from + piece.length] }
+
+/// Numbers different strings by when each of them came first. All of them lie in one buffer.
+struct Distinct {
+    pieces: Vec<Piece>
+    /// By number, for a quick look before the bytes are compared.
+    priv checks: Vec<u64>
+    /// Numbers by their check. A free slot holds `FREE`.
+    priv slots: Vec<u32>
+}
+
+priv const FREE: u32 = std.u32.MAX
+
+fn Distinct.new() -> Distinct { Distinct { pieces: [], checks: [], slots: Vec.filled(16, FREE) } }
+
+fn Distinct.len(distinct: Distinct) -> u64 { distinct.pieces.len() }
+
+/// The number of a string that is known.
+fn Distinct.find(distinct: Distinct, heap: [u8], wanted: [u8]) -> Option<u32> {
+    let check = record.file.check_of(wanted)
+    let mask = distinct.slots.len() - 1
+    let slot = check & mask
+    loop {
+        let number = distinct.slots[slot]
+        if number == FREE { return .None }
+        if distinct.checks[number.to_u64()] == check && distinct.pieces[number.to_u64()].of(heap) == wanted { return .Some(number) }
+        slot = (slot + 1) & mask
+    }
+}
+
+/// The number of the string at `piece`, which is a new one when the string is.
+fn Distinct.add(mut distinct: Distinct, heap: [u8], piece: Piece) -> u32 {
+    if distinct.find(heap, piece.of(heap)) is .Some(number) { return number }
+    if (distinct.pieces.len() + 1) * 2 > distinct.slots.len() { distinct.widen() }
+    let number = distinct.pieces.len().to_u32()
+    let check = record.file.check_of(piece.of(heap))
+    distinct.pieces.push(piece)
+    distinct.checks.push(check)
+    distinct.settle(number)
+    number
+}
+
+priv fn Distinct.widen(mut distinct: Distinct) {
+    distinct.slots = Vec.filled(distinct.slots.len() * 2, FREE)
+    for number in 0..distinct.pieces.len() { distinct.settle(number.to_u32()) }
+}
+
+priv fn Distinct.settle(mut distinct: Distinct, number: u32) {
+    let mask = distinct.slots.len() - 1
+    let slot = distinct.checks[number.to_u64()] & mask
+    while distinct.slots[slot] != FREE { slot = (slot + 1) & mask }
+    distinct.slots[slot] = number
+}
+
+/// The strings in the order of their bytes, and each one's place in it.
+struct Sorted {
+    pieces: Vec<Piece>
+    places: Vec<u32>
+}
+
+fn Distinct.sorted(distinct: Distinct, heap: [u8]) -> Sorted {
+    let numbers: Vec<u32> = Vec.with_capacity(distinct.len())
+    for number in 0..distinct.len() { numbers.push(number.to_u32()) }
+    numbers.sort_by { a, b => std.bytes.cmp(distinct.pieces[a.to_u64()].of(heap), distinct.pieces[b.to_u64()].of(heap)) }
+    let places: Vec<u32> = Vec.filled(numbers.len(), 0)
+    for place in 0..numbers.len() { places[numbers[place].to_u64()] = place.to_u32() }
+    Sorted { pieces: [distinct.pieces[number.to_u64()] for number in numbers], places }
+}
+
+/// Writes the strings, each without the start that it shares with the one before.
+fn Sorted.push(sorted: Sorted, mut out: std.bytes.Bytes, heap: [u8]) {
+    record.codec.push_varint_u64(mut out, sorted.pieces.len())
+    let before = Piece { from: 0, length: 0 }
+    for piece in sorted.pieces {
+        let shared = std.bytes.common_prefix_len(before.of(heap), piece.of(heap))
+        record.codec.push_varint_u64(mut out, shared)
+        push_blob(mut out, piece.of(heap)[shared..])
+        before = piece
+    }
+}
+
+/// How many bytes `push` writes behind the count.
+fn Sorted.size(sorted: Sorted, heap: [u8]) -> u64 {
+    let size: u64 = 0
+    let before = Piece { from: 0, length: 0 }
+    for piece in sorted.pieces {
+        let shared = std.bytes.common_prefix_len(before.of(heap), piece.of(heap))
+        size += varint_size(shared) + varint_size(piece.length - shared) + piece.length - shared
+        before = piece
+    }
+    size
+}
+
+/// Bytes behind their length.
+@inline
+fn push_blob(mut out: std.bytes.Bytes, bytes: [u8]) {
+    record.codec.push_varint_u64(mut out, bytes.len())
+    out.push_bytes(bytes)
+}

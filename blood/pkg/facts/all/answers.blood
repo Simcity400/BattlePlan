@@ -91,13 +91,35 @@ priv fn answer(tables: facts.kit.Tables, fields: [facts.kit.Field], found: [Foun
             let .Some(own) = losses_of(found, ask.at.run) else { return not_ready(ask) }
             facts.land.losses(tables, ask.at, own, entry.view(), ledger, stack)
         }
+        .PowerSpending { currency } => {
+            let .Spending(entry) = entries[place].brought else { return not_ready(ask) }
+            let .Some(own) = spending_of(found, ask.at.run) else { return not_ready(ask) }
+            facts.politics.spending(tables, ask.at, own, entry.view(), currency, ask.which)
+        }
         .PoliticalPower | .Score | .Fuel => column_rows(tables, ask)
         .OccupationReserve => drawn_rows(tables, ask)
-        .Naval(.NavySize { .. }) => column_rows(tables, ask)
-        .Naval(own) => {
-            let told = naval_answer(tables, ask.at, ask.which, own)
-            match move told { .Some(held) => held, .None => return not_ready(ask) }
+        // A log is asked for its pages (`pages`).
+        .EventChoices => return not_ready(ask)
+        .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } => column_rows(tables, ask)
+        .WorldTension => drawn_rows(tables, ask)
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => {
+            let own = air_world_answer(tables, found, entries, place, ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
         }
+        .Naval(dataset) => {
+            let own = naval_answer(dataset, tables, found, entries, place, ask)
+            match move own { .Some(told) => move told, .None => return not_ready(ask) }
+        }
+        // Until the page keeps a desk beside its tables, each of these lays one out for itself.
+        .Army { count, parts } => facts.shared.army(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at, count, parts)
+        .Countries => facts.shared.countries(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        .Factories => facts.shared.factories(tables, facts.shared.Desk.of(tables, ask.dataset.desk_parts(), ask.at), ask.at)
+        // It is told from the tenures of the whole line, which are not handed in here yet.
+        .Holders { .. } => return not_ready(ask)
+        .StatPanels => facts.shared.stat_panels(ask.at)
     }
     answer.held = answer.held.and(tables.held(fields))
     if !ask.which.is_all() { answer.keep_only({ key => ask.which.takes(ask.dataset.country_of(key), key) }) }
@@ -154,8 +176,21 @@ fn name_with(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers
         let names = match dataset {
             .ProductionLines => facts.production.line_names(out.hours[hour], answer, unnamed)
             .EquipmentLossesMonths { stack, .. } => facts.land.losses_names(answer, unnamed, stack)
+            // The names of what was paid for are the family's (F7): each is that of the hour in which the item was charged first (`FoundItem.hour`).
+            .PowerSpending { .. } => sys.missing()
+            // So are the titles, descriptions, pictures and options of events: `choice_token`, `chosen_option` and `choice_state` say what of.
+            .EventChoices => sys.missing()
             .PoliticalPower | .Score | .Fuel | .OccupationReserve => facts.kit.Names.of(0, 0)
-            .Naval(own) => naval_names(out.hours[hour], answer, unnamed, own)
+            .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirForceSize { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+                | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+                | .NavyClasses { .. } | .NavySize { .. } | .GameScoreMultipliers | .GameScores | .NuclearArsenal | .NuclearTypes | .WorldTension | .Territory { .. } | .TerritoryRegions { .. }
+                | .TerritoryShare { .. } | .ThreatEvents | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_names(dataset, out.hours[hour], answer, unnamed)
+            .Naval(own) => naval_names(own, out.hours[hour], answer, unnamed)
+            .Army { .. } => facts.shared.army_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Countries => facts.shared.countries_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Factories => facts.shared.factories_names(facts.shared.Desk.of(out.hours[hour], dataset.desk_parts(), answer.at), answer, unnamed)
+            .Holders { .. } => facts.kit.Names.with(2, 1, 1, 0)
+            .StatPanels => facts.shared.stat_panels_names(answer, unnamed)
         }
         book.take_in(move names, unnamed.len(), answer.at, out.hours[hour].held_with(out.known.of[known].names))
     }
@@ -173,8 +208,23 @@ pub fn keys(on: record.file.Recording, kept: record.hour.Kept, mut out: Answers,
             [facts.production.line_key(holding, answer.keys[row.to_u64()]) for row in rows]
         }
         .EquipmentLossesMonths { .. } => [facts.land.losses_key(answer, row.to_u64()) for row in rows]
-        .PoliticalPower | .Score | .Fuel | .OccupationReserve => [slot_key(answer, row.to_u64()) for row in rows]
-        .Naval(own) => naval_keys(out.hours[hour], answer, rows, own)
+        .PowerSpending { .. } => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.politics.spending_key(holding, answer, row.to_u64()) for row in rows]
+        }
+        .PoliticalPower | .Score | .Fuel | .OccupationReserve | .AirForceSize { .. } | .NavySize { .. } | .NuclearArsenal | .Territory { .. } | .WorldTension => [slot_key(answer, row.to_u64()) for row in rows]
+        .EventChoices | .ThreatEvents => []
+        .AirAces | .AirBombing { .. } | .AirBombingTotals | .AirForceParts { .. } | .AirLossCauses | .AirLossRegions | .AirLosses | .AirMissions
+            | .AirRegionWings | .AirStatisticChannels | .AirStatistics | .AirStrategicRegions | .AirSuperiority | .AirSuperioritySides | .AirTheatreRegions | .AirTheatres
+            | .NavyClasses { .. } | .GameScoreMultipliers | .GameScores | .NuclearTypes | .TerritoryRegions { .. }
+            | .TerritoryShare { .. } | .Weather | .WeatherModifierNames | .WeatherModifiers | .WeatherTemperature => air_world_keys(out.of[place].dataset, out.hours[hour], answer, rows)
+        .Naval(own) => naval_keys(own, out.hours[hour], answer, rows)
+        .Army { .. } | .Countries | .Factories => {
+            let holding = facts.kit.Holding.at(out.hours[hour])
+            [facts.shared.country_key(holding, answer.keys[row.to_u64()].high.to_u32()) for row in rows]
+        }
+        .Holders { .. } => []
+        .StatPanels => [facts.shared.stat_panels_key(answer, row.to_u64()) for row in rows]
     }
     facts.kit.Keys { spelled, held: out.hours[hour].held_with(out.known.of[known].keys) }
 }

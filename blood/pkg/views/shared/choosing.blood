@@ -1,0 +1,32 @@
+/// Options that choose rows of a dataset: which row is meant, and what the menu lists.
+namespace views.shared
+
+/// The row that is shown. `row`: its place in the answer. `followed`: nobody chose it, a rule did.
+pub struct Picked { pub key: str, pub row: u32, pub label: value.Value<value.Text>, pub followed: bool }
+/// Several of them. `gone`: what is said of keys that are chosen and not there any more.
+pub struct Picks { pub every: bool, pub keys: Vec<str>, pub rows: Vec<u32>, pub gone: Option<str> }
+pub fn Picks.holds(picks: Picks, key: str) -> bool { picks.every || picks.keys.contains(key) }
+/// A row, or why a rule found none.
+pub enum Followed { Row(Picked), Absent(str) }
+
+/// The row of an option for one. `ask_at`: the question with its rows (`Asks.choices`). Fails with what the widget asks for when nothing
+/// is chosen, or when the chosen one is gone.
+///
+///     let division = picked_one(on, options, sheet.offer("division"), 0, mut work)?
+///
+/// In a frame: nothing while the answer stands; else the keys of its rows.
+pub fn picked_one(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Picked needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The same for a view that shows something else when a rule finds none.
+pub fn picked_or_absent(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Followed needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// The rows of an option for several.
+pub fn picked_rows(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Picks needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+/// None of the choices is there: "No Commander", with the control to choose.
+pub fn none_here(offer: Offer) -> Fault { sys.missing() }
+/// Which row a rule chooses, for the second round of `Asks` (`Asks.led`).
+pub fn led_key(on: Ground, options: Options, offer: Offer, ask_at: u64, mut work: Work) -> Option<str> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }
+
+/// An entry of the menu, grouped and in the order in which it is read. `missing`: why its label is not known.
+pub struct ListedChoice { pub key: str, pub label: str, pub missing: Option<str>, pub art: Option<value.Art>, pub group: Option<str> }
+/// All entries of an option's menu, for the rows of question `ask_at`. It names every row, so it is asked when the menu opens, not in a frame.
+/// `scope`: only rows of these countries.
+pub fn listed_choices(on: Ground, choices: Choices, scope: CountryScope, ask_at: u64, mut work: Work) -> Vec<ListedChoice> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Fault } { sys.missing() }

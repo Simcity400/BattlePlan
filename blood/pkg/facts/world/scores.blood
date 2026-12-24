@@ -1,0 +1,24 @@
+/// `world.game-scores` and `world.game-score-multipliers`: the game's own score of each country, and by what it multiplies the parts.
+/// The lines of the scores stand in `lines.blood`.
+namespace facts.world
+
+/// The parts of a score, in the order of the figures, of the lines and of the multipliers.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum ScorePart { Total, Army, Navy, Air, Industry, Land }
+/// `total`: the word of the column and of the option.
+pub fn ScorePart.word(part: ScorePart) -> str { sys.missing() }
+
+pub fn game_scores_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn game_scores_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each country that has a score, six figures with five decimals in the order of `ScorePart`.
+/// In a frame: one pass over `CountryGameScores`, a row for each country.
+pub fn game_scores(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+
+pub fn multipliers_reads() -> Vec<facts.kit.Field> { sys.missing() }
+pub fn multipliers_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// One row, `multipliers`, with the same six figures. In a frame: one row of one table; it holds as long as nobody changes a rule.
+pub fn multipliers(tables: facts.kit.Tables, at: record.file.RunHour) -> facts.kit.Answer { sys.missing() }
+/// Whether the campaign multiplies a part by nothing, so that nobody can be ranked by it.
+///
+///     facts.world.is_multiplied_by_zero(beside, .Industry)
+pub fn is_multiplied_by_zero(answer: facts.kit.Answer, part: ScorePart) -> bool { sys.missing() }

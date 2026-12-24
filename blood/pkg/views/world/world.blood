@@ -1,0 +1,116 @@
+/// How the countries of the world compare, and what goes on around all of them: scores, air forces, navies, nuclear weapons, land, political
+/// power, world tension and the weather.
+///
+/// Every picture stays as it is while its answers, names and options stay (`views.shared.made`): that is the usual frame, and costs a
+/// comparison for each answer. The work named with a view is what it does when one of them is another one.
+namespace views.world
+
+/// What `ask` asks stands with each view in the order of its questions: the first is what the view shows. Nobody asks for the countries:
+/// `Ground.world` and `Known.tenures` have them. A chart puts only the hours after its last whole step together anew.
+@derive(Copy, Eq)
+pub enum WorldView {
+    /// `game-score/lines`: the game's score over time, in all or of one part. Asks the lines of `Score`, and `GameScoreMultipliers`: a part that
+    /// the campaign multiplies by nothing gives way to the first one that counts, or says that every country has 0.
+    ScoreLines
+    /// `game-score/race`: the same at the hour, with army, navy and air as parts of the total. Asks `GameScores` and `GameScoreMultipliers`.
+    ScoreRace
+    /// `game-score/table`: all six scores, by faction if wanted. Asks `GameScores`, `GameScoreMultipliers` and `Factions` (F9).
+    ScoreTable
+    /// `air-force-size/lines`: aircraft, wings, manpower or worth over time, by type if wanted. Asks the lines of `AirForceParts`, and its rows for
+    /// what the types are called.
+    AirForceLines
+    /// `air-force-size/race` and `/mix`: the same at the hour, as a race and in shares. Both ask `AirForceParts`.
+    AirForceRace
+    AirForceMix
+    /// `navy-size/lines`: ships over time. Asks the lines of `NavySize`, counted in ships.
+    NavyLines
+    /// `navy-size/race`: asks `NavySize`, and `NavyClasses` for the parts of its bars. A click opens `NAVY_WINDOW`.
+    NavyRace
+    /// `navy-size/mix`: asks `NavyClasses`. The same window.
+    NavyMix
+    /// `nuclear-arsenal/lines`: asks the lines of `NuclearArsenal`.
+    NuclearLines
+    /// `nuclear-arsenal/race`: asks `NuclearArsenal`, and `NuclearTypes` for the parts of its bars.
+    NuclearRace
+    /// `nuclear-arsenal/mix`: asks `NuclearTypes`.
+    NuclearMix
+    /// `territory/lines` and `/race`: states, provinces, victory points or area, by who controls, owns or occupies them. They ask the lines and the
+    /// rows of `Territory`.
+    TerritoryLines
+    TerritoryRace
+    /// `territory/share`, `/ring` and `/mosaic`: the world as a whole of countries, each of its regions. They ask `TerritoryShare` and
+    /// `TerritoryRegions`. Occupied land has no regions.
+    TerritoryShare
+    TerritoryRing
+    TerritoryMosaic
+    /// `political-power/default`: asks the lines of `PoliticalPower`. One country alone has its area filled.
+    PowerLines
+    /// `political-power/country`: the same of the country in the header.
+    PowerCountry
+    /// `world-tension/events`: what raised or lowered it, the newest first. Asks a page of `ThreatEvents`, by `facts.world.THREAT_FILTER`.
+    TensionEvents
+    /// `world-tension/lines`: what each country adds, with a marker for each event. Asks the lines of `WorldTension`, and a page of `ThreatEvents`
+    /// with all events of the shown hours, unless the markers are off.
+    TensionLines
+    /// `world-tension/race`: the same at the hour, on both sides of zero. Asks the rows of `WorldTension`.
+    TensionRace
+    /// `world-tension/tension`: each country's part of the tension that is shown, stacked, up to 100%. Asks the lines of `WorldTension`.
+    TensionStack
+    /// `weather-by-region/default`: a lane for each region, coloured by what is worst there. Asks the lines of `Weather`, its rows for the names, and
+    /// `TerritoryRegions` for where the country is at home.
+    WeatherConditions
+    /// `weather-by-region/temperature`: the same with the mean temperature. Asks the lines of `WeatherTemperature`, its rows, and `TerritoryRegions`.
+    /// The first question of a page waits until the temperatures of the run are worked out (`facts.world.find_temperatures`).
+    WeatherTemperature
+    /// `weather-by-region/modifiers`: the same with one of the eight modifiers. Asks the lines of `WeatherModifiers`, the rows of `Weather` for the
+    /// names, `TerritoryRegions`, and `WeatherModifierNames` for the menu. Without a choice it shows the first.
+    WeatherModifiers
+}
+pub const WORLD_VIEWS: [WorldView; 26] = [
+    .ScoreLines, .ScoreRace, .ScoreTable, .AirForceLines, .AirForceRace, .AirForceMix, .NavyLines, .NavyRace, .NavyMix, .NuclearLines, .NuclearRace, .NuclearMix
+    .TerritoryLines, .TerritoryRace, .TerritoryShare, .TerritoryRing, .TerritoryMosaic, .PowerLines, .PowerCountry, .TensionEvents, .TensionLines, .TensionRace, .TensionStack
+    .WeatherConditions, .WeatherTemperature, .WeatherModifiers
+]
+/// The window with a country's fleets (`facts.naval.navy_orders`), asked for the key of the country's row.
+pub const NAVY_WINDOW: str = "naval:management"
+
+/// What a view says of itself. Asked once, when the list of all views is made. `line options` are window, endLabels, from, to and log.
+///
+/// | Kind and view | Title | Label | Family | Options, in their order | Prompt, for `country` |
+/// |---|---|---|---|---|---|
+/// | game-score/lines | Game Score | Lines Over Time | Chart | rankBy, top, follow, countries, legend, hidden | none |
+/// | game-score/race | Game Score | Race | Bars | rankBy, split ("Show Score Parts", on), top, follow, countries, legend (while split), hidden | none |
+/// | game-score/table | Game Score | Table | Table | rankBy, factions ("Sort By Faction", off), top, follow, countries | none |
+/// | air-force-size/lines | Air Force Size | Lines | Chart | measure, ownership ("Count For"), split ("Split By Aircraft Type", off, unless manpower), top, follow, countries, window, endLabels and log (while not split), axis, from, to, legend, hidden | none |
+/// | air-force-size/race | Air Force Size | Race | Bars | measure, ownership, split ("Split Bars By Aircraft Type"), top, follow, countries, legend (while split), hidden | none |
+/// | air-force-size/mix | Air Force Size | Mix | Bars | measure, ownership, top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | navy-size/lines | Navy Size | Lines | Chart | ownership ("Count Fleets For"), top, follow, countries, line options, legend, hidden | none |
+/// | navy-size/race | Navy Size | Race | Bars | ownership, grouping ("Group By"), top, follow, countries, legend, hidden | none |
+/// | navy-size/mix | Navy Size | Mix | Bars | ownership, grouping, top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | nuclear-arsenal/lines | Nuclear Arsenal | Lines | Chart | top, follow, countries, line options, legend, hidden | none |
+/// | nuclear-arsenal/race | Nuclear Arsenal | Race | Bars | split ("Show Weapon Types", on), top, follow, countries, legend (while split), hidden | none |
+/// | nuclear-arsenal/mix | Nuclear Arsenal | Mix | Bars | top, follow, countries, showAs, barLabels, legend, hidden | none |
+/// | territory/lines | Territory | Lines | Chart | measure, rule, top, follow, countries, window, endLabels, log, axis, from, to, legend, hidden | none |
+/// | territory/race | Territory | Race | Bars | measure, rule, top, follow, countries | none |
+/// | territory/share | Territory | Share | Breakdown | measure, rule, top, countries, follow, labels on the bar | none |
+/// | territory/ring | Territory | Ring | Breakdown | measure, rule, top, countries, follow, labels on the ring, showLegend, hidden | none |
+/// | territory/mosaic | Territory | Mosaic | Breakdown | measure, rule, top, countries, follow, legend, hidden | none |
+/// | political-power/default | Political Power | Lines | Chart | top, follow, countries, window, area ("Area Fill", on), endLabels, decimals (0), from, to, log, legend, hidden | none |
+/// | political-power/country | Political Power | One Country | Chart | country, window, area, endLabels, decimals, from, to, log, legend, hidden | Choose a country to see its political power. |
+/// | world-tension/events | World Tension | Threat Events | Table | search, country | none |
+/// | world-tension/lines | World Tension | Contribution Lines | Chart | top, follow, countries, markers ("Threat Markers", on), legend, hidden | none |
+/// | world-tension/race | World Tension | Contributions Race | Bars | top, follow, countries, hidden | none |
+/// | world-tension/tension | World Tension | Contributions Over Time | Chart | top (9), follow, countries, window, endLabels, legend, hidden | none |
+/// | weather-by-region/default | Weather By Region | Conditions | Lanes | country, regions, laneOrder, hidden, window (the last month), legend | Choose A Country |
+/// | weather-by-region/temperature | Weather By Region | Temperature | Lanes | the same | the same |
+/// | weather-by-region/modifiers | Weather By Region | Modifiers | Lanes | country, modifier, regions, laneOrder, window (the last month), legend | the same |
+pub fn WorldView.sheet(view: WorldView) -> views.shared.Sheet { sys.missing() }
+/// Puts the view's questions among those of the page. Asked again when an option, a country or the room of the widget changes, not in a frame.
+pub fn WorldView.ask(view: WorldView, options: views.shared.Options, on: views.shared.Known, mut asks: views.shared.Asks) { sys.missing() }
+/// The picture out of the answers.
+pub fn WorldView.make(view: WorldView, options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> views.shared.Picture needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } { sys.missing() }
+
+/// The word and the colour of every condition of the weather, by its number, for the lanes and for the window of a battle.
+///
+///     let tile = views.world.condition_tiles()[std.arena.Ordinal.index(condition)]      // tile.category
+pub fn condition_tiles() -> Vec<views.shared.TileCode> { sys.missing() }
