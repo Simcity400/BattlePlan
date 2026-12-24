@@ -1,0 +1,80 @@
+/// What earlier hours leave behind: which divisions had orders, and what was read of armies and commanders. `armies.rs`
+/// keeps the same, and both sides ask the same made-up marks what has changed since. The marks know nothing of the memory,
+/// so an answer that is kept too long, or read again without need, is another one than that of the other side.
+namespace parity_e2
+
+/// How many passes there were, how often memory was read in all, and how often when the pass began that is under way.
+struct Clock { pass: std.cell.Cell<u64>, reads: std.cell.Cell<u64>, begun: std.cell.Cell<u64> }
+fn Clock.new() -> Clock { Clock { pass: std.cell.Cell.new(0u64), reads: std.cell.Cell.new(0u64), begun: std.cell.Cell.new(0u64) } }
+
+/// The last time at which the object changed. Each pass has two of them: one before it reads anything and one behind that.
+priv fn Clock.changed(clock: Clock, object: u64, is_behind: bool, rarity: u64) -> u64 {
+    let time = clock.pass.get() * 2 + (if is_behind { 1u64 } else { 0 })
+    while time > 0 && mixed(object, time + 1000) % rarity != 0 { time -= 1 }
+    time
+}
+priv fn Clock.has_read(clock: Clock) -> bool { clock.reads.get() != clock.begun.get() }
+
+/// Some armies have no stamp at all, and in one pass of five there is no common one.
+layer Marks(clock: view Clock): engine.army.MembershipSignals {
+    fn quiet() -> Option<(u64, u64)> {
+        let mark = clock.changed(0, clock.has_read(), 4)
+        clock.begun.set(clock.reads.get())
+        if clock.pass.get() % 5 != 3 { .Some((9, mark)) } else { .None }
+    }
+    fn group(group: u64) -> Option<(u64, u64)> { if mixed(group, 3) % 16 != 0 { .Some((1, clock.changed(group, clock.has_read(), 12))) } else { .None } }
+}
+
+/// What was read of armies and leaders, each with the time of its last change then.
+struct Read { groups: Map<u64, (u64, engine.army.GroupFields)>, leaders: Map<u64, (u64, u64)> }
+fn Read.new() -> Read { Read { groups: Map.new(), leaders: Map.new() } }
+layer Remembered(clock: view Clock, read: view Mutex<Read>): engine.army.SelectionCarry {
+    fn leader(leader: u64) -> Option<u64> {
+        let .Some((time, handle)) = Mutex.with(read) { mut kept => kept.leaders.lookup(leader) } else { return .None }
+        if time == clock.changed(leader, false, 6) { .Some(handle) } else { .None }
+    }
+    fn group(group: u64) -> Option<engine.army.GroupFields> {
+        let .Some((time, fields)) = Mutex.with(read) { mut kept => kept.groups.lookup(group) } else { return .None }
+        if time == clock.changed(group, false, 7) { .Some(fields) } else { .None }
+    }
+    fn group_read(group: u64, fields: engine.army.GroupFields) {
+        let time = clock.changed(group, false, 7)
+        Mutex.with(read) { mut kept => kept.groups.insert(group, (time, fields)) }
+    }
+}
+
+fn push_kept(
+    state: u64, divisions: [engine.army.DivisionSeed], clock: Clock, read: Mutex<Read>, mut parts: [engine.army.StatusPart], mut out: str
+) needs { engine.memory.Game, engine.army.MembershipSignals, engine.army.SelectionCarry } {
+    let seeds: Vec<engine.army.DivisionSeed> = [engine.army.DivisionSeed { selected: .None, ..seed.clone() } for seed in divisions]
+    let counts = engine.army.ArmyLeader.capture_selections(mut seeds)
+    out.push("kept ")
+    all_counts(mut out, counts)
+    for seed in seeds { say(mut out, "kept selected", seed.selected) }
+    for seed in seeds {
+        let .Some(selected) = seed.selected else { continue }
+        let .Some(.Ok(leader)) = selected.leader else { continue }
+        let .Some(handle) = selected.handle else { continue }
+        let time = clock.changed(leader, false, 6)
+        Mutex.with(read) { mut kept => kept.leaders.insert(leader, (time, handle)) }
+    }
+    let held: Vec<Option<engine.army.DivisionMaxima>> = []
+    let nothing: Vec<Option<i64>> = []
+    let planned = try engine.army.StatusPlan.read(state, seeds, .Rows(seeds.len()), held)
+    match planned {
+        .Ok(plan) => {
+            let half = seeds.len() / 2
+            parts[0].capture(state, seeds, 0, half, plan, nothing, .None)
+            parts[1].capture(state, seeds, half, seeds.len(), plan, nothing, .None)
+            let joined = try engine.army.DivisionStatus.join(plan, parts)
+            match joined {
+                .Ok(whole) => {
+                    say(mut out, "kept status", whole.rows.len())
+                    for row in whole.rows { say_two(mut out, "kept order", row.division, row.has_order) }
+                }
+                .Err(why) => say(mut out, "kept status !", hollow(why.why))
+            }
+        }
+        .Err(why) => say(mut out, "kept status !", hollow(why.why))
+    }
+}
