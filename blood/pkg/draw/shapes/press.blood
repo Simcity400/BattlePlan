@@ -1,6 +1,8 @@
 /// Brings shapes to the card with egui's own program for it. They are drawn where a picture calls back for a `Step.Other`.
 ///
-/// Whoever owns the `Letters` keeps one press beside them, for all windows: the letters' texture on the card is in it.
+/// Whoever owns the `Letters` keeps one press beside them, and shows no other letters with it: their texture on the card is in it. When a
+/// frame fails after something was drawn, what the press wrote may never have come to the card: close it with the card's other things
+/// and open a new one, which brings everything again.
 namespace draw.shapes
 
 /// A picture that boxes and meshes can show, by the number they name. The press holds the view as long as it is registered.
@@ -20,9 +22,10 @@ pub linear struct Press {
     priv numbers_layout: wgpu.BindGroupLayout
     priv picture_layout: wgpu.BindGroupLayout
     priv sampler: wgpu.Sampler
-    /// How large the window is in points, and that colours are dithered.
+    /// How large the window is in points, and whether colours are dithered.
     priv numbers: wgpu.Buffer
     priv numbers_group: wgpu.BindGroup
+    priv dithered: bool
     priv letters: Option<Sheet>
     priv pictures: Vec<Shown>
     priv corners: Option<Store>
@@ -35,7 +38,8 @@ priv const OVER: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .O
 priv const COVER: wgpu.BlendPart = wgpu.BlendPart { source: .OneMinusDstAlpha, destination: .One }
 
 /// `format` is that of every picture it draws into. Colours are mixed as they are shown, so it is not one of those that decode them.
-pub fn Press.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Press needs { wgpu.Gpu } fails { wgpu.CardFault } {
+/// Windows are dithered, exported pictures are not.
+pub fn Press.open(card: wgpu.Card, format: wgpu.TextureFormat, dithered: bool) -> Press needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let fragment = wgpu.ShaderStage.FRAGMENT
     let code = card.new_wgsl("egui", std.text.from_utf8_lossy(EGUI_WGSL))?
     defer code.release()
@@ -59,7 +63,7 @@ pub fn Press.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Press needs { 
     let numbers = card.new_buffer(wgpu.BufferAsk { label: "shapes' window", size: 16, usage: wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST })?
     errdefer numbers.release()
     let numbers_group = card.new_group(numbers_layout, [wgpu.Entry { binding: 0, bound: .Buffer(numbers.whole()) }])?
-    Press { pipeline, layout, numbers_layout, picture_layout, sampler, numbers, numbers_group, letters: .None, pictures: [], corners: .None, order: .None, corner_list: [], order_list: [] }
+    Press { pipeline, layout, numbers_layout, picture_layout, sampler, numbers, numbers_group, dithered, letters: .None, pictures: [], corners: .None, order: .None, corner_list: [], order_list: [] }
 }
 pub fn Press.close(move press: Press) needs { wgpu.Gpu } {
     let Press { pipeline, layout, numbers_layout, picture_layout, sampler, numbers, numbers_group, letters, pictures, corners, order, .. } = move press
@@ -103,7 +107,8 @@ priv fn Press.picture_group(press: Press, card: wgpu.Card, view: wgpu.TextureVie
     card.new_group(press.picture_layout, [wgpu.Entry { binding: 0, bound: .View(view) }, wgpu.Entry { binding: 1, bound: .Sampler(press.sampler) }])?
 }
 
-/// Brings to the card what is new of the letters. All of it goes when the texture grew or began anew.
+/// Brings to the card what is new of the letters. All of it goes when the texture grew or began anew. It counts as new until it was
+/// written, so that nothing is lost when a step before that fails.
 priv fn Press.bring_letters(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut atlas: Atlas) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let change = atlas.change()
     let fits = if press.letters is .Some(sheet) { sheet.width == atlas.width && sheet.height == atlas.height } else { false }
@@ -128,6 +133,7 @@ priv fn Press.bring_letters(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ri
         }
     }
     frame.write_texels(card, mut ring, wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y }, texels, new.width * 4, wgpu.Extent { width: new.width, height: new.height })?
+    atlas.brought()
 }
 
 priv fn grown_store(card: wgpu.Card, old: Option<Store>, bytes: u64, usage: u64) -> Store needs { wgpu.Gpu } fails { wgpu.CardFault } {
@@ -141,26 +147,26 @@ priv fn grown_store(card: wgpu.Card, old: Option<Store>, bytes: u64, usage: u64)
 /// The whole pixels that a clip shows, as egui rounds them.
 priv fn pixels_in(clip: draw.marks.Rect, scale: f32) -> draw.Area { draw.Area.of((scale * clip.x0).round().to_u32(), (scale * clip.y0).round().to_u32(), (scale * clip.x1).round().to_u32(), (scale * clip.y1).round().to_u32()) }
 
-/// Draws what a `Painter` made into the picture that the frame is at. `scale` is the one it was painted with.
-pub fn Press.draw(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut letters: Letters, drawn: [Drawn], scale: f32) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
-    press.bring_letters(card, mut ring, mut frame, mut letters.atlas)?
-    if drawn.is_empty() { return }
+/// Draws what a `Painter` made into the picture that the frame is at. Refuses what shows letters of a texture that is gone, before
+/// anything is drawn.
+pub fn Press.draw(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut letters: Letters, painted: Painted) needs { wgpu.Gpu, std.Unsafe } fails { Outdated, wgpu.CardFault } {
+    let scale = painted.scale
     press.corner_list.clear()
     press.order_list.clear()
-    for one in drawn {
-        for corner in one.mesh.corners { press.corner_list.push(corner) }
-        for i in one.mesh.order { press.order_list.push(i) }
-    }
+    painted.corners(letters.atlas, mut press.corner_list)?
+    if painted.parts.is_empty() { return }
+    for one in painted.parts { for i in one.mesh.order { press.order_list.push(i) } }
+    press.bring_letters(card, mut ring, mut frame, mut letters.atlas)?
     let corners = grown_store(card, press.corners, press.corner_list.len() * 20, wgpu.BufferUsage.VERTEX)?
     press.corners = .Some(corners)
     let order = grown_store(card, press.order, press.order_list.len() * 4, wgpu.BufferUsage.INDEX)?
     press.order = .Some(order)
     let target = frame.target()
-    frame.write_words(card, mut ring, press.numbers, 0, [(target.width.to_f32() / scale).to_bits(), (target.height.to_f32() / scale).to_bits(), 1, 0])?
+    frame.write_words(card, mut ring, press.numbers, 0, [(target.width.to_f32() / scale).to_bits(), (target.height.to_f32() / scale).to_bits(), if press.dithered { 1 } else { 0 }, 0])?
     frame.write(card, mut ring, corners.buffer, 0, press.corner_list)?
     frame.write_words(card, mut ring, order.buffer, 0, press.order_list)?
     let areas = frame.areas().to_vec()
-    let groups: Vec<Option<wgpu.BindGroup>> = [press.group_of(one.mesh.texture) for one in drawn]
+    let groups: Vec<Option<wgpu.BindGroup>> = [press.group_of(one.mesh.texture) for one in painted.parts]
     let (pipeline, numbers_group) = (press.pipeline, press.numbers_group)
     frame.paint(card) { mut pass =>
         pass.set_pipeline(pipeline)
@@ -168,19 +174,19 @@ pub fn Press.draw(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut fr
         pass.set_vertex(0, corners.buffer.whole())
         pass.set_index(order.buffer.whole(), .Uint32)
         let (first, base) = (0u32, 0i32)
-        for i in 0..drawn.len() {
-            let count = drawn[i].mesh.order.len().to_u32()
+        for i in 0..painted.parts.len() {
+            let count = painted.parts[i].mesh.order.len().to_u32()
             if groups[i] is .Some(group) {
                 pass.set_group(1, group, [])
                 for area in areas {
-                    let part = pixels_in(drawn[i].clip, scale).cut(area)
+                    let part = pixels_in(painted.parts[i].clip, scale).cut(area)
                     if part.is_empty() { continue }
                     pass.set_scissor(part.x0, part.y0, part.width(), part.height())
                     pass.draw_indexed(count, 1, first, base, 0)
                 }
             }
             first += count
-            base += drawn[i].mesh.corners.len().to_i32()
+            base += painted.parts[i].mesh.corners.len().to_i32()
         }
     }
 }

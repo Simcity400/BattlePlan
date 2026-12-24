@@ -8,7 +8,7 @@ const HEIGHT: u32 = 960;
 pub struct Card {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    renderer: egui_wgpu::Renderer,
+    renderers: [egui_wgpu::Renderer; 2],
     picture: wgpu::Texture,
     staging: wgpu::Buffer,
 }
@@ -31,22 +31,23 @@ impl Card {
             view_formats: &[],
         });
         let staging = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(WIDTH * HEIGHT * 4), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
-        let renderer = egui_wgpu::Renderer::new(&device, format, RendererOptions::default());
-        Self { device, queue, renderer, picture, staging }
+        let renderers = [false, true].map(|dithering| egui_wgpu::Renderer::new(&device, format, RendererOptions { dithering, ..Default::default() }));
+        Self { device, queue, renderers, picture, staging }
     }
 
-    pub fn digest(&mut self, primitives: &[ClippedPrimitive], letters: &ColorImage, scale: f32) -> u64 {
-        self.renderer.update_texture(&self.device, &self.queue, TextureId::default(), &ImageDelta::full(letters.clone(), TextureOptions::LINEAR));
+    pub fn digest(&mut self, primitives: &[ClippedPrimitive], letters: &ColorImage, scale: f32, dithering: bool) -> u64 {
+        let renderer = &mut self.renderers[usize::from(dithering)];
+        renderer.update_texture(&self.device, &self.queue, TextureId::default(), &ImageDelta::full(letters.clone(), TextureOptions::LINEAR));
         for one in primitives {
             let Primitive::Mesh(mesh) = &one.primitive else { continue };
-            if mesh.texture_id != TextureId::default() && self.renderer.texture(&mesh.texture_id).is_none() {
+            if mesh.texture_id != TextureId::default() && renderer.texture(&mesh.texture_id).is_none() {
                 let pattern = ColorImage::new([8, 8], (0..64u8).map(|i| Color32::from_rgb((i % 8) * 32, (i / 8) * 32, 128)).collect());
-                self.renderer.update_texture(&self.device, &self.queue, mesh.texture_id, &ImageDelta::full(pattern, TextureOptions::LINEAR));
+                renderer.update_texture(&self.device, &self.queue, mesh.texture_id, &ImageDelta::full(pattern, TextureOptions::LINEAR));
             }
         }
         let screen = ScreenDescriptor { size_in_pixels: [WIDTH, HEIGHT], pixels_per_point: scale };
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        self.renderer.update_buffers(&self.device, &self.queue, &mut encoder, primitives, &screen);
+        renderer.update_buffers(&self.device, &self.queue, &mut encoder, primitives, &screen);
         {
             let view = self.picture.create_view(&wgpu::TextureViewDescriptor::default());
             let mut pass = encoder
@@ -55,7 +56,7 @@ impl Card {
                     ..Default::default()
                 })
                 .forget_lifetime();
-            self.renderer.render(&mut pass, primitives, &screen);
+            renderer.render(&mut pass, primitives, &screen);
         }
         encoder.copy_texture_to_buffer(
             self.picture.as_image_copy(),

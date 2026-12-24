@@ -1,4 +1,4 @@
-use crate::record::{Record, Scene, Selected};
+use crate::record::{Record, Scene};
 use app_ui::components::{self as ui_kit, EmptyState, Kit};
 use chrome_controls::status::{self, Face, Hooks, Layout, Status, Tone};
 use chrome_controls::update::Glyph;
@@ -9,8 +9,53 @@ use std::path::PathBuf;
 
 pub const SCALES: [(f32, &str); 5] = [(1.0, "1"), (1.25, "1.25"), (1.5, "1.5"), (2.0, "2"), (0.9, "0.9")];
 
+#[derive(Clone)]
+pub enum Host {
+    Window { style: egui::Style, theme: egui::Theme },
+    Recorder { style: egui::Style, system: egui::Theme },
+    Map,
+}
+
+impl Host {
+    pub fn context(&self, definitions: &FontDefinitions) -> egui::Context {
+        let ctx = egui::Context::default();
+        match self {
+            Host::Window { style, theme } => {
+                ctx.set_fonts(definitions.clone());
+                for one in [egui::Theme::Dark, egui::Theme::Light] {
+                    ctx.set_style_of(one, style.clone());
+                }
+                ctx.set_theme(*theme);
+            }
+            Host::Recorder { style, .. } => {
+                ctx.set_fonts(definitions.clone());
+                ctx.set_global_style(style.clone());
+            }
+            Host::Map => ctx.set_theme(egui::Theme::Dark),
+        }
+        ctx
+    }
+
+    pub fn input(&self, size: Vec2, time: f64, scale: f32, events: Frame) -> RawInput {
+        let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(time), focused: true, events, ..Default::default() };
+        match self {
+            Host::Window { .. } => {}
+            Host::Recorder { system, .. } => raw.system_theme = Some(*system),
+            Host::Map => raw.max_texture_side = Some(16384),
+        }
+        raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+        raw
+    }
+}
+
+pub fn drawn(to: &mut Record, name: &str, fonts: &str, definitions: &FontDefinitions, scale: f32, ctx: &egui::Context, shapes: Vec<egui::epaint::ClippedShape>) {
+    let options = ctx.fonts(|fonts| *fonts.options());
+    to.scene(&Scene { name, fonts, definitions, scale, options, selection: ctx.global_style().visuals.selection, dithering: true }, shapes);
+}
+
 pub struct Look {
     pub kit: Kit,
+    pub host: Host,
     pub styles: FamilyStyles,
     pub name: &'static str,
     pub fonts: &'static str,
@@ -25,7 +70,9 @@ fn look(name: &'static str, theme: &Theme, factor: f32, families: Option<&scene_
         Some(families) => app_base::style::fonts_for(families, Some(&scene_text::Catalogue::bundled_shared())),
         None => app_base::style::fonts(),
     };
-    Look { kit: Kit::new(&tokens, &styles, false), styles, name, fonts, definitions }
+    let theme = if tokens.mode == Mode::Dark { egui::Theme::Dark } else { egui::Theme::Light };
+    let host = Host::Window { style: app_base::style::egui_style(&tokens, &styles, false), theme };
+    Look { kit: Kit::new(&tokens, &styles, false), host, styles, name, fonts, definitions }
 }
 
 pub fn looks() -> Vec<Look> {
@@ -56,38 +103,45 @@ pub fn key(key: Key, modifiers: Modifiers) -> Event {
 pub struct Play<'a> {
     pub fonts: &'a str,
     pub definitions: &'a FontDefinitions,
-    pub style: egui::Style,
+    pub host: Host,
     pub size: Vec2,
     pub frames: Vec<Frame>,
-    pub selected: Option<Selected>,
 }
 
 pub fn play(to: &mut Record, name: &str, play: Play<'_>, mut draw: impl FnMut(&mut Ui)) {
-    let mut selected = play.selected;
     for (scale, said) in SCALES {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(play.definitions.clone());
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
-            ctx.set_style_of(theme, play.style.clone());
-        }
+        let ctx = play.host.context(play.definitions);
         let mut last = Vec::new();
         for (at, events) in play.frames.iter().enumerate() {
             chrome_controls::focus::note_input(&ctx, events);
-            let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, play.size)), time: Some(1.0 + at as f64 * 0.37), focused: true, events: events.clone(), ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
+            let raw = play.host.input(play.size, 1.0 + at as f64 * 0.37, scale, events.clone());
             let mut output = ctx.run_ui(raw, |ui| draw(ui));
             output.textures_delta.clear();
             last = output.shapes;
         }
-        to.scene(&Scene { name: &format!("{name} {said}"), fonts: play.fonts, definitions: play.definitions, scale, side: 2048, selected: selected.take() }, last);
-        selected = None;
+        drawn(to, &format!("{name} {said}"), play.fonts, play.definitions, scale, &ctx, last);
     }
 }
 
 impl Look {
     fn play(&self, to: &mut Record, name: &str, size: Vec2, frames: Vec<Frame>, draw: impl FnMut(&mut Ui)) {
-        let style = app_base::style::egui_style(&self.kit.tokens, &self.styles, false);
-        play(to, &format!("{} {name}", self.name), Play { fonts: self.fonts, definitions: &self.definitions, style, size, frames, selected: None }, draw);
+        play(to, &format!("{} {name}", self.name), Play { fonts: self.fonts, definitions: &self.definitions, host: self.host.clone(), size, frames }, draw);
+    }
+
+    fn place_of(&self, words: &str, size: Vec2, mut draw: impl FnMut(&mut Ui)) -> Rect {
+        let ctx = self.host.context(&self.definitions);
+        let mut last = Vec::new();
+        for at in 0..4 {
+            let mut output = ctx.run_ui(self.host.input(size, 1.0 + f64::from(at), 1.0, Vec::new()), |ui| draw(ui));
+            output.textures_delta.clear();
+            last = output.shapes;
+        }
+        last.iter()
+            .find_map(|one| match &one.shape {
+                egui::Shape::Text(text) if text.galley.job.text.contains(words) => Some(text.galley.rect.translate(text.pos.to_vec2()).intersect(one.clip_rect)),
+                _ => None,
+            })
+            .expect("the words are drawn")
     }
 }
 
@@ -198,10 +252,18 @@ fn boxes(to: &mut Record, look: &Look) {
     for layout in [Layout::Plate, Layout::Inline] {
         for wrap in [true, false] {
             let shown = Status::new(Tone::Error, "Map Couldn’t Open").reason("Not found.").details(TRACE);
-            look.play(to, &format!("status open {layout:?} {wrap}"), vec2(560.0, 420.0), still(4), |ui| {
+            let size = vec2(560.0, 420.0);
+            let opened = |ui: &mut Ui| {
                 ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("box").with("status details open"), true));
                 ui_kit::status(ui, &look.kit, egui::Id::new("box"), &shown, layout, wrap);
-            });
+            };
+            look.play(to, &format!("status open {layout:?} {wrap}"), size, still(4), opened);
+            let details = look.place_of("caused by", size, opened);
+            for (said, from, end) in [("some", vec2(60.0, 6.0), vec2(120.0, 40.0)), ("all", vec2(1.0, 2.0), details.size() - vec2(1.0, 2.0)), ("back", details.size() * 0.7, vec2(150.0, 10.0))] {
+                let (from, end) = (details.min + from, details.min + end);
+                let drag = vec![vec![moved(from)], vec![pressed(from, true)], vec![moved(from.lerp(end, 0.5))], vec![moved(end)], vec![pressed(end, false)], vec![]];
+                look.play(to, &format!("status chosen {said} {layout:?} {wrap}"), size, [still(4), drag].concat(), opened);
+            }
         }
     }
     let icon = app_ui::icons::Icon::ALL[3];
@@ -245,34 +307,17 @@ fn fields(to: &mut Record, look: &Look) {
             ui.put(rect, edit.text_color(look.kit.ink(c.row_ink)).margin(egui::Margin::ZERO).vertical_align(egui::Align::Center).desired_width(rect.width()));
         });
     }
-    let style = app_base::style::egui_style(&look.kit.tokens, &look.styles, false);
     for text in ["Spain 1936", "Ä 東京 end"] {
         for (scale_text, from, to_char) in [("all", 0, text.chars().count()), ("part", 2, 5)] {
-            for one in SCALES {
-                let mut held = text.to_owned();
-                let id = egui::Id::new("field");
-                let ctx = egui::Context::default();
-                ctx.set_fonts(look.definitions.clone());
-                for theme in [egui::Theme::Dark, egui::Theme::Light] {
-                    ctx.set_style_of(theme, style.clone());
+            let mut held = text.to_owned();
+            let id = egui::Id::new("field");
+            look.play(to, &format!("selected {scale_text} {}", text.len()), vec2(300.0, 60.0), still(4), |ui| {
+                ui_kit::field(ui, &look.kit, &mut held, "Campaign Name", id).request_focus();
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(to_char))));
+                    state.store(ui.ctx(), id);
                 }
-                let mut last = Vec::new();
-                for at in 0..4 {
-                    let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(300.0, 60.0))), time: Some(1.0 + f64::from(at)), ..Default::default() };
-                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(one.0);
-                    let mut output = ctx.run_ui(raw, |ui| {
-                        ui_kit::field(ui, &look.kit, &mut held, "Campaign Name", id).request_focus();
-                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(from), egui::text::CCursor::new(to_char))));
-                            state.store(ui.ctx(), id);
-                        }
-                    });
-                    output.textures_delta.clear();
-                    last = output.shapes;
-                }
-                let chosen = Selected { from, to: to_char, fill: style.visuals.selection.bg_fill, ink: style.visuals.selection.stroke.color };
-                to.scene(&Scene { name: &format!("{} selected {scale_text} {} {}", look.name, text.len(), one.1), fonts: look.fonts, definitions: &look.definitions, scale: one.0, side: 2048, selected: Some(chosen) }, last);
-            }
+            });
         }
     }
 }
@@ -395,18 +440,14 @@ fn map(to: &mut Record, look: &Look) {
     use viewer_frame::map_frame::{Card, Cover, Diagnostics, Frame, Hud, Key, Notices, Over, Picture, Pill, Row};
     let style = chrome_controls::style::Overlay::from_theme(&look.kit.tokens, &look.styles, false);
     let rows = |count: usize| (0..count).map(|at| Row { keys: vec![Key::Cap(["W", "Shift", "Mouse Wheel"][at % 3].into()), Key::Note("or".into()), Key::Cap("↑".into())], label: WORDS[at % WORDS.len()].into() }).collect::<Vec<_>>();
-    let egui_style = app_base::style::egui_style(&look.kit.tokens, &look.styles, false);
+    let definitions = FontDefinitions::default();
     for (size, points) in [(vec2(1200.0, 700.0), 1.0), (vec2(420.0, 500.0), 1.0), (vec2(1200.0, 700.0), 1.3)] {
         for (name, hud) in [
             ("pill", Hud { marker: Some(pos2(200.4, 150.0)), pill: Some(Pill { text: "Click to land the camera".into(), warning: true, alpha: 0.6 }), card: None }),
             ("card", Hud { marker: None, pill: Some(Pill { text: LONG.into(), warning: false, alpha: 1.0 }), card: Some(Card { title: "Fly".into(), subtitle: "Messerschmitt Bf 109 with a name that is far too long for one line of this card".into(), metric: Some("412 km/h".into()), warn: true, rows: rows(7) }) }),
         ] {
             for (scale, said) in SCALES {
-                let ctx = egui::Context::default();
-                ctx.set_fonts(look.definitions.clone());
-                for theme in [egui::Theme::Dark, egui::Theme::Light] {
-                    ctx.set_style_of(theme, egui_style.clone());
-                }
+                let ctx = Host::Map.context(&definitions);
                 let rect = Rect::from_min_size(Pos2::ZERO, size);
                 let (style, hud) = (style, hud.clone());
                 let mut surface = Shown {
@@ -424,53 +465,62 @@ fn map(to: &mut Record, look: &Look) {
                 };
                 let mut last = Vec::new();
                 for at in 0..3 {
-                    let mut raw = RawInput { screen_rect: Some(rect), time: Some(1.0 + f64::from(at)), max_texture_side: Some(16384), ..Default::default() };
-                    raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
-                    let mut output = viewer_frame::map_frame::run(&ctx, raw, &mut surface);
+                    let mut output = viewer_frame::map_frame::run(&ctx, Host::Map.input(size, 1.0 + f64::from(at), scale, Vec::new()), &mut surface);
                     output.textures_delta.clear();
                     last = output.shapes;
                 }
-                to.scene(&Scene { name: &format!("{} map {name} {} {points} {said}", look.name, size.x), fonts: look.fonts, definitions: &look.definitions, scale, side: 16384, selected: None }, last);
+                drawn(to, &format!("{} map {name} {} {points} {said}", look.name, size.x), "map", &definitions, scale, &ctx, last);
             }
         }
     }
+}
+
+fn failed_map(to: &mut Record, look: &Look) {
+    let definitions = FontDefinitions::default();
     let mut failed = Shown { failed: Some((look.kit.tokens.clone(), look.styles)), make: Box::new(|| unreachable!()) };
     for (scale, said) in SCALES {
-        let ctx = egui::Context::default();
-        ctx.set_fonts(look.definitions.clone());
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
-            ctx.set_style_of(theme, egui_style.clone());
-        }
-        let raw = |at: u8| {
-            let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(700.0, 400.0))), time: Some(1.0 + f64::from(at)), ..Default::default() };
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point = Some(scale);
-            raw
-        };
+        let ctx = Host::Map.context(&definitions);
         let mut last = Vec::new();
         for at in 0..3 {
-            let mut output = viewer_frame::map_frame::run(&ctx, raw(at), &mut failed);
+            let mut output = viewer_frame::map_frame::run(&ctx, Host::Map.input(vec2(700.0, 400.0), 1.0 + f64::from(at), scale, Vec::new()), &mut failed);
             output.textures_delta.clear();
             last = output.shapes;
         }
-        to.scene(&Scene { name: &format!("{} map failed {said}", look.name), fonts: look.fonts, definitions: &look.definitions, scale, side: 2048, selected: None }, last);
-        let banner = chrome_controls::style::ExportBanner::from_theme(&look.kit.tokens, &look.styles);
-        let mut output = viewer_frame::export_marks::paint(&ctx, raw(4), &viewer_frame::export_marks::Banner { look: &banner, width: 640.0, text: "Models of 3 classes are missing.\nNo rivers." });
-        output.textures_delta.clear();
-        to.scene(&Scene { name: &format!("{} banner {said}", look.name), fonts: look.fonts, definitions: &look.definitions, scale, side: 2048, selected: None }, output.shapes);
+        drawn(to, &format!("{} map failed {said}", look.name), "map", &definitions, scale, &ctx, last);
+    }
+}
+
+fn banners(to: &mut Record) {
+    let look = chrome_controls::style::ExportBanner::default();
+    for (width, height) in [(640.0, 360.0), (1280.0, 720.0), (300.0, 900.0)] {
+        for (said, text) in [("short", "No rivers."), ("long", LONG), ("several", "Models of 3 classes are missing.\nNo rivers.")] {
+            let ctx = egui::Context::default();
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, height))), ..Default::default() };
+            let mut output = viewer_frame::export_marks::paint(&ctx, raw, &viewer_frame::export_marks::Banner { look: &look, width, text });
+            output.textures_delta.clear();
+            let options = ctx.fonts(|fonts| *fonts.options());
+            let scene = Scene { name: &format!("banner {said} {width}"), fonts: "map", definitions: &FontDefinitions::default(), scale: output.pixels_per_point, options, selection: ctx.global_style().visuals.selection, dithering: false };
+            to.scene(&scene, output.shapes);
+        }
     }
 }
 
 pub fn all(to: &mut Record, part: &str) {
     viewer_chrome::install();
-    let _ = Mode::Dark;
     for look in &looks() {
         match part {
             "controls" => controls(to, look),
             "boxes" => boxes(to, look),
             "fields" => fields(to, look),
             "pages" => pages(to, look),
-            "map" => map(to, look),
+            "map" => {
+                map(to, look);
+                failed_map(to, look);
+            }
             _ => panic!("no such part"),
         }
+    }
+    if part == "map" {
+        banners(to);
     }
 }

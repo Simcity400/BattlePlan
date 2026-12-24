@@ -10,20 +10,33 @@ struct Paragraph { x: f32, first_section: u32, letters: Vec<Letter>, empty_heigh
 struct Setting { family: Family, size: f32, weight: Option<f32>, scale: f32, spacing: f32, height: f32, line: Measure, section: u32 }
 
 /// Lays out a text for windows with `scale` pixels to the point. What the last frame or this one asked for already is not laid out again.
-pub fn Letters.lay(mut letters: Letters, text: Text, scale: f32) -> Laid needs { glyph.shape.HarfBuzz } {
-    let asked = if text.width.is_finite() { Text { width: text.width.round(), ..text.clone() } } else { text.clone() }
-    let look = std.hash.mix64(asked.width.to_bits().to_u64() << 32 | scale.to_bits().to_u64())
-    for s in asked.sections { look = std.hash.mix64(look ^ (s.style.size.to_bits().to_u64() << 32 | s.style.ink.bits.to_u64())) ^ weight_bits(s.style.weight).to_u64() }
-    let key = std.hash.xxh64(asked.words, look)
-    let there = if letters.known.get_view(key) is .Some(one) { one.scale == scale.to_bits() && one.text == asked } else { false }
+pub fn Letters.lay(mut letters: Letters, text: Text, scale: f32) -> LaidId needs { glyph.shape.HarfBuzz } {
+    let width = if text.width.is_finite() { text.width.round() } else { text.width }
+    let key = text.look(width, scale)
     let frame = letters.frame
-    if there {
-        let _ = letters.known.modify(key) { mut one => one.used = frame }
-        if letters.known.get_view(key) is .Some(one) { return one.laid.clone() }
+    // Two questions may have one number: the second takes the next that is free.
+    while letters.asked(key, text, width, scale) is .Some(there) {
+        if there is .Some(made) {
+            let _ = letters.known.modify(key) { mut one => one.used = frame }
+            return LaidId { key, made }
+        }
+        key = key.wrapping_add(1)
     }
+    let asked = Text { width, ..text.clone() }
     let laid = letters.lay_new(asked, scale)
-    let _ = letters.known.insert(key, Known { text: asked, scale: scale.to_bits(), laid: laid.clone(), used: frame })
-    laid
+    letters.made += 1
+    let made = letters.made
+    let _ = letters.known.insert(key, Known { text: asked, scale: scale.to_bits(), laid, made, used: frame })
+    LaidId { key, made }
+}
+/// What is kept under a key: nothing, another text, or the number of the answer to this one.
+priv fn Letters.asked(letters: Letters, key: u64, text: Text, width: f32, scale: f32) -> Option<Option<u64>> {
+    if letters.known.get_view(key) is .Some(one) { .Some(if one.scale == scale.to_bits() && one.text.same(text, width) { .Some(one.made) } else { .None }) } else { .None }
+}
+/// The rows of a text, how large it is, and where its letters stand.
+pub fn Letters.laid(letters: Letters, id: LaidId) -> view Laid from { letters } fails { Outdated } {
+    if letters.known.get_view(id.key) is .Some(one) && one.made == id.made { return one.laid }
+    fail Outdated {}
 }
 
 /// Lines that end at a break are laid out one by one and put below each other, unless the text is cut to a single row.
@@ -192,7 +205,7 @@ fn Letters.shaper(mut letters: Letters, face: u16, weight: Option<f32>) -> glyph
     let one = face.to_u64()
     let at = letters.place_for(face, weight).to_u64()
     if letters.faces[one].places[at].shaper is .Some(shaper) { return shaper }
-    let shaper = glyph.shape.Shaper.open_at(letters.faces[one].file, letters.faces[one].index, letters.faces[one].places[at].place)
+    let shaper = glyph.shape.Shaper.open_at(letters.files.bytes(letters.faces[one].file), letters.faces[one].index, letters.faces[one].places[at].place)
     letters.faces[one].places[at].shaper = .Some(shaper)
     shaper
 }

@@ -1,4 +1,6 @@
-use crate::record::{Record, Scene, everywhere};
+use crate::record::{Record, Scene, everywhere, select};
+use egui::epaint::FontColorTransferFunction;
+use egui::epaint::text::{CharIndex, Fonts, TextOptions, cursor::CCursor};
 use egui::epaint::{Brush, CircleShape, ClippedShape, PathShape, PathStroke, RectShape, StrokeKind, TextShape, TextureId};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Align, Color32, CornerRadius, FontFamily, FontId, Mesh, Pos2, Rect, Shape, Stroke, pos2, vec2};
@@ -141,7 +143,7 @@ fn format(r: &mut Random, families: &[&str]) -> TextFormat {
 
 const PIECES: &[&str] = &[
     "the ", "campaign ", "AV", "To", "fi", "ffl", " ", "  ", "\n", "\n\n", "\t", "-", "…", ",", ".", "1,234", "0.0%", "Ä", "é", "e\u{301}", "ß", "Жуков ", "Ελλάδα ", "Việt ", "東京", "日本語の文章。", "漢字かな交じり", "한국어 ", "العربية ", "שלום ", "ไทย", "हिन्दी ", "👍", "👨\u{200d}👩\u{200d}👧", "🇪🇸", "♦", "→", "•", "“quoted” ",
-    "\u{a0}", "\u{2009}", "\u{202f}", "\u{200b}", "\u{200d}", "\u{feff}", "\r\n", "https://example.com/a/b?c=d&e", "C:/games/recordings/", "x\u{20dd}", "\u{25fb}", "\u{fffd}", "\u{e000}", "\u{10ffff}", "½", "№", "a\u{308}\u{323}", "ff", "rn", "Il1|",
+    "\u{a0}", "\u{2009}", "\u{202f}", "\u{200b}", "\u{200d}", "\u{feff}", "\r\n", "https://example.com/a/b?c=d&e", "C:/games/recordings/", "x\u{20dd}", "\u{25fb}", "\u{fffd}", "\u{e000}", "\u{534d}", "\u{5350}", "\u{e0ff}", "\u{effd}", "\u{f0ff}", "\u{f200}", "\u{10ffff}", "½", "№", "a\u{308}\u{323}", "ff", "rn", "Il1|",
 ];
 
 fn job(r: &mut Random, families: &[&str], words: &[String]) -> LayoutJob {
@@ -178,6 +180,7 @@ fn job(r: &mut Random, families: &[&str], words: &[String]) -> LayoutJob {
 fn fonts(kind: u64) -> (&'static str, egui::FontDefinitions, &'static [&'static str]) {
     let own = |name: &str| Some(name.to_owned());
     match kind {
+        5 => ("map", egui::FontDefinitions::default(), &["proportional", "monospace"]),
         0 => ("recorder", recorder_app::kit::fonts(), &["proportional", "monospace"]),
         1 => {
             let families: scene_text::Families = [own("Manrope"), own("IBM Plex Sans Condensed"), None, own("IBM Plex Mono"), own("Space Mono")];
@@ -191,14 +194,21 @@ fn fonts(kind: u64) -> (&'static str, egui::FontDefinitions, &'static [&'static 
     }
 }
 
+fn options(max_texture_side: usize, dark: bool) -> TextOptions {
+    let color_transfer_function = if dark { FontColorTransferFunction::DARK_MODE_DEFAULT } else { FontColorTransferFunction::LIGHT_MODE_DEFAULT };
+    TextOptions { max_texture_side, color_transfer_function, ..Default::default() }
+}
+
 pub fn all(to: &mut Record, seed: u32, count: u32) {
     for number in 0..count {
         let mut r = Random((u64::from(seed) << 32) | u64::from(number));
-        let (name, definitions, families) = fonts(r.below(5));
+        let (name, definitions, families) = fonts(r.below(6));
         let (scale, _) = r.one(&crate::surfaces::SCALES);
         let side = r.one(&[2048, 2048, 16384, 1024]);
         let scale = if r.below(6) == 0 { 0.6 + r.share() * 2.4 } else { scale };
-        let mut laid = egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions { max_texture_side: side, ..Default::default() }, definitions.clone());
+        let options = options(side, r.below(2) == 0);
+        let selection = egui::style::Selection { bg_fill: r.colour(), stroke: Stroke::new(1.0, r.colour()) };
+        let mut laid = Fonts::new(options, definitions.clone());
         let mut shapes = Vec::new();
         for _ in 0..12 {
             let clip_rect = match r.below(4) {
@@ -206,7 +216,13 @@ pub fn all(to: &mut Record, seed: u32, count: u32) {
                 _ => everywhere(),
             };
             let shape = if r.below(3) == 0 {
-                let galley = laid.with_pixels_per_point(scale).layout_job(job(&mut r, families, &[]));
+                let mut galley = laid.with_pixels_per_point(scale).layout_job(job(&mut r, families, &[]));
+                if r.below(4) == 0 {
+                    let count = galley.rows.iter().map(|row| row.char_count_including_newline().0 as u64).sum::<u64>();
+                    let mut cursor = || CCursor { index: CharIndex(r.below(count + 1) as usize), prefer_next_row: r.below(2) == 0 };
+                    let (from, to) = (cursor(), cursor());
+                    galley = select(&galley, &selection, from, to);
+                }
                 let mut text = TextShape::new(r.at(), galley, Color32::from_rgb(1, 2, 3));
                 if r.below(4) == 0 {
                     text.opacity_factor = r.share() * 1.2;
@@ -220,7 +236,7 @@ pub fn all(to: &mut Record, seed: u32, count: u32) {
             };
             shapes.push(ClippedShape { clip_rect, shape });
         }
-        to.scene(&Scene { name: &format!("made up {seed} {number}"), fonts: name, definitions: &definitions, scale, side, selected: None }, shapes);
+        to.scene(&Scene { name: &format!("made up {seed} {number}"), fonts: name, definitions: &definitions, scale, options, selection, dithering: true }, shapes);
     }
 }
 
@@ -246,16 +262,21 @@ pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>, 
     let mut r = Random(u64::from(seed) << 40);
     for (number, some) in words.chunks(40).enumerate() {
         let (name, definitions, families) = match font {
+            Some(("installed", _)) => {
+                assert!(!scene_text::cjk_faces().is_empty(), "this computer has no Chinese font");
+                ("installed".to_owned(), app_base::style::fonts(), &["proportional", "monospace", "figures"][..])
+            }
             Some((file, index)) if last => (format!("last|{index}|{file}"), fonts_before(file, index), &["proportional", "monospace", "figures"][..]),
             Some((file, index)) => (format!("file|{index}|{file}"), fonts_with(file, index), &["proportional", "monospace", "figures"][..]),
             None => {
-                let (name, definitions, families) = fonts(r.below(5));
+                let (name, definitions, families) = fonts(r.below(6));
                 (name.to_owned(), definitions, families)
             }
         };
         let (scale, _) = r.one(&crate::surfaces::SCALES);
         let side = if number % 2 == 0 { 2048 } else { 1024 };
-        let mut laid = egui::epaint::text::Fonts::new(egui::epaint::text::TextOptions { max_texture_side: side, ..Default::default() }, definitions.clone());
+        let options = options(side, number % 3 != 0);
+        let mut laid = Fonts::new(options, definitions.clone());
         let shapes = some
             .iter()
             .map(|text| {
@@ -267,6 +288,6 @@ pub fn texts(to: &mut Record, list: &str, seed: u32, font: Option<(&str, u32)>, 
                 ClippedShape { clip_rect: everywhere(), shape: Shape::Text(TextShape::new(r.at(), galley, Color32::from_rgb(9, 8, 7))) }
             })
             .collect();
-        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: &name, definitions: &definitions, scale, side, selected: None }, shapes);
+        to.scene(&Scene { name: &format!("texts {seed} {number}"), fonts: &name, definitions: &definitions, scale, options, selection: egui::Visuals::dark().selection, dithering: true }, shapes);
     }
 }

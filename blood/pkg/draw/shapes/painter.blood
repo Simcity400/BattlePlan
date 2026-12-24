@@ -4,27 +4,43 @@ namespace draw.shapes
 /// What to draw inside one part of the window.
 pub struct Drawn { pub clip: draw.marks.Rect, pub mesh: Mesh }
 
-/// A disc that lies in the letters' texture: its radius and the side of its square in pixels, and where it is, from 0 to 1.
+/// What a `Painter` made. It may be drawn as often as wanted, also in later frames: the texture may grow meanwhile, and `Press.draw`
+/// refuses it when the texture began anew.
+pub struct Painted {
+    pub parts: Vec<Drawn>
+    /// Pixels to the point.
+    pub scale: f32
+    priv edition: u64
+}
+/// Adds the corners of all parts as the card wants them, for the texture as it is now.
+pub fn Painted.corners(painted: Painted, letters: Atlas, mut into: Vec<Corner>) fails { Outdated } {
+    if painted.edition != letters.edition { fail Outdated {} }
+    let (width, height) = (1.0 / letters.width.to_f32(), 1.0 / letters.height.to_f32())
+    for one in painted.parts {
+        if one.mesh.texture != 0 { for c in one.mesh.corners { into.push(c) } }
+        else { for c in one.mesh.corners { into.push(Corner { u: c.u * width, v: c.v * height, ..c }) } }
+    }
+}
+
+/// A disc that lies in the letters' texture: its radius and the side of its square, and where it is, all in pixels.
 @derive(Copy)
 struct Disc { radius: f32, side: f32, at: draw.marks.Rect }
 
-pub struct Painter { priv scale: f32, priv soft: f32, priv width: f32, priv height: f32, priv discs: Vec<Disc>, priv out: Vec<Drawn> }
+/// Takes shapes from the lowest to the highest. Texts may be laid out before it and in between.
+pub struct Painter { priv scale: f32, priv soft: f32, priv discs: Vec<Disc>, priv edition: u64, priv outdated: bool, priv out: Vec<Drawn> }
 
-/// After all texts of the frame are laid out: `letters` is as large by then as it will be. A point has `scale` pixels.
-pub fn Painter.new(letters: Atlas, scale: f32) -> Painter {
-    let (width, height) = (1.0 / letters.width.to_f32(), 1.0 / letters.height.to_f32())
-    let discs: Vec<Disc> = [Disc {
-        radius: d.radius
-        side: d.side.to_f32()
-        at: draw.marks.Rect { x0: d.x.to_f32() * width, y0: d.y.to_f32() * height, x1: (d.x + d.side).to_f32() * width, y1: (d.y + d.side).to_f32() * height }
-    } for d in letters.discs]
-    Painter { scale, soft: 1.0 / scale, width, height, discs, out: [] }
+/// A point has `scale` pixels.
+pub fn Painter.new(letters: Letters, scale: f32) -> Painter {
+    let discs: Vec<Disc> = [Disc { radius: d.radius, side: d.side.to_f32(), at: draw.marks.Rect.from_size(d.x.to_f32(), d.y.to_f32(), d.side.to_f32(), d.side.to_f32()) } for d in letters.atlas.discs]
+    Painter { scale, soft: 1.0 / scale, discs, edition: letters.atlas.edition, outdated: false, out: [] }
 }
-pub fn Painter.finish(move painter: Painter) -> Vec<Drawn> {
-    let Painter { out, .. } = move painter
-    let kept: Vec<Drawn> = []
-    Vec.drain_with(move out) { move one => if !one.mesh.is_empty() { kept.push(move one) } }
-    kept
+/// Refuses when one of the texts was laid out too long ago, instead of leaving it out.
+pub fn Painter.finish(move painter: Painter) -> Painted fails { Outdated } {
+    let Painter { out, scale, edition, outdated, .. } = move painter
+    if outdated { fail Outdated {} }
+    let parts: Vec<Drawn> = []
+    Vec.drain_with(move out) { move one => if !one.mesh.is_empty() { parts.push(move one) } }
+    Painted { parts, scale, edition }
 }
 
 fn Shape.texture(shape: Shape) -> u64 {
@@ -35,7 +51,8 @@ fn Shape.texture(shape: Shape) -> u64 {
     }
 }
 
-pub fn Painter.add(mut painter: Painter, clip: draw.marks.Rect, shape: Shape) {
+/// Adds a shape above all others; only what lies in `clip` shows. `letters` are those the shape's text was laid out by.
+pub fn Painter.add(mut painter: Painter, letters: Letters, clip: draw.marks.Rect, shape: Shape) {
     if !is_positive(clip) { return }
     let count = painter.out.len()
     if count == 0 || painter.out[count - 1].clip != clip || painter.out[count - 1].mesh.texture != shape.texture() { painter.out.push(Drawn { clip, mesh: Mesh {} }) }
@@ -57,7 +74,7 @@ pub fn Painter.add(mut painter: Painter, clip: draw.marks.Rect, shape: Shape) {
         }
         .Box(one) => box(one, scale, clip, mut painter.out[last].mesh)
         .Mesh(mesh) => if touch(clip, mesh.bounds()) { painter.out[last].mesh.add(mesh) }
-        .Words(words) => painter.words(clip, words)
+        .Words(words) => painter.words(letters, clip, words)
     }
 }
 
@@ -161,22 +178,43 @@ fn fill_picture(mut bends: Vec<Bend>, soft: f32, ink: Ink, picture: Picture, rec
 fn rounder(now: f32, was: f32, least: f32) -> f32 { if was == 0.0 { 0.0 } else { more(now + 0.4, least) } }
 fn beyond_of(side: Side, line: Line) -> f32 { match side { .Inside => 0.0, .Middle => line.width / 2.0, .Outside => line.width } }
 
-fn Painter.words(mut painter: Painter, clip: draw.marks.Rect, words: Words) {
-    if words.laid.is_empty || words.fade <= 0.0 { return }
+fn Painter.words(mut painter: Painter, letters: Letters, clip: draw.marks.Rect, words: Words) {
+    if painter.edition != letters.atlas.edition { painter.outdated = true }
+    let laid = letters.laid(words.laid) catch { Outdated {} => {
+        painter.outdated = true
+        return
+    } }
+    if laid.is_empty || words.fade <= 0.0 { return }
     let last = painter.out.len() - 1
     let (x, y) = (to_pixel(words.at.x, painter.scale), to_pixel(words.at.y, painter.scale))
-    for row in words.laid.rows {
-        if row.mesh.is_empty() { continue }
+    let chosen: Option<Chosen> = if words.selected is .Some(selected) { laid.chosen(selected) } else { .None }
+    let (ground, ink_of_chosen) = if words.selected is .Some(selected) { (selected.ground, selected.ink) } else { (Ink.CLEAR, Ink.CLEAR) }
+    for i in 0..laid.rows.len() {
+        let row = laid.rows[i]
+        let marked = row.marked(i, chosen)
+        if row.mesh.is_empty() && marked is .None { continue }
         let (left, top) = (x + row.x, y + row.y)
-        let bounds = moved(row.mesh_bounds, left, top)
+        let inside = row.mesh_bounds
+        if marked is .Some(m) { inside = around(around(inside, draw.marks.Point { x: m.left, y: 0.0 }), draw.marks.Point { x: m.right, y: row.height }) }
+        let bounds = moved(inside, left, top)
         if !touch(clip, bounds) { continue }
         let by = painter.out[last].mesh.corners.len().to_u32()
-        for i in row.mesh.order { painter.out[last].mesh.order.push(i + by) }
-        for c in row.mesh.corners {
-            let ink = if c.ink == Ink.LATER { words.ink } else { c.ink }
-            if words.fade < 1.0 { ink = ink.faded(words.fade) }
-            painter.out[last].mesh.corners.push(Corner { x: left + c.x, y: top + c.y, u: c.u * painter.width, v: c.v * painter.height, ink })
+        // The ground comes first, so that the letters are drawn over it. Its corners stand behind theirs.
+        if marked is .Some(_) { for n in [0u32, 1, 2, 2, 1, 3] { painter.out[last].mesh.order.push(by + row.mesh.corners.len().to_u32() + n) } }
+        for n in row.mesh.order { painter.out[last].mesh.order.push(by + n) }
+        for k in 0..row.mesh.corners.len() {
+            let c = row.mesh.corners[k]
+            let own = if marked is .Some(m) && k >= m.from && k < m.to { ink_of_chosen } else { c.ink }
+            painter.out[last].mesh.corners.push(Corner { x: left + c.x, y: top + c.y, u: c.u, v: c.v, ink: words.shown(own) })
+        }
+        if marked is .Some(m) {
+            for (cx, cy) in [(m.left, 0.0f32), (m.right, 0.0f32), (m.left, row.height), (m.right, row.height)] { painter.out[last].mesh.corner(left + cx, top + cy, words.shown(ground)) }
         }
         if words.underline != Line.NONE { segment(draw.marks.Point { x: bounds.x0, y: bounds.y1 }, draw.marks.Point { x: bounds.x1, y: bounds.y1 }, words.underline, painter.scale, clip, mut painter.out[last].mesh) }
     }
+}
+/// The colour of a corner once it is known what was left open, and how much of all shows.
+fn Words.shown(words: Words, ink: Ink) -> Ink {
+    let ink = if ink == Ink.LATER { words.ink } else { ink }
+    if words.fade < 1.0 { ink.faded(words.fade) } else { ink }
 }

@@ -1,5 +1,5 @@
 /// The texture that holds the letters, one byte for each pixel: how much it covers. It is as wide as it will ever be and grows
-/// downwards, twice as high each time.
+/// downwards, twice as high each time. What lies in it stays where it is, until it begins anew.
 namespace draw.shapes
 
 @derive(Copy) struct SmallDisc { radius: f32, side: u32, x: u32, y: u32 }
@@ -8,9 +8,16 @@ namespace draw.shapes
 @derive(Copy, Eq)
 pub struct Change { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }
 
+/// What texts stand on. Light letters on a dark ground look too thin, so there half covered pixels count for more.
+@derive(Copy, Eq)
+pub enum Ground { Dark, Light }
+
 pub struct Atlas {
     pub width: u32
     pub height: u32
+    ground: Ground
+    /// Rises whenever the texture begins anew.
+    edition: u64
     /// Row by row. On the card all four parts of a pixel are the same byte.
     pub pixels: Vec<u8>
     priv x: u32
@@ -23,14 +30,17 @@ pub struct Atlas {
     discs: Vec<SmallDisc>
 }
 
-/// Letters look better on the app's grounds when half covered pixels count for more.
-fn heavier(coverage: f32) -> u8 { ((2.0 * coverage - coverage * coverage) * 255.0 + 0.5).to_u8() }
+/// How opaque a pixel is, of which a letter or a disc covers so much.
+fn Ground.opacity(ground: Ground, coverage: f32) -> u8 {
+    let share = match ground { .Dark => 2.0 * coverage - coverage * coverage, .Light => coverage }
+    (share * 255.0 + 0.5).to_u8()
+}
 
 const LARGEST: u32 = 0xffff_ffff
 const NO_CHANGE: (u32, u32) = (LARGEST, LARGEST)
 
-fn Atlas.new(width: u32) -> Atlas {
-    let atlas = Atlas { width, height: 32, pixels: [0 for _ in 0..width.to_u64() * 32], x: 0, y: 0, row: 0, overflowed: false, all: true, from: NO_CHANGE, to: (0, 0), discs: [] }
+fn Atlas.new(width: u32, ground: Ground, edition: u64) -> Atlas {
+    let atlas = Atlas { width, height: 32, ground, edition, pixels: [0 for _ in 0..width.to_u64() * 32], x: 0, y: 0, row: 0, overflowed: false, all: true, from: NO_CHANGE, to: (0, 0), discs: [] }
     let (x, y) = atlas.place(1, 1)
     atlas.set(x, y, 255)
     for radius in [0.5f32, 0.70710677, 1.0, 1.4142135, 2.0, 2.828427, 4.0, 5.656854, 8.0] {
@@ -45,7 +55,7 @@ fn Atlas.new(width: u32) -> Atlas {
                     let t = (away - inner) / (outer - inner)
                     if t >= 1.0 { 0.0 } else { (1.0 - t) * 1.0 + t * 0.0 }
                 }
-                atlas.set(x + (half + dx).to_u32(), y + (half + dy).to_u32(), heavier(covered))
+                atlas.set(x + (half + dx).to_u32(), y + (half + dy).to_u32(), ground.opacity(covered))
             }
         }
         atlas.discs.push(SmallDisc { radius, side, x, y })
@@ -84,13 +94,15 @@ fn Atlas.place(mut atlas: Atlas, width: u32, height: u32) -> (u32, u32) {
     at
 }
 
-/// What to bring to the card since the last time this was asked.
-fn Atlas.change(mut atlas: Atlas) -> Option<Change> {
-    let found: Option<Change> = if atlas.all { .Some(Change { x: 0, y: 0, width: atlas.width, height: atlas.height }) }
+/// What is not on the card yet.
+fn Atlas.change(atlas: Atlas) -> Option<Change> {
+    if atlas.all { .Some(Change { x: 0, y: 0, width: atlas.width, height: atlas.height }) }
         else if atlas.from == NO_CHANGE { .None }
         else { .Some(Change { x: atlas.from.0, y: atlas.from.1, width: atlas.to.0 - atlas.from.0, height: atlas.to.1 - atlas.from.1 }) }
+}
+/// All of it is on the card from here on.
+fn Atlas.brought(mut atlas: Atlas) {
     atlas.all = false
     atlas.from = NO_CHANGE
     atlas.to = (0, 0)
-    found
 }
