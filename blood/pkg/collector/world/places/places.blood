@@ -251,6 +251,9 @@ pub fn Places.missed(mut places: Places, stretch: collector.projection.Stretch, 
 }
 /// Another world, or a lost frame.
 pub fn Places.forget(mut places: Places) {
+    // The bases name places in the list of countries, so they go together.
+    places.bases.clear()
+    places.bases_went = .Unavailable(NOT_READ)
     places.countries.clear()
     places.tags = Tags.unknown()
     places.held_bases.forget()

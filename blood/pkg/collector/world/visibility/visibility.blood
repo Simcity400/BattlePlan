@@ -156,6 +156,8 @@ pub fn Visibility.read(mut visibility: Visibility, at: collector.observe.events.
 }
 
 priv fn features_of(state: u64, hour: i32, mut counts: Refusals) -> record.tables.domains.presentation.SimulationFeatureRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    // An hour that fails before the weather says nothing about it, and not what an earlier one said.
+    counts.weather_suspend = .None
     let scalars = engine.politics.PoliticalRuntimeScalars.capture(hour).values
     let found: [Option<i64>; 6] = [.None; 6]
     for i in 0..SCALARS { if scalars[i] is .Ok(value) { found[i] = .Some(value) } else { counts.runtime_scalars[i] += 1 } }

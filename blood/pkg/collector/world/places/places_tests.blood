@@ -35,6 +35,8 @@ test "a base names who may use it, and another tag tells it again" {
         places.tags.texts[1] = .None
         places.tags.state += 1
         assert tell(mut places, 4).bases is .Changed { rows, .. } && rows[0] == first_base(.None)
+        places.forget()
+        assert tell(mut places, 5).bases == .Unavailable(NOT_READ)
     }
 }
 

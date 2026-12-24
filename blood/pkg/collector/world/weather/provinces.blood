@@ -187,6 +187,12 @@ priv fn statics_of(head: [u8], table: Option<u64>, mut bytes: Vec<u8>) needs { e
 /// The edge of the grid in which the map shows snow and mud.
 priv fn display_of(reader: engine.world.WeatherManagerReader) -> record.tables.domains.weather.WeatherDisplay needs { engine.memory.Game } fails { engine.memory.Refused } {
     let grid = reader.display_grid()?
+    // Width and height are the game's word. Only when the last cell of both planes can be read is memory taken by them.
+    let last = grid.size[0].to_u64() * grid.size[1].to_u64() - 1
+    let why = "weather display grid pointers unreadable"
+    let snow = reader.manager.expect(engine.world.WeatherManager.DISPLAY_GRID_SNOW, why)?
+    let mud = reader.manager.expect(engine.world.WeatherManager.DISPLAY_GRID_MUD, why)?
+    if engine.memory.read<u8>(snow.wrapping_add(last)).is_none() || engine.memory.read<u8>(mud.wrapping_add(last)).is_none() { fail engine.memory.Refused { why: "weather display edge row unreadable" } }
     let edges = Vec.zeroed_u8(grid.edge_bytes())
     grid.read_edges(mut edges)?
     record.tables.domains.weather.WeatherDisplay { width: grid.size[0], height: grid.size[1], refresh_interval: grid.refresh_interval, refresh_identity: grid.refresh_identity, edges: move edges }

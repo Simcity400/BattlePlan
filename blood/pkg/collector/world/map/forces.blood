@@ -100,6 +100,8 @@ priv fn Forces.walk(mut forces: Forces, state: u64) needs { engine.memory.Game }
         walk
     })
     phases.note(mut forces.withheld)
+    // Ships that were refused are gone from their list, and so are their addresses: whoever goes through both finds a pair at each place.
+    places.truncate(ships.len())
     forces.went = walk.capture.clone()
     forces.fleets = move fleets
     forces.fleet_names = move fleet_names
