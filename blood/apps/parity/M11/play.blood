@@ -69,6 +69,8 @@ struct Game {
     /// The size around its scrollbars and lists.
     count: u64
 }
+/// The first element of the same path: by it the pointer knows all of them.
+priv fn Game.known(game: Game, at: u64) -> map.gui.files.Spot { game.window.at_path(game.window.element(game.spot(at)).path) ?? game.spot(at) }
 priv fn Game.spot(game: Game, at: u64) -> map.gui.files.Spot { map.gui.files.Spot { window: game.window.number, at: at.to_u32() } }
 
 priv fn Play.window(mut play: Play, given: map.gui.files.Given<Art>, name: [u8], viewport: [i32; 2], mut walk: map.gui.files.Walk) needs { sys.maths.C, sys.maths.C64 } {
@@ -207,11 +209,11 @@ priv fn Play.act(mut play: Play, given: map.gui.files.Given<Art>, mut game: Game
         'x' => {
             let pointed: Option<map.gui.files.Pointed> = .None
             if play.told.b() {
-                let path = game.spot(play.told.n())
+                let path = game.known(play.told.n())
                 pointed = .Some(map.gui.files.Pointed { path, down: play.told.b() })
             }
             let boxes: Vec<map.gui.files.Spot> = []
-            for _ in 0..play.told.n() { boxes.push(game.spot(play.told.n())) }
+            for _ in 0..play.told.n() { boxes.push(game.known(play.told.n())) }
             game.instance.point(pointed, boxes)
         }
         'b' => game.instance.set_size_cornered_buttons(play.told.b())

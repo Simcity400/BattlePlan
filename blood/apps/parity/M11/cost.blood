@@ -107,3 +107,29 @@ fn cost(given: map.gui.files.Given<Art>, viewport: [i32; 2], mut out: std.bytes.
         } })
     }
 }
+
+/// Since when something runs: the clock, and the time of all threads so far.
+@derive(Copy)
+priv struct Begun { at: u64, spent: u64 }
+priv fn begin() -> Begun needs { All } { Begun { at: std.sys.Clock.now(), spent: sys.process.Native.process_ns() } }
+priv fn Begun.told(begun: Begun, what: str) needs { All } { std.sys.Stdio.eprintln("open $what ${(std.sys.Clock.now() - begun.at) / 1000} us, ${(sys.process.Native.process_ns() - begun.spent) / 1000} us of all threads") }
+/// What reading the interface's files costs at an opening, and which part of it is only getting at the files.
+fn opening(layers: content.layers.Layers, viewport: [i32; 2]) needs { All } fails { content.Failure } {
+    for _ in 0..3 {
+        for ending in [".gui", ".gfx"] {
+            let paths = content.layers.load_order("interface/", ending, layers.listed("interface/", ending)?)
+            let begun = begin()
+            for read in move layers.read_paths(paths) { if read is .Err(failure) { fail failure.clone() } }
+            begun.told("${paths.len()} files $ending")
+        }
+        let windows = begin()
+        let _ = map.gui.files.Windows.read(layers, viewport)?
+        windows.told("windows")
+        let sprites = begin()
+        let _ = content.gui.native.resources.Registry.load_with_objects(layers)?
+        sprites.told("sprites")
+        let both = begin()
+        let _ = map.gui.files.Interface.read_at(layers, viewport)?
+        both.told("interface")
+    }
+}

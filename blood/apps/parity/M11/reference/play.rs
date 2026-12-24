@@ -563,7 +563,7 @@ impl<'a> Play<'a> {
                 });
                 if let Some((_, slot)) = some(&mut self.dice, &pool) {
                     self.script.b(true); self.script.n(slot.index());
-                    let laid = pool.instance(slot).unwrap().layout_with_regions(root, self.told, None, true);
+                    let laid = pool.instance(slot).unwrap().layout_kept_arc_flagged(root, self.told, true, 0, None);
                     self.say("slot", |d| match &laid { Ok(Some(own)) => d.layout(own), Ok(None) => d.raw("hidden"), Err(why) => d.refusals(why) });
                 } else { self.script.b(false) }
             }
