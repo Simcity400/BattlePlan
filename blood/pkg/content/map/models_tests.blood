@@ -121,8 +121,8 @@ const ENTITIES: str = "entity = { name = \"base\" pdxmesh = \"made_mesh\" scale 
 entity = { name = \"copy\" clone = \"base\" scale = 3 state = { name = \"move\" animation = \"walk\" } state = { name = \"move\" animation = \"run\" } attach = { gun = \"other\" } }
 entity = { name = \"round\" clone = \"round\" } entity = { name = \"weapon\" pdxmesh = \"gone\" } entity = { name = \"slow\" pdxmesh = \"made_mesh\" state = { name = \"idle\" animation = \"walk\" animation_speed = 0 } }"
 const MESHES: str = "objectTypes = { pdxmesh = { name = \"made_mesh\" file = \"gfx/models/made.mesh\" scale = 0.5 animation = { id = \"walk\" type = \"made_walk\" } meshsettings = { name = \"body\" index = 0 texture_diffuse = \"other.dds\" shader = \"Made\" } } }"
-priv fn roster_of(folder: str) -> content.map.mesh.descriptors.Roster needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
-    let mount = content.script.sample_mount(folder, [("gfx/entities/a.asset", ENTITIES), ("gfx/models/a.gfx", MESHES), ("gfx/models/a.asset", "animation = { name = \"made_walk\" file = \"walk.anim\" }")])?
+priv fn roster_of(folder: str, entities: str) -> content.map.mesh.descriptors.Roster needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("gfx/entities/a.asset", entities.clone()), ("gfx/models/a.gfx", MESHES), ("gfx/models/a.asset", "animation = { name = \"made_walk\" file = \"walk.anim\" }")])?
     defer content.script.close_sample(move mount)
     content.map.mesh.descriptors.Roster.read(mount.layers())?
 }
@@ -130,7 +130,10 @@ test "entities: what a clone takes over, and the model that is shown in the end"
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-models")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let roster = roster_of(folder.path())?
+        let roster = roster_of(folder.join("whole")?, ENTITIES)?
+        // Of two definitions the later counts, unless it says that it is older.
+        let versions = roster_of(folder.join("versions")?, "entity = { name = a version = 1 scale = 2 } entity = { name = a version = 1 scale = 3 } entity = { name = a scale = 4 }")?
+        assert versions.lookup().inherit("a") is .Some(newest) && newest.scale == .Some(3.0)
         assert std.text.join(roster.entity_names(), " ") == "base copy slow weapon" && roster.unreadable.is_empty()
         // One that is cloned from what is not there yet is dropped.
         assert roster.logged.contains("round in gfx/entities/a.asset: the engine drops it, finding no entity round to clone yet")

@@ -29,8 +29,16 @@ test "which modifier the temperature and the snow give: a range has its lower en
     }
 }
 
-priv fn effects_of(folder: str, weather: str) -> str needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
-    let mount = mount_of(folder, weather)?
+priv fn effects_of(folder: str, weather: str) -> str needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } { effects_with(folder, [("common/weather.txt", weather.clone())])? }
+/// Rain whose entity has this state, with a particle to show.
+priv fn rain_with(folder: str, state: str) -> str needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    effects_with(folder, [
+        ("common/weather.txt", "weather_effects = { rain_light = { weather_effect = { entity = made_rain } } }"), ("gfx/entities/a.asset", "entity = { name = \"made_rain\" state = { name = \"idle\" $state } }")
+        ("gfx/a.gfx", "objectTypes = { pdxparticle = { name = \"drops\" type = \"grey\" } }"), ("gfx/particles/grey.asset", "particle = { name = \"grey\" subsystem = { max_amount = 5 } }")
+    ])?
+}
+priv fn effects_with(folder: str, files: [(str, str)]) -> str needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = content.map.made_mount(folder, files)?
     defer content.script.close_sample(move mount)
     let layers = mount.layers()
     let read = try effects(layers, content.map.mesh.descriptors.Roster.read(layers)?, content.map.particles.Catalog.read(layers)?)
@@ -48,6 +56,13 @@ test "what weather shows: the last block counts, the small effects stand apart, 
         let folder = std.r#test.TempDir.with_prefix("battleplan-weather")?
         defer std.r#test.TempDir.close_quiet(move folder)
         assert effects_of(folder.join("whole")?, "weather_effects = { rain_heavy = { weather_effect = { entity = gone } } } weather_effects = { snow = { weather_effect = { entity = a small = yes } weather_effect = { fading_entity = b } weather_effect = { entity = \"\" } odd = 1 } }")? == "snow false weather entity b: missing entity b\nsnow true weather entity a: missing entity a"
+        // A particle that comes later needs a state that plays once, or that it is shown once itself, and a clock of its own.
+        let late = "rain_light false weather entity made_rain: particle event drops at time 0.5 in a state that loops it or scales or offsets its clock"
+        for (name, state, told) in [
+            ("at-once", "looping = yes event = { time = 0 particle = \"drops\" keep_particle = yes }", "rain_light false shown"), ("looped", "looping = yes event = { time = 0.5 particle = \"drops\" keep_particle = yes }", late.clone())
+            ("once", "looping = yes event = { time = 0.5 particle = \"drops\" keep_particle = yes trigger_once = yes }", "rain_light false shown"), ("played", "looping = no event = { time = 0.5 particle = \"drops\" keep_particle = yes }", "rain_light false shown")
+            ("faster", "looping = no animation_speed = 2 event = { time = 0.5 particle = \"drops\" keep_particle = yes }", late)
+        ] { assert rain_with(folder.join(name)?, state)? == told }
         // A number in the place of a block is an empty block.
         assert effects_of(folder.join("list")?, "weather_effects = { snow = 5 }")? == ""
         assert effects_of(folder.join("cut")?, "settings = { odd = 1 }")? == "Content: common/weather.txt: unsupported weather loader field odd at line 1"

@@ -41,25 +41,28 @@ priv fn windows_absolute(path: str) -> bool {
     drive || path.starts_with("\\\\") || path.starts_with("//")
 }
 
-/// Where a descriptor's `path` or `archive` leads. `remote` is the mod's own number in the Workshop.
-priv fn source_path(base: str, value: str, is_mod: bool, workshop: Option<str>, remote: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+/// Where a descriptor's `path` or `archive` leads. `remote` is the mod's own number in the Workshop. `seen` learns of the place also where
+/// nothing is there.
+priv fn source_path(base: str, value: str, is_mod: bool, workshop: Option<str>, remote: str, folder: bool, mut seen: Seen) -> str needs { content.Files } fails { content.Failure } {
     let on_windows = std.os.target() is .Windows
-    if is_mod && !on_windows && windows_absolute(value) { return same_mod_here(value, base, workshop, remote, folder)? }
+    if is_mod && !on_windows && windows_absolute(value) { return mod_here(value, base, workshop, remote, folder, mut seen)? }
     if if on_windows { windows_absolute(value) } else { value.starts_with("/") } {
         if !is_mod { fail content.Failure.invalid("DLC source must be relative to the game folder") }
-        return canonical(value) catch { content.Failure { cause, why } => {
+        return seen.root(value) catch { content.Failure { cause, why } => {
             fail content.Failure { cause, why: if cause == .NotFound { "its descriptor names $value, which is not on this system" } else { "its descriptor names $value, which can't be opened: $why" } }
         } }
     }
-    located(base, normalize_text(value)?, folder)?
+    let relative = normalize_text(value)?
+    located(base, relative, folder, mut seen)?
 }
 /// A path below `base`. On a system that tells `Mod` from `mod` the names count without their case where the exact ones are not there.
-priv fn located(base: str, relative: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+priv fn located(base: str, relative: str, folder: bool, mut seen: Seen) -> str needs { content.Files } fails { content.Failure } {
     let exact = joined(base, relative)
-    if folder && is_folder(exact) || !folder && is_file(exact) { return canonical(exact)? }
+    let there = try seen.root(exact)
+    if there is .Ok(real) && (if folder { is_folder(real) } else { is_file(real) }) { return real.clone() }
     let found = folded(base, relative, folder)?
     if found.len() == 0 { fail content.Failure.not_found("$exact is not installed") }
-    canonical(found[0])?
+    seen.root(found[0])?
 }
 priv fn windows_parts(value: str) -> Vec<str> {
     let parts: Vec<str> = []
@@ -78,6 +81,10 @@ priv fn installed_id_of(path: str) -> str needs { std.sys.Fs } fails { content.F
 
 /// The mod that a descriptor written on Windows means, on another system: by its place in the Workshop or in the folder `mod`.
 pub fn same_mod_here(value: str, user_dir: str, workshop: Option<str>, remote: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+    let seen = Seen.new()
+    mod_here(value, user_dir, workshop, remote, folder, mut seen)?
+}
+priv fn mod_here(value: str, user_dir: str, workshop: Option<str>, remote: str, folder: bool, mut seen: Seen) -> str needs { content.Files } fails { content.Failure } {
     let parts = windows_parts(value)
     for at in 0..parts.len() {
         if at + 1 >= parts.len() || !content.parser.same_word(parts[at], "workshop") || !content.parser.same_word(parts[at + 1], "content") { continue }
@@ -87,7 +94,7 @@ pub fn same_mod_here(value: str, user_dir: str, workshop: Option<str>, remote: s
         let here = last_name(root)
         if !content.parser.same_word(app, here) { fail not_here(value, "in Workshop app $app, but this system's Workshop folder is for app $here") }
         if remote != "" && !same_mod_id(remote, item) { fail not_here(value, "in Workshop item $item, but its own id is $remote") }
-        let path = place_here(value, root, parts, at + 3, folder)?
+        let path = place_here(value, root, parts, at + 3, folder, mut seen)?
         claimed_here(value, joined(root, item), item)?
         return path
     }
@@ -95,17 +102,17 @@ pub fn same_mod_here(value: str, user_dir: str, workshop: Option<str>, remote: s
     for at in 0..parts.len() { if content.parser.same_word(parts[at], "mod") { named.push(at) } }
     if named.len() == 0 { fail no_mod_here(value) }
     if named.len() > 1 { fail not_here(value, "whose mod folder is ambiguous: ${named.len()} of its folders are named mod") }
-    let path = place_here(value, joined(user_dir, "mod"), parts, named[0] + 1, folder)?
+    let path = place_here(value, joined(user_dir, "mod"), parts, named[0] + 1, folder, mut seen)?
     if remote != "" && folder { claimed_here(value, path, remote)? }
     path
 }
 priv fn not_here(value: str, why: str) -> content.Failure { content.Failure.invalid("its descriptor names the Windows path $value, $why") }
 priv fn no_mod_here(value: str) -> content.Failure { not_here(value, "and no mod of the same id is installed in this system's mod or Workshop folder") }
-priv fn place_here(value: str, root: str, parts: Vec<str>, from: u64, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+priv fn place_here(value: str, root: str, parts: Vec<str>, from: u64, folder: bool, mut seen: Seen) -> str needs { content.Files } fails { content.Failure } {
     let rest: Vec<str> = []
     for at in from..std.num.max(from, parts.len()) { rest.push(parts[at].clone()) }
     if rest.len() == 0 || rest.contains("..") { fail no_mod_here(value) }
-    located(root, std.text.join(rest, "/"), folder) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
+    located(root, std.text.join(rest, "/"), folder, mut seen) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
 }
 priv fn claimed_here(value: str, folder: str, own: str) needs { std.sys.Fs } fails { content.Failure } {
     let installed = installed_mod_id(folder) catch { content.Failure { why, .. } => fail not_here(value, "and $why") }
@@ -124,7 +131,8 @@ priv fn without_marks(text: str) -> str {
     while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
     cut(text, 0, end)
 }
-priv struct Described { layer: Layer, document: content.parser.Document }
+/// `rests` is what the layer rests on beside its descriptor and its files: the place that the descriptor names.
+priv struct Described { layer: Layer, document: content.parser.Document, rests: Seen }
 
 /// A layer from its descriptor, with nothing read of its content yet.
 priv fn described(move id: str, path: str, base: str, is_mod: bool, workshop: Option<str>) -> Described needs { content.Files } fails { content.Failure } {
@@ -133,10 +141,11 @@ priv fn described(move id: str, path: str, base: str, is_mod: bool, workshop: Op
     let folder = scalar(document, "path")?
     let archive = scalar(document, "archive")?
     let remote = quietly(document, "remote_file_id")
+    let rests = Seen.new()
     let source: LayerSource = if folder is .Some(text) && archive is .None {
-        .Folder(source_path(base, without_marks(text), is_mod, workshop, remote, true)?)
+        .Folder(source_path(base, without_marks(text), is_mod, workshop, remote, true, mut rests)?)
     } else if archive is .Some(text) && folder is .None {
-        .Archive(source_path(base, text, is_mod, workshop, remote, false)?)
+        .Archive(source_path(base, text, is_mod, workshop, remote, false, mut rests)?)
     } else {
         fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
     }
@@ -150,7 +159,7 @@ priv fn described(move id: str, path: str, base: str, is_mod: bool, workshop: Op
     let name = quietly(document, "name")
     if name != "" { layer.display_name = .Some(name) }
     layer.replace_paths = replaced
-    Described { layer, document }
+    Described { layer, document, rests }
 }
 
 /// What a mod's descriptor says to the game, without what differs from one computer to the next.
@@ -201,7 +210,7 @@ priv fn push_items(mut out: std.bytes.Bytes, items: [content.parser.Item]) {
 /// The descriptors (`.dlc`) below a folder. Every folder that is searched is noted: one may come there.
 priv fn find_descriptors(folder: str, mut seen: Seen, mut out: Vec<str>) needs { std.sys.Fs } fails { content.Failure } {
     let listed = try std.sys.Fs.list_lossless(folder)
-    seen.note(folder, listing_witness(listed))
+    let _ = seen.note(folder, listing_witness(listed))
     let listing = listed? catch { std.sys.IoError { kind, .. } => fail system(kind) }
     for entry in listing.entries {
         if entry.kind is .Symlink { fail content.Failure.invalid("DLC directory contains a symbolic link") }
@@ -352,12 +361,14 @@ priv fn names_workshop_item(document: content.parser.Document, id: str) -> bool 
     false
 }
 
-/// The Workshop folder of the game, if the game lies in a Steam library.
-priv fn workshop_root(game_dir: str) -> Option<str> needs { content.Files } {
+/// The Steam library that the game lies in, if it lies in one, and the game's Workshop folder below it.
+priv fn library_of(game_dir: str) -> Option<str> needs { content.Files } {
     let common = folder_of((try canonical(game_dir)).ok()?)
-    if !content.parser.same_word(last_name(common), "common") { return .None }
-    let library = folder_of(common)
-    let root = joined(library, "workshop/content/394360")
+    if content.parser.same_word(last_name(common), "common") { .Some(folder_of(common)) } else { .None }
+}
+priv const WORKSHOP: str = "workshop/content/394360"
+priv fn workshop_root(game_dir: str) -> Option<str> needs { content.Files } {
+    let root = joined(library_of(game_dir)?, WORKSHOP)
     if is_folder(root) { .Some(root) } else { .None }
 }
 
