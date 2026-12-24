@@ -1,0 +1,42 @@
+/// What the app's own detail windows show of the game: its texts in runs of one colour, the figures of a thing that a text names, whole
+/// tables of an hour, and the aircraft that can be chosen for the map.
+namespace campaign.content
+
+/// A piece of one of the game's texts. `tone` is the letter of its colour; nothing is the usual one.
+@derive(Eq)
+pub enum GameRun {
+    Text { text: str, tone: Option<str> }
+    Icon { sprite: str }
+    Flag { tag: str }
+    /// The name of a thing, with its token and the template of it that was recorded.
+    Link { entity: script.effects.EntityKind, token: str, database_index: Option<i32>, text: str, tone: Option<str> }
+}
+/// A text as the game's effects write it, taken apart.
+///
+///     game_runs("§GReady§! £pol_power")?       // [Text { text: "Ready", tone: .Some("G") }, Text { text: " ", tone: .None }, Icon { sprite: "pol_power" }]
+pub fn game_runs(text: str) -> Vec<GameRun> fails { content.Refused } { sys.missing() }
+
+@derive(Eq)
+pub struct EntityStat { pub label: Vec<GameRun>, pub value: Vec<GameRun>, pub source: Option<str> }
+/// The figures of a thing that a text names. `refusals`: why some are left out, and how often.
+pub struct EntityStats { pub kind: script.effects.EntityKind, pub token: str, pub stats: Vec<EntityStat>, pub refusals: std.BTreeMap<str, u64>, pub unavailable: Option<str>, pub warnings: Vec<str> }
+/// It reads files, so ask beside the frames.
+pub fn Content.entity_stats(own: Content, files: Files, kind: script.effects.EntityKind, token: str) -> EntityStats needs { Reading } { sys.missing() }
+
+/// Why a window has no tables to show for an hour.
+@derive(Eq)
+pub enum NoFrame {
+    /// No run read the hour. The words are the recording's, or `hour was not recorded`.
+    Gap(str)
+    Refused(str)
+    /// The recorder has written the recording anew: open it again.
+    Rewritten
+}
+/// The tables of a line at an hour, and the hours in which nothing in them changes. A table that can't be read refuses only itself.
+pub fn frame_at(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, hour: i32, reads: [record.derive.Reads]) -> (record.derive.Frame, record.hour.Held) needs { record.file.Reading, std.tasks.Tasks } fails { NoFrame } { sys.missing() }
+
+/// The aircraft that the map's list offers.
+pub struct Aircraft { pub recording: content.aircraft.RecordingIndex, pub shown: content.aircraft.model.CatalogueIndex }
+/// `revision`: names the state of the recording. `before`: what was read of it before; it is taken over if it is of the same state and
+/// the same files. `with_installed`: also those of mods that the recording was not made with, marked as such.
+pub fn Aircraft.read(own: Content, files: Files, on: record.file.Recording, revision: str, move before: Option<Aircraft>, with_installed: bool, places: content.layers.ResolveOptions, stop: content.layers.Stop) -> Aircraft needs { Reading, record.file.Reading, std.tasks.Tasks } fails { content.Refused } { sys.missing() }

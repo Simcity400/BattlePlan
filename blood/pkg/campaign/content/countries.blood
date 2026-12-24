@@ -1,0 +1,45 @@
+/// Countries over the hours of a line: who held which tag, what each was called, its colour and its flag. Worked out once for a line from
+/// the tables that say when a look began and ended; an hour is then a search in a sorted list.
+namespace campaign.content
+
+/// The names, colours and flags of all countries of a line.
+pub struct Countries {
+    /// Why there are none.
+    pub why: Option<str>
+}
+/// Names that follow from the state of the world are worked out for every hour in which such a look stands; all others once. It wants
+/// the parts `.Texts` and `.Countries`, and `.Scripts` where such a name occurs.
+pub fn Countries.read(own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Countries needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// The same line after the recorder has added hours: runs that ended before stay as they are. `before` is a copy that the worker kept.
+pub fn Countries.after(before: Countries, own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Countries needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+
+/// The country under a tag. `slot`: which one, where a civil war left two under it. Without it two are `Several countries held this tag
+/// at this hour`.
+///
+///     countries.at("SPR", .None, hour).name       // Known("Nationalist Spain")
+pub fn Countries.at(countries: Countries, tag: str, slot: Option<u32>, hour: i32) -> facts.kit.Country { sys.missing() }
+/// The hours around this one in which no country changes its look.
+pub fn Countries.held(countries: Countries, hour: i32) -> record.hour.Held { sys.missing() }
+/// The first hour behind `after`, up to `through`, in which one does.
+pub fn Countries.next_change(countries: Countries, after: i32, through: i32) -> Option<i32> { sys.missing() }
+/// The first hour from `first` to `last` in which a country stands behind the tag. A tag that nobody knows stands at once, as in the Rust app.
+pub fn Countries.first_stood(countries: Countries, tag: str, slot: Option<u32>, first: i32, last: i32) -> Option<i32> { sys.missing() }
+/// When the slot is next left empty, and when a country next appears in it.
+pub fn Countries.vacancy_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
+pub fn Countries.appearance_after(countries: Countries, tag: str, slot: u32, hour: i32, through: i32) -> Option<i32> { sys.missing() }
+/// How many tags were ever held.
+pub fn Countries.len(countries: Countries) -> u64 { sys.missing() }
+
+/// Which slots held which tags, over a line.
+pub struct Tenures {
+    /// By their first hour, then slot, tag and last hour.
+    pub list: Vec<facts.kit.Tenure>
+    pub why: Option<str>
+}
+pub fn Tenures.read(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> Tenures needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// The pairs of slot and tag at an hour, in the order of the list.
+pub fn Tenures.at(tenures: Tenures, hour: i32) -> Result<Vec<(u32, str)>, str> { sys.missing() }
+/// Nothing when the tenures are not known.
+pub fn Tenures.holds(tenures: Tenures, slot: u32, tag: str, hour: i32) -> Option<bool> { sys.missing() }
+/// The hours in which a slot owned no state, both ends in them. The header leaves such countries out of its list.
+pub fn without_states(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line) -> std.BTreeMap<u32, Vec<(i32, i32)>> needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

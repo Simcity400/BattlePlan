@@ -1,0 +1,42 @@
+/// Groups of countries that a person can choose instead of single ones: the countries of human players, a faction, everybody at war with one.
+namespace campaign.content
+
+pub const GROUP_UNAVAILABLE: str = "This group is unavailable in this campaign."
+pub const UNNAMED_FACTION: str = "Unnamed faction"
+
+/// `War` names a country by its tag, or by `TAG#SLOT` where several held it.
+@derive(Eq)
+pub enum GroupOf { Humans, Faction(u64), War(str) }
+/// Who counts: those that are in the group at the hour, or all that ever were up to it.
+@derive(Copy, Eq)
+pub enum Counted { AtHour, Ever }
+
+/// Who was in which group, over a line.
+pub struct Memberships {
+    /// Why there are no groups.
+    pub why: Option<str>
+}
+pub fn Memberships.read(own: Content, files: Files, on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, tenures: Tenures) -> Memberships needs { Reading, record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// Who led each faction: spans of the history that tells it, with the faction as lane and the slot as key.
+pub fn Memberships.add_leader(mut groups: Memberships, faction: u64, slot: u32, first: i32, last: i32) { sys.missing() }
+
+/// The members' tags, `TAG#SLOT` where a tag alone says too little, or why there are none.
+///
+///     groups.members(.Faction(id), .AtHour, hour)       // Ok(["GER", "ITA"]) or Err("This group has no members at this moment.")
+pub fn Memberships.members(groups: Memberships, of: GroupOf, counted: Counted, hour: i32) -> Result<Vec<str>, str> { sys.missing() }
+pub fn Memberships.factions(groups: Memberships) -> Vec<u64> { sys.missing() }
+pub fn Memberships.faction_name(groups: Memberships, faction: u64, hour: i32) -> str { sys.missing() }
+/// Nothing when several countries led it.
+pub fn Memberships.faction_leader(groups: Memberships, faction: u64, hour: i32) -> Option<str> { sys.missing() }
+/// The hours around this one in which all of these answers stay the same.
+pub fn Memberships.held(groups: Memberships, hour: i32) -> record.hour.Held { sys.missing() }
+
+/// Where the country of a player's orders stood.
+@derive(Eq)
+pub enum Placement { Placed(u32), Unplaced(str) }
+/// For each country by its number in the game: from which hour on it stood where.
+pub struct Placements { pub countries: Vec<(u32, Vec<(i32, Placement)>)> }
+/// `countries`: the numbers that the orders name. What R6's index of a line's orders needs besides itself.
+pub fn placements(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, countries: [u32]) -> Placements needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }
+/// Only between two hours, both in it.
+pub fn placements_between(on: record.file.Recording, kept: record.hour.Kept, line: record.hour.Line, countries: [u32], first: i32, last: i32) -> Placements needs { record.file.Reading, std.tasks.Tasks } { sys.missing() }

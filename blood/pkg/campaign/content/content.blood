@@ -1,0 +1,125 @@
+/// What a campaign needs of the game's files: the ones that the recording carries, and the installed game for pictures. Everything is made
+/// in memory at each opening, and nothing is written: no prepared texts, no definitions, no pictures. The one file that is written lies
+/// with the installation's cache and holds hashes of installed files (`content.layers.Memory`).
+///
+/// Two things, because two tasks work on them. `Files` can be read from and belong to the task that works beside the frames. `Content` is
+/// what was read: each task has one of its own, and all of them hold the same parts, not copies.
+///
+/// The way of an opening (H1), on a worker, beside the hour's tables:
+///
+///     let files = campaign.content.Files.open(recording, places, stop, mut memory, mut unpacker)
+///     let own = campaign.content.Content.nothing(files)
+///     own.read(files, campaign.content.parts_of(page), stop)?                       // side by side
+///     let countries = campaign.content.Countries.read(own, files, recording, kept, line)
+///     sends own.share() and `countries` to the task that draws, and keeps `files` and `own`
+///
+/// The task that draws, in every frame that asks something:
+///
+///     provide { campaign.content.Recorded(own, countries, tenures, telling, recording, kept, line) } { campaign.turn(..) }
+///
+/// Afterwards the worker goes on, and between two frames the task that draws takes in what is new:
+///
+///     while own.next() is .Some(part) { own.read(files, [part], stop)?; sends own.share() }       // worker
+///     own.take(move news)                                                                         // the task that draws
+namespace campaign.content
+
+/// What reading content needs of the outside world.
+pub bundle Reading = { content.Reading, lua.Native, sys.maths.C }
+
+/// The name of the game's files in a recording, and the only layout of them that this app reads.
+pub const SESSION_FACTS: str = "session facts"
+pub const SESSION_FACTS_FORMAT: u32 = 1
+
+// The files
+
+/// The game's files of one recording. Whatever cannot be had is no failure: the questions that need it say why, in the Rust app's words.
+pub linear struct Files {
+    /// What the recording was made with. Where its sessions differ, only what they agree on.
+    pub identity: record.identity.Identity
+    /// The recorded game's language, without `l_`.
+    pub language: str
+}
+
+/// Finds the game's files in the recording and lays the installed ones beside them. Only the lists are read here, no file. `memory`: one
+/// for the whole program, so that no installed file is hashed twice. Never fails; `refusal` tells what is missing.
+pub fn Files.open(recording: record.file.Recording, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> Files needs { Reading, record.file.Reading } { sys.missing() }
+/// The same for files that somebody has already, as the recorder does while it writes.
+pub fn Files.of_pack(move pack: Option<content.layers.Pack>, identity: record.identity.Identity, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } { sys.missing() }
+pub fn Files.close(move files: Files) {
+    let Files { .. } = move files
+    sys.missing()
+}
+
+/// Why nothing of the content can be told: the recording holds none, in a layout this app doesn't read, or it is withheld.
+pub fn Files.refusal(files: Files) -> Option<str> { sys.missing() }
+/// Why the content is not whole: layers that the recording was made with and that are missing or changed here.
+pub fn Files.lacking(files: Files) -> Option<str> { sys.missing() }
+/// What a person should hear about the files, once each, in the Rust app's order.
+pub fn Files.told(files: Files) -> Vec<str> { sys.missing() }
+/// The names of the recording's DLC, by the order of its identity. One without a name keeps its id.
+pub fn Files.dlc_names(files: Files) -> Vec<str> needs { Reading } { sys.missing() }
+
+/// The mounted files, for whoever reads or watches them: `layers`, `folders`, `listen`, `stir`, `admit` (C1).
+pub fn Files.mount(files: Files) -> view content.layers.Mount from { files } fails { content.Refused } { sys.missing() }
+pub fn Files.layers(files: Files) -> content.layers.Layers from { files } fails { content.Refused } { sys.missing() }
+
+// The parts
+
+/// What was read of the files. A part never changes once it is there, and is gone when the last one who holds it closes.
+pub linear struct Content {
+    /// The recorded game's language, without `l_`.
+    pub language: str
+}
+/// Nothing is read yet. A question for a part that isn't there answers with a reason and is told by `surprises`.
+pub fn Content.nothing(files: Files) -> Content { sys.missing() }
+pub fn Content.close(move own: Content) {
+    let Content { .. } = move own
+    sys.missing()
+}
+/// Another holder of the same parts, for another task.
+pub fn Content.share(own: Content) -> Content { sys.missing() }
+/// Takes in the parts that another holder read meanwhile, and closes it.
+pub fn Content.take(mut own: Content, move news: Content) {
+    let Content { .. } = move news
+    sys.missing()
+}
+
+/// Reads some parts side by side, the longest first, with those that they stand on; one that is there already costs nothing. Fails only
+/// when `stop` was asked for, or when a file changed meanwhile: then open anew. A part that can't be read is there too, and says why.
+///
+///     own.read(files, [.Texts, .Countries], stop)?
+pub fn Content.read(mut own: Content, files: Files, parts: [facts.kit.ContentPart], stop: content.layers.Stop) needs { Reading } fails { content.Failure } { sys.missing() }
+/// Those of the parts that are not there yet. A dataset is ready to be named when none of its own is lacking.
+pub fn Content.lacking(own: Content, parts: [facts.kit.ContentPart]) -> Vec<facts.kit.ContentPart> { sys.missing() }
+/// The next part that nobody has read, in the order in which they are most likely asked for.
+pub fn Content.next(own: Content) -> Option<facts.kit.ContentPart> { sys.missing() }
+/// What somebody asked for and what was not there: parts that no dataset had named, and files of scripts that a moment of the campaign
+/// names, such as those in which commanders were made while the game ran.
+pub struct Lacked { pub parts: Vec<facts.kit.ContentPart>, pub scripts: Vec<Vec<u8>> }
+/// What was lacking since the last call. When there is some, the names that were given meanwhile are not final: read it, forget them and
+/// ask again. For the parts, only a dataset that doesn't name all of its own brings it about, so a test wants none.
+pub fn Content.surprises(own: Content) -> Lacked { sys.missing() }
+pub fn Content.read_lacked(mut own: Content, files: Files, lacked: Lacked, stop: content.layers.Stop) needs { Reading } fails { content.Failure } { sys.missing() }
+/// Lets go of what the given parts don't need. Texts, defines and sprites always stay.
+pub fn Content.release(mut own: Content, needed: [facts.kit.ContentPart]) { sys.missing() }
+/// The parts that the names of these datasets ask for.
+pub fn parts_of(datasets: [facts.all.Dataset]) -> Vec<facts.kit.ContentPart> { sys.missing() }
+
+/// What others read from the same files: the map (M1), triggers and texts (S1 to S3). Each says for itself why it isn't there.
+pub struct Lent {
+    pub texts: Result<view content.texts.localisation.Localisation, content.Refused>
+    pub defines: Result<view content.defines_values.Defines, content.Refused>
+    /// The names of the game's keys, its buildings and its equipment.
+    pub key_names: Result<view content.names.key_name_products.KeyNameProducts, content.Refused>
+    pub sprites: Result<view content.graphics.gfx.SpriteSet, content.Refused>
+    pub states: Result<view content.map.states.States, content.Refused>
+    pub regions: Result<view content.map.regions.StrategicRegions, content.Refused>
+    pub leaders: Result<view content.names.unit_leader.Leaders, content.Refused>
+    /// What triggers and texts need of the files, once for the campaign (S1, S2).
+    pub trigger_facts: Result<view script.triggers.Facts, content.Refused>
+    pub script_texts: Result<view script.texts.Content, content.Refused>
+}
+/// Lends them for as long as `f` runs, so that nothing is read or held twice.
+///
+///     own.lend({ lent => Basis.load(files, lent, ask, shaders, stop)? })?
+pub fn Content.lend<R: ?Discard>(own: Content, f: |Lent| -> R from { f } fails E) -> R fails E { sys.missing() }

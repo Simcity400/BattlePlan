@@ -1,0 +1,17 @@
+/// How sure it is that the game's files are those the recording was made with, in the words a person reads.
+namespace campaign.content
+
+/// Stands before the reasons why nothing of a recording's content is shown.
+pub const WITHHELD: str = "The game content this recording was made with could not be verified, so names and definitions read from it are withheld"
+
+/// Refuses content that nobody verified, or notes it in `warnings` when the user allowed it. `context`: `recording` or `session`.
+///
+///     check_verification("recording", identity.verification, true, mut warnings)?      // warnings: "UNVERIFIED CONTENT — recording: .."
+pub fn check_verification(context: str, state: record.identity.Verification, allow_unverified: bool, mut warnings: Vec<str>) fails { content.Failure } { sys.missing() }
+/// Why all of the content is withheld, if it is: the recording and each of its sessions that says so.
+pub fn unverified(recording: record.identity.Identity, sessions: [record.identity.Identity]) -> Option<str> { sys.missing() }
+/// Which DLC and mods are withheld, or that the notes of the check withhold nothing.
+pub fn partly_withheld(recording: record.identity.Identity, sessions: [record.identity.Identity]) -> Option<str> { sys.missing() }
+
+/// The identity as the reader of layers takes it (C1).
+pub fn mounted_as(identity: record.identity.Identity) -> content.layers.Identity { sys.missing() }
