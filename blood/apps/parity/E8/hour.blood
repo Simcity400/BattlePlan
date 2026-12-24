@@ -67,7 +67,7 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
     for row in rows {
         if row.archetype % 9 != 0 { continue }
         let record = today(row.balance_history)
-        for (balance, archetype) in [(row.balance_raw, row.archetype), (row.balance_raw + 1, row.archetype), (0i64, 1_000u32)] {
+        for (balance, archetype) in [(row.balance_raw, row.archetype), (row.balance_raw.wrapping_add(1), row.archetype), (0i64, 1_000u32)] {
             say_two(mut out, "write", engine.land.LogisticsStatus.balance_write_stores(record, archetype), try engine.land.LogisticsStatus.balance_identity(record, archetype))
             let (available, write) = engine.land.LogisticsStatus.balance_write_with_signal(record, balance, archetype, (row.balance_values, (row.archetype % 40).to_u64() * 8))
             say_two(mut out, "write", available, write)
@@ -80,9 +80,9 @@ fn push_stores(state: u64, mut out: str) needs { engine.memory.Game } {
 
 /// Where the record of today lies in a history of the stores.
 priv fn today(history: u64) -> u64 needs { engine.memory.Game } {
-    let window = word(history + 0x10)
-    let slot = engine.memory.read<u32>(window + 0x24) ?? 0
-    word(word(window + 8) + slot.to_u64() * 8)
+    let window = word(history.wrapping_add(0x10))
+    let slot = engine.memory.read<u32>(window.wrapping_add(0x24)) ?? 0
+    word(word(window.wrapping_add(8)).wrapping_add(slot.to_u64() * 8))
 }
 
 fn push_schools(state: u64, mut out: str) needs { engine.memory.Game } {
@@ -98,7 +98,7 @@ fn push_schools(state: u64, mut out: str) needs { engine.memory.Game } {
             say(mut out, "unlock", rows.len())
             for row in rows { say(mut out, "unlock", row) }
             say_three(mut out, "unlocked", unlocks, root.status_data, root.status_count)
-            for slot in 0..root.status_count.to_u64() { push_doctrine(slot, root.status_data + slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE, mut out) }
+            for slot in 0..root.status_count.to_u64() { push_doctrine(slot, root.status_data.wrapping_add(slot * engine.land.CountryTacticUnlocks.DOCTRINE_STRIDE), mut out) }
         }
     }
     let read = try engine.country.CountryReader.new(state)
@@ -421,7 +421,7 @@ priv fn push_deleted(state: u64, mut out: str) needs { engine.memory.Game } {
         let rows: Vec<engine.land.CombatLogManagerRow> = []
         let deleted = try engine.land.CombatLogManager.deleted_logs(manager, mut rows)
         if deleted.is_err() || rows.len() != 0 || manager % 5 == 0 { say_deleted(mut out, "log deleted", deleted, rows) }
-        let .Some(groups) = engine.memory.List.read(manager + engine.land.CombatLogManager.GROUPS.offset, 8) else { continue }
+        let .Some(groups) = engine.memory.List.read(manager.wrapping_add(engine.land.CombatLogManager.GROUPS.offset), 8) else { continue }
         let places = elements(groups, 8)
         for i in 0..std.num.min(places.len(), 3) {
             let group = word(places[i])
@@ -518,7 +518,7 @@ fn push_battles(state: u64, seeds: [engine.army.DivisionSeed], mut out: str) nee
     let armies = [seeds[nth].pointer for nth in 0..seeds.len() if nth % 37 == 0]
     for nth in 0..armies.len() {
         say(mut out, "killer", try engine.land.LandEvents.killer_handle(armies[nth]))
-        let first = word(armies[(nth + 2) % armies.len()] + engine.army.Unit.LOCATION.offset)
+        let first = word(armies[(nth + 2) % armies.len()].wrapping_add(engine.army.Unit.LOCATION.offset))
         let second = word(armies[nth] + engine.army.Unit.LOCATION.offset)
         for killer in [0u64, armies[(nth + 1) % armies.len()]] {
             let plan = try engine.land.DestructionPlan.read(first, second, armies[nth], killer)
@@ -604,8 +604,8 @@ priv fn push_combat_events(combat: u64, sides: [u64; 2], armies: [u64], mut out:
             }
             .Err(refused) => say(mut out, "dispatch", refused.why)
         }
-        let group = if nth < armies.len() { word(armies[nth] + engine.army.Army.ORDERS_GROUP.offset) } else { 0 }
-        let leader = word(group + engine.army.OrdersGroup.LEADER.offset)
+        let group = if nth < armies.len() { word(armies[nth].wrapping_add(engine.army.Army.ORDERS_GROUP.offset)) } else { 0 }
+        let leader = word(group.wrapping_add(engine.army.OrdersGroup.LEADER.offset))
         say_two(mut out, "leader", try engine.land.LandEvents.leader_reference(leader), try engine.land.LandEvents.leader_reference(0))
     }
     let plans = try engine.land.LossPlan.read_sides(sides)
@@ -681,7 +681,7 @@ priv fn push_army_events(combat: u64, sides: [u64; 2], army: u64, attacker: u64,
         }
     }
     let side = sides[nth % 2]
-    let hit = engine.land.LandEdgesHit.read(side + engine.army.LandCombatant.STATS_OBSERVER.offset, attacker, army, nth.to_i64() * 9 - 30)
+    let hit = engine.land.LandEdgesHit.read(side.wrapping_add(engine.army.LandCombatant.STATS_OBSERVER.offset), attacker, army, nth.to_i64() * 9 - 30)
     let told: Vec<u64> = []
     hit.copy_to() { word => told.push(word) }
     out.push("hit")

@@ -1,5 +1,6 @@
 mod grafts;
 mod pages;
+mod stores;
 mod trace;
 
 use engine_land_inputs::{
@@ -12,6 +13,7 @@ use engine_native_land::{
     land_tactic_inputs as tactics, order_execution as execution, supply_node, supply_route, template_hq_context as quarters, unit_history,
 };
 use engine_native_memory::{Memory, cpdx_array::Array, read, walk::{Buffer, Outcome}};
+use engine_native_parts::{cloop_history_layout as cloop_history, loop_history_record_fields, loop_history_window};
 use engine_trace::format::Kind;
 use std::{collections::BTreeSet, error::Error, io::Write as _};
 use trace::{MORE, Reader, Replayed};
@@ -77,7 +79,7 @@ rows! {
     logistics::Row: country archetype token balance_raw stock_raw balance_history balance_values available_raw;
     logistics::BalanceOwner: country history fields;
     logistics::BalanceWrite: history values archetype balance_raw available_raw;
-    logistics::availability::Row: country archetype token state;
+    stores::availability::Row: country archetype token state;
     events::Fact: kind root item values;
     history::Equipment: variant amount_raw;
     history::Pool: serialized allow_zero equipment;
@@ -241,7 +243,7 @@ fn stores<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
         }
     }
     let (mut kinds, mut rows) = (Vec::new(), Vec::new());
-    let outcome = logistics::availability::walk(memory, base, state, &mut kinds, &mut rows);
+    let outcome = stores::availability::walk(memory, base, state, &mut kinds, &mut rows);
     all(out, "short", outcome, &rows);
 }
 

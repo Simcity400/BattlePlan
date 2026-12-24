@@ -7,11 +7,17 @@ orders in it.
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout of blood/Z6-recorder in which the crate trace-replay is built for release, with
 the engine crates beside it. OUT gets the programs and both sides' answers. `--ship` builds the Blood side as it is shipped,
-`--only rust|blood` runs one side, `--built` names a Blood side that is there already.
+`--only rust|blood` runs one side, `--built` names a Blood side that is there already and `--rust` a Rust side. `--sources` only
+lays the Rust sources into OUT; as crates/trace-replay/examples/land of the recorder, with land.rs named main.rs, they build
+elsewhere too.
 
 One difference is allowed and counted: ncombat_log_cmanager.rs:1171 compares the number of copied fields with a number of
 armies, although each army has two fields. So the Rust side judges an army whose log cannot be read by bytes that are not its
 own, and refuses it for them; ours says that the log is unreadable. The two sides may differ in these words and nothing else.
+
+One fault of the Rust side is put right in a copy of its source, so that its rows can be compared: clogistics_status/availability.rs
+asks whether a convoy pool holds the country's address, but the game keeps the country's number there, in four bytes. REPAIRS
+has the change. Nothing in crates/ is touched.
 """
 import argparse
 import os
@@ -38,11 +44,18 @@ options.add_argument("--graft-rate", default="300")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--only", choices=["rust", "blood"])
 options.add_argument("--built", type=Path)
+options.add_argument("--rust", type=Path)
+options.add_argument("--sources", action="store_true")
 options = options.parse_args()
 out = options.out.resolve()
 (out / "own").mkdir(parents=True, exist_ok=True)
 SOURCES = ("land.rs", "grafts.rs")
-CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
+STORES = {"stores.rs": "clogistics_status.rs", "stores/availability.rs": "clogistics_status/availability.rs"}
+REPAIRS = [
+    ("read_convoys(memory, convoy_vtable, country.pointer)?", "read_convoys(memory, convoy_vtable, country.pointer, country.id)?"),
+    ("fn read_convoys(memory: &impl Memory, vtable: u64, country: usize)", "fn read_convoys(memory: &impl Memory, vtable: u64, country: usize, id: u32)"),
+    ("if u64_at(&head, cconvoys::COUNTRY) != country as u64 {", "if i32_at(&head, cconvoys::COUNTRY) as u32 != id {"),
+]
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate],
     "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, (out / "grafts").as_posix()],
@@ -50,13 +63,31 @@ RUNS = {
 OWN = {**os.environ, **{name: str(out / "own") for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}}
 
 
-def rust():
-    build = options.recorder / "target" / "release" / "build"
+def stores():
+    """Copies the reader of the stores with its one fault put right."""
+    (out / "stores").mkdir(exist_ok=True)
+    for name, source in STORES.items():
+        text = (options.recorder / "crates" / "engine-land-inputs" / "src" / source).read_text(encoding="utf-8")
+        for old, new in REPAIRS if name == "stores/availability.rs" else []:
+            if text.count(old) != 1:
+                sys.exit(f"{source} is not the source that this comparison was made for: {old}")
+            text = text.replace(old, new)
+        (out / name).write_text(text, encoding="utf-8")
+
+
+def sources():
     replay = options.recorder / "crates" / "trace-replay" / "src"
     for name in ("pages.rs", "trace.rs"):
         shutil.copyfile(replay / name, out / name)
     for name in SOURCES:
         shutil.copyfile(here / name, out / name)
+    stores()
+
+
+def rust():
+    sources()
+    build = options.recorder / "target" / "release" / "build"
+    crates = sorted(set(re.findall(r"\b((?:engine|game)_\w+)::", "".join((out / name).read_text(encoding="utf-8") for name in (*SOURCES, *STORES))))) + ["zstd"]
 
     def builds(name):
         found = sorted(build.glob(f"{name.replace('_', '-')}/*/out/lib{name}-*.rlib"), key=lambda path: -path.stat().st_mtime)
@@ -79,7 +110,7 @@ def rust():
         return (fit or found)[0]
 
     arguments = [f"-Ldependency={folder.as_posix()}" for folder in build.glob("*/*/out")]
-    for crate in CRATES:
+    for crate in crates:
         arguments += ["--extern", f"{crate}={fitting(crate).as_posix()}"]
     (out / "arguments.txt").write_text("\n".join(arguments), encoding="utf-8")
     toolchain = tomllib.loads((root / "rust-toolchain.toml").read_text(encoding="utf-8"))["toolchain"]["channel"]
@@ -99,18 +130,23 @@ def agree(what):
     wrong = [at for at in range(max(len(want), len(got))) if want[at:at + 1] != got[at:at + 1]]
     allowed = {at for at in wrong if len(want) == len(got) and want[at] in MISJUDGED and got[at] == UNREAD}
     wrong = [at for at in wrong if at not in allowed]
-    kinds = {}
+    kinds, answered = {}, set()
     for line in want:
         tag = re.match(rb"[a-z ]*[a-z]", line)
         name = tag.group().decode() if tag else ""
         kinds[name] = kinds.get(name, 0) + 1
+        if not line.startswith(b" !", len(name)):
+            answered.add(name)
+    refused = sorted(set(kinds) - answered)
     print(" ".join(f"{kind}:{count}" for kind, count in sorted(kinds.items())))
     print(f"{what}: {len(want) - 1} lines, {len(wrong)} differ" + (f", and {len(allowed)} as the fault of the Rust side allows" if allowed else ""))
     for at in wrong[:12]:
         a, b = (want[at] if at < len(want) else b"", got[at] if at < len(got) else b"")
         start = max(0, next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b))) - 100)
         print(f"  line {at + 1} from character {start}\n    rust  {a[start:start + 220].decode('utf-8', 'replace')}\n    blood {b[start:start + 220].decode('utf-8', 'replace')}")
-    return not wrong
+    if refused:
+        print(f"{what}: nothing but refusals: {', '.join(refused)}")
+    return not wrong and not (refused and what == "made")
 
 
 def run(program, side):
@@ -124,8 +160,11 @@ def run(program, side):
             sys.exit(said.stderr[-2000:].decode("utf-8", "replace"))
 
 
+if options.sources:
+    sources()
+    sys.exit()
 if options.only != "blood":
-    run(rust(), "rust")
+    run(options.rust or rust(), "rust")
 if options.only != "rust":
     program = options.built or out / "parity_e8.exe"
     if not options.built:

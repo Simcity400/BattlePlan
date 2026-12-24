@@ -1,6 +1,6 @@
 use engine_executable::modifier_keys as keys;
 use engine_native::{
-    carmy, carmy_leader, ccombat_tactic, ccountry, ccountry_intel as intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant as combatant, corder_instance as order, corders_group, corders_group_member, country_intel_row, cprovince, cstate,
+    carmy, carmy_leader, ccombat_tactic, ccountry, ccountry_intel as intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant as combatant, corder_instance as order, corders_group, corders_group_member, country_intel_row, cprovince, crelation::status as crelation_status, cstate,
     cstrategic_navy as navy, cstrategic_navy_manager, cstrategic_region, cunit, cunit_leader, naval_commander_inputs,
 };
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, read, walk::Outcome};
@@ -8,7 +8,7 @@ use engine_native_parts::{
     carmy_group, cdiplomacy_status_layout,
     cland_border_war_combat as border, cland_border_war_combatant as border_side, cnull_combat_tactic, cstatic_modifier, cunit_leader_skill, cunit_leader_trait, unit_history_layout as history,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const AREA: std::ops::Range<usize> = 0x5000_0000_0000..0x5100_0000_0000;
 
@@ -138,10 +138,11 @@ pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -
     g.u64(session, started);
     rules(&mut g);
     for country in &known { g.modifiers(country.pointer + engine_native_memory::country_identity::MODIFIER_ACCUMULATOR, &KEYS) }
-    for country in &known {
+    for (nth, country) in known.iter().enumerate() {
         let pool = country.pointer + ccountry::CONVOY_STATE;
+        let owner = if seed % 10 == 9 && nth + 1 == known.len() { known[0].id } else { country.id };
         let (assigned, valid, held) = (g.r.below(40) as u32, u8::from(!g.r.one_in(4)), g.r.below(90) as i64 * 100_000);
-        g.table(pool, engine_native_parts::cconvoys::VTABLE_RVA); g.u64(pool + engine_native_parts::cconvoys::COUNTRY, country.pointer as u64); g.u32(pool + engine_native_parts::cconvoys::ASSIGNED, assigned);
+        g.table(pool, engine_native_parts::cconvoys::VTABLE_RVA); g.u32(pool + engine_native_parts::cconvoys::COUNTRY, owner); g.u32(pool + engine_native_parts::cconvoys::COUNTRY + 4, country.id.wrapping_mul(0x9e37_79b9)); g.u32(pool + engine_native_parts::cconvoys::ASSIGNED, assigned);
         g.u8(pool + engine_native_parts::cconvoys::CACHE_VALID, valid); g.i64(pool + engine_native_parts::cconvoys::CACHE_RAW, held);
     }
     let own = read::<i32>(&g, state + cgame_state::LOCAL_PLAYER_COUNTRY).unwrap_or(0) as u32;
@@ -166,7 +167,25 @@ pub fn make<'a, M: Memory>(inner: &'a M, base: usize, state: usize, seed: u64) -
     reserves(&mut g, &seeds, &known, &roots);
     powers(&mut g, &known, &leaders);
     kinds(&mut g);
+    ties(&mut g, &known, &roots);
     g
+}
+
+fn ties<M: Memory>(g: &mut Graft<'_, M>, known: &[Country], roots: &[corders_group::Root]) {
+    let Some(provinces) = Array::read(g, g.state + cgame_state::PROVINCES, 8) else { return };
+    let mut done = BTreeSet::new();
+    for root in roots {
+        let Some(own) = known.iter().find(|country| country.id == root.country) else { continue };
+        for order in g.read_list(root.pointer + corders_group::PRIMARY_ORDER_DATA, 20) {
+            let first = read::<u32>(g, g.read(order + order::PATH_DATA)).unwrap_or(0);
+            let Some(place) = provinces.element(first, 8).map(|at| g.read(at)).filter(|at| *at != 0) else { continue };
+            let holder = read::<u32>(g, g.read(place + cprovince::STATE) + cstate::CONTROLLER).unwrap_or(0);
+            let Some(other) = known.iter().find(|country| country.id == holder) else { continue };
+            let Some(row) = Array::read(g, g.read(own.pointer + ccountry::DIPLOMACY_STATUS) + cdiplomacy_status_layout::RELATIONS, 8).and_then(|rows| rows.element(other.canonical_slot, 8)) else { continue };
+            let relation = g.read(row);
+            if relation != 0 && done.insert(relation) { g.modifiers(relation + crelation_status::MODIFIER_ACCUMULATOR, &[keys::INVASION_PREPARATION, keys::AIR_INVASION_PREPARATION, keys::INVASION_PREPARATION_AGAINST]) }
+        }
+    }
 }
 
 fn kinds<M: Memory>(g: &mut Graft<'_, M>) {
