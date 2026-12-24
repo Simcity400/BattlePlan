@@ -135,17 +135,17 @@ fn push_tokens(mut out: std.bytes.Bytes, turn: u64, mut random: Random, words: [
     let names = content.tables.table_access.TokenNames.new(numbers, literals, random.below(2) == 0)?
     for asked in 0..token + 2 {
         let name = try names.name(asked)
-        out.push_str("$turn token $asked | ${match name { .Ok(name) => one_line(name), .Err(why) => refused(why.text()) }}\n")
+        out.push_str("$turn token $asked | ${match name { .Ok(name) => one_line(lossy(name)), .Err(why) => refused(why.text()) }}\n")
     }
     let keys: Vec<str> = []
     for _ in 0..4 {
         if literals.is_empty() || random.below(3) == 0 { keys.push(lossy(words[random.below(words.len())])) } else { keys.push(std.text.ascii_upper_str(lossy(literals[random.below(literals.len())]))) }
     }
     let all: Vec<str> = []
-    names.for_each { token, name => all.push("$token ${one_line(name)}") }
+    names.for_each { token, name => all.push("$token ${one_line(lossy(name))}") }
     out.push_str("$turn all tokens | ${std.text.join(all, ", ")}\n")
     let matching: Vec<str> = []
-    names.for_each_matching(content.tables.table_access.TokenKeys.new(keys), { token, name => matching.push("$token ${one_line(name)}") })
+    names.for_each_matching(content.tables.table_access.TokenKeys.new(keys), { token, name => matching.push("$token ${one_line(lossy(name))}") })
     out.push_str("$turn matching tokens | ${std.text.join(matching, ", ")}\n")
     let found = names.tokens_of(keys)
     for at in 0..4 { out.push_str("$turn token of ${one_line(keys[at])} | ${match found[at] { .Ok(token) => some_u32(token), .Err(why) => refused(why) }}\n") }

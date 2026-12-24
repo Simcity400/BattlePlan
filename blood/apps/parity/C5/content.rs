@@ -130,7 +130,7 @@ fn abilities_told(out: &mut String, layers: &ResolvedLayers) {
         writeln!(out, "ability {} | {} {} {} | {} | {} | {}", String::from_utf8_lossy(token), option(all.sprite(token), |sprite| sprite.to_owned()), option(all.name_key(token), |key| key.to_owned()), String::from_utf8_lossy(&definition.description), definition.modifiers.iter().map(show_modifiers).collect::<Vec<_>>().join(" "), adjusters.join(", "), definition.effects.iter().map(|items| show_items(items)).collect::<Vec<_>>().join(" / ")).unwrap();
     }
 }
-fn categories_told(out: &mut String, layers: &ResolvedLayers) {
+pub fn categories_told(out: &mut String, layers: &ResolvedLayers) {
     let categories = tried!(out, "categories", state_categories::read(layers));
     for note in &categories.notes { writeln!(out, "category note | {}", one_line(note)).unwrap(); }
     for name in categories.names.iter().map(Vec::as_slice).chain([b"none such".as_slice()]) {

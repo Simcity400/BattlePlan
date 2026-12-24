@@ -42,8 +42,10 @@ fn gathered(work: str, game: str, stack: str) -> content.layers.Mount needs { co
     mount
 }
 /// The files of a recording, with its mods or one of its DLCs taken for something that the game may not have loaded.
+/// `made` is the small made-up game, whose recording the Rust side writes.
 fn unproven(work: str, game: str, which: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure } {
-    let path = "$work/pack.bin"
+    let made = which == "made"
+    let path = if made { "$work/pack-made.bin" } else { "$work/pack.bin" }
     let length = (std.sys.Fs.read(path) catch { _ => fail content.Failure.invalid("no $path") }).len()
     let pack = content.layers.Pack.open(.At { path, offset: 0 }, length)?
     let nothing = content.layers.Roster { dlc: [], mods: [] }
@@ -58,7 +60,7 @@ fn unproven(work: str, game: str, which: str) -> content.layers.Mount needs { co
     } else {
         for own in identity.mods { identity.loaded.unproven.mods.push(own.id.clone()) }
     }
-    content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: game.clone(), user_dir: "$work/stacks/campaign", cache_dir: "$work/cache" })?
+    content.layers.mount_recorded(identity, .Some(move pack), "", content.layers.ResolveOptions { game_dir: if made { "$work/made-game" } else { game.clone() }, user_dir: if made { "$work/stacks/refused" } else { "$work/stacks/campaign" }, cache_dir: "$work/cache" })?
 }
 
 fn show_reference(reference: content.aircraft.model.Reference) -> str {

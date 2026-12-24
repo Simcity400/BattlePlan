@@ -28,22 +28,21 @@ pub fn TokenNames.new(tokens: [u32], literals: [Vec<u8>], complete: bool) -> Tok
 }
 priv fn readable(literal: [u8]) -> bool { std.bytes.find_byte(literal, 0, literal.len(), 0) == literal.len() && std.bytes.is_valid_utf8(literal) }
 
-pub fn TokenNames.name(names: TokenNames, token: u32) -> str fails { TokenError } {
+/// How the token is written: text without a zero byte, lent from the rows. Blood lends bytes as bytes only.
+pub fn TokenNames.name(names: TokenNames, token: u32) -> [u8] from { names } fails { TokenError } {
     if token == 0 { fail .Rejected }
     let at = std.slice.partition_point(names.tokens, { own => own < token })
     if at >= names.tokens.len() || names.tokens[at] != token { fail if names.complete { TokenError.Absent(token) } else { TokenError.Missing(token) } }
     if !readable(names.literals[at]) { fail .NotText(token) }
-    std.text.from_utf8_lossy(names.literals[at])
+    names.literals[at]
 }
 /// Hands on every token that is spelled as text.
-pub fn TokenNames.for_each(names: TokenNames, visit: (u32, str) -> () fails E) fails E {
-    for at in 0..names.tokens.len() { if names.tokens[at] != 0 && readable(names.literals[at]) { visit(names.tokens[at], std.text.from_utf8_lossy(names.literals[at]))? } }
+pub fn TokenNames.for_each(names: TokenNames, visit: (u32, [u8]) -> () fails E) fails E {
+    for at in 0..names.tokens.len() { if names.tokens[at] != 0 && readable(names.literals[at]) { visit(names.tokens[at], names.literals[at])? } }
 }
 /// As `for_each`, for the tokens that one of the keys may be.
-pub fn TokenNames.for_each_matching(names: TokenNames, keys: TokenKeys, visit: (u32, str) -> () fails E) fails E {
-    for at in 0..names.tokens.len() {
-        if names.tokens[at] != 0 && keys.may_match(names.literals[at]) && readable(names.literals[at]) { visit(names.tokens[at], std.text.from_utf8_lossy(names.literals[at]))? }
-    }
+pub fn TokenNames.for_each_matching(names: TokenNames, keys: TokenKeys, visit: (u32, [u8]) -> () fails E) fails E {
+    for at in 0..names.tokens.len() { if names.tokens[at] != 0 && keys.may_match(names.literals[at]) && readable(names.literals[at]) { visit(names.tokens[at], names.literals[at])? } }
 }
 /// The token of each key, whatever its letters. A key that several tokens are spelled like is refused.
 pub fn TokenNames.tokens_of(names: TokenNames, keys: [str]) -> Vec<Result<Option<u32>, str>> {

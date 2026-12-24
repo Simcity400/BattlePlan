@@ -2,10 +2,11 @@ use super::{Random, one_line, option, said};
 use aircraft_catalogue::{AircraftEntry, CatalogueIndex, DesignRows, Origin, PresentationInput, PresentedCatalogue, RecordingIndex, Reference, VisualModKey, installed_entries};
 use content_reader_gfx::gfx::{self, SpriteSet};
 use content_reader_key_names::equipment::Database;
-use content_reader_layers::{self as layers, ResolvedLayers, content::{facts::Pack, visual}};
+use content_reader_layers::{self as layers, ResolvedLayers, content::{facts::{self, Pack}, visual}};
 use content_reader_localisation::localisation;
 use content_reader_mesh::mesh::MeshProducts as _;
 use replay_identity::{Dlc, Identity, Loaded, Mod, Roster, Verification};
+use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, fmt::Write as _, fs, path::Path, sync::{Arc, atomic::AtomicBool}};
 
 fn show_sprite(set: &SpriteSet, name: &str) -> String {
@@ -29,8 +30,21 @@ pub fn sprites(out: &mut String, layers: &ResolvedLayers) {
     }
     for name in ["", "GFX_no such sprite", "GFX_flag\0GER"] { writeln!(out, "none {} | {}", one_line(name), show_sprite(&set, name)).unwrap(); }
 }
+/// What a recording keeps of the made game with its mod.
+fn record_made(game: &Path, user: &Path, cache: &Path, pack: &Path) {
+    let found = layers::gather(&layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None }).unwrap();
+    let identity = Identity {
+        game_version: "1".into(), exe_hash: Sha256::digest(fs::read(game.join("hoi4.exe")).unwrap()).into(), exe_size: 1, vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(),
+        coverage_policy: 1, language: found.language.clone(), recorder_version: "1".into(), collector_hash: [1; 32], verification: Verification::Unchecked,
+    };
+    let source = facts::Source { layers: &found.layers, withheld: BTreeMap::new(), loaded: Loaded::default() };
+    fs::write(pack, facts::write_manifest_only(&source, &identity, Err("no tables".into()), "no equipment").unwrap().0).unwrap();
+}
 pub fn unproven(work: &Path, game: &str, which: &str) -> ResolvedLayers {
-    let bytes = fs::read(work.join("pack.bin")).unwrap();
+    let (game, user, file) = if which == "made" { (work.join("made-game"), "refused", "pack-made.bin") } else { (game.into(), "campaign", "pack.bin") };
+    let (user, file) = (work.join("stacks").join(user), work.join(file));
+    if which == "made" { record_made(&game, &user, &work.join("cache"), &file); }
+    let bytes = fs::read(file).unwrap();
     let length = bytes.len() as u64;
     let pack = Pack::open(Arc::new(bytes), 0, length).unwrap();
     let of = |role| pack.layers.iter().filter(move |layer| layer.role == role);
@@ -45,7 +59,7 @@ pub fn unproven(work: &Path, game: &str, which: &str) -> ResolvedLayers {
         Err(_) => Roster { dlc: Vec::new(), mods: identity.mods.iter().map(|one| one.id.clone()).collect() },
     };
     identity.verification = Verification::Partial { reason: "seen".into(), launcher: Roster::default(), memory: Roster::default(), loaded: Loaded { unproven, ..Loaded::default() } };
-    let options = layers::ResolveOptions { game_dir: game.into(), user_dir: work.join("stacks").join("campaign"), cache_dir: work.join("cache") };
+    let options = layers::ResolveOptions { game_dir: game, user_dir: user, cache_dir: work.join("cache") };
     layers::playback(&identity, Ok(Arc::new(pack)), &options).unwrap().layers
 }
 

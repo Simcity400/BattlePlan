@@ -151,3 +151,14 @@ test "distances over the sea go from harbour to harbour, and what no way leads t
     let unknown = content.units.naval_path.Distances.new(geometry, ports)
     assert (try unknown.distance(ways, geometry, 4, 7)) == .Err(content.Refused { why: "naval distance edge 4/7: no terrain" })
 }
+test "the game keeps a distance over the sea as whole ones in 16 bits, so a longer one begins again at nothing" {
+    let (ways, geometry) = (content.map.province_graph.ProvinceGraph.default(), content.map.province_geometry.ProvinceGeometry.default())
+    for id in 1u32..6 {
+        geometry.centroids.insert(id, [id.to_i32() * 10, 10])
+        ways.edges.insert(id, [(id + 1, .Some(2_000_050_000i64))])
+    }
+    ways.edges.insert(5, [])
+    let far = content.units.naval_path.Distances.new(geometry, std.BTreeMap.new<u32, u32>())
+    // 60,001.5 and 80,002 whole ones.
+    assert far.distance(ways, geometry, 1, 4)? == 6_000_100_000 && far.distance(ways, geometry, 1, 5)? == 1_446_600_000
+}
