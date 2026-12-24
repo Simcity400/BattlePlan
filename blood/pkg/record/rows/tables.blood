@@ -104,8 +104,9 @@ pub fn row_from_cells<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> T from
 @cold
 priv fn refused_column<T: Row>(key: uint.U128, mask: u64, cells: Cells) -> u64 fails { record.Invalid } {
     let row: T = blank_row(key)?
+    let last = Row.columns<T>().len() - 1
     let column: u64 = 0
-    while column < 63 && (mask >> column & 1 == 0 || (try Row.take_cells(mut row, 1u64 << column, cells)).is_ok()) { column += 1 }
+    while column < last && (mask >> column & 1 == 0 || (try Row.take_cells(mut row, 1u64 << column, cells)).is_ok()) { column += 1 }
     column
 }
 
