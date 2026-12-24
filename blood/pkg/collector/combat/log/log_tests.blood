@@ -1,0 +1,167 @@
+/// The history over hours, with facts as the hooks tell them, and what is left of a log that the game has dropped.
+namespace collector.combat.log
+
+priv const FIRST_ARMY: u64 = 53 | 10 << 32
+priv const SECOND_ARMY: u64 = 53 | 11 << 32
+priv const MARCH: u64 = 60_000_001
+priv const APRIL: u64 = 60_000_721
+
+priv fn fact_of(kind: u64, root: u64, item: u64, values: [u64; 5]) -> engine.land.CombatLogEventsFact { engine.land.CombatLogEventsFact { kind, root, item, values } }
+/// An hour with these facts, whose battles are named by so many logs once it is over.
+priv fn play_facts(mut history: History, hour: i32, facts: [engine.land.CombatLogEventsFact], counts: [(u32, i32)]) -> HistoryTables {
+    history.begins(false)
+    for one in facts { history.hears(one) }
+    history.counts = counts.to_vec()
+    history.tell(collector.projection.Stretch.from_hour(1, 1), hour)
+}
+priv fn known_history() -> History {
+    let history = History.new()
+    history.is_sound = true
+    history
+}
+/// Two armies of country 7. The first has lost something in two months, and its enemy in one.
+priv fn two_armies() -> Vec<engine.land.CombatLogEventsFact> {
+    [
+        fact_of(engine.land.CombatLogEvents.GROUP, 100, 0, [7, FIRST_ARMY, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.GROUP, 101, 0, [7, SECOND_ARMY, 1, 0, 0])
+        fact_of(engine.land.CombatLogEvents.MONTH, 100, 200, [0, 0, MARCH, 0, 0]), fact_of(engine.land.CombatLogEvents.MONTH, 100, 201, [0, 0, APRIL, 0, 0]), fact_of(engine.land.CombatLogEvents.MONTH, 100, 300, [5, 0, MARCH, 1, 0])
+        fact_of(engine.land.CombatLogEvents.ENEMY_EQUIPMENT, 100, 300, [0, 70 | 7 << 32, std.i64.MIN.to_u64(), 0, 0]), fact_of(engine.land.CombatLogEvents.MANPOWER, 100, 400, [0, MARCH, 5, 6, 7])
+    ]
+}
+
+test "an hour tells only the rows that its facts have changed" {
+    let history = known_history()
+    let first = play_facts(mut history, 1, two_armies(), [])
+    assert first.groups is .Whole(armies) && [(army.group, army.ordinal) for army in armies] == [(FIRST_ARMY, 0u32), (SECOND_ARMY, 1)]
+    assert first.months is .Whole(months) && [(month.kind, month.ordinal, month.date.to_u64()) for month in months] == [(0u8, 0u32, MARCH), (0, 1, APRIL), (5, 0, MARCH)]
+    assert first.enemy_equipment is .Whole(losses) && losses.len() == 1 && losses[0].amount_raw == std.i64.MIN && first.manpower is .Whole(people) && people[0].losses_2 == 7
+    // The same month again changes nothing, and the enemy's is empty now.
+    let same = play_facts(mut history, 2, [fact_of(engine.land.CombatLogEvents.MONTH, 100, 201, [0, 0, APRIL, 0, 0]), fact_of(engine.land.CombatLogEvents.MONTH, 100, 300, [5, 0, MARCH, 1, 0])], [])
+    assert same.months == .Same { on: 1 } && same.groups == .Same { on: 1 } && same.enemy_equipment is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+    // The oldest month is dropped, so the other one moves up.
+    let pruned = play_facts(mut history, 3, [fact_of(engine.land.CombatLogEvents.PREFIX_REMOVED, 100, 0, [1, 0, 0, 0, 0])], [])
+    assert pruned.months is .Changed { on, rows, gone, .. } && on == 2 && rows.len() == 1 && rows[0].ordinal == 0 && rows[0].date.to_u64() == APRIL && gone == [uint.U128.from_u64(7).shl(72).bit_or(uint.U128.from_u64(10).shl(40)).bit_or(uint.U128.from_u64(1))]
+    // The game puts the last army into the place of the one that goes.
+    let left = play_facts(mut history, 4, [fact_of(engine.land.CombatLogEvents.GROUP_REMOVED, 100, 0, [0; 5])], [])
+    assert left.groups is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].group == SECOND_ARMY && rows[0].ordinal == 0 && gone.len() == 1 && left.months is .Changed { gone, .. } && gone.len() == 2
+    // The address may be another army's now. One that came and went within the hour was never told.
+    let short = play_facts(mut history, 5, [
+        fact_of(engine.land.CombatLogEvents.GROUP, 100, 0, [7, FIRST_ARMY + (5 << 32), 1, 0, 0]), fact_of(engine.land.CombatLogEvents.MONTH, 100, 500, [1, 1, APRIL, 0, 0]), fact_of(engine.land.CombatLogEvents.GROUP_REMOVED, 100, 0, [0; 5])
+    ], [])
+    assert short.groups == .Same { on: 4 } && short.months == .Same { on: 4 }
+}
+
+priv fn battle_facts(thread: u64, province: u64, countries: [u64]) -> Vec<engine.land.CombatLogEventsFact> {
+    let facts: Vec<engine.land.CombatLogEventsFact> = [
+        fact_of(engine.land.CombatLogEvents.BATTLE, thread, 0, [MARCH, province, 0x0100_0100, 0, 0]), fact_of(engine.land.CombatLogEvents.SIDE, thread, 0, [40, 3, 9, 0, 0])
+        fact_of(engine.land.CombatLogEvents.POOL, thread, 0, [1, 1, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.EQUIPMENT, thread, 0, [0, 70, 500, 0, 0])
+        fact_of(engine.land.CombatLogEvents.POOL, thread, 5, [0, 1, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.MODIFIER, thread, 1, [0, 12, 30, 0, 0])
+    ]
+    for i in 0..countries.len() { facts.push(fact_of(engine.land.CombatLogEvents.COUNTRY, thread, 0, [i, countries[i], 0, 0, 0])) }
+    facts
+}
+
+test "a battle has rows as long as a log names it, and its place may be used again only after it was given back" {
+    let history = known_history()
+    let facts: Vec<engine.land.CombatLogEventsFact> = [fact_of(engine.land.CombatLogEvents.GROUP, 1, 0, [7, FIRST_ARMY, 0, 0, 0])]
+    facts.append_move(battle_facts(9, 8, [11, 12]))
+    for one in [fact_of(engine.land.CombatLogEvents.SLOT, 9, 4, [0; 5]), fact_of(engine.land.CombatLogEvents.REFERENCE, 1, 0, [4, 1, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.COUNT, 4, 0, [0; 5])] { facts.push(one) }
+    let first = play_facts(mut history, 1, facts, [(4, 1)])
+    assert first.battles is .Whole(battles) && battles.len() == 1 && battles[0].reference_count == 1 && battles[0].province == 8 && battles[0].flags == [0u8, 1, 0, 1]
+    assert first.battle_sides is .Whole(sides) && sides.len() == 2 && sides[0].manpower == 40 && sides[0].leader == 9 && sides[0].pool_flags == 3 && sides[1].pool_flags == 32
+    assert first.battle_equipment is .Whole(pools) && pools.len() == 1 && first.battle_modifiers is .Whole(hours) && hours[0].hours == 30 && first.battle_countries is .Whole(all) && all.len() == 2 && first.references is .Whole(names) && names[0].attacker
+    let again: Vec<engine.land.CombatLogEventsFact> = [fact_of(engine.land.CombatLogEvents.PREFIX_REMOVED, 1, 8, [1, 0, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.RELEASE, 4, 0, [0; 5])]
+    again.append_move(battle_facts(9, 99, [13]))
+    for one in [fact_of(engine.land.CombatLogEvents.SLOT, 9, 4, [0; 5]), fact_of(engine.land.CombatLogEvents.REFERENCE, 1, 0, [4, 0, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.COUNT, 4, 0, [0; 5])] { again.push(one) }
+    let second = play_facts(mut history, 2, again, [(4, 1)])
+    assert second.battles is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].province == 99 && gone.is_empty()
+    assert second.battle_countries is .Changed { rows, gone, .. } && rows.len() == 1 && rows[0].country == 13 && gone == [uint.U128.from_u64(4u64 << 40 | 1)]
+    // Another log names it too: only its count changes.
+    let counted = play_facts(mut history, 3, [fact_of(engine.land.CombatLogEvents.COUNT, 4, 0, [0; 5])], [(4, 2)])
+    assert counted.battles is .Changed { rows, .. } && rows[0].reference_count == 2 && counted.battle_sides == .Same { on: 2 }
+    let freed = play_facts(mut history, 4, [fact_of(engine.land.CombatLogEvents.PREFIX_REMOVED, 1, 8, [1, 0, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.RELEASE, 4, 0, [0; 5])], [(4, 0)])
+    assert freed.battles is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+    assert freed.references is .Changed { gone, .. } && gone.len() == 1
+    history.begins(false)
+    history.hears(fact_of(engine.land.CombatLogEvents.SLOT, 9, 4, [0; 5]))
+    assert history.whole.is_none()
+    history.hears(fact_of(engine.land.CombatLogEvents.SLOT, 9, 4, [0; 5]))
+    assert history.whole == .Some("combat log slot reuse lacks a release witness")
+}
+
+test "facts that don't fit the store cost the hour, and then the whole log is read" {
+    let history = known_history()
+    let _ = play_facts(mut history, 1, two_armies(), [])
+    let odd = play_facts(mut history, 2, [fact_of(engine.land.CombatLogEvents.MONTH, 999, 1, [0, 0, MARCH, 0, 0])], [])
+    assert odd.groups == .Unavailable("combat log event receiver not seeded") && odd.battles == .Unavailable("combat log event receiver not seeded")
+    history.begins(false)
+    assert history.whole == .Some("combat log retained-history baseline unavailable")
+    let other = known_history()
+    let unplaced = play_facts(mut other, 1, [fact_of(engine.land.CombatLogEvents.BATTLE, 9, 0, [0; 5])], [])
+    assert unplaced.battles == .Unavailable("combat log allocation has no returned slot")
+    let third = known_history()
+    let dangling = play_facts(mut third, 1, [fact_of(engine.land.CombatLogEvents.GROUP, 1, 0, [7, FIRST_ARMY, 0, 0, 0]), fact_of(engine.land.CombatLogEvents.REFERENCE, 1, 0, [4, 0, 0, 0, 0])], [])
+    assert dangling.groups == .Unavailable("combat log group references unoccupied battle slot")
+}
+
+test "a fact fits an event, and the lengths of nine lists fit a call" {
+    for one in [
+        fact_of(engine.land.CombatLogEvents.GROUP, 1, 0, [7, FIRST_ARMY, 3, 0, 0]), fact_of(engine.land.CombatLogEvents.TEMPLATE, 1, 2, [std.u64.MAX, MARCH, 0xffff_ffff, 4, 0])
+        fact_of(engine.land.CombatLogEvents.MANPOWER, 1, 2, [3, MARCH, 5, 6, 0xffff_fffe]), fact_of(engine.land.CombatLogEvents.MONTH, std.u64.MAX, 2, [4, 0, MARCH, 1, 0]), fact_of(engine.land.CombatLogEvents.SLOT, 0, 9, [0; 5])
+    ] { assert unpack(pack(one)) == one }
+    let counts: [u32; 9] = [0, 4094, 2, 3, 4, 5, 4094, 7, 0xfff_ffff]
+    assert unfold(fold(counts)) == counts && fold([4095, 0, 0, 0, 0, 0, 0, 0, 0]) == UNCOUNTED && fold([0, 0, 0, 0, 0, 0, 0, 0, 0x1000_0000]) == UNCOUNTED
+}
+
+test "a country is read whole unless that was done in this month or the last" {
+    let start = game.time.month_first_hour(1941 * 12 + 1)
+    assert !needs_all(start - 24, start + 24) && !needs_all(start, start + 24) && needs_all(start - 40 * 24, start + 24) && needs_all(NEVER, start) && needs_all(start + 1, start)
+}
+
+/// A world without any log, in which the player is country 4.
+priv fn empty_world() -> engine.memory.Image {
+    let bytes: Vec<u8> = Vec.filled(0x1000, 0)
+    bytes.put_u32_le(engine.world.GameState.LOCAL_PLAYER_COUNTRY.offset, 4)
+    bytes.put_u64_le(engine.world.GameState.COMBAT_LOGS.offset, 0x1f00)
+    bytes.put_u32_le(engine.world.GameState.COMBAT_LOGS.offset + 8, 1)
+    bytes.put_u32_le(engine.world.GameState.COMBAT_LOGS.offset + 12, 1)
+    engine.memory.Image.at(0x1000, move bytes)
+}
+priv fn log_hour(mut log: CombatLog, hour: i32, events: [collector.core.Event]) -> Tables needs { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock } {
+    provide { engine.memory.Memory.Recorded(empty_world()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let at = collector.observe.events.market.At { game: 0x1000, world: 1, hour, look: 1, is_forced: false }
+        log.walk(at, events, Hooks { prune: .None, writers: .None })
+        log.tell(at, collector.projection.Stretch.from_hour(1, 5))
+    }
+}
+priv fn told_event(number: u64, fields: [u64; 6]) -> collector.core.Event { collector.core.Event { number, hook: std.arena.Ordinal.index<collector.timing.Hook>(.LogGroupDestroyed).to_u32(), thread: 3, fields, world: 1 } }
+
+test "what a dropped log said is told once with its country, and again when all is told anew" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected() } {
+        let log = CombatLog.new()
+        // Of country 29, whose turn is at five.
+        let row = engine.land.CombatLogManagerRow { country: 29, group: 7, kind: 4, month: 23_325, variant: 1326, date: 60_827_868, amount_raw: -300_000 }
+        provide { engine.memory.Memory.Recorded(empty_world()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } { tell_last_rows([row], true) }
+        let last = told_event(1, collector.observe.events.notes.Told.taken()[0])
+        let first = log_hour(mut log, 6, [last])
+        log.settled()
+        assert first.equipment is .Whole(rows) && rows.len() == 1 && rows[0].country == 29 && rows[0].kind == 4 && rows[0].month == 23_325 && rows[0].amount_raw == -300_000
+        assert first.state == .Whole([record.tables.domains.economy.CombatLogStateRow { viewing_country_raw: 4, prune_observed: 0 }]) && first.groups is .Whole(armies) && armies.is_empty() && first.lend_lease is .Unavailable(_)
+        assert log.selection().read_owners() == [29u32] && log.history_status().rebuilt == 1 && log.prune_status().rows_logged == 1
+        // This frame is lost, so everything is told again, and the event isn't counted twice.
+        let quiet = log_hour(mut log, 7, [last])
+        assert quiet.equipment == .Same { on: 6 } && quiet.state is .Changed { rows, .. } && rows[0].prune_observed == 1 && quiet.lend_lease is .NotRead && quiet.groups == .Same { on: 6 }
+        let again = log_hour(mut log, 8, [])
+        log.settled()
+        assert again.equipment is .Whole(rows) && rows.len() == 1 && again.groups is .Whole(_) && log.prune_status().rows_logged == 1
+        // At the country's turn a day later nothing of it is there any more.
+        let late = log_hour(mut log, 29, [])
+        log.settled()
+        assert late.equipment is .Changed { rows, gone, .. } && rows.is_empty() && gone.len() == 1
+        // Something that wasn't seen costs the history a whole reading and nothing else.
+        let unseen = log_hour(mut log, 30, [told_event(2, [LOST | UNFOLLOWED << 8, 0, 0, 0, 0, 0]), told_event(3, [LAST_ROWS_LOST, 0, 0, 0, 0, 0])])
+        log.settled()
+        assert unseen.groups is .Whole(_) && unseen.equipment == .Same { on: 29 } && unseen.state is .Changed { rows, .. } && rows[0].prune_observed == 0
+        let status = log.history_status()
+        assert status.lost == 1 && status.first_loss == .Some("combat log entries could not be followed in the game") && status.last_rebuild == status.first_loss && log.prune_status().failed_reads == 1
+    }
+}

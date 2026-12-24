@@ -83,14 +83,14 @@ priv fn flagship_name(handle: u64, mut references: engine.equipment.ScopedResolv
     let found = (try references.resolve(handle)).ok()
     if found is .Some(.Some(pointer)) { (try engine.ship.Ship.cached_name(pointer, handle, mut name)).is_ok() } else { false }
 }
-priv fn flagship_of(counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, slot: u32) -> u64 { if counts.slots[slot.to_u64()] is .Some(one) { one.row.pride_of_the_fleet } else { 0 } }
+/// Of a country that is kept.
+priv fn flagship_of(counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, slot: u32) -> u64 { counts.all[counts.place_of(slot).to_u64()].row.pride_of_the_fleet }
 /// Nobody vouches for the name of a ship, so a country that stays may still have another one.
 fn rename_flagship(mut counts: Kept<record.tables.domains.presentation.CountryCounterInputRow>, slot: u32, has_name: bool, name: [u8]) {
-    let at = slot.to_u64()
-    if counts.slots[at] is .Some(one) && (if one.row.pride_name is .Value(.Some(known)) { has_name && known.view_of() == name } else { !has_name }) { return }
-    let .Some(one) = std.mem.replace(mut counts.slots[at], .None) else { return }
-    one.row.pride_name = .Value(if has_name { .Some(name.to_vec()) } else { .None })
-    counts.slots[at] = .Some(move one)
+    let at = counts.place_of(slot).to_u64()
+    let is_same = if counts.all[at].row.pride_name is .Value(.Some(known)) { has_name && known.view_of() == name } else { !has_name }
+    if is_same { return }
+    counts.all[at].row.pride_name = .Value(if has_name { .Some(name.to_vec()) } else { .None })
     counts.changed.push(slot)
 }
 

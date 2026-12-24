@@ -75,6 +75,10 @@ pub fn Progress.new() -> Progress {
     }
 }
 
+/// The amounts are read with their battle in every hour, so telling them in each of them costs the recording room and the game nothing. The app tells them once a day; whether that stays is decided after
+/// the port.
+priv const AMOUNTS_ARE_HOURLY: bool = false
+
 /// Behind the closed gate, before the first battle. If the last hour never came to `settled`, or the world is another one, no line keeps anything.
 pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.market.At) {
     if progress.is_open || progress.world != at.world {
@@ -83,7 +87,7 @@ pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.marke
     }
     progress.world = at.world
     progress.is_open = true
-    progress.is_refresh = at.is_forced || record.tables.Cadence.Daily(record.tables.COMBAT_LOG_NUMERIC_HOUR).is_refresh(at.hour)
+    progress.is_refresh = AMOUNTS_ARE_HOURLY || at.is_forced || record.tables.Cadence.Daily(record.tables.COMBAT_LOG_NUMERIC_HOUR).is_refresh(at.hour)
     progress.battles.clear()
     progress.equipment.clear()
     progress.failure = .None

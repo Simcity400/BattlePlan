@@ -7,8 +7,9 @@ namespace collector.combat.countries
 struct One<R> { country: engine.memory.Country, words: [u64; 3], is_sound: bool, row: R }
 
 struct Kept<R> {
-    /// By the slot in the game's table.
-    slots: Vec<Option<One<R>>>
+    all: Vec<One<R>>
+    /// Where in `all` the country of a slot of the game's table stands, or `NOBODY`.
+    places: Vec<u32>
     /// As of which look all of them are right. `.None`: nothing may be carried over.
     since: Option<u32>
     /// What the rows rest on besides: where the game's lists lie and how long they are.
@@ -21,11 +22,13 @@ struct Kept<R> {
     outcome: engine.memory.Outcome
     keys: collector.projection.Keys
 }
-fn Kept.new<R>() -> Kept<R> { Kept { slots: [], since: .None, context: [0; 4], met: [], changed: [], gone: [], outcome: .Rows(0), keys: collector.projection.Keys.new() } }
+const NOBODY: u32 = std.u32.MAX
+fn Kept.new<R>() -> Kept<R> { Kept { all: [], places: [], since: .None, context: [0; 4], met: [], changed: [], gone: [], outcome: .Rows(0), keys: collector.projection.Keys.new() } }
 
 /// Another world. No country of the old one is one of this.
 fn Kept.forget<R>(mut kept: Kept<R>) {
-    kept.slots.clear()
+    kept.all.clear()
+    kept.places.clear()
     kept.since = .None
     kept.keys.forget()
 }
@@ -38,45 +41,59 @@ fn Kept.begins<R>(mut kept: Kept<R>) -> Option<u32> {
     kept.gone.clear()
     since
 }
+fn Kept.place_of<R>(kept: Kept<R>, slot: u32) -> u32 { if slot.to_u64() < kept.places.len() { kept.places[slot.to_u64()] } else { NOBODY } }
 /// Whether this very country is kept, and rests on the same words.
 fn Kept.holds<R>(kept: Kept<R>, country: engine.memory.Country, words: [u64; 3]) -> bool {
-    let slot = country.canonical_slot.to_u64()
-    if slot >= kept.slots.len() { return false }
-    if kept.slots[slot] is .Some(one) { one.is_sound && one.country == country && one.words == words } else { false }
+    let place = kept.place_of(country.canonical_slot)
+    if place == NOBODY { return false }
+    let at = place.to_u64()
+    kept.all[at].is_sound && kept.all[at].country == country && kept.all[at].words == words
 }
 /// The country is as it was.
 fn Kept.stays<R>(mut kept: Kept<R>, country: engine.memory.Country) { kept.met.push(country.canonical_slot) }
 /// The country was read. `is_sound`: all of it, so that it can be carried over the next hour.
 fn Kept.takes<R: std.Eq + std.Storable>(mut kept: Kept<R>, country: engine.memory.Country, words: [u64; 3], is_sound: bool, move row: R) {
-    let slot = country.canonical_slot.to_u64()
+    let slot = country.canonical_slot
     // As many as the slot of a country that was just read, not as many as the game's list claims.
-    while kept.slots.len() <= slot { kept.slots.push(.None) }
-    let (was, is_same): (Option<u32>, bool) = (.None, false)
-    if kept.slots[slot] is .Some(one) {
-        was = .Some(one.country.id)
-        is_same = one.country.id == country.id && one.row == row
+    while kept.places.len() <= slot.to_u64() { kept.places.push(NOBODY) }
+    kept.met.push(slot)
+    let place = kept.places[slot.to_u64()]
+    if place == NOBODY {
+        kept.places[slot.to_u64()] = kept.all.len().to_u32()
+        kept.all.push(One { country, words, is_sound, row: move row })
+        kept.changed.push(slot)
+        return
     }
-    if was is .Some(id) && id != country.id { kept.gone.push(id) }
-    if !is_same { kept.changed.push(country.canonical_slot) }
-    kept.slots[slot] = .Some(One { country, words, is_sound, row: move row })
-    kept.met.push(country.canonical_slot)
+    let at = place.to_u64()
+    let was = kept.all[at].country.id
+    if was != country.id { kept.gone.push(was) }
+    if was != country.id || kept.all[at].row != row { kept.changed.push(slot) }
+    kept.all[at] = One { country, words, is_sound, row: move row }
 }
 /// All countries were met, but for `unread` that have no row. Whoever stands in none of the slots any more is gone.
 fn Kept.ends<R: std.Storable>(mut kept: Kept<R>, look: u32, context: [u64; 4], unread: u32) {
-    let is_met: Vec<bool> = Vec.filled(kept.slots.len(), false)
-    for slot in kept.met { is_met[slot.to_u64()] = true }
-    for slot in 0..kept.slots.len() {
-        if is_met[slot] { continue }
-        let left: Option<u32> = if kept.slots[slot] is .Some(one) { .Some(one.country.id) } else { .None }
-        if left is .Some(id) {
-            kept.gone.push(id)
-            kept.slots[slot] = .None
-        }
-    }
+    if kept.met.len() < kept.all.len() { kept.drop_others() }
     kept.outcome = engine.memory.Outcome.counted(kept.met.len(), unread)
     if unread == 0 {
         kept.since = .Some(look)
         kept.context = context
+    }
+}
+priv fn Kept.drop_others<R: std.Storable>(mut kept: Kept<R>) {
+    let is_met: Vec<bool> = Vec.filled(kept.places.len(), false)
+    for slot in kept.met { is_met[slot.to_u64()] = true }
+    for slot in 0..kept.places.len() {
+        if is_met[slot] || kept.places[slot] == NOBODY { continue }
+        let at = kept.places[slot].to_u64()
+        kept.gone.push(kept.all[at].country.id)
+        kept.places[slot] = NOBODY
+        // The last one moves into the free place.
+        let last = kept.all.len() - 1
+        if at != last {
+            let moved = kept.all[last].country.canonical_slot.to_u64()
+            kept.places[moved] = at.to_u32()
+        }
+        let _ = try kept.all.swap_remove(at)
     }
 }
 
@@ -84,10 +101,13 @@ fn Kept.ends<R: std.Storable>(mut kept: Kept<R>, look: u32, context: [u64; 4], u
 fn Kept.tell<R: record.rows.Row + std.Clone + std.Storable>(mut kept: Kept<R>, table: record.tables.Table, moment: collector.projection.Moment, is_forced: bool, is_anew: bool) -> collector.projection.Told<R> {
     let why: Option<str> = if kept.outcome is .Unavailable(reason) { .Some(reason.clone()) } else { .None }
     if why is .Some(reason) { return kept.keys.missed(table, moment, is_forced, reason) }
-    let in_part = !is_anew && kept.outcome is .Rows(_) && kept.keys.stands(moment)
-    let rows: Vec<R> = Vec.with_capacity(if in_part { kept.changed.len() } else { kept.met.len() })
-    for slot in (if in_part { kept.changed.view_of() } else { kept.met.view_of() }) { if kept.slots[slot.to_u64()] is .Some(one) { rows.push(one.row.clone()) } }
-    if !in_part { return kept.keys.tell_whole(moment, kept.outcome, move rows) }
+    if is_anew || !(kept.outcome is .Rows(_)) || !kept.keys.stands(moment) {
+        let all: Vec<R> = Vec.with_capacity(kept.met.len())
+        for i in 0..kept.met.len() { all.push(kept.all[kept.places[kept.met[i].to_u64()].to_u64()].row.clone()) }
+        return kept.keys.tell_whole(moment, kept.outcome, move all)
+    }
+    let rows: Vec<R> = Vec.with_capacity(kept.changed.len())
+    for i in 0..kept.changed.len() { rows.push(kept.all[kept.places[kept.changed[i].to_u64()].to_u64()].row.clone()) }
     let covers: Vec<collector.projection.Range> = Vec.with_capacity(rows.len() + kept.gone.len())
     for row in rows { covers.push(collector.projection.Range.one(record.rows.Row.key(row))) }
     for id in kept.gone { covers.push(collector.projection.Range.one(uint.U128.from_u64(id.to_u64()))) }

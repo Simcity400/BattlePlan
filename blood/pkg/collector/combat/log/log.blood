@@ -11,12 +11,15 @@
 /// frame that was lost are handed out again, and none is counted twice.
 ///
 /// **What vouches.** For the eleven tables of the history: the fourteen hooks in the functions that write the log. If one of them couldn't read what it saw, or a save was loaded, the
-/// history is read whole in that same hour and told whole. For `CombatLogEquipment` nobody: one country in 24 is read in each hour, and besides each of which the game has just
-/// dropped an army's log or is about to. Months that the game no longer writes to are kept (`engine.land.SealedMonths`); every second month a whole reading compares them.
+/// history is read whole in that same hour and told whole; without these hooks nobody has it, as in Rust. For `CombatLogEquipment` nobody vouches: one country in 24 is read in each hour, and besides
+/// each of which the game has just dropped an army's log or is about to. Months that the game no longer writes to are kept (`engine.land.SealedMonths`); every second month a whole reading compares them.
 ///
 /// **What it costs.** By the code, nothing is timed yet: an ordinary hour reads the head of every country's log, the logs of about 18 of 439 countries without their closed months, and the
 /// reference counts of the battles that events name. A row of the history is made only when a fact changes it. Everything is read in the first hour, after a load and after a refusal.
 namespace collector.combat.log
+
+/// The families of hooks whose events are played here.
+pub const HEARS: [collector.timing.Family; 2] = [.CombatLogHistory, .CombatLogPrune]
 
 /// Why hooks don't stand, if they don't. `prune`: the one that sees logs go. `writers`: those of the history.
 pub struct Hooks { pub prune: Option<str>, pub writers: Option<str> }
@@ -39,21 +42,135 @@ pub struct Tables {
     pub battle_countries: collector.projection.Told<record.tables.domains.economy.CombatLogBattleCountryRow>
 }
 
-pub struct CombatLog {}
+pub struct CombatLog {
+    priv world: u64
+    priv hour: Option<i32>
+    /// The frame of the last hour hasn't been staged.
+    priv is_open: bool
+    /// The highest number of an event that was heard. The events of a frame that was lost come again.
+    priv heard: Option<u64>
+    /// The pages of the notes that were read since the last frame was staged.
+    priv pages: Vec<u64>
+    priv history: History
+    priv losses: Losses
+    priv viewing: Option<i32>
+    /// The hook that sees logs go stood all the time since the last hour, and saw all of each.
+    priv is_watched: bool
+    priv was_watched: bool
+    priv state: collector.projection.Rows<record.tables.domains.economy.CombatLogStateRow>
+    /// `.None`: it wasn't their hour.
+    priv leases: Option<engine.memory.Outcome>
+    priv lease_rows: Vec<record.tables.domains.economy.LendLeaseEquipmentRow>
+    priv lend_lease: collector.projection.Rows<record.tables.domains.economy.LendLeaseEquipmentRow>
+    priv pruned: PruneStatus
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
 
-pub fn CombatLog.new() -> CombatLog { sys.missing() }
+pub fn CombatLog.new() -> CombatLog {
+    CombatLog {
+        world: 0, hour: .None, is_open: false, heard: .None, pages: [], history: History.new(), losses: Losses.new(), viewing: .None, is_watched: false, was_watched: false, state: collector.projection.Rows.new()
+        leases: .None, lease_rows: [], lend_lease: collector.projection.Rows.new(), pruned: PruneStatus { rows_logged: 0, failed_reads: 0, unobserved_drains: 0 }, withheld: collector.memory.Withheld.nothing()
+    }
+}
 
 /// Behind the closed gate. `events` are all that the core hands out, of any unit. All that is read of the game is read here.
-pub fn CombatLog.walk(mut log: CombatLog, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks) needs { collector.core.Reading } { sys.missing() }
+pub fn CombatLog.walk(mut log: CombatLog, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks) needs { collector.core.Reading } {
+    // From now on a hook that sees a country's log pruned knows whether another one will see each army's log go.
+    collector.slots.Slot.CombatLogWriters.store(if hooks.writers.is_none() { 1 } else { 0 })
+    let is_new_world = log.world != at.world || (if log.hour is .Some(last) { at.hour < last } else { false })
+    let is_next = if log.hour is .Some(last) { last < std.i32.MAX && last + 1 == at.hour } else { false }
+    let is_whole = at.is_forced || log.is_open || is_new_world
+    log.losses.begins(at.hour, is_whole, is_new_world, is_new_world || log.is_open || !is_next)
+    log.history.begins(is_whole)
+    log.world = at.world
+    log.hour = .Some(at.hour)
+    log.is_open = true
+    let has_lost_rows = log.plays(at.world, events)
+    log.is_watched = hooks.prune.is_none() && log.was_watched && !has_lost_rows
+    log.was_watched = hooks.prune.is_none()
+    if !log.is_watched { log.pruned.unobserved_drains += 1 }
+
+    let withheld = std.mem.replace(mut log.withheld, collector.memory.Withheld.nothing())
+    log.viewing = withheld.reading(.CombatLogState, { => engine.land.CombatLogManager.viewing_country(at.game) })
+    withheld.reading(.CombatLogGroups, { => log.history.reads(at.game, hooks.writers.is_none()) })
+    withheld.reading(.CombatLogEquipment, { => log.losses.reads(at.game) })
+    if log.losses.found is .Some(month) { log.history.status.last_sealed_equipment_month_changed_on_whole_read = .Some(month) }
+    let lend_lease: record.tables.Table = .LendLeaseEquipment
+    log.leases = .None
+    log.lease_rows.clear()
+    if lend_lease.should_walk(at.hour, is_whole) { withheld.reading(lend_lease, { => log.read_leases(at.game) }) }
+    log.withheld = move withheld
+}
+/// Plays the hour's events. Answers whether something that the game has dropped couldn't be kept.
+priv fn CombatLog.plays(mut log: CombatLog, world: u64, events: [collector.core.Event]) -> bool needs { collector.memory.Keeping } {
+    let has_lost_rows = false
+    for event in events {
+        let family = collector.timing.Hook.of(event.hook).family()
+        if family != .CombatLogHistory && family != .CombatLogPrune { continue }
+        let kind = event.fields[0] & 0xff
+        let has_note = (kind == FACTS || kind == LAST_ROWS || kind == LOST) && event.fields[1] != 0
+        let is_new = if log.heard is .Some(last) { event.number > last } else { true }
+        // The pages of an event that was heard before are let go with the others.
+        let note: Vec<collector.observe.events.notes.Written> = []
+        if has_note { note.push(collector.observe.events.notes.Written.open(event.fields[1], mut log.pages)) }
+        if !is_new { continue }
+        log.heard = .Some(event.number)
+        if kind == LAST_ROWS_LOST {
+            log.pruned.failed_reads += 1
+            has_lost_rows = true
+        } else if event.world != world { log.history.reads_all("combat log occurrence belongs to another session") }
+        else if kind == LAST_ROWS {
+            for _ in 0..event.fields[2] { log.losses.finals.push(Final { row: take_last_row(mut note[0]), told: .None }) }
+            log.pruned.rows_logged += event.fields[2]
+        } else if kind == LOST { log.history.loses(event.fields[0] >> 8 & 0xff) }
+        else if kind == FACTS {
+            // A battle that has no place yet goes by the thread that told of it.
+            let root = if event.fields[3] == 0 { event.thread.to_u64() } else { event.fields[3] }
+            for _ in 0..event.fields[2] { log.history.hears(take_fact(root, mut note[0])) }
+        } else {
+            let fact = unpack(event.fields)
+            if kind == engine.land.CombatLogEvents.SLOT { fact.root = event.thread.to_u64() }
+            log.history.hears(fact)
+        }
+    }
+    has_lost_rows
+}
+priv fn CombatLog.read_leases(mut log: CombatLog, game: u64) needs { engine.memory.Game } {
+    let found: Vec<engine.production.LendLeaseExchangeRow> = []
+    let went = try engine.production.LendLeaseExchange.walk(game, mut found)
+    log.leases = .Some(engine.memory.Outcome.of(went, mut found, 0))
+    for row in found { log.lease_rows.push(record.tables.domains.economy.LendLeaseEquipmentRow { giver: row.giver, exchange: row.exchange, kind: row.kind, variant: row.variant, receiver: row.receiver, amount_raw: row.amount_raw }) }
+}
 
 /// The tables of the hour that `walk` was given last.
-pub fn CombatLog.tell(mut log: CombatLog, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables { sys.missing() }
+pub fn CombatLog.tell(mut log: CombatLog, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables {
+    let equipment = log.losses.tell(stretch.at(.CombatLogEquipment, at.hour))
+    let moment = stretch.at(.CombatLogState, at.hour)
+    let state: collector.projection.Told<record.tables.domains.economy.CombatLogStateRow> = .NotRead
+    if log.viewing is .Some(viewing_country_raw) { state = log.state.tell(moment, .Rows(1), [record.tables.domains.economy.CombatLogStateRow { viewing_country_raw, prune_observed: if log.is_watched { 1 } else { 0 } }]) }
+    else { state = log.state.missed(.CombatLogState, moment, true, "viewing country unreadable") }
+    let lend_lease: collector.projection.Told<record.tables.domains.economy.LendLeaseEquipmentRow> = .NotRead
+    let went = std.mem.replace(mut log.leases, .None)
+    if went is .Some(outcome) {
+        let due = stretch.at(.LendLeaseEquipment, at.hour)
+        let rows = std.mem.take(mut log.lease_rows)
+        lend_lease = if outcome is .Unavailable(why) { log.lend_lease.missed(.LendLeaseEquipment, due, true, why) } else { log.lend_lease.tell(due, .Rows(rows.len()), move rows) }
+    }
+    let HistoryTables { groups, months, manpower, templates, references, battles, enemy_equipment, battle_sides, battle_equipment, battle_modifiers, battle_countries } = log.history.tell(stretch, at.hour)
+    Tables { equipment: move equipment, state: move state, lend_lease: move lend_lease, groups, months, manpower, templates, references, battles, enemy_equipment, battle_sides, battle_equipment, battle_modifiers, battle_countries }
+}
 
-/// The countries whose rows `CombatLogEquipment` has in this hour, for the table `SliceReads`: `read_owners()` of it. Stands from `walk` to the next `walk`.
-pub fn CombatLog.selection(log: CombatLog) -> view collector.workers.owners.Selection from { log } { sys.missing() }
+/// The countries whose rows `CombatLogEquipment` has in this hour, for the table `SliceReads`. Stands from `walk` to the next `walk`. `read_owners()` are those that have rows now; one that `contains` answers
+/// true for and that isn't among them has none any more.
+pub fn CombatLog.selection(log: CombatLog) -> view collector.workers.owners.Selection from { log } { log.losses.selection }
 
 /// The frame with the last tables is staged. Lets go of what the events kept.
-pub fn CombatLog.settled(mut log: CombatLog) needs { collector.memory.Keeping } { sys.missing() }
+pub fn CombatLog.settled(mut log: CombatLog) needs { collector.memory.Keeping } {
+    log.is_open = false
+    for page in log.pages { collector.memory.let_go(page) }
+    log.pages.clear()
+}
 
 /// A closed month that a whole reading found changed. There should be none: closed months are carried and not read.
 @derive(Copy, Eq, std.Json)
@@ -74,5 +191,5 @@ pub struct HistoryStatus {
 @derive(Copy, Eq, std.Json)
 pub struct PruneStatus { pub rows_logged: u64, pub failed_reads: u64, pub unobserved_drains: u64 }
 
-pub fn CombatLog.history_status(log: CombatLog) -> HistoryStatus { sys.missing() }
-pub fn CombatLog.prune_status(log: CombatLog) -> PruneStatus { sys.missing() }
+pub fn CombatLog.history_status(log: CombatLog) -> HistoryStatus { log.history.status.clone() }
+pub fn CombatLog.prune_status(log: CombatLog) -> PruneStatus { log.pruned }

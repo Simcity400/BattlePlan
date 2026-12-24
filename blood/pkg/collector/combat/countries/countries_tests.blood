@@ -202,7 +202,7 @@ test "a flagship that got another name changes a country that nobody touched" {
     rename_flagship(mut counts, 1, false, [])
     assert counts.changed.is_empty()
     rename_flagship(mut counts, 1, true, b"Tirpitz")
-    assert counts.changed == [1] && counts.slots[1] is .Some(one) && one.row.pride_name == .Value(.Some(b"Tirpitz".to_vec()))
+    assert counts.changed == [1] && counts.all[0].row.pride_name == .Value(.Some(b"Tirpitz".to_vec()))
     rename_flagship(mut counts, 1, true, b"Tirpitz")
     assert counts.changed == [1]
 }
