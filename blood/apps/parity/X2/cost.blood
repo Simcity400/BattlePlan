@@ -4,6 +4,13 @@
 namespace parity.x2
 
 priv const SCREEN: draw.marks.Rect = draw.marks.Rect { x0: 0.0f32, y0: 0.0f32, x1: 900.0f32, y1: 40000.0f32 }
+/// Letters that cost nothing to measure: what is left is the layout itself.
+priv layer Quick: draw.text.Measure {
+    fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> draw.text.Line { draw.text.Line {} }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { words.len().to_f32() * 0.5 * style.size }
+    fn widest(words: [str], style: glyph.TypeStyle) -> f32 { 0.0 }
+}
+
 priv fn timed(mut out: str, name: str, work: (u64) -> ()) needs { sys.process.Native, std.sys.Clock } {
     let began = std.sys.Clock.now()
     work(0)
@@ -72,6 +79,20 @@ pub fn cost() -> str needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys
     let tokens = draw.style.Tokens.resolved(design, design.theme(.Dark), draw.style.Scale.ONE)
     let styles = tokens.styles(design)
     let bounds = ui.form.Bounds { min_width: 200.0, most_width: 600.0, most_height: 40000.0 }
+    provide { Quick } {
+        for rows in [4u64, 40, 400] {
+            let form = ui.form.Form.new<()>()
+            let names: Vec<str> = ["Setting $i" for i in 0..rows]
+            let notes: Vec<str> = ["A longer explanation that runs over more than one line, and has the number $i." for i in 0..rows]
+            timed(mut out, "layout-quick-$rows", { turn =>
+                build_page(mut form, names, notes, tokens)
+                form.lay_out(draw.marks.Stamp { bits: turn }, bounds)
+            })
+            let (width, height) = form.size()
+            out.push("size layout-quick-$rows ${form.len()} ${width.to_u64()} ${height.to_u64()}\n")
+            timed(mut out, "build-$rows", { turn => build_page(mut form, names, notes, tokens) })
+        }
+    }
     provide { Ruled } {
         for rows in [4u64, 40, 400] {
             let form = ui.form.Form.new<()>()

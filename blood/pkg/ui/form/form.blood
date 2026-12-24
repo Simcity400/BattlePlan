@@ -35,10 +35,13 @@ pub struct Form<M> {
     priv offsets: Vec<Offset>
     priv lists: Vec<Shown>
     priv built: Option<(draw.marks.Stamp, Bounds)>
+    /// The words of all texts, and what was asked of each box's text while it is laid out.
+    priv words: Vec<Stretch>
+    priv learnt: Vec<Learnt>
     /// Rises when a box may lie elsewhere.
     pub revision: u64
 }
-pub fn Form.new<M>() -> Form<M> { Form { flex: ui.flex.Flex.new(), pieces: [], open: [], lies: [], scrolls: [], offsets: [], lists: [], built: .None, revision: 0 } }
+pub fn Form.new<M>() -> Form<M> { Form { flex: ui.flex.Flex.new(), pieces: [], open: [], lies: [], scrolls: [], offsets: [], lists: [], built: .None, words: [], learnt: [], revision: 0 } }
 
 /// Whether it has to be built again: for another `stamp`, which stands for everything the build reads, for other bounds, or
 /// because rows of a long list came into view that were not built.
@@ -154,8 +157,9 @@ pub fn Form.lay_out<M>(mut form: Form<M>, stamp: draw.marks.Stamp, bounds: Bound
     let min_width = bounds.min_width.min(bounds.most_width)
     form.flex.set_style(0, ui.flex.Style { width: if bounds.width is .Some(w) { .Px(w) } else { .Auto }, min_width: .Px(min_width), max_width: .Px(bounds.most_width), max_height: .Px(bounds.most_height), ..root })
     let wrap_at = bounds.width ?? bounds.min_width
+    form.forget_words()
     let flex = std.mem.replace(mut form.flex, ui.flex.Flex.new())
-    flex.lay_out(ui.flex.Room { width: .Most, height: .Most }, { node, known, room => leaf_size(form.pieces[node].leaf, wrap_at, known, room) })
+    flex.lay_out(ui.flex.Room { width: .Most, height: .Most }, { node, known, room => leaf_size(form.pieces[node].leaf, wrap_at, known, room, mut form.learnt[node], mut form.words) })
     form.flex = flex
     form.lies.clear()
     for _ in 0..form.pieces.len() { form.lies.push(Lies {}) }
@@ -166,17 +170,23 @@ pub fn Form.lay_out<M>(mut form: Form<M>, stamp: draw.marks.Stamp, bounds: Bound
 pub fn Form.lay_out_in<M>(mut form: Form<M>, stamp: draw.marks.Stamp, width: f32, height: f32) needs { draw.text.Measure } {
     let root = form.flex.style(0)
     if root.width is .Auto && !(root.position is .Loose) { form.flex.set_style(0, ui.flex.Style { width: .Px(width), ..root }) }
+    form.forget_words()
     let flex = std.mem.replace(mut form.flex, ui.flex.Flex.new())
-    flex.lay_out(ui.flex.Room { width: .Room(width), height: .Room(height) }, { node, known, room => leaf_size(form.pieces[node].leaf, 0.0, known, room) })
+    flex.lay_out(ui.flex.Room { width: .Room(width), height: .Room(height) }, { node, known, room => leaf_size(form.pieces[node].leaf, 0.0, known, room, mut form.learnt[node], mut form.words) })
     form.flex = flex
     form.lies.clear()
     for _ in 0..form.pieces.len() { form.lies.push(Lies {}) }
     form.settle(0)
     form.built = .Some((stamp, Bounds { most_width: width, most_height: height }))
 }
-priv fn leaf_size(leaf: Leaf, wrap_at: f32, known: ui.flex.Known, room: ui.flex.Room) -> ui.flex.Size needs { draw.text.Measure } {
+priv fn Form.forget_words<M>(mut form: Form<M>) {
+    form.words.clear()
+    form.learnt.clear()
+    for _ in 0..form.pieces.len() { form.learnt.push(Learnt {}) }
+}
+priv fn leaf_size(leaf: Leaf, wrap_at: f32, known: ui.flex.Known, room: ui.flex.Room, mut learnt: Learnt, mut words: Vec<Stretch>) -> ui.flex.Size needs { draw.text.Measure } {
     match leaf {
-        .Words { text, style, lines } => size_of(text, style, lines, wrap_at, known, room)
+        .Words { text, style, lines } => size_of(text, style, lines, wrap_at, known, room, mut learnt, mut words)
         _ => ui.flex.Size {}
     }
 }
