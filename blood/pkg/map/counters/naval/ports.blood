@@ -232,7 +232,7 @@ fn PortWindows.show(mut ports: PortWindows, now: Picture, made: map.layers.count
     let given = now.given()
     let walk = std.mem.replace(mut ports.walk, map.gui.files.Walk.new())
     let spots = std.mem.replace(mut ports.spots, .None)
-    let offers: view Vec<PortOffer> = ports.offers
+    let offers: [PortOffer] = ports.offers
     let plan = map.gui.sprites.Plan { name: map.gui.files.NAVAL_BASE_WINDOW, kind: .Base, alignment: CENTRED }
     ports.view_.present(now.presenting(made), plan, ports.owners, { province, _, mut instance, window =>
         if spots is .None { spots = .Some(match (try PortSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
@@ -417,6 +417,6 @@ priv fn draw_port_item(mut tile: NavyTile, own: Flotilla, lies: TilePlace, key: 
     navy.put_wing_hits(mut wings, tile, own, lies, layer, .Bases, ask, mut canvas)
     let size: [i32; 2] = if tile.instance.layout() is .Some(layout) { layout.size } else { [0, 0] }
     let hit = TileHit { rect: held_bounds(lies.holder, lies.place, size, lies.origin), plate: .None, layer, family: .Bases, is_ours: own.owner == ours }
-    navy.put_hits(tile, own, move hit, lies.origin, now, mut canvas)
+    navy.put_hits(tile, own, hit, lies.origin, now, mut canvas)
     runs
 }

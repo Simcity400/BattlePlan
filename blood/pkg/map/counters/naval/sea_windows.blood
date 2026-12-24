@@ -217,7 +217,7 @@ priv fn SeaPlateWindows.draw_plate(mut own: SeaPlateWindows, plate: SeaPlate, pl
     let hit = TileHit {
         rect: [corner[0], corner[1], size[0].to_f32() * holder.scale, size[1].to_f32() * holder.scale], plate: navy.plate_rect(own.tiles[at].tile, column.screen, mut canvas.notes), layer, family: .Columns, is_ours: flotilla.plate == .Some(.Ours)
     }
-    navy.put_hits(own.tiles[at].tile, flotilla, move hit, column.screen, now, mut canvas)
+    navy.put_hits(own.tiles[at].tile, flotilla, hit, column.screen, now, mut canvas)
     runs
 }
 

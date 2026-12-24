@@ -371,8 +371,8 @@ priv fn small_flag(ask: NavyAsk, slot: Option<u32>) -> Option<map.gui.files.Text
 }
 priv fn medium_flag(ask: NavyAsk, slot: u32) -> Option<map.gui.files.Texture> {
     let .Some(countries) = ask.made.countries else { return .None }
-    let sprites = ask.now.world.sprites() catch { _ => return .None }
-    flag_of(sprites.medium_flags, countries, slot)
+    let read = try ask.now.world.sprites()
+    if read is .Ok(sprites) { flag_of(sprites.medium_flags, countries, slot) } else { .None }
 }
 
 priv fn put_either(mut tile: NavyTile, window: map.gui.files.Window, spot: Option<map.gui.files.Spot>, shown: bool, flagged: bool) { if flagged { put_flagged(mut tile.instance, window, spot, shown) } else { put_shown(mut tile.instance, window, spot, shown) } }
@@ -549,7 +549,7 @@ priv fn NavyKit.write_hull(kit: NavyKit, mut tile: NavyTile, own: Flotilla, give
         .Resolved(.None) => ()
         .Resolved(.Some(name)) => {
             if name.is_empty() { return }
-            let sprite: Vec<u8> = std.bytes.of_str(map.base.UNIT_PREFIX).to_vec()
+            let sprite: Vec<u8> = std.bytes.of_str(map.base.UNIT_PREFIX)
             for letter in name { sprite.push(letter) }
             for letter in std.bytes.of_str(map.base.UNIT_SUFFIX) { sprite.push(letter) }
             if !map.gui.files.sprite_resolves(given, sprite) {

@@ -246,7 +246,7 @@ priv fn GroundWindows.show(mut own: GroundWindows, now: Picture, made: map.layer
     }
     let grids = std.mem.replace(mut own.grids, [])
     let spots = std.mem.replace(mut own.spots, .None)
-    let offers: view Vec<SiteOffer> = own.offers
+    let offers: [SiteOffer] = own.offers
     let name = icon.window()
     let plan = map.gui.sprites.Plan { name, kind: icon.pool(), alignment: CENTRED }
     own.view_.present(now.presenting(made), plan, own.owners, { province, slot, mut instance, window =>

@@ -198,7 +198,7 @@ fn WingGrid.write(mut grid: WingGrid, mut kit: WingKit, mut around: map.gui.file
         return .None
     }
     around.show(window, own)
-    if !kit.prepare(ask.now, mut walk) { return .Some(kit.failed ?? "") }
+    if !kit.prepare(ask.now, mut walk) { return .Some((kit.failed ?? "").clone()) }
     while grid.tiles.len() < grid.items.len() { grid.tiles.push(WingTile { instance: kit.first[0].clone(), written: .None, lacking: [], layout: 0, place: kit.at }) }
     for at in 0..grid.items.len() { kit.write_item(mut grid.tiles[at], grid.items[at], grid.shown[at], ask, mut walk) }
     let _ = around.lay(ask.now.given(), window, map.gui.files.LayFor { regions: false, stamp: ask.now.art_stamp(), flag_stamp: ask.now.flag_stamp(ask.made) }, mut walk)

@@ -421,7 +421,7 @@ fn WingGrids.group_colour(made: WingGrids, group: u64) -> Result<Option<[f32; 4]
 priv const NO_GROUP_COLOUR: str = "Air grid group marker: current group colour is unavailable"
 
 /// Where the wings of a base stand among `wings`. Fails with the reason why they are not drawn.
-priv fn WingGrids.span_of(made: WingGrids, base: u64) -> map.gui.files.Span fails { map.hour.Withheld } {
+fn WingGrids.span_of(made: WingGrids, base: u64) -> map.gui.files.Span fails { map.hour.Withheld } {
     if made.withheld is .Some(why) { fail map.hour.Withheld { why: why.clone() } }
     let at = std.slice.partition_point(made.bases, { own => own.0 < base })
     if at < made.bases.len() && made.bases[at].0 == base { return made.bases[at].1 }

@@ -256,7 +256,7 @@ priv fn BattleWindows.show_battles(mut windows: BattleWindows, battles: Option<v
     }
     for own in windows.shown { windows.owners.push(map.gui.sprites.Owner { id: own.owner, screen: screen_of(now.icon_point(own.place, own.ordinal, size), size), dirty: true, version: .Some(own.stamp) }) }
     let given = now.given()
-    let shown: view Vec<ShownBattle> = windows.shown
+    let shown: [ShownBattle] = windows.shown
     let spots = windows.spots
     let walk = std.mem.replace(mut windows.walk, map.gui.files.Walk.new())
     windows.scratch = std.BTreeMap.new()
@@ -352,7 +352,7 @@ priv fn BattleWindows.tell_lost(windows: BattleWindows, mut notes: SeaNotes) {
             // What the hour refuses was counted with the hour's own gaps.
             if windows.shown[at].is_told { continue }
             notes.counts.unavailable_battles += 1
-            tell(mut notes.battle_gaps, why, owner.battle)
+            tell(mut notes.battle_gaps, why.to_owned(), owner.battle)
             continue
         }
         let .Some(instance) = windows.view_.instance(slot) else { continue }
@@ -466,7 +466,7 @@ priv fn BattleWindows.fill_ships(mut windows: BattleWindows, slot: u64, side: u6
 priv fn BattleWindows.fill_convoys(mut windows: BattleWindows, slot: u64, side: u64, own: map.gui.sprites.Drawn<BattleOwner>, grid: map.gui.files.Spot, own_side: BattleSide, ask: NavyAsk, mut canvas: Canvas) {
     let .Some(room) = windows.holder_at(own.slot, grid) else { return }
     if !windows.convoys.prepare(ask.now, mut canvas.walk) {
-        windows.slots[slot].lacking.push((.BattleGrids, if windows.convoys.is_absent { CONVOY_WINDOW_ABSENT.clone() } else { windows.convoys.failed ?? "" }, 1))
+        windows.slots[slot].lacking.push((.BattleGrids, if windows.convoys.is_absent { CONVOY_WINDOW_ABSENT.clone() } else { (windows.convoys.failed ?? "").clone() }, 1))
         return
     }
     let places = std.mem.replace(mut windows.slots[slot].convoy_places[side], [])

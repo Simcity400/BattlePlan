@@ -52,7 +52,7 @@ pub struct Installations {
 }
 pub fn Installations.nothing() -> Installations {
     Installations {
-        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), refused_tokens: [], gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
+        naval_bases: [], headquarters: [], facilities: [], locations: [], allowances: .Ok([]), homes: .Err("the home bases of fleets are not read"), refused_tokens: [], gaps: [], bonds: Bonds.nothing(), harbors: HarborRoom.nothing(), buildings: BuildingRoom.nothing(), world_of: .None
         places: LocationRoom { made_of: .None, gaps: [], rows: [], bytes: [], found: [], later: [] }, volunteers: VolunteerRoom.nothing()
     }
 }

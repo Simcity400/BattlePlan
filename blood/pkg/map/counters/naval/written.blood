@@ -65,8 +65,8 @@ fn Picture.flag_stamp(now: Picture, made: map.layers.counters.Made) -> Option<u6
 /// The same with the flags of middle size, which only counters of whole countries show.
 fn Picture.all_flags_stamp(now: Picture, made: map.layers.counters.Made) -> u64 {
     let out = now.flag_stamp(made) ?? 0
-    let sprites = now.world.sprites() catch { _ => return out }
-    stamped(out, sprites.medium_flags.version)
+    let read = try now.world.sprites()
+    if read is .Ok(sprites) { stamped(out, sprites.medium_flags.version) } else { out }
 }
 fn Picture.presenting(now: Picture, made: map.layers.counters.Made) -> map.gui.sprites.Presenting<map.gui.sprites.WindowArt> from { now } {
     map.gui.sprites.Presenting { given: now.given(), viewport: now.extent(), time: .Some(now.time), stamp: now.art_stamp(), flag_stamp: now.flag_stamp(made) }

@@ -92,7 +92,7 @@ pub struct Flotilla {
     decks: Vec<u64>
 }
 
-priv fn Flotilla.empty() -> Flotilla {
+fn Flotilla.empty() -> Flotilla {
     Flotilla {
         members: [], source: 0, owner: 0, tint: .None, flag_owner: .None, coarse: false, ships: .None, hidden: false, seen: false, moving: false, is_port: false, logical: .None, ideology: .Ok(.None), kind_side: .None, plate: .None, is_told: false, capitals: .None
         hull: .Unrecorded, signs: 0, port_icons: map.reads.counters.PortIcons { icons: [], may_have_none: false }, bars: .Hidden, supply: .Unavailable

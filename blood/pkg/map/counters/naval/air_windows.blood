@@ -266,7 +266,7 @@ priv fn AirWindows.draw(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>
         for entry in windows.slots[slot].entries { if entry.is_shown { shows = stamped(stamped(shows, entry.layout), entry.place[0].to_u32().to_u64() << 32 | entry.place[1].to_u32().to_u64()) } }
         if windows.slots[slot].placed != .Some(shows) {
             windows.slots[slot].placed = .Some(shows)
-            let entries: view Vec<AirEntry> = windows.slots[slot].entries
+            let entries: [AirEntry] = windows.slots[slot].entries
             windows.view_.pools[0].instances[slot].place_items({ mut out =>
                 out.clear_placed()
                 if holder_of(out, spots.list) is .Some(at) { for entry in entries { if entry.is_shown && entry.instance.layout() is .Some(item) { out.place(at, entry.place, item) } } }

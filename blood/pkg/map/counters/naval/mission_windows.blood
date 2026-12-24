@@ -370,7 +370,7 @@ priv fn MissionWindows.fill_windows(mut windows: MissionWindows, made: Option<vi
     let slots = std.mem.replace(mut windows.slots, [])
     let walk = std.mem.replace(mut windows.walk, map.gui.files.Walk.new())
     let spots = std.mem.replace(mut windows.spots, .None)
-    let offers: view Vec<AreaOffer> = windows.offers
+    let offers: [AreaOffer] = windows.offers
     let plan = map.gui.sprites.Plan { name: MISSION_WINDOW, kind: .Mission, alignment: 0, regions: now.wants_hits }
     windows.view_.present(now.presenting(ask.made), plan, windows.owners, { area, slot, mut instance, window =>
         if spots is .None { spots = .Some(match (try MissionSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
@@ -745,7 +745,7 @@ priv fn MissionWindows.fill_raiders(mut windows: MissionWindows, own: map.gui.sp
     if span.len() == 0 { return }
     let .Some(room) = windows.holder_at(own.slot, grid) else { return }
     if !windows.convoys.prepare(ask.now, mut canvas.walk) {
-        lacking.push((.BattleGrids, if windows.convoys.is_absent { CONVOY_WINDOW_ABSENT.clone() } else { windows.convoys.failed ?? "" }, 1))
+        lacking.push((.BattleGrids, if windows.convoys.is_absent { CONVOY_WINDOW_ABSENT.clone() } else { (windows.convoys.failed ?? "").clone() }, 1))
         return
     }
     let places = std.mem.replace(mut windows.slots[slot].places[2], [])
@@ -825,7 +825,7 @@ priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.s
             windows.slots[slot].ships[side][at].hold(.None, lies)
             let flotilla = windows.flotillas.at(windows.items[items.from.to_u64() + at])
             let hit = TileHit { rect: held_bounds(room, lies.place, windows.slots[slot].ships[side][at].held.size, own.origin), plate: .None, layer: key, family: .Missions, is_ours: flotilla.owner == areas.ships.ours }
-            navy.put_hits(windows.slots[slot].ships[side][at], flotilla, move hit, own.origin, ask.now, mut canvas)
+            navy.put_hits(windows.slots[slot].ships[side][at], flotilla, hit, own.origin, ask.now, mut canvas)
         }
     }
     let raiders: map.gui.files.Span = match areas.areas[number.to_u64()].raiders { .Ok(span) => span, .Err(_) => return }
