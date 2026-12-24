@@ -1,0 +1,107 @@
+/// The lines of trade of the country that looks at the map, and the convoys on them.
+namespace map.units
+
+/// Why a line is drawn, in the order of Rust's `trade_routes::Layer`.
+@derive(Copy, Eq, Ord, std.arena.Ordinal)
+pub enum Trade { Production, SupplyTransfer, Export, Import, LendLeaseGiven, LendLeaseReceived, MarketBought, MarketSold }
+/// As the app's lines name it.
+pub fn Trade.name(trade: Trade) -> str { sys.missing() }
+
+/// How lines and convoys are drawn (NDefines.NGraphics).
+@derive(Copy, Eq)
+pub struct TradeRouteDefines {
+    /// By `Trade`.
+    pub colors: [[f32; 4]; 8]
+    pub bad_color: [f32; 4]
+    pub hotspot_color: [f32; 4]
+    pub regional_threshold: i64
+    pub smoothness: i64
+    pub smoothing_passes: u32
+    pub line_offset: f32
+    pub most_lines: u32
+    pub intersect_distance: f32
+    pub convoys: ConvoyDefines
+}
+@derive(Copy, Eq)
+pub struct ConvoyDefines {
+    pub scale_factor: f32
+    pub most: i32
+    pub speed: f32
+    pub sleep: f32
+    pub route_offset: f32
+    /// UNITS_DISTANCE_CUTOFF
+    pub cutoff: f32
+}
+pub fn TradeRouteDefines.read(defines: content.defines_values.Defines) -> TradeRouteDefines needs { sys.maths.C } fails { content.Failure } { sys.missing() }
+
+/// The route of a line as the recording names it: country, class and the other end.
+@derive(Copy, Eq, Ord, Hash)
+pub struct RouteKey { pub country: u32, pub class: u8, pub other: u32 }
+
+/// What a line is, for the card that a pointer brings up (M18). By place it goes with `TradeRoutes.bands.rows`.
+@derive(Copy, Eq)
+pub struct TradeLine { pub trade: Trade, pub route: RouteKey, pub client: u32 }
+
+/// A point at which a pointer finds a line, and how near it must come.
+@derive(Copy, Eq)
+pub struct TradeSample { pub at: [f32; 3], pub reach: f32, pub line: u32 }
+
+/// Convoys that sail along a line.
+@derive(Copy, Eq)
+pub struct ConvoyLine { pub seed: u32, pub count: u32, pub points: Span }
+
+pub struct TradeRoutes {
+    /// The lines, already in the order in which they are drawn.
+    pub bands: Bands = Bands {}
+    pub lines: Vec<TradeLine> = []
+    pub samples: Vec<TradeSample> = []
+    pub convoys: Vec<ConvoyLine> = []
+    /// What the points of `convoys` are a stretch of.
+    pub points: Vec<[f32; 2]> = []
+    /// The ship of all its convoys, by the culture of the country.
+    pub convoy: Option<EntityId> = .None
+    /// Lines that are not drawn, each reason with how often, and why there are none at all.
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    pub unavailable: Option<str> = .None
+}
+
+/// Makes the lines of an hour from the start (Rust: `build_lines`). The search for a way over the map is the dear part, 0.1 to 2 ms each: what
+/// it found stays in `routes` under the row and the provinces that it was made of, so an hour with the same routes searches nothing. Rust's
+/// `KeptStops`, the ribbons kept in the convoys layer and `sailed` (other convoys on the same lines) are all this. Limit for an hour with known
+/// ways: 0.3 ms.
+///
+/// `shape` is the arrow type `traderoute`. `place` is where stacks of a kind stand. Columns: those of the convoys layer.
+pub fn TradeRoutes.read(mut routes: TradeRoutes, hour: map.hour.Hour, viewer: map.reads.Viewer, figures: Figures, basis: map.world.Basis, shape: Option<BandShape>, place: (u32, u32) -> Option<[f32; 3]>) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// The app's lines about what is not drawn.
+pub fn TradeRoutes.told(routes: TradeRoutes) -> Vec<str> { sys.missing() }
+
+/// The lines under the pointer, by their places in `lines`, the nearest first (Rust: `trade_route_hit`). `width` is the map's. Only when the
+/// pointer moves: 20 us for 5,000 samples.
+pub fn TradeRoutes.under(routes: TradeRoutes, eye: [f32; 3], ray: [f32; 3], width: f32, mut found: Vec<u32>) { sys.missing() }
+
+/// Whether convoys are drawn at this height with these options.
+pub fn convoys_are_shown(defines: ConvoyDefines, height: f32, units: bool, trade_routes: bool) -> bool { sys.missing() }
+
+/// Where the first convoys lie. The recording doesn't tell, and the game draws lots by its clock.
+@derive(Copy, Eq)
+pub enum ConvoyStart {
+    /// By a number that is another one every time, as the clock's nanoseconds.
+    Fresh(u32)
+    /// The same every time: for a film and for a comparison.
+    Repeatable
+}
+
+/// The convoys as one view shows them: they sail on from picture to picture (Rust: `ConvoyFleet`).
+pub struct ConvoysShown {}
+pub fn ConvoysShown.new() -> ConvoysShown { sys.missing() }
+
+/// Takes the lines of an hour. With the same lines and convoys as before every ship sails on. Under 5 us then.
+pub fn ConvoysShown.take(mut shown: ConvoysShown, routes: TradeRoutes, defines: ConvoyDefines) { sys.missing() }
+
+/// Moves them on to `time`, the clock of the pictures, and appends them to `placed`. Does nothing for one that no camera could see but count
+/// on. 0.1 us each; a drag shows them where `take` put them. `refused` as the report's reasons.
+pub fn ConvoysShown.advance(mut shown: ConvoysShown, stock: Stock, defines: ConvoyDefines, start: ConvoyStart, time: f32, heights: map.base.HeightField, mut placed: Vec<map.models.Placed>, mut refused: std.BTreeMap<str, u64>) needs { sys.maths.C } { sys.missing() }
+
+/// In how many seconds a convoy first comes into a picture that shows none now, or infinity: a map that lies still sleeps until then.
+pub fn ConvoysShown.next_arrival(shown: ConvoysShown, stock: Stock, defines: ConvoyDefines, passing: map.models.Passing, heights: map.base.HeightField) -> f32 { sys.missing() }

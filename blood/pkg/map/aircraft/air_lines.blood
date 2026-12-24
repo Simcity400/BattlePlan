@@ -1,0 +1,71 @@
+/// Lines from air bases to the regions of their missions and to other bases, and how far chosen planes reach.
+namespace map.aircraft
+
+/// The colours of the lines (NDefines.NMapMode). One that cannot be read takes only its own lines away, and says why.
+pub struct AirLineDefines {
+    /// Missions under way, waiting, and those of a chosen base.
+    pub missions: Result<[[f32; 4]; 3], str>
+    pub transfers: Result<[f32; 4], str>
+}
+pub fn AirLineDefines.read(defines: content.defines_values.Defines) -> AirLineDefines { sys.missing() }
+
+/// What all of them ask of the map.
+@derive(Copy)
+pub struct AirPlaces {
+    pub basis: view map.world.Basis
+    pub sites: view map.base.SiteSlots
+    pub centers: view StateCenters
+}
+
+/// The missions of the country that looks (Rust: `air_orders::Prepared`).
+pub struct AirOrders {
+    pub bands: map.units.Bands = map.units.Bands {}
+    /// By band the base that it begins at.
+    pub bases: Vec<u64> = []
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+
+/// Makes them from the start. `region_place` is where a region's icon stands. Columns: AirWings, AirRegionalMissions, AirBases,
+/// AirReferenceWitnesses, CountryLinks, Ships, TaskForces. Limit: 50 us.
+pub fn AirOrders.read(mut orders: AirOrders, hour: map.hour.Hour, viewer: u32, defines: AirLineDefines, places: AirPlaces, region_place: u32 -> Option<[f32; 3]>) fails { map.hour.Withheld } { sys.missing() }
+
+/// Colours the lines of these bases as chosen and all others as they are (Rust: `Prepared::highlighted`). Reads no row: for a pointer.
+pub fn AirOrders.choose(mut orders: AirOrders, defines: AirLineDefines, bases: [u64]) { sys.missing() }
+pub fn AirOrders.told(orders: AirOrders) -> Vec<str> { sys.missing() }
+
+/// Chosen wings on their way to another base: the line, and a sign where they are.
+pub struct AirTransfers {
+    pub bands: map.units.Bands = map.units.Bands {}
+    pub signs: Symbols = Symbols {}
+    pub refused: std.BTreeMap<str, u64> = std.BTreeMap.new()
+}
+
+/// Reads nothing while no wing is chosen. Columns besides those of `AirOrders`: AirTransferInputs, RaidAirSites.
+pub fn AirTransfers.read(mut transfers: AirTransfers, hour: map.hour.Hour, viewer: u32, wings: [u64], defines: AirLineDefines, places: AirPlaces) needs { sys.maths.C } fails { map.hour.Withheld } { sys.missing() }
+pub fn AirTransfers.told(transfers: AirTransfers) -> Vec<str> { sys.missing() }
+
+/// Rings of how far planes reach, and the bases that they belong to.
+pub struct RangeRings {
+    pub signs: Symbols = Symbols {}
+    pub bases: Vec<u64> = []
+}
+pub fn RangeRings.clear(mut rings: RangeRings) { sys.missing() }
+
+/// What the rings are asked with. The Rust app makes those of all bases and all task forces at every hour; here only what is asked for is made.
+@derive(Copy)
+pub struct RangeGiven {
+    pub hour: map.hour.Hour
+    pub viewer: u32
+    pub defines: map.reads.air.RangeDefines
+    pub places: AirPlaces
+}
+
+/// The rings of chosen wings. Without any it reads nothing. 1 us a wing. Columns: AirWings, AirBases, AirBaseRegistrations,
+/// AirReferenceWitnesses, Ships, ShipModels, TaskForces and those of `map.reads.air.RANGE_READS`.
+pub fn RangeRings.of_wings(mut rings: RangeRings, given: RangeGiven, wings: [u64]) fails { map.hour.Withheld } { sys.missing() }
+
+/// The rings of the base that a pointer rests on, by its state and kind, or those of the chosen wings where it has none.
+pub fn RangeRings.of_base(mut rings: RangeRings, given: RangeGiven, state: u32, kind: i32, wings: [u64]) fails { map.hour.Withheld } { sys.missing() }
+
+/// The rings of the carriers of these task forces, or those of the chosen wings where they carry none.
+pub fn RangeRings.of_forces(mut rings: RangeRings, given: RangeGiven, forces: [u64], wings: [u64]) fails { map.hour.Withheld } { sys.missing() }

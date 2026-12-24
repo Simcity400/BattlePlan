@@ -1,0 +1,53 @@
+/// How the figure of a stack on land stands, and the figures of raids.
+namespace map.units
+
+/// What a battle makes of a division.
+@derive(Copy, Eq)
+pub enum Side { Attacks, Defends }
+
+/// A stack whose figure is seen (Rust: `unit_models::LandStack`). The layer puts stacks together: divisions of one owner in one province that
+/// go the same way.
+@derive(Copy)
+pub struct LandStack {
+    pub province: u32
+    /// The slot of its owner.
+    pub owner: u32
+    pub oldest: u64
+    /// Its way, with what `UnitRoute.place` said of it. None where the recording has no movement for it.
+    pub route: Option<map.reads.routes.UnitRoute>
+    pub placing: Option<map.reads.routes.Placing>
+    pub retreats: bool
+    /// The side on which a battle on land has it.
+    pub side: Option<Side>
+    /// Whether it exercises. None where that is not recorded.
+    pub exercises: Option<bool>
+    /// Whether its tracks turn on the spot: it has a way left and no target.
+    pub looks_move: bool
+    /// 1, or `FigureDefines.transport_scale` for one that is shipped.
+    pub scale: f32
+}
+
+/// Why a stack has no figure although it has a model.
+@derive(Copy, Eq)
+pub enum Unplaced { NoPlace, Exercise }
+pub fn Unplaced.reason(why: Unplaced) -> str { sys.missing() }
+
+/// Where the figure of a stack stands and what it does. `place` is where stacks of a kind stand in a province. The position goes to
+/// `routes.Glides` as well, for units that glide while the time runs. 1 us for one that stands, 4 us for one under way: only for stacks in view.
+pub fn land_figure(stack: LandStack, entity: EntityId, world: Option<map.reads.routes.RouteWorld>, place: (u32, u32) -> Option<[f32; 3]>, mut room: map.reads.routes.WayRoom) -> (Standing, map.reads.routes.Position) needs { sys.maths.C } fails { Unplaced } { sys.missing() }
+
+/// A plane or ship of a raid where it is now, as M22 has it from the raid's way.
+@derive(Copy)
+pub struct RaidFigure {
+    pub entity: EntityId
+    pub scale: f32
+    pub seed: u32
+    pub position: [f32; 3]
+    pub facing: [f32; 3]
+    /// How far the raid has come, 0 to 1: it decides which stage of `stages` plays.
+    pub progress: f32
+    pub stages: [content.raids.RaidAnimationStage]
+}
+
+/// The figure of a raid (Rust: `RaidModel::posed`), once a picture for each raid in view. None while its model is missing. Under 1 us.
+pub fn raid_figure(stock: Stock, raid: RaidFigure) -> Option<map.models.Placed> needs { sys.maths.C } { sys.missing() }
