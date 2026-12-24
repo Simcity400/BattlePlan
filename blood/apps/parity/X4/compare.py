@@ -5,7 +5,7 @@
 ORACLE is the example `x4` of crates/shader-pipeline on the branch blood/X4-reference. --user names the stack of mods. --shaders
 lays the shader files of the mods in a folder over the stack (they stand below a gfx/FX) and works in a folder of its own below WORK.
 WORK/files.txt names the effects, one a line. --wrong-tree writes a wrong value into every file that WRONG names, in another
-checkout; --wrong: PROGRAM was built from that one, and each has to be found. With --one FILE it is the one that WRONG_DRAWN names.
+checkout; --wrong: PROGRAM was built from that one, and each has to be found, those of WRONG_MADE with `made`. With --one FILE it is the one that WRONG_DRAWN names.
 
 facts   every technique of every shader file with every set of defines the app has: the text, the guarded text, the compiler's words,
         the words with Direct3D's numbers, blocks and the bytes read of them, pictures, samplers, inputs, clocks, states, forms of passes
@@ -50,16 +50,21 @@ WRONG = [
     ("driver.blood", "priv const SIGNED_MOST: f32 = 2147483520.0", "priv const SIGNED_MOST: f32 = 2147483392.0", "words c for c"),
     ("sampling.blood", "let floor = edit.glsl_make(FLOOR, hand.reals, [p])", "let floor = edit.glsl_make(9, hand.reals, [p])", "words ceil for floor"),
     ("batch.blood", "slot.kind != .D2", "slot.kind == .D3", "joined"),
-    ("loops.blood", "let step = edit.make(CONSTRUCT, two, [high, one])", "let step = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
+    ("loops.blood", "let less = edit.make(CONSTRUCT, two, [high, one])", "let less = edit.make(CONSTRUCT, two, [high, none])", "words DIFFERENT rounds"),
     ("matrices.blood", "put(mut edit.code, TRANSPOSE, [words[1], words[2], held])", "put(mut edit.code, COPY, [words[1], words[2], held])", "words in for in"),
     ("vertices.blood", "stride = (stride + size + 3) & ~3", "stride = stride + size", "vertices"),
     ("store.blood", "if bytes[48..HEAD] != std.crypto.sha256(bytes[HEAD..]) { return .None }", "", "order damaged"),
     ("turns.blood", "if one.key == key { return .Some(one.done.share()) }", "if one.key != one.key { return .Some(one.done.share()) }", "order twice"),
 ]
 
+# In the same program, but only the made-up shaders show it: no loop of the game is left in the middle.
+WRONG_MADE = [
+    ("scopes.blood", "if left.is_empty() { return known }", "if left.len() < 9 { return known }", "rules"),
+]
+
 # Each in a program of its own, because only pictures show them and one would hide another.
 WRONG_DRAWN = [
-    ("blocks.blood", "if functions == 1 {", "if functions == 99 {", "draw tint"),
+    ("blocks.blood", "if global.storage != IN_UNIFORM || edit.from.made_by(global.ty)", "if global.storage != 99 || edit.from.made_by(global.ty)", "draw tint"),
     ("passes.blood", "if a.rows != b.rows || a.stream_by_rows", "if a.stream_by_rows", "draw rows"),
     ("pass.blood", "std.slice.find_index(state.samplers, { own => own.binding == binding }) else {", "std.slice.find_index(state.samplers, { own => own.binding > 0 }) else {", "draw plain"),
 ]
@@ -77,6 +82,8 @@ STRICTER_DRAWN = {"NoInline": "function of its own"}
 # Those that compile on both sides and that only the Rust app's card refuses: Vulkan and Direct3D let a pixel stage say for itself how a
 # value goes from corner to corner, and wgpu wants both stages to say the same.
 LOOSER_CARD = {"Persp": "shader requirements"}
+# Shaders of a mod whose pictures the Rust app itself draws differently from run to run on the AMD chip.
+UNSTEADY = {"gfx_FX_radar.shader", "gfx_FX_radar5_3.shader", "gfx_FX_radar5_4.shader"}
 
 
 def quiet(work):
@@ -185,7 +192,7 @@ def broken_texts(path, count=60000):
 
 
 def wrong_tree(target, one):
-    for file, right, bad, _ in [entry for entry in WRONG_DRAWN if entry[0] == one] if one else WRONG:
+    for file, right, bad, _ in [entry for entry in WRONG_DRAWN if entry[0] == one] if one else WRONG + WRONG_MADE:
         text = (ROOT / "blood" / "pkg" / "shade" / file).read_text(encoding="utf-8")
         assert text.count(right) == 1, f"{file}: {right!r} stands there {text.count(right)} times"
         (target / "blood" / "pkg" / "shade" / file).write_text(text.replace(right, bad), encoding="utf-8", newline="\n")
@@ -299,22 +306,23 @@ def looser(theirs, ours):
             print(f"  refused by {who} alone: {name}: {refusals[side][name][:200]}")
         wrong |= {name for name in only ^ set(known)} | {name for name in only & set(known) if known[name] not in refusals[side][name]}
         away |= only
-    copies = []
+    copies, gone = [], set()
     for path in (theirs, ours):
         kept, name = [], None
         for line in path.read_text(encoding="utf-8", errors="surrogateescape").split("\n"):
             if line.startswith("compiled "):
                 name = line.split(" ")[3]
                 if name in away:
-                    for folder in (f"{theirs}.wgsl", f"{ours}.spv"):
-                        for left in Path(folder).glob(f"{line.split(' ')[1]}.*"):
-                            left.unlink()
+                    gone.add(line.split(" ")[1])
             elif line.startswith(("technique ", "program ")):
                 name = None
             if name not in away:
                 kept.append(line)
         copies.append(path.with_name(path.name + ".both"))
         copies[-1].write_text("\n".join(kept), encoding="utf-8", errors="surrogateescape", newline="\n")
+    for folder in (Path(f"{theirs}.wgsl"), Path(f"{ours}.spv")):
+        for left in os.listdir(folder):
+            if left.split(".")[0] in gone: (folder / left).unlink()
     if wrong:
         print("  not as LOOSER and STRICTER say:", sorted(wrong))
     return *copies, len(wrong)
@@ -322,46 +330,49 @@ def looser(theirs, ours):
 
 def drawn_by_both(theirs, ours):
     """Copies of both answers without what LOOSER and STRICTER name, and how many of those are not as they say: what ours refuses for an
-    ability has to be refused by the Rust app's card in every form, and what only ours compiles has to give pictures."""
+    ability has to be refused by the Rust app's card in every form, and what only one side compiles has to give pictures there."""
     name = lambda line: line.split(" ")[1].split("_")[-3]
     sides, wrong = [path.read_text(encoding="utf-8").splitlines() for path in (theirs, ours)], 0
     refused, drawn = lambda line: line.split(" ")[3].startswith("!"), lambda line: " filled " in line or line.endswith(" retained")
-    for known, rights in ((STRICTER, (refused, None)), (LOOSER, (None, drawn)), (LOOSER_CARD, (refused, drawn))):
+    for known, rights in ((STRICTER, (refused, None)), (STRICTER_DRAWN, (drawn, None)), (LOOSER, (None, drawn)), (LOOSER_CARD, (refused, drawn))):
         for own in known:
             lines = [[line for line in side if line.startswith("draw ") and name(line) == own] for side in sides]
             fine = all(not found if right is None else found and all(map(right, found)) for right, found in zip(rights, lines))
             wrong += not fine
-            print(f"  {'as said' if fine else 'NOT as said'}: {own}, {'refused by the card of the Rust app' if rights[0] else 'refused by the Rust app when it compiles'}, {'drawn by ours' if rights[1] else 'refused by ours when it compiles'}: {(lines[0] or lines[1] or ['nothing'])[0][:200]}")
+            print(f"  {'as said' if fine else 'NOT as said'}: {own}, {'refused by the Rust app when it compiles' if rights[0] is None else 'drawn by the Rust app' if rights[0] is drawn else 'refused by the card of the Rust app'}, {'drawn by ours' if rights[1] else 'refused by ours when it compiles'}: {(lines[0] or lines[1] or ['nothing'])[0][:200]}")
     copies = []
     for path, lines in zip((theirs, ours), sides):
         copies.append(path.with_name(path.name + ".both"))
-        copies[-1].write_text("\n".join(line for line in lines if name(line) not in {*LOOSER, *STRICTER, *LOOSER_CARD}) + "\n", encoding="utf-8", newline="\n")
+        copies[-1].write_text("\n".join(line for line in lines if name(line) not in {*LOOSER, *STRICTER, *STRICTER_DRAWN, *LOOSER_CARD}) + "\n", encoding="utf-8", newline="\n")
     return *copies, wrong
 
 
+def pixels_apart(a, b): return {i for i in range(0, len(a), 16) if a[i:i + 16] != b[i:i + 16]}
+
+
 def without_unsteady(ours, theirs, rust, places, options):
-    """A copy of our answer without a word about the pictures that the Rust app itself draws in another way from one run to the next,
-    where ours don't differ in more than twice as many pixels as its own runs do among themselves."""
+    """A copy of our answer without a word about pictures of the shaders in UNSTEADY on the AMD chip where every pixel that differs is one
+    in which runs of the Rust app alone differ among themselves (`unsteady` in X4.toml)."""
     lines = ours.read_text(encoding="utf-8").splitlines()
-    differ = {line.split(" ")[1] for line in lines if " DIFFERENT " in line}
-    if not differ:
+    unsteady = {name for name in (line.split(" ")[1] for line in lines if " DIFFERENT " in line) if name.split("_own_")[0].rsplit("_", 1)[0] in UNSTEADY}
+    if not unsteady or not re.search("Radeon|AMD", os.environ.get("WGPU_ADAPTER_NAME", "")):
         return ours
     folder = ours.with_name("again")
     folder.mkdir(exist_ok=True)
     files = Path(places[2], "files.txt").read_text().splitlines()
-    (folder / "files.txt").write_text("\n".join(file for file in files if any(name.startswith(file.replace("/", "_") + "_") for name in differ)) + "\n", newline="\n")
-    runs = [folder / str(run) for run in range(10)]
+    (folder / "files.txt").write_text("\n".join(file for file in files if file.replace("/", "_") in UNSTEADY) + "\n", newline="\n")
+    runs = [folder / str(run) for run in range(20)]
     for run in runs:
         shutil.rmtree(f"{run}.px", ignore_errors=True)
         subprocess.run([rust, "draws", *places[:2], str(folder), places[3], run], **options)
     for at, line in enumerate(lines):
-        if " DIFFERENT " not in line: continue
+        if " DIFFERENT " not in line or line.split(" ")[1] not in unsteady: continue
         _, name, form, number, *_ = line.split(" ")
-        drawn = [Path(f"{one}.px", f"{name}.{form}.{number}.bin").read_bytes() for one in (theirs, *runs)]
-        pixels = [sum(a[i:i + 16] != b[i:i + 16] for i in range(0, len(a), 16)) for k, a in enumerate(drawn) for b in drawn[:k]]
-        if 0 < int(line.split(" DIFFERENT ")[1].split(",")[0]) <= 2 * max(pixels):
-            print(f"  unsteady: {name} {form} {number}: two runs of the Rust app alone differ in up to {max(pixels)} pixels, ours: {line[line.index(' DIFFERENT '):][:60]}")
-            lines[at] = line[:line.index(" DIFFERENT ")]
+        own, other, *more = [Path(f"{side}.px", f"{name}.{form}.{number}.bin").read_bytes() for side in (ours, theirs, *runs)]
+        moving = set().union(*(pixels_apart(other, one) for one in more))
+        if not pixels_apart(own, other) <= moving: continue
+        print(f"  unsteady: {name} {form} {number}: {len(pixels_apart(own, other))} pixels, all among the {len(moving)} in which 21 runs of the Rust app differ")
+        lines[at] = line[:line.index(" DIFFERENT ")]
     steady = ours.with_name(ours.name + ".steady")
     steady.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return steady
@@ -441,6 +452,7 @@ def main():
                 sys.exit("nothing is drawn: a driver may end the program over a module that breaks the rules")
             if not (args.kept and theirs.exists()):
                 subprocess.run([args.rust, "draws", *places, theirs], **rust)
+            shutil.rmtree(f"{ours}.px", ignore_errors=True)
             subprocess.run([args.blood, "draws", *places, ours, f"{theirs}.px"], check=True, timeout=7200)
             if not args.wrong:
                 ours = without_unsteady(ours, theirs, args.rust, places, rust)
@@ -487,7 +499,7 @@ def main():
         kinds += found
     if args.wrong:
         missed = 0
-        for file, right, _, mark in [entry for entry in WRONG_DRAWN if entry[0] == args.one] if args.one else WRONG:
+        for file, right, _, mark in [entry for entry in WRONG_DRAWN if entry[0] == args.one] if args.one else WRONG_MADE if args.made else WRONG:
             hits = sum(count for kind, count in kinds.items() if mark in kind)
             missed += not hits
             print(f"{'found ' if hits else 'MISSED'} {file}: {right!r}, {hits} lines of '{mark}'")

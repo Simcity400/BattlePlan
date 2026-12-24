@@ -140,15 +140,20 @@ pub struct PackedStreams {
     pub bytes: Vec<Vec<u8>>
 }
 
+/// Whether every byte from `from` to before `end` was written. A mesh may come in many pieces, so the first one is looked up.
 priv fn covered(known: Vec<Stretch>, from: u64, end: u64) -> bool {
-    let at = from
-    for stretch in known {
-        if at >= end { break }
-        if stretch.end <= at { continue }
-        if stretch.start > at { return false }
-        at = stretch.end
+    let (low, high): (u64, u64) = (0, known.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if known[middle].end <= from { low = middle + 1 } else { high = middle }
     }
-    at >= end
+    let at = from
+    while at < end {
+        if low >= known.len() || known[low].start > at { return false }
+        at = known[low].end
+        low += 1
+    }
+    true
 }
 
 /// The bytes of one attribute, or 0 for none.
@@ -189,13 +194,16 @@ pub fn pack_streams(streams: Vec<wgpu.VertexStream>, given: Vec<Given>, vertices
         let count = (if stream.step == .Instance { instances } else { vertices }).to_u64()
         // No card is asked for a buffer above 32 bits.
         if count * stride > std.u32.MAX.to_u64() { fail ShaderFault { why: "packed native vertex allocation overflow" } }
-        let bytes: Vec<u8> = []
+        let bytes: Vec<u8> = Vec.filled(count * stride, 0u8)
         if !stream.attributes.is_empty() {
             if slot >= given.len() { fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" } }
             match given[slot] {
                 .Missing => fail ShaderFault { why: "native vertex buffer slot $slot has not been supplied" }
-                .Empty => bytes = Vec.filled(count * stride, 0u8)
-                .Stream(own) => for index in 0..count { put_vertex(own.view(), slot, stream, index, attributes, sizes, stride, mut bytes)? }
+                .Empty => ()
+                .Stream(own) => {
+                    let ways = [Moved { from: stream.attributes[k].offset, to: attributes[k].offset, size: sizes[k], location: attributes[k].location } for k in 0..sizes.len()]
+                    if !move_all(own.view(), stream.stride, count, ways, stride, mut bytes) { move_each(own.view(), slot, stream.stride, count, ways, stride, mut bytes)? }
+                }
             }
         }
         out.streams.push(wgpu.VertexStream { stride, step: stream.step, attributes })
@@ -204,21 +212,57 @@ pub fn pack_streams(streams: Vec<wgpu.VertexStream>, given: Vec<Given>, vertices
     out
 }
 
-priv fn put_vertex(own: GivenStream, slot: u64, stream: wgpu.VertexStream, index: u64, attributes: Vec<wgpu.VertexAttribute>, sizes: Vec<u64>, stride: u64, mut out: Vec<u8>) fails { ShaderFault } {
-    let start = out.len()
-    let .Some(base) = far(index, stream.stride, own.offset) else { fail ShaderFault { why: "native vertex address overflow" } }
-    for k in 0..attributes.len() {
-        while out.len() < start + attributes[k].offset { out.push(0) }
-        let .Some(from) = far(base, 1, stream.attributes[k].offset) else { fail ShaderFault { why: "native vertex address overflow" } }
-        let .Some(end) = far(from, 1, sizes[k]) else { fail ShaderFault { why: "native vertex address overflow" } }
-        if end > own.size {
-            for _ in 0..sizes[k] { out.push(0) }
-            continue
-        }
-        if !covered(own.known, from, end) || end > own.bytes.len() {
-            fail ShaderFault { why: "native vertex buffer slot $slot, record $index, location ${attributes[k].location} reads unavailable bytes $from..$end" }
-        }
-        out.push_bytes(own.bytes.view_of()[from..end])
+/// Where an attribute lies in a vertex of the buffer, and where it goes in the packed one.
+@derive(Copy)
+priv struct Moved {
+    from: u64
+    to: u64
+    size: u64
+    location: u32
+}
+
+/// All vertices at once, when every byte from the first to the last attribute of the last one lies in the buffer and was written. Answers
+/// whether that was so.
+priv fn move_all(own: GivenStream, stride: u64, count: u64, ways: Vec<Moved>, packed: u64, mut out: [u8]) -> bool {
+    if count == 0 { return true }
+    let (first, last): (u64, u64) = (std.u64.MAX, 0)
+    for way in ways {
+        first = std.num.min(first, way.from)
+        last = std.num.max(last, way.from.saturating_add(way.size))
     }
-    while out.len() < start + stride { out.push(0) }
+    let .Some(base) = far(count - 1, stride, own.offset) else { return false }
+    let .Some(end) = far(base, 1, last) else { return false }
+    let begin = own.offset + first
+    if end > own.size || end > own.bytes.len() || !covered(own.known, begin, end) { return false }
+    let from: [u8] = own.bytes.view_of()[begin..end]
+    // Side by side in the buffer as well, they need not be taken apart.
+    let whole = std.slice.all(ways, { way => way.from == first + way.to && way.size % 4 == 0 })
+    if whole && stride == packed {
+        sys.bytes.copy(mut out[..count * packed], from)
+    } else if whole {
+        for index in 0..count { sys.bytes.copy(mut out[index * packed..index * packed + packed], from[index * stride..index * stride + packed]) }
+    } else {
+        for way in ways { for index in 0..count {
+            let (at, to) = (index * stride + (way.from - first), index * packed + way.to)
+            sys.bytes.copy(mut out[to..to + way.size], from[at..at + way.size])
+        } }
+    }
+    true
+}
+
+/// Vertex by vertex, for a buffer that ends too early or was written in parts.
+priv fn move_each(own: GivenStream, slot: u64, stride: u64, count: u64, ways: Vec<Moved>, packed: u64, mut out: [u8]) fails { ShaderFault } {
+    for index in 0..count {
+        let .Some(base) = far(index, stride, own.offset) else { fail ShaderFault { why: "native vertex address overflow" } }
+        for way in ways {
+            let .Some(from) = far(base, 1, way.from) else { fail ShaderFault { why: "native vertex address overflow" } }
+            let .Some(end) = far(from, 1, way.size) else { fail ShaderFault { why: "native vertex address overflow" } }
+            if end > own.size { continue }
+            if !covered(own.known, from, end) || end > own.bytes.len() {
+                fail ShaderFault { why: "native vertex buffer slot $slot, record $index, location ${way.location} reads unavailable bytes $from..$end" }
+            }
+            let to = index * packed + way.to
+            sys.bytes.copy(mut out[to..to + way.size], own.bytes.view_of()[from..end])
+        }
+    }
 }

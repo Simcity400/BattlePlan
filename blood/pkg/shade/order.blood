@@ -50,7 +50,7 @@ priv fn ends_block(opcode: u32) -> bool { opcode >= 249 && opcode <= 255 }
 /// What stays at its own place: reading memory and pictures, slopes, and places in memory.
 priv fn stays(opcode: u32) -> bool {
     match opcode {
-        LOAD | VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE | 245 | 57 => true
+        LOAD | VARIABLE | CHAIN | CHAIN_IN_BOUNDS | SAMPLED_IMAGE | PHI | CALL => true
         _ => opcode >= SAMPLE && opcode <= 107 || opcode >= 207 && opcode <= 215
     }
 }
