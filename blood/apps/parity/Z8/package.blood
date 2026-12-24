@@ -3,7 +3,7 @@ Package {
     name: "z8"
     entry: "z8.main"
     caps: [.Clock, .Env, .Fs, .Random, .Stdio, .Scheduler]
-    ffi: Ffi {}
+    ffi: Ffi { symbols: ["z8_known_worker"] }
     deps: [
         Dep { name: "pace", allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
