@@ -1,0 +1,808 @@
+/// Draws a chart from its layout.
+///
+/// Everything lies in slots that follow the axes, at hours and figures and not at pixels: when the window moves, only the slots do.
+/// The stamp of a part names what it is drawn from, so the parts of the lines are built once for each stretch of history.
+namespace widget.chart
+
+priv fn feed_look(look: LineLook, dash: Option<(f32, f32)>, mut d: draw.marks.Digest) { draw.marks.Keyed.feed((look.colour, look.width, look.has_area, dash), mut d) }
+
+// The names of slots.
+
+priv fn origin_slot(base: draw.marks.Key, origin: u64) -> draw.marks.Key { base.child(("origin", origin)) }
+priv fn time_slot(l: ChartLayout, origin: u64) -> draw.marks.Key { origin_slot(draw.marks.Key.of((name_space(l.within), "time")), origin) }
+/// The names of what belongs to one line. They hang on nothing but its key, so they are made once for each chart and not in every frame.
+@derive(Copy)
+priv struct LineKeys { marks: draw.marks.Key, slot: draw.marks.Key, layer: draw.marks.Key, tail: draw.marks.Key, dot: draw.marks.Key, node: draw.marks.Key, whole: draw.marks.Key, end: draw.marks.Key }
+priv fn named_key(within: Within, what: str, line: str) -> draw.marks.Key { draw.marks.Key.of((name_space(within), what.clone(), line.clone())) }
+priv fn line_keys(within: Within, line: str) -> LineKeys {
+    LineKeys {
+        marks: named_key(within, "line", line), slot: named_key(within, "lines", line), layer: named_key(within, "stack", line), tail: named_key(within, "tail-slot", line)
+        dot: named_key(within, "dot", line), node: named_key(within, "series-node", line), whole: named_key(within, "sparse", line), end: named_key(within, "tail", line)
+    }
+}
+priv fn line_slot(line: LinePlace, origin: u64) -> draw.marks.Key { origin_slot(line.keys.slot, origin) }
+priv fn layer_slot(line: LinePlace, origin: u64) -> draw.marks.Key { origin_slot(line.keys.layer, origin) }
+priv fn part_key(l: ChartLayout, name: str) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "g", name.clone())) }
+priv fn tick_key(l: ChartLayout, tick: draw.marks.Decimal) -> draw.marks.Key {
+    let d = draw.marks.Digest.new()
+    d.text(name_space(l.within))
+    d.text("ytick")
+    d.text("${tick.units}")
+    d.u8(tick.scale)
+    draw.marks.Key { bits: d.finish() }
+}
+priv fn date_key(l: ChartLayout, hour: i32) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "tlabel", hour)) }
+/// The hour from which the marks of a part count.
+priv fn chunk_origin(l: ChartLayout, chunk: u64) -> u64 { ((chunk * l.chunk) << l.shift.to_u64()) / l.grain * l.grain }
+
+priv fn time_window(l: ChartLayout, origin: f32) -> widget.core.TimeWindow { widget.core.TimeWindow { px: (l.plot.x0, l.plot.x1), data: draw.marks.Tween { from: l.window, to: l.window_next }, origin } }
+priv fn upright(l: ChartLayout) -> Option<(draw.marks.Key, (f32, f32))> { .Some((l.domain.key, (l.plot.y1, l.plot.y0))) }
+/// How long something takes that comes and goes with the pointer.
+priv fn hover_fades(cx: widget.core.Cx) -> draw.marks.Fades { draw.marks.Fades { enter: cx.tokens.motion.hover.seconds(), exit: cx.tokens.motion.hover_out.seconds() } }
+/// A slot that rides on another and comes and goes with the pointer.
+priv fn ride(mut out: draw.marks.Out, key: draw.marks.Key, on: draw.marks.Key, opacity: f32, fades: draw.marks.Fades) {
+    out.pace(key, fades)
+    let _ = out.ride(key, on, draw.marks.Transform.IDENTITY.with_opacity(opacity))
+}
+priv fn at_hour(at: f32, y: f32) -> Option<draw.marks.Tween<draw.marks.Point>> { .Some(draw.marks.still(draw.marks.Point { x: at, y })) }
+
+/// The origins of all parts that are seen, each once.
+priv fn chunk_origins(l: ChartLayout, first: Option<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if first is .Some(own) { out.push(own) }
+    for chunk in l.chunks.0..l.chunks.1 + 1 { let own = chunk_origin(l, chunk); if !out.contains(own) { out.push(own) } }
+    out
+}
+/// The origins that the marks of one line count from.
+priv fn line_origins(l: ChartLayout, line: LinePlace, all: [u64]) -> Vec<u64> {
+    if line.is_sparse {
+        let out: Vec<u64> = Vec.filled(1, l.origin.to_u64())
+        if line.head is .Some(_) && line.tail is .None { let own = chunk_origin(l, l.chunks.1); if !out.contains(own) { out.push(own) } }
+        return out
+    }
+    all.to_vec()
+}
+priv fn is_a_line(c: TimeChart, l: ChartLayout, line: LinePlace) -> bool { l.form is .Lines || c.lines[line.line].role is .Ceiling }
+
+/// Declares every slot of the plot, in the order of the Rust app.
+priv fn declare_slots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> draw.marks.ClipId needs { sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    let (fades, seen) = (hover_fades(cx), widget.core.body_opacity(out))
+    moves.set_domain(out, l.domain)
+    declare_ticks(l, mut out, mut moves, st)
+    if !l.bands.is_empty() || !l.thresholds.is_empty() { let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "overlays")), y: upright(l) }) }
+    let bleed: f32 = if l.form is .Lines { cx.stroke(st.focus_stroke) * 0.5 } else { 0.0 }
+    let clip = out.clip(plot.with_y(plot.y0 - bleed, plot.y1 + bleed))
+    let is_stacked = !(l.form is .Lines)
+    let origin = l.origin.to_u64()
+    for own in (if is_stacked { chunk_origins(l, .Some(origin)) } else { Vec.filled(1, origin) }) { let _ = moves.project(mut out, widget.core.Projection { key: time_slot(l, own), x: .Some(time_window(l, own.to_f32())) }) }
+    let all = chunk_origins(l, .None)
+    let shared: Vec<u64> = []
+    let lines_base = draw.marks.Key.of((space.clone(), "lines"))
+    for line in l.lines {
+        if !is_a_line(c, l, line) { continue }
+        for own in line_origins(l, line, all) {
+            if shared.contains(own) { continue }
+            shared.push(own)
+            let _ = moves.project(mut out, widget.core.Projection { key: origin_slot(lines_base, own), x: .Some(time_window(l, own.to_f32())), y: upright(l) })
+        }
+    }
+    for line in l.lines {
+        if !is_a_line(c, l, line) { continue }
+        for own in line_origins(l, line, all) { ride(mut out, line_slot(line, own), origin_slot(lines_base, own), line.look.opacity * seen, fades) }
+    }
+    let head = l.covered.saturating_sub(1).to_f32()
+    for line in l.lines {
+        if !is_a_line(c, l, line) { continue }
+        let .Some(tail) = line.tail else { continue }
+        // Its marks go from 0 to 1, from the anchor to the last hour.
+        let length = head - tail.anchor
+        let x = widget.core.TimeWindow { px: (l.x_of(tail.anchor), l.x_of(tail.anchor)), data: draw.marks.still((0.0f32, 0.0f32)), origin: 0.0 }
+        if length > 0.0 { x = widget.core.TimeWindow { px: (plot.x0, plot.x1), data: draw.marks.Tween { from: ((l.window.0 - tail.anchor) / length, (l.window.1 - tail.anchor) / length), to: ((l.window_next.0 - tail.anchor) / length, (l.window_next.1 - tail.anchor) / length) }, origin: 0.0 } }
+        let anchored = draw.marks.Key.of((space.clone(), "tail-window", tail.anchor.to_bits()))
+        let _ = moves.project(mut out, widget.core.Projection { key: anchored, x: .Some(x), y: upright(l) })
+        ride(mut out, line.keys.tail, anchored, line.look.opacity * seen, fades)
+    }
+    if is_stacked {
+        let base = draw.marks.Key.of((space.clone(), "stack"))
+        for own in all { let _ = moves.project(mut out, widget.core.Projection { key: origin_slot(base, own), x: .Some(time_window(l, own.to_f32())), y: upright(l) }) }
+        for line in l.lines { if !(c.lines[line.line].role is .Ceiling) { for own in all { ride(mut out, layer_slot(line, own), origin_slot(base, own), seen, fades) } } }
+    }
+    for own in l.dates {
+        let .Some(words) = own.1 else { continue }
+        if l.hidden_dates.contains(own.0.hour) { continue }
+        let at = (own.0.hour.to_i64() - c.origin().to_i64()).to_f32()
+        let fade = widget.core.EdgeFade { at: draw.marks.Point { x: at, y: 0.0 }, band: draw.marks.Rect.of(plot.x0, plot.y0, (plot.x1 - words.width).max(plot.x0), plot.y1), px: st.edge_fade_px, top: false, sides: true }
+        let _ = moves.project(mut out, widget.core.Projection { key: date_key(l, own.0.hour), x: .Some(time_window(l, l.origin)), point: at_hour(at, 0.0), fade: .Some(fade) })
+    }
+    if !l.markers.is_empty() || !l.marker_gaps.is_empty() {
+        let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "marker-lane")), x: .Some(time_window(l, l.origin)) })
+        let _ = out.clip(lane_clip(l))
+    }
+    for own in l.markers { if own.icon is .Some(_) { let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "marker-icon", c.markers[own.marker].key.text.clone())), x: .Some(time_window(l, l.origin)), point: at_hour(own.at, l.marker_lane.centre().y) }) } }
+    if c.spec.ruled { for own in l.markers { let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "marker-rule", c.markers[own.marker].key.text.clone())), x: .Some(time_window(l, l.origin)), point: at_hour(own.at, 0.0) }) } }
+    declare_labels(c, l, mut out, mut moves, cx)
+    for line in l.lines {
+        let .Some(end) = line.head else { continue }
+        let key = line.keys.dot
+        out.pace(key, fades)
+        let is_pinned = l.window.1 > l.window.0 && end.now.x == l.window.1 && end.next.x == l.window_next.1
+        let from = if is_pinned { draw.marks.Point { x: plot.x1, y: end.now.y } } else { end.now }
+        let to = if is_pinned { draw.marks.Point { x: plot.x1, y: end.next.y } } else { end.next }
+        let x: Option<widget.core.TimeWindow> = if is_pinned { .None } else { .Some(time_window(l, l.origin)) }
+        let _ = moves.project(mut out, widget.core.Projection { key, x, y: upright(l), point: .Some(draw.marks.Tween { from, to }), opacity: line.look.opacity })
+    }
+    if l.hover is .Some(hover) {
+        let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "crosshair")), x: .Some(time_window(l, l.origin)), point: at_hour(hover.at, 0.0) })
+        for dot in hover.dots { let _ = moves.project(mut out, widget.core.Projection { key: draw.marks.Key.of((space.clone(), "halo", c.lines[dot.line].key.text.clone())), x: .Some(time_window(l, l.origin)), y: upright(l), point: at_hour(hover.at, dot.at) }) }
+    }
+    widget.core.back_to_body(mut out)
+    clip
+}
+priv fn lane_clip(l: ChartLayout) -> draw.marks.Rect { draw.marks.Rect.of(l.marker_lane.x0, l.marker_lane.y0, l.body.x1, l.marker_lane.y1) }
+priv fn declare_ticks(l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, st: draw.style.TimeChartStyle) needs { sys.maths.C, sys.maths.C64 } {
+    for own in l.ticks {
+        let y = l.scale.y(own.0.to_f64().to_f32())
+        let _ = moves.project(mut out, widget.core.Projection { key: tick_key(l, own.0), y: upright(l), fade: .Some(widget.core.EdgeFade { at: draw.marks.Point { x: 0.0, y }, band: l.plot, px: st.tick_fade, top: true, sides: false }) })
+    }
+}
+priv fn label_slot(c: TimeChart, l: ChartLayout, label: EndLabel) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "label", c.lines[label.line].key.text.clone())) }
+priv fn leader_slot(c: TimeChart, l: ChartLayout, label: EndLabel) -> draw.marks.Key { draw.marks.Key.of((name_space(l.within), "leader", c.lines[label.line].key.text.clone())) }
+priv fn declare_labels(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
+    if l.labels.is_empty() { return }
+    let st = cx.styles.time_chart
+    let items: Vec<widget.core.StackItem> = []
+    for label in l.labels {
+        let is_coloured = has_colour_leader(label)
+        let leader = widget.core.Leader { key: leader_slot(c, l, label), x: l.plot.x1 + (if is_coloured { 0.0 } else { st.leader_inset }), min: if is_coloured { 0.0 } else { st.leader_min_gap } }
+        items.push(widget.core.StackItem { key: label_slot(c, l, label), x: l.label_x, anchor: label.anchor, height: st.end_label_height, leader: .Some(leader), tie: .Some(widget.core.tie_of(label.printed)) })
+    }
+    let _ = moves.stack(mut out, widget.core.LabelStack { axis: l.domain.key, px: (l.plot.y1, l.plot.y0), lane: l.label_lane, gap: st.end_label_gap, glide: true, items })
+}
+
+// Places that can be hit.
+
+priv fn put_place(l: ChartLayout, mut out: draw.marks.Out, place: ChartPlace, rect: draw.marks.Rect) { if !l.within.is_under { out.hit(place.key(), rect, .Named) } }
+/// What is drawn belongs to a place from here on, until what is answered is given back.
+priv fn begin_place(l: ChartLayout, mut out: draw.marks.Out, place: ChartPlace, reach: draw.marks.Reach) -> Option<draw.marks.Owner> { if l.within.is_under { .None } else { out.own(.Some(draw.marks.Owner { key: place.key(), reach })) } }
+priv fn end_place(l: ChartLayout, mut out: draw.marks.Out, move before: Option<draw.marks.Owner>) { if !l.within.is_under { let _ = out.own(move before) } }
+
+/// Draws the chart. How long it is right follows from its hour alone, which the page gives with `ChartGiven`.
+pub fn draw_chart(given: ChartGiven, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) -> widget.core.Due needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(cx.tokens)) } {
+        moves.show_hour(mut out, given.now.hour())
+        if l.missing_year is .Some(year) { widget.core.draw_nothing(mut out, mut moves.pulses, .Some(value.body.Empty { label: "$year Is Not In This Recording" }), false, widget.core.StateLook {}, l.body, cx) } else { draw_one(given.now, l, mut out, mut moves, cx) }
+    }
+    widget.core.Due {}
+}
+priv fn draw_one(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    if l.panels is .Some(panels) { draw_panels(c, l, panels, mut out, mut moves, cx); return }
+    if l.readout is .Some(readout) { draw_readout(l, readout, mut out, cx); return }
+    if says_nothing(l) { widget.core.draw_nothing(mut out, mut moves.pulses, c.spec.empty, false, widget.core.StateLook {}, l.body, cx); return }
+    if l.months is .Some(months) { draw_months(c, l, months, mut out, mut moves, cx); return }
+    draw_plot(c, l, mut out, mut moves, cx)
+    for under in l.under { draw_one(c, under, mut out, mut moves, cx) }
+}
+priv fn draw_readout(l: ChartLayout, own: Readout, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let st = cx.styles.time_chart
+    let key = draw.marks.Key.of((name_space(l.within), "readout"))
+    let y = widget.core.baseline(own.rect.y0, own.rect.height(), own.figure)
+    put_place(l, mut out, .Readout, own.rect)
+    let d = draw.marks.Digest.new()
+    d.text(own.spoken)
+    draw.marks.Keyed.feed(own.rect, mut d)
+    widget.family.feed_line(own.figure, mut d)
+    widget.family.feed_line(own.said, mut d)
+    out.part(part_key(l, "readout"), d.stamp()) { out =>
+        out.text(key.child("figure"), draw.marks.Point { x: own.rect.x0.round(), y }, own.figure, cx.ink(st.value_ink))
+        out.text(key.child("said"), draw.marks.Point { x: (own.rect.x0 + own.figure.width + st.end_label_offset).round(), y }, own.said, cx.ink(st.tick_ink))
+    }
+    let _ = out.say_in(draw.acts.Said { key: key.child("label"), role: .Label, bounds: own.rect, name: own.spoken.clone(), hour: .At(l.hour) }, widget.core.region_key())
+}
+
+priv fn draw_plot(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let clip = declare_slots(c, l, mut out, mut moves, cx)
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    if l.headline is .Some(line) { out.text(draw.marks.Key.of((space.clone(), "headline")), draw.marks.Point { x: plot.x0, y: (plot.y0 - st.rule_label_gap - line.descent).round() }, line, cx.ink(st.value_ink)) }
+    draw_ticks(l, mut out, cx)
+    out.set_clip(clip)
+    if !l.bands.is_empty() || !l.thresholds.is_empty() { draw_overlays(l, mut out, cx) }
+    let _ = out.select_slot(time_slot(l, l.origin.to_u64()))
+    if l.hover is .Some(hover) { let x = hover.at - l.origin; put_place(l, mut out, .Hour(hover.hour), draw.marks.Rect.of(x, plot.y0, x + 1.0 / l.px_per_hour, plot.y1)) }
+    put_place(l, mut out, .Plot, draw.marks.Rect.of(l.window.0.min(l.window_next.0) - l.origin - 1.0, plot.y0, l.window.1.max(l.window_next.1) - l.origin + 1.0, plot.y1))
+    widget.core.back_to_body(mut out)
+    draw_gaps(c, l, mut out, cx)
+    if l.playback is .Some(at) {
+        let x = l.x_of(at.1).round()
+        out.part(part_key(l, "future"), draw.marks.Stamp.of((x, plot))) { out =>
+            widget.core.back_to_body(mut out)
+            out.rect(draw.marks.Key.of((space.clone(), "future")), draw.marks.Rect.of(x, plot.y0, plot.x1, plot.y1), draw.marks.RectStyle.filled(cx.ink(st.future_tint)))
+        }
+    }
+    if l.is_unread { draw_unread(l, mut out, cx) }
+    draw_history(c, l, mut out, cx)
+    out.set_clip(draw.marks.ClipId.SHEET)
+    if c.spec.ruled && !l.markers.is_empty() { draw_rules(c, l, mut out, cx) }
+    draw_dots(c, l, mut out, cx)
+    draw_dates(l, mut out, cx)
+    if l.playhead is .Some(_) { draw_playhead(l, mut out, cx) }
+    if !l.markers.is_empty() || !l.marker_gaps.is_empty() {
+        let lane = out.clip(lane_clip(l))
+        out.set_clip(lane)
+        draw_markers(c, l, mut out, cx)
+        out.set_clip(draw.marks.ClipId.SHEET)
+    }
+    if st.show_end_labels {
+        for label in l.labels { draw_label(c, l, label, mut out, cx) }
+        if l.more is .Some(more) { draw_more(more, space, mut out, cx) }
+    }
+    draw_entries(l, mut out, cx)
+    if l.hover is .Some(hover) {
+        out.set_clip(clip)
+        draw_hover(c, l, hover, mut out, cx)
+        out.set_clip(draw.marks.ClipId.SHEET)
+        if hover.chip is .Some(chip) && l.within.lower is .None {
+            out.part(part_key(l, "hover-chip"), chip_stamp(chip)) { out =>
+                widget.core.back_to_body(mut out)
+                chip.draw(mut out, draw.marks.Key.of((space.clone(), "hover-chip")), .Hover, cx)
+            }
+        }
+    }
+    say_chart(c, l, mut out)
+}
+/// All that can be seen of the date on a chip, and where it is.
+pub fn feed_chip(chip: widget.core.DateChip, mut d: draw.marks.Digest) {
+    d.text(chip.date.label)
+    draw.marks.Keyed.feed(chip.rect, mut d)
+    for part in chip.date.parts { d.f32(part.x); widget.family.feed_line(part.line, mut d) }
+}
+priv fn chip_stamp(chip: widget.core.DateChip) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    feed_chip(chip, mut d)
+    d.stamp()
+}
+
+priv fn draw_overlays(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((plot, l.y_of(0.0), l.y_of(1.0)), mut d)
+    for own in l.bands { draw.marks.Keyed.feed((own.low, own.high, own.fill, own.words.clone()), mut d); if own.label is .Some(line) { widget.family.feed_line(line, mut d) } else { d.u8(0) } }
+    for own in l.thresholds { draw.marks.Keyed.feed((own.at, own.colour, own.words.clone()), mut d) }
+    out.part(part_key(l, "overlays"), d.stamp()) { out =>
+        let _ = out.select_slot(draw.marks.Key.of((space.clone(), "overlays")))
+        for i in 0..l.bands.len() {
+            let own = l.bands[i]
+            let key = draw.marks.Key.of((space.clone(), "band", i))
+            if own.high > own.low {
+                out.band(key.child("fill"), (plot.x0, plot.x1), draw.marks.BandEdges { a0: own.high, a1: own.low, b0: own.high, b1: own.low }, draw.marks.BandStyle { paint: .Solid(own.fill) })
+                out.line(key.child("top"), draw.marks.Point { x: plot.x0, y: own.high }, draw.marks.Point { x: plot.x1, y: own.high }, cx.hairline(), cx.ink(st.band_rule))
+            }
+            if own.label is .Some(line) { if (l.y_of(own.low) - l.y_of(own.high)).abs() >= st.band_label_min_height { out.text(key.child("label"), draw.marks.Point { x: (plot.x0 + st.band_label_pad_x).round(), y: draw.marks.midpoint(own.low, own.high) }, lowered(line, draw.marks.midpoint(line.ascent, -line.descent)), cx.ink(st.band_label_ink)) } }
+        }
+        for i in 0..l.thresholds.len() {
+            let own = l.thresholds[i]
+            let key = draw.marks.Key.of((space.clone(), "threshold", i))
+            out.line(key.child("rule"), draw.marks.Point { x: plot.x0, y: own.at }, draw.marks.Point { x: plot.x1, y: own.at }, cx.stroke(st.threshold_stroke), own.colour)
+            if own.label is .Some(line) {
+                let by = if l.y_of(own.at) - plot.y0 < line.ascent + st.band_label_pad_y { line.ascent + st.band_label_pad_y } else { -(st.band_label_pad_y + line.descent) }
+                out.text(key.child("label"), draw.marks.Point { x: (plot.x1 - st.band_label_pad_x - line.width).round(), y: own.at }, lowered(line, by), cx.ink(st.band_label_ink))
+            }
+        }
+    }
+}
+/// The line with its letters moved down: in a slot that is stretched its place cannot be.
+priv fn lowered(line: draw.text.Line, by: f32) -> draw.text.Line {
+    let out = line.clone()
+    let down = by.round().to_i32()
+    for own in mut out.glyphs { own.y += down }
+    out
+}
+priv fn draw_ticks(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let plot = l.plot
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((plot.x0, plot.x1, l.scale is .Log, (l.axis.low < 0.0, l.axis.high > 0.0)), mut d)
+    for own in l.ticks { d.u64(tick_key(l, own.0).bits); widget.family.feed_line(own.1, mut d) }
+    out.part(part_key(l, "ticks"), d.stamp()) { out =>
+        for own in l.ticks {
+            let key = tick_key(l, own.0)
+            let _ = out.select_slot(key)
+            let y = l.scale.y(own.0.to_f64().to_f32())
+            let is_zero = own.0.units == game.number.Wide.ZERO && l.axis.low < 0.0 && l.axis.high > 0.0
+            if st.show_grid || is_zero { out.line(key.child("grid"), draw.marks.Point { x: plot.x0, y }, draw.marks.Point { x: plot.x1, y }, if is_zero { cx.stroke(.Axis) } else { cx.hairline() }, cx.ink(if is_zero { st.baseline } else { st.grid })) }
+            out.text(key.child("label"), draw.marks.Point { x: (plot.x0 - st.plot_gap - own.1.width).round(), y }, lowered(own.1, draw.marks.midpoint(own.1.ascent, -own.1.descent)), cx.ink(st.tick_ink))
+        }
+    }
+}
+priv fn feed_gaps(gaps: [GapPlace], mut d: draw.marks.Digest) { for own in gaps { draw.marks.Keyed.feed((own.gap, own.x, own.label is .Some(_)), mut d) } }
+priv fn draw_gaps(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((plot.y0, plot.y1, l.origin, c.history.bits), mut d)
+    feed_gaps(l.gaps, mut d)
+    out.part(part_key(l, "time"), d.stamp()) { out =>
+        let _ = out.select_slot(time_slot(l, l.origin.to_u64()))
+        for own in l.gaps {
+            let name = c.gaps[own.gap].name()
+            let key = draw.marks.Key.of((space.clone(), "gap", name.clone()))
+            let before = begin_place(l, mut out, .Gap(name), draw.marks.Reach.EXACT)
+            out.hatch(key, draw.marks.Rect.of(own.x.0 - l.origin, plot.y0, own.x.1 - l.origin, plot.y1), cx.missing_hatch(0.0))
+            if own.label is .Some(line) { out.text(key.child("words"), draw.marks.Point { x: own.x.0 - l.origin, y: (plot.y0 + st.gap_label_gap + line.ascent).round() }, line, cx.ink(st.missing_ink)) }
+            end_place(l, mut out, before)
+        }
+    }
+}
+priv fn draw_unread(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.time_chart
+    let plot = l.plot
+    let key = draw.marks.Key.of((name_space(l.within), "unread"))
+    out.part(part_key(l, "unread"), draw.marks.Stamp.of(plot)) { out =>
+        let words = cx.shape(value.missing.BLANK, .Micro, .None)
+        out.rect(key, plot, draw.marks.RectStyle.filled(cx.ink(cx.styles.missing.hatch_ground)))
+        if plot.width() >= words.width + st.gap_label_gap { out.text(key.child("words"), draw.marks.Point { x: plot.x0 + st.gap_label_gap, y: (plot.y0 + st.gap_label_gap + words.ascent).round() }, words, cx.ink(st.missing_ink)) }
+    }
+}
+priv fn draw_dates(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let st = cx.styles.time_chart
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((l.axis_band.y0, l.axis_band.y1), mut d)
+    for own in l.dates { if own.1 is .Some(line) && !l.hidden_dates.contains(own.0.hour) { draw.marks.Keyed.feed((own.0.hour, own.0.major), mut d); widget.family.feed_line(line, mut d) } }
+    out.part(part_key(l, "tlabels"), d.stamp()) { out =>
+        for own in l.dates {
+            let .Some(line) = own.1 else { continue }
+            if l.hidden_dates.contains(own.0.hour) { continue }
+            let key = date_key(l, own.0.hour)
+            let _ = out.select_slot(key)
+            out.text(key.child("text"), draw.marks.Point { x: 0.0, y: widget.core.baseline(l.axis_band.y0, l.axis_band.height(), line) }, line, cx.ink(if own.0.major { st.major_tick_ink } else { st.tick_ink }))
+        }
+    }
+}
+priv fn draw_playhead(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let space = name_space(l.within)
+    let is_seen = l.within.lower is .None && seen_playhead(l, cx)
+    let x = if l.playback is .Some(at) { l.x_of(at.1).round() } else { l.plot.x1 }
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((x, l.playback is .Some(_), l.plot.y0, l.axis_band.y0), mut d)
+    if is_seen && l.playhead is .Some(chip) { d.u64(chip_stamp(chip).bits) }
+    out.part(part_key(l, "playhead"), d.stamp()) { out =>
+        widget.core.back_to_body(mut out)
+        let is_playing = l.playback is .Some(_)
+        out.line(draw.marks.Key.of((space.clone(), "playhead")).child("rule"), draw.marks.Point { x, y: l.plot.y0 }, draw.marks.Point { x, y: l.axis_band.y0 }, if is_playing { st.playback_stroke } else { cx.hairline() }, cx.ink(if is_playing { st.playback_rule } else { st.playhead_rule }))
+        if is_seen && l.playhead is .Some(chip) { chip.draw(mut out, draw.marks.Key.of((space.clone(), "playhead-chip")), .Playhead, cx) }
+    }
+}
+priv fn markers_stamp(c: TimeChart, l: ChartLayout) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((l.origin, l.marker_lane, l.plot, c.history.bits), mut d)
+    feed_gaps(l.marker_gaps, mut d)
+    for own in l.markers {
+        d.text(c.markers[own.marker].key.text)
+        draw.marks.Keyed.feed((own.at, own.colour, own.ink, own.folded.len()), mut d)
+        if own.icon is .Some(art) { d.text(art.handle) }
+        for piece in own.rule { draw.marks.Keyed.feed(piece, mut d) }
+        if own.label is .Some(line) { widget.family.feed_line(line, mut d) }
+        if own.count is .Some(line) { widget.family.feed_line(line, mut d) }
+        d.u8(0)
+    }
+    d.stamp()
+}
+priv fn draw_markers(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let (lane, space) = (l.marker_lane, name_space(l.within))
+    let reach = draw.marks.Reach.EXACT.no_less(st.marker_icon)
+    let gap = (st.marker_icon_gap - st.marker_icon).max(0.0)
+    out.part(part_key(l, "markers"), markers_stamp(c, l)) { out =>
+        let _ = out.select_slot(draw.marks.Key.of((space.clone(), "marker-lane")))
+        for own in l.marker_gaps {
+            let name = "m${c.marker_gaps[own.gap].name()}"
+            let before = begin_place(l, mut out, .MarkerGap(name.clone()), draw.marks.Reach.EXACT)
+            out.hatch(draw.marks.Key.of((space.clone(), "mgap", name.clone())), draw.marks.Rect.of(own.x.0 - l.origin, lane.y0, own.x.1 - l.origin, lane.y1), cx.missing_hatch(0.0))
+            end_place(l, mut out, before)
+        }
+        if c.spec.ruled { return }
+        for own in l.markers {
+            if own.icon is .Some(_) { continue }
+            let name = c.markers[own.marker].key.text.clone()
+            let half = (if lane.height() >= st.marker_lane { st.marker_tick } else { st.marker_tick_small }) * 0.5
+            let (x, y) = (own.at - l.origin, lane.centre().y)
+            let before = begin_place(l, mut out, .Marker(name.clone()), reach)
+            let key = draw.marks.Key.of((space.clone(), "marker", name))
+            out.line(key, draw.marks.Point { x, y: y - half }, draw.marks.Point { x, y: y + half }, cx.stroke(.Axis), own.colour)
+            if own.count is .Some(line) { out.text(key.child("count"), draw.marks.Point { x: x + half + gap, y: widget.core.baseline(lane.y0, lane.height(), line) }, line, cx.ink(st.marker_label_ink)) }
+            end_place(l, mut out, before)
+        }
+        for own in l.markers {
+            let .Some(icon) = own.icon else { continue }
+            let name = c.markers[own.marker].key.text.clone()
+            let key = draw.marks.Key.of((space.clone(), "marker-icon", name.clone()))
+            let _ = out.select_slot(key)
+            let half = st.marker_icon * 0.5
+            let before = begin_place(l, mut out, .Marker(name), reach)
+            widget.core.draw_art_alone(mut out, key.child("art"), draw.marks.Rect.of(-half, -half, half, half), icon, cx.radius(.Mark), cx)
+            if own.count is .Some(line) { out.text(key.child("count"), draw.marks.Point { x: half + gap, y: widget.core.baseline(-half, half + half, line) }, line, cx.ink(st.marker_label_ink)) }
+            end_place(l, mut out, before)
+        }
+    }
+}
+priv fn draw_rules(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let space = name_space(l.within)
+    out.part(part_key(l, "rules"), markers_stamp(c, l)) { out =>
+        for own in l.markers {
+            let name = c.markers[own.marker].key.text.clone()
+            let key = draw.marks.Key.of((space.clone(), "marker-rule", name.clone()))
+            let _ = out.select_slot(key)
+            let before = begin_place(l, mut out, .Marker(name), draw.marks.Reach.EXACT.no_less(st.marker_tick))
+            for i in 0..own.rule.len() { let piece = own.rule[i]; out.line(key.child(("rule", i)), draw.marks.Point { x: 0.0, y: piece.0 }, draw.marks.Point { x: 0.0, y: piece.1 }, st.rule_stroke, piece.2) }
+            if own.label is .Some(line) { out.text(key.child("label"), draw.marks.Point { x: st.rule_label_gap, y: (l.plot.y0 - st.rule_label_gap - line.descent).round() }, line, own.ink) }
+            end_place(l, mut out, before)
+        }
+    }
+}
+priv fn draw_dots(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let st = cx.styles.time_chart
+    let space = name_space(l.within)
+    let d = draw.marks.Digest.new()
+    let is_any = false
+    for line in l.lines { if line.head is .Some(_) { d.text(c.lines[line.line].key.text); draw.marks.Keyed.feed(line.look.colour, mut d); is_any = true } }
+    if !is_any { return }
+    out.part(part_key(l, "dots"), d.stamp()) { out =>
+        if !st.show_end_dots { return }
+        let r = st.end_dot_radius + st.end_dot_ring * 0.5
+        for line in l.lines {
+            if line.head is .None { continue }
+            let key = line.keys.dot
+            let _ = out.select_slot(key)
+            out.rect(key.child("dot"), draw.marks.Rect.of(-r, -r, r, r), draw.marks.RectStyle.filled(line.look.colour).with_radius(r).with_stroke(st.end_dot_ring, cx.ink(st.mark_ring)))
+        }
+    }
+}
+priv fn draw_hover(c: TimeChart, l: ChartLayout, hover: HoverPlace, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((plot.y0, plot.y1), mut d)
+    for dot in hover.dots { d.text(c.lines[dot.line].key.text); draw.marks.Keyed.feed(dot.colour, mut d) }
+    out.part(part_key(l, "hover"), d.stamp()) { out =>
+        let _ = out.select_slot(draw.marks.Key.of((space.clone(), "crosshair")))
+        out.line(draw.marks.Key.of((space.clone(), "crosshair")).child("rule"), draw.marks.Point { x: 0.0, y: plot.y0 }, draw.marks.Point { x: 0.0, y: plot.y1 }, cx.hairline(), cx.ink(st.crosshair))
+        let r = st.hover_halo + st.end_dot_ring * 0.5
+        for dot in hover.dots {
+            let key = draw.marks.Key.of((space.clone(), "halo", c.lines[dot.line].key.text.clone()))
+            let _ = out.select_slot(key)
+            out.rect(key.child("dot"), draw.marks.Rect.of(-r, -r, r, r), draw.marks.RectStyle.filled(dot.colour).with_radius(r).with_stroke(st.end_dot_ring, cx.ink(st.mark_ring)))
+        }
+    }
+}
+
+// Labels and legend.
+
+/// Where the sample of a label begins, and its name, and its figure.
+priv fn sample_x(label: EndLabel, cx: widget.core.Cx) -> f32 { if label.art is .Some(_) { cx.styles.time_chart.end_label_art * (1 + label.flags.len()).to_f32() } else { (cx.styles.legend.swatch + cx.styles.legend.swatch_gap) * swatch_count(label).to_f32() } }
+priv fn name_x(label: EndLabel, cx: widget.core.Cx) -> f32 { let st = cx.styles.time_chart; sample_x(label, cx) + (if label.sample is .Some(_) { st.end_label_sample + st.end_label_inner_gap } else { 0.0 }) }
+priv fn figure_x(label: EndLabel, cx: widget.core.Cx) -> f32 { name_x(label, cx) + (if label.name is .Some(name) { name.width + cx.styles.time_chart.end_label_inner_gap } else { 0.0 }) }
+priv fn label_baseline(label: EndLabel, cx: widget.core.Cx) -> f32 {
+    let height = cx.styles.time_chart.end_label_height
+    widget.core.baseline(-(height * 0.5), height, if label.name is .Some(name) { name } else { label.figure })
+}
+priv fn dimmed(colour: draw.marks.Rgba, opacity: f32) -> draw.marks.Rgba { colour.with_alpha(opacity * colour.a().to_f32() / 255.0) }
+
+priv fn draw_label(c: TimeChart, l: ChartLayout, label: EndLabel, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let space = name_space(l.within)
+    let name = c.lines[label.line].key.text.clone()
+    let key = draw.marks.Key.of((space.clone(), "label-marks", name.clone()))
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((label.colour, label.opacity, (label.is_figure_only, label.is_strong), label.also.clone()), mut d)
+    for line in label.with { d.text(c.lines[line].key.text) }
+    if label.art is .Some(art) { d.text(art.handle) }
+    for art in label.flags { d.text(art.handle) }
+    d.u8(if label.sample is .Some(own) { if own is .Solid { 1 } else { 2 } } else { 0 })
+    if label.name is .Some(line) { widget.family.feed_line(line, mut d) } else { d.u8(0) }
+    let who = d.stamp()
+    out.part(draw.marks.Key.of((space.clone(), "g", "who", name.clone())), who) { out =>
+        if !label.is_figure_only {
+            let _ = out.select_slot(label_slot(c, l, label))
+            draw_who(label, key, mut out, cx)
+            if !l.within.is_under { put_label_places(c, label, mut out, cx) }
+        }
+        draw_leader(label, leader_slot(c, l, label), draw.marks.Key.of((space.clone(), "leader-marks", name.clone())), mut out, cx)
+    }
+    let x = if label.is_figure_only { 0.0 } else { figure_x(label, cx) }
+    let y = label_baseline(label, cx)
+    d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((x, y, label.ink, label.opacity), mut d)
+    widget.family.feed_line(label.figure, mut d)
+    out.part(draw.marks.Key.of((space.clone(), "g", "label", name.clone())), d.stamp()) { out =>
+        let _ = out.select_slot(label_slot(c, l, label))
+        let before = begin_place(l, mut out, .Label(name.clone()), draw.marks.Reach.EXACT.no_less(st.end_label_height))
+        out.text(key.child("value"), draw.marks.Point { x: x.round(), y }, label.figure, dimmed(label.ink, label.opacity))
+        end_place(l, mut out, before)
+    }
+}
+/// The picture of a line, and those of others that share its label beside it.
+priv fn draw_who_art(label: EndLabel, n: u64, art: value.Art, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let b = cx.styles.bars
+    let rect = draw.marks.Rect.from_size(st.end_label_art * n.to_f32(), (-(b.flag_h * 0.5)).round(), b.flag_w, b.flag_h)
+    let own = if n == 0 { key.child("art") } else { key.child(("art", n)) }
+    if !art.is_flag() {
+        let _ = widget.core.draw_trimmed(mut out, own, draw.marks.Rect.from_size(rect.x0, (-(st.end_label_height * 0.5)).round(), b.flag_w, st.end_label_height), art, label.opacity, cx)
+    } else if label.opacity < 1.0 { widget.core.draw_art(mut out, own, rect, art, widget.core.ArtStyle { radius: cx.flag_radius(), opacity: label.opacity }, cx) } else if label.name is .Some(_) { widget.core.draw_flag(mut out, own, rect, art, cx) } else { widget.core.draw_flag_alone(mut out, own, rect, art, cx) }
+}
+priv fn draw_who(label: EndLabel, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    if label.art is .Some(first) {
+        draw_who_art(label, 0, first, key, mut out, cx)
+        for n in 0..label.flags.len() { draw_who_art(label, n + 1, label.flags[n], key, mut out, cx) }
+    } else {
+        let size = cx.styles.legend.swatch
+        for n in 0..swatch_count(label) {
+            let colour = if n == 0 { label.colour } else { label.also[n - 1] }
+            out.rect(key.child(("swatch", n)), draw.marks.Rect.from_size((size + cx.styles.legend.swatch_gap) * n.to_f32(), (-(size * 0.5)).round(), size, size), draw.marks.RectStyle.filled(dimmed(colour, label.opacity)).with_radius(cx.radius(.Mark)))
+        }
+    }
+    if label.sample is .Some(sample) {
+        let x = sample_x(label, cx)
+        let (from, to) = (draw.marks.Point { x, y: 0.0 }, draw.marks.Point { x: x + st.end_label_sample, y: 0.0 })
+        let (width, colour) = (cx.stroke(st.series_stroke), dimmed(label.colour, label.opacity))
+        match sample { .Solid => out.line(key.child("sample"), from, to, width, colour), .Dashed(dash) => out.dashed(key.child("sample"), from, to, width, colour, dash, 0.0) }
+    }
+    if label.name is .Some(line) { out.text(key.child("name"), draw.marks.Point { x: name_x(label, cx).round(), y: label_baseline(label, cx) }, line, dimmed(cx.ink(st.name_ink), label.opacity)) }
+}
+/// The places of a label: all of it, or, where several lines share it, the picture and the name of each.
+priv fn put_label_places(c: TimeChart, label: EndLabel, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
+    let st = cx.styles.time_chart
+    let height = st.end_label_height
+    let top = -height * 0.5
+    if label.with.is_empty() { out.hit(ChartPlace.Label(c.lines[label.line].key.text.clone()).key(), draw.marks.Rect.from_size(0.0, top, figure_x(label, cx), height), .Named); return }
+    let step = if label.art is .Some(_) { st.end_label_art } else { cx.styles.legend.swatch + cx.styles.legend.swatch_gap }
+    let font = label_font(label.is_strong, st)
+    let x = name_x(label, cx)
+    let all = all_lines(label)
+    for i in 0..all.len() {
+        let key = ChartPlace.Label(c.lines[all[i]].key.text.clone()).key()
+        out.hit(key, draw.marks.Rect.from_size(i.to_f32() * step, top, step, height), .Named)
+        if label.name is .None { continue }
+        let width = cx.width(line_name(c, all[i]).drawn, font)
+        out.hit(key, draw.marks.Rect.from_size(x, top, width, height), .Named)
+        x += width + cx.width(" · ", font)
+    }
+}
+/// The line from the end of the plot to the label, bent where the label had to move.
+priv fn draw_leader(label: EndLabel, slot: draw.marks.Key, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let is_coloured = has_colour_leader(label)
+    let reach = (st.end_label_offset - (if is_coloured { 0.0 } else { st.leader_inset }) - st.leader_gap).max(0.0)
+    let bend = reach * st.leader_bend_ratio
+    let ink = if is_coloured { dimmed(label.colour, label.opacity) } else { cx.ink(st.leader_line) }
+    let _ = out.select_slot(slot)
+    let (start, first, second, end) = (draw.marks.Point { x: 0.0, y: 0.0 }, draw.marks.Point { x: bend, y: 0.0 }, draw.marks.Point { x: reach - bend, y: 1.0 }, draw.marks.Point { x: reach, y: 1.0 })
+    if label.is_figure_only && label.sample is .Some(.Dashed(dash)) { out.dashed(key.child("across"), start, end, cx.hairline(), ink, dash, 0.0); return }
+    out.line(key.child("out"), start, first, cx.hairline(), ink)
+    out.line(key.child("across"), first, second, cx.hairline(), ink)
+    out.line(key.child("in"), second, end, cx.hairline(), ink)
+}
+priv fn draw_more(more: MoreLabel, space: str, mut out: draw.marks.Out, cx: widget.core.Cx) {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((more.rect, more.lines.clone()), mut d)
+    widget.family.feed_line(more.line, mut d)
+    out.part(draw.marks.Key.of((space.clone(), "g", "label-more")), d.stamp()) { out =>
+        widget.core.back_to_body(mut out)
+        let before = out.own(.Some(draw.marks.Owner { key: ChartPlace.LabelMore.key(), reach: draw.marks.Reach.EXACT.no_less(cx.styles.time_chart.end_label_height) }))
+        out.text(draw.marks.Key.of((space.clone(), "label-more")), draw.marks.Point { x: more.rect.x0.round(), y: widget.core.baseline(more.rect.y0, more.rect.height(), more.line) }, more.line, cx.ink(cx.styles.legend.ink))
+        let _ = out.own(before)
+    }
+}
+priv fn draw_entries(l: ChartLayout, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let .Some(legend) = l.legend else { return }
+    let key = draw.marks.Key.of((name_space(l.within), "legend"))
+    let d = draw.marks.Digest.new()
+    widget.family.feed_entries(legend.entries, mut d)
+    // What was folded away is only spoken.
+    for entry in legend.entries { d.text(entry.spoken()) }
+    draw.marks.Keyed.feed(legend.rect, mut d)
+    for own in legend.places { draw.marks.Keyed.feed((own.0.key(), own.1), mut d) }
+    for own in l.readings { widget.family.feed_line(own.name, mut d); widget.family.feed_line(own.figure, mut d) }
+    out.part(part_key(l, "legend"), d.stamp()) { out =>
+        widget.core.back_to_body(mut out)
+        if l.readings.is_empty() { widget.core.draw_legend(mut out, key, legend.rect, legend.entries, .None, l.placed, cx) }
+        for i in 0..legend.places.len() {
+            let entry = legend.entries[i]
+            let rect = legend.places[i].1
+            if i < l.readings.len() && entry.art is .Some(art) { draw_reading(l.readings[i], entry, art, i, rect, key.child(i), mut out, cx) }
+            out.hit(legend.places[i].0.key(), rect, .Named)
+            say_entry(mut out, key.child(("toggle", entry.id.clone() ?? "")), entry, rect)
+        }
+    }
+}
+priv fn draw_reading(own: Reading, entry: widget.core.LegendEntry, art: value.Art, i: u64, rect: draw.marks.Rect, key: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let edge = cx.styles.table.media_art_w.min(rect.height())
+    let icon = draw.marks.Rect.from_size(rect.x0, (rect.centre().y - edge * 0.5).round(), edge, edge)
+    let _ = widget.core.draw_trimmed(mut out, key.child("icon"), icon, art, if entry.hidden { st.dim_opacity } else { 1.0 }, cx)
+    let x = icon.x1 + cx.styles.legend.swatch_gap
+    let (top, height) = (rect.y0 + st.plot_pad_top * 0.5, cx.letters(.BodyStrong).line_height)
+    let muted = cx.ink(cx.styles.legend.hidden_ink)
+    let ink = widget.core.readable_on(cx.ink(.GlassPanelFlat), entry.colour, cx.ink(st.name_ink))
+    let _ = widget.core.draw_text(mut out, key.child("name"), own.name, x, (top, height), if entry.hidden { muted } else { cx.ink(st.name_ink) })
+    let _ = widget.core.draw_text(mut out, key.child("value"), own.figure, x, (top + height, cx.letters(.FigureTotal).line_height), if entry.hidden { muted } else { ink })
+    if entry.hidden { widget.core.draw_strike(mut out, key.child("strike"), (x, x + own.name.width), (top, height), muted, cx) }
+    if i > 0 {
+        let split = (rect.x0 - cx.styles.legend.entry_gap).round()
+        out.line(key.child("divider"), draw.marks.Point { x: split, y: icon.y0 }, draw.marks.Point { x: split, y: icon.y1 }, cx.hairline(), cx.ink(cx.styles.table.divider))
+    }
+}
+
+/// What a screen reader is told: the chart, each of its lines with what it comes to now, and the point under the pointer.
+priv fn say_chart(c: TimeChart, l: ChartLayout, mut out: draw.marks.Out) needs { value.missing.Met } {
+    let origin = c.origin()
+    let range = value.date.format_date_range(origin.saturating_add(l.window.0.max(0.0).to_i32()), std.num.min(origin.saturating_add(l.window.1.max(0.0).to_i32()), c.hour()))
+    let chart = say_lines(c, l, "${c.spec.measure}: ${l.lines.len()} series, $range", mut out)
+    let .Some(hover) = l.hover else { return }
+    let line = hover.nearest
+    if line is .None && !hover.dots.is_empty() { line = .Some(hover.dots[0].line) }
+    if line is .None && !l.lines.is_empty() { line = .Some(l.lines[0].line) }
+    let .Some(own) = line else { return }
+    let .Some(said) = c.said_at(own, hover.hour) else { return }
+    say_point(c, l, own, said, "${value.date.format_date_time(said.at)}", draw.marks.Rect.of(hover.px, l.plot.y0, hover.px + 1.0, l.plot.y1), chart, mut out)
+}
+priv fn say_point(c: TimeChart, l: ChartLayout, line: u64, said: Said, when: str, bounds: draw.marks.Rect, chart: draw.marks.NodeId, mut out: draw.marks.Out) {
+    let who: str = ""
+    if l.place_of_line(line) is .Some(i) { who = l.lines[i].said.name.clone() }
+    let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((name_space(l.within), "point")), role: .Point, bounds, name: "$who, $when", value: .Some(draw.acts.SpokenValue { printed: said.text.drawn.clone(), spoken: said.text.spoken.clone() }), hour: .At(said.at) }, chart)
+}
+priv fn say_lines(c: TimeChart, l: ChartLayout, name: str, mut out: draw.marks.Out) -> draw.marks.NodeId {
+    let key = draw.marks.Key.of((name_space(l.within), "chart"))
+    let chart = out.say_in(draw.acts.Said { key, role: .Chart, bounds: l.plot, name: name.clone(), hour: .At(l.hour) }, widget.core.region_key())
+    // What the lines come to stays the same while hours are dragged.
+    out.part(part_key(l, "series"), draw.marks.Stamp.of((l.of.bits, l.plot))) { out => for line in l.lines {
+        let hour: draw.acts.SpokenHour = if line.said.hour is .Some(own) { .At(own) } else { .Inherited }
+        let _ = out.say_in(draw.acts.Said { key: line.keys.node, role: .Series, bounds: l.plot, name: line.said.name.clone(), value: .Some(draw.acts.SpokenValue { printed: line.said.printed.clone(), spoken: line.said.spoken.clone() }), hour }, key)
+    } }
+    chart
+}
+
+// Months.
+
+priv fn draw_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    moves.set_domain(out, l.domain)
+    declare_ticks(l, mut out, mut moves, st)
+    let clip = out.clip(plot)
+    let bars = draw.marks.Key.of((space.clone(), "months"))
+    let _ = moves.project(mut out, widget.core.Projection { key: bars, y: upright(l) })
+    widget.core.back_to_body(mut out)
+    draw_ticks(l, mut out, cx)
+    out.set_clip(clip)
+    widget.core.back_to_body(mut out)
+    let hovered: Option<u64> = if l.hover is .Some(hover) { m.slot_of(hover.hour) } else { .None }
+    if hovered is .Some(slot) { put_place(l, mut out, .Hour(m.hour_of(slot)), draw.marks.Rect.of(m.slots[slot].x.0, plot.y0, m.slots[slot].x.1, plot.y1)) }
+    put_place(l, mut out, .Plot, plot)
+    if hovered is .Some(slot) {
+        let band = draw.marks.Rect.of(m.slots[slot].x.0, plot.y0, m.slots[slot].x.1, plot.y1)
+        out.part(part_key(l, "month-hover"), draw.marks.Stamp.of(band)) { out =>
+            widget.core.back_to_body(mut out)
+            out.rect(draw.marks.Key.of((space.clone(), "month-hover")), band, draw.marks.RectStyle.filled(cx.ink(st.crosshair).with_alpha(st.month_hover_opacity)))
+        }
+    }
+    for i in 0..m.slots.len() { draw_month(c, l, m, i, bars, mut out, mut moves, cx) }
+    widget.core.back_to_body(mut out)
+    if l.is_unread { draw_unread(l, mut out, cx) }
+    out.set_clip(draw.marks.ClipId.SHEET)
+    draw_month_labels(l, m, mut out, cx)
+    for i in 0..m.totals.len() {
+        let own = m.totals[i]
+        let y = (l.y_of(own.at) - st.month_so_far_gap).max(plot.y0 - st.plot_pad_top + own.line.ascent).round()
+        out.text(draw.marks.Key.of((space.clone(), "month-total", i)), draw.marks.Point { x: (own.centre - own.line.width * 0.5).max(plot.x0).round(), y }, own.line, cx.ink(st.month_so_far_ink))
+    }
+    draw_entries(l, mut out, cx)
+    say_months(c, l, m, mut out)
+}
+/// The gap in which a slot lies, and whether nothing is drawn in it.
+priv fn slot_look(m: MonthsPlace, i: u64) -> (Option<u64>, bool) {
+    let own = m.slots[i].bars
+    let (dark, is_outside): (Option<u64>, bool) = (.None, true)
+    for at in own.0..own.1 + 1 { if dark is .None { dark = m.bars[at].dark }; if !m.bars[at].is_outside { is_outside = false } }
+    (dark, is_outside || m.is_unread(i))
+}
+priv fn month_stamp(l: ChartLayout, m: MonthsPlace, i: u64) -> draw.marks.Stamp {
+    let slot = m.slots[i]
+    let bar = m.bars[slot.bars.0]
+    let (dark, is_empty) = slot_look(m, i)
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((slot.x, slot.bar, (l.plot.y0, l.plot.y1), dark), mut d)
+    draw.marks.Keyed.feed((is_empty, bar.is_open), mut d)
+    for part in bar.parts { draw.marks.Keyed.feed((part.low, part.high, part.colour, part.opacity), mut d) }
+    d.stamp()
+}
+priv fn draw_month(c: TimeChart, l: ChartLayout, m: MonthsPlace, i: u64, bars: draw.marks.Key, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) {
+    let st = cx.styles.time_chart
+    let (plot, space) = (l.plot, name_space(l.within))
+    let slot = m.slots[i]
+    let months = (m.bars[slot.bars.0].month, m.bars[slot.bars.1].last)
+    let bar = m.bars[slot.bars.0]
+    let (dark, is_empty) = slot_look(m, i)
+    moves.part(mut out, draw.marks.Key.of((space.clone(), "g", "month", months)), month_stamp(l, m, i)) { out, moves =>
+        let key = draw.marks.Key.of((space.clone(), "month", months.0, months.1))
+        if dark is .Some(gap) {
+            widget.core.back_to_body(mut out)
+            let before = begin_place(l, mut out, .Gap(c.gaps[gap].name()), draw.marks.Reach.EXACT)
+            out.hatch(key.child("gap"), draw.marks.Rect.of(slot.x.0, plot.y0, slot.x.1, plot.y1), cx.missing_hatch(0.0))
+            end_place(l, mut out, before)
+            return
+        }
+        if is_empty { widget.core.back_to_body(mut out); return }
+        let _ = out.select_slot(bars)
+        let opacity: f32 = if bar.is_open { st.month_partial_opacity } else { 1.0 }
+        for n in 0..bar.parts.len() {
+            let part = bar.parts[n]
+            if !(part.high > part.low) { continue }
+            let edges = draw.marks.BandEdges { a0: part.high, a1: part.low, b0: part.high, b1: part.low }
+            let _ = moves.ease(mut out, widget.core.Eased.band(key.child((n, "eased")), bars, draw.marks.still(edges)))
+            out.band(key.child(n), slot.bar, edges, draw.marks.BandStyle { paint: .Solid(part.colour.with_alpha(part.opacity * opacity)) })
+            let _ = out.select_slot(bars)
+        }
+    }
+}
+priv fn draw_month_labels(l: ChartLayout, m: MonthsPlace, mut out: draw.marks.Out, cx: widget.core.Cx) needs { sys.maths.C } {
+    let st = cx.styles.time_chart
+    let space = name_space(l.within)
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((l.axis_band, l.plot.y1), mut d)
+    for slot in m.slots {
+        draw.marks.Keyed.feed((slot.x.0, slot.has_rule), mut d)
+        for own in slot.labels { draw.marks.Keyed.feed((own.text.clone(), own.centre, own.row, own.is_major), mut d); widget.family.feed_line(own.line, mut d) }
+    }
+    out.part(part_key(l, "month-labels"), d.stamp()) { out =>
+        widget.core.back_to_body(mut out)
+        let row_height = l.axis_band.height() / std.num.max(m.rows, 1).to_f32()
+        for slot in m.slots {
+            let month = m.bars[slot.bars.0].month
+            for own in slot.labels {
+                let y = widget.core.baseline(l.axis_band.y0 + row_height * own.row.to_f32(), row_height, own.line)
+                out.text(draw.marks.Key.of((space.clone(), "month-label", month, own.row)), draw.marks.Point { x: (own.centre - own.line.width * 0.5).round(), y }, own.line, cx.ink(if own.is_major { st.major_tick_ink } else { st.tick_ink }))
+            }
+            if slot.has_rule { let x = slot.x.0.round(); out.line(draw.marks.Key.of((space.clone(), "month-rule", month)), draw.marks.Point { x, y: l.plot.y1 }, draw.marks.Point { x, y: l.axis_band.y1 }, cx.hairline(), cx.ink(st.grid)) }
+        }
+    }
+}
+priv fn say_months(c: TimeChart, l: ChartLayout, m: MonthsPlace, mut out: draw.marks.Out) needs { value.missing.Met } {
+    if m.bars.is_empty() { return }
+    let space = name_space(l.within)
+    let chart = say_lines(c, l, "${c.spec.measure}: ${l.lines.len()} series, ${bars_title(m.bars[0], m.bars[m.bars.len() - 1], m.columns)}", mut out)
+    for i in 0..m.slots.len() {
+        if !m.is_unread(i) { continue }
+        let slot = m.slots[i]
+        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "unread-node", m.bars[slot.bars.0].month)), role: .Point, bounds: draw.marks.Rect.of(slot.x.0, l.plot.y0, slot.x.1, l.plot.y1), name: slot_title(m, i), value: .Some(draw.acts.SpokenValue { printed: value.missing.BLANK.clone(), spoken: value.missing.BLANK.clone() }) }, chart)
+    }
+    let .Some(hover) = l.hover else { return }
+    let .Some(i) = m.slot_of(hover.hour) else { return }
+    let slot = m.slots[i]
+    let bounds = draw.marks.Rect.of(slot.x.0, l.plot.y0, slot.x.1, l.plot.y1)
+    if m.drills() {
+        let .Some(total) = m.bars[slot.bars.0].total() else { return }
+        let text = c.printed(total)
+        let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of((space.clone(), "point")), role: .Point, bounds, name: slot_title(m, i), value: .Some(draw.acts.SpokenValue { printed: text.drawn.clone(), spoken: text.spoken.clone() }), hour: .At(m.hour_of(i)) }, chart)
+        return
+    }
+    let line = hover.nearest
+    if line is .None && !l.lines.is_empty() { line = .Some(l.lines[0].line) }
+    let .Some(own) = line else { return }
+    let .Some(said) = c.said_at(own, m.hour_of(i)) else { return }
+    say_point(c, l, own, said, slot_title(m, i), bounds, chart, mut out)
+}
+/// An entry as a button that is heard.
+priv fn say_entry(mut out: draw.marks.Out, key: draw.marks.Key, entry: widget.core.LegendEntry, rect: draw.marks.Rect) {
+    let .Some(id) = entry.id else { return }
+    let is_more = id == widget.core.MORE_ID
+    let state = if is_more { if entry.hidden { "Collapsed" } else { "Expanded" } } else if entry.hidden { "Hidden" } else { "Shown" }
+    let pressed: Option<bool> = if is_more { .None } else { .Some(!entry.hidden) }
+    let _ = out.say_in(draw.acts.Said { key, role: .Button, bounds: rect, name: entry.spoken(), value: .Some(draw.acts.SpokenValue { printed: state.clone(), spoken: state }), pressed }, widget.core.region_key())
+}

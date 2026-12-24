@@ -92,11 +92,23 @@ test "a region without a row has no mines when the list is whole" {
     assert refusal(try MineLevels.of([mine(1, 0, 3, 0), mine(1, 1, 3, 50)], links)) == "regional mine value lies beyond its witnessed vector"
 }
 
+/// Every define is 2 but the power, which is 1.5.
+priv fn mission_defines() -> MissionDefines { MissionDefines.read<record.Invalid>({ _, name => if name == "MISSION_EFFICIENCY_POW_FACTOR" { 150_000 } else { 200_000 } }) }
+test "missions take the game's powers" {
+    let defines = mission_defines()
+    // Half the convoys have an escort, in every region: 0.5 to 1.5.
+    assert escort_efficiency([EscortShare { ships: 1, capacity: 100_000 }], 2, 0, 100_000, 1, defines) == 35_355
+    assert raiding_efficiency(true, 2, 1, 100_000, 0, 0, defines) == 35_355 && raiding_efficiency(false, 2, 1, 100_000, 0, 0, defines) == 100_000
+}
+
 priv fn defined_as(name: str) -> i64 fails { record.Invalid } { if name == "NAVAL_DOMINANCE_STRIKE_FORCE_FRACTION" { 50_000 } else if name == "NAVAL_DOMINANCE_STRIKE_FORCE_MULTIREGION_DECAY" { 10_000 } else { -5 } }
 test "what a task force counts for" {
     let defines: Result<DominanceDefines, record.Invalid> = try DominanceDefines.read<record.Invalid>({ _, name => defined_as(name)? })
     assert defines is .Ok(held) && held.naval_base == 0 && ship_power([700, 9, 9, 9, 9], held) == 700 && strike_effect(100_000, 2, held) == 45_000
     assert building_factor([0, 0, 0]) == 100_000 && building_factor([50_000, 0, 100_000]) == 300_000
+    // Half as far again and as fast as neutral, a hangar of 2 and heavy guns of 3, each worth a tenth.
+    let rules = game.values.naval_supremacy.ShipPower { range_neutral: 1_000, speed_neutral: 2_000, carrier_size: 10_000, heavy_gun_attack: 10_000 }
+    assert rules.of([100_000, 1_500, 3_000, 200_000, 300_000]) == 200_000 && rules.of([0, 1_500, 3_000, 200_000, 300_000]) == 0
     // Raiders only ever take away from what was wanted when that is negative.
     assert dominance_sources(200, 50_000, 100, 100_000, 100_000) == DominanceSources { patrol: 200, strike_multiplier: 150_000, enemy_raiding: 200, building_multiplier: 100_000, target: 300 }
 }

@@ -1,0 +1,321 @@
+/// Small charts side by side: one for each line, stacked from what the line is made of, all on one scale.
+namespace widget.chart
+
+pub const OTHER: str = "Other"
+/// Something that lines are made of, by its name; `names` are the names that it stands for.
+pub struct PanelLayer { pub name: str, pub paint: widget.core.Paint, pub colour: draw.marks.Rgba, names: Vec<str> }
+/// `xs`: the pixels of each step, and `stacks`: how high the layers reach there, each on the ones before it; nothing where that is
+/// not known.
+pub struct Panel { pub line: u64, pub head: draw.marks.Rect, pub plot: draw.marks.Rect, pub art: Option<value.Art>, pub name: draw.text.Line, pub total: draw.text.Line, total_at: draw.marks.Point, xs: Vec<f32>, stacks: Vec<Option<Vec<f32>>> }
+/// `top`: the figure at the upper edge of every plot.
+pub struct PanelsPlace { pub layers: Vec<PanelLayer>, pub entries: Vec<widget.core.LegendEntry>, pub legend: draw.marks.Rect, pub panels: Vec<Panel>, pub top: f32, top_label: draw.text.Line, dates: Vec<(draw.marks.Point, draw.text.Line)>, window: (f32, f32) }
+/// The panel at a place, and the hour there.
+pub fn PanelsPlace.at(p: PanelsPlace, at: draw.marks.Point) -> Option<(u64, f32)> {
+    for i in 0..p.panels.len() {
+        let own = p.panels[i]
+        if !(at.x >= own.plot.x0 && at.x <= own.plot.x1 && at.y >= own.head.y0 && at.y <= own.plot.y1) { continue }
+        let share: f32 = if own.plot.width() > 0.0 { ((at.x - own.plot.x0) / own.plot.width()).clamp(0.0, 1.0) } else { 1.0 }
+        return .Some((i, p.window.0 + share * (p.window.1 - p.window.0)))
+    }
+    .None
+}
+priv fn panel_x(p: PanelsPlace, panel: u64, at: f32) -> f32 {
+    let plot = p.panels[panel].plot
+    if p.window.1 > p.window.0 { plot.x0 + (at - p.window.0) / (p.window.1 - p.window.0) * plot.width() } else { plot.x1 }
+}
+
+/// The first `count` layers that have a colour of their own, and all others together.
+priv fn panel_layers(c: TimeChart, paints: Paints, totals: [u64], cx: widget.core.Cx) -> Vec<PanelLayer> needs { value.missing.Met, sys.maths.C64 } {
+    let count = cx.styles.time_chart.part_count.to_u64()
+    let named: Vec<(str, Option<widget.core.Paint>)> = []
+    for total in totals { for part in c.parts_of(total) {
+        let name = line_name(c, part).drawn
+        if !named.any({ own => own.0 == name }) { named.push((name, paints.parts.paint(name, c.lines[part].paint))) }
+    } }
+    let held: u64 = 0
+    for own in named { if own.1 is .Some(_) { held += 1 } }
+    let keep = if held == named.len() && held <= count + 1 { held } else { std.num.min(count, held) }
+    let out: Vec<PanelLayer> = []
+    let rest: Vec<str> = []
+    for own in named {
+        if own.1 is .Some(paint) && out.len() < keep { out.push(PanelLayer { name: own.0.clone(), paint, colour: paint.colour(cx.tokens), names: Vec.filled(1, own.0.clone()) }) } else { rest.push(own.0.clone()) }
+    }
+    if !rest.is_empty() {
+        let paint: widget.core.Paint = .Role(cx.styles.time_chart.other_part_mark)
+        out.push(PanelLayer { name: OTHER.clone(), paint, colour: paint.colour(cx.tokens), names: rest })
+    }
+    out
+}
+priv fn level_of(sum: value.series.Summary) -> Option<f32> { if sum.has_value() { .Some(sum.last) } else { .None } }
+priv fn date_words(hour: i32, yearly: bool) -> str {
+    let .Some(date) = game.time.game_date(hour) else { return value.missing.BLANK.clone() }
+    let year = "${date.year}"
+    if yearly { year } else { value.date.month_tick(date.month, .Some(date.year)) ?? year }
+}
+/// How many of at least this length fit beside each other.
+priv fn fitting(room: f32, least: f32, gap: f32) -> u64 { std.num.max(((room + gap) / (least + gap)).floor().to_u64(), 1) }
+priv fn divided_up(a: u64, b: u64) -> u64 { (a + b - 1) / b }
+
+priv struct Sampled { stacks: Vec<Option<Vec<f32>>>, most: f32 }
+/// The layers of one panel, step by step.
+priv fn sample_panel(c: TimeChart, total: u64, layers: [PanelLayer], known: [bool], first: u64, shift: u32) -> Sampled needs { value.missing.Met, sys.maths.C } {
+    let count = known.len()
+    let out = Sampled { stacks: [], most: 0.0 }
+    let parts = c.parts_of(total)
+    let sums: Vec<Vec<f32>> = [Vec.filled(layers.len(), 0.0f32) for _ in 0..count]
+    let is_there = known.to_vec()
+    for part in parts {
+        let name = line_name(c, part).drawn
+        let .Some(at) = layers.find_index { layer => layer.names.contains(name) } else { continue }
+        if hides(c.spec.hidden, layers[at].name) { continue }
+        for i in 0..count {
+            let own = c.trace(part, .Linear).bucket(shift, first + i)
+            if level_of(own) is .Some(y) { sums[i][at] += y.max(0.0) } else if !(own.is_absent() && !own.is_missing()) { is_there[i] = false }
+        }
+    }
+    let whole = c.trace(total, .Linear)
+    for i in 0..count {
+        if level_of(whole.bucket(shift, first + i)) is .Some(y) { if parts.is_empty() && y != 0.0 { is_there[i] = false } } else { is_there[i] = false }
+        if !is_there[i] { out.stacks.push(.None); continue }
+        let sum: f32 = 0.0
+        let stack: Vec<f32> = []
+        for y in sums[i] { sum += y; stack.push(sum) }
+        out.most = out.most.max(sum)
+        out.stacks.push(.Some(stack))
+    }
+    let places = shift.to_u64()
+    let all = whole.range(first << places, std.num.min((first + count) << places, c.covered()))
+    if all.has_value() { out.most = out.most.max(all.drawn_max()) }
+    out
+}
+
+priv fn lay_panels(given: ChartGiven, state: ChartState, full: draw.marks.Rect, move paints: Paints, cx: widget.core.Cx) -> ChartLayout needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let c = given.now
+    let st = cx.styles.time_chart
+    let spec = c.spec
+    let totals: Vec<u64> = [i for i in 0..c.lines.len() if !(c.lines[i].role is .Part | .Tail) && !c.is_hidden(i)]
+    let layers = panel_layers(c, paints, totals, cx)
+    let entries: Vec<widget.core.LegendEntry> = [widget.core.LegendEntry { id: .Some(layer.name.clone()), hidden: hides(spec.hidden, layer.name), ..widget.core.LegendEntry.of(layer.name, layer.colour) } for layer in layers]
+    let placed: widget.core.LegendAt = if spec.placed is .Side && !widget.core.is_wide(full, cx) { .Top } else { spec.placed }
+    let side = widget.core.legend_side_width(entries, cx).min(full.width())
+    let height = widget.core.legend_rows(entries, if placed is .Side { side } else { full.width() }, .None, placed, cx).len().to_f32() * cx.styles.legend.row_height
+    let (body, legend) = match placed {
+        .Top => (full.with_y(full.y0 + height, full.y1), full.with_y(full.y0, full.y0 + height))
+        .Bottom => (full.with_y(full.y0, full.y1 - height), full.with_y(full.y1 - height, full.y1))
+        .Side => (full.with_x(full.x0, (full.x1 - side - cx.styles.legend.entry_gap).max(full.x0)), draw.marks.Rect.of(full.x1 - side, full.y0 + st.plot_pad_top, full.x1, (full.y0 + st.plot_pad_top + height).min(full.y1)))
+    }
+    let area = draw.marks.Rect.of(body.x0, body.y0 + st.plot_pad_top, body.x1, body.y1 - st.panel_axis_height)
+    let window = window_of(c, state.zoom)
+    let head = c.covered().saturating_sub(1)
+    // The largest first. The followed one is among those that are shown.
+    let levels: Vec<f32> = [level_of(c.trace(line, .Linear).bucket(0, head)) ?? std.f32.NEG_INFINITY for line in totals]
+    let ranked = [i for i in 0..totals.len()]
+    ranked.sort_by({ a, b => game.number.total_cmp_f32(levels[b], levels[a]) })
+    let order: Vec<u64> = [totals[i] for i in ranked]
+    let n = std.num.max(order.len(), 1)
+    let wide = std.num.max(st.panel_column_count, 1).to_u64()
+    let least_width = (st.panel_narrow_width - (wide - 1).to_f32() * st.panel_gap) / wide.to_f32()
+    let most_columns = fitting(area.width(), least_width, st.panel_gap)
+    let most_rows = fitting(area.height(), st.panel_head_height + st.panel_plot_min_height, st.panel_row_gap)
+    let resting = if body.width() >= st.panel_narrow_width { wide } else { st.panel_narrow_count.to_u64() }
+    let columns = std.num.max(1, std.num.min(std.num.max(std.num.min(divided_up(n, most_rows), most_columns), resting), n))
+    let slots = columns * most_rows
+    let missing: Vec<u64> = []
+    if n > slots {
+        let room = std.num.max(slots - 1, 1)
+        let followed: Option<u64> = order.find_index { line => is_followed(c, line) }
+        if followed is .Some(at) { if at >= room {
+            let own = order[at]
+            let i = at
+            while i > room - 1 { order[i] = order[i - 1]; i -= 1 }
+            order[room - 1] = own
+        } }
+        missing = order.view_of()[room..].to_vec()
+        order.truncate(room)
+    }
+    let rows = divided_up(std.num.min(n, slots), columns)
+    let width = ((area.width() - (columns - 1).to_f32() * st.panel_gap) / columns.to_f32()).max(1.0)
+    let panel_height = ((area.height() - (rows - 1).to_f32() * st.panel_row_gap) / rows.to_f32()).max(st.panel_head_height + 1.0)
+    let span = (window.1 - window.0).max(1.0)
+    let shift = std.num.max(shift_for(span / (width / st.panel_sample_gap).max(1.0)), c.floor())
+    let places = shift.to_u64()
+    let first = std.num.min(window.0.max(0.0).to_u64(), head) >> places
+    let last = std.num.min(window.1.max(0.0).to_u64(), head) >> places
+    let known: Vec<bool> = [c.is_span_known((b << places, (b + 1) << places)) for b in first..last + 1]
+    let most: f32 = 0.0
+    let samples: Vec<Sampled> = []
+    for line in order {
+        let own = sample_panel(c, line, layers, known, first, shift)
+        most = most.max(own.most)
+        samples.push(own)
+    }
+    let axis = value_axis(.Some((0.0, most.max(0.0).to_f64())), AxisRule {}, spec.format, true, st)
+    let stride: f32 = if axis.ticks.len() > 1 { (axis.ticks[1].to_f64() - axis.ticks[0].to_f64()).to_f32() } else { 0.0 }
+    let top = (if stride > 0.0 { (most / stride).ceil().max(1.0) * stride } else { axis.high.to_f32() }).max(SMALLEST)
+    let top_words: str = ""
+    if (try value.number.Fixed.from_f64(top.to_f64())) is .Ok(x) { if (try value.format.format_compact(x, spec.format)) is .Ok(short) { top_words = short.text.clone() } }
+    let panels: Vec<Panel> = []
+    for i in 0..order.len() {
+        let line = order[i]
+        let (x0, y0) = panel_corner(area, i, columns, width, panel_height, st)
+        let plot = draw.marks.Rect.of(x0, y0 + st.panel_head_height, x0 + width, y0 + panel_height)
+        let art = c.lines[line].art.clone()
+        let flag: f32 = if art is .Some(_) { cx.styles.bars.flag_w + cx.styles.bars.flag_gap } else { 0.0 }
+        let name = cx.shape(line_name(c, line).drawn, st.end_label_font, .Some((width - flag).max(0.0)))
+        let printed = value.missing.BLANK.clone()
+        let at_top = plot.y1
+        if c.said_last(line) is .Some(said) {
+            printed = said.text.drawn.clone()
+            if said.measured is .Some(x) {
+                if (try value.format.format_compact(x, spec.format)) is .Ok(short) { printed = short.text.clone() }
+                at_top = plot.y1 - x.plotted() / top * plot.height()
+            }
+        }
+        let total = cx.shape(printed, .Data, .None)
+        let total_at = draw.marks.Point { x: plot.x1 - total.width, y: (at_top - st.end_label_height).max(plot.y0 + 1.0) }
+        let xs: Vec<f32> = [if window.1 > window.0 { plot.x0 + (centre_of(b, shift, head.to_f32()) - window.0) / (window.1 - window.0) * width } else { plot.x1 } for b in first..last + 1]
+        panels.push(Panel { line, head: draw.marks.Rect.of(x0, y0, x0 + width, y0 + st.panel_head_height), plot, art, name, total, total_at, xs, stacks: samples[i].stacks.clone() })
+    }
+    let is_yearly = span > 8760.0
+    let low = area.y0
+    for own in panels { low = low.max(own.plot.y1) }
+    let from = cx.shape(date_words(c.hour_of(window.0.max(0.0).to_u64()), is_yearly), st.tick_font, .None)
+    let until = cx.shape(date_words(c.hour_of(window.1.max(0.0).to_u64()), is_yearly), st.tick_font, .None)
+    let dates: Vec<(draw.marks.Point, draw.text.Line)> = []
+    for own in panels {
+        if !((own.plot.y1 - low).abs() < std.f32.EPSILON) { continue }
+        let y = widget.core.baseline(own.plot.y1, st.panel_axis_height, from)
+        dates.push((draw.marks.Point { x: own.plot.x0, y }, from.clone()))
+        dates.push((draw.marks.Point { x: own.plot.x1 - until.width, y }, until.clone()))
+    }
+    let more: Option<MoreLabel> = .None
+    if !missing.is_empty() {
+        let line = cx.shape(widget.core.more_label(missing.len()), st.end_label_font, .Some(width))
+        let (x0, y0) = panel_corner(area, panels.len(), columns, width, panel_height, st)
+        more = .Some(MoreLabel { lines: missing, rect: draw.marks.Rect.of(x0, y0, x0 + line.width, y0 + st.panel_head_height), line })
+    }
+    let place = PanelsPlace { layers, entries, legend, panels, top, top_label: cx.shape(top_words, st.tick_font, .None), dates, window }
+    let domain = widget.core.Domain { key: domain_key(Within {}), target: (0.0, top), data: draw.marks.Tween { from: (0.0, most.max(0.0)), to: (0.0, most.max(0.0)) } }
+    let hover = panel_hover(c, state, place)
+    ChartLayout {
+        body, plot: area, form: .Lines, within: Within {}, hour: c.hour(), covered: c.covered(), window, window_next: window, shift, chunk: 1, chunks: (0, 0), px_per_hour: width / span, grain: 1, origin: 0.0, domain, scale: .Linear, axis
+        ticks: [], dates: [], hidden_dates: [], axis_band: draw.marks.Rect.of(area.x0, area.y1, area.x1, body.y1), playhead: .None, legend: .None, readings: [], legend_made: ChartLegend {}, placed, lines: [], last_dark_end: 0, labels: [], label_order: [], more, label_x: area.x1, label_lane: (area.y0, area.y1), gaps: [], marker_gaps: []
+        is_unread: false, markers: [], marker_lane: draw.marks.Rect.of(area.x0, area.y1, area.x1, area.y1), bands: [], thresholds: [], hover, pointer: if state.hover is .Some(_) && state.at is .Some(at) { .Some(at.x) } else { .None }, playback: playback_in(c, state, window), months: .None, paints, panels: .Some(place)
+        headline: .None, readout: .None, missing_year: .None, under: [], of: given.stamp, history_of: c.history, figures: FigureWidths {}, date_rooms: .None, ends: KeptEnds {}, bases: LabelBases {}, card_rows: (cx.styles.chrome.tooltip_rows_count.to_u64(), cx.styles.chrome.tooltip_list_count.to_u64())
+    }
+}
+priv fn panel_corner(area: draw.marks.Rect, i: u64, columns: u64, width: f32, height: f32, st: draw.style.TimeChartStyle) -> (f32, f32) { ((area.x0 + (i % columns).to_f32() * (width + st.panel_gap)).round(), (area.y0 + (i / columns).to_f32() * (height + st.panel_row_gap)).round()) }
+priv fn panel_hover(c: TimeChart, state: ChartState, place: PanelsPlace) -> Option<HoverPlace> {
+    let .Some(hour) = state.shown_hour() else { return .None }
+    let .Some(offset) = c.offset(hour) else { return .None }
+    let found: Option<u64> = .None
+    if state.at is .Some(at) { if place.at(at) is .Some(own) { found = .Some(own.0) } }
+    if found is .None && state.line is .Some(key) { if c.position(key) is .Some(line) { found = place.panels.find_index { own => own.line == line } } }
+    if place.panels.is_empty() { return .None }
+    let panel = found ?? 0
+    let line = place.panels[panel].line
+    .Some(HoverPlace { hour, at: offset.to_f32(), px: panel_x(place, panel, offset.to_f32()), nearest: .Some(line), on: .Some(line), dots: [], chip: .None })
+}
+
+/// Draws the panels.
+priv fn draw_panels(c: TimeChart, l: ChartLayout, p: PanelsPlace, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    moves.set_domain(out, l.domain)
+    let key_of = [draw.marks.Key.of(("tc", "panel", c.lines[own.line].key.text.clone())) for own in p.panels]
+    for i in 0..p.panels.len() {
+        let y: Option<(draw.marks.Key, (f32, f32))> = .Some((l.domain.key, (p.panels[i].plot.y1, p.panels[i].plot.y0)))
+        let _ = moves.project(mut out, widget.core.Projection { key: key_of[i], y })
+        for layer in p.layers { if !hides(c.spec.hidden, layer.name) { let _ = moves.project(mut out, widget.core.Projection { key: key_of[i].child(("layer", layer.name.clone())), y }) } }
+    }
+    widget.core.back_to_body(mut out)
+    for own in p.panels { out.hit(ChartPlace.Plot.key(), draw.marks.Rect.of(own.plot.x0, own.head.y0, own.plot.x1, own.plot.y1), .Named) }
+    let places = widget.core.legend_places(p.entries, p.legend, .None, l.placed, cx)
+    widget.family.say_entries(mut out, draw.marks.Key.of(("tc", "panel-legend-entry")), p.entries, places, { id => ChartPlace.Legend(id.clone()).key() })
+    let digest = draw.marks.Digest.new()
+    feed_panels(p, l, mut digest)
+    out.part(draw.marks.Key.of(("tc", "g", "panels")), digest.stamp()) { out =>
+        widget.core.back_to_body(mut out)
+        widget.core.draw_legend(mut out, draw.marks.Key.of(("tc", "panel-legend")), p.legend, p.entries, .None, l.placed, cx)
+        widget.core.back_to_body(mut out)
+        for i in 0..p.panels.len() { draw_panel(c, l, p, i, key_of[i], mut out, cx) }
+        for i in 0..p.dates.len() { let own = p.dates[i]; out.text(draw.marks.Key.of(("tc", "panel-date", i)), draw.marks.Point { x: own.0.x.round(), y: own.0.y.round() }, own.1, cx.ink(st.tick_ink)) }
+    }
+    if l.hover is .Some(hover) {
+        let crossings = draw.marks.Digest.new()
+        draw.marks.Keyed.feed((hover.at, p.window), mut crossings)
+        for own in p.panels { draw.marks.Keyed.feed(own.plot, mut crossings) }
+        out.part(draw.marks.Key.of(("tc", "g", "panel-hover")), crossings.stamp()) { out =>
+            widget.core.back_to_body(mut out)
+            for i in 0..p.panels.len() {
+                let plot = p.panels[i].plot
+                let x = panel_x(p, i, hover.at).round() + cx.hairline() * 0.5
+                out.line(draw.marks.Key.of(("tc", "panel-cross", c.lines[p.panels[i].line].key.text.clone())), draw.marks.Point { x, y: plot.y0 }, draw.marks.Point { x, y: plot.y1 }, cx.hairline(), cx.ink(st.crosshair))
+            }
+        }
+    }
+    if l.more is .Some(more) { draw_more(more, "tc", mut out, cx) }
+    let missing: u64 = if l.more is .Some(more) { more.lines.len() } else { 0 }
+    let shown = if missing > 0 { "${p.panels.len()} of ${p.panels.len() + missing}" } else { "${p.panels.len()}" }
+    let chart = out.say_in(draw.acts.Said { key: draw.marks.Key.of(("tc", "chart")), role: .Chart, bounds: l.plot, name: "${c.spec.measure}: $shown countries", hour: .At(l.hour) }, widget.core.region_key())
+    for own in p.panels { let _ = out.say_below(draw.acts.Said { key: draw.marks.Key.of(("tc", "panel-node", c.lines[own.line].key.text.clone())), role: .Series, bounds: own.plot, name: line_name(c, own.line).spoken }, chart) }
+}
+/// All that the panels are drawn from.
+priv fn feed_panels(p: PanelsPlace, l: ChartLayout, mut d: draw.marks.Digest) {
+    widget.family.feed_entries(p.entries, mut d)
+    draw.marks.Keyed.feed((p.legend, p.top, p.window), mut d)
+    if l.playback is .Some(own) { d.f32(own.1) }
+    for own in p.panels {
+        draw.marks.Keyed.feed((own.line, own.head, own.plot), mut d)
+        draw.marks.Keyed.feed((own.name.width, own.total.width, (own.total_at.x, own.total_at.y)), mut d)
+        widget.family.feed_line(own.name, mut d)
+        widget.family.feed_line(own.total, mut d)
+        if own.art is .Some(art) { d.text(art.handle) }
+        for i in 0..own.xs.len() {
+            d.f32(own.xs[i])
+            if own.stacks[i] is .Some(stack) { for y in stack { d.f32(y) } } else { d.u8(0) }
+        }
+    }
+    for own in p.dates { draw.marks.Keyed.feed((own.0.x, own.0.y), mut d); widget.family.feed_line(own.1, mut d) }
+}
+priv fn draw_panel(c: TimeChart, l: ChartLayout, p: PanelsPlace, i: u64, slot: draw.marks.Key, mut out: draw.marks.Out, cx: widget.core.Cx) needs { draw.icons.Atlas, draw.text.Measure, sys.maths.C, sys.maths.C64 } {
+    let st = cx.styles.time_chart
+    let own = p.panels[i]
+    let plot = own.plot
+    let key = draw.marks.Key.of(("tc", "panel-marks", c.lines[own.line].key.text.clone()))
+    let _ = out.select_slot(slot)
+    let heights: [f32; 2] = [p.top, p.top * 0.5]
+    for n in 0..2u64 { out.line(key.child(("grid", n)), draw.marks.Point { x: plot.x0, y: heights[n] }, draw.marks.Point { x: plot.x1, y: heights[n] }, cx.hairline(), cx.ink(st.grid)) }
+    for j in 0..p.layers.len() {
+        let layer = p.layers[j]
+        if hides(c.spec.hidden, layer.name) { continue }
+        let layer_key = key.child(("layer", layer.name.clone()))
+        let _ = out.select_slot(slot.child(("layer", layer.name.clone())))
+        let style = draw.marks.BandStyle { paint: .Solid(layer.colour.with_alpha(st.stack_fill_opacity)), tiled: true }
+        out.joined(layer_key.child("stack")) { out =>
+            for w in 0..own.xs.len().saturating_sub(1) {
+                if own.stacks[w] is .Some(a) && own.stacks[w + 1] is .Some(b) {
+                    let (low_a, low_b): (f32, f32) = if j > 0 { (a[j - 1], b[j - 1]) } else { (0.0, 0.0) }
+                    if a[j] > low_a || b[j] > low_b { out.band(layer_key.child(("band", w)), (own.xs[w], own.xs[w + 1]), draw.marks.BandEdges { a0: a[j], a1: low_a, b0: b[j], b1: low_b }, style) }
+                }
+            }
+        }
+    }
+    widget.core.back_to_body(mut out)
+    let y = plot.y1.round() + cx.hairline() * 0.5
+    out.line(key.child("base"), draw.marks.Point { x: plot.x0, y }, draw.marks.Point { x: plot.x1, y }, cx.hairline(), cx.ink(st.baseline))
+    let x = own.head.x0
+    if own.art is .Some(art) {
+        let b = cx.styles.bars
+        let rect = draw.marks.Rect.from_size(x, (own.head.centre().y - b.flag_h * 0.5).round(), b.flag_w, b.flag_h)
+        widget.core.draw_flag(mut out, key.child("flag"), rect, art, cx)
+        x = rect.x1 + b.flag_gap
+    }
+    out.text(key.child("name"), draw.marks.Point { x: x.round(), y: widget.core.baseline(own.head.y0, own.head.height(), own.name) }, own.name, cx.ink(st.panel_name_ink))
+    out.text(key.child("total"), draw.marks.Point { x: own.total_at.x.round(), y: (own.total_at.y + own.total.ascent).round() }, own.total, cx.ink(st.value_ink))
+    if plot.x0 <= p.panels[0].plot.x0 { out.text(key.child("top"), draw.marks.Point { x: (plot.x0 + 1.0).round(), y: (plot.y0 + p.top_label.ascent + 1.0).round() }, p.top_label, cx.ink(st.tick_ink)) }
+    if l.playback is .Some(at) {
+        let from = panel_x(p, i, at.1).round()
+        out.rect(key.child("future"), draw.marks.Rect.of(from, plot.y0, plot.x1, plot.y1), draw.marks.RectStyle.filled(cx.ink(st.future_tint)))
+        out.line(key.child("playback"), draw.marks.Point { x: from, y: plot.y0 }, draw.marks.Point { x: from, y: plot.y1 }, st.playback_stroke, cx.ink(st.playback_rule))
+    }
+}
