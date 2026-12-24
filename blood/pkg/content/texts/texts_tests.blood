@@ -59,7 +59,7 @@ test "numbers as a text asks for them" {
     for (value, format, shown) in [
         (Argument.Int32(5), "", "5"), (Argument.Int32(5), "%", "500%"), (Argument.Int32(5), "%%", "5%"), (Argument.Int32(-5), "+", "\x11R-5\x11!"), (Argument.Int32(-5), "-", "\x11G-5\x11!"), (Argument.Int32(0), "+", "\x11Y0\x11!")
         (Argument.Int32(5), "=", "+5"), (Argument.Int32(0), "_", ""), (Argument.Int32(5), "Y", "\x11Y5\x11!"), (Argument.Int32(999), "*", "999"), (Argument.Int32(1_234_567), "*", "1.23M"), (Argument.Int32(-1_500), "^0", "-1K"), (Argument.Int32(2_000_000_000), "^1", "2.0B"), (Argument.Int32(2_000_000_000), "*1", "2.0G")
-        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5")
+        (Argument.Fixed5(123_456), "", "1.23"), (Argument.Fixed5(150_000), "%0", "150%"), (Argument.Fixed5(100_000), "~", "1"), (Argument.Fixed5(123_400_000), "*1", "1.2K"), (Argument.Fixed5(99_950_000), "*1", "999.5"), (Argument.Fixed5(100_000_000), "*1", "1.0K")
         (Argument.Float32(1.5f32.to_bits()), "1", "1.5"), (Argument.Float32(0.25f32.to_bits()), "%0", "25%"), (Argument.Text("word"), "U", "Word"), (Argument.Text("Word"), "l", "word"), (Argument.Text(""), "Y", "\x11Y\x11!")
     ] { assert format_argument(value, format)? == shown }
     let exact = try format_argument(Argument.Float32(1), "7")
@@ -109,4 +109,51 @@ test "the first file that has a text counts, but one in a folder replace goes ov
         assert chosen_from(folder.join("known")?, list, .Some("l_german"))? == "german" && chosen_from(folder.join("other")?, list, .Some("german"))? == "english" && chosen_from(folder.join("none")?, list, .None)? == "english"
         assert chosen_from(folder.join("empty")?, "", .None)? == "localisation/languages.yml declares no language"
     }
+}
+
+/// A recording of the made-up installation of `content.layers`, as if the game had not proved that it loaded the mod.
+priv fn recorded_mount(root: str, game: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let (mount, found) = content.layers.gather(content.layers.options_of(root))?
+    let nobody = content.layers.Roster { dlc: [], mods: [] }
+    let doubted = content.layers.Roster { dlc: [], mods: [own.id.clone() for own in found.mods] }
+    let identity = content.layers.Identity { exe_hash: std.crypto.sha256("exe"), vanilla_hash: found.vanilla_hash, dlc: found.dlc.clone(), mods: found.mods.clone(), loaded: content.layers.Loaded { unproven: doubted, absent: nobody.clone(), order: nobody.clone(), shadowed: nobody } }
+    let written = try content.layers.write_pack(mount, identity, found.language, found.withheld, .Err("no tables"), "no equipment")
+    let _ = mount.close()
+    let bytes = written?
+    let length = bytes.len()
+    content.layers.mount_recorded(identity, .Some(content.layers.Pack.open(.Held(bytes), length)?), "", content.layers.ResolveOptions { game_dir: "$root/$game", user_dir: "$root/player", cache_dir: "$root/cache" })?
+}
+test "texts of a mod that the game did not prove it loaded are withheld" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-unproven")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        content.layers.put("$root/steamapps/common/Game/localisation/english/a_l_english.yml", "${MARK}l_english:\n BOTH: \"game\"\n ONE: \"game\"\n")?
+        content.layers.put("$root/steamapps/workshop/content/394360/111/localisation/english/z_l_english.yml", "${MARK}l_english:\n BOTH: \"mod\"\n TWO: \"mod\"\n")?
+        let mount = recorded_mount(root, "steamapps/common/Game")?
+        let read = try read(mount.layers(), "english")
+        let _ = mount.close()
+        let all = read?
+        assert all.get("ONE") == .Some("game") && all.get("TWO") == .Some(WITHHELD_TEXT) && all.get("BOTH") == .Some(WITHHELD_TEXT) && all.get("GONE") is .None
+        let why = "the game did not prove it loaded this layer as the recording expected"
+        assert all.withheld("TWO") is .Some(told) && told == "the text TWO is withheld: Mine defines it, and $why"
+        assert all.refused == ["2 texts that Mine defines are withheld: $why"]
+    }
+}
+test "art that is not at hand is not missing" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-art")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        content.layers.installation(root)?
+        let mount = recorded_mount(root, "nowhere")?
+        let shown = texture_of(mount.layers(), "gfx/flags/ONE.tga")
+        let _ = mount.close()
+        assert shown == "!texture gfx/flags/ONE.dds does not determine what the game draws: the art of layer 'Mine' is not mounted (the game folder is not set)"
+    }
+}
+priv fn texture_of(layers: content.layers.Layers, name: str) -> str needs { content.Reading } {
+    let read = try content.gui.native.resources.stack_texture(layers, name, content.image.Decode { force_pow2_textures: false })
+    match read { .Err(failure) => "!!${failure.why}", .Ok(found) => match found { .Err(refused) => "!${refused.why()}", .Ok(own) => own.path } }
 }

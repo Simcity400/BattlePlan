@@ -1,14 +1,10 @@
-"""Writes shows.blood: for every type of pkg/content that the comparison prints, functions that write a value the way
+"""Makes shows.blood: for every type of pkg/content that the comparison prints, functions that write a value the way
 Rust's `{:?}` does. The types are read from the package's own files, private fields included, as Rust's derive does.
-
-usage: shows.py OUT
+tools/blood/join.py writes the file before every command of the compiler.
 """
 from pathlib import Path
 import re
-import sys
 
-HERE = Path(__file__).parent
-PACKAGE = HERE.parents[2] / "pkg" / "content"
 ITEMS, GAP, DIAGNOSTICS, MODIFIERS = "Vec<content.parser.Item>", "Option<view content.parser.Gap>", "Vec<content.parser.Diagnostic>", "content.script.modifiers.Modifiers"
 POLITICS, MILITARY = "content.politics", "content.military"
 BY_NAME, BY_TOKEN, BY_BYTES = "std.BTreeMap<str, {}>", "std.BTreeMap<content.parser.Token, {}>", "std.BTreeMap<Vec<u8>, {}>"
@@ -69,6 +65,10 @@ WHOLE = {"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"}
 OPENED = re.compile(r"^(?:pub |priv )?(struct|enum) (\w+)(?:<[^>]*>)? \{", re.M)
 
 
+class Unread(Exception):
+    """A type that this script doesn't find or can't take apart."""
+
+
 def split(text, by=","):
     parts, depth, last = [], 0, 0
     for at, c in enumerate(text):
@@ -83,25 +83,25 @@ def split(text, by=","):
     return [part.strip() for part in parts if part.strip()]
 
 
-def declared():
+def declared(package):
     types = {}
-    for path in [*sorted(PACKAGE.rglob("*.blood")), HERE / "content.blood"]:
+    for path in [*sorted(package.rglob("*.blood")), Path(__file__).with_name("content.blood")]:
         if path.name.endswith("_tests.blood") or path.name == "package.blood":
             continue
         text = re.sub(r"^\s*///?.*$", "", path.read_text(encoding="utf-8"), flags=re.M)
-        space = re.search(r"^namespace (\S+)", text, re.M).group(1)
-        for found in OPENED.finditer(text):
+        space = re.search(r"^namespace (\S+)", text, re.M)
+        for found in OPENED.finditer(text) if space else ():
             depth, at = 1, found.end()
-            while depth:
+            while depth and at < len(text):
                 depth += {"{": 1, "}": -1}.get(text[at], 0)
                 at += 1
-            types[f"{space}.{found.group(2)}"] = (space, found.group(1), text[found.end():at - 1])
+            types[f"{space[1]}.{found.group(2)}"] = (space[1], found.group(1), text[found.end():at - 1])
     return types
 
 
 class Writer:
-    def __init__(self):
-        self.types, self.names, self.done, self.lines = declared(), {}, [], []
+    def __init__(self, package):
+        self.types, self.names, self.lines = declared(package), {}, []
 
     def full(self, name, space):
         if name.startswith(("std.", "game.")) or name in ("Option", "Vec", "Result", "Box", "Map"):
@@ -112,7 +112,7 @@ class Writer:
             if f"{space}.{name}" in self.types:
                 return f"{space}.{name}"
             space = space.rpartition(".")[0]
-        raise SystemExit(f"no type {name}")
+        raise Unread(f"pkg/content has no type {name}")
 
     def spelled(self, text, space):
         """The type with every name written in full."""
@@ -193,7 +193,9 @@ class Writer:
             return "\n    ".join([head, *lines, *([put(" }")] if split(inside) else [])]) + "\n}"
         arms = []
         for case in split(inside):
-            label, bracket, rest = re.match(r"(\w+)\s*([({]?)(.*)", case, re.S).groups()
+            if not (parts := re.match(r"(\w+)\s*([({]?)(.*)", case, re.S)):
+                raise Unread(f"no case of an enum: {case}")
+            label, bracket, rest = parts.groups()
             if not bracket:
                 arms.append(f".{label} => {put(label)}")
             elif bracket == "(":
@@ -222,7 +224,9 @@ def quoted(word):
 def fields(inside):
     found = []
     for part in split(inside):
-        name, of = re.sub(r"^(?:@\S+ )?(?:pub |priv )?", "", part).split(":", 1)
+        name, colon, of = re.sub(r"^(?:@\S+ )?(?:pub |priv )?", "", part).partition(":")
+        if not colon:
+            raise Unread(f"no field: {part}")
         found.append((name.strip(), of.split(" = ")[0].strip()))
     return found
 
@@ -258,13 +262,10 @@ fn {name}_told(mut out: std.bytes.Bytes, title: str, name: str, x: Result<{text}
 fn {name}_got(mut out: std.bytes.Bytes, title: str, name: str, x: Result<{lent}{text}, content.Refused>) {{ match x {{ .Ok(own) => say(mut out, title, name, {name}_seal(own)), .Err(refused) => say(mut out, title, name, "!${{refused.why}}") }} }}""")
 
 
-def main():
-    writer = Writer()
+def written(package):
+    """The functions as Blood source. `package` is the folder of pkg/content."""
+    writer = Writer(package)
     heads = [answers(name, writer.spelled(text, ""), writer.show(writer.spelled(text, ""))) for name, text in SHOWN.items()]
     save = [f"    out.push_str({quoted(field + ': ')})\n    {writer.show(writer.spelled(of, 'content.save'))}(mut out, save.{field})\n    out.push_byte('\\n')" for field, of in fields(writer.types["content.save.Save"][2])]
     heads.append("/// A save, each of its fields on a line.\nfn save_lines(mut out: std.bytes.Bytes, save: content.save.Save) {\n" + "\n".join(save) + "\n}")
-    Path(sys.argv[1]).write_text("/// Made by shows.py; not in the repository.\nnamespace parity_c4\n\n" + "\n\n".join(heads + writer.lines) + "\n", encoding="utf-8", newline="\n")
-
-
-if __name__ == "__main__":
-    main()
+    return "namespace parity_c4\n\n" + "\n\n".join(heads + writer.lines) + "\n"
