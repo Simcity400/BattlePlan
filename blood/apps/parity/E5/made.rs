@@ -6,6 +6,8 @@ use std::cell::RefCell;
 
 const COMBATS: usize = 3;
 const DEFINITIONS: usize = 0x4000_0000;
+const SUMMARY_KEYS: [u32; 5] = engine_native::naval_combat_summary_inputs::MODIFIER_KEYS;
+const DOCTRINE_KEYS: [u32; 3] = [0x301, 0x302, 0x303];
 
 pub struct Random(pub u64);
 impl Random {
@@ -78,16 +80,42 @@ impl Builder {
         }
     }
     fn terms(&mut self, at: usize) {
-        let count = self.r.below(4) as usize;
-        let data = self.f.allocate(count.max(1) * 16);
-        self.f.array(at, data, count);
-        let mut key = 0;
-        for entry in 0..count {
-            key += 1 + self.r.below(300) as u32;
+        let mut some: std::collections::BTreeSet<u32> = (0..self.r.below(4)).map(|_| 1 + self.r.below(900) as u32).collect();
+        for key in SUMMARY_KEYS.into_iter().chain(DOCTRINE_KEYS) { if self.r.one_in(4) { some.insert(key); } }
+        let data = self.f.allocate(some.len().max(1) * 16);
+        self.f.array(at, data, some.len());
+        for (entry, key) in some.into_iter().enumerate() {
             self.f.u32(data + entry * 16, key);
             let value = self.r.below(90_000) as i64 - 40_000;
             self.f.u64(data + entry * 16 + 8, value as u64);
         }
+    }
+    fn words(&mut self, doctrines: usize) -> [usize; 2] {
+        let mut names: Vec<Vec<u8>> = vec![Vec::new()];
+        for nth in 1..=doctrines { let mut name = self.word("doctrine"); name.extend(format!("_{nth}").bytes()); names.push(name) }
+        let lanes: [(&[u8], &[u8]); 2] = [(b"reach_of_", b"_factor"), (b"", b"_strength")];
+        let mut dictionary = Vec::new();
+        for nth in 1..=doctrines {
+            for (prefix, suffix) in lanes {
+                if self.r.one_in(4) { continue }
+                dictionary.push((names.len() as u32, self.r.pick(&DOCTRINE_KEYS)));
+                names.push([prefix, &names[nth], suffix].concat());
+            }
+        }
+        let table = self.f.allocate(names.len() * 32);
+        for (nth, name) in names.iter().enumerate() { self.text(table + nth * 32, name) }
+        for offset in [4, 12] { self.f.u32(LEXER_AT + offset, names.len() as u32 - 1) }
+        self.f.u64(LEXER_AT + 48, table as u64);
+        for offset in [56, 60] { self.f.u32(LEXER_AT + offset, names.len() as u32) }
+        let head = self.f.pointer(LEXER_AT + 0x48);
+        let data = self.f.allocate(dictionary.len() * 0x18);
+        let ring: Vec<usize> = std::iter::once(head).chain((0..dictionary.len()).map(|nth| data + nth * 0x18)).collect();
+        for (nth, &node) in ring.iter().enumerate() {
+            self.f.u64(node, ring[(nth + ring.len() - 1) % ring.len()] as u64);
+            self.f.u64(node + 8, ring[(nth + 1) % ring.len()] as u64);
+        }
+        for (node, (token, key)) in ring[1..].iter().zip(&dictionary) { self.f.u32(node + 0x10, *token); self.f.u32(node + 0x14, *key) }
+        lanes.map(|(prefix, suffix)| { let maker = self.f.allocate(0x60); self.text(maker + 0x10, prefix); self.text(maker + 0x30, suffix); maker })
     }
     fn tips(&mut self, at: usize) {
         let capacity = 1 + self.r.below(4) as usize;
@@ -306,6 +334,10 @@ pub fn game(seed: u64) -> Made {
         b.f.u32(template + 0x140, count as u32 + 1);
         b.f.u32(template + 0x144, count as u32);
     }
+    for slot in 0..COUNTRY_COUNT { b.terms(COUNTRY_BASE + slot * COUNTRY_STRIDE + 0x5b8) }
+    b.terms(WEATHER_AT + 0x58);
+    b.terms(TERRAIN + 0xb8);
+    let generators = b.words(5 + (seed % 4) as usize * 9);
     let sea = b.f.allocate(32);
     for i in 0..4 { let value = b.r.next(); b.f.u64(sea + i * 8, value) }
     b.f.u64(WEATHER_AT + 0x30, sea as u64);
@@ -348,9 +380,9 @@ pub fn game(seed: u64) -> Made {
     for rva in [0x033d_fa90, 0x033d_fb30] { let value = b.r.below(500_000); global(rva, &[value]) }
     let lexer: Vec<u64> = (0..8).map(|i| b.f.pointer(LEXER_AT + i * 8) as u64).collect();
     global(engine_native::cpdx_lexer::INITIALIZED_RVA.0, &lexer);
-    let (generator, dictionary) = (b.f.pointer(LEXER_AT + 0x40) as u64, b.f.pointer(LEXER_AT + 0x48) as u64);
-    global(0x0343_9158, &[generator]);
-    global(0x0343_9150, &[generator]);
+    let dictionary = b.f.pointer(LEXER_AT + 0x48) as u64;
+    global(0x0343_9158, &[generators[0] as u64]);
+    global(0x0343_9150, &[generators[1] as u64]);
     global(0x030f_eba8, &[dictionary]);
     let mut definitions = vec![0; 1024 * md::STRIDE];
     for key in 0..1024 {
