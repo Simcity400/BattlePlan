@@ -1,0 +1,52 @@
+/// `production.type-names`: the name of every equipment type that some design has belonged to since the first hour of the recording. A type
+/// that was named once stays named: the names are gathered along the whole line, over gaps and loads.
+namespace facts.production
+
+const TYPE_NAME_READS: [facts.kit.Field; 2] = [ARCHETYPE, facts.kit.LEXICAL_TOKENS.field("literal")]
+/// The finding tells it all; the hour itself is not read.
+pub fn type_names_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The places of its text and its picture.
+pub const EQUIPMENT_TYPE_NAME: u64 = 0
+pub const EQUIPMENT_TYPE_ART: u64 = 0
+
+/// From this hour on the word of a type is this.
+@derive(Eq, record.rows.Value)
+pub struct FoundTypeName { pub hour: i32, pub token: u32, pub word: Vec<u8> }
+/// By hour. Some 100 for a run.
+@derive(Eq, record.rows.Value)
+pub struct TypeNamesFound { pub names: Vec<FoundTypeName> }
+pub fn TypeNamesFound.nothing() -> TypeNamesFound { TypeNamesFound { names: [] } }
+impl facts.sweep.Lasting for TypeNamesFound {
+    fn name() -> str { "equipment-type-names" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: TypeNamesFound, first: i32, through: i32) -> bool {
+        let hours: Vec<i32> = [name.hour for name in found.names]
+        facts.sweep.in_hours(hours, first, through)
+    }
+}
+
+pub struct TypeNameSweep { found: TypeNamesFound, wake: i32 }
+pub fn TypeNameSweep.new() -> TypeNameSweep { TypeNameSweep { found: TypeNamesFound.nothing(), wake: std.i32.MAX } }
+pub fn TypeNameSweep.found(mut sweep: TypeNameSweep) -> TypeNamesFound { std.mem.replace(mut sweep.found, TypeNamesFound.nothing()) }
+impl facts.sweep.Sweep for TypeNameSweep {
+    fn reads(sweep: TypeNameSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; [field for field in TYPE_NAME_READS] }
+    fn hour(mut sweep: TypeNameSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: TypeNameSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: TypeNameSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: TypeNameSweep, through: i32) { let _ = (sweep.wake, through) }
+}
+
+/// The types that a line has named when it comes into a run, by number, and the first hour of the run that counts for it.
+pub struct TypeNamesShown { from: i32, words: Vec<(u32, str)> }
+pub fn TypeNamesShown.first(from: i32) -> TypeNamesShown { TypeNamesShown { from, words: [] } }
+/// `found`: what was found in the run that is left.
+pub fn TypeNamesShown.handed_on(entry: TypeNamesShown, over: facts.kit.Handover, found: TypeNamesFound) -> TypeNamesShown { sys.missing() }
+
+/// A row for each type, by number. An hour that cannot be told gives the names of before, without a reason. May cost 3 us; `held` reaches to
+/// the next new name.
+pub fn type_names(at: record.file.RunHour, found: TypeNamesFound, entry: TypeNamesShown) -> facts.kit.Answer { sys.missing() }
+/// `t#5031`
+pub fn type_names_key(key: facts.kit.RowKey) -> str { "t#${key.low}" }
+/// A name and a picture.
+pub fn type_names_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

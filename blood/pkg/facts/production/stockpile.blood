@@ -1,0 +1,53 @@
+/// `production.stockpile`: what every country has in store of each equipment type and design, what its lines make a day, and what it needs.
+/// One hour tells it all. Over time it has two lines for each type: the units stored, and the surplus or shortage as a share of the need.
+namespace facts.production
+
+const STOCKPILE_READS: [facts.kit.Field; 14] = [
+    facts.kit.STOCK_BY_VARIANT.field("amount"), facts.kit.PRODUCTION_LINES.field("country"), facts.kit.PRODUCTION_LINES.field("variant"), facts.kit.PRODUCTION_LINES.field("cost_raw"), facts.kit.PRODUCTION_LINES.field("speed_raw")
+    facts.kit.LOGISTICS_EQUIPMENT.field("token"), facts.kit.LOGISTICS_EQUIPMENT.field("balance_raw"), facts.kit.LOGISTICS_EQUIPMENT.field("stock_raw"), facts.kit.LOGISTICS_EQUIPMENT.field("available_raw")
+    facts.kit.COUNTRIES.field("convoys_raw"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("origin_link"), facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub fn stockpile_reads() -> Vec<facts.kit.Field> { with_holders(STOCKPILE_READS) }
+pub fn stockpile_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: units in store, units made a day, the need, what is left once it is met, and for a design the slot of the
+/// country whose it is.
+pub const IN_STORE: u64 = 0
+pub const MADE_A_DAY: u64 = 1
+pub const NEEDED: u64 = 2
+pub const LEFT_OVER: u64 = 3
+pub const DESIGN_ORIGIN: u64 = 4
+const STOCKPILE_DECIMALS: [u8; 5] = [5, 5, 5, 5, 0]
+/// Its text, the name, and its picture.
+pub const STOCK_NAME: u64 = 0
+pub const STOCK_ART: u64 = 0
+
+pub fn stockpile_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each type, and below it one for each design that the country stores or makes, by country and type.
+///
+/// Some 8,000 rows of all countries, 60 of one. May cost 300 us in a frame for all, 8 us for one country, which is all that the widgets
+/// ask.
+pub fn stockpile(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/t#5031` for a type, `GER#1/t#5031/v#77309411334` for a design of it.
+pub fn stockpile_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// A name and a picture. A design from another country is named as that country names it.
+pub fn stockpile_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// Whether the row is that of a type, and the number of its word.
+pub fn stock_type(answer: facts.kit.Answer, row: u64) -> Option<u32> { sys.missing() }
+
+/// Stands in the part of a line that is a share of the need, in hundredths of a percent. The part is the number of the type's word
+/// otherwise. Alone it is the share of types that could not be read.
+pub const NEED_SHARE: u32 = 2_147_483_648
+pub const NEED_SHARE_DECIMALS: u8 = 2
+
+/// Draws the lines. `convoys`: the words of the types that are convoys, which the game keeps in a pool of their own, or why nobody knows
+/// which they are.
+///
+/// Drawn hour by hour, but only for the countries whose stock, lines or needs moved, as the Rust app does (`Sums`). A step of the last
+/// hours of a chart may cost 10 us; a block of 256 steps is made once.
+pub struct StockpileDrawing { pub convoys: Result<Set<str>, str>, sums: Map<(u32, u32), (i64, i64)> }
+pub fn StockpileDrawing.new() -> StockpileDrawing { StockpileDrawing { convoys: .Ok(Set.new()), sums: Map.new() } }
+impl facts.sweep.Drawing for StockpileDrawing {
+    fn looks_at(drawing: StockpileDrawing) -> Vec<facts.kit.Field> { let _ = drawing.convoys is .Ok(_); stockpile_reads() }
+    fn put_lines(mut drawing: StockpileDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

@@ -1,0 +1,62 @@
+/// `production.civilian-use`: what a country's civilian factories work on, how many of them, what that gives a day, and both added up since
+/// the first hour of the campaign that was recorded.
+///
+/// It is one of the tables of rates over time (Rust's `dataset::totals`): a rate, the hour since which it stands, and what had come
+/// together up to that hour. Who shows it adds the hours since then.
+namespace facts.production
+
+const CIVILIAN_READS: [facts.kit.Field; 13] = [
+    facts.kit.COUNTRY_FACTORIES.field("civilian_used"), facts.kit.COUNTRY_FACTORIES.field("consumer_goods"), facts.kit.COUNTRY_FACTORIES.field("contract_payments"), facts.kit.COUNTRY_FACTORIES.field("special_projects")
+    facts.kit.COUNTRY_FACTORIES.field("license_imports"), facts.kit.COUNTRY_FACTORIES.field("trade_imports"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_overlord"), facts.kit.COUNTRY_FACTORIES.field("civilian_to_others")
+    facts.kit.COUNTRY_FACTORIES.field("civilian_unavailable"), facts.kit.COUNTRY_FACTORIES.field("sinks")
+    facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("power_raw"), facts.kit.COUNTRY_PRODUCTION_MODIFIERS.field("trees"), facts.kit.LEXICAL_TOKENS.field("literal")
+]
+/// Only whether the hour can be told; everything else is in the finding.
+pub fn civilian_use_reads() -> Vec<facts.kit.Field> { with_holders([facts.kit.COUNTRY_FACTORIES.rows()]) }
+pub fn civilian_use_name_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The places of the figures. `USE_FROM` is always empty: a use belongs to one country, `USE_COUNTRY`. Both sums reach up to `USE_SINCE`,
+/// in hundred-thousandths of a factory for an hour and of an IC a day for an hour.
+pub const USE_FROM: u64 = 0
+pub const USE_COUNTRY: u64 = 1
+pub const USE_SINCE: u64 = 2
+pub const USE_FACTORIES: u64 = 3
+pub const USE_IC: u64 = 4
+pub const USE_FACTORY_SUM: u64 = 5
+pub const USE_IC_SUM: u64 = 6
+const USE_DECIMALS: [u8; 7] = [0, 0, 0, 5, 5, 0, 0]
+/// The places of its texts and its colour: the part, the part that it splits, and its name.
+pub const USE_PART: u64 = 0
+pub const USE_ABOVE: u64 = 1
+pub const USE_NAME: u64 = 2
+pub const USE_PAINT: u64 = 0
+
+/// What a line brings into a run, and for the run itself a sum before each stretch in which neither factories nor output changed.
+pub struct CivilianEntry {
+    from: i32
+    /// By country and use: factories and IC for each hour, added up. The use as it is numbered in `uses`.
+    before: Vec<((u32, u64), (i64, i64))>
+    uses: Vec<FoundUse>
+    texts: Vec<str>
+    stretches: Vec<UseStretch>
+    uncounted: facts.kit.Uncounted
+}
+/// From `first` on a use took `factories` and gave `ic` a day; `sums`: both added up for the hours before, those of earlier runs among them.
+@derive(Copy)
+struct UseStretch { country: u32, code: u64, first: i32, factories: Option<i64>, ic: Option<i64>, sums: (i64, i64) }
+
+/// What a line has in a run that nothing is taken into. The two numbers of the game's files are asked here, once.
+pub fn CivilianEntry.first(from: i32, found: Option<view CivilianFound>) -> CivilianEntry needs { facts.kit.Content } { sys.missing() }
+/// `found`: what was found in the run that is left, `next`: in the one that begins. The hour of a load counts as the new run read it.
+pub fn CivilianEntry.handed_on(entry: CivilianEntry, over: facts.kit.Handover, found: CivilianFound, next: Option<view CivilianFound>) -> CivilianEntry needs { facts.kit.Content } { sys.missing() }
+
+pub fn civilian_use_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The uses at an hour, by country and number. In an hour that cannot be told the rows stay, with rates of 0 and what had come together.
+///
+/// Some 1,500 rows of all countries. May cost 60 us in a frame, 5 us for one country: one search by halves for each use. `held` reaches
+/// from one change to the next, which for one country is often a day or more.
+pub fn civilian_use(tables: facts.kit.Tables, at: record.file.RunHour, found: CivilianFound, entry: CivilianEntry, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// `?>1>1152921504606846976`: nobody, the slot and the number of the use.
+pub fn civilian_use_key(answer: facts.kit.Answer, row: u64) -> str { "?>${slot_in(answer.keys[row])}>${answer.keys[row].low}" }
+/// Three texts and a colour.
+pub fn civilian_use_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

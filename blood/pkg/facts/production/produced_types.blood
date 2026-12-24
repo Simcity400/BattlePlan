@@ -1,0 +1,37 @@
+/// `production.produced-types`: every equipment type that some country has produced, and how many units all countries together made of it
+/// since the first hour that was recorded. It is the list that a type is chosen from.
+namespace facts.production
+
+const PRODUCED_TYPE_READS: [facts.kit.Field; 7] = [
+    facts.kit.PRODUCED_VALUES.field("units"), facts.kit.PRODUCED_VALUES.field("units_reason"), facts.kit.PRODUCED_VALUES.field("units_without_refits"), facts.kit.PRODUCED_VALUES.field("units_without_refits_reason"), facts.kit.PRODUCED_VALUES.field("ic"), facts.kit.PRODUCED_VALUES.field("ic_reason")
+    facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub fn produced_types_reads() -> Vec<facts.kit.Field> { [field for field in PRODUCED_TYPE_READS] }
+/// The words of the types stand in the answer.
+pub fn produced_types_name_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The place of its only figure.
+pub const TYPE_UNITS: u64 = 0
+const PRODUCED_TYPE_DECIMALS: [u8; 1] = [5]
+/// The places of its texts and pictures. `TYPE_TOKEN`: the part of the type's lines in `production.produced`, as decimal text.
+pub const TYPE_TOKEN: u64 = 0
+pub const TYPE_NAME: u64 = 1
+pub const TYPE_FACTORY: u64 = 2
+pub const TYPE_CATEGORY: u64 = 3
+pub const TYPE_CATEGORY_KEY: u64 = 4
+pub const TYPE_KEY: u64 = 5
+pub const TYPE_ART: u64 = 0
+pub const TYPE_CATEGORY_ART: u64 = 1
+
+/// What the runs before had counted, by country and type, and the words of types that this run may not know any more.
+pub struct ProducedTypeTotals { made: facts.kit.Banked<(u32, u32)>, words: Map<u32, str> }
+pub fn ProducedTypeTotals.nothing() -> ProducedTypeTotals { ProducedTypeTotals { made: facts.kit.Banked.nothing(4), words: Map.new() } }
+pub fn ProducedTypeTotals.handed_on(before: ProducedTypeTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ProducedTypeTotals { sys.missing() }
+
+pub fn produced_types_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each type, by its number. Some 90 rows, added up over 130 countries: may cost 25 us in a frame.
+pub fn produced_types(tables: facts.kit.Tables, at: record.file.RunHour, before: ProducedTypeTotals, refits: bool) -> facts.kit.Answer { sys.missing() }
+/// `t#5031`
+pub fn produced_types_key(key: facts.kit.RowKey) -> str { "t#${key.low}" }
+/// Six texts and two pictures.
+pub fn produced_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

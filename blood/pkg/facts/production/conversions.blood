@@ -1,0 +1,85 @@
+/// `production.conversions`: what each production line converted, from which design to which, since the first hour of the campaign that
+/// was recorded, also of lines that have ended.
+///
+/// A line that ends takes its rows out of the tables, so what it had done stands in a finding (`ConversionsFound`): one row for each line and
+/// source that was gone, as it was read last. The others are read at the hour itself.
+namespace facts.production
+
+const CONVERSION_READS: [facts.kit.Field; 17] = [
+    facts.kit.PRODUCTION_LINE_OUTPUT.field("country"), facts.kit.PRODUCTION_LINE_OUTPUT.field("variant"), facts.kit.PRODUCTION_LINE_OUTPUT.field("units"), facts.kit.PRODUCTION_LINE_OUTPUT.field("since_hour")
+    facts.kit.PRODUCTION_LINE_OUTPUT.field("exact"), facts.kit.PRODUCTION_LINE_OUTPUT.field("spent_raw"), facts.kit.PRODUCTION_LINE_OUTPUT.field("purpose"), facts.kit.PRODUCTION_LINE_OUTPUT.field("ended"), facts.kit.PRODUCTION_LINE_OUTPUT.field("observed_since_creation")
+    facts.kit.PRODUCTION_LINE_CONVERSIONS.field("source"), facts.kit.PRODUCTION_LINE_CONVERSIONS.field("state"), facts.kit.PRODUCTION_LINE_CONVERSIONS.field("latest_hour")
+    facts.kit.PRODUCTION_LINES.field("active_factories"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), facts.kit.LEXICAL_TOKENS.field("literal"), facts.kit.CAMPAIGN_START
+]
+pub fn conversions_reads() -> Vec<facts.kit.Field> { with_holders(CONVERSION_READS) }
+pub fn conversions_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: IC spent, units converted, and the factories that work on it now.
+pub const CONVERTED_IC: u64 = 0
+pub const CONVERTED_UNITS: u64 = 1
+pub const CONVERTING_FACTORIES: u64 = 2
+const CONVERSION_DECIMALS: [u8; 3] = [5, 0, 0]
+/// The places of its texts and pictures.
+pub const CONVERSION_COUNTRY: u64 = 0
+pub const CONVERSION_FACTORY: u64 = 1
+pub const CONVERSION_CATEGORY: u64 = 2
+pub const CONVERSION_CATEGORY_KEY: u64 = 3
+pub const CONVERSION_TYPE: u64 = 4
+pub const CONVERTED_FROM: u64 = 5
+pub const CONVERTED_TO: u64 = 6
+pub const CONVERSION_CATEGORY_ART: u64 = 0
+pub const CONVERTED_FROM_ART: u64 = 1
+pub const CONVERTED_TO_ART: u64 = 2
+
+/// From what a line converted: a design, nothing because there was none in stock, or nobody knows, for a reason in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSource { pub state: u8, pub design: u64, pub why: u32 }
+/// What a line had converted from one source by the hour in which it was read last. `kind`: the number of the equipment type's word.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundConversion {
+    pub hour: i32
+    pub country: u32
+    pub line: u64
+    pub design: u64
+    pub kind: u32
+    pub source: FoundSource
+    pub spent: Option<i64>
+    pub units: Option<i64>
+    pub since: i32
+    pub whole_life: bool
+}
+/// Every list in the order of its hours. `dark`: hours in which the output of the lines could not be read; the rows then stay as they were.
+@derive(Eq, record.rows.Value)
+pub struct ConversionsFound { pub gone: Vec<FoundConversion>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn ConversionsFound.nothing() -> ConversionsFound { ConversionsFound { gone: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for ConversionsFound {
+    fn name() -> str { "equipment-conversions" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ConversionsFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+pub struct ConversionSweep { found: ConversionsFound, wake: i32 }
+pub fn ConversionSweep.new() -> ConversionSweep { ConversionSweep { found: ConversionsFound.nothing(), wake: std.i32.MAX } }
+pub fn ConversionSweep.found(mut sweep: ConversionSweep) -> ConversionsFound { std.mem.replace(mut sweep.found, ConversionsFound.nothing()) }
+impl facts.sweep.Sweep for ConversionSweep {
+    fn reads(sweep: ConversionSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; conversions_reads() }
+    fn hour(mut sweep: ConversionSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: ConversionSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: ConversionSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: ConversionSweep, through: i32) { sys.missing() }
+}
+
+/// What the runs before this one converted, by country, line, design and source, with the hours that were not counted.
+pub struct ConversionTotals { made: Vec<FoundConversion>, texts: Vec<str>, uncounted: facts.kit.Uncounted, missed: bool }
+pub fn ConversionTotals.nothing() -> ConversionTotals { ConversionTotals { made: [], texts: [], uncounted: facts.kit.Uncounted.nothing(), missed: false } }
+pub fn ConversionTotals.handed_on(before: ConversionTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ConversionsFound) -> ConversionTotals needs { facts.kit.Content } { sys.missing() }
+
+pub fn conversions_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each line and source, by country, equipment type, design, line and source.
+///
+/// Some 200 rows in a long campaign. May cost 20 us in a frame; the units move every hour.
+pub fn conversions(tables: facts.kit.Tables, at: record.file.RunHour, found: ConversionsFound, before: ConversionTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/t5031/v77309411334/l4294967352/v77309411301`, at the end `none` or `unread` where it came from no known design.
+pub fn conversions_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// Seven texts and three pictures.
+pub fn conversions_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

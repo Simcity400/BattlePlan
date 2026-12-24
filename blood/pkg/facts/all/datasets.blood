@@ -7,6 +7,42 @@ namespace facts.all
 pub enum Dataset {
     /// `production.lines`
     ProductionLines
+    /// `production.spending`
+    ProductionSpending { scope: facts.production.SpendingScope, refits: bool }
+    /// `production.construction`
+    ConstructionSpending
+    /// `production.repairs`
+    DockyardRepairs
+    /// `production.civilian-use`
+    CivilianUse
+    /// `production.conversions`
+    EquipmentConversions
+    /// `production.designs`
+    EquipmentDesigns
+    /// `production.design-stats`
+    DesignStats
+    /// `production.organisations`
+    IndustrialOrganisations
+    /// `production.produced`
+    EquipmentProduced { count: game.model.production_detail.ProducedCount, refits: bool, measure: facts.production.Measure }
+    /// `production.produced-types`
+    ProducedTypes { refits: bool }
+    /// `production.produced-models`
+    ProducedModels
+    /// `production.stockpile`
+    EquipmentStockpile
+    /// `production.losses`
+    EquipmentLost { source: facts.production.LossSource }
+    /// `production.spending-months`
+    SpendingMonths { scope: facts.production.MonthScope }
+    /// `production.spending-month-totals`
+    SpendingMonthTotals { scope: facts.production.MonthScope }
+    /// `production.construction-log`
+    ConstructionLog
+    /// `production.building-types`
+    BuildingTypes
+    /// `production.type-names`
+    EquipmentTypeNames
     /// `land.equipment-losses-months`
     EquipmentLossesMonths { ledger: facts.land.Ledger, stack: facts.land.Stack }
     /// `politics.power-spending`
@@ -75,6 +111,24 @@ pub fn Dataset.descriptor(dataset: Dataset) -> Descriptor {
             Column { key: "cost", label: "IC Per Unit", kind: .Figure, unit: "IC", decimals: 5 }
             Column { key: "mio", label: "MIO", kind: .Text }, Column { key: "mio-art", label: "MIO Icon", kind: .Art }
         ] }
+        .ProductionSpending { scope, refits } => production_spending_descriptor(scope, refits)
+        .ConstructionSpending => construction_descriptor()
+        .DockyardRepairs => repairs_descriptor()
+        .CivilianUse => civilian_use_descriptor()
+        .EquipmentConversions => conversions_descriptor()
+        .EquipmentDesigns => designs_descriptor()
+        .DesignStats => design_stats_descriptor()
+        .IndustrialOrganisations => organisations_descriptor()
+        .EquipmentProduced { count, refits, measure } => produced_descriptor(count, refits, measure)
+        .ProducedTypes { refits } => produced_types_descriptor(refits)
+        .ProducedModels => produced_models_descriptor()
+        .EquipmentStockpile => stockpile_descriptor()
+        .EquipmentLost { source } => equipment_lost_descriptor(source)
+        .SpendingMonths { scope } => spending_months_descriptor(scope)
+        .SpendingMonthTotals { scope } => spending_month_totals_descriptor(scope)
+        .ConstructionLog => construction_log_descriptor()
+        .BuildingTypes => building_types_descriptor()
+        .EquipmentTypeNames => type_names_descriptor()
         .EventChoices => Descriptor { name: "politics.event-choices", version: 19, choices: "", shape: .Log, title: "Event choices", needs_content: true, columns: [
             Column { key: "date", label: "Date", kind: .Figure }, Column { key: "event", label: "Event", kind: .Text }, Column { key: "kind", label: "Kind", kind: .Text }
             Column { key: "receiver", label: "Country", kind: .Figure }, Column { key: "option", label: "Choice", kind: .Text }, Column { key: "resolved", label: "Resolved", kind: .Figure }
@@ -156,6 +210,12 @@ priv fn Dataset.column_reads(dataset: Dataset) -> Vec<facts.kit.Field> { if data
 pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32> {
     match dataset {
         .ProductionLines => .Some(key.high.to_u32())
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .CivilianUse | .EquipmentConversions | .EquipmentDesigns | .IndustrialOrganisations => .Some(facts.production.slot_in(key))
+        .ProducedModels | .EquipmentStockpile | .EquipmentLost { .. } | .SpendingMonthTotals { .. } => .Some(facts.production.slot_in(key))
+        // The index of the stats is nobody's; whoever asks for a country's designs gets it besides.
+        .DesignStats => if key == facts.production.STAT_INDEX { .None } else { .Some(facts.production.slot_in(key)) }
+        .EquipmentProduced { .. } | .SpendingMonths { .. } => .Some(key.high.to_u32())
+        .ProducedTypes { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .None
         .EquipmentLossesMonths { .. } => .Some(facts.land.losses_slot(key))
         .EventChoices => .None
         .PowerSpending { .. } => .Some((key.high >> 32).to_u32())
@@ -167,6 +227,23 @@ pub fn Dataset.country_of(dataset: Dataset, key: facts.kit.RowKey) -> Option<u32
 pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_reads()
+        .ProductionSpending { .. } => facts.production.spending_reads()
+        .ConstructionSpending => facts.production.construction_reads()
+        .DockyardRepairs => facts.production.repairs_reads()
+        .CivilianUse => facts.production.civilian_use_reads()
+        .EquipmentConversions => facts.production.conversions_reads()
+        .EquipmentDesigns => facts.production.designs_reads()
+        .DesignStats => facts.production.design_stats_reads()
+        .IndustrialOrganisations => facts.production.organisations_reads()
+        .EquipmentProduced { .. } => facts.production.produced_reads()
+        .ProducedTypes { .. } => facts.production.produced_types_reads()
+        .ProducedModels => facts.production.produced_models_reads()
+        .EquipmentStockpile => facts.production.stockpile_reads()
+        .EquipmentLost { .. } => facts.production.lost_reads()
+        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => facts.production.months_reads()
+        .BuildingTypes => facts.production.building_types_reads()
+        .EquipmentTypeNames => facts.production.type_names_reads()
+        .ConstructionLog => []
         .EquipmentLossesMonths { .. } => facts.land.losses_reads()
         .PowerSpending { .. } => facts.politics.spending_reads()
         .EventChoices => []
@@ -177,6 +254,19 @@ pub fn Dataset.reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines => facts.production.lines_name_reads()
+        .ProductionSpending { .. } => facts.production.spending_name_reads()
+        .ConstructionSpending => facts.production.construction_name_reads()
+        .DockyardRepairs => facts.production.repairs_name_reads()
+        .CivilianUse => facts.production.civilian_use_name_reads()
+        .EquipmentConversions => facts.production.conversions_name_reads()
+        .EquipmentDesigns => facts.production.designs_name_reads()
+        .DesignStats => facts.production.design_stats_name_reads()
+        .IndustrialOrganisations => facts.production.organisations_name_reads()
+        .ProducedTypes { .. } => facts.production.produced_types_name_reads()
+        .ProducedModels => facts.production.produced_models_name_reads()
+        .EquipmentStockpile => facts.production.stockpile_name_reads()
+        .EquipmentLost { .. } => facts.production.lost_name_reads()
+        .EquipmentProduced { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -184,6 +274,9 @@ pub fn Dataset.name_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
     match dataset {
         .ProductionLines | .PowerSpending { .. } => [field for field in facts.kit.HOLDING_READS]
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => [field for field in facts.kit.HOLDING_READS]
+        .ProducedModels | .EquipmentStockpile | .EquipmentLost { .. } => [field for field in facts.kit.HOLDING_READS]
+        .CivilianUse | .EquipmentProduced { .. } | .ProducedTypes { .. } | .SpendingMonths { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
         .EquipmentLossesMonths { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -193,6 +286,14 @@ pub fn Dataset.key_reads(dataset: Dataset) -> Vec<facts.kit.Field> {
 pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     match dataset {
         .ProductionLines => []
+        .DockyardRepairs => [.DockyardRepairs]
+        .CivilianUse => [.CivilianUse]
+        .EquipmentConversions => [.EquipmentConversions]
+        .EquipmentLost { .. } => [.ShipsLost]
+        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => [.SpendingMonths, .DockyardRepairs]
+        .ConstructionLog => [.ConstructionProjects]
+        .EquipmentTypeNames => [.EquipmentTypeNames]
+        .ProductionSpending { .. } | .ConstructionSpending | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentProduced { .. } | .ProducedTypes { .. } | .ProducedModels | .EquipmentStockpile | .BuildingTypes => []
         .EquipmentLossesMonths { .. } => [.EquipmentLosses]
         .PowerSpending { .. } => [.PowerSpending]
         .EventChoices => [.EventChoices]
@@ -240,6 +341,18 @@ pub enum Brought {
     /// The dataset takes nothing along.
     Nothing
     Lines(Box<facts.production.LineTotals>)
+    ProductionSpent(Box<facts.production.SpendingTotals>)
+    ConstructionSpent(Box<facts.production.ConstructionTotals>)
+    Repaired(Box<facts.production.RepairEntry>)
+    CivilianUsed(Box<facts.production.CivilianEntry>)
+    Converted(Box<facts.production.ConversionTotals>)
+    Produced(Box<facts.production.ProducedTotals>)
+    TypesProduced(Box<facts.production.ProducedTypeTotals>)
+    ModelsProduced(Box<facts.production.ModelTotals>)
+    EquipmentLost(Box<facts.production.LostTotals>)
+    MonthSpent(Box<facts.production.MonthEntry>)
+    MonthsShown(Box<facts.production.MonthsShown>)
+    TypesNamed(Box<facts.production.TypeNamesShown>)
     Losses(Box<facts.land.LossEntry>)
     Spending(Box<facts.politics.SpendingEntry>)
 }
@@ -249,6 +362,19 @@ pub enum Brought {
 pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: [Found]) -> Entry needs { facts.kit.Content } {
     let brought: Brought = match dataset {
         .ProductionLines => .Lines(Box.new(facts.production.LineTotals.nothing()))
+        .ProductionSpending { .. } => .ProductionSpent(Box.new(facts.production.SpendingTotals.nothing()))
+        .ConstructionSpending => .ConstructionSpent(Box.new(facts.production.ConstructionTotals.nothing()))
+        .DockyardRepairs => .Repaired(Box.new(facts.production.RepairEntry.first(from)))
+        .CivilianUse => .CivilianUsed(Box.new(facts.production.CivilianEntry.first(from, civilian_use_of(found, run))))
+        .EquipmentConversions => .Converted(Box.new(facts.production.ConversionTotals.nothing()))
+        .EquipmentProduced { .. } => .Produced(Box.new(facts.production.ProducedTotals.nothing()))
+        .ProducedTypes { .. } => .TypesProduced(Box.new(facts.production.ProducedTypeTotals.nothing()))
+        .ProducedModels => .ModelsProduced(Box.new(facts.production.ModelTotals.nothing()))
+        .EquipmentLost { .. } => .EquipmentLost(Box.new(facts.production.LostTotals.nothing()))
+        .SpendingMonths { .. } => .MonthSpent(Box.new(facts.production.MonthEntry.first(from)))
+        .SpendingMonthTotals { .. } => .MonthsShown(Box.new(facts.production.MonthsShown.first(from)))
+        .EquipmentTypeNames => .TypesNamed(Box.new(facts.production.TypeNamesShown.first(from)))
+        .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .ConstructionLog | .BuildingTypes => .Nothing
         .EquipmentLossesMonths { .. } => .Losses(Box.new(facts.land.LossEntry.first(from)))
         .PowerSpending { currency } => .Spending(Box.new(facts.politics.SpendingEntry.first(from, spending_of(found, run), currency)))
         .EventChoices | .PoliticalPower | .Score | .Fuel | .OccupationReserve => .Nothing
@@ -261,6 +387,14 @@ pub fn Dataset.begins(dataset: Dataset, run: u32, from: i32, lost: bool, found: 
 pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
         .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
+        .ProductionSpending { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
+        .ConstructionSpending => [facts.kit.CONSTRUCTION_SPEND]
+        .EquipmentConversions => [facts.kit.PRODUCTION_LINE_OUTPUT, facts.kit.PRODUCTION_LINE_CONVERSIONS]
+        .EquipmentProduced { .. } | .ProducedTypes { .. } => [facts.kit.PRODUCED_VALUES]
+        .ProducedModels => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS]
+        .EquipmentLost { .. } => [facts.kit.EQUIPMENT_LOSS_TOTALS, facts.kit.PRODUCTION_TOTALS]
+        .SpendingMonths { .. } | .SpendingMonthTotals { .. } => [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]
+        .DockyardRepairs | .CivilianUse | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => []
         .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => []
         .PoliticalPower | .Score | .Fuel | .OccupationReserve => []
     }
@@ -273,6 +407,65 @@ pub fn Dataset.handed_on(dataset: Dataset, tables: facts.kit.Tables, over: facts
             let .Lines(totals) = before else { return .None }
             .Some(.Lines(Box.new(totals.view().handed_on(tables, over))))
         }
+        .ProductionSpending { .. } => {
+            let .ProductionSpent(totals) = before else { return .None }
+            .Some(.ProductionSpent(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .ConstructionSpending => {
+            let .ConstructionSpent(totals) = before else { return .None }
+            .Some(.ConstructionSpent(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .DockyardRepairs => {
+            let .Repaired(entry) = before else { return .None }
+            let .Some(own) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.Repaired(Box.new(entry.view().handed_on(over, own))))
+        }
+        .CivilianUse => {
+            let .CivilianUsed(entry) = before else { return .None }
+            let .Some(own) = civilian_use_of(found, over.at.run) else { return .None }
+            .Some(.CivilianUsed(Box.new(entry.view().handed_on(over, own, civilian_use_of(found, into)))))
+        }
+        .EquipmentConversions => {
+            let .Converted(totals) = before else { return .None }
+            let .Some(own) = conversions_of(found, over.at.run) else { return .None }
+            .Some(.Converted(Box.new(totals.view().handed_on(tables, over, own))))
+        }
+        .EquipmentProduced { .. } => {
+            let .Produced(totals) = before else { return .None }
+            .Some(.Produced(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .ProducedTypes { .. } => {
+            let .TypesProduced(totals) = before else { return .None }
+            .Some(.TypesProduced(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .ProducedModels => {
+            let .ModelsProduced(totals) = before else { return .None }
+            .Some(.ModelsProduced(Box.new(totals.view().handed_on(tables, over))))
+        }
+        .EquipmentLost { .. } => {
+            let .EquipmentLost(totals) = before else { return .None }
+            let .Some(own) = ships_lost_of(found, over.at.run) else { return .None }
+            .Some(.EquipmentLost(Box.new(totals.view().handed_on(tables, over, own))))
+        }
+        .SpendingMonths { .. } => {
+            let .MonthSpent(entry) = before else { return .None }
+            let .Some(own) = spent_months_of(found, over.at.run) else { return .None }
+            let .Some(repairs) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.MonthSpent(Box.new(entry.view().handed_on(tables, over, own, repairs))))
+        }
+        .SpendingMonthTotals { scope } => {
+            let .MonthsShown(entry) = before else { return .None }
+            let .Some(own) = spent_months_of(found, over.at.run) else { return .None }
+            let .Some(repairs) = repairs_of(found, over.at.run) else { return .None }
+            .Some(.MonthsShown(Box.new(entry.view().handed_on(tables, over, own, repairs, scope))))
+        }
+        .EquipmentTypeNames => {
+            let .TypesNamed(entry) = before else { return .None }
+            let .Some(own) = type_names_of(found, over.at.run) else { return .None }
+            .Some(.TypesNamed(Box.new(entry.view().handed_on(over, own))))
+        }
+        .ConstructionLog => .Some(.Nothing)
+        .EquipmentDesigns | .DesignStats | .IndustrialOrganisations | .EquipmentStockpile | .BuildingTypes => .None
         .EquipmentLossesMonths { ledger, stack } => {
             let .Losses(entry) = before else { return .None }
             let .Some(own) = losses_of(found, over.at.run) else { return .None }
@@ -300,10 +493,20 @@ pub enum OverTime {
 }
 /// Every dataset whose lines are drawn. A new one is a new case, in a box.
 @derive(facts.sweep.Drawing)
-pub enum AnyDrawing { OccupationReserve(Box<facts.wars.ReserveDrawing>) }
+pub enum AnyDrawing {
+    OccupationReserve(Box<facts.wars.ReserveDrawing>)
+    Produced(Box<facts.production.ProducedDrawing>)
+    SpendingMonths(Box<facts.production.MonthsDrawing>)
+    Stockpile(Box<facts.production.StockpileDrawing>)
+}
 pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
     match dataset {
         .ProductionLines | .EquipmentLossesMonths { .. } | .PowerSpending { .. } | .EventChoices => .Never
+        .EquipmentProduced { count, refits, measure } => .Drawn(.Produced(Box.new(facts.production.ProducedDrawing.new(count, refits, measure))))
+        .SpendingMonths { scope } => .Drawn(.SpendingMonths(Box.new(facts.production.MonthsDrawing.new(scope))))
+        .EquipmentStockpile => .Drawn(.Stockpile(Box.new(facts.production.StockpileDrawing.new())))
+        .ProductionSpending { .. } | .ConstructionSpending | .DockyardRepairs | .CivilianUse | .EquipmentConversions | .EquipmentDesigns | .DesignStats | .IndustrialOrganisations => .Never
+        .ProducedTypes { .. } | .ProducedModels | .EquipmentLost { .. } | .SpendingMonthTotals { .. } | .ConstructionLog | .BuildingTypes | .EquipmentTypeNames => .Never
         .OccupationReserve => .Drawn(.OccupationReserve(Box.new(facts.wars.ReserveDrawing {})))
         .PoliticalPower | .Score | .Fuel => if dataset.columns() is .Some(lines) { .Columns(Box.new(lines)) } else { .Never }
     }
@@ -312,6 +515,7 @@ pub fn Dataset.over_time(dataset: Dataset) -> OverTime {
 pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit.LogRows> from { found } {
     match dataset {
         .EventChoices => if found.choice_log is .Some(log) { .Some(log.log) } else { .None }
+        .ConstructionLog => if found.construction_log is .Some(log) { .Some(log.log) } else { .None }
         _ => .None
     }
 }
@@ -326,6 +530,17 @@ pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row:
             let now = facts.politics.ChoiceNow.of(log, row.row)
             for change in row.changes { if found[places[change.run]].choice_log is .Some(later) { now.change(later, change.at) } }
             now.put(events, log, own.run, mut answer)
+        }
+        .ConstructionLog => {
+            let own: view Found = found[places[row.run]]
+            let .Some(projects) = own.construction else { return 0 }
+            let .Some(log) = own.construction_log else { return 0 }
+            let now = facts.production.ProjectNow.of(projects, log, row.row, answer.at.hour)
+            for change in row.changes {
+                let later: view Found = found[places[change.run]]
+                if later.construction is .Some(more) && later.construction_log is .Some(changed) { now.change(more, changed, change.at, answer.at.hour) }
+            }
+            now.put(projects, log, own.run, mut answer)
         }
         _ => 0
     }

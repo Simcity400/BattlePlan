@@ -1,0 +1,63 @@
+/// `production.spending`: what military factories and dockyards spent, by source or purpose, equipment type and design, since the first
+/// hour of the campaign that was recorded.
+///
+/// The recorder counts `ProductionTotals` from nothing in every run, so a total is that of the hour and what the runs before had counted.
+namespace facts.production
+
+/// Which spending is split, and by what first.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum SpendingScope {
+    /// Military factories by source, land and air.
+    Military
+    /// Dockyards by equipment type.
+    Dockyards
+    /// Military factories on air or on land equipment, by purpose.
+    Air
+    Land
+    /// Dockyards by purpose: new ships, refits.
+    DockyardPurposes
+}
+/// As it is written in a dataset's choices.
+pub fn SpendingScope.word(scope: SpendingScope) -> str { match scope { .Military => "military", .Dockyards => "dockyards", .Air => "air", .Land => "land", .DockyardPurposes => "dockyard-purposes" } }
+/// Whether it splits by purpose. Then refits and conversions stand in it, whatever was chosen about them.
+pub fn SpendingScope.splits_purposes(scope: SpendingScope) -> bool { scope != .Military && scope != .Dockyards }
+
+const SPENDING_READS: [facts.kit.Field; 14] = [
+    facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_TOTALS.field("unproven"), facts.kit.PRODUCTION_TOTALS.field("archetype")
+    facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent"), facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent_without_refits")
+    facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
+    facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("origin_link"), facts.kit.VARIANT_DEFINITIONS.field("design")
+    facts.kit.LEXICAL_TOKENS.field("literal")
+]
+pub fn spending_reads() -> Vec<facts.kit.Field> { with_holders(SPENDING_READS) }
+pub fn spending_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: the IC, and whether a type can be converted or refitted, which only the rows of types say.
+pub const SPENT_IC: u64 = 0
+pub const REWORKS: u64 = 1
+const SPENT_DECIMALS: [u8; 2] = [5, 0]
+
+/// What the runs before this one spent. It is the same for every scope.
+pub struct SpendingTotals {
+    /// By country, design and purpose: the IC, and how many runs could not tell theirs.
+    designs: facts.kit.Banked<(u32, u64, u8)>
+    /// By country: in all and without refits, and how many runs could not tell each.
+    countries: facts.kit.Banked<u32>
+}
+pub fn SpendingTotals.nothing() -> SpendingTotals { SpendingTotals { designs: facts.kit.Banked.nothing(2), countries: facts.kit.Banked.nothing(4) } }
+/// What the next run goes on from. Once for each run of a line, when it is made ready.
+pub fn SpendingTotals.handed_on(before: SpendingTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> SpendingTotals { sys.missing() }
+
+/// The first table without which the hour cannot be told.
+pub fn spending_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The spending at an hour. `refits`: whether `.Military` and `.Dockyards` count refits and conversions. Rows by country, then by part.
+///
+/// Some 3,000 rows of all countries. May cost 150 us in a frame, 15 us for one country (`which`), which is what every widget but an
+/// agent's asks. The totals move in every hour in which a factory works, so a drag asks it anew each time.
+pub fn spending(tables: facts.kit.Tables, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// See `part_names`. Keys: `part_key`.
+pub fn spending_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, answer, rows, true) }
+
+/// Whether a type can be converted or refitted, by what the game's files say and by the designs that it can be turned into. `targets`: the
+/// number of each design in the recording that could be one. Kept by type: the answer asks once for each of its types.
+fn can_be_reworked(tables: facts.kit.Tables, equipment: str, targets: [u64]) -> facts.kit.Figure needs { facts.kit.Content } { sys.missing() }

@@ -1,0 +1,57 @@
+/// What the family's tables of parts have in common: the spending of factories, of construction and of dockyards on repairs, and
+/// equipment losses. A country's whole is split by source, purpose or cause, that by equipment type or building, and that by design.
+///
+/// The ids of a row stand as those of `politics.power-spending` do, so that one projection serves both: the owner's slot, the word of the
+/// part, the words of the parts above it, what is said beside the row, and what its name is made from. The last is a design's number, the
+/// word of a type or a building, or a saying where nobody can tell.
+namespace facts.production
+
+const ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+/// How many ids a row of a parts table has.
+pub const PART_IDS: u64 = 5
+/// The places of its texts, its pictures and its colour in what `names` gives, in the order of the columns.
+pub const PART_OWNER: u64 = 0
+pub const PART_WORD: u64 = 1
+pub const PART_ABOVE: u64 = 2
+pub const PART_NAME: u64 = 3
+pub const PART_COMPOSITION: u64 = 4
+pub const PART_FACTORY: u64 = 5
+pub const PART_CATEGORY: u64 = 6
+pub const PART_CATEGORY_KEY: u64 = 7
+pub const PART_ART: u64 = 0
+pub const PART_CATEGORY_ART: u64 = 1
+pub const PART_PAINT: u64 = 0
+
+/// Some columns, and those that tell who holds which slot.
+fn with_holders(own: [facts.kit.Field]) -> Vec<facts.kit.Field> {
+    let fields = own.to_vec()
+    for field in facts.kit.HOLDING_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+/// What the names of designs and of their types rest on.
+fn design_and_type_reads() -> Vec<facts.kit.Field> {
+    let fields = facts.shared.design_reads()
+    fields.push(ARCHETYPE)
+    fields
+}
+
+/// Whose row it is. Every dataset of the family but `production.lines` and those without countries has the slot in the upper half of
+/// `RowKey.high`.
+pub fn slot_in(key: facts.kit.RowKey) -> u32 { (key.high >> 32).to_u32() }
+/// How far below its country's whole a row of a parts table stands: 0 the whole itself, up to 3 for a design below its type below a
+/// purpose. The two bits below the slot.
+pub fn part_depth(key: facts.kit.RowKey) -> u64 { (key.high >> 30) & 3 }
+/// The word of a row's own part: `air`, `t5031`, `v77309411334`. Nothing for a whole. Costs a copy of the word.
+pub fn part_word(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * PART_IDS + 1] is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
+/// The words of the parts above it, `air/t5031`, or nothing for a whole and for a part right below it.
+pub fn part_above(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * PART_IDS + 2] is .Word(place) { .Some(answer.words[place.to_u64()].clone()) } else { .None } }
+/// Why the row is not split any further, or not whole, or nothing.
+pub fn said_beside(answer: facts.kit.Answer, row: u64) -> Option<str> { if answer.ids[row * PART_IDS + 3] is .Said(place) { .Some(answer.sayings[place.to_u64() - 1].reason.text().to_owned()) } else { .None } }
+
+/// The key of a row of a parts table: `GER#1` for a whole, `GER#1/air/t5031/v77309411334` for a design.
+pub fn part_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// The names of some rows of a parts table: eight texts, two pictures and one colour, at the places above. `has_categories`: false for
+/// construction, which has none of the last three texts and no second picture. Up to 2 us a row that names a design, less for the others;
+/// a widget shows 10 to 40 and `names` keeps what it has said.
+fn part_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32], has_categories: bool) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

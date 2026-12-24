@@ -1,0 +1,39 @@
+/// The finding behind the spending of each month: what had been spent in a run when a month ended, and since when something is missing.
+///
+/// The recorder's totals only grow, so a month's spending is what they held in its last hour less what they held in that of the month
+/// before. A sweep has to look at one hour a month, and at those in which a total came back smaller, because counting began anew.
+namespace facts.production
+
+/// What a country had spent in the run up to `hour`, the last of a month or of a stretch that could be read, on designs of one kind (0 land,
+/// 1 air, 2 naval, 255 not known) for one purpose. Only where that is another amount than a month before. `why`: a place in `texts`, or 0
+/// when the amount is known.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpent { pub country: u32, pub kind: u8, pub purpose: u8, pub hour: i32, pub spent: i64, pub why: u32 }
+/// From this hour of a month on, what a country spends in it is not known. `began`: only that counting began then, not at the month's start.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundMonthLack { pub hour: i32, pub month: i32, pub country: u32, pub began: bool, pub why: u32 }
+/// The slots that somebody held in the last hour of a month, or in the last hour before it that could be read.
+@derive(Eq, record.rows.Value)
+pub struct FoundMonthEnd { pub hour: i32, pub month: i32, pub held: Vec<u32> }
+
+/// `spent`: by country, kind, purpose and hour; the other lists by hour. The first of `texts` is empty.
+@derive(Eq, record.rows.Value)
+pub struct SpentMonths { pub spent: Vec<FoundSpent>, pub lacks: Vec<FoundMonthLack>, pub ends: Vec<FoundMonthEnd>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn SpentMonths.nothing() -> SpentMonths { SpentMonths { spent: [], lacks: [], ends: [], dark: [], texts: [std.bytes.of_str("")] } }
+impl facts.sweep.Lasting for SpentMonths {
+    fn name() -> str { "spending-months" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: SpentMonths, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+pub struct MonthSweep { found: SpentMonths, wake: i32 }
+pub fn MonthSweep.new() -> MonthSweep { MonthSweep { found: SpentMonths.nothing(), wake: std.i32.MIN } }
+pub fn MonthSweep.found(mut sweep: MonthSweep) -> SpentMonths { std.mem.replace(mut sweep.found, SpentMonths.nothing()) }
+impl facts.sweep.Sweep for MonthSweep {
+    fn reads(sweep: MonthSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; months_reads() }
+    fn hour(mut sweep: MonthSweep, mut past: facts.sweep.Past) { sys.missing() }
+    /// The last hour of the running month.
+    fn wake(sweep: MonthSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: MonthSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: MonthSweep, through: i32) { sys.missing() }
+}

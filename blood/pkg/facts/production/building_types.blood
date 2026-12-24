@@ -1,0 +1,21 @@
+/// `production.building-types`: every type of building that the game's files know, for the list that building types are chosen from. It rests
+/// on the game's files alone and is the same in every hour.
+namespace facts.production
+
+pub fn building_types_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The places of its text and its picture.
+pub const BUILDING_TYPE_NAME: u64 = 0
+pub const BUILDING_TYPE_ART: u64 = 0
+
+/// A row for each type, in the order in which the game's files declare them. Its key is that place, its word in small letters stands in the
+/// ids. Some 60 rows; asked once for a recording, because `held` never ends.
+pub fn building_types(at: record.file.RunHour) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `industrial_complex`
+pub fn building_types_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// A name and a picture.
+pub fn building_types_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// The picture of a building: its own special icon, or its place in the strip of icons that the game's production screen shows. Both logs
+/// and lists use it.
+fn building_art(word: str, short: str) -> Option<facts.kit.Art> needs { facts.kit.Content } { sys.missing() }

@@ -1,0 +1,36 @@
+/// `production.repairs`: the dockyard IC that a country spent on repairs, by equipment type and design, since the first hour of the
+/// campaign that was recorded.
+namespace facts.production
+
+const REPAIR_READS: [facts.kit.Field; 2] = [facts.kit.DOCKYARD_REPAIR_RATES.field("rate"), facts.kit.DOCKYARD_REPAIR_RATES.field("split_known")]
+const REPAIR_FIGURE_READS: [facts.kit.Field; 4] = [facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.LEXICAL_TOKENS.field("literal")]
+/// The hour is needed to say who stands where and which type a design is of; the sums come from the finding.
+pub fn repairs_reads() -> Vec<facts.kit.Field> { with_holders(REPAIR_FIGURE_READS) }
+pub fn repairs_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The place of its only figure, the IC.
+pub const REPAIRED_IC: u64 = 0
+/// The Rust app tells a sum exactly where decimals can (a 24th of a hundred-thousandth, three of which go together, needs eight), and
+/// otherwise rounds it to the sixth. Eight hold both.
+const REPAIRED_DECIMALS: [u8; 1] = [8]
+
+/// What a line brings into a run. `from`: the first hour of the run that counts on top. The hour of a load counts as this run read it.
+pub struct RepairEntry {
+    from: i32
+    /// By country and design (0: none), in 24 times 100,000 parts of an IC.
+    before: Vec<((u32, u64), i64)>
+    /// By country: since when something is missing, and why.
+    gaps: Vec<FoundRepairGap>
+    texts: Vec<str>
+}
+pub fn RepairEntry.first(from: i32) -> RepairEntry { RepairEntry { from, before: [], gaps: [], texts: [] } }
+/// `found`: what was found in the run that is left.
+pub fn RepairEntry.handed_on(entry: RepairEntry, over: facts.kit.Handover, found: RepairsFound) -> RepairEntry { sys.missing() }
+
+pub fn repairs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A country's whole, its equipment types and their designs, with "Unattributed" and "Unrecorded Hours" as parts of their own.
+///
+/// Some 600 rows of all countries. May cost 40 us in a frame, 5 us for one country: two searches by halves for each design.
+pub fn repairs(tables: facts.kit.Tables, at: record.file.RunHour, found: RepairsFound, entry: RepairEntry, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// See `part_names`. Keys: `part_key`.
+pub fn repairs_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, answer, rows, true) }

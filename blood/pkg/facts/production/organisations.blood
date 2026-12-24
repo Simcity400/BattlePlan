@@ -1,0 +1,37 @@
+/// `production.organisations`: the industrial organisations of every country, their size, funds, traits and policy. One hour tells it all.
+namespace facts.production
+
+const ORGANISATION_FIGURE_READS: [facts.kit.Field; 9] = [
+    facts.kit.INDUSTRIAL_ORGANISATIONS.field("country"), facts.kit.INDUSTRIAL_ORGANISATIONS.field("owner"), facts.kit.INDUSTRIAL_ORGANISATIONS.field("token"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.size"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.funds_raw")
+    facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.points"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.policy"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("state.cooldown_hour"), facts.kit.INDUSTRIAL_ORGANISATION_DETAILS.field("unlocked")
+]
+pub fn organisations_reads() -> Vec<facts.kit.Field> { with_holders(ORGANISATION_FIGURE_READS) }
+pub fn organisations_name_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders([facts.kit.LEXICAL_TOKENS.field("literal")])
+    for field in facts.shared.ORGANISATION_READS { fields.push(field) }
+    fields
+}
+
+/// The places of the figures.
+pub const ORGANISATION_SIZE: u64 = 0
+pub const ORGANISATION_FUNDS: u64 = 1
+pub const ORGANISATION_TRAITS: u64 = 2
+pub const ORGANISATION_POINTS: u64 = 3
+pub const ORGANISATION_COOLDOWN: u64 = 4
+const ORGANISATION_DECIMALS: [u8; 5] = [0, 0, 0, 0, 0]
+/// The places of its texts and its picture.
+pub const ORGANISATION_NAMED: u64 = 0
+pub const ORGANISATION_POLICY: u64 = 1
+pub const ORGANISATION_ART: u64 = 0
+
+pub fn organisations_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each organisation, by country and number.
+///
+/// Some 700 rows. May cost 30 us for all, 2 us for one country. `held` ends at midnight as long as a cooldown runs: it is told in whole days.
+pub fn organisations(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// `GER#1/4294967311`: the tag, the slot of the country and the number of the organisation.
+pub fn organisations_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { designs_key(holding, key) }
+/// Its name and its policy's, and its picture. A name that the game's files work out is right for the hour only (`Names.passing`).
+pub fn organisations_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+/// The number of the organisation in a row's key as people and saved pages spell it: `GER#1/4294967311` gives 4294967311.
+pub fn organisation_in(key: str) -> Option<u64> { sys.missing() }

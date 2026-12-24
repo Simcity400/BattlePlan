@@ -1,0 +1,41 @@
+/// The finding behind the use of civilian factories: how many factories each use of a country took in every stretch of hours, and how much
+/// power and which modifiers decided what a factory gave.
+///
+/// What a factory gives also rests on two numbers of the game's files, so it is not worked out here but once for each run when a line is
+/// made ready (`CivilianEntry`).
+namespace facts.production
+
+/// A use of a country's civilian factories, by the number it has in the Rust app: 0 the whole, the top part in the upper four bits, the
+/// split below it in the next four, the building or the source of a project in the rest. `text`: what its name is made from, a place in
+/// `texts`: a building's word, a source's word, or why it has none.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundUse { pub code: u64, pub named: u8, pub text: u32 }
+/// How many factories a use took from hour `first` on, in hundred-thousandths. Nothing: not recorded. `gone`: the country does not have
+/// this use any more.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundTaken { pub country: u32, pub used: u32, pub first: i32, pub factories: Option<i64>, pub gone: bool }
+/// The power share and what the lack of power costs, from hour `first` on, or why one of them is not known (a place in `texts`).
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundPower { pub country: u32, pub first: i32, pub power: i64, pub impact: i64, pub why: Option<u32> }
+
+/// `taken`: by country, use and hour. `power`: by country and hour. `dark`: hours in which who held what or the factories were not whole.
+@derive(Eq, record.rows.Value)
+pub struct CivilianFound { pub uses: Vec<FoundUse>, pub taken: Vec<FoundTaken>, pub power: Vec<FoundPower>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn CivilianFound.nothing() -> CivilianFound { CivilianFound { uses: [], taken: [], power: [], dark: [], texts: [] } }
+
+impl facts.sweep.Lasting for CivilianFound {
+    fn name() -> str { "civilian-use" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: CivilianFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+pub struct CivilianSweep { found: CivilianFound, wake: i32 }
+pub fn CivilianSweep.new() -> CivilianSweep { CivilianSweep { found: CivilianFound.nothing(), wake: std.i32.MAX } }
+pub fn CivilianSweep.found(mut sweep: CivilianSweep) -> CivilianFound { std.mem.replace(mut sweep.found, CivilianFound.nothing()) }
+impl facts.sweep.Sweep for CivilianSweep {
+    fn reads(sweep: CivilianSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; with_holders(CIVILIAN_READS) }
+    fn hour(mut sweep: CivilianSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: CivilianSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: CivilianSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: CivilianSweep, through: i32) { sys.missing() }
+}

@@ -1,0 +1,48 @@
+/// `production.design-stats`: every stat of every design, packed into one text a design as the Rust app has it, and a row that says which
+/// place of the text is which stat.
+///
+/// Its answer holds no figure and no text, only which designs there are. The text of a design is made when somebody asks for its name
+/// (`design_stats_names`), so a comparison of six designs packs six and not six thousand.
+namespace facts.production
+
+const STAT_READS: [facts.kit.Field; 2] = [facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_STATS.rows()]
+const STAT_NAME_READS: [facts.kit.Field; 12] = [
+    facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_DEFINITIONS.field("design"), facts.kit.VARIANT_STATS.field("values[0]"), facts.kit.VARIANT_STATS.field("values[1]"), facts.kit.VARIANT_STATS.field("values[2]"), facts.kit.VARIANT_STATS.field("values[3]")
+    facts.kit.VARIANT_STATS.field("values[4]"), facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[6]"), facts.kit.VARIANT_STATS.field("values[7]"), facts.kit.VARIANT_STATS.field("values[8]"), facts.kit.VARIANT_STATS.field("values[9]")
+]
+pub fn design_stats_reads() -> Vec<facts.kit.Field> { with_holders(STAT_READS) }
+pub fn design_stats_name_reads() -> Vec<facts.kit.Field> { with_holders(STAT_NAME_READS) }
+
+/// The row that names the stats.
+pub const STAT_INDEX: facts.kit.RowKey = facts.kit.RowKey { high: 0, low: 0 }
+
+pub fn design_stats_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// The index row first, then a row for each design as in `designs`. May cost 100 us for all, 2 us for the six keys that a comparison asks
+/// (`Which.Keys`).
+pub fn design_stats(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// The index row as the Rust app spells it, or as `designs_key`.
+pub fn design_stats_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { if key == STAT_INDEX { "\u{24}stats" } else { designs_key(holding, key) } }
+/// One text: the packed stats of the design, or the words of all stats for the index row. Some 5 us a design.
+pub fn design_stats_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// Which place in a packed text is which stat, read out of the text of the index row. Keep it as long as that text stays the same.
+pub struct StatIndex { places: Map<str, u32>, count: u32 }
+pub fn StatIndex.of(text: str) -> StatIndex { sys.missing() }
+pub fn StatIndex.count(index: StatIndex) -> u32 { index.count }
+/// `index.place("build_cost_ic")`. Nothing for a word that is no stat.
+pub fn StatIndex.place(index: StatIndex, stat: str) -> Option<u32> { index.places.get_cloned(stat) }
+
+/// The stats of one design, unpacked. Keep them as long as the text stays the same: unpacking costs some 2 us, a question under 0.1.
+pub struct DesignStats {
+    /// The ten stats that the recorder reads by themselves, or why there are none.
+    lanes: Result<[Option<i64>; 10], str>
+    /// The others, by their places: which of them are zero, and the rest. Or why there are none.
+    zero: Vec<u8>
+    others: Vec<(u32, i64)>
+    lacking: Option<str>
+}
+/// Nothing for a text that is no packed design.
+pub fn DesignStats.of(text: str) -> Option<DesignStats> { sys.missing() }
+/// `stats.value(index, "build_cost_ic")`: with five decimals, or why there is none: not recorded, zero and so not listed by the game, or no
+/// stat of this kind of equipment.
+pub fn DesignStats.value(stats: DesignStats, index: StatIndex, stat: str) -> value.Value<value.number.Fixed> { sys.missing() }

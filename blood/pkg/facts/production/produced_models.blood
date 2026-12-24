@@ -1,0 +1,71 @@
+/// `production.produced-models`: what every country has produced of each design, in units and in IC, new, converted and refitted, since the
+/// first hour that was recorded. The views of what was produced are all made from it.
+///
+/// The counts stand in the row's ids, and views take them from there (`model_counts`). The packed text that agents are given is made from
+/// the same ids when somebody asks for the names.
+namespace facts.production
+
+const MODEL_READS: [facts.kit.Field; 14] = [
+    facts.kit.PRODUCTION_TOTALS.field("units"), facts.kit.PRODUCTION_TOTALS.field("inexact_rows"), facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_TOTALS.field("archetype")
+    facts.kit.PRODUCTION_COUNTRY_TOTALS.field("units"), facts.kit.PRODUCTION_COVERAGE.field("observation_since"), facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
+    facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units_exact"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("spent_raw"), ARCHETYPE
+]
+pub fn produced_models_reads() -> Vec<facts.kit.Field> { with_holders(MODEL_READS) }
+pub fn produced_models_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: whether the design's type can be converted or refitted, and the marks below.
+pub const MODEL_REWORKS: u64 = 0
+pub const MODEL_FLAGS: u64 = 1
+const MODEL_DECIMALS: [u8; 2] = [0, 0]
+/// What the marks of a country's row say: its production was recorded, that of rocket sites was, and a load missed hours, so that every
+/// total is at least its amount. Those of a design's: its type was recorded, and a rocket site made it.
+pub const WAS_RECORDED: i64 = 1
+pub const HAS_ROCKETS: i64 = 2
+pub const MISSED_A_LOAD: i64 = 4
+pub const KNOWN_TYPE: i64 = 1
+pub const IS_ROCKET: i64 = 2
+/// The places of its texts and pictures.
+pub const MODEL_NAME: u64 = 0
+pub const MODEL_TYPE: u64 = 1
+pub const MODEL_FACTORY: u64 = 2
+pub const MODEL_CATEGORY: u64 = 3
+pub const MODEL_CATEGORY_KEY: u64 = 4
+pub const MODEL_TYPE_KEY: u64 = 5
+pub const MODEL_PAYLOAD: u64 = 6
+pub const MODEL_CATEGORY_ART: u64 = 0
+pub const MODEL_ART: u64 = 1
+
+/// What the runs before had counted: by country, design and purpose, by country and design of a rocket site, and what of a country's
+/// production was not known at the end of a run.
+pub struct ModelTotals {
+    designs: facts.kit.Banked<(u32, u64, u8)>
+    rockets: facts.kit.Banked<(u32, u64)>
+    unknown: Vec<(u32, game.model.production_detail.ProductionCoverage)>
+}
+pub fn ModelTotals.nothing() -> ModelTotals { ModelTotals { designs: facts.kit.Banked.nothing(4), rockets: facts.kit.Banked.nothing(3), unknown: [] } }
+pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ModelTotals { sys.missing() }
+
+pub fn produced_models_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// Each country's own row, then its designs, by country and design.
+///
+/// Some 4,000 rows. May cost 120 us in a frame for all, which a race of countries asks, and 5 us for one country. The Rust app keeps the
+/// decoded rows of two hours (`Produced::read_cached`) because it packs them into texts and reads them back; nothing is packed here.
+pub fn produced_models(tables: facts.kit.Tables, at: record.file.RunHour, before: ModelTotals, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `C/GER#1` for a country, `M/GER#1/d:77309411334` for a design, `M/GER#1/r:77309411334` for one of a rocket site.
+pub fn produced_models_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// Seven texts and two pictures.
+pub fn produced_models_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// What a row is about.
+@derive(Copy, Eq)
+pub enum ModelRow { Country, Design(u64), Rocket(u64) }
+pub fn model_row(answer: facts.kit.Answer, row: u64) -> ModelRow { sys.missing() }
+/// What a country made of a design, one for each purpose in which it made any: up to four, by the number of the purpose. Copies them out of
+/// the ids, some 20 ns; no list is made.
+pub fn model_counts(answer: facts.kit.Answer, row: u64, mut out: [game.model.production_detail.DesignRow; 4]) -> u64 { sys.missing() }
+pub fn rocket_counts(answer: facts.kit.Answer, row: u64) -> game.model.production_detail.RocketRow { sys.missing() }
+/// From which hour on something is missing in what a country made, for a country's row.
+pub fn model_coverage(answer: facts.kit.Answer, row: u64) -> Option<game.model.production_detail.ProductionCoverage> { sys.missing() }
+/// The word of a design's type and its category, without asking for names: what a tree of categories and types is put together from.
+pub fn model_type(answer: facts.kit.Answer, row: u64) -> Option<view str> from { answer } { sys.missing() }
+pub fn model_category(answer: facts.kit.Answer, row: u64) -> Option<facts.shared.Category> { sys.missing() }

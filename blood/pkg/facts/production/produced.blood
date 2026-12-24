@@ -1,0 +1,66 @@
+/// `production.produced`: how much every country produced in the day, week or month up to an hour, or since the first hour that was
+/// recorded, over time. By equipment type, for single designs, and for all types that military factories or dockyards build.
+///
+/// A line's key is the country's slot times 2^32 and the part: the number of the type's word, one of the three below, or a design.
+namespace facts.production
+
+/// Which stretch a reading is about. It ends at the latest hour in which production was read.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Measure { Day, Week, Month, Total }
+/// As it is written in a dataset's choices.
+pub fn Measure.word(measure: Measure) -> str { match measure { .Day => "day", .Week => "week", .Month => "month", .Total => "total" } }
+/// The hour at which the stretch begins: a day or a week before, or the same day of the month before, or that month's last day.
+/// `Measure.Month.back(hour of 31 March)` is 28 February. Nothing for `.Total`, or before the calendar begins.
+pub fn Measure.back(measure: Measure, hour: i32) -> Option<i32> { sys.missing() }
+
+/// Every type together, those of military factories, and those of dockyards.
+pub const EVERY_TYPE: u32 = 4_294_967_295
+pub const MILITARY_TYPES: u32 = 4_294_967_292
+pub const DOCKYARD_TYPES: u32 = 4_294_967_293
+/// Stands in the part of a line that is about one design.
+pub const ONE_DESIGN: u32 = 2_147_483_648
+/// The part of the line of one design, by the design's number. The number's lower half is the same for all designs.
+pub fn design_part(design: u64) -> u32 { ONE_DESIGN | (design >> 32).to_u32() }
+
+const PRODUCED_READS: [facts.kit.Field; 11] = [
+    facts.kit.PRODUCED_VALUES.field("units"), facts.kit.PRODUCED_VALUES.field("units_reason"), facts.kit.PRODUCED_VALUES.field("units_without_refits"), facts.kit.PRODUCED_VALUES.field("units_without_refits_reason")
+    facts.kit.PRODUCED_VALUES.field("ic"), facts.kit.PRODUCED_VALUES.field("ic_reason"), facts.kit.PRODUCED_VALUES.field("ic_without_refits"), facts.kit.PRODUCED_VALUES.field("ic_without_refits_reason"), facts.kit.PRODUCED_VALUES.field("since"), facts.kit.PRODUCED_VALUES.field("as_of")
+    facts.kit.LEXICAL_TOKENS.field("literal")
+]
+/// What the lines of single designs rest on besides. They are counted from the totals of each design, as the recorder counts a type.
+const PRODUCED_DESIGN_READS: [facts.kit.Field; 14] = [
+    facts.kit.PRODUCTION_TOTALS.field("units"), facts.kit.PRODUCTION_TOTALS.field("inexact_rows"), facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason")
+    facts.kit.PRODUCTION_COUNTRY_TOTALS.field("units"), facts.kit.PRODUCTION_COVERAGE.field("observation_since"), facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason")
+    facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("units_exact"), facts.kit.ROCKET_PRODUCTION_OUTPUT.field("spent_raw"), ARCHETYPE, facts.kit.COUNTRY_LINKS.field("canonical_slot")
+]
+pub fn produced_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(PRODUCED_READS)
+    for field in PRODUCED_DESIGN_READS { fields.push(field) }
+    fields
+}
+
+/// What the runs before had counted, by country and part: units and IC, each with refits and without, and for each why it is not known.
+/// It is the same for every choice.
+pub struct ProducedTotals { made: facts.kit.Banked<(u32, u32)> }
+pub fn ProducedTotals.nothing() -> ProducedTotals { ProducedTotals { made: facts.kit.Banked.nothing(8) } }
+pub fn ProducedTotals.handed_on(before: ProducedTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ProducedTotals { sys.missing() }
+
+/// What production stood at in one hour of a line: the tables of that hour, and what the line had brought into its run.
+pub struct ProducedHour { pub tables: view facts.kit.Tables, pub at: record.file.RunHour, pub before: view ProducedTotals }
+
+/// What the lines hold at an hour, a row for each. `earlier`: the hour that `measure.back` gives, wherever on the line it lies, or nothing
+/// for a total and for an hour that nobody recorded. A range over many hours draws the same with `ProducedDrawing`.
+pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+
+/// Draws the lines. `military`, `dockyards`: the words of the equipment types that each builds, for the two sums; what the game's files say
+/// has to be known before, because a drawing asks for no content.
+///
+/// A step of a drag with a day, a week or a month asks two hours, `now` and the one `measure.back` gives, and takes one from the other: may
+/// cost 60 us for the 20 lines of a race with one type, 250 us for all types of all countries. Rust keeps the readings of the last month
+/// in memory and halves in them; here the columns lie unpacked and the hour before is found in them the same way.
+pub struct ProducedDrawing { pub count: game.model.production_detail.ProducedCount, pub refits: bool, pub measure: Measure, pub military: Set<str>, pub dockyards: Set<str> }
+pub fn ProducedDrawing.new(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure) -> ProducedDrawing { ProducedDrawing { count, refits, measure, military: Set.new(), dockyards: Set.new() } }
+impl facts.sweep.Drawing for ProducedDrawing {
+    fn looks_at(drawing: ProducedDrawing) -> Vec<facts.kit.Field> { let _ = drawing.refits; produced_reads() }
+    fn put_lines(mut drawing: ProducedDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}

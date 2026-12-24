@@ -1,0 +1,40 @@
+/// The finding behind the dockyards' repairs: the rate of each design in every stretch of hours, with the sum of all before it.
+///
+/// The recording holds a rate for the hour and nobody adds it up, so only a walk through all hours tells how much was repaired. With the
+/// sums beside the rates an hour is found by halving, and the Rust app's fold through all hours is not needed.
+namespace facts.production
+
+/// A rate that stays the same from hour `first` to the next one of the same country and design, or to the end of the run. `before`: the sum
+/// of the hours of the run before `first`, in the same unit: hundred-thousandths of an IC a day, added once an hour.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRepair { pub country: u32, pub design: Option<u64>, pub first: i32, pub rate: i64, pub before: i64 }
+/// From this hour on something is missing in what a country repaired: `split` when only which designs it was is not known.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundRepairGap { pub country: u32, pub hour: i32, pub split: bool, pub why: u32 }
+
+/// `rates`: by country, design (`None` first: repairs that belong to no design) and hour. `gaps`: by country and hour. `seen`: the first
+/// hour in which a country's whole rate was recorded, by country; before it the country is not listed.
+@derive(Eq, record.rows.Value)
+pub struct RepairsFound { pub rates: Vec<FoundRepair>, pub gaps: Vec<FoundRepairGap>, pub seen: Vec<FoundRepairGap>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn RepairsFound.nothing() -> RepairsFound { RepairsFound { rates: [], gaps: [], seen: [], dark: [], texts: [] } }
+
+impl facts.sweep.Lasting for RepairsFound {
+    fn name() -> str { "dockyard-repairs" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: RepairsFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+/// What a country's dockyards had repaired of a design from hour `from` of the run to `hour`, both counted, in 24 times 100,000 parts of
+/// an IC. Two searches by halves.
+fn RepairsFound.between(found: RepairsFound, country: u32, design: Option<u64>, from: i32, hour: i32) -> game.number.Wide { sys.missing() }
+
+pub struct RepairSweep { found: RepairsFound, wake: i32 }
+pub fn RepairSweep.new() -> RepairSweep { RepairSweep { found: RepairsFound.nothing(), wake: std.i32.MAX } }
+pub fn RepairSweep.found(mut sweep: RepairSweep) -> RepairsFound { std.mem.replace(mut sweep.found, RepairsFound.nothing()) }
+impl facts.sweep.Sweep for RepairSweep {
+    fn reads(sweep: RepairSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; with_holders(REPAIR_READS) }
+    fn hour(mut sweep: RepairSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: RepairSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: RepairSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: RepairSweep, through: i32) { sys.missing() }
+}

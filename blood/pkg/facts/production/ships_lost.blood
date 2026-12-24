@@ -1,0 +1,34 @@
+/// The finding behind equipment losses: ships that were sunk, whose rows live for one hour, what each design cost when the recording saw it
+/// first, and from when on something is missing in what was lost.
+namespace facts.production
+
+/// Ships or convoys that a country lost in an hour. `design`: 0 for convoys.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSunk { pub hour: i32, pub country: u32, pub design: u64, pub count: i64 }
+/// What a design cost to build when that was recorded first, in hundred-thousandths of an IC.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundCost { pub design: u64, pub hour: i32, pub cost: i64 }
+/// From this hour on losses may be missing. `cause`: the number of the cause, or 255 for all. `country`: 0 for all.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundLack { pub hour: i32, pub country: u32, pub cause: u8, pub why: u32 }
+
+/// `sunk` and `lacks` by hour, `costs` by design.
+@derive(Eq, record.rows.Value)
+pub struct ShipsLost { pub sunk: Vec<FoundSunk>, pub costs: Vec<FoundCost>, pub lacks: Vec<FoundLack>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn ShipsLost.nothing() -> ShipsLost { ShipsLost { sunk: [], costs: [], lacks: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for ShipsLost {
+    fn name() -> str { "ships-lost" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ShipsLost, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+pub struct ShipSweep { found: ShipsLost, wake: i32 }
+pub fn ShipSweep.new() -> ShipSweep { ShipSweep { found: ShipsLost.nothing(), wake: std.i32.MAX } }
+pub fn ShipSweep.found(mut sweep: ShipSweep) -> ShipsLost { std.mem.replace(mut sweep.found, ShipsLost.nothing()) }
+impl facts.sweep.Sweep for ShipSweep {
+    fn reads(sweep: ShipSweep) -> Vec<facts.kit.Field> { let _ = sweep.wake; with_holders(SUNK_READS) }
+    fn hour(mut sweep: ShipSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: ShipSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: ShipSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: ShipSweep, through: i32) { sys.missing() }
+}

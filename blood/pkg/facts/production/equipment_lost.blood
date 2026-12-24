@@ -1,0 +1,59 @@
+/// `production.losses`: the equipment that every country lost, by cause, equipment type and design, in units and in the IC that it had cost,
+/// since the first hour of the campaign that was recorded.
+namespace facts.production
+
+/// Where the losses on land come from: every destruction that the recorder saw, or the game's own combat log.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum LossSource { Destruction, CombatLog }
+/// As it is written in a dataset's choices.
+pub fn LossSource.word(source: LossSource) -> str { if source == .CombatLog { "combat-log" } else { "destruction" } }
+
+const SUNK_READS: [facts.kit.Field; 13] = [
+    facts.kit.SHIP_LOSSES.field("sink_hour"), facts.kit.SHIP_LOSSES.field("variant"), facts.kit.SHIP_LOSSES.field("count"), facts.kit.SHIP_LOSSES.field("check")
+    facts.kit.EQUIPMENT_LOSS_COVERAGE.field("land"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("ungrouped"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("unread"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("counted_from")
+    facts.kit.EQUIPMENT_LOSS_COVERAGE.field("withheld_from"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("ended_from"), facts.kit.EQUIPMENT_LOSS_COVERAGE.field("drain_state"), facts.kit.VARIANT_STATS.field("values[9]")
+]
+const LOST_READS: [facts.kit.Field; 15] = [
+    facts.kit.EQUIPMENT_LOSS_TOTALS.field("total"), facts.kit.EQUIPMENT_LOSS_TOTALS.field("incomplete_from"), facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.LEXICAL_TOKENS.field("literal"), facts.kit.CAMPAIGN_START
+    facts.kit.PRODUCTION_TOTALS.field("units"), facts.kit.PRODUCTION_TOTALS.field("inexact_rows"), facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_COVERAGE.field("units_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from"), facts.kit.PRODUCTION_COVERAGE.field("spending_reason"), facts.kit.SHIP_LOSSES.rows()
+]
+pub fn lost_reads() -> Vec<facts.kit.Field> {
+    let fields = with_holders(LOST_READS)
+    for field in SUNK_READS { if field.table == facts.kit.EQUIPMENT_LOSS_COVERAGE.id { fields.push(field) } }
+    fields
+}
+pub fn lost_name_reads() -> Vec<facts.kit.Field> { design_and_type_reads() }
+
+/// The places of the figures: units and what they had cost.
+pub const LOST_UNITS: u64 = 0
+pub const LOST_IC: u64 = 1
+const LOST_DECIMALS: [u8; 2] = [5, 5]
+
+/// What the runs before this one lost, and what all countries had spent on each design by then, from which its price follows. It is the same
+/// for both sources.
+pub struct LostTotals {
+    /// By country, cause and design.
+    lost: facts.kit.Banked<(u32, u8, u64)>
+    /// By design: units and IC of new production, and how many runs could not tell each.
+    made: facts.kit.Banked<u64>
+    /// What a design cost when it was seen first.
+    costs: Map<u64, i64>
+    /// By country and cause: why losses may be missing.
+    lacks: Vec<((u32, u8), str)>
+}
+pub fn LostTotals.nothing() -> LostTotals { LostTotals { lost: facts.kit.Banked.nothing(2), made: facts.kit.Banked.nothing(4), costs: Map.new(), lacks: [] } }
+pub fn LostTotals.handed_on(before: LostTotals, tables: facts.kit.Tables, over: facts.kit.Handover, found: ShipsLost) -> LostTotals { sys.missing() }
+
+pub fn lost_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A country's whole, its causes, their equipment types and the designs of those, by country and part. A country's own reason for what is
+/// missing stands with its rows, so `population` has none (`Shape.Countries { unplaced_of_each: true }`).
+///
+/// Some 12,000 rows of all countries late in a campaign, 150 of one. May cost 400 us in a frame for all, 12 us for one country. Every
+/// design's price moves with every hour of production; the Rust app prices only what it shows anew (`Ledger`), here only what is asked is
+/// priced at all.
+pub fn lost(tables: facts.kit.Tables, at: record.file.RunHour, found: ShipsLost, before: LostTotals, source: LossSource, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// See `part_names`. Keys: `part_key`.
+pub fn lost_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, answer, rows, true) }
+
+/// What one unit of a design cost on average: IC of new production over units made, or what it cost when it was seen first.
+fn price_of(tables: facts.kit.Tables, before: LostTotals, found: ShipsLost, design: u64, hour: i32) -> facts.kit.Figure { sys.missing() }

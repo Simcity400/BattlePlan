@@ -1,0 +1,56 @@
+/// The finding behind the construction log: every project that a construction queue held in a run, and each change to it.
+///
+/// A project is open for days or months and may go on after the game was saved and loaded, so the rows of the log are put together from the
+/// findings of all runs of a line when somebody looks (`construction_log.blood`).
+namespace facts.production
+
+/// A project as it was read first. `line`: the game's number of its construction line, which stays the same over a save. `slot`: whose it
+/// is, or nothing, for `why`: a place in `texts`.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProject { pub hour: i32, pub line: u64, pub slot: Option<u32>, pub why: u32 }
+/// One cell of `ConstructionProjects` from this hour on. The first ones of a project come in its first hour. `column`: its place among
+/// `PROJECT_COLUMNS`. Nothing: not recorded.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProjectCell { pub project: u32, pub hour: i32, pub column: u8, pub value: Option<i64> }
+/// The project left the table in this hour, which was read whole.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundProjectEnd { pub project: u32, pub hour: i32 }
+/// The word of a building, by its number.
+@derive(Eq, record.rows.Value)
+pub struct FoundBuilding { pub token: u32, pub word: Vec<u8> }
+
+/// Every list by hour, `buildings` by number. `dark`: hours in which the projects or who holds which slot could not be told.
+@derive(Eq, record.rows.Value)
+pub struct ProjectsFound { pub projects: Vec<FoundProject>, pub cells: Vec<FoundProjectCell>, pub ends: Vec<FoundProjectEnd>, pub buildings: Vec<FoundBuilding>, pub dark: Vec<facts.kit.DarkHours>, pub texts: Vec<Vec<u8>> }
+pub fn ProjectsFound.nothing() -> ProjectsFound { ProjectsFound { projects: [], cells: [], ends: [], buildings: [], dark: [], texts: [] } }
+impl facts.sweep.Lasting for ProjectsFound {
+    fn name() -> str { "construction-projects" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: ProjectsFound, first: i32, through: i32) -> bool { sys.missing() }
+}
+
+/// The columns that a row of the log rests on, in the order in which `FoundProjectCell.column` counts them.
+const PROJECT_COLUMNS: [facts.kit.Field; 30] = [
+    facts.kit.CONSTRUCTION_PROJECTS.field("kind"), facts.kit.CONSTRUCTION_PROJECTS.field("output_alone"), facts.kit.CONSTRUCTION_PROJECTS.field("country"), facts.kit.CONSTRUCTION_PROJECTS.field("building_type"), facts.kit.CONSTRUCTION_PROJECTS.field("target_state")
+    facts.kit.CONSTRUCTION_PROJECTS.field("to_state"), facts.kit.CONSTRUCTION_PROJECTS.field("created_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("first_read"), facts.kit.CONSTRUCTION_PROJECTS.field("earlier_unknown"), facts.kit.CONSTRUCTION_PROJECTS.field("factories")
+    facts.kit.CONSTRUCTION_PROJECTS.field("remaining"), facts.kit.CONSTRUCTION_PROJECTS.field("repair_levels"), facts.kit.CONSTRUCTION_PROJECTS.field("built"), facts.kit.CONSTRUCTION_PROJECTS.field("repaired"), facts.kit.CONSTRUCTION_PROJECTS.field("possible")
+    facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_new"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_repair"), facts.kit.CONSTRUCTION_PROJECTS.field("end"), facts.kit.CONSTRUCTION_PROJECTS.field("cost"), facts.kit.CONSTRUCTION_PROJECTS.field("construction_raw")
+    facts.kit.CONSTRUCTION_PROJECTS.field("repair_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("observed_since_creation"), facts.kit.CONSTRUCTION_PROJECTS.field("route_provinces"), facts.kit.CONSTRUCTION_PROJECTS.field("base_level"), facts.kit.CONSTRUCTION_PROJECTS.field("target_level")
+    facts.kit.CONSTRUCTION_PROJECTS.field("end_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("end_known_at"), facts.kit.CONSTRUCTION_PROJECTS.field("census_read"), facts.kit.CONSTRUCTION_PROJECTS.field("first_repair_tick"), facts.kit.CONSTRUCTION_PROJECTS.field("left_unbuilt")
+]
+
+pub struct ProjectSweep { found: ProjectsFound, wake: i32 }
+pub fn ProjectSweep.new() -> ProjectSweep { ProjectSweep { found: ProjectsFound.nothing(), wake: std.i32.MAX } }
+pub fn ProjectSweep.found(mut sweep: ProjectSweep) -> ProjectsFound { std.mem.replace(mut sweep.found, ProjectsFound.nothing()) }
+impl facts.sweep.Sweep for ProjectSweep {
+    fn reads(sweep: ProjectSweep) -> Vec<facts.kit.Field> {
+        let _ = sweep.wake
+        let fields = with_holders(PROJECT_COLUMNS)
+        fields.push(facts.kit.LEXICAL_TOKENS.field("literal"))
+        fields
+    }
+    fn hour(mut sweep: ProjectSweep, mut past: facts.sweep.Past) { sys.missing() }
+    fn wake(sweep: ProjectSweep) -> i32 { sweep.wake }
+    fn remembers(sweep: ProjectSweep) -> i32 { let _ = sweep.wake; std.i32.MAX }
+    fn end(mut sweep: ProjectSweep, through: i32) { sys.missing() }
+}

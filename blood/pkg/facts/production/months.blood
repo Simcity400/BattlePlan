@@ -1,0 +1,85 @@
+/// `production.spending-months`: what a country has spent in the running month up to an hour, over time, and
+/// `production.spending-month-totals`: what it spent in every month that the recording has seen. New equipment, refits, repairs, conversions
+/// and what nobody can place are told apart.
+///
+/// The Rust app looks at every 24th hour or so for the second (`collect_stretch_hours`); that is a fault, and it is not followed.
+namespace facts.production
+
+/// Whose spending: dockyards with their repairs, or military factories on air or on land equipment.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum MonthScope { Dockyards, Air, Land }
+/// As it is written in a dataset's choices.
+pub fn MonthScope.word(scope: MonthScope) -> str { match scope { .Dockyards => "dockyards", .Air => "air", .Land => "land" } }
+/// The parts of a month, by the part of their line's key: the slot times 2^32 and the part.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum MonthPart { New, Refit, Repair, Unrecorded, Converted }
+/// Its column in `production.spending-months`, and its word in the keys of `production.spending-month-totals`.
+pub fn MonthPart.word(part: MonthPart) -> str { match part { .New => "new", .Refit => "refit", .Repair => "repair", .Unrecorded => "unrecorded", .Converted => "converted" } }
+
+const MONTH_READS: [facts.kit.Field; 13] = [
+    facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), ARCHETYPE, facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("origin_link"), facts.kit.VARIANT_DEFINITIONS.field("design")
+    facts.kit.PRODUCTION_TOTALS.field("spent"), facts.kit.PRODUCTION_TOTALS.field("spent_reason"), facts.kit.PRODUCTION_COUNTRY_TOTALS.field("spent"), facts.kit.PRODUCTION_COVERAGE.field("observation_since"), facts.kit.PRODUCTION_COVERAGE.field("spending_unknown_from")
+    facts.kit.PRODUCTION_COVERAGE.field("spending_reason"), facts.kit.DOCKYARD_REPAIR_RATES.field("rate"), facts.kit.CAMPAIGN_START
+]
+/// For both datasets, and for the sweep.
+pub fn months_reads() -> Vec<facts.kit.Field> { with_holders(MONTH_READS) }
+
+/// What a line brings into a run: what had been spent in the month that was running when it left the one before, since when something is
+/// missing in it, and the hours that nobody counted. The same for every scope.
+pub struct MonthEntry {
+    from: i32
+    month: Option<i32>
+    /// By country, kind and purpose; repairs under a purpose of their own.
+    spent: Vec<((u32, u8, u8), i64)>
+    lacks: Vec<(u32, str)>
+    uncounted: facts.kit.Uncounted
+}
+pub fn MonthEntry.first(from: i32) -> MonthEntry { MonthEntry { from, month: .None, spent: [], lacks: [], uncounted: facts.kit.Uncounted.nothing() } }
+/// `found`, `repairs`: what was found in the run that is left.
+pub fn MonthEntry.handed_on(entry: MonthEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: SpentMonths, repairs: RepairsFound) -> MonthEntry needs { facts.kit.Content } { sys.missing() }
+
+pub fn months_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// What the lines hold at an hour, a row for each: the totals of the hour less those of the month's beginning, and the repairs of the month.
+/// May cost 60 us in a frame for all countries, 5 us for one.
+pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+
+/// Draws the lines through a stretch. `found`, `repairs`: of the run that the stretch lies in, and `entry` what the line brought into it:
+/// whoever draws has to hand them over (see the needs in F5.md).
+pub struct MonthsDrawing { pub scope: MonthScope, pub found: SpentMonths, pub repairs: RepairsFound, pub entry: MonthEntry }
+pub fn MonthsDrawing.new(scope: MonthScope) -> MonthsDrawing { MonthsDrawing { scope, found: SpentMonths.nothing(), repairs: RepairsFound.nothing(), entry: MonthEntry.first(std.i32.MIN) } }
+impl facts.sweep.Drawing for MonthsDrawing {
+    fn looks_at(drawing: MonthsDrawing) -> Vec<facts.kit.Field> { let _ = drawing.scope; months_reads() }
+    fn put_lines(mut drawing: MonthsDrawing, mut past: facts.sweep.Past, mut out: facts.kit.Points) { sys.missing() }
+}
+
+/// The places of the figures of `production.spending-month-totals`.
+pub const MONTH_SLOT: u64 = 0
+pub const MONTH_NUMBER: u64 = 1
+pub const MONTH_AMOUNT: u64 = 2
+const MONTH_DECIMALS: [u8; 3] = [0, 0, 5]
+
+/// What a line has shown when a run of it is left, one for each scope: it passes into every run, as Rust's three datasets of `monthly.rs` do.
+pub struct MonthsShown {
+    from: i32
+    joined: bool
+    /// By slot, month and part: the amount, and why it is a lower bound or not known, a place in `texts`. 255 stands for the whole month.
+    shown: Vec<((u32, i32, u8), (i64, u32))>
+    texts: Vec<str>
+    /// The month that was still running, for its parts so far.
+    running: MonthEntry
+}
+pub fn MonthsShown.first(from: i32) -> MonthsShown { MonthsShown { from, joined: false, shown: [], texts: [""], running: MonthEntry.first(from) } }
+pub fn MonthsShown.handed_on(entry: MonthsShown, tables: facts.kit.Tables, over: facts.kit.Handover, found: SpentMonths, repairs: RepairsFound, scope: MonthScope) -> MonthsShown needs { facts.kit.Content } { sys.missing() }
+
+/// A row for each slot, month and part, and one with an empty part that says whether the whole month was recorded. In an hour that cannot be
+/// told the rows are those of the last one that could, with the reason beside them.
+///
+/// Some 30,000 rows late in a campaign, 250 of one country. May cost 500 us in a frame for all, 10 us for one country, which is all that the
+/// two month charts ask. A month that is over never changes, so `held` reaches to the next hour in which something is spent.
+pub fn month_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, repairs: RepairsFound, entry: MonthsShown, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `s1/m23233/new`, and `s1/m23233/` for the whole month.
+pub fn month_totals_key(answer: facts.kit.Answer, row: u64) -> str { sys.missing() }
+/// One text, the part.
+pub fn month_totals_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names { sys.missing() }
+/// Which part a row is about, or nothing for the whole month.
+pub fn month_part(key: facts.kit.RowKey) -> Option<MonthPart> { sys.missing() }

@@ -3,8 +3,8 @@
 namespace facts.all
 
 /// Whether the rows of a log go on from run to run, so that a page of it needs more than the findings.
-pub fn Dataset.is_joined(dataset: Dataset) -> bool { dataset == .EventChoices }
-pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool { dataset == .EventChoices && found.choice_log is .Some(_) }
+pub fn Dataset.is_joined(dataset: Dataset) -> bool { dataset == .EventChoices || dataset == .ConstructionLog }
+pub fn Found.is_joined(found: Found, dataset: Dataset) -> bool { (dataset == .EventChoices && found.choice_log is .Some(_)) || (dataset == .ConstructionLog && found.construction_log is .Some(_)) }
 
 /// Hours of a run. `ends`: its recording ended with the last of them.
 @derive(Copy)
@@ -16,6 +16,7 @@ pub struct GoesOn { pub before: u64, pub hours: RunSpan, pub seam: facts.kit.Sea
 /// Puts the part of a run together. The run before must have its part already.
 pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
     if !dataset.is_joined() { return }
+    if dataset == .ConstructionLog { join_projects(mut found, place, hours, from); return }
     let start = facts.politics.Waiting.nothing()
     if from is .Some(way) && found[way.before].choices is .Some(events) && found[way.before].choice_log is .Some(log) {
         start = facts.politics.choices_at(events, log, facts.politics.ChoiceSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
@@ -24,4 +25,15 @@ pub fn Dataset.join_log(dataset: Dataset, mut found: Vec<Found>, place: u64, hou
     }
     let own: Option<facts.politics.ChoiceLog> = if found[place].choices is .Some(events) { .Some(facts.politics.choice_log(events, facts.politics.ChoiceSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
     found[place].choice_log = move own
+}
+/// The same for the construction log.
+priv fn join_projects(mut found: Vec<Found>, place: u64, hours: RunSpan, from: Option<GoesOn>) needs { facts.kit.Content } {
+    let start = facts.production.OpenProjects.nothing()
+    if from is .Some(way) && found[way.before].construction is .Some(projects) && found[way.before].construction_log is .Some(log) {
+        start = facts.production.projects_at(projects, log, facts.production.ProjectSpan { run: found[way.before].run, first: way.hours.first, last: way.hours.last, ends: way.hours.ends })
+        start.joins(way.seam)
+        if hours.first > way.hours.last.saturating_add(1) { start.breaks_off(way.hours.last + 1) }
+    }
+    let own: Option<facts.production.ProjectLog> = if found[place].construction is .Some(projects) { .Some(facts.production.project_log(projects, facts.production.ProjectSpan { run: found[place].run, first: hours.first, last: hours.last, ends: hours.ends }, move start)) } else { .None }
+    found[place].construction_log = move own
 }

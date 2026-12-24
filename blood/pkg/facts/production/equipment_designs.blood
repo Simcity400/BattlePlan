@@ -1,0 +1,53 @@
+/// `production.designs`: every design of equipment that a country created, with its cost, reliability and speed. One hour tells it all.
+namespace facts.production
+
+const DESIGN_FIGURE_READS: [facts.kit.Field; 11] = [
+    facts.kit.VARIANT_DEFINITIONS.field("creator_link"), facts.kit.VARIANT_DEFINITIONS.field("equipment_token"), facts.kit.VARIANT_DEFINITIONS.field("classifier_flags"), facts.kit.VARIANT_DEFINITIONS.field("obsolete"), facts.kit.VARIANT_DEFINITIONS.field("design")
+    facts.kit.VARIANT_STATS.field("values[9]"), facts.kit.VARIANT_STATS.field("values[5]"), facts.kit.VARIANT_STATS.field("values[4]"), facts.kit.VARIANT_STATS.field("organisation"), facts.kit.VARIANT_MODULES.rows(), facts.kit.VARIANT_UPGRADES.rows()
+]
+pub fn designs_reads() -> Vec<facts.kit.Field> { let fields = with_holders(DESIGN_FIGURE_READS); fields.push(facts.kit.LEXICAL_TOKENS.field("literal")); fields }
+pub fn designs_name_reads() -> Vec<facts.kit.Field> {
+    let fields = design_and_type_reads()
+    for field in facts.shared.ORGANISATION_READS { fields.push(field) }
+    fields
+}
+
+/// The places of the figures: 1 when it can be customised, the IC of one, its reliability as a share, its speed.
+pub const CUSTOMISABLE: u64 = 0
+pub const DESIGN_COST: u64 = 1
+pub const RELIABILITY: u64 = 2
+pub const TOP_SPEED: u64 = 3
+const DESIGN_DECIMALS: [u8; 4] = [0, 5, 5, 5]
+/// The places of its texts and pictures.
+pub const DESIGN_NAME: u64 = 0
+pub const DESIGN_EQUIPMENT: u64 = 1
+pub const DESIGN_FAMILY: u64 = 2
+pub const DESIGN_FACTORY: u64 = 3
+pub const DESIGN_CATEGORY: u64 = 4
+pub const DESIGN_CATEGORY_KEY: u64 = 5
+pub const DESIGN_STATE: u64 = 6
+pub const DESIGN_COMPANY: u64 = 7
+pub const DESIGN_COUNTRY: u64 = 8
+pub const DESIGN_ART: u64 = 0
+pub const DESIGN_CATEGORY_ART: u64 = 1
+pub const DESIGN_COMPANY_ART: u64 = 2
+pub const DESIGN_FLAG: u64 = 3
+pub const CURRENT: str = "Current"
+pub const OBSOLETE: str = "Obsolete"
+
+pub fn designs_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A row for each design, by country and design. Those that no country created are left out, those of countries without a slot counted.
+///
+/// Some 6,000 rows late in a campaign, 100 for a country. May cost 250 us for all, 10 us for one country; `held` until a design is made,
+/// made obsolete or gets other stats, so most hours of a drag cost nothing. The Rust app makes only changed rows anew; here an answer that
+/// still holds is not made at all, and one country's rows are found by halving the designs by creator.
+pub fn designs(tables: facts.kit.Tables, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } { sys.missing() }
+/// `GER#1/77309411334`: the tag, the slot of the country and the number of the design.
+pub fn designs_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> str { if holding.holder(slot_in(key)) is .One { tag, .. } { "$tag#${slot_in(key)}/${key.low}" } else { "#${slot_in(key)}/${key.low}" } }
+/// Nine texts and four pictures. The Rust app keeps a design company's name for all of its designs; so does this for one call.
+pub fn designs_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }
+
+/// Whether the design is one that its country does not build any more.
+pub fn is_obsolete(answer: facts.kit.Answer, row: u64) -> bool { sys.missing() }
+/// Whether a figure is one that the game's own tooltip leaves out because it is zero.
+pub const UNLISTED: str = "The game's production tooltip does not list this stat for the design: its value is zero"

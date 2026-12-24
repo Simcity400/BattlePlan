@@ -1,0 +1,100 @@
+/// `production.construction-log`: every construction project that the recording saw, what it builds where, how far it came and what became of
+/// it.
+///
+/// It is a log whose rows go on from run to run, as `politics.event-choices` is: each run's part is put together when a recording is
+/// opened, from the run's finding and from the projects that were open when the run before was left.
+namespace facts.production
+
+/// How a project stands, by its words in the log. `Untold`: nobody can say, for a reason.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum ProjectStatus { Building, Repairing, Waiting, Observed, Built, Repaired, RepairedAndBuilt, Completed, Removed, Left, Untold }
+/// `Building`, `Repaired and built`, `Left the queue`: what the table shows and what a filter compares.
+pub fn ProjectStatus.word(status: ProjectStatus) -> str {
+    match status {
+        .Building => "Building", .Repairing => "Repairing", .Waiting => "Waiting", .Observed => "Observed", .Built => "Built", .Repaired => "Repaired"
+        .RepairedAndBuilt => "Repaired and built", .Completed => "Completed", .Removed => "Removed", .Left => "Left the queue", .Untold => ""
+    }
+}
+/// Whether the project is still in the queue.
+pub fn ProjectStatus.is_open(status: ProjectStatus) -> bool { status == .Building || status == .Repairing || status == .Waiting || status == .Observed }
+/// The words of the column `work`, as a filter compares them.
+pub const NEW_WORK: str = "new"
+pub const REPAIR_WORK: str = "repair"
+pub const BOTH_WORK: str = "new+repair"
+
+/// The places of the log's columns in its descriptor, for filters and orders (`facts.kit.Filter`, `Keep`, `LogOrder`).
+pub const PROJECT_DATE: u8 = 0
+pub const PROJECT_BUILDING: u8 = 1
+pub const PROJECT_COUNTRY: u8 = 3
+pub const PROJECT_PLACE: u8 = 4
+pub const PROJECT_FACTORIES: u8 = 6
+pub const PROJECT_STATUS: u8 = 7
+pub const PROJECT_BUILDING_KEY: u8 = 16
+pub const PROJECT_WORK: u8 = 17
+pub const PROJECT_FIRST_SEEN: u8 = 18
+
+/// The hours of a run that a line is told of. `ends`: the recording of the run came to its end in the last one.
+@derive(Copy)
+pub struct ProjectSpan { pub run: u32, pub first: i32, pub last: i32, pub ends: bool }
+/// A project that is not over when a run is left: where its row stands, and what earlier runs counted of it.
+@derive(Copy)
+struct OpenProject { run: u32, row: u32, line: u64, built: i64, repaired: i64, construction: i64, repair: i64 }
+/// Every open project, by line, and what the next run is told about the hours between.
+pub struct OpenProjects { all: Vec<OpenProject>, joined: Option<facts.kit.Seam>, words: Vec<str> }
+pub fn OpenProjects.nothing() -> OpenProjects { OpenProjects { all: [], joined: .None, words: [] } }
+/// The next run goes on from the one before.
+pub fn OpenProjects.joins(mut open: OpenProjects, seam: facts.kit.Seam) { open.joined = .Some(seam) }
+/// Whole hours were not recorded: every project that is open now is logged again in the next run.
+pub fn OpenProjects.breaks_off(mut open: OpenProjects, hour: i32) { sys.missing() }
+
+/// The rows of a run, with what the run did to those of the runs before it.
+pub struct ProjectLog {
+    pub log: facts.kit.LogRows
+    /// Of `log.amended`: the project of the finding that each is about.
+    amending: Vec<u32>
+    /// How things stood when the run began.
+    start: OpenProjects
+    /// How many factories one line takes at most, by the game's files, or why that is not known.
+    most: Result<i32, str>
+}
+/// The rows of a run, which begins as `start` says. Once for each run when the log is made ready; some 40,000 projects in a long campaign.
+pub fn project_log(found: ProjectsFound, span: ProjectSpan, move start: OpenProjects) -> ProjectLog needs { facts.kit.Content } { sys.missing() }
+/// How things stood at the end of an hour of a run.
+pub fn projects_at(found: ProjectsFound, log: ProjectLog, span: ProjectSpan) -> OpenProjects { sys.missing() }
+
+/// A project as it is at an hour, with all that happened to it in every run of the line by then.
+pub struct ProjectNow { row: u32, cells: [Option<i64>; 30], earlier: OpenProject, ended: Option<i32>, lost: Option<str> }
+/// `hour`: the asked one, if this is the last run that has to do with the project.
+pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow { sys.missing() }
+/// Takes in what a later run did to it, by the place of the change in `log.amended`.
+pub fn ProjectNow.change(mut now: ProjectNow, found: ProjectsFound, log: ProjectLog, at: u32, hour: i32) { sys.missing() }
+/// Puts the project into an answer: eleven figures, and what its seven texts and its picture are made from. Returns 1, the number of rows.
+/// Some 1 us; a page has up to 256.
+pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, run: u32, mut answer: facts.kit.Answer) -> u32 { sys.missing() }
+
+/// The places of the figures in a page's answer.
+pub const STARTED_AT: u64 = 0
+pub const OWNER_SLOT: u64 = 1
+pub const FACTORIES_ON_IT: u64 = 2
+pub const ENDED_AT: u64 = 3
+pub const MOST_ON_IT: u64 = 4
+pub const LEVEL_COST: u64 = 5
+pub const CONSTRUCTION_DONE: u64 = 6
+pub const REPAIR_DONE: u64 = 7
+pub const ROUTE_LENGTH: u64 = 8
+pub const IS_RAILWAY: u64 = 9
+pub const SEEN_FIRST: u64 = 10
+/// The places of its texts, and its picture.
+pub const BUILDING_NAME: u64 = 0
+pub const PLACE_NAME: u64 = 1
+pub const LEVELS_TEXT: u64 = 2
+pub const STATUS_TEXT: u64 = 3
+pub const RAILWAY_LEVELS: u64 = 4
+pub const BUILDING_WORD: u64 = 5
+pub const WORK_WORD: u64 = 6
+pub const BUILDING_ART: u64 = 0
+
+/// How the project of a row stands, without a look at its texts.
+pub fn project_status(answer: facts.kit.Answer, row: u64) -> ProjectStatus { sys.missing() }
+/// Seven texts and a picture.
+pub fn construction_log_names(answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { sys.missing() }

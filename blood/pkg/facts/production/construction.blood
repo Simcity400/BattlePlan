@@ -1,0 +1,29 @@
+/// `production.construction`: what construction cost a country, by new buildings or repairs and by building type, since the first hour of
+/// the campaign that was recorded.
+///
+/// The recorder adds it up itself (`ConstructionSpend`), from nothing in every run. So the hour and what the runs before had are enough.
+namespace facts.production
+
+const CONSTRUCTION_READS: [facts.kit.Field; 3] = [facts.kit.CONSTRUCTION_SPEND.field("total"), facts.kit.CONSTRUCTION_SPEND.field("unknown"), facts.kit.LEXICAL_TOKENS.field("literal")]
+pub fn construction_reads() -> Vec<facts.kit.Field> { with_holders(CONSTRUCTION_READS) }
+/// The words of the buildings stand in the answer; nothing more of the recording is needed for their names.
+pub fn construction_name_reads() -> Vec<facts.kit.Field> { [] }
+
+/// The place of its only figure, the IC.
+pub const BUILT_IC: u64 = 0
+const BUILT_DECIMALS: [u8; 1] = [5]
+
+/// What the runs before this one spent on construction, by country, work (new or repair) and what was built. For each the IC, how many runs
+/// could not tell theirs, and how many knew that something was missing in it.
+pub struct ConstructionTotals { spent: facts.kit.Banked<(u32, u8, u64)> }
+pub fn ConstructionTotals.nothing() -> ConstructionTotals { ConstructionTotals { spent: facts.kit.Banked.nothing(3) } }
+pub fn ConstructionTotals.handed_on(before: ConstructionTotals, tables: facts.kit.Tables, over: facts.kit.Handover) -> ConstructionTotals { sys.missing() }
+
+/// `Countries are` or `ConstructionSpend`, whichever is missing first.
+pub fn construction_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { sys.missing() }
+/// A country's whole, `new` and `repair` below it, and the building types below those, by country and part.
+///
+/// Some 1,500 rows of all countries. May cost 60 us in a frame, 5 us for one country.
+pub fn construction(tables: facts.kit.Tables, at: record.file.RunHour, before: ConstructionTotals, which: facts.kit.Which) -> facts.kit.Answer { sys.missing() }
+/// Five texts, one picture and one colour, at the places of a parts table: owner, part, parent, name and composition.
+pub fn construction_names(tables: facts.kit.Tables, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } { part_names(tables, answer, rows, false) }
