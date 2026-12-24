@@ -53,7 +53,7 @@ for group in GROUPS:
             (package / file).write_text(text, encoding="utf-8", newline="\n")
     if done.returncode:
         sys.exit(f"{group[0][0]}: does not build\n{done.stdout[-900:]}{done.stderr[-900:]}")
-    print(f"own tests of the next {len(group)}: {tests.stdout.strip().splitlines()[-1:]}", flush=True)
+    print(f"own tests of the next {len(group)}: {(tests.stdout + tests.stderr).strip().splitlines()[-1:]}", flush=True)
     for what, _, _, _, part in group:
         try:
             done = subprocess.run([sys.executable, tree / "blood/apps/parity/X3/compare.py", rust, program, work, *options, "--only", part],
