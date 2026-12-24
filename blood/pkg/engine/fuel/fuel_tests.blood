@@ -352,3 +352,124 @@ test "a wing asks by the weather of its region, hour by hour" {
         }
     }
 }
+
+priv const RAIDER: u64 = 0x10_0000
+priv const ESCORT: u64 = 0x11_0000
+priv const FAMOUS: u64 = 0x12_0000
+priv const COAST: u64 = 0x13_0000
+priv const COAST_LIST: u64 = 0x13_1000
+priv const SKY: u64 = 0x14_0000
+priv const LIGHT_GRID: u64 = 0x15_0000
+priv const FAMOUS_NAME: u64 = engine.naval.reference(1, 52)
+priv const ESCORT_NAME: u64 = engine.naval.reference(2, 69)
+/// A wing that attacks by day over a coast of three provinces, for country 2. Its ace is of country 1 and leads another
+/// wing. The fields that 1.20.2 moved lie `shift` bytes further on.
+priv fn attacking(shift: u64) -> engine.naval.Made {
+    let made = engine.naval.Made.new()
+    made.countries(3)
+    made.definitions([FUEL_FACTOR, ACE_FACTOR])
+    for (at, kind) in [(RAIDER, engine.parts.AirWing.VTABLE_RVA), (ESCORT, engine.parts.AirWing.VTABLE_RVA)] { made.object(at, 0xa20, kind) }
+    made.u32(RAIDER + WING_SELECTED_MISSION.offset, 1u32 << 5)
+    made.i32(RAIDER + WING_ACTIVE_COUNT.offset, 40)
+    made.i64(RAIDER + engine.parts.AirWing.BASE_FUEL.original + shift, 3_000)
+    made.i32(RAIDER + engine.parts.AirWing.COUNTRY_OVERRIDE.original + shift, 2)
+    made.u64(RAIDER + engine.parts.AirWing.ACE_REFERENCE.offset, FAMOUS_NAME)
+    made.u64(RAIDER + engine.parts.AirWing.MISSION.offset + engine.parts.AirMission.REGION.offset, COAST)
+    made.i32(ESCORT + engine.parts.AirWing.PLANE_COUNT.offset, 55)
+    made.object(FAMOUS, 0x180, engine.parts.Ace.VTABLE_RVA)
+    made.u8(FAMOUS + engine.parts.Ace.ALIVE.offset, 1)
+    made.u64(FAMOUS + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, ESCORT_NAME)
+    made.u64(FAMOUS + engine.parts.Ace.OWNER_COUNTRY.offset, engine.naval.made_country(1))
+    made.references([(FAMOUS_NAME, FAMOUS), (ESCORT_NAME, ESCORT + engine.parts.AirWing.SECONDARY.offset)])
+    made.modifiers(FAMOUS + engine.parts.Ace.MODIFIERS.offset, 0x16_0000, [(FUEL_FACTOR, -30_000), (ACE_FACTOR, 7)])
+    made.modifiers(engine.naval.made_country(1) + COUNTRY_MODIFIERS, 0x16_1000, [(FUEL_FACTOR, 5), (ACE_FACTOR, 25_000)])
+    made.modifiers(engine.naval.made_country(2) + COUNTRY_MODIFIERS, 0x16_2000, [(FUEL_FACTOR, -10_000), (ACE_FACTOR, 6)])
+    for i in 0u64..18 { made.u64(0x16_3000 + i * 8, i * 14_000) }
+    for (place, value) in [
+        (engine.parts.AirFuelDefines.MISSION_COSTS_RVA, 0x16_3000u64), (engine.parts.AirFuelDefines.AIR_WEIGHT_RVA, 110_000), (engine.parts.AirFuelDefines.ACE_COUNT_RVA, 2)
+        (engine.parts.AirFuelDefines.ACE_CAP_RVA, 90_000), (engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA, 300_000), (engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA, 200_000)
+        (engine.parts.AirFuelDefines.CONTEXT_THRESHOLD_RVA, 65_000)
+    ] { made.global(place, value) }
+    made.object(COAST, 0x200, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u32(COAST + engine.world.StrategicRegion.ID.offset, 7)
+    made.longs(COAST + engine.world.StrategicRegion.PROVINCES.offset, COAST_LIST, [0x17_0000, 0x17_1000, 0x17_2000])
+    made.u64(engine.naval.MADE_GAME + engine.world.GameState.WEATHER_MANAGER.offset, SKY)
+    made.object(SKY, 0x400, engine.world.WeatherManager.VTABLE_RVA)
+    made.u64(SKY + WEATHER_GRID.offset, LIGHT_GRID)
+    for i in 0u64..3 { made.i64(SKY + DAYLIGHT.offset + i * 8, [30_000i64, 50_000, 70_000][i]) }
+    // One province in half light, one in the dark, one in the sun.
+    for (i, number) in [(0u64, 4u32), (1, 2), (2, 9)] {
+        made.object(0x17_0000 + i * 0x1000, 0x100, engine.world.Province.VTABLE_RVA)
+        made.u32(0x17_0000 + i * 0x1000 + engine.world.Province.ID.offset, number)
+        let row = LIGHT_GRID + number.to_u64() * GRID_ROW.to_u64()
+        for hour in 0u64..24 {
+            let cell = [[100_000 + hour.to_i64() * 1_000, 200_000, 300_000], [0i64, 0, 0], [900_000i64, 900_000, 900_000]][i]
+            for axis in 0u64..3 { made.i64(row + hour * 24 + axis * 8, cell[axis]) }
+        }
+    }
+    made
+}
+priv struct Asked { inputs: Result<game.values.fuel_demand.AirInputs, engine.memory.Refused>, contexts: Vec<FuelDemandContext>, context: Option<u64> }
+priv fn asked_by(made: engine.naval.Made, is_postern: bool) -> Asked fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic { is_postern_1_20_2: is_postern, ..engine.naval.made_program() }), engine.memory.Known.Nothing } {
+        let countries = engine.country.CountryReader.new(engine.naval.MADE_GAME)?
+        let registry = engine.equipment.HeaderResolver.new()
+        let out = FuelDemandCountries {}
+        let context: Option<u64> = .None
+        let inputs = try read_inputs(engine.naval.MADE_GAME, countries, engine.memory.Object { address: RAIDER }, mut registry, mut out, mut context)
+        Asked { inputs: move inputs, contexts: out.contexts.clone(), context }
+    }
+}
+priv fn factor(raw: i64) -> game.values.fuel_demand.RequestedOperand { game.values.fuel_demand.RequestedOperand { raw: .Some(raw), present: true, effective: raw } }
+test "a wing asks with its ace, both countries' modifiers and the light over its region" {
+    let expected = game.values.fuel_demand.AirInputs.default()
+    expected.reached = true
+    expected.mission_first = 32
+    expected.mission_selected = 32
+    expected.active_count = 40
+    expected.mission_cost = 70_000
+    expected.base_fuel = 3_000
+    expected.country_modifier = factor(-10_000)
+    expected.ace = FAMOUS_NAME
+    expected.ace_alive = 1
+    expected.ace_assigned_wing = ESCORT_NAME
+    expected.ace_assigned_planes = .Some(55)
+    expected.ace_count = 2
+    expected.ace_cap = 90_000
+    expected.ace_modifier = factor(-30_000)
+    expected.ace_country_modifier = factor(25_000)
+    expected.air_weight = 110_000
+    expected.area = .Some(7)
+    expected.context_counts = [3; 24]
+    expected.context_thresholds = [65_000; 24]
+    for is_postern in [false, true] {
+        let asked = asked_by(attacking(if is_postern { 8 } else { 0 }), is_postern)?
+        assert asked.inputs? == expected
+        // Half light is 0.3 x 1.0 + 0.7 x 3.0 + 0.5 x 2.0 = 3.4, less 3.0, twice.
+        let sums: [i64; 24] = [0; 24]
+        for hour in 0u64..24 { sums[hour] = 80_000 + hour.to_i64() * 600 + 100_000 }
+        assert asked.context == .Some(0) && asked.contexts == [FuelDemandContext { area: 7, pointer: COAST, sums, counts: [3; 24], thresholds: [65_000; 24] }]
+    }
+}
+test "a dead ace changes nothing, and one without planes has no share" {
+    let made = attacking(0)
+    made.i32(ESCORT + engine.parts.AirWing.PLANE_COUNT.offset, 0)
+    let idle = asked_by(made, false)?.inputs?
+    assert idle.ace_assigned_planes == .Some(0) && idle.ace_count == 0 && idle.ace_cap == 0 && idle.ace_country_modifier == factor(25_000)
+    made.u64(FAMOUS + engine.parts.Ace.ASSIGNED_WING_REFERENCE.offset, engine.naval.reference(9, 69))
+    assert asked_by(made, false)?.inputs?.ace_assigned_planes == .None
+    made.u8(FAMOUS + engine.parts.Ace.ALIVE.offset, 0)
+    let dead = asked_by(made, false)?.inputs?
+    assert dead.ace == FAMOUS_NAME && dead.ace_alive == 0 && dead.ace_assigned_wing == 0 && !dead.ace_modifier.present && !dead.ace_country_modifier.present
+    made.u8(RAIDER + WING_PERIOD.offset, ANY_TIME)
+    let always = asked_by(made, false)?
+    assert always.context.is_none() && always.contexts.len() == 0 && always.inputs?.context_counts == [0; 24]
+}
+test "a region whose provinces cannot all be read has no light at all" {
+    let made = attacking(0)
+    made.forget(COAST_LIST + 16, 8)
+    let asked = asked_by(made, false)?
+    let why = "fuel demand array element unreadable"
+    assert engine.naval.why(asked.inputs) == why
+    assert asked.contexts == [FuelDemandContext { area: 7, pointer: COAST, counts: [3; 24], reason: .Some(why.clone()) }]
+}

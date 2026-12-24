@@ -311,7 +311,7 @@ priv fn read_context(state: u64, area: engine.memory.Object<engine.world.Strateg
         let third: i64 = asked(manager, engine.memory.Field<engine.world.WeatherManager, i64> { offset: DAYLIGHT.offset + 16 })?
         let subtract: i64 = asked_global(engine.parts.AirFuelDefines.CONTEXT_SUBTRACT_RVA)?
         let light = Light { direction: [first, second, third], subtract, scale: asked_global(engine.parts.AirFuelDefines.CONTEXT_SCALE_RVA)? }
-        provinces.pointers("fuel demand array element unreadable") { _, pointer =>
+        engine.raids.whole_pointers(provinces, "fuel demand array element unreadable") { _, pointer =>
             if pointer == 0 { return refused("fuel demand element pointer null")? }
             check_class(pointer, engine.world.Province.VTABLE_RVA, NO_TABLE)?
             let number: u32 = asked(object<engine.world.Province>(pointer), engine.world.Province.ID)?

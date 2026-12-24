@@ -221,7 +221,7 @@ priv fn file_by_province(game_state: u64, mut rows: [NavalCombatResultsRow], pla
         let bytes = bytes_at(node, FILED_BYTES, "naval result province node unreadable")?
         let province = u32_in(bytes, FILED_PROVINCE)
         let results = some(engine.memory.List.from_header(bytes[FILED_RESULTS..], 8), "naval result province vector invalid")?
-        results.pointers("naval result province vector unreadable") { ordinal, pointer =>
+        engine.raids.whole_pointers(results, "naval result province vector unreadable") { ordinal, pointer =>
             if places.lookup(pointer) is .Some(row) {
                 if rows[row].province != province { return refused("naval result filed under another province")? }
                 if rows[row].province_ordinal != NOT_FILED { return refused("naval result repeated in its province bucket")? }

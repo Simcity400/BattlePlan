@@ -33,7 +33,7 @@ pub fn NavalCombatTransfers.walk(state: u64, mut buffers: NavalCombatTransfersBu
     let withheld = "module address overflow"
     let naval = site(engine.ship.NavalCombat.VTABLE_RVA, withheld)?
     let transfer_table = site(engine.ship.NavalUnitTransfer.VTABLE_RVA, withheld)?
-    registry.pointers(NO_SLOT) { _, combat => push_combat(combat, naval, mut buffers)? }?
+    engine.raids.whole_pointers(registry, NO_SLOT) { _, combat => push_combat(combat, naval, mut buffers)? }?
     let named = [handle for handle in buffers.transfer_handles if handle != 0]
     named.sort()
     let resolver = engine.equipment.HeaderResolver.new()
@@ -44,7 +44,7 @@ pub fn NavalCombatTransfers.walk(state: u64, mut buffers: NavalCombatTransfersBu
         if u64_in(identity, 0) != transfer_table || u64_in(identity, engine.ship.NavalUnitTransfer.HANDLE.offset) != named[i] { return refused("naval transfer identity mismatch")? }
         let units = transfer_handles(pointer, engine.ship.NavalUnitTransfer.UNITS.offset)?
         let start = buffers.unit_handles.len()
-        units.pointers(NO_SLOT) { _, unit =>
+        engine.raids.whole_pointers(units, NO_SLOT) { _, unit =>
             let found = resolver.resolve(unit)? ?? 0
             if unit != 0 && found != 0 && found != NO_UNIT { buffers.unit_handles.push(unit) }
         }?
@@ -72,6 +72,6 @@ priv fn push_combat(combat: u64, naval: u64, mut buffers: NavalCombatTransfersBu
     let transfers = transfer_handles(combat, engine.ship.NavalCombat.PARTICIPANTS.offset)?
     if transfers.count == 0 { return }
     let start = buffers.transfer_handles.len()
-    transfers.pointers(NO_SLOT) { _, transfer => buffers.transfer_handles.push(transfer) }?
+    engine.raids.whole_pointers(transfers, NO_SLOT) { _, transfer => buffers.transfer_handles.push(transfer) }?
     buffers.combats.push(CombatTransfers { combat: handle, transfers: [start, transfers.count.to_u64()] })
 }
