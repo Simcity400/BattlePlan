@@ -57,7 +57,7 @@ test "when the campaign began is known also in an hour that has no table of it" 
         assert last.at(CAMPAIGN).complete() && last.start is .None && campaign_start(last) == .Some(7_003)
         assert !gone.at(CAMPAIGN).complete() && campaign_start(gone) == .Some(7_003)
         // The recorder said that it has no table for this hour, so nothing has to be looked at again.
-        assert gone.unread.is_empty() && held.holds(7_004)
+        assert gone.lost.is_empty() && held.holds(7_004)
         // Where the run never said it, the game does.
         assert campaign_start(Tables.nothing(asked, 7_004)) == Content.first_hour()
     }
