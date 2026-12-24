@@ -112,7 +112,7 @@ priv fn place_scores(given: Given, geo: Geo, area: draw.marks.Rect, cx: widget.c
     let middle = draw.marks.midpoint(plot.y0, plot.y1).round()
     let half = plot.height() * 0.5
     let later: Option<Bins> = .None
-    if given.next is .Some(next) { if next.position(lane.key.text) is .Some(at) { later = .Some(bins_of(next, next.lanes[at], geo, plot, step)) } else { later = .Some(bins_of(next, Lane { key: lane.key.clone(), name: lane.name.clone() }, geo, plot, step)) } }
+    for next in given.next { if next.position(lane.key.text) is .Some(at) { later = .Some(bins_of(next, next.lanes[at], geo, plot, step)) } else { later = .Some(bins_of(next, Lane { key: lane.key.clone(), name: lane.name.clone() }, geo, plot, step)) } }
     let columns: Vec<ScoreColumn> = []
     for i in 0..bins.friendly.len() {
         let (f0, e0) = (column_height(bins, bins.friendly[i], half), column_height(bins, bins.enemy[i], half))

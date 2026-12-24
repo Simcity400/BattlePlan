@@ -48,7 +48,7 @@ pub struct LanesHeld { priv given: Option<widget.lanes.Given>, priv state: widge
 pub fn LanesHeld.new() -> LanesHeld { LanesHeld { given: .None, state: widget.lanes.State.new(), drilling: widget.core.Drilling.rooted([]), turns: 0, laid: .None } }
 pub fn LanesHeld.read(mut held: LanesHeld, mut g: Given, rows: u64) -> i32 {
     let now = read_lanes(mut g)
-    let next: Option<widget.lanes.Lanes> = if g.flag() { .Some(read_lanes(mut g)) } else { .None }
+    let next: Vec<widget.lanes.Lanes> = if g.flag() { [read_lanes(mut g)] } else { [] }
     let hour = now.hour
     held.given = .Some(widget.lanes.Given { now, next, stamp: draw.marks.Stamp { bits: rows } })
     hour

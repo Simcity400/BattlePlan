@@ -126,8 +126,9 @@ pub struct Drag { pub lane: str, pub from: draw.marks.Point, pub at: draw.marks.
 @derive(Eq, Default)
 pub struct State { pub at: Option<draw.marks.Point> = .None, pub drag: Option<Drag> = .None, pub order: Option<Vec<str>> = .None, pub is_legend_open: bool = false, priv revision: u64 = 0 }
 pub fn State.new() -> State { State {} }
-/// The lanes of this hour and of the next. `stamp`: another one for other lanes.
-pub struct Given { pub now: Lanes, pub next: Option<Lanes> = .None, pub stamp: draw.marks.Stamp }
+/// The lanes of this hour. `next`: those of the next one, if there is one; a list, because looking into an `Option` copies all
+/// that is in it. `stamp`: another one for other lanes.
+pub struct Given { pub now: Lanes, pub next: Vec<Lanes> = [], pub stamp: draw.marks.Stamp }
 /// For `WidgetGiven.data`: another one as soon as anything looks different.
 pub fn Given.picture(given: Given, state: State) -> draw.marks.Stamp { draw.marks.Stamp.of((given.stamp.bits, state.revision)) }
 /// Forgets an order that is not one of these lanes any more, or that is their own. Whoever keeps the widget calls it with the

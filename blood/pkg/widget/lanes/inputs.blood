@@ -7,16 +7,19 @@ pub struct Rows { pub given: view Given, pub laid: view Layout }
 /// What a key of the body stands for.
 pub fn Rows.target(rows: Rows, key: draw.marks.Key) -> Option<Target> { target_at(rows.given.now, rows.laid, key) }
 priv fn target_at(own: Lanes, l: Layout, key: draw.marks.Key) -> Option<Target> {
-    for lane in own.lanes {
-        if lane.is_section { continue }
-        let name = lane.key.text
-        if Target.Lane(name.clone()).key() == key { return .Some(.Lane(name.clone())) }
-        if Target.Remove(name.clone()).key() == key { return .Some(.Remove(name.clone())) }
-        if l.geo.values is .Some(_) { if Target.Readout(name.clone()).key() == key { return .Some(.Readout(name.clone())) } }
+    let names = l.work.names
+    for i in 0..names.len() {
+        let keys = l.work.keys[i]
+        let is_named = keys.place == key || keys.remove == key || keys.readout == key
+        if !is_named || own.lanes[i].is_section { continue }
+        if keys.place == key { return .Some(.Lane(names[i].clone())) }
+        if keys.remove == key { return .Some(.Remove(names[i].clone())) }
+        if l.geo.values is .Some(_) { return .Some(.Readout(names[i].clone())) }
     }
     // An entry of the legend is known also while there is no room for it.
     if Target.Legend(widget.core.MORE_ID.clone()).key() == key { return .Some(.Legend(widget.core.MORE_ID.clone())) }
     for own_category in own.spec.categories { if Target.Legend(own_category.key.clone()).key() == key { return .Some(.Legend(own_category.key.clone())) } }
+    for p in l.visible { for list in [p.done.view_of(), p.live.view_of()] { for tile in list { if tile.place == key { return .Some(if tile.is_hole { .Hole(names[p.at].clone(), tile.start) } else { .Run(names[p.at].clone(), tile.start) }) } } } }
     for lane in own.lanes { if tile_target(own, lane, key) is .Some(target) { return .Some(target) } }
     .None
 }
@@ -28,7 +31,7 @@ priv fn tile_target(own: Lanes, lane: Lane, key: draw.marks.Key) -> Option<Targe
 }
 impl widget.core.Rows for Rows {
     fn row_count(rows: Rows) -> u64 { rows.given.now.lanes.len() }
-    fn key(rows: Rows, at: u64) -> draw.marks.Key { Target.Lane(rows.given.now.lanes[at].key.text.clone()).key() }
+    fn key(rows: Rows, at: u64) -> draw.marks.Key { rows.laid.work.keys[at].place }
     fn place(rows: Rows, key: draw.marks.Key) -> Option<u64> { row_of_key(rows.given.now, rows.laid, key) }
     fn is_heading(rows: Rows, at: u64) -> bool { rows.given.now.lanes[at].is_section }
     fn span(rows: Rows, at: u64) -> (f32, f32) { if at < rows.laid.tops.len() { rows.laid.tops[at] } else { (0.0, 0.0) } }
@@ -92,7 +95,7 @@ priv fn grabbed(own: Lanes, l: Layout, at: draw.marks.Point, over: Option<widget
     let count: u64 = 0
     for lane in own.lanes { if !lane.is_section { count += 1 } }
     if !(button is .Primary) || count < 2 { return .None }
-    for i in 0..own.lanes.len() { if !own.lanes[i].is_section && Target.Lane(own.lanes[i].key.text.clone()).key() == hit.key { return .Some(Drag { lane: own.lanes[i].key.text.clone(), from: at, at, grab: at.y - lane_box(l, i).y0, is_moved: false }) } }
+    for i in 0..own.lanes.len() { if !own.lanes[i].is_section && l.work.keys[i].place == hit.key { return .Some(Drag { lane: own.lanes[i].key.text.clone(), from: at, at, grab: at.y - lane_box(l, i).y0, is_moved: false }) } }
     .None
 }
 priv fn choose(mut state: State, own: Lanes, l: Layout, target: Target, mut asked: Vec<widget.family.Intent>) {
@@ -120,15 +123,15 @@ pub fn Layout.drawn_facts(l: Layout) -> Vec<widget.family.Drawn> needs { draw.ic
     let out: Vec<widget.family.Drawn> = []
     for p in l.visible {
         if p.is_section { continue }
-        let subject = l.lanes[p.at]
+        let subject = l.work.names[p.at]
         out.push(widget.family.Drawn { subject: subject.clone(), fact: "name", shown: p.name_shown })
         if p.art is .Some(art) { if widget.core.unshown(art.1) is .Some(_) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "art", shown: .Missing }) } }
         for list in [p.done.view_of(), p.live.view_of()] { for tile in list { if tile.part == 0 { out.push(widget.family.Drawn { subject: subject.clone(), fact: "${if tile.is_hole { "hole" } else { "run" }} ${tile.start}", shown: tile.shown }) } } }
         if p.readout is .Some(readout) { out.push(widget.family.Drawn { subject: subject.clone(), fact: "readout", shown: readout.shown }) }
     }
     if l.detail is .Some(detail) {
-        out.push(widget.family.Drawn { subject: l.lanes[0].clone(), fact: "peak", shown: detail.peak_shown })
-        if detail.ships is .Some(ships) { out.push(widget.family.Drawn { subject: l.lanes[0].clone(), fact: "ships", shown: ships.1 }) }
+        out.push(widget.family.Drawn { subject: l.work.names[0].clone(), fact: "peak", shown: detail.peak_shown })
+        if detail.ships is .Some(ships) { out.push(widget.family.Drawn { subject: l.work.names[0].clone(), fact: "ships", shown: ships.1 }) }
     }
     if l.keys.has_ramp { for own in l.legend.drawn() { out.push(own.clone()) } }
     out

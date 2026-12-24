@@ -54,12 +54,12 @@ priv fn draw_rows(given: Given, state: State, l: Layout, mut out: draw.marks.Out
     let _ = moves.members.insert(level_member(l.is_opened))
     let look = draw.marks.Digest.new()
     draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
-    draw.marks.Keyed.feed((g.body, g.plot, rows_clip(l), l.ramp is .Status), mut look)
+    draw.marks.Keyed.feed((g.body, g.plot, rows_clip(l), l.work.census.span.ramp is .Status), mut look)
     out.part(draw.marks.Key.of(("heat-lanes", "chrome")), chrome_stamp(l, look)) { out => draw_chrome(l, mut out, cx) }
     let hovered: Option<(u64, bool)> = if is_held(state) { .None } else { lane_under(given.now, l, l.list.hover) }
     if !is_held(state) { go_to(mut out, widget.core.body_slot(), .Some(rows_clip(l))) }
     if hovered is .Some(lit) {
-        widget.core.draw_hover_band(mut out, draw.marks.Key.of(("heat-lanes", "lit", l.lanes[lit.0].clone())), widget.core.body_slot(), lane_box(l, lit.0), st.hover_band, cx)
+        widget.core.draw_hover_band(mut out, draw.marks.Key.of(("heat-lanes", "lit", l.work.names[lit.0].clone())), widget.core.body_slot(), lane_box(l, lit.0), st.hover_band, cx)
     }
     go_back(mut out)
     for p in l.visible { draw_lane(l, p, state, look, mut out, mut moves, cx) }
@@ -73,7 +73,7 @@ priv fn draw_rows(given: Given, state: State, l: Layout, mut out: draw.marks.Out
         feed_scores(detail, mut digest)
         out.part(draw.marks.Key.of(("heat-lanes", "scores")), digest.stamp()) { out =>
             go_to(mut out, detail_slot(), .None)
-            draw_scores(detail, l.lanes[0], mut out, cx)
+            draw_scores(detail, l.work.names[0], mut out, cx)
         }
     }
     let rule = look
@@ -124,10 +124,11 @@ priv fn feed_tiles(tiles: [PlacedTile], mut d: draw.marks.Digest) {
         match own.look { .Ramp(t) => draw.marks.Keyed.feed((0u8, t), mut d), .Gap => d.u8(1), .Missing => d.u8(2), .Fill(colour) => draw.marks.Keyed.feed((3u8, colour), mut d), .Empty => d.u8(4) }
     }
 }
-priv fn done_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
-    let d = look
-    draw.marks.Keyed.feed((p.height, p.is_section, p.is_lifted, (p.name_band, p.remove, p.track)), mut d)
-    draw.marks.Keyed.feed((p.name.x, p.name.band, p.name.ink, p.done_number), mut d)
+/// What the part of a lane that is over is drawn from, and what the other one is.
+priv fn done_stamp(p: PlacedLane) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((p.height, p.is_section, (p.name_band, p.remove, p.track)), mut d)
+    draw.marks.Keyed.feed((p.name.x, p.name.band, p.name.ink), mut d)
     widget.family.feed_line(p.name.line, mut d)
     if p.is_section { d.text(p.spoken.0) }
     if p.art is .Some(art) { draw.marks.Keyed.feed((art.0, art.1.handle.clone(), art.1.short.clone()), mut d) }
@@ -135,20 +136,20 @@ priv fn done_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
     feed_tiles(p.done, mut d)
     d.stamp()
 }
-priv fn live_stamp(p: PlacedLane, look: draw.marks.Digest) -> draw.marks.Stamp {
-    let d = look
-    draw.marks.Keyed.feed((p.height, p.is_lifted, p.track, p.spoken.0.clone()), mut d)
+priv fn live_stamp(p: PlacedLane) -> draw.marks.Stamp {
+    let d = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((p.height, p.track, p.spoken.0.clone()), mut d)
     draw.marks.Keyed.feed((p.spoken.1.clone(), p.spoken.2.clone()), mut d)
     if p.readout is .Some(own) { draw.marks.Keyed.feed((own.rect, own.ink), mut d); widget.family.feed_line(own.line, mut d) }
     feed_tiles(p.live, mut d)
     d.stamp()
 }
-priv fn numbered(stamp: draw.marks.Stamp, number: u64) -> draw.marks.Stamp { draw.marks.Stamp.of((stamp.bits, number)) }
+priv fn part_stamp(look: draw.marks.Digest, made_of: draw.marks.Stamp, number: u64, is_lifted: bool) -> draw.marks.Stamp { let d = look; d.u64(made_of.bits); d.u64(number); d.u8(if is_lifted { 1 } else { 0 }); d.stamp() }
 priv const UNSCALED: draw.marks.Point = draw.marks.Point { x: 1.0f32, y: 1.0f32 }
 priv fn draw_lane(l: Layout, p: PlacedLane, state: State, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let g = l.geo
-    let lane = l.lanes[p.at]
-    let slot = lane_slot(lane)
+    let lane = l.work.names[p.at]
+    let slot = p.keys.slot
     let half = p.height * 0.5
     if p.is_lifted && state.drag is .Some(drag) {
         let _ = moves.carry(mut out, widget.core.Moving { key: slot, y: (drag.at.y - drag.grab).clamp(g.rows_top - half, g.rows_top + g.viewport - half) })
@@ -160,14 +161,14 @@ priv fn draw_lane(l: Layout, p: PlacedLane, state: State, look: draw.marks.Diges
         let _ = moves.slide(mut out, slide)
     }
     if p.is_lifted { widget.core.draw_lift_plate(mut out, slot.child("lift"), draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), cx) }
-    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "done", lane.clone())), done_stamp(p, look)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
-    moves.part(mut out, draw.marks.Key.of(("heat-lanes", "live", lane.clone())), numbered(live_stamp(p, look), p.live_number)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
+    moves.part(mut out, p.keys.done, part_stamp(look, p.done_of, p.done_number, p.is_lifted)) { out, moves => draw_done(l, p, lane, mut out, mut moves, cx) }
+    moves.part(mut out, p.keys.live, part_stamp(look, p.live_of, p.live_number, p.is_lifted)) { out, moves => if !p.is_section { draw_live(l, p, lane, mut out, mut moves, cx) } }
 }
 priv fn lane_key(lane: str, part: str) -> draw.marks.Key { draw.marks.Key.of(("heat-lanes", lane.clone(), part.clone())) }
 priv fn draw_done(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let st = cx.styles.heat_lanes
     let g = l.geo
-    let slot = lane_slot(lane)
+    let slot = p.keys.slot
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(rows_clip(l)) })
     let y = widget.core.baseline(0.0, p.name.band, p.name.line)
     if p.is_section {
@@ -179,8 +180,8 @@ priv fn draw_done(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, 
     if p.art is .Some(art) { widget.core.draw_flag(mut out, lane_key(lane, "art"), art.0, art.1, cx) }
     out.text(lane_key(lane, "name"), draw.marks.Point { x: p.name.x.round(), y }, p.name.line, p.name.ink)
     if p.cue is .Some(cue) { out.text(lane_key(lane, "cue"), draw.marks.Point { x: cue.0, y: widget.core.baseline(0.0, p.name_band.height(), cue.1) }, cue.1, cx.ink(cx.styles.legend.hidden_ink)) }
-    out.hit(Target.Lane(lane.clone()).key(), p.name_band, .Named)
-    if p.remove.width() > 0.0 { out.hit(Target.Remove(lane.clone()).key(), p.remove, .Named) }
+    out.hit(p.keys.place, p.name_band, .Named)
+    if p.remove.width() > 0.0 { out.hit(p.keys.remove, p.remove, .Named) }
     out.rect(lane_key(lane, "track"), p.track, draw.marks.RectStyle.filled(draw.marks.Rgba.TRANSPARENT).with_radius(st.tile_radius).with_stroke(cx.hairline(), cx.ink(st.track_ground)))
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
     for tile in p.done { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
@@ -188,13 +189,13 @@ priv fn draw_done(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, 
 }
 priv fn draw_live(l: Layout, p: PlacedLane, lane: str, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
     let g = l.geo
-    let slot = lane_slot(lane)
+    let slot = p.keys.slot
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(plot_clip(l)) })
     for tile in p.live { draw_tile(l, p, lane, slot, tile, mut out, mut moves, cx) }
     go_to(mut out, slot, if p.is_lifted { .None } else { .Some(rows_clip(l)) })
     if p.readout is .Some(own) {
         out.text(lane_key(lane, "readout"), draw.marks.Point { x: own.rect.x0.round(), y: widget.core.baseline(own.rect.y0, own.rect.height(), own.line) }, own.line, own.ink)
-        out.hit(Target.Readout(lane.clone()).key(), own.rect, .Named)
+        out.hit(p.keys.readout, own.rect, .Named)
     }
     let _ = out.say_in(draw.acts.Said { key: lane_key(lane, "node"), role: .ListItem, bounds: draw.marks.Rect.of(g.body.x0, 0.0, g.body.x1, p.height), name: p.spoken.0.clone(), value: .Some(draw.acts.SpokenValue { printed: p.spoken.1.clone(), spoken: p.spoken.2.clone() }) }, list_key())
     go_back(mut out)
@@ -206,16 +207,15 @@ priv fn rounding(rect: draw.marks.Rect, track: draw.marks.Rect, cx: widget.core.
     if is_first && is_last { (r, .Round) } else if is_first { (r, .RoundLeft) } else if is_last { (r, .RoundRight) } else { (0.0, .Square) }
 }
 priv fn draw_tile(l: Layout, p: PlacedLane, lane: str, slot: draw.marks.Key, tile: PlacedTile, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { sys.maths.C64 } {
-    let target = if tile.is_hole { Target.Hole(lane.clone(), tile.start).key() } else { Target.Run(lane.clone(), tile.start).key() }
-    if tile.look is .Empty { out.moving_hit(target, tile.rect, .Named); return }
+    if tile.look is .Empty { out.moving_hit(tile.place, tile.rect, .Named); return }
     let key = if tile.is_hole { draw.marks.Key.of(("heat-lanes", "hole", lane.clone(), tile.start)) } else { run_key(lane, tile.start, tile.part) }
     let eased = widget.core.Eased.rect(key.child("eased"), slot, tile.rect)
     if tile.look is .Ramp(t) { eased.shade = draw.marks.still(t) }
     let _ = moves.ease(mut out, eased)
-    let before = out.own(.Some(draw.marks.Owner { key: target }))
+    let before = out.own(.Some(draw.marks.Owner { key: tile.place }))
     let (radius, corners) = rounding(tile.rect.from, p.track, cx)
     match tile.look {
-        .Ramp(t) => out.moving_rect(key, tile.rect, widget.heat.shade(l.ramp, draw.marks.still(t), 1.0, cx).with_radius(radius).with_corners(corners))
+        .Ramp(t) => out.moving_rect(key, tile.rect, widget.heat.shade(l.work.census.span.ramp, draw.marks.still(t), 1.0, cx).with_radius(radius).with_corners(corners))
         .Gap => out.moving_hatch(key, tile.rect, cx.missing_hatch(0.0))
         .Missing => {
             out.moving_rect(key, tile.rect, draw.marks.RectStyle.filled(cx.ink(cx.styles.missing.hatch_ground)).with_radius(radius).with_corners(corners))
