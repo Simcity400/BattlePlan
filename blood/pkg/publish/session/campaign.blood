@@ -117,7 +117,10 @@ priv fn Campaign.advance(mut campaign: Campaign, places: Places, mut loads: Vec<
     let path = writer.wrote.path.clone()
     campaign.put_back(move writer, move journal)
     campaign.tell_compactions()
-    done catch { why => fail failure(path, why.text()) }
+    match done {
+        .Ok(progress) => progress
+        .Err(why) => fail failure(path, why.text())
+    }
 }
 
 priv fn write_on(mut writer: publish.live.LiveWriter, mut journal: record.journal.Journal, mut heard: publish.live.Heard, session: str, campaign: str, mut loads: Vec<Load>, orders: publish.live.Orders, lent: publish.live.Lent, stop: () -> bool) -> publish.live.Progress needs { publish.Outside } fails { publish.live.Failed } {
@@ -160,7 +163,10 @@ priv fn Campaign.has_producer(mut campaign: Campaign, folder: str) -> bool needs
     let (writer, journal) = campaign.take_writer()?
     let told = try journal.is_producing()
     campaign.put_back(move writer, move journal)
-    told catch { why => fail failure(folder, why.text()) }
+    match told {
+        .Ok(is_producing) => is_producing
+        .Err(why) => fail failure(folder, why.text())
+    }
 }
 
 priv fn Campaign.end_stopped(mut campaign: Campaign, orders: publish.live.Orders, lent: publish.live.Lent) needs { publish.Outside } fails { publish.Failed } {

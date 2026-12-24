@@ -119,7 +119,7 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     let held = live.take_out(campaign)
     held.error = .None
     let is_saved = saves || held.is_saving
-    let done = try finish(mut held, places, mut live.loads, is_saved, naming, lent, go_on)
+    let done = try finish(mut held, places, mut live.loads, is_saved, lent, go_on)
     if done is .Err(why) {
         // Whoever comes later finds the journal and what was committed.
         held.close()
@@ -128,12 +128,20 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     let hours: u64 = 0
     for one in held.heard.commits { hours += one.hours }
     let ended = Ended { recording: .None, is_saved: false, unrenamed: .None, left_out: held.heard.left_out.clone(), hours }
+    let since = std.sys.Clock.now()
+    let locked = try names_lock(places.recordings)
+    let lock = match move locked {
+        .Ok(lock) => lock
+        .Err(why) => {
+            held.close()
+            fail why
+        }
+    }
+    let placed = try held.keep_chosen_name(places, naming)
     let own = held.own_place()
     let named: Named = .Ended { through: held.game_saved, heard: held.heard_whole() }
     held.close()
-    let since = std.sys.Clock.now()
-    let lock = names_lock(places.recordings)?
-    let placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended)
+    if placed is .Ok(_) { placed = try end_locked(places, campaign, is_saved, own, naming, named, admissions, witness, mut ended) }
     lock.release()
     lent.pace.count(.Write, since)
     placed?
@@ -143,23 +151,23 @@ priv fn end_campaign(mut live: Live, places: Places, campaign: str, saves: bool,
     ended
 }
 
-/// Takes over what is left in the campaign's journal.
-priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: bool, naming: Naming, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } fails { publish.Failed } {
+/// Takes over what is left in the campaign's journal, and lets go of the writer.
+priv fn finish(mut held: Campaign, places: Places, mut loads: Vec<Load>, saves: bool, lent: publish.live.Lent, go_on: () -> bool) needs { publish.Outside } fails { publish.Failed } {
     // Only what is written from now on counts as written at the end.
     held.heard.commits.clear()
     let since = std.sys.Clock.now()
     let way = Way { saves, is_over: true, has_names: false, is_packing_facts: false, rhythm: publish.live.AT_THE_END }
-    let reached = held.write(places, mut loads, way, lent, { => !go_on() })
+    let written = try held.write(places, mut loads, way, lent, { => !go_on() })
     lent.pace.count(.Pack, since)
     let folder = places.campaign(held.name)
     if !go_on() { fail interrupted(folder) }
-    match reached? {
+    let reached = written?
+    match reached {
         .Journal => ()
         .Paused => fail interrupted(folder)
         .Undecided => fail failure(folder, "a load of it was never decided; journal retained")
     }
     held.let_go()
-    held.keep_chosen_name(places, naming)?
 }
 
 /// Names the hours that were lost, gives the recording the game facts, and saves it. Who calls has the lock on names.
@@ -167,7 +175,8 @@ priv fn end_locked(places: Places, campaign: str, saves: bool, own: Option<str>,
     let writing = read_writing(places.campaign(campaign))?
     let located = recording_for(own, places.recordings, campaign)?
     let created: Option<str> = if witness is .Some(told) { name_lost_hours(places, campaign, located, told, admissions)? } else { .None }
-    let .Some(path) = created ?? located else { return }
+    let found: Option<str> = if created.is_some() { created } else { located }
+    let .Some(path) = found else { return }
     let before = newest_of(path)?
     let is_changed = created.is_some() || (writing is .Some(noted) && noted.before != .Some(before.revision))
     if is_changed { let _ = attach_session_facts(places.session, path)? }

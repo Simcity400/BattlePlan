@@ -94,7 +94,7 @@ priv fn listing(class: u32) -> Vec<u8> needs { Native } fails { publish.Failed }
         let status = Native.listing(class, mut listed, room, mut wanted)
         if status == 0 && room > 0 { return listed }
         if status != 0 && status != LENGTH_MISMATCH { fail publish.Failed { why: "listing processes failed with status ${record.derive.hex(status.to_u32().to_u64())}" } }
-        listed = Vec.filled(std.num.max(wanted.to_u64().div_ceil(8), 1) * 8, 0u8)
+        listed = Vec.filled(std.num.max((wanted.to_u64() + 7) / 8, 1) * 8, 0u8)
     }
 }
 

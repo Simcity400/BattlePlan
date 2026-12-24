@@ -129,6 +129,7 @@ priv fn LiveWriter.begin(mut writer: LiveWriter, move raw: Vec<u8>, capture: [u8
         defer container.close()
         writer.define_from_recording(container, session.identity, lent)?
     }
+    writer.session_id = .Some(session.id)
     writer.begun = .Some(Begun { campaign: told.campaign.clone(), session, raw })
 }
 
@@ -170,7 +171,7 @@ priv fn LiveWriter.take_hour(mut writer: LiveWriter, mut journal: record.journal
     if is_first && !goes_on { writer.intake.shed(mut writer.store) }
     writer.spent.recording += std.perf.now_ns() - began
     if witness is .Some(seen) {
-        let session = writer.session()?.id
+        let session = writer.session_id()?
         writer.pending.controls.push(.ClockWitness { session, qpc: seen.qpc, hour, load_signal: seen.load_signal })
     }
     writer.hours += 1

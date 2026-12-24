@@ -107,11 +107,11 @@ test "notes of revisions read back, and what is no note is refused" {
         assert read_writing(folder.path())?.is_none()
         write_writing(folder.path(), Writing { before: .None, saved: .Some(place), is_discarding: true, target: .Some("D:\\here") })?
         assert read_writing(folder.path())? is .Some(noted) && noted.before.is_none() && noted.checkpoint() == .Some(place) && noted.is_discarding && noted.target == .Some("D:\\here")
-        std.sys.Fs.write(std.path.join(folder.path(), WRITING_FILE), std.bytes.of_str("\{\"before\": null, \"discarding\": false\}"))?
+        std.sys.Fs.write(std.path.join(folder.path(), WRITING_FILE), std.bytes.of_str("{\"before\": null, \"discarding\": false}"))?
         assert (try read_writing(folder.path())) is .Err(publish.Failed { why }) && why.ends_with("invalid note of the recording being written; journal retained")
     }
     let omission = Omission { campaign: "a", load: .None, hours: 3, refusal: .None }
-    assert std.json.encode(omission.json()) == "\{\"campaign\":\"a\",\"hours\":3,\"load\":null,\"reason\":\"not_admitted\"\}"
+    assert std.json.encode(omission.json()) == "{\"campaign\":\"a\",\"hours\":3,\"load\":null,\"reason\":\"not_admitted\"}"
     assert is_unsaved_recording("D:/r/.unsaved/a.battleplan") && !is_unsaved_recording("D:/r/a.battleplan") && stem_of("D:/r/a (2).battleplan") == "a (2)"
 }
 

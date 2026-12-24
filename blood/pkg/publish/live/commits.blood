@@ -26,7 +26,7 @@ fn LiveWriter.state(writer: LiveWriter, file: record.write.hours.HourWriter, at:
 fn LiveWriter.commit(mut writer: LiveWriter, at: record.session.JournalPlace, ends_run: bool, orders: Orders, mut heard: Heard, lent: Lent) needs { publish.Outside } fails { Failed } {
     let began = std.perf.now_ns()
     writer.keep_session()?
-    let session = writer.session()?.id
+    let session = writer.session_id()?
     writer.pending.cursors.push(record.records.JournalCursor { source: writer.source.clone(), capture: writer.capture, session, segments: at.segment, finished: writer.is_finished })
     if !writer.known.has_facts { writer.take_given(orders, lent)? }
     let chunk = record.session.encode_records(writer.pending, writer.pending_runs) catch { record.Invalid { why } => fail .Wrong { why } }
@@ -63,17 +63,6 @@ priv fn LiveWriter.commit_in(mut writer: LiveWriter, mut file: record.write.hour
     // Nobody reads the last hour any more, and the end of a recording needs much room.
     if writer.is_finished { writer.store.release() }
     file.finish_run(caller) catch { why => fail .Recording(why) }
-}
-
-/// Commits what is there, so that it counts as saved. False when there is nothing to commit yet.
-fn LiveWriter.save(mut writer: LiveWriter, orders: Orders, mut heard: Heard, lent: Lent) -> bool needs { publish.Outside } fails { Failed } {
-    if writer.file.is_none() || writer.catching.is_some() { return false }
-    writer.follow(orders)?
-    let at = writer.place()
-    let done = try writer.commit(at, false, orders, mut heard, lent)
-    writer.tell_compactions(mut heard)
-    done?
-    true
 }
 
 /// Tells what became of compactions since the last time.
@@ -151,12 +140,12 @@ priv fn LiveWriter.end_stopped(mut writer: LiveWriter, damage: Option<(u32, u64)
     }
     if damage is .Some((segment, valid_bytes)) {
         writer.keep_session()?
-        let session = writer.session()?.id
+        let session = writer.session_id()?
         writer.pending.notes.push(record.records.RecoveryNote { session: .Some(session), segment, valid_bytes, reason: "the capture's records end before its journal does" })
     }
     writer.segments = writer.segments.saturating_add(1)
     writer.read = 0
-    writer.finish(.Some(stop), false, orders, mut heard, lent)?
+    writer.finish(.Some(stop.clone()), false, orders, mut heard, lent)?
 }
 
 /// How many hours go by without a compaction before one is done that was put off.

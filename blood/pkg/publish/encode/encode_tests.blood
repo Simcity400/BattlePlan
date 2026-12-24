@@ -13,7 +13,7 @@ priv fn encode_all(folder: str, path: str, pace: record.session.Pace) -> std.jso
     let progress = writer.advance(mut journal, publish.live.Orders.everything(), mut heard, lent, { _ => false }) catch { why => fail failed(why.text()) }
     if progress != .Finished { fail failed("the journal was not written to its end") }
     let commits = heard.commits.len()
-    if !std.json.encode(held_line(writer, commits, heard.written.count, began)).starts_with("\{\"held\":\{") { fail failed("the line about the memory is another one") }
+    if !std.json.encode(held_line(writer, commits, heard.written.count, began)).starts_with("{\"held\":{") { fail failed("the line about the memory is another one") }
     written_line(writer, path, commits, heard.written.count, began)?
 }
 
@@ -41,7 +41,7 @@ test "a journal that lies there becomes a recording" {
         let done = try encode_all(journal, path, pace)
         pace.close()
         let line = std.json.encode(done?)
-        assert line.starts_with("\{\"bytes\":") && line.contains("\"hours\":90,") && publish.made.count_right_hours(path)? == 90
+        assert line.starts_with("{\"bytes\":") && line.contains("\"hours\":90,") && publish.made.count_right_hours(path)? == 90
         assert (try check_tables(.None, path)) is .Err(publish.Failed { why }) && why.ends_with("no facts file was given or found beside the journal, and $path holds none")
     }
 }

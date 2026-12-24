@@ -38,8 +38,8 @@ priv fn configured_session(config: str) -> (u64, record.records.Session) needs {
     let .Some(id) = game.json.u64_at(value, "session_id") else { fail failure(config, "collector configuration has no session id") }
     let .Some(.List { items }) = value.get_view("session_start") else { fail failure(config, "collector configuration has no session start") }
     let encoded: Vec<u8> = Vec.with_capacity(items.len())
-    for item in items {
-        let number = item.as_u64() ?? 256
+    for at in 0..items.len() {
+        let number = items[at].as_u64() ?? 256
         if number > 255 { fail failure(config, "collector configuration has no session start") }
         encoded.push(number.to_u8())
     }
@@ -86,7 +86,8 @@ priv fn lost_of(session: str, campaign: str, primary: record.witness.TerminalWit
 
 /// Whether hours that follow this load were to be recorded. Those of an unknown load are told of as well.
 priv fn is_wanted(admissions: Option<Admissions>, campaign: str, load: Option<i64>) -> bool {
-    let (.Some(decided), .Some(own)) = (admissions, load) else { return true }
+    let .Some(own) = load else { return true }
+    let .Some(decided) = admissions else { return true }
     decided.loads.get_view(campaign) is .Some(admitted) && admitted.contains(own)
 }
 
@@ -394,7 +395,7 @@ priv fn observe(mut tracker: record.records.BranchTracker, hour: i32, signal: Op
     let seen = tracker.observe(.None, hour, marker(signal), gaps)?
     if !is_bundle || expected.is_none() || seen.start.is_some() { return seen }
     let starts = tracker.starts()
-    let is_next = !starts.is_empty() && starts[starts.len() - 1].id != std.u64.MAX && .Some(starts[starts.len() - 1].id + 1) == expected
+    let is_next = !starts.is_empty() && starts[starts.len() - 1].id != std.u64.MAX && expected == .Some(starts[starts.len() - 1].id + 1)
     if !is_next { return seen }
     tracker.note_other_world()
     tracker.observe(.None, hour, marker(signal), [])?

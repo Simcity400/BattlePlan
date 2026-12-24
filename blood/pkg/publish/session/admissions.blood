@@ -134,15 +134,15 @@ pub fn session_admissions(session: str) -> Option<Admissions> needs { publish.Ou
 priv fn admissions_in(value: std.json.Value) -> Option<Admissions> {
     let admissions = Admissions.nothing()
     let .Some(.List { items: loads }) = value.get_view("loads") else { return .None }
-    for entry in loads {
-        let (.Some(campaign), .Some(load)) = (game.json.text_at(entry, "campaign"), hour_at(entry, "load")) else { return .None }
+    for at in 0..loads.len() {
+        let (.Some(campaign), .Some(load)) = (game.json.text_at(loads[at], "campaign"), hour_at(loads[at], "load")) else { return .None }
         admissions.add(campaign, load)
     }
     // A session of an older recorder has no list of these.
     let .Some(listed) = value.get_view("refused") else { return .Some(admissions) }
     let .List { items: refusals } = listed else { return .None }
-    for entry in refusals {
-        let (.Some(campaign), .Some(load), .Some(reason)) = (game.json.text_at(entry, "campaign"), hour_at(entry, "load"), game.json.text_at(entry, "reason")) else { return .None }
+    for at in 0..refusals.len() {
+        let (.Some(campaign), .Some(load), .Some(reason)) = (game.json.text_at(refusals[at], "campaign"), hour_at(refusals[at], "load"), game.json.text_at(refusals[at], "reason")) else { return .None }
         let .Some(refusal) = Refusal.parse(reason) else { return .None }
         admissions.refused.insert((campaign, load), refusal)
     }
@@ -162,8 +162,8 @@ pub struct Load { pub qpc: u64, pub campaign: str, pub load: i64 }
 fn session_loads(session: str) -> Vec<Load> needs { std.sys.Fs } {
     let .Some(.List { items }) = read_json_if_whole(game.text.join_path(session, LOADS_FILE)) else { return [] }
     let loads: Vec<Load> = []
-    for entry in items {
-        let (.Some(qpc), .Some(campaign), .Some(load)) = (game.json.u64_at(entry, "qpc"), game.json.text_at(entry, "campaign"), hour_at(entry, "load")) else { continue }
+    for at in 0..items.len() {
+        let (.Some(qpc), .Some(campaign), .Some(load)) = (game.json.u64_at(items[at], "qpc"), game.json.text_at(items[at], "campaign"), hour_at(items[at], "load")) else { continue }
         loads.push(Load { qpc, campaign, load })
     }
     loads

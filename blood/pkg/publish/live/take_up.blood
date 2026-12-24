@@ -106,6 +106,7 @@ priv fn LiveWriter.restore_session(mut writer: LiveWriter, state: record.session
         let number: Option<u64> = if cursor is .Some(held) { .Some(held.session) } else { .None }
         let .Some(at) = writer.known.sessions.find_index({ session => number == .Some(session.id) }) else { fail wrong("The recording's cursor names a session it does not hold") }
         let told = record.columnar.section.CaptureIdentity.read(state.identity) catch { record.Invalid { why } => fail .Wrong { why } }
+        writer.session_id = .Some(writer.known.sessions[at].id)
         writer.begun = .Some(Begun { campaign: told.campaign.clone(), session: writer.known.sessions[at].clone(), raw: state.identity.clone() })
     }
     if !state.records.is_empty() { writer.restore_branches(state.records) catch { record.Invalid { why } => fail .Wrong { why } } }
@@ -132,7 +133,7 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
     let through = open.next - 1
     if through.to_i64() - entry.first_hour.to_i64() + 1 < 0 { fail wrong("A run taken up ends before it begins") }
     let hours = (through.to_i64() - entry.first_hour.to_i64() + 1).to_u32()
-    let session: Option<u64> = if writer.begun is .Some(begun) { .Some(begun.session.id) } else { .None }
+    let session = writer.session_id
     let run = RunNow { branch: entry.branch, why: entry.why, first_hour: entry.first_hour, hours, is_left_out: false, has_started: true }
     let done = try rebuild(mut file, on, mut writer.store, mut writer.intake, mut writer.writers, state)
     match done {
@@ -148,7 +149,7 @@ priv fn LiveWriter.restore_run(mut writer: LiveWriter, mut file: record.write.ho
             .None
         }
         .Err(.Recording(.OtherTable { table })) => {
-            let why: record.write.NotWritten = .OtherTable { table }
+            let why: record.write.NotWritten = .OtherTable { table: table.clone() }
             writer.run = .Some(RunNow { is_left_out: true, has_started: false, ..run })
             .Some(record.records.RecoveryNote { session, segment: state.at.segment, valid_bytes: 0, reason: "${why.text()}; its run ends at hour $through, and the hours after it until the next run are not recorded" })
         }

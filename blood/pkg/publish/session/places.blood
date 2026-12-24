@@ -168,7 +168,8 @@ fn restart_reasons(session: str, campaign: str) -> Vec<str> needs { publish.Outs
     }
     let reasons: Vec<str> = []
     if restarts is .List { items } {
-        for restart in items {
+        for place in 0..items.len() {
+            let restart: view std.json.Value = items[place]
             if game.json.text_at(restart, "campaign") != .Some(campaign.clone()) { continue }
             let .Some(recorder) = game.json.u64_at(restart, "recorder_pid") else { continue }
             let stopped = if game.json.u64_at(restart, "stopped_pid") is .Some(pid) { "recorder $pid" } else { "a recorder" }

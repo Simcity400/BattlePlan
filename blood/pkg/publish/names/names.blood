@@ -41,7 +41,7 @@ priv const PLAYER: record.derive.Reads = record.derive.Reads { table: .LocalPlay
 fn reads() -> Vec<record.derive.Reads> {
     let reads: Vec<record.derive.Reads> = []
     for read in record.derive.names.READS { reads.push(record.derive.Reads { table: read.table, columns: read.columns.clone() }) }
-    reads.push(PLAYER)
+    reads.push(PLAYER.clone())
     reads
 }
 
@@ -97,11 +97,11 @@ pub fn Contents.of(on: record.file.Recording, held: record.session.RecordedCampa
 pub fn players_in(on: record.file.Recording, spans: [record.session.Span]) -> publish.live.Players needs { publish.Outside } {
     let players = publish.live.Players {}
     let kept = record.hour.Kept.nothing()
-    let wish = record.hour.Wish { table: .Recorded(record.tables.Table.id(.Players)), fields: [], rows: .All }
+    let wishes: Vec<record.hour.Wish> = [record.hour.Wish { table: .Recorded(record.tables.Table.id(.Players)), fields: [], rows: .All }]
     for span in spans {
         let hour = span.first_hour
         while hour <= span.last_hour {
-            let read = record.hour.read(on, kept, [wish], [record.file.RunHour { run: span.run, hour }])
+            let read = record.hour.read(on, kept, wishes,[record.file.RunHour { run: span.run, hour }])
             match roster(read[0]) {
                 .Some(several) => if several { return publish.live.Players { is_multiplayer: true, ..players } }
                 .None => players.is_unsure = true

@@ -74,6 +74,11 @@ fn LiveWriter.session(writer: LiveWriter) -> record.records.Session fails { Fail
     if writer.begun is .Some(begun) { begun.session.clone() } else { fail wrong("A capture's records precede its start") }
 }
 
+fn LiveWriter.session_id(writer: LiveWriter) -> u64 fails { Failed } {
+    let .Some(id) = writer.session_id else { fail wrong("A capture's records precede its start") }
+    id
+}
+
 /// Where a branch stands among `branches`, which are by number. One that is not there yet is added.
 fn LiveWriter.branch_at(mut writer: LiveWriter, id: u64) -> u64 {
     let at: u64 = 0
@@ -145,8 +150,9 @@ fn LiveWriter.told(mut writer: LiveWriter, move told: record.spool.SpoolRecord, 
 }
 
 fn LiveWriter.keep_session(mut writer: LiveWriter) fails { Failed } {
+    let id = writer.session_id()?
+    if writer.known.sessions.any({ held => held.id == id }) { return }
     let session = writer.session()?
-    if writer.known.sessions.any({ held => held.id == session.id }) { return }
     session.check() catch { record.Invalid { why } => fail .Wrong { why } }
     writer.known.sessions.push(session.clone())
     writer.pending.sessions.push(session)

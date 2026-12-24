@@ -117,6 +117,8 @@ pub linear struct LiveWriter {
     /// The compaction that is being laid out.
     laid: Option<Awaited>
     begun: Option<Begun>
+    /// The number of its session. Every hour asks for it, and a look into `begun` copies all that it holds.
+    session_id: Option<u64>
     known: Known
     branches: Vec<Branch>
     /// The branch of which the journal told last.
@@ -182,7 +184,7 @@ priv fn LiveWriter.new(opening: Opening) -> LiveWriter {
     LiveWriter {
         wrote: Wrote.at(opening.path), source: opening.source.clone(), capture: opening.capture, kept, segments: 0, read: 0, catching: .None, is_finished: false
         file: .None, cadence: opening.rhythm.cadence, compactions: compactions_of(opening.path, opening.rhythm.compacts, kept), laid: .None
-        begun: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, continuing: .None
+        begun: .None, session_id: .None, known: Known.nothing(), branches: [], context: .None, told_loads: [], run: .None, started: .None, continuing: .None
         pending: record.records.CampaignRecords.none(), pending_runs: [], runs: [], hours: 0, columns, store, intake, writers
         is_defined: false, refused_facts: false, spent: Spent {}
     }
