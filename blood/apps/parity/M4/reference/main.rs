@@ -1,3 +1,4 @@
+mod marks;
 mod sight;
 
 use content_reader_layers::{self as layers, ResolvedLayers};
@@ -47,11 +48,17 @@ fn files(game: &str, user: &str, cache: &str) -> io::Result<Files> {
     Ok(Files { layers, land, defines })
 }
 
+fn read_hours(path: &str) -> io::Result<Vec<(u32, i32)>> {
+    Ok(fs::read_to_string(path)?
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(run, hour)| (run.parse().unwrap(), hour.trim().parse().unwrap()))
+        .collect())
+}
+
 fn each_hour(recording: &str, hours: &str, tables: &[TableId], mut ask: impl FnMut(&str, &DecodedFrame) -> io::Result<()>) -> io::Result<()> {
     let recorded = Recorded::open_as(Path::new(recording), Which::Newest)?;
-    for line in fs::read_to_string(hours)?.lines().filter(|line| !line.trim().is_empty()) {
-        let (run, hour) = line.split_once(' ').unwrap();
-        let (run, hour): (u32, i32) = (run.parse().unwrap(), hour.trim().parse().unwrap());
+    for (run, hour) in read_hours(hours)? {
         let span = *recorded.index.iter().find(|span| span.run.0 == run && span.first_hour <= hour && hour <= span.last_hour).unwrap();
         ask(&format!("{run} {hour}"), &recorded.frame(&span, hour, tables)?)?;
     }
@@ -65,6 +72,7 @@ fn run(args: &[String], out: &mut Out) -> io::Result<()> {
             let content = sight::Content::read(&files)?;
             each_hour(&args[5], &args[6], sight::TABLES, |at, frame| sight::told(out, at, frame, &content))
         }
+        "marks" => marks::told(out, &args[5], &read_hours(&args[6])?),
         other => Err(io::Error::other(format!("{other} is no command"))),
     }
 }

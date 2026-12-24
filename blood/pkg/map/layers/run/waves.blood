@@ -51,6 +51,7 @@ pub struct Layers {
     /// What they were last built with, and how often that was something else.
     options: Option<MapOptions>
     world: u64
+    marks: u64
     choice: u64
 }
 
@@ -101,7 +102,7 @@ pub fn LayerSet.wanted(set: LayerSet, part: Part) -> map.hour.Wanted {
 @derive(Copy, Eq)
 pub enum Part { Every, Front, Beside }
 
-pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, world: 0, choice: 0 } }
+pub fn Layers.nothing() -> Layers { Layers { waves: [[] for _ in 0..WAVES], options: .None, world: 0, marks: 0, choice: 0 } }
 
 /// Makes the layers those of the set, for values that `columns` has room for. A layer that was there already and names the same
 /// columns keeps its result, or the reason why it has none. One that names others is built anew.
@@ -159,9 +160,11 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
 
 /// Takes notice of other options and of parts of the still map that have arrived. Every layer may have used either.
 fn Layers.look_at(mut layers: Layers, scene: Scene) {
-    if layers.options is .Some(before) && before == scene.options && layers.world == scene.world.version() { return }
+    let marks: u64 = if scene.marks is .Some(held) { held.version } else { 0 }
+    if layers.options is .Some(before) && before == scene.options && layers.world == scene.world.version() && layers.marks == marks { return }
     layers.options = .Some(scene.options.to_owned())
     layers.world = scene.world.version()
+    layers.marks = marks
     layers.choice += 1
 }
 

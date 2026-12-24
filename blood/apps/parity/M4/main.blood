@@ -3,6 +3,7 @@
 /// `sight`    what the country that looks sees, for five who look, as reference/sight.rs writes it: one line a question with the sum of the
 ///            answers, and with FULL the answers themselves.
 /// `plain`    ours alone: at every hour the short way of the vision against the long one, and how many hours have only the long one.
+/// `marks`    whether two who look are told of each battle, from the hour alone and when the run is followed for eight hours (reference/marks.rs).
 /// `cost`     ours alone: cycles of the thread that the layers take, hour by hour. HOURS may be many.
 /// `forms`    the tables that a recording was given after it was made.
 namespace parity_m4
@@ -10,7 +11,7 @@ namespace parity_m4
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: sight|plain|cost|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
+        std.sys.Stdio.eprintln("usage: sight|marks|plain|cost|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { written(args) } } }
@@ -100,6 +101,7 @@ priv fn with_recording(args: Vec<str>, basis: map.world.Basis, mut out: Out) nee
     let hours = read_hours(args[6])?
     match args[0] {
         "sight" => sight(basis, recording, hours, mut out)?
+        "marks" => battle_marks(basis, recording, hours, mut out)?
         "plain" => plain(basis, recording, hours, mut out)?
         "cost" => cost(basis, recording, hours, mut out)?
         _ => fail Broken { why: "${args[0]} is no command" }

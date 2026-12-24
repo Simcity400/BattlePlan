@@ -3,8 +3,6 @@
 /// rules themselves are asked, which have the words for what is missing.
 namespace map.reads
 
-/// The slots that are held in bit rows. A campaign with more countries goes the long way.
-priv const MOST_SLOTS: u64 = 4_096
 /// A province that the recording does not have.
 priv const NOT_THERE: u16 = 0xffff
 /// A country that neither is a friend nor has our volunteers.
@@ -12,7 +10,6 @@ priv const NO_TURN: u32 = 0xffff_ffff
 /// The marks of `ZeroSight` and the answer of a pair that nobody can tell.
 priv const UNKNOWN: i32 = std.i32.MIN
 
-priv const FACTION: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
 priv const LINKS: map.hour.NumberColumn = map.hour.number(.RelationLinks, "links")
 priv const INTEL_VIEWER: map.hour.NumberColumn = map.hour.number(.UnitIntel, "viewer")
 priv const INTEL_LEVEL: map.hour.NumberColumn = map.hour.number(.UnitIntel, "level")
@@ -48,8 +45,8 @@ priv const INTEL_SAMPLE: map.hour.ByteColumn = map.hour.bytes(.ReservedCountryNa
 priv const FORWARD: map.hour.ByteColumn = map.hour.bytes(.CountryCounterInputs, "forward_visibility")
 
 /// The tables that must be whole.
-priv const NEEDED: [record.tables.Table; 20] = [
-    .FactionMembers, .WarRelations, .Subjects, .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .SimulationFeatures, .Provinces, .States
+priv const NEEDED: [record.tables.Table; 17] = [
+    .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .SimulationFeatures, .Provinces, .States
     .StateVisibility, .Divisions, .DivisionMovement, .TaskForces, .Fleets, .LandTheatres, .TheatreAreas, .StationedUnits, .VolunteerHosts, .RadarCoverage
 ]
 
@@ -61,13 +58,7 @@ priv struct Turn { slot: u32, number: u32, friend: bool }
 struct Fold {
     /// In which step the hour turned out not to be plain.
     doubt: str
-    slots: u64
-    /// How many words a bit row has.
-    words: u64
-    /// By slot: the faction, 0 for none; whom it fights and to whom it is bound, one bit for each slot.
-    faction: Vec<i64>
-    wars: Vec<u64>
-    ties: Vec<u64>
+    /// By slot the place in `turns`.
     turn_of: Vec<u32>
     turns: Vec<Turn>
     /// Who sent us an attache.
@@ -109,7 +100,7 @@ priv struct ZeroSight {
 
 fn Fold.new() -> Fold {
     Fold {
-        doubt: "", slots: 0, words: 0, faction: [], wars: [], ties: [], turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
+        doubt: "", turn_of: [], turns: [], attaches: [], holder: [], holder_slot: [], bytes: [], shown: [], step: 0
         held: Buckets.new(), occupied: Buckets.new(), stacks: Buckets.new(), ports: Buckets.new(), sweeps: Buckets.new(), by_state: Buckets.new(), cutoffs: PairMemo.new()
         zero: ZeroSight { is_read: false, is_known: false, sees: [], faction: 0, count: 0 }, rows: [], one: [], two: [], three: [], four: [], marks: [], text: []
     }
@@ -133,7 +124,7 @@ fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRul
     fold.doubt = "a table that is not whole"
     for table in NEEDED { if hour.seen(table)? != .Complete { return false } }
     fold.doubt = "the countries"
-    if !fold.begin(viewer) || !fold.read_ties(hour, viewer)? || !fold.read_links(hour, viewer, mut seen)? { return false }
+    if !fold.begin(viewer) || !fold.read_links(hour, viewer, mut seen)? { return false }
     seen.ours = viewer.ours
     seen.resolution = viewer.resolution.clone()
     seen.fog = fog_on
@@ -175,60 +166,16 @@ fn Fold.read(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, rules: UnitRul
     true
 }
 
-/// Room for the countries of the hour. No when there are too many, two share a place, or the viewer is none of them.
+/// Room for the countries of the hour. No when somebody's ties are not known, two countries share a slot, or the viewer is none of them.
 priv fn Fold.begin(mut fold: Fold, viewer: Viewer) -> bool {
-    let most: u64 = 0
-    for pair in viewer.pairs {
-        most = std.num.max(most, pair.1.to_u64() + 1)
-        // The place 0 belongs to the country without a number.
-        if pair.1 == 0 && pair.0 != 0 { return false }
-    }
-    for slot in viewer.slots { most = std.num.max(most, slot.to_u64() + 1) }
-    if most > MOST_SLOTS || viewer.has_twins || !viewer.slots.contains(viewer.ours) || viewer.ours == 0 { return false }
-    fold.slots = most
-    fold.words = (most + 63) / 64
-    fill(mut fold.faction, most, 0i64)
-    fill(mut fold.wars, most * fold.words, 0u64)
-    fill(mut fold.ties, most * fold.words, 0u64)
-    fill(mut fold.turn_of, most, NO_TURN)
+    if !viewer.ties.are_known || viewer.has_twins || viewer.ours == 0 { return false }
+    if viewer.slots.find_index({ slot => slot == viewer.ours }) is .None { return false }
+    fill(mut fold.turn_of, viewer.ties.slots, NO_TURN)
     fold.turns.clear()
     fold.attaches.clear()
     fold.cutoffs.clear()
     fold.zero.is_read = false
     fold.step = 0
-    true
-}
-
-@inline
-priv fn is_set(rows: [u64], words: u64, a: u64, b: u64) -> bool { rows[a * words + b / 64] >> (b % 64) & 1 == 1 }
-
-priv fn set_pair(mut rows: Vec<u64>, words: u64, a: u64, b: u64) {
-    rows[a * words + b / 64] = rows[a * words + b / 64] | 1u64 << (b % 64)
-    rows[b * words + a / 64] = rows[b * words + a / 64] | 1u64 << (a % 64)
-}
-
-/// Factions, wars and subjects.
-priv fn Fold.read_ties(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer) -> bool fails { map.hour.Withheld } {
-    let members = hour.whole(.FactionMembers)?
-    let rows = members.there(mut fold.rows)
-    let factions = members.numbers(FACTION)?.of_rows(rows, 0, mut fold.one)
-    for at in 0..rows.len() {
-        let number = members.key(rows[at].to_u64()).low.to_u32()
-        let slot = if number == 0 { 0u32 } else { viewer.slot_or_none(number) }
-        if slot == NO_SLOT || factions[at] == 0 || slot.to_u64() >= fold.slots { return false }
-        let before = fold.faction[slot.to_u64()]
-        if before != 0 && before != factions[at] { return false }
-        fold.faction[slot.to_u64()] = factions[at]
-    }
-    for table in [record.tables.Table.WarRelations, .Subjects] {
-        let pairs = hour.whole(table)?
-        for row in pairs.there(mut fold.rows) {
-            let key = pairs.key(row.to_u64()).low
-            let (a, b) = (viewer.slot_or_none((key >> 32).to_u32()), viewer.slot_or_none(key.to_u32()))
-            if a == NO_SLOT || b == NO_SLOT { return false }
-            if table == .WarRelations { set_pair(mut fold.wars, fold.words, a.to_u64(), b.to_u64()) } else { set_pair(mut fold.ties, fold.words, a.to_u64(), b.to_u64()) }
-        }
-    }
     true
 }
 
@@ -264,29 +211,22 @@ priv fn Fold.read_links(mut fold: Fold, hour: map.hour.Hour, viewer: Viewer, mut
     true
 }
 
-/// Whether two countries see what the other sees.
-@inline
-priv fn Fold.shared(fold: Fold, a: u64, b: u64) -> bool { a == b || (!is_set(fold.wars, fold.words, a, b) && fold.family(a, b)) }
-
-@inline
-priv fn Fold.family(fold: Fold, a: u64, b: u64) -> bool { is_set(fold.ties, fold.words, a, b) || (fold.faction[a] != 0 && fold.faction[a] == fold.faction[b]) }
-
 /// Who shares our sight, whom we fight, and whose turns there are.
 priv fn Fold.settle_friends(mut fold: Fold, viewer: Viewer, mut seen: map.base.sight.Vision) {
-    let ours = viewer.ours.to_u64()
+    let (ours, ties): (u32, view Ties) = (viewer.ours, viewer.ties)
     seen.shares.clear()
     seen.wars.clear()
-    fold.turn_of[ours] = 0
+    fold.turn_of[ours.to_u64()] = 0
     fold.turns.push(Turn { slot: viewer.ours, number: 0, friend: true })
     for at in 0..viewer.slots.len() {
-        let slot = viewer.slots[at].to_u64()
-        if fold.shared(slot, ours) { seen.shares.push(slot.to_u32()) }
-        if slot == ours { fold.turns[0].number = viewer.numbers[at] } else if fold.family(slot, ours) || fold.attaches.contains(slot.to_u32()) {
-            fold.turn_of[slot] = fold.turns.len().to_u32()
-            fold.turns.push(Turn { slot: slot.to_u32(), number: viewer.numbers[at], friend: true })
+        let slot = viewer.slots[at]
+        if ties.shared(slot, ours) { seen.shares.push(slot) }
+        if slot == ours { fold.turns[0].number = viewer.numbers[at] } else if ties.family(slot, ours) || fold.attaches.contains(slot) {
+            fold.turn_of[slot.to_u64()] = fold.turns.len().to_u32()
+            fold.turns.push(Turn { slot, number: viewer.numbers[at], friend: true })
         }
     }
-    for slot in 0..fold.slots { if slot != ours && is_set(fold.wars, fold.words, ours, slot) { seen.wars.push(slot.to_u32()) } }
+    for slot in 0..ties.slots.to_u32() { if ties.at_war(ours, slot) { seen.wars.push(slot) } }
 }
 
 /// How well each unit is known, by unit: of its rows the first that is ours counts.
@@ -521,8 +461,8 @@ priv fn Fold.read_units(mut fold: Fold, given: Given, mut seen: map.base.sight.V
         let .Some(owner) = owners.value(rows[at].to_u64()) else { return false }
         let slot = viewer.slot_or_none(owner.to_u32())
         let .Some(holder) = seen.province_controller(next) else { return false }
-        if slot == NO_SLOT || holder.to_u64() >= fold.slots { return false }
-        if holder != slot && is_set(fold.wars, fold.words, holder.to_u64(), slot.to_u64()) { seen.landing.push((id.low, next)) }
+        if slot == NO_SLOT { return false }
+        if viewer.ties.at_war(holder, slot) { seen.landing.push((id.low, next)) }
     }
     seen.landing.sort()
     true
@@ -661,7 +601,7 @@ priv fn Fold.work_out(mut fold: Fold, given: Given, a: u64, b: u64) -> i32 {
         if !fold.zero.is_read { fold.read_zero(given) }
         if !fold.zero.is_known || b >= fold.zero.sees.len() { return UNKNOWN }
         shares = fold.zero.sees[b]
-    } else if b == 0 { shares = fold.sees_zero(given, a) } else { shares = if fold.shared(a, b) { 1 } else { 0 } }
+    } else if b == 0 { shares = fold.sees_zero(given, a) } else { shares = if given.viewer.ties.shared(a.to_u32(), b.to_u32()) { 1 } else { 0 } }
     if shares == 2 { return UNKNOWN }
     let fraction: i64 = 100_000
     if shares == 0 {
@@ -718,10 +658,11 @@ priv fn Fold.zero_known(mut fold: Fold, given: Given) -> bool fails { map.hour.W
     if record.codec.take_byte(packet, mut place)? != 1 { return false }
     let count = record.codec.take_varint_u32(packet, mut place)?.to_u64()
     if count > packet.len() { return false }
-    fill(mut fold.zero.sees, std.num.min(count, fold.slots), 2u8)
+    let ties: view Ties = given.viewer.ties
+    fill(mut fold.zero.sees, std.num.min(count, ties.slots), 2u8)
     for target in 0..count {
         let cell: Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs> = record.rows.Value.take(packet, mut place)?
-        if target < fold.slots { fold.zero.sees[target] = sees_of(cell, given, faction != 0 && (target == 0 || fold.faction[target] == faction)) }
+        if target < ties.slots { fold.zero.sees[target] = sees_of(cell, given, faction != 0 && (target == 0 || ties.faction[target] == faction)) }
     }
     place == packet.len()
 }
@@ -758,7 +699,7 @@ priv fn Fold.sees_zero(mut fold: Fold, given: Given, owner: u64) -> u8 {
     if !fold.zero.is_known { return 2 }
     let told: Option<Option<record.tables.domains.presentation.ReverseZeroVisibilityInputs>> = try fold.forward_cell(given, owner)
     let .Some(.Some(cell)) = told else { return 2 }
-    sees_of(.Some(cell), given, fold.faction[owner] != 0 && fold.faction[owner] == fold.zero.faction)
+    sees_of(.Some(cell), given, given.viewer.ties.faction[owner] != 0 && given.viewer.ties.faction[owner] == fold.zero.faction)
 }
 
 /// Nothing when the recorder did not write it as today's does, or the country has more than one row.

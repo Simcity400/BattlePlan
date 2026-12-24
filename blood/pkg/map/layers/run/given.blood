@@ -13,6 +13,8 @@ pub struct LayerGiven {
     pub hour: map.hour.Hour
     pub world: view map.world.World
     pub options: view MapOptions
+    /// The marks of battles over all hours, as far as they are worked out.
+    pub marks: Option<view map.reads.BattleMarks>
     priv eye: Heights
     priv in_view: Ground
     /// Filled with what the layer asked for.
@@ -71,11 +73,13 @@ pub struct Scene {
     pub options: view MapOptions
     pub camera: Heights
     pub ground: Ground
+    /// The marks of battles over all hours of the recording, as far as they are worked out.
+    pub marks: Option<view map.reads.BattleMarks> = .None
 }
 
 /// What a layer of a wave is given.
 fn Scene.given(scene: Scene, layer: Layer, chosen: map.hour.Chosen, used: Used, earlier: Layers) -> LayerGiven from { scene, chosen, used, earlier } {
-    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, eye: scene.camera, in_view: scene.ground, used, earlier }
+    LayerGiven { layer, hour: scene.hour.read_by(chosen, used.hours), world: scene.world, options: scene.options, marks: scene.marks, eye: scene.camera, in_view: scene.ground, used, earlier }
 }
 
 priv fn refused(layer: Layer, why: str) -> map.hour.Withheld { map.hour.Withheld { why: "The ${layer.name()} layer is refused: $why" } }

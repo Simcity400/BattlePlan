@@ -10,6 +10,7 @@ struct Stage {
     layers: map.layers.run.Layers
     parts: map.world.Parts
     options: map.layers.run.MapOptions
+    marks: map.reads.BattleMarks
 }
 
 fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.reads.UnitRules, wanted_layers: [map.layers.run.Layer]) -> Stage needs { All } {
@@ -34,7 +35,7 @@ fn Stage.of(basis: map.world.Basis, on: record.file.Recording, move rules: map.r
     parts.unit_rules.push(rules)
     let near = map.hour.Near.nothing()
     near.fill(on, every)
-    Stage { history, near, columns, chosen, layers, parts, options }
+    Stage { history, near, columns, chosen, layers, parts, options, marks: map.reads.BattleMarks.none() }
 }
 
 /// Reads an hour. The layers are not built yet.
@@ -44,6 +45,7 @@ fn Stage.build(mut stage: Stage, basis: map.world.Basis) needs { All } {
     let scene = map.layers.run.Scene {
         hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 60.0f32, target: .None }
         ground: map.layers.run.Ground { west: 0.0f32, east: 5632.0, south: 0.0, north: 2048.0 }
+        marks: .Some(stage.marks)
     }
     stage.layers.build(scene, .Every)
 }

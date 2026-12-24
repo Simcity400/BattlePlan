@@ -12,6 +12,10 @@ pub struct Viewer {
     /// The slots of all countries, rising, and the number of each: of two in one slot the lower.
     pub slots: Vec<u32>
     pub numbers: Vec<u32>
+    /// The slot of the country that the recording's own player saw the map as.
+    pub recorded_slot: Option<u32>
+    /// Factions, wars and subjects.
+    pub ties: Ties
     /// Whether two countries share a slot.
     has_twins: bool
     /// Whether fog of war was asked for.
@@ -40,7 +44,7 @@ priv const PLAYER: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "countr
 priv const OBSERVED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
 
 pub fn Viewer.nothing() -> Viewer {
-    Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [] }
+    Viewer { ours: 0, resolution: .Recorded, tag: "", links: record.derive.Links.of([]), slots: [], numbers: [], recorded_slot: .None, ties: Ties.new(), has_twins: false, fog: false, pairs: [], slot_by_number: [], by_slot: [], first_of: [0u32], rows: [], values: [], told: [] }
 }
 
 pub fn Viewer.build(mut out: Viewer, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.options.country, given.options.fog)? }
@@ -53,15 +57,31 @@ pub fn Viewer.slot(viewer: Viewer, number: u32) -> Option<u32> {
 }
 
 @inline
-fn Viewer.slot_or_none(viewer: Viewer, number: u32) -> u32 { if number.to_u64() < viewer.slot_by_number.len() { viewer.slot_by_number[number.to_u64()] } else { viewer.rare_slot(number) } }
+fn Viewer.slot_or_none(viewer: Viewer, number: u32) -> u32 { slot_in(viewer.slot_by_number, viewer.links, number) }
 
-priv fn Viewer.rare_slot(viewer: Viewer, number: u32) -> u32 { if viewer.links.slot(number) is .Some(slot) { slot } else { NO_SLOT } }
+@inline
+priv fn slot_in(small: [u32], links: record.derive.Links, number: u32) -> u32 {
+    if number.to_u64() < small.len() { return small[number.to_u64()] }
+    if links.slot(number) is .Some(slot) { slot } else { NO_SLOT }
+}
+
+/// One more than the highest slot, or more than there can be when a country's number leads to the slot of the one without a number.
+priv fn Viewer.most_slots(viewer: Viewer) -> u64 {
+    let most: u64 = 0
+    for pair in viewer.pairs {
+        if pair.1 == 0 && pair.0 != 0 { return std.u64.MAX }
+        most = std.num.max(most, pair.1.to_u64() + 1)
+    }
+    for slot in viewer.slots { most = std.num.max(most, slot.to_u64() + 1) }
+    most
+}
 
 /// Without the numbers of countries and the countries themselves nobody can say who looks.
 fn Viewer.read(mut viewer: Viewer, hour: map.hour.Hour, country: map.layers.run.Country, fog: bool) fails { map.hour.Withheld } {
     viewer.fog = fog
     viewer.read_links(hour)?
     let recorded = viewer.recorded(hour)?
+    viewer.recorded_slot = recorded
     let countries = hour.whole(.Countries)?
     let rows = countries.there(mut viewer.rows)
     let slots = countries.numbers(COUNTRY_SLOT)?.of_rows(rows, NO_SLOT.to_i64(), mut viewer.values)
@@ -91,6 +111,10 @@ fn Viewer.read(mut viewer: Viewer, hour: map.hour.Hour, country: map.layers.run.
         viewer.tag = if tags.value(rows[one.1.to_u64()].to_u64(), mut room) is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "" }
         break
     } }
+    let most = viewer.most_slots()
+    let ties = std.mem.replace(mut viewer.ties, Ties.new())
+    ties.read(hour, most, { number => slot_in(viewer.slot_by_number, viewer.links, number) })?
+    viewer.ties = move ties
 }
 
 priv fn Viewer.read_links(mut viewer: Viewer, hour: map.hour.Hour) fails { map.hour.Withheld } {

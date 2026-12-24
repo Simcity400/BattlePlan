@@ -1,9 +1,268 @@
-/// The engagements layer. Unit M4 writes it.
+/// The engagements layer: whether the country that looks at the map is told of each battle.
 namespace map.reads
 
-/// What it makes of an hour.
-pub struct Engagements {}
+pub struct Engagements {
+    /// By battle, rising.
+    land: Vec<BattleMark>
+    naval: Vec<BattleMark>
+    pub provenance: Provenance
+    priv rows: Vec<u32>
+    priv room: Vec<u8>
+}
 
-pub fn Engagements.nothing() -> Engagements { Engagements {} }
+@derive(Copy)
+priv struct BattleMark {
+    battle: u64
+    engaged: record.derive.engaged.Engaged
+    /// The picture that the battle kept, as far as the marks of the run tell.
+    kept: Option<record.derive.engaged.KeptIcon>
+}
 
-pub fn Engagements.build(mut out: Engagements, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+/// Where a mark comes from.
+@derive(Copy, Eq)
+pub enum Provenance {
+    /// The run was followed from hour to hour.
+    Indexed
+    /// Only this hour was looked at, as the game does when it loads a save.
+    Unindexed
+}
+
+/// What a card says about marks that nobody followed.
+pub fn Provenance.limitation(provenance: Provenance) -> Option<str> {
+    match provenance {
+        .Indexed => .None
+        .Unindexed => .Some("engaged flag load-rebuilt; historical flag unavailable (built without the engaged index for this viewing country: a dump, an export, or an hour built before that index started)")
+    }
+}
+
+priv const LAND_LISTS: [[map.hour.ByteColumn; 2]; 2] = [
+    [map.hour.bytes(.LandCombatSides, "attacker_primary"), map.hour.bytes(.LandCombatSides, "attacker_secondary")]
+    [map.hour.bytes(.LandCombatSides, "defender_primary"), map.hour.bytes(.LandCombatSides, "defender_secondary")]
+]
+priv const NAVAL_SIDES: map.hour.ByteColumn = map.hour.bytes(.NavalCombatDetails, "sides")
+priv const PLAYED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "country")
+priv const WATCHED: map.hour.NumberColumn = map.hour.number(.LocalPlayer, "observer_country")
+
+/// What the rules of `record.derive.engaged` are given when an hour has to be asked the long way.
+priv const HOUR_READS: [record.derive.Reads; 11] = [
+    record.derive.Reads { table: .LandCombats, columns: "attackers defenders" }
+    record.derive.Reads { table: .LandCombatSides, columns: "*" }
+    record.derive.Reads { table: .NavalCombats, columns: "" }
+    record.derive.Reads { table: .NavalCombatDetails, columns: "sides" }
+    record.derive.Reads { table: .CountryLinks, columns: "canonical_slot" }
+    record.derive.Reads { table: .LocalPlayer, columns: "*" }
+    record.derive.Reads { table: .FactionMembers, columns: "faction" }
+    record.derive.Reads { table: .WarRelations, columns: "" }
+    record.derive.Reads { table: .Subjects, columns: "" }
+    record.derive.Reads { table: .CountryCounterInputs, columns: "zero_war zero_subject forward_visibility" }
+    record.derive.Reads { table: .ReservedCountryNaming, columns: "faction reverse_visibility" }
+]
+/// What those rules name besides, which decides nothing in a single hour.
+priv const NOT_ASKED: [record.tables.Table; 6] = [.NavalCombatParticipants, .NavalCombatShips, .TaskForces, .Players, .HumanControllers, .CombatEngagementRefreshes]
+
+pub fn Engagements.nothing() -> Engagements { Engagements { land: [], naval: [], provenance: .Unindexed, rows: [], room: [] } }
+
+pub fn Engagements.build(mut out: Engagements, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { out.read(given.hour, given.viewer()?, given.marks)? }
+
+fn Engagements.read(mut out: Engagements, hour: map.hour.Hour, viewer: Viewer, marks: Option<view BattleMarks>) fails { map.hour.Withheld } {
+    list_battles(hour, .LandCombats, mut out.rows, mut out.land)?
+    list_battles(hour, .NavalCombats, mut out.rows, mut out.naval)?
+    if marks is .Some(held) && hour.unnoted() is .Some(at) && held.of(at.run, at.hour, viewer.ours) is .Some(run) {
+        out.provenance = .Indexed
+        let (from_, until) = run.track_ends(at.hour)
+        look_up(run, .Land, at.hour, mut out.land, mut from_, mut until)
+        look_up(run, .Naval, at.hour, mut out.naval, mut from_, mut until)
+        hour.holds_between(from_, until)
+        out.settle_naval(hour)?
+        return
+    }
+    out.provenance = .Unindexed
+    if !out.rebuild(hour, viewer)? { out.rebuild_by_rules(hour, viewer)? }
+}
+
+/// The battles that are there, also when the recorder left some out. A table that cannot be read has none to mark.
+priv fn list_battles(hour: map.hour.Hour, table: record.tables.Table, mut rows: Vec<u32>, mut out: Vec<BattleMark>) fails { map.hour.Withheld } {
+    out.clear()
+    if !(hour.seen(table)? is .Complete | .Truncated { .. }) { return }
+    let battles = hour.known(table)?
+    let rising = true
+    for row in battles.there(mut rows) {
+        let battle = battles.key(row.to_u64()).low
+        if !out.is_empty() && out[out.len() - 1].battle >= battle { rising = false }
+        out.push(BattleMark { battle, engaged: .Unknown, kept: .None })
+    }
+    if !rising { out.sort_by { a, b => a.battle.cmp(b.battle) } }
+}
+
+priv fn look_up(run: RunMarks, kind: record.derive.engaged.CombatKind, hour: i32, mut out: Vec<BattleMark>, mut from_: i32, mut until: i32) {
+    for at in 0..out.len() {
+        let (engaged, since, before) = run.engaged(kind, out[at].battle, hour)
+        let (kept, icon_since, icon_before) = run.icon(kind, out[at].battle, hour)
+        out[at] = BattleMark { battle: out[at].battle, engaged, kept }
+        from_ = std.num.max(from_, std.num.max(since, icon_since))
+        until = std.num.min(until, std.num.min(before, icon_before))
+    }
+}
+
+/// What the recorder read of a battle at sea settles what could not be worked out, for the person who recorded.
+priv fn Engagements.settle_naval(mut out: Engagements, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    if !out.naval.any({ mark => mark.engaged is .Ambiguous(_) | .Unknown }) || !(hour.seen(.NavalCombatDetails)? is .Complete | .Truncated { .. }) { return }
+    let details = hour.known(.NavalCombatDetails)?
+    let cells = details.bytes(NAVAL_SIDES)?
+    for at in 0..out.naval.len() {
+        let mark = out.naval[at]
+        if mark.engaged == .Yes || mark.engaged == .No { continue }
+        let .Some(row) = details.find(record.file.Key { high: 0, low: mark.battle }) else { continue }
+        if sides_in(cells, row, mut out.room) is .Some(sides) { out.naval[at].engaged = record.derive.engaged.settle(mark.engaged, .Some([sides[0].engaged, sides[1].engaged])) }
+    }
+}
+
+priv fn sides_in(cells: map.hour.Bytes, row: u64, mut room: Vec<u8>) -> Option<[record.tables.domains.land.NavalCombatSideDetails; 2]> {
+    let .Some(bytes) = cells.value(row, mut room) else { return .None }
+    let at: u64 = 0
+    let read: Result<[record.tables.domains.land.NavalCombatSideDetails; 2], record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    if read is .Ok(sides) && at == bytes.len() { .Some(sides) } else { .None }
+}
+
+/// Looks at the hour alone, straight from its columns. No when a rule is needed that knows more than who is allied with whom.
+priv fn Engagements.rebuild(mut out: Engagements, hour: map.hour.Hour, viewer: Viewer) -> bool fails { map.hour.Withheld } {
+    if !viewer.ties.are_known { return false }
+    let own = recorded_number(hour, viewer)?
+    if hour.seen(.LandCombatSides)? is .Complete | .Truncated { .. } {
+        let lists = hour.known(.LandCombatSides)?
+        let columns: [[map.hour.Bytes; 2]; 2] = [[lists.bytes(LAND_LISTS[0][0])?, lists.bytes(LAND_LISTS[0][1])?], [lists.bytes(LAND_LISTS[1][0])?, lists.bytes(LAND_LISTS[1][1])?]]
+        for at in 0..out.land.len() {
+            let .Some(row) = lists.find(record.file.Key { high: 0, low: out.land[at].battle }) else { continue }
+            let marks: [record.derive.engaged.Engaged; 2] = [.Unknown, .Unknown]
+            for side in 0..2u64 {
+                let told = Told { yes: false, unknown: false, odd: false }
+                if columns[side][0].value(row, mut out.room) is .Some(primary) { for i in 0..primary.len() / 4 { told.primary(std.bytes.load_u32_le(primary, 4 * i), viewer) } } else { told.unknown = true }
+                if !told.yes { if columns[side][1].value(row, mut out.room) is .Some(secondary) { for i in 0..secondary.len() / 4 { told.secondary(std.bytes.load_u32_le(secondary, 4 * i), viewer, own) } } else { told.unknown = true } }
+                if told.odd { return false }
+                marks[side] = told.engaged()
+            }
+            out.land[at].engaged = marks[0].either(marks[1])
+        }
+    }
+    if out.naval.is_empty() || !(hour.seen(.NavalCombatDetails)? is .Complete | .Truncated { .. }) { return true }
+    let details = hour.known(.NavalCombatDetails)?
+    let cells = details.bytes(NAVAL_SIDES)?
+    let is_player = viewer.recorded_slot == .Some(viewer.ours)
+    for at in 0..out.naval.len() {
+        let .Some(row) = details.find(record.file.Key { high: 0, low: out.naval[at].battle }) else { continue }
+        let .Some(sides) = sides_in(cells, row, mut out.room) else { return false }
+        let marks: [record.derive.engaged.Engaged; 2] = [.Unknown, .Unknown]
+        for side in 0..2u64 {
+            let told = Told { yes: false, unknown: false, odd: false }
+            for number in sides[side].summary.countries { told.primary(number, viewer) }
+            if !told.yes { for number in sides[side].summary.secondary_countries { told.secondary(number, viewer, own) } }
+            if told.odd { return false }
+            marks[side] = told.engaged()
+        }
+        let mark = marks[0].either(marks[1])
+        out.naval[at].engaged = if is_player { record.derive.engaged.settle(mark, .Some([sides[0].engaged, sides[1].engaged])) } else { mark }
+    }
+    true
+}
+
+/// Whether the country that looks is on one of a side's lists, or a friend of somebody on the first.
+priv struct Told {
+    yes: bool
+    unknown: bool
+    /// Somebody without a number is on the list, and what he sees is a longer story.
+    odd: bool
+}
+
+priv fn Told.primary(mut told: Told, number: u32, viewer: Viewer) {
+    if told.yes { return }
+    if number == 0 {
+        told.odd = true
+        return
+    }
+    let owner = viewer.slot_or_none(number)
+    if owner == NO_SLOT { told.unknown = true } else if viewer.ties.shared(owner, viewer.ours) { told.yes = true }
+}
+
+/// `own` is the number of the person who recorded, when it is he who looks.
+priv fn Told.secondary(mut told: Told, number: u32, viewer: Viewer, own: Option<u32>) {
+    if told.yes || number == 0 { return }
+    if own == .Some(number) {
+        told.yes = true
+        return
+    }
+    let member = viewer.slot_or_none(number)
+    if member == NO_SLOT { told.unknown = true } else if member == viewer.ours { told.yes = true }
+}
+
+priv fn Told.engaged(told: Told) -> record.derive.engaged.Engaged { if told.yes { .Yes } else if told.unknown { .Unknown } else { .No } }
+
+/// The number under which the person who recorded saw the map, when his country is the one that looks.
+priv fn recorded_number(hour: map.hour.Hour, viewer: Viewer) -> Option<u32> fails { map.hour.Withheld } {
+    if viewer.recorded_slot != .Some(viewer.ours) { return .None }
+    let players = hour.whole(.LocalPlayer)?
+    for row in 0..players.count {
+        if !players.holds(row) { continue }
+        let (country, observed) = (players.numbers(PLAYED)?.value(row) ?? 0, players.numbers(WATCHED)?.value(row) ?? 0)
+        return .Some((if country.to_i32() > 0 { country } else { observed }).to_u32())
+    }
+    .None
+}
+
+/// The same by the rules that follow a whole run, begun with this hour as with a loaded save (Rust: `CombatFlags::read`).
+priv fn Engagements.rebuild_by_rules(mut out: Engagements, hour: map.hour.Hour, viewer: Viewer) fails { map.hour.Withheld } {
+    let frame = frame_of(hour, HOUR_READS)?
+    for table in NOT_ASKED { frame.put(record.derive.Held.without(table, .Unavailable { reason: record.derive.NOT_SELECTED })) }
+    let looker = record.derive.engaged.Looker { slot: .Some(viewer.ours), raw: recorded_number(hour, viewer)?, other_slot: .None, other_raw: .None }
+    for kind in [record.derive.engaged.CombatKind.Land, .Naval] {
+        let marks: Option<record.derive.engaged.History> = try marks_of_frame(frame, looker, kind)
+        // Without them every battle stays unknown, as in the app.
+        let .Some(history) = marks else { continue }
+        if kind == .Land { for at in 0..out.land.len() { out.land[at].engaged = history.combat(out.land[at].battle) } } else { for at in 0..out.naval.len() { out.naval[at].engaged = history.combat(out.naval[at].battle) } }
+    }
+    if viewer.recorded_slot == .Some(viewer.ours) { out.settle_naval(hour)? }
+}
+
+priv fn marks_of_frame(frame: record.derive.Frame, looker: record.derive.engaged.Looker, kind: record.derive.engaged.CombatKind) -> record.derive.engaged.History fails { record.Invalid } {
+    let history = record.derive.engaged.History.new()
+    let countries = record.derive.engaged.Snapshot.read(frame)?
+    history.advance(looker.sample(kind, false, .None), record.derive.engaged.sides_of(kind, frame)?, .None, countries, .Load)
+    history
+}
+
+/// What `NavalProvinceCombats.kinds` holds for a battle at sea.
+priv const NAVAL_BATTLE: u8 = 2
+
+priv fn find_mark(marks: [BattleMark], battle: u64) -> Option<BattleMark> {
+    let at = std.slice.partition_point(marks, { mark => mark.battle < battle })
+    if at < marks.len() && marks[at].battle == battle { .Some(marks[at]) } else { .None }
+}
+
+/// Whether the country that looks is told of a battle. One that is not in the hour is not known.
+pub fn Engagements.land(made: Engagements, battle: u64) -> record.derive.engaged.Engaged { if find_mark(made.land, battle) is .Some(mark) { mark.engaged } else { .Unknown } }
+pub fn Engagements.naval(made: Engagements, battle: u64) -> record.derive.engaged.Engaged { if find_mark(made.naval, battle) is .Some(mark) { mark.engaged } else { .Unknown } }
+
+/// The picture of a battle. `input` is what the hour says of it, which counts when nobody followed the run. None when it has no picture.
+pub fn Engagements.icon(made: Engagements, kind: record.derive.engaged.CombatKind, battle: u64, input: record.derive.engaged.IconInput) -> Option<record.derive.engaged.KeptIcon> {
+    if made.provenance == .Indexed {
+        let mark = find_mark(if kind == .Land { made.land } else { made.naval }, battle)
+        return if mark is .Some(held) { held.kept } else { .None }
+    }
+    if input.alive == .Some(false) { return .None }
+    if input.seen == .Some(true) { return .Some(if input.frame is .Some(frame) { .Frame(frame) } else { .Undecided }) }
+    .Some(if input.seen == .Some(false) && input.alive == .Some(true) { .Unindexed } else { .Undecided })
+}
+
+/// Whether at least `count` battles of a province at sea are told of. `kinds` says for each of its battles whether it is one at sea.
+/// Nothing when too many of them are not decided.
+pub fn Engagements.tells_of(made: Engagements, battles: [u64], kinds: [u8], count: u64) -> Option<bool> {
+    let (engaged, undecided): (u64, u64) = (0, 0)
+    for at in 0..std.num.min(battles.len(), kinds.len()) {
+        if engaged >= count { break }
+        match if kinds[at] == NAVAL_BATTLE { made.naval(battles[at]) } else { made.land(battles[at]) } {
+            .Yes => engaged += 1
+            .No => {}
+            _ => undecided += 1
+        }
+    }
+    if engaged >= count { .Some(true) } else if engaged + undecided < count { .Some(false) } else { .None }
+}

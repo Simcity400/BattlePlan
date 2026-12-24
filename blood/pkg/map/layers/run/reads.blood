@@ -7,6 +7,17 @@ priv fn c(table: record.tables.Table, field: str) -> record.file.Column {
     map.hour.column(table, field)
 }
 
+priv const VIEWER: [record.file.Column; 8] = [
+    c(.CountryLinks, "canonical_slot")
+    c(.Countries, "canonical_slot")
+    c(.Countries, "tag")
+    c(.LocalPlayer, "country")
+    c(.LocalPlayer, "observer_country")
+    c(.FactionMembers, "faction")
+    c(.WarRelations, "")
+    c(.Subjects, "")
+]
+
 priv const POLITICAL: [record.file.Column; 15] = [
     c(.Provinces, "state")
     c(.Provinces, "owner")
@@ -26,15 +37,6 @@ priv const POLITICAL: [record.file.Column; 15] = [
 ]
 
 priv const MODE_FILLS_ROWS: [record.tables.Table; 31] = [.Provinces, .Countries, .CountryLinks, .CountryAppearance, .Subjects, .Autonomy, .StateFlags, .States, .LocalPlayer, .FactionMembers, .WarRelations, .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .CountryCounterInputs, .ReservedCountryNaming, .Divisions, .DivisionMovement, .RadarCoverage, .SimulationFeatures, .StateVisibility, .Fleets, .TaskForces, .StationedUnits, .LandTheatres, .TheatreAreas, .VolunteerHosts, .Campaign, .NavalSupremacy, .RelationTuples]
-
-/// Who looks at the map. Written by hand: the app has no layer of that name.
-priv const VIEWER: [record.file.Column; 5] = [
-    c(.CountryLinks, "canonical_slot")
-    c(.Countries, "canonical_slot")
-    c(.Countries, "tag")
-    c(.LocalPlayer, "country")
-    c(.LocalPlayer, "observer_country")
-]
 
 priv const VISION: [record.file.Column; 43] = [
     c(.CountryLinks, "canonical_slot")
@@ -269,7 +271,23 @@ priv const NAVAL: [record.file.Column; 14] = [
     c(.LexicalTokens, "literal")
 ]
 
-priv const ENGAGEMENTS_ROWS: [record.tables.Table; 15] = [.LandCombats, .NavalCombats, .NavalCombatDetails, .Countries, .CountryLinks, .CountryAppearance, .CountryCounterInputs, .ReservedCountryNaming, .LocalPlayer, .WarRelations, .FactionMembers, .Subjects, .LandCombatSides, .NavalCombatParticipants, .TaskForces]
+priv const ENGAGEMENTS: [record.file.Column; 13] = [
+    c(.LandCombats, "attackers")
+    c(.LandCombats, "defenders")
+    c(.NavalCombats, "")
+    c(.NavalCombatDetails, "sides")
+    c(.CountryLinks, "canonical_slot")
+    c(.FactionMembers, "faction")
+    c(.WarRelations, "")
+    c(.Subjects, "")
+    c(.CountryCounterInputs, "zero_war")
+    c(.CountryCounterInputs, "zero_subject")
+    c(.CountryCounterInputs, "forward_visibility")
+    c(.ReservedCountryNaming, "faction")
+    c(.ReservedCountryNaming, "reverse_visibility")
+]
+
+priv const ENGAGEMENTS_ROWS: [record.tables.Table; 2] = [.LandCombatSides, .LocalPlayer]
 
 priv const INTEL_ICONS_ROWS: [record.tables.Table; 5] = [.Countries, .CountryLinks, .Provinces, .States, .Clock]
 
@@ -655,6 +673,7 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
         .Units => UNITS.to_vec()
         .Buildings => BUILDINGS.to_vec()
         .Naval => NAVAL.to_vec()
+        .Engagements => ENGAGEMENTS.to_vec()
         .ResourceIcons => RESOURCE_ICONS.to_vec()
         .OccupationMarks => OCCUPATION_MARKS.to_vec()
         .Relations => RELATIONS.to_vec()
