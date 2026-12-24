@@ -22,7 +22,7 @@ struct Equipment {
     priv look: u32
     /// The wings whose rows differ from what was told last, and those that are gone.
     priv changed: Vec<Changed>
-    /// Whether they were told in a frame that nobody has said is staged.
+    /// Whether an hour has begun whose frame nobody has said is staged.
     priv is_pending: bool
     priv end: engine.memory.Outcome
     priv keys: collector.projection.Keys
@@ -54,21 +54,24 @@ priv fn Equipment.drop(mut equipment: Equipment, why: str) {
     equipment.end = .Unavailable(why.clone())
 }
 
+/// What an hour noted that went into no recording isn't noted again, so the next one tells everything, whether that hour was told or not.
+priv fn Equipment.open(mut equipment: Equipment) {
+    if equipment.is_pending { equipment.keys.forget() }
+    equipment.is_pending = true
+}
+
 /// In place of `begin`, when there is no whole list of wings.
 fn Equipment.fail(mut equipment: Equipment, why: str) {
+    equipment.open()
     equipment.reuse = collector.air.Reuse { kept: 0, read: 0 }
     equipment.drop(why)
 }
 
 /// Which wings have to be read. `is_same_list`: the list is the one that the last call was given.
 fn Equipment.begin(mut equipment: Equipment, list: [(u64, u64)], is_same_list: bool, look: u32) -> Vec<Wanted> needs { collector.timing.Marking } {
+    equipment.open()
     equipment.look = look
     equipment.changed.clear()
-    if equipment.is_pending {
-        // What the last hour told went into no recording.
-        equipment.keys.forget()
-        equipment.is_pending = false
-    }
     let touched: Vec<u64> = []
     let is_vouched = equipment.since != 0 && collector.observe.changes.wings.WING_POOLS.touched(equipment.since, mut touched)
     let named: Set<u64> = Set.with_capacity(touched.len())
@@ -247,7 +250,6 @@ priv fn rows_of(id: u64) -> collector.projection.Range {
 }
 
 fn Equipment.tell(mut equipment: Equipment, moment: collector.projection.Moment, is_forced: bool) -> collector.projection.Told<record.tables.domains.air.WingEquipmentRow> {
-    equipment.is_pending = true
     if equipment.end is .Unavailable(why) { return equipment.keys.missed(.WingEquipment, moment, is_forced, why) }
     if !equipment.keys.stands(moment) {
         let rows = equipment.all_rows()

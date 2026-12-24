@@ -120,10 +120,11 @@ test "a base is read again when a country there has another slot, and always whe
         let unknown = field_of([FIRST, SECOND], [10, 20])
         unknown.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0, 3)
         assert hour(mut bases, 9, unknown, 3, .None).wanted == [FIRST, SECOND]
+        // Nor who has moved since.
+        assert hour(mut bases, 10, moved, 3, .None).wanted == [FIRST, SECOND] && hour(mut bases, 11, moved, 3, .None).wanted.is_empty()
         watch.touch_also(FIRST / 16)
-        assert hour(mut bases, 10, moved, UNSOUND, .None).wanted == [FIRST]
-        for number in [11i32, 12] { assert hour(mut bases, number, moved, UNSOUND, .None).wanted == [FIRST] }
-        assert hour(mut bases, 13, moved, 3, .None).wanted == [FIRST] && hour(mut bases, 14, moved, 3, .None).wanted.is_empty()
+        for number in [12i32, 13, 14] { assert hour(mut bases, number, moved, UNSOUND, .None).wanted == [FIRST] }
+        assert hour(mut bases, 15, moved, 3, .None).wanted == [FIRST] && hour(mut bases, 16, moved, 3, .None).wanted.is_empty()
         collector.observe.changes.end([watch])
     }
 }

@@ -67,8 +67,8 @@ struct Countries {
     priv multipliers: Option<engine.air.GameScoreInputsMultipliers>
     /// The air sites of each country by its slot.
     priv sites: Vec<Sites>
-    /// Why nothing is known of a slot that isn't in `sites`.
-    priv no_sites: str
+    /// What is known of a slot that isn't in `sites`, and why it isn't more.
+    priv no_sites: engine.air.AirRead
     priv since: u32
     priv held: collector.projection.Held<CountryNote>
     priv told_multipliers: collector.projection.Rows<record.tables.domains.wars.GameScoreMultiplierRow>
@@ -79,9 +79,10 @@ struct Countries {
 priv struct Sites { entry: u64, read: engine.air.AirRead, sites: Vec<engine.air.AirSite> }
 
 priv const NOT_WITNESSED: str = "game score strategic-air country not witnessed"
+priv fn unknown(why: str) -> engine.air.AirRead { engine.air.AirRead { state: .Unknown, error: why.clone() } }
 fn Countries.new() -> Countries {
     Countries {
-        rows: [], fleets: [], end: .None, multipliers: .None, sites: [], no_sites: NOT_WITNESSED, since: 0, held: collector.projection.Held.new(), told_multipliers: collector.projection.Rows.new()
+        rows: [], fleets: [], end: .None, multipliers: .None, sites: [], no_sites: unknown(NOT_WITNESSED), since: 0, held: collector.projection.Held.new(), told_multipliers: collector.projection.Rows.new()
         reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
@@ -111,12 +112,18 @@ fn Countries.read_sites(mut countries: Countries, at: collector.observe.events.m
     let listed = try air_wars(at.game)
     if listed is .Err(refused) {
         countries.sites.clear()
-        countries.no_sites = refused.why.clone()
+        countries.no_sites = unknown(refused.why)
         countries.since = 0
         return
     }
-    let .Ok(entries) = move listed else { return }
-    countries.no_sites = NOT_WITNESSED
+    let .Ok(found) = move listed else { return }
+    let .Some(entries) = move found else {
+        countries.sites.clear()
+        countries.no_sites = engine.air.AirRead { state: .Absent, error: "" }
+        countries.since = 0
+        return
+    }
+    countries.no_sites = unknown(NOT_WITNESSED)
     let before = std.mem.take(mut countries.sites)
     let slot: u32 = 0
     for old in move before {
@@ -144,19 +151,19 @@ priv fn Countries.push_sites(mut countries: Countries, slot: u32, entry: u64) ne
     }
     countries.sites.push(move own)
 }
-/// The war in the air of each country by its slot, 0 where there is none. Without a manager nobody has one.
-priv fn air_wars(game: u64) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let countries = engine.country.CountryReader.new(game)?
+/// The war in the air of each country by its slot, 0 where there is none. `.None` when no country has one, because the game has no manager for them or an empty list.
+priv fn air_wars(game: u64) -> Option<Vec<u64>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let _ = engine.country.CountryReader.new(game)?
     let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
     let .Some(address) = engine.memory.read<u64>(state.address_of(engine.world.GameState.STRATEGIC_AIR_MANAGER)) else { fail engine.memory.Refused { why: "air wing field unreadable or address overflow" } }
-    if address == 0 { return Vec.filled(countries.count().to_u64(), 0u64) }
+    if address == 0 { return .None }
     let manager: engine.memory.Object<engine.parts.StrategicAirManager> = engine.memory.Object { address }
     if !manager.is_at(engine.parts.StrategicAirManager.VTABLE_RVA) { fail engine.memory.Refused { why: "strategic air manager vtable mismatch" } }
     let .Some(list) = manager.list(engine.parts.StrategicAirManager.COUNTRY_AIR, 8) else { fail engine.memory.Refused { why: "air wing roster unreadable or invalid" } }
-    if list.count == 0 { return Vec.filled(countries.count().to_u64(), 0u64) }
+    if list.count == 0 { return .None }
     let entries: Vec<u64> = []
     list.pointers("air wing roster pointer unreadable or address overflow") { _, entry => entries.push(entry) }?
-    entries
+    .Some(entries)
 }
 
 /// The three counts and what is known of the air sites. Every reason, the fleets and the sites go into the record.
@@ -196,7 +203,7 @@ priv fn Countries.note(countries: Countries, row: engine.air.GameScoreInputsCoun
         words.numbers([one.fleet.to_i64(), (collector.air.read_or_none(one.task_forces) ?? 0).to_i64()])
         collector.air.note_reason(mut words, one.task_forces)
     }
-    let air = engine.air.AirState.Unknown
+    let air = countries.no_sites.state
     if countries.known_sites(row.canonical_slot) is .Some(own) {
         air = own.read.state
         words.text(std.bytes.of_str(own.read.error))
@@ -205,7 +212,7 @@ priv fn Countries.note(countries: Countries, row: engine.air.GameScoreInputsCoun
             words.numbers([site.base.to_i64(), access_of(site.access).to_i64()])
             collector.air.note_reason(mut words, site.access)
         }
-    } else { words.text(std.bytes.of_str(countries.no_sites)) }
+    } else { words.text(std.bytes.of_str(countries.no_sites.error)) }
     (uint.U128.from_u64(row.country.to_u64()), .Some(CountryNote { army: collector.air.read_or_none(row.army_count), navy: collector.air.read_or_none(row.navy_count), land: collector.air.read_or_none(row.land_count), air }))
 }
 priv fn access_of(read: Result<bool, engine.memory.Refused>) -> u8 {
@@ -214,20 +221,23 @@ priv fn access_of(read: Result<bool, engine.memory.Refused>) -> u8 {
         .Err(_) => record.tables.domains.wars.GameScoreAirSite.ACCESS_UNKNOWN
     }
 }
+priv fn state_of(state: engine.air.AirState) -> u8 {
+    match state {
+        .Unknown => record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN
+        .Absent => record.tables.domains.wars.CountryGameScoreInputRow.AIR_ABSENT
+        .Present => record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT
+    }
+}
 priv fn Countries.row(countries: Countries, row: engine.air.GameScoreInputsCountryRow) -> record.tables.domains.wars.CountryGameScoreInputRow {
     let fleets: Vec<record.tables.domains.wars.GameScoreFleetCount> = [
         record.tables.domains.wars.GameScoreFleetCount { fleet: one.fleet, task_forces: collector.air.read_or_none(one.task_forces), error: collector.air.reason_of(one.task_forces) }
         for one in countries.fleets[row.fleet_start..row.fleet_start + row.fleet_len]
     ]
     let first_sites: Vec<record.tables.domains.wars.GameScoreAirSite> = []
-    let air_state = record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN
-    let air_error = std.bytes.of_str(countries.no_sites)
+    let air_state = state_of(countries.no_sites.state)
+    let air_error = std.bytes.of_str(countries.no_sites.error)
     if countries.known_sites(row.canonical_slot) is .Some(own) {
-        air_state = match own.read.state {
-            .Unknown => record.tables.domains.wars.CountryGameScoreInputRow.AIR_UNKNOWN
-            .Absent => record.tables.domains.wars.CountryGameScoreInputRow.AIR_ABSENT
-            .Present => record.tables.domains.wars.CountryGameScoreInputRow.AIR_PRESENT
-        }
+        air_state = state_of(own.read.state)
         air_error = std.bytes.of_str(own.read.error)
         for site in own.sites { first_sites.push(record.tables.domains.wars.GameScoreAirSite { base: site.base, access: access_of(site.access), error: collector.air.reason_of(site.access) }) }
     }

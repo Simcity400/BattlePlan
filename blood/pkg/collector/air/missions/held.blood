@@ -90,6 +90,7 @@ impl engine.air.AirRegionalMissionCarry for Held {
 /// The number depends on the hours before. Whoever reads a list again that nobody has changed gets the same numbers, and a list that can't be followed keeps the old ones for the hour in which it can be again. So the numbers are dropped only where Rust drops them: when the
 /// walk over the missions fails, and for another world or a lost frame.
 struct Labels {
+    /// In the order of the held countries.
     priv countries: Vec<Order>
     /// The wings of all countries whose order is known, rising.
     all: Vec<Label>
@@ -98,6 +99,8 @@ struct Labels {
 struct Label { wing: u64, label: u64 }
 /// `members` rise by their wings.
 priv struct Order { address: u64, slot: u32, header: [u8; 16], members: Vec<Label>, is_known: bool }
+/// The slot of a country whose list nobody has looked at yet.
+priv const NO_SLOT: u32 = 0xffff_ffff
 
 fn Labels.new() -> Labels { Labels { countries: [], all: [] } }
 
@@ -106,29 +109,42 @@ priv const ALL_MISSIONS: u64 = engine.world.StrategicAir.ALL_ACTIVE_MISSIONS.off
 
 /// Brings the numbers to this hour, after `Held.finish`. `wings` rise by their missions. It reads only the lists of countries that were touched, one pointer for each mission.
 fn Labels.renew(mut labels: Labels, held: Held, wings: [engine.air.WingIdentity]) needs { engine.memory.Game } {
-    let is_changed = false
-    let before = labels.countries.len()
-    labels.countries.retain({ one => held.countries.any({ country => country.root.address == one.address }) })
-    is_changed = labels.countries.len() != before
+    let is_changed = labels.follow(held)
     for i in 0..held.countries.len() {
         let root = held.countries[i].root
         let header: [u8; 16] = [0; 16]
         sys.bytes.copy(mut header, root.headers[ALL_MISSIONS..ALL_MISSIONS + 16])
-        let place = labels.countries.len()
-        if i < place && labels.countries[i].address == root.address { place = i } else if labels.countries.find_index({ one => one.address == root.address }) is .Some(found) { place = found }
-        if place == labels.countries.len() { labels.countries.push(Order { address: root.address, slot: root.canonical_slot, header, members: [], is_known: false }) }
-        else if !held.is_touched(root.address) && labels.countries[place].slot == root.canonical_slot && labels.countries[place].header == header { continue }
+        if !held.is_touched(root.address) && labels.countries[i].slot == root.canonical_slot && labels.countries[i].header == header { continue }
         is_changed = true
-        labels.countries[place].slot = root.canonical_slot
-        labels.countries[place].header = header
-        let members = try read_order(labels.countries[place], held.registrations[held.countries[i].first..held.countries[i].first + held.countries[i].count], wings)
-        labels.countries[place].is_known = members.is_ok()
-        if move members is .Ok(found) { labels.countries[place].members = move found }
+        labels.countries[i].slot = root.canonical_slot
+        labels.countries[i].header = header
+        let members = try read_order(labels.countries[i], held.registrations[held.countries[i].first..held.countries[i].first + held.countries[i].count], wings)
+        labels.countries[i].is_known = members.is_ok()
+        if move members is .Ok(found) { labels.countries[i].members = move found }
     }
     if !is_changed { return }
     labels.all.clear()
     for country in labels.countries { if country.is_known { labels.all.append_copy(country.members) } }
     labels.all.sort_by { a, b => a.wing.cmp(b.wing) }
+}
+/// Brings the countries into the order of the held ones. New ones have no order yet, and those that are gone are dropped. Answers whether anything was to be done, which is seldom.
+priv fn Labels.follow(mut labels: Labels, held: Held) -> bool {
+    let count = held.countries.len()
+    let same: u64 = 0
+    while same < count && same < labels.countries.len() && labels.countries[same].address == held.countries[same].root.address { same += 1 }
+    if same == count && same == labels.countries.len() { return false }
+    let before = std.mem.take(mut labels.countries)
+    let old: Map<u64, Order> = Map.with_capacity(before.len())
+    for order in move before {
+        let address = order.address
+        old.insert(address, move order)
+    }
+    for country in held.countries {
+        let address = country.root.address
+        let kept: Option<Order> = old.remove(address)
+        if move kept is .Some(own) { labels.countries.push(move own) } else { labels.countries.push(Order { address, slot: NO_SLOT, header: [0; 16], members: [], is_known: false }) }
+    }
+    true
 }
 fn Labels.of(labels: Labels, wing: u64) -> Option<u64> {
     let at = std.slice.partition_point(labels.all) { one => one.wing < wing }

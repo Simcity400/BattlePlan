@@ -37,7 +37,11 @@ test "the air sites of all countries are read again when somebody's were touched
         assert known(mut countries, wars(false)) == nowhere
         // What wasn't known is looked for again.
         assert known(mut countries, wars(true)) == there && countries.reuse == collector.air.Reuse { kept: 0, read: 2 }
-        assert known(mut countries, collector.sorties.Made.new()).is_empty() && countries.no_sites == "country array unreadable or invalid"
+        assert known(mut countries, collector.sorties.Made.new()).is_empty() && countries.no_sites == unknown("country array unreadable or invalid")
+        // A game without a manager has no war in the air, and that is known.
+        let peace = wars(false)
+        peace.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, 0)
+        assert known(mut countries, peace).is_empty() && countries.no_sites == engine.air.AirRead { state: .Absent, error: "" }
         collector.observe.changes.end([watch])
     }
 }

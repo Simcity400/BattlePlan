@@ -47,38 +47,40 @@ priv fn Shared.new(game: u64) -> Shared needs { engine.memory.Game } fails { eng
 fn read_land(ask: Ask) -> Read needs { engine.memory.Game } {
     let read = Read { bases: Vec.with_capacity(ask.places.len()), withheld: collector.memory.Withheld.nothing() }
     let withheld = collector.memory.Withheld.nothing()
-    let shared = try Shared.new(ask.game)
+    let shared = withheld.reading(.AirBaseRegistrations, { => try Shared.new(ask.game) })
     match move shared {
         .Err(refused) => {
             for place in ask.places {
                 // The rows of the bases need no countries.
                 let base = Base.blank(place)
-                base.read_row(.Some(place.slot))
+                withheld.reading(.AirBases, { => base.read_row(.Some(place.slot)) })
                 base.no_registrations = .Some(refused.why.clone())
                 read.bases.push(move base)
             }
         }
         .Ok(both) => {
             let common = move both
-            for place in ask.places { read.bases.push(withheld.reading(.AirBases, { => read_one(place, mut common) })) }
+            for place in ask.places { read.bases.push(read_one(place, mut common, mut withheld)) }
         }
     }
     read.withheld = move withheld
     read
 }
-priv fn read_one(place: Place, mut shared: Shared) -> Base needs { engine.memory.Game } {
+/// What this build of the game withholds counts for the table that lacks it: the kinds of aircraft, for one, only for `AirBaseRegistrations`.
+priv fn read_one(place: Place, mut shared: Shared, mut withheld: collector.memory.Withheld) -> Base needs { engine.memory.Game } {
     let base = Base.blank(place)
-    base.read_row(.Some(place.slot))
-    if base.id() == 0 {
-        base.no_registrations = base.no_row.clone()
-        return base
-    }
+    withheld.reading(.AirBases, { => base.read_row(.Some(place.slot)) })
+    if base.id() == 0 { base.no_registrations = base.no_row.clone() } else { withheld.reading(.AirBaseRegistrations, { => base.read_countries(mut shared) }) }
+    base
+}
+/// The countries of a base on land with their wings, their order, and what kinds of aircraft these are.
+priv fn Base.read_countries(mut base: Base, mut shared: Shared) needs { engine.memory.Game } {
     let handle = base.id()
     let buffers = engine.air.RegistrationBuffers {}
     let walked = try engine.air.AirBase.read_registrations(base.pointer, handle, shared.countries, mut shared.resolved, mut buffers, mut shared.carrier)
     if walked is .Err(refused) {
         base.no_registrations = .Some(refused.why.clone())
-        return base
+        return
     }
     base.no_registrations = .None
     let order: Vec<engine.air.CountryOccurrence> = []
@@ -93,8 +95,7 @@ priv fn read_one(place: Place, mut shared: Shared) -> Base needs { engine.memory
         let inputs: Option<record.tables.domains.air.AirBaseRegistrationCarrierInputs> = .None
         let (container, country): (u64, u32) = (0, 0)
         let found = members.find_index({ member => member.slot == one.slot })
-        // Pools that were understood were found to name this base.
-        base.is_sound = base.is_sound && (if found is .Some(at) { members[at].wings.is_some() } else { false })
+        base.is_sound = base.is_sound && (if found is .Some(at) { members[at].names_base } else { false })
         if found is .Some(at) {
             let pools: Option<Vec<record.tables.domains.air.CarrierAirPool>> = if members[at].wings == .Some(one.wings_len) { .Some(members[at].pools.clone()) } else { .None }
             inputs = .Some(record.tables.domains.air.AirBaseRegistrationCarrierInputs { country: members[at].country, fuel_demand_raw: .None, fuel_allocated_raw: .None, pools: move pools })
@@ -105,7 +106,6 @@ priv fn read_one(place: Place, mut shared: Shared) -> Base needs { engine.memory
         base.containers.push(container)
         base.countries.push(country)
     }
-    base
 }
 /// Reads the row, and finds out at least which base it is when the row can't be read.
 fn Base.read_row(mut base: Base, state_slot: Option<u32>) needs { engine.memory.Game } {
@@ -134,8 +134,9 @@ priv fn registration_row(one: engine.air.RegistrationRow, wings: [u64], move inp
 }
 priv fn occurrences(order: [engine.air.CountryOccurrence]) -> Vec<record.tables.domains.air.AirBaseCountryOccurrence> { [record.tables.domains.air.AirBaseCountryOccurrence { country: one.country, slot: one.slot } for one in order] }
 
-/// A country's planes at a base on land as the base's own list has them (Rust: `air/state_fuel_inputs.rs`). `wings` is how many the pools hold together, or `.None` when a pool made no sense.
-priv struct Member { pointer: u64, country: u32, slot: u32, pools: Vec<record.tables.domains.air.CarrierAirPool>, wings: Option<u64> }
+/// A country's planes at a base on land as the base's own list has them (Rust: `air/state_fuel_inputs.rs`). `wings` is how many the pools hold together, or `.None` when a pool made no sense. `names_base`: every pool names the
+/// base where it stands, also one that makes no sense otherwise.
+priv struct Member { pointer: u64, country: u32, slot: u32, pools: Vec<record.tables.domains.air.CarrierAirPool>, wings: Option<u64>, names_base: bool }
 
 priv const NO_VECTOR: str = "state air-base metadata vector unreadable"
 priv const NO_CONTAINER: str = "state air-base container identity mismatch"
@@ -158,9 +159,10 @@ priv fn read_members(pointer: u64, handle: u64, countries: engine.country.Countr
         let .Some(at) = indexed.element(slot, 8) else { fail engine.memory.Refused { why: "state air-base container slot outside snapshot" } }
         if engine.memory.read<u64>(at) != .Some(address) { fail engine.memory.Refused { why: "state air-base indexed container mismatch" } }
         if members.any({ member => member.slot == slot }) { fail engine.memory.Refused { why: "state air-base containers share one indexed slot" } }
-        let member = Member { pointer: address, country, slot, pools: [], wings: .None }
+        let member = Member { pointer: address, country, slot, pools: [], wings: .None, names_base: true }
         let known = try read_pools(container, engine.air.IndexedContainer { base: handle, pointer: address, country, slot }, countries, mut resolved, mut database, mut member.pools)
-        if known is .Ok(wings) { member.wings = .Some(wings) }
+        // `read_pools` ends with the first pool that names another base, so those that were understood name this one.
+        if known is .Ok(wings) { member.wings = .Some(wings) } else { member.names_base = all_name(container, handle) }
         members.push(move member)
     }
     members
@@ -184,18 +186,28 @@ priv fn read_pools(
     }?
     wings
 }
+/// Whether every pool of a country names this base.
+priv fn all_name(container: engine.memory.Object<engine.parts.CountryAirContainer>, handle: u64) -> bool needs { engine.memory.Memory } {
+    let .Some(list) = container.list(engine.parts.CountryAirContainer.POOLS, 8) else { return false }
+    let is_so = true
+    let read = try list.pointers(NO_VECTOR) { _, address =>
+        let pool: engine.memory.Object<engine.parts.AirWingPool> = engine.memory.Object { address }
+        is_so = is_so && pool.read(engine.parts.AirWingPool.AIR_BASE_REFERENCE) == .Some(handle)
+    }
+    is_so && read.is_ok()
+}
 priv fn pool_row(pool: engine.air.CarrierPool) -> record.tables.domains.air.CarrierAirPool {
     record.tables.domains.air.CarrierAirPool { type_index: pool.type_index, subunit_index: pool.subunit_index, wing_start: pool.wings_start.to_u32(), wing_count: pool.wings_len, current_fuel_raw: pool.fuel.current, maximum_fuel_raw: pool.fuel.maximum }
 }
 
 /// The bases on ships, which no hook vouches for: whole, in every hour.
-fn read_ships(game: u64, pointers: [u64]) -> Vec<Base> needs { engine.memory.Game } {
+fn read_ships(game: u64, pointers: [u64], mut withheld: collector.memory.Withheld) -> Vec<Base> needs { engine.memory.Game } {
     let bases: Vec<Base> = []
-    let shared = try Shared.new(game)
+    let shared = withheld.reading(.AirBaseRegistrations, { => try Shared.new(game) })
     if shared is .Err(refused) {
         for i in 0..pointers.len() {
             let base = Base.blank(ship_place(i, pointers[i]))
-            base.read_row(.None)
+            withheld.reading(.AirBases, { => base.read_row(.None) })
             base.no_registrations = .Some(refused.why.clone())
             bases.push(move base)
         }
@@ -208,12 +220,14 @@ fn read_ships(game: u64, pointers: [u64]) -> Vec<Base> needs { engine.memory.Gam
     let starts: Vec<u64> = []
     for i in 0..pointers.len() {
         let base = Base.blank(ship_place(i, pointers[i]))
-        base.read_row(.None)
         starts.push(buffers.registrations.len())
-        common.carrier.begin_base(base.pointer, base.id(), true)
-        if base.no_row.is_none() { common.carrier.authenticated_base(base.source) }
+        withheld.reading(.AirBases, { =>
+            base.read_row(.None)
+            common.carrier.begin_base(base.pointer, base.id(), true)
+            if base.no_row.is_none() { common.carrier.authenticated_base(base.source) }
+        })
         if base.id() == 0 { base.no_registrations = base.no_row.clone() } else {
-            let walked = try engine.air.AirBase.read_registrations(base.pointer, base.id(), common.countries, mut common.resolved, mut buffers, mut common.carrier)
+            let walked = withheld.reading(.AirBaseRegistrations, { => try engine.air.AirBase.read_registrations(base.pointer, base.id(), common.countries, mut common.resolved, mut buffers, mut common.carrier) })
             base.no_registrations = if walked is .Err(refused) { .Some(refused.why.clone()) } else { .None }
         }
         bases.push(move base)

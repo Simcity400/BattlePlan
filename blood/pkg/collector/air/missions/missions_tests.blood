@@ -53,6 +53,13 @@ test "the order of a country's missions is read when it was touched, and a list 
     assert numbered(mut labels, held, [0x7000, 0x6000, 0x5000]) == last
     // A list that names a mission twice, or one that no region has, tells nothing.
     assert numbered(mut labels, held, [0x7000, 0x7000, 0x5000]) == nothing && numbered(mut labels, held, [0x7000, 0x8000, 0x5000]) == nothing
+    // A country that comes before this one in the list doesn't cost it its numbers.
+    assert numbered(mut labels, held, [0x7000, 0x6000, 0x5000]) == last
+    held.touched.clear()
+    let other = root(0)
+    other.address = COUNTRY + 0x1000
+    held.countries = [Country { root: other, first: 0, count: 0 }, Country { root: root(3), first: 0, count: 3 }]
+    assert numbered(mut labels, held, []) == last && labels.countries.len() == 2 && labels.countries[1].address == COUNTRY
     held.countries.clear()
     assert numbered(mut labels, held, []) == nothing && labels.countries.is_empty()
 }
