@@ -5,7 +5,7 @@
 RUST is `parity-g1`, built from blood/parity/G1/reference: lay that folder into a worktree as crates/parity-g1, add it to Cargo.lock and
 build it with tools/boat.py. OURS is blood/apps/parity/G1. `RUST make WORK SEED COUNT` writes the inputs into WORK, which must be new:
 the app's own catalogue, documents of all three kinds, whole, damaged and older, and COUNT scripts of 160 events. Then both sides answer
-the COMMANDs: documents, app, listed, pure (all four unless said) and the answers are compared.
+the COMMANDs: documents, listed, app, pure, disk (all five unless said) and the answers are compared.
 
     python blood/parity/G1/compare.py --answers RUST-ANSWERS OUR-ANSWERS
 
@@ -57,11 +57,11 @@ def main(args):
     rust, ours, work, seed, count, *commands = args
     subprocess.run([*start, rust, "make", work, seed, count], check=True)
     worst = 0
-    for command in commands or ["documents", "listed", "app", "pure"]:
+    for command in commands or ["documents", "listed", "app", "pure", "disk"]:
         words = [command, seed, str(int(count) * 20)] if command == "pure" else [command, work]
         theirs, own = pathlib.Path(f"rust-{command}.txt"), pathlib.Path(f"our-{command}.txt")
-        subprocess.run([*start, rust, *words, "--to", str(theirs)], check=True)
-        subprocess.run([*start, ours, *words, "--to", str(own)], check=True)
+        for side, program, answers in (("rust", rust, theirs), ("our", ours, own)):
+            subprocess.run([*start, program, *words, *([f"{work}-{side}-disk"] if command == "disk" else []), "--to", str(answers)], check=True)
         worst = max(worst, compare(theirs, own))
     return worst
 

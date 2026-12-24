@@ -3,7 +3,7 @@
 namespace parity_g1
 
 struct Failed { message: str }
-priv const USAGE: str = "documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER  [--only WORD] [--full] [--part K/N] [--to FILE]"
+priv const USAGE: str = "documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--part K/N] [--to FILE]"
 
 /// The answers: a key, and the length and the digest of its text. `full` writes the text as well.
 struct Sheet { out: std.bytes.Bytes, only: Option<str>, full: bool, count: u64, part: u64, parts: u64 }
@@ -34,7 +34,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    provide { sys.maths.C64 } {
+    provide { sys.maths.C64, sys.places.Native, sys.files.Native } {
         try { run(args)?; 0u8 } catch {
             Failed { message } => {
                 std.sys.Stdio.eprintln(message)
@@ -48,7 +48,7 @@ priv fn behind(options: Vec<str>, word: str) -> Option<str> {
     if at is .Some(i) && i + 1 < options.len() { .Some(options[i + 1].clone()) } else { .None }
 }
 priv fn whole(word: str) -> u64 fails { Failed } { std.num.parse_u64(word) catch { _ => fail Failed { message: "$word is no number" } } }
-priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C64 } fails { Failed } {
+priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C64, sys.places.Native, sys.files.Native } fails { Failed } {
     let sheet = Sheet { out: std.bytes.Bytes.new(), only: behind(options, "--only"), full: options.contains("--full"), count: 0, part: 0, parts: 1 }
     if behind(options, "--part") is .Some(part) {
         let pair = part.split("/")
@@ -60,6 +60,7 @@ priv fn run(options: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, sys.maths.C64 
         "app" => tell_app(options[1], mut sheet)?
         "pure" => tell_pure(whole(options[1])?, whole(options[2])?, mut sheet)?
         "listed" => tell_listed(options[1], mut sheet)?
+        "disk" => tell_disk(options[1], options[2], mut sheet)?
         _ => fail Failed { message: USAGE }
     }
     let count = sheet.count

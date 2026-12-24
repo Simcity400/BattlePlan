@@ -255,6 +255,13 @@ priv fn keys(mut rng: Random) -> str {
         known.defaults.insert(action, if rng.chance(20) { .NotRead("why") } else { .Keys(some_chords(mut rng)) })
     }
     out.push(j(overrides))
+    let asked = settings.choices.Settings.new()
+    asked.keys = overrides.clone()
+    let crowded: Vec<settings.keys.Chord> = []
+    for _ in 0..rng.below(5) { if (try settings.keys.Chord.parse(rng.pick<str>(CHORDS))) is .Ok(chord) { crowded.push(chord) } }
+    asked.keys.insert(if rng.chance(95) { actions[rng.below(actions.len())].id() } else { "no.action" }, crowded)
+    let checked = try settings.machine.Document.check(asked)
+    out.push(match checked { .Ok(_) => "null", .Err(undone) => refusal_of(undone) })
     let keymap = settings.keys.Keymap.resolve(overrides, known)
     let one = actions[rng.below(actions.len())]
     let other = actions[rng.below(actions.len())]
@@ -367,6 +374,8 @@ priv fn folders(mut rng: Random) -> str {
 priv fn themes(mut rng: Random) -> str {
     let built = settings.look.built_ins()
     let theme = settings.look.theme_of(built[rng.below(built.len())])
+    if rng.chance(50) { theme = theme.with_half(if rng.chance(50) { .Dark } else { .Light }, .None) }
+    let halves: Vec<str> = ["${theme.has(half)} ${theme.shown(half).word()} ${half.other().word()}" for half in settings.look.Half.ALL]
     let own = settings.choices.Settings.new()
     for at in 0..rng.below(4) {
         let next = theme.clone()
@@ -377,7 +386,7 @@ priv fn themes(mut rng: Random) -> str {
     own.appearance.theme = rng.pick<str>(["theme-1", "battleplan", "none"])
     let checked = try settings.look.check_style(theme.style)
     let families: Vec<Option<str>> = [family.clone() for family in settings.look.fonts(theme)]
-    let out: Vec<str> = [j(theme), own.free_theme_id(), own.free_theme_name(rng.pick<str>(["Mine", "mine", "New", "BattlePlan"])), j(own.theme()), j(families), j(settings.look.ground(theme)), j(settings.look.main_ground(theme))]
+    let out: Vec<str> = [j(theme), std.text.join(halves, " "), own.free_theme_id(), own.free_theme_name(rng.pick<str>(["Mine", "mine", "New", "BattlePlan"])), j(own.theme()), j(families), j(settings.look.ground(theme)), j(settings.look.main_ground(theme))]
     out.push(match checked { .Ok(_) => "", .Err(refused) => refused.why.clone() })
     out.push("${own.without_theme("theme-1").themes.len()}")
     std.text.join(out, "\n")

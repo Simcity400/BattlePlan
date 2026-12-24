@@ -1,5 +1,6 @@
 mod answers;
 mod catalogue;
+mod disk;
 mod documents;
 mod listed;
 mod pure;
@@ -7,7 +8,7 @@ mod random;
 mod scripts;
 mod tell;
 
-const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER  [--only WORD] [--full] [--to FILE]";
+const USAGE: &str = "make FOLDER SEED COUNT | documents FOLDER | app FOLDER | pure SEED COUNT | listed FOLDER | disk FOLDER NEW  [--only WORD] [--full] [--to FILE]";
 
 pub struct Sheet {
     out: String,
@@ -45,6 +46,7 @@ fn main() {
         Some("make") => scripts::make(std::path::Path::new(&args[1]), whole(2), whole(3)),
         Some("documents") => documents::answer(std::path::Path::new(&args[1]), &mut sheet),
         Some("app") => answers::answer(std::path::Path::new(&args[1]), &mut sheet),
+        Some("disk") => disk::answer(std::path::Path::new(&args[1]), std::path::Path::new(&args[2]), &mut sheet),
         Some("pure") => pure::answer(whole(1), whole(2), &mut sheet),
         Some("listed") => listed::answer(std::path::Path::new(&args[1]), &mut sheet),
         _ => panic!("{USAGE}"),

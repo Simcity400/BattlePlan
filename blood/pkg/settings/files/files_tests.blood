@@ -9,8 +9,8 @@ test "a document is kept whole and read again" {
         let exit = record.settings.Exit.new()
         let own = settings.choices.Settings.new()
         own.show_hidden = true
-        let first = try save(exit, places.settings, own)
-        let second = try save(exit, places.settings, own)
+        let first = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
+        let second = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
         exit.close()
         assert first is .Ok(_) && second is .Ok(_)
         assert load<settings.choices.Settings>(places.settings) is .Read(held) && held == own
@@ -27,10 +27,45 @@ test "a document that can't be written says which" {
         defer std.r#test.TempDir.close_quiet(move folder)
         std.sys.Fs.write_atomic(folder.join("file")?, b"x")?
         let exit = record.settings.Exit.new()
-        let saved = try save(exit, "${folder.path()}/file/settings.json", settings.choices.Settings.new())
+        let saved = try save(exit, "${folder.path()}/file/settings.json", settings.choices.Settings.new(), { _ => .None }, { refused => refused.why.clone() })
         exit.close()
         assert saved is .Err(refused) && refused.why.ends_with("\nCouldn\u{2019}t save the settings.")
     }
+}
+test "nothing is written where it must not be" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/game")
+        let exit = record.settings.Exit.new()
+        let saved = try save(exit, places.settings, settings.choices.Settings.new(), { _ => .Some("Not in the game\u{2019}s folder") }, { refused => refused.why.clone() })
+        exit.close()
+        assert saved is .Err(refused) && refused.why == "Not in the game\u{2019}s folder\nCouldn\u{2019}t save the settings."
+        // Not even the folder.
+        assert std.sys.Fs.list(folder.path())?.len() == 0
+    }
+}
+test "a folder that turned out to be the game's while the file was written keeps the old document" {
+    provide { std.sys.Host, sys.places.Native, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-settings")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let places = Documents.under("${folder.path()}/new")
+        let exit = record.settings.Exit.new()
+        let own = settings.choices.Settings.new()
+        let first = try save(exit, places.settings, own, { _ => .None }, { refused => refused.why.clone() })
+        own.show_hidden = true
+        // The first question comes before the lock is there anew, the second when the new file lies beside the old one.
+        let second = try save(exit, places.settings, own, { _ => if staged_beside(places.settings) { .Some("too late") } else { .None } }, { refused => refused.why.clone() })
+        exit.close()
+        assert first is .Ok(_) && second is .Err(refused) && refused.why == "too late\nCouldn\u{2019}t save the settings."
+        assert load<settings.choices.Settings>(places.settings) is .Read(held) && held == settings.choices.Settings.new()
+        assert !staged_beside(places.settings)
+    }
+}
+priv fn staged_beside(path: str) -> bool needs { std.sys.Fs } {
+    let folder = game.text.parent_path(path) ?? ""
+    let listed = try std.sys.Fs.list(folder)
+    listed is .Ok(entries) && entries.any({ entry => entry.name.ends_with(".tmp") })
 }
 test "the recorder's folders are the app's" {
     let folders = shared_folders(record.settings.SharedFolders { recordings: .Some("D:/r"), ..record.settings.SharedFolders.new() })

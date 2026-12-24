@@ -239,6 +239,10 @@ fn keys(rng: &Random) -> String {
         game.insert(*rng.pick(&ACTIONS), if rng.chance(20) { Bound::NotRead("why".to_owned()) } else { Bound::Keys(chords(rng)) });
     }
     out.push(j(&overrides));
+    let mut asked = overrides.clone();
+    let crowded: Vec<Chord> = (0..rng.below(5)).filter_map(|_| Chord::from_str(rng.pick(&names)).ok()).collect();
+    asked.insert(if rng.chance(95) { rng.pick(&ACTIONS).id().to_owned() } else { "no.action".to_owned() }, crowded);
+    out.push(refusal(app_state::document::Document::check(&app_state::settings::Settings { keys: asked, ..Default::default() })));
     let keymap = Keymap::resolve(&overrides, &game);
     let (one, other) = (*rng.pick(&ACTIONS), *rng.pick(&ACTIONS));
     let conflicts: Vec<String> = keymap.conflicts().iter().map(|(one, other, chord)| format!("{} {} {chord}", one.id(), other.id())).collect();
@@ -334,7 +338,11 @@ fn folders(rng: &Random) -> String {
 
 fn themes(rng: &Random) -> String {
     let built: Vec<_> = look::built_ins().collect();
-    let theme = look::built_in_theme(built[rng.below(built.len() as u64) as usize]);
+    let mut theme = look::built_in_theme(built[rng.below(built.len() as u64) as usize]);
+    if rng.chance(50) {
+        theme = theme.with_half(if rng.chance(50) { app_state::settings::Half::Dark } else { app_state::settings::Half::Light }, None);
+    }
+    let halves = app_state::settings::Half::ALL.map(|half| format!("{} {} {}", theme.has(half), theme.shown(half).word(), half.other().word()));
     let mut settings = app_state::settings::Settings::default();
     for at in 0..rng.below(4) {
         let mut next = theme.clone();
@@ -345,6 +353,7 @@ fn themes(rng: &Random) -> String {
     settings.appearance.theme = (*rng.pick(&["theme-1", "battleplan", "none"])).to_owned();
     [
         j(&theme),
+        halves.join(" "),
         settings.free_theme_id(),
         settings.free_theme_name(rng.pick(&["Mine", "mine", "New", "BattlePlan"])),
         j(&look::chosen(&settings)),
