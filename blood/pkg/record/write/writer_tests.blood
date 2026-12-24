@@ -34,3 +34,45 @@ test "a recording that is written opens again with the hours it was given" {
         assert recording.runs[0].directory.tables[0].keys == 40
     }
 }
+
+/// Writes some hours into the first table of the first run, a commit now and then.
+fn write_hours(mut writer: Writer, from: i32, to: i32) needs { Writing } fails { NotWritten } {
+    for hour in from..to {
+        let row = writer.runs[0].states[0].born(record.file.Key { high: 0, low: (hour * 7 % 1_500).to_u64() })?
+        writer.runs[0].states[0].set(row, 0, .Number(hour.to_i64() * 7))?
+        writer.runs[0].states[0].set(row, 1, .Bytes(std.bytes.of_str("hour ${hour / 5}")))?
+        if hour % 13 == 0 { writer.runs[0].states[0].died(row)? }
+        writer.end_hour(0, hour)?
+        if hour % 24 == 0 { writer.commit()? }
+    }
+}
+
+/// Begins a recording and writes it up to an hour, or to its end.
+fn write_first(path: str, to: i32, ends: bool) needs { Writing } fails { NotWritten, std.sys.IoError } {
+    let writer = Writer.create(std.sys.Fs.open(path, .ReadWriteCreate)?, LIVE_RULES)?
+    defer writer.close()
+    let _ = writer.begin_run(0, record.file.RunStart { first: 1_000, ..record.file.RunStart.nowhere() })?
+    let _ = writer.declare(0, made_table(3, true))?
+    write_hours(mut writer, 1_000, to)?
+    if ends { writer.finish_run(0, [])? }
+}
+
+/// Goes on with it to its end.
+fn write_rest(path: str, from: i32, to: i32) needs { Writing } fails { NotWritten, std.sys.IoError, record.file.Refused } {
+    let container = record.file.Container.open(path, .Today)?
+    defer container.close()
+    let writer = Writer.resume(std.sys.Fs.open(path, .ReadWrite)?, container, LIVE_RULES)?
+    defer writer.close()
+    write_hours(mut writer, from, to)?
+    writer.finish_run(0, [])?
+}
+
+test "a recording that is taken up again ends as the same file" {
+    provide { std.sys.MemFs, std.tasks.Tasks.Deterministic, codec.zstd.Library } {
+        write_first("whole", 5_000, true)?
+        // The last commit was at hour 3,000, so the hours behind it are written again.
+        write_first("stopped", 3_011, false)?
+        write_rest("stopped", 3_001, 5_000)?
+        assert std.sys.Fs.read("whole")? == std.sys.Fs.read("stopped")?
+    }
+}

@@ -98,3 +98,16 @@ pub fn Retold.chunks_moved(told: Retold) -> u64 {
     for row in told.rows { let _ = moved.insert(row / 1_024) }
     moved.len()
 }
+
+/// What the kept changes count for when an epoch's end is decided.
+pub fn Retold.cost(told: Retold) -> u64 {
+    let cost = VALUE_BYTES * told.rows.len()
+    for edit in told.edits {
+        if edit.length == 0 { continue }
+        let at = edit.from
+        let _front = own_varint(told.heap, mut at)
+        let _back = own_varint(told.heap, mut at)
+        cost += own_varint(told.heap, mut at)
+    }
+    cost
+}

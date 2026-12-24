@@ -16,7 +16,7 @@ pub struct LogTable {
     /// Blocks that were filled in this hour.
     priv full: Vec<record.file.LogRows>
     priv amendments: record.file.Amendments
-    priv standing: Option<record.file.Standing>
+    standing: Option<record.file.Standing>
     priv next_standing: Option<record.file.Standing>
     standings: Vec<record.file.StandingRun>
     ended: Option<i32>

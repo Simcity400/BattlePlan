@@ -1,0 +1,263 @@
+/// Replays a script of calls to the writer. The Rust side (blood/parity/R4/script.rs) makes the scripts, out of recordings or out
+/// of a seed, and replays them with the Rust app's writer: both must write the same file.
+namespace parity_r4
+
+@derive(Copy)
+priv struct Script {
+    bytes: [u8]
+    at: u64
+}
+
+priv fn Script.u8(mut script: Script) -> u8 {
+    script.at += 1
+    script.bytes[script.at - 1]
+}
+
+priv fn Script.flag(mut script: Script) -> bool { script.u8() == 1 }
+
+priv fn Script.num(mut script: Script) -> u64 {
+    let value: u64 = 0
+    let shift: u64 = 0
+    loop {
+        let byte = script.u8()
+        value |= (byte & 0x7f).to_u64() << shift
+        if byte < 0x80 { return value }
+        shift += 7
+    }
+}
+
+priv fn Script.int(mut script: Script) -> i64 { record.file.unzig(script.num()) }
+
+priv fn Script.raw(mut script: Script, count: u64) -> [u8] {
+    script.at += count
+    script.bytes[script.at - count..script.at]
+}
+
+priv fn Script.blob(mut script: Script) -> [u8] {
+    let count = script.num()
+    script.raw(count)
+}
+
+priv fn Script.text(mut script: Script) -> str { std.text.from_utf8_slice(script.blob()) ?? "not a text" }
+
+priv fn Script.key(mut script: Script) -> record.file.Key {
+    let bytes = script.raw(16)
+    record.file.Key { low: std.bytes.load_u64_le(bytes, 0), high: std.bytes.load_u64_le(bytes, 8) }
+}
+
+priv fn Script.cell(mut script: Script) -> record.write.Cell {
+    match script.u8() {
+        0 => .Number(script.int())
+        1 => .Bytes(script.blob())
+        2 => .Missing(script.num().to_u32())
+        3 => .Unrecorded
+        _ => .Absent
+    }
+}
+
+priv fn Script.table(mut script: Script) -> record.file.TableDirectory {
+    let space = script.u8()
+    let id = script.num().to_u16()
+    let table: record.file.TableId = match space { 0 => .Recorded(id), 1 => .Form(id), _ => .Carry(id) }
+    let is_log = script.flag()
+    let spatial = script.flag()
+    let kind = script.u8()
+    let slot = script.num().to_u32()
+    let refresh: record.file.Refresh = match kind { 0 => .Hourly, 1 => .Daily { slot }, 2 => .Sliced, _ => .Static }
+    let truncatable = script.flag()
+    let capture: record.file.CaptureMode = if script.flag() { .Map } else { .Full }
+    let owner = script.num()
+    let columns: Vec<(record.file.Field, record.file.ColumnKind, u8)> = []
+    for _ in 0..script.num() {
+        let field = script.num()
+        let named: record.file.Field = match field { 0 => .Alive, 1 => .Read, 2 => .Slot, _ => .Value((field - 3).to_u16()) }
+        let holds: record.file.ColumnKind = if script.flag() { .Bytes } else { .Number }
+        let class = script.u8()
+        columns.push((named, holds, class))
+    }
+    let declared = record.write.table_of(table, if is_log { .Log } else { .State }, columns)
+    declared.spatial = spatial
+    declared.refresh = refresh
+    declared.truncatable = truncatable
+    declared.capture = capture
+    declared.owner = if owner == 0 { .None } else { .Some(owner.to_u16() - 1) }
+    declared
+}
+
+/// The name of the recorder's own records, which hang together as a chain.
+const CHAIN: str = "recorder.records"
+
+/// Where a replay stands.
+priv struct Stand {
+    run: u32
+    hour: i32
+    floor: u64
+    /// Whether a compaction began, and up to where the file is to be laid out anew.
+    begun: Option<record.write.Begun>
+}
+
+pub fn play(script_path: str, path: str, trace: bool, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
+    let bytes = std.sys.Fs.read(script_path) catch { error => fail Failed { message: std.text.show(error) } }
+    let script = Script { bytes, at: 0 }
+    let rules = record.write.LIVE_RULES
+    if script.bytes[0] == 0x18 {
+        script.at = 1
+        rules = record.write.CloseRules { hourly: script.rule(), daily: script.rule(), rare: script.rule() }
+    }
+    let _ = try std.sys.Fs.remove(path)
+    let stand = Stand { run: 0, hour: 0, floor: 0, begun: .None }
+    let is_done = false
+    let is_new = true
+    // Taking up a recording again needs a new writer, so each stretch up to there has its own.
+    while !is_done {
+        is_done = stretch(mut script, path, rules, is_new, trace, mut stand, mut out) catch { why => fail Failed { message: "at ${script.at}: ${why.text()}" } }
+        is_new = false
+    }
+    0
+}
+
+priv fn Script.rule(mut script: Script) -> record.write.CloseRule {
+    let times = script.num()
+    let least = script.num().to_i32()
+    record.write.CloseRule { times, least_hours: least, most_hours: script.num().to_i32() }
+}
+
+/// Opens the file and goes on with the script until the recording is to be taken up again. True at the script's end.
+priv fn stretch(mut script: Script, path: str, rules: record.write.CloseRules, is_new: bool, trace: bool, mut stand: Stand, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
+    let writer = if is_new { record.write.Writer.create(move fd, rules)? } else { resume(move fd, path, rules)? }
+    defer writer.close()
+    if !is_new && !writer.runs.is_empty() { stand.hour = writer.runs[0].next() }
+    while script.at < script.bytes.len() {
+        let op = script.u8()
+        if op == 18 { return false }
+        act(op, mut script, mut writer, trace, mut stand, mut out)?
+    }
+    if trace { out.push_str("${writer.memory()}\n") }
+    true
+}
+
+priv fn resume(move fd: std.os.Fd, path: str, rules: record.write.CloseRules) -> record.write.Writer needs { record.write.Writing } fails { record.write.NotWritten } {
+    let opened = try record.file.Container.open(path, .Today)
+    match move opened {
+        .Ok(container) => {
+            let writer = try record.write.Writer.resume(move fd, container, rules)
+            container.close()
+            (move writer)?
+        }
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move fd)
+            fail .Held(why)
+        }
+    }
+}
+
+priv fn act(op: u8, mut script: Script, mut writer: record.write.Writer, trace: bool, mut stand: Stand, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    match op {
+        1 => {
+            stand.run = script.num().to_u32()
+            stand.hour = script.int().to_i32()
+            let branch = script.num()
+            let start = record.file.RunStart { first: stand.hour, branch: if branch > 0 { .Some(branch) } else { .None }, ..record.file.RunStart.nowhere() }
+            let _ = writer.begin_run(stand.run, start)?
+        }
+        2 => { let _ = writer.declare(0, script.table())? }
+        3 => { let _ = writer.runs[0].words.number(script.text()) }
+        4 => {
+            let table = state_at(writer, script.num())
+            let key = script.key()
+            if script.flag() { let _ = writer.runs[0].states[table].born_to_fill(key)? } else { let _ = writer.runs[0].states[table].born(key)? }
+        }
+        5 => {
+            let table = state_at(writer, script.num())
+            writer.runs[0].states[table].died(script.num().to_u32())?
+        }
+        6 => {
+            let table = state_at(writer, script.num())
+            let row = script.num().to_u32()
+            let field = script.num().to_u16()
+            writer.runs[0].states[table].set(row, field, script.cell())?
+        }
+        7 => {
+            let table = state_at(writer, script.num())
+            let row = script.num().to_u32()
+            writer.runs[0].states[table].set_read(row, script.flag())?
+        }
+        8 => {
+            let table = state_at(writer, script.num())
+            let row = script.num().to_u32()
+            writer.runs[0].states[table].set_slot(row, script.num().to_u32())?
+        }
+        9 => {
+            let at = writer.runs[0].place_at(script.num())
+            let tag = script.u8()
+            let number = script.num().to_u32()
+            let standing: record.file.Standing = match tag {
+                0 => .Complete
+                1 => .Truncated { missing: number }
+                2 => .Unavailable { reason: number }
+                3 => .NotRecorded { reason: number }
+                _ => .Withheld { reason: number }
+            }
+            match at {
+                .State(place) => writer.runs[0].states[place.to_u64()].stand(standing)
+                .Log(place) => writer.runs[0].logs[place.to_u64()].stand(standing)
+            }
+        }
+        10 => {
+            let table = log_at(writer, script.num())
+            let key = script.key()
+            let cells: Vec<record.write.Cell> = []
+            for _ in 0..script.num() { cells.push(script.cell()) }
+            let _ = writer.runs[0].logs[table].born(stand.hour, key, cells)?
+        }
+        11 => {
+            let table = log_at(writer, script.num())
+            let row = script.num()
+            let field = script.num().to_u16()
+            writer.runs[0].logs[table].amend(stand.hour, row, field, script.cell())?
+        }
+        12 => {
+            writer.end_hour(0, stand.hour)?
+            stand.hour += 1
+        }
+        13 => {
+            writer.commit()?
+            if trace { out.push_str("commit ${writer.revision()} at ${stand.hour - 1}: ${writer.len()} bytes\n") }
+        }
+        14 => {
+            let leaves_out: Vec<u32> = []
+            for _ in 0..script.num() { leaves_out.push(script.num().to_u32()) }
+            writer.finish_run(stand.run, leaves_out)?
+        }
+        15 => {
+            let name = script.text()
+            let format = script.num().to_u32()
+            writer.put_facts(name, format, script.blob())?
+        }
+        16 => {
+            let name = script.text()
+            writer.put_named(name, script.blob())?
+        }
+        17 => {
+            let name = script.text()
+            let kind = script.u8()
+            let carry = script.u8()
+            let seed = script.u8()
+            let carry_table = script.flag()
+            let version = script.num().to_u32()
+            let _ = writer.form(record.file.Form { name, kind, carry, seed, carry_table, version, derived: script.flag() })
+        }
+        19 => {
+            let at = writer.runs[0].place_at(script.num())
+            writer.end_table(0, at, stand.hour)?
+        }
+        20 => writer.chain(CHAIN, script.blob())?
+        25 => stand.floor = writer.facts_end()
+        _ => compact(op, mut script, mut writer, mut stand)?
+    }
+}
+
+priv fn state_at(writer: record.write.Writer, table: u64) -> u64 { if writer.runs[0].place_at(table) is .State(place) { place.to_u64() } else { std.u64.MAX } }
+
+priv fn log_at(writer: record.write.Writer, table: u64) -> u64 { if writer.runs[0].place_at(table) is .Log(place) { place.to_u64() } else { std.u64.MAX } }

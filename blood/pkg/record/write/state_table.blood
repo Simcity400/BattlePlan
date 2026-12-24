@@ -13,12 +13,12 @@ pub struct StateTable {
     priv alive: Vec<u64>
     /// Rows that came in this hour, as often as they came.
     priv births: Vec<u32>
-    priv standing: Option<record.file.Standing>
+    standing: Option<record.file.Standing>
     priv next_standing: Option<record.file.Standing>
     /// Standings that no directory has yet.
     standings: Vec<record.file.StandingRun>
     /// The first hour of the table.
-    priv first: Option<i32>
+    first: Option<i32>
     /// The last hour that was ended here.
     ended: Option<i32>
     is_dirty: bool
@@ -27,12 +27,12 @@ pub struct StateTable {
     priv dirty: Vec<u32>
     priv dirty_at: Vec<bool>
     /// The first hour at which each column's epoch may end, and the first of all.
-    priv next_close: Vec<i32>
-    priv next_settle: i32
+    next_close: Vec<i32>
+    next_settle: i32
 }
 
 /// The column that tells since when a row is there.
-priv const ALIVE: u64 = 0
+const ALIVE: u64 = 0
 
 fn StateTable.new(index: u32, table: record.file.TableDirectory, rules: CloseRules) -> StateTable {
     let count = table.columns.len()
@@ -67,7 +67,7 @@ pub fn StateTable.is_alive(table: StateTable, row: u32) -> bool {
     word < table.alive.len() && (table.alive[word] >> (row % 64).to_u64()) & 1 == 1
 }
 
-priv fn StateTable.set_alive(mut table: StateTable, row: u32, is_there: bool) {
+fn StateTable.set_alive(mut table: StateTable, row: u32, is_there: bool) {
     let word = row.to_u64() / 64
     while table.alive.len() <= word { table.alive.push(0) }
     let bit = 1u64 << (row % 64).to_u64()

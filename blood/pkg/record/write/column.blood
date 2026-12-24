@@ -348,3 +348,40 @@ fn Column.unsaved(column: Column) -> u64 {
     }
     bytes
 }
+
+/// Takes the cells of a plane, packed. The table has `rows` rows.
+fn Column.fill(mut column: Column, plane: record.file.Plane, rows: u64) fails { record.file.Refused } {
+    column.rows = rows
+    for from in 0..(plane.len() + record.file.CHUNK - 1) / record.file.CHUNK {
+        let start = from * record.file.CHUNK
+        let count = rows_in(from, rows)
+        let part = record.file.Plane.with_capacity(column.kind, count)
+        for row in start..start + count { part.push_cell(plane, row)? }
+        let chunk = Chunk.absent()
+        if !all_are(part.states, .Absent) {
+            let out = std.bytes.Bytes.new()
+            push_chunk(mut out, column.kind, view_of_rows(part, 0, count))
+            chunk.packed = out.view_of().to_vec()
+            chunk.rows = count.to_u32()
+        }
+        column.chunks.push(chunk)
+    }
+    for row in 0..plane.len() {
+        if plane.state(row) != .Value { continue }
+        column.values += 1
+        column.held += plane.bytes(row).len()
+    }
+}
+
+/// The rows whose cells are values.
+fn Column.value_rows(column: Column) -> Vec<u32> fails { record.file.Refused } {
+    let rows: Vec<u32> = []
+    for chunk in 0..column.chunks.len() {
+        if column.chunks[chunk].packed.is_empty() { continue }
+        let open = unpack_chunk(column.chunks[chunk].packed, column.kind, chunk.to_u32(), column.chunks[chunk].rows.to_u64())?
+        for row in 0..column.chunks[chunk].rows.to_u64() {
+            if open.cell(column.kind, row).state() == .Value { rows.push((chunk * record.file.CHUNK + row).to_u32()) }
+        }
+    }
+    rows
+}
