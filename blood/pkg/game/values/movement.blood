@@ -7,7 +7,7 @@ pub const ONE: i64 = 100_000
 @overflow(wrap)
 pub fn air_defense_value(defense: i64, denominator: i64, reduction: i64) -> i64 fails { game.Refused } {
     if defense == 0 { return 0 }
-    let power = game.values.fixed5.power(defense, 150_000)?
+    let power = game.number.power(defense, 150_000)
     let ratio = game.values.fixed5.fraction(power, power + denominator)?
     ratio * reduction / ONE
 }
