@@ -1,0 +1,375 @@
+/// `naval.refit-history`: every refit line of the campaign, also those that ended, with what each spent and from which designs its ships came.
+///
+/// What runs at the asked hour is read off the tables. What a run knew and has no more is a finding: lines that ended, output that is gone, the last
+/// readings before a table was not whole, and the designs that ships had when they came onto a line. The runs before hand on what they knew.
+namespace facts.naval
+
+const ARCHETYPE: facts.kit.Field = facts.kit.VARIANT_DEFINITIONS.field("archetype_token")
+const OUTPUT_COUNTRY: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("country")
+const OUTPUT_VARIANT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("variant")
+const OUTPUT_UNITS: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("units")
+const OUTPUT_SINCE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("since_hour")
+const OUTPUT_EXACT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("exact")
+const OUTPUT_SPENT: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("spent_raw")
+const OUTPUT_PURPOSE: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("purpose")
+const OUTPUT_OBSERVED: facts.kit.Field = facts.kit.PRODUCTION_LINE_OUTPUT.field("observed_since_creation")
+/// `OutputPurpose.Refit`.
+priv const FOR_REFITS: i64 = 3
+priv const OUTPUT_READS: [facts.kit.Field; 8] = [OUTPUT_COUNTRY, OUTPUT_VARIANT, OUTPUT_UNITS, OUTPUT_SINCE, OUTPUT_EXACT, OUTPUT_SPENT, OUTPUT_PURPOSE, OUTPUT_OBSERVED]
+/// The tables that a line is told from.
+priv const LINE_READS: [facts.kit.Field; 5] = [REFIT_LINE, LINE_COUNTRY, LINE_VARIANT, LINE_DOCKYARDS, SHIP_VARIANT]
+/// What an hour of the history rests on: the lines that run, whose each is, and which type its design has.
+pub fn refit_history_reads() -> Vec<facts.kit.Field> {
+    let fields: Vec<facts.kit.Field> = [ARCHETYPE, facts.kit.CAMPAIGN_START, facts.kit.NAVAL_REFIT_PROGRESS.rows(), facts.shared.LITERAL]
+    for field in OUTPUT_READS { fields.push(field) }
+    for field in LINE_READS { fields.push(field) }
+    for field in facts.kit.COUNTRY_READS { fields.push(field) }
+    fields
+}
+pub fn refit_history_name_reads() -> Vec<facts.kit.Field> { [facts.shared.LITERAL] }
+
+/// A refit line as it was read last before it ended, or before nobody could tell which lines run. `ended`: the first hour in which it was gone.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RefitState { pub hour: i32, pub line: u64, pub country: u32, pub target: u64, pub dockyards: Option<i64>, pub ended: bool }
+/// What a line had delivered and spent since an hour, when its row was read last. `ordinal`: which of the line's rows it is.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RefitOutput { pub hour: i32, pub line: u64, pub since: i32, pub ordinal: u32, pub country: u32, pub target: u64, pub units: Option<i64>, pub spent: Option<i64>, pub exact: bool, pub observed: bool }
+/// A ship that came onto a line with another design than the one it is refitted to.
+@derive(Copy, Eq, record.rows.Value)
+pub struct RefitSource { pub hour: i32, pub line: u64, pub design: u64, pub ship: u64 }
+/// Every refit line of a run that the tables do not hold any more, each list by hour. `first_read`: the first hour in which it could be told which
+/// lines run.
+@derive(Eq, record.rows.Value)
+pub struct RefitLines { pub first_read: Option<i32>, pub states: Vec<RefitState>, pub outputs: Vec<RefitOutput>, pub sources: Vec<RefitSource> }
+impl facts.sweep.Lasting for RefitLines {
+    fn name() -> str { "refit-lines" }
+    fn version() -> u32 { 1 }
+    fn is_sound(found: RefitLines, first: i32, through: i32) -> bool {
+        let lists: [Vec<i32>; 3] = [[own.hour for own in found.states], [own.hour for own in found.outputs], [own.hour for own in found.sources]]
+        lists.all({ list => facts.sweep.in_hours(list, first, through) })
+    }
+}
+
+/// Goes through a run for `RefitLines`.
+pub struct RefitSweep { found: RefitLines, had_lines: bool, had_output: bool, live: Vec<u64>, seen: Set<(u64, u64, u64)> }
+pub fn RefitSweep.new() -> RefitSweep { RefitSweep { found: RefitLines { first_read: .None, states: [], outputs: [], sources: [] }, had_lines: false, had_output: false, live: [], seen: Set.new() } }
+pub fn RefitSweep.found(move sweep: RefitSweep) -> RefitLines { let RefitSweep { found, .. } = move sweep; found }
+impl facts.sweep.Sweep for RefitSweep {
+    fn reads(_sweep: RefitSweep) -> Vec<facts.kit.Field> {
+        let fields: Vec<facts.kit.Field> = [facts.kit.NAVAL_REFIT_PROGRESS.rows()]
+        for field in OUTPUT_READS { fields.push(field) }
+        for field in LINE_READS { fields.push(field) }
+        fields
+    }
+    fn hour(mut sweep: RefitSweep, mut past: facts.sweep.Past) {
+        sweep.follow_lines(mut past)
+        sweep.follow_output(mut past)
+        if past.whole || stirred(past, facts.kit.NAVAL_REFIT_SHIPS) || stirred(past, facts.kit.SHIP_MODELS) { sweep.follow_ships(past) }
+    }
+    fn wake(_sweep: RefitSweep) -> i32 { std.i32.MAX }
+    fn remembers(_sweep: RefitSweep) -> i32 { std.i32.MAX }
+    fn end(mut _sweep: RefitSweep, _through: i32) {}
+}
+priv fn lines_are_whole(tables: facts.kit.Tables) -> bool { tables.at(facts.kit.NAVAL_REFIT_PROGRESS).complete() && tables.at(facts.kit.PRODUCTION_LINES).complete() }
+/// Keeps the lines that ended in this hour as they were an hour ago, and all that ran when nobody can tell any more which do.
+priv fn RefitSweep.follow_lines(mut sweep: RefitSweep, mut past: facts.sweep.Past) {
+    let is_whole = lines_are_whole(past.tables)
+    if is_whole && sweep.had_lines && !stirred(past, facts.kit.NAVAL_REFIT_PROGRESS) && !stirred(past, facts.kit.PRODUCTION_LINES) { return }
+    let now: Vec<u64> = if is_whole { live_lines(past.tables) } else { [] }
+    if is_whole && sweep.found.first_read is .None { sweep.found.first_read = .Some(past.hour) }
+    let gone: Vec<u64> = [line for line in sweep.live if !holds_number(now, line)]
+    if sweep.had_lines && !gone.is_empty() {
+        let hour = past.hour
+        past.go_to(hour - 1)
+        for line in gone { if state_of(past.tables, line) is .Some(state) { sweep.found.states.push(RefitState { hour, ended: is_whole, ..state }) } }
+        past.go_to(hour)
+    } else if is_whole {
+        // They ended while nobody could tell it. What they were last is kept already.
+        for line in gone { sweep.found.states.push(RefitState { hour: past.hour, line, country: 0, target: 0, dockyards: .None, ended: true }) }
+    }
+    if is_whole { sweep.live = now }
+    sweep.had_lines = is_whole
+}
+/// The refit lines that run at the hour of the tables, by their numbers.
+priv fn live_lines(tables: facts.kit.Tables) -> Vec<u64> {
+    let (progress, lines): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.NAVAL_REFIT_PROGRESS), tables.at(facts.kit.PRODUCTION_LINES))
+    [progress.key(row).low for row in progress.rows() if lines.find(0, progress.key(row).low) is .Some(_)]
+}
+/// What is recorded of a line that runs. 0 stands for a country or a design that is not.
+priv fn state_of(tables: facts.kit.Tables, line: u64) -> Option<RefitState> {
+    let lines: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINES)
+    let row = lines.find(0, line)?
+    .Some(RefitState { hour: tables.hour, line, country: number_u32(lines, LINE_COUNTRY, row) ?? 0, target: handle_in(lines, LINE_VARIANT, row) ?? 0, dockyards: lines.number(LINE_DOCKYARDS, row), ended: false })
+}
+/// The same for what lines delivered: rows that are gone, and all of them when the table is not whole any more.
+priv fn RefitSweep.follow_output(mut sweep: RefitSweep, mut past: facts.sweep.Past) {
+    let is_whole = past.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete()
+    let gone: Vec<u32> = if !sweep.had_output { [] } else if is_whole { past.moves(facts.kit.PRODUCTION_LINE_OUTPUT).died.clone() } else { [] }
+    if sweep.had_output && (!gone.is_empty() || !is_whole) {
+        let hour = past.hour
+        past.go_to(hour - 1)
+        let table: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+        for row in if is_whole { gone } else { table.rows() } { if table.holds(row) && output_of(table, row) is .Some(output) { sweep.found.outputs.push(RefitOutput { hour, ..output }) } }
+        past.go_to(hour)
+    }
+    sweep.had_output = is_whole
+}
+/// A row of refits. The key has 64 bits of the line and 32 of the place among its rows.
+priv fn output_of(table: facts.kit.TableAt, row: u32) -> Option<RefitOutput> {
+    if table.number(OUTPUT_PURPOSE, row) != .Some(FOR_REFITS) { return .None }
+    let since = table.small_number(OUTPUT_SINCE, row)?
+    let key = table.key(row)
+    .Some(RefitOutput {
+        hour: 0, line: (key.high << 32) | (key.low >> 32), since, ordinal: key.low.to_u32(), country: number_u32(table, OUTPUT_COUNTRY, row) ?? 0, target: handle_in(table, OUTPUT_VARIANT, row) ?? 0
+        units: table.number(OUTPUT_UNITS, row), spent: table.number(OUTPUT_SPENT, row), exact: (table.number(OUTPUT_EXACT, row) ?? 0) != 0, observed: (table.number(OUTPUT_OBSERVED, row) ?? 0) != 0
+    })
+}
+priv fn RefitSweep.follow_ships(mut sweep: RefitSweep, past: facts.sweep.Past) {
+    let (on_line, models): (view facts.kit.TableAt, view facts.kit.TableAt) = (past.at(facts.kit.NAVAL_REFIT_SHIPS), past.at(facts.kit.SHIP_MODELS))
+    if !on_line.complete() || !models.complete() { return }
+    for row in on_line.rows() {
+        let ship = on_line.key(row).low
+        let .Some(line) = handle_in(on_line, REFIT_LINE, row) else { continue }
+        let .Some(model) = models.find(0, ship) else { continue }
+        let .Some(design) = handle_in(models, SHIP_VARIANT, model) else { continue }
+        if sweep.seen.insert((line, design, ship)) { sweep.found.sources.push(RefitSource { hour: past.hour, line, design, ship }) }
+    }
+}
+
+/// What a line delivered since an hour. `ordinal`: which of the rows that began then.
+@derive(Copy, Eq)
+priv struct RefitRun { since: i32, ordinal: u32, units: Option<i64>, spent: Option<i64>, exact: bool, observed: bool }
+/// Everything that is known of a refit line. `target`: the design that ships are refitted to, 0 while it is not known. `sources`: the designs that they
+/// had, each with a ship.
+struct RefitLine { line: u64, country: u32, target: u64, live: bool, ended_at: Option<i32>, dockyards: Option<i64>, runs: Vec<RefitRun>, sources: Vec<(u64, u64)> }
+priv fn RefitLine.nothing(line: u64) -> RefitLine { RefitLine { line, country: 0, target: 0, live: false, ended_at: .None, dockyards: .None, runs: [], sources: [] } }
+priv fn RefitLine.twin(own: RefitLine) -> RefitLine { RefitLine { line: own.line, country: own.country, target: own.target, live: own.live, ended_at: own.ended_at, dockyards: own.dockyards, runs: own.runs.clone(), sources: own.sources.clone() } }
+
+/// The lines that the runs before knew, for a run that goes on from them, and the hours that none of them could count.
+pub struct RefitsEntry { lines: Vec<RefitLine>, uncounted: facts.kit.Uncounted }
+pub fn RefitsEntry.first() -> RefitsEntry { RefitsEntry { lines: [], uncounted: facts.kit.Uncounted.nothing() } }
+pub fn RefitsEntry.handed_on(before: RefitsEntry, tables: facts.kit.Tables, over: facts.kit.Handover, found: RefitLines) -> RefitsEntry {
+    let uncounted = before.uncounted.clone()
+    let _ = uncounted.taken_over(over, false)
+    RefitsEntry { lines: known_lines(tables, over.at.hour, found, before), uncounted }
+}
+
+/// Lines on their way, by number.
+priv struct Known { lines: Vec<RefitLine>, places: Map<u64, u32> }
+priv fn Known.place(mut known: Known, line: u64) -> u64 {
+    if known.places.get_cloned(line) is .Some(at) { return at.to_u64() }
+    known.places.insert(line, known.lines.len().to_u32())
+    known.lines.push(RefitLine.nothing(line))
+    known.lines.len() - 1
+}
+/// Every refit line that is known at an hour of a run, by number.
+priv fn known_lines(tables: facts.kit.Tables, hour: i32, found: RefitLines, entry: RefitsEntry) -> Vec<RefitLine> {
+    let known = Known { lines: [line.twin() for line in entry.lines], places: Map.new() }
+    for at in 0..known.lines.len() { known.places.insert(known.lines[at].line, at.to_u32()) }
+    let is_read = found.first_read is .Some(first) && first <= hour
+    // A run that can tell which lines run ends those of the runs before that it does not have.
+    if is_read { for line in mut known.lines { if line.live { line.live = false; line.ended_at = .Some(line.ended_at ?? (found.first_read ?? hour)) } } }
+    for state in found.states {
+        if state.hour > hour { break }
+        let at = known.place(state.line)
+        if state.country != 0 { known.lines[at].country = state.country }
+        if state.target != 0 { known.lines[at].target = state.target }
+        if state.dockyards is .Some(_) { known.lines[at].dockyards = state.dockyards }
+        known.lines[at].live = !state.ended
+        known.lines[at].ended_at = if state.ended { .Some(state.hour) } else { .None }
+    }
+    if lines_are_whole(tables) {
+        for line in live_lines(tables) {
+            let .Some(state) = state_of(tables, line) else { continue }
+            let at = known.place(line)
+            if state.country != 0 { known.lines[at].country = state.country }
+            if state.target != 0 { known.lines[at].target = state.target }
+            known.lines[at].dockyards = state.dockyards
+            known.lines[at].live = true
+            known.lines[at].ended_at = .None
+        }
+    }
+    for output in found.outputs {
+        if output.hour > hour { break }
+        known.deliver(output)
+    }
+    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
+    if output.complete() { for row in output.rows() { if output_of(output, row) is .Some(own) { known.deliver(own) } } }
+    for source in found.sources {
+        if source.hour > hour { break }
+        let at = known.place(source.line)
+        let own = (source.design, source.ship)
+        if source.design != known.lines[at].target && !known.lines[at].sources.contains(own) { known.lines[at].sources.push(own) }
+    }
+    for line in mut known.lines {
+        line.runs.sort_by_key { run => (run.since, run.ordinal) }
+        line.sources.sort()
+    }
+    known.lines.sort_by_key { line => line.line }
+    known.lines
+}
+priv fn Known.deliver(mut known: Known, output: RefitOutput) {
+    let at = known.place(output.line)
+    if known.lines[at].country == 0 { known.lines[at].country = output.country }
+    if known.lines[at].target == 0 { known.lines[at].target = output.target }
+    let run = RefitRun { since: output.since, ordinal: output.ordinal, units: output.units, spent: output.spent, exact: output.exact, observed: output.observed }
+    if known.lines[at].runs.find_index({ held => held.since == run.since && held.ordinal == run.ordinal }) is .Some(place) { known.lines[at].runs[place] = run } else { known.lines[at].runs.push(run) }
+}
+/// The hours around an hour in which nothing new was found.
+priv fn RefitLines.held(found: RefitLines, hour: i32) -> record.hour.Held {
+    let held = hours_between([own.hour for own in found.states], hour).and(hours_between([own.hour for own in found.outputs], hour)).and(hours_between([own.hour for own in found.sources], hour))
+    if found.first_read is .Some(first) { held.and(hours_between([first], hour)) } else { held }
+}
+
+pub const REFITTED_IC: u64 = 0
+pub const REFITTED_SHIPS: u64 = 1
+pub const REFITTED_ON_LINE: u64 = 2
+pub const REFITTED_DOCKYARDS: u64 = 3
+priv const REFITTED_DECIMALS: [u8; 4] = [5, 0, 0, 0]
+/// The ids of a row: slot, line, the design refitted to, that refitted from (or `FROM_SEVERAL`, or nothing where no ship was read), the word of
+/// the design's type, how that word is spelled or why nobody knows, and whether the row stands below a line.
+priv const HISTORY_IDS: u64 = 7
+priv const FROM_SEVERAL: u64 = std.u64.MAX
+priv const HISTORY_UNPLACED: str = "Some refit lines are not listed because their country is not known at this hour"
+priv const NOT_SPLIT: str = "The game spends a refit line's IC on the line as a whole, so it is shown on the line"
+priv const SEVERAL: str = "Shown on each design refitted from"
+priv const NO_SHIP: str = "No ship on this line was read"
+priv const LINE_ENDED: str = "The line has ended"
+priv const NO_SPENDING: str = "Spending was not recorded"
+priv const INEXACT: str = "Inexact output history"
+priv const TYPE_MISSING: str = "Equipment type not recorded"
+priv const TYPE_UNREAD: str = "This equipment type's name could not be read from the recording"
+priv const TYPE_UNNAMED: str = "This equipment type's name was not recorded"
+
+/// `naval.refit-history`: each refit line since the campaign began, and below it the designs its ships had before.
+/// `RowKey { high: line, low: 0 }`, with the design refitted from in `low` below it. The spending widgets of the family of production
+/// read it: the IC of a line belongs to the type and the design it refits to (`refit_type`, `refit_target`).
+///
+/// In a frame: nothing while no line moves. Else one look at each refit line of the campaign so far, some hundreds.
+pub fn refit_history(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, found: RefitLines, entry: RefitsEntry) -> facts.kit.Answer needs { facts.kit.Content } {
+    let links: view facts.kit.TableAt = tables.at(facts.kit.COUNTRY_LINKS)
+    if desk.holding().refused is .Some(why) { return facts.kit.Answer.refused(at, REFITTED_DECIMALS, why.clone()) }
+    if !links.complete() { return facts.kit.Answer.refused(at, REFITTED_DECIMALS, links.refusal()) }
+    let answer = facts.kit.Answer.new(at, REFITTED_DECIMALS)
+    answer.held = found.held(at.hour)
+    let start = facts.kit.campaign_start(tables)
+    for line in known_lines(tables, at.hour, found, entry) {
+        if line.target == 0 { continue }
+        if desk.standing_slot(tables, line.country) is .Some(slot) { line.put(tables, slot, start, entry.uncounted, mut answer) } else { answer.population.unplaced += 1 }
+    }
+    let why: Vec<str> = []
+    if answer.population.unplaced > 0 { why.push(HISTORY_UNPLACED) }
+    if !lines_are_whole(tables) { why.push("Which refit lines run is shown as last read") }
+    if !tables.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete() { why.push("Refit IC is shown as last read") }
+    if !tables.at(facts.kit.NAVAL_REFIT_SHIPS).complete() || !tables.at(facts.kit.SHIP_MODELS).complete() { why.push("The designs refitted from are shown as last read") }
+    answer.population.refused = joined_reason(why)
+    answer
+}
+/// Puts a line in, and a row for each design that its ships had.
+priv fn RefitLine.put(line: RefitLine, tables: facts.kit.Tables, slot: u32, start: Option<i32>, uncounted: facts.kit.Uncounted, mut answer: facts.kit.Answer) {
+    let bound = line.bound(start, uncounted)
+    let designs: Vec<(u64, i64)> = []
+    for own in line.sources {
+        let last = designs.len()
+        if last > 0 && designs[last - 1].0 == own.0 { designs[last - 1] = (own.0, designs[last - 1].1 + 1) } else { designs.push((own.0, 1)) }
+    }
+    let kind = type_of(tables, line.target)
+    let from: facts.kit.NameId = if designs.is_empty() { .Nothing } else if designs.len() == 1 { .Number(designs[0].0) } else { .Number(FROM_SEVERAL) }
+    answer.keys.push(facts.kit.RowKey { high: line.line, low: 0 })
+    line.push_ids(slot, from, kind, false, mut answer)
+    answer.push(REFITTED_IC, line.spent(bound))
+    answer.push(REFITTED_SHIPS, line.refitted(bound))
+    answer.push(REFITTED_ON_LINE, .Known(line.sources.len().to_i64()))
+    answer.push(REFITTED_DOCKYARDS, if line.live { count_or(line.dockyards, NO_DOCKYARDS) } else { does_not_apply(LINE_ENDED, false) })
+    for (design, ships) in designs {
+        answer.keys.push(facts.kit.RowKey { high: line.line, low: design })
+        line.push_ids(slot, .Number(design), kind, true, mut answer)
+        answer.push(REFITTED_IC, does_not_apply(NOT_SPLIT, false))
+        answer.push(REFITTED_SHIPS, does_not_apply(NOT_SPLIT, false))
+        answer.push(REFITTED_ON_LINE, .Known(ships))
+        answer.push(REFITTED_DOCKYARDS, does_not_apply(SEVERAL, false))
+    }
+}
+/// Why a line may have done more than was seen: it was not watched from its beginning, or hours are missing while it ran.
+priv fn RefitLine.bound(line: RefitLine, start: Option<i32>, uncounted: facts.kit.Uncounted) -> Option<str> {
+    if line.runs.is_empty() { return .None }
+    let first = line.runs[0]
+    let is_whole = first.observed || (if start is .Some(hour) { first.since <= hour } else { false })
+    if is_whole { return uncounted.within(first.since, if line.live { std.i32.MAX } else { line.ended_at ?? std.i32.MAX }) }
+    .Some(if game.time.game_date(first.since) is .Some(_) { "Counted since ${value.date.format_day(first.since)}; earlier refits were not recorded" } else { "Counted since hour ${first.since}; earlier refits were not recorded" })
+}
+priv fn RefitLine.spent(line: RefitLine, bound: Option<str>) -> facts.kit.Figure {
+    let sum = game.number.Wide.from_i64(0)
+    for run in line.runs { if run.spent is .Some(own) { sum = sum.wrapping_add(game.number.Wide.from_i64(own)) } else { return facts.kit.Figure.missing(NO_SPENDING) } }
+    facts.shared.at_least(sum, bound)
+}
+priv fn RefitLine.refitted(line: RefitLine, bound: Option<str>) -> facts.kit.Figure {
+    let sum = game.number.Wide.from_i64(0)
+    for run in line.runs {
+        if run.exact && run.units is .Some(own) { sum = sum.wrapping_add(game.number.Wide.from_i64(own)) } else { return .None { remark: .NotRecorded, why: INEXACT, label: true } }
+    }
+    facts.shared.at_least(sum, bound)
+}
+/// The type of a design at an hour: the number of its word, and how that is spelled or why nobody knows.
+priv struct RefitType { word: u32, spelled: Result<str, str> }
+priv fn type_of(tables: facts.kit.Tables, design: u64) -> RefitType {
+    let (definitions, words): (view facts.kit.TableAt, view facts.kit.TableAt) = (tables.at(facts.kit.VARIANT_DEFINITIONS), tables.at(facts.kit.LEXICAL_TOKENS))
+    let word = if definitions.find(0, design) is .Some(row) { number_u32(definitions, ARCHETYPE, row) ?? 0 } else { 0 }
+    if word == 0 { return RefitType { word, spelled: .Err(TYPE_MISSING) } }
+    let bytes = if words.find(0, word.to_u64()) is .Some(row) { words.bytes(facts.shared.LITERAL, row) ?? [] } else { [] }
+    if bytes.is_empty() { return RefitType { word, spelled: .Err(if words.complete() { TYPE_UNNAMED } else { words.refusal().why }) } }
+    let read = try std.text.from_utf8_slice(bytes)
+    RefitType { word, spelled: if read is .Ok(text) { .Ok(text.to_owned()) } else { .Err(TYPE_UNREAD) } }
+}
+priv fn RefitLine.push_ids(line: RefitLine, slot: u32, from: facts.kit.NameId, kind: RefitType, is_source: bool, mut answer: facts.kit.Answer) {
+    for id in [slot.to_u64(), line.line, line.target] { answer.ids.push(.Number(id)) }
+    answer.ids.push(from)
+    answer.ids.push(.Number(kind.word.to_u64()))
+    let spelled: facts.kit.NameId = match kind.spelled {
+        .Ok(text) => answer.word(text)
+        .Err(why) => .Said(answer.say(.NotRecorded, value.Reason.of(why)))
+    }
+    answer.ids.push(spelled)
+    answer.ids.push(.Number(if is_source { 1 } else { 0 }))
+}
+/// The number of the equipment type and of the design that a row's line refits to, as they stand in the keys of `production.spending`.
+pub fn refit_type(answer: facts.kit.Answer, row: u64) -> u32 { number_at(answer, row * HISTORY_IDS + 4).to_u32() }
+pub fn refit_target(answer: facts.kit.Answer, row: u64) -> u64 { number_at(answer, row * HISTORY_IDS + 2) }
+/// Eight texts and three pictures: country, key of the line above, factories, category, the category's word, type, refitted from, refitted
+/// to; the pictures of the category and of both designs.
+pub fn refit_history_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
+    let names = facts.kit.Names.of(8, 3)
+    for row in rows {
+        let at = row.to_u64() * HISTORY_IDS
+        names.texts[0].push(shown_country(desk.holding(), number_at(answer, at).to_u32()))
+        names.texts[1].push(if number_at(answer, at + 6) != 0 { .Some(known_or(history_line_key(desk.holding(), answer, row.to_u64()), "The row has no key")) } else { .None })
+        let target = desk.designs().design(tables, desk.holding(), number_at(answer, at + 2))
+        facts.shared.push_category(target.category, 2, 0, mut names)
+        names.texts[5].push(.Some(if answer.ids[at + 5] is .Word(_) { facts.kit.text_of(word_at(answer, at + 5)) } else { not_known(said_at(answer, at + 5) ?? TYPE_MISSING) }))
+        match answer.ids[at + 3] {
+            .Number(from) => if from == FROM_SEVERAL {
+                names.texts[6].push(.Some(value.not_applicable(value.Reason.of(SEVERAL))))
+                names.arts[1].push(.None)
+            } else {
+                let source = desk.designs().design(tables, desk.holding(), from)
+                names.texts[6].push(.Some(source.name.clone()))
+                names.arts[1].push(.Some(source.art.clone()))
+            }
+            _ => {
+                names.texts[6].push(.Some(not_known(NO_SHIP)))
+                names.arts[1].push(.None)
+            }
+        }
+        names.texts[7].push(.Some(target.name.clone()))
+        names.arts[2].push(.Some(target.art.clone()))
+    }
+    names
+}
+priv fn history_line_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    "${facts.shared.country_key(holding, yard_slot(answer, row))}/t${refit_type(answer, row)}/v${refit_target(answer, row)}/r${answer.keys[row].high}"
+}
+/// `GER#1/t88/v4294967400/r4294967352`, and `/v4294967001` behind it for a design refitted from.
+pub fn refit_history_key(holding: facts.kit.Holding, answer: facts.kit.Answer, row: u64) -> str {
+    let line = history_line_key(holding, answer, row)
+    if answer.keys[row].low == 0 { line } else { "$line/v${answer.keys[row].low}" }
+}

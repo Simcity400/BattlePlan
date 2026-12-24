@@ -1,4 +1,5 @@
-/// What the windows of details ask of navies: which battle a row leads to, how it went, its ships hour by hour, and a country's orders.
+/// What the windows of details ask of naval battles: which battle a row leads to, and how it went. Its ships hour by hour stand in
+/// `battle_ships.blood`, a country's orders in `orders.blood`.
 ///
 /// The Rust app lent these functions a way to read pages. Here a window asks for the page itself, together with everything else it
 /// needs in that turn, and hands it over:
@@ -11,125 +12,319 @@
 namespace facts.naval
 
 /// Every row about a battle: by its combat, or by its result where that is all that was recorded.
-pub fn battle_asked(key: game.model.battle_link.NavalBattleKey) -> facts.kit.PageAsk { sys.missing() }
+pub fn battle_asked(key: game.model.battle_link.NavalBattleKey) -> facts.kit.PageAsk {
+    match key {
+        .Live { combat, .. } => all_rows(LINKS_COMBAT, combat)
+        .Result(id) => all_rows(LINKS_RESULT, id)
+    }
+}
 /// Every row of `naval.battle-links` about a combat that a sinking names.
-pub fn combat_asked(combat: game.model.battle_link.NavalCombatRef) -> facts.kit.PageAsk { sys.missing() }
+pub fn combat_asked(combat: game.model.battle_link.NavalCombatRef) -> facts.kit.PageAsk { all_rows(LINKS_COMBAT, combat.combat) }
+priv fn all_rows(column: u8, number: u64) -> facts.kit.PageAsk { facts.kit.PageAsk { limit: std.u32.MAX, filter: .Some(facts.kit.Filter.of(column, [number])) } }
 /// The newest rows of `naval.sinkings-log`, among which a sinking is looked for at the hour it was born.
-pub fn sinking_asked() -> facts.kit.PageAsk { sys.missing() }
+pub fn sinking_asked() -> facts.kit.PageAsk { facts.kit.PageAsk { limit: 512 } }
+
+/// The hours that the log of a page does not know.
+priv fn dark_runs(page: facts.kit.Page) -> Vec<game.model.battle_link.HourSpan> {
+    let runs: Vec<game.model.battle_link.HourSpan> = []
+    for gap in page.gaps { if game.model.battle_link.HourSpan.new(gap.first, gap.last) is .Some(run) { runs.push(run) } }
+    runs
+}
+/// A figure that is known, as an hour or a number of 32 bits.
+priv fn hour_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i32> { if answer.figures[column].said[row] == 0 { game.number.fit_i32(answer.figures[column].units[row]) } else { .None } }
+priv fn slot_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<u32> {
+    let units = answer.figures[column].units[row]
+    if answer.figures[column].said[row] == 0 && units >= 0 && units <= std.u32.MAX.to_i64() { .Some(units.to_u32()) } else { .None }
+}
+
+/// What a row of `naval.battle-links` says at an hour, or several of them together.
+priv struct LinkRow {
+    province: Option<u32>
+    lead_slot: Option<u32>
+    lead_tag: Option<str>
+    lead_missing: Option<str>
+    live_spans: Vec<game.model.battle_link.HourSpan>
+    battle_last: Option<i32>
+    deletion: Option<i32>
+    result: Option<game.model.battle_link.ResultRef>
+    sources: Vec<game.model.battle_link.SourceSpan>
+    end_hour: Option<i32>
+    end_seen: bool
+}
+priv fn LinkRow.nothing() -> LinkRow { LinkRow { province: .None, lead_slot: .None, lead_tag: .None, lead_missing: .None, live_spans: [], battle_last: .None, deletion: .None, result: .None, sources: [], end_hour: .None, end_seen: false } }
+priv fn LinkRow.at(answer: facts.kit.Answer, row: u64, as_of_hour: i32, dark: [game.model.battle_link.HourSpan]) -> LinkRow {
+    let at = row * LINK_IDS
+    let spans = game.model.battle_link.parse_spans(word_at(answer, at + 2)) ?? []
+    if hour_at(answer, LINKS_OPEN_LIVE, row) is .Some(from) && game.model.battle_link.clamp_open_span(from, as_of_hour, dark) is .Some(span) { spans.push(span) }
+    let battle_last = hour_at(answer, LINKS_BATTLE_LAST, row)
+    if hour_at(answer, LINKS_BATTLE_OPEN, row) is .Some(from) && game.model.battle_link.clamp_open_span(from, as_of_hour, dark) is .Some(span) { battle_last = .Some(std.num.max(battle_last ?? span.last, span.last)) }
+    let deletion = hour_at(answer, LINKS_DELETION, row)
+    if deletion is .Some(hour) && hour > as_of_hour { deletion = .None }
+    let lead_tag: Option<str> = if answer.ids[at + 1] is .Word(_) { .Some(word_at(answer, at + 1)) } else { .None }
+    let result = game.model.battle_link.ResultRef.parse(word_at(answer, at + 3))
+    if result is .Some(own) && own.available_from() > as_of_hour { result = .None }
+    LinkRow {
+        province: known_province(slot_at(answer, LINKS_PROVINCE, row)), lead_slot: slot_at(answer, LINKS_LEAD_SLOT, row), lead_missing: if lead_tag is .Some(_) { .None } else { said_at(answer, at + 1) }, lead_tag
+        live_spans: game.model.battle_link.merge_spans(spans), battle_last, deletion, result, sources: game.model.battle_link.parse_source_spans(word_at(answer, at + 4)) ?? []
+        end_hour: hour_at(answer, LINKS_END, row), end_seen: hour_at(answer, LINKS_END_SEEN, row) == .Some(1)
+    }
+}
+priv fn known_province(province: Option<u32>) -> Option<u32> { if province == .Some(0) { .None } else { province } }
+/// Takes in what a later row says of the same battle.
+priv fn LinkRow.join(mut link: LinkRow, more: LinkRow) {
+    let spans = link.live_spans.clone()
+    spans.append_copy(more.live_spans)
+    link.live_spans = game.model.battle_link.merge_spans(spans)
+    if more.battle_last is .Some(last) {
+        if link.battle_last is .None || last >= (link.battle_last ?? last) {
+            link.battle_last = .Some(last)
+            link.deletion = more.deletion
+        }
+    } else if link.deletion is .None { link.deletion = more.deletion }
+    if link.province is .None { link.province = more.province }
+    link.join_lead(more)
+    if more.result is .Some(result) { if link.result is .None || result.from_hour < first_known(link.result) { link.result = .Some(result) } }
+    link.sources.append_copy(more.sources)
+    if more.end_hour is .Some(_) { link.end_hour = more.end_hour }
+    if more.end_seen { link.end_seen = true }
+}
+priv fn first_known(result: Option<game.model.battle_link.ResultRef>) -> i32 { if result is .Some(own) { own.from_hour } else { std.i32.MAX } }
+/// The first slot that was told stays, and gets its tag from the first row that has one for it.
+priv fn LinkRow.join_lead(mut link: LinkRow, more: LinkRow) {
+    if link.lead_tag is .Some(_) { return }
+    if more.lead_slot is .Some(slot) {
+        if link.lead_slot is .None { link.lead_slot = .Some(slot) }
+        if link.lead_slot != .Some(slot) { return }
+        if more.lead_tag is .Some(_) {
+            link.lead_tag = more.lead_tag.clone()
+            link.lead_missing = .None
+        } else if link.lead_missing is .None { link.lead_missing = more.lead_missing.clone() }
+    } else if link.lead_slot is .None && link.lead_missing is .None { link.lead_missing = more.lead_missing.clone() }
+}
+/// The link of a battle. `result`: with the hour that the game wrote into it.
+priv fn LinkRow.link(row: LinkRow, scope: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, combat: Option<u64>, result: Option<game.model.battle_link.ResultRef>, start_hour: i32) -> game.model.battle_link.LinkResolution {
+    let end_hour: Option<i32> = if result is .Some(own) { .Some(own.result_hour) } else { row.end_hour }
+    .Linked(game.model.battle_link.BattleLink {
+        scope: scope.clone(), occurrence, kind: .Naval, combat, live_spans: row.live_spans.clone(), province: row.province, lead_slot: row.lead_slot, lead_tag: row.lead_tag.clone(), lead_missing: row.lead_missing.clone()
+        result, start_hour, end_hour, end_seen: row.end_seen || result is .Some(_), within_hour: false
+    })
+}
+priv fn unlinked(scope: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, why: str) -> game.model.battle_link.LinkResolution { .Unlinked { scope: scope.clone(), occurrence, reason: why.clone() } }
+/// The key of a battle in a row of either log.
+priv fn row_key(answer: facts.kit.Answer, at: u64) -> Option<game.model.battle_link.NavalBattleKey> { game.model.battle_link.NavalBattleKey.parse(word_at(answer, at)) }
 
 /// The battle with this key as it is known at an hour, for its window.
-pub fn battle_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> game.model.battle_link.LinkResolution { sys.missing() }
+pub fn battle_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, occurrence: game.model.battle_link.OccurrenceId, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> game.model.battle_link.LinkResolution {
+    let dark = dark_runs(links)
+    let merged = LinkRow.nothing()
+    // A result that the recorder saw no battle for names the combats that it sums up.
+    let alone: Vec<LinkRow> = []
+    let (is_there, combat, start): (bool, Option<u64>, Option<i32>) = (false, .None, .None)
+    for at in 0..links.rows.len() {
+        // The oldest first.
+        let row = links.rows[links.rows.len() - 1 - at].first.to_u64()
+        let .Some(own) = row_key(links.answer, row * LINK_IDS) else { continue }
+        let told = LinkRow.at(links.answer, row, as_of_hour, dark)
+        match key {
+            .Live { combat: wanted, first_hour } => {
+                if own == key { is_there = true; merged.join(told) } else if own is .Result(_) && told.sources.any({ span => span.combat == wanted && span.start_hour == first_hour }) { alone.push(told) }
+            }
+            .Result(id) => {
+                let is_own = if told.result is .Some(result) { result.id == id } else { false }
+                if !is_own { continue }
+                is_there = true
+                if own is .Live { combat: from, first_hour } { combat = .Some(from); start = .Some(first_hour) }
+                merged.join(told)
+            }
+        }
+    }
+    if !is_there { return unlinked(scope, occurrence, game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR) }
+    match key {
+        .Live { combat: wanted, first_hour } => {
+            if merged.result is .None && alone.len() == 1 { merged.join(alone[0]) }
+            merged.link(scope, occurrence, .Some(wanted), merged.result, first_hour)
+        }
+        .Result(_) => {
+            let .Some(result) = merged.result else { return unlinked(scope, occurrence, game.model.battle_link.BATTLE_NOT_RECORDED_AT_HOUR) }
+            merged.link(scope, occurrence, combat, .Some(result), start ?? result.result_hour)
+        }
+    }
+}
+
 /// The battle in which a ship sank, or why it cannot be named. `links`: the page of `combat_asked`; without a combat an empty page will do.
-pub fn sinking_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, sinking: game.model.naval_battle.SinkingSummary, as_of_hour: i32) -> game.model.battle_link.LinkResolution { sys.missing() }
+pub fn sinking_link(links: facts.kit.Page, scope: game.model.battle_link.Scope, sinking: game.model.naval_battle.SinkingSummary, as_of_hour: i32) -> game.model.battle_link.LinkResolution {
+    let occurrence = sinking.occurrence
+    let .Some(combat) = sinking.combat_ref else { return unlinked(scope, occurrence, sinking.battle_missing.clone() ?? game.model.battle_link.NO_BATTLE_FOR_SINKING) }
+    let dark = dark_runs(links)
+    // By their first hours, and by their results.
+    let (lives, results): (Vec<(i32, LinkRow)>, Vec<(u64, LinkRow)>) = ([], [])
+    let sources: Vec<game.model.battle_link.ResultSourceLink> = []
+    for at in 0..links.rows.len() {
+        let row = links.rows[links.rows.len() - 1 - at].first.to_u64()
+        let .Some(own) = row_key(links.answer, row * LINK_IDS) else { continue }
+        let told = LinkRow.at(links.answer, row, as_of_hour, dark)
+        if told.result is .Some(result) {
+            for span in told.sources { if span.combat == combat { sources.push(game.model.battle_link.ResultSourceLink { result_id: result.id, result_hour: result.result_hour, from_hour: result.from_hour, start_hour: span.start_hour, end_hour: span.end_hour }) } }
+            let place = results.find_index({ held => held.0 == result.id }) ?? results.len()
+            if place == results.len() { results.push((result.id, LinkRow.nothing())) }
+            results[place].1.join(told)
+        }
+        if own is .Live { combat: of, first_hour } && of == combat && first_hour <= as_of_hour {
+            let place = lives.find_index({ held => held.0 == first_hour }) ?? lives.len()
+            if place == lives.len() { lives.push((first_hour, LinkRow.nothing())) }
+            lives[place].1.join(told)
+        }
+    }
+    lives.sort_by_key { held => held.0 }
+    let incarnations: Vec<game.model.battle_link.LiveIncarnation> = []
+    for held in lives {
+        let spans = held.1.live_spans.len()
+        let last: Option<i32> = if held.1.battle_last is .Some(_) { held.1.battle_last } else if spans > 0 { .Some(held.1.live_spans[spans - 1].last) } else { .None }
+        if last is .Some(last_hour) { incarnations.push(game.model.battle_link.LiveIncarnation { first_hour: held.0, last_hour, deletion_hour: held.1.deletion }) }
+    }
+    let (gated, _) = game.model.battle_link.gate_sinking_at_hour(game.model.battle_link.resolve_sinking(combat, sinking.sink_hour, incarnations, sources), as_of_hour)
+    let link = match gated {
+        .Unlinked(refusal) => return unlinked(scope, occurrence, refusal.message())
+        .Linked(own) => own
+    }
+    let both = LinkRow.nothing()
+    if link.live_first_hour is .Some(first) && lives.find_index({ held => held.0 == first }) is .Some(place) { both.join(lives[place].1) }
+    if link.result is .Some(result) && results.find_index({ held => held.0 == result.id }) is .Some(place) {
+        if link.live_first_hour is .Some(_) {
+            if both.province is .None { both.province = results[place].1.province }
+            both.take_lead(results[place].1)
+        } else {
+            both = LinkRow.nothing()
+            both.join(results[place].1)
+            both.live_spans.clear()
+        }
+    }
+    let start = link.live_first_hour ?? (if link.result is .Some(result) { result.result_hour } else { sinking.sink_hour })
+    both.link(scope, occurrence, if link.live_first_hour is .Some(_) { .Some(link.combat) } else { .None }, link.result, start)
+}
+/// Who led, out of the row of the result, where the battle's own does not say.
+priv fn LinkRow.take_lead(mut link: LinkRow, result: LinkRow) {
+    if link.lead_tag is .Some(_) { return }
+    let .Some(slot) = result.lead_slot else { return }
+    if link.lead_slot is .None { link.lead_slot = .Some(slot) }
+    if link.lead_slot == .Some(slot) && result.lead_tag is .Some(_) {
+        link.lead_tag = result.lead_tag.clone()
+        link.lead_missing = .None
+    }
+}
+
+/// A text of a row and why it is not all, of which one or both may be missing.
+priv fn told_text(names: facts.kit.Names, text: u64, row: u64) -> (Option<str>, Option<str>) {
+    match names.texts[text][row] {
+        .None => (.None, .None)
+        .Some(.Known(own)) => (.Some(own.text().to_owned()), .None)
+        .Some(.Part { value: own, reason, .. }) => (.Some(own.text().to_owned()), .Some(reason.text().to_owned()))
+        .Some(.Absent { reason, .. }) => (.None, .Some(reason.text().to_owned()))
+    }
+}
+/// The countries of a side as their row spells them.
+priv fn side_at(answer: facts.kit.Answer, at: u64) -> (Vec<u32>, Option<str>) { game.model.naval_battle.decode_country_side(word_at(answer, at)) ?? ([], .None) }
+
 /// How a battle went, or nothing when the recording has no row of it. `names`: of all rows of the page (`Campaign.page_names`).
-pub fn battle_detail(details: facts.kit.Page, names: facts.kit.Names, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> Option<game.model.naval_battle.NavalBattleDetail> { sys.missing() }
+pub fn battle_detail(details: facts.kit.Page, names: facts.kit.Names, key: game.model.battle_link.NavalBattleKey, as_of_hour: i32) -> Option<game.model.naval_battle.NavalBattleDetail> {
+    let answer: view facts.kit.Answer = details.answer
+    let rows: Vec<facts.kit.PageRow> = []
+    for row in details.rows { if key is .Result(_) || row_key(answer, row.first.to_u64() * DETAIL_IDS + 1) == .Some(key) { rows.push(row) } }
+    if rows.is_empty() { return .None }
+    rows.sort_by_key { row => (row.born, row.id) }
+    let last = rows[rows.len() - 1].first.to_u64()
+    let at = last * DETAIL_IDS
+    let (start_hour, end_hour) = (hour_at(answer, DETAILS_START, last) ?? as_of_hour, hour_at(answer, DETAILS_END, last))
+    let (place, place_missing) = told_text(names, 1, last)
+    let ((attackers, attackers_missing), (defenders, defenders_missing)) = (side_at(answer, at + 3), side_at(answer, at + 4))
+    let (province, ship_read): (Option<u32>, Option<i32>) = (.None, .None)
+    for row in rows {
+        let own = row.first.to_u64()
+        if known_province(slot_at(answer, DETAILS_PROVINCE, own)) is .Some(there) { province = .Some(there) }
+        if hour_at(answer, DETAILS_SHIP_READ, own) is .Some(hour) && hour <= as_of_hour { ship_read = .Some(hour) }
+    }
+    let below = DetailRows.at(answer, names, rows, as_of_hour, [attackers.clone(), defenders.clone()], [attackers_missing.clone(), defenders_missing.clone()])
+    let gaps: Vec<game.model.battle_link.HourSpan> = []
+    let end = std.num.min(end_hour ?? as_of_hour, as_of_hour)
+    for gap in dark_runs(details) { if game.model.battle_link.HourSpan.new(std.num.max(gap.first, start_hour), std.num.min(gap.last, end)) is .Some(span) { gaps.push(span) } }
+    let result_hour = end_hour
+    for read in below.reads { if read.resulted { result_hour = .Some(read.hour) } }
+    let DetailRows { reads, fleets, ships, .. } = move below
+    .Some(game.model.naval_battle.NavalBattleDetail {
+        key, start_hour, end_hour, end_seen: hour_at(answer, DETAILS_END_SEEN, last) == .Some(1), province, port_strike: hour_at(answer, DETAILS_PORT_STRIKE, last) == .Some(1), place, place_missing
+        status: status_of(number_at(answer, at + 2)), result_hour, final_countries: [attackers, defenders], final_countries_missing: [attackers_missing, defenders_missing]
+        reads, fleet_reads: fleets, named_ships: ships, ship_read, gaps, unavailable: .None
+    })
+}
+/// The rows below a battle, taken in one by one. `countries`, `missing`: those of both sides as they were told last.
+priv struct DetailRows { reads: Vec<game.model.naval_battle.NavalCourseRead>, fleets: Vec<game.model.naval_battle.NavalFleetRead>, ships: Vec<game.model.naval_battle.NavalNamedShip>, countries: [Vec<u32>; 2], missing: [Option<str>; 2] }
+priv fn DetailRows.at(answer: facts.kit.Answer, names: facts.kit.Names, rows: [facts.kit.PageRow], as_of_hour: i32, countries: [Vec<u32>; 2], missing: [Option<str>; 2]) -> DetailRows {
+    let below = DetailRows { reads: [], fleets: [], ships: [], countries: countries.clone(), missing: missing.clone() }
+    for row in rows { for own in row.first + 1..row.first + row.count { if detail_hour(answer, own.to_u64()) <= as_of_hour { below.take(answer, names, own.to_u64()) } } }
+    below.reads.sort_by_key { read => (read.hour, read.resulted) }
+    below.fleets.sort_by_key { read => read.hour }
+    below.ships.sort_by_key { ship => (ship.sink_hour, ship.name.clone()) }
+    below
+}
+priv fn DetailRows.take(mut below: DetailRows, answer: facts.kit.Answer, names: facts.kit.Names, row: u64) {
+    let (at, hour) = (row * DETAIL_IDS, detail_hour(answer, row))
+    match detail_row(answer, row) {
+        .Battle => {}
+        .Countries => {
+            let ((attackers, attackers_missing), (defenders, defenders_missing)) = (side_at(answer, at + 1), side_at(answer, at + 2))
+            below.countries = [attackers, defenders]
+            below.missing = [attackers_missing, defenders_missing]
+            let count = below.reads.len()
+            if count > 0 && below.reads[count - 1].hour == hour {
+                below.reads[count - 1].countries = below.countries.clone()
+                below.reads[count - 1].countries_missing = below.missing.clone()
+            }
+        }
+        .Course => {
+            let loose: [Option<i64>; 4] = [loose_at(answer, row, 8), loose_at(answer, row, 9), loose_at(answer, row, 10), loose_at(answer, row, 11)]
+            below.reads.push(game.model.naval_battle.NavalCourseRead {
+                hour, status: status_of(number_at(answer, at + 1)), resulted: hour_at(answer, 1, row) == .Some(1), ships: [slot_at(answer, 2, row), slot_at(answer, 3, row)], convoys: [slot_at(answer, 4, row), slot_at(answer, 5, row)]
+                ships_sunk: [slot_at(answer, 6, row), small_of(loose[0])], convoys_sunk: [small_of(loose[1]), small_of(loose[2])], ic_fixed5: [loose[3], if answer.figures[7].said[row] == 0 { .Some(answer.figures[7].units[row]) } else { .None }]
+                countries: below.countries.clone(), countries_missing: below.missing.clone()
+            })
+        }
+        .Fleets => below.fleets.push(game.model.naval_battle.NavalFleetRead { hour, sides: [fleet_side(names, 5, row), fleet_side(names, 6, row)] })
+        .Ship => {
+            let (cause, cause_missing) = told_text(names, 7, row)
+            below.ships.push(game.model.naval_battle.NavalNamedShip { sink_hour: hour_at(answer, 0, row) ?? hour, known_at: hour, name: told_text(names, 5, row).0, class_name: told_text(names, 6, row).0, cause, cause_missing })
+        }
+    }
+}
+priv fn small_of(number: Option<i64>) -> Option<u32> { if number is .Some(own) && own >= 0 && own <= std.u32.MAX.to_i64() { .Some(own.to_u32()) } else { .None } }
+priv fn loose_at(answer: facts.kit.Answer, row: u64, column: u16) -> Option<i64> {
+    let from = answer.loose.view_of().partition_point({ cell => cell.row.to_u64() < row })
+    for at in from..answer.loose.len() {
+        if answer.loose[at].row.to_u64() != row { break }
+        if answer.loose[at].column == column && answer.loose[at].holds is .Figure(units) { return .Some(units) }
+    }
+    .None
+}
+priv fn fleet_side(names: facts.kit.Names, text: u64, row: u64) -> game.model.naval_battle.NavalFleetSide {
+    let told = told_text(names, text, row).0 ?? ""
+    game.model.naval_battle.decode_fleet_side(told) ?? game.model.naval_battle.NavalFleetSide.unknown(game.model.naval_battle.FLEETS_NOT_RECORDED)
+}
+
 /// A sinking by its place in the log. `names` as above.
-pub fn sinking_summary(sinkings: facts.kit.Page, names: facts.kit.Names, occurrence: game.model.battle_link.OccurrenceId) -> Option<game.model.naval_battle.SinkingSummary> { sys.missing() }
-
-/// The ships of one battle, gathered hour by hour for its window. Whoever reads the hours puts them in, each once and in their order.
-///
-///     let battle = facts.naval.BattleShips.nothing()
-///     battle.push(hour, rows)             // the rows of `NavalCombatShips` with this combat
-///     battle.not_read(hour, why)          // or why there are none
-///     let sunk = [battle.ships()[at.to_u64()] for at in battle.sunk(hour, 0)]
-pub struct BattleShips { ships: Vec<BattleShip>, places: Map<ShipKey, u32>, hours: Vec<FleetHour> }
-pub fn BattleShips.nothing() -> BattleShips { sys.missing() }
-pub fn BattleShips.push(mut battle: BattleShips, hour: i32, rows: [record.tables.domains.land.NavalCombatShipRow]) { sys.missing() }
-pub fn BattleShips.not_read(mut battle: BattleShips, hour: i32, why: str) { sys.missing() }
-
-/// How many kinds of damage the game keeps apart: light guns, heavy guns, torpedoes, depth charges, aircraft, and one without a text.
-pub const LANES: u64 = 6
-/// The keys of the game's texts for the first five.
-pub const LANE_KEYS: [str; 5] = ["damage_dealt_light_guns", "damage_dealt_heavy_guns", "damage_dealt_torpedoes", "damage_dealt_depth_charges", "damage_dealt_air"]
-@derive(Copy, Eq, Hash)
-pub enum ShipKey { Ship(u64), Convoy(u64), Unnamed { side: u8, position: u32 } }
-@derive(Copy, Eq)
-pub struct DamageFrom { pub source: u64, pub country: u32, pub damage: i64 }
-/// Strength and organisation in hundred-thousandths. `entered`: the strength it came with. `sunk`: the hour in which it was gone.
-@derive(Eq)
-pub struct BattleShip {
-    pub key: ShipKey
-    pub side: u8
-    pub owner: u32
-    pub name: Option<str>
-    pub class: Option<str>
-    pub sprite: Option<str>
-    pub is_convoy: bool
-    pub first_hour: i32
-    pub last_hour: i32
-    pub entered: i64
-    pub maximum: i64
-    pub base_organisation: i64
-    pub hit_points: i64
-    pub organisation: i64
-    pub received: [i64; 6]
-    pub sunk: Option<i32>
-    pub sunk_by: Option<str>
-    pub damage_from: Vec<DamageFrom>
+pub fn sinking_summary(sinkings: facts.kit.Page, names: facts.kit.Names, occurrence: game.model.battle_link.OccurrenceId) -> Option<game.model.naval_battle.SinkingSummary> {
+    let .Some(place) = sinkings.rows.find_index({ row => row.born == occurrence.born && row.id == occurrence.id }) else { return .None }
+    let row = sinkings.rows[place].first.to_u64()
+    let answer: view facts.kit.Answer = sinkings.answer
+    let ((ship, ship_missing), (class_name, class_missing)) = (told_text(names, SINKINGS_SHIP_TEXT, row), told_text(names, SINKINGS_CLASS_TEXT, row))
+    let ((sea_zone, sea_zone_missing), (cause, cause_missing)) = (told_text(names, SINKINGS_SEA_TEXT, row), told_text(names, SINKINGS_CAUSE_TEXT, row))
+    let combat = sinking_combat(answer, row)
+    .Some(game.model.naval_battle.SinkingSummary {
+        occurrence, sink_hour: hour_at(answer, SINKINGS_DATE, row) ?? occurrence.born, ship, ship_missing, class_name, class_missing
+        victim_slot: slot_at(answer, SINKINGS_VICTIM, row), victim_missing: figure_missing(answer, SINKINGS_VICTIM, row), killer_slot: slot_at(answer, SINKINGS_KILLER, row), killer_missing: figure_missing(answer, SINKINGS_KILLER, row)
+        sea_zone, sea_zone_missing, cause, cause_missing, combat_ref: if combat is .Ok(own) { .Some(own.combat) } else { .None }, battle_missing: if combat is .Err(why) { .Some(why) } else { .None }
+    })
 }
-pub fn BattleShip.damage_taken(ship: BattleShip) -> i64 { sys.missing() }
-@derive(Copy, Eq, Default)
-pub struct FleetSide { pub ships: u32 = 0, pub hit_points: i64 = 0, pub maximum: i64 = 0, pub organisation: i64 = 0, pub base_organisation: i64 = 0, pub received: [i64; 6] = [0, 0, 0, 0, 0, 0] }
-/// Of its maximum in hundred-thousandths, or nothing without one.
-pub fn FleetSide.strength(side: FleetSide) -> Option<i64> { sys.missing() }
-pub fn FleetSide.organisation_share(side: FleetSide) -> Option<i64> { sys.missing() }
-@derive(Eq)
-pub struct FleetHour { pub hour: i32, pub sides: Result<[FleetSide; 2], str> }
-
-pub fn BattleShips.ships(battle: BattleShips) -> [BattleShip] from { battle } { battle.ships.view_of() }
-/// The hours up to one, that hour included.
-pub fn BattleShips.hours_to(battle: BattleShips, hour: i32) -> [FleetHour] from { battle } { sys.missing() }
-/// The last hour that was put in.
-pub fn BattleShips.reached(battle: BattleShips) -> Option<i32> { sys.missing() }
-/// Where the ship with this number stands in `ships`.
-pub fn BattleShips.place(battle: BattleShips, ship: u64) -> Option<u32> { sys.missing() }
-/// The ships of a side that were gone by an hour, by that hour and then by name, and those that were hit and are still there, the worst first:
-/// their places in `ships`.
-pub fn BattleShips.sunk(battle: BattleShips, hour: i32, side: u8) -> Vec<u32> { sys.missing() }
-pub fn BattleShips.damaged(battle: BattleShips, side: u8) -> Vec<u32> { sys.missing() }
-
-/// A country's fleets, task forces and repair ports at an hour, with their orders: what the window `naval:management` shows. The Rust app made
-/// a table of 28 columns for it that nothing else reads; here it is what the window draws, and the columns nobody looked at are gone.
-pub struct NavyOrders {
-    /// Dockyards that repair ships, and the most that may.
-    pub used: value.Value<value.number.Fixed>
-    pub limit: value.Value<value.number.Fixed>
-    pub fleets: Vec<NavyFleet>
-    pub forces: Vec<NavyForce>
-    pub ports: Vec<NavyPort>
-    /// Why the fleets, the task forces and the ports are not all listed; nothing where they are.
-    pub fleets_missing: Option<value.missing.Missing>
-    pub forces_missing: Option<value.missing.Missing>
-    pub ports_missing: Option<value.missing.Missing>
+/// Why a figure is not known; nothing for one that is, or that the row does not have.
+priv fn figure_missing(answer: facts.kit.Answer, column: u64, row: u64) -> Option<str> {
+    let said = answer.figures[column].said[row]
+    if said == 0 || said == facts.kit.NOTHING { .None } else { .Some(answer.sayings[said.to_u64() - 1].reason.text().to_owned()) }
 }
-pub struct NavyFleet { pub id: u64, pub name: value.Value<value.Text>, pub home: value.Value<value.Text> }
-/// `repairs_at`, `rejoins`: nothing while there is no such order. `design`, `after_repair`: nothing where the order is not to refit.
-pub struct NavyForce {
-    pub id: u64
-    pub fleet: Option<u64>
-    pub name: value.Value<value.Text>
-    pub ships: value.Value<value.number.Fixed>
-    pub mission: value.Value<value.Text>
-    pub engagement: value.Value<value.Text>
-    pub policy: value.Value<value.Text>
-    pub repairs_at: Option<value.Value<value.Text>>
-    pub rejoins: Option<value.Value<value.Text>>
-    pub design: Option<value.Value<value.Text>>
-    pub after_repair: Option<value.Value<value.Text>>
-    pub splits_for_repair: bool
-    pub reinforces: bool
-    pub classes: Vec<NavyClass>
-    pub refits: Vec<NavyRefit>
-}
-/// `token`: the game's word for the class, by which `naval.navy-classes` calls its part; empty where none was recorded.
-pub struct NavyClass { pub token: str, pub name: value.Value<value.Text>, pub ships: value.Value<value.number.Fixed> }
-/// A ship on a refit line, with the line's work done and its cost, in IC.
-pub struct NavyRefit { pub ship: value.Value<value.Text>, pub design: value.Value<value.Text>, pub done: value.Value<value.number.Fixed>, pub cost: value.Value<value.number.Fixed> }
-pub struct NavyPort { pub name: value.Value<value.Text>, pub dockyards: value.Value<value.number.Fixed>, pub queue: Vec<NavyRepair> }
-pub struct NavyRepair { pub ship: value.Value<value.Text>, pub hull: value.Value<value.number.Fixed>, pub maximum: value.Value<value.number.Fixed> }
-
-/// Everything `navy_orders` reads.
-pub fn navy_orders_reads() -> Vec<facts.kit.Field> { sys.missing() }
-/// The orders of the country in a slot. Nothing: it has no fleet, task force, repair port or repair budget. It fails when who holds which tag
-/// is not known at the hour.
-pub fn navy_orders(tables: facts.kit.Tables, slot: u32) -> Option<NavyOrders> needs { facts.kit.Content } fails { value.missing.Missing } { sys.missing() }
