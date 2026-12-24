@@ -156,7 +156,8 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
 
 /// Takes notice of other options and of parts of the still map that have arrived. Every layer may have used either.
 fn Layers.look_at(mut layers: Layers, scene: Scene) {
-    if layers.options is .Some(before) && before == scene.options && layers.world == scene.world.version() { return }
+    let same_options = if layers.options is .Some(before) { before == scene.options } else { false }
+    if same_options && layers.world == scene.world.version() { return }
     layers.options = .Some(scene.options.to_owned())
     layers.world = scene.world.version()
     layers.choice += 1
@@ -182,11 +183,17 @@ fn LayerSlot.done(mut slot: LayerSlot, scene: Scene, earlier: Layers, used: Used
     slot.took = took
 }
 
-/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last.
+/// The key of the layer's result at this hour, or none when nobody knows when what it reads changed last, or when a layer that it needs
+/// has not been looked at for this hour.
 priv fn LayerSlot.key_for(slot: LayerSlot, scene: Scene, earlier: Layers) -> Option<LayerKey> {
     let .Some(change) = scene.hour.last_change(slot.chosen) else { return .None }
     let versions: u64 = 0
-    for needed in slot.layer.after() { if needed is .Some(one) && earlier.slot(one) is .Some(before) { versions += before.version } }
+    for needed in slot.layer.after() {
+        if needed is .Some(one) && earlier.slot(one) is .Some(before) {
+            if !before.refused && !before.stands_at(scene.hour) { return .None }
+            versions += before.version
+        }
+    }
     .Some(LayerKey { change, read: scene.hour.last_read_of(slot.chosen), choice: earlier.choice, earlier: versions })
 }
 
