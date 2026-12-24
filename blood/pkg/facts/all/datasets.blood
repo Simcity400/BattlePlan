@@ -272,10 +272,25 @@ pub fn Dataset.log_rows(dataset: Dataset, found: Found) -> Option<view facts.kit
         _ => .None
     }
 }
-/// Puts the figures of a row of a log and of those below it at the end of the answer, as they are at the end of an hour, and
-/// returns how many rows it put there.
-pub fn Dataset.put_log_row(dataset: Dataset, found: Found, row: u32, hour: i32, mut answer: facts.kit.Answer) -> u32 {
+/// Puts the figures of a row of a log and of those below it at the end of the answer, with all that changed in it by the asked hour,
+/// and returns how many rows it put there. `places`: where the runs of the line stand among the findings.
+pub fn Dataset.put_log_row(dataset: Dataset, found: [Found], places: [u64], row: facts.kit.LogRowAt, mut answer: facts.kit.Answer) -> u32 {
     match dataset {
-        _ => 0
+        _ => { let _ = found.len() + places.len() + row.changes.len() + answer.keys.len(); 0 }
     }
+}
+/// The decimals of its figures, in their order.
+fn Dataset.decimals(dataset: Dataset) -> Vec<u8> { [column.decimals for column in dataset.descriptor().columns if column.kind == .Figure] }
+/// Which figure or which text each of its columns is.
+fn Dataset.sift_columns(dataset: Dataset) -> Vec<facts.kit.SiftColumn> {
+    let (figures, texts) = (0u64, 0u64)
+    let columns: Vec<facts.kit.SiftColumn> = []
+    for column in dataset.descriptor().columns {
+        columns.push(match column.kind {
+            .Figure => { figures += 1; .Figure(figures - 1) }
+            .Text => { texts += 1; .Text(texts - 1) }
+            _ => .Other
+        })
+    }
+    columns
 }

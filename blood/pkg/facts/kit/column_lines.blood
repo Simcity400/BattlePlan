@@ -125,7 +125,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     let holder_keys: Vec<record.file.Key> = if lines.key == .Object { keys_in(on, kept, run, TAG_HOLDERS.id)? } else { [] }
     let parts: Vec<PartCells> = [PartCells.of(part, fields, steps[0], mut out) for part in lines.parts]
     let rows = Presence.of(steps[0])
-    let holders = if lines.key == .Object { Presence.of(steps[1]) } else { Presence { there: [], next: 0 } }
+    let holders = Presence.second_of(steps)
     // The hours in which a row or a holder comes or goes: only there it is another line that a row draws.
     let moved: Vec<i32> = [first]
     for read in steps { for step in read.alive.steps { moved.push(step.hour) } }
@@ -135,7 +135,7 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
     for at in 0..moved.len() {
         let (from, end) = (moved[at], if at + 1 < moved.len() { moved[at + 1] - 1 } else { last })
         rows.go_to(steps[0], from)
-        if lines.key == .Object { holders.go_to(steps[1], from) }
+        holders.second_to(steps, from)
         out.hour = from
         let placed = place_rows(lines.key, own_keys, rows.there, holder_keys, holders.there)
         let now: Vec<u64> = []
@@ -155,13 +155,16 @@ priv fn draw_stretch(on: record.file.Recording, kept: record.hour.Kept, run: u32
             }
             parts[part].draw(lines.parts[part], steps[0], end, targets, mut out)
         }
-        // Lines that no row draws any more.
         now.sort()
-        for line in shown {
-            let place = now.view_of().partition_point({ other => other < line })
-            if place == now.len() || now[place] != line { out.put_at(line, from, .Absent) }
-        }
-        shown = move now
+        end_gone(shown, now, from, mut out)
+        shown = now
+    }
+}
+/// Lines that no row draws any more.
+priv fn end_gone(shown: [u64], now: [u64], hour: i32, mut out: Points) {
+    for line in shown {
+        let place = now.partition_point({ other => other < line })
+        if place == now.len() || now[place] != line { out.put_at(line, hour, .Absent) }
     }
 }
 priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, table: u16) -> Vec<record.file.Key> needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
@@ -173,6 +176,9 @@ priv fn keys_in(on: record.file.Recording, kept: record.hour.Kept, run: u32, tab
 /// Which rows are there.
 priv struct Presence { there: Vec<bool>, next: u64 }
 priv fn Presence.of(steps: record.hour.Steps) -> Presence { Presence { there: [state == .Value for state in steps.start.alive.states], next: 0 } }
+/// The holders of the tags, where they were read: no lines are drawn by slot otherwise.
+priv fn Presence.second_of(steps: [record.hour.Steps]) -> Presence { if steps.len() > 1 { Presence.of(steps[1]) } else { Presence { there: [], next: 0 } } }
+priv fn Presence.second_to(mut presence: Presence, steps: [record.hour.Steps], hour: i32) { if steps.len() > 1 { presence.go_to(steps[1], hour) } }
 priv fn Presence.go_to(mut presence: Presence, steps: record.hour.Steps, hour: i32) {
     while presence.next < steps.alive.steps.len() && steps.alive.steps[presence.next].hour <= hour {
         let step = steps.alive.steps[presence.next]
