@@ -133,7 +133,7 @@ priv const UNIT: u64 = collector.designs.FREE
 priv const DESIGN: u64 = collector.designs.FREE + 0x1000
 priv const UNIT_HANDLE: u64 = (9u64 << 32) | 2
 priv const DESIGN_HANDLE: u64 = (4u64 << 32) | 70
-priv fn division_with(amount: i64) -> engine.memory.Image {
+priv fn division_with(amount: i64) -> collector.designs.Made {
     let made = collector.designs.Made.world(1)
     let pool = UNIT + engine.army.Army.EQUIPMENT_POOL.offset
     made.put_table(UNIT, engine.army.Army.VTABLE_RVA)
@@ -146,14 +146,14 @@ priv fn division_with(amount: i64) -> engine.memory.Image {
     made.put_i64(UNIT + 0x808, amount)
     made.put_table(DESIGN, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
     made.put_64(DESIGN + 8, DESIGN_HANDLE)
-    made.image()
+    made
 }
 /// The events of a fight that leaves so much of a hundred, and one of a hook that nobody here hears.
 priv fn fight(left: i64) -> Vec<[u64; 6]> needs { collector.slots.Native, collector.memory.Keeping, collector.observe.events.notes.Telling, collector.observe.events.notes.Told, exe.sites.Sites, engine.memory.Known } {
     // The way back into the function that fights on land.
     let call = collector.core.Call.made(.LandEquipmentLoss, 0xce7bb8, [UNIT, 1, 0, 0, 0, 0, 0, 0])
-    provide { engine.memory.Memory.Recorded(division_with(100)) } { assert do_step(mut call, .PoolBegins(.Land)) }
-    provide { engine.memory.Memory.Recorded(division_with(left)) } { assert do_step(mut call, .LandEnds) }
+    provide { engine.memory.Memory.Recorded(division_with(100).image()) } { assert do_step(mut call, .PoolBegins(.Land)) }
+    provide { engine.memory.Memory.Recorded(division_with(left).image()) } { assert do_step(mut call, .LandEnds) }
     collector.observe.events.notes.Told.taken()
 }
 test "a fight that costs equipment is told once, and one that costs nothing not at all" {
@@ -181,5 +181,25 @@ test "a fight that costs equipment is told once, and one that costs nothing not 
         at.hour = 23
         tables = losses.tell(at, [], stretch, Hooks { has_losses: false, no_deletions: .None }, mut times)
         assert tables.losses is .Unavailable(_) && tables.deletions is .Unavailable(_) && losses.status().handed_over == 1
+    }
+}
+
+/// What the game's merge gets: the division that stays, and a list of the others, which is empty here.
+priv const COMMAND: u64 = collector.designs.FREE + 0x2000
+test "the division that stays is known when the merge has cleared its command" {
+    provide { collector.slots.Native, collector.memory.Keeping, std.sys.Clock.Live, collector.observe.events.notes.Telling.Collected(), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let made = division_with(0)
+        made.put_elsewhere(engine.world.GameState.SINGLETON_RVA.at, collector.designs.GAME)
+        made.put_64(COMMAND, UNIT)
+        let call = collector.core.Call.made(.DivisionMerge, 0, [COMMAND, 0, 0, 0, 0, 0, 0, 0])
+        provide { engine.memory.Memory.Recorded(made.image()) } { assert do_step(mut call, .MergeBegins) }
+        made.put_64(COMMAND, 0)
+        provide { engine.memory.Memory.Recorded(made.image()) } { assert do_step(mut call, .MergeEnds) }
+        let told = collector.observe.events.notes.Told.taken()
+        assert told.len() == 3
+        let texts: Vec<u64> = []
+        assert item_of(told[1], mut texts) is .MergeBasis { survivor, division, armies, .. } && survivor == UNIT && division == UNIT_HANDLE && armies.len() == 1
+        assert item_of(told[2], mut texts) is .MergeEnds { division, rows, stocks } && division == UNIT_HANDLE && rows.len() == 1 && stocks.is_empty()
+        for text in texts { collector.memory.let_go(text) }
     }
 }

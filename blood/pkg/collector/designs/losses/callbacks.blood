@@ -302,6 +302,8 @@ priv fn return_ends(mut call: collector.core.Call, site: engine.events.SiteId) -
 /// Divisions are merged into one. `kept`: the stockpiles that get something, two at most, for all of the divisions are one country's. Beside the first stand marks: whether it is looked at, and whether the merge is ours to end.
 priv const LOOKED_AT: u64 = 1
 priv const OUTERMOST: u64 = 2
+/// The game's function takes one argument. The division that stays lies in the place of the second, for the command may be changed or gone when the function is over.
+priv const SURVIVOR: u64 = 1
 priv fn merge_begins(mut call: collector.core.Call) -> bool needs { collector.observe.changes.Seeing } {
     let hindered = hindrance()
     if doing() & MERGING == 0 {
@@ -319,7 +321,9 @@ priv fn merge_begins(mut call: collector.core.Call) -> bool needs { collector.ob
     call.kept[0] |= LOOKED_AT
     let note = collector.observe.events.notes.Note.new()
     let stocks: [u64; 2] = [0, 0]
-    match (try merge_into(mut note, call.arguments[0], mut stocks)) {
+    let survivor = engine.memory.read<u64>(call.arguments[0]) ?? 0
+    call.arguments[SURVIVOR] = survivor
+    match (try merge_into(mut note, call.arguments[0], survivor, mut stocks)) {
         .Ok(_) => {
             let .Some(text) = note.close() else { return false }
             call.kept = [call.kept[0] | stocks[0], stocks[1]]
@@ -330,8 +334,8 @@ priv fn merge_begins(mut call: collector.core.Call) -> bool needs { collector.ob
     }
 }
 /// The division that stays, all of them with their equipment, the deliveries that will never arrive, and the stockpiles that get those and what is left over.
-priv fn merge_into(mut note: collector.observe.events.notes.Note, command: u64, mut stocks: [u64; 2]) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
-    let .Some(survivor) = engine.memory.read<u64>(command) else { fail engine.memory.Refused { why: "destruction owner/context unreadable" } }
+priv fn merge_into(mut note: collector.observe.events.notes.Note, command: u64, survivor: u64, mut stocks: [u64; 2]) needs { engine.memory.Game, collector.memory.Keeping } fails { engine.memory.Refused } {
+    if survivor == 0 { fail engine.memory.Refused { why: "destruction owner/context unreadable" } }
     note.long(survivor)
     note.long(engine.events.EquipmentDestruction.army_identity(survivor)?)
     note.word(engine.events.EquipmentDestruction.merge_owner(survivor)?)
@@ -395,7 +399,7 @@ priv fn merge_ends(mut call: collector.core.Call) -> bool needs { collector.obse
     let stocks = [call.kept[0] & ~(LOOKED_AT | OUTERMOST), call.kept[1]]
     let note = collector.observe.events.notes.Note.new()
     let read = try {
-        let survivor = engine.memory.read<u64>(call.arguments[0]) ?? 0
+        let survivor = call.arguments[SURVIVOR]
         note.long(engine.events.EquipmentDestruction.army_identity(survivor)?)
         let _ = rows_into(mut note, survivor.wrapping_add(engine.army.Army.EQUIPMENT_POOL.offset))?
         stocks_into(mut note, stocks)?
