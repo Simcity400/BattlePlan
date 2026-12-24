@@ -141,7 +141,7 @@ pub layer Trial: map.world.PartReader needs { map.world.Loading } {
         let missing: u64 = 0
         for ask in trial_programs(step) {
             let read = try given.effect(ask)
-            if read is .Ok(effect) { missing += given.shaders.waiting(effect.texts(ask.techniques)).len() }
+            if read is .Ok(effect) { missing += given.shaders.missing(effect, ask.techniques).len() }
         }
         .Err("$missing shaders were missing")
     }
@@ -159,31 +159,43 @@ priv fn trial_programs(step: map.world.Step) -> Vec<map.world.ProgramAsk> {
 }
 
 /// What the load list did: once with nothing compiled, once more, and once when somebody wants no more after three parts.
-fn load_list(basis: map.world.Basis, ask: map.world.LoadAsk, library: str, folder: str, mut out: Out) needs { All } fails { Broken } {
+fn load_list(args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, mut out: Out) needs { All } fails { Broken } {
     let card = opened()?
     let lines: Vec<str> = []
-    let steps = [map.world.Step.of(at) for at in 0..map.world.STEPS]
-    for turn in 0u32..3 {
-        let shaders = shade.Store.open(library, .Some("$folder/trial"))
-        let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
-        let given = map.world.LoadGiven { basis, card, shaders, ask }
-        if turn == 2 { arrivals.close() }
-        map.world.read_parts(given, steps, arrivals) catch { map.world.Changed { why } => lines.push("turn $turn: $why") }
-        let (names, faults): (std.BTreeSet<str>, u64) = (std.BTreeSet.new(), 0)
-        let count: u64 = 0
-        std.sync.Channel.close_drain(move arrivals) { move arrival =>
-            count += 1
-            let _ = names.insert(arrival.step.name().clone())
-            if arrival.made is .Err(why) && why != "0 shaders were missing" { faults += 1 }
-            arrival.discard()
-        }
-        let told = shaders.told()
-        lines.push("turn $turn: $count parts, ${names.len()} different, $faults before their shaders, ${told.compiled} texts compiled, ${told.from_files} from files")
-        shaders.close()
-    }
+    let failed: Option<str> = .None
+    for turn in 0u32..3 { if (try load_once(card, args, ask, stop, turn, mut lines)) is .Err(broken) { failed = .Some(broken.why.clone()) } }
     card.close()
+    if failed is .Some(why) { fail Broken { why } }
     for line in lines { std.sys.Stdio.eprintln(line) }
     out.lines("load list", lines)
+}
+/// A basis belongs to the store that read its shader files, as in the app, which has one.
+priv fn load_once(card: wgpu.Card, args: Vec<str>, ask: map.world.LoadAsk, stop: content.layers.Stop, turn: u32, mut lines: Vec<str>) needs { All } fails { Broken } {
+    let shaders = shade.Store.open(args[6], .Some("${args[3]}/trial"))
+    defer shaders.close()
+    let basis = basis_with(args, ask, shaders, stop)?
+    defer basis.close()
+    let arrivals: std.sync.Channel<map.world.Arrival> = std.sync.Channel.new(0)
+    if turn == 2 { arrivals.close() }
+    let steps = [map.world.Step.of(at) for at in 0..map.world.STEPS]
+    map.world.read_parts(map.world.LoadGiven { basis, card, shaders, ask }, steps, arrivals) catch { map.world.Changed { why } => lines.push("turn $turn: $why") }
+    let (names, faults, count): (std.BTreeSet<str>, u64, u64) = (std.BTreeSet.new(), 0, 0)
+    std.sync.Channel.close_drain(move arrivals) { move arrival =>
+        count += 1
+        let _ = names.insert(arrival.step.name().clone())
+        if arrival.made is .Err(why) && why != "0 shaders were missing" { faults += 1 }
+        arrival.discard()
+    }
+    let told = shaders.told()
+    lines.push("turn $turn: $count parts, ${names.len()} different, $faults before their shaders, ${told.compiled} texts compiled, ${told.from_files} from files")
+    basis.release_effects(shaders)
+}
+fn basis_with(args: Vec<str>, ask: map.world.LoadAsk, shaders: shade.Store, stop: content.layers.Stop) -> map.world.Basis needs { All } fails { Broken } {
+    let mount = mounted(args, .None, stop)?
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why: "changed: $why" }
+    }
 }
 
 /// The same pictures as `relief`, loaded by a task with a hand of its own on the card while this one goes on drawing, as the map opens.

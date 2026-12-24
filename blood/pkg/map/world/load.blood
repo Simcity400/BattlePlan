@@ -15,7 +15,12 @@ pub struct LoadGiven {
     pub ask: view LoadAsk
     /// What the pictures may be used for besides being drawn with: a comparison copies them back.
     pub extra_usage: u64 = 0
+    /// The files that only some parts name, as `read_parts` lends them to all of them.
+    others: Option<view std.sync.Mutex<OtherEffects>> = .None
 }
+
+/// Shader files that are not among `EFFECTS`, by their names and the defines of whoever asked.
+struct OtherEffects { read: Map<str, Result<shade.Effect, str>> }
 
 /// Shaders of one file that a part draws with.
 pub struct ProgramAsk {
@@ -27,8 +32,29 @@ pub struct ProgramAsk {
 }
 
 /// The file as the map draws with it, with the defines of the part. Where a visual mod's file does not go with them, the recording's own.
-/// The files of `EFFECTS` are read already, any other one is read by each part that asks for it.
-pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } { shown_effect(given.basis, given.shaders, ask)? }
+/// The files of `EFFECTS` are read already, any other one by the first that asks for it. Whoever asks for the same gets the same effect, by
+/// which the store knows what was asked of it: so a part's shaders are not put together once more when it is read.
+pub fn LoadGiven.effect(given: LoadGiven, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } {
+    let .Some(others) = given.others else { return shown_effect(given.basis, given.shaders, ask)? }
+    if std.slice.any(EFFECTS, { file => file == ask.file }) { return shown_effect(given.basis, given.shaders, ask)? }
+    // Neither a file's name nor a define holds a line end.
+    let place = "${ask.file}\n${std.text.join(ask.defines, "\n")}"
+    let known = others.with { mut held => held.read.get_cloned(place) }
+    if known is .None {
+        let read = try shown_effect(given.basis, given.shaders, ask)
+        let own: Result<shade.Effect, str> = match move read { .Ok(effect) => .Ok(effect), .Err(fault) => .Err(fault.why) }
+        // Another thread may have read it meanwhile. The first one counts for all.
+        known = others.with { mut held =>
+            if !held.read.contains(place) { held.read.insert(place.clone(), own.clone()) }
+            held.read.get_cloned(place)
+        }
+    }
+    match known {
+        .Some(.Ok(effect)) => effect
+        .Some(.Err(why)) => fail shade.ShaderFault { why }
+        .None => fail shade.ShaderFault { why: "${ask.file} was not read" }
+    }
+}
 
 /// The same for whoever has no card to load for.
 pub fn shown_effect(basis: Basis, shaders: shade.Store, ask: ProgramAsk) -> shade.Effect needs { Loading } fails { shade.ShaderFault } {
@@ -153,16 +179,16 @@ fn Step.weight(step: Step) -> u64 {
     }
 }
 
-/// The texts of a part's shaders that neither the memory nor the cache folder holds. Those that they hold take no time, and the part
-/// that draws with them reads them itself. A file that cannot be read is told by the part, which asks for it again.
-fn missing_texts(given: LoadGiven, step: Step) -> Vec<shade.StageText> needs { Loading, PartReader } {
-    let texts: Vec<shade.StageText> = []
+/// The texts of a part's shaders that neither the memory nor the cache folder has an answer to. The store remembers what it was asked, so
+/// that the part which draws with them only takes the answers. A file that cannot be read is told by the part, which asks for it again.
+fn missing_texts(given: LoadGiven, step: Step) -> Vec<shade.Missing> needs { Loading, PartReader } {
+    let texts: Vec<shade.Missing> = []
     for ask in PartReader.programs(given, step) {
         let read = try given.effect(ask)
         let .Ok(effect) = read else { continue }
-        for text in effect.texts(ask.techniques) { texts.push(text.clone()) }
+        for text in move given.shaders.missing(effect, ask.techniques) { texts.push(text) }
     }
-    [texts[waiting.at].clone() for waiting in given.shaders.waiting(texts)]
+    texts
 }
 
 /// Takes in which texts have to be compiled before the part at `at` can be read. The answer names those among them that are new.
@@ -239,8 +265,10 @@ pub fn read_parts(given: LoadGiven, steps: [Step], arrivals: std.sync.Channel<Ar
     let tickets: std.sync.Channel<bool> = std.sync.Channel.new(0)
     for _ in 0..steps.len() { let _ = tickets.send(true) }
     let running = std.sync.Mutex.new(Running { plan: Plan.new(steps), texts: [] })
-    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(given, running, tickets, arrivals) }
+    let others = std.sync.Mutex.new(OtherEffects { read: Map.new() })
+    std.tasks.parallel_for(std.num.max(std.tasks.Tasks.width(), 1)) { _ => work(LoadGiven { others: .Some(others), ..given }, running, tickets, arrivals) }
     let _ = std.sync.Mutex.into_inner(move running)
+    let _ = std.sync.Mutex.into_inner(move others)
     std.sync.Channel.release(move tickets)
     given.basis.admit()?
 }
@@ -263,7 +291,7 @@ priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sy
         let taken = running.with { mut now => now.plan.next() }
         let .Some(job) = taken else { return }
         let wanted = true
-        let learned: Vec<shade.StageText> = []
+        let learned: Vec<shade.Missing> = []
         match job {
             .Ask(at) => {
                 let step = running.with { mut now => now.plan.steps[at] }
@@ -282,8 +310,8 @@ priv fn work(given: LoadGiven, running: std.sync.Mutex<Running>, tickets: std.sy
         let begin = running.with { mut now =>
             let before = now.plan.ready.len()
             if job is .Ask(at) {
-                let asked = [Asked { key: text.key, length: text.lean.len() } for text in learned]
-                for place in now.plan.learn(at, asked) { now.texts.push(learned[place].clone()) }
+                let asked = [Asked { key: missing.key, length: missing.weight } for missing in learned]
+                for place in now.plan.learn(at, asked) { now.texts.push(learned[place].text.clone()) }
             }
             now.plan.done(job)
             // When one thread found that nobody wants more, the others end behind it.
