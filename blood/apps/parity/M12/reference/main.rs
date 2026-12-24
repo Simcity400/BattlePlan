@@ -36,7 +36,13 @@ pub struct Read { pub layers: ResolvedLayers, pub registry: Arc<resources::Regis
 
 fn read(game: &str, user: &str, cache: &str) -> io::Result<Read> {
     let options = layers::GatherOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into(), dlc_order: None };
-    let layers = layers::gather(&options)?.layers;
+    let mut layers = layers::gather(&options)?.layers;
+    if let Ok(chosen) = std::env::var("M12_VISUAL") {
+        use layers::content::visual;
+        let choices: Vec<_> = chosen.split(',').map(|id| visual::Choice { id: id.into(), name: id.into() }).collect();
+        let options = layers::ResolveOptions { game_dir: game.into(), user_dir: user.into(), cache_dir: cache.into() };
+        visual::apply(&mut layers, &options, &choices, &[], &false.into())?;
+    }
     let decode = content_reader_settings::settings::read_keys(Path::new(user))?.texture_decode();
     let size = shader_pipeline::artwork::map_size(&layers).map_err(io::Error::other)?;
     let shown = layers.presentation().clone();
@@ -212,7 +218,7 @@ pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back
         out.push(part(PartKind::Inline { source: InlineSource::Sprite(icon.to_vec()), rect: [at[0], at[1] + 30.0, size[0], size[1]], uv: [0.0, 0.0, 1.0, 1.0], modulate: [1.0, 0.7, 1.0, 1.0], projection: [1.0; 2], font_viewport: None }, shading.clone()));
         let bake = TextBake {
             size: [200, 40], background: back.map(|name| Background { source: InlineSource::Sprite(name.to_vec()), quads: vec![([0.0, 0.0, 100.0, 40.0], [0.0, 0.0, 0.5, 1.0]), ([100.0, 0.0, 100.0, 40.0], [0.5, 0.0, 1.0, 1.0])] }),
-            glyphs: glyphs(dice, [4.0, 6.0]), border_color: own.facts.border_color, inline: vec![(InlineSource::Sprite(icon.to_vec()), [150.0, 4.0, 20.0, 20.0], [0.0, 0.0, 1.0, 1.0])], frame_ends: vec![[4, 0], [glyphs(dice, [0.0; 2]).len(), 1]], shading: shading.clone(),
+            glyphs: glyphs(dice, [4.0, 6.0]), border_color: own.facts.border_color, inline: vec![(InlineSource::Sprite(icon.to_vec()), [150.0, 4.0, 20.0, 20.0], [0.0, 0.0, 1.0, 1.0])], frame_ends: { let count = glyphs(dice, [0.0; 2]).len(); vec![[count.min(4), 0], [count, 1]] }, shading: shading.clone(),
         };
         if let Some(sprite) = back && let Ok(effect) = assets.effect_of(sprite) {
             let g = Geometry { rect: [at[0], at[1] + 60.0, 200.0, 40.0], rotation: 0.0, pivot: [0.0; 2], local: [0.0, 0.0, 200.0, 40.0] };
@@ -228,6 +234,9 @@ pub fn made_texts(font: &[u8], assets: &GuiAssets<'_>, icon: Option<&[u8]>, back
 trait EffectOf { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String>; }
 impl EffectOf for GuiAssets<'_> { fn effect_of(&self, sprite: &[u8]) -> Result<Arc<shader_pipeline::library::Effect>, String> { self.gui.sprite(sprite).ok_or("none")?.effect?.compiled.ok_or_else(|| "none".into()) } }
 
+/// The names of the made-up mods of compare.py.
+fn own_name(name: &[u8]) -> bool { name.starts_with(b"GFX_m12_") }
+
 /// Of every kind all sprites, or an even choice of them when there are many.
 pub fn chosen(read: &Read, most: usize) -> Vec<Vec<u8>> {
     let mut kinds: BTreeMap<String, Vec<Vec<u8>>> = BTreeMap::new();
@@ -237,7 +246,7 @@ pub fn chosen(read: &Read, most: usize) -> Vec<Vec<u8>> {
         if let Some(plain) = facts.kind.plain() { write!(kind, " {} {} {} {}", !plain.masking_texture.is_empty(), !plain.animations.is_empty() && !plain.legacy_lazy_load, plain.frame_direction_y(), String::from_utf8_lossy(plain.effect())).unwrap() }
         kinds.entry(kind).or_default().push(name.to_vec());
     }
-    kinds.into_values().flat_map(|names| { let step = names.len().div_ceil(most); names.into_iter().step_by(step) }).collect()
+    kinds.into_values().flat_map(|names| { let step = names.len().div_ceil(most); names.into_iter().enumerate().filter(move |(at, name)| at % step == 0 || own_name(name)).map(|own| own.1) }).collect()
 }
 
 fn made(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
@@ -265,7 +274,7 @@ fn made(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
 
 fn info(read: &Read, part: &str, out: &mut Vec<String>) -> io::Result<()> {
     let (at, of) = part.split_once('/').unwrap();
-    let names: Vec<Vec<u8>> = read.names().iter().skip(at.parse().unwrap()).step_by(of.parse().unwrap()).map(|name| name.to_vec()).collect();
+    let names: Vec<Vec<u8>> = { let (at, of): (usize, usize) = (at.parse().unwrap(), of.parse().unwrap()); read.names().into_iter().enumerate().filter(|(place, name)| place % of == at || own_name(name)).map(|own| own.1).collect() };
     for names in names.chunks(400) {
         let mut assets = Assets::default();
         assets.sprites.extend(names.iter().cloned());
@@ -292,7 +301,7 @@ fn info(read: &Read, part: &str, out: &mut Vec<String>) -> io::Result<()> {
             line.raw(&format!("{:?}", own.hit));
             match &own.missing { Some(why) => { line.raw("m"); line.w(why) } None => line.raw("-") }
             line.n(own.refusals.len()); for (kind, why) in &own.refusals { line.w(kind.name()); line.w(why) }
-            match gui.sprite_alpha(name) { Some(mask) => { line.i(&[mask.width]); line.raw(&digest(&mask.transparent)) } None => line.raw("-") }
+            match gui.sprite_alpha(name).filter(|_| own.hit == native_gui::Hit::Alpha) { Some(mask) => { line.i(&[mask.width]); line.raw(&digest(&mask.transparent)) } None => line.raw("-") }
             use viewer_native_gui::native_gui::Sheets as _;
             for sheet in [gui.sheet(name), gui.mask(name), gui.masking(name)] { match sheet { Some(sheet) => { teller.pic(&mut line, sheet.texture); line.n(sheet.frames as usize); line.n(sheet.size[0] as usize); line.n(sheet.size[1] as usize) } None => line.raw("-") } }
             for record in gui.sprite_animations(name).unwrap_or_default() { teller.pic(&mut line, record.mask); teller.pic(&mut line, record.texture); line.i(&record.texture_size) }
@@ -415,7 +424,7 @@ fn flags(read: &Read, out: &mut Vec<String>) -> io::Result<()> {
         }
         sets.push(own);
     }
-    for key in ["ger", "Ger_Fascism", "nope"] { out.push(format!("case {key} {}", sets.iter().map(|own| own.contains(key).to_string()).collect::<Vec<_>>().join(" "))) }
+    for key in ["eng", "Eng_Fascism", "nope"] { out.push(format!("case {key} {}", sets.iter().map(|own| own.contains(key).to_string()).collect::<Vec<_>>().join(" "))) }
     for (id, page) in lazy.snapshot() { let _ = id; out.push(format!("page {}x{} {}", page.texture.width, page.texture.height, digest(&page.texture.base().data[..]))) }
     let countries = Countries(Arc::clone(&sets[0]), Arc::clone(&sets[2]));
     for tag in ["GER", "GER\0x", "US", "USA", "ZZZ", "XXX", "SOV", "JAP_DEMOCRATIC"] {

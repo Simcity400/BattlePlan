@@ -117,7 +117,7 @@ fn info(given: map.gui.sprites.ArtGiven, lines: Vec<str>, mut out: Vec<str>) nee
                     line.s(refused.0.name())
                     line.s(refused.1)
                 }
-                if art.alpha(id) is .Some(mask) {
+                if own.hit is .Alpha && art.alpha(id) is .Some(mask) {
                     line.i([mask.width])
                     line.raw(hex_of(std.crypto.sha256(mask.transparent)))
                 } else { line.raw("-") }

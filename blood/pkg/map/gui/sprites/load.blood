@@ -439,7 +439,7 @@ priv fn Work.plain(mut work: Work, reader: Reader, from: From, layers: content.l
     }
     let hit: map.gui.files.Hit = if plain.always_transparent || main.missing is .Some(_) { .Through } else if plain.transparence_check { .Alpha } else { .Frame }
     let info = map.gui.files.SpriteInfo { texture: extent(main), frames: plain.frames, vertical: plain.frame_direction_y(), masked: masking is .Some(_), animated: animates, kind, anchor: plain.anchor, effect, hit, missing: main.missing.clone(), refusals: [] }
-    let alpha: Vec<map.gui.files.AlphaMask> = if plain.transparence_check { work.alpha(reader, main) } else { [] }
+    let alpha: Vec<map.gui.files.AlphaMask> = if plain.transparence_check { work.alpha(reader, from, layers, main, if facts.kind is .MaskedShield { shield, .. } { shield.view().texture1 } else { plain.texture }) } else { [] }
     Shown { info, sheet: sheet_of(main, plain.frames), second: if second is .Some(own) { .Some(sheet_of(own, 1)) } else { .None }, masking: if masking is .Some(own) { .Some(sheet_of(own, 1)) } else { .None }, animations, alpha }
 }
 
@@ -449,11 +449,15 @@ priv fn Work.takes_animations(work: Work, reader: Reader, raw: [u8]) -> bool {
     if file is .Some(own) && own.effect is .Ok(effect) { effect.place("Up") is .Some(_) && own.slots >= 5 } else { false }
 }
 
-/// Which texels of a picture are transparent. Only a picture that is stored texel by texel tells.
-priv fn Work.alpha(work: Work, reader: Reader, own: Loaded) -> Vec<map.gui.files.AlphaMask> {
+/// Which texels of a picture are transparent. Only a picture that is stored texel by texel tells. One that lies on the card already is read
+/// once more.
+priv fn Work.alpha(work: Work, reader: Reader, from: From, layers: content.layers.Layers, own: Loaded, path: [u8]) -> Vec<map.gui.files.AlphaMask> needs { content.Reading } {
     if own.missing is .Some(_) { return [] }
-    if own.picture.at < work.begin { return [] }
-    let image: view content.image.Texture = work.images[(own.picture.at - work.begin).to_u64()]
+    if own.picture.at >= work.begin { return mask_of(work.images[(own.picture.at - work.begin).to_u64()]) }
+    let read = try content.gui.native.resources.stack_texture_or_recorded(layers, if from == .Retried { reader.own } else { .None }, path, reader.given.decode)
+    if move read is .Ok(.Ok(texture)) { mask_of(texture.image) } else { [] }
+}
+priv fn mask_of(image: content.image.Texture) -> Vec<map.gui.files.AlphaMask> {
     if image.format != .Rgba8 { return [] }
     let texels: [u8] = image.mips[0][0].data
     [map.gui.files.AlphaMask { width: image.width.to_i32(), transparent: Vec.from_fn(texels.len() / 4) { at => if texels[at * 4 + 3] == 0 { 1u8 } else { 0u8 } } }]

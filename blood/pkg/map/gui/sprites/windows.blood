@@ -139,6 +139,7 @@ pub fn PoolView.prepare<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files
 }
 priv fn PoolView.is_ready<K: std.Copy + std.Storable + Eq + Hash, P>(view_: PoolView<K>, now: Presenting<P>) -> bool { view_.viewport == now.viewport && (view_.pools.len() > 0 || view_.failed is .Some(_)) }
 priv fn PoolView.make<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.files.Pictures>(mut view_: PoolView<K>, now: Presenting<P>, plan: Plan, mut walk: map.gui.files.Walk) fails { map.gui.files.Unmade } {
+    if now.given.interface.number(plan.name) is .None { fail map.gui.files.Unmade { why: "no GUI template is registered" } }
     let window = map.gui.files.Window.new(now.given, plan.name)?
     view_.count = if plan.for_build || plan.kind == .AdjacencyRule { plan.kind.initial_for_build(if plan.build is .Some(own) { .Some(own.to_owned()) } else { .None })? } else { plan.kind.initial() }
     view_.firsts.push(map.gui.files.Instance.new(now.given, window, now.viewport, mut walk)?)
