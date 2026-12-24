@@ -1,0 +1,67 @@
+/// A table of a frame out of the store in which the recorder keeps the hour, for rules that a writer of derived tables asks.
+namespace record.derive
+
+/// The columns of `wanted`. A cell that its row has no way to tell refuses the table, also one of the other columns.
+pub fn Held.stored(store: record.columnar.store.Store, wanted: Wanted) -> Held fails { record.Invalid } {
+    let table = wanted.table
+    let own: view record.columnar.store.Held = store.tables[table.id().to_u64()]
+    let stand: Stand = match own.status {
+        .Complete => .Complete
+        .Truncated { missing } => .Truncated { missing }
+        .NotRecorded => .NotRecorded { capture: .Full }
+        .Unavailable { reason } => .Unavailable { reason: reason_text(store, reason) }
+    }
+    if !stand.has_rows() { return Held.without(table, stand) }
+    let rows = store.rows(table.id().to_u64())
+    let slots: Vec<u64> = Vec.with_capacity(rows.rows())
+    if own.view() is .Some(seen) { for slot in seen { slots.push(slot.to_u64()) } } else {
+        let slot = rows.next(0)
+        while slot != record.columnar.table.NONE {
+            slots.push(slot)
+            slot = rows.next(slot + 1)
+        }
+    }
+    slots.sort_by { a, b => rows.key(a).cmp(rows.key(b)) }
+    let described = table.columns()
+    check_sayable(table, rows, slots, described)?
+    let columns: Vec<record.file.Plane> = []
+    for column in 0..described.len() {
+        let kind: record.file.ColumnKind = if described[column].kind.is_number() { .Number } else { .Bytes }
+        let is_wanted = wanted.mask >> column & 1 == 1
+        let plane = record.file.Plane.with_capacity(kind, if is_wanted { slots.len() } else { 0 })
+        if is_wanted {
+            for at in 0..slots.len() {
+                plane.push_unrecorded()
+                put_stored(mut plane, at, store, rows.value(slots[at], column)) catch { refused => fail record.Invalid { why: refused.text() } }
+            }
+        }
+        columns.push(without_strange_tags(table, described[column].name, move plane))
+    }
+    let keys: Vec<record.file.Key> = Vec.with_capacity(slots.len())
+    for slot in slots { keys.push(record.file.Key { high: rows.key(slot).high_u64(), low: rows.key(slot).low_u64() }) }
+    let places = [at.to_u32() for at in 0..slots.len()]
+    Held { table, stand, sampled: own.sampled, keys, places, mask: wanted.mask, columns }
+}
+
+priv fn reason_text(store: record.columnar.store.Store, reason: u32) -> str {
+    let .Some(bytes) = store.strings.get(reason) else { return "A table's reason is not text" }
+    std.text.from_utf8_slice(bytes) catch { std.Malformed { .. } => "A table's reason is not text" }
+}
+
+priv fn put_stored(mut plane: record.file.Plane, at: u64, store: record.columnar.store.Store, value: record.columnar.table.Value) fails { record.file.Refused } {
+    match value {
+        .Unrecorded => ()
+        .Missing => plane.clear(at, .Missing, 0)
+        .Number(number) => plane.put_number(at, number)
+        .Text(id) => plane.put_bytes(at, store.strings.get(id) ?? [])?
+        .List(bytes) => plane.put_bytes(at, bytes)?
+    }
+}
+
+/// Refuses the first row, by key, with a cell that is not recorded in a column that can't say so.
+priv fn check_sayable(table: record.tables.Table, rows: record.columnar.table.Table, slots: [u64], described: [record.rows.Column]) fails { record.Invalid } {
+    let strict: Vec<u64> = []
+    for column in 0..described.len() { if !described[column].may_lack && rows.columns[column].count_unrecorded() != 0 { strict.push(column) } }
+    if strict.is_empty() { return }
+    for slot in slots { for column in strict { if !rows.columns[column].is_recorded(slot) { fail record.Invalid { why: "${table.name()}.${described[column].name} is not recorded and its row cannot say so" } } } }
+}

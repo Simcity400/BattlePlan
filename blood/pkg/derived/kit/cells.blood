@@ -1,0 +1,61 @@
+/// Reading what several writers look at: the numbers of countries, cells that have to be there, and tables as frames.
+namespace derived.kit
+
+/// The slot of every number in CountryLinks.
+pub fn country_links(hour: Hour) -> Map<u32, u32> {
+    let links: Map<u32, u32> = Map.new()
+    let rows = hour.table(.CountryLinks)
+    for slot in slots_of(rows) { if number(rows, slot, LINK_SLOT) is .Some(canonical) { let _ = links.put(rows.key(slot).low_u64().to_u32(), canonical.to_u32()) } }
+    links
+}
+
+/// The slots of the countries that there are.
+pub fn country_slots(hour: Hour) -> Set<u32> {
+    let slots: Set<u32> = Set.new()
+    let rows = hour.table(.Countries)
+    for slot in slots_of(rows) { if number(rows, slot, COUNTRY_SLOT) is .Some(canonical) { let _ = slots.insert(canonical.to_u32()) } }
+    slots
+}
+
+/// The country that a number means, as its slot and its own number, unless several countries claim the slot.
+pub fn Countries.identity(own: Countries, raw: u32) -> Option<(u32, u32)> {
+    let .Some(slot) = own.slot(raw) else { return .None }
+    let held = own.holders(slot)
+    if held.len() == 1 { .Some((slot, held[0])) } else { .None }
+}
+
+/// A slot and a country as the key of a table that has 32 bits for each.
+pub fn identity_key(identity: (u32, u32)) -> uint.U128 { uint.U128.from_u64(identity.0.to_u64() << 32 | identity.1.to_u64()) }
+
+pub fn identity_of(key: uint.U128) -> (u32, u32) { ((key.low_u64() >> 32).to_u32(), key.low_u64().to_u32()) }
+
+/// The number in a cell that has to hold one.
+pub fn needed(rows: record.columnar.table.Table, table: record.tables.Table, slot: u64, column: u64) -> i64 fails { record.Invalid } {
+    if number(rows, slot, column) is .Some(held) { return held }
+    fail record.Invalid { why: "${table.name()}.${table.columns()[column].name} is not recorded and its row cannot say so" }
+}
+
+/// The bytes in a cell of a list or of a nested value.
+pub fn list_in(rows: record.columnar.table.Table, slot: u64, column: u64) -> Option<[u8]> from { rows } { list_of(rows.value(slot, column)) }
+
+pub fn list_of(value: record.columnar.table.Value) -> Option<[u8]> from { value } { if value is .List(bytes) { .Some(bytes) } else { .None } }
+
+/// A number as a cell that says when it isn't known.
+pub fn maybe(number: Option<i64>) -> record.columnar.table.Value from {} { if number is .Some(known) { .Number(known) } else { .Unrecorded } }
+
+/// An optional number as its cell.
+pub fn optional(number: Option<i64>) -> record.columnar.table.Value from {} { if number is .Some(known) { .Number(known) } else { .Missing } }
+
+/// A sum as a cell. One past 64 bits is not recorded.
+pub fn exact(sum: game.number.Wide) -> record.columnar.table.Value from {} { maybe((try sum.to_i64()).ok()) }
+
+/// The slots that `Hour.written_rows` gives, rising and each once.
+pub fn Hour.written_once(hour: Hour, table: record.tables.Table, columns: u64) -> Vec<u32> {
+    let slots = hour.written_rows(table, columns)
+    slots.sort_unstable()
+    slots.dedup()
+    slots
+}
+
+/// Some columns of a table, for a rule that asks a frame.
+pub fn Hour.stored(hour: Hour, wanted: record.derive.Wanted) -> record.derive.Held fails { record.Invalid } { record.derive.Held.stored(hour.store, wanted)? }
