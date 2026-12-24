@@ -35,7 +35,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use viewer_engagements::combat_selection::Hit;
 use viewer_engagements::engagement_history::CombatFlags;
 use viewer_foundation::allegiance;
@@ -1783,34 +1783,30 @@ impl Countries {
         }
     }
 
-    pub fn warm_flags(&self, assets: &CounterArt) {
-        let keys = self.all_flag_keys();
+    pub fn warm_changed_flags(self: &Arc<Self>, assets: &CounterArt) {
+        let last = assets.flagged.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(last) = last.filter(|last| !Arc::ptr_eq(last, self)) {
+            self.warm_flags(assets, &last);
+        }
+        *assets.flagged.lock().unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(self));
+    }
+
+    pub fn warm_flags(&self, assets: &CounterArt, last: &Self) {
+        let changed = self.flags_unlike(last);
+        if changed.is_empty() {
+            return;
+        }
         for flags in [&assets.flags, &assets.medium_flags, &assets.large_flags] {
-            flags.warm(keys.iter().map(String::as_str));
+            flags.warm(&changed);
         }
     }
 
-
-
-    pub fn small_flag_keys(&self) -> Vec<String> {
-        self.all_flag_keys().into_iter().collect()
-    }
-
-    pub fn flags_by_country(&self) -> Vec<Vec<String>> {
-        self.tags_map().keys().filter_map(|&slot| self.flag_keys(slot)).collect()
-    }
-
-    fn all_flag_keys(&self) -> BTreeSet<String> {
-        self.tags_map()
-            .keys()
-            .filter_map(|&slot| self.flag_keys(slot))
-            .flatten()
-            .collect()
+    pub fn flags_unlike(&self, last: &Self) -> Vec<Vec<String>> {
+        self.tags_map().keys().filter(|&&slot| !self.same_flag(last, slot)).filter_map(|&slot| self.flag_keys(slot)).collect()
     }
 
     pub fn flag_now(&self, flags: &LazyFlags, slot: u32) -> Option<(usize, [f32; 4])> {
-        let keys = self.flag_keys(slot)?;
-        flags.acquire(&keys.iter().map(String::as_str).collect::<Vec<_>>())
+        flags.acquire(&self.flag_keys(slot)?)
     }
 
     pub fn known_side(&self, slot: u32) -> Option<Allegiance> {
@@ -2267,6 +2263,7 @@ pub struct CounterArt {
     pub flags: Arc<LazyFlags>,
     pub medium_flags: Arc<LazyFlags>,
     pub large_flags: Arc<LazyFlags>,
+    pub flagged: Mutex<Option<Arc<Countries>>>,
     pub types: templates::TypeAtlas,
     pub portraits: counter_portraits::Portraits,
     pub recorded_sheets: BTreeMap<String, SpriteSheet>,

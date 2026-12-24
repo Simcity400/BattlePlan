@@ -1809,6 +1809,7 @@ impl Maker {
         }
         let built = match made {
             Ok(tables) => {
+                tables.counters().countries().warm_changed_flags(&self.content.icons.counters);
                 self.tables = Some(tables);
                 self.tabled = Some(tabled.clone());
                 self.tabled_raids = Some(raids_key);

@@ -540,6 +540,7 @@ impl CounterAssets {
                 flags,
                 medium_flags,
                 large_flags,
+                flagged: Default::default(),
                 window_cache,
                 types,
                 portraits,
@@ -959,8 +960,8 @@ fn engagement_tables(
 }
 
 impl HourTables {
-    pub fn warm_flags(&self, assets: &CounterArt) {
-        self.countries.warm_flags(assets);
+    pub fn countries(&self) -> &Arc<Countries> {
+        &self.countries
     }
 
     fn land(&self) -> CounterTables<'_> {
