@@ -170,8 +170,8 @@ test "rows that a walking reader copies are kept part by part" {
             log.add(Noted.taken())
         }
     }
-    assert log.spans() == [Span { address: 0x1004, start: 0, length: 4 }, Span { address: 0x1020, start: 4, length: 2 }, Span { address: 0x1030, start: 6, length: 8 },
-        Span { address: 0x1204, start: 14, length: 4 }, Span { address: 0x1220, start: 18, length: 2 }, Span { address: 0x1230, start: 20, length: 8 }]
+    assert log.spans() == [engine.memory.Copied { address: 0x1004, start: 0, length: 4 }, engine.memory.Copied { address: 0x1020, start: 4, length: 2 }, engine.memory.Copied { address: 0x1030, start: 6, length: 8 },
+        engine.memory.Copied { address: 0x1204, start: 14, length: 4 }, engine.memory.Copied { address: 0x1220, start: 18, length: 2 }, engine.memory.Copied { address: 0x1230, start: 20, length: 8 }]
     log.prepare()
     for object in [0u64, 0x200] { for part in parts { assert copied(log, 0x1000 + object + part.from, part.length) == .Some(bytes(object + part.from, part.length)) } }
     assert copied(log, 0x1304, 4).is_none()
