@@ -43,7 +43,9 @@ test "cards that keep rows look like some laid out from nothing" {
             provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
                 let (_, fresh) = lay_card(given, room, .None, kit.cx())
                 let (_, kept) = lay_card(given, room, laid, kit.cx())
-                assert fresh.g == kept.g && fresh.plain == kept.plain && fresh.slots == kept.slots && fresh.rows == kept.rows && fresh.hits == kept.hits && fresh.row_slots == kept.row_slots && fresh.heights == kept.heights
+                assert fresh.g == kept.g && fresh.plain == kept.plain && fresh.slots == kept.slots && fresh.rows == kept.rows && fresh.hits == kept.hits && fresh.row_slots == kept.row_slots
+                // A row that is folded away is not measured; one that was seen before may still be known.
+                for i in 0..fresh.heights.len() { assert fresh.heights[i] < 0.0 || fresh.heights[i] == kept.heights[i] }
                 assert [placed_look(p) for p in fresh.visible] == [placed_look(p) for p in kept.visible]
                 laid = .Some(kept)
             }
