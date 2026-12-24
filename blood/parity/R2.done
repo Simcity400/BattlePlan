@@ -1,0 +1,49 @@
+Unit R2: pkg/record/tables/domains (434 tables in twelve subjects), and in pkg/record/tables/base: plain, kit_rows, day_night
+commit       f24c0bf09482bdd57926db81ea0604944b98ed06 on blood/R2, with t3/rewrite-repo-in-blood-1 at 8b3ba5311a merged last; only this file came after it
+reference    crates/replay-data and crates/game-values of this branch, last changed by 255b029257
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one (8f883a1) accepts it too
+
+COMPARED (the commands are in R2.toml)
+facts: 92704 answers of functions, 0 differ
+traces: 163270 answers of functions, 0 differ
+434 tables, 251597 rows, 14900646 bytes: columns, whole, as changes and read back; 16814 of the rows as text, 4134914 letters
+103963 rows that may break a rule, 70950 damaged tables: 46393 refused, all as in the Rust app unless said otherwise
+0 differ
+Tables by subject: air 28, economy 90, events 3, intelligence 38, land 55, naval 33, politics 66, presentation 25, projects 21, wars 36,
+weather 17, world 22. The program ends with 1 when a table is missing or a file of the Rust side can't be read.
+The same 0 with BLOOD_RT_SCRUB=1, with BLOOD_RT_GUARD=1 and built by the patched compiler, all optimised for an old processor, on
+Windows. One guarded run before the last said "1 differ" while the folder of the inputs was being moved to another drive; only its last
+line was kept. Repeated with its whole output it says 0.
+"As text" writes every value behind the name it has in Rust, so two columns or parts of one type that stand in each other's place show.
+The Rust side wrote kinds of games of script state that hold together, by choosing from what its own state held: 72 of 100 lists
+asked for are known, the others refused. With games by chance alone it was 5 of 100, and two wrong values were not seen.
+
+TESTS
+python tools/blood.py test pkg/record
+ok listed=0 picked=141 executed=141 passed=141 failed=0 skipped=0 refused=0
+71 of them are of this unit. The same count passes with BLOOD_RT_SCRUB=1, with --guard, with BLOOD_CPU=generic, with the patched compiler
+(all on Linux), and on Windows. One of them reads pkg/record/vectors/subjects.rows, six rows of each table from the Rust side.
+Ported: the tests of day_night, temperature, decisions and script state, the feed's rules, directed wars, rocket output, design changes,
+market events, faction accounts, wargoals, attrition, supply footers, combat modifiers, refreshes, naval trees, weather modifiers. Tests
+that only wrote rows and read them back are the comparison's now. Not ported: those of plans, prepared histories, versions and touched
+parts of the script state, which served caches of Rust that are gone, and of the shared use of one memo by several threads.
+python tools/blood.py check, the whole tree: ok: check. lint of the unit's folders: advice only (names that repeat their folder as in
+Rust, large rows that copy)
+
+A WRONG VALUE IN THE CODE IS FOUND
+17, put in together and each seen in its own answers: air (supply_summary), economy (fact), events (interned), events/state (delayed; members),
+intelligence (weekly_drift), land (displayed_attrition), naval (NavalMissionLedgers), politics (state_locations), presentation
+(portrait_entry), projects (state_with), wars (rank), weather (temperature), weather/temperature (states), world (Provinces),
+base/plain (TaskForceCounterInputs), base/day_night (nights). kit_rows has none here: parity_r1 compares its three tables.
+Three were not seen at first (state twice, intelligence); inputs were made for the first two, another place was taken for the third.
+
+PUBLIC FUNCTIONS THAT THE COMPARISON DOES NOT REACH: 39 of 239, counted by name
+30 are called by others of the unit. Tests cover the other nine: LandCombatSideInputs.none, DivisionSupplyFooter.inputs, ship_source, side_source,
+side_sources, find_naval_tree, ProvinceTemperature.anchored, DayNightClock.of_held, Memo.held_bytes.
+245 constants were compared with Rust's by a script: 215 have the same text, the other 30 were read or worked out one by one.
+
+CATCH_UNWIND
+None in the Rust code of the unit.
+
+NOT DONE HERE
+Speed: not timed. A second reader. Left out because nothing in Rust calls it: see notes/units/R2.md.
