@@ -14,23 +14,95 @@ namespace collector.naval.changes
 pub struct GroundCrews {
     /// The table, if this build of the game withholds something from it.
     pub withheld: collector.memory.Withheld
+    priv kept: Map<(u64, u64), Crew>
+    /// What somebody else has found, and in which look.
+    priv found: Map<(u64, u64), (u32, Option<engine.raids.MapAirCountryRegionModifierRegion>)>
+    /// The map of the country that was asked about last, in this look.
+    priv map: Option<(u64, engine.raids.CountryMap)>
+    priv world: u64
+    priv look: u32
+    /// Nobody at all was touched since this look, so an answer from then or later needs no second question.
+    priv quiet_since: u32
+    priv taken_over: u64
+    priv read: u64
 }
-pub fn GroundCrews.new() -> GroundCrews { sys.missing() }
+/// `object` is 0 where the country has nothing over the region.
+@derive(Copy)
+priv struct Crew { object: u64, value: u8, since: u32 }
+
+pub fn GroundCrews.new() -> GroundCrews {
+    GroundCrews { withheld: collector.memory.Withheld.nothing(), kept: Map.new(), found: Map.new(), map: .None, world: 0, look: 0, quiet_since: 0, taken_over: 0, read: 0 }
+}
 
 /// Behind the closed gate, before the first question of a capture. What was kept of another world, or from before the maps were thrown away, is dropped.
 ///
 /// It costs two questions to the watches.
-pub fn GroundCrews.begin(mut crews: GroundCrews, at: collector.observe.events.market.At) needs { collector.timing.Marking } { sys.missing() }
+pub fn GroundCrews.begin(mut crews: GroundCrews, at: collector.observe.events.market.At) needs { collector.timing.Marking } {
+    let are_there = collector.observe.changes.raids.AIR_CLEARS.is_same(collector.observe.changes.ONLY, crews.look)
+    crews.renew(at, are_there)
+}
+/// `are_there`: no country's maps were thrown away since the last look.
+fn GroundCrews.renew(mut crews: GroundCrews, at: collector.observe.events.market.At, are_there: bool) needs { collector.timing.Marking } {
+    if crews.world != at.world || !are_there {
+        crews.forget()
+        crews.quiet_since = at.look
+    } else if !GROUND_CREWS.is_quiet(crews.look) { crews.quiet_since = at.look }
+    crews.world = at.world
+    crews.look = at.look
+    crews.map = .None
+    crews.taken_over = 0
+    crews.read = 0
+}
 
 /// What the country has over this region, as somebody else has just found it in this capture; `.None` for nothing. It saves the search and may be left out. It costs one entry in a table.
-pub fn GroundCrews.keep(mut crews: GroundCrews, country: u64, area: u64, modifiers: Option<engine.raids.MapAirCountryRegionModifierRegion>) { sys.missing() }
+pub fn GroundCrews.keep(mut crews: GroundCrews, country: u64, area: u64, modifiers: Option<engine.raids.MapAirCountryRegionModifierRegion>) { crews.found.insert((country, area), (crews.look, modifiers)) }
 
 /// 1 when ground crews are at work, 0 when they aren't, `.None` when it couldn't be read.
 ///
 /// It costs one look-up in a table when nothing was touched since the last capture, and two more in the watch when something was. A pair that is new or was touched is read: one byte if `keep` has told of it, and otherwise a search
 /// in the country's map, about ten reads, the first of a country three more.
-pub fn GroundCrews.at_work(mut crews: GroundCrews, country: u64, area: u64) -> Option<u8> needs { engine.memory.Game, collector.timing.Marking } { sys.missing() }
+pub fn GroundCrews.at_work(mut crews: GroundCrews, country: u64, area: u64) -> Option<u8> needs { engine.memory.Game, collector.timing.Marking } {
+    let key = (country, area)
+    if crews.kept.lookup(key) is .Some(held) {
+        if held.since >= crews.quiet_since {
+            crews.taken_over += 1
+            return .Some(held.value)
+        }
+        if GROUND_CREWS.is_same(pair_key(country, area), held.since) && (held.object == 0 || GROUND_CREWS.is_same(held.object, held.since)) {
+            crews.kept.insert(key, Crew { object: held.object, value: held.value, since: crews.look })
+            crews.taken_over += 1
+            return .Some(held.value)
+        }
+    }
+    crews.read += 1
+    let known: Option<Option<engine.raids.MapAirCountryRegionModifierRegion>> = .None
+    if crews.found.lookup(key) is .Some((look, modifiers)) && look == crews.look { known = .Some(modifiers) }
+    let map = crews.map
+    let read = try crews.withheld.reading(.AirGroundCrews, { => read_crew(country, area, known, mut map)? })
+    crews.map = map
+    let .Ok((object, value)) = read else { return .None }
+    crews.kept.insert(key, Crew { object, value, since: crews.look })
+    .Some(value)
+}
+/// The object, 0 for none, and whether crews are at work there.
+priv fn read_crew(country: u64, area: u64, known: Option<Option<engine.raids.MapAirCountryRegionModifierRegion>>, mut map: Option<(u64, engine.raids.CountryMap)>) -> (u64, u8) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let modifiers = match known {
+        .Some(found) => found
+        .None => {
+            let own = if map is .Some((owner, held)) && owner == country { held } else { engine.raids.MapAirCountryRegionModifier.country_map(country)? }
+            map = .Some((country, own))
+            own.area(area)?
+        }
+    }
+    let .Some(object) = modifiers else { return (0, 0) }
+    let .Some(flag) = object.ground_crews() else { fail engine.memory.Refused { why: "air ground crews unreadable" } }
+    (object.object(), flag)
+}
 
 /// How many answers were taken over since `begin`, and how many were read. For `AirCounts.ground_crews`.
-pub fn GroundCrews.reuse(crews: GroundCrews) -> (u64, u64) { sys.missing() }
-pub fn GroundCrews.forget(mut crews: GroundCrews) { sys.missing() }
+pub fn GroundCrews.reuse(crews: GroundCrews) -> (u64, u64) { (crews.taken_over, crews.read) }
+pub fn GroundCrews.forget(mut crews: GroundCrews) {
+    crews.kept.clear()
+    crews.found.clear()
+    crews.map = .None
+}

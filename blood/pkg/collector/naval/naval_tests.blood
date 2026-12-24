@@ -26,8 +26,9 @@ fn Parts.go_along(mut parts: Parts, at: collector.observe.events.market.At, is_f
     let names: Vec<u8> = []
     let naming = engine.ship.FleetShipNaming.new()
     let ships: Vec<u64> = []
-    let counted = engine.ship.Fleet.walk_timed_with_management_and_names(at.game, mut fleets, mut forces, mut rows, { _ => 0u64 }, { address, mut _row => ships.push(address) }, mut names, { met => parts.fleets.visit(met) }, mut naming, { => Option<(u64, u64)>.None })
-    parts.fleets.read(at, ships, rows, counted.capture, is_followed, mut times)
+    let met: Vec<engine.ship.CensusVisit> = []
+    let counted = engine.ship.Fleet.walk_timed_with_management_and_names(at.game, mut fleets, mut forces, mut rows, { _ => 0u64 }, { address, mut _row => ships.push(address) }, mut names, { one => met.push(one) }, mut naming, { => Option<(u64, u64)>.None })
+    parts.fleets.read(at, met, ships, rows, counted.capture, is_followed, mut times)
 
     let bases: Vec<engine.naval.NavalBaseRow> = []
     let countries: Vec<u32> = []
@@ -40,7 +41,8 @@ fn Parts.read(mut parts: Parts, at: collector.observe.events.market.At, events: 
     let hour = collector.observe.changes.HourOfEvents { world: at.world, is_unbroken: true, is_hooked: true }
     parts.go_along(at, true, mut times)
     parts.battles.read(at, mut times)
-    parts.counters.read(at, true, .None, mut times)
+    // K17 gives K10's `SHIP_PARTS`. Any watch will do here.
+    parts.counters.read(at, true, .None, collector.observe.changes.fleets.FLEET_REGIONS, mut times)
     parts.history.read(at, events, hour, mut times)
     parts.rails.read(at, mut times)
     parts.theatres.read(at, roots, .Rows(roots.len()), mut times)

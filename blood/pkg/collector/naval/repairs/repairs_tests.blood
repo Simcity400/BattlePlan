@@ -1,0 +1,276 @@
+namespace collector.naval.repairs
+
+priv const DESTINATION: u64 = 0x20000
+priv const DETACHMENT: u64 = 0x30000
+priv const LINE: u64 = 0x60000
+
+priv fn put_task(mut made: collector.naval.MadeGame, pointer: u64, handle: u64, rejoin: u64) {
+    made.put_64(pointer, engine.ship.TaskForce.VTABLE_RVA.at)
+    made.put_64(pointer + engine.army.Unit.HANDLE.offset, handle)
+    made.put_32(pointer + 0x464, 1)
+    made.zeros(pointer + 0x4c0, 0x40)
+    made.put_64(pointer + 0x4e0, rejoin)
+    made.put_8(pointer + 0x4f4, 1)
+    made.put_32(pointer + 0x608, 7)
+    made.zeros(pointer + CHILDREN, 16)
+    for part in [REQUIREMENTS, engine.naval.NavalManagement.FULFILLMENT.offset] {
+        made.put_64(pointer + part, engine.naval.WantedShips.VTABLE_RVA.at)
+        made.zeros(pointer + part + ENTRIES, 16)
+    }
+}
+priv fn put_ship(mut made: collector.naval.MadeGame, pointer: u64, handle: u64, line: u64) {
+    made.put_64(pointer, engine.ship.Ship.VTABLE_RVA.at)
+    made.put_64(pointer + engine.ship.Ship.HANDLE.offset, handle)
+    made.put_64(pointer + 0x738, line)
+    made.put_64(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA.at, 0)
+}
+/// The line of production at `LINE`, and the table in which the game finds it by its number.
+@overflow(wrap)
+priv fn put_line(mut made: collector.naval.MadeGame, handle: u64, progress: i64) {
+    let (table, buckets) = (0x70000u64, 0x71000u64)
+    made.put_64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + (handle & 0xffff_ffff) * 8, table)
+    made.put_64(table + engine.equipment.ReferenceRegistry.ENTRIES, buckets)
+    made.put_32(table + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(table + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(table + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.zeros(buckets, 14 * engine.parts.ReferenceBucket.STRIDE)
+    made.put_8(buckets + 13 * engine.parts.ReferenceBucket.STRIDE + engine.parts.ReferenceBucket.DISTANCE.offset, 255)
+    let hash = ((handle << 32) | (handle >> 32)) * game.values.native.reference_registry.HASH_MULTIPLIER
+    let cell = buckets + (((hash >> 32) ^ hash) & 7) * engine.parts.ReferenceBucket.STRIDE
+    made.put_8(cell + engine.parts.ReferenceBucket.DISTANCE.offset, 1)
+    made.put_64(cell + engine.parts.ReferenceBucket.TYPE.offset, handle)
+    made.put_64(cell + engine.parts.ReferenceBucket.OBJECT.offset, LINE)
+    made.put_64(LINE, engine.parts.ShipRefitProductionLine.VTABLE_RVA.at)
+    made.put_64(LINE + engine.parts.ProductionLine.REFERENCE_TYPE.offset, handle)
+    made.put_64(LINE + engine.parts.ProductionLine.PRODUCED.offset, progress.to_u64())
+}
+priv fn line_number() -> u64 { engine.parts.ShipRefitProductionLine.REFERENCE_TYPE.to_u64() | 7u64 << 32 }
+
+priv fn whole(rows: u64) -> engine.ship.FleetCapture { engine.ship.FleetCapture { fleets: .Rows(0), task_forces: .Rows(0), ships: .Rows(rows) } }
+priv fn ship_row(id: u64) -> engine.ship.ShipRow { engine.ship.ShipRow { id, task_force: 0, strength: 0, organisation: 0, experience: 0, category: 0, sunk_convoys: 0, class_id: 0 } }
+priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
+
+/// One hour in which the count comes across these task forces and ships.
+priv fn hour(mut repairs: FleetRepairs, move image: engine.memory.Image, number: i32, look: u32, forces: [(u64, u64)], ships: [(u64, u64)]) -> FleetTables needs { Playing } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.naval.made_hour(number, look)
+    let met: Vec<engine.ship.CensusVisit> = [.TaskForce { pointer: force.0, handle: force.1 } for force in forces]
+    let places: Vec<u64> = [ship.0 for ship in ships]
+    let rows: Vec<engine.ship.ShipRow> = [ship_row(ship.1) for ship in ships]
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        repairs.read(at, met, places, rows, whole(rows.len()), true, mut times)
+        repairs.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+    }
+}
+/// An hour of which the count hasn't seen all, or whose hooks don't stand.
+priv fn refused_hour(mut repairs: FleetRepairs, number: i32, look: u32, is_followed: bool) -> FleetTables needs { Playing } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.naval.made_hour(number, look)
+    provide { engine.memory.Memory.Recorded(collector.naval.nothing_there()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        repairs.read(at, [], [], [], engine.ship.FleetCapture { fleets: .Rows(0), task_forces: .Unavailable("torn"), ships: .Rows(0) }, is_followed, mut times)
+        repairs.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+    }
+}
+
+/// A detachment keeps the task force it wants to go back to, when that one is gone.
+priv fn play_detachments() needs { Playing } {
+    let look = collector.observe.changes.begin([FORCES])
+    let (destination, detachment) = (0x33u64 | 7u64 << 32, 0x33u64 | 8u64 << 32)
+    let made = collector.naval.MadeGame.new()
+    put_task(mut made, DESTINATION, destination, 0)
+    put_task(mut made, DETACHMENT, detachment, destination)
+    made.pointers(DESTINATION + CHILDREN, 0x40000, [detachment])
+    let both = [(DESTINATION, destination), (DETACHMENT, detachment)]
+    let repairs = FleetRepairs.new(.Full)
+    let told = hour(mut repairs, made.image(), 1, look, both, [])
+    assert told.task_forces is .Whole(rows) && rows.len() == 2 && rows[1].merge_after_repair == destination && rows[1].repair_mode == 1 && rows[1].composition_token == 7
+    assert told.children == .Whole([record.tables.domains.naval.NavalRepairChildRow { task_force: destination, ordinal: 0, child: detachment }])
+    // It goes to another fleet. Only the list is touched, so nobody reads the settings.
+    let moved = collector.naval.MadeGame.new()
+    put_task(mut moved, DESTINATION, destination, 0)
+    let notice = collector.core.Notice.made(collector.observe.changes.call_of(.RepairChildRemove, []), registers([(.Rdi, DESTINATION)]), 0)
+    provide { engine.memory.Memory.Recorded(collector.naval.nothing_there()) } { assert repair_child_remove_notice(mut notice) }
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, moved.image(), 2, look, both, [])
+    assert told.task_forces == .Same { on: 1 } && told.children == .Changed { on: 1, rows: [], gone: [child_key(destination, 0)], kept: [] }
+    // The other one is deleted. What is left isn't read again: there is nothing to read.
+    let call = collector.observe.changes.call_of(.TaskDestroy, [DESTINATION])
+    assert task_destroy_before(mut call)
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, collector.naval.nothing_there(), 3, look, [(DETACHMENT, detachment)], [])
+    assert told.task_forces == .Changed { on: 2, rows: [], gone: [uint.U128.from_u64(destination)], kept: [] }
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, collector.naval.nothing_there(), 4, look, [(DETACHMENT, detachment)], [])
+    assert told.task_forces == .Same { on: 3 } && told.composition == .Same { on: 3 }
+    assert refused_hour(mut repairs, 5, collector.timing.Marking.look(), true).fleets is .Unavailable(why) && why == NOT_ALL
+    assert refused_hour(mut repairs, 6, collector.timing.Marking.look(), false).fleets is .Unavailable(why) && why == UNFOLLOWED
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, collector.naval.nothing_there(), 7, look, [(DETACHMENT, detachment)], [])
+    assert told.task_forces is .Whole(rows) && rows.len() == 1
+    collector.observe.changes.end([FORCES])
+}
+
+/// A refit's progress goes with its line, and the ships keep its number.
+priv fn play_refits() needs { Playing } {
+    let look = collector.observe.changes.begin([FORCES])
+    let line = line_number()
+    let made = collector.naval.MadeGame.new()
+    put_line(mut made, line, 123)
+    let two: [(u64, u64); 2] = [(0x20000, 1), (0x30000, 2)]
+    for (pointer, id) in two { put_ship(mut made, pointer, id, line) }
+    let repairs = FleetRepairs.new(.Full)
+    let told = hour(mut repairs, made.image(), 1, look, [], two)
+    assert told.refit_ships is .Whole(rows) && rows.len() == 2 && told.refit_progress == .Whole([record.tables.domains.naval.NavalRefitProgressRow { line, progress_raw: 123 }])
+    // It gets on.
+    made.put_64(LINE + engine.parts.ProductionLine.PRODUCED.offset, 200)
+    FORCES.touch_also(LINE)
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, made.image(), 2, look, [], two)
+    assert told.refit_ships == .Same { on: 1 } && told.refit_progress == .Changed { on: 1, rows: [record.tables.domains.naval.NavalRefitProgressRow { line, progress_raw: 200 }], gone: [], kept: [] }
+    FORCES.touch_also(LINE | DELETED)
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, collector.naval.nothing_there(), 3, look, [], two)
+    assert told.refit_ships == .Same { on: 2 } && told.refit_progress == .Changed { on: 2, rows: [], gone: [uint.U128.from_u64(line)], kept: [] }
+    assert repairs.lines.lookup(line) == .Some(LineUse { object: 0, ships: 2 })
+    // A third ship names the line that is gone.
+    let third = collector.naval.MadeGame.new()
+    put_ship(mut third, 0x50000, 3, line)
+    third.put_64(engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + (line & 0xffff_ffff) * 8, 0)
+    let three: [(u64, u64); 3] = [two[0], two[1], (0x50000, 3)]
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, third.image(), 4, look, [], three)
+    assert told.refit_ships is .Changed { rows, .. } && rows.len() == 1 && rows[0].ship == 3 && told.refit_progress == .Same { on: 3 }
+    for (pointer, _) in three { FORCES.touch_also(pointer | DELETED) }
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, collector.naval.nothing_there(), 5, look, [], [])
+    assert told.refit_ships is .Changed { gone, .. } && gone.len() == 3 && repairs.lines.is_empty() && repairs.entries.is_empty()
+    collector.observe.changes.end([FORCES])
+}
+
+/// A line that can't be found costs the lines one hour, and not the ships.
+priv fn play_lost_line() needs { Playing } {
+    let look = collector.observe.changes.begin([FORCES])
+    let line = line_number()
+    let made = collector.naval.MadeGame.new()
+    put_ship(mut made, 0x20000, 1, line)
+    let repairs = FleetRepairs.new(.Full)
+    let told = hour(mut repairs, made.image(), 1, look, [], [(0x20000, 1)])
+    assert told.refit_ships == .Whole([record.tables.domains.naval.NavalRefitShipRow { ship: 1, line }]) && told.refit_progress is .Unavailable(_)
+    put_line(mut made, line, 5)
+    look = collector.timing.Marking.look()
+    told = hour(mut repairs, made.image(), 2, look, [], [(0x20000, 1)])
+    assert told.refit_ships == .Same { on: 1 } && told.refit_progress == .Whole([record.tables.domains.naval.NavalRefitProgressRow { line, progress_raw: 5 }])
+    collector.observe.changes.end([FORCES])
+}
+
+/// The registers of the game, all 0 but these.
+priv fn registers(given: [(collector.core.Register, u64)]) -> [u64; 16] {
+    let all: [u64; 16] = [0; 16]
+    for (register, value) in given { all[std.arena.Ordinal.index(register)] = value }
+    all
+}
+/// A setting that is stored again as it was touches nobody.
+priv fn play_stores() needs { Playing } {
+    let navy: u64 = 0x20000
+    let made = collector.naval.MadeGame.new()
+    made.put_32(navy + USED_DOCKYARDS, 5)
+    made.put_8(navy + REINFORCEMENT, 1)
+    provide { engine.memory.Memory.Recorded(made.image()) } {
+        let look = collector.observe.changes.begin([FORCES, BASES])
+        // The register is wider than what is stored.
+        for (value, is_touched) in [(0xff_0000_0005u64, false), (6, true)] {
+            let notice = collector.core.Notice.made(collector.observe.changes.call_of(.RepairDockyardsUsed, []), registers([(.R14, navy), (.R12, value)]), 0)
+            assert repair_dockyards_used_notice(mut notice)
+            assert collector.observe.changes.taken(FORCES, mut look) == (if is_touched { [navy] } else { [] })
+        }
+        for (value, is_touched) in [(0x701u64, false), (0, true)] {
+            let notice = collector.core.Notice.made(collector.observe.changes.call_of(.ReinforcementSetting, []), registers([(.Rcx, navy), (.Rdx, value)]), 0)
+            assert reinforcement_setting_notice(mut notice)
+            assert collector.observe.changes.taken(FORCES, mut look) == (if is_touched { [navy] } else { [] })
+        }
+        // Whether the damaged ships are split off is told without a look at what was set.
+        let notice = collector.core.Notice.made(collector.observe.changes.call_of(.RepairSplitCommand, []), registers([(.Rdi, navy)]), 0)
+        assert repair_split_command_notice(mut notice)
+        assert collector.observe.changes.taken(FORCES, mut look) == [navy]
+        // A base that a ship leaves, and no task force.
+        let call = collector.observe.changes.call_of(.BaseQueueErase, [0x30000, 0x50000])
+        assert base_queue_erase_before(mut call)
+        let since = look
+        assert collector.observe.changes.taken(BASES, mut since) == [0x30000]
+        since = look
+        assert collector.observe.changes.taken(FORCES, mut since) == []
+        look = since
+        for (says, is_touched) in [(0x100u64, false), (1, true)] {
+            call = collector.observe.changes.call_of(.RefitRecalculate, [LINE, says])
+            assert refit_recalculate_before(mut call)
+            assert collector.observe.changes.taken(FORCES, mut look) == (if is_touched { [LINE] } else { [] })
+        }
+        call = collector.observe.changes.call_of(.CompositionEntry, [DESTINATION + REQUIREMENTS + ENTRIES])
+        assert composition_entry_before(mut call)
+        assert collector.observe.changes.taken(FORCES, mut look) == [DESTINATION + REQUIREMENTS]
+        collector.observe.changes.end([FORCES, BASES])
+    }
+}
+
+priv fn port_hour(mut ports: PortRepairs, move image: engine.memory.Image, number: i32, look: u32, bases: [(u64, u32)]) -> PortTables needs { Playing } {
+    let times = collector.timing.TableTimes.new()
+    let at = collector.naval.made_hour(number, look)
+    for (address, province) in bases { ports.met.push((address, province)) }
+    provide { engine.memory.Memory.Recorded(move image), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        ports.read(at, .Rows(bases.len()), true, mut times)
+        ports.tell(at, collector.projection.Stretch.from_hour(1, 1), mut times)
+    }
+}
+/// A base's queue is read when somebody touched the base.
+priv fn play_ports() needs { Playing } {
+    let look = collector.observe.changes.begin([BASES])
+    let base: u64 = 0x20000
+    let made = collector.naval.MadeGame.new()
+    made.put_64(base, engine.parts.NavalBase.VTABLE_RVA.at)
+    made.put_32(base + engine.parts.NavalBase.PROVINCE_ID.offset, 41)
+    made.put_32(base + 0x1c, 3)
+    made.put_32(base + 0x20, 2)
+    made.pointers(base + 0x28, 0x40000, [11, 12])
+    let ports = PortRepairs.new()
+    let told = port_hour(mut ports, made.image(), 1, look, [(base, 41)])
+    assert told.bases == .Whole([record.tables.domains.naval.NavalRepairBaseRow { province: 41, priority: 2, allocated_dockyards: 3 }])
+    assert told.queue is .Whole(rows) && rows.len() == 2 && rows[1].ship == 12
+    look = collector.timing.Marking.look()
+    told = port_hour(mut ports, collector.naval.nothing_there(), 2, look, [(base, 41)])
+    assert told.bases == .Same { on: 1 } && told.queue == .Same { on: 1 }
+    made.pointers(base + 0x28, 0x40000, [12])
+    BASES.touch_also(base)
+    look = collector.timing.Marking.look()
+    told = port_hour(mut ports, made.image(), 3, look, [(base, 41)])
+    assert told.bases == .Same { on: 2 }
+    assert told.queue == .Changed { on: 2, rows: [record.tables.domains.naval.NavalRepairQueueRow { province: 41, ordinal: 0, ship: 12 }], gone: [waiting_key(41, 1)], kept: [] }
+    // It can't be read, and is looked at again although nobody touches it.
+    BASES.touch_also(base)
+    look = collector.timing.Marking.look()
+    told = port_hour(mut ports, collector.naval.nothing_there(), 4, look, [(base, 41)])
+    assert told.bases is .Unavailable(_) && told.queue is .Unavailable(_)
+    look = collector.timing.Marking.look()
+    told = port_hour(mut ports, made.image(), 5, look, [(base, 41)])
+    assert told.bases is .Whole(_) && told.queue is .Whole(rows) && rows.len() == 1
+    BASES.touch_also(base | DELETED)
+    look = collector.timing.Marking.look()
+    told = port_hour(mut ports, collector.naval.nothing_there(), 6, look, [])
+    assert told.bases is .Changed { gone, .. } && gone.len() == 1 && ports.provinces.is_empty()
+    collector.observe.changes.end([BASES])
+}
+
+/// One after the other, for the watches are there only once.
+test "repairs are read when somebody touched them, and never else" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        play_detachments()
+        play_refits()
+        play_lost_line()
+        play_stores()
+        play_ports()
+    }
+}
+
+test "what a map recording leaves out isn't read" {
+    let repairs = FleetRepairs.new(.Map)
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } { assert hour(mut repairs, collector.naval.nothing_there(), 1, 1, [], [(0x20000, 1)]).refit_ships == .NotRead }
+}

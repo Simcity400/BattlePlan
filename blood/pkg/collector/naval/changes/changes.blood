@@ -1,4 +1,5 @@
-/// What the hooks of this unit tell the readers of others (Rust: `collector-missions`): which country's missions in the air have changed, and where ground crews are at work.
+/// What the hooks of this unit tell the readers (Rust: `collector-missions`): which country's missions in the air have changed, where ground crews are at work, and what the game wrote into a navy: its mines, its accidents and
+/// the register of its missions.
 ///
 /// **Two of Rust's hooks are gone,** and with them their caches. Both vouched for something that costs less to read than to look up, now that the game stands while a capture reads:
 /// - the radius of a radar (`radar_changes.rs`) is one number between two that the walk over the groups reads in any case. Give the walk the reader itself:
@@ -6,6 +7,8 @@
 ///       engine.raids.RadarGroup.walk(at.game, mut rows, mut provinces) { group, state => engine.raids.RadarGroup.symbol(group, state) }
 /// - what a script has set for how well countries see aircraft (`air_detection_changes.rs`) is one list for the whole game, mostly empty: `engine.raids.MapAirSortieInputs.detection_overrides()`. It is always known, so whoever
 ///   asks whether the hook stands (`Sorties.read`, `sees_detection`) is told yes.
+///
+/// **A family for all of them,** as in Rust. If one of its places isn't found in a build of the game, its watches are blind and everything they vouch for is read at every hour. In Rust the tables of mines and accidents are missing then.
 namespace collector.naval.changes
 
 /// In which regions a country's planes have missions, and in what order. Known by the address of the country's war in the air, `engine.air.AirRegionalMissionRoot.address`. Rust: `mission_changes`.
@@ -17,9 +20,86 @@ namespace collector.naval.changes
 ///
 /// Asking is one look-up in a table, without a lock and without the game's memory. When nothing at all was touched, `is_quiet(since)` says so for all countries at once.
 pub const AIR_MISSIONS: collector.timing.Watch = collector.timing.Watch.of(.AirMissions)
+/// For `GroundCrews`: a country and a region by `pair_key`, or the object that says whether they are at work, by its address.
+const GROUND_CREWS: collector.timing.Watch = collector.timing.Watch.of(.GroundCrews)
+/// A twenty-fourth of a navy's mines by `mines_key`, or all of them and where they lie, by the navy's address.
+const MINES: collector.timing.Watch = collector.timing.Watch.of(.NavalMines)
+/// The accidents of a navy, by its address.
+const ACCIDENTS: collector.timing.Watch = collector.timing.Watch.of(.NavalAccidents)
+/// Which missions stand in the register of a navy, by its address.
+const LEDGERS: collector.timing.Watch = collector.timing.Watch.of(.NavalLedgers)
+
+fn open() needs { collector.core.Core, collector.timing.Marking } fails { collector.core.Failure } {
+    for (watch, room) in [(AIR_MISSIONS, 1024u64), (GROUND_CREWS, 1024), (MINES, 1024), (ACCIDENTS, 1024), (LEDGERS, 1024)] { watch.open(room)? }
+}
+fn close() needs { collector.timing.Marking } { for watch in [AIR_MISSIONS, GROUND_CREWS, MINES, ACCIDENTS, LEDGERS] { watch.close() } }
+
+/// Odd, as no address of an object is. Two pairs with the same key are touched together, which costs a look at the one that wasn't meant.
+fn pair_key(country: u64, area: u64) -> u64 { (country.rotate_left(17) ^ area.rotate_left(31)) | 1 }
+/// A number inside the navy, where nothing else lies that anybody touches.
+fn mines_key(navy: u64, part: u64) -> u64 { navy.wrapping_add(1 + part) }
 
 /// The game sets up a country's navy anew (0xf1ee30): its mines, its accidents and its register of missions are gone. That function has one hook, and it is K4's: `world_inputs.reset_navy_before` calls this before the game's own
 /// function, with the first argument.
 ///
 /// It runs on the game's thread: a few stores, no lock and no memory.
-pub fn navy_reset(navy: u64) needs { collector.timing.Marking } { sys.missing() }
+pub fn navy_reset(navy: u64) needs { collector.timing.Marking } {
+    MINES.touch_also(navy)
+    ACCIDENTS.touch_also(navy)
+    LEDGERS.touch_also(navy)
+}
+/// The same for the hooks that stand here.
+priv fn navy_changes(mut call: collector.core.Call, navy: u64) needs { collector.timing.Marking } {
+    MINES.touch(mut call, navy)
+    ACCIDENTS.touch_also(navy)
+    LEDGERS.touch_also(navy)
+}
+
+/// How a hook tells which mines the game is about to change.
+@derive(Copy, Eq)
+enum Mined {
+    /// Over the region at this address.
+    Over(u64)
+    /// Over the region with this number.
+    At(u64)
+    /// Those whose turn it is to decay.
+    InTurn
+}
+/// The slice of a navy that changes. `.None`: nobody can tell, and then all count as touched.
+fn slice_of(navy: u64, mined: Mined) -> Option<u64> needs { engine.memory.Game } {
+    let area = match mined {
+        .InTurn => return if navy == 0 { .None } else { engine.naval.NavalMineInputs.event_decay_slice() }
+        .Over(address) => engine.memory.read<u32>(address.wrapping_add(engine.world.StrategicRegion.ID.offset))?
+        .At(number) => if number > std.u32.MAX.to_u64() { return .None } else { number.to_u32() }
+    }
+    engine.naval.NavalMineInputs.region_slice(engine.naval.NavalMineInputs.event_count(navy)?, area)
+}
+/// Without a touch the core takes every navy for touched.
+priv fn mines_change(mut call: collector.core.Call, mined: Mined) needs { collector.core.Hooked } {
+    let navy = call.arguments[0]
+    let part = collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words), engine.memory.Known.Nothing } { slice_of(navy, mined) } } ?? .None
+    if part is .Some(slice) { MINES.touch(mut call, mines_key(navy, slice)) }
+}
+
+pub fn register_air_mission_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let air = call.arguments[0]; AIR_MISSIONS.touch(mut call, air); true }
+pub fn unregister_air_mission_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let air = call.arguments[0]; AIR_MISSIONS.touch(mut call, air); true }
+pub fn enable_ground_crews_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let pair = pair_key(call.arguments[0], call.arguments[1]); GROUND_CREWS.touch(mut call, pair); true }
+pub fn disable_ground_crews_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let pair = pair_key(call.arguments[0], call.arguments[1]); GROUND_CREWS.touch(mut call, pair); true }
+pub fn construct_air_modifier_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let object = call.arguments[0]; GROUND_CREWS.touch(mut call, object); true }
+pub fn add_mines_over_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let area = call.arguments[1]; mines_change(mut call, .Over(area)); true }
+pub fn add_mines_at_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { let area = call.arguments[1]; mines_change(mut call, .At(area)); true }
+pub fn decay_mines_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { mines_change(mut call, .InTurn); true }
+pub fn construct_navy_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; navy_changes(mut call, navy); true }
+pub fn grow_navy_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; navy_changes(mut call, navy); true }
+/// The game gives this one a place inside the navy.
+pub fn load_navy_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } {
+    let navy = call.arguments[0].saturating_sub(engine.naval.NavalMineInputs.PERSISTENT_RECEIVER.offset)
+    navy_changes(mut call, navy)
+    true
+}
+pub fn report_accident_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; ACCIDENTS.touch(mut call, navy); true }
+pub fn clear_accidents_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; ACCIDENTS.touch(mut call, navy); true }
+pub fn expire_accidents_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; ACCIDENTS.touch(mut call, navy); true }
+pub fn report_mine_hit_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; ACCIDENTS.touch(mut call, navy); true }
+pub fn register_naval_mission_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; LEDGERS.touch(mut call, navy); true }
+pub fn unregister_naval_mission_before(mut call: collector.core.Call) -> bool needs { collector.timing.Marking } { let navy = call.arguments[0]; LEDGERS.touch(mut call, navy); true }

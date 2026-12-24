@@ -5,6 +5,8 @@ namespace collector.naval.history
 pub const TABLES: [record.tables.Table; 8] = [
     .NavalSupremacy, .SunkConvoys, .SunkShips, .NavalResults, .NavalResultMembers, .NavalResultCountries, .NavalCombatResultDetails, .NavalResultSources
 ]
+/// The families whose events this part plays.
+pub const HEARS: [collector.timing.Family; 1] = [.NavalResultSources]
 /// In brackets: when a table is read, and what vouches for what is not read again.
 pub struct Tables {
     /// (once a day at 0; nobody)

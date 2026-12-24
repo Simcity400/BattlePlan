@@ -30,7 +30,7 @@ pub struct Theatres {
 /// A map recording has only OrdersGroups of these tables.
 pub fn Theatres.new(mode: record.file.CaptureMode) -> Theatres { sys.missing() }
 
-/// Behind the closed gate. `roots` are the armies and army groups of the game as K5 has found them in this capture, and `went` how that ended; without them the tables of armies and `land_members` are unavailable for the same reason.
+/// Behind the closed gate. `roots` are the armies and army groups of the game as K8 has found them in this capture (`orders.groups()`), and `went` how that ended (`groups_outcome()`); without them the tables of armies and `land_members` are unavailable for the same reason.
 ///
 /// **Cost,** while the game waits: about 180 bytes and the name of an army, 48 for each division in one, 24 for a theatre on land. At hour 13 the groups come on top, and the theatres of the air with every wing in them, 8 bytes each.
 pub fn Theatres.read(mut theatres: Theatres, at: collector.observe.events.market.At, roots: [engine.army.OrdersGroupRoot], went: engine.memory.Outcome, mut times: collector.timing.TableTimes) needs { collector.core.Reading } { sys.missing() }
