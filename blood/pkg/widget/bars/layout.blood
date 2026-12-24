@@ -354,7 +354,7 @@ pub fn lay(given: BarsGiven, room: widget.core.BodyGiven, move earlier: Option<B
     let legend_h: f32 = if band.is_empty() && note is .None || !is_keyed { 0.0 } else { widget.core.legend_height(band, band_w, h, note, cx) }
     let (_, rows_h) = heights_of(given, g, drawn, st.row_height, cx)
     let unit: Option<str> = .None
-    if form is .Race { if spec.unit is .Some(own) { if !foot_says(room.foot, own, given.around) { unit = spec.unit } } }
+    if form is .Race { if spec.unit is .Some(own) { if !foot_says(room.foot, own, given.around) { unit = spec.unit.clone() } } }
     let axis_full = st.axis_height + if unit is .Some(_) { cx.letters(.Label).line_height.ceil() } else { 0.0 }
     let room_beside = h - st.pad_top - caption_h - legend_h - st.pad_bottom - axis_full
     let wants_axis = match spec.axis { .On => true, .Off => false, .Auto => form is .Race && (!is_keyed_race || rows_h <= room_beside) }
