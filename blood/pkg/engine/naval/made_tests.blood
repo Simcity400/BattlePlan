@@ -1,0 +1,143 @@
+/// Memory that a test makes up, byte by byte. What was not written cannot be read. The tests of `engine.fuel` and
+/// `engine.raids` use it as well.
+namespace engine.naval
+
+pub struct Made { priv bytes: std.OrderedMap<u64, u8> }
+
+/// Where the made-up program lies.
+pub const PROGRAM: u64 = 0x1_4000_0000
+pub fn made_program() -> exe.sites.Synthetic { exe.sites.Synthetic { base: PROGRAM } }
+
+pub fn Made.new() -> Made { Made { bytes: std.OrderedMap.new() } }
+pub fn Made.bytes(mut made: Made, at: u64, bytes: [u8]) { for i in 0..bytes.len() { made.bytes.insert(at + i, bytes[i]) } }
+pub fn Made.zeros(mut made: Made, at: u64, length: u64) { for i in 0..length { made.bytes.insert(at + i, 0) } }
+priv fn Made.number(mut made: Made, at: u64, value: u64, width: u64) { for i in 0..width { made.bytes.insert(at + i, (value >> (i * 8)).to_u8()) } }
+pub fn Made.u8(mut made: Made, at: u64, value: u8) { made.number(at, value.to_u64(), 1) }
+pub fn Made.u16(mut made: Made, at: u64, value: u16) { made.number(at, value.to_u64(), 2) }
+pub fn Made.u32(mut made: Made, at: u64, value: u32) { made.number(at, value.to_u64(), 4) }
+pub fn Made.i32(mut made: Made, at: u64, value: i32) { made.number(at, value.to_u32().to_u64(), 4) }
+pub fn Made.u64(mut made: Made, at: u64, value: u64) { made.number(at, value, 8) }
+pub fn Made.i64(mut made: Made, at: u64, value: i64) { made.number(at, value.to_u64(), 8) }
+/// A word of the program.
+pub fn Made.global(mut made: Made, place: exe.Rva, value: u64) { made.u64(PROGRAM + place.at, value) }
+/// `length` bytes of 0 that begin with the method table of a class.
+pub fn Made.object(mut made: Made, at: u64, length: u64, table: exe.Rva) {
+    made.zeros(at, length)
+    made.u64(at, PROGRAM + table.at)
+}
+pub fn Made.header(mut made: Made, at: u64, data: u64, count: u32) {
+    made.u64(at, data)
+    made.u32(at + 8, count)
+    made.u32(at + 12, count)
+}
+/// A list of numbers of 8 or of 4 bytes, which lie at `data`.
+pub fn Made.longs(mut made: Made, at: u64, data: u64, values: [u64]) {
+    made.header(at, data, values.len().to_u32())
+    for i in 0..values.len() { made.u64(data + i * 8, values[i]) }
+}
+pub fn Made.numbers(mut made: Made, at: u64, data: u64, values: [u32]) {
+    made.header(at, data, values.len().to_u32())
+    for i in 0..values.len() { made.u32(data + i * 4, values[i]) }
+}
+/// A list of modifiers, which must stand in the order of their keys.
+pub fn Made.modifiers(mut made: Made, at: u64, data: u64, entries: [(u32, i64)]) {
+    made.header(at, data, entries.len().to_u32())
+    for i in 0..entries.len() {
+        made.u64(data + i * 16, entries[i].0.to_u64())
+        made.i64(data + i * 16 + 8, entries[i].1)
+    }
+}
+/// What the game says of these modifiers: nothing special, so that each counts as it is.
+pub fn Made.definitions(mut made: Made, keys: [u32]) {
+    made.header(PROGRAM + engine.world.ModifierDefinition.TABLE_RVA.at, 0x600_0000, 0x800)
+    for key in keys { made.zeros(0x600_0000 + key.to_u64() * engine.world.ModifierDefinition.STRIDE, engine.world.ModifierDefinition.STRIDE) }
+}
+/// A text of the game. More than 15 bytes lie at `far`.
+pub fn Made.text(mut made: Made, at: u64, far: u64, text: str) { made.text_bytes(at, far, std.bytes.of_str(text)) }
+pub fn Made.text_bytes(mut made: Made, at: u64, far: u64, text: [u8]) {
+    made.zeros(at, 32)
+    made.u64(at + 0x10, text.len())
+    if text.len() <= 15 {
+        made.bytes(at, text)
+        made.u64(at + 0x18, 15)
+        return
+    }
+    made.u64(at, far)
+    made.u64(at + 0x18, text.len())
+    made.bytes(far, text)
+    made.u8(far + text.len(), 0)
+}
+/// Takes bytes away, so that a read across them fails.
+pub fn Made.forget(mut made: Made, at: u64, length: u64) { for i in 0..length { let _ = made.bytes.remove(at + i) } }
+
+pub fn Made.image(made: Made) -> engine.memory.Image {
+    let all = made.bytes.clone().into_entries()
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    let stretches: Vec<engine.memory.Stretch> = []
+    for (at, byte) in all {
+        let last = stretches.len()
+        if last > 0 && stretches[last - 1].address + stretches[last - 1].bytes.len() == at { stretches[last - 1].bytes.push(byte) }
+        else { stretches.push(engine.memory.Stretch { address: at, bytes: [byte] }) }
+    }
+    engine.memory.Image.new(move stretches)
+}
+/// Why a reader refused, or nothing.
+pub fn why<T>(result: Result<T, engine.memory.Refused>) -> str { if result is .Err(refused) { refused.why.clone() } else { "" } }
+
+/// The made-up game's state.
+pub const MADE_GAME: u64 = 0x100_0000
+/// Countries in the slots `1..count`, each with its slot for its number, and nobody in slot 0.
+pub fn Made.countries(mut made: Made, count: u32) {
+    made.header(MADE_GAME + engine.world.GameState.COUNTRIES.offset, MADE_GAME + 0x2000, count)
+    made.header(MADE_GAME + engine.world.GameState.COUNTRY_LINKS.offset, MADE_GAME + 0x3000, count)
+    made.u64(MADE_GAME + 0x2000, 0)
+    made.u32(MADE_GAME + 0x3000, 0)
+    for slot in 1..count {
+        made.u64(MADE_GAME + 0x2000 + slot.to_u64() * 8, made_country(slot))
+        made.u32(MADE_GAME + 0x3000 + slot.to_u64() * 4, slot)
+        made.u64(made_country(slot), PROGRAM + engine.country.Country.VTABLE_RVA.at)
+        made.u32(made_country(slot) + engine.country.Country.ID.offset, slot)
+    }
+    made.global(engine.world.GameState.SINGLETON_RVA, MADE_GAME)
+}
+pub fn made_country(slot: u32) -> u64 { 0x200_0000 + slot.to_u64() * 0x4000 }
+
+/// The table in which every object is found by its reference, of whatever kind.
+pub fn Made.references(mut made: Made, objects: [(u64, u64)]) {
+    let table: u64 = 0x700_0000
+    let entries = table + 0x100
+    let stride = engine.parts.ReferenceBucket.STRIDE
+    let held: [(u8, u64, u64); 72] = [(0, 0, 0); 72]
+    for object in objects {
+        let hash = ((object.0 << 32) | (object.0 >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+        let at = ((hash >> 32) ^ hash) & 63
+        let moving: (u8, u64, u64) = (1, object.0, object.1)
+        while held[at].0 != 0 {
+            if held[at].0 < moving.0 {
+                let other = held[at]
+                held[at] = moving
+                moving = other
+            }
+            at += 1
+            moving.0 += 1
+        }
+        held[at] = moving
+    }
+    made.zeros(entries, 73 * stride)
+    made.u8(entries + 72 * stride + 4, engine.parts.ReferenceBucket.TERMINAL_DISTANCE)
+    for i in 0..72u64 {
+        made.u8(entries + i * stride + 4, held[i].0)
+        made.u64(entries + i * stride + 8, held[i].1)
+        made.u64(entries + i * stride + 16, held[i].2)
+    }
+    made.zeros(table, 0x20)
+    made.u64(table + 8, entries)
+    made.u32(table + 0x10, objects.len().to_u32())
+    made.u32(table + 0x14, 63)
+    made.u8(table + 0x18, 8)
+    for kind in 0u64..100 { made.global(exe.Rva { at: engine.equipment.ReferenceRegistry.LOW_ROOTS_RVA.at + kind * 8 }, table) }
+    made.global(engine.equipment.ReferenceRegistry.MID_ROOT_RVA, table)
+    made.global(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA, table)
+}
+/// The reference with this number to an object of a kind.
+pub fn reference(number: u64, kind: u64) -> u64 { (number << 32) | kind }

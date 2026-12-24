@@ -1,0 +1,205 @@
+/// What a player has set for his ships, the navies in the game's list, and the trees of modifiers.
+namespace engine.naval
+
+test "a wanted make-up keeps every line and the game's order" {
+    let made = Made.new()
+    made.object(0x1000, 0x20, WantedShips.VTABLE_RVA)
+    made.header(0x1008, 0x2000, 3)
+    let wanted = [
+        CompositionEntry { sub_unit: 19, role: 7, definition: -1, amount: 0 }, CompositionEntry { sub_unit: 19, role: 7, definition: 42, amount: -5 }
+        CompositionEntry { sub_unit: 3, role: -2, definition: std.i32.MAX, amount: std.i32.MIN }
+    ]
+    for i in 0u64..3 {
+        made.i32(0x2000 + i * 16, wanted[i].sub_unit)
+        made.i32(0x2004 + i * 16, wanted[i].role)
+        made.i32(0x2008 + i * 16, wanted[i].definition)
+        made.i32(0x200c + i * 16, wanted[i].amount)
+    }
+    let found: Vec<CompositionEntry> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalManagement.composition(0x1000, mut found)? }
+    assert found == wanted
+    made.forget(0x201c, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert (try NavalManagement.composition(0x1000, mut found)) is .Err(_) }
+}
+test "a base's repairs keep their order and what is there twice" {
+    let made = Made.new()
+    made.object(0x1000, 0x40, engine.parts.NavalBase.VTABLE_RVA)
+    made.i32(0x1020, -9)
+    made.i32(0x101c, 17)
+    let handles = [std.u64.MAX, reference(7, 51), std.u64.MAX]
+    made.longs(0x1028, 0x2000, handles)
+    let queue: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert NavalManagement.base_settings(0x1000, mut queue)? == BaseSettings { priority: -9, dockyards: 17 } }
+    assert queue == handles
+    made.header(0x1028, 0, 0)
+    let none: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { let _ = NavalManagement.base_settings(0x1000, mut none)? }
+    assert none.len() == 0
+    made.header(0x1028, 0, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert (try NavalManagement.base_settings(0x1000, mut none)) is .Err(_) }
+}
+test "a task force's repairs and refits do not depend on each other" {
+    let made = Made.new()
+    let task: u64 = 0x1000
+    let design = reference(std.u32.MAX.to_u64(), game.values.native.equipment_variant.REFERENCE_TYPE.to_u64())
+    let rejoin = reference(8, 61)
+    made.zeros(task, 0x760)
+    made.longs(0x8000 + engine.world.GameState.PROVINCES.offset, 0x2000, [0, 0, 0x3000])
+    made.object(0x3000, 0x100, engine.world.Province.VTABLE_RVA)
+    made.u32(0x3000 + engine.world.Province.ID.offset, 2)
+    made.u64(task + engine.ship.TaskForce.REPAIR_TARGET.offset, 0x3000)
+    made.i32(task + 0x464, -7)
+    made.u8(task + 0x4f4, 3)
+    made.u64(task + 0x4e0, rejoin)
+    made.u64(task + 0x4d0, 0x4000)
+    made.object(0x4000, 0x10, engine.equipment.EquipmentVariantIdentity.VTABLE_RVA)
+    made.u64(0x4008, design)
+    made.u32(task + 0x608, 0xfedc_ba98)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let expected = TaskSettings { repair_mode: -7, repair_split: 3, repair_target: 2, auto_reinforcement: 0, refit_variant: 0, merge_after_repair: rejoin, refit_after_repair: design, composition_token: 0xfedc_ba98 }
+        assert NavalManagement.task_settings(0x8000, task)? == expected
+    }
+    made.u64(0x2010, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert (try NavalManagement.task_settings(0x8000, task)) is .Err(_) }
+}
+test "task forces under repair are there even when nobody finds them" {
+    let made = Made.new()
+    let expected = [std.u64.MAX, reference(9, 61), std.u64.MAX]
+    made.longs(0x1000, 0x2000, expected)
+    let children: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { NavalManagement.repair_children(0x1000, mut children)? }
+    assert children == expected
+    made.header(0x1000, 0, 3)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert (try NavalManagement.repair_children(0x1000, mut children)) is .Err(_) }
+}
+test "dockyards keep their sign, and no refit is 0" {
+    let made = Made.new()
+    made.i32(0x1000 + 0x4c8, std.i32.MIN)
+    made.i32(0x2000 + 0x1a0, -1)
+    made.i32(0x2000 + 0x1a4, std.i32.MAX)
+    made.global(engine.equipment.ReferenceRegistry.INVALID_REFERENCE_RVA, std.u64.MAX)
+    made.u64(0x3000 + SHIP_REFIT_LINE.original, std.u64.MAX)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        assert NavalManagement.max_factories_for_repair(0x1000)? == std.i32.MIN && NavalManagement.repair_dockyards(0x2000)? == (-1, std.i32.MAX) && NavalManagement.ship_refit_line(0x3000)? == 0
+    }
+    made.u64(0x3000 + SHIP_REFIT_LINE.original, reference(19, 71))
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { assert NavalManagement.ship_refit_line(0x3000)? == reference(19, 71) }
+}
+
+priv const NAVY_MANAGER: u64 = 0x6000
+priv const NAVY_LIST: u64 = 0x6100
+priv const FIRST_NAVY: u64 = 0x1_0000
+priv const OTHER_NAVY: u64 = 0x2_0000
+/// Four places: nobody, a navy, nobody, and a navy whose own number is another.
+priv fn navies() -> Made {
+    let made = Made.new()
+    made.u64(MADE_GAME + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, NAVY_MANAGER)
+    made.object(NAVY_MANAGER, 0x40, engine.ship.StrategicNavyManager.VTABLE_RVA)
+    made.longs(NAVY_MANAGER + engine.ship.StrategicNavyManager.NAVIES.offset, NAVY_LIST, [0, FIRST_NAVY, 0, OTHER_NAVY])
+    for navy in [FIRST_NAVY, OTHER_NAVY] {
+        made.object(navy, 0x400, engine.ship.StrategicNavy.VTABLE_RVA)
+        made.u64(navy + engine.ship.StrategicNavy.SECONDARY.offset, PROGRAM + engine.ship.StrategicNavy.SECONDARY_VTABLE_RVA.at)
+        made.u64(navy + CountryNavalMovementInputsReader.MANAGER.offset, NAVY_MANAGER)
+    }
+    made
+}
+test "a navy is found by its place, whatever number it has itself" {
+    let made = navies()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+        assert reader.bounds() == CountryNavalMovementInputsBounds { navy_slots: .Ok(4) }
+        for (slot, navy) in [(3u32, OTHER_NAVY), (1, FIRST_NAVY), (0, 0)] {
+            let found = reader.observe_navy(slot)?
+            assert found.present == (navy != 0) && found.ledger_navy()? == navy
+        }
+        assert why(try reader.observe_navy(4)) == "naval movement physical navy slot outside manager"
+    }
+}
+test "what was taken of a navy is gone" {
+    let made = navies()
+    made.forget(FIRST_NAVY + engine.ship.StrategicNavy.REGION_MISSIONS.offset, 16)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+        let navy = reader.observe_navy(1)?
+        assert navy.present && navy.ledger_navy()? == FIRST_NAVY
+        assert (try navy.take_ledger_regions()) is .Err(_) && why(try navy.take_ledger_regions()) == CONSUMED
+        let nobody = reader.observe_navy(0)?
+        let bases: Vec<engine.country.LaunchNavalBase> = []
+        assert nobody.capture_launch(mut bases).required == 0 && bases.len() == 0
+        assert why(nobody.capture_launch(mut bases).provider) == "reserved launch navy control consumed"
+        reader.clear()
+        assert why(try reader.observe_navy(1)) == "naval movement pass cleared"
+    }
+}
+test "a place that cannot be read is no reason to skip the others" {
+    for (count, lost) in [(2u64, 1u64), (4, 1), (4, 3), (6, 3)] {
+        let made = navies()
+        made.forget(NAVY_LIST + lost * 8, 8)
+        let slots: Vec<u32> = []
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+            let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+            reader.observe_navies_range(count) { slot, navy =>
+                assert slot.to_u64() == slots.len()
+                slots.push(slot)
+                if slot.to_u64() == lost { assert why(navy) == "naval movement pointer unreadable" }
+                else if slot == 4 { assert why(navy) == "naval movement physical navy slot outside manager" }
+                else if slot < 4 { assert navy is .Ok(_) }
+            }
+        }
+        assert slots.len() == count
+    }
+}
+test "without a manager there are no navies, and a wrong one is refused" {
+    let made = navies()
+    made.u64(MADE_GAME + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, 0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+        assert reader.bounds().navy_slots == .Ok(0) && !reader.observe_navy(7)?.present
+    }
+    made.forget(MADE_GAME + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, 8)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let reader = CountryNavalMovementInputsReader.new(MADE_GAME)
+        assert reader.bounds().navy_slots is .Err(_) && (try reader.observe_navy(0)) is .Err(_)
+    }
+}
+
+/// A root with two children, of which the first adds something and has a name.
+priv fn tree() -> Made {
+    let made = Made.new()
+    let keys = [game.values.modifier_keys.POSITIONING, game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY]
+    made.definitions(game.values.native.naval_modifiers.KEYS)
+    made.definitions(keys)
+    for node in [0x100u64, 0x210, 0x310] { made.zeros(node, 0x70) }
+    made.longs(0x118, 0x800, [0x200, 0x300])
+    made.modifiers(0x210, 0x900, [(game.values.modifier_keys.POSITIONING, 5_000)])
+    made.text(0x210 + 0x48, 0, "Alpha")
+    made
+}
+test "a tree comes from its root down, and only a leaf that adds something has a name" {
+    let made = tree()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let definitions = NavalModifierTreesDefinitions.read()?
+        let found = RawTrees {}
+        NavalModifierTrees.capture_tree(0x100, definitions, mut found)?
+        let at: Option<u64> = .None
+        for i in 0..game.values.native.naval_modifiers.KEYS.len() { if game.values.native.naval_modifiers.KEYS[i] == game.values.modifier_keys.POSITIONING { at = .Some(i) } }
+        let .Some(place) = at else { assert false; return }
+        assert found.nodes.len() == 3 && found.nodes[0].children == 2 && found.values[definitions.len() + place] == 5_000
+        assert found.nodes[1].name == engine.memory.Span { start: 0, length: 5 } && found.text == std.bytes.of_str("Alpha") && found.nodes[2].name.length == 0
+        let narrow = RawTrees {}
+        NavalModifierTrees.capture_tree(0x100, NavalModifierTreesDefinitions.requested([game.values.modifier_keys.CONVOY_ESCORT_EFFICIENCY])?, mut narrow)?
+        assert narrow.nodes.len() == 3 && narrow.values == [0i64, 0, 0] && narrow.text.len() == 0
+        let nothing = RawTrees {}
+        NavalModifierTrees.capture_nonzero_tree(0x100, definitions, mut nothing)?
+        assert nothing.nodes.len() == 0
+    }
+}
+test "a tree that leads back to itself is refused" {
+    let made = tree()
+    made.u64(0x808, 0xf0)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let found = RawTrees {}
+        assert why(try NavalModifierTrees.capture_tree(0x100, NavalModifierTreesDefinitions.read()?, mut found)) == "naval modifier null node or ancestor cycle"
+        assert why(try NavalModifierTreesDefinitions.requested([5, 5])) == "naval tree requested keys repeat or are out of order"
+    }
+}

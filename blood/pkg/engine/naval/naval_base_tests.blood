@@ -1,0 +1,106 @@
+namespace engine.naval
+
+priv const SEA: u64 = 0x5000
+priv const CELLS: u64 = 0x6000
+priv const PORT: u64 = 0x7000
+
+/// One naval base in province 158, of country 102, that countries 55 and 77 may use.
+priv fn port() -> Made {
+    let made = Made.new()
+    made.u64(MADE_GAME + engine.world.GameState.STRATEGIC_NAVY_MANAGER.offset, SEA)
+    made.zeros(SEA, 0x40)
+    made.u64(SEA + 0x28, CELLS)
+    made.u32(SEA + 0x34, 3)
+    made.u8(SEA + 0x38, 2)
+    made.zeros(CELLS, 7 * 0x18)
+    made.u8(CELLS + 6 * 0x18 + 4, 0xff)
+    made.u8(CELLS + 0x18 + 4, 1)
+    made.u32(CELLS + 0x18 + 8, 158)
+    made.u64(CELLS + 0x18 + 0x10, PORT)
+    made.object(PORT, 0x60, engine.parts.NavalBase.VTABLE_RVA)
+    made.u64(PORT + 8, PORT + 0x100)
+    made.u32(PORT + 0x100 + 0x10, 102)
+    made.u32(PORT + 0x10, 158)
+    made.i32(PORT + 0x14, 9)
+    made.i32(PORT + 0x18, 10)
+    made.numbers(PORT + 0x40, PORT + 0x200, [55, 77])
+    made
+}
+priv struct Ports { rows: Vec<NavalBaseRow> = [], countries: Vec<u32> = [], seen: Vec<u64> = [], why: str = "" }
+priv fn ports(made: Made) -> Ports {
+    let found = Ports {}
+    let seen: Vec<u64> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        found.why = why(try NavalBase.walk(MADE_GAME, mut found.rows, mut found.countries) { at, _ => seen.push(at) })
+    }
+    found.seen = move seen
+    found
+}
+
+test "a naval base has its levels and the countries that may use it" {
+    let found = ports(port())
+    assert found.why == "" && found.seen == [PORT] && found.countries == [55u32, 77]
+    assert found.rows == [NavalBaseRow { province: 158, country: 102, level: 10, healthy_level: 9, countries_start: 0, countries_len: 2 }]
+}
+test "a base that says it has countries but no list of them is marked" {
+    let made = port()
+    made.u64(PORT + 0x40, 0)
+    let found = ports(made)
+    assert found.rows.len() == 1 && found.rows[0].countries_unreadable && found.rows[0].countries_len == 0 && found.rows[0].level == 10
+}
+test "empty cells and keys without a base draw nothing" {
+    for (place, width) in [(CELLS + 0x18 + 4, 1u64), (CELLS + 0x18 + 8, 4), (CELLS + 0x18 + 0x10, 8)] {
+        let made = port()
+        made.zeros(place, width)
+        let found = ports(made)
+        assert found.why == "" && found.rows.len() == 0
+    }
+}
+test "bases come by province, and one in two cells is refused" {
+    let made = port()
+    let other = PORT + 0x1000
+    made.object(other, 0x60, engine.parts.NavalBase.VTABLE_RVA)
+    made.u64(other + 8, PORT + 0x100)
+    made.u32(other + 0x10, 12)
+    made.header(other + 0x40, 0, 0)
+    made.u8(CELLS + 3 * 0x18 + 4, 2)
+    made.u32(CELLS + 3 * 0x18 + 8, 12)
+    made.u64(CELLS + 3 * 0x18 + 0x10, other)
+    let found = ports(made)
+    assert [row.province for row in found.rows] == [12u32, 158]
+    made.u32(CELLS + 3 * 0x18 + 8, 158)
+    made.u64(CELLS + 3 * 0x18 + 0x10, PORT)
+    assert ports(made).why == "duplicate naval base province"
+}
+test "another object, another province and a broken table are refused by name" {
+    let made = port()
+    made.u64(PORT, 7)
+    assert ports(made).why == "naval base vtable mismatch"
+    made = port()
+    made.u32(PORT + 0x10, 159)
+    assert ports(made).why == "naval base province differs from its map key"
+    made = port()
+    made.u32(SEA + 0x34, 4)
+    assert ports(made).why == "naval base map header invalid"
+    made = port()
+    made.forget(CELLS + 0x20, 1)
+    assert ports(made).why == "naval base bucket chunk unreadable"
+}
+
+priv fn tag(made: Made, country: u32) -> Result<Vec<u8>, engine.memory.Refused> {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { try NavalBase.country_text(MADE_GAME, country) }
+}
+test "a country's tag comes by its number, and that of nobody from the game's own list" {
+    let made = Made.new()
+    let database: u64 = 0x3000
+    made.global(engine.parts.CountryDatabase.SINGLETON_RVA, database)
+    made.header(database + engine.parts.CountryDatabase.TAGS.offset, 0x4000, 1)
+    made.text(0x4000, 0, "DATABASE")
+    made.header(MADE_GAME + engine.world.GameState.COUNTRY_TAGS.offset, 0x5000, 3)
+    made.text(0x5000, 0, "RAW0")
+    made.text(0x5020, 0, "RAW1")
+    made.text(0x5040, 0x5100, "a tag of more than fifteen bytes")
+    assert tag(made, 0)? == std.bytes.of_str("DATABASE") && tag(made, 1)? == std.bytes.of_str("RAW1") && tag(made, 2)? == std.bytes.of_str("a tag of more than fifteen bytes")
+    assert why(tag(made, 3)) == "naval base raw country tag is outside its string array"
+    assert why(tag(Made.new(), 1)) == "naval base raw country tag array unreadable"
+}

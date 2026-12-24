@@ -1,0 +1,206 @@
+/// Ships and convoys that were sunk, accidents and mines.
+namespace engine.naval
+
+priv const FIRST_SHIP: u64 = 0x900
+priv const SECOND_SHIP: u64 = 0xb00
+priv const SHIP_KIND: u64 = 0xd00
+priv const NO_KIND: u64 = 0xe00
+priv const GRAVE: u64 = 0xf00
+
+priv fn graves() -> Made {
+    let made = Made.new()
+    made.longs(MADE_GAME + engine.world.GameState.SUNK_SHIP_HISTORY.offset, 0x800, [FIRST_SHIP, SECOND_SHIP])
+    made.object(SHIP_KIND, 0x100, engine.army.SubUnitDefinition.VTABLE_RVA)
+    made.u32(SHIP_KIND + 8, 123)
+    made.text(SHIP_KIND + 0x18, 0, "destroyer")
+    made.object(NO_KIND, 0x100, engine.army.SubUnitDefinition.NULL_VTABLE_RVA)
+    made.text(NO_KIND + 0x18, 0, "")
+    made.object(GRAVE, 0x100, engine.world.Province.VTABLE_RVA)
+    made.u32(GRAVE + engine.world.Province.ID.offset, 0x8000_1234)
+    for (ship, name) in [(FIRST_SHIP, "First"), (SECOND_SHIP, "Second")] {
+        made.object(ship, 0xa8, SunkShipInfo.VTABLE_RVA)
+        made.text(ship + 0x08, 0, name)
+        made.text(ship + 0x28, 0, "")
+        made.u32(ship + 0x48, 0xf123_4567)
+        made.u64(ship + 0x50, PROGRAM + engine.parts.GameDate.VTABLE_RVA.at)
+        made.i32(ship + 0x58, 123)
+        made.u64(ship + 0x60, PROGRAM + engine.parts.GameDate.PERSISTENT_VTABLE_RVA.at)
+        made.u64(ship + 0x68, SHIP_KIND)
+        made.u64(ship + 0x70, NO_KIND)
+        made.i32(ship + 0x78, std.i32.MIN)
+        made.u64(ship + 0x7c, 0xf123_4567_0000_0046)
+        made.u64(ship + 0x84, std.u64.MAX)
+        made.u64(ship + 0x90, GRAVE)
+        made.u64(ship + 0x98, 0x8765_4321_fedc_ba98)
+        made.u8(ship + 0xa0, 1)
+    }
+    made
+}
+priv struct Sunk { rows: Vec<SunkShipInfoRecord> = [], text: Vec<u8> = [], why: str = "" }
+priv fn Sunk.name(sunk: Sunk, span: engine.memory.Span) -> str { sunk.text[span.start..span.start + span.length].to_vec().into_str() ?? "?" }
+priv fn sunk(made: Made) -> Sunk {
+    let found = Sunk {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { found.why = why(try SunkShipInfo.walk(MADE_GAME, 200, mut found.rows, mut found.text)) }
+    found
+}
+priv fn one(made: Made, ship: u64) -> Sunk {
+    let found = Sunk {}
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        match (try SunkShipInfo.read_one(ship, mut found.text)) {
+            .Ok(row) => found.rows.push(row)
+            .Err(refused) => found.why = refused.why.clone()
+        }
+    }
+    found
+}
+
+test "sunk ships keep the game's order and its numbers" {
+    let found = sunk(graves())
+    assert found.why == "" && [found.name(row.ship_name) for row in found.rows] == ["First", "Second"]
+    let row = found.rows[0]
+    assert found.name(row.class_name) == "destroyer" && row.class_token == 123 && row.attribution_class_present == 1 && row.attribution_class_name.length == 0
+    assert row.victim_country == 0xf123_4567 && row.victim_equipment_variant == 0xf123_4567_0000_0046 && row.damage_source_reference == std.u64.MAX && row.model_level == std.i32.MIN
+    assert row.province == 0x8000_1234 && row.province_present == 1 && row.battle == 0x8765_4321_fedc_ba98 && row.cause_record == 1 && row.assisted_kill == 0 && row.sink_hour == 123
+}
+test "a ship without a class of attacker and without a province says so" {
+    let made = graves()
+    made.u64(FIRST_SHIP + 0x70, 0)
+    made.u64(FIRST_SHIP + 0x90, 0)
+    let row = sunk(made).rows[0]
+    assert row.province_present == 0 && row.province == 0 && row.attribution_class_present == 0 && row.attribution_class_token == 0
+}
+test "a long name keeps every byte, also those that are no letters" {
+    let made = graves()
+    made.text_bytes(FIRST_SHIP + 8, 0x1800, Vec.filled(300, 0xffu8))
+    let found = sunk(made)
+    assert found.rows[0].ship_name.length == 300 && found.text[..300].to_vec() == Vec.filled(300, 0xffu8) && found.name(found.rows[1].ship_name) == "Second"
+}
+test "one broken ship refuses the whole list" {
+    for (offset, value, reason) in [
+        (0xa1u64, 2u8, "sunk-ship history boolean invalid"), (0xa0, 2, "sunk-ship history boolean invalid"), (0, 1, "sunk-ship history vtable mismatch"), (0x50, 1, "sunk-ship history date vtable mismatch")
+        (0x58, 201, "sunk-ship history date outside recorded hour"), (0x58, 0, "sunk-ship history date outside recorded hour")
+    ] {
+        let made = graves()
+        made.u8(SECOND_SHIP + offset, value)
+        assert sunk(made).why == reason
+    }
+    assert sunk(Made.new()).why == "sunk-ship history array invalid"
+}
+test "a ship read by itself may have any date" {
+    let made = graves()
+    made.i32(FIRST_SHIP + 0x58, 0)
+    let found = one(made, FIRST_SHIP)
+    assert found.why == "" && found.rows[0].sink_hour == 0 && found.name(found.rows[0].ship_name) == "First"
+    made.u64(FIRST_SHIP, 0)
+    assert one(made, FIRST_SHIP).why == "sunk-ship history vtable mismatch"
+}
+test "no ship was sunk" {
+    let made = Made.new()
+    made.header(MADE_GAME + engine.world.GameState.SUNK_SHIP_HISTORY.offset, 0, 0)
+    let found = sunk(made)
+    assert found.why == "" && found.rows.len() == 0
+}
+
+priv fn convoys(made: Made) -> (Vec<SunkConvoyInfoRow>, str) {
+    let rows: Vec<SunkConvoyInfoRow> = []
+    let reason = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { why(try SunkConvoyInfo.walk(MADE_GAME, mut rows)) }
+    (rows, reason)
+}
+test "sunk convoys keep their numbers, an unknown killer and the game's order" {
+    let made = Made.new()
+    let list = MADE_GAME + engine.world.GameState.SUNK_CONVOY_HISTORY.offset
+    made.longs(list, 0x600, [0x700, 0x800])
+    for (at, month, count, killer, owner) in [(0x700u64, std.i32.MIN, std.i32.MAX, 0u32, std.u32.MAX), (0x800, 7, -1, 3, 4)] {
+        made.object(at, 0x18, SunkConvoyInfo.VTABLE_RVA)
+        made.i32(at + 8, month)
+        made.i32(at + 12, count)
+        made.u32(at + 0x10, killer)
+        made.u32(at + 0x14, owner)
+    }
+    let (rows, reason) = convoys(made)
+    assert reason == "" && rows == [SunkConvoyInfoRow { month: std.i32.MIN, killer_country: 0, owner_country: std.u32.MAX, convoys: std.i32.MAX, ordinal: 0 }, SunkConvoyInfoRow { month: 7, killer_country: 3, owner_country: 4, convoys: -1, ordinal: 1 }]
+    assert rows[0].key() == uint.U128.from_halves(0x8000_0000, 0xffff_ffff) && rows[0].key() != rows[1].key()
+    made.u64(0x600, 0)
+    assert convoys(made).1 == "sunk convoy history pointer unreadable or null"
+    made.header(list, 0x600, 0)
+    assert convoys(made) == ([], "")
+    made.i32(list + 8, -1)
+    assert convoys(made).1 == "sunk convoy history vector unreadable or invalid"
+}
+
+priv const OWN_NAVY: u64 = 0x100
+priv fn accidents(made: Made) -> (Vec<NavalAccidentReportRecord>, str) {
+    let rows: Vec<NavalAccidentReportRecord> = []
+    let reason = provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } { why(try NavalAccidentReport.capture(OWN_NAVY, mut rows)) }
+    (rows, reason)
+}
+priv fn accident_game() -> Made {
+    let made = Made.new()
+    made.zeros(OWN_NAVY + 0xe0, 0x30)
+    made.longs(OWN_NAVY + 0xe0, 0x300, [0x500, 0x500])
+    made.longs(OWN_NAVY + 0xf8, 0x310, [0x580])
+    made.object(0x400, 0x68, engine.world.StrategicRegion.VTABLE_RVA)
+    made.u64(0x408, PROGRAM + engine.world.StrategicRegion.SECONDARY_VTABLE_RVA.at)
+    made.u32(0x458, 5001)
+    for (at, table) in [(0x500u64, NavalAccidentReport.VTABLE_RVA), (0x580, NavalAccidentReport.MINE_VTABLE_RVA)] {
+        made.object(at, 0x50, table)
+        made.u64(at + 8, 0x400)
+        made.u64(at + 0x10, 0xfedc_ba98_0123_4567)
+        made.i64(at + 0x18, -12345)
+        made.u8(at + 0x20, 7)
+        made.u64(at + 0x24, 0x0123_4567_fedc_ba98)
+        made.u32(at + 0x2c, 0xaabb_ccdd)
+        made.i32(at + 0x38, -42)
+    }
+    made.u32(0x580 + 0x48, 0x1234_5678)
+    made
+}
+test "accidents come before mines, twice when the game lists them twice" {
+    let (rows, reason) = accidents(accident_game())
+    let first = NavalAccidentReportRecord { kind: 0, ordinal: 0, mine_owner: 0, area: 5001, equipment: 0xfedc_ba98_0123_4567, damage: -12345, sunk: 7, ship: 0x0123_4567_fedc_ba98, owner: 0xaabb_ccdd, expire_hour: -42 }
+    assert reason == "" && rows == [first, NavalAccidentReportRecord { ordinal: 1, ..first }, NavalAccidentReportRecord { kind: 1, mine_owner: 0x1234_5678, ..first }]
+}
+test "a report of another class is refused, and none at all is no fault" {
+    let made = accident_game()
+    made.u64(0x500, 1)
+    assert accidents(made).1 == "naval accident report identity mismatch"
+    made.header(OWN_NAVY + 0xe0, 0, 0)
+    made.header(OWN_NAVY + 0xf8, 0, 0)
+    assert accidents(made) == ([], "")
+    made.forget(OWN_NAVY + 0xf8, 1)
+    assert accidents(made).1 == "naval accident vector unreadable or invalid"
+}
+
+test "a slice of the mines leaves zeros out and keeps signs" {
+    let made = Made.new()
+    made.zeros(0x100, 25 * 8)
+    made.i64(0x100, -7)
+    made.i64(0x108, 19)
+    let list = engine.memory.List { data: 0x100, count: 25 }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let mines: Vec<(u32, i64)> = []
+        NavalMineInputs.capture_slice(list, 0, mut mines)?
+        assert mines == [(0u32, -7i64), (1, 19)]
+        mines.clear()
+        NavalMineInputs.capture_slice(list, 1, mut mines)?
+        assert mines.len() == 0
+    }
+    made.forget(0x108, 1)
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(made_program()), engine.memory.Known.Nothing } {
+        let mines: Vec<(u32, i64)> = []
+        assert (try NavalMineInputs.capture_slice(list, 0, mut mines)).is_err()
+    }
+}
+test "every region is in one of twenty-four slices" {
+    for count in [1u32, 23, 24, 25, 330, 331] {
+        let next: u32 = 0
+        for part in 0u64..24 {
+            let .Some((first, end)) = NavalMineInputs.slice(count, part) else { continue }
+            assert first == next && end >= first
+            for area in first..end { assert NavalMineInputs.region_slice(count, area) == .Some(part) }
+            next = end
+        }
+        assert next == count
+    }
+    assert NavalMineInputs.region_slice(330, 330).is_none()
+}
