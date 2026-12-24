@@ -172,7 +172,9 @@ pub fn Projects.tell(mut projects: Projects, at: collector.observe.events.market
     }
     let changes: Changes<record.tables.domains.projects.ProjectRow> = Changes.new(!projects.projects.stands(moment) || project_failure.is_some())
     let past: Changes<record.tables.domains.projects.ProjectHistoryRow> = Changes.new(!projects.history.stands(past_moment) || history_failure.is_some())
-    projects.drop_gone(mut changes, mut past)
+    let read: Vec<u32> = [one.country for one in countries]
+    read.sort()
+    projects.drop_gone(read, mut changes, mut past)
     for country in move countries { projects.take_over(move country, mut changes, mut past) }
     // What is known of a table that failed is worth nothing, so the next hour reads everything.
     projects.told = if project_failure.is_some() || history_failure.is_some() { .None } else { .Some(at.look) }
@@ -208,11 +210,13 @@ priv fn Projects.tell_all_history(mut projects: Projects, moment: collector.proj
     projects.history.tell_whole(moment, .Rows(count), move rows)
 }
 
-/// Forgets the countries that aren't there any more.
-priv fn Projects.drop_gone(mut projects: Projects, mut changes: Changes<record.tables.domains.projects.ProjectRow>, mut past: Changes<record.tables.domains.projects.ProjectHistoryRow>) {
+/// Forgets the countries that aren't there any more, and those whose number is another country's by now: once that one was read, its rows are all there are with this number. `read` are the countries that were read, rising.
+priv fn Projects.drop_gone(mut projects: Projects, read: Vec<u32>, mut changes: Changes<record.tables.domains.projects.ProjectRow>, mut past: Changes<record.tables.domains.projects.ProjectHistoryRow>) {
     let place: u64 = 0
     while place < projects.countries.len() {
-        if projects.selection.is_there(projects.countries[place].country) {
+        let country = projects.countries[place].country
+        let is_anothers = projects.selection.contains(country) && (try read.binary_search(country)).is_err()
+        if projects.selection.is_there(country) && !is_anothers {
             place += 1
             continue
         }
