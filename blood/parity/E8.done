@@ -1,0 +1,53 @@
+commit     6113ac1650, with the joined branch at 8b3ba5311a and E1 to E7 as they stood at 12:25 on 2026-12-24
+reference  19f46a0997; the Rust crates were built in blood-Z6-recorder (7509c46346)
+compiler   the pin of blood/toolchain/pin.toml; and the patched one that runs on Boat (8f883a1): check of the folder and of the
+           comparison, and the 88 tests
+reader     nobody has read it yet
+
+python blood/apps/parity/E8/compare.py OUT GAME_FILE day.trace 26 --recorder RECORDER --seeds 150 --rate 300 --grafts 20
+--graft-seeds 10 --graft-rate 100 --ship
+    trace: 1789750 lines, 0 differ
+    made: 5688398 lines, 0 differ, and 263 as the fault of the Rust side allows
+Our side of it ran with --only blood --built, after a slip with the paths in compare.py was mended.
+the same two programs over Z6's second run: trace GAME_FILE paused.trace 1 40 300
+    445712 lines, the same bytes
+
+the allowed difference: ncombat_log_cmanager.rs:1171 compares a number of copied fields with a number of armies, and each army
+has two. So Rust judges an army whose log cannot be read by bytes that are not its own ("combat log group vtable mismatch",
+"combat log group reference is not an orders group"). Ours says "combat log group unreadable". Both refuse. compare.py allows
+these words and nothing else.
+
+python tools/blood.py test pkg/engine/land       picked=88 passed=88 failed=0
+    on Linux (Boat), also with --guard, with BLOOD_RT_SCRUB=1 and with --release; on Windows once, at c496e8bdc3
+python tools/blood.py check pkg/engine/land apps/parity/E8       ok: check
+lint: no warning. 29 pieces of advice, on names that repeat `land` and large records that copy, both from E1's signatures, and on
+three answers that the comparison drops on purpose.
+
+wrong values: 551, made by a script in a copy of the folder, all in one build and switched on one at a time: every condition turned
+round and every field of a record or value set to another one, wherever the function reads memory. The comparison finds 523 (511
+in 12 made-up worlds, 12 more in the 26 recorded hours). The 28 it does not find:
+    11 change nothing by their nature: whether something is fetched ahead, looked up twice, or asked in a shortcut
+    6 stand before a check of a pointer that is always sound where nothing is damaged
+    4 belong to what is kept of sealed months, 5 to provinces that are kept or that the game holds for none, 2 to the last truck
+    or train that a country needs: unit tests hold these
+The first round found 502 of 550. It showed that border wars, divisions at sea, hits, abilities over a region and landings without
+divisions were refused on both sides or asked wrongly. The made-up worlds have them now.
+Functions that read no memory were not changed by the script. Unit tests hold their sums.
+
+fields that 1.20.2 moved: every use of after_strength and postern_fields in the two crates has its counterpart. The recorded game
+is build 1.20.2. The older layout is held by unit tests only.
+
+refusals: 493 texts in the code, all of them word for word in the Rust crates. 225 were seen in compared answers, 22 more in unit
+tests. 61 need an address that overflows or a build without the place. 185 were seen nowhere. About 20 of them are reasons for a share of
+speed, of which the comparison writes only that there is none, because Rust keeps no more.
+
+not named by the comparison: CombatLogEvents.template, CombatLogManagerRow.key, InvasionPreparationsRow.key, SealedMonths.forget and
+take_differences, OrderExecutionPrepared.reset, UnitHistory.entry (unit tests hold them); CombatSources.hint only fetches ahead.
+only made-up memory reaches: leaders and tactics in battles, border wars, combat logs, landings, drops, headquarters, medals,
+abilities with a leader or a region, divisions at sea, LogisticsStatusAvailability with rows.
+
+LogisticsStatusAvailability refuses in every recorded hour, as in Rust: "country convoy pool owner mismatch". That is a fault of the
+Rust app, see notes/units/E8.md. It is ported as it is.
+catch_unwind: one, in order_execution.rs (capture_units). It puts buffers back and goes on unwinding; ours has none to put back.
+Not ported, because no product code uses it: notes/units/E8.md.
+speed: not timed.
