@@ -18,7 +18,8 @@ draw-reference RUST; parity_d1 RUST --out BLOOD; same.py RUST BLOOD       (Blood
     style.txt 0 differ of 79928
     0 differ of 1286960, 1 left out as allowed
 Among them 24,264 questions about what looks different: nothing lies outside the areas told, and asking again finds none.
-A smaller set (130,790 lines) with plain, scrubbed and guarded memory: 0 differ.
+A smaller set (130,790 lines) with plain and with scrubbed memory: 0 differ. With guarded memory 0 differ too, but on this commit
+only 13 of its 254 readings of the design files were tried; all of them had passed on 0c2386ae86, and that code is the same.
 
 blood test pkg/draw     45 tests: Windows; Linux plain, scrubbed, guarded and as a release build for old processors
 
