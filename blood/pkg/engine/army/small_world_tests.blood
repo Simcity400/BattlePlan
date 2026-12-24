@@ -1,0 +1,110 @@
+/// A small world for the tests of divisions: two countries with three divisions, a province, a template and an army.
+namespace engine.army
+
+const WORLD: u64 = 0x1000
+const FIRST_LAND: u64 = 0x5000
+const SECOND_LAND: u64 = 0x7000
+const A1: u64 = 0xa000
+const A2: u64 = 0xb000
+const A3: u64 = 0xc000
+const P1: u64 = 0xd000
+const T1: u64 = 0xe000
+const G1: u64 = 0xf000
+/// The provinces' list, the sums of A1, its province's definition and the list of its way.
+const PROVINCE_LIST: u64 = 0x3200
+const SUMS: u64 = 0x1_1000
+const DEFINITION_1: u64 = 0x1_2000
+const WAY: u64 = 0x1_6000
+
+fn reference(id: u32, kind: u32) -> u64 { (id.to_u64() << 32) | kind.to_u64() }
+
+/// The first country is number 3 and stands in the slots 1 and 3, the second is number 2.
+fn small_world() -> Scene {
+    let scene = Scene.new(WORLD, 0x5_f000)
+    scene.list(WORLD + 0x310, 0x3000, 4)
+    scene.list(WORLD + 0x340, 0x3100, 4)
+    scene.list(WORLD + 0x2b0, PROVINCE_LIST, 2)
+    let slots = [std.u64.MAX, FIRST_LAND, SECOND_LAND, FIRST_LAND]
+    let links = [0u32, 1, 2, 1]
+    for i in 0..4 {
+        scene.u64(0x3000 + i * 8, slots[i])
+        scene.u32(0x3100 + i * 4, links[i])
+    }
+    for (country, id, list, count) in [(FIRST_LAND, 3u32, 0x3600u64, 3u32), (SECOND_LAND, 2, 0x3640, 2)] {
+        scene.table(country, engine.country.Country.VTABLE_RVA)
+        scene.u32(country + 8, id)
+        scene.list(country + 0x290, list, count)
+    }
+    scene.u64(0x3600, A1)
+    scene.u64(0x3610, A2)
+    scene.u64(0x3648, A3)
+    scene.u64(PROVINCE_LIST, std.u64.MAX)
+    scene.u64(PROVINCE_LIST + 8, P1)
+    scene.table(P1, engine.world.Province.VTABLE_RVA)
+    scene.u32(P1 + 0xa4, 1)
+    scene.table(T1, engine.equipment.ReferencedDivisionTemplate.VTABLE_RVA)
+    scene.u64(T1 + 8, reference(0, 52))
+    scene.table(G1, OrdersGroup.VTABLE_RVA)
+    scene.u64(G1 + 8, reference(57, 53))
+    for (at, id, owner, group) in [(A1, reference(9, 9000), 3u32, G1), (A2, reference(9, 51), 3, G1), (A3, reference(1, 0), 2, 0)] {
+        scene.table(at, Army.VTABLE_RVA)
+        scene.table(at + 0x10, Army.SECONDARY_VTABLE_RVA)
+        scene.u64(at + 0x18, id)
+        scene.u64(at + 0xc0, group)
+        scene.u32(at + 0x1d8, owner)
+        scene.u32(at + 0x1e0, 2)
+        scene.u64(at + 0x1f0, P1)
+        scene.u64(at + 0x3b8, T1)
+        scene.i64(at + 0x420, std.i64.MIN)
+        scene.i64(at + 0x428, std.i64.MAX)
+    }
+    scene
+}
+
+/// The same, with all that the state of A1 depends on.
+fn ready_world() -> Scene {
+    let scene = small_world()
+    for army in [A1, A2, A3] { scene.table(army + 0x4b8, engine.parts.AcclimatizationData.VTABLE_RVA) }
+    scene.u64(A1 + 0x138, SUMS)
+    scene.table(SUMS, SubUnitDefinition.VTABLE_RVA)
+    scene.i64(SUMS + 0x288, 200_000)
+    scene.i64(SUMS + 0x280, std.i64.MAX)
+    scene.i64(A1 + 0x420, 150_000)
+    scene.i64(A1 + 0x458, std.i64.MIN)
+    scene.i64(A1 + 0x460, std.i64.MAX)
+    scene.i64(A1 + 0x40, -25)
+    scene.i64(A1 + 0x438, 501)
+    scene.u64(P1 + 0xb8, DEFINITION_1)
+    scene.u32(DEFINITION_1 + 0xc4, 1)
+    scene.u64(A1 + 0x298, 0x1_4000)
+    scene.u64(0x1_4000, A1)
+    scene.list(WORLD + 0x388, 0x1_5000, 4)
+    scene.list(WORLD + 0x370, 0x1_5010, 4)
+    let steps = [100i64, 200, 300]
+    for i in 0..3 { scene.i64(0x1_5100 + i * 8, steps[i]) }
+    scene.global(EXPERIENCE_THRESHOLDS_RVA, [0x1_5100, (3u64 << 32) | 3])
+    scene.global(exe.Rva { at: 0x033e_0008 }, [500])
+    scene.global(EXERCISE_MAXIMUM_LEVEL_RVA, [2])
+    scene.global(EXERCISE_MINIMUM_STRENGTH_RVA, [50_000])
+    scene
+}
+/// The table of modifiers as it is found, with nothing in it but zeros.
+fn Scene.definitions(mut scene: Scene, at: u64) { scene.global(engine.world.ModifierDefinition.TABLE_RVA, [at]) }
+/// A list of modifiers, each a key and its value.
+fn Scene.modifiers(mut scene: Scene, at: u64, data: u64, values: [(u32, i64)]) {
+    scene.list(at, if values.len() == 0 { 0 } else { data }, values.len().to_u32())
+    for i in 0..values.len() {
+        scene.u32(data + i * 16, values[i].0)
+        scene.i64(data + i * 16 + 8, values[i].1)
+    }
+}
+
+fn seed_of(scene: Scene, pointer: u64, division: u64) -> DivisionSeed {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let seeds: Vec<DivisionSeed> = [DivisionSeed.of(pointer, division)]
+        DivisionSeed.capture(mut seeds)
+        seeds[0].clone()
+    }
+}
+/// A1 as the census finds it.
+fn first_seed(scene: Scene) -> DivisionSeed { seed_of(scene, A1, reference(9, 9000)) }

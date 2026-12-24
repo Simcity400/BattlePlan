@@ -1,13 +1,61 @@
+/// Which countries have capitulated, when, and against whom each holds war goals.
 namespace engine.country
 
 @derive(Copy)
 pub struct DiplomacyStatus {}
 
 pub const DiplomacyStatus.CAPITULATED: engine.memory.Field<DiplomacyStatus, u8> = engine.memory.Field { offset: 0x328 }
-pub const DiplomacyStatus.CAPITULATED_HOUR: engine.memory.Field<DiplomacyStatus, engine.memory.Place> = engine.memory.Field { offset: 0x338 }
+pub const DiplomacyStatus.CAPITULATED_HOUR: engine.memory.Field<DiplomacyStatus, i32> = engine.memory.Field { offset: 0x338 }
 pub const DiplomacyStatus.ENEMY_COUNTRY_COUNT: engine.memory.Field<DiplomacyStatus, i32> = engine.memory.Field { offset: 0xa4 }
 
+/// `war_goals` is missing when one of them could not be read. Those that were lie from `war_goals_start` on in the
+/// numbers that came with the rows.
 @derive(Copy, Eq)
 pub struct CapitulationRow { pub country: u32, pub capitulated: u8, pub capitulated_hour: i32, pub war_goals: Option<u32>, pub war_goals_start: u64 }
 
-pub fn DiplomacyStatus.walk_capitulation(game_state: u64, mut output: Vec<CapitulationRow>, mut recipients: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// One row for each country, and into `recipients` whom its war goals are against.
+pub fn DiplomacyStatus.walk_capitulation(game_state: u64, mut output: Vec<CapitulationRow>, mut recipients: Vec<u32>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = CountryReader.new(game_state)?
+    let has_country = false
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        has_country = true
+        output.push(capitulation(country, mut recipients)?)
+    }
+    if !has_country { return refused(NO_COUNTRIES)? }
+}
+
+priv fn capitulation(country: engine.memory.Country, mut recipients: Vec<u32>) -> CapitulationRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let missing = "capitulation diplomacy root unreadable or null"
+    let unreadable = "capitulation field unreadable"
+    let diplomacy = object<Country>(country.pointer).expect(Country.DIPLOMACY_STATUS, missing)?
+    if diplomacy == 0 { return refused(missing)? }
+    let status = object<engine.parts.DiplomacyStatus>(diplomacy)
+    expect_table(status, engine.parts.DiplomacyStatus.VTABLE_RVA, NO_MODULE, "capitulation diplomacy vtable mismatch")?
+    let owner = status.expect(engine.parts.DiplomacyStatus.COUNTRY, unreadable)?
+    let capitulated = object<DiplomacyStatus>(diplomacy).expect(DiplomacyStatus.CAPITULATED, unreadable)?
+    let capitulated_hour = object<DiplomacyStatus>(diplomacy).expect(DiplomacyStatus.CAPITULATED_HOUR, unreadable)?
+    if owner != country.pointer { return refused("capitulation diplomacy country backlink mismatch")? }
+    let war_goals_start = recipients.len()
+    let war_goals = push_recipients(status, mut recipients)?
+    CapitulationRow { country: country.id, capitulated, capitulated_hour, war_goals, war_goals_start }
+}
+/// Pushes whom the war goals are against, or nothing when one of them cannot be read.
+priv fn push_recipients(status: engine.memory.Object<engine.parts.DiplomacyStatus>, mut recipients: Vec<u32>) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(goals) = engine.memory.List.read(status.address_of(engine.parts.DiplomacyStatus.OWNED_WARGOALS), 8) else { return .None }
+    let .Some(table) = exe.sites.at(WarRelationGoals.VTABLE_RVA) else { return refused(NO_MODULE)? }
+    let before = recipients.len()
+    for ordinal in 0..goals.count {
+        let .Some(recipient) = recipient_of(goals, ordinal, table) else {
+            recipients.truncate(before)
+            return .None
+        }
+        recipients.push(recipient)
+    }
+    .Some(goals.count)
+}
+priv fn recipient_of(goals: engine.memory.List, ordinal: u32, table: u64) -> Option<u32> needs { engine.memory.Game } {
+    let goal = object<WarRelationGoals>(engine.memory.read<u64>(goals.element(ordinal, 8)?)?)
+    if goal.address == 0 || engine.memory.read<u64>(goal.address)? != table { return .None }
+    goal.read(WarRelationGoals.RECIPIENT)
+}

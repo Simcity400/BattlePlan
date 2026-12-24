@@ -1,0 +1,31 @@
+{
+ "about": "The eleven built-in pages at one hour",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "60801000", "--timeout", "600"],
+  ["app", "show", "page:overview", "--timeout", "120"],
+  {"keep": "overview"},
+  ["app", "show", "page:country-overview", "--timeout", "120"],
+  {"keep": "country-overview"},
+  ["app", "show", "page:politics", "--timeout", "120"],
+  {"keep": "politics"},
+  ["app", "show", "page:diplomacy", "--timeout", "120"],
+  {"keep": "diplomacy"},
+  ["app", "show", "page:economy", "--timeout", "120"],
+  {"keep": "economy"},
+  ["app", "show", "page:research", "--timeout", "120"],
+  {"keep": "research"},
+  ["app", "show", "page:army", "--timeout", "120"],
+  {"keep": "army"},
+  ["app", "show", "page:air", "--timeout", "120"],
+  {"keep": "air"},
+  ["app", "show", "page:navy", "--timeout", "120"],
+  {"keep": "navy"},
+  ["app", "show", "page:occupation", "--timeout", "120"],
+  {"keep": "occupation"},
+  ["app", "show", "page:intelligence", "--timeout", "120"],
+  {"keep": "intelligence"}
+ ]
+}

@@ -1,0 +1,311 @@
+namespace engine.army
+
+const LEADER_AT: u64 = 0x1000
+const SKILL_AT: u64 = 0x3000
+const FIRST_TRAIT: u64 = 0x3800
+const SECOND_TRAIT: u64 = 0x4400
+const TRAIT_LIST: u64 = 0x7000
+const TRAINING: u64 = 0x8000
+const HIS_ID: u32 = 0x8000_0001
+const HIS_CHARACTER: u32 = 0xf000_0001
+
+fn leader_scene(table: exe.Rva) -> Scene {
+    let scene = Scene.new(LEADER_AT, 0x9000)
+    scene.table(LEADER_AT, table)
+    scene.u32(LEADER_AT + 0x08, 4713)
+    scene.u32(LEADER_AT + 0x0c, HIS_ID)
+    scene.u32(LEADER_AT + 0xf48, 73)
+    scene.u32(LEADER_AT + 0xf4c, HIS_CHARACTER)
+    scene.i32(LEADER_AT + 0xe7c, -2)
+    scene.i64(LEADER_AT + 0xe68, -9_000_000_123)
+    scene.u64(LEADER_AT + 0xe60, SKILL_AT)
+    scene.table(SKILL_AT, engine.parts.UnitLeaderSkill.VTABLE_RVA)
+    scene.u8(SKILL_AT + 0x08, 1)
+    scene.i32(SKILL_AT + 0x1b8, 300)
+    scene.i32(SKILL_AT + 0x1bc, -33)
+    scene.i32(SKILL_AT + 0x1c0, 4)
+    let offsets: [u64; 4] = if table == engine.parts.NavyLeader.VTABLE_RVA { [0xf68, 0xf78, 0xf88, 0xf98] } else { [0xf58, 0xf68, 0xf78, 0xf88] }
+    let values: [i32; 4] = [256, -9, std.i32.MAX, std.i32.MIN]
+    for i in 0..4 { scene.i32(LEADER_AT + offsets[i], values[i]) }
+    scene.text(LEADER_AT + 0x40, "Name")
+    scene.text(LEADER_AT + 0x20, "a\0x")
+    for (at, token, id, ordinal) in [(FIRST_TRAIT, "first", -2i32, 70_000i32), (SECOND_TRAIT, "other", 27, 2)] {
+        scene.table(at, engine.parts.UnitLeaderTrait.VTABLE_RVA)
+        scene.i32(at + 0x08, id)
+        scene.i32(at + 0x8a4, ordinal)
+        scene.text(at + 0x10, token)
+    }
+    scene.pointers(LEADER_AT + 0xdc8, TRAIT_LIST, [FIRST_TRAIT, SECOND_TRAIT])
+    scene.list(LEADER_AT + 0xdf8, TRAINING, 2)
+    scene.u64(TRAINING, SECOND_TRAIT)
+    scene.i64(TRAINING + 8, std.i64.MIN)
+    scene.u64(TRAINING + 16, FIRST_TRAIT)
+    scene.i64(TRAINING + 24, std.i64.MAX)
+    scene
+}
+fn leader_of(scene: Scene) -> UnitLeaderRow fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } { UnitLeader.read(LEADER_AT, HIS_CHARACTER)? }
+}
+
+test "the four classes of leaders keep their own numbers" {
+    for (table, kind) in [(UnitLeader.VTABLE_RVA, 0u8), (ArmyLeader.VTABLE_RVA, 1), (engine.parts.NavyLeader.VTABLE_RVA, 2), (engine.parts.OperativeLeader.VTABLE_RVA, 3)] {
+        let row = leader_of(leader_scene(table))?
+        let commands = kind == 1 || kind == 2
+        assert row == UnitLeaderRow {
+            reference_type: 4713, id: HIS_ID, character_type: 73, character_id: HIS_CHARACTER, category: -2, kind
+            experience: if commands { -9_000_000_123 } else { 0 }
+            skill_status: 2, skill_valid: 1, skill_level: 300, skill_required_experience: -33, skill_category: 4
+            components: if commands { [256, -9, std.i32.MAX, std.i32.MIN] } else { [0; 4] }
+            owner: 0, captured: 0, visibility_choice: 0, template_visibility: 0, exile_country: 0
+        }
+        assert UnitLeader.has_codename(kind) == (kind == 3)
+    }
+}
+
+test "only a general can be a captive" {
+    for table in [ArmyLeader.VTABLE_RVA, engine.parts.NavyLeader.VTABLE_RVA] {
+        let scene = leader_scene(table)
+        scene.u32(LEADER_AT + 0x120, 7)
+        scene.u64(LEADER_AT + 0x18, 0x1234)
+        scene.u8(LEADER_AT + 0xf50, 1)
+        scene.u8(LEADER_AT + 0x1059, 1)
+        scene.i32(LEADER_AT + 0xed4, -4)
+        let row = leader_of(scene)?
+        assert row.owner == 7 && row.visibility_choice == 1 && row.template_visibility == 1 && row.exile_country == -4
+        assert row.captured == flag(table == ArmyLeader.VTABLE_RVA)
+    }
+}
+
+test "no skill, an invalid skill and one that cannot be read are three things" {
+    let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+    scene.u8(SKILL_AT + 0x08, 0)
+    let invalid = leader_of(scene)?
+    assert invalid.skill_status == 1 && invalid.skill_level == 300
+    scene.u64(LEADER_AT + 0xe60, 0)
+    let none = leader_of(scene)?
+    assert none.skill_status == 0 && none.skill_level == 0
+    scene.u64(LEADER_AT + 0xe60, std.u64.MAX)
+    assert why(try leader_of(scene)) == "unit leader skill vtable mismatch"
+    provide { engine.memory.Memory.Recorded(leader_scene(ArmyLeader.VTABLE_RVA).torn([SKILL_AT + 0x1c3])), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        assert why(try UnitLeader.read(LEADER_AT, HIS_CHARACTER)) == "unit leader skill fields unreadable"
+        assert why(try UnitLeader.read(LEADER_AT, 7)) == "unit leader character reference mismatch"
+        assert why(try UnitLeader.read(std.u64.MAX - 3, 7)) == "unit leader identity unreadable"
+    }
+}
+
+test "a leader of another class or character is refused" {
+    for (at, reason) in [
+        (LEADER_AT, "unit leader vtable mismatch"), (LEADER_AT + 0x08, "unit leader reference type mismatch")
+        (LEADER_AT + 0xf48, "unit leader character reference mismatch"), (LEADER_AT + 0xf4c, "unit leader character reference mismatch")
+        (SKILL_AT, "unit leader skill vtable mismatch")
+    ] {
+        let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+        scene.u32(at, 0)
+        assert why(try leader_of(scene)) == reason
+    }
+}
+
+test "a formation and its cost belong to generals and field marshals" {
+    let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+    scene.u64(LEADER_AT + 0x1048, (7u64 << 32) | 53)
+    scene.i64(LEADER_AT + 0x1070, -5)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        for category in [0i32, 1] {
+            assert UnitLeader.read_formation_reference(LEADER_AT, 1, category)? == .Some((7u64 << 32) | 53)
+            assert UnitLeader.read_deployment_command_power(LEADER_AT, 1, category)? == .Some(-5)
+        }
+        for (kind, category) in [(0u8, 0i32), (2, 0), (3, 0), (1, -1), (1, 2), (1, std.i32.MIN), (1, std.i32.MAX)] {
+            assert UnitLeader.read_formation_reference(0, kind, category)? == .None
+            assert UnitLeader.read_deployment_command_power(0, kind, category)? == .None
+        }
+        assert why(try UnitLeader.read_formation_reference(0x9_0000, 1, 1)) == "unit leader formation reference unreadable"
+    }
+}
+
+test "handles of many leaders keep a place for none" {
+    provide { engine.memory.Memory.Recorded(leader_scene(ArmyLeader.VTABLE_RVA).image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let handles: [u64; 3] = [1; 3]
+        UnitLeader.handles([LEADER_AT, 0, LEADER_AT], mut handles)?
+        let his = (HIS_ID.to_u64() << 32) | 4713
+        assert handles == [his, 0, his] && UnitLeader.handle(LEADER_AT)? == his
+        assert why(try UnitLeader.handles([LEADER_AT, SKILL_AT], mut handles)) == "unit leader vtable mismatch"
+    }
+}
+
+test "names of leaders are any bytes of any length" {
+    let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+    let name: Vec<u8> = [0xfe for _ in 0..4097]
+    scene.far_text(LEADER_AT + 0x40, 0x5000, name)
+    let longer = leader_scene(ArmyLeader.VTABLE_RVA)
+    longer.far_text(LEADER_AT + 0x40, 0x5000, name)
+    longer.u8(0x5000 + 4097, 1)
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = [0x99]
+        assert UnitLeader.read_text(LEADER_AT, mut bytes)? == UnitLeaderText { name_len: 4097, token_len: 3 }
+        assert bytes.len() == 4101 && bytes[0] == 0x99 && bytes.view_of()[1..4098] == name.view_of() && bytes.view_of()[4098..] == b"a\0x"
+        assert UnitLeader.read_name(LEADER_AT, mut bytes)? == engine.memory.Span { start: 4101, length: 4097 }
+    }
+    provide { engine.memory.Memory.Recorded(longer.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let bytes: Vec<u8> = []
+        assert why(try UnitLeader.read_text(LEADER_AT, mut bytes)) == "unit leader string terminator invalid or unreadable"
+    }
+}
+
+fn traits_of(scene: Scene, id: u32) -> (Vec<TraitRow>, Vec<u8>) fails { engine.memory.Refused } {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<TraitRow> = []
+        let bytes: Vec<u8> = []
+        UnitLeader.walk_traits(LEADER_AT, id, mut rows, mut bytes)?
+        (move rows, move bytes)
+    }
+}
+test "traits keep the game's order" {
+    let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+    let (rows, bytes) = traits_of(scene, HIS_ID)?
+    assert bytes == b"firstother"
+    assert rows == [
+        TraitRow { leader_id: HIS_ID, ordinal: 0, token_id: -2, definition_ordinal: 70_000, token_start: 0, token_len: 5 }
+        TraitRow { leader_id: HIS_ID, ordinal: 1, token_id: 27, definition_ordinal: 2, token_start: 5, token_len: 5 }
+    ]
+    assert why(try traits_of(scene, 1)) == "unit leader trait parent identity mismatch"
+    scene.u64(TRAIT_LIST + 8, 0)
+    assert why(try traits_of(scene, HIS_ID)) == "unit leader trait identity unreadable"
+    scene.u32(LEADER_AT + 0xdd4, std.u32.MAX)
+    assert why(try traits_of(scene, HIS_ID)) == "unit leader trait vector invalid or unreadable"
+    scene.list(LEADER_AT + 0xdc8, 0, 0)
+    assert traits_of(scene, HIS_ID)?.0.is_empty()
+}
+
+@derive(Copy, Eq)
+struct Training { token: i32, ordinal: i32, amount: i64 }
+test "what a leader learns and what speeds it up keep order, repeats and signs" {
+    let scene = leader_scene(ArmyLeader.VTABLE_RVA)
+    scene.list(LEADER_AT + 0xe10, TRAINING + 0x40, 2)
+    for i in 0..2u64 {
+        scene.u64(TRAINING + 0x40 + i * 16, SECOND_TRAIT)
+        scene.i64(TRAINING + 0x48 + i * 16, 5 - i.to_i64() * 9)
+    }
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let progress: Vec<Training> = []
+        assert UnitLeader.visit_trait_progress(LEADER_AT) { token, ordinal, amount => progress.push(Training { token, ordinal, amount }) }? == 2
+        assert progress == [Training { token: 27, ordinal: 2, amount: std.i64.MIN }, Training { token: -2, ordinal: 70_000, amount: std.i64.MAX }]
+        let factors: Vec<Training> = []
+        assert UnitLeader.visit_trait_factors(LEADER_AT) { token, ordinal, amount => factors.push(Training { token, ordinal, amount }) }? == 2
+        assert factors == [Training { token: 27, ordinal: 2, amount: 5 }, Training { token: 27, ordinal: 2, amount: -4 }]
+        let timed: Vec<TimedTrait> = []
+        let list = engine.memory.List { data: TRAINING + 0x40, count: 2 }
+        UnitLeader.read_timed_traits(list) { found => timed.push(found) }?
+        assert timed == [TimedTrait { token_id: 27, definition_ordinal: 2, remaining_days: 5 }, TimedTrait { token_id: 27, definition_ordinal: 2, remaining_days: -4 }]
+        assert why(try UnitLeader.read_timed_traits(engine.memory.List { data: TRAIT_LIST, count: 1 }) { _ => () }) == ""
+        assert why(try UnitLeader.read_timed_traits(engine.memory.List { data: SKILL_AT, count: 1 }) { _ => () }) == "unit leader timed trait identity unreadable"
+    }
+}
+
+/// Two leaders, and four groups of which the second has no headquarters and the third no leader.
+fn portrait_scene() -> Scene {
+    let scene = Scene.new(0x1000, 0x6000)
+    for i in 0..2u64 {
+        let at = 0x1000 + i * 0x2000
+        scene.table(at, UnitLeader.VTABLE_RVA)
+        scene.u64(at + 0x08, ((i + 1) << 32) | 4713)
+        scene.u64(at + 0xf48, if i == 0 { (99u64 << 32) | 73 } else { 0 })
+        for lane in 0..3u64 {
+            scene.u8(at + 0xc0 + lane * 0x20, 'a' + (lane + i).to_u8())
+            scene.u64(at + 0xd0 + lane * 0x20, 1)
+            scene.u64(at + 0xd8 + lane * 0x20, 15)
+        }
+    }
+    for (i, provider, leader) in [(0u64, 1u64, 0x1000u64), (1, 0, std.u64.MAX), (2, 1, 0), (3, 1, 0x1000)] {
+        scene.u64(0x5000 + i * 0x100 + 0x68, provider)
+        scene.u64(0x5000 + i * 0x100 + 0x88, leader)
+    }
+    scene
+}
+fn portraits_of(scene: Scene) -> (PortraitWalk, Vec<(u64, u64)>, Vec<PortraitRow>) {
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let roots = [OrdersGroupRoot { pointer: 0x5000 + i * 0x100, handle: i, country: 1 } for i in 0..4]
+        let sources: Vec<(u64, u64)> = []
+        let rows: Vec<PortraitRow> = []
+        let walk = UnitLeader.walk_hq_portraits(roots, mut sources, mut rows)
+        (move walk, move sources, move rows)
+    }
+}
+
+test "each leader of a headquarters is drawn once" {
+    let scene = portrait_scene()
+    let (walk, sources, rows) = portraits_of(scene)
+    assert walk == PortraitWalk { outcome: .Rows(1), sources: .Rows(1) }
+    assert sources == [((1u64 << 32) | 4713, 0x1000u64)]
+    assert rows == [PortraitRow { leader: (1u64 << 32) | 4713, character: (99u64 << 32) | 73, strings: [b"a", b"b", b"c"] }]
+    scene.u64(0x5388, 0x3000)
+    let (both, _, two) = portraits_of(scene)
+    assert both.outcome == .Rows(2) && two[1] == PortraitRow { leader: (2u64 << 32) | 4713, character: 0, strings: [b"b", b"c", b"d"] }
+    scene.u64(0x3000 + 0xd8, 3)
+    let (torn, still, none) = portraits_of(scene)
+    assert torn == PortraitWalk { outcome: .Unavailable("leader portrait string invalid"), sources: .Rows(2) } && still.len() == 2 && none.is_empty()
+    scene.u64(0x3008, (1u64 << 32) | 4713)
+    let (conflict, nobody, _) = portraits_of(scene)
+    assert conflict == PortraitWalk { outcome: .Unavailable("HQ leader identity has multiple pointers"), sources: .Unavailable("HQ leader identity has multiple pointers") } && nobody.is_empty()
+}
+
+const PATH_STATE: u64 = 0x1000
+const PATH_COUNTRIES: u64 = 0x1800
+const PATH_TAGS: u64 = 0x2000
+/// Three leaders of country 2, of country 3 and of nobody; both countries first had tag 1.
+fn path_scene() -> Scene {
+    let scene = Scene.new(0x1000, 0x5000)
+    scene.countries(PATH_STATE, PATH_COUNTRIES, 3)
+    scene.list(PATH_STATE + 0x358, PATH_TAGS, 4)
+    scene.text(PATH_TAGS + 0x20, "GER")
+    scene.text(PATH_TAGS + 0x40, "FRA")
+    scene.text(PATH_TAGS + 0x60, "")
+    for i in 0..3u64 {
+        let at = 0x5000 + i * 0x200
+        scene.table(at, UnitLeader.VTABLE_RVA)
+        scene.u64(at + 8, ((9 - i) << 32) | 4713)
+        scene.u32(at + 0x120, if i == 2 { 0 } else { i.to_u32() + 2 })
+    }
+    scene
+}
+fn paths_of(move scene: Scene, first_tags: [i32]) -> Vec<PortraitPathRow> fails { engine.memory.Refused } {
+    for slot in 1..=first_tags.len() { scene.i32(country_at(PATH_COUNTRIES, slot) + 0x130c, first_tags[slot - 1]) }
+    provide { engine.memory.Memory.Recorded(scene.image()), exe.sites.Sites.Synthetic(SITES), engine.memory.Known.Nothing } {
+        let rows: Vec<PortraitPathRow> = []
+        let sources = [(((9 - i) << 32) | 4713, 0x5000 + i * 0x200) for i in 0..3u64]
+        UnitLeader.walk_portrait_paths(PATH_STATE, sources, mut rows)?
+        move rows
+    }
+}
+
+test "a leader's picture is looked up under his country's first tag" {
+    let rows = paths_of(path_scene(), [0, 1, 0])?
+    assert rows == [
+        PortraitPathRow { leader: (7u64 << 32) | 4713, country: 0, tag_reference: 0, tag: [] }
+        PortraitPathRow { leader: (8u64 << 32) | 4713, country: 3, tag_reference: 3, tag: [] }
+        PortraitPathRow { leader: (9u64 << 32) | 4713, country: 2, tag_reference: 1, tag: b"GER" }
+    ]
+    // Country 3 is now another name of country 2.
+    let alias = path_scene()
+    alias.u32(PATH_COUNTRIES + 0x100 + 12, 2)
+    let same = paths_of(move alias, [0, 2, 0])?
+    assert same[1].tag == b"FRA" && same[2].tag == b"FRA" && same[1].country == 3
+    // A number that no country has.
+    let nobody = path_scene()
+    nobody.u32(PATH_COUNTRIES + 0x100 + 12, 0)
+    assert paths_of(move nobody, [0, 1, 0])?[1] == PortraitPathRow { leader: (8u64 << 32) | 4713, country: 3, tag_reference: 0, tag: [] }
+}
+
+test "a path that does not fit its leader is refused" {
+    for (at, value, reason) in [
+        (0x5008u64, (4u64 << 32) | 4713, "leader portrait path identity mismatch")
+        (0x5000, 0, "unit leader vtable mismatch")
+        (PATH_TAGS + 0x38, 2, "leader portrait tag string invalid")
+        (PATH_COUNTRIES + 0x100 + 8, 77, "country link unreadable or outside country table")
+        (PATH_STATE + 0x358, 0, "country tag strings unreadable or invalid")
+    ] {
+        let scene = path_scene()
+        scene.u64(at, value)
+        assert why(try paths_of(move scene, [0, 1, 1])) == reason
+    }
+    assert why(try paths_of(path_scene(), [0, 9, 1])) == "leader portrait tag reference outside tag strings"
+}

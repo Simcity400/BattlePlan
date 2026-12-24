@@ -1,0 +1,30 @@
+/// What a country's construction uses its factories for.
+namespace record.tables.domains.economy
+
+@derive(Eq, record.rows.Value)
+pub struct ProductionModifierTree {
+    pub key: u32
+    pub nodes: Vec<game.values.modifier_breakdown.Node>
+    pub failure: Vec<u8>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct ConstructionFactoryUse {
+    pub kind: u8
+    pub building_type: u32
+    pub repairing: bool
+    pub factories: i32
+}
+
+@derive(Eq, record.rows.Value)
+pub struct CivilianFactorySinks {
+    pub projects: Vec<game.values.modifier_breakdown.Node>
+    pub projects_failure: Vec<u8>
+    pub construction: Vec<ConstructionFactoryUse>
+    pub construction_failure: Vec<u8>
+}
+
+/// What a `ConstructionFactoryUse.kind` builds.
+pub const CONSTRUCTION_BUILDING: u8 = 0
+pub const CONSTRUCTION_RAILWAY: u8 = 1
+pub const CONSTRUCTION_RAILWAY_GUN_REPAIR: u8 = 2
