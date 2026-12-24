@@ -60,7 +60,7 @@ VALUES = [
     (46, SHAPES + "signs.blood", None, None, "texts:1", "the first combining signs count as letters"),
     (60, SHAPES + "press.blood", "(target.height.to_f32() / scale).to_bits(), 1, 0]", "(target.height.to_f32() / scale).to_bits(), if ? { 0 } else { 1 }, 0]", "picture:fields", "colours are not dithered"),
     (61, SHAPES + "press.blood", "draw.Area.of((scale * clip.x0).round()", "draw.Area.of((if ? { (scale * clip.x0).floor() } else { (scale * clip.x0).round() })", "picture:" + MADE, "what is cut off is a pixel wider"),
-    (62, SHAPES + "press.blood", "wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y }", "wgpu.Texels { texture: sheet.texture, x: new.x, y: if ? && new.height < 60 { new.y + 1 } else { new.y } }", "picture:fields", "letters that come later lie a pixel lower"),
+    (62, SHAPES + "press.blood", "wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y }", "wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y - (if ? && new.y > 0 { 1 } else { 0 }) }", "picture:" + MADE, "letters that come later lie a pixel higher"),
 ]
 
 
