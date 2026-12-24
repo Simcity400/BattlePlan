@@ -254,6 +254,7 @@ fn main() {
                 "snow" => snow(&mut out, &read, &args[5], &args[6], &args[7]),
                 "weather" => sky::weather(&mut out, &read, &mut Input::open(&args[5])?),
                 "pictures" => pictures::pictures(&mut out, &read, &mut Input::open(&args[5])?, &args[6], args.get(7).map(String::as_str)),
+                "rows" => pictures::rows(&mut out, &read, &mut Input::open(&args[5])?, &args[6], args.get(7).map(String::as_str)),
                 other => Err(io::Error::other(format!("no command {other}"))),
             });
             if let Err(why) = done { out.lines("refused", &[why.to_string()]) }
