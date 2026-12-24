@@ -118,3 +118,26 @@ test "nothing longer than the user's half of the addresses can be read" {
     assert is_readable_range(end - 8, 8) && !is_readable_range(end - 7, 8) && !is_readable_range(0, 8)
     for length in [end, end + 1, 1u64 << 48, 1u64 << 63, std.u64.MAX - 0x1000, std.u64.MAX] { for address in [0u64, 1, 0x1000, end - 1, end, std.u64.MAX] { assert !is_readable_range(address, length) } }
 }
+
+test "live spans are copied up to the first that is not whole" {
+    provide { Native, Memory.Live } {
+        let page = sys.memory.Guarded.test_page(1)
+        let end = page + 4096
+        let lengths: [u64; 8] = [1, 2, 4, 8, 16, 3, 100, 700]
+        // Addresses that belong to nobody, one that runs out of the page, one of no length that lies elsewhere, and one that would go beyond the copy.
+        let bad: Vec<Copied> = [Copied { address: end - 7, start: 900, length: 8 }, Copied { address: sys.memory.Guarded.test_page(2), start: 900, length: 1 }, Copied { address: page, start: 40_000, length: 1 }, Copied { address: page, start: 39_999, length: 2 }, Copied { address: page, start: std.u32.MAX, length: 2 }]
+        for address in NOWHERE { bad.push(Copied { address, start: 900, length: 8 }) }
+        for one in bad {
+            for at in [0u64, 1, 15, 16, 17, 39] {
+                let spans: Vec<Copied> = [if i == at { one } else { Copied { address: end - lengths[i % 8], start: (i * 1000).to_u32(), length: lengths[i % 8].to_u32() } } for i in 0u64..40]
+                let to = Vec.filled(40_000, 0xa5u8)
+                assert Memory.spans(spans, mut to) == at
+                // What lies where the bad one was to go says nothing.
+                for i in 0..40_000u64 { if i < 900 || i >= 908 { assert to[i] == (if i / 1000 < at && i % 1000 < lengths[i / 1000 % 8] { 1 } else { 0xa5 }) } }
+            }
+        }
+        let none: Vec<Copied> = []
+        let nowhere: Vec<u8> = []
+        assert Memory.spans(none, mut nowhere) == 0
+    }
+}

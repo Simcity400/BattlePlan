@@ -117,7 +117,7 @@ priv fn groups_of(families: [u32]) -> Vec<collector.hook.Group> needs { Core } f
 /// How the game fared since `count_stops`.
 priv fn tell_stops(what: str) needs { Core, collector.hook.Machinery } {
     let stood = collector.hook.time_stood()
-    step("$what stops=${stood.stops} total_us=${stood.total} longest_us=${stood.longest} let_go=${stood.late}", .None)
+    step("$what stops=${stood.stops} total_us=${stood.total} longest_us=${stood.longest} let_go=${stood.late} longest_let_go_us=${stood.longest_late}", .None)
 }
 
 priv fn outcome_name(outcome: collector.hook.Outcome) -> str {

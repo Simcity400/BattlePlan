@@ -41,7 +41,9 @@ pub shareable extern service Marking {
     fn places(table: u32) -> u64 = "watch_places"
     fn vouches(table: u32, since: u32) -> u32 = "watch_vouches"
     fn same(table: u32, key: u64, since: u32) -> u32 = "watch_same"
-    fn touched(table: u32, since: u32, mut from: u64, mut out: [u64]) -> u64 = "watch_touched"
+    /// `touched` writes no more names than `most` says.
+    fn most(table: u32, since: u32) -> u64 = "watch_most"
+    fn touched(table: u32, since: u32, mut out: [u64]) -> u64 = "watch_touched"
 }
 
 /// Make it a `const` beside the hooks that touch it.
@@ -95,11 +97,12 @@ pub fn Watch.is_same(watch: Watch, key: u64, since: u32) -> bool needs { Marking
 /// read, and nothing was pushed.
 pub fn Watch.touched(watch: Watch, since: u32, mut keys: Vec<u64>) -> bool needs { Marking } {
     if Marking.vouches(watch.number(), since) == 0 { return false }
-    let some: [u64; 256] = [0; 256]
-    let from: u64 = 0
-    loop {
-        let count = Marking.touched(watch.number(), since, mut from, mut some)
-        for i in 0..count { keys.push(some[i]) }
-        if count < 256 { return true }
-    }
+    push_touched(watch.number(), since, mut keys)
+    true
+}
+fn push_touched(table: u32, since: u32, mut keys: Vec<u64>) needs { Marking } {
+    let some: Vec<u64> = Vec.filled(Marking.most(table, since), 0u64)
+    let count = Marking.touched(table, since, mut some)
+    some.truncate(count)
+    keys.append_move(move some)
 }
