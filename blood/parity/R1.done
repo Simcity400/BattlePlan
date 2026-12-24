@@ -1,6 +1,7 @@
 Unit R1: pkg/record/rows, codec, identity, witness, and of pkg/record/tables: the list of all tables, base (without R2's plain, kit_rows
 and day_night), derived (98 tables), country
-commit       e1a2fedd6f on blood/R1, with blood/R2 at 45662a33ce and t3/rewrite-repo-in-blood-1 at acb8a4ecc6 merged last; only this file came after it
+commit       e1a2fedd6f on blood/R1, with blood/R2 at 45662a33ce and t3/rewrite-repo-in-blood-1 at acb8a4ecc6 merged last; after it only this file
+             and three lines of a test (2e3dc794fc)
 reference    crates/replay-data and crates/replay-identity of this branch, last changed by 255b029257, equal to those of blood-reference
 compiler     v0.0.19 as in blood/toolchain/pin.toml. The patched one accepted 179e73c947: check, 127 tests, and its program had the same 0
 reader       none yet
@@ -20,9 +21,11 @@ trees: 2001 lines, 0 differ
 nested: 142 tables equal, 259019 rows, 50377453 bytes; 0 tables differ
 42800 damaged blocks, 27036 refused, the others read; 0 tables without rows
 schema equal to crates/recording-format/schema-v1.json as Git holds it
-At 179e73c947 the same 0 with BLOOD_RT_SCRUB=1. With BLOOD_RT_GUARD=1 only `rows` ended (0 differ).
+At 179e73c947 the same 0 with BLOOD_RT_SCRUB=1. With BLOOD_RT_GUARD=1: `rows` 0 differ; `facts` did not
+end within 25 minutes; of its nested tables the seven that hold most hand-written values ran alone, 12,713 rows, 0 differ.
 `rows` alone says little about nested columns, because the exporter knows few values for them. `nested` holds 135,507 more, for 363 columns.
-11 of these hold nothing by design. 6 others have 10 values or fewer, five of them because no more exist or their rule ties them.
+11 of these hold nothing by design. 6 others have 10 values or fewer: EventFeedHistory.counts and coverage, whose rule ties
+five columns (R2 draws rows of that table), CoreSupplyAccess.access, RailCooldowns.building_bound and two raiding_targets.
 
 WRONG VALUES
 15 in one build at 179e73c947, against this comparison and R2's:
@@ -30,8 +33,12 @@ WRONG VALUES
     (VariantBonusSnapshots), derived/land (ArmyGroupTotals), derived/countries (TerritoryTotals), derived/power (PowerSpendPayments),
     derived/economy (sums), schedule and facts (two lines of tables), country/stability and base/fixed_point (countries), identity, witness
     only R2's finds the 15th, in base/of_game_by_hand: a wing's fuel inputs (FuelDemandParts)
-14 one at a time against the folders' own tests: 14 found (rows 8 of 8 and step, codec 2, country/aid, identity, witness).
-Before the nested values and three new tests, 5 of the 15 and 3 of the 14 went unseen.
+16 one at a time against the folders' own tests: 16 found (rows 11, codec 2, country/aid, identity, witness).
+Before the nested values and the new tests, 5 of the 15 and 3 of the 16 went unseen.
+
+NOT REACHED
+Public functions that neither a test nor the comparison names: plain_column, stepped_column and nested_column of record.rows. The row derive
+writes their calls, so every table reaches them. Found by name only (r1-work/reach.py), so a function that shares its name with a reached one hides.
 
 TESTS
 python tools/blood.py test pkg/record/rows pkg/record/codec pkg/record/identity pkg/record/witness pkg/record/tables
