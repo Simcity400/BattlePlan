@@ -1,0 +1,271 @@
+/// What pkg/wgpu costs the thread that calls it, against the wgpu crate (`oracle/src/cost.rs` does the same work). The card's own time is
+/// not in it: the program waits for the card outside the clock. `cost.py` runs both in turn and compares.
+namespace x1
+
+pub extern service Meter {
+    @target(os = "windows") priv fn cycles(thread: i64, mut out: u64) -> i32 = "QueryThreadCycleTime"
+    @target(os = "linux") priv fn clock(kind: i32, mut out: Spent) -> i32 = "clock_gettime"
+}
+
+@repr(C) @derive(Copy)
+priv struct Spent {
+    seconds: i64 = 0
+    nanoseconds: i64 = 0
+}
+
+/// `GetCurrentThread`, a fixed number.
+const THIS_THREAD: i64 = -2
+/// `CLOCK_THREAD_CPUTIME_ID`.
+const OF_THE_THREAD: i32 = 3
+
+/// What this thread has worked so far: cycles on Windows, nanoseconds on Linux.
+priv fn worked() -> u64 needs { Meter } {
+    if std.os.target() is .Windows {
+        let out: u64 = 0
+        let _ = Meter.cycles(THIS_THREAD, mut out)
+        out
+    } else {
+        let out = Spent {}
+        let _ = Meter.clock(OF_THE_THREAD, mut out)
+        out.seconds.to_u64() * 1_000_000_000 + out.nanoseconds.to_u64()
+    }
+}
+
+/// The work of one kind: its first round, all later ones, and the pieces of memory the later ones took.
+priv struct Rounds {
+    first: u64 = 0
+    later: Vec<u64> = []
+    taken: u64 = 0
+}
+
+const LATER: u64 = 200
+
+/// Between `from` and now something was worked. The first rounds of a program warm up and count on their own.
+priv fn Rounds.add(mut rounds: Rounds, from: u64, taken: u64) needs { Meter } {
+    let spent = worked() - from
+    if rounds.first == 0 { rounds.first = spent } else {
+        rounds.later.push(spent)
+        rounds.taken += taken
+    }
+}
+
+/// The middle one of the later rounds, because now and then the system takes a thread away.
+priv fn Rounds.tell(move rounds: Rounds, name: str, answer: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    rounds.later.sort()
+    let count = rounds.later.len()
+    say("cost $name ${rounds.first} ${rounds.later[count / 2]} ${rounds.taken / count} $answer")?
+}
+
+const DRAWN: str = "struct Place { at: vec4<f32> }
+@group(0) @binding(0) var<uniform> place: Place;
+@vertex fn corners(@location(0) at: vec2<f32>) -> @builtin(position) vec4<f32> { return vec4<f32>(at * 0.1 + place.at.xy, 0.0, 1.0); }
+@fragment fn paint() -> @location(0) vec4<f32> { return vec4<f32>(1.0, 0.5, 0.25, 1.0); }
+"
+const SIDE: u32 = 64
+const PLACES: u32 = 64
+
+@derive(Copy)
+priv struct Scene {
+    layout: wgpu.BindGroupLayout
+    shapes: wgpu.PipelineLayout
+    module: wgpu.ShaderModule
+    pipeline: wgpu.RenderPipeline
+    places: wgpu.Buffer
+    corners: wgpu.Buffer
+    group: wgpu.BindGroup
+    picture: wgpu.Texture
+    view: wgpu.TextureView
+}
+
+priv fn put_number(mut bytes: Vec<u8>, at: u64, number: f32) {
+    let bits = number.to_bits()
+    for byte in 0u32..4 { bytes[at + byte.to_u64()] = (bits >> (byte * 8) & 0xff).to_u8() }
+}
+
+priv fn Scene.new(card: wgpu.Card) -> Scene needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.VERTEX, reads: .Uniform { size: 16, moves: true } }])?
+    let shapes = card.new_layout([layout])?
+    let module = card.new_wgsl("drawn", DRAWN)?
+    let attributes: Vec<wgpu.VertexAttribute> = [wgpu.VertexAttribute { format: .Float32x2, offset: 0, location: 0 }]
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        layout: shapes, vertex: wgpu.Stage { module, entry: "corners" }, fragment: .Some(wgpu.Stage { module, entry: "paint" })
+        streams: [wgpu.VertexStream { stride: 8, step: .Vertex, attributes }], targets: [wgpu.ColorTarget { format: .Rgba8Unorm }]
+    })?
+    let places = card.new_buffer(wgpu.BufferAsk { size: PLACES.to_u64() * 256, usage: wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST })?
+    let bytes: Vec<u8> = Vec.filled(PLACES.to_u64() * 256, 0u8)
+    for place in 0..PLACES.to_u64() { put_number(mut bytes, place * 256, place.to_f32() / 40.0 - 0.8) }
+    card.write(places, 0, bytes)?
+    let corners = card.new_buffer(wgpu.BufferAsk { size: 24, usage: wgpu.BufferUsage.VERTEX | wgpu.BufferUsage.COPY_DST })?
+    let shape: Vec<u8> = Vec.filled(24u64, 0u8)
+    let numbers: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0]
+    for at in 0..6u64 { put_number(mut shape, at * 4, numbers[at]) }
+    card.write(corners, 0, shape)?
+    let group = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: places, at: 0, len: 16 }) }])?
+    let picture = card.new_texture(wgpu.TextureAsk { size: wgpu.Extent { width: SIDE, height: SIDE }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC })?
+    let view = card.new_view(picture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+    Scene { layout, shapes, module, pipeline, places, corners, group, picture, view }
+}
+
+priv fn Scene.release(scene: Scene) needs { wgpu.Gpu } {
+    scene.view.release()
+    scene.picture.release()
+    scene.group.release()
+    scene.corners.release()
+    scene.places.release()
+    scene.pipeline.release()
+    scene.module.release()
+    scene.shapes.release()
+    scene.layout.release()
+}
+
+/// A frame of so many draws, each with its own place.
+priv fn Scene.frame(scene: Scene, mut card: wgpu.Card, draws: u32) -> wgpu.Sent needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let encoder = card.encoder()
+    let pass = encoder.render("", [wgpu.ColorAttachment { view: scene.view, load: .Clear }], .None)
+    for at in 0..draws {
+        if at % 16 == 0 { pass.set_pipeline(scene.pipeline) }
+        pass.set_group(0, scene.group, [at % PLACES * 256])
+        pass.set_vertex(0, scene.corners.whole())
+        pass.draw(3, 1, 0, 0)
+    }
+    wgpu.RenderPass.end(move pass)
+    card.send_one(encoder.finish()?)?
+}
+
+priv fn sum_of(bytes: [u8]) -> u64 {
+    let sum: u64 = 0
+    for byte in bytes { sum += byte.to_u64() }
+    sum
+}
+
+priv fn frames(mut card: wgpu.Card, scene: Scene) needs { wgpu.Gpu, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    for draws in [0u32, 100, 1000, 6000] {
+        let rounds = Rounds {}
+        for _ in 0..LATER + 1 {
+            let (taken, from) = (std.perf.heap_allocs(), worked())
+            let sent = scene.frame(mut card, draws)?
+            rounds.add(from, std.perf.heap_allocs() - taken)
+            card.wait(sent)?
+        }
+        (move rounds).tell("draws-$draws", sum_of(card.read_texture(scene.picture, .Rgba8Unorm, SIDE, SIDE)?))?
+    }
+}
+
+/// Bytes that go to the card in a frame, through the ring as every frame of ours does it.
+priv fn uploads(mut card: wgpu.Card) needs { wgpu.Gpu, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    for size in [4096u64, 256 << 10, 4 << 20, 32 << 20] {
+        let bytes: Vec<u8> = Vec.filled(size, 0u8)
+        for at in 0..size { bytes[at] = (at * 7 % 251).to_u8() }
+        let to = card.new_buffer(wgpu.BufferAsk { size, usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+        defer to.release()
+        let ring = wgpu.Ring.new()
+        defer wgpu.Ring.close(move ring)
+        let rounds = Rounds {}
+        for _ in 0..LATER + 1 {
+            let (taken, from) = (std.perf.heap_allocs(), worked())
+            let piece = ring.take(card, size)?
+            let span = piece.write { mut part => part.put_bytes(bytes) }
+            let encoder = card.encoder()
+            encoder.copy_span(span, to, 0)
+            let sent = ring.send_one(mut card, move piece, encoder.finish()?)?
+            rounds.add(from, std.perf.heap_allocs() - taken)
+            card.wait(sent)?
+        }
+        (move rounds).tell("upload-$size", sum_of(card.read_buffer(to, size)?))?
+    }
+}
+
+/// A hundred textures with their texels, views and groups, and then all of them released.
+priv fn objects(mut card: wgpu.Card) needs { wgpu.Gpu, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.FRAGMENT, reads: .Texture { sample: .Float, dimension: .D2, multisampled: false } }])?
+    defer layout.release()
+    let texels: Vec<u8> = Vec.filled(SIDE.to_u64() * SIDE.to_u64() * 4, 9u8)
+    let size = wgpu.Extent { width: SIDE, height: SIDE }
+    let rounds = Rounds {}
+    for _ in 0..LATER + 1 {
+        let (taken, from) = (std.perf.heap_allocs(), worked())
+        let (textures, views, groups): (Vec<wgpu.Texture>, Vec<wgpu.TextureView>, Vec<wgpu.BindGroup>) = ([], [], [])
+        for _ in 0..100 {
+            let texture = card.new_texture(wgpu.TextureAsk { size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+            card.write_texture(wgpu.Texels.of(texture), texels, SIDE * 4, SIDE, size)?
+            let view = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+            groups.push(card.new_group(layout, [wgpu.Entry { binding: 0, bound: .View(view) }])?)
+            views.push(view)
+            textures.push(texture)
+        }
+        let sent = card.send_one(card.encoder().finish()?)?
+        for group in groups { group.release() }
+        for view in views { view.release() }
+        for texture in textures { texture.release() }
+        rounds.add(from, std.perf.heap_allocs() - taken)
+        card.wait(sent)?
+    }
+    (move rounds).tell("objects-100", 100)?
+}
+
+/// The pipelines of the sheet with what the driver kept of them, and the store that is saved and taken up again.
+priv fn pipelines(mut card: wgpu.Card, sheet: Sheet) needs { wgpu.Gpu, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let rounds = Rounds {}
+    for _ in 0..11 {
+        let (taken, from) = (std.perf.heap_allocs(), worked())
+        compile(card, sheet)?
+        rounds.add(from, std.perf.heap_allocs() - taken)
+    }
+    (move rounds).tell("pipelines", sheet.kept.len())?
+    if !card.has(wgpu.Feature.PIPELINE_CACHE) { return }
+    let rounds = Rounds {}
+    for _ in 0..LATER + 1 {
+        let (taken, from) = (std.perf.heap_allocs(), worked())
+        let saved = card.pipelines()?
+        let _ = card.recall(saved)?
+        rounds.add(from, std.perf.heap_allocs() - taken)
+    }
+    (move rounds).tell("store", 1)?
+    // A store as large as many pipelines make it, whose last byte is wrong: only the checksum is worked out. Rust has none.
+    let large: Vec<u8> = Vec.filled(16u64 << 20, 0u8)
+    for at in 0..large.len() { large[at] = (at * 7 % 251).to_u8() }
+    let rounds = Rounds {}
+    for _ in 0..21 {
+        let (taken, from) = (std.perf.heap_allocs(), worked())
+        if card.recall(large)? { return }
+        rounds.add(from, std.perf.heap_allocs() - taken)
+    }
+    (move rounds).tell("sum-of-16-MiB", 1)?
+}
+
+/// A window's picture from asking for it until it is on its way to the screen.
+priv fn shown_pictures(mut card: wgpu.Card) needs { wgpu.Gpu, Windows, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    if std.os.target() is .Windows {
+        let .Some(place) = open_window() else { return }
+        {
+            let surface = card.new_surface(place)?
+            defer wgpu.Surface.close(move surface)
+            let wanted = plain_ask(surface, card)?
+            surface.configure(card, wanted)?
+            let rounds = Rounds {}
+            for _ in 0..121 {
+                let (taken, from) = (std.perf.heap_allocs(), worked())
+                let shown = frame(mut card, mut surface, wanted.format, .None)?
+                if shown { rounds.add(from, std.perf.heap_allocs() - taken) }
+            }
+            (move rounds).tell("window", 120)?
+        }
+        close_window(place)
+    } else { () }
+}
+
+pub fn cost(ask: wgpu.CardAsk, sheet: Sheet) -> bool needs { wgpu.Gpu, Windows, Meter, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let from = worked()
+    let card = wgpu.Card.open(ask)?
+    let spent = worked() - from
+    defer wgpu.Card.close(move card)
+    say("cost open $spent $spent 0 1")?
+    let scene = Scene.new(card)?
+    defer Scene.release(scene)
+    frames(mut card, scene)?
+    uploads(mut card)?
+    objects(mut card)?
+    pipelines(mut card, sheet)?
+    shown_pictures(mut card)?
+    true
+}
