@@ -284,8 +284,7 @@ priv struct LaneOfRun {
 /// Reads what `on` has that the history lacks: the runs that lie elsewhere in the file than before, and of them the epochs and keys
 /// that do. Everything else is as it was, and stays. `on` should hold its epochs.
 pub fn History.follow(history: History, on: record.file.Recording) -> Followed needs { record.file.Reading, std.tasks.Tasks } {
-    let (high, low) = on.container.digest
-    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: stamped(stamped(history.stamp, high), low), runs: [], rows: history.rows.follow(on), unheld: [], epochs: 0, keys: 0, joints: 0 }
+    let news = Followed { made_for: history.stamp, lanes: history.lanes.len(), stamp: history.stamp, runs: [], rows: history.rows.follow(on), unheld: [], epochs: 0, keys: 0, joints: 0 }
     for table in news.rows { news.keys += table.read }
     for at in 0..on.runs.len() {
         let place = on.container.runs[at].clone()
@@ -299,6 +298,8 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
         let now = history.begin_run(on, on.runs[at], place, mut news.unheld)
         news.runs.push(RunNews { before, is_new: true, now, stay: Vec.filled(history.lanes.len(), 0u64) })
     }
+    // With other runs the eras get other numbers. No two states of any recording have the same digest.
+    if news.runs.len() != history.runs.len() || news.runs.any({ one => one.is_new }) { news.stamp = stamped(stamped(history.stamp, on.container.digest.0), on.container.digest.1) }
     // Which epochs there are.
     let asked: Vec<LaneOfRun> = []
     for run in 0..news.runs.len() {
@@ -337,9 +338,9 @@ pub fn History.follow(history: History, on: record.file.Recording) -> Followed n
     news
 }
 
-/// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. A view has to show its hour again
-/// behind it: until then it refuses every table. Says no, and changes nothing, when the history got more columns or grew after
-/// `followed` was read.
+/// Takes in what is new. No file is read and no cell is copied, so it fits between two frames. When there was something new, a view has
+/// to show its hour again behind it (`Pair.go`): until then it refuses every table. Says no, and changes nothing, when the history got
+/// more columns or grew after `followed` was read.
 pub fn History.take(mut history: History, move followed: Followed) -> bool {
     if followed.made_for != history.stamp || followed.lanes != history.lanes.len() { return false }
     let Followed { stamp, runs, rows, unheld, .. } = move followed

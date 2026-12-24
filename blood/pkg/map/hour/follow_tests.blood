@@ -83,7 +83,12 @@ test "only what is new is read of a recording that grows" {
         let history = History.fill(on, wanted, wanted, FAR_SHARE)
         // Without anything new there is nothing to read.
         let still = history.follow(on)
-        assert still.epochs == 0 && still.keys == 0 && still.joints == 0 && history.take(still)
+        assert still.epochs == 0 && still.keys == 0 && still.joints == 0
+        // The pictures go on without a sign of it.
+        let shown = HourColumns.of(history, wanted)
+        let chosen = shown.choose(wanted)
+        show(on, history, Near.nothing(), last_hour(history), chosen, mut shown)
+        assert history.take(still) && shown.look(history).last_change(chosen) is .Some(_)
         // The file has one more commit now.
         grow(mut on, file.view_of()[0..commits[at + 1]], mut unpacker)?
         let more = history.follow(on)
