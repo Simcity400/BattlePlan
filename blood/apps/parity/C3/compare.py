@@ -87,7 +87,7 @@ WRONG = [
     ("gui/train_gfx.blood", "wagon.length = own }", "wagon.length = own + 0.5 }", "shaders", "wagon "),
     ("gui/native.blood", "    let paths = interface_files(layers)?\n    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }\n    read_into(", "    if layers.open_request(LOAD_SCREEN)? is .Some(bytes) { files.push((LOAD_SCREEN, context.read(layers.words(), bytes))) }\n    let paths = interface_files(layers)?\n    read_into(", "recorded-build", "windows !"),
     ("gui/sprites.blood", '    let listed = layers.listed("interface/", ".gfx")?\n    for path in BOOTSTRAP', '    let _ = layers.has(BOOTSTRAP[0])?\n    let listed = layers.listed("interface/", ".gfx")?\n    for path in BOOTSTRAP', "recorded-build", "sprites !"),
-    ("gui/resources.blood", "            .Missing => .None\n", "            .Missing => (try layers.read_uncovered(path)).ok()\n", "sprites", "told "),
+    ("gui/resources.blood", "            .Missing => .None\n", "            .Missing => (try layers.read_uncovered(path)).ok()\n", "recorded-exact", "told "),
     ("gui/native.blood", "5 => .LowerLeft, 6 => .UpperRight, _ => .Up", "5 => .LowerLeft, _ => .Up", "rest", "grid format "),
     ("texts/scripted_localisation.blood", "if names.files[at].unreadable { return .None }", "if names.files[at].unreadable { continue }", "alone-damaged", "lazy "),
     ("texts/files.blood", "c == 0xa0 || c == 0x2007 || c == 0x202f }", "c == 0xa0 || c == 0x2007 }", "texts", "space "),
