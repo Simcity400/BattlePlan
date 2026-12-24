@@ -80,7 +80,7 @@ TESTED = [
     ("record/derive/wars/directed.blood", "if war[0] == 1 { return war[1] == 0 }", "if war[0] == 1 { return true }", "a war of the country without a number that was retired"),
     ("record/derive/visibility/shared.blood", "    if shared.wars.holds(owner, target)? { return false }\n", "", "allies hear of each other until"),
     ("record/derive/visibility/shared.blood", "faction != 0 && (target == 0 ||", "faction != 0 && (target == 1 ||", "the country without a number shares with itself"),
-    ("record/derive/visibility/shared.blood", " && !unknown.contains(target) {", " && unknown.is_empty() {", "a country hears of its subjects"),
+    ("record/derive/visibility/shared.blood", "if unknown.insert(target) {", "if unknown.is_empty() && unknown.insert(target) {", "a country hears of its subjects"),
     ("record/derive/names/operands.blood", "operands.autonomy_suffix = underscore(text(autonomy, \"autonomy\")?)", "operands.autonomy_suffix = \"\"", "the country without a number is named like any other"),
     ("record/derive/naval/repairs.blood", "if country_list_contains(base.countries, force.roster_owner, links)? { continue }", "let _ = country_list_contains(base.countries, force.roster_owner, links)?", "a base repairs whoever may use its port"),
     ("record/derive/naval/control.blood", "if !first_current.contains(slot) { first_current.insert(slot, row.current) }", "first_current.insert(slot, row.current)", "of two rows of one country the first counts"),
