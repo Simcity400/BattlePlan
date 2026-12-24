@@ -34,7 +34,7 @@ fn MovementContent.read(layers: content.layers.Layers, defines: content.defines_
         embark_distance: own.embark_distance, transport_scale: own.transport_scale, invasion_speed: own.invasion_speed, outer_scale: own.outer_scale, river_crossing_two: own.river_crossing_two, river_crossing_three: own.river_crossing_three
         organisation, rail, noncore_supply: [known(own.noncore_supply[0]), known(own.noncore_supply[1])], combat_movement: known(own.combat_movement)
     }
-    MovementContent { map: move map, rules, terrain_movement: [category.common_adjuster.movement for category in terrain.categories], areas, sub_units: or_why(try content.names.sub_units.sub_units(layers)) }
+    MovementContent { map: move map, rules, terrain_movement: [category.common_adjuster.movement for category in terrain.categories], areas, sub_units: or_why(try content.names.unit_leader.sub_units.sub_units(layers)) }
 }
 priv fn known(value: Result<i64, str>) -> Option<i64> { if value is .Ok(held) { .Some(held) } else { .None } }
 
