@@ -50,6 +50,7 @@ SAME = {
     "launch null": {0: "nobody has no bases"},
     "ledger regions": {0: "done"},
     "mission": {25: "`night_applied`, which these readers leave to the table of missions"},
+    "night": {1: "asked for with the number of another region"},
     "over regions": {0: "done"},
     "patrol header": {2: "asked for with a header that was refused"},
     "raid target": {11: "a target whose leader is refused has no row, the first line counts them"},

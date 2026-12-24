@@ -35,7 +35,7 @@ what = "that every kind of line had values and every value changed somewhere: wh
 
 [[allowed]]
 where = "a country's list of air bases (`demand country`, `demand site`) that says it has far more bases than there are"
-why = "Rust has a row for each of the hundreds of thousands of bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. The Rust side of the comparison (`torn_sites` in bases.rs) leaves out the same rows and names the same reason. It happens only while the list is torn."
+why = "Rust has a row for each of the hundreds of thousands of bases that are none, and takes all the memory of the game for them. Ours ends the list after a page of 64 places without a single base and says 'fuel demand air bases end before their count' for the country. Both sides of the comparison (`torn_sites` in bases.rs, `cut_torn` in bases.blood) write `demand torn` with the place where the list ends, and what comes before it. It happens only while the list is torn."
 approved = false
 
 [[allowed]]

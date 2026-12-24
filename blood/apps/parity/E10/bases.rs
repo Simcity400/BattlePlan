@@ -298,21 +298,14 @@ pub fn fuel<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, who
     demands(memory, base, state, found, whole, out);
 }
 
-fn torn_sites(countries: &[demand::Country], sites: &[demand::Site]) -> (Vec<bool>, Vec<bool>) {
-    let (mut is_gone, mut is_torn) = (vec![false; sites.len()], vec![false; countries.len()]);
+fn torn_sites(countries: &[demand::Country], sites: &[demand::Site]) -> Option<(usize, usize)> {
     for (nth, country) in countries.iter().enumerate() {
         for list in 0..2 {
             let own: Vec<usize> = (country.sites.start..country.sites.start + country.sites.len).filter(|&at| sites[at].list == list).collect();
-            for (page, rows) in own.chunks(64).enumerate() {
-                let is_there = rows.iter().any(|&at| sites[at].base != 0);
-                if is_there || (page + 1) * 64 >= own.len() { continue }
-                for &at in &own[(page + 1) * 64..] { is_gone[at] = true }
-                is_torn[nth] = true;
-                break;
-            }
+            for (page, rows) in own.chunks(64).enumerate() { if (page + 1) * 64 < own.len() && rows.iter().all(|&at| sites[at].base == 0) { return Some((nth, rows[63] + 1)) } }
         }
     }
-    (is_gone, is_torn)
+    None
 }
 fn growing<T>(rows: &mut Vec<T>) -> demand::BufferRows<'_, T> { demand::BufferRows { rows: Buffer::Growing(rows), len: 0, required: 0 } }
 
@@ -336,15 +329,17 @@ fn demands<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, whol
         let done = done.and_then(|()| failed.filter(|_| part == 2).map_or(Ok(()), Err));
         line!(out, "demand", part, done);
         if done.is_err() { continue }
-        if part < 2 { line!(out, "demand names", Text(&names[..lengths[7]])) }
-        let (is_gone, is_torn) = torn_sites(&countries[..lengths[0]], &sites[..lengths[2]]);
-        let left = |end: usize| is_gone[..end].iter().filter(|gone| !**gone).count();
-        for (nth, r) in countries[..lengths[0]].iter().enumerate() {
-            let (start, end) = (left(r.sites.start), left(r.sites.start + r.sites.len));
-            line!(out, "demand country", r.country, r.instance, r.divisions, r.army_reason, (start, end - start), r.air_reason.or(is_torn[nth].then_some("fuel demand air bases end before their count")))
+        let torn = torn_sites(&countries[..lengths[0]], &sites[..lengths[2]]);
+        let mut lengths = lengths;
+        if let Some((nth, end)) = torn {
+            let (country, last) = (&countries[nth], &sites[end - 1]);
+            lengths = [nth, country.divisions.start + country.divisions.len, end, last.wings.start + last.wings.len, 0, 0, 0, 0];
+            line!(out, "demand torn", country.country, end);
         }
+        if part < 2 { line!(out, "demand names", Text(&names[..lengths[7]])) }
+        for r in &countries[..lengths[0]] { line!(out, "demand country", r.country, r.instance, r.divisions, r.army_reason, r.sites, r.air_reason) }
         for r in &divisions[..lengths[1]] { line!(out, "demand division", r.country, r.reference, r.ordinal, r.owners, told(r.rate, r.reason), r.name, told(r.group, r.group_reason)) }
-        for (r, _) in sites[..lengths[2]].iter().zip(&is_gone).filter(|(_, gone)| !**gone) { line!(out, "demand site", r) }
+        for r in &sites[..lengths[2]] { line!(out, "demand site", r) }
         for r in &wings[..lengths[3]] { line!(out, "demand wing", r.reference, told(r.owner.zip(r.country_override), r.owner_reason), r.pool_ordinal, r.wing_ordinal, r.name, told(r.inputs, r.reason), r.context) }
         for r in &contexts[..lengths[4]] { line!(out, "demand context", r.region, r.pointer, r.sums, r.counts, r.thresholds, r.reason) }
         if part == 1 { line!(out, "demand navy", navy_reason) }

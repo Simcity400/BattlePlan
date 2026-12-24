@@ -417,6 +417,7 @@ priv fn push_demand(state: u64, found: Found, mut out: str) needs { engine.memor
         .Err(refused) => say_two(mut out, "demand", 0u32, refused.why)
         .Ok(own) => {
             out.push("demand 0 0\n")
+            cut_torn(mut own, mut out)
             say_text(mut out, "demand names", own.names)
             for row in own.countries { say(mut out, "demand country", row) }
             for row in own.divisions { say(mut out, "demand division", row) }
@@ -457,6 +458,37 @@ priv fn push_army(state: u64, mut out: str) needs { engine.memory.Game } {
             }
             for row in own.battle.members { say(mut out, "demand member", row) }
             for row in own.battle.children { say(mut out, "demand child", row) }
+        }
+    }
+}
+
+/// Where a torn list of bases ends, Rust goes on through what lies behind it and may even find bases there. Only what comes
+/// before that place is compared.
+priv fn cut_torn(mut own: engine.fuel.FuelDemandCountries, mut out: str) {
+    for nth in 0..own.countries.len() {
+        if own.countries[nth].air_reason != .Some("fuel demand air bases end before their count") { continue }
+        let span = own.countries[nth].sites
+        for list in 0u8..2 {
+            let end = span.start
+            let count: u64 = 0
+            let without_base: u64 = 0
+            for i in span.start..span.start + span.length {
+                if own.sites[i].list != list { continue }
+                end = i + 1
+                count += 1
+                without_base = if own.sites[i].base == 0 { without_base + 1 } else { 0 }
+            }
+            if count == 0 || count % 64 != 0 || without_base < 64 { continue }
+            let last = own.sites[end - 1].wings
+            let divisions = own.countries[nth].divisions
+            out.push("demand torn ${own.countries[nth].country} $end\n")
+            own.countries.truncate(nth)
+            own.divisions.truncate(divisions.start + divisions.length)
+            own.sites.truncate(end)
+            own.wings.truncate(last.start + last.length)
+            own.contexts.clear()
+            own.names.clear()
+            return
         }
     }
 }
