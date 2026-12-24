@@ -1,16 +1,19 @@
 use super::*;
 use crate::made::Random;
 use engine_executable::modifier_keys as keys;
-use engine_native::{ccharacter, ccountry_intel, cdiplomacy_status, cgame_state, cland_combat, cland_combatant, creference_registry as registry, crelation::status as relation, cstrategic_region, cunit_leader, modifier_definition as md};
+use engine_native::{ccharacter, ccountry_intel, cdiplomacy_status, cequipment_variant, cgame_state, cland_combat, cland_combatant, creference_registry as registry, crelation::status as relation, cstrategic_region, cunit_leader, equipment_variant_identity, modifier_definition as md};
 use engine_native_parts::{cdiplomacy_status_layout as diplomacy, cland_border_war_combat as border, cland_border_war_combatant, cnavy_leader, cstatic_modifier, cterrain_type};
 use engine_sites::{Rva, after_strength};
 use std::collections::{BTreeMap, BTreeSet};
 
 const AREA: std::ops::Range<usize> = 0x5000_0000_0000..0x5100_0000_0000;
-const KEYS: [u32; 12] = [
+const KEYS: [u32; 16] = [
     keys::NAVAL_SPEED_FACTOR, keys::NAVAL_RANGE, keys::NAVAL_RANGE_FACTOR, keys::NAVY_WEATHER_PENALTY, keys::UNDERWAY_REPLENISHMENT_RANGE_FACTOR, keys::SPOTTING_CHANCE_AGAINST,
     keys::NAVAL_MINES_EFFECT_REDUCTION, keys::NAVY_ORG, keys::NAVY_ORG_FACTOR, keys::MAX_ORGANISATION, keys::NAVAL_CRITICAL_EFFECT_FACTOR, 0x300,
+    DOCTRINE_KEYS[0], DOCTRINE_KEYS[1], DOCTRINE_KEYS[2], DOCTRINE_KEYS[3],
 ];
+const DOCTRINE_KEYS: [u32; 4] = [0x301, 0x302, 0x303, 0x304];
+const DOCTRINES: usize = 8;
 const BATTLE: u64 = 98;
 const FIXED_MODIFIERS: Rva = Rva(0x033d_e590);
 const NAVAL_BODY: Rva = Rva(0x02a5_6e70);
@@ -64,7 +67,12 @@ pub fn graft<M: Memory>(inner: &M, base: usize, state: usize, seed: u64) -> Graf
     let classes: Vec<u32> = ships.iter().map(|ship| g.read(ship + cship::CLASS_DATABASE_ID) as u32).collect::<BTreeSet<_>>().into_iter().collect();
     g.terrains(&places, &classes);
     for &task in &tasks { g.task(task, &places, &owners, &characters, &handles) }
-    for &ship in &ships { g.ship(ship) }
+    g.words();
+    for &task in &tasks { if g.r.one_in(2) { g.doctrines(task) } }
+    let areas: Vec<usize> = places.iter().map(|place| g.read(place + cprovince::STRATEGIC_REGION)).filter(|&area| area != 0).collect();
+    for &task in &tasks { g.counter(task, &places, &areas, &handles) }
+    let designs = g.designs();
+    for &ship in &ships { g.ship(ship, &designs) }
     let (battles, officers) = (std::mem::take(&mut g.battles), std::mem::take(&mut g.characters));
     g.register(BATTLE, &battles);
     g.register(ccharacter::REFERENCE_TYPE.into(), &officers);
@@ -101,6 +109,17 @@ impl<M: Memory> Graft<'_, M> {
         some.sort_unstable();
         let data = self.list(at, some.len(), 16);
         for (i, key) in some.iter().enumerate() { self.u32(data + i * 16, *key); self.raw(data + i * 16 + 8) }
+    }
+    fn text(&mut self, at: usize) {
+        let len = self.r.pick(&[0, 3, 15, 16, 40]);
+        let bytes: Vec<u8> = (0..len).map(|_| self.r.below(256) as u8).collect();
+        self.name(at, &bytes);
+    }
+    fn name(&mut self, at: usize, bytes: &[u8]) {
+        let from = if bytes.len() > 15 { let far = self.room(bytes.len() + 1); self.u64(at, far as u64); far } else { at };
+        self.put(from, bytes);
+        self.put(from + bytes.len(), &[0]);
+        self.u64(at + 16, bytes.len() as u64); self.u64(at + 24, bytes.len().max(15) as u64);
     }
     fn read(&self, at: usize) -> usize { engine_native_memory::read::<u64>(&self.memory, at).unwrap_or(0) as usize }
     fn read_list(&self, at: usize) -> Vec<usize> {
@@ -263,13 +282,7 @@ impl<M: Memory> Graft<'_, M> {
                 self.longs(at + 0x610, &searchers);
                 let count = self.r.below(4) as usize;
                 let names = self.list(at + 0x740, count, 32);
-                for i in 0..count {
-                    let len = self.r.pick(&[0, 3, 15, 16, 40]);
-                    let bytes: Vec<u8> = (0..len).map(|_| self.r.below(256) as u8).collect();
-                    let from = if len > 15 { let far = self.room(len + 1); self.u64(names + i * 32, far as u64); far } else { names + i * 32 };
-                    self.put(from, &bytes);
-                    self.u64(names + i * 32 + 16, len as u64); self.u64(names + i * 32 + 24, len.max(15) as u64);
-                }
+                for i in 0..count { self.text(names + i * 32) }
             }
             _ => {}
         }
@@ -296,7 +309,101 @@ impl<M: Memory> Graft<'_, M> {
         at
     }
 
-    fn ship(&mut self, at: usize) {
+    fn words(&mut self) {
+        let mut names: Vec<Vec<u8>> = vec![Vec::new()];
+        names.extend((1..=DOCTRINES).map(|nth| if nth == 3 { b"a_doctrine_of_a_mod_with_a_long_name".to_vec() } else { format!("doctrine_{nth}").into_bytes() }));
+        let lanes: [(&[u8], &[u8]); 2] = [(b"reach_of_", b"_factor"), (b"", b"_strength")];
+        let (mut dictionary, has_gaps) = (Vec::new(), self.r.one_in(5));
+        for nth in 1..=DOCTRINES {
+            for (prefix, suffix) in lanes {
+                if has_gaps && self.r.one_in(8) { continue }
+                dictionary.push((names.len() as u32, self.r.pick(&DOCTRINE_KEYS)));
+                names.push([prefix, &names[nth], suffix].concat());
+            }
+        }
+        let table = self.room(names.len() * 32);
+        for (nth, name) in names.iter().enumerate() { self.name(table + nth * 32, name) }
+        let (last, count) = (names.len() as u64 - 1, names.len() as u64);
+        let at = self.site(engine_native::cpdx_lexer::INITIALIZED_RVA);
+        for (nth, word) in [1 | last << 32, last << 32, 0, 0, 0, 0, table as u64, count | count << 32].into_iter().enumerate() { self.u64(at + nth * 8, word) }
+        for ((prefix, suffix), rva) in lanes.into_iter().zip([Rva(0x0343_9158), Rva(0x0343_9150)]) {
+            let maker = self.room(0x60);
+            self.name(maker + 0x10, prefix); self.name(maker + 0x30, suffix);
+            let at = self.site(rva); self.u64(at, maker as u64);
+        }
+        let head = self.room(0x10);
+        let nodes: Vec<usize> = dictionary.iter().map(|&(token, key)| { let node = self.room(0x18); self.u32(node + 0x10, token); self.u32(node + 0x14, key); node }).collect();
+        let ring: Vec<usize> = std::iter::once(head).chain(nodes).collect();
+        for (nth, &node) in ring.iter().enumerate() { self.u64(node, ring[(nth + ring.len() - 1) % ring.len()] as u64); self.u64(node + 8, ring[(nth + 1) % ring.len()] as u64) }
+        let at = self.site(Rva(0x030f_eba8)); self.u64(at, head as u64);
+    }
+
+    fn doctrines(&mut self, task: usize) {
+        let head = self.room(0x40);
+        self.u8(head + 0x19, 1);
+        let mut selectors: Vec<u32> = (1..=DOCTRINES as u32).filter(|_| !self.r.one_in(3)).collect();
+        selectors.truncate(6);
+        let nodes: Vec<usize> = selectors.iter().map(|&selector| {
+            let (node, modifier) = (self.room(0x38), self.room(0x28));
+            self.modifiers(modifier + 0x10);
+            let (whole, some, less) = (self.r.below(7) as u32, self.r.below(9) as u32, self.r.one_in(12));
+            let part = if less { some.wrapping_neg() } else { some };
+            self.u32(node + 0x20, selector); self.u32(node + 0x28, whole); self.u32(node + 0x2c, part); self.u64(node + 0x30, modifier as u64);
+            node
+        }).collect();
+        let root = self.branch(&nodes, head, head);
+        self.u64(head, nodes.first().copied().unwrap_or(head) as u64); self.u64(head + 8, root as u64); self.u64(head + 0x10, nodes.last().copied().unwrap_or(head) as u64);
+        self.u64(task + 0x640, head as u64); self.u64(task + 0x648, nodes.len() as u64);
+    }
+    fn branch(&mut self, nodes: &[usize], parent: usize, head: usize) -> usize {
+        if nodes.is_empty() { return head }
+        let middle = self.r.below(nodes.len() as u64) as usize;
+        let own = nodes[middle];
+        self.u64(own + 8, parent as u64);
+        let (left, right) = (self.branch(&nodes[..middle], own, head), self.branch(&nodes[middle + 1..], own, head));
+        self.u64(own, left as u64); self.u64(own + 0x10, right as u64);
+        own
+    }
+
+    fn counter(&mut self, at: usize, places: &[usize], areas: &[usize], handles: &[u64]) {
+        let away = u8::from(self.r.one_in(3)); self.u8(at + 0x360 + 0x31, away);
+        if self.r.one_in(3) { let area = self.r.pick(areas); self.u64(at + 0x360 + 0x60, area as u64) }
+        if self.r.one_in(3) { let area = self.r.pick(areas); self.u64(at + 0x360 + 0x70, area as u64) }
+        if self.r.one_in(3) { let parent = self.r.pick(handles); self.u64(at + 0x4b0, parent) }
+        if self.r.one_in(2) { let last = self.r.below(14) as u32; self.u32(at + 0x4f0, last) }
+        if self.r.one_in(6) { let kind = self.r.below(5) as u32; self.u32(at + 0x4b8, kind) }
+        for offset in [0x58, 0x88, 0x98, 0xa8, 0xb0] { if self.r.one_in(2) { self.raw(at + offset) } }
+        for offset in [0x80, 0x90, 0xa0] { if self.r.one_in(2) { let count = self.r.below(300) as u32; self.u32(at + offset, count) } }
+        for offset in [engine_native::carmy::MOVEMENT_NUMERATOR, 0x650] { if self.r.one_in(3) { self.raw(at + offset) } }
+        for offset in [cunit::RETREAT, cunit::WITHDRAWAL, cunit::EXILED, cunit::STRATEGIC_REDEPLOYMENT] { if self.r.one_in(3) { let value = self.r.below(256) as u8; self.u8(at + offset, value) } }
+        if self.r.one_in(3) { let transfer = self.r.below(3) * 0x1000; self.u64(at + cunit::NAVAL_TRANSFER_MEMBERSHIP, transfer) }
+        if self.r.one_in(3) { let place = self.r.pick(places); self.u64(at + cunit::MOVEMENT_TARGET, place as u64) }
+    }
+
+    fn designs(&mut self) -> Vec<usize> {
+        (1..=12).map(|nth| {
+            let design = self.object(0x10, equipment_variant_identity::VTABLE_RVA);
+            let kind = if nth == 12 { BATTLE } else { u64::from(cequipment_variant::REFERENCE_TYPE) };
+            self.u64(design + 8, nth << 32 | kind);
+            design
+        }).collect()
+    }
+
+    fn ship(&mut self, at: usize, designs: &[usize]) {
+        let name = self.read(at + after_strength(0x818));
+        if name != 0 && self.r.one_in(2) { let design = self.r.pick(designs); self.u64(name + cname_group_member::NAMING_EQUIPMENT, design as u64) }
+        if name != 0 && self.r.one_in(4) { self.text(name + cname_group_member::OVERRIDE_NAME) }
+        if name != 0 && self.r.one_in(3) { let (kind, made) = (self.r.below(6) as u32, self.r.below(2) as u8); self.u32(name + cname_group_member::TYPE, kind); self.u8(name + cname_group_member::FLAG_B, made) }
+        if self.r.one_in(3) { let sunk = (self.r.below(40) as u32).wrapping_sub(3); self.u32(at + 0x3c, sunk) }
+        if self.r.one_in(2) {
+            let (has, holds) = (if self.r.one_in(20) { 2 } else { self.r.below(2) as u8 }, u8::from(!self.r.one_in(5)));
+            self.u8(at + after_strength(0x801), has); self.u8(at + after_strength(0x802), holds);
+        }
+        for entry in 0..2 {
+            let design = self.read(self.read(at + cship::EQUIPMENT_POOL + cequipment_variant::pool::ITEMS) + entry * 16);
+            if design != 0 && self.r.one_in(4) { for offset in [0x414, 0x4b0] { let value = self.r.below(20) as u32; self.u32(design + after_strength(offset), value) } }
+        }
+        if self.r.one_in(15) { let base = self.r.pick(designs); self.u64(at + after_strength(cship::CARRIER_AIR_BASE), base as u64) }
         if self.r.one_in(12) {
             let count = 1 + self.r.below(3) as usize;
             let hits = self.list(at + after_strength(0x918), count, 16);
