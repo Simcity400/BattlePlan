@@ -115,6 +115,12 @@ pub fn Path.name(path: Path) -> Option<str> {
     if all.is_empty() || all[all.len() - 1].rank != NAME { return .None }
     .Some(all[all.len() - 1].text.clone())
 }
+/// The name of the folder it lies in, `Path::parent` and its `file_name`.
+pub fn Path.folder_name(path: Path) -> Option<str> {
+    let all = parts(path.text)
+    if all.len() < 2 || all[all.len() - 1].rank == ROOT || all[all.len() - 2].rank != NAME { return .None }
+    .Some(all[all.len() - 2].text.clone())
+}
 /// Where the ending of a name begins, its dot. A name that begins with its only dot has none.
 priv fn dot_of(name: str) -> Option<u64> {
     if name == ".." { return .None }

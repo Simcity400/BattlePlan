@@ -115,8 +115,15 @@ pub enum Save<T> {
 @derive(Eq)
 pub struct Persisted<T> { priv state: Save<T>, priv mint: Mint, priv failures: u32 }
 
-@derive(Eq)
-pub enum SaveEvent<T> { Change(T), Retry, Written(Token), NotWritten(Token, str) }
+@derive(Eq, game.json.Serde)
+pub enum SaveEvent { Retry, Written(Token), NotWritten(Token, str) }
+pub fn SaveEvent.reply(event: SaveEvent) -> Option<Token> {
+    match event {
+        .Retry => .None
+        .Written(token) => .Some(token)
+        .NotWritten(token, _) => .Some(token)
+    }
+}
 /// The one thing that has to be done: writing the document.
 @derive(Eq)
 pub struct Write<T> { pub token: Token, pub document: T }
@@ -176,12 +183,8 @@ priv fn Persisted.settle<T: std.Eq + std.Clone>(mut p: Persisted<T>, failed: Opt
     p.state = if failed is .Some(why) { .Failed { value: move newest, disk: move disk, why: why.clone() } } else { .Saved { value: move newest } }
     []
 }
-pub fn Persisted.step<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move event: SaveEvent<T>) -> Vec<Write<T>> fails { Undone } {
-    match move event {
-        .Change(value) => {
-            Document.check<T>(value)?
-            p.change(move value)?
-        }
+pub fn Persisted.step<T: std.Eq + std.Clone>(mut p: Persisted<T>, event: SaveEvent) -> Vec<Write<T>> fails { Undone } {
+    match event {
         .Retry => {
             let .Failed { value, disk, .. } = p.state.clone() else { fail .NotNow }
             p.write(move value, move disk)
@@ -192,11 +195,13 @@ pub fn Persisted.step<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, mov
         }
         .NotWritten(token, why) => {
             check_awaited(token, p.awaited())?
-            p.settle(.Some(why))
+            p.settle(.Some(why.clone()))
         }
     }
 }
-priv fn Persisted.change<T: std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
+/// The app has changed the document. One that breaks its rules is not taken.
+pub fn Persisted.change<T: Document + std.Eq + std.Clone>(mut p: Persisted<T>, move value: T) -> Vec<Write<T>> fails { Undone } {
+    Document.check<T>(value)?
     let is_failed = p.state is .Failed { .. }
     if !is_failed && p.value() == value { fail .Unchanged }
     let disk: T = match p.state {

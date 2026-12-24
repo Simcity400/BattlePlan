@@ -1,0 +1,54 @@
+/// The dialog in which a theme is made or changed.
+namespace settings.choices
+
+/// `base` is the saved theme that is changed, if it is one. `half` is the variant that is shown.
+@derive(Eq, game.json.Serde)
+pub struct Editing { pub base: Option<settings.look.Theme>, pub draft: settings.look.Theme, pub half: settings.look.Half }
+@derive(Eq)
+pub enum ThemeEditor { Closed, Editing(Editing) }
+@derive(Eq, game.json.Serde)
+pub enum ThemeEvent { @game.json.Serde(fields: true) Begin(Editing), Edit(settings.look.Theme), Half(settings.look.Half), Save, Cancel }
+/// A theme to keep, in place of the one with the id `replacing`.
+@derive(Eq)
+pub struct SavedTheme { pub theme: settings.look.Theme, pub replacing: Option<str> }
+
+pub fn ThemeEditor.is_closed(editor: ThemeEditor) -> bool { editor is .Closed }
+pub fn ThemeEditor.kind(editor: ThemeEditor) -> str { if editor is .Closed { "closed" } else { "editing" } }
+/// The name of a theme with changes that aren't saved.
+pub fn ThemeEditor.unsaved(editor: ThemeEditor) -> Option<str> { if editor is .Editing(held) && held.base != .Some(held.draft.clone()) { .Some(game.text.trim(held.draft.name).to_owned()) } else { .None } }
+pub fn ThemeEditor.draft(editor: ThemeEditor) -> Option<settings.look.Theme> { if editor is .Editing(held) { .Some(held.draft.clone()) } else { .None } }
+pub fn ThemeEditor.half(editor: ThemeEditor) -> Option<settings.look.Half> { if editor is .Editing(held) { .Some(held.half) } else { .None } }
+
+pub fn ThemeEditor.step(mut editor: ThemeEditor, event: ThemeEvent) -> Option<SavedTheme> fails { settings.machine.Undone } {
+    if event is .Begin(asked) {
+        if !(editor is .Closed) { fail .NotNow }
+        if asked.draft.is_bare() { fail settings.machine.refused(settings.look.NO_VARIANT) }
+        editor = .Editing(Editing { base: asked.base.clone(), draft: asked.draft.clone(), half: asked.draft.shown(asked.half) })
+        return .None
+    }
+    let .Editing(held) = editor.clone() else { fail .NotNow }
+    match event {
+        .Edit(next) => {
+            if next.is_bare() { fail settings.machine.refused(settings.look.NO_VARIANT) }
+            if held.draft == next { fail .Unchanged }
+            editor = .Editing(Editing { base: held.base, draft: next.clone(), half: next.shown(held.half) })
+        }
+        .Half(half) => {
+            if held.half == half { fail .Unchanged }
+            if !held.draft.has(half) { fail settings.machine.refused(settings.look.no_variant(half)) }
+            held.half = half
+            editor = .Editing(held)
+        }
+        .Save => {
+            if game.text.trim(held.draft.name).is_empty() { fail settings.machine.refused(NAME_A_THEME) }
+            if held.draft.style.backdrop is .Clear { fail settings.machine.refused(CLEAR_NOT_AVAILABLE) }
+            editor = .Closed
+            if held.base == .Some(held.draft.clone()) { return .None }
+            let replacing: Option<str> = if held.base is .Some(base) { .Some(base.id.clone()) } else { .None }
+            return .Some(SavedTheme { theme: held.draft, replacing })
+        }
+        .Cancel => editor = .Closed
+        .Begin(_) => fail .NotNow
+    }
+    .None
+}

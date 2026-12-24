@@ -1,0 +1,212 @@
+/// What follows from a change: the clock, the header, the map, the export and what is written go with the campaign and the settings.
+namespace settings.app
+
+fn App.settle(mut app: App, shown: Option<settings.details.Shown>, at: Option<settings.campaigns.Moment>, before: settings.choices.Settings, mut effects: Vec<AppEffect>) {
+    app.follow_settings(before, mut effects)
+    app.follow_shown(shown, mut effects)
+    app.follow_details(mut effects)
+    app.follow_header(at, mut effects)
+    app.follow_maps(mut effects)
+    app.follow_export(mut effects)
+    loop {
+        app.follow_layout_save(mut effects)
+        app.follow_frames()
+        if !app.follow_leaving(mut effects) { break }
+    }
+    app.follow_expanded()
+    if app.input.grab().is_some() && app.input.grab() != app.map_input() { for effect in app.release_grab() { effects.push(effect.clone()) } }
+    let speed = app.speed_scale().speed(app.chosen_speed())
+    if speed != app.playback.speed() { let _ = try app.playback.step(.Speed(speed)) }
+}
+
+priv fn App.follow_settings(mut app: App, before: settings.choices.Settings, mut effects: Vec<AppEffect>) {
+    let folders = app.folders()
+    let previous = app.session.over(before.folders.without(app.set_aside))
+    if folders.recordings != previous.recordings {
+        if folders.recordings is .Some(folder) {
+            if (try app.library.set_folder(folder)) is .Ok(list) { for effect in library_effects(list) { effects.push(effect.clone()) } }
+        } else { let _ = try app.library.clear() }
+    }
+    if (folders.game != previous.game || folders.user != previous.user) && app.map.is_failed() {
+        // The map may have failed for want of the right folder.
+        let key = app.map_key()
+        if (try app.map.step(.Retry)) is .Ok(found) { for effect in map_effects(key, found) { effects.push(effect.clone()) } }
+    }
+    if app.settings.value().channel != before.channel && (try app.update.follow_channel()) is .Ok(check) { effects.push(.Update(check)) }
+}
+
+priv fn App.follow_shown(mut app: App, before: Option<settings.details.Shown>, mut effects: Vec<AppEffect>) {
+    for effect in effects {
+        let .Campaign(role, own) = effect else { continue }
+        if !(own is .Release { .. }) { continue }
+        app.assigning.retain({ waiting => waiting.role != role })
+        if app.headers.get_cloned(role) is .Some(held) {
+            let next = held.clone()
+            let _ = try next.header.step(.Reset)
+            next.recording = .None
+            app.headers.insert(role, next)
+        }
+    }
+    let axis: Option<game.time.Extent> = if app.compare() is .Some(compare) { .Some(compare.axis()) } else { .None }
+    let now = app.shown()
+    let is_same = now == before
+    let resumed: Option<i32> = if app.resume is .Some(held) && app.campaigns.shown_role() == .Some(held.role) { .Some(held.place.hour) } else { .None }
+    if is_same && app.playback.extent() == axis {
+        if resumed is .Some(hour) { let _ = try app.playback.step(.Seek(hour)) }
+        return
+    }
+    let (.Some(shown), .Some(hours)) = (now, axis) else {
+        let _ = try app.playback.step(.Close)
+        return
+    }
+    let sample = app.playback.sample()
+    if before is .Some(held) && held.recording == shown.recording && held.branch == shown.branch && sample is .Some(own) && own.branch == shown.branch {
+        // The same history with more hours, or from a file that was written anew: the clock keeps its place.
+        let event: settings.play.PlaybackEvent = if held.revision == shown.revision { .Extend { branch: shown.branch, extent: hours } } else { .Follow { branch: shown.branch, extent: hours } }
+        if (try app.playback.step(event)).is_ok() { return }
+    }
+    let at: i32 = if app.campaigns.shown() is .Some(open) { open.branch.extent.last } else { hours.last }
+    if sample is .Some(own) && own.hour() >= hours.first && own.hour() <= hours.last { at = own.hour() }
+    if resumed is .Some(hour) && hour >= hours.first && hour <= hours.last { at = hour }
+    let was_playing = is_same && sample is .Some(own) && own.playing
+    let _ = try app.playback.step(.Open { branch: shown.branch, extent: hours, at })
+    if was_playing { let _ = try app.playback.step(.Play) }
+}
+priv fn App.follow_details(mut app: App, mut effects: Vec<AppEffect>) { if (try app.follow_with_details(app.shown())) is .Ok(found) { for effect in found { effects.push(effect.clone()) } } }
+
+priv fn App.follow_header(mut app: App, before: Option<settings.campaigns.Moment>, mut effects: Vec<AppEffect>) {
+    for role in app.campaigns.roles() {
+        let .Some(slot) = app.campaigns.slot(role) else { continue }
+        let .Open(open) = slot.state() else { continue }
+        let recording = open.recording.id.clone()
+        let held = app.headers.get_cloned(role) ?? Headed { recording: .None, header: settings.campaigns.Header.new() }
+        if held.recording != .Some(recording.clone()) {
+            let _ = try held.header.step(.Reset)
+            held.recording = .Some(recording)
+        }
+        app.headers.insert(role, held)
+    }
+    let (.Some(role), .Some(at)) = (app.campaigns.shown_role(), app.moment()) else { return }
+    if before == .Some(at) && app.resume.is_none() { return }
+    if app.headers.get_cloned(role) is .Some(held) {
+        let next = held.clone()
+        if (try next.header.step(.At(at))) is .Ok(found) { for effect in header_effects(role, found) { effects.push(effect.clone()) } }
+        app.headers.insert(role, next)
+    }
+    let .Some(resumed) = app.resume.clone() else { return }
+    app.resume = .None
+    if resumed.role == role && resumed.place.header is .Some(pick) && app.headers.get_cloned(role) is .Some(held) { add(mut effects, try app.headed(role, held, .Choose { pick: pick.clone(), at })) }
+}
+
+/// Where the map belongs now.
+priv fn App.wanted_place(app: App) -> Option<settings.map.MapSurface> {
+    if app.campaigns.shown().is_none() { return .None }
+    if app.popout.is_open() { return .Some(.PopOut) }
+    let place: Option<settings.map.MapSurface> = .None
+    match app.page() {
+        .Map => place = .Some(.Page)
+        .Settings(_) => return .None
+        .Analytics => {
+            let tiles = app.map_tiles()
+            let first: Option<settings.pages.PlacementId> = if tiles.is_empty() { .None } else { .Some(tiles[0]) }
+            if settings.machine.either(app.chosen.get_cloned(app.pages.shown()), first) is .Some(id) { place = .Some(.Widget(id)) }
+        }
+    }
+    match app.borrowed {
+        .None => place
+        .Read => .Some(place ?? .Battle)
+        .Show => .Some(.Battle)
+    }
+}
+priv fn App.follow_maps(mut app: App, mut effects: Vec<AppEffect>) {
+    let showing = app.showing()
+    if showing.is_none() && !app.popout.is_closed() && (try app.popout.step(.Close)) is .Ok(found) && found is .Some(effect) { effects.push(.PopOut(effect)) }
+    let page = app.pages.shown()
+    if app.chosen.get_cloned(page) is .Some(id) && !app.map_tiles().contains(id) { let _ = app.chosen.remove(page) }
+    let left = app.map_key()
+    let next = app.wanted_place()
+    if app.place.is_some() && next.is_some() && app.place != next && app.map.is_ready() { effects.push(.Map(left, .PointerGone)) }
+    app.place = next
+    let is_wanted = showing.is_some() && (app.place.is_some() || app.popout.is_opening())
+    if !is_wanted { app.step_map(left, .Close, mut effects) }
+    let .Some(shown) = showing else {
+        if app.map.end_parked() is .Some(effect) { effects.push(.Map(left, effect)) }
+        return
+    }
+    let key = app.map_key()
+    let aircraft: Option<str> = if app.notes.value().of(shown.recording) is .Some(notes) { notes.aircraft.clone() } else { .None }
+    if !app.map.shows_history(shown) { app.map.set_aircraft(aircraft) }
+    app.step_map(key, .Shows(.Some(shown)), mut effects)
+    app.map.show_occupation(key is .Widget(_) && page.text == "occupation")
+    if app.launch is .Some(held) && app.campaigns.shown_role() == .Some(held.role) {
+        if held.launch.camera is .Some(place) { app.map.keep_place(place) }
+        app.launch = .None
+    }
+    if !is_wanted { return }
+    let camera = app.map.camera()
+    camera.aircraft = aircraft
+    app.step_map(key, .Camera(camera), mut effects)
+    if app.map.is_closed() { app.step_map(key, .Open, mut effects) }
+}
+priv fn App.step_map(mut app: App, key: settings.map.MapSurface, event: settings.map.MapEvent, mut effects: Vec<AppEffect>) { if (try app.map.step(event)) is .Ok(found) { for effect in map_effects(key, found) { effects.push(effect.clone()) } } }
+
+fn App.is_open(app: App, recording: settings.campaigns.RecordingId) -> bool {
+    for role in app.campaigns.roles() { if app.campaigns.shown_in(role) is .Some(shown) && shown.recording.id == recording { return true } }
+    false
+}
+priv fn App.follow_export(mut app: App, mut effects: Vec<AppEffect>) {
+    let event: settings.export.ExportEvent = .Cancel
+    if app.export.configuring() is .Some(held) {
+        let job = held.job
+        if !app.is_open(job.recording) { event = .Closed(job.recording.clone()) } else {
+            let .Some(now) = app.shown_for(job) else { return }
+            event = .Moved(now)
+        }
+    } else if !(app.export.state() is .Running { job, .. } && !app.is_open(job.recording)) { return }
+    if (try app.export.step(event)) is .Ok(found) { for effect in export_effects(found) { effects.push(effect.clone()) } }
+}
+/// What the export dialog has to go over to, if anything behind it has changed.
+priv fn App.shown_for(app: App, job: settings.export.Job) -> Option<settings.export.ShownNow> {
+    let own = app.campaigns.shown_role()?
+    if app.campaigns.shown().is_none() { return .None }
+    let role = job.source_role(own) catch { _ => own }
+    let shown = app.campaigns.shown_in(role)?
+    let extent = shown.branch.extent
+    let options = app.map_options_for(.Some(role))
+    let is_bound = job.bound_recording(app.campaigns) is .Some(bound) && bound.0 == role
+    if job.branch == shown.branch.id && job.extent == extent && is_bound && job.framed.map.country == options.country && job.framed.map.country_slot == options.country_slot { return .None }
+    let (hour, span): (i32, Option<game.time.Extent>) = (extent.first, .None)
+    if app.comparing([role]) is .Some(compare) && compare.offset(role) is .Some(shift) {
+        if app.sample() is .Some(sample) { hour = sample.hour().saturating_add(shift) }
+        if app.timeline_span is .Some(seen) { span = .Some(game.time.Extent { first: seen.first.saturating_add(shift), last: seen.last.saturating_add(shift) }) }
+    }
+    .Some(settings.export.ShownNow { recording: shown.recording.id.clone(), branch: shown.branch.id, extent, hour, span, reader: settings.export.ReaderBinding.for_role(app.campaigns, role), map: options })
+}
+
+priv fn App.follow_layout_save(mut app: App, mut effects: Vec<AppEffect>) {
+    if app.layouts.value() == app.pages.document() { return }
+    if (try app.layouts.change(app.pages.document().to_owned())) is .Ok(writes) { for effect in layouts_effects(writes) { effects.push(effect.clone()) } }
+}
+priv fn App.follow_frames(mut app: App) {
+    if (try app.frames.follow(app.pages.place())).is_ok() { app.assigning = [] }
+    if app.frames.about() is .Some(id) && app.pages.placement(id).is_none() { app.frames.lose(id) }
+}
+/// Whether closing went on, so that there may be more to follow.
+priv fn App.follow_leaving(mut app: App, mut effects: Vec<AppEffect>) -> bool {
+    if !(app.leaving is .Asking { .. } | .Finishing { .. }) { return false }
+    let outcome = try app.leaving.follow(app.unsaved())
+    let .Ok(found) = outcome else { return false }
+    for effect in app.carry_out(found) { effects.push(effect.clone()) }
+    true
+}
+priv fn App.follow_expanded(mut app: App) {
+    let recording: Option<settings.campaigns.RecordingId> = if app.campaigns.shown() is .Some(shown) { .Some(shown.recording.id.clone()) } else { .None }
+    if recording != app.expanded_for {
+        app.expanded = std.BTreeMap.new()
+        app.expanded_for = recording
+    }
+    for item in app.expanded.entries_cloned() {
+        let is_there = app.pages.placements_of(item.0) is .Some(placements) && placements.any({ placement => placement.id == item.1 })
+        if !is_there { let _ = app.expanded.remove(item.0) }
+    }
+}

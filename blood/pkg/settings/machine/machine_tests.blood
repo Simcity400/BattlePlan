@@ -42,9 +42,9 @@ test "what is no document of ours is told apart" {
 priv fn sized(size: u8) -> Sample { Sample { size, words: [] } }
 test "the newest state is written last" {
     let p = Persisted.loaded(sized(1))
-    let first = p.step(.Change(sized(2)))?
+    let first = p.change(sized(2))?
     assert first.len() == 1 && first[0].document == sized(2) && p.kind() == "saving"
-    assert p.step(.Change(sized(3)))?.is_empty()
+    assert p.change(sized(3))?.is_empty()
     assert p.disk() == sized(1) && p.value() == sized(3)
     let second = p.step(.Written(first[0].token))?
     assert second.len() == 1 && second[0].document == sized(3) && p.disk() == sized(2)
@@ -53,7 +53,7 @@ test "the newest state is written last" {
 }
 test "a failed write is kept and tried again" {
     let p = Persisted.loaded(sized(1))
-    let first = p.step(.Change(sized(2)))?
+    let first = p.change(sized(2))?
     assert p.step(.NotWritten(first[0].token, "full"))?.is_empty()
     assert p.kind() == "failed" && p.failures() == 1 && p.value() == sized(2) && p.disk() == sized(1)
     let again = p.step(.Retry)?
@@ -61,12 +61,12 @@ test "a failed write is kept and tried again" {
     let _ = p.step(.NotWritten(again[0].token, "full"))?
     assert p.failures() == 2
     // Back to what the disk holds: nothing is left to do.
-    assert p.step(.Change(sized(1)))?.is_empty() && p.kind() == "saved" && p.failures() == 0
+    assert p.change(sized(1))?.is_empty() && p.kind() == "saved" && p.failures() == 0
 }
 test "a document that breaks its rules is not taken" {
     let p = Persisted.loaded(sized(1))
-    assert (try p.step(.Change(sized(201)))) is .Err(.Refused { .. })
-    assert (try p.step(.Change(sized(1)))) is .Err(.Unchanged)
+    assert (try p.change(sized(201))) is .Err(.Refused { .. })
+    assert (try p.change(sized(1))) is .Err(.Unchanged)
     assert (try p.step(.Retry)) is .Err(.NotNow)
 }
 

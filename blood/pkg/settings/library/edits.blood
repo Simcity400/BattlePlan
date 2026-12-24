@@ -1,0 +1,98 @@
+/// What is changed about a recording's file: its name and the flag of its campaign.
+namespace settings.library
+
+@derive(Eq, game.json.Serde)
+pub struct Rename { pub recording: settings.campaigns.RecordingId, pub path: settings.paths.Path, pub name: str }
+@derive(Eq, game.json.Serde)
+pub struct Flag { pub recording: settings.campaigns.RecordingId, pub tag: Option<str> }
+@derive(Eq, game.json.Serde)
+pub enum Job { @game.json.Serde(fields: true) Rename(Rename), @game.json.Serde(fields: true) Flag(Flag) }
+pub fn Job.name(job: Job) -> str { if job is .Rename(_) { "recording rename" } else { "campaign flag" } }
+pub fn Job.failure(job: Job) -> str { if job is .Rename(_) { "Recording Not Renamed" } else { "Campaign Flag Not Changed" } }
+@derive(Eq, game.json.Serde)
+pub struct Finished {
+    pub warning: Option<str>
+    /// The flags of all campaigns as they are now.
+    pub flags: Option<std.BTreeMap<settings.campaigns.RecordingId, str>>
+    @game.json.Serde(default: true, leave_out: true) pub renamed: Option<settings.paths.Path>
+}
+@derive(Eq, game.json.Serde)
+pub enum JobResult { Ok(Finished), Err(str) }
+@derive(Eq)
+pub enum Task { Idle, Running { job: Job, token: settings.machine.Token }, Failed { job: Job, why: str }, Warned { why: str } }
+@derive(Eq, game.json.Serde)
+pub struct DoneJob { pub token: settings.machine.Token, pub result: JobResult }
+@derive(Eq, game.json.Serde)
+pub enum EditsEvent { Do(Job), @game.json.Serde(fields: true) Done(DoneJob), Retry, Dismiss }
+pub fn EditsEvent.reply(event: EditsEvent) -> Option<settings.machine.Token> { if event is .Done(e) { .Some(e.token) } else { .None } }
+@derive(Eq)
+pub struct RunJob { pub token: settings.machine.Token, pub job: Job }
+
+@derive(Eq)
+pub struct Edits {
+    priv task: Task
+    priv flags: std.BTreeMap<settings.campaigns.RecordingId, str>
+    /// The app has changed flags itself, so what was read before counts no more.
+    priv written: bool
+    priv renamed: Option<settings.paths.Path>
+    priv mint: settings.machine.Mint
+}
+pub fn Edits.new() -> Edits { Edits { task: .Idle, flags: std.BTreeMap.new(), written: false, renamed: .None, mint: settings.machine.Mint.new() } }
+pub fn Edits.task(edits: Edits) -> view Task from { edits } { edits.task }
+pub fn Edits.flag(edits: Edits, recording: settings.campaigns.RecordingId) -> Option<str> { edits.flags.get_cloned(recording) }
+/// Where the file lies that was renamed last.
+pub fn Edits.renamed(edits: Edits) -> Option<settings.paths.Path> { edits.renamed.clone() }
+pub fn Edits.is_busy(edits: Edits) -> bool { edits.task is .Running { .. } }
+pub fn Edits.kind(edits: Edits) -> str {
+    match edits.task {
+        .Idle => "idle"
+        .Running { .. } => "running"
+        .Failed { .. } => "failed"
+        .Warned { .. } => "warned"
+    }
+}
+pub fn Edits.awaited(edits: Edits) -> Option<settings.machine.Token> { if edits.task is .Running { token, .. } { .Some(token) } else { .None } }
+priv fn Edits.run(mut edits: Edits, job: Job) -> Option<RunJob> {
+    let token = edits.mint.next()
+    edits.task = .Running { job: job.clone(), token }
+    edits.renamed = .None
+    .Some(RunJob { token, job: job.clone() })
+}
+/// The flags as they were read from the disk.
+pub fn Edits.load(mut edits: Edits, flags: std.BTreeMap<settings.campaigns.RecordingId, str>) fails { settings.machine.Undone } {
+    if edits.written || flags == edits.flags { fail .Unchanged }
+    edits.flags = flags.clone()
+}
+pub fn Edits.step(mut edits: Edits, event: EditsEvent) -> Option<RunJob> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, edits.awaited())? }
+    match event {
+        .Do(job) => {
+            if edits.is_busy() { fail .NotNow }
+            edits.run(job)
+        }
+        .Done(e) => {
+            let .Running { job, .. } = edits.task.clone() else { fail .NotNow }
+            match e.result {
+                .Ok(done) => {
+                    edits.renamed = done.renamed.clone()
+                    if done.flags is .Some(flags) {
+                        edits.flags = flags.clone()
+                        edits.written = true
+                    }
+                    edits.task = if done.warning is .Some(why) { .Warned { why: why.clone() } } else { .Idle }
+                }
+                .Err(why) => edits.task = .Failed { job, why: why.clone() }
+            }
+            .None
+        }
+        .Retry => {
+            let .Failed { job, .. } = edits.task.clone() else { fail .NotNow }
+            edits.run(job)
+        }
+        .Dismiss => {
+            if !(edits.task is .Failed { .. } | .Warned { .. }) { fail .NotNow }
+            edits.task = .Idle
+            .None
+        }
+    }
+}
