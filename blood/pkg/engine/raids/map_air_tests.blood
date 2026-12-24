@@ -615,3 +615,9 @@ test "no list of the map's air mode is trusted with memory" {
     assert overridden(DETECTION_OVERRIDES, [(1, 5), (2, 6)]).tear { made => let _ = try detected(made) } == 1
     assert radars().tear { made => let _ = try read_radars(made) } > 2
 }
+test "missions and what was read of their wings come in pairs, or not at all" {
+    provide { engine.memory.Memory.Recorded(flight(8, 3).image()), exe.sites.Sites.Synthetic(engine.naval.made_program()), engine.memory.Known.Nothing } {
+        let spotting = SpottingFactors.new()
+        assert engine.naval.why(try MapAirSortieInputs.read_missions([FLOWN], .Some([]), mut spotting)) == "air mission execution batch size invalid"
+    }
+}
