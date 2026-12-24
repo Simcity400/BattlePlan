@@ -151,8 +151,9 @@ pub fn CountryNavalMovementInputsReader.observe_navy(reader: CountryNavalMovemen
 }
 
 /// Calls `each` for the places from 0 up to `count`, also for those that the list does not have. Where the list of the game
-/// ends before its own count, because that count is torn, the walk ends as well, after a page of places that cannot be read.
-/// Answers how many places were told: with fewer than `count` the navies are not known. Nobody may make room by `count`.
+/// ends before its own count, because that count is torn, the walk ends as well: after a page of places that were all refused.
+/// Answers how many places were told; with fewer than `count` the navies are not known. Nobody may make room by `count`,
+/// also when it comes from `bounds`. The game has one place for each country.
 pub fn CountryNavalMovementInputsReader.observe_navies_range(reader: CountryNavalMovementInputsReader, count: u64, each: (u32, Result<NavyInputs, engine.memory.Refused>) -> ()) -> u64 needs { engine.memory.Game } {
     let listed: u64 = 0
     if reader.manager is .Ok(.Some(manager)) {
@@ -162,16 +163,15 @@ pub fn CountryNavalMovementInputsReader.observe_navies_range(reader: CountryNava
             let some = std.num.min(listed - first, engine.memory.PAGE)
             let pointers = [engine.memory.read<u64>(manager.navies.data.wrapping_add((first + i) * 8)) for i in 0..some]
             let rows = engine.memory.gather([pointer ?? 0 for pointer in pointers], NAVY)
+            let has_navy = false
             for i in 0..some {
                 let slot = (first + i).to_u32()
-                each(slot, if pointers[i].is_none() { try refused(NO_POINTER) } else { try manager.navy_in(slot, rows, i) })
+                let navy: Result<NavyInputs, engine.memory.Refused> = if pointers[i].is_none() { try refused(NO_POINTER) } else { try manager.navy_in(slot, rows, i) }
+                if navy is .Ok(_) { has_navy = true }
+                each(slot, navy)
             }
             first += some
-            if first < listed {
-                let is_there = false
-                for pointer in pointers { if pointer.is_some() { is_there = true } }
-                if !is_there { return first }
-            }
+            if !has_navy && first < listed { return first }
         }
     }
     for slot in listed..count { each(slot.to_u32(), try reader.observe_navy(slot.to_u32())) }

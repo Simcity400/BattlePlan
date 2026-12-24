@@ -153,6 +153,7 @@ priv fn push_weather(state: u64, areas: [u64], mut out: str) needs { engine.memo
 }
 priv fn push_night(night: engine.raids.HeldNight, areas: [u64], mut out: str) needs { engine.memory.Game } {
     let wanted: Vec<u64> = [areas[i] for i in 0..areas.len() if i % 23 == 0]
+    if areas.len() > 6 { wanted.push(areas[6]) }
     wanted.push(0)
     for area in wanted {
         let id = engine.memory.read<u32>(area.wrapping_add(engine.world.StrategicRegion.ID.offset))

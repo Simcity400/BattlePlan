@@ -90,10 +90,9 @@ pub fn naval<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, found:
     let count = slots.unwrap_or(0);
     for slot in [0, 1, count / 2, count.saturating_sub(1), count] { line!(out, "navy at", reader.observe_navy(slot as u32).map(|navy| (navy.slot, navy.present, navy.ledger_navy()))) }
     let (mut whole, mut told, mut is_there) = (String::new(), None, false);
-    let navies = word(memory, state + engine_native::cgame_state::STRATEGIC_NAVY_MANAGER).and_then(|manager| word(memory, manager + 8)).unwrap_or(0);
     reader.observe_navies_range(count, |slot, navy| {
         if told.is_some() { return }
-        is_there |= read::<u64>(memory, navies + slot as usize * 8).is_some();
+        is_there |= navy.is_ok();
         match navy { Err(why) => line!(&mut whole, "navy", slot, why), Ok(mut navy) => navy_inputs(memory, base, slot, &mut navy, &mut whole) }
         if (slot + 1) % 64 == 0 { if !is_there && slot as usize + 1 < count { told = Some(slot as usize + 1) } is_there = false }
     });

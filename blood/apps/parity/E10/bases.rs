@@ -144,7 +144,7 @@ fn missions<M: Memory>(memory: &M, base: usize, state: usize, found: &Found, reg
     });
     line!(out, "held night", night.as_ref().map(|night| night.is_some()).map_err(|why| *why));
     if let Ok(Some(night)) = &night {
-        for &region in regions.iter().step_by(23).chain([&0]) {
+        for &region in regions.iter().step_by(23).chain(regions.get(6)).chain([&0]) {
             let id = read::<u32>(memory, region + cstrategic_region::ID);
             line!(out, "night", night.applied(memory, base, region, id), night.applied(memory, base, region, Some(7)));
         }
@@ -304,7 +304,7 @@ fn torn_sites(countries: &[demand::Country], sites: &[demand::Site]) -> (Vec<boo
         for list in 0..2 {
             let own: Vec<usize> = (country.sites.start..country.sites.start + country.sites.len).filter(|&at| sites[at].list == list).collect();
             for (page, rows) in own.chunks(64).enumerate() {
-                let is_there = rows.iter().any(|&at| sites[at].base != 0 || sites[at].reason != Some("fuel demand graph pointer unreadable"));
+                let is_there = rows.iter().any(|&at| sites[at].base != 0);
                 if is_there || (page + 1) * 64 >= own.len() { continue }
                 for &at in &own[(page + 1) * 64..] { is_gone[at] = true }
                 is_torn[nth] = true;
