@@ -4,9 +4,27 @@ namespace naval.setup
 @derive(Copy, Eq, game.json.Serde)
 pub enum Goal { Trade, WinChance, FewestLosses, CapitalsSunk, ConvoysSunk, CheapestWin }
 pub const Goal.ALL: [Goal; 6] = [.Trade, .WinChance, .FewestLosses, .CapitalsSunk, .ConvoysSunk, .CheapestWin]
-pub fn Goal.name(goal: Goal) -> str { sys.missing() }
+pub fn Goal.name(goal: Goal) -> str {
+    match goal {
+        .Trade => "Best Production Trade"
+        .WinChance => "Highest Win Chance"
+        .FewestLosses => "Fewest Losses"
+        .CapitalsSunk => "Most Capital Ships Sunk"
+        .ConvoysSunk => "Most Convoys Sunk"
+        .CheapestWin => "Cheapest Fleet That Wins"
+    }
+}
 /// What a fleet reached of it: `1.8 : 1`, `62%`, `12,000 lost`.
-pub fn Goal.figure(goal: Goal, score: Score) -> str { sys.missing() }
+pub fn Goal.figure(goal: Goal, score: Score) -> str {
+    match goal {
+        .Trade => naval.setup.wording.trade(score.trade())
+        .WinChance => naval.setup.wording.percent(score.win)
+        .FewestLosses => "${naval.setup.wording.amount(score.lost)} lost"
+        .CapitalsSunk => "${naval.setup.wording.number(score.capitals_sunk, 1)} sunk"
+        .ConvoysSunk => "${naval.setup.wording.number(score.convoys_sunk, 1)} sunk"
+        .CheapestWin => naval.setup.wording.amount(score.cost)
+    }
+}
 
 /// What the search may change.
 @derive(Copy, Eq, game.json.Serde)
@@ -18,7 +36,14 @@ pub fn Free.usual() -> Free { Free { numbers: true, designs: true, orders: true,
 @derive(Copy, Eq, game.json.Serde)
 pub struct Limits { pub production: i64, pub year: i32, pub navy_experience: i64, pub rewards: u8, pub admiral_level: i32 }
 /// The limits for a side as it stands.
-pub fn Limits.usual(setup: Setup, side: u8, production: i64) -> Limits { sys.missing() }
+pub fn Limits.usual(setup: Setup, side: u8, production: i64) -> Limits {
+    let held: view Side = setup.sides[std.num.min(side, 1).to_u64()]
+    let rewards: u8 = 0
+    for nation in held.nations { nation.doctrine.tracks.for_each { _, track => rewards = std.num.max(rewards, track.rewards) } }
+    let level: i32 = 1
+    for admiral in held.commanders() { level = std.num.max(level, admiral.level) }
+    Limits { production, year: setup.conditions.year, navy_experience: 100 * SCALE, rewards, admiral_level: level }
+}
 
 @derive(Eq, game.json.Serde)
 pub struct Request {
@@ -45,7 +70,7 @@ pub struct Score {
 }
 pub fn Score.usual() -> Score { game.json.Serde.blank<Score>() }
 /// What the enemy lost for each unit of production lost. None without losses.
-pub fn Score.trade(score: Score) -> Option<f64> { sys.missing() }
+pub fn Score.trade(score: Score) -> Option<f64> { if score.lost > 0.0 { .Some(score.enemy_lost / score.lost) } else { .None } }
 
 @derive(Eq, game.json.Serde)
 pub struct Change { pub what: str, pub before: str, pub after: str }

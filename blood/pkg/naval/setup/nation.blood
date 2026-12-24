@@ -21,19 +21,60 @@ pub struct Nation {
 pub const OWN_BONUSES: str = "own_bonuses"
 
 /// The groups of convoys that hold any, in their order.
-pub fn Nation.merchants(nation: Nation) -> Vec<Convoys> { sys.missing() }
+pub fn Nation.merchants(nation: Nation) -> Vec<Convoys> {
+    let out: Vec<Convoys> = []
+    for group in nation.convoys { if group.count > 0 { out.push(group) } }
+    out
+}
 /// Whether a spirit is active, as an idea or by its bonuses.
-pub fn Nation.holds(nation: Nation, spirit: str) -> bool { sys.missing() }
+pub fn Nation.holds(nation: Nation, spirit: str) -> bool { nation.ideas.contains(spirit) || nation.bonuses.contains(spirit) }
 /// `wanted`, or with the first number from 2 on that no design of the country has.
-pub fn Nation.unused_name(nation: Nation, wanted: str) -> str { sys.missing() }
+pub fn Nation.unused_name(nation: Nation, wanted: str) -> str {
+    // One design has the name itself, so the others leave one of these numbers free.
+    let taken: Vec<bool> = Vec.filled(nation.designs.len() + 2, false)
+    let is_free = true
+    for design in nation.designs {
+        if design.name == wanted { is_free = false }
+        let number = number_behind(design.name, wanted)
+        if number < taken.len() { taken[number] = true }
+    }
+    if is_free { return wanted.clone() }
+    let number: u64 = 2
+    while taken[number] { number += 1 }
+    "$wanted $number"
+}
+/// The 3 of `Bismarck 3`, or 0 for a name that is not made like that.
+priv fn number_behind(name: str, wanted: str) -> u64 {
+    if name.len() < wanted.len() + 2 || !name.starts_with(wanted) || name.byte(wanted.len()) != ' ' { return 0 }
+    let first = name.byte(wanted.len() + 1)
+    // `03` and `+3` are names of their own.
+    if first < '1' || first > '9' { return 0 }
+    std.num.parse_u64(name[wanted.len() + 1..]) ?? 0
+}
 
-/// More ships than there is room for, even for their names alone.
-@derive(Eq)
-pub struct TooManyShips { pub design: str, pub count: u64 }
-pub fn TooManyShips.text(refused: TooManyShips) -> str { sys.missing() }
-/// The name of every ship of a group: its own, or the design's with a number that goes on through all groups of the design before it.
-/// Empty for a group that is not there. It is refused before any room is made.
-pub fn Nation.ship_names(nation: Nation, force: u64, group: u64) -> Vec<str> fails { TooManyShips } { sys.missing() }
+/// The names of the ships of a group. Each is made when it is asked for: a code can ask for billions of ships, and nothing here takes
+/// room for them.
+pub struct ShipNames { pub count: u32, priv nation: view Nation, priv force: u64, priv group: u64, priv first: u32 }
+/// A group that is not there has no ships. Behind 32 bits the numbers begin anew, as in the Rust app.
+@overflow(wrap)
+pub fn Nation.ship_names(nation: Nation, force: u64, group: u64) -> ShipNames from { nation } {
+    if force >= nation.forces.len() || group >= nation.forces[force].ships.len() { return ShipNames { count: 0, nation, force, group, first: 1 } }
+    let design = nation.forces[force].ships[group].design
+    let first: u32 = 1
+    for i in 0..force { for ships in nation.forces[i].ships { if ships.design == design { first += ships.count } } }
+    for i in 0..group { if nation.forces[force].ships[i].design == design { first += nation.forces[force].ships[i].count } }
+    ShipNames { count: nation.forces[force].ships[group].count, nation, force, group, first }
+}
+/// The name of the ship at a place of the group: its own, or the design's with a number that goes on through all groups of the design
+/// before it.
+pub fn ShipNames.name(names: ShipNames, at: u32) -> str requires at < names.count {
+    let nation: view Nation = names.nation
+    let group: view Group = nation.forces[names.force].ships[names.group]
+    let place = at.to_u64()
+    if place < group.names.len() && !game.text.trim(group.names[place]).is_empty() { return group.names[place].clone() }
+    let design = if group.design < nation.designs.len() { nation.designs[group.design].name.clone() } else { "" }
+    "$design ${names.first.wrapping_add(at)}"
+}
 
 @derive(Eq, game.json.Serde)
 pub struct Design {
@@ -58,19 +99,42 @@ pub fn Design.made_by(design: Design) -> Option<view Maker> from { design } { if
 @derive(Copy, Eq, game.json.Serde)
 pub enum Mission { Patrol, StrikeForce, ConvoyRaiding, ConvoyEscort, NoMission }
 pub const Mission.ALL: [Mission; 5] = [.Patrol, .StrikeForce, .ConvoyRaiding, .ConvoyEscort, .NoMission]
-pub fn Mission.name(mission: Mission) -> str { sys.missing() }
+pub fn Mission.name(mission: Mission) -> str {
+    match mission {
+        .Patrol => "Patrol"
+        .StrikeForce => "Strike Force"
+        .ConvoyRaiding => "Convoy Raiding"
+        .ConvoyEscort => "Convoy Escort"
+        .NoMission => "No Mission"
+    }
+}
 
 /// How much a task force risks, in the order of the game's rules.
 @derive(Copy, Eq, game.json.Serde)
 pub enum Boldness { DoNotEngage, Low, @game.json.Serde(default: true) Medium, High, AlwaysEngage }
 pub const Boldness.ALL: [Boldness; 5] = [.DoNotEngage, .Low, .Medium, .High, .AlwaysEngage]
-pub fn Boldness.name(risk: Boldness) -> str { sys.missing() }
+pub fn Boldness.name(risk: Boldness) -> str {
+    match risk {
+        .DoNotEngage => "Do Not Engage"
+        .Low => "Low"
+        .Medium => "Medium"
+        .High => "High"
+        .AlwaysEngage => "Always Engage"
+    }
+}
 
 @derive(Copy, Eq, game.json.Serde)
 pub enum RepairPriority { Never, @game.json.Serde(default: true) Low, Medium, High }
 pub const RepairPriority.ALL: [RepairPriority; 4] = [.Never, .Low, .Medium, .High]
 /// What `{:?}` prints in Rust, which the page shows.
-pub fn RepairPriority.name(level: RepairPriority) -> str { sys.missing() }
+pub fn RepairPriority.name(level: RepairPriority) -> str {
+    match level {
+        .Never => "Never"
+        .Low => "Low"
+        .Medium => "Medium"
+        .High => "High"
+    }
+}
 
 @derive(Eq, game.json.Serde)
 @game.json.Serde(blank: TaskForce.usual)
@@ -134,6 +198,16 @@ pub fn Group.fresh(design: u64, count: u32, experience: i64) -> Group {
     Group { design, count, strength: SCALE, organisation: SCALE, crew: SCALE, experience, names: [], damage: std.BTreeMap.new(), pride: false, medals: std.BTreeSet.new(), medal_bonuses: std.BTreeMap.new(), harm: .None }
 }
 fn Group.usual() -> Group { Group.fresh(0, 0, TRAINED) }
+/// Removes a design with its ships. The groups of later designs follow.
+fn Nation.remove_design(mut nation: Nation, at: u64) {
+    if at >= nation.designs.len() { return }
+    let _ = nation.designs.try_remove(at)
+    for force in mut nation.forces { force.remove_design(at) }
+}
+priv fn TaskForce.remove_design(mut force: TaskForce, at: u64) {
+    force.ships.retain { group => group.design != at }
+    for group in mut force.ships { if group.design > at { group.design -= 1 } }
+}
 /// What a recording says about a damaged ship: what is left of its attacks, and the stats that each broken part takes.
 @derive(Eq)
 pub struct Harm { pub attack: [i64; 5], pub parts: Vec<(u32, std.BTreeMap<str, i64>)> }
@@ -158,7 +232,10 @@ pub struct Commander {
 /// Nobody.
 pub fn Commander.usual() -> Commander { game.json.Serde.blank<Commander>() }
 /// The name, or `Unnamed Admiral` for one of whom anything else is known. None for nobody.
-pub fn Commander.title(commander: Commander) -> Option<view str> from { commander } { sys.missing() }
+pub fn Commander.title(commander: Commander) -> Option<view str> from { commander } {
+    if !commander.name.is_empty() { return .Some(commander.name) }
+    if commander == Commander.usual() { .None } else { .Some("Unnamed Admiral") }
+}
 
 @derive(Eq, game.json.Serde)
 pub struct Doctrine {
@@ -235,4 +312,10 @@ pub struct Convoys {
 @derive(Copy, Eq, game.json.Serde)
 pub enum Cargo { Trade, Troops, Invasion }
 pub const Cargo.ALL: [Cargo; 3] = [.Trade, .Troops, .Invasion]
-pub fn Cargo.name(cargo: Cargo) -> str { sys.missing() }
+pub fn Cargo.name(cargo: Cargo) -> str {
+    match cargo {
+        .Trade => "Trade Goods"
+        .Troops => "Troops"
+        .Invasion => "A Naval Invasion"
+    }
+}
