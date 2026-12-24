@@ -172,7 +172,7 @@ test "a dynamic modifier keeps what the game knows and names the rest" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let whole = made_game(folder.join("whole")?, [("common/dynamic_modifiers/a.txt", "made_dynamic = { icon = GFX_made enable = { always = yes } remove_trigger = { always = no } fixed_bonus = 0.5 made_mod = my_variable attacker_modifier = yes } odd_dynamic = { nothing = 0.1 other_mod = 2 }"), ("common/dynamic_modifiers/b.txt", "odd_dynamic = { nothing = 0.1 fixed_bonus = 3 custom_modifier_tooltip = MADE_TIP hidden_modifier = { other_mod = 4 } } spaced = { hidden_modifier = { blank_one = \" \t\" blank_two = \" 0.1 \" blank_three = \" x\" } }")])?
+        let whole = made_game(folder.join("whole")?, [("common/dynamic_modifiers/a.txt", "made_dynamic = { icon = GFX_made enable = { always = yes } remove_trigger = { always = no } fixed_bonus = 0.5 made_mod = my_variable attacker_modifier = yes } odd_dynamic = { nothing = 0.1 other_mod = 2 }"), ("common/dynamic_modifiers/b.txt", "odd_dynamic = { nothing = 0.1 fixed_bonus = 3 custom_modifier_tooltip = MADE_TIP hidden_modifier = { other_mod = 4 } } spaced = { hidden_modifier = { blank_one = \"- \t1\" blank_two = \" 0.1 \" blank_three = \" x\" } }")])?
         defer content.script.close_sample(move whole)
         let database = content.politics.dynamic_modifiers.read(whole.layers(), made_names())?
         let own = seen(database.find("made_dynamic")?)?.clone()
@@ -418,6 +418,12 @@ test "ideas by group; a later file changes them in their place" {
         let same = seen(fixed.idea("second_idea")?)?
         assert same.position == 1 && fixed.group_of(same) == "made_spirits" && same.sprite() == "GFX_idea_second_idea" && fixed.idea("nothing")? is .None
 
+        // Costs that are no numbers are told, each with its idea.
+        let costs = made_game(folder.join("costs")?, [("common/idea_tags/a.txt", TAGS), ("common/ideas/a.txt", "ideas = { made_spirits = { dear = { cost = x } kept = { cost = 1 removal_cost = 2 } sticky = { removal_cost = y } } }")])?
+        defer content.script.close_sample(move costs)
+        let told = std.text.join(spoken(content.politics.ideas.read(costs.layers(), made_names(), .Ok(made_rules()), [])?.2), " ")
+        assert told == "Ideas in common/ideas/a.txt: 2 content values failed native numeric conversion; the game's stored destinations are retained: dear: cost = x; sticky: removal_cost = y.."
+
         let tags = content.politics.ideas.read_tags(mount.layers(), made_names(), .Ok(made_rules()))?
         let people = seen(tags.resolve("made_chiefs")?)?
         assert people.name == "made_people" && people.cost == .Some(150.0) && people.kind is .None && people.ledger == 0x4 | 0x8 && people.politics_tab
@@ -444,16 +450,17 @@ test "an advisor without a name gets one drawn, unless a text names him" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let mount = made_game(folder.path(), made_ideas([("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER_x = { male = { names = { F } surnames = { G } } }")]))?
+        let mount = made_game(folder.path(), made_ideas([("common/ideas/c.txt", "ideas = { made_advisors = { texted_minister = { } own_minister = { } } }"), ("common/names/a.txt", "default = { male = { names = { A B C D E } surnames = { X Y Z } } } GER_x = { male = { names = { F } surnames = { G } } }")]))?
         defer content.script.close_sample(move mount)
         let (ideas, _, _) = content.politics.ideas.read(mount.layers(), made_names(), .Ok(made_rules()), ["made_chiefs"])?
         let lists = content.politics.names.read(mount.layers())?
-        let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("POLITICS_ADVISOR_NAME_PATTERN", r"$NAME$ $SURNAME$"), ("GER_second_idea", "x"), ("third_idea", "y"), ("SOV_open_market", "z")])?
+        let texts = content.texts.localisation.Localisation.from_pairs("l_english", [("POLITICS_ADVISOR_NAME_PATTERN", r"$NAME$ $SURNAME$"), ("GER_second_idea", "x"), ("third_idea", "y"), ("SOV_open_market", "z"), ("GER_texted_minister", "t"), ("own_minister", "o")])?
         let look = content.politics.idea_names.CountryLook { name_tag: "", original_or_own_tag: .Ok("GER"), cosmetic_tag: "", civil_war: .Ok(false) }
         let country = content.politics.idea_names.IdeaCountry { tag: "GER", slot: 5, look: .Some(look.clone()) }
         assert name_of(ideas, lists, texts, "second_idea", country)? == "made_name" && name_of(ideas, lists, texts, "nothing", country)? == "nothing" && name_of(ideas, lists, texts, "third_idea", country)? == "third_idea"
         // Its place 0, the country's slot 5 and its level 2 make the seed 7. A law and a spirit keep their own words.
         assert name_of(ideas, lists, texts, "made_minister", country)? == "*A Y" && name_of(ideas, lists, texts, "open_market", country)? == "open_market" && name_of(ideas, lists, texts, "first_idea", country)? == "First_Idea"
+        assert name_of(ideas, lists, texts, "texted_minister", country)? == "GER_texted_minister" && name_of(ideas, lists, texts, "own_minister", country)? == "own_minister"
         let fixed = ideas.to_static_lookup()
         assert content.politics.idea_names.idea_name_static(fixed, lists, texts, "made_minister", country)? == .Generated("A Y")
         country.look = .None
@@ -481,5 +488,74 @@ test "constants of the content, by their path" {
         defer content.script.close_sample(move mount)
         let constants = content.politics.script_constants.read(mount.layers())?
         assert constants.integer(["made_numbers", "first"])? == .Some(5) && constants.integer(["Made_Numbers", "second"])? == .Some(7) && constants.integer(["made_numbers", "third"])? is .None
+    }
+}
+
+priv const FIELDS: [(str, str, str, str, str); 18] = [
+    ("scorers", "common/scorers/country", "own = { targets = {", "} }", "value: target_array country state targets_dynamic target_non_existing state_target trigger: target_trigger target_root_trigger block: score list: targets other: limit nothing")
+    ("decisions", "common/decisions", "made_category = { own = {", "} }", "value: target_array state country targets_dynamic target_non_existing state_target war_with_on_remove war_with_on_complete war_with_on_timeout name priority cost alert_days fire_only_once desc cosmetic_tag days_remove days_re_enable days_mission_timeout days_decision_timeout is_good fixed_random_seed selectable_mission custom_cost_text war_with_target_on_remove war_with_target_on_complete war_with_target_on_timeout trigger: allowed available visible activation remove_trigger cancel_trigger custom_cost_trigger target_trigger target_root_trigger effect: remove_effect complete_effect timeout_effect cancel_effect block: modifier targeted_modifier ai_will_do highlight_states list: targets other: icon nothing")
+    ("decisions", "common/decisions/categories", "own = {", "}", "trigger: allowed visible available other: icon nothing")
+    ("decisions", "common/bop", "own = {", "}", "value: decision_category other: range nothing")
+    ("dynamic", "common/dynamic_modifiers", "own = {", "}", "value: icon attacker_modifier trigger: enable remove_trigger other: nothing")
+    ("goals", "common/factions/goals", "own = {", "}", "value: id group category locked_goal is_manifest auto_complete trigger: allowed visible available completed cancel effect: select_effect complete_effect cancel_effect remove_effect block: ai_will_do ratio_progress other: name description nothing")
+    ("goals", "common/factions/goals", "own = { ratio_progress = {", "} }", "value: min max total_amount completed_amount block: scale reversed range other: total_amount_collection completed_amount_collection progress_sections nothing")
+    ("goals", "common/factions/goals", "own = { ratio_progress = { progress_sections = { one = {", "} } } }", "value: min max effect: on_activate on_deactivate block: modifier rule other: nothing")
+    ("templates", "common/factions/templates", "own = {", "}", "value: icon can_leader_join_other_factions manifest trigger: visible available list: default_rules other: color goals name nothing")
+    ("upgrades", "common/factions/member_upgrades", "own = {", "}", "value: name desc icon upgrade_cost bonus block: ai_will_do other: nothing")
+    ("upgrades", "common/factions/member_upgrades/member_groups", "own = {", "}", "value: name desc icon upgrade_type default_upgrade display_as_percentage other: upgrades nothing")
+    ("compliance", "common/resistance_compliance_modifiers", "own = {", "}", "value: type tooltip icon small_icon threshold margin is_dynamic alert_level alert_margin trigger: visible enabled effect: on_enable on_disable block: state_modifier other: nothing")
+    ("opinions", "common/opinion_modifiers", "opinion_modifiers = { own = {", "} }", "value: value target trade days months years decay min_trust max_trust other: nothing")
+    ("balance", "common/bop", "own = {", "}", "value: left_side right_side decision_category initial_value block: range side other: on_activate on_deactivate nothing")
+    ("balance", "common/bop", "own = { side = {", "} }", "value: id icon block: range other: on_activate on_deactivate nothing")
+    ("balance", "common/bop", "own = { range = {", "} }", "value: id min max effect: on_activate on_deactivate block: modifier rule other: nothing")
+    ("ideas", "common/ideas", "ideas = { made_spirits = { own = {", "} } }", "value: cost removal_cost name picture level default cancel_if_invalid is_good category trigger: available cancel visible allowed allowed_civil_war allowed_to_remove do_effect effect: on_add on_remove block: modifier ai_will_do rule targeted_modifier research_bonus equipment_bonus list: traits other: ledger nothing")
+    ("tags", "common/idea_tags", "idea_categories = { own = {", "} }", "value: slot character_slot politics_tab hidden cost removal_cost type other: ledger nothing")
+]
+/// What the readers of these files say about them.
+priv fn told(kind: str, layers: content.layers.Layers) -> Vec<str> needs { content.Reading, lua.Native } fails { content.Failure, content.Refused } {
+    let names = made_names()
+    match kind {
+        "scorers" => content.politics.country_scorers.read(layers, names)?.notes.clone()
+        "decisions" => content.politics.decisions.read(layers, names)?.notes.clone()
+        "dynamic" => content.politics.dynamic_modifiers.read(layers, names)?.notes.clone()
+        "goals" => content.politics.faction_goals.read(layers, names)?.warnings.clone()
+        "templates" => content.politics.faction_templates.read(layers, names)?.warnings.clone()
+        "upgrades" => content.politics.faction_upgrades.read(layers, names)?.warnings.clone()
+        "compliance" => content.politics.occupation_modifiers.read(layers, names)?.notes.clone()
+        "opinions" => content.politics.opinion_modifiers.read(layers, content.defines_values.Defines.load([("made.lua", word_of("NDefines = { NDiplomacy = { MIN_TRUST_VALUE = -70, MAX_TRUST_VALUE = 80 } }"))])?)?.notes.clone()
+        "balance" => content.politics.power_balance.read_descriptions(layers, names, made_rules())?.notes.clone()
+        _ => spoken(content.politics.ideas.read(layers, names, .Ok(made_rules()), [])?.2)
+    }
+}
+test "each field is read in its own way: one value, a trigger, a block or a list" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, lua.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-politics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let wrong: Vec<str> = []
+        let number: u64 = 0
+        for row in FIELDS {
+            number += 1
+            let mount = made_fields(folder.join("fields_$number")?, row.1, row.2, row.3, row.4, false)?
+            defer content.script.close_sample(move mount)
+            let said = told_ways(row.4, told(row.0, mount.layers())?)
+            if said != row.4 { wrong.push("${row.0} ${row.2}: $said") }
+        }
+        // The readers of names and of laws do not tell what they misread.
+        let people = "value: prefix offensive_operation_suffix defensive_operation_suffix naval_operation_suffix use_geographical_default_operation_names block: names surnames callsigns first second operation female ace other: nothing"
+        let names = made_fields(folder.join("names")?, "common/names", "own = {", "male = { names = { A } } }", people, false)?
+        defer content.script.close_sample(move names)
+        let lists = content.politics.names.read(names.layers())?
+        assert silent_ways(people, { name => said(lists.for_country(name, "").male.names) == "A" }, { _ => false }) == people
+        let ace = "value: name type surname callsign is_female other: nothing"
+        let aces = made_fields(folder.join("aces")?, "common/names", "own = { ace = {", "x = 1 } male = { names = { A } } }", ace, false)?
+        defer content.script.close_sample(move aces)
+        let pilots = content.politics.names.read(aces.layers())?
+        assert silent_ways(ace, { name => said(pilots.for_country(name, "").male.names) == "A" }, { _ => false }) == ace
+        let fields = "value: icon tooltip sound_effect missing_garrison_law starting_law gui_order fallback_law default_law trigger: visible available block: ai_will_do state_modifier suppressed_state_modifier other: nothing"
+        let mount = made_fields(folder.join("laws")?, "common/occupation_laws", "own = {", "tooltip = kept }", fields, true)?
+        defer content.script.close_sample(move mount)
+        let laws = content.politics.occupation_laws.read(mount.layers(), made_names())?
+        assert silent_ways(fields, { name => laws.definitions.get_view(name) is .Some(law) && law.tooltip == "kept" }, { file => std.text.join(laws.warnings, " ").contains("/$file") }) == fields
+        assert std.text.join(wrong, "\n") == ""
     }
 }

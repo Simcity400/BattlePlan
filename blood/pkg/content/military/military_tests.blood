@@ -11,17 +11,19 @@ priv fn names_with_units() -> content.script.key_names.KeyNames fails { content.
 }
 
 test "combat tactics: numbers for the phases, and what the game reads in the place of a slip" {
-    let text = "phases = { made_phase second_phase } first_tactic = { phase = second_phase display_phase = no trigger = { phase = made_phase not = yes } base = { factor = 2 modifier = { phase = nothing factor = 3 } modifier = 5 odd = 1 } attacker = 0.25 attacker_movement_speed = low } second_tactic = { phase = nothing trigger = yes combat_width = -0.5 defender = @width }"
+    let text = "phases = { made_phase second_phase } first_tactic = { phase = second_phase display_phase = no trigger = { phase = made_phase not = yes } base = { factor = 2 base = 1 days = 1 months = 1 years = 1 modifier = { phase = nothing factor = 3 } modifier = 5 odd = 1 } attacker = 0.25 attacker_movement_speed = low } second_tactic = { phase = nothing trigger = yes combat_width = -0.5 defender = @width }"
     let database = content.military.combat_tactics.parse(content.politics.made_words()?, text, content.politics.made_names())
     assert content.politics.said(database.phases) == "made_phase second_phase" && database.tactics.len() == 2 && database.unsupported.is_empty()
     let first = database.tactics[0].clone()
     assert first.id == 1 && first.phase == 1 && first.display_phase == content.military.combat_tactics.NO_PHASE && first.effects == [0, 0, 25_000, 0, 0, 0] && first.unproven is .None
-    assert content.politics.script(first.fields) == "phase=second_phase display_phase=no trigger(phase=0 not()) base(factor=2 modifier(phase=-1 factor=3) modifier() odd=1) attacker=0.25 attacker_movement_speed=low"
+    assert content.politics.script(first.fields) == "phase=second_phase display_phase=no trigger(phase=0 not()) base(factor=2 base=1 days=1 months=1 years=1 modifier(phase=-1 factor=3) modifier() odd=1) attacker=0.25 attacker_movement_speed=low"
     // A trigger that is one value is no trigger; a phase that nobody lists is -1.
     let second = database.tactics[1].clone()
     assert second.id == 2 && second.phase == content.military.combat_tactics.UNKNOWN_PHASE && second.display_phase == -1 && second.effects == [-50_000, 0, 0, 0, 0, 0] && content.politics.script(second.fields) == "phase=nothing combat_width=-0.5 defender=@width"
     let logged = std.text.join(database.logged, "\n")
     for part in ["first_tactic's attacker_movement_speed = low does not scan", "first_tactic's base's modifier = 5 is not a block", "first_tactic's base's odd = 1: the weight reader reports an unknown command", "second_tactic's trigger = yes is not a block", "second_tactic's defender names the variable @width"] { assert logged.contains(part) }
+    // Only one of the words in the weight is unknown.
+    assert logged.split("reports an unknown command").len() == 2
     let cut = content.military.combat_tactics.parse(content.politics.made_words()?, "sure = { } unsure = { trigger = { made_unread = { a = 1 } } }", content.politics.made_names())
     assert cut.tactics[0].unproven is .None && cut.tactics[1].unproven is .Some(_) && cut.unsupported.len() == 1
 }
@@ -188,6 +190,11 @@ test "traits of country leaders by name and by number" {
         // The block that stopped the file is no number either.
         assert warnings.len() == 2 && warnings[0].kind == .Misread && warnings[1].text.ends_with("refused traits: cut, lost")
         assert content.politics.gap_of(try traits.by_token(content.parser.Token.c_str("last"))) != "" && traits.by_token(content.parser.Token.c_str("kept"))? is .Some(_)
+        // The same if a trigger stops the file: the trait it stands in is lost, the one before it is not.
+        let stopped = content.politics.made_game(folder.join("stopped")?, [("common/country_leader/a.txt", "leader_traits = { near = { } far = { available = { made_unread = { a = 1 } } } }")])?
+        defer content.script.close_sample(move stopped)
+        let (left, told) = content.military.leader_traits.read(stopped.layers(), content.politics.made_names())?
+        assert left.get("near")? is .Some(_) && content.politics.gap_of(try left.get("far")) == "common/country_leader/a.txt" && told.len() == 1 && told[0].text.ends_with("refused traits: far")
     }
 }
 
@@ -395,7 +402,7 @@ test "what a technology gives" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { odd = { on_research_complete = { limit = { has_war = yes } give_points = 1 } } }")]))?
+        let mount = content.politics.made_game(folder.path(), made_technologies([("common/technologies/b.txt", "technologies = { odd = { on_research_complete = { limit = { has_war = yes } give_points = 1 } } }"), ("common/technologies/c.txt", "technologies = { crews = { enable_subunits = { limit = { has_war = yes } Made_Crew limit = { has_war = no } } enable_subunits = { limit = { has_war = no } Made_Crew } } }")]))?
         defer content.script.close_sample(move mount)
         let names = names_with_units()?
         let catalog = content.military.technology.descriptions.Catalog.read(mount.layers(), names, content.names.equipment.read(mount.layers(), names)?)?
@@ -405,11 +412,19 @@ test "what a technology gives" {
         assert content.politics.script(own.unit_bonus) == "Made_Crew(made_speed=0.1)" && content.politics.amounts(own.modifiers) == "fixed_bonus=100000 made_mod=200000" && own.tactics.len() == 1 && !own.small_layout && content.politics.seen(catalog.get("tech_b")?)?.small_layout
         assert catalog.tactics is .Some(.Ok(tactics)) && tactics.tactics.len() == 1 && catalog.category("MADE_CAT")? == .Some(content.politics.word_of("Made_Cat"))
         // A recording names a technology by its place, which must hold that name.
-        assert catalog.template(5, "TECH_A")? is .Some(_) && catalog.template(0, "tech_a")? is .None && catalog.template(7, "tech_a")? is .None && content.politics.why_not(try catalog.template(2, "tech_a")) == "technology tech_a: recorded template 2 is tech_b in the content"
+        assert catalog.template(5, "TECH_A")? is .Some(_) && catalog.template(0, "tech_a")? is .None && catalog.template(8, "tech_a")? is .None && content.politics.why_not(try catalog.template(2, "tech_a")) == "technology tech_a: recorded template 2 is tech_b in the content"
         assert content.politics.script(content.politics.seen(catalog.get("tech_a")?)?.equipment) == "-=made_tank_1"
         // The game loses the effects behind a limit that stands inside.
         let odd = content.politics.seen(catalog.get("odd")?)?
         assert content.politics.script(odd.on_research_complete_limit) == "has_war=yes" && odd.on_research_complete.is_empty()
+        // A `limit` that comes first in a list of units is a condition, in each list anew; a later one is not read.
+        assert content.politics.script(content.politics.seen(catalog.get("crews")?)?.sub_units) == "enable_subunits(limit(has_war=yes) -=Made_Crew limit()) enable_subunits(limit(has_war=no) -=Made_Crew)" && catalog.effect_refusal is .None
+        let open = content.politics.made_game(folder.join("open")?, made_technologies([("common/technologies/b.txt", "technologies = { doubtful = { hidden_modifier = { nothing = { a = 1 } } } }")]))?
+        defer content.script.close_sample(move open)
+        let equipment = content.names.equipment.read(open.layers(), names)?
+        names.effects.modifiers_gap = .Some("a file")
+        let doubtful = content.military.technology.descriptions.Catalog.read(open.layers(), names, equipment)?
+        assert doubtful.effect_refusal is .Some(why) && why.starts_with("common/technologies/b.txt: technology effects unread: line 1: nothing has a block value")
         let nameless = try content.military.technology.descriptions.Catalog.read(mount.layers(), content.politics.made_names(), content.names.equipment.Database.new())
         assert nameless is .Err(failure) && failure.why == "technology description sub-unit roster absent"
     }
@@ -463,4 +478,103 @@ test "a technology shows its equipment as long as every outcome shows the same" 
 test "a technology with one child has the child's name" {
     let own = content.military.technology.PresentationName { template: "own_name", equipment: [piece("tank_a", []), piece("tank_b", ["a = 1"])], force_small: false }
     assert own.name({ _ => .Ok(false) }, { name => .Ok(.Some("the $name")) })? == "the tank_a" && own.name({ _ => .Ok(true) }, { name => .Ok(.Some("the $name")) })? == "own_name"
+}
+
+priv const FIELDS: [(str, str, str, str, str); 23] = [
+    ("folders", "common/doctrines/folders", "own = {", "}", "value: sound ledger ledger_gfx tab_gfx color_frame trigger: allowed other: name nothing")
+    ("doctrines", "common/doctrines/tracks", "own = {", "}", "value: icon progress_type background icon_frame background_offset trigger: active block: mastery Made_Crew other: name nothing")
+    ("doctrines", "common/doctrines/tracks", "own = { mastery = {", "} }", "value: multiplier other: categories equipment sub_units nothing")
+    ("doctrines", "common/doctrines/grand_doctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic folder max_track_rows max_track_columns made_mod trigger: visible available block: ai_will_do effect modifier Made_Crew other: description milestones tracks")
+    ("doctrines", "common/doctrines/grand_doctrines", "own = { milestones = { {", "} } }", "value: required_progress enable_tactic made_mod block: effect modifier Made_Crew")
+    ("doctrines", "common/doctrines/subdoctrines", "own = {", "}", "value: name icon xp_type xp_cost enable_tactic reward_gfx allow_in_multiple_tracks trigger: visible available block: ai_will_do effect modifier mastery rewards other: description track xor")
+    ("doctrines", "common/doctrines/subdoctrines", "own = { rewards = { made_reward = {", "} } }", "value: mastery enable_tactic block: effect modifier")
+    ("organisations", "common/military_industrial_organization/organizations", "own = {", "}", "value: name background icon include research_bonus task_capacity xp_research_type trigger: allowed available visible effect: on_design_team_assigned_to_tech on_design_team_assigned_to_variant on_industrial_manufacturer_assigned on_tech_research_cancelled on_tech_research_completed on_industrial_manufacturer_unassigned block: trait add_trait override_trait initial_trait tree_header_text ai_will_do list: remove_trait delete_included_values other: equipment_type research_categories nothing")
+    ("organisations", "common/military_industrial_organization/organizations", "own = { trait = { token = t", "} }", "value: name icon relative_position_id trigger: available visible effect: on_complete block: parent equipment_bonus production_bonus organization_modifier ai_will_do list: any_parent all_parents mutually_exclusive delete_included_values other: special_trait_background position limit_to_equipment_type nothing")
+    ("templates", "common/military_industrial_organization/organizations", "own = {", "}", "value: include name trigger: visible block: initial_trait list: delete_included_values other: nothing")
+    ("templates", "common/military_industrial_organization/organizations", "own = { initial_trait = {", "} }", "value: name list: delete_included_values other: nothing")
+    ("policies", "common/military_industrial_organization/policies", "own = {", "}", "value: name icon cost cooldown ai_will_do trigger: allowed available visible effect: on_add on_remove block: equipment_bonus production_bonus organization_modifier other: nothing")
+    ("operations", "common/operations", "own = {", "}", "value: name desc icon map_icon difficulty priority days experience operatives network_strength cost_multiplier time_multiplier danger_level will_lead_to_war_with is_staged_coup is_captured_cipher prevent_captured_operative_to_die return_on_complete risk_chance outcome_chance outcome_extra_chance target_type scale_cost_independent_of_target trigger: allowed available visible requirements optional selection_target_state effect: on_start outcome_potential outcome_execute outcome_extra_execute block: ai_will_do target_weight phases equipment operation_target selection_target list: required_tokens awarded_tokens cost_modifiers risk_modifiers outcome_modifiers other: nothing")
+    ("operations", "common/operations", "own = { operation_target = {", "} }", "value: state country targets_dynamic target_non_existing state_target trigger: target_trigger target_root_trigger list: targets other: target_array nothing")
+    ("tokens", "common/operation_tokens", "own = {", "}", "value: name desc icon text_icon intel_source intel_gain other: targeted_modifier nothing")
+    ("phases", "common/operation_phases", "own = {", "}", "value: icon map_icon other: name desc outcome picture return_on_complete equipment requirements nothing")
+    ("agency", "common/intelligence_agency_upgrades", "branch = { own = {", "} }", "value: frame picture sound trigger: available visible block: ai_will_do modifiers_during_progress level other: nothing")
+    ("agency", "common/intelligence_agency_upgrades", "branch = { own = { level = {", "} } }", "effect: complete_effect block: modifier other: nothing")
+    ("leaders", "common/country_leader", "leader_traits = { own = {", "} }", "value: sprite random command_power command_cap_increase command_cap_cost trigger: available block: equipment_bonus ai_will_do ai_strategy targeted_modifier")
+    ("sharing", "common/technology_sharing", "technology_sharing_group = { id = a", "}", "value: name desc picture research_sharing_per_country_bonus is_faction_sharing trigger: available other: categories nothing")
+    ("technologies", "common/technologies", "technologies = { own = {", "} }", "value: parent enable_tactic is_special_project_tech desc research_cost hidden start_year max_level xp_research_bonus doctrine show_equipment_icon show_effect_as_desc force_use_small_tech_layout xp_research_cost xp_research_type doctrine_name sub_tech_index xp_unlock_cost xp_boost_cost made_mod trigger: allow unlock allow_branch on_research_complete_limit effect: on_research_complete block: ai_will_do modifier path folder dependencies ai_research_weights enable_building Made_Crew other: categories xor sub_technologies enable_equipment_modules special_project_specialization enable_equipments enable_subunits")
+    ("tabs", "common/technology_tags", "technology_folders = { own = {", "} }", "value: ledger trigger: available other: nothing")
+    ("scientists", "common/scientist_traits", "own = {", "}", "value: name icon trigger: available block: modifier list: specialization other: nothing")
+]
+/// What the readers of these files say about them.
+priv fn told(kind: str, layers: content.layers.Layers) -> Vec<str> needs { content.Reading } fails { content.Failure, content.Refused } {
+    let names = names_with_units()?
+    match kind {
+        "folders" | "doctrines" => content.military.doctrines.read(layers, names, content.names.equipment.Database.new())?.notes.clone()
+        "organisations" => content.military.mio_traits.read(layers, names)?.warnings.clone()
+        // The other reader of organisations holds against each what it misread in it.
+        "templates" => {
+            let database = content.military.industrial_organisations.read(layers, names)?
+            let notes: Vec<str> = []
+            for word in ["include", "name", "visible", "initial_trait", "delete_included_values", "nothing"] {
+                for probe in ["value", "block"] { notes.push(content.politics.why_not(try database.display_fields("own_${word}_$probe"))) }
+            }
+            notes
+        }
+        "policies" => {
+            let notes: Vec<str> = []
+            let _ = content.military.industrial_organisations.policies.read(layers, names, mut notes)?
+            notes
+        }
+        "operations" => content.military.intelligence.read(layers, names)?.warnings.clone()
+        "tokens" => content.military.intelligence.read_operation_tokens(layers, names)?.warnings.clone()
+        "phases" => content.military.intelligence.read_operation_phases(layers, names)?.warnings.clone()
+        "agency" => content.military.intelligence.read_agency_upgrades(layers, names)?.warnings.clone()
+        "sharing" => content.military.technology_sharing.read(layers, names)?.warnings.clone()
+        "technologies" => content.military.technology.descriptions.Catalog.read(layers, names, content.names.equipment.Database.new())?.notes.clone()
+        "tabs" => content.politics.spoken(content.military.technology.read_folders(layers, names)?.warnings)
+        "leaders" => content.politics.spoken(content.military.leader_traits.read(layers, names)?.1)
+        _ => content.politics.spoken(content.military.scientist_traits.read(layers, names)?.1)
+    }
+}
+test "each field is read in its own way: one value, a trigger, an effect, a block or a list" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-military")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let wrong: Vec<str> = []
+        let number: u64 = 0
+        for row in FIELDS {
+            number += 1
+            let mount = content.politics.made_fields(folder.join("fields_$number")?, row.1, row.2, row.3, row.4, false)?
+            defer content.script.close_sample(move mount)
+            let said = content.politics.told_ways(row.4, told(row.0, mount.layers())?)
+            if said != row.4 { wrong.push("${row.0} ${row.2}: $said") }
+        }
+        // The readers of medals, projects and units do not tell what they misread.
+        let medal = "value: icon frame cost officer_xp trigger: available block: unit_modifiers leader_modifiers ship_modifiers other: one_time_effect nothing"
+        let mount = content.politics.made_fields(folder.join("medals")?, "common/unit_medals", "unit_medals = { own = {", "frame = 3 } }", medal, true)?
+        defer content.script.close_sample(move mount)
+        let medals = content.military.unit_medals.Medals.load(mount.layers(), content.politics.made_names(), { _ => .Some(true) })?
+        assert content.politics.silent_ways(medal, { name =>
+            let kept = false
+            for one in medals.definitions { if one.name == content.politics.word_of(name) { kept = one.frame == .Some(3) } }
+            kept
+        }, { file => std.text.join(medals.refusals, " ").contains("/$file") }) == medal
+
+        let blocks: [(str, str, str); 4] = [
+            ("own = {", "icon = kept }", "value: specialization icon blueprint_image prototype_time trigger: visible allowed available block: narrative project_output ai_will_do empty_reward_weight resource_cost breakthrough_cost unique_prototype_rewards generic_prototype_rewards other: special_project_parent project_tags complexity nothing")
+            ("own = { unique_prototype_rewards = { r = {", "x = 1 } } icon = kept }", "value: icon fire_only_once force_reward_if_available trigger: allowed block: option threshold weight narrative other: nothing")
+            ("own = { unique_prototype_rewards = { r = { option = {", "x = 1 } } } icon = kept }", "value: default token block: narrative iteration_output ai_will_do other: nothing")
+            ("own = { project_output = {", "x = 1 } icon = kept }", "block: enable_equipments enable_equipment_modules enable_subunits equipment_bonus sub_unit_bonus other: country_effects scientist_effects facility_state_effects nothing")
+        ]
+        let at: u64 = 0
+        for block in blocks {
+            at += 1
+            let projects = content.politics.made_fields(folder.join("projects_$at")?, "common/special_projects/projects", block.0, block.1, block.2, true)?
+            defer content.script.close_sample(move projects)
+            let catalog = content.military.special_projects.Catalog.read(projects.layers(), content.politics.made_names())?
+            let said = content.politics.silent_ways(block.2, { name => catalog.projects.get_view(name) is .Some(project) && project.icon == .Some("kept") }, { file => std.text.join(catalog.warnings, " ").contains("/$file") })
+            if said != block.2 { wrong.push("projects ${block.0}: $said") }
+        }
+        assert std.text.join(wrong, "\n") == ""
+    }
 }

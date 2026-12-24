@@ -23,7 +23,7 @@ pub struct Blocks {
 
 pub const DIRECTORY: str = "common/modifiers"
 
-/// What a file defines before the reading had to stop, and why it stopped.
+/// What a file defines. After a stop nobody knows what else it defines, so none of its definitions counts.
 priv struct File { path: str, definitions: Vec<content.parser.Item>, stop: Option<str>, notes: Vec<str> }
 /// The files, and for each name the place of the last definition that has it, as its key or by a `key` or `tag` inside.
 priv struct Files { files: Vec<File>, places: std.BTreeMap<Vec<u8>, (u64, u64)>, last_stop: Option<u64> }
@@ -33,24 +33,14 @@ priv enum Node { Top, Modifier(content.script.modifiers.Node) }
 
 priv fn read_file(words: content.script.Vocabulary, path: str, bytes: [u8], names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) -> File {
     let undecided: Vec<content.script.modifiers.Undecided> = []
-    let entries: u64 = 0
-    let stop: Option<(u64, str)> = .None
     let read = content.script.native.read<Node>(words, bytes, .KeepMark, .File(.Top), .Some(names), { node, field =>
-        let shape: content.script.native.Shape<Node> = match node {
-            .Top => {
-                entries += 1
-                .Object(Node.Modifier(.Targeted))
-            }
+        match node {
+            .Top => .Object(Node.Modifier(.Targeted))
             .Modifier(own) => content.script.modifiers.shape(own, field, registry, mut undecided).map({ own => Node.Modifier(own) })
         }
-        if stop is .None && undecided.len() > 0 { stop = .Some((entries - std.num.min(entries, 1), undecided[0].text())) }
-        shape
     })
-    if stop is .None && read.unsettled is .Some(cause) { stop = .Some((entries - std.num.min(entries, 1), cause.text())) }
-    let definitions: Vec<content.parser.Item> = []
-    let known = if stop is .Some(stop) { std.num.min(stop.0, read.items.len()) } else { read.items.len() }
-    for at in 0..known { definitions.push(read.items[at].clone()) }
-    File { path: path.clone(), definitions, stop: if stop is .Some(stop) { .Some(stop.1.clone()) } else { .None }, notes: content.politics.texts(read.misreads) }
+    let stop: Option<str> = if undecided.len() > 0 { .Some(undecided[0].text()) } else if read.unsettled is .Some(cause) { .Some(cause.text()) } else { .None }
+    File { path: path.clone(), definitions: read.items, stop, notes: content.politics.texts(read.misreads) }
 }
 priv fn parsed_files(layers: content.layers.Layers, names: content.script.key_names.KeyNames, registry: ([u8]) -> Option<bool>) -> Files needs { content.Reading } fails { content.Failure } {
     let all = Files { files: [], places: std.BTreeMap.new(), last_stop: .None }
