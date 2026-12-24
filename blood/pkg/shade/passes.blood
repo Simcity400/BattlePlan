@@ -98,7 +98,27 @@ pub fn Passes.ready(passes: Passes, compiled: Compiled, state: State, ask: PassA
     })
 }
 
+priv fn kind_given(format: wgpu.VertexFormat) -> NumberKind {
+    match format {
+        .Uint8 | .Uint8x2 | .Uint8x4 | .Uint16 | .Uint16x2 | .Uint16x4 | .Uint32 | .Uint32x2 | .Uint32x3 | .Uint32x4 => .Unsigned
+        .Sint8 | .Sint8x2 | .Sint8x4 | .Sint16 | .Sint16x2 | .Sint16x4 | .Sint32 | .Sint32x2 | .Sint32x3 | .Sint32x4 => .Signed
+        _ => .Real
+    }
+}
+
+/// Refuses stages that take another kind of number than they are given, by the streams or by one another. The library finds that in
+/// the shaders it reads itself; a driver that is handed ours would draw anything.
+fn Compiled.check_fit(compiled: Compiled, ask: PassAsk) fails { ShaderFault } {
+    for input in compiled.vertex.facts.inputs {
+        let given: Option<NumberKind> = .None
+        for stream in ask.streams { for own in stream.attributes { if own.location == input.location { given = .Some(kind_given(own.format)) } } }
+        if given != .Some(input.kind) { fail ShaderFault { why: "vertex input ${input.semantic} at location ${input.location} is ${if given is .None { "not given" } else { "given as another kind of number" }}" } }
+    }
+    check_handed(compiled.vertex.spirv, compiled.pixel.spirv)?
+}
+
 priv fn make_pass(card: wgpu.Card, compiled: Compiled, state: State, ask: PassAsk) -> Result<Pass, str> needs { wgpu.Gpu, sys.maths.C } {
+    compiled.check_fit(ask) catch { ShaderFault { why } => return .Err("${compiled.name}: $why") }
     let words = compiled.words(state, ask) catch { ShaderFault { why } => return .Err("${compiled.name}: $why") }
     let pass = new_pass(card, compiled.name, words, state, ask) catch {
         ShaderFault { why, .. } => return .Err("${compiled.name}: $why")

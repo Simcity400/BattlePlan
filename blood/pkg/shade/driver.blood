@@ -44,6 +44,7 @@ fn Spirv.for_driver(move spirv: Spirv, places: Places) -> Spirv fails { ShaderFa
         }
     }
     edit.hoist_undefined()
+    edit.turn_matrices()
     edit.count_rounds()?
     edit.work_out_constants()
     edit.finish()?.in_text_order()?

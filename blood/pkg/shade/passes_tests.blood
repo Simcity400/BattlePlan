@@ -28,3 +28,24 @@ test "a picture is filtered by hand only where the card won't and the pass wants
     let textures = [slot, PassTexture { binding: 3, filtered: false, ..slot }, PassTexture { binding: 5, ..slot }, PassTexture { binding: 7, ..slot }].to_vec()
     assert filtered_by_hand(textures, false, { binding => format_at(binding) }) == 2 && filtered_by_hand(textures, true, { binding => format_at(binding) }) == 0
 }
+
+/// A stage with one value at location 0 that it writes: a float, or with `whole` a number with a sign.
+priv fn stage_with(whole: bool) -> Spirv fails { ShaderFault } {
+    let words = words_of(module_with([(STORE, [19, 12, 0, 0, 0, 0], 2)]))?
+    let spirv = Spirv.of(words.clone())?
+    if whole { for i in 0..spirv.count() { if spirv.opcode(i) == TYPE_POINTER && spirv.at(i)[1] == 7 { words[spirv.starts[i] + 3] = 6 } } }
+    Spirv.of(words)?
+}
+
+test "stages and streams that don't fit together are refused" {
+    let half = Half { raw: [], spirv: stage_with(false)?, facts: Facts { inputs: [VertexInput { location: 2, semantic: "TEXCOORD0", components: 2, kind: .Signed }] }, clock: Clock {}, key: [0; 32] }
+    let own = Compiled { name: "a", vertex: half.clone(), pixel: half, joins: false }
+    for (format, location, fits) in [(wgpu.VertexFormat.Sint16x2, 2u32, true), (wgpu.VertexFormat.Float32x2, 2u32, false), (wgpu.VertexFormat.Sint32x2, 3u32, false)] {
+        let ask = PassAsk { targets: [], streams: [wgpu.VertexStream { stride: 8, attributes: [wgpu.VertexAttribute { format, offset: 0, location }] }] }
+        assert (try own.check_fit(ask)) is .Ok(_) == fits
+    }
+    // What one stage writes at location 0 as the other one's input there.
+    let (real, whole) = (stage_with(false)?, stage_with(true)?)
+    assert is_part_of(real, 1, real, 1) && !is_part_of(real, 2, real, 1) && !is_part_of(whole, 6, real, 1) && is_part_of(real, 45, real, 45) && !is_part_of(real, 2, real, 45)
+    assert (try check_handed(real, whole)) is .Ok(_)
+}

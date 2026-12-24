@@ -1,0 +1,115 @@
+/// A matrix of the shader language lies in a constant block row by row. The graphics library's translator knows only matrices that
+/// lie column by column, so it loads the turned one and turns it back. An NVIDIA card works a place out with other last bits that
+/// way than from a matrix that is read as it lies (33 of 7,757 pixels of an arrow). So matrices are read here as they are there.
+namespace shade
+
+const COLUMN_MAJOR: u32 = 5
+priv const TRANSPOSE: u32 = 84
+
+/// A member of a type that is a matrix, or a list of them.
+@derive(Copy, Eq)
+priv struct MatrixMember {
+    ty: u32
+    member: u32
+}
+
+/// How a pointer comes to a matrix of a constant block: through which member, and after how many of its steps.
+priv struct Way {
+    through: MatrixMember
+    steps: u64
+    matrix: u32
+}
+
+/// The matrix type behind any lists of it, or 0.
+priv fn Spirv.matrix_in(spirv: Spirv, ty: u32) -> u32 {
+    let own = ty
+    while spirv.made_by(own) == TYPE_ARRAY || spirv.made_by(own) == TYPE_RUNTIME_ARRAY { own = spirv.part(own, 0) }
+    if spirv.made_by(own) == TYPE_MATRIX { own } else { 0 }
+}
+
+/// Matrices with as many rows as columns. Another one would need a type of its own when it is turned, so it stays as it is.
+priv fn Spirv.matrix_members(spirv: Spirv) -> Vec<MatrixMember> {
+    let out: Vec<MatrixMember> = []
+    for one in spirv.decorations {
+        if one.kind != ROW_MAJOR || one.member == NOWHERE { continue }
+        let matrix = spirv.matrix_in(spirv.part(one.target, one.member.to_u64()))
+        if matrix != 0 && spirv.parts(matrix) == spirv.parts(spirv.part(matrix, 0)) { out.push(MatrixMember { ty: one.target, member: one.member }) }
+    }
+    out
+}
+
+priv fn Spirv.way_to_matrix(spirv: Spirv, path: Path) -> Option<Way> {
+    let storage = spirv.making(path.root)
+    if storage.is_empty() || storage[0] & 0xffff != VARIABLE { return .None }
+    let (ty, through): (u32, Option<MatrixMember>) = (spirv.pointee(storage[1]), .None)
+    for at in 0..path.steps.len() + 1 {
+        if spirv.made_by(ty) == TYPE_MATRIX { return if through is .Some(own) { .Some(Way { through: own, steps: at, matrix: ty }) } else { .None } }
+        if at == path.steps.len() { break }
+        let index = spirv.whole(path.steps[at]) ?? 0
+        if spirv.made_by(ty) == TYPE_STRUCT { through = .Some(MatrixMember { ty, member: index }) }
+        ty = spirv.part(ty, index.to_u64())
+    }
+    .None
+}
+
+/// Whether a value of the type holds a matrix without being one.
+priv fn Spirv.holds_matrix(spirv: Spirv, ty: u32) -> bool {
+    match spirv.made_by(ty) {
+        TYPE_ARRAY => spirv.matrix_in(ty) != 0 || spirv.holds_matrix(spirv.part(ty, 0))
+        TYPE_STRUCT => {
+            for k in 0..spirv.parts(ty) { if spirv.made_by(spirv.part(ty, k)) == TYPE_MATRIX || spirv.holds_matrix(spirv.part(ty, k)) { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+fn Edit.turn_matrices(mut edit: Edit) {
+    let members = edit.from.matrix_members()
+    if members.is_empty() { return }
+    let loads: Vec<(u64, Way)> = []
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) != LOAD { continue }
+        let words = edit.from.at(i)
+        // A list or a struct that is loaded whole would hold turned matrices.
+        if edit.from.holds_matrix(words[1]) { return }
+        let path = edit.from.path(words[3])
+        let .Some(way) = edit.from.way_to_matrix(path) else { continue }
+        // The Rust app refuses a row that is worked out at run time. Ours reads it from the matrix as it lies.
+        if !std.slice.all(path.steps.view_of()[way.steps..], { step => edit.from.whole(step) is .Some(_) }) { members.retain { one => one != way.through } }
+        loads.push((i, way))
+    }
+    for i in 0..edit.from.count() {
+        if edit.from.opcode(i) != MEMBER_DECORATE { continue }
+        let words = edit.from.at(i).to_vec()
+        if words[3] == ROW_MAJOR && members.contains(MatrixMember { ty: words[1], member: words[2] }) { edit.changed.insert(i, [words[0], words[1], words[2], COLUMN_MAJOR]) }
+    }
+    for (i, way) in loads { if members.contains(way.through) { edit.load_turned(i, way) } }
+}
+
+/// Loads the whole matrix, turns it, and takes what the instruction at `i` wants of it.
+priv fn Edit.load_turned(mut edit: Edit, i: u64, way: Way) {
+    let words = edit.from.at(i).to_vec()
+    let path = edit.from.path(words[3])
+    if way.steps == path.steps.len() {
+        let held = edit.make(LOAD, words[1], [words[3]])
+        put(mut edit.code, TRANSPOSE, [words[1], words[2], held])
+        edit.keep(i)
+        return
+    }
+    let pointer = edit.pointer(edit.from.making(path.root)[3], way.matrix)
+    let to = [path.root].to_vec()
+    for step in path.steps.view_of()[..way.steps] { to.push(step) }
+    let at = edit.make(CHAIN, pointer, to)
+    let held = edit.make(LOAD, way.matrix, [at])
+    let value = edit.make(TRANSPOSE, way.matrix, [held])
+    let ty = way.matrix
+    for k in way.steps..path.steps.len() {
+        let index = edit.from.whole(path.steps[k]) ?? 0
+        ty = edit.from.part(ty, index.to_u64())
+        if k + 1 == path.steps.len() { put(mut edit.code, EXTRACT, [words[1], words[2], value, index]) } else { value = edit.make(EXTRACT, ty, [value, index]) }
+    }
+    edit.keep(i)
+    // Nobody needs the pointer into the matrix any more, as only loads read it.
+    if edit.from.maker(words[3]) is .Some(chain) { edit.changed.insert(chain, []) }
+}
