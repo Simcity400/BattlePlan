@@ -1,0 +1,77 @@
+/// Expected texts are worked out by hand from the Rust app's source. Parity NS3 compares with the app itself.
+namespace naval.setup.wording
+
+test "numbers have commas, a real minus and no zeros at the end" {
+    assert number(1234567.5, 1) == "1,234,567.5" && number(1234567.0, 1) == "1,234,567" && number(100.0, 0) == "100" && number(1000.0, 2) == "1,000"
+    assert number(-0.04, 1) == "0" && number(-0.05, 2) == "−0.05" && number(-1200.0, 0) == "−1,200" && number(0.0, 5) == "0"
+    // Ties go to the even digit.
+    assert number(0.5, 0) == "0" && number(1.5, 0) == "2" && number(0.25, 1) == "0.2"
+    assert number(std.f64.NAN, 1) == "NaN" && number(-std.f64.INFINITY, 1) == "−inf"
+    assert amount(9.96) == "10" && amount(9.94) == "9.9" && amount(12.5) == "12" && amount(-3.25) == "−3.2"
+    assert count(0) == "0" && count(999) == "999" && count(4294967295) == "4,294,967,295"
+    assert fixed(123456) == "1.23456" && fixed(-100000) == "−1" && fixed(1) == "0.00001"
+    assert signed(50000) == "+0.5" && signed(0) == "0" && signed(-50000) == "−0.5"
+}
+test "what is typed comes back" {
+    assert parsed(" 1,234.5 ") == .Some(123450000) && parsed("−0.5") == .Some(-50000) && parsed("+2") == .Some(200000) && parsed("1e2") == .Some(10000000)
+    assert parsed("") is .None && parsed("inf") is .None && parsed("NaN") is .None && parsed("5%") is .None && parsed("1 000") is .None
+    for value in [0i64, 1, -1, 99999, 100000, -12345678, 2000000000] { assert parsed(fixed(value)) == .Some(value) }
+    assert shares(12500) == 12.5 && of_shares(12.5) == 12500 && whole(-50000) == -0.5 && of_whole(-0.5) == -50000 && of_whole(1e300) == std.i64.MAX
+}
+test "shares, hours and axes" {
+    assert percent(0.123) == "12%" && percent(0.0123) == "1.2%" && percent(0.987) == "98.7%" && percent(1.0) == "100%" && percent(0.0) == "0%" && percent(-0.05) == "−5%"
+    assert signed_percent(0.5) == "+50%" && signed_percent(-0.5) == "−50%" && signed_percent(0.0) == "0%" && typed(12.34) == "12.3" && typed_share(-250) == "−0.2%"
+    assert clock(5.0) == "05:00" && clock(24.0) == "00:00" && clock(-1.0) == "23:00" && clock(47.9) == "23:00"
+    assert lasting(7.4) == "7 h" && lasting(48.0) == "2 d" && lasting(55.0) == "2 d 7 h" && lasting(0.0) == "0 h"
+    assert tick_step(0) == 6 && tick_step(47) == 6 && tick_step(48) == 12 && tick_step(1919) == 240 && tick_step(1920) == 480
+    provide { sys.maths.C64 } {
+        assert rounded_up(0.0) == 1.0 && rounded_up(1.0) == 1.0 && rounded_up(3.0) == 4.0 && rounded_up(4.5) == 5.0 && rounded_up(81.0) == 100.0 && rounded_up(1000.0) == 1000.0 && rounded_up(1200.0) == 2000.0
+    }
+}
+test "nineteen out of twenty stay below what is usual" {
+    assert usual([]) == 1.0 && usual([3.0]) == 3.0 && usual([2.0, 9.0, 1.0]) == 9.0
+    assert usual([(40 - i).to_f64() for i in 0..40u64]) == 39.0
+}
+test "every modifier is found by its name" {
+    for format in MODIFIERS { assert format_of(format.name) == .Some(format.clone()) }
+    for name in ["", "a", "naval_", "zzz"] { assert format_of(name) is .None }
+}
+test "things by their names" {
+    assert steadiness(1024, 0.012) == "1,024 battles, give or take 1.2%" && steadiness(1024, 0.0004) == "1,024 battles"
+    assert trade(.None) == "No Losses" && trade(.Some(1.756)) == "1.76 : 1" && trade(.Some(12.34)) == "12.3 : 1"
+    assert attacker(.Either, ["a", "b"]) == "Either Side" && attacker(.Enemy, ["a", "b"]) == "b"
+    assert part("escort") == "Escorting In Your Waters" && part("x") == "Other" && spotting("hourly") == "Added Each Hour" && spotting("x") == "Other"
+    assert wing(true, true, false) == "Carrier Bombers" && wing(false, true, true) == "Naval Patrol" && wing(false, false, false) == "Land-Based Naval Strike"
+    assert convoys(naval.setup.Convoys { count: 1, arrives: 0, cargo: .Trade }) == "Convoys" && convoys(naval.setup.Convoys { count: 1, arrives: 3, cargo: .Trade }) == "Convoys After 3 Hours"
+    assert source("experience") == "Crew" && source("other") == "other"
+    assert setting("BASE_SPOTTING") == "Base Spotting" && setting("__a__bC_") == "A Bc" && setting("éA_ß") == "éa ß" && setting("") == ""
+}
+priv fn country_of(tag: str) -> naval.setup.Nation {
+    naval.setup.Nation {
+        tag: tag.clone(), technologies: std.BTreeSet.new(), doctrine: naval.setup.Doctrine.usual(), other_doctrines: [], ideas: std.BTreeSet.new(), bonuses: std.BTreeMap.new(), targets: std.BTreeMap.new()
+        designs: [], forces: [], planes: [], headquarters: [], convoys: []
+    }
+}
+test "a side is called after its first country" {
+    let catalogue = naval.setup.Catalogue { countries: [naval.setup.Country { tag: "GER", name: "Germany", flag: .None }], ..naval.setup.Catalogue.usual() }
+    let side = naval.setup.Side.usual()
+    assert side_name(side, .Some(catalogue)) == "No Country"
+    side.nations.push(country_of("GER"))
+    assert side_name(side, .None) == "GER" && side_name(side, .Some(catalogue)) == "Germany"
+    side.nations.push(country_of("ITA"))
+    side.nations.push(country_of("JAP"))
+    assert side_name(side, .Some(catalogue)) == "Germany +2" && country("ITA", catalogue) == "ITA"
+}
+test "reasons as sentences" {
+    let blank = game.json.Serde.blank<naval.setup.Report>()
+    let names = ["Germany", "Britain"]
+    assert reason(.MainWeapon(naval.setup.MainWeapon { side: 1, cause: .Damage, share: 62000 }), names, blank) == "Britain did 62% of its damage with earlier damage."
+    assert reason(.ThinScreens(naval.setup.ThinScreens { side: 0, least: 5000 }), names, blank) == "Germany’s large ships were screened only 5% at the worst moment, so torpedoes reached them."
+    assert reason(.Positioning(naval.setup.Positioning { better: 1, share: [40000, 95500], part: "detection" }), names, blank) == "Britain was better positioned, 95.5% against 40%, because it saw the enemy better."
+    assert reason(.Positioning(naval.setup.Positioning { better: 0, share: [40000, 9000], part: "base" }), names, blank) == "Germany was better positioned, 40% against 9%."
+    assert reason(.CannotPierce(naval.setup.CannotPierce { side: 0, piercing: 1250000, armour: 3000000 }), names, blank) == "Germany’s heavy guns pierce 12.5, below the 30 armour they faced."
+    assert reason(.HeaviestLoss(naval.setup.HeaviestLoss { side: 1, class: 3, sunk: 150000, of: 4 }), names, blank) == "Britain’s costliest losses were : 1.5 of 4 sunk."
+    assert reason(.PlanesLost(naval.setup.PlanesLost { side: 0, planes: 1230000 }), names, blank) == "Germany lost 12 planes."
+    assert reason(.GotAway(naval.setup.Portion { side: 1, share: 50000 }), names, blank) == "50% of Britain’s ships got away."
+    assert reason(.Declined(naval.setup.Portion { side: 0, share: 25000 }), names, blank) == "Germany saw the enemy and declined to attack in 25% of hunts. Raise its engagement risk to change that."
+}
