@@ -29,6 +29,7 @@ VALUES = [
     ("pkg/update/verify/verify.blood", '"The signature verification failed"', '"The signature verification has failed"', "update", r"'verify': [1-9]"),
     ("pkg/update/channel.blood", '"{\\n  \\"channel\\"', '"{\\n    \\"channel\\"', "update", r"'save': [1-9]"),
     ("pkg/update/updates.blood", "No update is waiting to be downloaded.", "No update waits to be downloaded.", "feed", r"DIFFERS: nothing before a check\n"),
+    ("pkg/update/updates.blood", "asked.store(true, std.sync.Ordering.Release)", "asked.store(false, std.sync.Ordering.Release)", "feed", r"DIFFERS: by itself, blocked and free again\n"),
     ("pkg/update/download/download.blood", '503 => "Service Unavailable"', '503 => "Service Not Available"', "feed", r"DIFFERS: feed answers 503\n"),
     ("pkg/update/install/windows.blood", '"battleplan-$version-setup.exe"', '"battleplan-$version-setup2.exe"', "feed", r"DIFFERS: stage '1\.2\.3'\n"),
     ("pkg/update/control/control.blood", "BUSY: u8 = 'B'", "BUSY: u8 = 'b'", "feed", r"DIFFERS: the pipe that setup asks\n(.*\n)*.*got +62"),
