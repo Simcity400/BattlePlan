@@ -33,6 +33,18 @@ pub fn valid_id(id: str) -> bool {
 pub fn folder(agent: str, id: str) -> str { game.text.join_path(game.text.join_path(agent, "sessions"), id) }
 /// Where a run keeps its files. The first one has the session's folder for itself.
 pub fn run_folder(folder: str, run: u64) -> str { if run == 0 { folder.clone() } else { game.text.join_path(folder, "run-$run") } }
+/// Where the run that this process serves is reached, for a session below the agent folder. On Windows its number is part of the name, because a pipe has to be free
+/// before it can be served and an earlier process may still be closing.
+pub fn pipe_name(below: str, id: str) -> str needs { agent.channel.System, std.sys.Env, std.sys.Fs } fails { agent.Failure } {
+    agent.channel.endpoint("agent", pipe_parts(below, id, std.os.current_pid())) catch { agent.channel.Broken { why, .. } => fail agent.Failure.failed("session.pipe", why) }
+}
+/// What the name of a run's pipe is made of.
+pub fn pipe_parts(below: str, id: str, process: u32) -> Vec<Vec<u8>> {
+    let parts: Vec<Vec<u8>> = [agent.channel.part(below), agent.channel.part(id)]
+    if std.os.target() is .Windows { parts.push([((process >> (i * 8)) & 255).to_u8() for i in 0..4u32]) }
+    parts
+}
+
 pub fn shared_cache(agent: str) -> str { game.text.join_path(agent, "cache") }
 
 /// What a running session writes down about itself.

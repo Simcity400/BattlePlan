@@ -6,12 +6,12 @@ Package {
     ffi: Ffi {
         symbols: [
             "update_*",
-            "GetLastError", "CreateFileW", "CloseHandle", "ShellExecuteW", "OpenMutexW", "CreateNamedPipeW", "ConnectNamedPipe", "DisconnectNamedPipe", "ReadFile", "WriteFile", "GetOverlappedResult", "CancelIoEx",
-            "CreateEventW", "SetEvent", "ResetEvent", "WaitForMultipleObjects", "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "CallNamedPipeW", "GetCurrentProcessId", "ProcessIdToSessionId",
+            "GetLastError", "CreateFileW", "CloseHandle", "ShellExecuteW", "OpenMutexW", "CreateNamedPipeW",
+            "CreateEventW", "SetEvent", "WaitForMultipleObjects", "GlobalAlloc", "GlobalFree", "RtlMoveMemory", "CallNamedPipeW", "GetCurrentProcessId", "ProcessIdToSessionId",
             "MsgWaitForMultipleObjectsEx", "PeekMessageW", "ShutdownBlockReasonCreate", "ShutdownBlockReasonDestroy", "GetMessageW", "TranslateMessage", "DispatchMessageW", "LoadCursorW", "GetSystemMetrics",
-            "GetStockObject", "SetWindowTextW", "PostQuitMessage",
+            "GetStockObject", "SetWindowTextW", "PostQuitMessage", "ShowWindow", "RemoveWindowSubclass",
         ]
-        windows: Link { libs: ["shell32", "user32", "gdi32"] }
+        windows: Link { libs: ["shell32", "user32", "gdi32", "comctl32"] }
     }
     deps: [Dep { name: "game" }, Dep { name: "sys", allow_ffi: true }, Dep { name: "window", allow_ffi: true }]
 }

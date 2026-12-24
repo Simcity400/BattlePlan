@@ -1,0 +1,55 @@
+namespace sys.threads
+
+priv struct Job { teller: Teller<u64>, words: u64 }
+
+/// Tells so many words and ends.
+@c_fn("sys_test_line")
+fn tells(key: u64) -> u32 {
+    let Job { teller, words } = std.hot.box_into_inner<Job>(key)
+    for word in 0..words { if !teller.tell(word) { break } }
+    teller.close()
+    1
+}
+priv shareable extern service Lines { @c_symbol("sys_test_line") fn tells() -> std.ffi.CFn<fn(u64) -> u32> }
+
+test "a thread is heard to its last word, and hears when nobody listens" {
+    provide { Native, Lines } {
+        let (heard, teller) = line<u64>(2)
+        if move alone(Lines.tells(), Job { teller, words: 100 }) is .Some(job) { let Job { teller, .. } = move job; teller.close(); assert false }
+        let sum: u64 = 0
+        while heard.next(.None) is .Some(word) { sum = sum * 3 % 1_000_003 + word }
+        heard.close()
+        let wanted: u64 = 0
+        for word in 0..100u64 { wanted = wanted * 3 % 1_000_003 + word }
+        assert sum == wanted
+        let (heard, teller) = line<u64>(2)
+        assert teller.tell(1)
+        assert heard.next(.None) == .Some(1)
+        heard.close()
+        assert !teller.tell(2)
+        teller.close()
+    }
+}
+
+test "who was told to stop waits no more" {
+    provide { std.tasks.PoolTasks, std.sys.Host } {
+        let (heard, teller) = line<u64>(0)
+        let stop: Mutex<Stop> = Mutex.new<Stop>(Stop.new())
+        let said = scope {
+            let stopping = fork {
+                let _ = try std.tasks.sleep(std.time.millis(20))
+                say(stop)
+            }
+            let said = heard.next(.Some(stop))
+            std.tasks.Task.join_ok(move stopping)
+            said
+        }
+        assert said == .None && teller.tell(5)
+        // Also what comes later, though there would be something to hear.
+        assert heard.next(.Some(stop)) == .None && heard.next(.None) == .Some(5)
+        assert stop.with { mut stop => stop.waiting.is_empty() }
+        teller.close()
+        heard.close()
+        let _ = Mutex.into_inner(move stop)
+    }
+}

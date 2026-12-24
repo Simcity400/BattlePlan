@@ -1,6 +1,6 @@
 /// Whether a package is the one that BattlePlan's makers signed: a minisign signature, checked with Blood's own `std.crypto`.
 /// That library says of itself that nobody has audited it, so its answers are held against libsodium's on made-up and damaged
-/// input (apps/parity/G2/crypto.py). It is the stricter of the two: it also refuses keys with a part of small order.
+/// input (apps/parity/G2/crypto.py). Ours refuses all that libsodium refuses, and besides keys with a part of small order.
 namespace update.verify
 
 /// Why a package is not to be trusted. `why` goes on after `Update 1.2.3 couldn’t be downloaded: `.
@@ -18,7 +18,7 @@ priv struct Signature { id: Vec<u8>, over_package: Vec<u8>, comment: str, over_c
 
 /// `key` is the public key as the build carries it. The package has to be as long as its feed says, have the hash that its feed
 /// says, carry the signature of the key, and be signed for the version that its feed offers.
-pub fn package(key: str, release: update.feed.Release, package: [u8]) fails { Untrusted } {
+pub fn package(key: str, release: update.feed.Release, package: sys.blocks.Blocks) needs { sys.blocks.Native } fails { Untrusted } {
     let written = minisign_text(key, "public key")?
     let key = read_key(written) catch { Untrusted { why } => fail Untrusted { why: "this build’s updater key isn’t valid: $why" } }
     let written = minisign_text(release.signature, "signature")?
@@ -27,11 +27,13 @@ pub fn package(key: str, release: update.feed.Release, package: [u8]) fails { Un
     if !signature.of_hash { fail Untrusted { why: WHOLE_FILE } }
     if release.bytes is .Some(bytes) && bytes != package.len() { fail Untrusted { why: "it is ${package.len()} bytes, not the $bytes its feed declares" } }
     if release.sha256 is .Some(wanted) {
-        let digest = std.crypto.sha256(package)
-        if digest.to_vec() != wanted { fail Untrusted { why: "its SHA-256 isn’t the one its feed declares" } }
+        let hasher = std.crypto.Sha256.new()
+        for at in 0..package.pieces() { hasher.update(package.piece(at)) }
+        if (hasher.finish()).to_vec() != wanted { fail Untrusted { why: "its SHA-256 isn’t the one its feed declares" } }
     }
-    let hash = std.crypto.blake2b_512(package)
-    if !is_signed(hash, signature.over_package, key) || !is_signed(joined(signature.over_package, signature.comment), signature.over_comment, key) {
+    let hasher = std.crypto.Blake2b.new()
+    for at in 0..package.pieces() { hasher.update(package.piece(at)) }
+    if !is_signed(hasher.finish(), signature.over_package, key.key) || !is_signed(joined(signature.over_package, signature.comment), signature.over_comment, key.key) {
         fail Untrusted { why: "it failed signature verification: $WRONG" }
     }
     let signed: Option<str> = .None
@@ -43,7 +45,27 @@ pub fn package(key: str, release: update.feed.Release, package: [u8]) fails { Un
     if bound.is_none() || bound != offered { fail Untrusted { why: "its signature is for version $signed, not the ${release.version} its feed offers" } }
 }
 
-priv fn is_signed(message: [u8], signature: [u8], key: Key) -> bool { std.crypto.ed25519_verify_bytes(key.key, message, signature) == .Valid }
+/// Whether a message carries the signature of a key.
+pub fn is_signed(message: [u8], signature: [u8], key: [u8; 32]) -> bool {
+    signature.len() == 64 && !has_small_order(signature[..32]) && std.crypto.ed25519_verify_bytes(key, message, signature) == .Valid
+}
+/// Every way to write a point of small order, but for the sign in the last bit: 0, 1, the two of order 8, -1, and 0 and 1 again
+/// with the field's prime added. No honest signature begins with one. `std.crypto` takes 1 there, the random number 0, which
+/// libsodium refuses.
+priv const SMALL_ORDER: [str; 7] = [
+    "0000000000000000000000000000000000000000000000000000000000000000"
+    "0100000000000000000000000000000000000000000000000000000000000000"
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05"
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+    "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+    "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
+]
+priv fn has_small_order(point: [u8]) -> bool {
+    let written: str = ""
+    for i in 0..32u64 { std.text.push_hex_u64(mut written, (if i == 31 { point[i] & 0x7f } else { point[i] }).to_u64(), 2) }
+    SMALL_ORDER.any({ small => small == written })
+}
 priv fn joined(bytes: Vec<u8>, text: str) -> Vec<u8> {
     let all = bytes.clone()
     all.append_copy(std.bytes.of_str(text))

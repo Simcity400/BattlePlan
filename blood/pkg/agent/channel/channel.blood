@@ -22,25 +22,41 @@ pub enum Kind {
 @derive(Eq)
 pub struct Broken { pub kind: Kind, pub code: u32 = 0, pub why: str }
 
-/// One conversation. It belongs to one task.
-pub linear struct Stream { priv handle: u64 }
+/// One conversation: a pipe on Windows, a socket on Linux. It belongs to one task, which gives its place in the pool away while
+/// it waits.
+pub linear struct Stream { priv pipe: Option<sys.pipes.End>, priv socket: Option<std.os.Fd> }
 
 /// What the system gives this package. `main` provides it.
-pub bundle System = { Windows, Linux, sys.errors.Native, std.os.Libc }
+pub bundle System = { Windows, Linux, Callbacks, sys.pipes.Native, sys.threads.Native, sys.threads.Handles, sys.errors.Native, std.os.Libc }
 
 pub fn Stream.close(move stream: Stream) needs { System } {
-    let Stream { handle } = move stream
-    if std.os.target() is .Windows { let _ = Windows.close(handle) } else { let _ = Linux.close(handle.to_i32()) }
+    let Stream { pipe, socket } = move stream
+    if move pipe is .Some(pipe) { pipe.close() }
+    if move socket is .Some(socket) { std.os.close_quiet(move socket) }
+}
+
+/// Appends exactly so many bytes.
+pub fn Stream.read(mut stream: Stream, mut into: Vec<u8>, length: u64) needs { System, std.sys.Net } fails { Broken } {
+    let left = length
+    while left > 0 {
+        let came = if stream.pipe is .Some(pipe) { take(pipe, left)? } else if stream.socket is .Some(socket) { receive(socket, left)? } else { [] }
+        if came.is_empty() { fail Broken { kind: .Ended, why: "failed to fill whole buffer" } }
+        into.append_copy(came)
+        left -= came.len()
+    }
+}
+fn Stream.write(stream: Stream, bytes: [u8]) needs { System, std.sys.Net } fails { Broken } {
+    if stream.pipe is .Some(pipe) { give(pipe, bytes)? } else if stream.socket is .Some(socket) { std.sys.Net.send(socket, bytes) catch { error => fail lost(error) } }
 }
 
 /// Sends one message.
-pub fn write_frame(stream: Stream, value: std.json.Value) needs { System } fails { Broken } {
+pub fn write_frame(stream: Stream, value: std.json.Value) needs { System, std.sys.Net } fails { Broken } {
     let text = sys.json.text(value)
     if text.len() > LONGEST_FRAME { fail Broken { kind: .Invalid, why: "a message larger than any frame" } }
     send(stream, text)?
 }
 /// Sends a reply, or if it is too long a refusal in its place.
-priv fn write_reply(stream: Stream, value: std.json.Value) needs { System } fails { Broken } {
+priv fn write_reply(stream: Stream, value: std.json.Value) needs { System, std.sys.Net } fails { Broken } {
     let text = sys.json.text(value)
     if text.len() > LONGEST_FRAME {
         let refusal = agent.Reply { session: game.json.text_at(value, "session"), ..agent.Reply.failed(agent.reply_too_large()) }
@@ -48,7 +64,7 @@ priv fn write_reply(stream: Stream, value: std.json.Value) needs { System } fail
     }
     send(stream, text)?
 }
-priv fn send(stream: Stream, text: str) needs { System } fails { Broken } {
+priv fn send(stream: Stream, text: str) needs { System, std.sys.Net } fails { Broken } {
     let length = std.bytes.Writer.with_capacity(4)
     length.push_u32_le(text.len().to_u32())
     stream.write(length.view_of())?
@@ -56,7 +72,7 @@ priv fn send(stream: Stream, text: str) needs { System } fails { Broken } {
 }
 
 /// The next message, or `.None` when the other end has closed.
-pub fn read_frame(mut stream: Stream) -> Option<std.json.Value> needs { System } fails { Broken } {
+pub fn read_frame(mut stream: Stream) -> Option<std.json.Value> needs { System, std.sys.Net } fails { Broken } {
     let head: Vec<u8> = []
     match (try stream.read(mut head, 4)) {
         .Ok(_) => {}
@@ -71,30 +87,37 @@ pub fn read_frame(mut stream: Stream) -> Option<std.json.Value> needs { System }
 }
 
 /// A name of 32 letters for these parts, the same on every run.
-pub fn digest(parts: [str]) -> str {
-    let all = std.bytes.Bytes.new()
+pub fn digest(parts: [Vec<u8>]) -> str {
+    let all: Vec<u8> = []
     for part in parts {
-        all.push_u64_le(part.len())
-        all.push_str(part)
+        for i in 0..8u64 { all.push(((part.len() >> (i * 8)) & 255).to_u8()) }
+        all.append_copy(part)
     }
     let digits: str = ""
-    for byte in std.hash.blake3(all.view_of()) { std.text.push_hex_u64(mut digits, byte.to_u64(), 2) }
+    for byte in std.hash.blake3(all) { std.text.push_hex_u64(mut digits, byte.to_u64(), 2) }
     "${digits[..32]}"
 }
 
+/// A text as a part of a name.
+pub fn part(text: str) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.append_copy(std.bytes.of_str(text))
+    bytes
+}
+
 /// Where this user's processes find each other for a purpose: the name of a pipe, or the path of a socket.
-pub fn endpoint(kind: str, parts: [str]) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } {
+pub fn endpoint(kind: str, parts: [Vec<u8>]) -> str needs { System, std.sys.Env, std.sys.Fs } fails { Broken } {
     if std.os.target() is .Windows { pipe_name(kind, parts)? } else { socket_path(kind, parts)? }
 }
 
 /// Serves a name. One task accepts, as many as like talk.
-pub linear struct Listener { priv name: str, priv next: Option<u64>, priv stopped: Shared<Cancel> }
+pub linear struct Listener { priv name: str, priv pipe: Option<sys.pipes.End>, priv socket: Option<std.os.Fd>, priv stopped: Shared<Cancel> }
 
 /// Lets `accept` return, from any task. `socket` is on Linux a second number for the listener's own.
 pub linear struct Stopper { priv name: str, priv stopped: Shared<Cancel>, priv socket: Option<u64> }
 
 pub fn Listener.stopper(listener: Listener) -> Stopper needs { System } { Stopper { name: listener.name.clone(), stopped: listener.stopped.share(), socket: second_number(listener) } }
-pub fn Stopper.stop(move stopper: Stopper) needs { System, std.sys.Clock } {
+pub fn Stopper.stop(move stopper: Stopper) needs { System, std.sys.Net, std.sys.Clock } {
     let Stopper { name, stopped, socket } = move stopper
     set(stopped)
     stopped.release()
@@ -108,7 +131,7 @@ pub fn Listener.bind(name: str) -> Listener needs { System, std.sys.Fs } fails {
     if std.os.target() is .Windows { bind_pipe(name)? } else { bind_socket(name)? }
 }
 /// Waits for somebody to call. `.None` once it was stopped.
-pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System } fails { Broken } {
+pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System, std.sys.Net } fails { Broken } {
     if is_set(listener.stopped) { return .None }
     let came = if std.os.target() is .Windows { try accept_pipe(mut listener) } else { try accept_socket(listener) }
     let stopped = is_set(listener.stopped)
@@ -121,12 +144,44 @@ pub fn Listener.accept(mut listener: Listener) -> Option<Stream> needs { System 
     }
 }
 pub fn Listener.close(move listener: Listener) needs { System } {
-    let Listener { next, stopped, .. } = move listener
+    let Listener { pipe, socket, stopped, .. } = move listener
     stopped.release()
-    if next is .Some(handle) { Stream { handle }.close() }
+    Stream { pipe: move pipe, socket: move socket }.close()
 }
 
 /// Calls a name. While all its lines are busy, for up to `within` nanoseconds.
-pub fn connect(name: str, within: u64) -> Stream needs { System, std.sys.Clock } fails { Broken } {
+pub fn connect(name: str, within: u64) -> Stream needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     if std.os.target() is .Windows { connect_pipe(name, within)? } else { connect_socket(name)? }
+}
+
+pub shareable extern service Callbacks { @c_symbol("agent_reach") fn reach() -> std.ffi.CFn<fn(u64) -> u32> }
+
+/// A call of the system that waits until somebody has time for us, on a thread of its own.
+priv struct Reach { name: str, milliseconds: u32, teller: sys.threads.Teller<Result<i32, i32>> }
+
+/// Windows: a line of the pipe is free, or time is up. Linux: the number of the connected socket, or of the error.
+priv fn reached(name: str, milliseconds: u32) -> Result<i32, i32> needs { Callbacks, sys.threads.Native } {
+    let (heard, teller) = sys.threads.line<Result<i32, i32>>(0)
+    if move sys.threads.alone(Callbacks.reach(), Reach { name: name.clone(), milliseconds, teller }) is .Some(reach) {
+        let Reach { teller, .. } = move reach
+        teller.close()
+    }
+    let said = heard.next(.None)
+    heard.close()
+    // `EAGAIN`: without a thread to wait on there is only what is so now.
+    said ?? .Err(11)
+}
+@c_fn("agent_reach")
+pub fn reach(key: u64) -> u32 {
+    let Reach { name, milliseconds, teller } = std.hot.box_into_inner<Reach>(key)
+    provide { Windows, std.os.Libc } {
+        if std.os.target() is .Windows {
+            let _ = Windows.wait(wide(name), milliseconds)
+            let _ = teller.tell(.Ok(0))
+        } else {
+            let _ = match move (try std.os.unix_connect(name)) { .Ok(socket) => teller.tell(.Ok(std.os.into_raw(move socket))), .Err(std.os.Errno { code }) => teller.tell(.Err(code)) }
+        }
+    }
+    teller.close()
+    1
 }

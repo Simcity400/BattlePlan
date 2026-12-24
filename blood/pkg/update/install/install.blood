@@ -53,20 +53,27 @@ pub fn Target.manual(target: Target, release: update.feed.Release) -> Option<str
 }
 
 /// A checked package on its way to be installed. The host runs it when the app may leave.
-pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: Vec<u8> }
+pub struct Launch { pub target: Target, pub role: update.Role, pub version: str, pub package: update.download.Fetched }
+
+/// What setup is told: to update without questions, and which app to open again.
+pub fn setup_words(role: update.Role) -> str { if role == .Dashboard { "/P /R" } else { "/P /BATTLEPLANRECORDER" } }
 
 /// Starts setup, or puts the new file in place. Then the app leaves; with `.Some(path)` it starts that program last of all.
-pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native } fails { update.Refused } {
+pub fn Launch.run(launch: Launch) -> Option<str> needs { Shell, std.os.Libc, std.sys.Fs, std.sys.Stdio, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     match launch.target {
         .Windows { folder } => {
-            let staged = Staged.new(folder, launch.version, launch.package)?
-            let started = try start(staged.path, if launch.role == .Dashboard { "/P /R" } else { "/P /BATTLEPLANRECORDER" })
+            let laid: Result<Staged, update.Refused> = launch.package.with({ package => try Staged.new(folder, launch.version, package) })
+            let staged = move laid?
+            let started = try start(staged.path, setup_words(launch.role))
             // Setup has been read by now, so the next update may clear the folder.
             if started.is_ok() { staged.leave() } else { staged.remove() }
             started?
             .None
         }
-        .AppImage(image) => .Some(image.replace_with(launch.package)?)
+        .AppImage(image) => {
+            let replaced: Result<str, update.Refused> = launch.package.with({ package => try image.replace_with(package) })
+            .Some(replaced?)
+        }
         .Debian => fail update.Refused { why: "BattlePlan is installed from a Debian package, so it does not replace itself" }
         .Manual(why) => fail update.Refused { why: why.clone() }
     }

@@ -1,23 +1,19 @@
 namespace agent.channel
 
 pub shareable extern service Linux {
-    @target(os = "linux") fn receive(socket: i32, @ptr mut into: [u8], room: u64, flags: i32) -> i64 fails { std.os.Errno } = "recv"
-    @target(os = "linux") fn transmit(socket: i32, @ptr from: [u8], length: u64, flags: i32) -> i64 fails { std.os.Errno } = "send"
-    @target(os = "linux") fn accept(socket: i32, address: u64, length: u64, flags: i32) -> i32 fails { std.os.Errno } = "accept4"
-    @target(os = "linux") fn close(socket: i32) -> i32 = "close"
     @target(os = "linux") fn control(socket: i32, command: i32, value: i32) -> i32 = "fcntl"
     @target(os = "linux") fn shutdown(socket: i32, how: i32) -> i32 = "shutdown"
+    @target(os = "linux") fn close(socket: i32) -> i32 = "close"
     @target(os = "linux") fn chmod(path: std.ffi.CStr, mode: u32) -> i32 fails { std.os.Errno } = "chmod"
 }
-
-priv const INTERRUPTED: i32 = 4
-/// No signal when the other end has gone, and no child gets the socket.
-priv const NO_SIGNAL: i32 = 0x4000
-priv const NOT_FOR_CHILDREN: i32 = 0x80000
 
 priv fn refused(code: i32) -> Broken {
     let kind: Kind = match code { 2 => .NotFound, 1 | 13 => .Denied, 32 | 104 => .Ended, 98 => .InUse, _ => .Other }
     Broken { kind, code: code.to_u32(), why: "${(std.os.Errno { code }).message()} (os error $code)" }
+}
+/// The same for an error that the library has sorted.
+priv fn lost(error: std.sys.IoError) -> Broken {
+    refused(match error.kind { .NotFound => std.os.ENOENT, .Denied => std.os.EACCES, .BrokenPipe => std.os.EPIPE, .Invalid => std.os.EINVAL, .TimedOut => std.os.ETIMEDOUT, .WouldBlock => std.os.EAGAIN, .Other { code } => code, _ => std.os.EIO })
 }
 
 /// The folder where only this user puts sockets.
@@ -40,7 +36,7 @@ priv fn runtime() -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { 
     folder
 }
 
-priv fn socket_path(kind: str, parts: [str]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
+priv fn socket_path(kind: str, parts: [Vec<u8>]) -> str needs { std.os.Libc, std.sys.Env, std.sys.Fs } fails { Broken } {
     let path = game.text.join_path(runtime()?, "battleplan-${digest(parts)}.$kind")
     if path.len() > 107 { fail Broken { kind: .Invalid, why: "The socket path $path is longer than a socket path may be" } }
     path
@@ -55,62 +51,55 @@ priv fn bind_socket(name: str) -> Listener needs { std.os.Libc, Linux } fails { 
         std.os.unlink(name) catch { std.os.Errno { code } => fail refused(code) }
     }
     let socket = std.os.unix_listen(name, 128) catch { std.os.Errno { code } => fail refused(code) }
-    let handle = std.os.into_raw(move socket).to_u64()
     let kept = provide { std.mem.Arena } { try Linux.chmod(std.ffi.CStr.from_str(name) ?? c"", 0o600) }
     if kept is .Err(std.os.Errno { code }) {
-        let _ = Linux.close(handle.to_i32())
+        std.os.close_quiet(move socket)
         fail refused(code)
     }
-    Listener { name: name.clone(), next: .Some(handle), stopped: Shared.new(Cancel.new()) }
+    Listener { name: name.clone(), pipe: .None, socket: .Some(socket), stopped: Shared.new(Cancel.new()) }
 }
 
-// The calls that wait. Each asks for the system itself, or the other one's build would miss them.
-priv fn taken(socket: u64) -> i32 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.accept(socket.to_i32(), 0, 0, NOT_FOR_CHILDREN)? } else { 0 } }
-priv fn received(handle: u64, mut room: [u8], wanted: u64) -> i64 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.receive(handle.to_i32(), mut room, wanted, 0)? } else { 0 } }
-priv fn sent(handle: u64, bytes: [u8], length: u64) -> i64 needs { Linux } fails { std.os.Errno } { if std.os.target() is .Linux { Linux.transmit(handle.to_i32(), bytes, length, NO_SIGNAL)? } else { 0 } }
-
-priv fn accept_socket(listener: Listener) -> Stream needs { std.os.Libc, Linux } fails { Broken } {
-    let .Some(socket) = listener.next else { fail Broken { kind: .Other, why: "nobody listens" } }
-    loop {
-        let done = sys.threads.waiting() { try taken(socket) }
-        match done {
-            .Ok(stream) => return Stream { handle: stream.to_u64() }
-            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
-        }
+priv fn accept_socket(listener: Listener) -> Stream needs { std.sys.Net } fails { Broken } {
+    if listener.socket is .Some(socket) {
+        let came = std.sys.Net.accept(socket) catch { error => fail lost(error) }
+        return Stream { pipe: .None, socket: .Some(came) }
     }
+    fail Broken { kind: .Other, why: "nobody listens" }
 }
 
 /// Another number for the listener's socket, which stays good when the listener has closed its own.
 priv fn second_number(listener: Listener) -> Option<u64> needs { Linux } {
-    let .Some(socket) = listener.next else { return .None }
-    // `F_DUPFD_CLOEXEC`.
-    if std.os.target() is .Linux { let copy = Linux.control(socket.to_i32(), 1030, 0); if copy >= 0 { return .Some(copy.to_u64()) } }
+    if std.os.target() is .Linux && listener.socket is .Some(socket) {
+        // `F_DUPFD_CLOEXEC`.
+        let copy = Linux.control(socket.borrow().raw_fd(), 1030, 0)
+        if copy >= 0 { return .Some(copy.to_u64()) }
+    }
     .None
 }
 /// Ends every waiting `accept` of a socket.
 priv fn hang_up(socket: u64) needs { Linux } { if std.os.target() is .Linux { let _ = Linux.shutdown(socket.to_i32(), 2); let _ = Linux.close(socket.to_i32()) } }
 
-priv fn connect_socket(name: str) -> Stream needs { std.os.Libc } fails { Broken } {
-    let socket = std.os.unix_connect(name) catch { std.os.Errno { code } => fail refused(code) }
-    Stream { handle: std.os.into_raw(move socket).to_u64() }
+priv fn connect_socket(name: str) -> Stream needs { std.os.Libc, std.sys.Net, Callbacks, sys.threads.Native } fails { Broken } {
+    let socket = match move (try std.os.unix_connect_nonblocking(name)) {
+        .Ok(socket) => {
+            std.sys.Net.set_nonblocking(socket, false) catch { error => {
+                std.os.close_quiet(move socket)
+                fail lost(error)
+            } }
+            socket
+        }
+        // Too many wait there already, so we wait as well.
+        .Err(std.os.Errno { code }) => {
+            if code != std.os.EAGAIN { fail refused(code) }
+            match reached(name, 0) { .Ok(socket) => std.os.from_raw(socket), .Err(code) => fail refused(code) }
+        }
+    }
+    Stream { pipe: .None, socket: .Some(socket) }
 }
 
-/// 0 at the end.
-priv fn receive(handle: u64, mut room: [u8], wanted: u64) -> u64 needs { std.os.Libc, Linux } fails { Broken } {
-    loop {
-        let done = sys.threads.waiting() { try received(handle, mut room, wanted) }
-        match done {
-            .Ok(bytes) => return bytes.to_u64()
-            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
-        }
-    }
-}
-priv fn transmit(handle: u64, bytes: [u8], length: u64) -> u64 needs { std.os.Libc, Linux } fails { Broken } {
-    loop {
-        let done = sys.threads.waiting() { try sent(handle, bytes, length) }
-        match done {
-            .Ok(sent) => return sent.to_u64()
-            .Err(std.os.Errno { code }) => { if code != INTERRUPTED { fail refused(code) } }
-        }
-    }
+/// What comes, or nothing at the end.
+priv fn receive(socket: std.os.Fd, most: u64) -> Vec<u8> needs { std.sys.Net } fails { Broken } {
+    let came = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(socket, mut came, std.num.min(most, 65_536)) catch { error => fail lost(error) }
+    came.into_vec()
 }

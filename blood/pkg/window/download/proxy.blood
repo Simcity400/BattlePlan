@@ -235,6 +235,9 @@ pub fn Ways.read() -> Ways needs { std.sys.Env, window.win32.Win32 } {
     Ways { proxy: .None, past: [] }
 }
 
+/// Straight on, whatever this computer says.
+pub fn Ways.none() -> Ways { Ways { proxy: .None, past: [] } }
+
 priv fn way_to(ways: Ways, host: str) -> Way fails { Failed } {
     let .Some(proxy) = ways.proxy.clone() else { return .Straight }
     if goes_past(ways.past, host) { return .Straight }

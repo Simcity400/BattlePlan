@@ -1,7 +1,7 @@
 namespace agent.channel
 
 /// Answers so many connections: `wait` until nobody wants the answer any more, `leave` without one, or gives back what was asked.
-priv fn serve_all(mut listener: Listener, connections: u64) needs { System, std.tasks.Tasks, std.sys.Clock } {
+priv fn serve_all(mut listener: Listener, connections: u64) needs { System, std.sys.Net, std.tasks.Tasks, std.sys.Clock } {
     let calls = std.sync.Channel.unbounded<Call>()
     for _ in 0..connections {
         let stream = match (try listener.accept()) {
@@ -39,11 +39,11 @@ priv fn said(answer: Result<std.json.Value, Broken>) -> str { match answer { .Ok
 
 /// Windows gives a name to one only. On Linux, as in the Rust app, the later one takes it over: the lock on the session's folder
 /// keeps two apart there.
-priv fn is_taken(name: str) -> bool needs { System, std.sys.Fs } {
+priv fn is_taken(name: str) -> bool needs { System, std.sys.Net, std.sys.Fs } {
     match move (try Listener.bind(name)) { .Ok(second) => { second.close(); false }, .Err(broken) => broken.kind == .InUse }
 }
 
-priv fn asked(name: str) -> Vec<str> needs { System, std.sys.Clock } {
+priv fn asked(name: str) -> Vec<str> needs { System, std.sys.Net, std.sys.Clock } {
     let (cancel, out, notes): (Cancel, Vec<str>, Vec<str>) = (Cancel.new(), [], [])
     out.push(said(try ask(name, question("hello"), 5_000_000_000)))
     out.push(said(try ask(name, question("leave"), 5_000_000_000)))
@@ -59,7 +59,7 @@ priv fn asked(name: str) -> Vec<str> needs { System, std.sys.Clock } {
 }
 
 /// Four connections come. The fifth never does, so the listener is told to stop.
-priv fn talked(name: str) -> Vec<str> needs { System, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { Broken } {
+priv fn talked(name: str) -> Vec<str> needs { System, std.sys.Net, std.tasks.Tasks, std.sys.Clock, std.sys.Fs } fails { Broken } {
     let listener = Listener.bind(name)?
     let on_windows = std.os.target() is .Windows
     let out: Vec<str> = ["${!on_windows || is_taken(name)}"]
@@ -84,7 +84,7 @@ priv fn talked(name: str) -> Vec<str> needs { System, std.tasks.Tasks, std.sys.C
 
 test "questions, notes, and a question that is taken back" {
     provide { std.sys.Host, std.tasks.PoolTasks, System } {
-        let said = talked(endpoint("test", ["channel", "${std.os.current_pid()}"])?)?
+        let said = talked(endpoint("test", [part("channel"), part("${std.os.current_pid()}")])?)?
         assert said[0] == "true"
         assert said[1] == "{\"answer\":\"hello\"}"
         assert said[2] == "\"nobody\""

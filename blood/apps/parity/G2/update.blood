@@ -19,7 +19,7 @@ priv fn package_of(system: str, floor: Option<str>) -> update.feed.Package {
     update.feed.Package { key, named, digest, floor: if floor is .Some(floor) { (try update.version.Version.parse(floor)).ok() } else { .None } }
 }
 
-priv fn update_case(asks: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Env, sys.errors.Native } {
+priv fn update_case(asks: std.json.Value) -> std.json.Value needs { std.sys.Fs, std.sys.Env, sys.errors.Native, sys.blocks.Native } {
     match word(asks, "do") {
         "version" => match (try update.version.Version.parse(word(asks, "text"))) {
             .Ok(version) => list([whole_number(version.major), whole_number(version.minor), whole_number(version.patch), text(version.pre), text(version.build), text(version.text())])
@@ -45,10 +45,13 @@ priv fn update_case(asks: std.json.Value) -> std.json.Value needs { std.sys.Fs, 
                 version: word(held, "version"), releases: [], unlisted: false, older: false, url: "", signature: word(held, "signature")
                 sha256: if game.json.text_at(held, "sha256") is .Some(digest) { .Some(unhex(digest)) } else { .None }, bytes: game.json.u64_at(held, "bytes")
             }
-            match (try update.verify.package(word(asks, "key"), release, update.verify.from_base64(word(asks, "package")) ?? [])) {
+            let package = in_blocks(update.verify.from_base64(word(asks, "package")) ?? [])
+            let said = match (try update.verify.package(word(asks, "key"), release, package)) {
                 .Ok(_) => text("trusted")
                 .Err(update.verify.Untrusted { why }) => object([("refused", text(why))])
             }
+            package.free()
+            said
         }
         "base64" => if update.verify.from_base64(word(asks, "text")) is .Some(bytes) { text(hex(bytes)) } else { .Null }
         "channel" => match (try update.read_channel(std.bytes.of_str(word(asks, "text")))) {
@@ -66,7 +69,13 @@ priv fn update_case(asks: std.json.Value) -> std.json.Value needs { std.sys.Fs, 
     }
 }
 
-fn update_cases(from: str, to: str) needs { std.sys.Fs, std.sys.Env, sys.errors.Native } fails { std.sys.IoError } {
+fn in_blocks(bytes: [u8]) -> sys.blocks.Blocks needs { sys.blocks.Native } {
+    let blocks = sys.blocks.Blocks.new()
+    let _ = try blocks.append(bytes, bytes.len())
+    blocks
+}
+
+fn update_cases(from: str, to: str) needs { std.sys.Fs, std.sys.Env, sys.errors.Native, sys.blocks.Native } fails { std.sys.IoError } {
     let out: str = ""
     for line in std.text.from_utf8_lossy(std.sys.Fs.read(from)?).split("\n") {
         if line.is_empty() { continue }
@@ -75,7 +84,7 @@ fn update_cases(from: str, to: str) needs { std.sys.Fs, std.sys.Env, sys.errors.
     std.sys.write_text(to, out)?
 }
 
-/// Signatures and hashes as `std.crypto` gives them, a line each: see crypto.py.
+/// Signatures as the updater judges them and hashes as `std.crypto` gives them, a line each: see crypto.py.
 fn crypto_cases(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let out: str = ""
     for line in std.text.from_utf8_lossy(std.sys.Fs.read(from)?).split("\n") {
@@ -84,7 +93,7 @@ fn crypto_cases(from: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError
         let (held, signature, message) = (unhex(words[1]), unhex(words[2]), unhex(words[3]))
         let key: [u8; 32] = [0u8; 32]
         for i in 0..32u64 { key[i] = held[i] }
-        let said = if std.crypto.ed25519_verify_bytes(key, message, signature) == .Valid { "valid" } else { "invalid" }
+        let said = if update.verify.is_signed(message, signature, key) { "valid" } else { "invalid" }
         out.push("$said ${hex(std.crypto.blake2b_512(message))} ${hex(std.crypto.sha256(message))}\n")
     }
     std.sys.write_text(to, out)?

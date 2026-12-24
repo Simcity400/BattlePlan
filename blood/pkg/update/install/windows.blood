@@ -22,7 +22,7 @@ fn wide(text: str) -> Vec<u16> {
 pub linear struct Staged { pub path: str, priv folder: str, priv lock: u64 }
 
 /// Lays setup into `update-stage/run-PID-N` below a folder. What earlier updates left there is removed.
-pub fn Staged.new(below: str, version: str, package: [u8]) -> Staged needs { Shell, std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+pub fn Staged.new(below: str, version: str, package: sys.blocks.Blocks) -> Staged needs { Shell, std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     if !is_safe(version) { fail update.Refused { why: "The release version ${game.text.quoted(version)} isn’t a safe installer version." } }
     let stage = game.text.join_path(below, STAGE)
     std.sys.Fs.make_dir_all(stage) catch { error => fail update.Refused { why: "The update staging folder $stage couldn’t be prepared: ${update.file_error(error)}" } }
@@ -64,7 +64,7 @@ priv fn is_safe(version: str) -> bool {
     !version.is_empty() && !version.contains("..") && !version.starts_with(".") && !version.ends_with(".") && std.bytes.of_str(version).all({ byte => std.text.is_ascii_alnum(byte) || byte == '.' || byte == '-' })
 }
 
-priv fn lay_out(stage: str, version: str, package: [u8]) -> (str, str) needs { std.sys.Fs, sys.errors.Native } fails { update.Refused } {
+priv fn lay_out(stage: str, version: str, package: sys.blocks.Blocks) -> (str, str) needs { std.sys.Fs, sys.errors.Native, sys.blocks.Native } fails { update.Refused } {
     for entry in std.sys.Fs.list(stage) ?? [] {
         if entry.kind == .Dir && entry.name.starts_with("run-") { let _ = try std.sys.Fs.remove_tree(game.text.join_path(stage, entry.name)) }
     }
@@ -85,10 +85,10 @@ priv fn lay_out(stage: str, version: str, package: [u8]) -> (str, str) needs { s
     (folder, path)
 }
 /// A file that was not there before, all of it on the disk.
-priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn write_new(path: str, bytes: sys.blocks.Blocks) needs { std.sys.Fs, sys.blocks.Native } fails { std.sys.IoError } {
     let file = std.sys.Fs.open(path, .CreateNew)?
     defer std.sys.Fs.close_quiet(move file)
-    std.sys.Fs.write_all(file, bytes)?
+    for at in 0..bytes.pieces() { std.sys.Fs.write_all(file, bytes.piece(at))? }
     std.sys.Fs.sync(file, .Stable)?
 }
 

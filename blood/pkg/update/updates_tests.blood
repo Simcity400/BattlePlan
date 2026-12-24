@@ -1,0 +1,47 @@
+namespace update
+
+/// A host that nothing may be given to.
+priv layer Nobody: Host {
+    fn install_blocked() -> Option<str> { .None }
+    fn busy() -> Option<str> { .None }
+    fn install(_launch: update.install.Launch) fails { Refused } { fail Refused { why: "handed over" } }
+    fn close_for_update() fails { Refused } {}
+    fn write_preference(_path: str, _bytes: [u8]) -> Option<str> fails { Refused } { .None }
+    fn publish(_state: State) {}
+}
+
+test "the updater looks for a version after 15 seconds and then every four minutes" {
+    assert FIRST_CHECK == 15_000_000_000 && CHECK_EVERY == 240_000_000_000 && BLOCKED_EVERY == 5_000_000_000
+}
+
+priv fn setup() -> Setup {
+    // The key and the signature of verify_tests.blood.
+    let key = "untrusted comment: minisign public key E7620F1842B4E81F\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n"
+    Setup {
+        role: .Dashboard, made: Made { version: "1.0.0", releases: .None, min_native: "1.0.0" }, source: Source { base: .None, key: update.verify.to_base64(std.bytes.of_str(key)), plain_loopback: false }
+        data_dir: "", ways: window.download.Ways.none(), target: .Windows { folder: "" }, saved: .Ok(.None)
+    }
+}
+priv fn handed(version: str, bytes: [u8]) -> str needs { Host, sys.blocks.Native } {
+    let signature = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==\n"
+    let release = update.feed.Release { version: version.clone(), releases: [], unlisted: false, older: false, url: "", signature: update.verify.to_base64(std.bytes.of_str(signature)), sha256: .None, bytes: .None }
+    let held = sys.blocks.Blocks.new()
+    let _ = try held.append(bytes, bytes.len())
+    let .Some(package) = update.download.Fetched.of(move held) else { return "no memory" }
+    let said = match (try hand_over(setup(), Ready { package, release })) { .Ok(_) => "handed over", .Err(Refused { why }) => why.clone() }
+    package.free()
+    said
+}
+
+test "a package is checked once more before setup gets it" {
+    provide { Nobody, sys.blocks.Native } {
+        assert handed("1.2.3", b"Test") == "Update 1.2.3 failed pre-install verification: it failed signature verification: The signature verification failed."
+        assert handed("1.2.3", b"test") == "Update 1.2.3 failed pre-install verification: its signature names no version, which this updater requires."
+        assert handed("0.9.0", b"test") == "Update 0.9.0 predates the native Windows installer (requires 1.0.0 or newer)."
+        assert handed("x", b"test").starts_with("Update x isn’t a valid version: ")
+    }
+}
+
+test "setup is told which app to open again" {
+    assert update.install.setup_words(.Dashboard) == "/P /R" && update.install.setup_words(.Recorder) == "/P /BATTLEPLANRECORDER"
+}

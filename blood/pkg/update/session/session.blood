@@ -42,6 +42,7 @@ pub shareable extern service Native {
     @target(os = "windows") fn peek(mut message: Message, window: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW"
     @target(os = "windows") fn block(window: u64, @ptr why: [u16]) -> i32 = "ShutdownBlockReasonCreate"
     @target(os = "windows") fn unblock(window: u64) -> i32 = "ShutdownBlockReasonDestroy"
+    @target(os = "windows") fn end_subclass(window: u64, procedure: std.ffi.CFn<u64>, id: u64) -> i32 = "RemoveWindowSubclass"
 }
 pub shareable extern service Callbacks { @c_symbol("update_followed") fn followed() -> std.ffi.CFn<u64> }
 
@@ -63,8 +64,8 @@ pub fn Done.new() -> Done needs { Native, sys.errors.Native } fails { update.Ref
 }
 pub fn Done.set(done: Done) needs { Native } { if std.os.target() is .Windows { let _ = Native.set(done.event) } }
 pub fn Done.is_set(done: Done) -> bool needs { Native } { if std.os.target() is .Windows { Native.wait(1, [done.event], 0, 0) == 0 } else { false } }
-pub fn Done.wait(done: Done) needs { Native } { let _ = sys.threads.waiting() { wait_for(done) } }
-priv fn wait_for(done: Done) -> u32 needs { Native } { if std.os.target() is .Windows { Native.wait(1, [done.event], 0, 0xffff_ffff) } else { 0 } }
+/// For a task, whose place in the pool goes to others meanwhile.
+pub fn Done.wait(done: Done) needs { sys.threads.Handles } { let _ = sys.threads.wait_for([done.event], .None) }
 
 /// What a window that follows the session keeps. Windows hands its number to `followed`.
 priv linear struct Follow { told: std.sync.Sink<Told>, saving: Shared<Mutex<str>>, awaited: Shared<Atomic<bool>>, query: u64, done: Done, waits: bool }
@@ -125,7 +126,7 @@ pub fn followed(at: u64, message: u32, wide: u64, long: i64, id: u64, held: u64)
             }
         }
         if message == GONE {
-            if std.os.target() is .Windows { let _ = window.win32.Win32.end_subclass(at, Callbacks.followed(), SUBCLASS) }
+            if std.os.target() is .Windows { let _ = Native.end_subclass(at, Callbacks.followed(), SUBCLASS) }
             if move std.hot.try_box_take<Follow>(held) is .Some(follow) { follow.release() }
         }
         if std.os.target() is .Windows { window.win32.Win32.next_procedure(at, message, wide, long) } else { 0 }

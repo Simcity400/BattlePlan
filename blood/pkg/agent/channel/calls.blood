@@ -15,11 +15,11 @@ pub fn set(cancel: Shared<Cancel>) { cancel.with { cancel => cancel.set() } }
 pub fn is_set(cancel: Shared<Cancel>) -> bool { cancel.with { cancel => cancel.is_set() } }
 
 /// Asks a question. `within` nanoseconds may pass until somebody takes it.
-pub fn ask(name: str, request: std.json.Value, within: u64) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+pub fn ask(name: str, request: std.json.Value, within: u64) -> std.json.Value needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     exchange(name, request, within, .None) { _ => }?
 }
 /// Asks a question that can be taken back. Notes on the way go to `progress`.
-pub fn ask_cancellable(name: str, request: std.json.Value, within: u64, cancel: Cancel, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+pub fn ask_cancellable(name: str, request: std.json.Value, within: u64, cancel: Cancel, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     if cancel.is_set() { return cancelled(game.json.text_at(request, "command") ?? "session") }
     let wire = request.clone()
     let _ = game.json.put(mut wire, "cancellable", game.json.of_bool(true))
@@ -28,13 +28,13 @@ pub fn ask_cancellable(name: str, request: std.json.Value, within: u64, cancel: 
 
 priv fn cancelled(command: str) -> std.json.Value { agent.Reply.failed(agent.Failure.failed("request.cancelled", "The request was cancelled.")).envelope(command) }
 
-priv fn exchange(name: str, request: std.json.Value, within: u64, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Clock } fails { Broken } {
+priv fn exchange(name: str, request: std.json.Value, within: u64, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     let stream = connect(name, within)?
     let answer = try converse(mut stream, request, cancel, progress)
     stream.close()
     answer?
 }
-priv fn converse(mut stream: Stream, request: std.json.Value, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System } fails { Broken } {
+priv fn converse(mut stream: Stream, request: std.json.Value, cancel: Option<view Cancel>, progress: std.json.Value -> ()) -> std.json.Value needs { System, std.sys.Net } fails { Broken } {
     write_frame(stream, request)?
     loop {
         let .Some(reply) = read_frame(mut stream)? else { fail Broken { kind: .Ended, why: "the other end closed before it answered" } }
@@ -82,7 +82,7 @@ pub fn Call.leave(move call: Call) {
 
 /// Takes one question from a stream to whoever answers it, and brings back the notes and the answer. `unavailable` answers when
 /// the call was given up.
-pub fn relay(mut stream: Stream, request: std.json.Value, enqueue: |move Call| -> (), unavailable: () -> std.json.Value) needs { System, std.sys.Clock } fails { Broken } {
+pub fn relay(mut stream: Stream, request: std.json.Value, enqueue: |move Call| -> (), unavailable: () -> std.json.Value) needs { System, std.sys.Net, std.sys.Clock } fails { Broken } {
     let cancellable = game.json.bool_at(request, "cancellable") == .Some(true)
     let command = game.json.text_at(request, "command") ?? "session"
     let (cancel, updates, checks) = (Shared.new(Cancel.new()), std.sync.Channel.unbounded<Update>(), std.sync.Channel.unbounded<bool>())
@@ -107,7 +107,7 @@ pub fn relay(mut stream: Stream, request: std.json.Value, enqueue: |move Call| -
 }
 
 /// Until the answer has gone out. `true`: nobody will answer.
-priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Shared<Cancel>, updates: std.sync.Channel<Update>, checks: std.sync.Channel<bool>) -> bool needs { System } fails { Broken } {
+priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Shared<Cancel>, updates: std.sync.Channel<Update>, checks: std.sync.Channel<bool>) -> bool needs { System, std.sys.Net } fails { Broken } {
     let in_app = agent.registry.find(command) is .Some(known) && known.runs() == .App
     loop {
         let update: Option<Update> = if cancellable && !is_set(cancel) {
@@ -139,7 +139,7 @@ priv fn carry(mut stream: Stream, command: str, cancellable: bool, cancel: Share
 }
 
 /// Asks the asker whether to go on, with a note if there is one.
-priv fn check_cancel(mut stream: Stream, move note: Option<std.json.Value>, cancel: Shared<Cancel>) needs { System } fails { Broken } {
+priv fn check_cancel(mut stream: Stream, move note: Option<std.json.Value>, cancel: Shared<Cancel>) needs { System, std.sys.Net } fails { Broken } {
     let members: Vec<(str, std.json.Value)> = [("cancelCheck", game.json.of_bool(true))]
     if move note is .Some(note) { members.push(("progress", move note)) }
     write_frame(stream, game.json.object(move members))?

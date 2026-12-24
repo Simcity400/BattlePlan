@@ -16,7 +16,7 @@ pub shareable extern service Http {
     fn close(handle: u64) -> i32 = "WinHttpCloseHandle"
 }
 
-priv fn open_on_windows(wanted: Wanted, place: Place, way: Way, until: u64) -> Answer needs { Http, window.win32.Win32, std.sys.Clock } fails { Failed } {
+priv fn open_on_windows(wanted: Wanted, place: Place, way: Way, until: u64) -> Request needs { Http, window.win32.Win32, std.sys.Clock } fails { Failed } {
     if way is .Through(proxy) && proxy.kind is .Https { fail .Unreachable { why: "Windows reaches no proxy over HTTPS (${proxy.host})" } }
     let time = left(until)?
     let wait: u64 = if time == 0 { STALLED.to_u64() * 1000 } else { std.num.min(time, STALLED.to_u64() * 1000) }
@@ -27,7 +27,7 @@ priv fn open_on_windows(wanted: Wanted, place: Place, way: Way, until: u64) -> A
     }
     let host = Http.connect(session, window.win32.wide(place.host), place.port, 0)
     let request = Http.request(host, window.win32.wide("GET"), window.win32.wide(place.path), 0, 0, 0, if place.secure { 0x0080_0000 } else { 0 })
-    let answer = Answer { status: 0, length: .None, leads: "", handles: [session, host, request], until, read: 0 }
+    let answer = Request { status: 0, length: .None, leads: "", handles: [session, host, request], until, read: 0 }
     let connect = std.num.min(wait, CONNECT.to_u64() * 1000).to_i32()
     let _ = Http.set_timeouts(request, connect, connect, connect, wait.to_i32())
     // We follow redirects ourselves.
@@ -69,12 +69,12 @@ priv fn open_on_windows(wanted: Wanted, place: Place, way: Way, until: u64) -> A
     answer
 }
 
-priv fn Answer.close_early(move answer: Answer) needs { Http } {
-    let Answer { handles, .. } = move answer
+fn Request.close_early(move answer: Request) needs { Http } {
+    let Request { handles, .. } = move answer
     for handle in [handles[2], handles[1], handles[0]] { if handle != 0 { let _ = Http.close(handle) } }
 }
 
-priv fn read_on_windows(answer: Answer, mut into: Vec<u8>) -> u64 needs { Http, window.win32.Win32 } fails { Failed } {
+priv fn read_on_windows(answer: Request, mut into: Vec<u8>) -> u64 needs { Http, window.win32.Win32 } fails { Failed } {
     let (room, bytes): (Vec<u8>, u32) = ([0 for _ in 0..65536], 0)
     if Http.read(answer.handles[2], mut room, 65536, mut bytes) == 0 { fail .CutOff { why: failure() } }
     for i in 0..bytes.to_u64() { into.push(room[i]) }

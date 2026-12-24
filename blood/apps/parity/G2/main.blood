@@ -1,7 +1,7 @@
 /// usage: parity_g2 COMMAND ..: the commands of oracle/entry.rs.
 namespace parity_g2
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Net } {
     let words = std.os.args()
     let word: Vec<str> = [if at < words.len() { words[at].clone() } else { "" } for at in 0..4u64]
     provide { std.tasks.PoolTasks, agent.channel.System } { try {
@@ -9,26 +9,27 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Cloc
             "cases" => cases(word[1], word[2])?
             "whole" => whole(word[1])?
             "place" => place()
-            "update" => update_cases(word[1], word[2])?
+            "update" => provide { sys.blocks.Native } { update_cases(word[1], word[2])? }
             "crypto" => crypto_cases(word[1], word[2])?
+            "pipe" => pipe(word[1], word[2], word[3])
             "updates" | "polls" => {
                 let source = MADE.source()
                 say("disabled ${if MADE.build(source).disabled() is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }}")
                 let steps = words.slice(2, words.len())
                 let exact = !steps.any({ step => step.contains("download") })
-                provide { update.control.Pipes, update.install.Shell, window.win32.Win32, window.Downloads, Told(exact) } {
+                provide { window.Downloads } { provide { update.control.System, update.install.Shell, sys.blocks.Native, window.win32.Win32, Told(exact) } {
                     let setup = update.Setup {
                         role: .Dashboard, made: MADE, source, data_dir: word[1].clone(), ways: window.download.Ways.read(), target: update.install.Target.current(word[1]), ask_other_app: false
                         saved: try update.load_channel(word[1])
                     }
                     provide { update.Updates.Live(move setup) } { if word[0] == "polls" { run_polled(steps, exact) } else { run_updates(steps, exact) } }
-                }
+                } }
             }
             "texts" => update_texts()
             "pipes" => provide { update.control.Pipes } { for role in [update.Role.Dashboard, update.Role.Recorder] { say(update.control.pipe_name(role) catch { update.Refused { why } => why }) } }
-            "stage" => provide { update.install.Shell } { stage(word[2], word[3]) }
-            "control" => provide { update.control.Pipes, Told(true) } { control(word[1]) }
-            "query" => provide { update.control.Pipes } { say(if update.control.ask(word[1], "The app") is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }) }
+            "stage" => provide { update.install.Shell, sys.blocks.Native } { stage(word[2], word[3]) }
+            "control" => provide { update.control.System, Told(true) } { control(word[1]) }
+            "query" => provide { update.control.System } { say(if update.control.ask(word[1], "The app", .None) is .Some(why) { "Some(${game.text.quoted(why)})" } else { "None" }) }
             "session" => provide { window.win32.Win32, update.session.Callbacks, update.session.Native, update.saving.Native } { end_session(word[1]) }
             "saving" => provide { update.saving.System, Ordered } { provide { Working } { close_slowly(word[1], word[2], words.slice(3, words.len())) } }
             "mcp" => provide { Echo } { mcp(words.slice(1, words.len())) }

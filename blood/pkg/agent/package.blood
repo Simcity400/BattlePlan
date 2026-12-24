@@ -1,14 +1,14 @@
 /// What agents may ask of BattlePlan: the commands, their arguments and answers, and the ways the questions come.
 Package {
     name: "agent"
-    caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio]
-    test_caps: [.Fs, .Env, .Clock, .Scheduler]
+    caps: [.Fs, .Env, .Clock, .Scheduler, .Stdio, .Net]
+    test_caps: [.Fs, .Env, .Clock, .Scheduler, .Net]
     ffi: Ffi {
         symbols: [
-            "GetLastError", "CreateFileW", "ReadFile", "WriteFile", "CloseHandle", "CreateNamedPipeW", "ConnectNamedPipe", "DisconnectNamedPipe", "WaitNamedPipeW",
+            "GetLastError", "CreateFileW", "CloseHandle", "CreateNamedPipeW", "WaitNamedPipeW", "agent_*",
             "GetCurrentProcess", "GetCurrentProcessId", "OpenProcessToken", "GetTokenInformation", "ProcessIdToSessionId", "LocalFree", "lstrlenW", "RtlMoveMemory",
             "ConvertSidToStringSidW", "ConvertStringSecurityDescriptorToSecurityDescriptorW",
-            "recv", "send", "accept4", "close", "chmod", "fcntl", "shutdown",
+            "close", "chmod", "fcntl", "shutdown",
         ]
         windows: Link { libs: ["advapi32"] }
     }

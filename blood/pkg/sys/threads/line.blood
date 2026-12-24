@@ -1,0 +1,98 @@
+namespace sys.threads
+
+/// What a thread of its own tells the task that waits for it.
+///
+/// The pool of tasks has as many places as the computer has processors, and a call of the system that waits keeps one of them:
+/// with four such calls four processors do nothing else. So whatever may wait for long (a pipe, a window, a download, another
+/// program) runs on a thread of its own (`alone`), and its task waits in `Heard.next`, where others get its place meanwhile.
+///
+/// ```
+/// let (heard, teller) = sys.threads.line<News>(4)
+/// let back = sys.threads.alone(Entries.work(), Job { .., teller })    // a `@c_fn` that takes the job with `std.hot.box_into_inner`
+/// if move back is .Some(job) { .. }                                    // the system gives no thread
+/// while heard.next(.Some(stop)) is .Some(news) { .. }
+/// heard.close()
+/// ```
+pub linear struct Heard<T> { priv news: std.sync.Channel<T>, priv bell: std.sync.Channel<bool> }
+
+/// The thread's end. When the last one is closed, `Heard.next` answers `.None`.
+pub linear struct Teller<T> { priv news: std.sync.Sink<T>, priv bell: std.sync.Sink<bool> }
+
+/// `ahead`: so many words may lie unheard before the thread waits as well; 0 for any number.
+pub fn line<T: std.Portable>(ahead: u64) -> (Heard<T>, Teller<T>) {
+    let (news, bell) = (std.sync.Channel.new<T>(ahead), std.sync.Channel.unbounded<bool>())
+    let teller = Teller { news: news.sink(), bell: bell.sink() }
+    (Heard { news, bell }, teller)
+}
+
+/// `false`: nobody listens any more, and the thread may as well end.
+pub fn Teller.tell<T: std.Portable>(teller: Teller<T>, move word: T) -> bool {
+    let told = teller.news.send(move word).is_ok()
+    let _ = teller.bell.send(true)
+    told
+}
+pub fn Teller.share<T: std.Portable>(teller: Teller<T>) -> Teller<T> { Teller { news: teller.news.share(), bell: teller.bell.share() } }
+pub fn Teller.close<T: std.Portable>(move teller: Teller<T>) {
+    let Teller { news, bell } = move teller
+    news.release()
+    let _ = bell.send(true)
+    bell.release()
+}
+
+/// Waits for the next word. `.None` once the thread has nothing more to tell, or when `stop` was said.
+pub fn Heard.next<T: std.Portable>(heard: Heard<T>, stop: Option<view Mutex<Stop>>) -> Option<T> {
+    let watched: u64 = if stop is .Some(stop) { watch(stop, heard.bell) } else { 0 }
+    let word = loop {
+        if stop is .Some(stop) && is_said(stop) { break Option<T>.None }
+        let got = heard.news.try_recv()
+        if got is .Err(.Closed) { break Option<T>.None }
+        if move got is .Ok(word) { break Option<T>.Some(move word) }
+        let _ = (try heard.bell.recv()).ok()
+    }
+    if stop is .Some(stop) { forget(stop, watched) }
+    word
+}
+/// Listens no more. The thread hears of it when it tells something.
+pub fn Heard.close<T: std.Portable>(move heard: Heard<T>) {
+    let Heard { news, bell } = move heard
+    news.release()
+    bell.release()
+}
+
+/// Ends every wait that was given it, now and from now on. What a thread is at goes on by itself, and nobody hears of it.
+/// It lives in a `Mutex`, so that a shared service can hold it: `let stop: Mutex<Stop> = Mutex.new<Stop>(Stop.new())`.
+pub struct Stop { priv said: bool, priv waiting: Vec<u64> }
+
+pub fn Stop.new() -> Stop { Stop { said: false, waiting: [] } }
+pub fn is_said(stop: Mutex<Stop>) -> bool { stop.with { mut stop => stop.said } }
+pub fn say(stop: Mutex<Stop>) {
+    stop.with { mut stop =>
+        stop.said = true
+        for bell in stop.waiting { std.hot.with_box(bell) { bell: std.sync.Sink<bool> => { let _ = bell.send(true) } } }
+    }
+}
+/// From here to `forget`, `say` rings this bell.
+priv fn watch(stop: Mutex<Stop>, bell: std.sync.Channel<bool>) -> u64 {
+    match move std.hot.try_box_new_shared<std.sync.Sink<bool>>(bell.sink()) {
+        .Ok(held) => {
+            stop.with { mut stop => stop.waiting.push(held) }
+            held
+        }
+        .Err(sink) => { sink.release(); 0 }
+    }
+}
+priv fn forget(stop: Mutex<Stop>, bell: u64) {
+    if bell == 0 { return }
+    stop.with { mut stop => stop.waiting = [held for held in stop.waiting if held != bell] }
+    let sink = std.hot.box_into_inner<std.sync.Sink<bool>>(bell)
+    sink.release()
+}
+
+/// Has a job done on a thread of its own that nobody joins. `entry` gets the number of a box of `std.hot` with the job in it.
+/// The job comes back when the system gives no thread.
+pub fn alone<T: std.Portable + std.Storable + ?Discard>(entry: std.ffi.CFn<fn(u64) -> u32>, move job: T) -> Option<T> needs { Native } {
+    match move std.hot.try_box_new_shared<T>(move job) {
+        .Ok(held) => if Native.alone(entry, held) != 0 { Option<T>.None } else { Option<T>.Some(std.hot.box_into_inner<T>(held)) }
+        .Err(job) => Option<T>.Some(job)
+    }
+}

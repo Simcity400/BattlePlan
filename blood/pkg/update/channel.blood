@@ -39,17 +39,26 @@ pub fn read_channel(bytes: [u8]) -> Option<Channel> fails { game.json.Unread } {
 pub fn channel_bytes(channel: Channel) -> Vec<u8> { std.bytes.of_str("{\n  \"channel\": \"${channel.name()}\"\n}") }
 
 /// What Rust prints for an error of a file.
+///
+/// The library keeps only the kind of a refusal. On Windows a file that somebody else holds is then the same as one without the
+/// rights, so the file is asked once more for the difference.
 pub fn file_error(error: std.sys.IoError) -> str needs { sys.errors.Native } {
-    let windows = std.os.target() is .Windows
-    match error.kind {
-        .NotFound => sys.errors.text(2)
-        .Denied => sys.errors.text(if windows { 5 } else { 13 })
-        .Exists => sys.errors.text(if windows { 183 } else { 17 })
-        .NotDir => sys.errors.text(if windows { 267 } else { 20 })
-        .IsDir => sys.errors.text(if windows { 5 } else { 21 })
-        .Other { code } => if windows { error.kind.message() } else { sys.errors.text(code.to_u32()) }
-        _ => error.kind.message()
+    if !(std.os.target() is .Windows) {
+        let code: i32 = match error.kind { .NotFound => 2, .Denied => 13, .Exists => 17, .NotDir => 20, .IsDir => 21, .NotEmpty => 39, .Invalid => 22, .TimedOut => 110, .BrokenPipe => 32, .WouldBlock => 11, .Other { code } => code, .UnexpectedEof => 0 }
+        return if code == 0 { error.kind.message() } else { sys.errors.text(code.to_u32()) }
     }
+    let code: u32 = match error.kind {
+        .NotFound => 2
+        .Denied => sys.errors.refusal(error.path) ?? 5
+        .Exists => 183
+        .NotDir => 267
+        .IsDir => 5
+        .NotEmpty => 145
+        .Invalid => 123
+        .Other { code } => if code == std.os.ENOSPC { 112 } else if code == std.os.EMFILE { 4 } else if code == std.os.ENOMEM { 8 } else if code == std.os.ENAMETOOLONG { 206 } else if code == std.os.EXDEV { 17 } else if code == std.os.EBUSY { 170 } else { 0 }
+        _ => 0
+    }
+    if code == 0 { error.kind.message() } else { sys.errors.text(code) }
 }
 
 /// What the name of the program says about its version.

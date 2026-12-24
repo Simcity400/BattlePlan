@@ -117,8 +117,8 @@ fn update_texts() needs { std.sys.Stdio } {
     say(update.feed.PUBLIC_KEY)
 }
 
-fn stage(version: str, package: str) needs { update.install.Shell, sys.errors.Native, std.sys.Fs, std.sys.Stdio } {
-    let bytes = std.sys.Fs.read(package) ?? []
+fn stage(version: str, package: str) needs { update.install.Shell, sys.errors.Native, sys.blocks.Native, std.sys.Fs, std.sys.Stdio } {
+    let bytes = in_blocks(std.sys.Fs.read(package) ?? [])
     let folder = std.sys.Fs.resolve(".") ?? "."
     match move (try update.install.Staged.new(folder, version, bytes)) {
         .Ok(staged) => {
@@ -127,9 +127,10 @@ fn stage(version: str, package: str) needs { update.install.Shell, sys.errors.Na
         }
         .Err(update.Refused { why }) => say("refused ${why.replace(folder, "FOLDER")}")
     }
+    bytes.free()
 }
 
-fn control(name: str) needs { update.Host, update.control.Pipes, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
+fn control(name: str) needs { update.Host, update.control.System, std.tasks.Tasks, std.sys.Stdio } {
     match move (try update.control.Server.open(name)) {
         .Ok(server) => {
             say("serves ")
@@ -140,7 +141,7 @@ fn control(name: str) needs { update.Host, update.control.Pipes, sys.errors.Nati
     }
     say("stopped")
 }
-fn serve_until_told(server: update.control.Server) needs { update.Host, update.control.Pipes, sys.errors.Native, std.tasks.Tasks, std.sys.Stdio } {
+fn serve_until_told(server: update.control.Server) needs { update.Host, update.control.System, std.tasks.Tasks, std.sys.Stdio } {
     let stopper = server.stopper()
     scope {
         let ending = fork {

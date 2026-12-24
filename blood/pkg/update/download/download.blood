@@ -1,4 +1,4 @@
-/// Fetches the feed and the package, never more than was announced.
+/// Fetches the feed and the package, never more than was announced and never more than there is memory for. `stop` ends it at once.
 namespace update.download
 
 /// Why something was not fetched. It goes on after `couldn’t be read: ` or `couldn’t be downloaded: `.
@@ -7,28 +7,50 @@ pub struct Unfetched { pub why: str }
 
 /// "No Content": such an answer has none, whatever it says and sends besides.
 priv const NO_CONTENT: u32 = 204
+priv const NO_MEMORY: str = "needs more memory than is free"
 /// Seconds for the whole feed.
 priv const FEED_WITHIN: u32 = 30
 
 /// The feed's bytes, or `.None` where there is none (HTTP 404).
-pub fn feed(url: str, version: str, plain_loopback: bool, ways: window.download.Ways) -> Option<Vec<u8>> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+pub fn feed(url: str, version: str, plain_loopback: bool, ways: window.download.Ways, stop: Mutex<sys.threads.Stop>) -> Option<Vec<u8>> needs { System } fails { Unfetched } {
     let wanted = window.download.Wanted { address: url.clone(), agent: "battleplan/$version", accept: "application/json", plain_loopback, within: FEED_WITHIN, ways: ways.clone() }
-    let answer = window.download.Answer.open(wanted) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "it couldn’t be reached: $why" } }
+    let answer = window.download.Answer.open(wanted, .Some(stop)) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "it couldn’t be reached: $why" } }
     let (status, length) = (answer.status, if answer.status == NO_CONTENT { Option<u64>.None } else { answer.length })
     if status < 200 || status > 299 {
         answer.close()
         if status == 404 { return .None }
         fail Unfetched { why: "it answered HTTP ${status_text(status)}" }
     }
-    let body = try whole(mut answer, "its answer", length, .Some(update.feed.MAX_FEED_BYTES), { _, _ => () })
+    let body = try whole(mut answer, "its answer", length, .Some(update.feed.MAX_FEED_BYTES), stop, { _, _ => () })
     answer.close()
-    .Some(body?)
+    let body = move body?
+    let bytes = body.to_vec()
+    body.free()
+    .Some(bytes)
 }
 
+/// A package in memory. It lies there once, whoever has this, until somebody frees it.
+@derive(Copy)
+pub struct Fetched { priv held: u64 }
+
+/// `.None` when there is no memory for it.
+pub fn Fetched.of(move bytes: sys.blocks.Blocks) -> Option<Fetched> needs { sys.blocks.Native } {
+    match move std.hot.try_box_new_shared<sys.blocks.Blocks>(move bytes) { .Ok(held) => .Some(Fetched { held }), .Err(bytes) => { bytes.free(); .None } }
+}
+/// Shows the bytes to one task at a time.
+pub fn Fetched.with<R: ?Discard>(fetched: Fetched, work: sys.blocks.Blocks -> R from { work }) -> R { std.hot.with_box<sys.blocks.Blocks, R>(fetched.held, work) }
+pub fn Fetched.free(fetched: Fetched) needs { sys.blocks.Native } {
+    let bytes = std.hot.box_into_inner<sys.blocks.Blocks>(fetched.held)
+    bytes.free()
+}
+
+/// What downloads need.
+pub bundle System = { window.download.Callbacks, sys.threads.Native, sys.blocks.Native }
+
 /// The package's bytes. `progress` hears how many have come, and of how many.
-pub fn package(release: update.feed.Release, version: str, plain_loopback: bool, ways: window.download.Ways, progress: (u64, Option<u64>) -> ()) -> Vec<u8> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+pub fn package(release: update.feed.Release, version: str, plain_loopback: bool, ways: window.download.Ways, stop: Mutex<sys.threads.Stop>, progress: (u64, Option<u64>) -> ()) -> Fetched needs { System } fails { Unfetched } {
     let wanted = window.download.Wanted { address: release.url.clone(), agent: "battleplan/$version", accept: "application/octet-stream", plain_loopback, ways: ways.clone() }
-    let answer = window.download.Answer.open(wanted) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "the download couldn’t start: $why" } }
+    let answer = window.download.Answer.open(wanted, .Some(stop)) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "the download couldn’t start: $why" } }
     let (status, sent) = (answer.status, if answer.status == NO_CONTENT { Option<u64>.None } else { answer.length })
     if status < 200 || status > 299 {
         answer.close()
@@ -39,25 +61,35 @@ pub fn package(release: update.feed.Release, version: str, plain_loopback: bool,
         fail Unfetched { why: "the download declares $sent bytes, not the $told its feed declares" }
     }
     let declared = if release.bytes.is_some() { release.bytes } else { sent }
-    let body = try whole(mut answer, "the download", declared, .None, progress)
+    let body = try whole(mut answer, "the download", declared, .None, stop, progress)
     answer.close()
-    body?
+    Fetched.of(move body?) ?? fail Unfetched { why: "the download $NO_MEMORY" }
 }
 
 /// Everything that comes, as long as it is no more than was declared, or without that no more than `most`.
-priv fn whole(mut answer: window.download.Answer, what: str, declared: Option<u64>, most: Option<u64>, progress: (u64, Option<u64>) -> ()) -> Vec<u8> needs { window.download.Http, window.download.Curl, window.win32.Win32, std.sys.Clock } fails { Unfetched } {
+priv fn whole(mut answer: window.download.Answer, what: str, declared: Option<u64>, most: Option<u64>, stop: Mutex<sys.threads.Stop>, progress: (u64, Option<u64>) -> ()) -> sys.blocks.Blocks needs { System } fails { Unfetched } {
     let cap: u64 = most ?? 0x7fff_ffff_ffff_ffff
     let allowed = if most is .Some(most) { "the $most bytes it may be" } else { "this app can hold" }
     if declared is .Some(declared) && declared > cap { fail Unfetched { why: "$what declares $declared bytes, more than $allowed" } }
     let limit = declared ?? cap
-    let bytes: Vec<u8> = []
-    while answer.status != NO_CONTENT {
-        let came = answer.read(mut bytes) catch { window.download.Failed.Unreachable { why } | window.download.Failed.CutOff { why } => fail Unfetched { why: "$what was cut off: $why" } }
-        if came == 0 { break }
-        if bytes.len() > limit { fail Unfetched { why: if declared.is_some() { "$what ran past the $limit bytes it declared" } else { "$what is larger than $allowed" } } }
-        progress(bytes.len(), declared)
+    let (bytes, unfetched): (sys.blocks.Blocks, Option<str>) = (sys.blocks.Blocks.new(), .None)
+    while answer.status != NO_CONTENT && unfetched.is_none() {
+        let piece: Vec<u8> = []
+        match (try answer.read(mut piece, .Some(stop))) {
+            .Ok(0) => { break }
+            .Ok(_) => {
+                if bytes.len() + piece.len() > limit {
+                    unfetched = .Some(if declared.is_some() { "$what ran past the $limit bytes it declared" } else { "$what is larger than $allowed" })
+                } else if (try bytes.append(piece, limit)).is_err() { unfetched = .Some("$what $NO_MEMORY") } else { progress(bytes.len(), declared) }
+            }
+            .Err(.Unreachable { why }) | .Err(.CutOff { why }) => { unfetched = .Some("$what was cut off: $why") }
+        }
     }
-    if declared.is_some() && bytes.len() < limit { fail Unfetched { why: "$what stopped at ${bytes.len()} of the $limit bytes it declared" } }
+    if unfetched.is_none() && declared.is_some() && bytes.len() < limit { unfetched = .Some("$what stopped at ${bytes.len()} of the $limit bytes it declared") }
+    if unfetched is .Some(why) {
+        bytes.free()
+        fail Unfetched { why: why.clone() }
+    }
     bytes
 }
 
