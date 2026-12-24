@@ -134,8 +134,6 @@ priv fn Container.told(container: Container, refused: Refused) -> Refused needs 
     if may_be_newer && !container.still_holds() { .Superseded { revision: container.root.revision } } else { refused.clone() }
 }
 
-fn Container.cells(container: Container) -> Cells { container.cells }
-
 pub fn Container.unpacker(container: Container) -> Unpacker needs { codec.zstd.Library } { Unpacker.with(container.decoder) }
 
 /// How the parts are written that belong to no column.
