@@ -24,10 +24,10 @@ NOT AS IT SHOULD HAVE BEEN DONE
 The pictures of high and spoilt at 4a0e20437f were drawn although the look through their made-up shaders had ended with an error: the commands
 were not tied to one another. The look was mended (X4 keeps all shaders in one file now) and made up for at c43bf383c7: all 29 modules of
 spoilt end, and 184 of the 186 of high. The other two are the game's own LuminanceGather with another constant, which X4's list names as
-short and which no pass of this unit draws. Nothing hung. m5-work/gated.py draws nothing now unless the look has passed.
+short and which no pass of this unit draws. The wrong values k, l, n draw high too, and wrong.py has no look in front of them. Nothing hung. m5-work/gated.py draws nothing now unless the look has passed.
 
 WRONG VALUES
-50 in one build, in 23 files: all 50 found, each in the pieces that wrong.py names; with none of them on nothing differs. A to k at
+50 in one build, in 27 files: all 50 found, each in the pieces that wrong.py names; with none of them on nothing differs. A to k at
 6e85805f2c, the others at b667ca1484 and behind it, not once more since M1's newest state and the change to the snow. Two were put right
 first: one trapped instead of differing, one was looked for in the wrong pieces. The pictures of unknown cells have none of their own.
 
