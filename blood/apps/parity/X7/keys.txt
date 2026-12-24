@@ -137,6 +137,6 @@ away
 back
 key CTRL down
 away
-key CTRL up
+state CTRL up
 back
 key a press

@@ -151,7 +151,11 @@ pub fn Reader.touch(mut reader: Reader, finger: u64, touch: Touch, x: f32, y: f3
 }
 
 pub fn Reader.focused(mut reader: Reader, on: bool, mut out: Vec<Event>) {
-    if !on { reader.modifiers(0, mut out) }
+    if !on {
+        // Said even when none was held, as winit does.
+        reader.modifiers(0, mut out)
+        if out.len() == 0 || !(out[out.len() - 1] is .Mods(_)) { out.push(.Mods(Mods {})) }
+    }
     out.push(.Focused(on))
 }
 

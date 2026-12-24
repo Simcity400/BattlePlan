@@ -314,12 +314,15 @@ priv fn methods(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<windo
 priv fn cursors(asks: std.sync.Channel<window.Ask>, told: std.sync.Channel<window.Told>, bell: window.Bell) needs { window.System, Look, std.sys.Stdio } {
     bell.ask(asks, .Open { window: MAIN, wish: window.Wish { title: "X7", size: window.Size { width: 640, height: 400 }, at: .Some(window.Place { x: 100, y: 80 }) } })
     bell.ask(asks, .Show(MAIN))
+    let below: Option<(u64, u64)> = .None
     while (try told.recv()).ok() is .Some(next) {
         if next is .Opened { native, .. } {
-            if native is .Wayland { display, surface } { Look.paint(display, surface, 640, 400) }
+            if native is .Wayland { display, surface } { below = .Some((display, surface)) }
             break
         }
     }
+    settle(asks, told, bell, false)
+    if below is .Some((display, surface)) { Look.paint(display, surface, 640, 400) }
     settle(asks, told, bell, false)
     say("ready")
     let _ = try std.sys.Stdio.read_in(mut std.bytes.Bytes.new())

@@ -93,6 +93,12 @@ def settle(window):
         time.sleep(0.004)
 
 
+def active(window):
+    """Windows says so with WM_NCACTIVATE, but not on a desktop that nobody sees, and winit waits for the word."""
+    settle(window)
+    user32.PostMessageW(window, 0x86, 1, 0)
+
+
 def place(x, y):
     return (int(y) & 0xFFFF) << 16 | int(x) & 0xFFFF
 
@@ -112,6 +118,8 @@ def play(window, script, say):
             keyboard.quietly(*rest)
         elif what in ("away", "back"):
             user32.SetActiveWindow(window if what == "back" else other)
+            if what == "back":
+                active(window)
         elif what == "lock":
             keyboard.lock(*rest)
         elif what == "move":
@@ -169,7 +177,11 @@ def main(arguments):
     if window:
         thread = user32.GetWindowThreadProcessId(window, None)
         user32.AttachThreadInput(kernel32.GetCurrentThreadId(), thread, True)
+        active(window)
         settle(window)
+        time.sleep(0.3)
+        # What it says about being shown differs with how much of it the system tells here.
+        out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
         play(window, script, out.append)
         user32.PostMessageW(window, 0x10, 0, 0)
     code = apart.wait(process, 20)

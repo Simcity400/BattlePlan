@@ -59,7 +59,7 @@ priv fn Hand.point(hand: Hand, id: window.Id, cursor: window.Cursor) needs { win
 
 priv fn Hand.hold(hand: Hand, id: window.Id, on: bool) needs { window.sdl.Sdl } {
     let ear: Ear = std.hot.box_take(hand.ear)
-    if ear.find(id) is .Some(at) { if on { ear.hold(at) } else { ear.let_go(at) } }
+    if ear.find(id) is .Some(at) { if on { ear.hold(at) } else { ear.release(at) } }
     std.hot.box_put(hand.ear, move ear)
 }
 
@@ -260,7 +260,7 @@ priv fn Hand.close_window(mut hand: Hand, at: u64) needs { window.System } {
     if canvas is .Some(canvas) { canvas.close() }
     let ear: Ear = std.hot.box_take(hand.ear)
     if ear.find(id) is .Some(heard) {
-        ear.let_go(heard)
+        ear.release(heard)
         let _ = (try ear.windows.remove(heard)).ok()
     }
     std.hot.box_put(hand.ear, move ear)
@@ -394,7 +394,7 @@ priv fn Hand.follow(hand: Hand) needs { window.sdl.Sdl } {
 
 /// Makes both sides and lets SDL call the ear. The answer is the number of the hand.
 pub fn set_up(move told: std.sync.Sink<window.Told>, move asks: std.sync.Receiver<window.Ask>, bell: u64) -> u64 needs { window.System } {
-    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false }
+    let made = Ear { told: move told, windows: [], cursors: [], screens: [], bell, covering: false, keyboard_moved: false, leaving: false, let_go: [] }
     made.look_at_screens()
     made.tell(.Theme { dark: dark() })
     let ear = match std.hot.try_box_new_shared(move made) { .Ok(at) => at, .Err(back) => { back.close(); 0 } }

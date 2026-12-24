@@ -173,10 +173,10 @@ pub fn proxy_of_windows() -> Option<(Proxy, Vec<str>)> needs { window.win32.Win3
 
 /// `server` is one address for everything, or like `http=one:80;https=two:443`. A setup script is not asked.
 pub fn proxy_set(server: str, past: str) -> Option<(Proxy, Vec<str>)> {
-    let address = game.text.trim(server).clone()
+    let address: str = "${game.text.trim(server)}"
     if server.contains("=") {
-        if meant_for(server, "https=") is .Some(found) { address = found.clone() }
-        else if meant_for(server, "http=") is .Some(found) { address = found.clone() }
+        if meant_for(server, "https=") is .Some(found) { address = "$found" }
+        else if meant_for(server, "http=") is .Some(found) { address = "$found" }
         else { return .None }
     }
     let kind = "http"

@@ -8,6 +8,10 @@ const MOUSEHWHEEL: u32 = 0x20e
 const MOUSELAST: u32 = 0x20e
 const MOUSELEAVE: u32 = 0x2a3
 const POINTER: u64 = 2
+/// Each comes when a window loses the keyboard, with a zero in the first two.
+const ACTIVATE: u32 = 0x6
+const NCACTIVATE: u32 = 0x86
+const KILLFOCUS: u32 = 0x8
 
 /// Where the mouse was last, in pixels, and whether that was inside.
 @derive(Copy, Eq)
@@ -26,8 +30,28 @@ pub fn pointed(native: u64, message: u32, wide: u64, long: i64, _id: u64, ear: u
                 std.hot.box_put(ear, move held)
             }
         }
-        window.win32.Win32.next_procedure(native, message, wide, long)
+        let leaves = message == KILLFOCUS || ((message == ACTIVATE || message == NCACTIVATE) && wide & 0xffff == 0)
+        if leaves { leaving(ear, native, true) }
+        let answer = window.win32.Win32.next_procedure(native, message, wide, long)
+        if leaves { leaving(ear, native, false) }
+        answer
     }
+}
+
+priv fn leaving(ear: u64, native: u64, on: bool) {
+    let .Claimed { value: held } = std.hot.try_box_claim<Ear>(ear) else { return }
+    held.leaving = on
+    // SDL kept the window's keyboard after all, so these were ordinary keys.
+    if !on && held.let_go.len() > 0 {
+        for at in 0..held.windows.len() {
+            if held.windows[at].native != native { continue }
+            let events: Vec<window.input.Event> = []
+            held.tell_keys_let_go(at, mut events)
+            let id = held.windows[at].id
+            for event in move events { held.tell(.Input { window: id, event }) }
+        }
+    }
+    std.hot.box_put(ear, move held)
 }
 
 /// The signed half of a number that holds two.

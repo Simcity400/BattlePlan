@@ -28,7 +28,7 @@ import wanted as source
 DISPLAY = ":77"
 MOVED = ["after a move the pointer is where it was in the window: True", "size 690x440", *source.TURNED]
 WITHOUT_RUST = {
-    "cursors": [name for name, _ in source.CURSORS], "shapes of cursors": [str(number) for _, number in source.CURSORS],
+    "cursors": ["(no name)" if name in ("wait", "progress") else name for name, _ in source.CURSORS], "shapes of cursors": [str(number) for _, number in source.CURSORS],
     "wayland": MOVED, "methods": source.METHODS,
     "scroll": [line for scale in (1, 2) for line in (f"at a scale of {scale}, pointer inside: True", *source.SCROLLED)],
 }
@@ -357,7 +357,7 @@ def wayland(program):
 
 
 def cursors(program):
-    """The name of the picture that the X server shows, which the theme's loader gave it."""
+    """The name of the picture that the X server shows, which the theme's loader gave it. One that moves has none."""
     process, lines, ready, listener = begin([program, "cursors"])
     ready.wait(20)
     time.sleep(0.4)
@@ -402,7 +402,10 @@ def cursor_shapes(program):
 
 
 def shapes_asked(scale, pointer, process, lines):
-    del scale, pointer
+    del scale
+    # The window is painted at its own size, which the compositor shows in the middle.
+    for step in range(3):
+        pointer.go(700 + step, 450, 1400, 900)
     out, seen = [], 0
     asked = lambda: [found[1] for line in list(lines) if (found := re.search(r"wp_cursor_shape_device_v1[@#]\d+\.set_shape\(\d+, (\d+)\)", line))]
     print(file=process.stdin, flush=True)

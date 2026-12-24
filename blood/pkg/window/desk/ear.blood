@@ -16,6 +16,10 @@ pub linear struct Ear {
     covering: bool
     /// Whether a window got the keyboard since the hand last looked.
     keyboard_moved: bool
+    /// Whether Windows is taking the keyboard from a window right now, and the keys that SDL lets go of before it says so. winit
+    /// told of them afterwards.
+    leaving: bool
+    let_go: Vec<window.input.Press>
 }
 
 /// An open window.
@@ -134,8 +138,9 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                 ear.tell_readers(at, true)
             }
             window.sdl.FOCUS_LOST => {
-                ear.let_go(at)
+                ear.release(at)
                 ear.windows[at].reader.focused(false, mut events)
+                ear.tell_keys_let_go(at, mut events)
                 ear.tell_readers(at, false)
             }
             _ => {}
@@ -157,7 +162,8 @@ priv fn Ear.hear(mut ear: Ear, event: std.ffi.Ptr<window.sdl.Event>) -> Then nee
                     down: key.down
                     repeat: key.repeat
                 }
-                if ear.windows[at].reader.key(press, mut events) is .Pasting { then = .Paste(id) }
+                if ear.leaving && !press.down { ear.let_go.push(press) }
+                else if ear.windows[at].reader.key(press, mut events) is .Pasting { then = .Paste(id) }
             }
             window.sdl.TEXT_INPUT => {
                 let text = std.ffi.Ptr.from_raw<window.sdl.TextEvent>(event.raw()).read().text
@@ -485,7 +491,14 @@ pub fn Ear.hold(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
     ear.point(at)
 }
 
-pub fn Ear.let_go(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
+/// The keys that were let go of while the window lost the keyboard. No other key counts as held with them any more.
+pub fn Ear.tell_keys_let_go(mut ear: Ear, at: u64, mut events: Vec<window.input.Event>) {
+    let keys = std.mem.replace(mut ear.let_go, [])
+    for press in keys { let _ = ear.windows[at].reader.key(window.input.Press { mods: press.mods & window.input.NUM_LOCK, ..press }, mut events) }
+}
+
+/// Ends what `hold` began.
+pub fn Ear.release(mut ear: Ear, at: u64) needs { window.sdl.Sdl } {
     let handle = ear.windows[at].handle
     match ear.windows[at].held {
         .Free => { return }
