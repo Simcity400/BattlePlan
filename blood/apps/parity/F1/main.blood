@@ -4,7 +4,8 @@ namespace parity_f1
 struct Failed { message: str }
 struct Asked { recording: str, hours: str, only: str, out: str, full: bool, fresh: bool }
 
-const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]"
+const USAGE: str = "charts RECORDING --hours FILE --only DATASET,.. --out DIR [--full on] [--fresh on]
+logs FOLDER --out DIR"
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let args = std.os.args()
@@ -14,6 +15,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
         provide { std.tasks.PoolTasks, codec.zstd.Library, NoGame } {
             match args[0] {
                 "charts" => charts(asked)?
+                "logs" => logs(asked)?
                 _ => fail Failed { message: USAGE }
             }
         }

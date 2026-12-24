@@ -7,7 +7,7 @@ pub trait LogSource {
     /// What is kept of the rows of a run, by the run's place in the line.
     fn log_of(source: Self, run: u64) -> view LogRows from { source }
     /// Puts the figures of a row and of those below it at the end of the answer, as they are at the end of an hour, and returns how
-    /// many rows these are.
+    /// many rows these are; none for a row that is not to be seen.
     fn put_row(source: Self, row: LogRowAt, mut answer: Answer) -> u32
 }
 /// The hours that a line has in a run.
@@ -311,4 +311,57 @@ pub fn sift_rows(cells: Sifted, sift: Sift, offset: u64, limit: u64) -> (u64, Ve
         shown.push((position, admitted[position]))
     }
     (total, shown)
+}
+
+/// All rows of a log that a filter leaves, the oldest first, with what stands in them.
+pub struct Every { pub rows: Vec<PickedRow>, pub cells: Sifted }
+/// Whoever looks for words or wants another order looks at every row. `decimals`: of the dataset's figures.
+pub fn every_row<S: LogSource>(source: S, runs: [RunHours], at: record.file.RunHour, filter: Option<Filter>, decimals: [u8], columns: [SiftColumn]) -> Every {
+    let picked = pick(source, runs, at.hour, filter, 0, std.u64.MAX)
+    let every = Every { rows: [], cells: Sifted { answer: Answer.new(at, decimals), names: .None, places: [], columns: columns.to_vec() } }
+    let place = picked.rows.len()
+    while place > 0 {
+        place -= 1
+        let row = picked.rows[place]
+        let first = every.cells.answer.keys.len().to_u32()
+        if source.put_row(row_at(source, runs, row.run, row.row, at.hour), mut every.cells.answer) == 0 { continue }
+        every.cells.places.push(first)
+        every.rows.push(row)
+    }
+    every
+}
+/// A page of a log. `runs`: those of the line that begin by the asked hour. `every`: all rows with their cells, for a page that looks
+/// for something or has an order of its own. `unread`: what is said of hours that no run read.
+pub fn page_of<S: LogSource>(source: S, runs: [RunHours], loads: [i32], unread: str, ask: PageAsk, at: record.file.RunHour, decimals: [u8], every: Option<Every>) -> Page {
+    let page = Page { answer: Answer.new(at, decimals), rows: [], total: 0, bounded: false, gaps: [], reasons: [], light: .Lit }
+    let shown: Vec<PickedRow> = []
+    let reaches_back = false
+    if every is .Some(all) {
+        let (total, rows) = sift_rows(all.cells, ask.sift, ask.offset, ask.limit.to_u64())
+        page.total = total
+        reaches_back = ask.offset.saturating_add(ask.limit.to_u64()) >= total
+        for (position, row) in rows { shown.push(PickedRow { position, ..all.rows[row] }) }
+    } else {
+        let picked = pick(source, runs, at.hour, ask.filter, ask.offset, ask.limit.to_u64())
+        page.total = picked.total
+        reaches_back = picked.total.saturating_sub(ask.offset) <= ask.limit.to_u64()
+        shown = picked.rows.clone()
+    }
+    for row in shown {
+        let birth = source.log_of(row.run).born[row.row.to_u64()]
+        let own = row_at(source, runs, row.run, row.row, at.hour)
+        let amended: Option<i32> = if own.changes.is_empty() { .None } else { let last = own.changes[own.changes.len() - 1]; .Some(source.log_of(last.run).amended[last.at.to_u64()].hour) }
+        let first = page.answer.keys.len().to_u32()
+        let count = source.put_row(own, mut page.answer)
+        // A row that is not to be seen is counted all the same.
+        if count > 0 { page.rows.push(PageRow { position: row.position, run: runs[row.run].run, row: row.row, born: birth.hour, id: birth.id, first, count, amended }) }
+    }
+    let gaps = log_gaps(source, runs, at.hour, loads, unread, mut page.reasons)
+    page.bounded = !gaps.is_empty()
+    if !gaps.is_empty() { let last = gaps[gaps.len() - 1]; if last.last == at.hour { page.light = last.light } }
+    // Those older than what is shown belong to a later page. Rows in another order have no such page.
+    let from = if reaches_back { runs[0].first } else if page.rows.is_empty() { at.hour } else { page.rows[page.rows.len() - 1].born }
+    page.gaps = if ask.sift.order is .Some(_) { gaps } else { [gap for gap in gaps if gap.last >= from] }
+    page.answer.held = quiet_around(source, runs, at.hour)
+    page
 }

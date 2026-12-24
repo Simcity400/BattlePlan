@@ -25,7 +25,7 @@ pub enum Word { Text(str), Key(str), NotApplicable(str), NotRecorded }
 pub struct LogOrder {
     pub column: u8
     pub descending: bool
-    /// A second figure that is added to the first.
+    /// A second figure that is added to the first. Both are amounts, not hours or numbers that name something.
     pub plus: Option<u8> = .None
     /// By the rank of what the column names, for each such number its rank, by number.
     pub ranks: Option<Vec<(i64, u32)>> = .None
@@ -33,7 +33,7 @@ pub struct LogOrder {
     /// What stands for a figure that does not apply.
     pub vacant: Option<Vacant> = .None
 }
-/// The figure counts below nothing where one of `slots` stands in column `negative` and none in `positive`.
+/// The figure, an amount, counts below nothing where one of `slots` stands in column `negative` and none in `positive`.
 @derive(Eq)
 pub struct Signed { pub negative: u8, pub positive: u8, pub slots: Vec<i64> }
 @derive(Copy, Eq)
