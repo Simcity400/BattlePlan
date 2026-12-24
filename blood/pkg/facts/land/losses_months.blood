@@ -102,12 +102,12 @@ pub fn losses_refused(tables: facts.kit.Tables, ledger: Ledger) -> Option<value.
     if holders.complete() { .None } else { .Some(holders.stand.refused("Countries are")) }
 }
 
-/// The figures of an hour.
+/// The figures of an hour. In one that cannot be told they are those of the last hour that could, with the reason beside them.
 pub fn losses(tables: facts.kit.Tables, at: record.file.RunHour, found: EquipmentLosses, entry: LossEntry, ledger: Ledger, stack: Stack) -> facts.kit.Answer needs { facts.kit.Content } {
-    if losses_refused(tables, ledger) is .Some(why) { return facts.kit.Answer.refused(at, DECIMALS, why) }
     let added = Added.over(entry.before)
-    added.go_to(tables, at.hour, found, entry, ledger, stack)
+    let _ = added.go_to(tables, at.hour, found, entry, ledger, stack)
     let answer = facts.kit.Answer.new(at, DECIMALS)
+    answer.missing = losses_refused(tables, ledger)
     answer.held = found.side(ledger).held_around(at.hour)
     added.push_rows(entry.before, mut answer)
     answer

@@ -34,6 +34,16 @@ pub fn Uncounted.restarted(mut uncounted: Uncounted, seam: Seam, stale: bool) ->
     if lost { uncounted.missed(seam.first) }
     lost || stale
 }
+/// The totals of a run are taken over. `stale` as above. True when something may be missing from them: when the run does not say
+/// how it joins the one before, and when the totals are those of an earlier hour than the one that is handed over. The hours
+/// from there on are noted then; the Rust app says nothing about them.
+pub fn Uncounted.taken_over(mut uncounted: Uncounted, over: Handover, stale: bool) -> bool {
+    let .Some(seam) = over.seam else { return true }
+    let lost = uncounted.restarted(seam, stale)
+    if over.whole { return lost }
+    for hour in over.at.hour.saturating_add(1)..=seam.handed { uncounted.note(hour, .InPart) }
+    true
+}
 /// An hour that was not whole: the one of the load when it is the first of the run.
 pub fn Uncounted.missed(mut uncounted: Uncounted, hour: i32) {
     let cause: Hole = .InPart

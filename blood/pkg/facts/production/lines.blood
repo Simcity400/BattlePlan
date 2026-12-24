@@ -87,9 +87,8 @@ pub fn LineTotals.handed_on(before: LineTotals, tables: facts.kit.Tables, over: 
         let .Some(now) = made.get_cloned(line) else { continue }
         totals.insert(line, if before.made.get_cloned(line) is .Some(earlier) { earlier.then(now) } else { now })
     }
-    let output: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_LINE_OUTPUT)
     let uncounted = before.uncounted.clone()
-    let lost = if over.seam is .Some(seam) { uncounted.restarted(seam, over.whole && !output.complete()) } else { true }
+    let lost = uncounted.taken_over(over, !tables.at(facts.kit.PRODUCTION_LINE_OUTPUT).complete())
     LineTotals { made: totals, uncounted, missed: before.missed || lost }
 }
 

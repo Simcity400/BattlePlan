@@ -146,6 +146,8 @@ priv fn Leaving.tables(mut leaving: Leaving, campaign: Campaign, at: record.file
     leaving.read.len() - 1
 }
 
+/// Whether all of some tables are whole in one of the hours.
+priv fn Leaving.holds(leaving: Leaving, place: u64, tables: [facts.kit.Table]) -> bool { tables.all({ table => leaving.read[place].1.at(table).complete() }) }
 /// Notes when a table that the dataset needs could not be read in one of the hours.
 priv fn Leaving.doubt(mut leaving: Leaving, dataset: facts.all.Dataset, place: u64) {
     if leaving.read[place].1.lacks(dataset.reads()) && !leaving.unsure.contains(dataset) { leaving.unsure.push(dataset) }
@@ -225,7 +227,7 @@ fn passage(carry: facts.all.Carry, line: record.hour.Line, stretch: u64, parent:
     let (left, here) = (line.stretches[stretch - 1], line.stretches[stretch])
     let join = join_into(line, stretch)
     match carry {
-        .Nothing => .Anew { lost: false }
+        .Nothing | .Listed => .Anew { lost: false }
         .Counted => if join is .Some(held) { taken_over(parent, held, seam_of(parent, here.began, held, true), here.first) } else { .Anew { lost: false } }
         .Carried { takes_load_hour } => {
             let .Some(held) = join else { return .Anew { lost: true } }
@@ -270,21 +272,21 @@ fn Campaign.entry_made(campaign: Campaign, line: u64, stretch: u64, dataset: fac
         .None => dataset.begins(own, true)
     }
 }
-/// What a dataset hands over in the hour that is taken over. If it could not be told then, what it had counted is looked up in
-/// the last hour in which it could.
+/// What a dataset hands over in the hour that is taken over. If the tables that hold its count are not whole then, it is looked
+/// up in the last hour in which they are, and the hours since are told as not counted.
 fn Campaign.handed_on(campaign: Campaign, dataset: facts.all.Dataset, over: facts.kit.Handover, parent: record.file.RunDirectory, before: facts.all.Brought, mut leaving: Leaving) -> Option<facts.all.Brought> needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { NotOpened } {
     let place = leaving.tables(campaign, over.at)?
     leaving.doubt(dataset, place)
-    if dataset.carry() == .Shown || dataset.refused(leaving.read[place].1) is .None { return dataset.handed_on(leaving.read[place].1, over, before, campaign.found) }
-    let needed: Vec<u16> = []
-    for fields in [dataset.reads(), dataset.name_reads()] { for field in fields { if !needed.contains(field.table) { needed.push(field.table) } } }
-    let .Some(hour) = facts.kit.last_whole_hour(parent, needed, over.at.hour.saturating_sub(1)) else {
-        return dataset.handed_on(facts.kit.Tables.nothing(leaving.wanted, over.at.hour), from_earlier(over, over.at.hour), before, campaign.found)
+    let counted = dataset.counted_in()
+    let numbers: Vec<u16> = [table.id for table in counted]
+    let before_it: Option<i32> = if leaving.holds(place, counted) { .None } else { facts.kit.last_whole_hour(parent, numbers, over.at.hour.saturating_sub(1)) }
+    if before_it is .Some(hour) {
+        let earlier = from_earlier(over, hour)
+        let there = leaving.tables(campaign, earlier.at)?
+        // The directory may call a table whole that cannot be read.
+        if leaving.holds(there, counted) { return dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found) }
     }
-    let earlier = from_earlier(over, hour)
-    let there = leaving.tables(campaign, earlier.at)?
-    leaving.doubt(dataset, there)
-    dataset.handed_on(leaving.read[there].1, earlier, before, campaign.found)
+    dataset.handed_on(leaving.read[place].1, over, before, campaign.found)
 }
 /// The same way into the next run, but as of an earlier hour: what happened between the two is not known.
 fn from_earlier(over: facts.kit.Handover, hour: i32) -> facts.kit.Handover {

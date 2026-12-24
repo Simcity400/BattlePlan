@@ -7,8 +7,8 @@ pub struct Handover {
     pub at: record.file.RunHour
     /// The first hour of the new run that counts on top of what is handed over.
     pub from: i32
-    /// Whether that is the hour that is handed over. If the dataset could not be told in it, the tables are those of the last
-    /// hour before it in which they were whole, or empty when there is none.
+    /// Whether that is the hour that is handed over. If the tables that hold the count were not whole in it, these are those of the
+    /// last hour before it in which they were. `Uncounted.taken_over` then notes the hours since.
     pub whole: bool
     /// Whether no hour was missed between the one of the tables and `from`.
     pub joined: bool

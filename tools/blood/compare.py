@@ -125,7 +125,7 @@ class Unit:
                 inputs.append([reference.named()["stack"][name][part] for part in ("game", "mods")])
             elif what == "answer":
                 inputs.append(self.asked(self.cases[name]["rust"]))
-        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1] if words[0] == "reference" else words[0])
+        by = reference.commit() if words[0] in reference.PROGRAMS["app"] else reference.since(words[1:] if words[0] == "reference" else words)
         return hashlib.sha256(json.dumps([words, inputs, by, *([passes] if passes else []), *([f"{runs} runs"] if runs > 1 else [])]).encode()).hexdigest()[:16]
 
     def rust(self, name):

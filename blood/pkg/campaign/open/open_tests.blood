@@ -178,12 +178,13 @@ test "a dataset answers once it was made ready, whichever page asks first" {
     }
 }
 
-/// A run that has every table of the lines, whole up to an hour.
-priv fn with_tables(through: i32, whole: i32) -> record.file.RunDirectory {
+/// A run that has every table of the lines. The one that holds their count is whole up to an hour, the others up to 40.
+priv fn with_tables(through: i32, counted: i32) -> record.file.RunDirectory {
     let made = directory(0, 0, through)
     let lines = facts.all.Dataset.ProductionLines
     for fields in [lines.reads(), lines.name_reads()] {
         for table in facts.kit.wanted(fields) {
+            let whole: i32 = if table.table == facts.kit.PRODUCTION_LINE_OUTPUT.id { counted } else { 40 }
             made.tables.push(record.file.TableDirectory {
                 table: .Recorded(table.table), shape: .State, spatial: false, refresh: .Hourly, truncatable: false, capture: .Full, owner: .None, keys: 0, key_blocks: []
                 standings: [record.file.StandingRun { from: 0, standing: .Complete }, record.file.StandingRun { from: whole + 1, standing: .Unavailable { reason: 0 } }]
@@ -207,7 +208,7 @@ test "a count that could not be told in the hour of the join is taken from the l
         defer opened.close()
         let lines = facts.all.Dataset.ProductionLines
         let before = lines.begins(0, false)
-        // The recording has none of the tables, so the lines are refused at any hour, and the directory says where to look.
+        // The recording has none of the tables, so nothing is counted at any hour, and the directory says where to look.
         for parent in [with_tables(90, 60), directory(0, 0, 90)] {
             let leaving = Leaving { wanted: facts.kit.wanted(lines.reads()), read: [], unsure: [] }
             assert opened.handed_on(lines, over, parent, before.brought, mut leaving)? is .Some(_) && leaving.unsure.is_empty()

@@ -69,11 +69,12 @@ pub fn Dataset.findings(dataset: Dataset) -> Vec<Finding> {
     }
 }
 
-/// What a line takes along from one run into the next, because a run counts from nothing. The Rust app has a way for each, but
-/// `Seed::BranchStart` alone does not say which: look at how the dataset is stored and made.
+/// What a line takes along from one run into the next, because a run counts from nothing. Which way is a dataset's stands in
+/// `ways.blood`; what the Rust app calls it is said here.
 @derive(Copy, Eq)
 pub enum Carry {
-    /// Nothing: the hour alone tells everything, with what was found in its run.
+    /// Nothing: the hour tells everything, alone or with what was found in its run. `Seed::Hour` and `HourBefore`, forms of
+    /// `Carry::Local`, and what is `walked` from the start of a run.
     Nothing
     /// What the runs before had counted, as it was in the hour that this run took over. It passes only into a run that says it
     /// goes on from the one before. A run that does not say so begins a count of its own, and later runs go on from that one.
@@ -84,14 +85,18 @@ pub enum Carry {
     /// `takes_up_load_hour`. If not, an hour that the run read again counts as this run read it, and not as its parent did.
     Carried { takes_load_hour: bool }
     /// What was shown when the line left the run before. It passes into every run, and only hours that nobody read lie between.
-    /// `Seed::BranchStart` for the three datasets of `monthly.rs`, for forms of `Carry::Union`, and for those that are `walked`.
+    /// The three datasets of `monthly.rs`, forms of `Carry::Union` whatever their seed is, and what is `walked` from the start
+    /// of a branch.
     Shown
+    /// The rows of a log, each of which lies in the run that wrote it. Nothing is handed over: a page goes through every run of
+    /// the line, whether it says that it goes on or not. Forms of `Carry::Concatenate`, and the details of land battles.
+    Listed
 }
+/// Stops for a dataset whose name the Rust app does not have.
 pub fn Dataset.carry(dataset: Dataset) -> Carry {
-    match dataset {
-        .ProductionLines => .Counted
-        .EquipmentLossesMonths { .. } => .Shown
-    }
+    let way = way_of(dataset.descriptor().name)
+    assert way is .Some(_)
+    way ?? .Nothing
 }
 
 /// What a line has gathered when it comes to a run. `lost`: the runs before could not hand over what they had, so the run tells
@@ -113,11 +118,13 @@ pub fn Dataset.begins(dataset: Dataset, from: i32, lost: bool) -> Entry {
     }
     Entry { brought: move brought, lost }
 }
-/// Why the dataset cannot be told at the hour of the tables, whatever the line brings along.
-pub fn Dataset.refused(dataset: Dataset, tables: facts.kit.Tables) -> Option<value.missing.Missing> {
+/// The tables that hold what a run counts, for a dataset that takes its count along. Not all that it needs to be shown: which
+/// country a line belongs to is asked at each hour anew. When one of them is not whole in the hour that is taken over, the last
+/// hour before it has to do in which they all are.
+pub fn Dataset.counted_in(dataset: Dataset) -> Vec<facts.kit.Table> {
     match dataset {
-        .ProductionLines => facts.production.lines_refused(tables)
-        .EquipmentLossesMonths { ledger, .. } => facts.land.losses_refused(tables, ledger)
+        .ProductionLines => [facts.kit.PRODUCTION_LINE_OUTPUT]
+        .EquipmentLossesMonths { .. } => []
     }
 }
 /// What the line takes into the next run, or nothing when what it rests on is not there. `before`: what it had brought into the

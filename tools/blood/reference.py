@@ -13,7 +13,8 @@ are the reference; `exporter`, the commit of the branch blood-reference, which s
 that writes the app's answers down; and `pictures`, a commit of the same branch, whose app the scripts of blood/e2e drive.
 The last two have names of their own so that a change for the pictures doesn't throw the answers away. A new exporter makes
 every kept answer stale, unless its command stands in [reference.unchanged] with the commit since which it answers the same,
-byte for byte: whoever names a new exporter first makes some answers of each command again (`compare --again`). Nothing here writes to a game folder, a user folder or a recording.
+byte for byte: whoever names a new exporter first makes some answers of each command again (`compare --again`). Answers made
+with --every-hour are always stale then. Nothing here writes to a game folder, a user folder or a recording.
 
     DIR/inputs/NAME.battleplan        the recordings
     DIR/stacks.json                   the content stacks of this computer
@@ -59,9 +60,10 @@ def commit(part="app"):
     return named()["reference"][part][:10]
 
 
-def since(command):
-    """The exporter's commit that names the answers of one of its commands: the oldest that answered the same."""
-    return named()["reference"].get("unchanged", {}).get(command, commit("exporter"))
+def since(words):
+    """The exporter's commit that names its answers to a command: the oldest that answered the same. What it answers with
+    --every-hour is its own walk and not the app's, so nobody can say of that that it stayed the same: it names the exporter."""
+    return commit("exporter") if "--every-hour" in words else named()["reference"].get("unchanged", {}).get(words[0], commit("exporter"))
 
 
 def home():

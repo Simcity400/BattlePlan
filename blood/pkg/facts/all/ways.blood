@@ -1,0 +1,114 @@
+/// How each dataset of the Rust app passes from run to run. The list was made by a program that asks the app about every
+/// dataset it registers (`blood/parity/Z10/ways.rs`, its answer is `ways.tsv`), because the seed of a dataset alone does not
+/// tell it. A dataset is looked up by its name, so nobody has to choose.
+namespace facts.all
+
+/// Every dataset for which the runs before matter. All others take nothing along.
+const WAYS: [(str, Carry); 67] = [
+    // What the runs before had counted, by `run_carry.rs`.
+    ("production.lines", Carry.Counted)
+    ("production.losses", Carry.Counted)
+    ("production.produced-models", Carry.Counted)
+    ("production.produced-types", Carry.Counted)
+    ("production.spending", Carry.Counted)
+    // A state that goes over into runs that say they go on; the hour of a load is the parent's.
+    ("air.bombing", Carry.Carried { takes_load_hour: true })
+    ("air.bombing-totals", Carry.Carried { takes_load_hour: true })
+    ("air.losses", Carry.Carried { takes_load_hour: true })
+    ("economy.market-ledger", Carry.Carried { takes_load_hour: true })
+    ("intelligence.operations-log", Carry.Carried { takes_load_hour: true })
+    ("intelligence.raid-log", Carry.Carried { takes_load_hour: true })
+    ("land.leader-career", Carry.Carried { takes_load_hour: true })
+    ("land.leader-choices", Carry.Carried { takes_load_hour: true })
+    ("land.losses-months", Carry.Carried { takes_load_hour: true })
+    ("naval.losses", Carry.Carried { takes_load_hour: true })
+    ("naval.refit-history", Carry.Carried { takes_load_hour: true })
+    ("naval.sunk-classes", Carry.Carried { takes_load_hour: true })
+    ("politics.event-choices", Carry.Carried { takes_load_hour: true })
+    ("politics.power-spending", Carry.Carried { takes_load_hour: true })
+    ("production.construction", Carry.Carried { takes_load_hour: true })
+    ("production.construction-log", Carry.Carried { takes_load_hour: true })
+    ("production.conversions", Carry.Carried { takes_load_hour: true })
+    ("production.produced", Carry.Carried { takes_load_hour: true })
+    ("production.spending-months", Carry.Carried { takes_load_hour: true })
+    ("wars.scoreboard", Carry.Carried { takes_load_hour: true })
+    // The same, but the hour of a load counts as the new run read it.
+    ("air.aces", Carry.Carried { takes_load_hour: false })
+    ("economy.licence-totals", Carry.Carried { takes_load_hour: false })
+    ("economy.trade-totals", Carry.Carried { takes_load_hour: false })
+    ("intelligence.agency-upgrades", Carry.Carried { takes_load_hour: false })
+    ("intelligence.decryption", Carry.Carried { takes_load_hour: false })
+    ("intelligence.raids", Carry.Carried { takes_load_hour: false })
+    ("land.battles-log", Carry.Carried { takes_load_hour: false })
+    ("land.division-choices", Carry.Carried { takes_load_hour: false })
+    ("land.leader-commands", Carry.Carried { takes_load_hour: false })
+    ("land.service-record", Carry.Carried { takes_load_hour: false })
+    ("naval.battles-log", Carry.Carried { takes_load_hour: false })
+    ("naval.sinkings-log", Carry.Carried { takes_load_hour: false })
+    ("politics.active-ideas", Carry.Carried { takes_load_hour: false })
+    ("politics.focus", Carry.Carried { takes_load_hour: false })
+    ("production.civilian-use", Carry.Carried { takes_load_hour: false })
+    ("production.repairs", Carry.Carried { takes_load_hour: false })
+    ("wars.casualty-breakdown", Carry.Carried { takes_load_hour: false })
+    ("wars.casualty-pairs", Carry.Carried { takes_load_hour: false })
+    ("wars.casualty-totals", Carry.Carried { takes_load_hour: false })
+    ("wars.contributions", Carry.Carried { takes_load_hour: false })
+    ("wars.faction-names", Carry.Carried { takes_load_hour: false })
+    ("wars.faction-rules", Carry.Carried { takes_load_hour: false })
+    ("wars.participants", Carry.Carried { takes_load_hour: false })
+    ("wars.territory-transfers", Carry.Carried { takes_load_hour: false })
+    ("wars.war-labels", Carry.Carried { takes_load_hour: false })
+    // Everything that was shown before, into every run.
+    ("land.equipment-losses-months", Carry.Shown)
+    ("land.leader-command-names", Carry.Shown)
+    ("land.losses-month-totals", Carry.Shown)
+    ("players.clock", Carry.Shown)
+    ("players.clock-changes", Carry.Shown)
+    ("politics.idea-names", Carry.Shown)
+    ("production.spending-month-totals", Carry.Shown)
+    ("production.type-names", Carry.Shown)
+    ("research.technologies", Carry.Shown)
+    // Logs whose rows lie in the runs that wrote them.
+    ("diplomacy.peace-log", Carry.Listed)
+    ("land.battle-details", Carry.Listed)
+    ("land.battle-links", Carry.Listed)
+    ("naval.battle-details", Carry.Listed)
+    ("naval.battle-links", Carry.Listed)
+    ("politics.decisions", Carry.Listed)
+    ("politics.feed", Carry.Listed)
+    ("world.threat-events", Carry.Listed)
+]
+/// The datasets of the app that take nothing along.
+const ALONE: [str; 116] = [
+    "air.force-parts", "air.force-size", "air.loss-causes", "air.loss-regions", "air.missions", "air.region-wings"
+    "air.statistic-channels", "air.statistics", "air.strategic-regions", "air.superiority", "air.superiority-sides"
+    "air.theatre-regions", "air.theatres", "diplomacy.autonomy", "diplomacy.autonomy-levels", "diplomacy.autonomy-tiers"
+    "diplomacy.civil-wars", "diplomacy.pact-kinds", "diplomacy.pacts", "diplomacy.relations", "diplomacy.subjects"
+    "diplomacy.volunteers", "diplomacy.war-goals", "economy.fuel", "economy.fuel-branches", "economy.fuel-consumers"
+    "economy.fuel-day", "economy.lend-lease", "economy.lend-lease-balance", "economy.licences", "economy.market-contracts"
+    "economy.market-inventory", "economy.market-requests", "economy.resource-names", "economy.resource-series"
+    "economy.resources", "economy.trade", "intelligence.agencies", "intelligence.agency-upgrade-definitions"
+    "intelligence.coverage", "intelligence.operative-pairs", "intelligence.operatives", "land.army"
+    "land.decorated-divisions", "land.division-equipment", "land.division-log", "land.experience"
+    "land.leader-skill-values", "land.leader-trait-values", "land.leaders", "land.supply", "land.template-equipment"
+    "land.templates", "land.training", "naval.convoys", "naval.mines", "naval.navy-classes", "naval.navy-size"
+    "naval.refits", "naval.repairs", "naval.sea-regions", "naval.supremacy", "players.apm", "players.player-apm"
+    "politics.advisor-modifiers", "politics.command-power", "politics.country-leaders", "politics.elections"
+    "politics.exiles", "politics.government-changes", "politics.idea-categories", "politics.ideas", "politics.parties"
+    "politics.political-power", "politics.power-balance", "politics.ruling-party", "politics.stability"
+    "politics.stability-parts", "production.building-types", "production.design-stats", "production.designs"
+    "production.organisations", "production.stat-panels", "production.stockpile", "research.doctrine"
+    "research.doctrine-folders", "research.folders", "research.history", "research.project-history"
+    "research.project-names", "research.projects", "research.slots", "wars.faction-goals", "wars.faction-history"
+    "wars.faction-pools", "wars.faction-strength", "wars.factions", "wars.occupation-reserve", "wars.occupied-states"
+    "wars.occupiers", "world.countries", "world.factories", "world.game-score-multipliers", "world.game-scores"
+    "world.holders", "world.nuclear-arsenal", "world.nuclear-types", "world.score", "world.tension", "world.territory"
+    "world.territory-regions", "world.territory-share", "world.weather", "world.weather-modifier-names"
+    "world.weather-modifiers", "world.weather-temperature"
+]
+
+/// How a dataset passes from run to run, by its name in the app, or nothing for a name that the app does not have.
+pub fn way_of(name: str) -> Option<Carry> {
+    if WAYS.find_index({ way => way.0 == name }) is .Some(at) { return .Some(WAYS[at].1) }
+    if ALONE.any({ alone => alone == name }) { .Some(.Nothing) } else { .None }
+}

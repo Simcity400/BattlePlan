@@ -51,6 +51,21 @@ test "what a line made before is added, and an hour that could not be told makes
     }
 }
 
+test "a count is taken over from its own table, whatever else is missing in that hour" {
+    let seam = facts.kit.Seam { last: 60, first: 60, handed: 60 }
+    let over = facts.kit.Handover { at: at(60), from: 61, whole: true, joined: true, seam: .Some(seam) }
+    // Nobody can say in this hour which country the line belongs to.
+    let placeless = facts.kit.standing(60, lines_reads(), [output(41, 30), facts.kit.made_table([facts.kit.HOLDING_READS[0]], .Unavailable, [])])
+    provide { facts.kit.Plain(.Ok(12)) } {
+        assert lines_refused(placeless) is .Some(_)
+        let handed = LineTotals.nothing().handed_on(placeless, over)
+        assert !handed.missed && produced(handed.made.get_cloned(41), .None, .None) is .Known(units) && units == 30
+        // The count of an earlier hour is a lower bound, and says for which hours.
+        let earlier = LineTotals.nothing().handed_on(placeless, facts.kit.Handover { at: at(57), whole: false, joined: false, ..over })
+        assert earlier.missed && earlier.uncounted.reason() is .Some(why) && why.starts_with("3 hours")
+    }
+}
+
 test "a name that depends on the state of the world lasts an hour, any other as long as its tables" {
     let made: Vec<facts.kit.TableAt> = [
         facts.kit.made_table([facts.shared.ORGANISATION_READS[0], facts.shared.ORGANISATION_READS[1], facts.shared.ORGANISATION_READS[2], facts.shared.ORGANISATION_READS[3]], .Complete, [
