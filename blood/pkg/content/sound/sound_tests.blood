@@ -1,0 +1,108 @@
+/// The rules of the game's sound files, each on a line or two of made-up ones.
+namespace content.sound
+
+priv fn catalog_of(folder: str, files: [(str, str)]) -> Catalog needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    Catalog.read(mount.layers())?
+}
+test "sounds and effects: the first of a name counts, names become places, and what the game refuses is noted" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let all = catalog_of(folder.path(), [
+            ("sound/a.asset", "sound = { name = shot file = \"fire\\one.wav\" volume = 0.5 odd = 1 } sound = { name = shot file = other.wav } sound = { name = bang file = bang.wav volume = loud } sound = { file = x.wav } lone = 1 lone = 1")
+            ("sound/deep/b.asset", "soundeffect = { name = battle sounds = { sound = shot weighted_sound = { sound = bang weight = 3.7 } sound = gone } falloff = far loop = yes is3d = yes max_audible = 4 max_audible_behaviour = fail playbackrate = 50 volume_random_offset = { -0.1 0.2 } playbackrate_random_offset = { -10 10 } delay_random_offset = { 1 } }\nfalloff = { name = far type = linear max_distance = 7 } falloff = { name = near type = steep }")
+            ("sound/deep/c.asset", "soundeffect = { name = quiet falloff = nowhere } category = { name = one soundeffects = { battle nothing } compressor = { pregain = 20 ratio = 0 } } category = { name = two soundeffects = { battle } } category = { name = one compressor = { enabled = no } } master_compressor = { threshold = -9 }")
+            ("sound/broken.asset", "sound = {")
+        ])?
+        let sounds: Vec<str> = ["${own.name} ${own.path} ${own.volume}" for own in all.sounds]
+        assert sounds == ["shot sound/fire/one.wav 0.5", "bang sound/bang.wav 1.0"]
+        let .Some(battle) = all.effect("battle") else { fail content.Failure.content("no effect") }
+        let effect = all.effects[battle].clone()
+        assert effect.choices == [Choice { sound: 0, weight: 1 }, Choice { sound: 1, weight: 3 }] && effect.looping && effect.positional && effect.max_audible == 4 && effect.overflow == .Fail
+        assert effect.playback_rate == 0.5 && effect.volume_offset == Range { first: -0.1f32, second: 0.2f32 } && effect.playback_rate_offset == Range { first: -0.1f32, second: 0.1f32 } && effect.delay_offset == Range { first: 0.0, second: 0.0 }
+        assert effect.falloff == .Some(0) && all.falloffs[0].curve == .Linear && all.falloffs[0].max_distance == 7.0 && all.falloffs[1].curve == .Logarithmic && all.falloffs[1].max_distance == 100.0
+        // The category that comes last in the list has the effect; a later compressor takes the place of an earlier one.
+        assert effect.category == .Some(1) && all.categories.len() == 2 && all.categories[0].compressor is .Some(own) && !own.enabled && own.ratio == 1.0
+        assert all.master_compressor is .Some(own) && own.enabled && own.threshold == -9.0 && all.music_compressor is .None && all.effect("nothing") is .None
+        let told = std.text.join(all.notes.lines(), "\n")
+        for part in [
+            "sound/a.asset: sound shot refused field odd", "sound/a.asset: refused repeated sound shot", "sound/a.asset: refused non-numeric volume", "sound/a.asset: refused sound without a name", "sound/a.asset: refused top-level value lone (x2)"
+            "sound/broken.asset: unreadable sound asset (", "sound/deep/b.asset: refused malformed delay_random_offset", "sound/deep/b.asset: falloff near refused type steep", "sound/deep/b.asset: soundeffect battle names missing sound gone"
+            "sound/deep/c.asset: soundeffect quiet names missing falloff nowhere; it plays without attenuation", "sound/deep/c.asset: category one names missing soundeffect nothing", "sound/deep/c.asset: soundeffect battle moves from category one to two"
+        ] { assert told.contains(part) }
+        assert all.notes.entries().len() == 12
+    }
+}
+test "a sound's name is known by its first 63 bytes" {
+    let name = "a".repeat(70)
+    assert registered(name).len() == 63 && registered("short") == b"short"
+}
+test "how loud the height category is" {
+    let own = Defines { height_category: "", height_min_altitude: 100.0, height_max_altitude: 300.0, height_min_volume: 0.25, height_max_volume: 0.75, voice_category: "", voice_cool_down: 0.0 }
+    assert own.height_volume(0.0) == 0.25 && own.height_volume(100.0) == 0.25 && own.height_volume(200.0) == 0.5 && own.height_volume(900.0) == 0.75
+}
+test "what a battle plays depends on its number of divisions" {
+    let own = content.sound.combat_sounds.CombatSound { name: "", effect: "", units: [], min: 2, max: .Some(5), source: "" }
+    let open = content.sound.combat_sounds.CombatSound { max: .None, ..own.clone() }
+    let odd = content.sound.combat_sounds.CombatSound { min: -3, max: .None, ..own.clone() }
+    let never = content.sound.combat_sounds.CombatSound { min: -3, max: .Some(-2), ..own.clone() }
+    for (count, within, above) in [(0u64, false, false), (1, false, false), (2, true, true), (5, true, true), (6, false, true)] { assert own.sounds(count) == within && open.sounds(count) == above && odd.sounds(count) == (count > 0) && !never.sounds(count) }
+}
+test "battle sounds: two whole numbers for the divisions, -1 for no upper end, and a slot for each kind of unit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-sound")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let all = layers_of(folder.path(), "one = { sound_effect = a units = { foot horse } divisions_range = { 2.0 -1 } } two = { sound_effect = b units = { horse } divisions_range = { 1 4 } } one = { } three = { sound_effect = c divisions_range = { 1.5 2 } } four = 4 five = { odd = 1 }")?
+        assert all.sounds.len() == 2 && all.sounds[0].min == 2 && all.sounds[0].max is .None && all.sounds[1].max == .Some(4)
+        assert all.slots == [("foot", [0]), ("horse", [0, 1])]
+        assert all.notes.lines() == [
+            "sound/combat_sounds/made.txt: refused repeated battle sound one", "sound/combat_sounds/made.txt: battle sound three refused a malformed divisions_range"
+            "sound/combat_sounds/made.txt: refused battle sound three without a sound_effect and divisions_range", "sound/combat_sounds/made.txt: refused battle sound four without a block"
+            "sound/combat_sounds/made.txt: battle sound five refused field odd", "sound/combat_sounds/made.txt: refused battle sound five without a sound_effect and divisions_range"
+        ]
+    }
+}
+priv fn layers_of(folder: str, text: str) -> content.sound.combat_sounds.Layers needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("sound/combat_sounds/made.txt", text.clone())])?
+    defer content.script.close_sample(move mount)
+    content.sound.combat_sounds.Layers.read(mount.layers())?
+}
+
+priv fn music_of(folder: str) -> content.sound.music.Music needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [
+        ("music/a.asset", "music = { name = march file = march.ogg volume = 0.65 } music = { name = march file = other.ogg } music = { name = waltz file = waltz.ogg volume = loud odd = 1 } music = { name = lost } music = 1 other = { }")
+        ("music/b.txt", "music = { song = march } music_station = one music = { song = march chance = { base = 1 modifier = { factor = 2 always = yes } } } music = { song = nothing } music = { chance = { base = 1 } } music_station = two music = { song = waltz odd = 1 }")
+    ])?
+    defer content.script.close_sample(move mount)
+    content.sound.music.Music.read(mount.layers(), content.script.sample_names())?
+}
+test "music: tracks by name, and songs under the station that stands before them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-music")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let music = music_of(folder.path())?
+        assert music.tracks.len() == 2 && music.tracks[0].path == "music/march.ogg" && music.tracks[0].volume == 0.65f32 && music.tracks[1].volume == 1.0
+        assert music.track("waltz") == .Some(1) && music.track("Waltz") is .None && music.track("lost") is .None
+        let songs: Vec<str> = ["${own.track} ${own.station} ${own.chance.len()}" for own in music.songs]
+        assert songs == ["0 one 2", "1 two 0"]
+        let told = std.text.join(music.notes.lines(), "\n")
+        for part in ["refused repeated music march", "music waltz refused non-numeric volume loud", "music refused field odd", "refused music without a name or file", "refused scalar music", "refused top-level other", "song march precedes any music_station", "song nothing names no music track", "refused music without a song", "refused song-list field odd"] { assert told.contains(part) }
+    }
+}
+test "the player's stations: no file is no choice, an empty list is one, and a file that cannot be read is a failure" {
+    let asked: Vec<str> = []
+    let none = content.sound.music.enabled_stations_with("made", { path =>
+        asked.push(path.clone())
+        .None
+    })?
+    assert none is .None && asked == ["made/playlists/settings.txt"]
+    assert content.sound.music.enabled_stations_with("made", { _ => .Some(std.bytes.of_str("")) })? == .Some([])
+    assert content.sound.music.enabled_stations_with("made", { _ => .Some(std.bytes.of_str("enabled = { a \"b c\" d = e { f } } other = { x } ENABLED = { z } enabled = 1")) })? == .Some(["a", "b c", "z"])
+    let denied = try content.sound.music.enabled_stations_with("made", { _ => denial()? })
+    assert denied is .Err(failure) && failure.cause == .Denied && failure.why == "made up"
+    let cut = try content.sound.music.enabled_stations_with("made", { _ => .Some(std.bytes.of_str("enabled = { a")) })
+    assert cut is .Err(failure) && failure.cause == .Content
+}
+priv fn denial() -> Option<Vec<u8>> fails { content.Failure } { fail content.Failure { cause: .Denied, why: "made up" } }

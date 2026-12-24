@@ -25,7 +25,7 @@ pub fn parse(input: [u8]) -> Vec<Railway> {
         if !any { return out }
         let (_, count) = next(mut reader)
         let provinces: Vec<i32> = []
-        // Past the end of the file the game goes on with zeros, as many as the count says.
+        // Past the end of the file the game reads the last word again, as often as the count says.
         for _ in 0..std.num.max(count, 0) {
             let (_, province) = next(mut reader)
             provinces.push(province)

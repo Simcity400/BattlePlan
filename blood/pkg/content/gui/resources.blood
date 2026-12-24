@@ -137,10 +137,11 @@ priv fn Registry.sprite_refusals(registry: Registry) -> Vec<content.gui.native.R
 /// A texture of the interface. An art file that is not at hand is no missing one, and a cube is no picture.
 pub fn stack_texture(layers: content.layers.Layers, name: [u8], decode: content.image.Decode) -> Result<content.layers.textures.Texture, content.layers.textures.NoTexture> needs { content.Reading } fails { content.Failure } {
     for candidate in content.layers.textures.texture_candidates(content.parser.c_string(name)) {
-        match layers.art_file_source(candidate)? {
+        let path = content.gui.native.sprites.content_path(candidate)
+        match layers.art_file_source(path)? {
             .Mounted { .. } => break
             .Missing => {}
-            .Unmounted { layer, reason } => return .Err(.Undefined { path: std.text.from_utf8_lossy(candidate), reason: "the art of layer '${layer_name(layers.layer(layer))}' is not mounted ($reason)" })
+            .Unmounted { layer, reason } => return .Err(.Undefined { path: std.text.from_utf8_lossy(path), reason: "the art of layer '${layer_name(layers.layer(layer))}' is not mounted ($reason)" })
         }
     }
     let found = content.layers.textures.texture(layers, name, decode, .None)?

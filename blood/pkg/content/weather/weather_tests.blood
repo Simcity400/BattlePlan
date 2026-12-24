@@ -1,0 +1,84 @@
+/// The rules of `common/weather.txt`, each on a line or two of a made-up one.
+namespace content.weather
+
+const SETTINGS: str = "settings = { temperature = { weather_extreme_cold = { -100 -20 } weather_very_cold = { -20 -10 } weather_very_hot = { 30 40 } weather_extreme_hot = { 40 100 } temperature_variation = 2 max_temperature_change = 6 temperature_neighbor_smoothing = 0.3 temperature_change_neighbor_smoothing = 0.5 } snowing = { snow_gain_max = 80 weather_ground_snow_medium = { 20 40 } weather_ground_snow_high = { 40 1000 } } performance = { provinces_per_update = 584 } }"
+priv fn mount_of(folder: str, weather: str) -> content.layers.Mount needs { content.Reading } fails { content.Failure, std.sys.IoError } { content.map.made_mount(folder, [("common/weather.txt", weather.clone())])? }
+priv fn rules_of(folder: str, weather: str) -> Result<ProvinceModifierRules, content.Failure> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = mount_of(folder, weather)?
+    defer content.script.close_sample(move mount)
+    try province_modifier_rules(mount.layers())
+}
+test "which modifier the temperature and the snow give: a range has its lower end and not its upper" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-weather")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let read = rules_of(folder.join("whole")?, SETTINGS)?
+        let .Ok(rules) = read else { fail content.Failure.content("no rules") }
+        for (degrees, name) in [(-101i64, ""), (-100, "weather_extreme_cold"), (-20, "weather_very_cold"), (-10, ""), (29, ""), (30, "weather_very_hot"), (40, "weather_extreme_hot"), (100, "")] { assert (rules.temperature_modifier(degrees * 100_000) ?? "") == name }
+        assert rules.ground_snow_modifier(1_900_000, 0) is .None && rules.ground_snow_modifier(1_900_000, 100_000) == .Some("weather_ground_snow_medium") && rules.ground_snow_modifier(std.i64.MAX, 0) == .Some("weather_ground_snow_high")
+        assert rules.reachable_temperature_modifiers() == [.None, .Some("weather_extreme_cold"), .Some("weather_very_cold"), .Some("weather_very_hot"), .Some("weather_extreme_hot")]
+        assert rules.reachable_ground_snow_modifiers().len() == 3
+        // A later block of settings counts for what it names.
+        let later = rules_of(folder.join("later")?, "$SETTINGS settings = { snowing = { snow_gain_max = 30 } }")?
+        assert later is .Ok(own) && own.snow_gain_max == 3_000_000 && own.temperature == rules.temperature && own.reachable_ground_snow_modifiers() == [.None, .Some("weather_ground_snow_medium")]
+        for (name, text, why) in [
+            ("odd", "settings = { odd = 1 }", "Content: common/weather.txt: unsupported weather loader field odd at line 1")
+            ("one", "settings = { temperature = { weather_very_hot = { 1 } } }", "Content: common/weather.txt: weather range weather_very_hot has 1 values; native loader aborts")
+            ("scalar", "settings = { temperature = { weather_very_hot = 1 } }", "Content: common/weather.txt: weather range weather_very_hot has 0 values; native loader aborts")
+        ] { assert content.map.failed(rules_of(folder.join(name)?, text)?) == why }
+    }
+}
+
+priv fn effects_of(folder: str, weather: str) -> str needs { content.Reading, sys.maths.C } fails { content.Failure, std.sys.IoError } {
+    let mount = mount_of(folder, weather)?
+    defer content.script.close_sample(move mount)
+    let layers = mount.layers()
+    let read = try effects(layers, content.map.mesh.descriptors.Roster.read(layers)?, content.map.particles.Catalog.read(layers)?)
+    match read {
+        .Err(_) => content.map.failed(read)
+        .Ok(all) => {
+            let told: Vec<str> = []
+            all.for_each { key, pairs => for own in pairs { told.push("${EFFECT_KINDS[key.0]} ${key.1} ${own.withheld ?? "shown"}") } }
+            std.text.join(told, "\n")
+        }
+    }
+}
+test "what weather shows: the last block counts, the small effects stand apart, and a fault is named once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-weather")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        assert effects_of(folder.join("whole")?, "weather_effects = { rain_heavy = { weather_effect = { entity = gone } } } weather_effects = { snow = { weather_effect = { entity = a small = yes } weather_effect = { fading_entity = b } weather_effect = { entity = \"\" } odd = 1 } }")? == "snow false weather entity b: missing entity b\nsnow true weather entity a: missing entity a"
+        // A number in the place of a block is an empty block.
+        assert effects_of(folder.join("list")?, "weather_effects = { snow = 5 }")? == ""
+        assert effects_of(folder.join("cut")?, "settings = { odd = 1 }")? == "Content: common/weather.txt: unsupported weather loader field odd at line 1"
+        assert effects_of(folder.join("none")?, content.map.NONE)? == "NotFound: common/weather.txt"
+    }
+}
+
+priv fn climate_of(folder: str, changed: [(str, str)]) -> Result<content.weather.temperature.Content, content.Failure> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let whole = content.map.made_mount("$folder/whole", [])?
+    defer content.script.close_sample(move whole)
+    let (graph, geometry) = content.map.province_graph.ProvinceGraph.read(whole.layers(), content.script.sample_names())?
+    let mount = content.map.made_mount("$folder/changed", changed)?
+    defer content.script.close_sample(move mount)
+    try content.weather.temperature.read_with(mount.layers(), graph, geometry)
+}
+const AREA: str = "strategic_region = { id = 7 name = ONE provinces = { 2 3 99 3 } weather = { period = { between = { 0.0 30.0 } temperature = { -6 12.5 } } } } strategic_region = { id = 0 }"
+const CLIMATE: str = "terrain_modifiers = { temperature = { terrain = { type = forest value = -1 } } } terrain_modifiers = { snow = { } temperature = { terrain = { type = plains value = 0.5 } terrain = { type = nothing value = x } } } "
+test "the temperatures' input: settings, the terrain of each province and its region" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-weather")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let read = climate_of(folder.join("fine")?, [("common/weather.txt", "$CLIMATE$SETTINGS"), ("map/strategicregions/1-One.txt", AREA)])?
+        let .Ok(own) = read else { fail content.Failure.content(content.map.failed(read)) }
+        assert own.settings.variation == 200_000 && own.settings.max_change == 600_000 && own.settings.smoothing == 30_000 && own.settings.change_smoothing == 50_000 && own.settings.provinces_per_update == 584
+        assert own.settings.terrain == [content.weather.temperature.TerrainModifier { terrain: 3, value: 50_000 }, content.weather.temperature.TerrainModifier { terrain: 0, value: 0 }]
+        assert own.provinces.len() == 6 && !own.provinces[0].active && own.provinces[2].area == .Some(7) && own.provinces[4].area is .None && own.provinces[3].terrain == .Ok(.Some(4)) && own.provinces[2].neighbours.len() == 3
+        assert own.periods.get_view(7) is .Some(periods) && periods is .Ok(all) && all.len() == 1 && all[0].minimum == -600_000 && all[0].maximum == 1_250_000
+        // A file that is not there is named once and stays a missing one.
+        let gone = climate_of(folder.join("gone")?, [("common/weather.txt", SETTINGS), ("map/definition.csv", content.map.NONE)])?
+        assert content.map.failed(gone) == "NotFound: map/definition.csv"
+        let short = climate_of(folder.join("short")?, [("common/weather.txt", SETTINGS), ("map/definition.csv", "0;0;0")])?
+        assert content.map.failed(short) == "Content: map/definition.csv: definition.csv line 1 has three columns; the native blue channel is not determined by the file"
+    }
+}

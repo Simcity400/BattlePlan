@@ -165,6 +165,12 @@ fn words_behind_float(own: content.gui.pdxshader.program.Program) -> std.BTreeSe
 fn shaders(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
     let names = layers.descriptor_paths("gfx", [".shader"])?
     for name in ["gfx/FX/buttonstate.lua", "gfx/FX/progress.lua", "gfx/FX/nothing.lua", "", "gfx/FX/text.lua.lua"] { names.push(own_bytes(name)) }
+    effects(layers, names, mut out)
+    let defines = content.defines.read(layers)?
+    for set in [content.gui.flags.FlagSet.Normal, .Medium, .Small] { told_flags(layers, set, defines, mut out)? }
+    trains(layers, mut out)?
+}
+fn effects(layers: content.layers.Layers, names: Vec<Vec<u8>>, mut out: std.bytes.Bytes) needs { content.Reading } {
     for name in names {
         let shown = content.escape_ascii(name)
         let d = Dump.new()
@@ -178,9 +184,6 @@ fn shaders(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
             .Ok(own) => told_program(shown, own, mut out)
         }
     }
-    let defines = content.defines.read(layers)?
-    for set in [content.gui.flags.FlagSet.Normal, .Medium, .Small] { told_flags(layers, set, defines, mut out)? }
-    trains(layers, mut out)?
 }
 fn told_program(name: str, own: content.gui.pdxshader.program.Program, mut out: std.bytes.Bytes) {
     let d = Dump.new()

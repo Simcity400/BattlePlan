@@ -1,0 +1,105 @@
+/// The rules of name lists, war goals and texts that scripts choose, each on made-up ones.
+namespace content.texts
+
+priv fn or_why(name: Result<str, content.texts.division_names.Unresolved>) -> str { match name { .Ok(own) => own.clone(), .Err(refused) => "!${match refused { .NoGroup => "no group", .EmptyKey => "empty", .GroupAbsent => "absent", .NotArmy(_) => "not army", .GroupRefused => "refused", .RailwayGunNamesUnavailable(_) => "railway", .UnassignedOrder => "unassigned", .NoFallback => "no fallback", .NotText => "no text" }}" } }
+/// With a trigger that no reader is known for: a file that uses it cannot be read on.
+priv fn unread_words() -> content.script.Vocabulary fails { content.Refused } {
+    let words = content.script.sample_words()
+    let registries = words.registry()?.to_owned()
+    registries.triggers.push((13, "made_unread"))
+    let kinds = words.keyword_table()?.to_owned()
+    content.script.Vocabulary.new(.Ok(kinds), .Ok(registries), .Ok(content.script.sample_words().auxiliary), .Ok(exe.variables.VariableTables.empty()))
+}
+priv fn names_of(folder: str, files: [(str, str)]) -> (content.texts.division_names.Database, Vec<content.parser.Diagnostic>) needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
+    let words = unread_words()?
+    let mount = content.script.sample_mount(folder, files)?
+    mount.words = words
+    defer content.script.close_sample(move mount)
+    content.texts.division_names.read(mount.layers(), content.script.sample_names())?
+}
+test "a division's name: by its number, or the group's pattern with the number in it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let (all, notes) = names_of(folder.join("whole")?, [
+            ("common/units/names_divisions/a.txt", "Made_Inf = { name = \"x\" fallback_name = \"%d. Made\" ordered = { 1 = { \"First\" } 4 = { \"%s Own %d\" } } unordered = { any = { \"Loose\" } } unique = { \"Lone\" } odd = 1 }\nbare = { }\nroman = { fallback_name = \"%s of %d\" type = nonsense }")
+            ("common/units/names_divisions/b.txt", "made_inf = { prefix = \"The \" ordered = { 2 = { \"Second\" } } }")
+            ("common/units/names_ships/c.txt", "fleet = { type = ship unique = { \"Boat\" } }"), ("common/units/names_railway_guns/d.txt", "guns = { type = railway_gun unique = { \"Gun\" } }")
+        ])?
+        for (key, order, ordered, name) in [
+            ("MADE_INF", 1i32, true, "The First"), ("made_inf", 2, true, "The Second"), ("made_inf", 4, true, "The IV Own %d"), ("made_inf", 7, true, "7. Made"), ("made_inf", 0, true, "!unassigned"), ("made_inf", 0, false, "The Loose"), ("made_inf", 1, false, "The Lone"), ("made_inf", 5, false, "6. Made")
+            ("made_inf", -9, false, "1. Made"), ("bare", 1, true, "!no fallback"), ("roman", 1994, true, "MCMXCIV of %d"), ("fleet", 0, false, "!not army"), ("guns", 1, true, "!railway"), ("nothing", 1, true, "!absent"), ("", 1, true, "!no group")
+        ] { assert or_why(try all.resolve(key, order, ordered)) == name }
+        assert or_why(try all.resolve_any("fleet", 0, false)) == "Boat" && all.refused().is_empty()
+        let told: Vec<str> = [note.text.clone() for note in notes]
+        assert told.len() == 3 && told[0] == "Name groups in common/units/names_divisions/a.txt: group Made_Inf: field odd is not a division-name field; the game rejects it and skips its block." && told[2] == "Name group guns: railway_gun name groups are unsupported"
+
+        let (cut, _) = names_of(folder.join("cut")?, [("common/units/names_divisions/a.txt", "fine = { unique = { \"One\" } }\nlost = { can_use = { made_unread = { a = 1 } } }\nlater = { unique = { \"Two\" } }")])?
+        assert or_why(try cut.resolve("fine", 0, false)) == "One" && or_why(try cut.resolve("lost", 0, false)) == "!refused" && or_why(try cut.resolve("later", 0, false)) == "!refused"
+    }
+}
+
+test "war goals: terms, repeated definitions, and what a war is called" {
+    let words = unread_words()?
+    let all = content.texts.wargoals.parse(words, "wargoal_types = { Take = { war_name = WAR_OF allowed = { always = yes } take_states_limit = 3 take_states_cost = 20 puppet_threat_factor = -50 annex = yes expire = 90 threat = 0.5 generate_base_cost = 7 } take = { annex = yes } other = { annex = maybe } other = { } }", content.script.sample_names())?
+    let named: Vec<str> = [std.text.from_utf8_lossy(name) for name in all.names]
+    assert named == ["Take", "take", "other", "other"]
+    assert all.find("TAKE")? is .Some(first) && first == b"Take" && all.find("nothing")? is .None
+    let other = all.terms("other")?.to_owned()
+    assert !other.annex && other.cost_factors == [100_000, 100_000, 100_000, 100_000]
+    assert no_terms(all, "take") == "war-goal definition occurrence has differing terms" && no_terms(all, "nothing") == "war-goal definition is absent from recorded content"
+    let one = content.texts.wargoals.parse(words, "wargoal_types = { Take = { allowed = { always = yes } take_states_limit = 3 take_states_cost = 20 puppet_threat_factor = -50 annex = yes expire = 90 threat = 0.5 generate_base_cost = 7 } }", content.script.sample_names())?.terms("take")?.to_owned()
+    assert one.annex && one.limits == [3, 0, 0, 0] && one.cost_factors[0] == 120_000 && one.threat_factors[2] == 50_000 && one.expiry_days == 90 && one.threat == 50_000 && one.generate_base_cost == 7 && one.allowed.len() == 1
+    let cut = try content.texts.wargoals.parse(words, "wargoal_types = { a = { allowed = { made_unread = { a = 1 } } } }", content.script.sample_names())
+    assert cut is .Err(failure) && failure.cause == .Content && failure.why.starts_with("wargoals: ")
+}
+priv fn no_terms(all: content.texts.wargoals.Database, name: str) -> str {
+    let read = try all.terms(name)
+    match read { .Ok(_) => "", .Err(refused) => refused.why.clone() }
+}
+priv fn no_prefix(all: content.texts.wargoals.Names, name: str) -> str {
+    let read = try all.prefix(name)
+    match read { .Ok(_) => "", .Err(refused) => refused.why.clone() }
+}
+priv fn war_names_of(folder: str) -> content.texts.wargoals.Names needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, [("common/wargoals/a.txt", "wargoal_types = { one = { war_name = ONE } two = { } three = { war_name = A } three = { war_name = B } same = { war_name = S } SAME = { war_name = S } }")])?
+    defer content.script.close_sample(move mount)
+    content.texts.wargoals.read_names(mount.layers(), content.script.sample_names())?
+}
+
+priv fn scripted_of(folder: str) -> (content.texts.scripted_localisation.Names, content.texts.scripted_localisation.LazyNames) needs { content.Reading } fails { content.Failure, content.Refused, std.sys.IoError } {
+    let words = unread_words()?
+    let mount = content.script.sample_mount(folder, [
+        ("common/scripted_localisation/a.txt", "defined_text = { name = GetOne text = { trigger = { always = yes } localization_key = FIRST localization_key = LATER } text = { random_list = { seed = GER 30 = { localization_key = A } 5 = { localization_key = B modifier = { factor = 2 always = yes } } } } } defined_text = { name = GetTwo text = { localization_key = OLD } }")
+        ("common/scripted_localisation/b.txt", "defined_text = { name = GetTwo text = { localization_key = NEW } } defined_text = { name = GetLost text = { trigger = { made_unread = { a = 1 } } } }")
+    ])?
+    mount.words = words
+    defer content.script.close_sample(move mount)
+    let names = content.script.sample_names()
+    (content.texts.scripted_localisation.names(mount.layers(), names)?, content.texts.scripted_localisation.lazy_names(mount.layers(), .Some(names))?)
+}
+priv fn keys_of(entry: content.texts.scripted_localisation.Entry) -> str {
+    std.text.join([match text.value { .None => "-", .Some(.Key(key)) => std.text.from_utf8_lossy(key), .Some(.RandomList(list)) => std.text.join(["${own.weight / 100_000}*${std.text.from_utf8_lossy(own.key)}+${own.modifiers.len()}" for own in list.members], "/") } for text in entry.texts], " ")
+}
+test "what a war is called, and texts that scripts choose: the last definition of a name counts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-names")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let war = war_names_of(folder.join("war")?)?
+        assert war.prefix("ONE")? == "ONE" && war.prefix("two")? == "" && war.prefix("same")? == "S"
+        assert no_prefix(war, "three") == "war goal type \"three\" has differing naming overrides in repeated definitions"
+        assert no_prefix(war, "nothing") == "war goal type \"nothing\" is absent from the recorded content"
+
+        let (all, lazy) = scripted_of(folder.join("scripted")?)?
+        let words = unread_words()?
+        let names = content.script.sample_names()
+        for (name, said) in [("GetOne", "FIRST 30*A+0/5*B+1"), ("GetTwo", "NEW")] {
+            let .Some(entry) = all.entries.get_view(std.bytes.of_str(name)) else { fail content.Failure.content("no $name") }
+            let .Some(late) = lazy.get(words, .Some(names), name) else { fail content.Failure.content("no late $name") }
+            assert keys_of(entry) == said && keys_of(late) == said && lazy.contains_key(name)
+        }
+        // The second file is unknown from the place it cannot be read on: any name may be defined there.
+        assert all.unknown.len() == 1 && all.uncertain("GetOne") is .Some(_) && all.uncertain("GetTwo") is .Some(_) && lazy.uncertain("GetOne") == all.uncertain("GetOne")
+        assert !lazy.contains_key("GetLost") && !lazy.contains_key("nothing") && lazy.unknown == all.unknown
+    }
+}

@@ -1,0 +1,92 @@
+commit     3ea1ddca69 on all three stacks; 8e7e6e00a0, after the last merge of the joined branch, C1 and C2, on the first
+reference  the crates content-reader-* of the reference checkout, as at 19f46a0997 (its later commits change nothing in them
+           but two `Debug` derives)
+compiler   v0.0.19 without our patches, built with BLOOD_CPU=generic
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python apps/parity/C3/compare.py --rust BUILD --work WORK --game GAME --user USER --blood build/parity_c3.exe
+  the game without mods
+    vanilla models: 0 of 3821 lines differ
+    vanilla provinces: 0 of 16610 lines differ
+    vanilla sounds: 0 of 5867 lines differ
+    vanilla texts: 0 of 108194 lines differ
+    vanilla scripts: 0 of 17645 lines differ
+    vanilla windows: 0 of 17828 lines differ
+    vanilla sprites: 0 of 74663 lines differ
+    vanilla shaders: 0 of 25034 lines differ
+    vanilla rest: 0 of 18135 lines differ
+    vanilla bare: 0 of 38866 lines differ
+  the Spain campaign's mod
+    campaign models: 0 of 3821 lines differ
+    campaign provinces: 0 of 16610 lines differ
+    campaign sounds: 0 of 5867 lines differ
+    campaign texts: 0 of 108195 lines differ
+    campaign scripts: 0 of 17650 lines differ
+    campaign windows: 0 of 17849 lines differ
+    campaign sprites: 0 of 74673 lines differ
+    campaign shaders: 0 of 25034 lines differ
+    campaign rest: 0 of 18140 lines differ
+    campaign bare: 0 of 38878 lines differ
+  --made: a mod that breaks 1,250 files a little
+    made models: 0 of 3821 lines differ
+    made provinces: 0 of 16610 lines differ
+    made sounds: 0 of 5781 lines differ
+    made texts: 0 of 108545 lines differ
+    made scripts: 0 of 19978 lines differ
+    made windows: 0 of 17007 lines differ
+    made sprites: 0 of 72289 lines differ
+    made shaders: 0 of 24915 lines differ
+    made rest: 0 of 2996 lines differ
+    made bare: 0 of 38943 lines differ
+  after the last merge, the game without mods
+    vanilla models: 0 of 3821 lines differ
+    vanilla provinces: 0 of 16610 lines differ
+    vanilla sounds: 0 of 5867 lines differ
+    vanilla texts: 0 of 108194 lines differ
+    vanilla scripts: 0 of 17645 lines differ
+    vanilla windows: 0 of 17828 lines differ
+    vanilla sprites: 0 of 74663 lines differ
+    vanilla shaders: 0 of 25034 lines differ
+    vanilla rest: 0 of 18135 lines differ
+    vanilla bare: 0 of 38866 lines differ
+
+--wrong: a wrong value in 25 files, at least one in each folder, all in one program: 25 found
+    found  sound/sound.blood: 'volume: 0.9, priority: 1.0, source: path.clone()', 4701 of 4862 lines 'sound ' of sounds
+    found  sound/combat_sounds.blood: 'count > combat_sound.min.to_u64()', 8 of 11 lines 'battle ' of sounds
+    found  sound/music.blood: 'value.is_finite() { volume = -value }', 165 of 165 lines 'track ' of scripts
+    found  map/positions.blood: 'if starts.len() != 7 && starts.len() != 6 {', 8 of 55 lines 'unitstacks.txt piece' of provinces
+    found  map/railways.blood: 'if provinces.len() >= 3 {', 1 of 1 lines 'railways ' of scripts
+    found  map/animation.blood: 'let last = animation.samples.saturating_sub(2)', 1246 of 3218 lines 'gfx/' of models
+    found  map/adjacency_rules.blood: 'made.permissions[2] =', 4 of 9 lines 'rule ' of scripts
+    found  map/states.blood: 'impassable: true, manpower: .None', 1060 of 1081 lines 'state ' of scripts
+    found  map/descriptors.blood: 'pub const DEFAULT_STATE: str = "move"', 2016 of 5470 lines 'entity ' of scripts
+    found  texts/localisation.blood: 'wrapping_abs(whole) <= 1000', 274 of 56706 lines 'format ' of texts
+    found  texts/wargoals.blood: '.wrapping_add(100_001) }', 8 of 10 lines 'war goal ' of scripts
+    found  texts/division_names.blood: 'if ordered && order <= 0 {', 1641 of 1667 lines 'names ' of scripts
+    found  texts/scripted_localisation.blood: '.to_i64() * 200_000', 8 of 1557 lines 'scripted ' of scripts
+    found  weather/weather.blood: 'range[0] <= value && value <= range[1]', 4 of 220 lines 'weather at ' of rest
+    found  weather/temperature.blood: 'settings.change_smoothing = value + 1 }', 1 of 1 lines 'temperature ' of rest
+    found  gui/elements.blood: 'fade_time: 1001,', 3484 of 3894 lines 'windows ' of windows
+    found  gui/inherit.blood: '[.MaxResolution { less: 0 }, .MaxResolution { less: 1 }]', 930 of 6000 lines 'piece ' of windows
+    found  gui/windows.blood: '(name, fields.frame + 1)', 193 of 785 lines 'frame ' of windows
+    found  gui/sprites.blood: 'Plain { texture: [], frames: 2,', 224 of 374 lines 'file ' of sprites
+    found  gui/fonts.blood: 'height: if id == 0x21 {', 188 of 188 lines 'font ' of sprites
+    found  gui/resources.blood: 'plain.frames > 1 &&', 30230 of 32377 lines 'registry ' of sprites
+    found  gui/pdxshader.blood: 'fill_mode: 2, cull_mode: 3,', 48 of 53 lines 'program ' of shaders
+    found  gui/program.blood: 'if count <= 1 {', 48 of 53 lines 'program ' of shaders
+    found  gui/flags.blood: '(name + 19).to_u64()', 33 of 20998 lines 'flag ' of shaders
+    found  gui/train_gfx.blood: 'wagon.length = own + 0.5 }', 49 of 49 lines 'wagon ' of shaders
+
+a 26th, in how many sprites a particle may show (map/particles.blood), showed nowhere: the number is only held against 2^31,
+and no particle comes near it. That refusal is not covered.
+
+public functions no case reaches: none (`Localisation.for_each` is the way every text is read).
+never run: a visual mod's file that breaks while the recorded one does not (sprites, textures), art that is not at hand,
+layers the game did not prove, a recording's own mount.
+catch_unwind: `localisation.rs` observe_files and read_map (a worker each): a file that can't be read is a failure as a value,
+and 9,000 damaged pieces and the broken mod trap nowhere. `ogg.rs`: codec.sound of X5.
+memory: windows, sprites, provinces, scripts, sounds and shaders give the same answers with BLOOD_RT_SCRUB=1, sounds also with
+           BLOOD_RT_GUARD=1; the other kinds are too large for guarded memory (not finished after 500 seconds).
+unit tests: the old crates have none.
+Linux: not run. Speed and memory use: not measured. Rust keeps texts, sprites and windows packed between uses; ours are plain
+values the caller keeps.

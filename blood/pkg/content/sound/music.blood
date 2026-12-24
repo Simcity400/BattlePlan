@@ -137,9 +137,10 @@ priv fn Music.read_songs(mut music: Music, words: content.script.Vocabulary, byt
     }
 }
 
-/// The stations the player has switched on, or nothing if the player never chose. `read` reads a file.
-pub fn enabled_stations_with(user: str, read: (str) -> Vec<u8> fails E) -> Option<Vec<str>> fails { content.Failure, E } {
-    let bytes = read("$user/playlists/settings.txt")?
+/// The stations the player has switched on, or nothing if the player never chose. `read` reads a file, and gives
+/// nothing where there is none.
+pub fn enabled_stations_with(user: str, read: (str) -> Option<Vec<u8>> fails E) -> Option<Vec<str>> fails { content.Failure, E } {
+    let .Some(bytes) = read("$user/playlists/settings.txt")? else { return .None }
     let stations: Vec<str> = []
     for item in content.parser.parse(bytes)?.items {
         if !item.keyword_is("enabled") { continue }

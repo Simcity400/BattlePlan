@@ -32,13 +32,12 @@ fn debug(text: Option<str>) -> str { if text is .Some(own) { "Some(${game.text.q
 fn debug_result(text: Result<str, str>) -> str { match text { .Ok(own) => "Ok(${game.text.quoted(own)})", .Err(why) => "Err(${game.text.quoted(why)})" } }
 fn debug_list(texts: [str]) -> str { "[${std.text.join([game.text.quoted(own) for own in texts], ", ")}]" }
 fn debug_bytes(bytes: [u8]) -> str { "[${std.text.join(["$own" for own in bytes], ", ")}]" }
-fn failed(mut out: std.bytes.Bytes, name: str, failure: content.Failure) { out.push_str("$name !${one_line(failure.why)}\n") }
+fn failed(mut out: std.bytes.Bytes, name: str, failure: content.Failure) { out.push_str("$name !${match failure.cause { .Content => "Content", .Invalid => "Invalid", .NotFound => "NotFound", .Denied => "Denied", .Stopped => "Stopped", .System => "System" }} ${one_line(failure.why)}\n") }
 fn kind_name(kind: content.parser.DiagnosticKind) -> str { match kind { .ParseFailure => "ParseFailure", .Misread => "Misread", .Unsettled => "Unsettled", .Unsupported => "Unsupported", .Refused => "Refused", .Ambiguous => "Ambiguous", .Fallback => "Fallback", .Logged => "Logged", .Warning => "Warning" } }
 fn pair_name(pair: (u32, u32)) -> str { "(${pair.0}, ${pair.1})" }
 
-fn scripts(layers: content.layers.Layers, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
-    let defines = content.defines.read(layers)?
-    grounds(layers, mut out)?
+fn scripts(layers: content.layers.Layers, defines: content.defines_values.Defines, names: content.script.key_names.KeyNames, mut out: std.bytes.Bytes) needs { content.Reading, sys.maths.C } fails { content.Failure } {
+    grounds(layers, mut out)
     let rules = try content.map.adjacency_rules.read(layers, names)
     match rules { .Ok(all) => for rule in all { adjacency_rule(rule, mut out) }, .Err(failure) => failed(mut out, "rules", failure) }
     let ambient = try content.map.ambient.read(layers, names)
@@ -58,7 +57,11 @@ fn scripts(layers: content.layers.Layers, names: content.script.key_names.KeyNam
     movement(layers, defines, mut out)
     let graph = try content.map.province_graph.ProvinceGraph.read(layers, names)
     match graph { .Ok(all) => graph_told(all.0, all.1, mut out), .Err(failure) => failed(mut out, "graph", failure) }
-    let provinces = content.map.load_definitions(layers)?
+    let known = try content.map.load_definitions(layers)
+    let provinces = match move known { .Ok(own) => own, .Err(failure) => {
+        failed(mut out, "definitions", failure)
+        std.BTreeMap.new()
+    } }
     out.push_str("definitions ${provinces.len()}\n")
     let colours = try content.map.read_country_colors(layers, names)
     match colours { .Ok(all) => all.use_overlord_color.for_each { name, own => out.push_str("autonomy ${lossy(name)} $own\n") }, .Err(failure) => failed(mut out, "autonomy", failure) }
@@ -91,7 +94,7 @@ fn names_of(work: str, stack: str, words: content.script.Vocabulary) -> content.
     }
 }
 
-fn grounds(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } fails { content.Failure } {
+fn grounds(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { content.Reading } {
     let read = try content.map.terrain.read(layers)
     match read {
         .Err(failure) => failed(mut out, "terrain", failure)
@@ -103,12 +106,15 @@ fn grounds(layers: content.layers.Layers, mut out: std.bytes.Bytes) needs { cont
             }
             let path = try own.1.file("continent")
             if path is .Ok(path) {
-                let bytes = layers.read(path)?
-                let names = try content.map.continents.names(layers.words(), bytes)
+                let names = try continents(layers, path)
                 match names { .Ok(names) => out.push_str("continents ${debug_list(names)}\n"), .Err(failure) => failed(mut out, "continents", failure) }
             }
         }
     }
+}
+fn continents(layers: content.layers.Layers, path: str) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let bytes = layers.read(path)?
+    content.map.continents.names(layers.words(), bytes)?
 }
 fn adjacency_rule(rule: content.map.adjacency_rules.AdjacencyRule, mut out: std.bytes.Bytes) {
     let d = Dump.new()
@@ -309,7 +315,8 @@ fn graph_told(graph: content.map.province_graph.ProvinceGraph, geometry: content
     graph.unavailable.for_each { pair, why => out.push_str("graph unavailable ${pair_name(pair)} $why\n") }
     let ids = graph.edges.keys_cloned()
     let random = Random { state: 31 }
-    for _ in 0..150 {
+    let turns: u64 = if ids.is_empty() { 0 } else if ids.len() < 100 { 20 } else { 150 }
+    for _ in 0..turns {
         let a = ids[random.below(ids.len())]
         let b = ids[random.below(ids.len())]
         for path in [content.map.province_graph.RaidPath.Naval, .Land] {
