@@ -1,0 +1,238 @@
+/// The industrial organisations of the countries: what they are, what they designed, their policies, variables and flags.
+namespace oracle.state.production
+
+impl<T: oracle.Debug> oracle.Debug for record.rows.Recorded<T> {
+    fn debug(value: Self, mut out: str) {
+        match value {
+            .Value(inside) => oracle.push_case(mut out, "Value", inside)
+            .NotRecorded => out.push("NotRecorded")
+        }
+    }
+}
+/// The hour of a saved date.
+priv fn hour_of(date: Option<content.parser.GameDate>) -> Option<i32> fails { record.Invalid } {
+    let .Some(saved) = date else { return .None }
+    .Some(oracle.told_by_content(try saved.engine_hour())?)
+}
+
+fn compare_organisations(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let roster = roster_of(save)?
+    let rows: Vec<record.tables.domains.economy.IndustrialOrganisationRow> = captured.frame.complete()?
+    for at in 0..rows.len() { if rows[at].organisation == 0 || (at > 0 && rows[at - 1].organisation == rows[at].organisation) { fail oracle.invalid("null or duplicate organisation reference") } }
+    let histories: Vec<record.tables.domains.economy.IndustrialOrganisationHistoryRow> = captured.frame.complete()?
+    let left: std.BTreeMap<(u64, u64), u64> = std.BTreeMap.new()
+    for at in 0..histories.len() {
+        let key = (histories[at].organisation, histories[at].variant)
+        if left.contains(key) { fail oracle.invalid("duplicate organisation history key") }
+        left.insert(key, at)
+    }
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (matched, designs) = (0u64, 0u64)
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.production) is .Some(production) {
+            for ordinal in 0..production.organisations.len() {
+                let expected: view content.save.production.Organisation = production.organisations[ordinal]
+                let label = "organisation ${expected.id}"
+                let place = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let .Some(at) = place else {
+                    report.difference(label, "absent", "present")
+                    continue
+                }
+                matched += 1
+                compare_organisation(rows[at], ordinal, expected, tag, label, countries, tokens, mut report)?
+                for entry in expected.history {
+                    let .Some(own) = left.remove((expected.id, entry.variant)) else {
+                        report.difference("$label.history ${entry.variant}", "absent", "present")
+                        continue
+                    }
+                    designs += 1
+                    report.equal({ => "$label.history ${entry.variant}.units" }, histories[own].units, entry.units)
+                    let written: record.rows.Recorded<Option<i32>> = .Value(hour_of(entry.design_date)?)
+                    report.equal({ => "$label.history ${entry.variant}.design_date" }, histories[own].design_hour, written)
+                }
+            }
+        }
+    }
+    for row in rows { if !seen.contains(row.organisation) { report.difference("organisation ${row.organisation}", "present", "absent") } }
+    left.for_each { key, _ => report.difference("organisation ${key.0}.history ${key.1}", "present", "absent") }
+    report.compared("IndustrialOrganisations", matched)
+    report.compared("IndustrialOrganisationHistory", designs)
+}
+priv fn compare_organisation(row: record.tables.domains.economy.IndustrialOrganisationRow, ordinal: u64, saved: content.save.production.Organisation, tag: Vec<u8>, label: str, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    report.equal({ => "$label.country" }, countries.required_tag(row.country)?, tag)
+    report.equal({ => "$label.owner" }, countries.required_tag(row.owner)?, tag)
+    report.equal({ => "$label.ordinal" }, row.ordinal.to_u64(), ordinal)
+    compare_token(row.token, saved.key, { => "$label.key" }, .Word, tokens, mut report)?
+    compare_written(row.name, saved.name, { => "$label.name" }, mut report)
+    compare_written(row.icon, saved.icon, { => "$label.icon" }, mut report)
+}
+/// A text that the save always has.
+priv fn compare_written(actual: [u8], saved: Option<Vec<u8>>, label: () -> str, mut report: oracle.Report) {
+    if oracle.lent(saved) is .Some(text) { compare_cut(actual, text.view_of(), { => label() }, mut report) } else { report.difference(label(), "written", "absent") }
+}
+
+priv fn organisation_word(tokens: oracle.Tokens, token: u32) -> Vec<u8> fails { record.Invalid } {
+    let .Some(name) = tokens.word(token) else { fail oracle.invalid("organisation token $token missing from LexicalTokens") }
+    content.parser.c_string(name.view_of()).to_vec()
+}
+priv fn organisation_words(tokens: oracle.Tokens, list: [u32]) -> Vec<Vec<u8>> fails { record.Invalid } {
+    let words: Vec<Vec<u8>> = Vec.with_capacity(list.len())
+    for token in list { words.push(organisation_word(tokens, token)?) }
+    words
+}
+/// What the designs were told about the cost of policies, by the tag of the country and with the number it was read under.
+priv fn policy_costs(kept: Kept, countries: oracle.Countries) -> std.BTreeMap<Vec<u8>, Vec<(u32, i64)>> fails { record.Invalid } {
+    let costs: std.BTreeMap<Vec<u8>, Vec<(u32, i64)>> = std.BTreeMap.new()
+    let modifiers = try record.derive.kept(kept.modifiers)
+    let .Ok(rows) = modifiers else { return costs }
+    for row in rows {
+        if row.modifier != game.values.modifier_keys.MILITARY_INDUSTRIAL_ORGANIZATION_POLICY_COST || row.failure != 0 { continue }
+        let .Some(value) = row.value else { continue }
+        let tag = countries.required_tag(row.country)?
+        let own = costs.remove(tag) ?? []
+        own.push((row.country, value))
+        costs.insert(tag.to_owned(), own)
+    }
+    costs
+}
+
+/// Group IndustrialOrganisationDetails, with the policies.
+fn compare_details(captured: oracle.Captured, save: content.save.Save, kept: Kept, countries: oracle.Countries, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(roster) = oracle.there(save.production.countries) else { fail oracle.invalid("save lacks organisation countries") }
+    let table = record.tables.Table.IndustrialOrganisationDetails
+    if !report.refresh_is_current(table, captured.frame.hour) {
+        report.limitation("MIO details are a daily census", "IndustrialOrganisationDetails refreshes on ${table.cadence().text()}")
+        return
+    }
+    let policies: Vec<record.tables.domains.economy.IndustrialOrganisationPoliciesRow> = captured.frame.complete()?
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..policies.len() {
+        let tag = countries.required_tag(policies[at].country)?
+        if left.contains(tag) { fail oracle.invalid("duplicate country MIO policies") }
+        left.insert(tag.to_owned(), at)
+    }
+    let rows: Vec<record.tables.domains.economy.IndustrialOrganisationDetailsRow> = captured.frame.complete()?
+    for at in 1..rows.len() { if rows[at - 1].organisation == rows[at].organisation { fail oracle.invalid("duplicate organisation details") } }
+    let costs = policy_costs(kept, countries)?
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    let (matched, answered) = (0u64, 0u64)
+    roster.for_each { tag, country =>
+        if report.is_canonical(tag) && oracle.there(country.production) is .Some(production) {
+            let name = "country ${oracle.debugged(tag.view_of())}"
+            let .Some(own) = left.remove(tag) else { fail oracle.invalid("$name MIO policies absent") }
+            answered += 1
+            compare_policies(policies[own], production.policies, costs.get_cloned(tag) ?? [], name, tokens, mut report)?
+            for expected in production.organisations {
+                let label = "organisation ${expected.id}"
+                let place = if seen.insert(expected.id) { found(rows.len(), { one => rows[one].organisation }, expected.id) } else { .None }
+                let .Some(at) = place else {
+                    report.difference(label, "details absent", "present")
+                    continue
+                }
+                matched += 1
+                report.equal({ => "$label.holding_country" }, countries.required_tag(rows[at].country)?, tag)
+                compare_state(rows[at], expected.details, label, tokens, mut report)?
+                compare_variables(rows[at], expected.details, label, mut report)?
+                compare_flags(rows[at], expected.details, label, tokens, mut report)?
+            }
+        }
+    }
+    for row in rows { if !seen.contains(row.organisation) { report.difference("organisation ${row.organisation}.details", "present", "absent") } }
+    left.for_each { tag, _ => report.difference("country ${oracle.debugged(tag.view_of())}.policies", "present", "absent") }
+    report.compared("IndustrialOrganisationDetails", matched)
+    report.compared("IndustrialOrganisationPolicies", answered)
+    report.limitation(
+        "policy country-context links, cached localised names, cached selection scores and the country's effective policy-cost modifier are runtime values omitted by the policy save writer",
+        "IndustrialOrganisationPolicies"
+    )
+    report.limitation(
+        "trait definitions, local coordinates, relative anchors, task slots, queue cursor, size-cost factor and source locations are runtime/content operands omitted by the organisation save writer",
+        "IndustrialOrganisationDetails"
+    )
+}
+priv fn compare_policies(row: record.tables.domains.economy.IndustrialOrganisationPoliciesRow, saved: [content.save.production.Policy], costs: [(u32, i64)], name: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    if row.cost_modifier_raw is .Value(read) {
+        if read is .Some(value) {
+            for (raw, design) in costs { report.equal({ => "$name.policy_cost_modifier (design read $raw)" }, value, design) }
+        } else { report.difference("$name.policy_cost_modifier", "unread", "readable") }
+    } else { report.difference("$name.policy_cost_modifier", "not recorded", "readable") }
+    let recorded: Vec<(Vec<u8>, i32, i32)> = Vec.with_capacity(row.policies.len())
+    for policy in row.policies { recorded.push((organisation_word(tokens, policy.token)?, policy.cost, policy.days)) }
+    let expected: Vec<(Vec<u8>, i32, i32)> = [(policy.key.clone(), policy.cost, policy.cooldown_days) for policy in saved]
+    report.equal({ => "$name.policies" }, recorded, expected)
+}
+
+priv fn saved_amount(details: content.save.production.OrganisationDetails, field: str) -> Option<i64> { if details.fixed.get_view(std.bytes.of_str(field)) is .Some(amount) { .Some(amount.raw) } else { .None } }
+priv fn compare_amount(actual: i64, details: content.save.production.OrganisationDetails, field: str, label: str, mut report: oracle.Report) {
+    let recorded: Option<i64> = .Some(actual)
+    report.equal({ => "$label.$field" }, recorded, saved_amount(details, field))
+}
+priv fn compare_number(actual: i32, details: content.save.production.OrganisationDetails, field: str, label: str, mut report: oracle.Report) {
+    let recorded: Option<i32> = .Some(actual)
+    report.equal({ => "$label.$field" }, recorded, details.integers.get_cloned(std.bytes.of_str(field)))
+}
+priv fn compare_state(row: record.tables.domains.economy.IndustrialOrganisationDetailsRow, saved: content.save.production.OrganisationDetails, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    compare_amount(row.state_research_bonus_raw, saved, "research_bonus", label, mut report)
+    compare_amount(row.state_funds_raw, saved, "funds", label, mut report)
+    compare_amount(row.state_research_assign_cost_raw, saved, "research_assign_cost", label, mut report)
+    compare_amount(row.state_production_assign_cost_raw, saved, "production_assign_cost", label, mut report)
+    compare_amount(row.state_funds_gain_factor_raw, saved, "add_mio_funds_gain_factor", label, mut report)
+    compare_number(row.state_task_capacity, saved, "task_capacity", label, mut report)
+    compare_number(row.state_size, saved, "size", label, mut report)
+    compare_number(row.state_points, saved, "points", label, mut report)
+    compare_number(row.state_design_team_change_cost, saved, "design_team_change_cost", label, mut report)
+    let upgrades: Option<bool> = .Some(row.state_upgrades != 0)
+    report.equal({ => "$label.upgrades" }, upgrades, saved.upgrades)
+    report.equal({ => "$label.unlocked" }, organisation_words(tokens, row.unlocked)?, saved.unlocked)
+    report.equal({ => "$label.queued_trait" }, organisation_words(tokens, row.queued)?, saved.queued)
+    report.equal({ => "$label.allowed_policies" }, organisation_words(tokens, row.allowed_policies)?, saved.allowed_policies)
+    let policy: Option<Vec<u8>> = if row.state_policy == tokens.fixed_id(.Unselected)? { .None } else { .Some(organisation_word(tokens, row.state_policy)?) }
+    report.equal({ => "$label.policy" }, policy, saved.policy)
+    report.equal({ => "$label.cooldown" }, row.state_cooldown_hour, hour_of(saved.cooldown)?)
+}
+priv fn compare_variables(row: record.tables.domains.economy.IndustrialOrganisationDetailsRow, details: content.save.production.OrganisationDetails, label: str, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(saved) = oracle.there(details.variables) else { fail oracle.invalid("$label.variables missing unconditional payload") }
+    let seed: Option<u32> = .Some(saved.seed ?? 1)
+    report.equal({ => "$label.variables.seed" }, row.variables.seed, seed)
+    let recorded: Vec<(Vec<u8>, i64)> = [(content.parser.c_string(entry.name).to_vec(), entry.value_raw) for entry in row.variables.entries]
+    let expected: Vec<(Vec<u8>, i64)> = [(entry.name.clone(), entry.value.raw) for entry in saved.entries]
+    recorded.sort()
+    expected.sort()
+    report.equal({ => "$label.variables" }, recorded, expected)
+    if saved.reserved_entries != 0 { fail oracle.invalid("$label: ${saved.reserved_entries} reserved-name variable emissions cannot be joined") }
+}
+priv fn compare_flags(row: record.tables.domains.economy.IndustrialOrganisationDetailsRow, details: content.save.production.OrganisationDetails, label: str, tokens: oracle.Tokens, mut report: oracle.Report) fails { record.Invalid } {
+    let .Some(saved) = oracle.there(details.flags) else { fail oracle.invalid("$label.flags missing unconditional payload") }
+    let left: std.BTreeMap<Vec<u8>, u64> = std.BTreeMap.new()
+    for at in 0..row.flags.len() {
+        let name = organisation_word(tokens, row.flags[at].token)?
+        if left.contains(name) { fail oracle.invalid("organisation flags have duplicate serialized names") }
+        left.insert(name, at)
+    }
+    for flag in saved {
+        let .Some(at) = left.remove(flag.name) else {
+            report.difference("$label.flag ${oracle.debugged(flag.name)}", "absent", "present")
+            continue
+        }
+        let own = row.flags[at]
+        report.equal({ => "$label.flag ${oracle.debugged(flag.name)}.value" }, own.value, flag.value)
+        let date = oracle.told_by_content(try flag.date.engine_hour())?
+        report.equal({ => "$label.flag ${oracle.debugged(flag.name)}.date" }, own.set_hour, date)
+        let days: Option<i16> = if own.remaining_days > 0 { .Some(own.remaining_days) } else { .None }
+        report.equal({ => "$label.flag ${oracle.debugged(flag.name)}.days" }, days, flag.remaining_days)
+    }
+    left.for_each { name, _ => report.difference("$label.flag ${oracle.debugged(name.view_of())}", "present", "absent") }
+}
+
+test "what a column holds is written as rust writes it" {
+    let dated: record.rows.Recorded<Option<i32>> = .Value(.Some(5))
+    let missing: record.rows.Recorded<Option<i32>> = .NotRecorded
+    assert oracle.debugged(dated) == "Value(Some(5))" && oracle.debugged(missing) == "NotRecorded"
+}
+test "a text that the save lacks is told, and one is cut at its nul" {
+    let report = oracle.Report.new(.None)
+    compare_written(b"Krupp\x00x", .Some(b"Krupp".to_vec()), { => "name" }, mut report)
+    assert report.differences.is_empty() && report.limitations.len() == 1
+    compare_written(b"Krupp", .None, { => "name" }, mut report)
+    assert report.differences == ["name: replay \"written\", save \"absent\""]
+}

@@ -1,0 +1,185 @@
+/// New equipment for divisions: what they asked for, what is on its way and what was made for them.
+namespace oracle.state.production
+
+/// The four tables. Each is asked for by the group of its own and by the one that joins them.
+priv struct Upgrades {
+    groups: Result<Vec<record.tables.domains.economy.ArmyUpgradeGroupRow>, record.Invalid>
+    requests: Result<Vec<record.tables.domains.economy.ArmyUpgradeRequestRow>, record.Invalid>
+    deliveries: Result<Vec<record.tables.domains.economy.ArmyUpgradeDeliveryRow>, record.Invalid>
+    produced: Result<Vec<record.tables.domains.economy.ArmyUpgradeProducedRow>, record.Invalid>
+}
+priv fn divisions_of(save: content.save.Save) -> view std.BTreeMap<u64, content.save.production.Division> from { save } fails { record.Invalid } {
+    let .Some(divisions) = oracle.there(save.production.divisions) else { fail oracle.invalid("save lacks army upgrade parent census") }
+    divisions
+}
+
+/// Group ArmyUpgrades with one group inside for each table.
+fn compare_army_upgrades(captured: oracle.Captured, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let groups: Result<Vec<record.tables.domains.economy.ArmyUpgradeGroupRow>, record.Invalid> = try captured.frame.complete()
+    let requests: Result<Vec<record.tables.domains.economy.ArmyUpgradeRequestRow>, record.Invalid> = try captured.frame.complete()
+    let deliveries: Result<Vec<record.tables.domains.economy.ArmyUpgradeDeliveryRow>, record.Invalid> = try captured.frame.complete()
+    let produced: Result<Vec<record.tables.domains.economy.ArmyUpgradeProducedRow>, record.Invalid> = try captured.frame.complete()
+    let read = Upgrades { groups, requests, deliveries, produced }
+    let whole = true
+    if !report.attempt("ArmyUpgradeGroups", { mut report => try compare_groups(read, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ArmyUpgradeRequests", { mut report => try compare_requests(read, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ArmyUpgradeDeliveries", { mut report => try compare_deliveries(read, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ArmyUpgradeProduced", { mut report => try compare_produced(read, save, countries, mut report) }) { whole = false }
+    if !report.attempt("ArmyUpgradeLinks", { mut _report => try check_links(read) }) { whole = false }
+    report.limitation("delivery progress is serialized only for status1; inactive progress is absent in both the captured row contract and save", "ArmyUpgradeDeliveries.progress_raw")
+    report.limitation("delivery allow_zero_entries is serialized as a boolean and cannot certify nonzero raw byte values beyond truthiness", "ArmyUpgradeDeliveries.allow_zero_entries")
+    report.limitation(
+        "the upgrade-request writer omits a null request equipment pointer; the native reader currently makes that request table unavailable, preserving the absent save handle without inventing a variant",
+        "ArmyUpgradeRequests.equipment"
+    )
+    if !whole { fail oracle.invalid("one or more army upgrade comparisons failed") }
+}
+
+priv fn check_groups(rows: [record.tables.domains.economy.ArmyUpgradeGroupRow]) fails { record.Invalid } {
+    for at in 0..rows.len() { if rows[at].army == 0 || (at > 0 && rows[at - 1].army == rows[at].army) { fail oracle.invalid("null or duplicate army upgrade group parent") } }
+}
+priv fn compare_groups(read: Upgrades, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(save)?
+    let rows = record.derive.kept(read.groups)?
+    check_groups(rows.view_of())?
+    let matched: u64 = 0
+    divisions.for_each { army, division =>
+        let place = found(rows.len(), { one => rows[one].army }, army)
+        let saved = oracle.there(division.upgrades)
+        if place is .Some(at) {
+            matched += 1
+            report.equal({ => "army $army.upgrades.country" }, countries.required_tag(rows[at].country)?, division.roster_owner)
+            if saved is .Some(expected) { report.equal({ => "army $army.upgrades.priority" }, rows[at].priority, expected.priority ?? 1) } else {
+                report.limitation("the upgrade-group writer omits an upgrade group when both child vectors are empty; an empty captured group's priority is not serialized", "army $army.upgrades")
+            }
+        } else if saved is .Some(_) { report.difference("army $army.upgrades", "absent army group", "present nonempty group") }
+    }
+    for row in rows { if !divisions.contains(row.army) { report.difference("army ${row.army}.upgrades", "present", "absent division") } }
+    report.compared("ArmyUpgradeGroups", matched)
+}
+
+priv fn compare_requests(read: Upgrades, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(save)?
+    let rows = record.derive.kept(read.requests)?
+    if !rows.is_empty() && rows[0].army == 0 { fail oracle.invalid("null army upgrade request parent") }
+    let groups = runs(rows.len(), { at => rows[at].army })
+    let matched: u64 = 0
+    divisions.for_each { army, division =>
+        let own = oracle.group_of(groups, army)
+        check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.requests" })?
+        for at in own.from..own.to { report.equal({ => "army $army.upgrades.request[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, division.roster_owner) }
+        let saved = oracle.there(division.upgrades)
+        let count = if saved is .Some(upgrades) { upgrades.requests.len() } else { 0 }
+        for index in 0..std.num.max(own.len(), count) {
+            if index >= own.len() { report.difference("army $army.upgrades.request[$index]", "absent", "present") } else if index >= count { report.difference("army $army.upgrades.request[$index]", "present", "absent") } else if saved is .Some(upgrades) {
+                matched += 1
+                let row = rows[own.from + index]
+                let expected: view content.save.production.UpgradeRequest = upgrades.requests[index]
+                let equipment: Option<u64> = .Some(row.equipment)
+                report.equal({ => "army $army.upgrades.request[$index].equipment" }, equipment, expected.equipment)
+                report.check({ => "army $army.upgrades.request[$index].request" }, row.request_raw, expected.request.raw)
+                report.check({ => "army $army.upgrades.request[$index].total" }, row.total_raw, expected.total.raw)
+            }
+        }
+    }
+    for own in groups { if !divisions.contains(own.parent) { report.difference("army ${own.parent}.upgrades.requests", "present", "absent division") } }
+    report.compared("ArmyUpgradeRequests", matched)
+}
+
+priv fn compare_deliveries(read: Upgrades, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(save)?
+    let rows = record.derive.kept(read.deliveries)?
+    if !rows.is_empty() && rows[0].army == 0 { fail oracle.invalid("null army upgrade delivery parent") }
+    let groups = runs(rows.len(), { at => rows[at].army })
+    let matched: u64 = 0
+    divisions.for_each { army, division =>
+        let own = oracle.group_of(groups, army)
+        check_ordinals(own, { at => rows[at].ordinal }, { => "army $army.upgrades.deliveries" })?
+        for at in own.from..own.to { report.equal({ => "army $army.upgrades.delivery[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, division.roster_owner) }
+        let saved = oracle.there(division.upgrades)
+        let count = if saved is .Some(upgrades) { upgrades.deliveries.len() } else { 0 }
+        for index in 0..std.num.max(own.len(), count) {
+            if index >= own.len() { report.difference("army $army.upgrades.delivery[$index]", "absent", "present") } else if index >= count { report.difference("army $army.upgrades.delivery[$index]", "present", "absent") } else if saved is .Some(upgrades) {
+                matched += 1
+                compare_delivery(rows[own.from + index], upgrades.deliveries[index], "army $army.upgrades.delivery[$index]", mut report)
+            }
+        }
+    }
+    for own in groups { if !divisions.contains(own.parent) { report.difference("army ${own.parent}.upgrades.deliveries", "present", "absent division") } }
+    report.compared("ArmyUpgradeDeliveries", matched)
+}
+priv fn compare_delivery(row: record.tables.domains.economy.ArmyUpgradeDeliveryRow, saved: content.save.production.Delivery, label: str, mut report: oracle.Report) {
+    report.equal({ => "$label.status" }, row.status, saved.status ?? 0)
+    if saved.progress.is_some() { report.scalar_checks += 1 }
+    report.equal({ => "$label.progress" }, row.progress_raw, oracle.raw(saved.progress))
+    report.check({ => "$label.total_progress" }, row.total_progress_raw, oracle.raw(saved.total_progress) ?? 100_000)
+    let allows_zero: Option<bool> = .Some(row.allow_zero_entries != 0)
+    report.equal({ => "$label.allow_zero_entries" }, allows_zero, saved.produced.allow_zero_entries)
+}
+
+/// Where the equipment made for a delivery stands in the rows.
+priv fn made_for(rows: [record.tables.domains.economy.ArmyUpgradeProducedRow], army: u64, delivery: u32) -> (u64, u64) {
+    let from = rows.partition_point({ row => row.army < army || (row.army == army && row.delivery_ordinal < delivery) })
+    let to = rows.partition_point({ row => row.army < army || (row.army == army && row.delivery_ordinal <= delivery) })
+    (from, to)
+}
+priv fn compare_produced(read: Upgrades, save: content.save.Save, countries: oracle.Countries, mut report: oracle.Report) fails { record.Invalid } {
+    let divisions = divisions_of(save)?
+    let rows = record.derive.kept(read.produced)?
+    if !rows.is_empty() && rows[0].army == 0 { fail oracle.invalid("null produced equipment army parent") }
+    let matched: u64 = 0
+    divisions.for_each { army, division =>
+        if oracle.there(division.upgrades) is .Some(upgrades) {
+            for index in 0..upgrades.deliveries.len() {
+                let label = "army $army.upgrades.delivery[$index].produced"
+                let (from, to) = made_for(rows.view_of(), army, index.to_u32())
+                for at in from..to { report.equal({ => "$label[${rows[at].ordinal}].country" }, countries.required_tag(rows[at].country)?, division.roster_owner) }
+                let entries = [PoolRow { ordinal: rows[at].ordinal, handle: rows[at].equipment, amount: rows[at].amount_raw } for at in from..to]
+                matched += compare_pool(entries, upgrades.deliveries[index].produced, label, mut report)?
+            }
+        }
+    }
+    let at: u64 = 0
+    while at < rows.len() {
+        let (army, delivery) = (rows[at].army, rows[at].delivery_ordinal)
+        let (from, to) = made_for(rows.view_of(), army, delivery)
+        let is_saved = false
+        if divisions.get_view(army) is .Some(division) && oracle.there(division.upgrades) is .Some(upgrades) { is_saved = delivery.to_u64() < upgrades.deliveries.len() }
+        if !is_saved { report.difference("army $army.upgrades.delivery[$delivery].produced", to - from, "absent delivery") }
+        at = to
+    }
+    report.compared("ArmyUpgradeProduced", matched)
+}
+
+/// Whether every request and delivery has its group, and what was made has its delivery.
+priv fn check_links(read: Upgrades) fails { record.Invalid } {
+    let groups = record.derive.kept(read.groups)?
+    check_groups(groups.view_of())?
+    for row in record.derive.kept(read.requests)? {
+        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade request has no captured group") }
+        if row.country != groups[at].country { fail oracle.invalid("army upgrade request country differs from its group") }
+    }
+    let deliveries: std.BTreeSet<(u64, u32)> = std.BTreeSet.new()
+    for row in record.derive.kept(read.deliveries)? {
+        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { fail oracle.invalid("army upgrade delivery has no captured group") }
+        if row.country != groups[at].country || !deliveries.insert((row.army, row.ordinal)) { fail oracle.invalid("duplicate army delivery key or inconsistent country") }
+    }
+    for row in record.derive.kept(read.produced)? {
+        if !deliveries.contains((row.army, row.delivery_ordinal)) { fail oracle.invalid("produced equipment has no captured army upgrade delivery") }
+        // A delivery has its group, so this one is there.
+        let .Some(at) = found(groups.len(), { one => groups[one].army }, row.army) else { continue }
+        if row.country != groups[at].country { fail oracle.invalid("produced equipment country differs from its army upgrade group") }
+    }
+}
+
+test "what was made for a delivery stands together" {
+    let one = record.tables.domains.economy.ArmyUpgradeProducedRow { army: 5, delivery_ordinal: 0, ordinal: 0, country: 1, equipment: 7, amount_raw: 3 }
+    let rows = [one, record.tables.domains.economy.ArmyUpgradeProducedRow { ordinal: 1, ..one }, record.tables.domains.economy.ArmyUpgradeProducedRow { delivery_ordinal: 2, ..one }]
+    assert made_for(rows, 5, 0) == (0, 2) && made_for(rows, 5, 1) == (2, 2) && made_for(rows, 5, 2) == (2, 3) && made_for(rows, 6, 0) == (3, 3)
+}
+test "links that lead nowhere are refused" {
+    let group = record.tables.domains.economy.ArmyUpgradeGroupRow { army: 5, country: 1, priority: 1 }
+    let made = record.tables.domains.economy.ArmyUpgradeProducedRow { army: 5, delivery_ordinal: 0, ordinal: 0, country: 1, equipment: 7, amount_raw: 3 }
+    assert (try check_links(Upgrades { groups: .Ok([group]), requests: .Ok([]), deliveries: .Ok([]), produced: .Ok([made]) })) is .Err(refused) && refused.why == "produced equipment has no captured army upgrade delivery"
+    assert (try check_links(Upgrades { groups: .Ok([group]), requests: .Ok([]), deliveries: .Ok([]), produced: .Ok([]) })).is_ok()
+}
