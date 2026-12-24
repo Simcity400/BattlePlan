@@ -1,0 +1,299 @@
+/// Draws the lines of a table: rows with their cells, heads of groups, hours without a recording, and events.
+namespace widget.table
+
+/// Everything a line is drawn from besides its own data and what is the same for all. When it and those stay as they are, the
+/// line is not drawn again. `quiet`: columns that repeat what the row above says. `forms`: how figures with a format of their own are
+/// written, `least` by column how much of a name beside a flag has to be read. `words`: those of a line that is no row, `said` for a screen reader. `has_rule`: whether a rule follows it.
+@derive(Eq)
+pub struct LineGiven {
+    pub x: f32
+    pub width: f32
+    pub height: f32
+    pub level: u32
+    pub rank: u32 = 0
+    pub is_ghost: bool = false
+    pub is_tied: bool = false
+    pub is_unranked: bool = false
+    pub next_rank: Option<u32> = .None
+    pub open: Option<bool> = .None
+    pub is_followed: bool = false
+    pub has_rule: bool = false
+    pub series: Option<Option<u8>> = .None
+    pub is_heading: bool = false
+    pub quiet: Vec<bool> = []
+    pub depth: u64 = 0
+    pub collects: Option<bool> = .None
+    pub acts: bool = false
+    pub forms: Vec<value.format.Shared> = []
+    pub least: Vec<Option<u64>> = []
+    pub words: str = ""
+    pub said: str = ""
+    pub is_marker: bool = false
+    pub group: Option<Group> = .None
+    pub members: u64 = 0
+    pub lit: Lit
+}
+/// What of a line an input can change without another plan. `is_hot`: the pointer is on a row that looks different then; the band behind it
+/// is not part of the line. `cell`: the column the keyboard is in. `is_new_day`: its date is written; `date`: whether an event has its day in
+/// front, and `hour` its own, or that of the table if it has none.
+@derive(Copy, Eq)
+pub struct Lit { pub is_hot: bool = false, pub is_on_button: bool = false, pub is_focused: bool = false, pub cell: Option<u64> = .None, pub is_new_day: bool = false, pub date: Option<bool> = .None, pub hour: Option<i32> = .None }
+/// What all rows are drawn with besides the columns of the model, `scroll_x`, by which these are scrolled, and their scales. When any of it
+/// changes, all rows are drawn anew. `summary`: its parts and their paints. `has_buttons`: there is a column of buttons.
+@derive(Eq)
+pub struct RowRules { pub fit: Fit, pub summary: Vec<(str, widget.core.Paint)>, pub sorted: Option<u64>, pub tree: Option<u64>, pub acting: Option<u64>, pub is_cued: bool, pub has_buttons: bool, pub density: draw.style.Density, pub has_names: bool, pub look: u64 }
+
+@derive(Copy)
+pub struct LinePlace { pub model: view Model, pub rules: view RowRules, pub scroll_x: f32, pub scales: [Option<Scale>], pub next_scales: [Option<Scale>], pub series: view widget.core.Dealt<str>, pub given: view LineGiven, pub cx: widget.core.Cx }
+priv fn LinePlace.band(at: LinePlace) -> draw.marks.Rect { draw.marks.Rect.of(at.given.x, 0.0, at.given.x + at.given.width, at.given.height) }
+
+/// The words of a marker with a line behind them.
+priv fn push_marker(mut out: Vec<(u16, Piece)>, words: str, band: draw.marks.Rect, cx: widget.core.Cx) needs { draw.text.Measure } {
+    let st = cx.styles.table
+    let left = band.x0 + st.row_margin_x + st.cell_pad_x
+    let line = fit_label(cx, words, .Label, (band.x1 - left - st.cell_pad_x).max(0.0))
+    let end = left + line.width + st.cell_pad_x
+    out.push((ROW, text_piece(left, 0.0, band.y1, move line, cx.ink(st.missing_ink))))
+    let y = (band.y1 * 0.5).round()
+    if end < band.x1 - st.row_margin_x { out.push((ROW, .Rule { rect: draw.marks.Rect.of(end.round(), y, band.x1 - st.row_margin_x, y + cx.hairline()), role: st.divider })) }
+}
+/// The head of a group or hours without a recording.
+priv fn draw_divider(at: LinePlace, target: Target, is_feed: bool) -> LineDrawing needs { draw.text.Measure, value.missing.Met } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let given = at.given
+    let band = at.band()
+    let out = LineDrawing { name: given.said.clone() }
+    if target is .Group { .. } {
+        let x = band.x0 + st.row_margin_x + st.cell_pad_x
+        if given.group is .Some(group) { if group.art is .Some(art) && x + st.flag_w + st.flag_gap < band.x1 {
+            let rect = draw.marks.Rect.from_size(x, draw.marks.midpoint(band.y1, -st.flag_h), st.flag_w, st.flag_h).rounded()
+            out.fixed.push((ROW, .Art { rect, art: art.clone(), radius: cx.radius(.Mark).min(rect.height() * 0.5), is_alone: false }))
+            x += st.flag_w + st.flag_gap
+        } }
+        let is_compared = at.model.columns.any({ column => column.subject is .Some(_) && !column.has_bars })
+        let line = if is_compared { cx.fit_whole(given.words, .LabelStrong, (band.x1 - x).max(0.0)) } else { cx.fit_whole("${given.words} · ${given.members}", st.group_font, (band.x1 - x).max(0.0)) }
+        out.fixed.push((ROW, text_piece(x, 0.0, band.y1, move line, cx.ink(if is_compared { st.accent_ink } else { st.secondary_ink }))))
+        if st.show_dividers { out.fixed.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0, band.y1 - cx.hairline(), band.x1, band.y1), role: st.divider })) }
+    } else if !given.words.is_empty() {
+        out.spots.push(Spot.of(target.clone(), band))
+        if given.is_marker { push_marker(mut out.fixed, given.words, band, cx) } else if is_feed { out.fixed = feed_gap(given.words, band.x0, given.width, band.y1, cx) } else {
+            let hatched = draw.marks.Rect.of(band.x0 + st.row_margin_x, cx.hairline(), band.x1 - st.row_margin_x, band.y1 - cx.hairline())
+            out.fixed.push((ROW, .Hatch(hatched)))
+            let line = cx.fit_whole(given.words, st.missing_font, (hatched.width() - st.cell_pad_x - st.cell_pad_x).max(0.0))
+            out.fixed.push((ROW, text_piece(hatched.x0 + st.cell_pad_x, 0.0, band.y1, move line, cx.ink(st.missing_ink))))
+        }
+    }
+    if given.lit.is_focused { out.fixed.push((ROW, .Focus(band))) }
+    out
+}
+/// An event of a day's list or a card.
+priv fn draw_event(at: LinePlace, row: u64, feed: Feed) -> LineDrawing needs { draw.text.Measure, value.missing.Met } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let given = at.given
+    let band = at.band()
+    let event = Event.of(at.model, row)
+    let pen = FeedPen { pieces: [], seen: widget.core.Seen.new() }
+    if feed is .Cards { pen.card(event, band, at.rules.density, cx) } else {
+        let own = band
+        let label_height = cx.letters(.Label).line_height
+        if given.lit.date is .None {
+            own.y0 = (band.y1 - st.row_height.get(at.rules.density)).max(band.y0)
+            if own.y0 - band.y0 >= label_height {
+                let words = value.date.format_day(event.hour)
+                let line = fit_label(cx, words, .Label, band.width())
+                pen.note(widget.core.Of.field(FACT_DAY), words, line)
+                pen.write(band.x0, band.y0, own.y0 - band.y0, move line, cx.ink(st.tertiary_ink))
+            }
+        }
+        pen.day(event, own, given.lit.date, at.rules.is_cued, given.lit.is_hot && given.acts, cx)
+    }
+    if given.has_rule {
+        let inset = st.row_margin_x + st.cell_pad_x
+        pen.pieces.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0 + inset, band.y1 - cx.hairline(), band.x1 - inset, band.y1), role: st.divider }))
+    }
+    if given.lit.is_focused { pen.pieces.push((ROW, .Focus(band))) }
+    LineDrawing { fixed: pen.pieces, spots: [Spot.of(.Row(at.model.rows[row].key.clone()), band)], name: widget.family.name_text(at.model.rows[row].info.name).spoken, seen: pen.seen }
+}
+
+/// The columns a hatched band lies over that says a row has no figures, and as many of its names as fit.
+priv fn push_band(mut out: Vec<(u16, Piece)>, at: LinePlace, names: Vec<str>) needs { draw.text.Measure } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let (first, last): (Option<u64>, Option<u64>) = (.None, .None)
+    let cols = at.rules.fit.cols
+    for i in 0..cols.len() { if !(at.model.columns[cols[i].column].kind is .Who) { if first is .None { first = .Some(i) }; last = .Some(i) } }
+    let .Some(from) = first else { return }
+    let end = last ?? from
+    let edge = cx.hairline() + cx.hairline()
+    let band = draw.marks.Rect.of(at.given.x + cols[from].x + st.cell_pad_x - at.scroll_x, edge, at.given.x + cols[end].x + cols[end].width - st.cell_pad_x - at.scroll_x, at.given.height - edge)
+    out.push((ROW, .Hatch(band)))
+    let room = (band.width() - st.cell_pad_x - st.cell_pad_x).max(0.0)
+    let listed = [name.clone() for name in names if !name.is_empty()]
+    let shown = listed.len()
+    if !(cx.width(band_words(listed, shown), st.missing_font) <= room) {
+        // The most names of which the words still fit, by halves as in Rust.
+        let (low, high) = (0u64, listed.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if cx.width(band_words(listed, middle), st.missing_font) <= room { low = middle + 1 } else { high = middle }
+        }
+        shown = low.saturating_sub(1)
+    }
+    let line = cx.fit_entire(band_words(listed, shown), st.missing_font, room) ?? cx.fit_whole(value.missing.BLANK, st.missing_font, room)
+    out.push((ROW, text_piece(band.x0 + st.cell_pad_x, 0.0, at.given.height, line, cx.ink(st.missing_ink))))
+}
+priv fn band_words(names: Vec<str>, shown: u64) -> str {
+    let words: Vec<str> = [value.missing.BLANK.clone()]
+    for i in 0..shown { words.push(names[i].clone()) }
+    if shown < names.len() { words.push("${value.format.grouped(names.len() - shown)} More") }
+    std.text.join(words, " · ")
+}
+/// The button that adds the row to a list, and where it lies.
+priv fn push_button(mut out: Vec<(u16, Piece)>, end: f32, at: LinePlace, is_on: bool) -> draw.marks.Rect {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let height = at.given.height
+    let is_hot = at.given.lit.is_hot || at.given.lit.is_focused
+    let width = action_width(st)
+    let place = draw.marks.Rect.of(end - width, 0.0, end, height)
+    if !is_hot && !is_on { return place }
+    let ink = if is_on { st.accent_ink } else if is_hot { st.primary_ink } else { st.tertiary_ink }
+    if at.given.lit.is_on_button {
+        let plate = st.action_height.min(height)
+        out.push((ROW, plain_fill(draw.marks.Rect.from_size(place.x0, draw.marks.midpoint(height, -plate).round(), width, plate), cx.ink(st.control_hover_band), cx.radius(.Control))))
+        ink = st.primary_ink
+    }
+    let size = st.glyph_size
+    out.push((ROW, .Icon { rect: draw.marks.Rect.from_size((place.x0 + draw.marks.midpoint(width, -size)).round(), draw.marks.midpoint(height, -size).round(), size, size), icon: if is_on { .Check } else { .Plus }, ink: cx.ink(ink) }))
+    place
+}
+priv fn rank_words(rank: u32, is_tied: bool) -> str { if is_tied { "=$rank" } else { "$rank" } }
+
+/// The place of a row in the ranking, or that it has none.
+priv fn draw_rank(given: LineGiven, rules: RowRules, cx: widget.core.Cx) -> Option<Piece> needs { draw.text.Measure } {
+    if !given.is_unranked && !(rules.fit.rank_width > 0.0 && given.rank > 0) { return .None }
+    let st = cx.styles.table
+    let line = cx.shape(if given.rank > 0 { rank_words(given.rank, given.is_tied) } else { value.missing.BLANK.clone() }, st.rank_font, .None)
+    .Some(text_piece(given.x + cx.space(.Xs), 0.0, given.height, move line, cx.ink(st.rank_ink)))
+}
+/// A row with all of its cells. `nexts`: those of the next hour that bars grow into.
+priv fn draw_row(at: LinePlace, row: u64, nexts: Vec<Option<Cell>>) -> LineDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let model = at.model
+    let given = at.given
+    let info = model.rows[row].info
+    let key = model.rows[row].key
+    let band = at.band()
+    let out = LineDrawing { name: widget.family.name_text(info.name).spoken, spots: [Spot.of(.Row(key.clone()), band)] }
+    if st.show_dividers && given.has_rule && !info.is_total {
+        let inset = st.row_margin_x + st.cell_pad_x
+        out.fixed.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0 + inset, band.y1 - cx.hairline(), band.x1 - inset, band.y1), role: st.divider }))
+    }
+    if info.is_total { out.fixed.push((ROW, .Rule { rect: draw.marks.Rect.of(band.x0, band.y1 - cx.hairline(), band.x1, band.y1), role: st.head_rule })) }
+    if given.lit.is_focused && given.lit.cell is .None { out.fixed.push((ROW, .Focus(band))) }
+    if info.band is .Some(names) { push_band(mut out.scrolled, at, names) }
+    // Buttons and signs stand at the right end of the names, or of the row.
+    let (end, is_pinned): (Option<f32>, bool) = (.None, true)
+    if at.rules.fit.is_stacked { end = .Some(band.x0 + at.rules.fit.content - at.scroll_x); is_pinned = false } else if at.rules.acting is .Some(i) {
+        let col = at.rules.fit.cols[i]
+        is_pinned = col.is_pinned
+        end = .Some(band.x0 + col.inner().1 + col.pad - (if is_pinned { 0.0f32 } else { at.scroll_x }))
+    }
+    let is_hot = given.lit.is_hot || given.lit.is_focused
+    if given.collects is .Some(is_on) && end is .Some(right) {
+        let place = if is_pinned { push_button(mut out.fixed, right, at, is_on) } else { push_button(mut out.scrolled, right, at, is_on) }
+        out.collect = .Some((place, is_on))
+        out.spots.push(Spot.of(.Collect(key.clone()), place))
+    }
+    if given.acts && !(is_hot && given.collects is .Some(_) && end is .Some(_)) {
+        let cue = cx.shape(widget.core.DRILL_CUE, .Label, .None)
+        let x = (end ?? band.x1) - cx.space(.Xs) - cue.width
+        let piece = text_piece(x, 0.0, band.y1, move cue, cx.ink(cx.styles.legend.hidden_ink))
+        if end is .None || is_pinned { out.fixed.push((ROW, piece)) } else { out.scrolled.push((ROW, piece)) }
+    }
+    if given.is_unranked { out.shown.push((.Rank, .Withheld)) }
+    if at.rules.fit.rank_width > 0.0 && given.rank > 0 { out.shown.push((.Rank, .Exact)) }
+    out.rank = draw_rank(given, at.rules, cx)
+    for i in 0..at.rules.fit.cols.len() {
+        let col = at.rules.fit.cols[i]
+        if given.lit.cell == .Some(col.column) { if col.is_pinned { out.fixed.push((CELL, .Focus(cell_box(at, col)))) } else { out.scrolled.push((CELL, .Focus(cell_box(at, col)))) } }
+        out.cells.push(draw_cell(at, row, i, nexts))
+    }
+    out
+}
+/// Where a cell lies in its row. A narrow log has the name above the date and the outcome.
+priv fn cell_box(at: LinePlace, col: FitCol) -> draw.marks.Rect needs { draw.text.Measure } {
+    let left = at.given.x - (if col.is_pinned { 0.0f32 } else { at.scroll_x })
+    let height = at.given.height
+    if !at.rules.fit.is_stacked { return draw.marks.Rect.from_size(left + col.x, 0.0, col.width, height) }
+    let st = at.cx.styles.table
+    let right = left + at.rules.fit.content
+    let middle = (height * 0.5).round()
+    let date_end = (left + at.cx.width("30 May 1948", .Label) + st.cell_pad_x + st.cell_pad_x + st.flag_gap).ceil().min(right)
+    let kind = at.model.columns[col.column].kind
+    let is_name = kind is .Who | .Text && at.rules.fit.cols.len() > 1 && at.rules.fit.cols[1].column == col.column
+    if is_name { draw.marks.Rect.of(left, 0.0, right, middle) } else if kind is .Date { draw.marks.Rect.of(left, middle, date_end, height) } else { draw.marks.Rect.of(date_end, middle, right, height) }
+}
+priv fn draw_cell(at: LinePlace, row: u64, place: u64, nexts: Vec<Option<Cell>>) -> CellDrawing needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let cx = at.cx
+    let st = at.cx.styles.table
+    let model = at.model
+    let given = at.given
+    let col = at.rules.fit.cols[place]
+    let info = model.rows[row].info
+    let key = model.rows[row].key
+    let rect = cell_box(at, col)
+    let cell = model.rows[row].cells[col.column]
+    let out = CellDrawing { column: col.column, is_pinned: col.is_pinned, rect, pieces: [], spots: [Spot.of(.Cell { row: key.clone(), column: model.columns[col.column].key.clone() }, rect)], words: .None, shown: [], unshown: [], is_partial: true, is_sub_whole: false }
+    let x0 = rect.x0 + col.lead + col.pad
+    let x1 = rect.x1 - col.trail - col.pad
+    let is_tree = at.rules.tree == .Some(place)
+    let indent: f32 = 0.0
+    let pen = CellPen { pieces: [], shown: [], unshown: [], is_partial: false, is_sub_whole: false }
+    if is_tree {
+        let lane = st.tree_indent
+        let offset = given.depth.to_f32() * lane
+        if given.open is .Some(is_open) {
+            let middle = draw.marks.Point { x: (x0 + offset + lane * 0.5).round(), y: (rect.height() * 0.5).round() }
+            push_chevron(mut pen.pieces, middle, is_open, cx)
+            out.spots.push(Spot.of(.Toggle(key.clone()), draw.marks.Rect.of(x0 + offset - st.cell_pad_x * 0.5, 0.0, x0 + offset + lane, given.height)))
+        }
+        indent = offset + lane
+    }
+    if info.band is .Some(_) && !(model.columns[col.column].kind is .Who) {
+        // The band lies over it.
+        while out.spots.len() > 1 { let _ = out.spots.try_pop() }
+        return out
+    }
+    if at.rules.acting == .Some(place) {
+        let cue: f32 = if given.acts { cx.drill_cue_width() } else { 0.0 }
+        let room = cue
+        if !at.rules.fit.are_buttons_over || given.lit.is_hot || given.lit.is_focused { room = (if info.collect is .Some(_) { action_width(st) } else { 0.0f32 }).max(cue) }
+        x1 = (x1 - room).max(x0)
+    }
+    let is_strong = info.is_total || (if cell is .Figure(own) { own.view().is_strong } else { false })
+    out.words = .Some(pen.draw(CellPlace { model, series: at.series, least: if place < given.least.len() { given.least[place] } else { .None }, row, column: col.column, col, cols: at.rules.fit.cols, place, nexts, scale: at.scales[col.column], next_scale: at.next_scales[col.column], x0, x1, cell: rect, indent, is_muted: info.is_muted || rect.y0 > 0.0, is_strong, is_new_day: given.lit.is_new_day, is_hovered: given.lit.is_hot, is_sorted: at.rules.sorted == .Some(col.column), density: at.rules.density, cx }))
+    let is_quiet = if place < given.quiet.len() { given.quiet[place] } else { false }
+    if is_quiet && !(is_tree && given.open is .Some(_)) { pen.pieces = [] }
+    out.pieces = pen.pieces
+    out.shown = pen.shown
+    out.unshown = pen.unshown
+    out.is_partial = pen.is_partial
+    out.is_sub_whole = pen.is_sub_whole
+    out
+}
+/// The sign that opens and closes the rows below.
+priv fn push_chevron(mut pieces: Vec<Piece>, at: draw.marks.Point, is_open: bool, cx: widget.core.Cx) {
+    let size = cx.styles.table.chevron_size
+    let half = size * 0.5
+    let colour = cx.ink(cx.styles.table.chevron_mark)
+    let width = cx.hairline() + cx.hairline()
+    let first = if is_open { draw.marks.Point { x: at.x - size, y: at.y - half } } else { draw.marks.Point { x: at.x - half, y: at.y - size } }
+    let tip = if is_open { draw.marks.Point { x: at.x, y: at.y + half } } else { draw.marks.Point { x: at.x + half, y: at.y } }
+    let last = if is_open { draw.marks.Point { x: at.x + size, y: at.y - half } } else { draw.marks.Point { x: at.x - half, y: at.y + size } }
+    pieces.push(.Line { from: first, to: tip, width, colour })
+    pieces.push(.Line { from: tip, to: last, width, colour })
+}
