@@ -1,0 +1,29 @@
+namespace engine.research
+
+@derive(Copy)
+pub struct Technology {}
+
+pub const Technology.AHEAD_REDUCTION_YEARS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x1c0 }
+pub const Technology.APPLIED_BONUS_IDS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1d0 }
+pub const Technology.APPLIED_SPEED_BONUS: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x1c8 }
+pub const Technology.BASE_COST_SCALE_RVA: exe.Rva = exe.Rva { at: 0x33e41e0 }
+pub const Technology.BASE_YEAR_AHEAD_PENALTY_FACTOR_RVA: exe.Rva = exe.Rva { at: 0x33e4138 }
+pub const Technology.CLASSIFIER: engine.memory.Field<Technology, u32> = engine.memory.Field { offset: 0x170 }
+pub const Technology.CLASSIFIER_ACTIVE: u32 = 5
+pub const Technology.DEFINITION_INDEX: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const Technology.LEVEL: engine.memory.Field<Technology, engine.memory.Place> = engine.memory.Field { offset: 0x174 }
+pub const Technology.LIVE_PROGRESS: engine.memory.Field<Technology, i64> = engine.memory.Field { offset: 0x198 }
+pub const Technology.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f17a0 }
+
+@derive(Copy, Eq)
+pub struct TechnologyRow {
+    pub country: u32
+    pub technology_handle: u32
+    pub database_index: i32
+    pub applied_bonus_count: i32
+    pub classifier: u32
+    pub level: i32
+    pub researched: u8
+    pub progress_raw: i64
+    pub ahead_reduction_years_raw: i64
+}

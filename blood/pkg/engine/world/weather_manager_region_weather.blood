@@ -1,0 +1,25 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct WeatherManagerRegionWeather {}
+
+pub fn WeatherManagerRegionWeather.fields() -> [engine.memory.Part; 8] { sys.missing() }
+pub const WeatherManagerRegionWeather.ID: engine.memory.Field<WeatherManagerRegionWeather, u32> = engine.memory.Field { offset: 0x8 }
+pub const WeatherManagerRegionWeather.MODIFIERS: engine.memory.Field<WeatherManagerRegionWeather, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const WeatherManagerRegionWeather.RECORD_BYTES: u64 = 34
+pub const WeatherManagerRegionWeather.STRIDE: u64 = 0x160
+pub const WeatherManagerRegionWeather.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29f40e8 }
+
+@derive(Copy, Eq)
+pub struct WeatherManagerRegionWeatherRow {
+    pub id: u32
+    pub max_snow: i64
+    pub light_rain: u8
+    pub heavy_rain: u8
+    pub snow: u8
+    pub blizzard: u8
+    pub sandstorm: u8
+    pub arctic_water: u8
+}
+
+pub fn WeatherManagerRegionWeather.decode_record(index: u32, record: [u8], copied: u64, vtable: u64) -> WeatherManagerRegionWeatherRow fails { engine.memory.Refused } { sys.missing() }

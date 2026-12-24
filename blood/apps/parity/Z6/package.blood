@@ -1,0 +1,7 @@
+/// Our side of the comparisons over a recorded run of the game.
+Package {
+    name: "parity_z6"
+    entry: "parity_z6.main"
+    caps: [.Env, .Fs, .Scheduler, .Stdio]
+    deps: [Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }]
+}

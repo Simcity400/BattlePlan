@@ -1,0 +1,15 @@
+namespace engine.air
+
+pub struct AceSlot {}
+
+@derive(Eq)
+pub struct AirFuelInputsPacket {
+    pub current: Option<i64>
+    pub maximum: Option<i64>
+    pub current_failure: Option<str>
+    pub maximum_failure: Option<str>
+}
+
+pub struct CountryTerms {}
+
+pub struct ForecastSlot {}

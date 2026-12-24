@@ -1,0 +1,513 @@
+moves	engine.parts.AirWing	0x580	engine-native-air/src/cair_wing.rs	&postern_fields(ROW_FIELDS, MAXIMUM_SPEED)
+moves	engine.parts.AirFuelInputs	0x290	engine-native-air/src/air_fuel_inputs.rs	after_strength(SUBTYPE_CAPACITIES) + kind * 4
+moves	engine.events.AirWingEquipmentMutations	0x580	collector-observers/src/wing_changes.rs	engine_sites::after_strength(ATTACHMENT_COVERAGE)
+moves	engine.army.SubUnitDefinition	0x290	engine-native/src/csub_unit_definition.rs	&postern_fields(MAXIMA_FIELDS, MAXIMUM_SPEED)
+moves	engine.equipment.EquipmentType	0x338	engine-native/src/cequipment_variant.rs	&postern_fields(EQUIPMENT_FIELDS, cequipment_type::MAX_STRENGTH_FACTOR)
+moves	engine.equipment.EquipmentVariant	0x2f0	engine-native/src/cequipment_variant.rs	&postern_fields(PREFIX_FIELDS, MAXIMUM_SPEED_STAT)
+moves	engine.equipment.EquipmentVariantDesign	0x2f0	engine-native/src/cequipment_variant/design.rs	field.source_offset >= MAXIMUM_SPEED_STAT
+moves	engine.ship.Ship	0x310	engine-native/src/cship.rs	&postern_fields(ROW_FIELDS, MAXIMUM_SPEED)
+moves	engine.ship.ShipAirCapacity	0x310	engine-native/src/cship/air_capacity.rs	engine_sites::after_strength(MODULE_PREDICATE)
+moves	engine.world.StrategicRegion	0x68	engine-native/src/cstrategic_region.rs	engine_sites::postern_1_20_2() && offset >= POSTERN_INSERT
+stays	engine.world.StrategicRegion.POSTERN_INSERT
+stays	engine.world.StrategicRegion.TEMPLATE_MODIFIERS_CAPACITY
+stays	engine.world.StrategicRegion.TEMPLATE_MODIFIERS_COUNT
+over	engine.parts.Ace.REFERENCE	engine.parts.Ace.ID
+over	engine.parts.Ace.TYPE_NAME	engine.parts.Ace.AIRCRAFT_TYPE_MASK
+over	engine.parts.Ace.TYPE_NAME	engine.parts.Ace.ID
+over	engine.parts.AirWing.REFERENCE_TYPE	engine.parts.AirWing.ID
+over	engine.parts.OperativeLeader.IDENTITY	engine.parts.OperativeLeader.ID
+over	engine.parts.ReferenceBucket.TYPE	engine.parts.ReferenceBucket.ID
+over	engine.parts.ResourceMap.MARKET_OWNED_CONTRACTS	engine.parts.ResourceMap.CLIENT_HANDLE_ID
+over	engine.parts.ResourceMap.MARKET_OWNED_CONTRACTS	engine.parts.ResourceMap.ROUTE_KIND
+rust	engine.army.ArmyLeader.CAPTOR_COUNTRY	engine-native/src/carmy_leader.rs	CAPTOR_COUNTRY
+rust	engine.army.FexMember.ARRIVAL_HOURS	engine-native/src/cfex_member.rs	ARRIVAL_HOURS
+rust	engine.army.FexMember.ATTRIBUTION_NAME	engine-native/src/cfex_member.rs	ATTRIBUTION_NAME
+rust	engine.army.FexMember.CACHED_STRENGTH	engine-native/src/cfex_member.rs	CACHED_STRENGTH
+rust	engine.army.FexMember.DETAIL_ARENA_CAPACITY	engine-native/src/cfex_member.rs	DETAIL_ARENA_CAPACITY
+rust	engine.army.FexMember.DETECTION_STATE	engine-native/src/cfex_member.rs	DETECTION_STATE
+rust	engine.army.FexMember.EVACUATION_STATE	engine-native/src/cfex_member.rs	EVACUATION_STATE
+rust	engine.army.FexMember.RECEIVED_CRITICALS	engine-native/src/cfex_member.rs	RECEIVED_CRITICALS
+rust	engine.army.FexMember.RECEIVED_DAMAGE	engine-native/src/cfex_member.rs	RECEIVED_DAMAGE
+rust	engine.army.OrdersGroup.SECONDARY_ORDER_DATA	engine-native/src/corders_group.rs	SECONDARY_ORDER_DATA
+rust	engine.army.OrdersGroup.TERTIARY_ORDER_DATA	engine-native/src/corders_group.rs	TERTIARY_ORDER_DATA
+rust	engine.army.SubUnitDefinition.CATEGORY_LEN	engine-native/src/csub_unit_definition.rs	CATEGORY_LEN
+rust	engine.army.UnitSupplyInputs.AIRPLANE_DEMAND	engine-native/src/cunit_supply_inputs.rs	AIRPLANE_DEMAND
+rust	engine.country.Country.WAR_OVERVIEW_CORE_STATES	engine-native/src/ccountry.rs	WAR_OVERVIEW_CORE_STATES
+rust	engine.country.Country.WAR_OVERVIEW_OFFSITE	engine-native/src/ccountry.rs	WAR_OVERVIEW_OFFSITE
+rust	engine.deploy.ContentManager.SINGLETON_RVA	engine-dlc/src/cdlc_manager.rs	SINGLETON_RVA
+rust	engine.deploy.ContentManager.DLC_FILTER_STRINGS	engine-dlc/src/cdlc_manager.rs	DLC_FILTER_STRINGS
+rust	engine.deploy.ContentManager.REQUESTED_MODS	engine-dlc/src/cdlc_manager.rs	REQUESTED_MODS
+rust	engine.deploy.ContentManager.DLCS	engine-dlc/src/cdlc_manager.rs	DLCS
+rust	engine.deploy.ContentManager.MODS	engine-dlc/src/cdlc_manager.rs	MODS
+rust	engine.deploy.ContentMap.HEAD	engine-dlc/src/msvc_map.rs	HEAD
+rust	engine.deploy.ContentMap.COUNT	engine-dlc/src/msvc_map.rs	COUNT
+rust	engine.deploy.ContentMap.VALUE	engine-dlc/src/dlc_content_map_node.rs	VALUE
+rust	engine.deploy.Content.NAME	engine-dlc/src/dlc_content_entry.rs	NAME
+rust	engine.deploy.Content.DESCRIPTOR	engine-dlc/src/dlc_content_entry.rs	DESCRIPTOR
+rust	engine.deploy.Content.PATH	engine-dlc/src/dlc_content_entry.rs	PATH
+rust	engine.deploy.Content.KIND	engine-dlc/src/dlc_content_entry.rs	KIND
+rust	engine.deploy.Content.DLC_REPORTED_ACTIVE	engine-dlc/src/dlc_content_entry.rs	DLC_REPORTED_ACTIVE
+rust	engine.deploy.SearchPath.ROOT_RVA	engine-dlc/src/cdlc_manager.rs	SEARCH_PATH_RVA
+rust	engine.equipment.EquipmentVariantDesign.DESIGN_TEAM_TRAITS	engine-native/src/cequipment_variant/design.rs	DESIGN_TEAM_TRAITS
+rust	engine.equipment.EquipmentVariantDesign.DIVISION_NAMES_GROUP	engine-native/src/cequipment_variant/design.rs	DIVISION_NAMES_GROUP
+rust	engine.equipment.EquipmentVariantDesign.PARENT	engine-native/src/cequipment_variant/design.rs	PARENT
+rust	engine.equipment.EquipmentVariantDesign.TERRAIN_ATTRITION	engine-native/src/cequipment_variant/design.rs	TERRAIN_ATTRITION
+rust	engine.equipment.OrderInstance.PLAN_BATCH	engine-native/src/corder_instance.rs	PLAN_BATCH
+rust	engine.equipment.PoliticalParty.COUNTRY_LEADER_COUNT	engine-native/src/cpolitical_party_layout.rs	COUNTRY_LEADER_COUNT
+rust	engine.equipment.ProductionStatus.FACTORY_ENERGY_FACTOR	engine-native/src/cproduction_status.rs	FACTORY_ENERGY_FACTOR
+rust	engine.equipment.ReferenceRegistry.MAXIMUM_EXPONENT	engine-native/src/creference_registry.rs	MAXIMUM_EXPONENT
+rust	engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE	engine-native/src/creference_registry.rs	OVERFLOW_DISTANCE
+rust	engine.memory.HashTable.DATA	engine-native-memory/src/pdx_robin_hood_table.rs	DATA
+rust	engine.memory.HashTable.SIZE	engine-native-memory/src/pdx_robin_hood_table.rs	SIZE
+rust	engine.memory.HashTable.CAPACITY_OR_MASK	engine-native-memory/src/pdx_robin_hood_table.rs	CAPACITY_OR_MASK
+rust	engine.memory.HashTable.MAX_DISTANCE	engine-native-memory/src/pdx_robin_hood_table.rs	MAX_DISTANCE
+rust	engine.memory.HashBucket.STRIDE	engine-native-memory/src/pdx_robin_hood_bucket.rs	STRIDE
+rust	engine.memory.HashBucket.DISTANCE_PLUS_ONE	engine-native-memory/src/pdx_robin_hood_bucket.rs	DISTANCE_PLUS_ONE
+rust	engine.memory.HashBucket.KEY	engine-native-memory/src/pdx_robin_hood_bucket.rs	KEY
+rust	engine.memory.HashBucket.VALUE	engine-native-memory/src/pdx_robin_hood_bucket.rs	VALUE
+rust	engine.memory.HashBucket.EMPTY_DISTANCE	engine-native-memory/src/pdx_robin_hood_bucket.rs	EMPTY_DISTANCE
+rust	engine.memory.HashBucket.ITERATOR_SENTINEL_DISTANCE	engine-native-memory/src/pdx_robin_hood_bucket.rs	ITERATOR_SENTINEL_DISTANCE
+rust	engine.memory.SlotSet.DIRECT	engine-native-memory/src/slot_set.rs	DIRECT
+rust	engine.memory.List.DATA	engine-native-memory/src/cpdx_array.rs	DATA
+rust	engine.memory.List.CAPACITY	engine-native-memory/src/cpdx_array.rs	CAPACITY
+rust	engine.memory.List.COUNT	engine-native-memory/src/cpdx_array.rs	COUNT
+rust	engine.memory.List.STRIDE	engine-native-memory/src/cpdx_array.rs	STRIDE
+rust	engine.memory.PAGE	engine-native-memory/src/cpdx_array.rs	POINTER_PAGE
+rust	engine.memory.USER_END	engine-native-memory/src/memory.rs	LOW_END
+rust	engine.memory.Text.DATA	engine-native-memory/src/msvc_string.rs	DATA
+rust	engine.memory.Text.LENGTH	engine-native-memory/src/msvc_string.rs	LENGTH
+rust	engine.memory.Text.CAPACITY	engine-native-memory/src/msvc_string.rs	CAPACITY
+rust	engine.memory.Text.STRIDE	engine-native-memory/src/msvc_string.rs	STRIDE
+rust	engine.memory.Text.INLINE_CAPACITY	engine-native-memory/src/msvc_string.rs	INLINE_CAPACITY
+rust	engine.memory.TreeNode.LEFT	engine-native-memory/src/msvc_tree_node.rs	LEFT
+rust	engine.memory.TreeNode.PARENT	engine-native-memory/src/msvc_tree_node.rs	PARENT
+rust	engine.memory.TreeNode.RIGHT	engine-native-memory/src/msvc_tree_node.rs	RIGHT
+rust	engine.memory.TreeNode.COLOR	engine-native-memory/src/msvc_tree_node.rs	COLOR
+rust	engine.memory.TreeNode.NIL	engine-native-memory/src/msvc_tree_node.rs	NIL
+rust	engine.memory.TreeNode.PAYLOAD	engine-native-memory/src/msvc_tree_node.rs	PAYLOAD
+rust	engine.parts.Country.MANPOWER	engine-native-memory/src/country_identity.rs	MANPOWER
+rust	engine.parts.Country.MODIFIER_ACCUMULATOR	engine-native-memory/src/country_identity.rs	MODIFIER_ACCUMULATOR
+rust	engine.parts.Country.PREFERRED_TACTIC	engine-native-memory/src/country_identity.rs	PREFERRED_TACTIC
+rust	engine.parts.GameDate.DATE_BASE	engine-native-memory/src/cgame_date.rs	DATE_BASE
+rust	engine.parts.GameDate.PERSISTENT_BASE	engine-native-memory/src/cgame_date.rs	PERSISTENT_BASE
+rust	engine.parts.GameDate.NULL_RAW_HOUR	engine-native-memory/src/cgame_date.rs	NULL_RAW_HOUR
+rust	engine.ship.ShipAirCapacity.MODULE_PREDICATE	engine-native/src/cship/air_capacity.rs	MODULE_PREDICATE
+rust	engine.world.GameState.CURRENT_DATE	engine-native/src/cgame_state.rs	CURRENT_DATE
+rust	engine.world.GameState.VIEWER_UNITS	engine-native/src/cgame_state.rs	VIEWER_UNITS
+rust	engine.world.ModifierDefinition.ARGUMENT	engine-native/src/modifier_definition.rs	ARGUMENT
+rust	engine.world.ModifierDefinition.POSTFIX_KEY	engine-native/src/modifier_definition.rs	POSTFIX_KEY
+own	engine.memory.List.HEADER	how much of a list `from_header` wants; Rust writes the 16 in a type
+own	engine.memory.NUMBERS	how many numbers are copied at once; the answers of the list cases hold it
+own	engine.memory.PIECE	how much of a text is copied at once; the answers of the text cases hold it
+own	engine.memory.SLOT_WORDS	DIRECT divided by 64, as in Rust
+own	engine.memory.SET_NODE	PAYLOAD and 8 bytes, as Rust's node
+own	engine.memory.BROKEN_LINK	a refusal; the answers of the tree cases hold it
+engine.events.AirWingEquipmentMutations.RAID_REFERENCE	u64	engine-mutations/src/air_wing_equipment_mutations.rs	pub const RAID_REFERENCE: usize = engine_native_parts::cair_wing_layout::RAID_REFERENCE;	engine-native-air/src/cair_wing/transport_operands.rs	field::<u64>(memory, wing, engine_sites::after_strength(RAID_REFERENCE))
+engine.events.CombatEngagementMutations.CHANGE_CONTROLLER_TARGET	u32	collector-observers/src/combat_engagement_refreshes.rs	native::CHANGE_CONTROLLER_TARGET) .and_then(|at| engine_native_memory::read::<u32>(memory, at)
+engine.events.CombatEngagementMutations.COMBAT_MANAGER_CACHED_VIEWER	u32	collector-observers/src/combat_engagement_refreshes.rs	native::COMBAT_MANAGER_CACHED_VIEWER) .and_then(|at| engine_native_memory::read::<u32>(memory, at)
+engine.events.Decision.TARGETED_TIMED	u8	collector-observers/src/script_event_observer.rs	field::<u8>( &memory, definition, engine_decisions::cdecision::TARGETED_TIMED
+engine.events.Decision.TOKEN	Text	collector-observers/src/script_event_observer.rs	Descriptor::read( memory, definition .checked_add(engine_decisions::cdecision::TOKEN
+engine.events.DecisionCooldown.DEFINITION	u64	collector-observers/src/script_event_observer/lifecycle.rs	field::<u64>( memory, instance, engine_decisions::cdecision_cooldown::DEFINITION
+engine.events.DecisionRuntime.CANDIDATE_DEFINITION	u64	collector-observers/src/script_event_observer/decisions.rs	field::<u64>(memory, at, runtime::CANDIDATE_DEFINITION
+engine.events.DecisionRuntime.CANDIDATE_HEADERS	List	collector-observers/src/event_feed_history/decisions.rs	native::CANDIDATE_HEADERS.into_iter().enumerate() { let array = engine_native_memory::cpdx_array::Array::read( memory, status + offset,
+engine.events.DecisionRuntime.CANDIDATE_ROOT	u32	collector-observers/src/script_event_observer/decisions.rs	field::<u32>(memory, at, runtime::CANDIDATE_ROOT
+engine.events.DecisionRuntime.EXPLICIT_TARGETS	u8	collector-observers/src/script_event_observer/decisions.rs	field::<u8>(&memory, definition, runtime::EXPLICIT_TARGETS
+engine.events.DecisionRuntime.HEADERS	List	collector-observers/src/script_event_observer/decisions.rs	*runtime::HEADERS .get(container as usize)	collector-observers/src/script_event_observer/decisions.rs	field::<i32>(&memory, status, offset + engine_native_memory::cpdx_array::COUNT)
+engine.events.DecisionRuntime.IGNORED_TOKENS	List	collector-observers/src/event_feed_history/decisions.rs	engine_native_memory::cpdx_array::Array::read(memory, country + native::IGNORED_TOKENS
+engine.events.DecisionRuntime.REMOVAL_PASS_ACTIVE	u8	collector-observers/src/script_event_observer/decisions.rs	field::<u8>(&memory, status, runtime::REMOVAL_PASS_ACTIVE
+engine.events.DecisionRuntime.REMOVE_REQUESTED	u8	engine-decisions/src/decision_runtime.rs	field::<u8>(memory, pointer, REMOVE_REQUESTED
+engine.events.DecisionStatus.COUNTRY	u64	collector-observers/src/script_event_observer/lifecycle.rs	field::<u64>(&memory, status, engine_decisions::cdecision_status::COUNTRY
+engine.events.DecisionStatus.RANDOM_ITEMS	List	engine-decisions/src/cdecision_status.rs	RANDOM_ITEMS) .and_then(|at| Array::read(
+engine.events.DecisionStatus.RANDOM_ITEM_DEFINITION	u64	collector-observers/src/event_feed_history/decisions.rs	engine_native_memory::read::<u64>( memory, at + engine_decisions::cdecision_status::RANDOM_ITEM_DEFINITION
+engine.events.DecisionStatus.RANDOM_ITEM_SEED	i32	collector-observers/src/event_feed_history/decisions.rs	engine_native_memory::read::<i32>( memory, at + engine_decisions::cdecision_status::RANDOM_ITEM_SEED
+engine.events.DecisionStatus.RANDOM_ITEM_TARGET	u32	collector-observers/src/event_feed_history/decisions.rs	engine_native_memory::read::<u32>( memory, at + engine_decisions::cdecision_status::RANDOM_ITEM_TARGET
+engine.events.Event.FIRE_FOR_SENDER	u8	collector-observers/src/event_window_observer.rs	field::<u8>(&memory, registers.rsi, cevent::FIRE_FOR_SENDER
+engine.events.Event.HIDDEN	u8	collector-observers/src/event_window_observer.rs	field::<u8>(&memory, registers.rsi, cevent::HIDDEN
+engine.events.Event.LEADER_CHROME	u8	collector-observers/src/event_window_observer.rs	field::<u8>(memory, event, cevent::LEADER_CHROME
+engine.events.Event.MAJOR	u8	collector-observers/src/event_window_observer.rs	field::<u8>(memory, event, cevent::MAJOR
+engine.events.Event.NEWS_CHROME	u8	collector-observers/src/event_window_observer.rs	field::<u8>(memory, event, cevent::NEWS_CHROME
+engine.events.Event.OPERATIVE_CHROME	u8	engine-decisions/src/border_effect_demand.rs	field::<u8>(self.memory, event, cevent::OPERATIVE_CHROME
+engine.events.Event.OPTIONS	List	engine-decisions/src/border_effect_demand.rs	array(at(event, cevent::OPTIONS
+engine.events.Event.OPTION_COUNT	i32	collector-observers/src/event_window_observer.rs	field::<i32>(memory, event, cevent::OPTION_COUNT
+engine.events.Event.OPTION_TRIGGER_COUNT	i32	collector-observers/src/event_window_observer.rs	field::<i32>(memory, option, cevent::OPTION_TRIGGER_COUNT
+engine.events.Event.TOKEN	Text	collector-observers/src/script_event_observer.rs	Descriptor::read( memory, event .checked_add(cevent::TOKEN
+engine.events.EventScope.COUNTRY_TAG	u32	engine-events/src/cevent_scope.rs	u32_at(COUNTRY_TAG
+engine.events.EventWindowSites.WINDOW_EVENT	u64	collector-observers/src/event_window_observer.rs	field::<u64>(memory, window, native::WINDOW_EVENT
+engine.events.NationalFocus.TOKEN	Text	engine-focus/src/cnational_focus_progress.rs	optional_token(memory, current, cnational_focus::TOKEN)
+engine.events.ScriptEventRegistry.PENDING_INSTANCE	u32	collector-observers/src/script_event_observer.rs	field::<u32>( &memory, entry, engine_events::script_event_registry::PENDING_INSTANCE
+engine.events.ScriptEventSites.DISPATCH_ACTOR_HOME	u64	collector-observers/src/script_event_observer.rs	field::<u64>(memory, registers.rbp, native::DISPATCH_ACTOR_HOME
+engine.events.ScriptEventSites.DISPATCH_SCOPE_HOME	u64	collector-observers/src/script_event_observer.rs	field::<u64>(memory, registers.rbp, native::DISPATCH_SCOPE_HOME
+engine.events.TargetedDecision.DAYS	i32	collector-observers/src/script_event_observer/lifecycle.rs	field::<i32>( &memory, registers.rbx, engine_decisions::ctargeted_decision::DAYS
+engine.events.TargetedDecision.DEFINITION	u64	collector-observers/src/script_event_observer.rs	field::<u64>(memory, instance, targeted::DEFINITION
+engine.events.TargetedDecision.IGNORE	u8	engine-decisions/src/decision_runtime.rs	field::<u8>(memory, pointer, targeted::IGNORE
+engine.events.TargetedDecision.SELECTOR_COUNTRY	i32	collector-observers/src/script_event_observer.rs	field::<i32>( memory, selector, engine_decisions::ctargeted_decision::SELECTOR_COUNTRY
+engine.events.TargetedDecision.STATE	i32	collector-observers/src/script_event_observer.rs	field::<i32>( memory, instance, engine_decisions::ctargeted_decision::STATE
+engine.events.TemplateMutations.OCCUPATION_PARENT	u64	collector-division-templates/src/template_changes.rs	engine_mutations::template_mutations::OCCUPATION_PARENT) .and_then(|at| engine_native_memory::read::<u64>(memory, at)
+engine.events.TimedDecision.DAYS	i32	collector-observers/src/script_event_observer.rs	field::<i32>(&memory, instance, engine_decisions::ctimed_decision::DAYS
+engine.events.TimedDecision.DEFINITION	u64	collector-observers/src/script_event_observer.rs	field::<u64>( memory, instance, engine_decisions::ctimed_decision::DEFINITION
+engine.events.TimedDecision.STATE	i32	collector-observers/src/script_event_observer.rs	field::<i32>(&memory, instance, engine_decisions::ctimed_decision::STATE
+engine.intel.CountryOperationTokenManager.COUNTRY	u64	collector-intel/src/source_state.rs	read::<u64>( memory, token + engine_intelligence::ccountry_operation_token_manager::COUNTRY
+engine.land.CombatLogManager.COUNTRY	u32	engine-land-inputs/src/ncombat_log_cmanager.rs	u32_at(bytes, COUNTRY
+engine.land.CombatLogManager.GROUPS	List	engine-land-inputs/src/ncombat_log_cmanager.rs	Array::from_header(bytes[GROUPS..GROUPS + 16].try_into().unwrap(), 8)
+engine.land.CombatLogOrdersGroups.GROUP	u64	engine-land-inputs/src/ncombat_log_cmanager.rs	u64_at(bytes, logs::GROUP
+engine.land.DoctrineState.COUNTRY	u32	engine-land-inputs/src/doctrine_state.rs	field::<u32>(memory, pointer, COUNTRY
+engine.land.TemplateHqContext.HOLDER	u64	collector-division-templates/src/extended/group_counters/templates.rs	native::HOLDER) .and_then(|at| engine_native_memory::read::<u64>(memory, at)
+engine.land.TemplateHqContext.OWNER	i32	collector-division-templates/src/template_changes.rs	engine_native_land::template_hq_context::OWNER) .and_then(|at| read::<i32>(&memory, at)
+engine.land.TemplateHqContext.REQUISITIONED	u8	collector-division-templates/src/template_changes.rs	engine_native_memory::read::<u8>( &memory, holder.wrapping_add(engine_native_land::template_hq_context::REQUISITIONED
+engine.parts.AcclimatizationData.ACTIVE	u64	engine-native/src/carmy.rs	u64::from_le_bytes(object[data::ACTIVE..data::ACTIVE + 8].try_into().unwrap())
+engine.parts.AcclimatizationData.DATA	List	engine-native/src/carmy.rs	Array::from_header( object[data::DATA..data::DATA + 16].try_into().unwrap(), entry::STRIDE
+engine.parts.AcclimatizationData.MAXIMUM	i64	engine-native/src/carmy.rs	i64::from_le_bytes(object[data::MAXIMUM..data::MAXIMUM + 8].try_into().unwrap())
+engine.parts.AcclimatizationEntry.CATEGORY	u64	engine-native/src/carmy.rs	u64::from_le_bytes( raw[entry::CATEGORY..entry::CATEGORY + 8]
+engine.parts.AcclimatizationEntry.WEIGHT	i64	engine-native/src/carmy.rs	i64::from_le_bytes(raw[entry::WEIGHT..entry::WEIGHT + 8].try_into().unwrap())
+engine.parts.Ace.AIRCRAFT_TYPE_MASK	u32	engine-native-air/src/cace.rs	at(AIRCRAFT_TYPE_MASK)?	engine-native-air/src/cace.rs	aircraft_type_mask: u32::from_le_bytes(mask)
+engine.parts.Ace.ALIVE	u8	engine-native-air/src/air_fuel_inputs.rs	field::<u8>(self.memory, ace, cace::ALIVE
+engine.parts.Ace.ASSIGNED_WING_REFERENCE	u64	engine-native-air/src/raid_tooltip_operands.rs	field::<u64>(memory, ace, crate::cace::ASSIGNED_WING_REFERENCE
+engine.parts.Ace.CALLSIGN	Text	engine-native-air/src/cace.rs	literal(&headers[64..], pointer.checked_add(CALLSIGN
+engine.parts.Ace.KILLER_ACE_REFERENCE	u64	engine-native-air/src/cace.rs	read::<[u8; 12]>(memory, at(KILLER_ACE_REFERENCE)?)	engine-native-air/src/cace.rs	killer_ace: le64(&fields, 0)
+engine.parts.Ace.KILLER_COUNTRY	u32	engine-native-air/src/cace.rs	read::<[u8; 12]>(memory, at(KILLER_ACE_REFERENCE)?)	engine-native-air/src/cace.rs	killer_country: le32(&fields, 8)
+engine.parts.Ace.KILL_TYPE	u32	engine-native-air/src/cace.rs	at(KILL_TYPE)?	engine-native-air/src/cace.rs	kill_type: u32::from_le_bytes(kill_type)
+engine.parts.Ace.OWNER_COUNTRY	u64	engine-native-air/src/air_fuel_inputs.rs	pointer(self.memory, ace, cace::OWNER_COUNTRY
+engine.parts.Ace.REFERENCE	u64	engine-native-air/src/air_fuel_inputs.rs	field::<u64>(self.memory, ace, cace::REFERENCE
+engine.parts.Ace.SURNAME	Text	engine-native-air/src/cace.rs	literal(&headers[32..64], pointer.checked_add(SURNAME
+engine.parts.Ace.TYPE_DEFINITION	u64	engine-native-air/src/cace.rs	[at(PORTRAIT_GENDER)?, at(TYPE_DEFINITION)?], &mut [&mut portrait, &mut selected]	engine-native-air/src/cace.rs	usize::try_from(u64::from_le_bytes(selected))
+engine.parts.Ace.TYPE_NAME	Text	engine-native-air/src/cace.rs	msvc_string::Descriptor::read( memory, pointer .checked_add(TYPE_NAME
+engine.parts.AirBase.CAPACITY	i32	engine-native-air/src/air_fuel_inputs.rs	field::<i32>( self.memory, base, cair_base::CAPACITY
+engine.parts.AirBase.COUNTRY_CONTAINERS	List	engine-native-air/src/cair_base.rs	array(base, COUNTRY_CONTAINERS
+engine.parts.AirBase.COUNTRY_CONTAINERS_COUNT	i32	engine-native-air/src/game_score_inputs.rs	field::<i32>( memory, pointer, cair_base::COUNTRY_CONTAINERS_COUNT
+engine.parts.AirBase.HANDLE	u64	engine-fuel/src/fuel_awards.rs	value::<u64>(memory, pointer, engine_native_parts::cair_base_layout::HANDLE
+engine.parts.AirBase.HOST_REFERENCE	u64	engine-native-air/src/raid_tooltip_operands/context.rs	field::<u64>(m, airbase, engine_native_parts::cair_base_layout::HOST_REFERENCE
+engine.parts.AirBase.KIND	i32	engine-native-air/src/raid_tooltip_operands/context.rs	field::<i32>(m, airbase, cair_base::KIND
+engine.parts.AirBase.PROVINCE	u64	engine-native-air/src/raid_tooltip_operands/context.rs	pointer(m, airbase, cair_base::PROVINCE
+engine.parts.AirBase.REGISTERED_CONTAINERS	List	engine-native-air/src/cair_base/state_summary.rs	array(pointer, REGISTERED_CONTAINERS
+engine.parts.AirBase.STATE	u64	engine-native-air/src/raid_tooltip_operands/context.rs	pointer(m, airbase, cair_base::STATE
+engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES	i32	engine-native-air/src/air_fuel_inputs.rs	field::<i32>( self.memory, pool.definition, after_strength(SUBTYPE_CAPACITIES
+engine.parts.AirGroup.NAME	Text	engine-native/src/ctheatre.rs	checked_add(cair_group::NAME) .ok_or("theatre name address overflow")?; if let Some((name_start, name_len)) = names.copy( self.memory, name_address,
+engine.parts.AirGroup.THEATRE_HANDLE	u64	engine-native/src/ctheatre.rs	field::<u64>(group, cair_group::THEATRE_HANDLE
+engine.parts.AirGroup.WINGS	List	engine-native/src/ctheatre.rs	array(group, cair_group::WINGS
+engine.parts.AirMission.CAPACITY_CLASS	i32	engine-fuel/src/fuel_demand/air.rs	field::<i32>( memory, wing, cair_wing::MISSION + engine_native_parts::air_mission::CAPACITY_CLASS
+engine.parts.AirMission.CURRENT_TYPE	i32	engine-native-air/src/air_fuel_inputs.rs	let current: i32 = field( self.memory, wing, cair_wing::MISSION + air_mission::CURRENT_TYPE, )
+engine.parts.AirMission.EFFECTIVE_AIRCRAFTS	i32	engine-map-air/src/map_air_sortie_inputs.rs	source_offset: air_mission::EFFECTIVE_AIRCRAFTS, destination_offset: 0, len: 4	engine-map-air/src/map_air_sortie_inputs.rs	Some(i32::from_le_bytes(word(&words, at * 4)))
+engine.parts.AirMission.LAST_TARGET_PROVINCE	i32	engine-map-air/src/map_air_sortie_inputs.rs	source_offset: air_mission::LAST_TARGET_PROVINCE, destination_offset: 48, len: 4	engine-map-air/src/map_air_sortie_inputs.rs	last_target_province: i32::from_le_bytes(word(row, 48))
+engine.parts.AirMission.REACHED_PROVINCES_DATA	List	engine-map-air/src/map_air_sortie_inputs.rs	air_mission::REACHED_PROVINCES_DATA) .and_then(|at| Array::read(
+engine.parts.AirMission.REGION	u64	engine-native-air/src/air_fuel_inputs.rs	pointer(self.memory, wing, cair_wing::MISSION + air_mission::REGION
+engine.parts.AirMission.WING	u64	engine-native-air/src/raid_tooltip_operands/context.rs	pointer(m, wing, 0x90 + crate::air_mission::WING
+engine.parts.AirTheatre.COUNTRY	u32	engine-native/src/ctheatre.rs	field::<u32>(theatre, cair_theatre::COUNTRY
+engine.parts.AirTheatre.GROUPS	List	engine-native/src/ctheatre.rs	array(theatre, cair_theatre::GROUPS
+engine.parts.AirTheatre.NAME	Text	engine-native/src/ctheatre.rs	checked_add(cair_theatre::NAME) .ok_or("theatre name address overflow")?; if let Some((name_start, name_len)) = names.copy(self.memory, name_address,
+engine.parts.AirWing.ACE_REFERENCE	u64	engine-native-air/src/raid_tooltip_operands.rs	field::<u64>(memory, pointer, cair_wing::ACE_REFERENCE
+engine.parts.AirWing.ACQUIRED_MANPOWER	i32	collector-air/src/crew.rs	wing.checked_add(cair_wing::ACQUIRED_MANPOWER)?	collector-air/src/crew.rs	[i32::from_le_bytes(manpower), i32::from_le_bytes(exile)]
+engine.parts.AirWing.ATTACHED_ORDERS_GROUP	u64	engine-native-air/src/cair_wing.rs	after_strength(ATTACHED_ORDERS_GROUP)	engine-native-air/src/cair_wing.rs	attached_group_pointer: u64::from_le_bytes(group)
+engine.parts.AirWing.BASE_FUEL	i64	engine-native-air/src/air_fuel_inputs.rs	let fuel: i64 = field(self.memory, wing, after_strength(cair_wing::BASE_FUEL))
+engine.parts.AirWing.BASE_OVERRIDE	u64	engine-native-air/src/cair_wing.rs	(BASE_OVERRIDE, 8)	engine-native-air/src/cair_wing.rs	base_override: u64::from_le_bytes(override_bytes)
+engine.parts.AirWing.BASE_RANGE	i64	engine-native-air/src/cair_wing.rs	BASE_RANGE, ACE_REFERENCE, after_strength(ATTACHED_ORDERS_GROUP)	engine-native-air/src/cair_wing.rs	base_range_raw: i64::from_le_bytes(base_range)
+engine.parts.AirWing.COUNTRY_OVERRIDE	i32	engine-fuel/src/fuel_demand/air.rs	field::<i32>(memory, wing, after_strength(cair_wing::COUNTRY_OVERRIDE
+engine.parts.AirWing.ELIGIBILITY_COUNTER	i32	engine-native-air/src/air_fuel_inputs.rs	let counter: i32 = field(self.memory, wing, cair_wing::ELIGIBILITY_COUNTER)
+engine.parts.AirWing.ELIGIBILITY_LIMIT	i32	engine-native-air/src/air_fuel_inputs.rs	field::<i32>(self.memory, wing, cair_wing::ELIGIBILITY_LIMIT
+engine.parts.AirWing.ELIGIBILITY_VETO	u8	engine-native-air/src/air_fuel_inputs.rs	field::<u8>(self.memory, wing, cair_wing::ELIGIBILITY_VETO
+engine.parts.AirWing.EXILE_COUNTRY	i32	collector-air/src/crew.rs	wing.checked_add(engine_sites::after_strength(cair_wing::EXILE_COUNTRY))?	collector-air/src/crew.rs	[i32::from_le_bytes(manpower), i32::from_le_bytes(exile)]
+engine.parts.AirWing.GROUP_HANDLE	u64	engine-native-air/src/cair_wing.rs	GROUP_HANDLE) .and_then(|address| read::<u64>(memory, address)
+engine.parts.AirWing.ID	u32	engine-events/src/building_damage_sites.rs	field::<u32>( memory, wing, cair_wing::ID
+engine.parts.AirWing.MAXIMUM_SPEED	i64	engine-native-air/src/raid_speed_inputs.rs	pub(crate) const WING_MAX_SPEED: usize = cair_wing::MAXIMUM_SPEED;	engine-native-air/src/raid_speed_inputs.rs	pub wing_max_speed: Option<i64>	engine-native-air/src/raid_speed_inputs.rs	row.wing_max_speed = Some(field(memory, wing, after_strength(WING_MAX_SPEED))?)
+engine.parts.AirWing.NAME	Text	engine-fuel/src/fuel_demand/air.rs	name(memory, at(wing, after_strength(cair_wing::NAME
+engine.parts.AirWing.PLANE_COUNT	i32	engine-native-air/src/raid_tooltip_operands.rs	field::<i32>(memory, wing, cair_wing::PLANE_COUNT
+engine.parts.AirWing.POOL	u64	engine-native-air/src/raid_tooltip_operands/context.rs	pointer(m, wing, engine_native_parts::cair_wing_layout::POOL
+engine.parts.AirWing.RAID_REFERENCE	u64	engine-native-air/src/cair_wing/transport_operands.rs	field::<u64>(memory, wing, engine_sites::after_strength(RAID_REFERENCE
+engine.parts.AirWing.REFERENCE_TYPE	u64	engine-native/src/naval_air_details.rs	field::<u64>(memory, wing, engine_native_parts::cair_wing_layout::REFERENCE_TYPE
+engine.parts.AirWing.SECONDARY	u64	engine-native-air/src/cair_wing.rs	(SECONDARY, 16)	engine-native-air/src/cair_wing.rs	u64::from_le_bytes(secondary_and_handle[..8].try_into().unwrap()) != expected_secondary as u64
+engine.parts.AirWingPool.AIR_BASE_REFERENCE	u64	engine-native-air/src/cair_wing.rs	field::<u64>(pool, cair_wing_pool::AIR_BASE_REFERENCE
+engine.parts.AirWingPool.DEFINITION	u64	engine-air-history/src/air_loss_sites.rs	pointer(memory, pool, cair_wing_pool::DEFINITION
+engine.parts.AirWingPool.OWNER	u64	engine-native-air/src/cair_wing.rs	pointer(pool, cair_wing_pool::OWNER
+engine.parts.AirWingPool.WINGS	List	engine-native-air/src/cair_wing.rs	array(pool, cair_wing_pool::WINGS
+engine.parts.ArmyGroup.MEMBER_DATA	List	engine-native/src/corders_group.rs	array(root.pointer, carmy_group::MEMBER_DATA
+engine.parts.ArmyManpowerValues.DATA	List	engine-native/src/manpower_value_entry.rs	carmy_manpower_values::DATA) .and_then(|p| Array::read(
+engine.parts.ArmyUpgradesRequests.DELIVERIES_DATA	List	engine-deployment/src/carmy_upgrades_status.rs	vector( memory, group_pointer, carmy_upgrades_requests::DELIVERIES_DATA
+engine.parts.ArmyUpgradesRequests.PRIORITY	u32	engine-deployment/src/carmy_upgrades_requests.rs	priority: u32::from_le_bytes(primary[PRIORITY..].try_into().unwrap())
+engine.parts.ArmyUpgradesRequests.REQUESTS_DATA	List	engine-deployment/src/carmy_upgrades_status.rs	vector( memory, group_pointer, carmy_upgrades_requests::REQUESTS_DATA
+engine.parts.AutonomyStateDefinition.NAME	Text	engine-native/src/ccountry.rs	Descriptor::read( memory, at(definition, engine_native_parts::autonomy_state_definition::NAME
+engine.parts.BuildingDatabase.TEMPLATES	List	engine-native/src/cstate/infrastructure_map.rs	array(memory, plan.database, cbuilding_database::TEMPLATES
+engine.parts.BuildingTemplate.DATABASE_ORDINAL	u32	engine-native-air/src/raid_tooltip_operands/context.rs	field::<u32>(m, kind, cbuilding_template::DATABASE_ORDINAL
+engine.parts.BuildingTemplate.LOOKUP_ENABLED_CANDIDATE	u8	engine-native-air/src/command_inputs/owners.rs	field::<u8>(memory, pointer, template::LOOKUP_ENABLED_CANDIDATE
+engine.parts.BuildingTemplate.MOVEMENT_FORT_WEIGHT	i32	engine-native/src/cprovince.rs	engine_native_parts::cbuilding_template::MOVEMENT_FORT_WEIGHT) .and_then(|address| engine_native_memory::read::<i32>(memory, address)
+engine.parts.BuildingTemplate.SCOPE	i32	engine-projects/src/program_details.rs	word::<i32>(memory, configuration, cbuilding_template::SCOPE
+engine.parts.BuildingTemplate.TYPE_ID	u32	engine-railways/src/crailway_manager.rs	eta_read::<u32>(memory, definition, template::TYPE_ID
+engine.parts.BuildingTemplate.WAR_OVERVIEW_PRODUCTION	i32	engine-native/src/cproduction_status.rs	(cbuilding_template::WAR_OVERVIEW_PRODUCTION[0], 4)	engine-native/src/cproduction_status.rs	record[8..].chunks_exact(4).fold(0_i32, |sum, bytes| { sum.wrapping_add(i32::from_le_bytes(bytes.try_into().unwrap()))
+engine.parts.CharacterAdvisorNode.ADVISOR	u64	engine-characters/src/character_inputs.rs	read::<u64>(memory, at(node, character_advisor_node::ADVISOR
+engine.parts.CharacterAdvisorNode.KEY	Text	engine-native/src/cadvisor.rs	Literal::from_header(at(node, character_advisor_node::KEY
+engine.parts.CharacterLeaderNode.IDEOLOGY	i32	engine-native-politics/src/ccountry_leader.rs	read::<[u8; 16]>(memory, at(node, character_leader_node::IDEOLOGY)?)	engine-native-politics/src/ccountry_leader.rs	let ideology = i32::from_le_bytes(value[..4].try_into().unwrap())
+engine.parts.CharacterLeaderNode.LEADER	u64	engine-native-politics/src/ccountry_leader.rs	read::<[u8; 16]>(memory, at(node, character_leader_node::IDEOLOGY)?)	engine-native-politics/src/ccountry_leader.rs	let role = usize::try_from(u64::from_le_bytes(value[8..].try_into().unwrap()))
+engine.parts.ControllerArea.PROVINCE_COUNT	i32	engine-native/src/ccountry.rs	movement_field::<i32>(memory, area, engine_native_parts::ccontroller_area::PROVINCE_COUNT
+engine.parts.ControllerArea.PROVINCE_DATA	List	engine-native/src/ctheatre.rs	array(area, ccontroller_area::PROVINCE_DATA
+engine.parts.ControllerArea.REPRESENTATIVE_PROVINCE	u64	engine-native/src/ctheatre.rs	field::<u64>(area, ccontroller_area::REPRESENTATIVE_PROVINCE
+engine.parts.Convoys.RESERVATIONS	List	engine-native-air/src/raid_launch_inputs.rs	array( memory, country.pointer, ccountry::CONVOY_STATE + cconvoys::RESERVATIONS
+engine.parts.CountryAirContainer.CAPACITY_RAW	i64	engine-mutations/src/raid_mutations.rs	engine_native_memory::read::<i64>( memory, usize::try_from(container) .ok()? .checked_add(engine_native_parts::ccountry_air_container::CAPACITY_RAW
+engine.parts.CountryAirContainer.COUNTRY	u32	engine-fuel/src/fuel_awards.rs	value::<u32>(memory, container, ccountry_air_container::COUNTRY
+engine.parts.CountryAirContainer.FUEL_ALLOCATED_RAW	i64	collector-air/src/extended/air/state_fuel_inputs.rs	[container::FUEL_DEMAND_RAW, container::FUEL_ALLOCATED_RAW].map(	collector-air/src/extended/air/state_fuel_inputs.rs	Ok(i64::from_le_bytes(words[1]))
+engine.parts.CountryAirContainer.FUEL_DEMAND_RAW	i64	collector-air/src/extended/air/state_fuel_inputs.rs	[container::FUEL_DEMAND_RAW, container::FUEL_ALLOCATED_RAW].map(	collector-air/src/extended/air/state_fuel_inputs.rs	Ok(i64::from_le_bytes(words[0]))
+engine.parts.CountryAirContainer.POOLS	List	engine-fuel/src/fuel_demand/air.rs	array(memory, entry, container::POOLS
+engine.parts.CountryAirContainer.POOLS_COUNT	i32	engine-fuel/src/fuel_demand/air.rs	field::<i32>(memory, entry, container::POOLS_COUNT
+engine.parts.CountryCharacters.APPOINTED_ADVISORS	List	engine-stability/src/country_stability.rs	Array::read( memory, at(object, ccountry_characters::APPOINTED_ADVISORS
+engine.parts.CountryDatabase.DYNAMIC_TAG_BOUNDARY	u32	engine-native/src/ccountry.rs	read::<u32>( memory, at(database, engine_native_parts::ccountry_database::DYNAMIC_TAG_BOUNDARY
+engine.parts.CountryDatabase.TAGS	List	engine-native-naval/src/cnaval_base.rs	Array::read( memory, pointer + engine_native_parts::ccountry_database::TAGS
+engine.parts.CountryLeader.CHARACTER	u64	engine-characters/src/character_inputs.rs	u64_at(&header, engine_native_parts::ccountry_leader_layout::CHARACTER
+engine.parts.CountryLeader.CURRENT_IDEOLOGY	u64	engine-native-politics/src/ccountry_leader.rs	engine_native_memory::read::<u64>(memory, engine_native::ccharacter::at(role, CURRENT_IDEOLOGY
+engine.parts.CountryLeader.LEADER_ID	i32	engine-native-politics/src/cpolitical_status.rs	ccountry_leader::LEADER_ID) .and_then(|address| read::<i32>(self.memory, address)
+engine.parts.CountryLeader.TRAITS	List	engine-characters/src/character_inputs.rs	Array::read(memory, at(role, ccountry_leader::TRAITS
+engine.parts.CountryLeader.TRAIT_ORDINAL	u32	engine-characters/src/character_inputs.rs	at(pointer, ccountry_leader::TRAIT_ORDINAL)?	engine-characters/src/character_inputs.rs	ordinal: ordinal.then(|| u32::from_le_bytes(definition))
+engine.parts.CountryResources.EXPORT_BUCKETS	List	engine-resources/src/cresource_exchange.rs	array( resources, ccountry_resources::EXPORT_BUCKETS
+engine.parts.CountryResources.IMPORT_ROUTES	List	engine-resources/src/ccountry_resources.rs	IMPORT_ROUTES) .and_then(|at| Array::read(
+engine.parts.CountryResources.OWNER	u32	engine-resources/src/cresource_exchange.rs	ccountry_resources::OWNER) .and_then(|p| read::<u32>(memory, p)
+engine.parts.Cryptology.DECRYPTION_STATES	List	engine-native-intelligence/src/ccryptology.rs	DECRYPTION_STATES) .and_then(|address| Array::read(
+engine.parts.Cryptology.OWNER_COUNTRY	u64	engine-native-intelligence/src/ccryptology.rs	pointer(memory, crypto, OWNER_COUNTRY
+engine.parts.CurrentAutonomyStatus.STATE	u64	engine-native-politics/src/ccurrent_autonomy_status.rs	pointer(pointer, STATE
+engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY	u64	engine-native-politics/src/ccurrent_autonomy_status.rs	pointer(pointer, SUBJECT_COUNTRY
+engine.parts.DeploymentStatus.NEXT_HQ_ORDER	i32	engine-deployment/src/cdeployment_status.rs	NEXT_HQ_ORDER) .and_then(|at| read::<i32>(memory, at)
+engine.parts.DeploymentStatus.SELECTED_STAFF_TEMPLATE	u64	engine-deployment/src/cdeployment_status.rs	SELECTED_STAFF_TEMPLATE) .and_then(|at| read::<u64>(memory, at)
+engine.parts.DiplomacyStatus.COUNTRY	u64	engine-native/src/cwar_relation.rs	field::<u64>(pointer, engine_native_parts::cdiplomacy_status_layout::COUNTRY
+engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS	u64	engine-native-politics/src/ccurrent_autonomy_status.rs	pointer(diplomacy, cdiplomacy_status::CURRENT_AUTONOMY_STATUS
+engine.parts.DiplomacyStatus.ENEMY_COUNTRIES	List	engine-native-land/src/land_reinforcement_inputs.rs	array(memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::ENEMY_COUNTRIES
+engine.parts.DiplomacyStatus.FACTION	u64	engine-research/src/research_modifiers/sharing.rs	read::<u64>(memory, at(diplomacy, engine_native_parts::cdiplomacy_status_layout::FACTION
+engine.parts.DiplomacyStatus.OVERLORD	i32	engine-resources/src/trade_opinion.rs	field::<i32>(memory, diplomacy, engine_native_parts::cdiplomacy_status_layout::OVERLORD
+engine.parts.DiplomacyStatus.OWNED_RELATIONS	List	engine-native/src/crelation/subject.rs	array(diplomacy, engine_native_parts::cdiplomacy_status_layout::OWNED_RELATIONS
+engine.parts.DiplomacyStatus.OWNED_WARGOALS	List	engine-native/src/cdiplomacy_status.rs	OWNED_WARGOALS) .and_then(|at| Array::read(
+engine.parts.DiplomacyStatus.RELATIONS	List	engine-native/src/crelation/subject.rs	array(diplomacy, engine_native_parts::cdiplomacy_status_layout::RELATIONS
+engine.parts.EquipmentConversionSource.SOURCE_VARIANT	u64	engine-production/src/line_output_sites.rs	SOURCE_VARIANT) .and_then(|address| read::<u64>(memory, address)
+engine.parts.EquipmentModule.ACTIVE	u8	engine-equipment/src/equipment_module_container.rs	source_offset: cequipment_module::ACTIVE, destination_offset: 12, len: 1	engine-equipment/src/equipment_module_container.rs	definition_active: field[12]
+engine.parts.EquipmentModule.ADD_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, module, engine_native_parts::cequipment_module::ADD_STATS
+engine.parts.EquipmentModule.AVERAGE_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, module, engine_native_parts::cequipment_module::AVERAGE_STATS
+engine.parts.EquipmentModule.CARRIER_CACHE_FLAG_CANDIDATE	u8	engine-native/src/cship/air_capacity.rs	engine_native_parts::cequipment_module::CARRIER_CACHE_FLAG_CANDIDATE) .and_then(|at| read::<u8>(memory, at)
+engine.parts.EquipmentModule.DESIGN_COST_MODIFIER	u32	collector-production/src/production/design_context.rs	module::DESIGN_COST_MODIFIER) .and_then(|at| engine_native_memory::read::<u32>(memory, at)
+engine.parts.EquipmentModule.MULTIPLY_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, module, engine_native_parts::cequipment_module::MULTIPLY_STATS
+engine.parts.EquipmentModuleEntry.DEFINITION	u64	engine-railways/src/railway_gun_speed.rs	pointer(memory, entry, equipment_module_entry::DEFINITION
+engine.parts.EquipmentUpgrade.ADD_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, upgrade, engine_native_parts::cequipment_upgrade::ADD_STATS
+engine.parts.EquipmentUpgrade.AVERAGE_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, upgrade, engine_native_parts::cequipment_upgrade::AVERAGE_STATS
+engine.parts.EquipmentUpgrade.MULTIPLY_STATS	List	engine-native/src/cequipment_variant.rs	stat_pair_array( memory, upgrade, engine_native_parts::cequipment_upgrade::MULTIPLY_STATS
+engine.parts.EquipmentUpgradeEntry.DEFINITION	u64	engine-railways/src/railway_gun_speed.rs	pointer(memory, entry, equipment_upgrade_entry::DEFINITION
+engine.parts.EquipmentUpgradeEntry.LEVEL_STORAGE	u8	engine-railways/src/railway_gun_speed.rs	field::<u8>(memory, entry, equipment_upgrade_entry::LEVEL_STORAGE
+engine.parts.EquipmentUpgradesInstance.ENTRIES	List	engine-railways/src/railway_gun_speed.rs	array( memory, variant, cequipment_variant::UPGRADES + cequipment_upgrades_instance::ENTRIES, equipment_upgrade_entry::STRIDE
+engine.parts.FactionTemplate.IDENTIFIER_TOKEN	u32	engine-native/src/cfaction.rs	dword(&span, cfaction_template::IDENTIFIER_TOKEN
+engine.parts.FactoryGroup.CONTROLLED	i64	engine-native/src/cproduction_status.rs	i64_at(span, field(factory_group::CONTROLLED
+engine.parts.FactoryGroup.DAMAGED	i64	engine-native/src/cproduction_status.rs	i64_at(span, field(factory_group::DAMAGED
+engine.parts.FactoryGroup.FROM_OTHERS	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::FROM_OTHERS
+engine.parts.FactoryGroup.FROM_SUBJECTS	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::FROM_SUBJECTS
+engine.parts.FactoryGroup.LEVELS	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::LEVELS
+engine.parts.FactoryGroup.LICENSE_EXPORTS	i32	engine-native/src/cproduction_status.rs	i32_at(span, civilian + factory_group::LICENSE_EXPORTS
+engine.parts.FactoryGroup.OWNED	i64	engine-native/src/cproduction_status.rs	i64_at(span, field(factory_group::OWNED
+engine.parts.FactoryGroup.TOTAL	i64	engine-native/src/cproduction_status.rs	i64_at(span, field(factory_group::TOTAL
+engine.parts.FactoryGroup.TO_OTHERS	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::TO_OTHERS
+engine.parts.FactoryGroup.TO_OVERLORD	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::TO_OVERLORD
+engine.parts.FactoryGroup.TRADE_EXPORTS	i32	engine-native/src/cproduction_status.rs	i32_at(span, civilian + factory_group::TRADE_EXPORTS
+engine.parts.FactoryGroup.UNAVAILABLE	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::UNAVAILABLE
+engine.parts.FactoryGroup.USED	i32	engine-native/src/cproduction_status.rs	i32_at(span, field(factory_group::USED
+engine.parts.FexGroup.MEMBERS	List	engine-native/src/cnaval_combat.rs	Array::read( memory, group .checked_add(cfex_group::MEMBERS
+engine.parts.FexGroup.OPPONENT_GROUP	u64	engine-naval-history/src/naval_combat_demand.rs	pointer(memory, group, cfex_group::OPPONENT_GROUP
+engine.parts.FexGroup.SIDE	u64	engine-naval-history/src/naval_combat_demand.rs	pointer(memory, group, cfex_group::SIDE
+engine.parts.Idea.TOKEN	Text	engine-native-politics/src/cpolitical_status.rs	literal( memory, pointer .checked_add(cidea::TOKEN
+engine.parts.IdeologyGroup.ID	u32	engine-native/src/cpolitical_party_layout.rs	u32::from_le_bytes(header[cideology_group::ID..].try_into().unwrap())
+engine.parts.IdeologyGroup.TOKEN	Text	engine-native-intelligence/src/operative_missions.rs	literal( memory, at(group, cideology_group::TOKEN
+engine.parts.IndustrialOrganisation.OWNER	u32	collector-production/src/production/design_context.rs	engine_native_memory::read::<u32>( memory, pointer .checked_add(organisation::OWNER
+engine.parts.IndustrialOrganisation.PRODUCTION_LINES	List	engine-production/src/nindustrial_organisation_corganisation/details.rs	Array::read(memory, at(pointer, super::PRODUCTION_LINES
+engine.parts.IntelligenceAgency.CAPTURED_OPERATIVE_REFERENCES	List	engine-native-intelligence/src/cintelligence_agency.rs	Array::read( memory, at(agency, CAPTURED_OPERATIVE_REFERENCES
+engine.parts.IntelligenceAgency.CREATED	u8	engine-native-intelligence/src/cintelligence_agency.rs	(CREATED, 1)	engine-native-intelligence/src/cintelligence_agency.rs	created: block[CREATED]
+engine.parts.IntelligenceAgency.CRYPTOLOGY	u64	engine-raid-inputs/src/raid_intel_inputs.rs	pointer(memory, agency, agency::CRYPTOLOGY
+engine.parts.IntelligenceAgency.CURRENT_UPGRADE	u64	engine-native-intelligence/src/cintelligence_agency.rs	u64::from_le_bytes(block[CURRENT_UPGRADE..CURRENT_UPGRADE + 8].try_into().unwrap())
+engine.parts.IntelligenceAgency.DEFENSE	i64	engine-intelligence/src/agency_operation_buffers.rs	word::<i64>(memory, agency, cintelligence_agency::DEFENSE
+engine.parts.IntelligenceAgency.NAME	Text	engine-native-intelligence/src/cintelligence_agency.rs	Literal::from_header( at(pointer, NAME
+engine.parts.IntelligenceAgency.OPERATIVES	List	engine-native-intelligence/src/cintelligence_agency.rs	Array::read(memory, at(pointer, OPERATIVES
+engine.parts.IntelligenceAgency.OPERATIVE_ADMISSION_CEILING	i32	engine-native-intelligence/src/cintelligence_agency.rs	i32::from_le_bytes(half(OPERATIVE_ADMISSION_CEILING))
+engine.parts.IntelligenceAgency.OWNER_COUNTRY	u64	engine-native/src/cintelligence_agency_root.rs	field::<u64>(memory, pointer, OWNER_COUNTRY
+engine.parts.IntelligenceAgency.UNKNOWN_F0	u32	engine-native-intelligence/src/cintelligence_agency.rs	u32::from_le_bytes(half(UNKNOWN_F0))
+engine.parts.IntelligenceAgency.UPGRADE_PROGRESS	i64	engine-native-intelligence/src/cintelligence_agency.rs	i64::from_le_bytes(word(UPGRADE_PROGRESS))
+engine.parts.IvFactoryConsumer.ALLOCATED	i32	engine-native/src/cproduction_status.rs	i32_at(span, at(consumer) + civ_factory_consumer::ALLOCATED
+engine.parts.IvFactoryConsumer.AVAILABLE	i32	engine-native-intelligence/src/agency_upgrade_levels.rs	read::<i32>(memory, at(consumer, civ_factory_consumer::AVAILABLE
+engine.parts.LandBorderWarCombat.COMBAT_WIDTH	i64	engine-native-land/src/land_combat_details/details.rs	combat_width: reader.field(source.pointer, combat::COMBAT_WIDTH)?	engine-native-land/src/land_combat_details/details.rs	pub combat_width: i64
+engine.parts.LandBorderWarCombatant.COUNTRY	i32	engine-native/src/cstate/border_conflicts.rs	read::<i32>(memory, at(side, cland_border_war_combatant::COUNTRY
+engine.parts.LandBorderWarCombatant.LOSE_EVENT	Text	engine-native-land/src/land_combat_details/details.rs	lose_event: reader.string( pointer, side::LOSE_EVENT, &events[lose_offset..]
+engine.parts.LandBorderWarCombatant.STATE	u64	engine-native-land/src/land_combat_details/details.rs	pointer(pointer, side::STATE
+engine.parts.LandBorderWarCombatant.WIN_EVENT	Text	engine-native-land/src/land_combat_details/details.rs	win_event: reader.string( pointer, side::WIN_EVENT, &events[..lose_offset]
+engine.parts.LoopHistory.DAILY_WINDOW	u64	engine-air-history/src/air_loss_sites.rs	pointer(memory, history, cloop_history::DAILY_WINDOW
+engine.parts.LoopHistory.FIELD_COUNT	u32	engine-air-history/src/air_loss_sites.rs	field::<u32>(memory, history, cloop_history::FIELD_COUNT
+engine.parts.LoopHistory.SELF_REFERENCE	u64	engine-air-history/src/cloop_history.rs	pointer(memory, history, SELF_REFERENCE
+engine.parts.LoopHistory.WINDOW	u64	engine-air-history/src/cloop_history.rs	pointer(memory, history, WINDOW
+engine.parts.LoopHistoryRecordFields.HISTORY	u64	engine-air-history/src/air_loss_sites.rs	pointer(memory, record, loop_history_record_fields::HISTORY
+engine.parts.LoopHistoryRecordFields.VALUES	List	engine-air-history/src/air_loss_sites.rs	array(memory, record, loop_history_record_fields::VALUES
+engine.parts.LoopHistoryWindow.CAPACITY	u32	engine-air-history/src/air_loss_sites.rs	field::<u32>(memory, window, loop_history_window::CAPACITY
+engine.parts.LoopHistoryWindow.CURRENT_SLOT	u32	engine-air-history/src/air_loss_sites.rs	field::<u32>(memory, window, loop_history_window::CURRENT_SLOT
+engine.parts.LoopHistoryWindow.HISTORY	u64	engine-air-history/src/air_loss_sites.rs	pointer(memory, window, loop_history_window::HISTORY
+engine.parts.LoopHistoryWindow.RECORDS	List	engine-air-history/src/air_loss_sites.rs	array(memory, window, loop_history_window::RECORDS
+engine.parts.LoopHistoryWindow.RECORD_FIELDS	u64	engine-air-history/src/air_loss_sites.rs	pointer(memory, window, loop_history_window::RECORD_FIELDS
+engine.parts.LoopHistoryWindow.WRAPPED	u8	engine-air-history/src/air_loss_sites.rs	field::<u8>(memory, window, loop_history_window::WRAPPED
+engine.parts.Map.HEIGHT	i32	engine-native/src/cweather_manager/display_grid.rs	.checked_add(engine_native_parts::cmap::WIDTH)	engine-native/src/cweather_manager/display_grid.rs	[ i32::from_le_bytes(bytes[..4].try_into().unwrap()), i32::from_le_bytes(bytes[4..].try_into().unwrap()), ]
+engine.parts.Map.WIDTH	i32	engine-native/src/cweather_manager/display_grid.rs	.checked_add(engine_native_parts::cmap::WIDTH)	engine-native/src/cweather_manager/display_grid.rs	[ i32::from_le_bytes(bytes[..4].try_into().unwrap()), i32::from_le_bytes(bytes[4..].try_into().unwrap()), ]
+engine.parts.ModifierEntry.KEY	u32	engine-railways/src/railway_gun_speed.rs	field::<u32>(memory, entry, modifier_entry::KEY
+engine.parts.ModifierEntry.VALUE	i64	engine-stability/src/country_stability.rs	i64_at(entry, modifier_entry::VALUE
+engine.parts.NationalFocusProgress.COMPLETED_COUNT	i32	engine-focus/src/cnational_focus_progress.rs	at(root, COMPLETED_COUNT)?	engine-focus/src/cnational_focus_progress.rs	let completed_count = i32::from_le_bytes(count);
+engine.parts.NationalFocusProgress.COMPLETED_DATA	List	engine-focus/src/cnational_focus_progress.rs	Array::read(memory, at(root, COMPLETED_DATA
+engine.parts.NationalFocusProgress.CONTINUOUS	u64	engine-focus/src/cnational_focus_progress.rs	at(root, CURRENT)?	engine-focus/src/cnational_focus_progress.rs	let continuous = u64::from_le_bytes(selections[8..].try_into().unwrap());
+engine.parts.NationalFocusProgress.CURRENT	u64	engine-focus/src/cnational_focus_progress.rs	at(root, CURRENT)?	engine-focus/src/cnational_focus_progress.rs	let current = u64::from_le_bytes(selections[..8].try_into().unwrap());
+engine.parts.NationalFocusProgress.PAUSED	u8	engine-focus/src/cnational_focus_progress.rs	at(root, PAUSED)?	engine-focus/src/cnational_focus_progress.rs	let mut paused = [0_u8; 1];
+engine.parts.NationalFocusProgress.PROGRESS	i64	engine-focus/src/cnational_focus_progress.rs	at(root, PROGRESS)?	engine-focus/src/cnational_focus_progress.rs	progress: i64::from_le_bytes(progress)
+engine.parts.NavalBase.HOLDER	u64	engine-native-naval/src/cnaval_base.rs	read::<u64>(memory, field(HOLDER
+engine.parts.NavalBase.HOLDER_COUNTRY	u32	engine-native-naval/src/cnaval_base.rs	HOLDER_COUNTRY) .and_then(|at| read::<u32>(memory, at)
+engine.parts.NavalBase.PROVINCE_ID	u32	collector-naval-management/src/bases.rs	engine_native_parts::cnaval_base_layout::PROVINCE_ID) .and_then(|at| read::<u32>(self.memory, at)
+engine.parts.NavalMission.ACCESSIBLE_REGIONS	List	engine-native/src/ctask_force.rs	Array::read(self.memory, field(mission::ACCESSIBLE_REGIONS
+engine.parts.NavalMission.ENGAGEMENT_RULE	i32	engine-native/src/ctask_force/port_mission.rs	read::<i32>( memory, at(super::NAVAL_MISSION + engine_native_parts::cnaval_mission::ENGAGEMENT_RULE
+engine.parts.NavalMissionInputs.HUBS	List	engine-native-naval/src/naval_mission_inputs.rs	Array::read(memory, at(navy, HUBS
+engine.parts.NavalMissionInputs.PRESENCE_ENTRIES	u64	engine-native-naval/src/naval_mission_inputs.rs	at(navy, PRESENCE_ENTRIES)?	engine-native-naval/src/naval_mission_inputs.rs	let entries = u64::from_le_bytes(entries) as usize;
+engine.parts.NavalSide.COUNTRIES	u64	engine-native-air/src/command_inputs/owners.rs	field::<u64>( self.memory, side, engine_native_parts::naval_side_layout::COUNTRIES
+engine.parts.NavalSide.COUNTRY_COUNT	i32	engine-native/src/naval_combat_summary_inputs.rs	field::<i32>(memory, side, COUNTRY_COUNT
+engine.parts.OperativeActionImplementation.TARGET_COUNTRY	u32	engine-raid-inputs/src/raid_intel_inputs.rs	engine_native_parts::operative_action_implementation_layout::TARGET_COUNTRY,	engine-raid-inputs/src/raid_intel_inputs.rs	let target = u32::from_le_bytes(target_bytes);
+engine.parts.OperativeActionImplementation.TARGET_POINTER	u64	engine-native-intelligence/src/operative_action_implementation.rs	TARGET_POINTER) .and_then(|at| engine_native_memory::read::<u64>(memory, at)
+engine.parts.OperativeLeader.ASSIGNMENT	u32	engine-native-intelligence/src/coperative_leader.rs	field::<u32>(memory, pointer, ASSIGNMENT
+engine.parts.OperativeLeader.CAPTURER_COUNTRY	u32	engine-native-intelligence/src/coperative_leader.rs	field::<u32>(memory, pointer, CAPTURER_COUNTRY
+engine.parts.OperativeLeader.IDENTITY	u64	engine-native-intelligence/src/coperative_leader.rs	field::<u64>(memory, pointer, IDENTITY
+engine.parts.OperativeLeader.NATIONALITIES	List	engine-raid-inputs/src/raid_intel_inputs.rs	array(memory, object, operative::NATIONALITIES
+engine.parts.OperativeLeader.OPERATION_REFERENCE	u64	engine-native-intelligence/src/coperative_leader.rs	field::<u64>(memory, pointer, OPERATION_REFERENCE
+engine.parts.OperativeLeader.OWNER_COUNTRY	u32	engine-native-intelligence/src/coperative_leader.rs	field::<u32>(memory, pointer, OWNER_COUNTRY
+engine.parts.OperativeLeader.PENDING_MISSION_PRESENT	u8	engine-native-intelligence/src/operative_missions.rs	field::<u8>(memory, pointer, PENDING_MISSION_PRESENT
+engine.parts.OperativeLeader.PORTRAIT_GFX	Text	engine-native-intelligence/src/operative_missions.rs	literal(memory, at(pointer, PORTRAIT_GFX
+engine.parts.OperativeLeader.SKILL_OBJECT	u64	engine-native-intelligence/src/coperative_leader.rs	field::<u64>(memory, pointer, SKILL_OBJECT
+engine.parts.PeaceConference.FINALIZED	u8	engine-peace/src/peace_settlement.rs	conference::FINALIZED) .and_then(|at| read::<u8>(memory, at)
+engine.parts.PeaceConference.REFERENCE	u64	engine-peace/src/peace_conference.rs	u64::from_le_bytes(identity[REFERENCE..].try_into().unwrap())
+engine.parts.PoliticalStatus.COUNTRY	u64	engine-native-politics/src/cpolitical_status.rs	COUNTRY) .and_then(|p| read::<u64>(memory, p)
+engine.parts.PoliticalStatus.ELECTION_FREQUENCY	i32	engine-native-politics/src/cpolitical_status.rs	i32::from_le_bytes( ruling[field(ELECTION_FREQUENCY)..field(ELECTION_FREQUENCY) + 4]
+engine.parts.PoliticalStatus.IDEAS	List	engine-native-politics/src/cpolitical_status.rs	Array::read(self.memory, self.at(IDEAS
+engine.parts.PoliticalStatus.LAST_ELECTION	i32	engine-native-politics/src/cpolitical_status.rs	read::<i32>(self.memory, self.at(LAST_ELECTION
+engine.parts.PoliticalStatus.PARTIES	List	engine-native-politics/src/cpolitical_status.rs	Array::read(self.memory, self.at(PARTIES
+engine.parts.PoliticalStatus.POLITICAL_POWER	i64	engine-native/src/ccountry.rs	political_status_layout::POLITICAL_POWER) .and_then(|p| read::<i64>(memory, p)
+engine.parts.PoliticalStatus.RULING_PARTY	u64	engine-native-politics/src/cpolitical_status.rs	read::<u64>(self.memory, self.at(RULING_PARTY
+engine.parts.PoliticalStatus.TIMED_IDEAS	List	engine-native-politics/src/cpolitical_status.rs	Array::read(self.memory, self.at(TIMED_IDEAS
+engine.parts.ProductionLine.AMOUNT	i32	engine-production/src/construction_ic_sites.rs	cproduction_line::AMOUNT) .and_then(|p| read::<i32>(memory, p)
+engine.parts.ProductionLine.PRODUCTION_STATUS	u64	engine-production/src/production_modifiers.rs	field::<u64>(memory, pointer, cproduction_line::PRODUCTION_STATUS
+engine.parts.Program.ACTIVE_PROJECT_HANDLE	u32	engine-projects/src/nproject_cprogram.rs	read::<u32>(memory, at(ACTIVE_PROJECT_HANDLE
+engine.parts.Program.ASSIGNMENT_TIMED	u8	engine-projects/src/nproject_cprogram.rs	read::<u8>(memory, at(pointer, ASSIGNMENT_TIMED
+engine.parts.Program.PROVINCE_PRIMARY	u32	engine-projects/src/special_facility_flags.rs	nproject_cprogram::PROVINCE_PRIMARY) .and_then(|p| read::<u32>(memory, p)
+engine.parts.Program.SUPPORTING_SCIENTISTS	List	engine-projects/src/nproject_cprogram.rs	engine_native_memory::cpdx_array::Array::read( memory, at(program, SUPPORTING_SCIENTISTS
+engine.parts.Project.COMPLETED	u8	engine-projects/src/nproject_cproject.rs	source_offset: STARTED, destination_offset: HEADER_LEN, len: 2	engine-projects/src/nproject_cproject.rs	pub started: u8, pub completed: u8,	engine-projects/src/nproject_cproject.rs	started: flags[0], completed: flags[1],
+engine.parts.Project.DEFINITION_HANDLE	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, DEFINITION_HANDLE
+engine.parts.Project.HISTORY_CAPACITY	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, HISTORY_CAPACITY
+engine.parts.Project.HISTORY_COUNT	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, HISTORY_COUNT
+engine.parts.Project.ID	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, ID
+engine.parts.Project.OWNER	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, OWNER
+engine.parts.Project.PROGRAM_REFERENCE_TYPE	u64	engine-projects/src/nproject_cproject.rs	u64_at(bytes, PROGRAM_REFERENCE_TYPE
+engine.parts.Project.STARTED	u8	engine-projects/src/nproject_cproject.rs	source_offset: STARTED, destination_offset: HEADER_LEN, len: 2	engine-projects/src/nproject_cproject.rs	pub started: u8, pub completed: u8,	engine-projects/src/nproject_cproject.rs	started: flags[0], completed: flags[1],
+engine.parts.Project.STATE_MACHINE	u64	engine-projects/src/nproject_cproject.rs	u64_at(bytes, STATE_MACHINE
+engine.parts.Project.TYPE	u32	engine-projects/src/nproject_cproject.rs	u32_at(bytes, TYPE
+engine.parts.ProvinceNeighbour.CROSSING_KIND	u8	engine-native-parts/src/province_neighbour.rs	crossing_kind: entry[CROSSING_KIND]	engine-native-parts/src/province_neighbour.rs	pub crossing_kind: u8
+engine.parts.ProvinceNeighbour.FLAG	u8	engine-native-parts/src/province_neighbour.rs	flag: entry[FLAG]	engine-native-parts/src/province_neighbour.rs	pub flag: u8
+engine.parts.ProvinceNeighbour.MOVEMENT_DISTANCE	i64	engine-native-parts/src/province_neighbour.rs	distance: i64::from_le_bytes( entry[MOVEMENT_DISTANCE..MOVEMENT_DISTANCE + 8]
+engine.parts.ProvinceNeighbour.PROVINCE_ID	u32	engine-native/src/cprovince/static_geometry.rs	geometry_field::<u32>(memory, address, engine_native_parts::province_neighbour::PROVINCE_ID
+engine.parts.ProvinceRailwayInfo.PROVINCE_RECORD	u64	engine-railways/src/crailway_manager.rs	eta_read::<u64>(memory, node, info::PROVINCE_RECORD
+engine.parts.RaidSystem.COUNTRY_STATUSES	List	engine-native-air/src/craid_system.rs	COUNTRY_STATUSES) .and_then(|p| Array::read(
+engine.parts.RailAnchorSelector.BUCKETS	u64	engine-native-naval/src/cnaval_base.rs	map::BUCKETS) .and_then(|at| read::<u64>(memory, at)
+engine.parts.RailAnchorSelector.MASK	u32	engine-native-naval/src/cnaval_base.rs	map::MASK) .and_then(|at| read::<u32>(memory, at)
+engine.parts.RailAnchorSelector.MAX_PROBE	u8	engine-native-naval/src/cnaval_base.rs	map::MAX_PROBE) .and_then(|at| read::<u8>(memory, at)
+engine.parts.RailwayGun.CURRENT_STRENGTH	i64	engine-railways/src/railway_gun_counter_inputs.rs	read::<i64>(memory, at(gun, crailway_gun::CURRENT_STRENGTH
+engine.parts.RailwayGun.MANPOWER	i32	engine-events/src/nuclear_strike_sites.rs	field::<i32>( memory, gun, crailway_gun::MANPOWER
+engine.parts.RailwayGun.REFERENCE_ENTRY_COUNT	i32	engine-railways/src/railway_gun_counter_inputs.rs	read::<i32>(memory, at(gun, crailway_gun::REFERENCE_ENTRY_COUNT
+engine.parts.RailwayManager.PROVINCE_INFO_TABLE	List	engine-railways/src/crailway_manager/selected_inputs.rs	array(manager, PROVINCE_INFO_TABLE
+engine.parts.ReferenceBucket.DISTANCE	u8	engine-native/src/creference_registry.rs	read::<u8>( memory, cell(terminal)? .checked_add(bucket::DISTANCE
+engine.parts.ReferenceBucket.OBJECT	u64	engine-native/src/corders_group.rs	u64::from_le_bytes(entry[bucket::OBJECT..
+engine.parts.ReferenceBucket.TYPE	u64	engine-native/src/corders_group.rs	u64::from_le_bytes(entry[bucket::TYPE..bucket::OBJECT].try_into().unwrap())
+engine.parts.ResearchSlot.STATUS	u64	engine-research/src/cresearch_slot.rs	at(STATUS)?	engine-research/src/cresearch_slot.rs	u64::from_le_bytes(raw.owner[..8].try_into().unwrap()) != status as u64
+engine.parts.ResearchSlot.TECHNOLOGY	u64	engine-research/src/cresearch_slot.rs	at(STATUS)?	engine-research/src/cresearch_slot.rs	let technology = usize::try_from(u64::from_le_bytes(raw.owner[8..].try_into().unwrap()))
+engine.parts.ResourceMap.CLIENT_CONVOYS_BASE	i32	engine-resources/src/resource_map.rs	i32::from_le_bytes( bytes[CLIENT_CONVOYS_BASE..CLIENT_CONVOYS_BASE + 4]
+engine.parts.ResourceMap.CLIENT_HANDLE_ID	u32	engine-resources/src/resource_map.rs	u32::from_le_bytes( bytes[CLIENT_HANDLE_ID..CLIENT_HANDLE_ID + 4]
+engine.parts.ResourceMap.CONTRACT_SELLER	u32	engine-resources/src/resource_map.rs	source_offset: CONTRACT_SELLER, destination_offset: 0, len: 8	engine-resources/src/resource_map.rs	let seller = self.id(u32::from_le_bytes(rec[0..4].try_into().unwrap()))?; let buyer = self.id(u32::from_le_bytes(rec[4..8].try_into().unwrap()))?;
+engine.parts.ResourceMap.DELIVERY_ROUTES	List	engine-resources/src/resource_map.rs	array( memory, at(exporter_resources, DELIVERY_ROUTES
+engine.parts.ResourceMap.LEND_LEASE_GIVEN	List	engine-resources/src/resource_map.rs	array( memory, at(resources, LEND_LEASE_GIVEN
+engine.parts.ResourceMap.LEND_LEASE_RECEIVED	List	engine-resources/src/resource_map.rs	array( self.memory, at(resources, LEND_LEASE_RECEIVED
+engine.parts.ResourceMap.LEND_LEASE_RECEIVER	u32	engine-resources/src/resource_map.rs	source_offset: LEND_LEASE_RECEIVER, destination_offset: 0, len: 4	engine-resources/src/resource_map.rs	let receiver = self.id(u32::from_le_bytes(rec[0..4].try_into().unwrap()))?;
+engine.parts.ResourceMap.LEND_LEASE_ROUTE	u64	engine-resources/src/resource_map.rs	source_offset: LEND_LEASE_ROUTE, destination_offset: 4, len: 8	engine-resources/src/resource_map.rs	usize::try_from(u64::from_le_bytes(rec[4..12].try_into().unwrap()))
+engine.parts.ResourceMap.MARKET_OWNED_CONTRACTS	List	engine-resources/src/resource_map.rs	array( memory, at(manager, MARKET_OWNED_CONTRACTS
+engine.parts.ResourceMap.ORIGIN_EFFICIENCY	i64	engine-resources/src/resource_map.rs	source_offset: ORIGIN_EFFICIENCY, destination_offset: 16, len: 8	engine-resources/src/resource_map.rs	let efficiency = i64::from_le_bytes(record[16..24].try_into().unwrap());
+engine.parts.ResourceMap.ORIGIN_RIGHTS	List	engine-resources/src/resource_map.rs	source_offset: ORIGIN_RIGHTS, destination_offset: 16, len: 16	engine-resources/src/resource_map.rs	Array::from_header(rec[16..32].try_into().unwrap(), RIGHTS_STRIDE)
+engine.parts.ResourceMap.ORIGIN_ROUTE_FACTOR	i64	engine-resources/src/resource_map.rs	source_offset: ORIGIN_ROUTE_FACTOR, destination_offset: 24, len: 8	engine-resources/src/resource_map.rs	let route_factor = i64::from_le_bytes(record[24..32].try_into().unwrap());
+engine.parts.ResourceMap.ORIGIN_STATE	u64	engine-resources/src/resource_map.rs	source_offset: ORIGIN_STATE, destination_offset: 8, len: 8	engine-resources/src/resource_map.rs	usize::try_from(u64::from_le_bytes(record[8..16].try_into().unwrap()))
+engine.parts.ResourceMap.RIGHTS_ORIGINS	List	engine-resources/src/resource_map.rs	array( memory, at(resources, RIGHTS_ORIGINS
+engine.parts.ResourceMap.STATE_TEMPORARY_FLAG	u8	engine-resources/src/resource_map.rs	read::<u8>(memory, at(state, STATE_TEMPORARY_FLAG
+engine.parts.ResourceMap.STATE_TEMPORARY_LIST_COUNT	i32	engine-resources/src/resource_map.rs	read::<i32>(memory, at(state, STATE_TEMPORARY_LIST_COUNT
+engine.parts.ResourceMap.SUPPLY_COUNTRY_SYSTEMS	u64	engine-resources/src/resource_map.rs	pointer( memory, at(supply, SUPPLY_COUNTRY_SYSTEMS
+engine.parts.ResourceMap.SUPPLY_TRANSFERS	List	engine-resources/src/resource_map.rs	array( memory, at(system, SUPPLY_TRANSFERS
+engine.parts.ResourceMap.SUPPLY_TRANSFER_CLIENT	u64	engine-resources/src/resource_map.rs	source_offset: SUPPLY_TRANSFER_CLIENT, destination_offset: 0, len: 8	engine-resources/src/resource_map.rs	&SUPPLY_PTR_LAYOUT,	engine-resources/src/resource_map.rs	usize::try_from(u64::from_le_bytes( ptr_bytes[i * 8..(i + 1) * 8].try_into().unwrap(), ))
+engine.parts.ScientistSkillEntry.EXPERIENCE	i64	engine-characters/src/scientist_roster.rs	field::<i64>(record, scientist_skill_entry::EXPERIENCE
+engine.parts.ScientistSkillEntry.LEVEL	i32	engine-characters/src/scientist_roster.rs	field::<i32>(record, scientist_skill_entry::LEVEL
+engine.parts.ScientistSkillEntry.TOKEN	u32	engine-characters/src/scientist_roster.rs	field::<u32>(record, scientist_skill_entry::TOKEN
+engine.parts.StateTemplate.CONTINENT	u64	engine-native/src/cstate.rs	engine_native_parts::cstate_template::CONTINENT) .and_then(|address| read::<u64>(memory, address)
+engine.parts.StateTemplate.ID	u32	engine-resources/src/state_resource_entry.rs	cstate_template::ID) .and_then(|p| read::<u32>(memory, p)
+engine.parts.StrategicAirManager.COUNTRY_AIR	List	engine-native-air/src/cair_wing.rs	array(manager, cstrategic_air_manager::COUNTRY_AIR
+engine.parts.StrategicAirManager.DEFAULT_STATE_PROVINCE_LISTS	List	engine-map-air/src/map_air_base_reference.rs	_ => (0, cstrategic_air_manager::DEFAULT_STATE_PROVINCE_LISTS)	engine-map-air/src/map_air_base_reference.rs	.checked_add(offset) .and_then(|at| Array::read(memory, at,
+engine.parts.StrategicAirManager.KIND1_STATE_PROVINCE_LISTS	List	engine-map-air/src/map_air_base_reference.rs	1 => (1, cstrategic_air_manager::KIND1_STATE_PROVINCE_LISTS)	engine-map-air/src/map_air_base_reference.rs	.checked_add(offset) .and_then(|at| Array::read(memory, at,
+engine.parts.StrategicAirManager.KIND2_STATE_PROVINCE_LISTS	List	engine-map-air/src/map_air_base_reference.rs	2 => (2, cstrategic_air_manager::KIND2_STATE_PROVINCE_LISTS)	engine-map-air/src/map_air_base_reference.rs	.checked_add(offset) .and_then(|at| Array::read(memory, at,
+engine.parts.StrategicAirManager.STATELESS_AIR_BASES	List	engine-native-air/src/cair_base.rs	array(manager, cstrategic_air_manager::STATELESS_AIR_BASES
+engine.parts.StrategicAirManager.STATE_AIR_BASES	List	engine-native-air/src/cair_base.rs	array(manager, cstrategic_air_manager::STATE_AIR_BASES
+engine.parts.StrategicAirManager.STATE_GUN_BASES	List	engine-native-air/src/cair_base.rs	array(manager, cstrategic_air_manager::STATE_GUN_BASES
+engine.parts.StrategicAirManager.STATE_ROCKET_BASES	List	engine-native-air/src/cair_base.rs	array(manager, cstrategic_air_manager::STATE_ROCKET_BASES
+engine.parts.StrategicOperative.MISSION_ACTIVITY	i64	engine-intelligence/src/strategic_operatives.rs	let mission_activity = field(memory, object, strategic::MISSION_ACTIVITY)?;	engine-intelligence/src/strategic_operatives.rs	pub mission_activity: i64
+engine.parts.StrategicOperative.NETWORKS_DATA	List	engine-intelligence/src/ccountry_intel_network.rs	array(memory, operative, cstrategic_operative::NETWORKS_DATA
+engine.parts.StrategicOperative.OPERATION_ACTIVITY	i64	engine-intelligence/src/strategic_operatives.rs	let operation_activity = field(memory, object, strategic::OPERATION_ACTIVITY)?;	engine-intelligence/src/strategic_operatives.rs	pub operation_activity: i64
+engine.parts.StrategicOperative.OWNER	u32	engine-intelligence/src/strategic_operatives.rs	field::<u32>(memory, object, strategic::OWNER
+engine.parts.StrategicOperativeManager.OPERATIVES_DATA	List	engine-intelligence/src/strategic_operatives.rs	Array::read(memory, at(manager, manager::OPERATIVES_DATA
+engine.parts.StrategicResource.ACTIVE	u8	engine-resources/src/cstrategic_resource.rs	read::<u8>(memory, at(ACTIVE
+engine.parts.StrategicResource.FACTORY_COST	i64	engine-resources/src/cstrategic_resource.rs	read::<i64>(memory, at(FACTORY_COST
+engine.parts.StrategicResource.INDEX	i32	engine-resources/src/cstrategic_resource.rs	read::<i32>(memory, at(INDEX
+engine.parts.StrategicResource.TEMPORARY_KEY	u32	engine-resources/src/resource_map.rs	read::<u32>( memory, at(descriptor.address, cstrategic_resource::TEMPORARY_KEY
+engine.parts.StrategicResource.TOKEN_ID	u32	engine-resources/src/cstrategic_resource.rs	read::<u32>(memory, at(TOKEN_ID
+engine.parts.StrategicResourceDatabase.KEYS	List	engine-resources/src/cstrategic_resource_database.rs	KEYS) .and_then(|p| Array::read(
+engine.parts.SupplyCompanion.NODES	List	engine-native-land/src/supply_node.rs	supply_companion::NODES) .and_then(|at| Array::read(
+engine.parts.SupplyCompanion.RELATED_CONTROLLERS	List	engine-native/src/ccountry_supply_system.rs	array( memory, system.companion, supply_companion::RELATED_CONTROLLERS
+engine.parts.SupplyCompanion.REQUIRED_TRAINS	i32	engine-native/src/ccountry_supply_system.rs	supply_companion::REQUIRED_TRAINS) .and_then(|address| read::<i32>(memory, address)
+engine.parts.SupplyCompanion.REQUIRED_TRUCKS_RAW	i64	engine-native/src/ccountry_supply_system.rs	engine_native_parts::supply_companion::REQUIRED_TRUCKS_RAW) .and_then(|address| read::<i64>(self.memory, address)
+engine.parts.SupplyCompanion.TRUCK_FULFILLMENT_RATIO	i64	engine-native/src/ccountry_supply_system.rs	engine_native_parts::supply_companion::TRUCK_FULFILLMENT_RATIO) .and_then(|address| read::<i64>(self.memory, address)
+engine.parts.SupplyNode.AVAILABLE	i64	engine-native-land/src/supply_node.rs	source_offset: AVAILABLE, destination_offset: 13, len: 16	engine-native-land/src/supply_node.rs	available: i64::from_le_bytes(b[13..21].try_into().unwrap())
+engine.parts.SupplyNode.CONSUMED	i64	engine-native-land/src/supply_node.rs	source_offset: AVAILABLE, destination_offset: 13, len: 16	engine-native-land/src/supply_node.rs	consumed: i64::from_le_bytes(b[21..29].try_into().unwrap())
+engine.parts.SupplyNode.FLAG	u8	engine-native-land/src/supply_node.rs	flag: b[FLAG]	engine-native-land/src/supply_node.rs	pub flag: u8
+engine.parts.SupplyNode.INDEX	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap()); let index = word(INDEX);
+engine.parts.SupplyNode.KIND	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap());	engine-native-land/src/supply_node.rs	kind: word(KIND)
+engine.parts.SupplyNode.MOTORIZATION_OVERRIDES	List	engine-native/src/ccountry_supply_system.rs	array(self.memory, node, engine_native_parts::supply_node_layout::MOTORIZATION_OVERRIDES
+engine.parts.SupplyNode.PROVINCE	u32	engine-native-land/src/supply_node.rs	let word = |n| u32::from_le_bytes(b[n..n + 4].try_into().unwrap());	engine-native-land/src/supply_node.rs	let province = word(PROVINCE);
+engine.parts.SupplyNodeRecord.MOTORIZATION_DATA	List	engine-native/src/ccountry_supply_system.rs	array( memory, node, supply_node_record::MOTORIZATION_DATA
+engine.parts.Technology.STATUS	u64	engine-research/src/ctechnology.rs	source_offset: STATUS, destination_offset: 12, len: 16	engine-research/src/ctechnology.rs	u64::from_le_bytes(bytes[12..20].try_into().unwrap()) != status as u64
+engine.parts.Technology.TEMPLATE	u64	engine-research/src/ctechnology.rs	source_offset: STATUS, destination_offset: 12, len: 16	engine-research/src/ctechnology.rs	let template = usize::try_from(u64::from_le_bytes(bytes[20..28].try_into().unwrap()))
+engine.parts.TechnologySharingGroup.MEMBERS	List	engine-research/src/ctechnology_sharing_group.rs	Array::read(memory, at(MEMBERS
+engine.parts.TechnologyStatus.COUNTRY	u64	engine-research/src/ctechnology_status.rs	.checked_add(COUNTRY)	engine-research/src/ctechnology_status.rs	u64::from_le_bytes(raw.backlink) != country as u64
+engine.parts.TechnologyStatus.RESEARCH_SLOTS_DATA	List	engine-research/src/ctechnology_status.rs	Array::read( memory, status .checked_add(RESEARCH_SLOTS_DATA
+engine.parts.TechnologyStatus.TECHNOLOGIES_DATA	List	engine-research/src/ctechnology_status.rs	Array::read( memory, status .checked_add(TECHNOLOGIES_DATA
+engine.parts.TechnologyTemplate.DATABASE_INDEX	i32	engine-research/src/research_modifiers/grants.rs	read::<i32>(memory, at(definition, template::DATABASE_INDEX
+engine.parts.TerrainType.DATABASE_INDEX	i32	engine-land-inputs/src/carmy_attrition.rs	field::<i32>(memory, terrain, cterrain_type::DATABASE_INDEX
+engine.parts.TerrainType.NAME	Text	engine-native-land/src/land_combat_details/details.rs	text(stored_terrain, engine_native_parts::cterrain_type::NAME
+engine.parts.TerrainType.VALID	u8	engine-land-inputs/src/carmy_attrition.rs	field::<u8>(memory, terrain, cterrain_type::VALID
+engine.parts.TheaterGroup.NAME	Text	engine-native/src/ctheatre.rs	checked_add(ctheater_group::NAME) .ok_or("theatre name address overflow")?; if let Some((name_start, name_len)) = names.copy( self.memory, name_address,
+engine.parts.TheaterGroup.ORDERS_GROUP_DATA	List	engine-native/src/ctheatre.rs	array(group, ctheater_group::ORDERS_GROUP_DATA
+engine.parts.TheaterGroup.PRIORITY	i32	engine-native/src/ctheatre.rs	field::<i32>(group, ctheater_group::PRIORITY
+engine.parts.TheaterGroup.THEATRE	u64	engine-native/src/ctheatre.rs	field::<u64>(group, ctheater_group::THEATRE
+engine.parts.UnitHistory.AWARD_ENTRIES	List	engine-native-land/src/unit_history.rs	Array::read(memory, at(store, AWARD_ENTRIES
+engine.parts.UnitHistory.CAREER_COUNTER	i32	engine-land-inputs/src/land_edges.rs	field::<i32>(memory, army, unit_history::CAREER_COUNTER
+engine.parts.UnitHistory.HISTORY_ENTRIES	List	engine-native-land/src/unit_history.rs	Array::read(memory, at(history, HISTORY_ENTRIES
+engine.parts.UnitHistory.MEDAL_STORE	u64	engine-native-land/src/unit_history.rs	pointer(memory, at(history, MEDAL_STORE
+engine.parts.UnitHistory.UNIT_BACKLINK	u64	engine-native-land/src/unit_history.rs	pointer(memory, at(history, UNIT_BACKLINK
+engine.parts.UnitLeaderSkill.CATEGORY	i32	engine-native/src/naval_commander_inputs.rs	category: self.field(p, cunit_leader_skill::CATEGORY)?	engine-native/src/naval_commander_inputs.rs	pub category: i32
+engine.parts.UnitLeaderSkill.LEVEL	i32	engine-land-inputs/src/land_events.rs	field::<i32>(memory, skill, cunit_leader_skill::LEVEL
+engine.parts.UnitLeaderSkill.VALID	u8	engine-native-intelligence/src/coperative_leader.rs	field::<u8>(memory, skill_pointer, cunit_leader_skill::VALID
+engine.parts.UnitLeaderTrait.KIND	u32	engine-native/src/naval_commander_inputs.rs	kind: self.field(t, cunit_leader_trait::KIND)?	engine-native/src/cunit_leader.rs	pub kind: u32
+engine.parts.UnitLeaderTrait.REQUIRED_EXPERIENCE	i32	engine-native/src/naval_commander_inputs.rs	required_experience: r.field(definition, cunit_leader_trait::REQUIRED_EXPERIENCE)?	engine-native/src/cunit_leader.rs	pub required_experience: i32
+engine.parts.UnitLeaderTrait.TOKEN	Text	engine-native/src/naval_commander_inputs.rs	text(t, cunit_leader_trait::TOKEN
+engine.parts.UnitLeaderTrait.TOKEN_ID	i32	engine-native/src/naval_commander_inputs.rs	token_id: self.field(t, cunit_leader_trait::TOKEN_ID)?	engine-native/src/cunit_leader.rs	pub token_id: i32
+engine.production.DisruptedSupplyBucket.DISTANCE_PLUS_ONE	u8	engine-railways/src/disrupted_supply_bucket.rs	read::<u8>(memory, address + DISTANCE_PLUS_ONE
+engine.production.IndustrialOrganisation.REFERENCE	u64	collector-production/src/production/design_changes/liveness.rs	engine_native_memory::read::<u64>(memory, pointer + organisation::REFERENCE
+engine.production.LendLeaseExchange.OUTGOING	List	engine-resources/src/clend_lease_exchange.rs	OUTGOING) .and_then(|address| Array::read(
+engine.production.LineOutputSites.LINE_VARIANT	u64	engine-production/src/line_output_sites.rs	LINE_VARIANT) .and_then(|address| read::<u64>(memory, address)
+engine.production.MarketContractManager.OWNED_CONTRACTS	List	engine-production/src/market_contract_manager.rs	OWNED_CONTRACTS) .and_then(|p| Array::read(
+engine.production.MarketLedger.CONTRACT_ROUTE_LENGTH	i32	collector-observers/src/market_changes/held.rs	route_length: scalar(memory, at, market::CONTRACT_ROUTE_LENGTH)?	replay-data/src/economy/market.rs	pub route_length: i32
+engine.production.MarketLedger.COUNTRY_BACKLINK	u64	engine-production/src/market_ledger.rs	read::<u64>(memory, at(address, COUNTRY_BACKLINK
+engine.production.PurchaseContract.ID_TYPE	u64	engine-production/src/market_ledger.rs	read::<u64>(memory, at(address, contract::ID_TYPE
+engine.projects.CountryOccupationData.PARENT_STATUS	u64	collector-observers/src/occupation_changes.rs	engine_occupation::ccountry_occupation_data::PARENT_STATUS) .and_then(|at| engine_native_memory::read::<u64>(memory, at)
+engine.research.LimitedUseTechBonus.ID	i32	engine-research/src/research_modifiers/grants.rs	read::<i32>( memory, at(pointer, if is_cost { cost::ID } else { bonus::ID })?
+engine.research.LimitedUseTechBonus.NAME	Text	engine-research/src/climited_use_tech_bonus.rs	engine_native_memory::msvc_string::Descriptor::read( memory, pointer.checked_add(NAME
+engine.research.ResearchSlot.BANKED_DAYS	i64	collector-certificates/src/drift.rs	cresearch_slot::BANKED_DAYS) .and_then(|at| read::<i64>(memory, at)
+engine.research.ResearchSlot.INDEX	u32	collector-certificates/src/drift.rs	read::<u32>(memory, slot.checked_add(cresearch_slot::INDEX
+engine.research.Technology.AHEAD_REDUCTION_YEARS	i64	engine-research/src/ctechnology.rs	source_offset: AHEAD_REDUCTION_YEARS, destination_offset: 44, len: 8	engine-research/src/ctechnology.rs	ahead_reduction_years_raw: i64::from_le_bytes(bytes[44..52].try_into().unwrap())
+engine.research.Technology.CLASSIFIER	u32	engine-research/src/research_modifiers/sharing.rs	read::<u32>(memory, at(predecessor, crate::ctechnology::CLASSIFIER
+engine.research.Technology.LIVE_PROGRESS	i64	collector-certificates/src/drift.rs	ctechnology::LIVE_PROGRESS) .and_then(|at| read::<i64>(memory, at)
+engine.research.TechnologyStatus.RESEARCHED_DATA	List	engine-research/src/ctechnology_status.rs	Array::read( memory, status .checked_add(RESEARCHED_DATA
+engine.research.TechnologyTemplate.ID	Text	engine-research/src/ctechnology_template.rs	[at(ID)?, at(DATABASE_INDEX)?, at(YEAR)?]	engine-research/src/ctechnology_template.rs	let string = &header[..32];
+engine.research.TechnologyTemplate.YEAR	i32	engine-research/src/ctechnology_template.rs	[at(ID)?, at(DATABASE_INDEX)?, at(YEAR)?]	engine-research/src/ctechnology_template.rs	year: i32::from_le_bytes(operands[..4].try_into().unwrap())

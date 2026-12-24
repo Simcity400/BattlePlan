@@ -1,0 +1,27 @@
+namespace engine.raids
+
+@derive(Copy)
+pub struct RadarGroup {}
+
+pub const RadarGroup.UPDATE_RVA: exe.Rva = exe.Rva { at: 0x112b630 }
+
+@derive(Copy, Eq)
+pub struct RadarGroupRow {
+    pub country: u32
+    pub ordinal: u32
+    pub state: Option<u32>
+    pub symbol: Option<RadarGroupSymbol>
+    pub provinces_start: u64
+    pub provinces_len: u64
+}
+
+@derive(Copy, Eq)
+pub struct RadarGroupSymbol { pub radius: i64 }
+
+@derive(Eq)
+pub struct RadarGroupWalk { pub outcome: engine.memory.Outcome, pub provinces_len: u64, pub required_provinces: u64 }
+
+pub fn RadarGroup.count(game_state: u64) -> RadarGroupWalk needs { engine.memory.Game } { sys.missing() }
+pub fn RadarGroup.radius(group: u64) -> Option<i64> needs { engine.memory.Game } { sys.missing() }
+pub fn RadarGroup.symbol(group: u64, state: u64) -> Option<RadarGroupSymbol> needs { engine.memory.Game } { sys.missing() }
+pub fn RadarGroup.walk(game_state: u64, mut output: Vec<RadarGroupRow>, mut provinces: Vec<u32>) -> RadarGroupWalk needs { engine.memory.Game } { sys.missing() }

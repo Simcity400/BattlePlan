@@ -1,0 +1,44 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct SupplyNode {}
+
+@derive(Copy, Eq)
+pub enum ProvinceCheck { CensusUnavailable, OutsideCensus, SlotUnreadable, SlotEmpty, IdentityMismatch }
+
+pub struct ProvinceMemo {}
+
+@derive(Copy, Eq)
+pub struct ProvinceObservation { pub country: u32, pub index: u32, pub province: u32, pub role: ProvinceRole, pub check: ProvinceCheck }
+
+@derive(Copy, Eq)
+pub enum ProvinceRole { Node, Parent, Vertex }
+
+pub struct SupplyNodeReport {
+    pub outcome: engine.memory.Outcome
+    pub paths: u64
+    pub required_paths: u64
+    pub null_provinces: u32
+    pub last_null_province: Option<ProvinceObservation>
+    pub refusal: Option<ProvinceObservation>
+}
+
+@derive(Copy, Eq)
+pub struct SupplyNodeRow {
+    pub country: u32
+    pub index: u32
+    pub province: u32
+    pub kind: u32
+    pub flag: u8
+    pub available: i64
+    pub consumed: i64
+    pub parent: i32
+    pub route: SupplyRouteRow
+}
+
+pub fn SupplyNode.storage_demand(state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn SupplyNode.walk_part_buffer(state: u64, part: u64, parts: u64, mut output: Vec<SupplyNodeRow>, mut paths: Vec<u32>, mut provinces: ProvinceMemo, select: Option<(u32) -> bool>) -> SupplyNodeReport needs { engine.memory.Game } { sys.missing() }
+pub fn ProvinceMemo.with_scratch() -> ProvinceMemo { sys.missing() }
+pub fn ProvinceMemo.begin(mut memo: ProvinceMemo, state: u64) needs { engine.memory.Game } { sys.missing() }
+pub fn ProvinceMemo.allocated_bytes(memo: ProvinceMemo) -> u64 { sys.missing() }
+pub fn SupplyNodeRow.key(row: SupplyNodeRow) -> uint.U128 { sys.missing() }

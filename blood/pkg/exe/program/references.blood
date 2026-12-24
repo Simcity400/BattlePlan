@@ -1,0 +1,86 @@
+/// Every instruction that names one of a few places in the image.
+namespace exe.program
+
+/// Where the four-byte distance to a target can land: at the target, or 1, 2 or 4 bytes before it when an immediate
+/// follows the distance.
+priv struct Landings { targets: Vec<u32>, sorted: Vec<(i64, u64)>, low: i64, span: u64, buckets: Vec<u64> }
+priv const BUCKET: u64 = 16
+
+priv fn landings_of(targets: [u32]) -> Landings {
+    let sorted: Vec<(i64, u64)> = []
+    for i in 0..targets.len() { for tail in [0i64, 1, 2, 4] { sorted.push((targets[i].to_i64() - tail, i)) } }
+    sorted.sort()
+    let low = sorted[0].0
+    let span = (sorted[sorted.len() - 1].0 - low).to_u64()
+    let buckets: Vec<u64> = [0 for _ in 0..span / BUCKET / 64 + 1]
+    for (landing, _) in sorted {
+        let bucket = (landing - low).to_u64() / BUCKET
+        buckets[bucket / 64] = buckets[bucket / 64] | 1u64 << (bucket % 64)
+    }
+    Landings { targets: targets.to_vec(), sorted, low, span, buckets }
+}
+
+/// For each target the instructions that name it, in order.
+pub fn Program.references_to_each(program: Program, targets: [u32]) -> Vec<Vec<u32>> needs { std.tasks.Tasks } {
+    let found: Vec<Vec<u32>> = [[] for _ in targets]
+    if targets.is_empty() { return found }
+    let landings = landings_of(targets)
+    let pieces = pieces_of_code(program)
+    let parts = std.tasks.par_map(pieces) { piece => references_in(program, landings, piece) }
+    for part in parts { for (target, rva) in part { found[target].push(rva) } }
+    for list in mut found {
+        list.sort()
+        list.dedup()
+    }
+    found
+}
+
+priv fn references_in(program: Program, landings: Landings, piece: Piece) -> Vec<(u64, u32)> {
+    let hits: Vec<(u64, u32)> = []
+    let code = program.section_data(piece.section)
+    let rva = program.sections()[piece.section].rva
+    let origin = rva.to_i64() + 4
+    for at in piece.from..std.num.min(piece.to, code.len() - std.num.min(code.len(), 3)) {
+        let lands = origin + at.to_i64() + std.bytes.load_i32_le(code, at).to_i64()
+        if lands < landings.low || (lands - landings.low).to_u64() > landings.span { continue }
+        let bucket = (lands - landings.low).to_u64() / BUCKET
+        if landings.buckets[bucket / 64] >> (bucket % 64) & 1 == 0 { continue }
+        let i = first_landing(landings.sorted, lands)
+        while i < landings.sorted.len() && landings.sorted[i].0 == lands {
+            let index = landings.sorted[i].1
+            let target = landings.targets[index]
+            let end = at + 4 + (target.to_i64() - lands).to_u64()
+            if reference_start(program, code, rva, at, end, target) is .Some(start) { hits.push((index, rva + start.to_u32())) }
+            i += 1
+        }
+    }
+    hits
+}
+priv fn first_landing(sorted: [(i64, u64)], lands: i64) -> u64 {
+    let low: u64 = 0
+    let high = sorted.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if sorted[middle].0 < lands { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+/// The longest instruction that ends at `end`, holds the distance at `at` and names the target.
+priv fn reference_start(program: Program, code: [u8], rva: u32, at: u64, end: u64, target: u32) -> Option<u64> {
+    if end > code.len() { return .None }
+    let address = program.address_of(target)
+    let len: u64 = 15
+    while len >= 5 {
+        if len <= end && end - len <= at {
+            let start = end - len
+            let instruction = x86.decode(code[start..end], program.address_of(rva) + start)
+            if !instruction.is_invalid() && instruction.len() == len {
+                let is_memory = instruction.is_ip_rel_memory_operand() && instruction.ip_rel_memory_address() == address
+                let is_branch = instruction.op0_kind() == .NearBranch64 && instruction.near_branch_target() == address
+                if is_memory || is_branch { return .Some(start) }
+            }
+        }
+        len -= 1
+    }
+    .None
+}

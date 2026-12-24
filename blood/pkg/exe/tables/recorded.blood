@@ -1,0 +1,530 @@
+/// The tables as a recording keeps them, so that it can be read without the game it was made with. Numbers are
+/// little-endian, texts and lists begin with their length in four bytes, and a part begins with 0, or with 1 and why it is
+/// withheld.
+namespace exe.tables
+
+priv const MAGIC: str = "H4XT"
+priv const FORMAT: u16 = 1
+
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_u32_le(text.len().to_u32())
+    out.push_str(text)
+}
+priv fn push_flag(mut out: std.bytes.Bytes, flag: bool) { out.push_byte(if flag { 1 } else { 0 }) }
+priv fn push_list<T>(mut out: std.bytes.Bytes, rows: [T], push: (mut std.bytes.Bytes, T) -> ()) {
+    out.push_u32_le(rows.len().to_u32())
+    for row in rows { push(mut out, row) }
+}
+priv fn push_part<T>(mut out: std.bytes.Bytes, part: exe.Part<T>, push: (mut std.bytes.Bytes, T) -> ()) {
+    if part.withheld() is .Some(withheld) {
+        out.push_byte(1)
+        push_text(mut out, withheld.part)
+        push_text(mut out, withheld.reason)
+        return
+    }
+    out.push_byte(0)
+    push(mut out, part.held[0])
+}
+
+pub fn Tables.encode(tables: Tables) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(1048576)
+    out.push_str(MAGIC)
+    out.push_u16_le(FORMAT)
+    out.push_u64_le(tables.identity.size)
+    out.push_bytes(tables.identity.sha256)
+    push_part(mut out, tables.version) { mut out, version => push_text(mut out, version) }
+    push_part(mut out, tables.keywords) { mut out, table =>
+        push_list(mut out, table.names) { mut out, row =>
+            out.push_u32_le(row.0)
+            push_text(mut out, row.1)
+        }
+        push_list(mut out, table.modifier_names) { mut out, name => push_text(mut out, name) }
+    }
+    push_part(mut out, tables.registries) { mut out, table => push_registries(mut out, table) }
+    push_part(mut out, tables.auxiliary) { mut out, table => push_auxiliary(mut out, table) }
+    push_part(mut out, tables.variables) { mut out, table =>
+        push_list(mut out, table.global) { mut out, name => push_text(mut out, name) }
+        push_list(mut out, table.country) { mut out, name => push_text(mut out, name) }
+        push_list(mut out, table.state) { mut out, name => push_text(mut out, name) }
+        push_list(mut out, table.unit_leader) { mut out, name => push_text(mut out, name) }
+        push_list(mut out, table.industrial_organisation) { mut out, name => push_text(mut out, name) }
+        push_list(mut out, table.project) { mut out, name => push_text(mut out, name) }
+    }
+    push_part(mut out, tables.numeric) { mut out, table => push_list(mut out, table.properties) { mut out, property => push_property(mut out, property) } }
+    push_part(mut out, tables.commands) { mut out, table =>
+        push_list(mut out, table.kinds) { mut out, kind => push_kind(mut out, kind) }
+        push_list(mut out, table.objects) { mut out, row =>
+            out.push_u32_le(row.0)
+            out.push_u32_le(row.1)
+        }
+    }
+    push_part(mut out, tables.folding) { mut out, table =>
+        push_list(mut out, table.letters) { mut out, row =>
+            out.push_u32_le(row.0)
+            out.push_byte(row.1)
+        }
+    }
+    push_part(mut out, tables.cursors) { mut out, table => push_cursors(mut out, table) }
+    out.into_vec()
+}
+
+priv fn push_named(mut out: std.bytes.Bytes, rows: [(u32, str)]) {
+    push_list(mut out, rows) { mut out, row =>
+        out.push_u32_le(row.0)
+        push_text(mut out, row.1)
+    }
+}
+priv fn push_registries(mut out: std.bytes.Bytes, table: exe.registries.RegistryTables) {
+    push_named(mut out, table.triggers)
+    push_list(mut out, table.trigger_classes) { mut out, row =>
+        out.push_u32_le(row.0)
+        out.push_u32_le(row.1)
+        match row.2 {
+            .Assign => { out.push_byte(0) }
+            .Comparison => { out.push_byte(1) }
+            .Body => { out.push_byte(2) }
+            .Own(identity) => {
+                out.push_byte(3)
+                out.push_u64_le(identity)
+            }
+        }
+    }
+    push_list(mut out, table.trigger_key_readers) { mut out, row =>
+        out.push_u32_le(row.0)
+        out.push_u64_le(row.1)
+    }
+    push_named(mut out, table.effects)
+    push_list(mut out, table.effect_classes) { mut out, row =>
+        out.push_u32_le(row.0)
+        out.push_u64_le(row.1)
+        out.push_u64_le(row.2)
+    }
+    push_list(mut out, table.effect_identities) { mut out, row =>
+        out.push_u32_le(row.0)
+        push_text(mut out, row.1)
+        out.push_u64_le(row.2)
+    }
+    push_list(mut out, table.context_effect_names.entries_cloned()) { mut out, row =>
+        out.push_u64_le(row.0)
+        push_text(mut out, row.1)
+    }
+    push_list(mut out, table.unmatched.entries_cloned()) { mut out, row =>
+        out.push_u64_le(row.0)
+        out.push_u64_le(row.1)
+    }
+}
+
+priv fn push_numbers(mut out: std.bytes.Bytes, part: exe.Part<Vec<(str, u32)>>) {
+    push_part(mut out, part) { mut out, rows =>
+        push_list(mut out, rows) { mut out, row =>
+            push_text(mut out, row.0)
+            out.push_u32_le(row.1)
+        }
+    }
+}
+priv fn push_auxiliary(mut out: std.bytes.Bytes, table: exe.auxiliary.Tables) {
+    push_part(mut out, table.equipment_categories) { mut out, rows =>
+        push_list(mut out, rows) { mut out, row =>
+            out.push_u32_le(row.0)
+            out.push_u64_le(row.1)
+            push_text(mut out, row.2)
+        }
+    }
+    push_part(mut out, table.category_names) { mut out, rows =>
+        push_list(mut out, rows) { mut out, row =>
+            push_text(mut out, row.0)
+            out.push_u64_le(row.1)
+        }
+    }
+    push_part(mut out, table.stat_metadata) { mut out, rows =>
+        push_list(mut out, rows) { mut out, row =>
+            push_text(mut out, row.0)
+            push_text(mut out, row.1)
+            push_flag(mut out, row.2)
+        }
+    }
+    push_numbers(mut out, table.ai_strategy_types)
+    push_numbers(mut out, table.missions)
+    push_numbers(mut out, table.equipment_missions)
+    push_numbers(mut out, table.execution_types)
+    push_numbers(mut out, table.order_types)
+    push_numbers(mut out, table.selectors)
+    push_part(mut out, table.rules) { mut out, rules =>
+        push_list(mut out, rules) { mut out, rule =>
+            push_text(mut out, rule.name)
+            push_text(mut out, rule.label)
+            push_flag(mut out, rule.is_default)
+            push_flag(mut out, rule.fulfilled)
+        }
+    }
+    push_part(mut out, table.air_graph_channels) { mut out, channels => for channel in channels.view_of() { out.push_u32_le(channel) } }
+    push_part(mut out, table.air_graph_colors) { mut out, colors => for color in colors.view_of() { for part in color { out.push_u32_le(part.to_bits()) } } }
+    push_part(mut out, table.air_graph_scale) { mut out, scale => out.push_u32_le(scale.to_bits()) }
+    push_part(mut out, table.air_detection_override_prefix) { mut out, prefix => push_text(mut out, prefix) }
+    push_part(mut out, table.category_families) { mut out, f => for mask in [f.land, f.air, f.naval, f.ship_designer, f.tank_designer, f.plane_designer] { out.push_u64_le(mask) } }
+}
+
+priv fn push_property(mut out: std.bytes.Bytes, property: exe.numeric.Property) {
+    push_text(mut out, property.name)
+    match property.identity {
+        .Scope { scope, ordinal, handler_rva } => {
+            out.push_byte(0)
+            out.push_byte(std.arena.Ordinal.index(scope).to_u8())
+            out.push_u32_le(ordinal)
+            out.push_u32_le(handler_rva)
+        }
+        .Callback { vtable_rva, value_reader_rva, input_reader_rva } => {
+            out.push_byte(1)
+            out.push_u32_le(vtable_rva)
+            out.push_u32_le(value_reader_rva)
+            out.push_u32_le(input_reader_rva)
+        }
+    }
+}
+
+priv fn push_kind(mut out: std.bytes.Bytes, kind: exe.commands.Kind) {
+    out.push_u32_le(kind.vtable)
+    push_text(mut out, kind.name)
+    let (tag, token): (u8, u32) = match kind.token { .Constant(value) => (0, value), .Word(value) => (1, value) }
+    out.push_byte(tag)
+    out.push_u32_le(token)
+    let (tag, field): (u8, u32) = match kind.target {
+        .Unknown => (0, 0)
+        .Country(field) => (1, field)
+        .Group(field) => (2, field)
+        .Unit(field) => (3, field)
+        .Units(field) => (4, field)
+        .Wings(field) => (5, field)
+        .Sources(_) => (6, 0)
+    }
+    out.push_byte(tag)
+    out.push_u32_le(field)
+    if kind.target is .Sources(sources) { push_list(mut out, sources) { mut out, source => push_source(mut out, source) } }
+}
+priv fn push_source(mut out: std.bytes.Bytes, source: exe.commands.Source) {
+    let (tag, object): (u8, Option<exe.commands.Object>) = match source {
+        .Country(_) => (0, .None)
+        .Reference(_, object) => (1, .Some(object))
+        .References(_, object) => (2, .Some(object))
+        .Pointer(_, object) => (3, .Some(object))
+        .Province(_) => (4, .None)
+        .Building { .. } => (5, .None)
+        .NavalSide { .. } => (6, .None)
+        .ScriptCountry { .. } => (7, .None)
+    }
+    out.push_byte(tag)
+    for field in source.fields() { out.push_u32_le(field) }
+    if object is .Some(object) { out.push_byte(std.arena.Ordinal.index(object).to_u8()) }
+}
+
+priv fn push_cursors(mut out: std.bytes.Bytes, table: exe.cursors.CursorTable) {
+    push_list(mut out, table.slots) { mut out, slot =>
+        match slot {
+            .Path(path) => {
+                out.push_byte(0)
+                push_text(mut out, path)
+            }
+            .Unusable(why) => {
+                out.push_byte(1)
+                push_text(mut out, why)
+            }
+        }
+    }
+    let bound: Vec<(u8, u32)> = []
+    for binding in table.bindings { if binding.slot is .Ok(slot) { bound.push((std.arena.Ordinal.index(binding.action).to_u8(), slot)) } }
+    push_list(mut out, bound) { mut out, row =>
+        out.push_byte(row.0)
+        out.push_u32_le(row.1)
+    }
+}
+
+priv fn refuse(why: str) -> exe.Invalid { exe.Invalid { why: why.clone() } }
+
+priv fn take(bytes: [u8], mut at: u64, count: u64) -> [u8] from { bytes } fails { exe.Invalid } {
+    if count > bytes.len() - at { fail refuse("recorded executable tables are truncated") }
+    let from = at
+    at += count
+    bytes[from..from + count]
+}
+priv fn take_u8(bytes: [u8], mut at: u64) -> u8 fails { exe.Invalid } { take(bytes, mut at, 1)?[0] }
+priv fn take_u32(bytes: [u8], mut at: u64) -> u32 fails { exe.Invalid } { std.bytes.load_u32_le(take(bytes, mut at, 4)?, 0) }
+priv fn take_u64(bytes: [u8], mut at: u64) -> u64 fails { exe.Invalid } { std.bytes.load_u64_le(take(bytes, mut at, 8)?, 0) }
+priv fn take_flag(bytes: [u8], mut at: u64) -> bool fails { exe.Invalid } { take_u8(bytes, mut at)? != 0 }
+priv fn take_text(bytes: [u8], mut at: u64) -> str fails { exe.Invalid } {
+    let len = take_u32(bytes, mut at)?.to_u64()
+    let text = take(bytes, mut at, len)?
+    std.bytes.to_str(text) catch { std.Malformed { .. } => fail refuse("recorded executable table text is not UTF-8") }
+}
+priv fn take_list<T>(bytes: [u8], mut at: u64, one: ([u8], mut u64) -> Result<T, exe.Invalid>) -> Vec<T> fails { exe.Invalid } {
+    let count = take_u32(bytes, mut at)?.to_u64()
+    if count > bytes.len() - at { fail refuse("recorded executable table list is longer than its bytes") }
+    let rows: Vec<T> = []
+    for _ in 0..count { rows.push(one(bytes, mut at)?) }
+    rows
+}
+priv fn take_part<T>(bytes: [u8], mut at: u64, value: ([u8], mut u64) -> Result<T, exe.Invalid>) -> exe.Part<T> fails { exe.Invalid } {
+    if take_u8(bytes, mut at)? == 0 { return exe.Part.of(value(bytes, mut at)?) }
+    let part = take_text(bytes, mut at)?
+    let reason = take_text(bytes, mut at)?
+    exe.Part.without(exe.Withheld { part, reason })
+}
+
+/// Reads the tables out of a recording. What it does not know it refuses.
+pub fn Tables.from_recorded(bytes: [u8]) -> Tables fails { exe.Invalid } {
+    let at: u64 = 0
+    if take(bytes, mut at, 4)? != b"H4XT"[..] { fail refuse("not recorded executable tables") }
+    let format = std.bytes.load_u16_le(take(bytes, mut at, 2)?, 0)
+    if format != FORMAT { fail refuse("recorded executable tables version $format is not one this build reads ($FORMAT)") }
+    let identity = exe.build.Identity { size: take_u64(bytes, mut at)?, sha256: [0u8; 32] }
+    sys.bytes.copy(mut identity.sha256, take(bytes, mut at, 32)?)
+    let tables = Tables {
+        identity
+        version: take_part(bytes, mut at) { b, mut at => try take_text(b, mut at) }?
+        keywords: take_part(bytes, mut at) { b, mut at => try take_keywords(b, mut at, identity) }?
+        registries: take_part(bytes, mut at) { b, mut at => try take_registries(b, mut at) }?
+        auxiliary: take_part(bytes, mut at) { b, mut at => try take_auxiliary(b, mut at) }?
+        variables: take_part(bytes, mut at) { b, mut at => try take_variables(b, mut at) }?
+        numeric: take_part(bytes, mut at) { b, mut at => try take_numeric(b, mut at) }?
+        commands: take_part(bytes, mut at) { b, mut at => try take_commands(b, mut at) }?
+        folding: take_part(bytes, mut at) { b, mut at => try take_folding(b, mut at) }?
+        cursors: take_part(bytes, mut at) { b, mut at => try take_cursors(b, mut at) }?
+    }
+    if at != bytes.len() { fail refuse("recorded executable tables have trailing bytes") }
+    tables
+}
+
+priv fn take_texts(bytes: [u8], mut at: u64) -> Vec<str> fails { exe.Invalid } { take_list(bytes, mut at) { b, mut at => try take_text(b, mut at) }? }
+priv fn take_named_row(bytes: [u8], mut at: u64) -> (u32, str) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    (id, take_text(bytes, mut at)?)
+}
+priv fn take_named(bytes: [u8], mut at: u64) -> Vec<(u32, str)> fails { exe.Invalid } { take_list(bytes, mut at) { b, mut at => try take_named_row(b, mut at) }? }
+
+priv fn take_keywords(bytes: [u8], mut at: u64, identity: exe.build.Identity) -> exe.keywords.KeywordTables fails { exe.Invalid } {
+    let names = take_named(bytes, mut at)?
+    let modifier_names = take_texts(bytes, mut at)?
+    exe.keywords.KeywordTables.recorded(move names, move modifier_names, .Some(identity))
+}
+
+priv fn take_trigger_class(bytes: [u8], mut at: u64) -> (u32, u32, exe.registries.TriggerReader) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    let mask = take_u32(bytes, mut at)?
+    let reader: exe.registries.TriggerReader = match take_u8(bytes, mut at)? {
+        0 => .Assign
+        1 => .Comparison
+        2 => .Body
+        3 => .Own(take_u64(bytes, mut at)?)
+        _ => fail refuse("unknown recorded trigger reader")
+    }
+    (id, mask, reader)
+}
+priv fn take_key_reader(bytes: [u8], mut at: u64) -> (u32, u64) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    (id, take_u64(bytes, mut at)?)
+}
+priv fn take_effect_class(bytes: [u8], mut at: u64) -> (u32, u64, u64) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    let value = take_u64(bytes, mut at)?
+    (id, value, take_u64(bytes, mut at)?)
+}
+priv fn take_effect_identity(bytes: [u8], mut at: u64) -> (u32, str, u64) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    let name = take_text(bytes, mut at)?
+    (id, name, take_u64(bytes, mut at)?)
+}
+priv fn take_context(bytes: [u8], mut at: u64) -> (u64, str) fails { exe.Invalid } {
+    let identity = take_u64(bytes, mut at)?
+    (identity, take_text(bytes, mut at)?)
+}
+priv fn take_unmatched(bytes: [u8], mut at: u64) -> (u64, u64) fails { exe.Invalid } {
+    let identity = take_u64(bytes, mut at)?
+    (identity, take_u64(bytes, mut at)?)
+}
+priv fn take_registries(bytes: [u8], mut at: u64) -> exe.registries.RegistryTables fails { exe.Invalid } {
+    let table = exe.registries.RegistryTables.empty()
+    table.triggers = take_named(bytes, mut at)?
+    table.trigger_classes = take_list(bytes, mut at) { b, mut at => try take_trigger_class(b, mut at) }?
+    table.trigger_key_readers = take_list(bytes, mut at) { b, mut at => try take_key_reader(b, mut at) }?
+    table.effects = take_named(bytes, mut at)?
+    table.effect_classes = take_list(bytes, mut at) { b, mut at => try take_effect_class(b, mut at) }?
+    table.effect_identities = take_list(bytes, mut at) { b, mut at => try take_effect_identity(b, mut at) }?
+    let contexts = take_list(bytes, mut at) { b, mut at => try take_context(b, mut at) }?
+    for (identity, name) in contexts { table.context_effect_names.insert(identity, name.clone()) }
+    let unmatched = take_list(bytes, mut at) { b, mut at => try take_unmatched(b, mut at) }?
+    for (identity, stand_in) in unmatched { table.unmatched.insert(identity, stand_in) }
+    table
+}
+
+priv fn take_category(bytes: [u8], mut at: u64) -> (u32, u64, str) fails { exe.Invalid } {
+    let id = take_u32(bytes, mut at)?
+    let mask = take_u64(bytes, mut at)?
+    (id, mask, take_text(bytes, mut at)?)
+}
+priv fn take_category_name(bytes: [u8], mut at: u64) -> (str, u64) fails { exe.Invalid } {
+    let name = take_text(bytes, mut at)?
+    (name, take_u64(bytes, mut at)?)
+}
+priv fn take_stat(bytes: [u8], mut at: u64) -> (str, str, bool) fails { exe.Invalid } {
+    let name = take_text(bytes, mut at)?
+    let label = take_text(bytes, mut at)?
+    (name, label, take_flag(bytes, mut at)?)
+}
+priv fn take_number(bytes: [u8], mut at: u64) -> (str, u32) fails { exe.Invalid } {
+    let name = take_text(bytes, mut at)?
+    (name, take_u32(bytes, mut at)?)
+}
+priv fn take_numbers(bytes: [u8], mut at: u64) -> exe.Part<Vec<(str, u32)>> fails { exe.Invalid } {
+    take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_number(c, mut at) }) }?
+}
+priv fn take_rule(bytes: [u8], mut at: u64) -> exe.auxiliary.Rule fails { exe.Invalid } {
+    let name = take_text(bytes, mut at)?
+    let label = take_text(bytes, mut at)?
+    let is_default = take_flag(bytes, mut at)?
+    exe.auxiliary.Rule { name, label, is_default, fulfilled: take_flag(bytes, mut at)? }
+}
+priv fn take_channels(bytes: [u8], mut at: u64) -> Vec<u32> fails { exe.Invalid } {
+    let channels: Vec<u32> = []
+    for _ in 0..exe.auxiliary.AIR_GRAPH_DISPLAYS { channels.push(take_u32(bytes, mut at)?) }
+    channels
+}
+priv fn take_float(bytes: [u8], mut at: u64) -> f32 fails { exe.Invalid } { std.f32.from_bits(take_u32(bytes, mut at)?) }
+priv fn take_colors(bytes: [u8], mut at: u64) -> Vec<[f32; 4]> fails { exe.Invalid } {
+    let colors: Vec<[f32; 4]> = []
+    for _ in 0..exe.auxiliary.AIR_GRAPH_DISPLAYS {
+        let color = [0.0f32; 4]
+        for part in 0u64..4 { color[part] = take_float(bytes, mut at)? }
+        colors.push(color)
+    }
+    colors
+}
+priv fn take_families(bytes: [u8], mut at: u64) -> exe.auxiliary.CategoryFamilies fails { exe.Invalid } {
+    let land = take_u64(bytes, mut at)?
+    let air = take_u64(bytes, mut at)?
+    let naval = take_u64(bytes, mut at)?
+    let ship_designer = take_u64(bytes, mut at)?
+    let tank_designer = take_u64(bytes, mut at)?
+    exe.auxiliary.CategoryFamilies { land, air, naval, ship_designer, tank_designer, plane_designer: take_u64(bytes, mut at)? }
+}
+priv fn take_auxiliary(bytes: [u8], mut at: u64) -> exe.auxiliary.Tables fails { exe.Invalid } {
+    exe.auxiliary.Tables {
+        equipment_categories: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_category(c, mut at) }) }?
+        category_names: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_category_name(c, mut at) }) }?
+        stat_metadata: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_stat(c, mut at) }) }?
+        ai_strategy_types: take_numbers(bytes, mut at)?
+        missions: take_numbers(bytes, mut at)?
+        equipment_missions: take_numbers(bytes, mut at)?
+        execution_types: take_numbers(bytes, mut at)?
+        order_types: take_numbers(bytes, mut at)?
+        selectors: take_numbers(bytes, mut at)?
+        rules: take_part(bytes, mut at) { b, mut at => try take_list(b, mut at, { c, mut at => try take_rule(c, mut at) }) }?
+        air_graph_channels: take_part(bytes, mut at) { b, mut at => try take_channels(b, mut at) }?
+        air_graph_colors: take_part(bytes, mut at) { b, mut at => try take_colors(b, mut at) }?
+        air_graph_scale: take_part(bytes, mut at) { b, mut at => try take_float(b, mut at) }?
+        air_detection_override_prefix: take_part(bytes, mut at) { b, mut at => try take_text(b, mut at) }?
+        category_families: take_part(bytes, mut at) { b, mut at => try take_families(b, mut at) }?
+    }
+}
+priv fn take_variables(bytes: [u8], mut at: u64) -> exe.variables.VariableTables fails { exe.Invalid } {
+    exe.variables.VariableTables {
+        global: take_texts(bytes, mut at)?
+        country: take_texts(bytes, mut at)?
+        state: take_texts(bytes, mut at)?
+        unit_leader: take_texts(bytes, mut at)?
+        industrial_organisation: take_texts(bytes, mut at)?
+        project: take_texts(bytes, mut at)?
+    }
+}
+
+priv fn take_property(bytes: [u8], mut at: u64) -> exe.numeric.Property fails { exe.Invalid } {
+    let name = take_text(bytes, mut at)?
+    let tag = take_u8(bytes, mut at)?
+    if tag == 0 {
+        let scope = take_u8(bytes, mut at)?
+        if scope > 3 { fail refuse("unknown recorded numeric scope") }
+        let ordinal = take_u32(bytes, mut at)?
+        return exe.numeric.Property { name, identity: .Scope { scope: std.arena.Ordinal.of(scope.to_u64()), ordinal, handler_rva: take_u32(bytes, mut at)? } }
+    }
+    if tag != 1 { fail refuse("unknown recorded numeric identity") }
+    let vtable_rva = take_u32(bytes, mut at)?
+    let value_reader_rva = take_u32(bytes, mut at)?
+    exe.numeric.Property { name, identity: .Callback { vtable_rva, value_reader_rva, input_reader_rva: take_u32(bytes, mut at)? } }
+}
+priv fn take_numeric(bytes: [u8], mut at: u64) -> exe.numeric.Tables fails { exe.Invalid } {
+    exe.numeric.Tables { properties: take_list(bytes, mut at) { b, mut at => try take_property(b, mut at) }? }
+}
+
+priv fn take_object(bytes: [u8], mut at: u64) -> exe.commands.Object fails { exe.Invalid } {
+    let number = take_u8(bytes, mut at)?.to_u64()
+    if number >= exe.commands.Object.COUNT { fail refuse("unknown recorded command object") }
+    std.arena.Ordinal.of(number)
+}
+priv fn take_source(bytes: [u8], mut at: u64) -> exe.commands.Source fails { exe.Invalid } {
+    let tag = take_u8(bytes, mut at)?
+    if tag > 7 { fail refuse("unknown recorded command source") }
+    let field = take_u32(bytes, mut at)?
+    match tag {
+        0 => .Country(field)
+        1 => .Reference(field, take_object(bytes, mut at)?)
+        2 => .References(field, take_object(bytes, mut at)?)
+        3 => .Pointer(field, take_object(bytes, mut at)?)
+        4 => .Province(field)
+        5 => .Building { definition: field, state: take_u32(bytes, mut at)? }
+        6 => .NavalSide { combat: field, side: take_u32(bytes, mut at)? }
+        _ => .ScriptCountry { pointer: field, length: take_u32(bytes, mut at)? }
+    }
+}
+priv fn take_kind(bytes: [u8], mut at: u64) -> exe.commands.Kind fails { exe.Invalid } {
+    let vtable = take_u32(bytes, mut at)?
+    let name = take_text(bytes, mut at)?
+    let tag = take_u8(bytes, mut at)?
+    if tag > 1 { fail refuse("unknown recorded command token") }
+    let value = take_u32(bytes, mut at)?
+    let token: exe.commands.Token = if tag == 0 { .Constant(value) } else { .Word(value) }
+    let tag = take_u8(bytes, mut at)?
+    let field = take_u32(bytes, mut at)?
+    let target: exe.commands.Target = match tag {
+        0 => .Unknown
+        1 => .Country(field)
+        2 => .Group(field)
+        3 => .Unit(field)
+        4 => .Units(field)
+        5 => .Wings(field)
+        6 => .Sources(take_list(bytes, mut at) { b, mut at => try take_source(b, mut at) }?)
+        _ => fail refuse("unknown recorded command target")
+    }
+    exe.commands.Kind { vtable, name, token, target }
+}
+priv fn take_pair(bytes: [u8], mut at: u64) -> (u32, u32) fails { exe.Invalid } {
+    let first = take_u32(bytes, mut at)?
+    (first, take_u32(bytes, mut at)?)
+}
+priv fn take_commands(bytes: [u8], mut at: u64) -> exe.commands.CommandTables fails { exe.Invalid } {
+    let kinds = take_list(bytes, mut at) { b, mut at => try take_kind(b, mut at) }?
+    let objects = take_list(bytes, mut at) { b, mut at => try take_pair(b, mut at) }?
+    exe.commands.CommandTables { kinds, objects }
+}
+
+priv fn take_folded(bytes: [u8], mut at: u64) -> (u32, u32) fails { exe.Invalid } {
+    let point = take_u32(bytes, mut at)?
+    (point, take_u8(bytes, mut at)?.to_u32())
+}
+priv fn take_folding(bytes: [u8], mut at: u64) -> exe.folding.Table fails { exe.Invalid } {
+    let pairs = take_list(bytes, mut at) { b, mut at => try take_folded(b, mut at) }?
+    exe.folding.Table.from_pairs(pairs)?
+}
+
+priv fn take_slot(bytes: [u8], mut at: u64) -> exe.cursors.CursorSlot fails { exe.Invalid } {
+    let tag = take_u8(bytes, mut at)?
+    if tag > 1 { fail refuse("unknown recorded cursor slot tag") }
+    let text = take_text(bytes, mut at)?
+    if tag == 0 { exe.cursors.CursorSlot.validated(text) } else { .Unusable(text) }
+}
+priv fn take_binding(bytes: [u8], mut at: u64) -> (exe.cursors.CursorAction, u32) fails { exe.Invalid } {
+    let .Some(action) = exe.cursors.CursorAction.from_u8(take_u8(bytes, mut at)?) else { fail refuse("unknown recorded cursor action") }
+    (action, take_u32(bytes, mut at)?)
+}
+priv fn take_cursors(bytes: [u8], mut at: u64) -> exe.cursors.CursorTable fails { exe.Invalid } {
+    let slots = take_list(bytes, mut at) { b, mut at => try take_slot(b, mut at) }?
+    let bindings = take_list(bytes, mut at) { b, mut at => try take_binding(b, mut at) }?
+    exe.cursors.CursorTable.from_slots(move slots, bindings)
+}

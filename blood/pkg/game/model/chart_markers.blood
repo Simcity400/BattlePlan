@@ -1,0 +1,28 @@
+/// Marks and words on charts.
+namespace game.model.chart_markers
+
+pub const POWER_SPEND_MARKERS: str = "Power spend markers: each payment is in the recorded log PowerSpendPayments, which no dataset reads as occurrences; politics.power-spending holds totals since the stretch began"
+
+/// Which side of the balance of power a range lies on: -1, 0 for both, or 1.
+pub fn bop_range_side(min_raw: i64, max_raw: i64) -> i8 { if max_raw <= 0 { -1 } else if min_raw >= 0 { 1 } else { 0 } }
+/// The borders of the ranges inside the shown part, and the middle.
+pub fn bop_interior_thresholds(ranges: [(i64, i64)], min_raw: i64, max_raw: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for (a, b) in ranges {
+        if a > min_raw && a < max_raw { out.push(a) }
+        if b > min_raw && b < max_raw { out.push(b) }
+    }
+    if min_raw < 0 && max_raw > 0 { out.push(0) }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The name of a group of threat changes, and how many it hides.
+pub fn format_threat_group(lead_reason: str, lead_delta: Option<i64>, count: u64) -> (str, Option<str>) {
+    let detail: Option<str> = if count > 1 { .Some("+${count - 1} More") } else { .None }
+    let .Some(delta) = lead_delta else { return (lead_reason.clone(), detail) }
+    let sign = if delta > 0 { "+" } else if delta < 0 { "\u{2212}" } else { "" }
+    let amount = game.values.fixed5.trimmed(delta.unsigned_abs())
+    ("$lead_reason ($sign$amount%)", detail)
+}

@@ -1,0 +1,25 @@
+unit = "X6"
+folders = ["pkg/x86", "pkg/lua"]
+compare = "python blood/parity/X6/compare.py --game GAME --mod MOD --work DIR"
+reference = "the libraries iced-x86 and mlua themselves, and the Rust app's Defines, so `blood.py compare` has no program for it"
+
+[[allowed]]
+part = "lua"
+ours = "only the script can tell what"
+reason = """
+A key that a table doesn't have, behind a metatable whose __index is a function, a text or an object of C. The Rust app
+keeps Lua and lets it answer. Ours has taken the values out by then and refuses by name. No define file of the game or
+of the mod has one."""
+lines = 15
+agreed = "the lead, 2026-12-24, 06:57"
+
+[[allowed]]
+part = "lua"
+ours = "'756e636f6c6c6563746564' = "
+reason = """
+What collectgarbage("count") says before Lua has collected for the first time: about 1 KB less than in the Rust app,
+where the library mlua has made garbage by then. After a collection both say the same. So the two collect at other
+moments. A script can see that in one more way: a text key that it takes out of a table and sets again may come to stand
+in another place of the order if Lua has collected in between. The defines of the game and of the mod are equal."""
+lines = 2
+agreed = "waits for the lead"

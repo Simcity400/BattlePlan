@@ -1,0 +1,35 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirLossSites {}
+
+pub fn AirLossSites.sites() -> [AirLossSitesSite; 2] { sys.missing() }
+pub const AirLossSites.WRITER_RVA: exe.Rva = exe.Rva { at: 0xcb96a0 }
+
+@derive(Copy, Eq)
+pub struct AirLossSitesChange { pub country: u32, pub area: u32, pub daily_slot: u32, pub enemy: u8, pub cause: i32, pub fields: [i64; 2] }
+
+pub struct AirLossSitesGathered {
+    pub area: u32
+    pub game: u64
+    pub hour: i32
+    pub family: u32
+    pub snapshot: AirLossSitesSnapshot
+    pub opponent: Option<u32>
+}
+
+pub struct AirLossSitesSite { pub name: str, pub rva: exe.Rva }
+
+pub struct AirLossSitesSnapshot { pub country: u32, pub area: u32, pub enemy: u8, pub cause: i32, pub family_base: u32, pub fields: [i64; 2] }
+
+@derive(Copy, Eq)
+pub struct RosterRow { pub country: u32, pub eligible: bool }
+
+pub fn AirLossSites.after_checked(singleton: u64, game: u64, before: AirLossSitesSnapshot) -> AirLossSitesChange needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.before(game: u64, receiver: u64, area: u32, enemy: u8, cause: i32, family_base: u32) -> AirLossSitesSnapshot needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.gather(singleton: u64, receiver: u64, wing: u64, area: u64, enemy: u8, cause: i32, tags: [u64; 2]) -> Option<AirLossSitesGathered> needs { engine.memory.Game } { sys.missing() }
+pub fn AirLossSites.opponent(tags: [u64; 2], enemy: u8) -> Option<u32> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.roster(game: u64, mut output: Vec<RosterRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.selected_family(wing: u64, enemy: u8) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.selected_indices(family: u32, cause: i32) -> [u32; 2] fails { engine.memory.Refused } { sys.missing() }
+pub fn AirLossSites.wing_count(game: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

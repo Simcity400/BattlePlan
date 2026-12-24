@@ -1,0 +1,8 @@
+namespace engine.equipment
+
+@derive(Copy)
+pub struct GameScoreCountry {}
+
+pub fn GameScoreCountry.field<T: engine.memory.Raw>(pointer: u64, offset: u64, error: str) -> T needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameScoreCountry.read_slot_zero(countries: engine.memory.List) -> Option<engine.memory.Country> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn GameScoreCountry.vtable(pointer: u64, rva: exe.Rva, error: str) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

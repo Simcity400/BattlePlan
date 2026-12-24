@@ -1,0 +1,23 @@
+namespace engine.air
+
+@derive(Copy)
+pub struct AirKamikaze {}
+
+pub const AirKamikaze.SCENARIO_REFUSALS: [str; 7] = ["air history scenario channel 10 unreadable", "air history scenario channel 17 unreadable", "air history scenario channel 51 unreadable", "air history scenario channel 58 unreadable", "air history scenario channel 44 unreadable", "air history scenario channel 24 unreadable", "air history scenario channel 65 unreadable"]
+
+@derive(Copy, Eq)
+pub struct TaskForceCombat { pub province: u32, pub area: u32 }
+
+pub struct WindowScratch {}
+
+@derive(Copy, Eq)
+pub struct WindowState { pub history: u64, pub capacity: u32, pub current: u32, pub wrapped: bool }
+
+pub fn AirKamikaze.authenticate_roots(countries: engine.country.CountryReader, roots: [u64], slot: (u64) -> u32) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirKamikaze.country_air_roots(game_state: u64, first: u64, step: u64, mut output: Vec<u64>) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn AirKamikaze.history_windows(histories: [u64], mut scratch: WindowScratch, each: (u64, WindowState, [[i64; 9]], [Option<str>]) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn AirKamikaze.region_slots(roots: [u64], each: (u64, u32, u64) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn AirKamikaze.task_force_combats(country: engine.memory.Country, emit: (TaskForceCombat) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn WindowScratch.new() -> WindowScratch { sys.missing() }
+pub fn WindowScratch.allocated_bytes(scratch: WindowScratch) -> u64 { sys.missing() }
+pub fn WindowState.order(state: WindowState) -> Vec<(u32, u64)> { sys.missing() }

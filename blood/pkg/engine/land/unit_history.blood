@@ -1,0 +1,34 @@
+namespace engine.land
+
+@derive(Copy)
+pub struct UnitHistory {}
+
+pub struct SeedVtables {}
+
+pub struct UnitHistoryEntry {
+    pub name: Vec<u8>
+    pub custom_name: Vec<u8>
+    pub kind: i32
+    pub target_country: u32
+    pub hour: i32
+    pub medal: Option<(i32, i32)>
+    pub medal_enabled: u8
+    pub medal_count: u8
+    pub inherit: u8
+    pub multiplier: i64
+    pub orders: i32
+    pub provinces: Vec<u32>
+    pub sunk_ship: Option<u64>
+}
+
+pub struct UnitHistoryRoots { pub history: u64, pub store: u64, pub amount: i32 }
+
+pub fn UnitHistory.batch_officer_and_career(armies: [u64], mut out: [(Result<i64, engine.memory.Refused>, Result<i32, engine.memory.Refused>)]) needs { engine.memory.Game } { sys.missing() }
+pub fn UnitHistory.career_counter(army: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitHistory.entry(address: u64) -> UnitHistoryEntry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitHistory.officer_experience(army: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitHistory.province_count(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitHistory.province_counts(addresses: [u64], mut out: [Result<u32, engine.memory.Refused>]) needs { engine.memory.Game } { sys.missing() }
+pub fn UnitHistory.roots(seed: engine.army.DivisionSeed) -> UnitHistoryRoots needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn UnitHistory.validate_seed_with(move vtables: SeedVtables, seed: engine.army.DivisionSeed) fails { engine.memory.Refused } { sys.missing() }
+pub fn SeedVtables.resolve() -> SeedVtables needs { exe.sites.Sites } { sys.missing() }
