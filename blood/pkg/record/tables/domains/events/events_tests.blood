@@ -1,0 +1,113 @@
+/// The feed's rules, and that no damaged feed is read.
+namespace record.tables.domains.events
+
+priv const NOBODY: EventFeedScript = EventFeedScript {
+    token_start: 0, token_len: 0, scope_start: 0, scope_len: 0, native_event: .None, instance: .None, option: .None, country_target: .None, numeric_target: .None
+    token_unrecorded: false, scope_unrecorded: false, change: .None, lifecycle: .None, days: .None
+}
+
+priv fn feed() -> EventFeedHistoryRow {
+    let row: EventFeedHistoryRow = record.rows.Row.blank(uint.U128.ZERO)
+    row.generation = 9
+    row.read_hour = 12
+    row.coverage = .Complete
+    row.counts = .Some(EventFeedCounts { acquired: 2, settled: 2, failed: 0, rejected: 0 })
+    row.windows = .Value(record.rows.Value.zero())
+    row.events.list = [EventFeedEvent {
+        sequence: 4, age: 29, source: .Annex, actor: EventFeedCountry { reference: 3, id: 2, instance: std.u32.MAX }, target: EventFeedCountry { reference: 0, id: 0, instance: 7 }
+        cause: .Value(EventFeedCause { route: .PeaceAnnex, within: .PeaceApplication, conference: .Some(0x7_0000_0031), state: .None, ally: .None, reason: .None, flags: 2 }), script: .None
+    }]
+    row
+}
+
+priv fn valid(row: EventFeedHistoryRow) -> bool { (try check_event_feed_history(row)).is_ok() }
+
+test "a feed comes back whole, and no part of it does" {
+    let row = feed()
+    assert valid(row) && row.hour_of(row.events.list[0]) == -17
+    let out = std.bytes.Bytes.new()
+    let rows: Vec<EventFeedHistoryRow> = [row]
+    record.rows.put_rows(rows, mut out)?
+    let at: u64 = 0
+    assert record.rows.take_rows<EventFeedHistoryRow>(1, out, mut at)? == rows
+    for end in 0..out.len() {
+        at = 0
+        assert (try record.rows.take_rows<EventFeedHistoryRow>(1, out.view_of()[..end], mut at)).is_err()
+    }
+}
+
+test "nothing happened, a part was missed, and nobody knows are three things" {
+    let row = feed()
+    row.events.list = []
+    assert valid(row)
+    row.coverage = .Partial
+    assert valid(row)
+    row.coverage = .Unavailable
+    assert !valid(row)
+    row.failure = .Some(std.bytes.of_str("missed producer"))
+    assert valid(row)
+    row.coverage = .Complete
+    assert !valid(row)
+}
+
+test "counts and order have to fit the entries" {
+    let row = feed()
+    row.counts = .Some(EventFeedCounts { acquired: 2, settled: 3, failed: 0, rejected: 0 })
+    assert !valid(row)
+    let twice = feed()
+    twice.events.list.push(twice.events.list[0])
+    assert !valid(twice)
+    let open = feed()
+    open.coverage = .Unavailable
+    open.failure = .Some(std.bytes.of_str("native dispatcher escaped"))
+    open.counts = .Some(EventFeedCounts { acquired: 1, settled: 0, failed: 0, rejected: 0 })
+    open.outstanding = 1
+    assert valid(open)
+    open.events.list[0].source = .Declaration
+    assert !valid(open)
+}
+
+test "a script's operands lie inside the row" {
+    let row = feed()
+    row.script_tokens = std.bytes.of_str("synthetic.1")
+    row.script_scopes = [record.rows.Value.zero(), record.rows.Value.zero()]
+    row.events.list[0].source = .EventOption
+    let script = NOBODY
+    script.token_len = 11
+    script.scope_len = 2
+    script.option = .Some(std.i32.MIN)
+    row.events.list[0].script = .Some(script)
+    assert valid(row) && row.token(script) == std.bytes.of_str("synthetic.1").view_of()
+    row.script_scopes[0].bindings = [0, 2, 0]
+    assert !valid(row)
+    row.script_scopes[0].bindings = [0, 1, 0]
+    row.script_scopes[1].country_id = .Some(1)
+    assert !valid(row)
+    row.script_scopes[1].country = 5_000
+    row.script_scopes[1].country_attempted = true
+    assert valid(row)
+    script.token_len = 12
+    row.events.list[0].script = .Some(script)
+    assert !valid(row)
+}
+
+test "routes keep their numbers and names" {
+    let known: u64 = 0
+    for code in 0u32..256 {
+        if (try EventFeedRoute.of(code.to_u8())) is .Ok(route) {
+            known += 1
+            assert route.code() == code.to_u8()
+            assert EventFeedRoute.named(route.name()) == (if route == .None { .None } else { .Some(route) })
+        }
+    }
+    assert known == 73
+}
+
+test "a family of the map's events is whole or says why not" {
+    let health = MapEventFamilyHealth { installed: true, enabled: true, complete: true, faults: MapEventFaults { bits: 0 }, missed: 0 }
+    health.check()?
+    health.faults.insert(.Read)
+    assert (try health.check()).is_err()
+    assert (try MapEventFaults.from_bits(0x100)).is_err()
+    assert [fault.name() for fault in MapEventFaults.from_bits(0x21)?.list()] == ["unavailable", "unwind"]
+}

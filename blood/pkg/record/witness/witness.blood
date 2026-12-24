@@ -1,0 +1,238 @@
+/// The last words of a collector that failed: 256 bytes that are written without asking for memory. They say where it
+/// failed and which hours had not reached the disk.
+namespace record.witness
+
+pub const FILE_NAME: str = "collector-failure.bin"
+pub const NOT_CONTINUED_FILE_NAME: str = "not-continued.json"
+pub const BYTES: u64 = 256
+priv const MAGIC: str = "H4OOM\0\0\0"
+priv const CHECK_AT: u64 = 252
+priv const INVALID: str = "invalid collector terminal witness"
+priv const NONCANONICAL: str = "noncanonical collector terminal witness"
+
+/// What the collector was doing. The numbers begin at 1.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum FailurePhase { Bootstrap, Callback, Acquisition, Raw, Decode, Extended, Spool, Encode, Map, Status, Teardown, Journal, SpoolHelper, History, Unphased, Hook }
+
+pub fn FailurePhase.number(phase: FailurePhase) -> u8 { std.arena.Ordinal.index(phase).to_u8() + 1 }
+
+/// The phase that the collector's own sites are named with. `Unphased` has no name.
+pub fn FailurePhase.parse(name: str) -> Option<FailurePhase> {
+    match name {
+        "bootstrap" => .Some(.Bootstrap)
+        "callback" => .Some(.Callback)
+        "acquisition" => .Some(.Acquisition)
+        "raw" => .Some(.Raw)
+        "decode" => .Some(.Decode)
+        "extended" => .Some(.Extended)
+        "spool" => .Some(.Spool)
+        "encode" => .Some(.Encode)
+        "map" => .Some(.Map)
+        "status" => .Some(.Status)
+        "teardown" => .Some(.Teardown)
+        "journal" => .Some(.Journal)
+        "spool-helper" => .Some(.SpoolHelper)
+        "history" => .Some(.History)
+        "hook" => .Some(.Hook)
+        _ => .None
+    }
+}
+
+/// What went wrong. The numbers begin at 1.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum FailureCode { Reserve, Box, SizeOverflow, Thread, Native }
+
+pub fn FailureCode.number(code: FailureCode) -> u8 { std.arena.Ordinal.index(code).to_u8() + 1 }
+
+/// Hours that were recorded and never reached the disk.
+@derive(Copy, Eq)
+pub struct UncommittedRange { pub campaign: [u8; 36], pub branch: u64, pub load_signal: Option<i64>, pub first_hour: i32, pub last_hour: i32 }
+
+pub fn UncommittedRange.is_valid(range: UncommittedRange) -> bool { range.first_hour <= range.last_hour && is_campaign_uuid(range.campaign) }
+
+@derive(Copy, Eq)
+pub struct TerminalWitness {
+    pub session: u64
+    pub process_start_time: u64
+    pub campaign: Option<[u8; 36]>
+    pub branch: Option<u64>
+    pub load_signal: Option<i64>
+    pub failed_hour: Option<i32>
+    pub committed_campaign: Option<[u8; 36]>
+    pub committed_segment: Option<u32>
+    pub committed_bytes: u64
+    pub pending_campaign: Option<[u8; 36]>
+    pub pending_segment: Option<u32>
+    pub pending_bytes: u64
+    pub uncommitted: Option<UncommittedRange>
+    /// The numbers of a `FailurePhase` and a `FailureCode`.
+    pub phase: u8
+    pub code: u8
+    pub drain_complete: bool
+}
+
+pub fn is_campaign_uuid(bytes: [u8]) -> bool {
+    if bytes.len() != 36 { return false }
+    for i in 0..bytes.len() {
+        let byte = bytes[i]
+        let hex = (byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F')
+        if (if i == 8 || i == 13 || i == 18 || i == 23 { byte != '-' } else { !hex }) { return false }
+    }
+    true
+}
+
+priv fn put_u32(mut bytes: [u8], at: u64, value: u32) { for i in 0u64..4 { bytes[at + i] = (value >> (i * 8).to_u32()).to_u8() } }
+priv fn put_u64(mut bytes: [u8], at: u64, value: u64) { for i in 0u64..8 { bytes[at + i] = (value >> (i * 8)).to_u8() } }
+priv fn put_campaign(mut bytes: [u8], at: u64, campaign: [u8; 36]) { for i in 0u64..36 { bytes[at + i] = campaign[i] } }
+priv fn put_check(mut bytes: [u8]) { put_u32(mut bytes, CHECK_AT, std.hash.crc32(bytes[..CHECK_AT])) }
+
+/// Writes the witness over `bytes`, all 256 of them. Asks for no memory.
+pub fn TerminalWitness.encode_into(x: TerminalWitness, mut bytes: [u8]) requires bytes.len() == BYTES {
+    for i in 0..BYTES { bytes[i] = 0 }
+    for i in 0u64..8 { bytes[i] = MAGIC.byte(i) }
+    bytes[8] = 1
+    bytes[10] = (record.rows.flag(x.campaign.is_some(), 0) | record.rows.flag(x.branch.is_some(), 1) | record.rows.flag(x.load_signal.is_some(), 2)
+        | record.rows.flag(x.failed_hour.is_some(), 3) | record.rows.flag(x.committed_segment.is_some(), 4) | record.rows.flag(x.drain_complete, 5)
+        | record.rows.flag(x.committed_campaign.is_some(), 6) | record.rows.flag(x.pending_campaign.is_some(), 7)).to_u8()
+    bytes[11] = x.phase
+    bytes[12] = x.code
+    let signalled = if x.uncommitted is .Some(range) { range.load_signal.is_some() } else { false }
+    bytes[13] = (record.rows.flag(x.pending_segment.is_some(), 0) | record.rows.flag(x.uncommitted.is_some(), 1) | record.rows.flag(signalled, 2)).to_u8()
+    put_u64(mut bytes, 16, x.session)
+    put_u64(mut bytes, 24, x.process_start_time)
+    if x.campaign is .Some(campaign) { put_campaign(mut bytes, 32, campaign) }
+    if x.branch is .Some(branch) { put_u64(mut bytes, 68, branch) }
+    if x.load_signal is .Some(signal) { put_u64(mut bytes, 76, signal.to_u64()) }
+    if x.failed_hour is .Some(hour) { put_u32(mut bytes, 84, hour.to_u32()) }
+    if x.committed_segment is .Some(segment) { put_u32(mut bytes, 88, segment) }
+    put_u64(mut bytes, 92, x.committed_bytes)
+    if x.committed_campaign is .Some(campaign) { put_campaign(mut bytes, 100, campaign) }
+    if x.pending_campaign is .Some(campaign) { put_campaign(mut bytes, 136, campaign) }
+    if x.pending_segment is .Some(segment) { put_u32(mut bytes, 172, segment) }
+    put_u64(mut bytes, 176, x.pending_bytes)
+    if x.uncommitted is .Some(range) {
+        put_campaign(mut bytes, 184, range.campaign)
+        put_u64(mut bytes, 220, range.branch)
+        if range.load_signal is .Some(signal) { put_u64(mut bytes, 228, signal.to_u64()) }
+        put_u32(mut bytes, 236, range.first_hour.to_u32())
+        put_u32(mut bytes, 240, range.last_hour.to_u32())
+    }
+    put_check(mut bytes)
+}
+
+/// The same as one of `total` records of a bundle.
+pub fn TerminalWitness.encode_bundle_record(x: TerminalWitness, mut bytes: [u8], index: u32, total: u32) requires bytes.len() == BYTES {
+    x.encode_into(mut bytes)
+    if total > 1 {
+        put_u32(mut bytes, 244, total)
+        put_u32(mut bytes, 248, index)
+        put_check(mut bytes)
+    }
+}
+
+/// The witness that lies ready before anything failed: who would be speaking, and nothing else.
+pub fn prepare_into(session: u64, process_start_time: u64, mut bytes: [u8]) requires bytes.len() == BYTES {
+    TerminalWitness {
+        session, process_start_time, campaign: .None, branch: .None, load_signal: .None, failed_hour: .None, committed_campaign: .None, committed_segment: .None, committed_bytes: 0
+        pending_campaign: .None, pending_segment: .None, pending_bytes: 0, uncommitted: .None, phase: 0, code: 0, drain_complete: false
+    }.encode_into(mut bytes)
+}
+
+/// The session and the start of the process that a witness was prepared for, while nothing has failed.
+pub fn decode_prepared(bytes: [u8]) -> (u64, u64) fails { record.Invalid } {
+    let x = decode_inner(bytes, true)?
+    (x.session, x.process_start_time)
+}
+
+pub fn TerminalWitness.decode(bytes: [u8]) -> TerminalWitness fails { record.Invalid } { decode_inner(bytes, false)? }
+
+/// How many records the bundle has that this one belongs to.
+pub fn bundle_count(bytes: [u8]) -> u64 fails { record.Invalid } {
+    let _ = decode_inner(bytes, false)?
+    std.num.max(std.bytes.load_u32_le(bytes, 244), 1).to_u64()
+}
+
+/// Every record of a bundle. They tell of one failure, so they agree on everything but what each still held.
+pub fn decode_bundle(bytes: [u8]) -> Vec<TerminalWitness> fails { record.Invalid } {
+    if bytes.len() < BYTES { fail record.Invalid { why: "incomplete collector terminal bundle" } }
+    let count = bundle_count(bytes[..BYTES])?
+    if bytes.len() % BYTES != 0 || bytes.len() / BYTES != count { fail record.Invalid { why: "incomplete collector terminal bundle" } }
+    let records: Vec<TerminalWitness> = []
+    for i in 0..count {
+        let one = bytes[i * BYTES..(i + 1) * BYTES]
+        let x = decode_inner(one, false)?
+        let alike = i == 0 || (x.session == records[0].session && x.process_start_time == records[0].process_start_time && x.phase == records[0].phase
+            && x.code == records[0].code && x.drain_complete == records[0].drain_complete && x.failed_hour is .None)
+        if bundle_count(one)? != count || std.bytes.load_u32_le(one, 248).to_u64() != i || !alike { fail record.Invalid { why: "inconsistent collector terminal bundle" } }
+        records.push(x)
+    }
+    records
+}
+
+priv fn is_empty(bytes: [u8], from: u64, until: u64) -> bool {
+    for byte in bytes[from..until] { if byte != 0 { return false } }
+    true
+}
+
+priv fn campaign_at(bytes: [u8], at: u64, held: bool) -> Option<[u8; 36]> {
+    if !held { return .None }
+    let campaign: [u8; 36] = [0; 36]
+    for i in 0u64..36 { campaign[i] = bytes[at + i] }
+    .Some(campaign)
+}
+
+priv fn u32_at(bytes: [u8], at: u64, held: bool) -> Option<u32> { if held { .Some(std.bytes.load_u32_le(bytes, at)) } else { .None } }
+priv fn u64_at(bytes: [u8], at: u64, held: bool) -> Option<u64> { if held { .Some(std.bytes.load_u64_le(bytes, at)) } else { .None } }
+priv fn i64_at(bytes: [u8], at: u64, held: bool) -> Option<i64> { if held { .Some(std.bytes.load_u64_le(bytes, at).to_i64()) } else { .None } }
+
+priv fn check_head(bytes: [u8], prepared: bool) -> bool {
+    if bytes.len() != BYTES { return false }
+    for i in 0u64..8 { if bytes[i] != MAGIC.byte(i) { return false } }
+    if bytes[8] != 1 || bytes[9] != 0 || bytes[13] > 7 || bytes[14] != 0 || bytes[15] != 0 { return false }
+    if prepared {
+        if !is_empty(bytes, 10, 14) || !is_empty(bytes, 244, CHECK_AT) { return false }
+    } else {
+        if bytes[11] == 0 || bytes[12] == 0 { return false }
+        let (count, index) = (std.bytes.load_u32_le(bytes, 244), std.bytes.load_u32_le(bytes, 248))
+        if count == 1 || (count == 0 && index != 0) || (count > 1 && index >= count) { return false }
+    }
+    std.hash.crc32(bytes[..CHECK_AT]) == std.bytes.load_u32_le(bytes, CHECK_AT)
+}
+
+priv fn decode_inner(bytes: [u8], prepared: bool) -> TerminalWitness fails { record.Invalid } {
+    if !check_head(bytes, prepared) { fail record.Invalid { why: INVALID } }
+    if !prepared && (bytes[11] > 16 || bytes[12] > 5) { fail record.Invalid { why: "unsupported collector terminal failure code" } }
+    let (flags, more) = (bytes[10], bytes[13])
+    // Whatever a flag says is not there is written as zeros.
+    for (flag, from, until) in [(1u8, 32u64, 68u64), (2, 68, 76), (4, 76, 84), (8, 84, 88), (16, 88, 92), (64, 100, 136), (128, 136, 172)] {
+        if flags & flag == 0 && !is_empty(bytes, from, until) { fail record.Invalid { why: NONCANONICAL } }
+    }
+    if (more & 1 == 0 && !is_empty(bytes, 172, 176)) || (more & 2 == 0 && (more & 4 != 0 || !is_empty(bytes, 184, 244))) || (more & 4 == 0 && !is_empty(bytes, 228, 236)) {
+        fail record.Invalid { why: NONCANONICAL }
+    }
+    let uncommitted: Option<UncommittedRange> = .None
+    if campaign_at(bytes, 184, more & 2 != 0) is .Some(campaign) {
+        uncommitted = .Some(UncommittedRange {
+            campaign, branch: std.bytes.load_u64_le(bytes, 220), load_signal: i64_at(bytes, 228, more & 4 != 0)
+            first_hour: std.bytes.load_u32_le(bytes, 236).to_i32(), last_hour: std.bytes.load_u32_le(bytes, 240).to_i32()
+        })
+    }
+    let x = TerminalWitness {
+        session: std.bytes.load_u64_le(bytes, 16), process_start_time: std.bytes.load_u64_le(bytes, 24)
+        campaign: campaign_at(bytes, 32, flags & 1 != 0), branch: u64_at(bytes, 68, flags & 2 != 0), load_signal: i64_at(bytes, 76, flags & 4 != 0)
+        failed_hour: if flags & 8 != 0 { .Some(std.bytes.load_u32_le(bytes, 84).to_i32()) } else { .None }
+        committed_campaign: campaign_at(bytes, 100, flags & 64 != 0), committed_segment: u32_at(bytes, 88, flags & 16 != 0), committed_bytes: std.bytes.load_u64_le(bytes, 92)
+        pending_campaign: campaign_at(bytes, 136, flags & 128 != 0), pending_segment: u32_at(bytes, 172, more & 1 != 0), pending_bytes: std.bytes.load_u64_le(bytes, 176)
+        uncommitted, phase: bytes[11], code: bytes[12], drain_complete: flags & 32 != 0
+    }
+    if !x.agrees() { fail record.Invalid { why: "invalid collector terminal context" } }
+    x
+}
+
+/// Bytes have a segment, a segment has a campaign, and campaigns have a name that can be one.
+priv fn TerminalWitness.agrees(x: TerminalWitness) -> bool {
+    for campaign in [x.campaign, x.committed_campaign, x.pending_campaign] { if campaign is .Some(id) && !is_campaign_uuid(id) { return false } }
+    if x.uncommitted is .Some(range) && !range.is_valid() { return false }
+    (x.committed_segment.is_some() || x.committed_bytes == 0) && x.committed_segment.is_some() == x.committed_campaign.is_some()
+        && (x.pending_segment.is_some() || x.pending_bytes == 0) && (x.pending_segment is .None || x.pending_campaign.is_some())
+}

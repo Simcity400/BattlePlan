@@ -1,0 +1,83 @@
+/// Names of operative missions, and what a character's traits say.
+namespace record.tables.domains.intelligence
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct CachedModifier {
+    pub definition: u32
+    pub value: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct AdvisorModifierCache {
+    pub entries: Vec<CachedModifier>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OperativeEffect {
+    pub owned_states: i32
+    pub network_gain_scale: i32
+    pub trade_opinion: Option<i64>
+    pub modifiers: Vec<OperativeEffectModifier>
+}
+
+@derive(Eq, record.rows.Value)
+pub struct OperativeEffectModifier {
+    pub key: u32
+    pub value: i64
+    pub sources: Option<[Vec<game.values.modifier_breakdown.Node>; 3]>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct TradeInfluence {
+    pub owner: u32
+    pub value: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct DiplomaticPressure {
+    pub owner: u32
+    pub acceptance: i64
+    pub tension: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OperationRequirement {
+    pub amount: i64
+    pub days: i32
+    pub archetype: u32
+    pub equipment: u8
+    pub uses_time: u8
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OperationEquipment {
+    pub variant: u64
+    pub archetype: u32
+    pub amount: i64
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct OperationEquipmentTotal {
+    pub archetype: u32
+    pub amount: i64
+}
+
+@derive(Eq, record.rows.Value)
+pub struct ScientistTemplateOrigin {
+    pub file: Vec<u8>
+    pub line: u32
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AgencyBufferedOffer {
+    pub definition: u32
+    pub country: u32
+    pub state: Option<u32>
+    pub duration: Option<i32>
+}
+
+@derive(Eq, Copy, record.rows.Value)
+pub struct AgencyBufferedOperation {
+    pub operation: u64
+    pub state: Option<u32>
+}
