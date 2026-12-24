@@ -127,3 +127,48 @@ test "1.20.2: the readers of sea battles find what moved in ships, wings, defini
         }
     }
 }
+
+test "weapons: the pride of its country, the relation to whoever holds the place, and every ship of a task force of many classes have a source" {
+    let made = at_battle(0)
+    let (proud, status, bond, place, land) = (0xc000u64, 0xc300u64, 0xd800u64, 0xc800u64, 0xd000u64)
+    made.grow(0xe000)
+    made.put_u64(REALM + PRIDE_OF_THE_FLEET.offset, HULL_ID)
+    made.put_program(PRIDE_ROOT, proud)
+    made.put_u64(proud + PRIDE_MODIFIER.offset, proud + 0x100)
+    made.put_u64(REALM + engine.country.Country.DIPLOMACY_STATUS.offset, status)
+    made.put_u64(status, engine.parts.DiplomacyStatus.VTABLE_RVA.at)
+    made.put_list(status + engine.parts.DiplomacyStatus.RELATIONS.offset, status + 0x100, 2)
+    made.put_u64(status + 0x108, bond)
+    made.put_u64(bond, engine.country.RelationStatus.VTABLE_RVA.at)
+    made.put_u64(bond + engine.country.RelationStatus.DIPLOMACY_STATUS.offset, status)
+    made.put_u32(place + engine.world.Province.CONTROLLER.offset, 1)
+    // A table with one class, and what holds for all others.
+    made.put_u32(HULL + Ship.CLASS_DATABASE_ID.offset, 9)
+    made.put_list(FLOTILLA + TaskForce.SHIPS.offset, land + 0x300, 1)
+    made.put_u64(land + 0x300, HULL)
+    made.put_u64(land + TERRAIN_CLASS_TABLE.offset, land + 0x320)
+    made.put_u8(land + TERRAIN_CLASS_TABLE.offset + 16, 1)
+    made.put_u8(land + 0x320, 1)
+    made.put_u32(land + 0x320 + 4, 9)
+    made.put_list(land + TERRAIN_CLASSES.offset, land + 0x400, 1)
+    for (adjuster, first) in [(land + TERRAIN_ADJUSTER, 10i64), (land + 0x400 + TERRAIN_CLASS_ADJUSTER, 20)] {
+        made.put_i64(adjuster + 0x10, first)
+        made.put_i64(adjuster + 0x18, first + 1)
+        made.put_i64(adjuster + 0x20, first + 2)
+    }
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let to = InfluenceBuffers { sources: [], terms: [] }
+        let memo = new_memo()
+        let _ = weapon_context(LEDGER, HULL, STARBOARD, mut to, mut memo)?
+        assert [source.scope for source in to.sources] == [27u8, 0, 1, 2, 3, 11, 24, 26].to_vec() && to.sources[2].accumulator == proud + 0x100 + ACCUMULATOR
+
+        let .Some(relation) = relation_source(LEDGER, FLOTILLA, the<engine.world.Province>(place), 1)? else { assert false; return }
+        assert relation.row.scope == 16 && relation.row.index == 1 && relation.row.selector == 1 && relation.accumulator == .Some(bond + engine.country.RelationStatus.MODIFIER_ACCUMULATOR.offset)
+
+        to.sources.clear()
+        push_terrain(FLOTILLA, land, std.u32.MAX, mut to, mut memo)?
+        assert [source.scope for source in to.sources] == [5u8, 20, 25].to_vec()
+        assert to.sources[1].selector == std.u32.MAX && to.sources[1].weights == [10, 11] && to.sources[1].movement == 12
+        assert to.sources[2].selector == 9 && to.sources[2].reference == HULL_ID && to.sources[2].weights == [20, 21] && to.sources[2].movement == 22
+    }
+}
