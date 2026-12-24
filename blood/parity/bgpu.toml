@@ -1,0 +1,75 @@
+unit = "bgpu"
+folders = ["pkg/wgpu/bgpu", "vendor/bgpu"]
+compare = "python blood/apps/parity/X1/compare.py --program X1 --oracle X1-ORACLE --out DIR --z5 Z5 --reference proofs/map/ref --game GAME --compiler DXC --card NAME/BACKEND ... && python blood/apps/parity/bgpu/compare.py --program PARITY_BGPU --card NAME/BACKEND ... && python blood/apps/parity/bgpu/faces.py blood/pkg/wgpu"
+reference = """
+The wgpu crate 30.0.1 in X1's small Rust program, the same one that wgpu-native is held against (parity/X1.toml), and the Rust viewer's
+captured frames. What several tasks do at once has no counterpart in the Rust app: there wgpu-native behind the same interface is the
+measure, or the same pictures recorded in turn. The member `pkg/wgpu/bgpu` or `pkg/wgpu/native` of blood/workspace.blood chooses the
+library; every program and comparison is built with either."""
+
+[[case]]
+name = "X1"
+kind = "passes"
+what = "every case of parity/X1.toml, on the RTX 5090 and the AMD chip, each with Vulkan and Direct3D 12, and on Mesa's software driver"
+
+[[case]]
+name = "side, makers"
+kind = "passes"
+what = "4, 16 and 32 lists written side by side draw what the same lists draw in turn; tasks that make and release buffers, pictures, groups and pipelines at once leave nothing on the card"
+
+[[case]]
+name = "waits"
+kind = "passes"
+what = "while one task waits for the card another makes lists: none of them may wait for the card too"
+
+[[case]]
+name = "storm, gone, yank"
+kind = "passes"
+what = """
+The card stays or goes while tasks write lists, finish them, poll and fill mapped memory. No crash, no hang, nothing left behind.
+`gone` holds that nothing is destroyed while another task still makes its calls, `yank` that mapped memory stays until it is released."""
+
+[[case]]
+name = "frames, shown"
+kind = "passes"
+what = "the pieces of heap and the objects of the card that a frame leaves behind (none) and takes (none; three for a picture shown in a window)"
+
+[[case]]
+name = "faces"
+kind = "names"
+what = "both bindings offer the same names with the same signatures"
+
+[[case]]
+name = "damaged shaders"
+kind = "passes"
+what = """
+python blood/apps/parity/bgpu-shaders/fuzz.py PROGRAM MODE FILES FROM TO, on a computer without a card: shaders of the game and of mods with
+one to three things changed go through the compiler, which may refuse them and never ends the program."""
+
+[[allowed]]
+approved = false
+part = "X1 cases"
+reason = """
+Eight refusals are said in the words of wgpu 31, whose port bgpu is, instead of wgpu 30's (WORDS_OF_31 in X1's compare.py holds each of
+them). The same jobs are refused."""
+lines = 8
+
+[[allowed]]
+approved = false
+part = "X1 memory"
+reason = """
+With Vulkan wgpu 31 describes a texture from outside in 256 bytes where wgpu 30 needs 208, and what is soon given back has blocks of
+its own, which is one more block of 4 MiB on a software driver, whose memory is all of one kind. memory_of_31 in X1's compare.py allows
+just that."""
+
+[[allowed]]
+approved = false
+part = "X1 stale"
+reason = """
+A released handle that is used again is refused by name as a value, where wgpu-native ends the program with the same words."""
+
+[[allowed]]
+approved = false
+part = "X1 window"
+reason = """
+A size that the driver refuses behind a frame that failed leaves the window as it was, where wgpu-native has it set up again."""
