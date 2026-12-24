@@ -56,6 +56,7 @@ VALUES = [
     ("pkg/sys/pipes/pipes.blood", "length.to_u32(), 0, end.room) != 0, stop, within)?", "length.to_u32(), 0, end.room) != 0, .None, within)?", "talk", r"DIFFERS: a host ends while its client doesn't read a long answer\n(.*\n)*?.*got +it went on"),
     ("pkg/agent/channel/stopper.blood", "heard.next_within(.Some(ending.said), within)", "heard.next_within(.None, within)", "talk", r"DIFFERS: a host ends while its client waits for an answer that nobody gives\n(.*\n)*?.*got +it went on"),
     ("pkg/agent/channel/linux.blood", "if open.writes { 2 } else { 0 }", "if open.writes { 2 } else { 1 }", "tests", r"a session ends while a client holds on.*\n +fail"),
+    ("pkg/agent/mcp/mcp.blood", "    agent.channel.set(job.ended)\n", "    agent.channel.set(job.ended)\n    job.call.out.close()\n", "talk", r"DIFFERS: mcp \[\{'jsonrpc': '2\.0', 'id': 1, 'method': 'tools/call'.*\n.*\n.*want .*\n.*got +stderr finished"),
     ("pkg/update/install/install.blood", "name.is_empty() || name.starts_with(\"-\") ||", "name.is_empty() ||", "tests", r"a hostile feed puts nothing into the line .*\n +fail"),
     ("pkg/update/updates.blood", "    if sys.threads.is_said(closing) { return }\n", "", "tests", r"whoever gets his turn after the app has begun to close .*\n +fail"),
     ("pkg/update/download/download.blood", "const FEED_WITHIN: u32 = 30", "const FEED_WITHIN: u32 = 31", "tests", r"the whole feed has 30 seconds .*\n +fail"),

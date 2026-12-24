@@ -68,7 +68,7 @@ slow = [
 
 
 def talk(program, groups, steps, end="\n"):
-    """Sends the steps. A number waits until so many lines have come back."""
+    """Sends the steps. A number waits until so many lines have come back; a server that is silent for a minute gets no more."""
     ran = subprocess.Popen([program, "mcp", *groups], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     lines = []
     reading = threading.Thread(target=lambda: [lines.append(line.decode().rstrip("\n")) for line in iter(ran.stdout.readline, b"")])
@@ -78,6 +78,8 @@ def talk(program, groups, steps, end="\n"):
             until = time.time() + 60
             while len(lines) < step and time.time() < until:
                 time.sleep(0.01)
+            if len(lines) < step:
+                break
             continue
         ran.stdin.write(((step if isinstance(step, str) else json.dumps(step, ensure_ascii=False)) + end).encode())
         ran.stdin.flush()
