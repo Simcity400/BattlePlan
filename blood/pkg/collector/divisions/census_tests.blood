@@ -33,6 +33,27 @@ test "a list that can't be read costs the census of all" {
     }
 }
 
+/// What a job found: one country with so many divisions, and a leader that it keeps.
+priv fn part_of(slot: u32, count: u64) -> Part {
+    let kept = Commands.nothing()
+    kept.leaders.insert(7, 8)
+    let seeds: Vec<engine.army.DivisionSeed> = [engine.army.DivisionSeed.of(i + 1, i + 1) for i in 0..count]
+    Part { seeds: move seeds, viewers: [], countries: [engine.memory.Country { pointer: 1, canonical_slot: slot, id: slot }], ends: [count], refusal: .None, kept: move kept, withheld: collector.memory.Withheld.nothing() }
+}
+test "what a job keeps outlasts a country that is too large for it" {
+    let reader = CensusReader.new()
+    let one: Vec<Part> = [part_of(5, 900)]
+    let _ = reader.join(at_hour(10), move one)
+    let firsts: Vec<u32> = [stretch.first for stretch in reader.stretches]
+    assert firsts == [1, 5]
+    // The second job has all 901, more than twice its share, and no other cut would help.
+    let nobody = Part { seeds: [], viewers: [], countries: [], ends: [], refusal: .None, kept: Commands.nothing(), withheld: collector.memory.Withheld.nothing() }
+    let both: Vec<Part> = [nobody, part_of(5, 901)]
+    let _ = reader.join(at_hour(11), move both)
+    let again: Vec<u32> = [stretch.first for stretch in reader.stretches]
+    assert again == [1, 5] && reader.stretches[1].kept.leaders.lookup(7) == .Some(8)
+}
+
 test "the jobs are cut at countries and by the number of divisions" {
     let countries: Vec<engine.memory.Country> = [engine.memory.Country { pointer: 1, canonical_slot: slot, id: slot } for slot in [2u32, 5, 6, 9]]
     let firsts: Vec<u32> = [stretch.first for stretch in stretches_of(countries, [100, 1000, 1100, 1300])]

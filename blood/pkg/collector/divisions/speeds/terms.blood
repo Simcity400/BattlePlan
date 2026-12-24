@@ -333,22 +333,24 @@ fn transport_speeds(mut ground: Ground, ways: Ways, state: u64, mut cache: engin
 
 /// What a template's battalions ask of a country, and what the countries answered. It stands as of the look before, for as much of it as the watches vouch for.
 struct Demands {
-    /// The modifiers that a template's speed asks for, by the template's address.
-    designs: Map<u64, Vec<u32>>
+    /// What a template's speed asks for, by the template's address. It stays while none of its divisions moves, for they soon do again.
+    designs: Map<u64, Asks>
     /// The two lists that the countries were found by.
     lists: Option<[engine.memory.List; 2]>
     countries: Map<u32, Answers>
 }
+/// The modifiers that a template's speed asks for, as of the look `looked`.
+struct Asks { keys: Vec<u32>, looked: u32 }
 /// The keys rise. A key without a value isn't among the country's modifiers.
 struct Answers { country: engine.memory.Country, keys: Vec<u32>, values: Vec<Option<i64>> }
 fn Demands.new() -> Demands { Demands { designs: Map.new(), lists: .None, countries: Map.new() } }
 
-fn Demands.entries(mut demands: Demands, ways: Ways, countries: Option<engine.country.CountryReader>, templates: Templates, since: u32) -> Vec<record.tables.domains.world.CountryUnitSpeedEntryRow> needs { collector.core.Reading } {
+fn Demands.entries(mut demands: Demands, ways: Ways, countries: Option<engine.country.CountryReader>, templates: Templates, since: u32, look: u32) -> Vec<record.tables.domains.world.CountryUnitSpeedEntryRow> needs { collector.core.Reading } {
     let asked: Vec<(u32, u64)> = []
     for mover in ways.movers { if mover.marches == .Some(true) && mover.owner is .Some(owner) && mover.template is .Some(template) { asked.push((owner, template)) } }
     asked.sort_unstable_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.cmp(b.1) } }
     asked.dedup()
-    let torn = demands.read_designs([one.1 for one in asked], templates, since)
+    let torn = demands.read_designs([one.1 for one in asked], templates, since, look)
 
     let lists: Option<[engine.memory.List; 2]> = if countries is .Some(reader) { .Some(reader.arrays()) } else { .None }
     let stands = since != 0 && lists.is_some() && lists == demands.lists
@@ -360,7 +362,7 @@ fn Demands.entries(mut demands: Demands, ways: Ways, countries: Option<engine.co
         let owner = asked[first].0
         let keys: Vec<u32> = []
         while first < asked.len() && asked[first].0 == owner {
-            if demands.designs.get_view(asked[first].1) is .Some(some) { for key in some.view_of() { keys.push(key) } }
+            if demands.designs.get_view(asked[first].1) is .Some(some) { for key in some.keys.view_of() { keys.push(key) } }
             first += 1
         }
         keys.sort()
@@ -417,22 +419,24 @@ priv fn read_entries(address: u64, keys: [u32]) -> Vec<Option<Option<i64>>> need
     }
     entries
 }
-/// Finds out what these templates ask for, and forgets the others. Answers those that couldn't be read: they ask for nothing in this hour and don't stand for the next one.
-priv fn Demands.read_designs(mut demands: Demands, move wanted: Vec<u64>, templates: Templates, since: u32) -> Vec<u64> needs { collector.core.Reading } {
+/// Finds out what these templates ask for. Answers those that couldn't be read: they ask for nothing in this hour and don't stand for the next one.
+priv fn Demands.read_designs(mut demands: Demands, move wanted: Vec<u64>, templates: Templates, since: u32, look: u32) -> Vec<u64> needs { collector.core.Reading } {
     let torn: Vec<u64> = []
     wanted.sort()
     wanted.dedup()
-    let old = std.mem.replace(mut demands.designs, Map.new())
-    let stands = since != 0 && !wanted.is_empty() && templates.subunits.is_quiet(since)
+    // This is asked in every hour, so whatever is left has the battalions of now.
+    if since == 0 || !templates.subunits.is_quiet(since) { demands.designs = Map.new() }
     for template in wanted {
-        let kept: Option<Vec<u32>> = if stands && templates.templates.is_same(template, since) { old.remove(template) } else { .None }
-        if move kept is .Some(keys) {
-            demands.designs.insert(template, move keys)
+        let stands = if demands.designs.get_view(template) is .Some(known) { templates.templates.is_same(template, known.looked) } else { false }
+        let kept: Option<Asks> = if stands { demands.designs.remove(template) } else { .None }
+        if move kept is .Some(known) {
+            let Asks { keys, .. } = move known
+            demands.designs.insert(template, Asks { keys: move keys, looked: look })
             continue
         }
         let keys: Vec<u32> = []
         if (try engine.army.Army.movement_speed_keys(template, mut keys)).is_err() { torn.push(template) }
-        demands.designs.insert(template, move keys)
+        demands.designs.insert(template, Asks { keys: move keys, looked: look })
     }
     torn
 }

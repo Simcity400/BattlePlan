@@ -23,8 +23,8 @@ pub struct Panels {
     priv movements: Vec<engine.army.DivisionMovement>
     priv lands: Vec<Land>
     priv bans: Vec<record.tables.domains.land.DivisionRetreatBanRow>
-    /// The first part whose commanders couldn't be read. Behind it nobody has any, as in Rust, which goes over them in one row.
-    priv led: u64
+    /// Whether the commanders of all parts could be read. When one couldn't, no division has one, as in Rust.
+    priv is_led: bool
     priv refusals: Refusals
     priv commons: Commons
     /// The divisions that went since the last look, and what of the shared things nobody goes by any more.
@@ -75,7 +75,7 @@ pub fn Panels.new() -> Panels {
     let refusals = Refusals.nothing()
     refusals.census = .Some(collector.divisions.NOT_CAPTURED)
     Panels {
-        withheld: collector.memory.Withheld.nothing(), parts: [], states: [], movements: [], lands: [], bans: [], led: 0, refusals: move refusals, commons: Commons.new(), gone: [], gone_commons: [], rows: [], places: Map.new()
+        withheld: collector.memory.Withheld.nothing(), parts: [], states: [], movements: [], lands: [], bans: [], is_led: false, refusals: move refusals, commons: Commons.new(), gone: [], gone_commons: [], rows: [], places: Map.new()
         has_twice: false, is_indexed: false, has_status: true, look: 0, looked: 0, world: 0, held: TellHeld.new()
     }
 }
@@ -179,7 +179,7 @@ priv fn Panels.begin(mut panels: Panels, at: collector.observe.events.market.At,
     panels.movements = []
     panels.lands = []
     panels.bans = []
-    panels.led = 0
+    panels.is_led = false
     panels.gone.clear()
     panels.gone_commons.clear()
     hour
@@ -247,7 +247,7 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
     let is_sound = true
     let strangers: u64 = 0
     let bans: Option<str> = .None
-    panels.led = panels.parts.len()
+    panels.is_led = true
     for i in 0..panels.parts.len() {
         panels.withheld.add(panels.parts[i].withheld)
         let Found { has_stranger, status, movement, bans: banned, land, sources } = std.mem.replace(mut panels.parts[i].found, Found.nothing())
@@ -271,7 +271,7 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
         match move banned {
             .Ok(rows) => for row in rows { panels.bans.push(record.tables.domains.land.DivisionRetreatBanRow { division: row.division, owner: row.owner, bans: row.bans }) }
             .Err(lost) => {
-                panels.led = std.num.min(panels.led, i)
+                panels.is_led = false
                 match lost {
                     .Refused(why) => if bans.is_none() { bans = .Some(why.clone()) }
                     .Owners(count) => strangers += count
@@ -280,10 +280,7 @@ priv fn Panels.join(mut panels: Panels, hour: Hour) needs { collector.core.Readi
         }
     }
     // Rust counts the owners of all divisions before it asks for anybody's commander.
-    if strangers != 0 {
-        refusals.bans = .Some(.Partial { rows: 0, unread: strangers.to_u32() })
-        panels.led = 0
-    } else if bans is .Some(why) { refusals.bans = .Some(.Unavailable(why.clone())) }
+    if strangers != 0 { refusals.bans = .Some(.Partial { rows: 0, unread: strangers.to_u32() }) } else if bans is .Some(why) { refusals.bans = .Some(.Unavailable(why.clone())) }
     if !hour.has_status {
         panels.refusals = move refusals
         return
@@ -378,7 +375,12 @@ priv fn Panels.fill_border_stats(mut panels: Panels, divisions: [u64]) needs { e
     }
 }
 /// Nobody can say which divisions fight there, so the two tables can't be told this hour. The movement and the history can.
-pub fn Panels.refuse_status(mut panels: Panels, why: str) { if panels.refusals.status.is_none() { panels.refusals.status = .Some(why.clone()) } }
+pub fn Panels.refuse_status(mut panels: Panels, why: str) {
+    if panels.refusals.status.is_some() { return }
+    panels.refusals.status = .Some(why.clone())
+    // The samples of the supply go with their table, as in `refuse`.
+    for part in mut panels.parts { part.does_supply_stand = false }
+}
 
 /// Once the game goes on. `speeds` are those of the same hour, read but not necessarily told: a division's row says how a battle slows it. `transports` is what
 /// `Plans.transports` made of this census (K16), `.None` when it couldn't: then only these columns are missing.
@@ -442,7 +444,7 @@ priv fn state_at(status: engine.army.DivisionStatus, place: u32) -> view engine.
 priv fn Panels.position(panels: Panels, row: Row) -> u64 { panels.parts[row.part.to_u64()].first + row.place.to_u64() }
 priv fn Panels.note_status(panels: Panels, row: Row, speeds: collector.divisions.speeds.Speeds) -> StatusNote {
     let kept = panels.kept(row)
-    let commander: Option<[Option<i64>; 6]> = if row.part.to_u64() < panels.led { kept.commander } else { .None }
+    let commander: Option<[Option<i64>; 6]> = if panels.is_led { kept.commander } else { .None }
     note_of_status(panels.state(row), kept, kept.ordinal, speeds.combat_movement(panels.position(row), kept.division), commander)
 }
 /// The ways and battles go into the record besides.

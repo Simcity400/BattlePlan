@@ -103,10 +103,12 @@ fn Part.new() -> Part {
     }
 }
 
-/// Lays the census out among the parts, so that each division finds what was kept of it. Answers whether anybody has moved, came or went. `gone` hears of those that went.
+/// Lays the census out among the parts, so that each division finds what was kept of it, also one that another part had. Answers whether anybody has moved, came or went. `gone` hears of those that
+/// went.
 fn lay_out(mut parts: Vec<Part>, seeds: [engine.army.DivisionSeed], mut gone: Vec<u64>) -> bool {
     let has_moved = parts.is_empty()
     let first: u64 = 0
+    let left: Vec<Kept> = []
     for i in 0..parts.len() {
         parts[i].first = first
         parts[i].is_moved = false
@@ -117,15 +119,16 @@ fn lay_out(mut parts: Vec<Part>, seeds: [engine.army.DivisionSeed], mut gone: Ve
             continue
         }
         let end = if is_last { seeds.len() } else { begin_of(parts[i + 1].kept, seeds, first, count) }
-        parts[i].move_to(seeds[first..end], mut gone)
+        parts[i].move_to(seeds[first..end], mut left)
         first = end
         has_moved = true
     }
+    if !left.is_empty() { take_along(mut parts, mut left, mut gone) }
     let count = parts.len()
     if count == 0 || parts.any({ part => part.kept.len() > SHARE * 2 || (part.kept.is_empty() && count > 1) }) || (count > 1 && seeds.len() * 2 < SHARE * count) {
         if count == 0 {
             parts.push(Part.new())
-            parts[0].move_to(seeds, mut gone)
+            parts[0].move_to(seeds, mut left)
         }
         cut_anew(mut parts)
         has_moved = true
@@ -145,8 +148,8 @@ priv fn begin_of(next: [Kept], seeds: [engine.army.DivisionSeed], first: u64, co
     }
     std.num.min(seeds.len(), first + count)
 }
-/// Takes over these divisions. Those that it had already keep what is known of them.
-priv fn Part.move_to(mut part: Part, seeds: [engine.army.DivisionSeed], mut gone: Vec<u64>) {
+/// Takes over these divisions. Those that it had already keep what is known of them, and those that it has no more go to `left` with it.
+priv fn Part.move_to(mut part: Part, seeds: [engine.army.DivisionSeed], mut left: Vec<Kept>) {
     let old = std.mem.take(mut part.kept)
     let places: Map<u64, u64> = Map.with_capacity(old.len())
     for i in 0..old.len() { places.insert(old[i].division, i) }
@@ -160,30 +163,54 @@ priv fn Part.move_to(mut part: Part, seeds: [engine.army.DivisionSeed], mut gone
         }
         part.kept.push(move one)
     }
-    for i in 0..old.len() { if !stays[i] { gone.push(old[i].division) } }
+    let next: u64 = 0
+    for one in move old {
+        if !stays[next] { left.push(move one) }
+        next += 1
+    }
     part.is_moved = true
+}
+/// Gives what is known of a division to the part that has it now: one that changes its country stands elsewhere in the census. Whoever no part has is gone.
+priv fn take_along(mut parts: Vec<Part>, mut left: Vec<Kept>, mut gone: Vec<u64>) {
+    let places: Map<u64, u64> = Map.with_capacity(left.len())
+    for i in 0..left.len() { places.insert(left[i].division, i) }
+    let stays: Vec<bool> = Vec.filled(left.len(), false)
+    for part in mut parts {
+        if !part.is_moved { continue }
+        for i in 0..part.kept.len() {
+            if places.lookup(part.kept[i].division) is .Some(at) && !stays[at] {
+                stays[at] = true
+                if left[at].pointer == part.kept[i].pointer { std.mem.swap(mut part.kept[i], mut left[at]) }
+            }
+        }
+    }
+    for i in 0..left.len() { if !stays[i] { gone.push(left[i].division) } }
 }
 /// Cuts the divisions anew into parts of about as many each. What is known of a division goes along, what a part knew besides is read again.
 priv fn cut_anew(mut parts: Vec<Part>) {
     let all: Vec<Kept> = []
     let withheld = collector.memory.Withheld.nothing()
+    let does_supply_stand = true
     let old = std.mem.take(mut parts)
     for part in move old {
-        let Part { kept, withheld: own, .. } = move part
+        let Part { kept, withheld: own, does_supply_stand: stands, .. } = move part
         all.append_move(move kept)
         withheld.add(own)
+        does_supply_stand = does_supply_stand && stands
     }
     let count = std.num.max((all.len() + SHARE - 1) / SHARE, 1)
     let share = std.num.max((all.len() + count - 1) / count, 1)
     let first: u64 = 0
     parts.push(Part.new())
     parts[0].withheld = move withheld
+    parts[0].does_supply_stand = does_supply_stand
     for one in move all {
         let last = parts.len() - 1
         if parts[last].kept.len() == share {
             first += share
             parts.push(Part.new())
             parts[last + 1].first = first
+            parts[last + 1].does_supply_stand = does_supply_stand
             parts[last + 1].kept.push(move one)
         } else { parts[last].kept.push(move one) }
     }
@@ -257,6 +284,8 @@ priv fn Part.read_state(mut part: Part, seeds: [engine.army.DivisionSeed], hour:
         part.kept[i].maxima = maxima
         part.kept[i].keep_numbers(move numbers, hour.at.look)
     }
+    // Numbers whose maxima the plan of an earlier hour couldn't give get those of this one, or they would be read again every hour.
+    if plan is .Ok(found) { for i in 0..seeds.len() { if part.kept[i].stat_block != 0 && part.kept[i].maxima.is_none() { part.kept[i].maxima = found.maxima(i) } } }
 }
 priv fn Part.capture_state(mut part: Part, seeds: [engine.army.DivisionSeed], plan: engine.army.StatusPlan, wants: [bool], hour: Hour) -> Result<engine.army.DivisionStatus, engine.memory.Refused> needs { collector.core.Reading } {
     let since = part.ordered_at
