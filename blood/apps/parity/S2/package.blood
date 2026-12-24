@@ -1,0 +1,17 @@
+/// Our side of unit S2's comparison.
+Package {
+    name: "parity_s2"
+    entry: "parity_s2.main"
+    caps: [.Env, .Fs, .Stdio, .Scheduler]
+    deps: [
+        Dep { name: "script", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "content", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "exe", caps: [.Fs, .Scheduler] }
+        Dep { name: "uint", source: .Blood }
+        Dep { name: "game" }
+        Dep { name: "sys", allow_ffi: true }
+        Dep { name: "lua", allow_ffi: true }
+        Dep { name: "codec", allow_ffi: true }
+    ]
+}

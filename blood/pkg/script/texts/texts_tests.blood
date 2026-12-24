@@ -1,0 +1,110 @@
+/// Texts on the made-up game of the triggers' tests. The comparison with the Rust app asks every text of the game; here stands what no
+/// recording shows: circles, texts nested without end, what is left behind after a refusal, and names of raids.
+namespace script.texts
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${path[..path.rfind("/") ?? 0]}")?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+priv const SCRIPTED: str = "defined_text = { name = GetMade text = { trigger = { tag = GER } localization_key = made_ger } text = { localization_key = made_other } }\ndefined_text = { name = GetTwice text = { localization_key = twice } }\ndefined_text = { name = GetCircle text = { localization_key = circle } }\ndefined_text = { name = GetOther text = { localization_key = other } }\ndefined_text = { name = GetNobody text = { trigger = { always = no } localization_key = made_ger } }\n"
+/// Content in which only these texts are written.
+priv fn read_content(folder: str, scripted: str) -> Content needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    put("$root/game/common/scripted_localisation/a.txt", scripted)?
+    put("$root/game/dlc/readme.txt", "")?
+    put("$root/user/settings.txt", "language=\"l_english\"\n")?
+    put("$root/user/dlc_load.json", "{\"disabled_dlcs\": [], \"enabled_mods\": []}")?
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: "$root/game", user_dir: "$root/user", cache_dir: "", dlc_order: .None })?
+    mount.words = script.triggers.sample_words()
+    let own = Content.empty("english", 10)
+    own.scripted = match (try content.texts.scripted_localisation.lazy_names(mount.layers(), .None)) { .Ok(names) => script.triggers.Part.of_value(names), .Err(failure) => script.triggers.Part.refused(failure.why.clone()) }
+    let _ = mount.close()
+    own
+}
+priv fn whole(told: Result<str, content.Refused>) -> str { match told { .Ok(text) => text.clone(), .Err(why) => "!${why.why}" } }
+priv fn is_clean(x: Expander) -> bool { x.graph.scopes.is_empty() && x.distances.is_empty() && x.active.is_empty() && x.fresh == 0 && x.filling.is_empty() && x.session is .None && x.linked }
+
+test "texts that scripts choose: nested, chosen for somebody else, in a circle, and nothing left behind" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = read_content(folder.join("small")?, SCRIPTED)?
+        let world = script.triggers.sample_world()
+        let facts = script.triggers.sample_facts()
+        let words = script.triggers.sample_words()
+        let code = script.triggers.Code.new(.Caller)
+        let names = Names.of(world)
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", [("made_ger", "for [GetTag]"), ("made_other", "for others"), ("twice", "[GetMade], [From.GetMade]"), ("circle", "a [GetOther]"), ("other", "b [GetCircle]")])?
+        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, localisation, country: 1, viewer: .None }
+        let x = Expander.new()
+        assert whole(try texts.expand(mut x, "1 [GetMade] 2")) == "1 for GER 2"
+        assert whole(try texts.about(2).expand(mut x, "[GetMade]")) == "for others"
+        assert whole(try texts.expand(mut x, "[GetNobody]")) == "" && whole(try texts.expand(mut x, "[GetNothing]")) == ""
+        let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(1)), script.triggers.EventScope.of(.Country(2))])
+        graph.scopes[0].r#from = .Scope(1)
+        assert whole(try texts.expand_in(mut x, "[GetTwice]", graph)) == "for GER, for others"
+        assert whole(try texts.expand_at(mut x, "[GetTwice]", graph, 1)) == "for others, for others"
+        assert whole(try texts.expand_at(mut x, "x", graph, 2)) == "!scripted text event scope 2 is not given"
+        assert is_clean(x)
+        assert whole(try texts.expand(mut x, "[GetCircle]")) == "![GetCircle]: [GetOther]: [GetCircle]: scripted localisation GetCircle: cyclic entry invocation"
+        assert is_clean(x)
+        assert whole(try texts.expand(mut x, "[GetTwice]")) == "for GER, for GER"
+        assert whole(try texts.expand(mut x, "a [GetMade")) == "a "
+        assert whole(try texts.expand(mut x, "[(GetMade)]")) == "!the conditional scripted text [(GetMade)] is not evaluated"
+    }
+}
+
+test "ten thousand texts inside each other are refused, and never lie on the program's stack" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-texts")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let scripted = ""
+        let pairs: Vec<(str, str)> = []
+        for at in 0..10_020u64 {
+            scripted.push("defined_text = { name = GetN$at text = { localization_key = n$at } }\n")
+            pairs.push(("n$at", if at == 10_019 { "end" } else { "[GetN${at + 1}]" }))
+        }
+        let own = read_content(folder.join("deep")?, scripted)?
+        let world = script.triggers.sample_world()
+        let facts = script.triggers.sample_facts()
+        let words = script.triggers.sample_words()
+        let code = script.triggers.Code.new(.Caller)
+        let names = Names.of(world)
+        let localisation = content.texts.localisation.Localisation.from_pairs("english", pairs)?
+        let texts = Texts { given: script.triggers.Given { world, facts, words, battle: .None, code }, content: own, names, localisation, country: 1, viewer: .None }
+        let x = Expander.new()
+        assert whole(try texts.expand(mut x, "[GetN9000]")) == "end"
+        let told = whole(try texts.expand(mut x, "[GetN0]"))
+        assert told.starts_with("![GetN0]: [GetN1]: ") && told.ends_with("scripted localisation nesting the game could never finish (native stack exhaustion): GetN10000, beyond 10000 levels")
+        assert is_clean(x)
+    }
+}
+
+test "a text's own scopes are laid on those of the caller and taken off again" {
+    let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.Country(1))])
+    graph.save_target(0, "first", .Country(3))
+    let other = script.triggers.EventScopes.new([script.triggers.EventScope.of(.State(2)), script.triggers.EventScope.of(.Country(2))])
+    other.scopes[0].r#from = .Scope(1)
+    other.target_state = .Some(4)
+    other.save_target(1, "second", .State(9))
+    let before = graph.append(other)?
+    assert graph.scopes.len() == 3 && graph.scopes[1].r#from == .Scope(2) && graph.target_state == .Some(4)
+    graph.scopes.push(script.triggers.EventScope.of(.Combat))
+    graph.cut(3)
+    assert graph.scopes.len() == 3
+    graph.take_off(before)
+    assert graph.scopes.len() == 1 && graph.target_state is .None && graph.scopes[0].r#from == .Itself
+}
+
+test "refusals gathered: once for each text, with how many it is about" {
+    let own = Refusals.default()
+    own.note("no text", "b")
+    own.note("no text", "a")
+    own.note("no text", "a")
+    let more = Refusals.default()
+    more.note("another", "c")
+    own.merge(more)
+    assert !own.is_empty()
+    let lines = own.lines("names")
+    assert lines == ["1 names not shown: another; c", "2 names not shown: no text; a, b"]
+}

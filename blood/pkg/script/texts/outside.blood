@@ -80,6 +80,6 @@ pub fn Texts.organisation_template(texts: Texts, mut x: Expander, organisation: 
     let held = texts.given.world.slot(mut x.notes, rows.industrial_organisations[at].owner)
     let owner = held ?? { fail refused("country links lacks industrial organisation owner") }
     let tagged = "${texts.country_tag(mut x, owner)?}_$name"
-    let key = if owner > 0 && texts.localisation.get(tagged) is .Some(_) { tagged } else { name.clone() }
+    let key = if owner > 0 && texts.localisation.defines(tagged) { tagged } else { name.clone() }
     (texts.localised(key)?, script.triggers.EventScopes.organisation(organisation, .Some(owner)))
 }

@@ -1,18 +1,17 @@
 /// Whoever tells triggers in the game's words asks here for names and for the texts that scripts choose.
 namespace script.texts
 
+/// `Teller { texts, x: Expander.new() }` tells triggers outside a battle.
 pub struct Teller {
     pub texts: Texts
     pub x: Expander
     /// The keys of the phases of battle, by number. Empty where no battle is told.
-    pub phases: Vec<Vec<u8>>
+    pub phases: Vec<Vec<u8>> = []
     /// The key of each tactic's text by the word that the game stores for it.
-    pub tactics: Map<Vec<u8>, Vec<u8>>
+    pub tactics: Map<Vec<u8>, Vec<u8>> = Map.new()
     /// What is said of a tactic that is not among them.
-    pub no_tactic: str
+    pub no_tactic: str = "no tactic is told here"
 }
-/// For triggers that are told outside a battle.
-pub fn Teller.new(texts: Texts) -> Teller from { texts } { Teller { texts, x: Expander.new(), phases: [], tactics: Map.new(), no_tactic: "no tactic is told here" } }
 
 impl script.triggers.Host for Teller {
     fn country_name(mut host: Self, country: u32) -> str fails { content.Refused } { host.texts.country_name(country, false)? }

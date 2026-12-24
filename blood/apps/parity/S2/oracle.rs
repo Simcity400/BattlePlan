@@ -19,16 +19,19 @@ use content_reader_politics::occupation_laws;
 use content_reader_script::scripted_keys::{Case, ScriptedKey};
 use dashboard_text::catalogue::{Catalogue, View};
 use dashboard_text::flag_choices::{self, Choices, RulingGroups};
-use dashboard_text::identity::{CivilWars, NamingCountry};
+use dashboard_text::identity::{CivilWars, NamingCountry, built_template_in};
 use dashboard_text::scripted_text::{EventObject, EventScope, EventScopes, Link, ScopeName, ScriptedContent, ScriptedText};
 use dashboard_text::scripted_text::scoped::{self, Evaluation, Request};
 use dashboard_text::triggers::{self, Evaluator, Scopes, World, description};
 use dashboard_text::variant_names::{self, Tags};
+use dashboard_text::table_access::TokenNames;
 use dashboard_text::{cryptology, division_history, modifier_text, naval_battle_name, occupation_law, organisation_quote, subunit_files, subunit_requirements, template_facts, unit_names};
 use recorder_forms::recorded::open_immediate;
 use replay::campaign::recorded::Threads;
-use replay_data::rows::{ModifierBreakdownNode, TableId, tables};
-use replay_frame::frame::{DecodedFrame, HourFrame, RecordedSource as _};
+use content_reader_regions::regions::StrategicRegion;
+use content_reader_states::states::StateDefinition;
+use replay_data::rows::{CharacterRow, LexicalTokenRow, ModifierBreakdownNode, NameOperands, Recorded, TableId, TemplateDisplayNameParts, tables};
+use replay_frame::frame::{DecodedFrame, DivisionName, HourFrame, RecordedSource as _, Rowset};
 
 use crate::out::Out;
 use crate::{answers, hours};
@@ -451,6 +454,7 @@ fn names_told<'a>(wanted: &Wanted<'_>, shown: &Catalogue, beside: &Beside, text:
                         ok(format!("{:?} {:?} {:?} {:?} {:?} {:?} {:?}", raw.token, raw.display_name, raw.suffix, raw.append, raw.name_tag, raw.type_tag, raw.refusals)),
                         ok(format!("{:?}", tags.tag_of(row.creator_link))),
                         shape,
+                        TokenNames::new(frame).map_err(|why| why.to_string()).and_then(|tokens| units.equipment_key(&tokens, row).map(str::to_owned)),
                     ],
                 );
                 orders.extend(order.ok().map(|(order, _)| order));
@@ -732,6 +736,47 @@ fn vectors(shown: &Catalogue, beside: &Beside) -> String {
         let made = modifier_text::value_text(&row, value, precision, plus, invert, |key, required| if required && key == b"NO" { Err("no NO".to_owned()) } else { Ok(format!("<{}{required}>", String::from_utf8_lossy(key))) });
         let _ = writeln!(out, "value {} {} {} {value} {precision} {plus} {invert} = {made:?}", row.flags, row.precision, if row.postfix_key.is_empty() { "-" } else { "DAY" });
     }
+    for _ in 0..2000 {
+        let list = |r: &mut Random, most: u64| -> Vec<u32> { (0..r.next() % most).map(|_| (r.next() % 30) as u32).collect() };
+        let some: Vec<(u32, Vec<u32>)> = (0..r.next() % 5).map(|at| (at as u32 * 3 + 1, list(&mut r, 9))).collect();
+        let others: Vec<(u32, Vec<u32>)> = (0..r.next() % 7).map(|at| (at as u32 * 2, list(&mut r, 6))).collect();
+        let regions = some.iter().map(|(id, provinces)| (*id, StrategicRegion { provinces: provinces.clone(), ..Default::default() })).collect();
+        let states = others.iter().map(|(id, provinces)| (*id, StateDefinition { provinces: provinces.clone(), ..Default::default() })).collect();
+        let told = |all: &[(u32, Vec<u32>)]| if all.is_empty() { "-".to_owned() } else { all.iter().map(|(id, own)| format!("{id}:{}", own.iter().map(u32::to_string).collect::<Vec<_>>().join("."))).collect::<Vec<_>>().join(",") };
+        let _ = writeln!(out, "places {} {} = {:?}", told(&some), told(&others), naval_battle_name::battle_name_candidates(&regions, &states, &|province| province % 7 != 3));
+    }
+    for literal in ["-", "Panzer", "\u{e9}t\u{e9}"] {
+        for key in ["none", "-", "MADE_KEY"] {
+            for country in [-1, 0, 7] {
+                let parts = TemplateDisplayNameParts { literal: if literal == "-" { b"" } else { literal.as_bytes() }, fallback_key: match key { "none" => None, "-" => Some(b""), own => Some(own.as_bytes()) } };
+                let _ = writeln!(out, "named {literal} {key} {country} = {:?}", unit_names::template_name(parts, country, |country, key| Ok(format!("<{country}:{}>", String::from_utf8_lossy(key)))));
+            }
+        }
+    }
+    for quote in [-5, 0, 1, 50] {
+        for attached in [false, true] {
+            let _ = writeln!(out, "price {quote} {attached} = {}", organisation_quote::shows_attach_cost(quote, attached));
+        }
+    }
+    for custom in ["-", "Own_Name"] {
+        for group in ["-", "GER_INF_01", "ger_inf_01", "SOV_INF_01", "ENG_ARM_01", "USA_Mar_01", "Nobody"] {
+            for (order, ordered, programmatic, kind) in [(1, 1, 1, 0), (0, 1, 1, 0), (17, 1, 0, 0), (300, 1, 1, 0), (2, 0, 1, 0), (90, 0, 1, 0), (-4, 1, 1, 0), (1, 1, 1, 2), (3, 0, 0, 0)] {
+                let bytes = |text: &str| if text == "-" { Vec::new() } else { text.as_bytes().to_vec() };
+                let naming = Recorded::Value(Some(NameOperands { kind, order, ordered, programmatic, custom: bytes(custom), group: bytes(group) }));
+                let name = DivisionName { division: 7, name: &Recorded::NotRecorded, naming: &naming, country_ordinal: &Recorded::NotRecorded };
+                let told = unit_names::army_name(name, &shown.localisation, &shown.recorded_language, || beside.names.as_ref().map_err(Clone::clone));
+                let _ = writeln!(out, "army {custom} {group} {order} {ordered} {programmatic} {kind} = {told:?}");
+            }
+        }
+    }
+    let words = [LexicalTokenRow { token: 5, literal: b"GER_made".to_vec(), ..Default::default() }];
+    for (present, tag, line, generated) in [(0, 5, 1, 0), (1, 5, 12, 0), (1, 5, -1, 1), (1, 6, 3, 0), (1, 0, 3, 1)] {
+        for spelled in [true, false] {
+            let row = CharacterRow { id: 9, template_present: present, template_tag: tag, template_file: b"common/characters/made.txt".to_vec(), template_line: line, template_generated: generated, ..Default::default() };
+            let told = built_template_in(&row, spelled.then_some(Rowset::Decoded(&words[..])));
+            let _ = writeln!(out, "built {present} {tag} {line} {generated} {spelled} = {:?}", told.map(|own| (own.tag, String::from_utf8_lossy(&own.file).into_owned(), own.line, own.generated)));
+        }
+    }
     for (at, (key, _)) in shown.localisation.iter().enumerate().filter(|(at, _)| at % 40 == 0) {
         let _ = writeln!(out, "shown {key} {} = {:?}", at % 80 == 0, shown.localised(key, if at % 80 == 0 { View::Plain } else { View::Scripted }));
     }
@@ -746,7 +791,7 @@ fn vectors(shown: &Catalogue, beside: &Beside) -> String {
             for key in beside.keys.iter().flatten() {
                 let _ = match units.subunit(key) {
                     None => writeln!(out, "unit {key} = none"),
-                    Some(unit) => writeln!(out, "unit {key} = {} {:?} {} {:?} {:?} {:?}", unit.key, unit.sprite, unit.category, unit.model_priority, unit.can_be_parachuted, unit.sheet),
+                    Some(unit) => writeln!(out, "unit {key} = {} {:?} {} {:?} {:?} {:?} {:?}", unit.key, unit.sprite, unit.category, unit.model_priority, unit.can_be_parachuted, unit.sheet, ["Forest", "river", "nothing"].map(|name| unit.sheet.adjuster(name))),
                 };
             }
             for equipment in &units.equipment.equipment {

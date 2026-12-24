@@ -72,8 +72,11 @@ pub fn owner(frame: record.derive.Frame, links: record.derive.Links, organisatio
     frame.check_complete(.CountryLinks) catch { why => fail script.texts.from_rows(why) }
     let missing = "organisation ${organisation.organisation}'s owner ${organisation.owner} has no recorded country"
     let .Some(slot) = links.slot(organisation.owner) else { fail refused(missing) }
-    let countries: Vec<record.tables.domains.world.CountryRow> = frame.complete() catch { _ => fail refused(missing) }
-    for row in move countries { if row.canonical_slot == slot { return row } }
+    frame.check_complete(.Countries) catch { _ => fail refused(missing) }
+    for raw in links.raws_of(slot) {
+        let found: Option<record.tables.domains.world.CountryRow> = frame.find_by(raw.to_u64()) catch { _ => fail refused(missing) }
+        if found is .Some(row) && row.canonical_slot == slot { return row.clone() }
+    }
     fail refused(missing)
 }
 /// The policies that the owner's organisations can take.
