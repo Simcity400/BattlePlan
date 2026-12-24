@@ -1,0 +1,254 @@
+/// The world at an hour: the recorded rows, and what is looked up in them so often that it is worked out once.
+namespace script.triggers
+
+/// 1.0 in the game's numbers.
+const ONE: i64 = content.tables.state_resources.ONE
+
+pub struct World {
+    pub rows: Rows
+    /// The tables without which nothing can be placed, if they are not whole.
+    priv gaps: Vec<(record.tables.Table, Failure)>
+    priv links: std.BTreeMap<u32, u32>
+    /// Slot by slot: the country's own number, and the place of its row.
+    priv countries: std.BTreeMap<u32, (u32, u64)>
+    /// Slot by slot: every number that leads to it.
+    priv numbers: std.BTreeMap<u32, Vec<u32>>
+    priv tags: std.BTreeMap<str, u32>
+    priv lists: Lists
+}
+
+/// Lists made of whole tables.
+struct Lists {
+    tokens: Index<TokenSpellings>
+    variable_names: Index<Map<Vec<u8>, u32>>
+    factions: Index<Linked<std.BTreeMap<u32, u64>>>
+    wars: Index<Linked<std.BTreeSet<(u32, u32)>>>
+    overlords: Index<Linked<std.BTreeMap<u32, u32>>>
+    technologies: Index<Technologies>
+    projects: Index<Linked<std.BTreeSet<(u32, u32)>>>
+    parties: Index<Parties>
+    ruling: Index<Linked<std.BTreeMap<u32, Option<u32>>>>
+    elections: Index<Linked<std.BTreeMap<u32, record.rows.Recorded<bool>>>>
+    country_modifiers: Index<CountryModifiers>
+    state_modifiers: Index<Map<(u32, Vec<u8>), Vec<(u32, i32)>>>
+    members: std.BTreeMap<u32, Vec<u32>>
+    state_levels: Index<Map<(u32, u32), i32>>
+    province_levels: Index<Map<(u32, u32), i32>>
+    area_sizes: Index<std.BTreeMap<u32, i32>>
+    owned_controlled: Index<std.BTreeMap<u32, i32>>
+    opinions: Index<Linked<Map<(u32, u32), i32>>>
+    invasions: Index<Linked<std.BTreeMap<u32, Vec<u64>>>>
+    appearances: Index<Linked<std.BTreeMap<u32, u64>>>
+    leaders_of: Map<u32, (u64, bool)>
+    named_characters: Named
+    capitals: Index<CountryValues>
+    overlord_values: Index<CountryValues>
+    owned: Index<CountryValues>
+    strays: Strays
+}
+
+/// A list by country, and the last country of the table that no link holds: its row is missing in the list.
+struct Linked<T> { held: T, unresolved: Option<Failure> }
+/// Of a list by country: what was looked up, or why it may only be missing.
+fn found_or<T>(move found: Option<T>, unresolved: Option<Failure>, mut notes: Notes) -> Option<T> fails { Failure } {
+    if found is .None && unresolved is .Some(why) {
+        notes.reach(why)
+        fail why.clone()
+    }
+    found
+}
+
+priv const CORE: [record.tables.Table; 4] = [.CountryLinks, .Countries, .Provinces, .States]
+
+pub fn World.of(move rows: Rows) -> World {
+    let notes = Notes.new()
+    let gaps: Vec<(record.tables.Table, Failure)> = []
+    for table in CORE { if rows.state(table).lack(table) is .Some(why) { gaps.push((table, notes.input(table, "", .None, why))) } }
+    let links: std.BTreeMap<u32, u32> = std.BTreeMap.new()
+    let numbers: std.BTreeMap<u32, Vec<u32>> = std.BTreeMap.new()
+    for link in rows.country_links {
+        links.insert(link.id, link.canonical_slot)
+        let held = numbers.remove(link.canonical_slot) ?? []
+        held.push(link.id)
+        numbers.insert(link.canonical_slot, held)
+    }
+    let countries: std.BTreeMap<u32, (u32, u64)> = std.BTreeMap.new()
+    for at in 0..rows.countries.len() { countries.insert(rows.countries[at].canonical_slot, (rows.countries[at].id, at)) }
+    let tags: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    countries.for_each { slot, held => tags.insert(lossy(rows.countries[held.1].tag), slot) }
+    let world = World { rows, gaps, links, countries, numbers, tags, lists: Lists.none() }
+    let lists = Lists.of(world)
+    world.lists = lists
+    world
+}
+
+/// Reads the rows of an hour and what is looked up in them. `floor`: see `Rows.read`.
+pub fn World.read(on: record.file.Recording, kept: record.hour.Kept, at: record.file.RunHour, floor: i32) -> World needs { record.file.Reading, std.tasks.Tasks } { World.of(Rows.read(on, kept, at, floor)) }
+
+pub fn World.hour(world: World) -> i32 { world.rows.hour }
+
+/// The table has to be whole. Its rows follow by name.
+fn World.whole(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    if world.rows.state(table).refusal(table, world.rows.hour) is .Some(why) { fail notes.input(table, "", .None, why) }
+}
+/// The same, with the sentence around it that some triggers use.
+fn World.whole_hour(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    world.whole(mut notes, table) catch {
+        failure => {
+            let message = "${table.words()} is not complete this hour: ${failure.message}"
+            fail failure.told(message)
+        }
+    }
+}
+/// Refuses values that the table carries from an earlier hour.
+fn World.fresh(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    if table == .StateResistance && world.rows.resistance_read == .Some(world.rows.hour) { return }
+    fail notes.input(table, "acquisition", .None, "${table.words()}: not read this hour, so the values carried from an earlier hour cannot answer this exactly")
+}
+
+/// The first of the tables without which nothing can be placed.
+pub fn World.core_gap(world: World, mut notes: Notes) -> Option<Failure> {
+    if world.gaps.is_empty() { return .None }
+    notes.reach(world.gaps[0].1)
+    .Some(world.gaps[0].1.clone())
+}
+fn World.gap(world: World, mut notes: Notes, table: record.tables.Table) -> Option<Failure> {
+    let .Some(at) = world.gaps.find_index({ held => held.0 == table }) else { return .None }
+    notes.reach(world.gaps[at].1)
+    .Some(world.gaps[at].1.clone())
+}
+priv fn World.gap_held(world: World, table: record.tables.Table) -> Option<Failure> {
+    let .Some(at) = world.gaps.find_index({ held => held.0 == table }) else { return .None }
+    .Some(world.gaps[at].1.clone())
+}
+
+fn World.unlinked(_world: World, mut notes: Notes, table: str) -> Failure { notes.input(.CountryLinks, "canonical_slot", .None, "$table names a country that no recorded country link holds") }
+
+/// The slot of the country that a recorded number leads to.
+pub fn World.slot(world: World, mut notes: Notes, raw: u32) -> Option<u32> {
+    let slot = world.links.get_cloned(raw)
+    if slot is .None && raw != 0 {
+        let failure = world.gap(mut notes, .CountryLinks) ?? world.unlinked(mut notes, "a country reference")
+        notes.reach_lookup(failure)
+    }
+    slot
+}
+/// The same for a list that has to name every country.
+fn World.slot_in(world: World, mut notes: Notes, raw: u32, table: str) -> u32 fails { Failure } {
+    if world.slot(mut notes, raw) is .Some(slot) { slot } else { fail world.unlinked(mut notes, table) }
+}
+/// The same for a list where 0 is nobody.
+fn World.slot_or_nobody(world: World, mut notes: Notes, raw: u32, table: str) -> u32 fails { Failure } { if raw == 0 { 0 } else { world.slot_in(mut notes, raw, table)? } }
+
+priv fn World.lost_country(world: World, mut notes: Notes, slot: u32) {
+    let failure = world.gap(mut notes, .Countries) ?? notes.lost_reference(.Countries, .Some(.Country(slot)))
+    notes.reach_lookup(failure)
+}
+/// The number that the country has for itself.
+pub fn World.raw_country(world: World, mut notes: Notes, slot: u32) -> Option<u32> {
+    if world.countries.get_view(slot) is .Some(held) { return .Some(held.0) }
+    if slot != 0 { world.lost_country(mut notes, slot) }
+    .None
+}
+pub fn World.tag(world: World, mut notes: Notes, slot: u32) -> Option<[u8]> from { world } {
+    if world.countries.get_view(slot) is .Some(held) { return .Some(world.rows.countries[held.1].tag.view_of()) }
+    if slot != 0 { world.lost_country(mut notes, slot) }
+    .None
+}
+/// The country's own number, for a table that has a row for each.
+fn World.own_number(world: World, mut notes: Notes, slot: u32) -> u32 fails { Failure } {
+    if world.raw_country(mut notes, slot) is .Some(raw) { raw } else { fail notes.refuse("country slot $slot has no Countries row") }
+}
+/// Every number that leads to the country.
+fn World.numbers_of(world: World, slot: u32) -> Vec<u32> { world.numbers.get_cloned(slot) ?? [] }
+
+/// A state's row. State 0 is no state.
+fn World.state_at(world: World, mut notes: Notes, state: u32) -> Option<u64> {
+    let at = at_number(world.rows.states, state)
+    if at is .None && state != 0 {
+        let failure = world.gap_held(.States) ?? notes.lost_reference(.States, .Some(.State(state)))
+        notes.reach_lookup(failure)
+    }
+    at
+}
+/// The state's owner and controller.
+pub fn World.state_row(world: World, mut notes: Notes, state: u32) -> Option<(u32, u32)> {
+    if world.state_at(mut notes, state) is .Some(at) { .Some((world.rows.states[at].owner, world.rows.states[at].controller)) } else { .None }
+}
+fn World.province_at(world: World, mut notes: Notes, province: u32) -> Option<u64> {
+    let at = at_number(world.rows.provinces, province)
+    if at is .None && province != 0 {
+        let failure = world.gap_held(.Provinces) ?? notes.lost_reference(.Provinces, .None)
+        notes.reach_lookup(failure)
+    }
+    at
+}
+pub fn World.province_row(world: World, mut notes: Notes, province: u32) -> Option<(u32, u32)> {
+    if world.province_at(mut notes, province) is .Some(at) { .Some((world.rows.provinces[at].owner, world.rows.provinces[at].controller)) } else { .None }
+}
+pub fn World.state_controller(world: World, mut notes: Notes, state: u32) -> Option<u32> {
+    if world.state_row(mut notes, state) is .Some(row) { world.slot(mut notes, row.1) } else { .None }
+}
+pub fn World.province_controller(world: World, mut notes: Notes, province: u32) -> Option<u32> {
+    if world.province_row(mut notes, province) is .Some(row) { world.slot(mut notes, row.1) } else { .None }
+}
+fn World.state_exists(world: World, mut notes: Notes, state: u32) -> bool fails { Failure } {
+    world.whole(mut notes, .States)?
+    world.state_at(mut notes, state) is .Some(_)
+}
+fn World.state_ids(world: World, mut notes: Notes) -> Vec<u32> fails { Failure } {
+    world.whole(mut notes, .States)?
+    [state.id for state in world.rows.states]
+}
+fn World.country_slots(world: World, mut notes: Notes) -> Vec<u32> fails { Failure } {
+    world.whole(mut notes, .Countries)?
+    let slots = [country.canonical_slot for country in world.rows.countries]
+    slots.sort()
+    slots
+}
+/// Which provinces belong to a state in the recording, by number.
+fn World.members_of(world: World, state: u32) -> Vec<u32> { world.lists.members.get_cloned(state) ?? [] }
+
+/// How a token is written.
+pub fn World.token(world: World, mut notes: Notes, token: u32) -> Option<[u8]> from { world } fails { Failure } {
+    world.whole(mut notes, .LexicalTokens)?
+    let found = at_number(world.rows.lexical_tokens, token)
+    if found is .Some(at) { return .Some(world.rows.lexical_tokens[at].literal.view_of()) }
+    if token != 0 {
+        let failure = notes.lost_reference(.LexicalTokens, .None)
+        notes.reach_lookup(failure)
+    }
+    .None
+}
+/// The token of a word, whatever the case of its letters.
+pub fn World.token_of(world: World, mut notes: Notes, name: [u8]) -> Option<u32> fails { Failure } {
+    let spellings = world.lists.tokens.of(mut notes)?
+    let .Some(entry) = spellings.first.index_of_slice_opt(content.parser.lower(name)) else { return .None }
+    let (first, last) = spellings.first.values_view()[entry]
+    if first != last { fail notes.refuse_token("${lossy(world.rows.lexical_tokens[last.to_u64()].literal)} names several lexer tokens") }
+    .Some(world.rows.lexical_tokens[first.to_u64()].token)
+}
+
+/// By spelling in small letters: the first and the last row that is spelled so.
+struct TokenSpellings { first: Map<Vec<u8>, (u32, u32)> }
+
+/// The number of a script variable's name.
+fn World.variable_number(world: World, mut notes: Notes, name: [u8]) -> Option<u32> fails { Failure } {
+    let names = world.lists.variable_names.of(mut notes)?
+    if names.index_of_slice_opt(name) is .Some(at) { .Some(names.values_view()[at]) } else { .None }
+}
+
+/// What the game computes for its fixed numbers when it rounds one to a whole.
+fn fixed_round(value: i64) -> i64 { content.tables.fixed_round(value) }
+
+/// The state behind a number of a script: a state's own value, or its id as a number.
+fn World.state_of_value(world: World, mut notes: Notes, facts: Facts, raw: i64) -> u32 fails { Failure } {
+    let bits = raw.to_u64()
+    let id = if bits & 0xffff_ffff_f000_0000 == 0xffff_ffff_c000_0000 { (bits & 0x0fff_ffff).to_i64() } else { fixed_round(raw) }
+    if id <= 0 || id > std.u32.MAX.to_i64() { return NULL_STATE }
+    let state = id.to_u32()
+    if at_number(world.rows.states, state) is .Some(_) { return state }
+    if facts.provinces_of.contains(state) { fail notes.refuse("state $state is in the content but not recorded") }
+    if world.gap(mut notes, .States) is .Some(why) { fail why.within("state $state is not recorded") }
+    NULL_STATE
+}

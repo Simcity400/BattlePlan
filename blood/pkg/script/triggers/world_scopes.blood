@@ -1,0 +1,372 @@
+/// Which country, state or character a word of a script means.
+namespace script.triggers
+
+/// What a named scope leads to.
+@derive(Copy, Eq)
+pub enum Target { Country(u32), State(u32), Character(u32) }
+
+/// Why a scope leads nowhere.
+@derive(Eq)
+pub enum Unresolved {
+    /// The game finds nothing either.
+    Nothing(str)
+    /// Something is missing here.
+    Missing(Failure)
+}
+
+/// The scopes that a name alone is resolved with.
+@derive(Copy, Eq, Default)
+pub struct Context { pub root: Option<Target>, pub this: Option<Target>, pub prev: Option<Target>, pub r#from: Option<Target> }
+pub fn Context.country(slot: u32) -> Context { Context { root: .Some(.Country(slot)), this: .Some(.Country(slot)), prev: .None, r#from: .None } }
+
+/// A number of each country, and why some country's may be missing.
+struct CountryValues { values: std.BTreeMap<u32, i32>, unresolved: Option<Failure> }
+fn country_values(world: World, mut notes: Notes, table: record.tables.Table, held: [(u32, i32)]) -> CountryValues {
+    if world.rows.state(table) is .Unavailable { .. } | .NotRecorded { .. } { let _ = notes.lost_reference(table, .None) }
+    let out = CountryValues { values: std.BTreeMap.new(), unresolved: .None }
+    for (country, value) in held {
+        if world.slot(mut notes, country) is .Some(slot) {
+            out.values.insert(slot, value)
+        } else if out.unresolved is .None {
+            out.unresolved = .Some(world.wanting(mut notes, .CountryLinks, "canonical_slot", .None, "${table.words()} names a country that no recorded country link holds"))
+        }
+    }
+    out
+}
+fn CountryValues.of(values: CountryValues, mut notes: Notes, slot: u32) -> Option<i32> fails { Failure } { found_or(values.values.get_cloned(slot), values.unresolved, mut notes)? }
+
+/// Characters by the word a script calls them, with the number of their country.
+struct Named { held: Map<Vec<u8>, Vec<(u32, u32)>>, missing: Vec<Identity> }
+fn Named.none() -> Named { Named { held: Map.new(), missing: [] } }
+fn Named.of(world: World) -> Named {
+    let notes = Notes { captures: [], deferred: 1, lookups: .Some([]) }
+    for table in [record.tables.Table.LexicalTokens, record.tables.Table.Characters] {
+        if world.rows.state(table) is .Unavailable { .. } | .NotRecorded { .. } { let _ = notes.lost_reference(table, .None) }
+    }
+    let held: Map<Vec<u8>, Vec<(u32, u32)>> = Map.new()
+    for row in world.rows.characters {
+        if world.script_name(mut notes, row) is .Some(name) { held.push_entry(content.parser.lower(name), (row.id, row.country)) }
+    }
+    Named { held, missing: notes.lookups.clone() ?? [] }
+}
+/// The word a script calls the character.
+fn World.script_name(world: World, mut notes: Notes, row: record.tables.domains.intelligence.CharacterRow) -> Option<[u8]> from { world } {
+    if row.name_token_id < 0 { return .None }
+    let token = row.name_token_id.to_u32()
+    if at_number(world.rows.lexical_tokens, token) is .Some(at) {
+        let literal = world.rows.lexical_tokens[at].literal.view_of()
+        if std.bytes.is_valid_utf8(literal) { return .Some(literal) }
+    }
+    if token != 0 { let _ = notes.lost_reference(.LexicalTokens, .None) }
+    .None
+}
+
+/// A recorded value that is not there, named as closely as the state of its table allows.
+fn World.wanting(world: World, mut notes: Notes, table: record.tables.Table, field: str, scope: Option<content.tables.Store>, move why: str) -> Failure {
+    if world.rows.is_complete(table) { notes.input(table, field, scope, why) } else { notes.input(table, "", .None, why) }
+}
+priv fn World.gap_of(world: World, table: record.tables.Table) -> str { world.rows.state(table).gap() }
+
+/// The country with this tag. Its letters have to be right.
+pub fn World.country(world: World, mut notes: Notes, tag: str) -> Option<u32> {
+    let found = world.tags.get_cloned(tag)
+    if found is .None && !world.rows.is_complete(.Countries) { let _ = world.wanting(mut notes, .Countries, "", .None, "country-tag membership is not complete") }
+    found
+}
+/// Fails if the hour does not have all countries.
+fn World.roster(world: World, mut notes: Notes) fails { Failure } {
+    if !world.rows.is_complete(.Countries) { fail world.wanting(mut notes, .Countries, "", .None, "the country roster is not complete: ${world.gap_of(.Countries)}") }
+}
+
+/// Why a tag that is no country's is not looked up like one: it stands for whichever country meets some conditions.
+pub fn World.alias(world: World, facts: Facts, mut notes: Notes, tag: str) -> Option<str> {
+    if world.country(mut notes, tag) is .Some(_) { return .None }
+    if facts.aliases.get(tag) is .Some(_) { return .Some("tag alias $tag: its triggers run in the trigger evaluator (crate::triggers), not in a scope read alone") }
+    if tag.len() == 3 && facts.aliases.unknown.len() > 0 { return .Some("$tag: whether it is a tag alias is unknown: ${std.text.join(facts.aliases.unknown, "; ")}") }
+    .None
+}
+/// Whether a script may name a country with it.
+fn World.is_country(world: World, facts: Facts, mut notes: Notes, tag: str) -> bool { world.country(mut notes, tag) is .Some(_) || world.alias(facts, mut notes, tag) is .Some(_) }
+
+pub fn World.describe(world: World, mut notes: Notes, target: Target) -> str {
+    match target {
+        .Country(slot) => {
+            if world.countries.get_view(slot) is .Some(held) { return "country ${lossy(world.rows.countries[held.1].tag)}" }
+            if slot != 0 {
+                let failure = world.wanting(mut notes, .Countries, "", .Some(.Country(slot)), "country tag is not recorded")
+                notes.reach_lookup(failure)
+            }
+            "country slot $slot"
+        }
+        .State(id) => "state $id"
+        .Character(id) => "character $id"
+    }
+}
+
+/// The slot behind a number, where 0 is slot 0.
+pub fn World.raw_slot(world: World, mut notes: Notes, raw: u32) -> u32 fails { Failure } {
+    if raw == 0 { return 0 }
+    if world.slot(mut notes, raw) is .Some(slot) { slot } else { fail world.wanting(mut notes, .CountryLinks, "canonical_slot", .None, "country raw reference $raw is not in country links") }
+}
+/// The country's own number.
+priv fn World.own_raw(world: World, mut notes: Notes, slot: u32, why: str) -> u32 fails { Failure } {
+    if world.countries.get_view(slot) is .Some(held) { held.0 } else { fail world.wanting(mut notes, .Countries, "id", .Some(.Country(slot)), why.clone()) }
+}
+/// The country behind a number, if it is one that can own something.
+fn World.positive_country(world: World, mut notes: Notes, raw: u32) -> Option<u32> fails { Failure } {
+    let slot = world.raw_slot(mut notes, raw)?
+    let own = if slot == 0 { 0 } else { world.own_raw(mut notes, slot, "country slot $slot has no Countries row for its own raw tag")? }
+    if own.to_i32() > 0 { .Some(slot) } else { .None }
+}
+
+/// The one row of what the game keeps for no country at all.
+fn World.reserved(world: World, mut notes: Notes) -> view record.tables.domains.presentation.ReservedCountryNamingRow from { world } fails { Failure } {
+    if !world.rows.is_complete(.ReservedCountryNaming) { fail notes.input(.ReservedCountryNaming, "", .None, "reserved country naming native lists are unavailable this hour") }
+    if world.rows.reserved_country_naming.len() != 1 { fail notes.input(.ReservedCountryNaming, "", .None, "reserved country naming has no singleton row for native country lists") }
+    world.rows.reserved_country_naming[0]
+}
+/// What the row says in one of its columns.
+priv fn told<T: std.Clone>(mut notes: Notes, value: record.rows.Recorded<Option<T>>, field: str) -> T fails { Failure } {
+    let words = "${field.replace("_", " ")} of reserved country naming"
+    match value {
+        .Value(.Some(held)) => held.clone()
+        .Value(.None) => fail notes.input(.ReservedCountryNaming, field, .None, "$words capture refused")
+        .NotRecorded => fail notes.input(.ReservedCountryNaming, field, .None, "$words not recorded")
+    }
+}
+/// The countries that once were the one in this place of the game's list.
+priv fn World.bucket(world: World, mut notes: Notes, canonical: u32) -> Vec<u32> fails { Failure } {
+    let row = world.reserved(mut notes)?
+    if row.original_tag_buckets is .Value(.Some(buckets)) {
+        if canonical.to_u64() < buckets.len() { return buckets[canonical.to_u64()].clone() }
+        fail notes.refuse("original tag canonical index $canonical is outside recorded native buckets")
+    }
+    let _ = told(mut notes, row.original_tag_buckets, "original_tag_buckets")?
+    []
+}
+/// Every country that has the tag of `selected` as its original one.
+fn World.original_bucket(world: World, mut notes: Notes, selected: i32) -> Vec<u32> fails { Failure } {
+    if selected <= 0 { return [] }
+    let slot = world.raw_slot(mut notes, selected.to_u32())?
+    world.bucket(mut notes, slot)?
+}
+/// All countries, in the game's order.
+fn World.country_array(world: World, mut notes: Notes) -> Vec<u32> fails { Failure } {
+    let row = world.reserved(mut notes)?
+    told(mut notes, row.country_array, "country_array")?
+}
+/// The original tag of no country.
+fn World.reserved_original(world: World, mut notes: Notes) -> i32 fails { Failure } {
+    let row = world.reserved(mut notes)?
+    std.num.max(told(mut notes, row.original_tag_reference, "original_tag_reference")?, 0)
+}
+
+pub fn World.owned_states(world: World, mut notes: Notes, slot: u32) -> i32 fails { Failure } {
+    if slot == 0 {
+        let row = world.reserved(mut notes)?
+        return told(mut notes, row.owned_state_count, "owned_state_count")?
+    }
+    if world.lists.owned.of(mut notes)?.of(mut notes, slot)? is .Some(count) { return count }
+    if world.countries.get_view(slot) is .Some(held) { let _ = world.raw_slot(mut notes, held.0)? }
+    let who = world.describe(mut notes, .Country(slot))
+    fail world.wanting(mut notes, .CountryCounterInputs, "owned_state_count", .Some(.Country(slot)), "the owned state count of $who is not recorded: ${world.gap_of(.CountryCounterInputs)}")
+}
+
+/// The country that a tag means: itself while it has a state, then the first one that has its tag as the original one.
+pub fn World.resolve_tag(world: World, facts: Facts, mut notes: Notes, tag: str) -> u32 fails { Failure } {
+    if world.alias(facts, mut notes, tag) is .Some(why) { fail notes.refuse(why) }
+    let .Some(slot) = world.country(mut notes, tag) else { fail notes.refuse("country $tag has no recorded Countries row") }
+    if world.owned_states(mut notes, slot)? >= 1 { return slot }
+    let raw = world.own_raw(mut notes, slot, "country slot $slot has no own raw tag")?
+    let canonical = world.raw_slot(mut notes, raw)?
+    for other in world.bucket(mut notes, canonical)? {
+        let member = world.raw_slot(mut notes, other)?
+        if world.owned_states(mut notes, member)? >= 1 {
+            let own = if member == 0 { 0 } else { world.own_raw(mut notes, member, "country slot $member has no own raw tag")? }
+            return if own.to_i32() > 0 { member } else { slot }
+        }
+    }
+    slot
+}
+
+/// The country's faction, as names of scopes find it.
+fn World.faction_named(world: World, mut notes: Notes, slot: u32) -> Option<u64> fails { Failure } {
+    if slot == 0 {
+        let row = world.reserved(mut notes)?
+        let faction = told(mut notes, row.faction, "faction")?
+        return if faction != 0 { .Some(faction) } else { .None }
+    }
+    if world.rows.state(.FactionMembers) is .Unavailable { .. } | .NotRecorded { .. } { let _ = notes.lost_reference(.FactionMembers, .None) }
+    for member in world.rows.faction_members { if member.country != 0 && world.slot(mut notes, member.country) == .Some(slot) { return .Some(member.faction) } }
+    if !world.rows.is_complete(.FactionMembers) { fail world.wanting(mut notes, .FactionMembers, "", .None, "the faction of country slot $slot is unknown: faction members: ${world.gap_of(.FactionMembers)}") }
+    for row in world.rows.faction_members {
+        if row.country != 0 && world.slot(mut notes, row.country) is .None {
+            fail world.wanting(mut notes, .CountryLinks, "canonical_slot", .None, "the faction of country slot $slot is unknown: a faction member's country link ${row.country} resolves to no country: country links: ${world.gap_of(.CountryLinks)}")
+        }
+    }
+    .None
+}
+/// The number of the faction's first member, who leads it.
+fn World.faction_leader_raw(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {
+    let .Some(faction) = world.faction_named(mut notes, slot)? else { return .None }
+    for row in world.rows.faction_members { if row.faction == faction && row.ordinal == 0 { return .Some(row.country) } }
+    fail world.wanting(mut notes, .FactionMembers, "", .None, "faction $faction has no first member: faction members: ${world.gap_of(.FactionMembers)}")
+}
+pub fn World.faction_leader(world: World, mut notes: Notes, slot: u32) -> Option<u32> fails { Failure } {
+    let .Some(raw) = world.faction_leader_raw(mut notes, slot)? else { return .None }
+    if world.slot(mut notes, raw) is .Some(leader) { return .Some(leader) }
+    fail notes.refuse("the faction leader link $raw resolves to no country: country links: ${world.gap_of(.CountryLinks)}")
+}
+
+/// The saved event target of this name.
+pub fn World.saved_target(world: World, mut notes: Notes, name: [u8]) -> Option<view record.tables.domains.politics.GlobalSavedEventTargetRow> from { world } fails { Failure } {
+    if !world.rows.is_complete(.GlobalSavedEventTargets) {
+        fail world.wanting(mut notes, .GlobalSavedEventTargets, "", .None, "saved event target ${lossy(name)}: global saved event targets: ${world.gap_of(.GlobalSavedEventTargets)}")
+    }
+    for at in 0..world.rows.global_saved_event_targets.len() { if world.rows.global_saved_event_targets[at].name.view_of() == name { return .Some(world.rows.global_saved_event_targets[at]) } }
+    .None
+}
+/// Whether the target still names something.
+pub fn is_valid_target(row: record.tables.domains.politics.GlobalSavedEventTargetRow) -> bool {
+    row.name.len() > 0 && (row.state != 0 || row.country > 0 || row.live & ~record.tables.domains.politics.GlobalSavedEventTargetRow.UNSAVED_NAME != 0)
+}
+
+/// Resolves a scope that a script names, with the scopes around it.
+pub fn World.resolve(world: World, facts: Facts, mut notes: Notes, scope: content.script.scopes.Scope, context: Context) -> Target fails { Unresolved } {
+    let context = context
+    let (heads, last) = parts_of(scope)
+    for head in heads {
+        let entered = world.keyword(mut notes, head, context)?
+        context = Context { this: .Some(entered), prev: context.this, ..context }
+    }
+    match last {
+        .Chain { .. } => fail .Nothing("${last.text()} is no scope the event target reader accepts")
+        .Keyword(keyword) => world.keyword(mut notes, keyword, context)?
+        .State(id) => {
+            if id < 0 { fail .Nothing("${last.text()}: no state has a negative id") }
+            let state = id.to_u32()
+            if at_number(world.rows.states, state) is .Some(_) { return .State(state) }
+            fail .Missing(world.wanting(mut notes, .States, "", .Some(.State(state)), "state $state has no recorded States row: ${world.gap_of(.States)}"))
+        }
+        .Country(tag) => {
+            match (try world.resolve_tag(facts, mut notes, tag)) {
+                .Ok(slot) => .Country(slot)
+                .Err(failure) => fail .Missing(failure)
+            }
+        }
+        .Character(token) => world.character_named(mut notes, token, context)?
+        .Variable(name) => fail .Missing(notes.refuse("var:$name: script variables resolve in the trigger evaluator"))
+        .EventTarget { name, .. } => fail .Missing(notes.refuse("event_target:$name: saved targets resolve in the trigger evaluator"))
+        .Prefixed { prefix, value } => {
+            if content.parser.same_word(prefix, "global_event_target") { fail .Nothing("$prefix:$value: invalid context scope") }
+            fail .Missing(notes.refuse("$prefix:$value: $prefix scopes are not recorded"))
+        }
+        .ZeroNumber(text) => fail .Nothing("$text: the event target reader keeps a zero number as a scope that names nothing")
+        .Unknown(text) => fail .Nothing("$text is no scope the event target reader accepts")
+    }
+}
+
+priv fn World.character_named(world: World, mut notes: Notes, token: str, context: Context) -> Target fails { Unresolved } {
+    let .Some(.Country(country)) = context.this else { fail .Nothing("character $token: the scope has no country, which the game requires") }
+    if !world.rows.is_complete(.LexicalTokens) { fail .Missing(world.wanting(mut notes, .LexicalTokens, "", .None, "character lookup lacks its lexical tokens input")) }
+    notes.note_lookup(world.lists.named_characters.missing)
+    let found: Vec<(u32, u32)> = world.lists.named_characters.held.get_cloned(content.parser.lower(token)) ?? []
+    for (id, owner) in found { if world.slot(mut notes, owner) == .Some(country) { return .Character(id) } }
+    let who = world.describe(mut notes, .Country(country))
+    let why = "character $token is not a character of $who"
+    if world.rows.is_complete(.Characters) { fail .Nothing(why) }
+    let gap = "${world.gap_of(.Characters)} (lexical tokens: ${world.gap_of(.LexicalTokens)})"
+    fail .Missing(world.wanting(mut notes, .Characters, "", .Some(.Country(country)), "$why in the recording: $gap"))
+}
+/// Whether some character is called so.
+fn World.is_character(world: World, mut notes: Notes, token: str) -> bool {
+    notes.note_lookup(world.lists.named_characters.missing)
+    if world.lists.named_characters.held.contains(content.parser.lower(token)) { return true }
+    for table in [record.tables.Table.Characters, record.tables.Table.LexicalTokens] { if !world.rows.is_complete(table) { let _ = notes.lost_reference(table, .None) } }
+    false
+}
+
+/// The country behind a number of a table, for a keyword.
+priv fn World.country_behind(world: World, mut notes: Notes, link: i64, name: str, what: str, of: str) -> Target fails { Unresolved } {
+    if link <= 0 || link > std.u32.MAX.to_i64() { fail .Nothing("$name: $of has no $what") }
+    if world.slot(mut notes, link.to_u32()) is .Some(slot) { return .Country(slot) }
+    fail .Missing(world.wanting(mut notes, .CountryLinks, "canonical_slot", .None, "$name: $of's $what has no recorded country link: ${world.gap_of(.CountryLinks)}"))
+}
+
+priv fn World.keyword(world: World, mut notes: Notes, keyword: content.script.scopes.Keyword, context: Context) -> Target fails { Unresolved } {
+    let name = keyword.name()
+    let set: Option<Target> = match keyword {
+        .Root => context.root
+        .Prev => context.prev
+        .From => context.r#from
+        .Occupied | .Character | .Operation | .Opponent => fail .Missing(notes.refuse("$name: this scope is set by the running script and is not recorded"))
+        .FactionLeader => {
+            let slot = if context.this is .Some(.Country(slot)) { slot } else { 0 }
+            return world.leader_of(mut notes, name, slot)?
+        }
+        _ => context.this
+    }
+    let .Some(this) = set else { fail .Nothing("$name is not set in this context") }
+    if keyword is .Root | .Prev | .From | .This { return this }
+    match (keyword, this) {
+        (.Owner, .State(id)) | (.Controller, .State(id)) => {
+            let .Some(at) = at_number(world.rows.states, id) else { fail .Missing(world.wanting(mut notes, .States, "", .Some(.State(id)), "$name: state $id has no recorded States row: ${world.gap_of(.States)}")) }
+            let link = if keyword == .Owner { world.rows.states[at].owner } else { world.rows.states[at].controller }
+            world.country_behind(mut notes, link.to_i64(), name, "country in States", "state $id")?
+        }
+        (.Owner, _) | (.Controller, _) => {
+            let who = world.describe(mut notes, this)
+            fail .Missing(notes.refuse("$name of $who: only a state's owner and controller are recorded (States)"))
+        }
+        (.CapitalScope, .Country(slot)) => {
+            let capital = match world.value_of(mut notes, world.lists.capitals, slot) {
+                .Ok(.Some(capital)) => capital
+                .Ok(.None) => {
+                    let who = world.describe(mut notes, this)
+                    fail .Missing(world.wanting(mut notes, .Politics, "capital", .Some(.Country(slot)), "$name: $who has no recorded Politics row: ${world.gap_of(.Politics)}"))
+                }
+                .Err(failure) => fail .Missing(failure.clone())
+            }
+            if capital <= 0 {
+                let who = world.describe(mut notes, this)
+                fail .Nothing("$name: $who has no capital")
+            }
+            .State(capital.to_u32())
+        }
+        (.CapitalScope, _) => {
+            let who = world.describe(mut notes, this)
+            fail .Missing(notes.refuse("$name of $who: only a country's capital is recorded (capital of politics)"))
+        }
+        (.Overlord, .Country(slot)) => {
+            let overlord = match world.value_of(mut notes, world.lists.overlord_values, slot) {
+                .Ok(.Some(overlord)) => overlord
+                .Ok(.None) => {
+                    let who = world.describe(mut notes, this)
+                    fail .Missing(world.wanting(mut notes, .CountryAppearance, "overlord", .Some(.Country(slot)), "$name: $who has no recorded country appearance row: ${world.gap_of(.CountryAppearance)}"))
+                }
+                .Err(failure) => fail .Missing(failure.clone())
+            }
+            let who = world.describe(mut notes, this)
+            world.country_behind(mut notes, overlord.to_i64(), name, "overlord", who)?
+        }
+        _ => {
+            let who = world.describe(mut notes, this)
+            fail .Missing(notes.refuse("$name of $who: only a country's overlord is recorded (overlord of country appearance)"))
+        }
+    }
+}
+priv fn World.value_of(_world: World, mut notes: Notes, values: Index<CountryValues>, slot: u32) -> Result<Option<i32>, Failure> { try value_in(mut notes, values, slot) }
+priv fn value_in(mut notes: Notes, values: Index<CountryValues>, slot: u32) -> Option<i32> fails { Failure } { values.of(mut notes)?.of(mut notes, slot)? }
+
+priv fn World.leader_of(world: World, mut notes: Notes, name: str, slot: u32) -> Target fails { Unresolved } {
+    let leader = try world.faction_leader_raw(mut notes, slot)
+    match leader {
+        .Err(failure) => fail .Missing(failure.clone())
+        .Ok(.None) => fail .Nothing("$name: the resolved country has no faction")
+        .Ok(.Some(raw)) => {
+            if raw == 0 { return .State(NULL_STATE) }
+            if world.slot(mut notes, raw) is .Some(own) { return .Country(own) }
+            fail .Missing(world.wanting(mut notes, .CountryLinks, "canonical_slot", .None, "$name: the faction leader has no recorded country link: ${world.gap_of(.CountryLinks)}"))
+        }
+    }
+}

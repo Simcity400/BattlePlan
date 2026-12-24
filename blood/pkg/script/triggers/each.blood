@@ -1,0 +1,385 @@
+/// Triggers that ask the same of many: any or all of a country's states, neighbours, scientists, of an array.
+namespace script.triggers
+
+/// One that is asked.
+@derive(Copy)
+enum Asked {
+    Scope(Scope)
+    /// An entry of an array of states.
+    StateOf(Amount)
+    /// A state beside this one, which may not be recorded.
+    Beside(u32)
+}
+
+struct Each {
+    name: str
+    all: bool
+    /// Each answer is joined with those before it. Otherwise the ones that hold are counted.
+    joined: bool
+    /// How many are still to hold.
+    remaining: i64
+    /// The game counts them in 32 bits.
+    narrow: bool
+    /// Nobody is asked if none has to hold.
+    early: bool
+    /// One that can't be asked is unknown itself, and not the whole trigger.
+    lenient: bool
+    undecided: i64
+    reasons: Vec<Failure>
+    asked: Vec<Asked>
+    /// Or an array whose entries are asked for one after the other.
+    array: Option<content.script.scoped_variable.ScopedVariable>
+    /// The array as it is written.
+    shown: str
+    count: i64
+    /// The scopes of the last entry of an array.
+    entered: Option<Scopes>
+    /// What is asked of each. It is laid out when the first one is asked.
+    body: Block
+    skip: Skip
+    units: Option<Vec<u32>>
+    marks: (u64, u64)
+}
+priv fn Each.of(name: str, body: Block, skip: Skip, move asked: Vec<Asked>) -> Each {
+    let count = asked.len().to_i64()
+    Each { name: name.clone(), all: name.starts_with("all_"), joined: false, remaining: 1, narrow: false, early: false, lenient: false, undecided: 0, reasons: [], asked, array: .None, shown: "", count, entered: .None, body, skip, units: .None, marks: (0, 0) }
+}
+/// Any and all without a count.
+fn Each.joining(name: str, body: Block, skip: Skip, move asked: Vec<Asked>) -> Each { Each { joined: true, ..Each.of(name, body, skip, asked) } }
+fn Each.counting(name: str, body: Block, skip: Skip, move asked: Vec<Asked>, remaining: i64) -> Each { Each { remaining, ..Each.of(name, body, skip, asked) } }
+
+fn Evaluator.start_each(mut e: Evaluator, move each: Each, scopes: Scopes, mut frames: Vec<Frame>) -> Option<Eval> {
+    let own = each
+    own.marks = (e.units.len(), e.branches.len())
+    let result = Eval.of(own.all)
+    frames.push(Frame { result, each: .Some(own), ..Frame.of(.Each, scopes) })
+    .None
+}
+
+fn Evaluator.step_each(mut e: Evaluator, given: Given, mut frames: Vec<Frame>, move done: Option<Eval>) -> Turn {
+    let top = frames.len() - 1
+    let .Some(each) = std.mem.replace(mut frames[top].each, .None) else { return .Settled(.False) }
+    let own = each
+    if move done is .Some(value) && e.take_answer(mut own, mut frames[top].result, value) is .Some(answer) { return e.settle(own, answer) }
+    let at = frames[top].at
+    let scopes = frames[top].scopes
+    let turn = e.next_of(given, mut own, at, scopes, mut frames)
+    match move turn {
+        .Next => {
+            frames[top].at = at + 1
+            frames[top].each = .Some(own)
+            .Waits(.None)
+        }
+        .Answer(value) => {
+            frames[top].at = at + 1
+            frames[top].each = .Some(own)
+            .Waits(.Some(value))
+        }
+        .Over(value) => e.settle(own, value)
+        .End => {
+            let held = std.mem.replace(mut frames[top].result, .False)
+            let answer = own.answer(held)
+            e.settle(own, answer)
+        }
+    }
+}
+priv fn Evaluator.settle(mut e: Evaluator, each: Each, move value: Eval) -> Turn {
+    if each.units is .Some(_) {
+        e.units.truncate(each.marks.0)
+        e.branches.truncate(each.marks.1)
+    }
+    .Settled(value)
+}
+
+/// Takes the answer of one. Gives the whole answer if it is settled now.
+priv fn Evaluator.take_answer(mut e: Evaluator, mut each: Each, mut result: Eval, move value: Eval) -> Option<Eval> {
+    if each.joined {
+        let held = std.mem.replace(mut result, .True)
+        let next = if each.all { e.both(held, value) } else { e.either(held, value) }
+        if next == Eval.of(!each.all) { return .Some(next) }
+        result = next
+        return .None
+    }
+    match move value {
+        .True => if !each.all { each.remaining = if each.narrow { each.remaining.to_i32().wrapping_sub(1).to_i64() } else { each.remaining.wrapping_sub(1) } }
+        .False => if each.all { return .Some(.False) }
+        .Unknown(why) => {
+            each.undecided += 1
+            add_reasons(mut each.reasons, why)
+            // From the smallest number the count wraps, and then everything after it could change the answer.
+            let states = each.name.ends_with("_state")
+            if each.narrow && (states || !each.all) && each.remaining == std.i32.MIN.to_i64() { return .Some(.Unknown(each.reasons.clone())) }
+        }
+    }
+    if !each.all && each.remaining < 1 { .Some(.True) } else { .None }
+}
+priv fn Each.answer(each: Each, move result: Eval) -> Eval {
+    if each.joined { return result }
+    if each.undecided > 0 && (each.all || each.remaining <= each.undecided) { return .Unknown(each.reasons.clone()) }
+    Eval.of(each.all)
+}
+
+/// What becomes of the next one.
+priv enum Asking { Next, Answer(Eval), Over(Eval), End }
+priv fn Evaluator.next_of(mut e: Evaluator, given: Given, mut each: Each, at: u64, scopes: Scopes, mut frames: Vec<Frame>) -> Asking {
+    if at.to_i64() >= each.count { return .End }
+    if each.early && each.remaining < 1 { return .Over(.True) }
+    let entered = match (try e.scopes_of(given, mut each, at, scopes)) {
+        .Ok(.Some(found)) => found
+        .Ok(.None) => return .Next
+        .Err(why) => return if each.lenient { .Answer(e.unknown(why.clone())) } else { .Over(e.unknown(why.clone())) }
+    }
+    if each.units is .None { each.units = .Some(e.load(given, each.body, each.skip)) }
+    let ids = each.units.clone() ?? []
+    e.open_units(given, ids, entered, mut frames)
+    .Next
+}
+/// The scopes in which the next one is asked. Nothing: it is passed over.
+priv fn Evaluator.scopes_of(mut e: Evaluator, given: Given, mut each: Each, at: u64, scopes: Scopes) -> Option<Scopes> fails { Failure } {
+    if each.array is .Some(operand) {
+        let .Some(target) = e.array_scope(given, operand, at.to_i64(), scopes)? else { return .None }
+        let next = if each.entered is .Some(previous) { e.repoint_this(previous, target)? } else if scopes.cursor is .Some(_) { e.collection_scope(scopes, target, false)? } else { Scopes { bare: true, ..scopes.with_this(target) } }
+        each.entered = .Some(next)
+        return .Some(next)
+    }
+    let this = match each.asked[at] {
+        .Scope(scope) => scope
+        .StateOf(value) => {
+            let state = e.state_of_entry(given, value) catch { why => fail why.within("${each.name}: ${each.shown}^$at") }
+            Scope.State(state)
+        }
+        .Beside(state) => {
+            if given.world.state_row(mut e.notes, state) is .None { fail e.notes.refuse("${each.name}: neighbour state $state is not recorded") }
+            Scope.State(state)
+        }
+    }
+    .Some(e.with_this(scopes, this)?)
+}
+priv fn Evaluator.state_of_entry(mut e: Evaluator, given: Given, value: Amount) -> u32 fails { Failure } {
+    if value is .Object(.State(id)) { return id }
+    let raw = e.raw(given, value)?
+    given.world.state_of_value(mut e.notes, given.facts, raw)?
+}
+
+/// Whom an iterator asks.
+fn Evaluator.each_of(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    match name {
+        "any_owned_state" | "any_controlled_state" | "all_owned_state" | "all_controlled_state" => e.each_country_state(given, name, block, scopes)?
+        "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" | "any_enemy_country" | "all_enemy_country" => e.each_map_country(given, name, block, scopes)?
+        "any_state_in" => e.each_state_in(given, block, scopes)?
+        "any_of_scopes" | "all_of_scopes" => e.each_array_scope(given, name, block, scopes)?
+        "any_country_with_original_tag" | "all_country_with_original_tag" => e.each_original_tag(given, name, block, scopes)?
+        "any_neighbor_state" | "all_neighbor_state" => e.each_neighbour_state(given, name, block, scopes)?
+        _ => e.each_scientist(given, block, scopes)?
+    }
+}
+/// Nobody is asked, and the answer is no.
+priv fn nobody(name: str) -> Each { Each { all: false, ..Each.of(name, Block.nothing(), .Nothing, []) } }
+
+/// The last count that the block gives.
+priv fn Evaluator.scoped_count(mut e: Evaluator, given: Given, block: Block, scopes: Scopes, default: i64) -> i64 fails { Failure } {
+    let count = default
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), "count") { count = e.scoped_value(given, given.bytes(block.place(at)), scopes)? / ONE } }
+    count
+}
+/// The same where the game takes a plain number only.
+priv fn Evaluator.plain_count(mut e: Evaluator, given: Given, name: str, block: Block) -> i64 fails { Failure } {
+    let count: i64 = 1
+    for at in 0..block.len.to_u64() {
+        if !given.is_word(block.place(at), "count") { continue }
+        let text = given.text(block.place(at)) ?? ""
+        count = parsed(text) ?? { fail e.notes.refuse("$name count is not an integer") }
+    }
+    count
+}
+
+priv fn Evaluator.each_country_state(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let controlled = name.ends_with("controlled_state")
+    let country = match scopes.this { .Country(slot) => slot, .CountryLeader { country: slot, .. } => slot, _ => return nobody(name) }
+    let roster = given.world.state_roster(mut e.notes, country, controlled)?
+    if roster is .None {
+        e.core(given)?
+        if e.order_matters(given, block) is .Some(why) { fail e.lost_order(given, country, controlled, "$name: $why; the roster order is required") }
+    }
+    let count = e.scoped_count(given, block, scopes, 1)?.to_i32()
+    let each = Each { narrow: true, ..Each.counting(name, block, .Count, [], count.to_i64()) }
+    if roster is .Some(states) {
+        each.asked = [.Scope(.State(state)) for state in states]
+        each.count = each.asked.len().to_i64()
+        return each
+    }
+    if count == std.i32.MIN { fail e.lost_order(given, country, controlled, "$name: count wraps from i32::MIN on a passing first body, so the roster order is required") }
+    given.world.whole(mut e.notes, .Provinces)?
+    given.world.whole(mut e.notes, .States)?
+    for row in given.world.rows.states {
+        let raw = if controlled { row.controller } else { row.owner }
+        if raw == 0 || given.world.members_of(row.id).is_empty() { continue }
+        if given.world.slot(mut e.notes, raw) is .Some(slot) {
+            if slot == country { each.asked.push(.Scope(.State(row.id))) }
+            continue
+        }
+        each.undecided += 1
+        let what = if controlled { "controller" } else { "owner" }
+        add_reason(mut each.reasons, e.notes.refuse("state ${row.id} $what $raw has no country links row"))
+    }
+    each.count = each.asked.len().to_i64()
+    each
+}
+/// Why the game's order of a country's states is not known.
+priv fn Evaluator.lost_order(mut e: Evaluator, given: Given, country: u32, controlled: bool, what: str) -> Failure {
+    let failure = match (try given.world.ordered_states(mut e.notes, country, controlled)) { .Err(why) => why.clone(), .Ok(_) => e.notes.refuse("the roster's order was recorded after all") }
+    let message = "$what; ${failure.message}"
+    failure.told(message)
+}
+
+/// Whether the answer depends on the order in which the states are asked: the block, or a scripted trigger in it, changes variables or
+/// draws random numbers.
+priv fn Evaluator.order_matters(mut e: Evaluator, given: Given, body: Block) -> Option<str> {
+    let seen: std.BTreeSet<u64> = std.BTreeSet.new()
+    // Where the walk is in each block it has entered. A scripted trigger is entered after the block of the same entry.
+    let open: Vec<(Block, u64, bool)> = [(body, 0, false)]
+    loop () {
+        let top = open.len() - 1
+        let (block, at, inside) = open[top]
+        if at >= block.len.to_u64() {
+            let _ = open.try_pop()
+            if open.is_empty() { return .None }
+            continue()
+        }
+        let place = block.place(at)
+        if !inside {
+            let key = lossy(given.word(place))
+            if writes_temps(key) || key.contains("random") { return .Some("order-sensitive trigger $key") }
+            if given.scalar(place) is .Some(bytes) && (try e.operand(given, bytes)) is .Ok(operand) && operand.random { return .Some("random operand ${lossy(bytes)}") }
+            open[top] = (block, at, true)
+            if given.block(place) is .Some(inner) {
+                open.push((inner, 0, false))
+                continue()
+            }
+        }
+        open[top] = (block, at + 1, false)
+        if (try e.child(given, place)) is .Ok(.Some(.Scripted(index))) && seen.insert(index) {
+            let scripted = given.facts.scripted.values_view()[index]
+            if scripted.refused is .None { open.push((scripted.body, 0, false)) }
+        }
+        continue()
+    }
+}
+
+priv fn Evaluator.each_map_country(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let slots: Vec<u32> = []
+    if name == "any_country_with_core" {
+        let .State(state) = scopes.this else { return nobody(name) }
+        given.world.whole(mut e.notes, .StateCores)?
+        let .Some(at) = at_number(given.world.rows.state_cores, state) else { fail e.notes.refuse("state cores lacks iterator state") }
+        for raw in given.world.rows.state_cores[at].cores { slots.push(given.world.slot_or_nobody(mut e.notes, raw, "state cores")?) }
+    } else {
+        let .Country(slot) = scopes.this else { return nobody(name) }
+        if slot != 0 { slots = if name.ends_with("_enemy_country") { given.world.enemies(mut e.notes, slot)? } else { e.neighbours_of(given, slot)? } }
+    }
+    let count = e.scoped_count(given, block, scopes, 1)?.to_i32()
+    Each { narrow: true, ..Each.counting(name, block, .Count, [.Scope(.Country(slot)) for slot in slots], count.to_i64()) }
+}
+/// The countries beside a country.
+fn Evaluator.neighbours_of(mut e: Evaluator, given: Given, slot: u32) -> Vec<u32> fails { Failure } {
+    let what = "neighbors of country counter inputs"
+    let row = given.world.country_counter_inputs(mut e.notes, slot)?
+    let found = e.notes.capture(row.neighbors, .CountryCounterInputs, "neighbors", .Some(.Country(slot)), what)?
+    let slots: Vec<u32> = []
+    for raw in found { slots.push(given.world.slot_or_nobody(mut e.notes, raw, what)?) }
+    slots
+}
+
+priv fn Evaluator.each_state_in(mut e: Evaluator, given: Given, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let count = e.plain_count(given, "any_state_in", block)?
+    let array: Option<Place> = .None
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), "array") { array = if given.scalar(block.place(at)) is .Some(_) { .Some(block.place(at)) } else { .None } } }
+    let .Some(place) = array else { fail e.notes.refuse("any_state_in names no array") }
+    let text = given.bytes(place)
+    let values = e.array_values(given, text, scopes) catch { why => fail why.within("any_state_in array ${lossy(text)}") }
+    Each { early: true, lenient: true, shown: lossy(text), ..Each.counting("any_state_in", block, .ArrayCount, [.StateOf(value) for value in values], count) }
+}
+priv fn Evaluator.array_values(mut e: Evaluator, given: Given, text: [u8], scopes: Scopes) -> Vec<Amount> fails { Failure } {
+    let operand = e.operand(given, text)?
+    let values: Vec<Amount> = []
+    for at in 0..e.array_length(given, operand, scopes)? { values.push(e.array_entry(given, operand, at, scopes)?) }
+    values
+}
+
+priv fn Evaluator.each_array_scope(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let operand = unread_operand()
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), "array") { e.assign(given, mut operand, given.bytes(block.place(at)))? } }
+    let length = operand.clone()
+    length.index = .Some(Box.new(content.script.scoped_variable.ScopedVariable { parsed: true, num: true, ..content.script.scoped_variable.ScopedVariable.default() }))
+    let count = fixed_round(e.number_of(given, length, scopes, .None)?).to_i32()
+    Each { array: .Some(operand), count: count.to_i64(), ..Each.joining(name, block, .Array, []) }
+}
+/// `is_in_array`
+fn Evaluator.is_in_array(mut e: Evaluator, given: Given, block: Block, scopes: Scopes) -> bool fails { Failure } {
+    let array = unread_operand()
+    let count = unread_operand()
+    let wanted = unread_operand()
+    for at in 0..block.len.to_u64() {
+        let place = block.place(at)
+        if given.is_word(place, "size") || given.is_word(place, "index") { continue }
+        if given.is_word(place, "value") {
+            e.assign(given, mut wanted, given.bytes(place))?
+            continue
+        }
+        let named = given.is_word(place, "array")
+        let text = if named { given.bytes(place) } else { given.key(place) }
+        e.assign(given, mut array, text)?
+        let length = text.to_vec()
+        length.push_str("^num")
+        e.assign(given, mut count, length)?
+        if !named { e.assign(given, mut wanted, given.bytes(place))? }
+    }
+    let entries = (e.number_of(given, count, scopes, .None)? / ONE).to_i32()
+    let value = e.number_of(given, wanted, scopes, .None)?
+    for at in 0..std.num.max(entries, 0) {
+        let entry = e.array_entry(given, array, at.to_i64(), scopes)?
+        if e.raw(given, entry)? == value { return true }
+    }
+    false
+}
+
+priv fn Evaluator.each_original_tag(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let check: Option<Place> = .None
+    for at in 0..block.len.to_u64() { if given.is_word(block.place(at), "original_tag_to_check") { check = .Some(block.place(at)) } }
+    let count = e.scoped_count(given, block, scopes, 1)?
+    let .Some(place) = check else { fail e.notes.refuse("$name needs original_tag_to_check") }
+    let all = name.starts_with("all")
+    let nothing = Each.joining(name, Block.nothing(), .Nothing, [])
+    let .Some(target) = e.country_operand(given, place, scopes)? else { return nothing }
+    let selected = given.world.original_reference(mut e.notes, target)?
+    if selected <= 0 { return nothing }
+    let asked: Vec<Asked> = []
+    let bucket = given.world.original_bucket(mut e.notes, selected)?
+    bucket.push(selected.to_u32())
+    for raw in bucket { if given.world.positive_country(mut e.notes, raw)? is .Some(slot) { asked.push(.Scope(.Country(slot))) } }
+    if all { Each.joining(name, block, .OriginalTag, asked) } else { Each.counting(name, block, .OriginalTag, asked, count) }
+}
+
+priv fn Evaluator.each_neighbour_state(mut e: Evaluator, given: Given, name: str, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let count = e.plain_count(given, name, block)?
+    let .State(state) = scopes.this else { fail e.notes.refuse("$name is read in state scope only") }
+    e.core(given) catch { why => fail why.within(name) }
+    let lists = given.facts.neighbours.of(mut e.notes) catch { why => fail why.within(name) }
+    let .Some(found) = lists.get_view(state) else { fail e.notes.refuse("$name: state $state is not in the content") }
+    let asked: Vec<Asked> = [.Beside(id) for id in found.view_of()]
+    if name == "any_neighbor_state" { Each { early: true, lenient: true, ..Each.counting(name, block, .Count, asked, count) } } else { Each { lenient: true, ..Each.joining(name, block, .Count, asked) } }
+}
+
+priv fn Evaluator.each_scientist(mut e: Evaluator, given: Given, block: Block, scopes: Scopes) -> Each fails { Failure } {
+    let country = e.country_here(given, scopes.this)?
+    let count = e.scoped_count(given, block, scopes, 1)?
+    Each.counting("any_scientist", block, .Count, [.Scope(.Character(id)) for id in given.world.country_scientists(mut e.notes, country)?], count)
+}
+
+/// The trigger is one that asks many.
+fn iterator(name: str) -> bool {
+    name is "any_owned_state" | "any_controlled_state" | "all_owned_state" | "all_controlled_state" | "any_country_with_core" | "any_neighbor_country" | "all_neighbor_country" | "any_enemy_country" | "all_enemy_country" | "any_state_in" | "any_of_scopes" | "all_of_scopes" | "any_country_with_original_tag" | "all_country_with_original_tag" | "any_neighbor_state" | "all_neighbor_state" | "any_scientist"
+}
+
+/// Rust's reading of a whole number.
+fn parsed(text: str) -> Option<i64> { (try std.num.parse_i64(text)).ok() }

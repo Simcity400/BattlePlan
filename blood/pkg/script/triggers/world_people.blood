@@ -1,0 +1,276 @@
+/// What the rows say about characters, commanders, parties and scientists.
+namespace script.triggers
+
+fn World.character_at(world: World, mut notes: Notes, id: u32) -> Option<u64> fails { Failure } {
+    world.whole(mut notes, .Characters)?
+    let at = at_number(world.rows.characters, id)
+    if at is .None && id != 0 { let _ = notes.lost_reference(.Characters, .Some(.Character(id))) }
+    at
+}
+pub fn World.character(world: World, mut notes: Notes, id: u32) -> Option<view record.tables.domains.intelligence.CharacterRow> from { world } fails { Failure } {
+    if world.character_at(mut notes, id)? is .Some(at) { .Some(world.rows.characters[at]) } else { .None }
+}
+fn World.leader_at(world: World, mut notes: Notes, reference: u64) -> Option<u64> fails { Failure } {
+    world.whole(mut notes, .UnitLeaders)?
+    let at = at_key(world.rows.unit_leaders, uint.U128.from_u64(reference))
+    if at is .None && reference != 0 { let _ = notes.lost_reference(.UnitLeaders, .None) }
+    at
+}
+/// A commander, by his full reference.
+pub fn World.unit_leader(world: World, mut notes: Notes, reference: u64) -> Option<view record.tables.domains.intelligence.UnitLeaderRow> from { world } fails { Failure } {
+    if world.leader_at(mut notes, reference)? is .Some(at) { .Some(world.rows.unit_leaders[at]) } else { .None }
+}
+/// The character that the commander is.
+fn World.character_of_leader(world: World, mut notes: Notes, reference: u64, why: str) -> u32 fails { Failure } {
+    if world.leader_at(mut notes, reference)? is .Some(at) { world.rows.unit_leaders[at].character_id } else { fail notes.refuse(why) }
+}
+
+/// The tables that tell who a character is have to be whole, in the words of that lookup.
+priv fn World.whole_people(world: World, mut notes: Notes, table: record.tables.Table) fails { Failure } {
+    if world.rows.state(table).refusal(table, world.hour()) is .Some(why) { fail notes.input(table, "", .None, "${table.words()} is not complete this hour: $why") }
+}
+priv fn World.person(world: World, mut notes: Notes, character: u32) -> u64 fails { Failure } {
+    world.whole_people(mut notes, .Characters)?
+    if at_number(world.rows.characters, character) is .Some(at) { at } else { fail notes.input(.Characters, "", .Some(.Character(character)), "character $character has no Characters row") }
+}
+
+/// The commander that a character is: with a row of his own, or known only by reference, as operatives are.
+@derive(Copy)
+priv enum Commander { Direct(u64), Referenced(u64) }
+priv fn World.commander_of(world: World, mut notes: Notes, character: u32) -> Option<Commander> fails { Failure } {
+    world.whole_people(mut notes, .UnitLeaders)?
+    if world.lists.leaders_of.get_cloned(character) is .Some(held) {
+        if held.1 { fail notes.refuse("character $character has more than one unit leaders row, and a character holds one direct unit leader") }
+        return .Some(.Direct(held.0))
+    }
+    world.whole_people(mut notes, .CharacterOperatives)?
+    if at_number(world.rows.character_operatives, character) is .Some(at) && world.rows.character_operatives[at].resolved { .Some(.Referenced(at)) } else { .None }
+}
+
+/// The slot of the country behind a number, in the words of the character lookups.
+fn World.canonical(world: World, mut notes: Notes, raw: u32) -> u32 fails { Failure } {
+    if world.slot(mut notes, raw) is .Some(slot) { slot } else { fail notes.refuse("country link $raw has no country links row") }
+}
+/// Whether the character serves the country.
+fn World.character_tag(world: World, mut notes: Notes, character: u32, tagged: u32) -> bool fails { Failure } {
+    let country = match world.commander_of(mut notes, character)? {
+        .Some(.Direct(at)) => world.rows.unit_leaders[at].owner
+        .Some(.Referenced(at)) => world.rows.character_operatives[at].owner
+        .None => world.rows.characters[world.person(mut notes, character)?].country
+    }
+    if country == 0 { return false }
+    world.canonical(mut notes, country)? == tagged
+}
+fn World.character_skill(world: World, mut notes: Notes, character: u32) -> i32 fails { Failure } {
+    match world.commander_of(mut notes, character)? {
+        .None => 0
+        .Some(.Direct(at)) => {
+            let row = world.rows.unit_leaders[at]
+            if row.skill_status == 0 { fail notes.refuse("unit leader ${row.id} has no skill object (unit leaders skill_status 0), which the skill read requires") }
+            row.skill_level
+        }
+        .Some(.Referenced(at)) => {
+            if world.rows.character_operatives[at].skill_level is .Some(level) { level } else {
+                fail notes.input(.CharacterOperatives, "skill_level", .Some(.Character(character)), "character $character's referenced unit leader has no skill object, which the skill read requires")
+            }
+        }
+    }
+}
+/// Whether the character no longer serves: his country has retired one with his name.
+fn World.character_retired(world: World, mut notes: Notes, character: u32) -> bool fails { Failure } {
+    let own = world.rows.characters[world.person(mut notes, character)?]
+    if own.country.to_i32() <= 0 { return true }
+    let country = world.canonical(mut notes, own.country)?
+    world.whole_people(mut notes, .CountryRetiredCharacters)?
+    for row in world.rows.country_retired_characters {
+        if world.canonical(mut notes, row.country)? != country { continue }
+        let token = if row.character is .Some(id) { world.rows.characters[world.person(mut notes, id)?].name_token_id } else { 0 }
+        if token == own.name_token_id { return true }
+    }
+    false
+}
+
+/// The databases that a trait may be in, or why they can't be read.
+fn Facts.trait_names(facts: Facts, mut notes: Notes) fails { Failure } { if facts.traits.why is .Some(why) { fail notes.refuse(why).within("the trait databases are unread") } }
+
+/// Whether the character has the trait.
+fn World.character_has_trait(world: World, facts: Facts, mut notes: Notes, character: u32, operand: [u8]) -> bool fails { Failure } {
+    facts.trait_names(mut notes)?
+    let commander = world.commander_of(mut notes, character)?
+    let category: i32 = match commander { .Some(.Direct(at)) => world.rows.unit_leaders[at].category, .Some(.Referenced(at)) => world.rows.character_operatives[at].category, .None => 0 }
+    if category != 3 && world.character_retired(mut notes, character)? { return false }
+    if facts.unit_trait(mut notes, operand)? is .Some(ordinal) && commander is .Some(who) {
+        match who {
+            .Direct(at) => {
+                world.whole_people(mut notes, .UnitLeaderTraits)?
+                let reference = (world.rows.unit_leaders[at].id.to_u64() << 32) | world.rows.unit_leaders[at].reference_type.to_u64()
+                let (r#from, until) = span(world.rows.unit_leader_traits, below(reference, 0), below(reference, std.u32.MAX))
+                for row in world.rows.unit_leader_traits[r#from..until] { if row.definition_ordinal == ordinal { return true } }
+                return false
+            }
+            .Referenced(at) => {
+                for held in world.rows.character_operatives[at].trait_definitions { if held.to_i32() == ordinal { return true } }
+                return false
+            }
+        }
+    }
+    world.role_has_trait(facts, mut notes, character, operand)?
+}
+/// The same for a commander whose traits a battle has recorded. Nothing: he has no such role.
+pub fn World.character_traits(world: World, facts: Facts, mut notes: Notes, character: u32, operand: [u8], assigned: Option<[i32]>) -> bool fails { Failure } {
+    facts.trait_names(mut notes)?
+    if facts.unit_trait(mut notes, operand)? is .Some(ordinal) && assigned is .Some(held) { return std.slice.any(held, { own => own == ordinal }) }
+    world.role_has_trait(facts, mut notes, character, operand)?
+}
+priv fn Facts.unit_trait(facts: Facts, mut notes: Notes, operand: [u8]) -> Option<i32> fails { Failure } {
+    let traits = facts.traits.of(mut notes)?
+    traits.units.first_ordinal(operand) catch { content.Refused { why } => fail notes.refuse(why) }
+}
+/// The first definition of a country leader's trait, or why nobody knows it.
+priv fn first_leader_trait(traits: content.military.leader_traits.LeaderTraits, name: str) -> Option<u32> fails { content.Refused } {
+    traits.first_ordinal(name) catch { gap => fail content.Refused { why: gap.text() } }
+}
+
+priv fn World.role_has_trait(world: World, facts: Facts, mut notes: Notes, character: u32, operand: [u8]) -> bool fails { Failure } {
+    let traits = facts.traits.of(mut notes)?
+    let shown = lossy(operand)
+    world.whole_people(mut notes, .CharacterRoleTraits)?
+    let own = role_rows(world, character)
+    let name = std.text.from_utf8_slice(operand) catch { std.Malformed {} => fail notes.refuse("trait $shown is not UTF-8, as a trait name is") }
+    let ordinal = first_leader_trait(traits.leaders, name) catch { content.Refused { why } => fail notes.refuse("whether $shown is a country-leader trait, and which definition, is unknown: $why") }
+    let token = world.token_of(mut notes, operand)?
+    let rows = world.rows.character_role_traits.view_of()[own.0..own.1]
+    if ordinal is .Some(definition) { return holds_leader_trait(mut notes, rows, .SkipScientists, traits.leaders, name, definition, token)? }
+    let .Some(wanted) = token else { return false }
+    for row in rows { if row.kind == record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST && row.tokens.contains(wanted) { return true } }
+    false
+}
+/// The rows of all roles of a character.
+priv fn role_rows(world: World, character: u32) -> (u64, u64) { rows_of(world.rows.character_role_traits, character, { row => row.character }) }
+
+@derive(Copy, Eq)
+enum RoleKinds { All, SkipScientists }
+
+/// Whether one of the roles has the trait. A role that has the trait's word with another definition says that the content is not
+/// the one the game had.
+fn holds_leader_trait(mut notes: Notes, rows: [record.tables.domains.intelligence.CharacterRoleTraitRow], kinds: RoleKinds, traits: content.military.leader_traits.LeaderTraits, name: str, ordinal: u32, token: Option<u32>) -> bool fails { Failure } {
+    let held = false
+    for row in rows {
+        if kinds == .SkipScientists && row.kind == record.tables.domains.intelligence.CharacterRoleTraitRow.SCIENTIST { continue }
+        for at in 0..std.num.min(row.tokens.len(), row.definitions.len()) {
+            let definition = row.definitions[at]
+            if definition == ordinal {
+                held = true
+                continue
+            }
+            if token != .Some(row.tokens[at]) { continue }
+            if traits.by_ordinal(definition) is .Some(found) && content.parser.same_word(found.token, name) { continue }
+            fail notes.refuse("character ${row.character} holds trait $name's token as definition $definition, which the content's country-leader traits do not give that name, so which definition the name lookup finds is unknown")
+        }
+    }
+    held
+}
+
+/// A leader in the list of a party.
+@derive(Copy, Eq)
+pub struct PartyLeader { pub character: Option<u32>, pub ordinal: u32, pub role: Option<i32>, pub id: i32 }
+@derive(Eq)
+pub struct PartyLeaders { pub party: u32, pub ruling: bool, pub leaders: Vec<PartyLeader> }
+
+/// The parties of a country with their leaders, by the number of the ideology.
+pub fn World.party_leaders(world: World, mut notes: Notes, slot: u32) -> Vec<PartyLeaders> fails { Failure } {
+    world.whole(mut notes, .PoliticalParties)?
+    world.note_stray(mut notes, world.lists.strays.parties)
+    if world.lists.strays.parties is .Some(_) { fail world.unlinked(mut notes, "political parties") }
+    let parties: Vec<PartyLeaders> = []
+    let numbers = world.numbers_of(slot)
+    for raw in numbers {
+        let (r#from, until) = rows_of(world.rows.political_parties, raw, { row => row.country })
+        for row in world.rows.political_parties[r#from..until] {
+            let fresh = PartyLeaders { party: row.id, ruling: row.is_ruling != 0, leaders: [] }
+            if parties.find_index({ held => held.party == row.id }) is .Some(at) { parties[at] = fresh } else { parties.push(fresh) }
+        }
+    }
+    parties.sort_by { a, b => a.party.cmp(b.party) }
+    world.whole(mut notes, .PartyLeaders)?
+    let stray = world.lists.strays.party_leaders
+    world.note_stray(mut notes, stray)
+    for raw in numbers {
+        let (r#from, until) = rows_of(world.rows.party_leaders, raw, { row => row.country })
+        for at in r#from..until {
+            if stray is .Some(first) && first.at < at { fail world.unlinked(mut notes, "party leaders") }
+            let row = world.rows.party_leaders[at]
+            let .Some(party) = parties.find_index({ held => held.party == row.party }) else { fail notes.refuse("party leaders party ${row.party} has no political parties row") }
+            parties[party].leaders.push(PartyLeader { character: row.character, ordinal: row.ordinal, role: row.role, id: row.leader_id })
+        }
+    }
+    if stray is .Some(_) { fail world.unlinked(mut notes, "party leaders") }
+    parties
+}
+/// Whoever is in the country's service, in the order of its list.
+pub fn World.country_characters(world: World, mut notes: Notes, slot: u32) -> Vec<Option<u32>> fails { Failure } {
+    world.whole(mut notes, .CountryCharacters)?
+    world.note_stray(mut notes, world.lists.strays.characters)
+    if world.lists.strays.characters is .Some(_) { fail world.unlinked(mut notes, "country characters") }
+    let out: Vec<Option<u32>> = []
+    for raw in world.numbers_of(slot) {
+        let (r#from, until) = rows_of(world.rows.country_characters, raw, { row => row.country })
+        for row in world.rows.country_characters[r#from..until] { out.push(row.character) }
+    }
+    out
+}
+
+/// Whether the country's leader has the trait.
+fn World.leader_has_trait(world: World, facts: Facts, mut notes: Notes, slot: u32, name: str) -> bool fails { Failure } {
+    if facts.traits.why is .Some(why) { fail notes.refuse(why).within("the country-leader traits are unavailable") }
+    let traits = facts.traits.of(mut notes)?
+    let known = first_leader_trait(traits.leaders, name) catch { content.Refused { why } => fail notes.refuse("which country-leader trait definition the lookup finds for $name is unknown: $why") }
+    let .Some(ordinal) = known else { return false }
+    let parties = world.party_leaders(mut notes, slot)?
+    let ruling = [at for at in 0..parties.len() if parties[at].ruling]
+    if ruling.is_empty() { return false }
+    if ruling.len() > 1 { fail notes.refuse("country $slot has multiple ruling parties") }
+    if parties[ruling[0]].leaders.is_empty() { return false }
+    let leader = parties[ruling[0]].leaders[0]
+    if leader.ordinal != 0 { fail notes.refuse("country $slot's party leaders do not start at zero") }
+    let (.Some(character), .Some(role)) = (leader.character, leader.role) else { fail notes.refuse("country $slot's first leader has no character role identity") }
+    world.whole(mut notes, .CountryLeaderRoles)?
+    if at_key(world.rows.country_leader_roles, pair(character, role.to_u32())) is .None { fail notes.refuse("party leader $character/$role has no country leader roles row") }
+    world.whole(mut notes, .CharacterRoleTraits)?
+    let rows = world.rows.character_role_traits.view_of()
+    let (r#from, until) = rows_of(rows, character, { row => row.character })
+    let own: (u64, u64) = (r#from, r#from)
+    for at in r#from..until { if rows[at].kind == record.tables.domains.intelligence.CharacterRoleTraitRow.COUNTRY_LEADER && rows[at].role == role.to_u32() { own = (at, at + 1) } }
+    let token = world.token_of(mut notes, name)?
+    holds_leader_trait(mut notes, rows[own.0..own.1], .All, traits.leaders, name, ordinal, token)?
+}
+
+/// The country's scientists, in the order of its list.
+fn World.country_scientists(world: World, mut notes: Notes, slot: u32) -> Vec<u32> fails { Failure } {
+    world.whole(mut notes, .Scientists)?
+    let rostered: Vec<(u32, u32)> = []
+    for row in world.rows.scientists { if world.slot_in(mut notes, row.country, "scientists")? == slot { rostered.push((row.ordinal, row.character)) } }
+    rostered.sort()
+    [held.1 for held in rostered]
+}
+/// The scientist's row; none if the character is known not to be one.
+priv fn World.scientist_at(world: World, mut notes: Notes, character: u32) -> Option<u64> fails { Failure } {
+    world.whole(mut notes, .Scientists)?
+    if at_number(world.rows.scientists, character) is .Some(at) { return .Some(at) }
+    world.whole(mut notes, .CountryCharacters)?
+    for row in world.rows.country_characters { if row.character == .Some(character) { return .None } }
+    fail notes.refuse("character $character is in no recorded roster, so whether it holds a scientist role is not recorded")
+}
+fn World.scientist_active(world: World, mut notes: Notes, character: u32) -> Option<u8> fails { Failure } {
+    let .Some(at) = world.scientist_at(mut notes, character)? else { return .None }
+    .Some(notes.captured(world.rows.scientists[at].active, .Scientists, "active", .Some(.Character(character)))?)
+}
+fn World.scientist_level(world: World, mut notes: Notes, character: u32, specialization: u32) -> Option<i32> fails { Failure } {
+    let .Some(at) = world.scientist_at(mut notes, character)? else { return .None }
+    world.whole(mut notes, .ScientistSkills)?
+    let (r#from, until) = rows_of(world.rows.scientist_skills, character, { row => row.character })
+    let expected = world.rows.scientists[at].skill_count
+    if (until - r#from).to_i64() != expected.to_i64() { fail notes.refuse("scientist $character has ${until - r#from} recorded specialization levels of its $expected") }
+    for row in world.rows.scientist_skills[r#from..until] { if row.token == specialization { return .Some(row.level) } }
+    .Some(0)
+}
