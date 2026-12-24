@@ -126,13 +126,13 @@ struct TileHit { rect: [f32; 4], plate: Option<[f32; 4]>, layer: u64, family: ma
 fn NavyKit.put_hits(kit: NavyKit, tile: NavyTile, own: Flotilla, hit: TileHit, origin: [i32; 2], now: Picture, mut canvas: Canvas) {
     let number = canvas.hits.flotillas.len().to_u32()
     let window: view map.gui.files.Window = kit.window[0]
-    for region in tile.held.regions {
+    for held in tile.held.regions {
         // Scrollbars are built of other windows' elements, which no card tells of.
-        if region.path.window != window.number { continue }
-        let found = map.gui.sprites.hit_rectangle(window, region.path, tile.held, origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+        if held.path.window != window.number { continue }
+        let found = map.gui.sprites.hit_rectangle(window, held.path, tile.held, origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
         let .Some(lies) = found else { continue }
-        let control = if own.is_port { kit.port_control(region.path) } else { kit.sea_control(region.path) }
-        canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: region.path, is_disabled: lies.disabled })
+        let control = if own.is_port { kit.port_control(held.path) } else { kit.sea_control(held.path) }
+        canvas.hits.parts.push(ForceHit { control, flotilla: number, rect: lies.rect, reach: lies.area, is_supported: lies.supported, spot: held.path, is_disabled: lies.disabled })
     }
     let detail: ForceDetail = if own.is_port { .InPort { country: own.country, visibility: own.byte, is_enemy: if own.plate is .Some(side) { .Some(side == .Enemy) } else { .None }, orders: own.orders } } else { .AtSea { is_ours: hit.is_ours, is_coarse: own.coarse, is_hidden: own.hidden } }
     let unit = map.gui.sprites.UnitHit { ours: hit.is_ours, port: own.is_port, rect: hit.rect, kind: .TaskForce, members: own.members.clone(), layer: hit.layer, plate: hit.plate }

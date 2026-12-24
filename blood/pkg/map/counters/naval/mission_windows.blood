@@ -109,6 +109,8 @@ priv struct MissionSlot {
     entries: Vec<MissionTile>
     listed: Vec<u32>
     painted: Vec<u32>
+    /// The window and the list that `painted` and the places of the missions were made of.
+    listed_of: Option<u64>
     ships: Vec<Vec<NavyTile>>
     raiders: Vec<ConvoyTile>
     /// By grid the places of those that lie in it.
@@ -117,7 +119,7 @@ priv struct MissionSlot {
     filled_of: Option<u64>
     lacking: Vec<(Tally, str, u64)>
 }
-priv fn MissionSlot.new() -> MissionSlot { MissionSlot { entries: [], listed: [], painted: [], ships: [[], []], raiders: [], places: [[], [], []], placed: .None, filled_of: .None, lacking: [] } }
+priv fn MissionSlot.new() -> MissionSlot { MissionSlot { entries: [], listed: [], painted: [], listed_of: .None, ships: [[], []], raiders: [], places: [[], [], []], placed: .None, filled_of: .None, lacking: [] } }
 
 /// A region of the hour. `status` is its place in `SeaAreas.areas`, for the mode of strategic navy; the spans are places in `MissionWindows.items`.
 @derive(Copy)
@@ -570,7 +572,10 @@ priv fn lay_status(mut instance: map.gui.files.Instance, window: map.gui.files.W
     instance.set_position(window, spots.content, [0, 0 - total / 2])
 }
 /// How many counters a grid is asked to hold. What nobody knows is one that is not drawn.
-priv fn grid_count(told: Result<map.gui.files.Span, str>, offer: AreaOffer) -> u64 { if !offer.is_detailed { return 0 } match told { .Ok(span) => span.len(), .Err(_) => 1 } }
+priv fn grid_count(told: Result<map.gui.files.Span, str>, offer: AreaOffer) -> u64 {
+    if !offer.is_detailed { return 0 }
+    match told { .Ok(span) => span.len(), .Err(_) => 1 }
+}
 
 /// Paints the icons, with the missions and the counters in them.
 fn MissionWindows.draw(mut windows: MissionWindows, ask: NavyAsk, mut navy: NavyKit, tick: map.gui.files.Tick, mut batch: map.gui.sprites.Batch, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
@@ -627,15 +632,12 @@ priv fn MissionWindows.draw_area(mut windows: MissionWindows, own: map.gui.sprit
     windows.put_entry_hits(own, spots, key, now, mut canvas)
 }
 
-/// Finds the places of the missions in the list, lets time pass for them and lays out what changed. Answers with a number for all of it.
-priv fn MissionWindows.settle_entries(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, ask: NavyAsk, tick: map.gui.files.Tick, mut canvas: Canvas) -> u64 needs { sys.maths.C, sys.maths.C64 } {
-    let now = ask.now
+/// Finds the places of the missions in the list. They stay until the window around them is laid out anew or lists others.
+priv fn MissionWindows.place_entries(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots) {
     let slot = own.slot.at.to_u64()
-    let given = now.given()
-    let shows = FRESH
     windows.slots[slot].painted.clear()
-    if windows.slots[slot].listed.is_empty() || windows.kit.window.is_empty() { return shows }
-    let .Some(room) = windows.holder_at(own.slot, spots.list) else { return shows }
+    if windows.slots[slot].listed.is_empty() { return }
+    let .Some(room) = windows.holder_at(own.slot, spots.list) else { return }
     let places: Vec<(u64, [i32; 2])> = []
     if windows.view_.window() is .Some(around) && around.element(spots.list).list() is .Some(list) { places = map.gui.files.list_places(list, room.content, windows.kit.size, windows.slots[slot].listed.len(), room.position) }
     // What the list paints first comes first.
@@ -643,6 +645,21 @@ priv fn MissionWindows.settle_entries(mut windows: MissionWindows, own: map.gui.
         let number = windows.slots[slot].listed[nth]
         windows.slots[slot].entries[number.to_u64()].place = place
         windows.slots[slot].painted.push(number)
+    }
+}
+/// Lets time pass for the missions in the list and lays out what changed. Answers with a number for all of it.
+priv fn MissionWindows.settle_entries(mut windows: MissionWindows, own: map.gui.sprites.Drawn<u32>, spots: MissionSpots, ask: NavyAsk, tick: map.gui.files.Tick, mut canvas: Canvas) -> u64 needs { sys.maths.C, sys.maths.C64 } {
+    let now = ask.now
+    let slot = own.slot.at.to_u64()
+    let given = now.given()
+    let shows = FRESH
+    if windows.kit.window.is_empty() { return shows }
+    let listed: u64 = 0
+    for number in windows.slots[slot].listed { listed = (listed << 4) | (number.to_u64() + 1) }
+    let stamp = stamped(stamped(FRESH, own.version), listed)
+    if windows.slots[slot].listed_of != .Some(stamp) {
+        windows.slots[slot].listed_of = .Some(stamp)
+        windows.place_entries(own, spots)
     }
     for nth in 0..windows.slots[slot].painted.len() {
         let at = windows.slots[slot].painted[nth].to_u64()
@@ -831,9 +848,9 @@ priv fn MissionWindows.put_grid_hits(mut windows: MissionWindows, own: map.gui.s
         let .Some(item) = windows.slots[slot].raiders[at].instance.layout() else { continue }
         lay_held(mut windows.kit.held, .None, room, windows.slots[slot].places[2][at], item)
         let window: view map.gui.files.Window = windows.convoys.window[0]
-        for region in windows.kit.held.regions {
-            if region.path.window != window.number { continue }
-            let found = map.gui.sprites.hit_rectangle(window, region.path, windows.kit.held, own.origin, ask.now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+        for held in windows.kit.held.regions {
+            if held.path.window != window.number { continue }
+            let found = map.gui.sprites.hit_rectangle(window, held.path, windows.kit.held, own.origin, ask.now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
             if found is .Some(hit) { canvas.hits.areas.push(AreaHit { area: own.owner, control: .Raiders(areas.raiders[raiders.from.to_u64() + at].force), rect: hit.rect, reach: hit.area, is_supported: hit.supported, layer: key }) }
         }
     }
@@ -847,17 +864,17 @@ priv fn MissionWindows.put_status_hits(windows: MissionWindows, own: map.gui.spr
         battles = counted(areas.areas[number.to_u64()].battles)
         results = counted(areas.areas[number.to_u64()].results)
     }
-    for region in layout.regions {
-        if region.path.window != window.number { continue }
+    for held in layout.regions {
+        if held.path.window != window.number { continue }
         let sign: Option<u64> = .None
-        let around: Option<map.gui.files.Spot> = .Some(region.path)
+        let around: Option<map.gui.files.Spot> = .Some(held.path)
         while around is .Some(spot) {
             for at in 0u64..4 { if spots.root_status[at] == .Some(spot) { sign = .Some(at) } }
             around = if sign is .Some(_) { .None } else { window.parent(spot) }
         }
         let .Some(which) = sign else { continue }
         let control: AreaControl = match which { 0 => .Mines, 1 => .Battle(battles.to_u32()), 2 => .Results(results.to_u32()), _ => .Accidents }
-        let found = map.gui.sprites.hit_rectangle(window, region.path, layout, own.origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
+        let found = map.gui.sprites.hit_rectangle(window, held.path, layout, own.origin, now.art, .Native, mut canvas.notes.held[tally_at(.MapIcons)])
         if found is .Some(hit) { canvas.hits.areas.push(AreaHit { area: own.owner, control, rect: hit.rect, reach: hit.area, is_supported: hit.supported, layer: key }) }
     }
 }

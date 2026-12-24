@@ -246,7 +246,7 @@ fn NavyKit.settle(mut kit: NavyKit, mut tile: NavyTile, now: Picture, tick: map.
 }
 
 // What nobody can tell of a counter, in the app's words.
-priv const SUPPLY_UNRECORDED: str = "low_supply is undecided: a member's received-supply ratio (TaskForceCounterInputs) is not recorded"
+priv const RATIO_UNRECORDED: str = "low_supply is undecided: a member's received-supply ratio (TaskForceCounterInputs) is not recorded"
 priv const SHIPS_UNRECORDED: str = "a member's ship counter operands (ShipCounterInputs) are not recorded"
 priv const CARRIER_UNDECIDED: str = "air_base_icon is undecided: the unrecorded carrier operands leave more than one state possible"
 priv const CARRIER_UNDEFINED: str = " is not defined; air_base_icon keeps the sprite it showed because the selection does not replace it"
@@ -402,7 +402,7 @@ priv fn NavyKit.write_supply(kit: NavyKit, mut tile: NavyTile, own: Flotilla, as
         // The game leaves the sign as it was.
         .Retain => return
         .Unavailable => {
-            tile.gaps.refuse(.Supply, SUPPLY_UNRECORDED)
+            tile.gaps.refuse(.Supply, RATIO_UNRECORDED)
             return
         }
         .Write(ratio) => {

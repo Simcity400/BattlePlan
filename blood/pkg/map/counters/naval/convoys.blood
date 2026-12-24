@@ -62,8 +62,8 @@ priv fn ConvoyKit.make(mut kit: ConvoyKit, now: Picture, mut walk: map.gui.files
 struct ConvoyTile { instance: map.gui.files.Instance, written: Option<u64>, layout: u64, why: str, lacks_sprite: bool }
 fn ConvoyKit.tile(kit: ConvoyKit) -> ConvoyTile { ConvoyTile { instance: kit.first[0].clone(), written: .None, layout: 0, why: "", lacks_sprite: false } }
 
-/// How many convoys one side of a battle has; or a raider of ours that hunts some, of which it knows only how far it has found them, in 1,000ths of
-/// a percent.
+/// How many convoys one side of a battle has; or a raider of ours that hunts some, of which it knows only how far it has found them, in 100,000ths
+/// of a percent.
 @derive(Copy, Eq)
 enum ConvoyShown { Count(u32), Raider(Option<i64>) }
 

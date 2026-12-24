@@ -67,8 +67,8 @@ priv fn AirKit.make(mut kit: AirKit, now: Picture, mut walk: map.gui.files.Walk)
 
 /// The window of one mission in one slot. It is made when a region in the slot has the mission for the first time.
 priv struct AirEntry { mission: u32, is_shown: bool, instance: map.gui.files.Instance, layout: u64, place: [i32; 2] }
-/// Those of a slot by mission, and the number of what lies in the list.
-priv struct AirEntries { entries: Vec<AirEntry>, placed: Option<u64> }
+/// Those of a slot by mission, the number of what their places were found for, and that of what lies in the list.
+priv struct AirEntries { entries: Vec<AirEntry>, listed_of: Option<u64>, placed: Option<u64> }
 
 /// A region in view, with the first of its provinces that is.
 @derive(Copy)
@@ -183,7 +183,7 @@ priv fn AirWindows.show(mut windows: AirWindows, now: Picture, made: map.layers.
         if spots is .None { spots = .Some(match (try AirSpots.of(window)) { .Ok(found) => .Ok(found), .Err(missing) => .Err(missing.why.clone()) }) }
         let .Some(found) = spots else { return .None }
         let parts: AirSpots = match found { .Ok(all) => all, .Err(why) => return .Some(why.clone()) }
-        while slots.len() <= slot.at.to_u64() { slots.push(AirEntries { entries: [], placed: .None }) }
+        while slots.len() <= slot.at.to_u64() { slots.push(AirEntries { entries: [], listed_of: .None, placed: .None }) }
         let own: Option<AreaAir> = if missions is .Some(all) { all.find(area) } else { .None }
         let crews: Option<GroundCrews> = if own is .Some(air) { air.ground_crews } else { .None }
         put_shown(mut instance, window, .Some(parts.crews_plate), crews is .Some(_))
@@ -260,7 +260,7 @@ priv fn AirWindows.draw(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>
     let holder: Option<map.gui.files.Holder> = .None
     if windows.view_.instance(own.slot) is .Some(instance) && instance.layout() is .Some(layout) && holder_of(layout, spots.list) is .Some(at) { holder = .Some(layout.holders[at]) }
     if holder is .Some(room) {
-        windows.settle(slot, room, now, tick, mut canvas)
+        windows.settle(slot, room, own.version, now, tick, mut canvas)
         let shows = stamped(FRESH, version)
         for entry in windows.slots[slot].entries { if entry.is_shown { shows = stamped(stamped(shows, entry.layout), entry.place[0].to_u32().to_u64() << 32 | entry.place[1].to_u32().to_u64()) } }
         if windows.slots[slot].placed != .Some(shows) {
@@ -283,19 +283,32 @@ priv fn AirWindows.draw(mut windows: AirWindows, own: map.gui.sprites.Drawn<u32>
     if missions is .Some(all) && !all.all_supply { canvas.notes.count(.MapIcons, "${map.gui.files.AIR_MISSION_WINDOW} regional Air supply withheld: ${if all.supply_unrecorded { SUPPLY_UNRECORDED } else { SUPPLY_REFUSAL }}", 1) }
 }
 
-/// Finds the places of the missions in the list, lets time pass for them and lays out what changed.
-priv fn AirWindows.settle(mut windows: AirWindows, slot: u64, room: map.gui.files.Holder, now: Picture, tick: map.gui.files.Tick, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+/// Finds the places of the missions in the list. They stay until the window around them is laid out anew or lists others.
+priv fn AirWindows.place_entries(mut windows: AirWindows, slot: u64, room: map.gui.files.Holder) {
     let shown: u64 = 0
     for entry in windows.slots[slot].entries { if entry.is_shown { shown += 1 } }
-    if shown == 0 || windows.kit.window.is_empty() { return }
     let places: Vec<(u64, [i32; 2])> = []
     if windows.view_.window() is .Some(around) && around.element(room.path).list() is .Some(list) { places = map.gui.files.list_places(list, room.content, windows.kit.size, shown, room.position) }
-    let given = now.given()
     let nth: u64 = 0
     for at in 0..windows.slots[slot].entries.len() {
         if !windows.slots[slot].entries[at].is_shown { continue }
         for own in places { if own.0 == nth { windows.slots[slot].entries[at].place = own.1 } }
         nth += 1
+    }
+}
+/// Lets time pass for the missions in the list and lays out what changed. `version` is the number of the layout of the window around them.
+priv fn AirWindows.settle(mut windows: AirWindows, slot: u64, room: map.gui.files.Holder, version: u64, now: Picture, tick: map.gui.files.Tick, mut canvas: Canvas) needs { sys.maths.C, sys.maths.C64 } {
+    let listed: u64 = 0
+    for entry in windows.slots[slot].entries { if entry.is_shown { listed = listed | (1u64 << entry.mission.to_u64()) } }
+    if listed == 0 || windows.kit.window.is_empty() { return }
+    let stamp = stamped(stamped(FRESH, version), listed)
+    if windows.slots[slot].listed_of != .Some(stamp) {
+        windows.slots[slot].listed_of = .Some(stamp)
+        windows.place_entries(slot, room)
+    }
+    let given = now.given()
+    for at in 0..windows.slots[slot].entries.len() {
+        if !windows.slots[slot].entries[at].is_shown { continue }
         windows.slots[slot].entries[at].instance.tick(given, windows.kit.window[0], tick, mut canvas.walk)
         if windows.slots[slot].entries[at].instance.active(windows.kit.window[0]) { windows.are_entries_running = true }
         if windows.slots[slot].entries[at].instance.lay(given, windows.kit.window[0], map.gui.files.LayFor { regions: false, stamp: now.art_stamp(), flag_stamp: .None }, mut canvas.walk) {
