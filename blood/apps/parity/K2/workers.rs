@@ -82,23 +82,22 @@ pub fn install(game: &str) -> Result<(), Box<dyn Error>> {
     let build = engine_executable::build::hash_executable(bytes.as_slice())?;
     engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?;
     engine_sites::install_file(&bytes, &build.sha256, BASE, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
-    let clock = engine_native::cgame_state::PLAY_SESSION_STARTED_AT_RVA;
-    assert_eq!(engine_sites::at(BASE, clock), Some(BASE + clock.0));
     Ok(())
 }
+pub fn site(rva: engine_sites::Rva) -> usize { engine_sites::at(BASE, rva).unwrap() }
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     match words[..] {
         ["walk", game, trace, captures, seeds, rate, out] => walk::run(game, trace, captures.parse()?, seeds.parse()?, rate.parse()?, out),
-        ["made", game, seeds, damaged, rate, case, out] => walk::made(game, seeds.parse()?, damaged.parse()?, rate.parse()?, case, out),
-        ["cost", game, case] => cost::run(game, case),
+        ["made", seeds, damaged, rate, case, out] => walk::made(seeds.parse()?, damaged.parse()?, rate.parse()?, case, out),
+        ["cost", case] => cost::run(case),
         ["owners", seeds, hours, case, out] => owners::run(seeds.parse()?, hours.parse()?, case, out),
-        ["balance", game, seeds, steps, case, out] => balance::run(game, seeds.parse()?, steps.parse()?, case, out),
+        ["balance", seeds, steps, case, out] => balance::run(seeds.parse()?, steps.parse()?, case, out),
         ["roster", seeds, case, out] => roster::run(seeds.parse()?, case, out),
         ["commands", game, seeds, steps, case, out] => commands::run(game, seeds.parse()?, steps.parse()?, case, out),
         ["facts", game, seeds, case, out] => facts::run(game, seeds.parse()?, case, out),
-        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made GAME SEEDS DAMAGED RATE CASE OUT | cost GAME CASE | owners SEEDS HOURS CASE OUT | balance GAME SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
+        _ => Err("workers walk GAME TRACE CAPTURES SEEDS RATE OUT | made SEEDS DAMAGED RATE CASE OUT | cost CASE | owners SEEDS HOURS CASE OUT | balance SEEDS STEPS CASE OUT | roster SEEDS CASE OUT | commands GAME SEEDS STEPS CASE OUT | facts GAME SEEDS CASE OUT".into()),
     }
 }

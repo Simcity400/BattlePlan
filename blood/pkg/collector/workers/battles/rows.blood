@@ -67,7 +67,7 @@ priv fn is_ordered(fighters: [Fighter]) -> bool {
 priv fn place_key(combat: u64, side: u8, ordinal: u32) -> uint.U128 { uint.U128.from_u64(combat).shl(33).bit_or(uint.U128.from_u64(side.to_u64() << 32 | ordinal.to_u64())) }
 
 /// Everything in the row of a division that is a plain number. Its names, battalions and countries go into the record of the note.
-@derive(Copy, Eq)
+@derive(Eq)
 priv struct FighterNote { role: u8, province: u32, stats: engine.land.DivisionCombatInputsRow, context: engine.land.DivisionCombatInputsContextRow, exile: Option<[i32; 3]>, speed: Option<i64>, is_joined: bool }
 priv const NOWHERE: engine.memory.Span = engine.memory.Span { start: 0, length: 0 }
 priv fn Battles.note_fighter(battles: Battles, one: Fighter, mut record: collector.projection.Record) -> (uint.U128, Option<FighterNote>) {

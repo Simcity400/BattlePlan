@@ -34,11 +34,7 @@ unsafe extern "system" { fn VirtualAlloc(at: usize, size: usize, kind: u32, prot
 const PLACES: [(usize, usize); 4] = [(0x100_0000, 0x400_0000), (GAME, 0x10_0000), (0x5000_0000, 0x10_0000), (0x1_0000_0000, 0x2000_0000)];
 fn put(at: usize, bytes: &[u8]) { unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) } }
 
-pub fn run(game: &str, case_path: &str) -> Result<(), Box<dyn Error>> {
-    let bytes = std::fs::read(game)?;
-    let build = engine_executable::build::hash_executable(bytes.as_slice())?;
-    engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?;
-    engine_sites::install_file(&bytes, &build.sha256, 0, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
+pub fn run(case_path: &str) -> Result<(), Box<dyn Error>> {
     for (at, size) in PLACES { assert_eq!(unsafe { VirtualAlloc(at, size, 0x3000, 4) }, at, "{at:x} is taken"); }
     let memory = unsafe { LiveMemory::new() };
     let mut case = Case::default();

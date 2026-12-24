@@ -9,8 +9,7 @@ const VALUES: usize = 0x2_0000;
 const STACK: usize = 0x3_0000;
 const FIELDS: usize = 4;
 
-pub fn run(game: &str, seeds: u64, steps: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
-    crate::install(game)?;
+pub fn run(seeds: u64, steps: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
     let (mut case, mut text) = (Case::default(), String::new());
     case.word(seeds as u32);
     for seed in 0..seeds {

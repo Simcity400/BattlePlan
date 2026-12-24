@@ -6,8 +6,7 @@ priv const STACK: u64 = 0x3_0000
 priv const FIELDS: u64 = 4
 
 /// The amounts that stand beside the balances, after writes that begin and end in any order. `balance.rs` makes the games.
-fn balance(game_path: str, case: [u8]) -> str needs { std.sys.Fs, std.tasks.Tasks, collector.workers.balance.Balances } fails { Failure } {
-    let program = read_program(game_path, MODULE)?
+fn balance(case: [u8]) -> str needs { collector.workers.balance.Balances } {
     let cursor = Cursor { at: 0 }
     let text = ""
     let seeds = cursor.word(case)
@@ -41,11 +40,11 @@ fn balance(game_path: str, case: [u8]) -> str needs { std.sys.Fs, std.tasks.Task
                 let record = cursor.long(case)
                 let archetype = cursor.word(case)
                 let amount = cursor.signed(case)
-                let ticket = provide { Made(world), exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing } { collector.workers.balance.begin_write(record, archetype) }
+                let ticket = provide { Made(world), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: MODULE }), engine.memory.Known.Nothing } { collector.workers.balance.begin_write(record, archetype) }
                 begun[slot] = (ticket, record, archetype, amount)
             } else {
                 let (ticket, record, archetype, amount) = begun[slot]
-                provide { Made(world), exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing } { collector.workers.balance.end_write(ticket, record, amount, archetype, (STACK + slot * 0x100, 0x90)) }
+                provide { Made(world), exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: MODULE }), engine.memory.Known.Nothing } { collector.workers.balance.end_write(ticket, record, amount, archetype, (STACK + slot * 0x100, 0x90)) }
             }
         }
     }

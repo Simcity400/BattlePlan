@@ -28,7 +28,7 @@ def judge(kind, asked):
             for one in [pool.submit(start, asked.rust, kind, *words, rust), pool.submit(start, asked.ours, kind, *words, ours)]:
                 one.result()
     else:
-        game = [asked.game] if kind in ("balance", "commands", "made") else []
+        game = [asked.game] if kind == "commands" else []
         size = {"made": [asked.seeds, asked.damaged, asked.rate], "owners": [asked.seeds, asked.steps], "balance": [asked.seeds, asked.steps], "commands": [asked.seeds, asked.steps], "roster": [asked.seeds], "facts": [asked.seeds]}[kind]
         start(asked.rust, kind, *([asked.game] if kind == "facts" else game), *size, case, rust)
         start(asked.ours, kind, *game, case, ours)

@@ -189,18 +189,14 @@ impl Memory for Open {
     }
 }
 
-pub fn made(game: &str, seeds: u64, damaged: u64, rate: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
+pub fn made(seeds: u64, damaged: u64, rate: u64, case_path: &str, out: &str) -> Result<(), Box<dyn Error>> {
     use collector_combat::combat_details::parity::{GAME, made};
-    let bytes = std::fs::read(game)?;
-    let build = engine_executable::build::hash_executable(bytes.as_slice())?;
-    engine_executable::executable_tables::initialize_executable(std::path::Path::new(game))?;
-    engine_sites::install_file(&bytes, &build.sha256, 0, engine_executable::fixed_tokens::check).map_err(|withheld| withheld.to_string())?;
     let (mut case, mut text) = (crate::Case::default(), String::new());
     case.long(GAME as u64);
     for word in [seeds, damaged, rate] { case.long(word); }
     for seed in 0..seeds {
         let mut draws = crate::Draws(seed * 71 + 9);
-        let sizes: [usize; 10] = std::array::from_fn(|at| { let (least, most) = [(6, 40), (1, 9), (2, 9), (1, 6), (1, 8), (1, 6), (2, 14), (0, 7), (0, 4), (0, 5)][at]; least + draws.below(most - least + 1) as usize });
+        let sizes: [usize; 10] = std::array::from_fn(|at| { let (least, most) = [(6, 40), (1, 9), (2, 9), (1, 6), (1, 8), (1, 6), (2, 14), (0, 7), (0, 4), (0, 5)][at]; (least + draws.below(most - least + 1)) as usize });
         let pages = made(sizes, draws.one_in(2), draws.one_in(3));
         case.word(pages.len() as u32);
         for (at, bytes) in &pages { case.long(*at as u64); case.bytes(bytes); }

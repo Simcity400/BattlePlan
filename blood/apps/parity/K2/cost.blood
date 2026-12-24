@@ -26,12 +26,11 @@ priv fn put_word(at: u64, word: u64) needs { Costs } {
 priv const STATE: u64 = 0x4000_0000
 priv const ELSEWHERE: u64 = 0x5000_0000
 
-fn cost(game_path: str, case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.memory.Native, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failure } {
-    let program = read_program(game_path, 0)?
+fn cost(case: [u8]) needs { Costs, collector.workers.balance.Balances, engine.memory.Native, std.sys.Stdio } fails { Failure } {
     for (at, size) in [(0x100_0000u64, 0x400_0000u64), (STATE, 0x10_0000), (ELSEWHERE, 0x10_0000), (0x1_0000_0000, 0x2000_0000)] { if Costs.place(at, size, 0x3000, 4) != at { fail Failure { text: "a place of the game is taken" } } }
     let cursor = Cursor { at: 0 }
     let zeros = Vec.zeroed_u8(0x800_0000)
-    provide { engine.memory.Memory.Live, exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
+    provide { engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Nothing } {
         for (name, times) in [("few", 20_000u64), ("many", 200), ("most", 30)] {
             Costs.put(0x1_0000_0000, zeros)
             let pages = cursor.word(case)
