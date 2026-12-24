@@ -93,7 +93,13 @@ pub fn Given.maybe_paint(mut g: Given) -> Option<widget.core.Paint> { if g.flag(
 pub fn Given.opened(mut g: Given) -> widget.core.Into {
     let ids = g.words()
     let name = g.word()
-    widget.core.Into { ids, name, title: g.word() }
+    let title = g.word()
+    let sibling = g.maybe({ mut g =>
+        let view = g.word()
+        let options = g.all({ mut g => let option = g.word(); (option, g.word()) })
+        widget.core.Sibling { view, options, hour: g.maybe({ mut g => g.int().to_i32() }) }
+    })
+    widget.core.Into { ids, name, title, sibling }
 }
 pub fn Given.maybe_drill(mut g: Given) -> Option<widget.core.Drillable> {
     if !g.flag() { return .None }

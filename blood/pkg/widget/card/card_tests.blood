@@ -1,0 +1,66 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W3.
+namespace widget.card
+
+priv fn plain_spec() -> Spec { Spec { meter: widget.meter.Spec { label: "Progress" } } }
+priv fn thing(key: str, words: str) -> Row { Row { key: value.RowKey.of(key), of: .Item(Item { title: widget.family.named(words) }) } }
+priv fn made(move rows: Vec<Row>) -> Card { Card.of(100, plain_spec(), (.None, .None, []), rows) catch { Refused { .. } => { assert false; return made([]) } } }
+test "one changed row costs its own part and nothing else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let names: Vec<str> = ["Anna", "Bert", "Carl", "Dora", "Emil"]
+        let built: Vec<(u64, u64)> = []
+        for step in 0..3u64 {
+            if step == 1 { names[2] = "Carol" }
+            let rows = [thing("k$i", names[i]) for i in 0..names.len()]
+            let own = Given { now: made(rows), stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
+            w.build(widget.family.framed(500.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_card(own, room, move before, look) }
+            }, { out, moves, rails, l, _, look =>
+                let from = out.items.len()
+                let due = draw_card(own, l, mut out, mut moves, mut rails, look)
+                built.push(widget.family.parts_since(out, from))
+                due
+            })
+        }
+        assert built[0].1 == 0 && built[0].0 >= 5
+        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+    }
+}
+priv fn why_not(move rows: Vec<Row>) -> str { try { let _ = Card.of(100, plain_spec(), (.None, .None, []), rows)?; "" } catch { Refused { why, .. } => why.clone() } }
+test "a card shows nothing from after its hour, and no key twice" {
+    assert why_not([thing("a", "x"), thing("a", "y")]).contains("share the key")
+    let late = Row { key: value.RowKey.of("b"), of: .Item(Item { title: widget.family.named("x"), date: .Some(.Hour(101)) }) }
+    let now = Row { key: value.RowKey.of("b"), of: .Item(Item { title: widget.family.named("x"), date: .Some(.Hour(100)) }) }
+    assert why_not([late]).contains("dated after the card's hour") && why_not([now]) == ""
+}
+test "a change is no figure where one of its readings is only partly known" {
+    let part = value.part(value.number.Fixed.integer(5), value.Reason.of("some"), .Partial)
+    assert change_of(widget.family.counted(9), widget.family.counted(4)) == widget.family.counted(5)
+    let own = change_of(part, widget.family.counted(4))
+    assert own is .Absent { gap, reason } && gap is .NotApplicable && "${reason.text()}" == "$CHANGE_PARTIAL some"
+}
+/// Rows of small pictures in a body of this width. Answers how many stand in the first line.
+priv fn in_first_line(width: f32, count: u64) -> u64 needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
+    let kit = widget.family.Kit.new()
+    let rows = [Row { key: value.RowKey.of("k$i"), of: .Item(Item { title: widget.family.named("x"), look: .Tile, flag: .Some(value.Art.of("f", "x")) }) } for i in 0..count]
+    let given = Given { now: made(rows), stamp: draw.marks.Stamp { bits: 1 } }
+    let room = widget.core.BodyGiven { rect: draw.marks.Rect.of(0.0, 0.0, width, 400.0), measure: .None, foot: .None, list: widget.core.ListState {}, across: 0.0 }
+    let n: u64 = 0
+    provide { draw.text.Measure.Pilled(draw.text.PillLook.of(kit.cx().tokens)) } {
+        let (_, l) = lay_card(given, room, .None, kit.cx())
+        for own in l.slots { if own.top == l.slots[0].top { n += 1 } }
+    }
+    n
+}
+test "a line of small pictures is full when the next one does not fit whole" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let st = kit.cx().styles.card
+        // Half a pixel is missing for the fifth.
+        let width = st.pad_x + st.mark_width * 5.0 - 0.5 + st.pad_x
+        assert width < st.compressed_min
+        assert in_first_line(width, 9) == 4 && in_first_line(width + 0.5, 9) == 5
+    }
+}

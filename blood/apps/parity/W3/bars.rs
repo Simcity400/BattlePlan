@@ -54,7 +54,8 @@ pub fn a_format(d: &mut Draws) -> Format {
     }
 }
 pub fn an_into(id: &str) -> Opened {
-    Opened { ids: vec![arc(id)], name: arc(&format!("name {id}")), title: arc(&format!("title {id}")), view: None }
+    let view = id.ends_with('1').then(|| widget_core::drill::Sibling { hour: id.starts_with('p').then_some(60_000_000), ..widget_core::drill::Sibling::new("over-time", &[("who", id)]) });
+    Opened { ids: vec![arc(id)], name: arc(&format!("name {id}")), title: arc(&format!("title {id}")), view }
 }
 
 pub fn put_phrase(g: &mut Given, p: &Phrase) {

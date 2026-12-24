@@ -101,7 +101,8 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
     if o.one_in(3) { b.note_label("Since"); }
     if o.one_in(3) { b.chip_label("Until"); }
     let (subs, notes, shorts, ticks, facts, folds) = (o.one_in(2), o.one_in(2), o.one_in(2), o.one_in(2), o.one_in(3), o.one_in(3));
-    let one_end = o.one_in(2).then(|| a_figure(&mut o, w.most, scale, false));
+    let one_end = o.one_in(2).then(|| if o.one_in(3) { widget_core::Value::known(crate::bars::fixed(100, 0)) } else { a_figure(&mut o, w.most, scale, false) });
+    let is_brief = d.one_in(2);
     for (n, own) in w.people.iter().enumerate() {
         if n as u64 == gone { continue }
         if w.sections && n % 4 == 0 {
@@ -123,7 +124,7 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
             if ticks { for _ in 0..d.below(4) { let label = d.one_in(2).then(|| a_text(d, "Half")); row = row.threshold(a_figure(d, w.most, scale, false), label); } }
             row
         };
-        if notes && !d.one_in(4) { let said = ["Since the first of May", "Now"][d.below(2) as usize]; row = row.note(a_text(d, said)); }
+        if notes && !d.one_in(4) { let said = if is_brief { "Now" } else { ["Since the first of May", "Now"][d.below(2) as usize] }; row = row.note(a_text(d, said)); }
         if notes && shorts && !d.one_in(3) { row = row.short_note(a_text(d, "1 May")); }
         if d.one_in(4) { row = row.detail(["army", "battle"][d.below(2) as usize]); }
         if facts { for label in ["Speed", "Weather"] { if d.one_in(2) { row = row.fact(label, a_text(d, "very much")); } } }

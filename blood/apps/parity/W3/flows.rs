@@ -79,10 +79,11 @@ fn a_world(d: &mut Draws) -> World {
     let mut people = |d: &mut Draws, side: char| -> Vec<Person> {
         let most = [2, 5, 12, 30][d.below(4) as usize];
         let least = u64::from(!d.one_in(12));
+        let pairs = 1 + u64::from(d.one_in(3));
         (0..least + d.below(most)).map(|n| {
             let name = if d.one_in(6) { "Long Name Of A State Far Away".to_owned() } else { a_name(d) };
             let art = if has_flags { Some(Art::new(format!("flag-chain/1/p{}", d.below(24)), "GER")) } else { d.one_in(3).then(|| an_art(d)) };
-            Person { name, art, paint: (!d.one_in(6)).then(|| a_paint(d)), odd: d.one_in(10), tag: (!d.one_in(4)).then(|| format!("T{side}{n}")), partners: d.below(5) }
+            Person { name, art, paint: (!d.one_in(6)).then(|| a_paint(d)), odd: d.one_in(10), tag: (!d.one_in(4)).then(|| format!("T{side}{}", n / pairs)), partners: d.below(5) }
         }).collect()
     };
     let (left, right) = (people(d, 'l'), people(d, 'r'));
@@ -101,10 +102,11 @@ struct Chosen {
     totals: bool,
     gone: u64,
     drilled: Option<String>,
+    repainted: bool,
 }
 fn a_choice(d: &mut Draws, w: &World) -> Chosen {
     let hidden = if d.one_in(4) { w.parts.iter().filter(|_| d.one_in(3)).map(|p| arc(&p.0)).collect() } else { Vec::new() };
-    Chosen { top: d.one_in(3).then(|| 1 + d.below(8) as u32), hidden, follows: d.below(12), totals: d.one_in(2), gone: d.below(14), drilled: None }
+    Chosen { top: d.one_in(3).then(|| 1 + d.below(8) as u32), hidden, follows: d.below(12), totals: d.one_in(2), gone: d.below(14), drilled: None, repainted: false }
 }
 fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     let scale = if w.format == Format::Integer { 0 } else { 2 };
@@ -124,7 +126,7 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     if let Some(top) = c.top { b.top(top); }
     b.hidden(c.hidden.clone());
     for (key, name, paint, art) in &w.parts {
-        b.part(key, name.clone(), *paint);
+        b.part(key, name.clone(), if c.repainted { Some(Paint::Series(7)) } else { *paint });
         if let Some(art) = art { b.part_art(key, art.clone()); }
     }
     let mark = if c.drilled.is_some() { "in " } else { "" };
@@ -185,7 +187,9 @@ pub fn flows(d: &mut Draws, given: &mut Given, out: &mut String) {
             if !is_first && d.one_in(3) { chosen = Chosen { drilled: chosen.drilled.clone(), ..a_choice(d, &world) }; }
             if d.one_in(4) { chosen.drilled = if chosen.drilled.is_none() { Some(format!("l{}", d.below(3))) } else { None }; }
             let model = a_model(d, &world, &chosen, hour);
+            chosen.repainted = d.one_in(6);
             let next = d.one_in(2).then(|| a_model(d, &world, &chosen, hour + 1));
+            chosen.repainted = false;
             (model, next)
         });
     });

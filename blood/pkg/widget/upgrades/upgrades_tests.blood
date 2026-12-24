@@ -1,0 +1,52 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W3.
+namespace widget.upgrades
+
+priv fn work_of(move done: value.Value<value.number.Fixed>) -> Work { Work { level: .Known(2), done, cost: widget.family.counted(30), left: widget.family.counted(18), started: .Known(24), unit: "days" } }
+priv fn upgrade(key: str, words: str, held: u64, work: Option<Work>) -> Upgrade { Upgrade { key: key.clone(), name: widget.family.named(words), levels: 3, held: .Levels([.Known((i * 24).to_i32()) for i in 0..held]), work: work.clone() } }
+priv fn line() -> LeadLine { LeadLine { name: widget.family.named("Agency"), sub: widget.family.named("Country") } }
+priv fn why_not(move upgrades: Vec<Upgrade>) -> str { try { let _ = Upgrades.of(100, line(), .Branches([Branch { key: "b", name: widget.family.named("Branch"), upgrades }]))?; "" } catch { Refused { why } => why.clone() } }
+test "an agency works on one upgrade, and no upgrade holds more than it has" {
+    let own = work_of(widget.family.counted(12))
+    assert why_not([upgrade("a", "A", 3, .None), upgrade("c", "C", 1, .Some(own.clone()))]) == ""
+    assert why_not([upgrade("a", "A", 4, .None)]) == "the upgrade a holds more levels than it has"
+    assert why_not([upgrade("a", "A", 1, .Some(own.clone())), upgrade("c", "C", 1, .Some(own))]).contains("one upgrade at a time")
+}
+test "another name costs its own upgrade and nothing else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let names: Vec<str> = ["Anna", "Bert", "Carl", "Dora"]
+        let built: Vec<(u64, u64)> = []
+        for step in 0..3u64 {
+            if step == 1 { names[2] = "Carol" }
+            // The first one was reached last, so that the first line names it.
+            let upgrades = [upgrade("u$i", names[i], if i == 0 { 2 } else { 1 }, .None) for i in 0..names.len()]
+            let tree = Upgrades.of(100, line(), .Branches([Branch { key: "b", name: widget.family.named("Branch"), upgrades }])) catch { Refused { .. } => { assert false; return } }
+            let own = Given { now: tree, stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
+            w.build(widget.family.framed(900.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move _, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_upgrades(own, room, look) }
+            }, { out, moves, rails, l, _, look =>
+                let from = out.items.len()
+                let due = draw_upgrades(own, l, mut out, mut moves, mut rails, look)
+                built.push(widget.family.parts_since(out, from))
+                due
+            })
+        }
+        assert built[0].1 == 0 && built[0].0 >= 7
+        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+    }
+}
+test "whole days of work are told, and the ring knows the rest" {
+    provide { value.missing.Met.Nowhere } {
+        let own = work_of(.Known(value.number.Fixed.from_i64(127, 1) ?? value.number.Fixed.ZERO))
+        let rows = work_rows(own)
+        assert rows[0].tip.text() == "12 / 30 days" && rows[1].tip.text() == "18 days"
+        assert own.fraction() is .Some(share) && (share - 0.42333).abs() < 0.0001
+        assert work_of(value.not_recorded(value.Reason.of("lost"))).fraction() is .None
+    }
+}
+test "nothing is held before there is an agency" {
+    assert standing_of(upgrade("a", "A", 2, .None), true) is .Held && standing_of(upgrade("a", "A", 2, .None), false) is .Quiet
+    assert standing_of(upgrade("a", "A", 0, .Some(work_of(widget.family.counted(1)))), true) is .Waking
+}

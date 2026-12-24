@@ -19,7 +19,7 @@ taken out, the head of a row of net or paired bars still counts it: after a chan
 few marks ends the app with a panic. The line between ranked rows and a followed one stays where it was when only the line moves. And while something
 that fades out lies under the pointer the widget is built after every step, which shows all that moves at its goal for one frame. A click on a
 row of bars or a node of a flow that fades out opens it, though it is not there any more. Meters go on with the number of places that suited the
-figures of their first hour. An empty body keeps the size of its letters when only the zoom changes. And where shares have a second line the headings between them are drawn
+figures of their first hour, and so do the rows of a card that are taken over. An empty body keeps the size of its letters when only the zoom changes. And where shares have a second line the headings between them are drawn
 into the row above.
 
 It stands on the files of ../W1: the letters, pictures and drawn numbers are the same. The program writes OUT/PART.given, what was made up, and
@@ -60,6 +60,7 @@ REPAIRED = [
 """),
     ("widget-flow/src/family.rs", "        for e in events {\n", "        for e in events {\n" + GONE),
     ("widget-card/src/meter/layout.rs", "|p| p.cols.clone());", "|p| Cols { form: Cols::of(t).form, ..p.cols.clone() });"),
+    ("widget-card/src/layout.rs", "p.model.meters.spec == model.meters.spec)\n", "p.model.meters.spec == model.meters.spec && crate::meter::Cols::of(&p.model.meters.rows).form == crate::meter::Cols::of(&model.meters.rows).form)\n"),
     ("widget-core/src/states.rs", "[body.x0, body.y0, body.x1, body.y1].map(f32::to_bits)).hash", "[body.x0, body.y0, body.x1, body.y1, cx.ty(TypeRole::Title).size].map(f32::to_bits)).hash"),
 ]
 

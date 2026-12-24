@@ -102,6 +102,11 @@ impl Given {
         self.all(i.ids.iter(), |g, x| g.word(x));
         self.word(&i.name);
         self.word(&i.title);
+        self.maybe(i.view.as_ref(), |g, own| {
+            g.word(&own.view);
+            g.all(own.options.iter(), |g, (option, value)| { g.word(option); g.word(value) });
+            g.maybe(own.hour, |g, hour| g.int(hour));
+        });
     }
 }
 pub fn arc(s: &str) -> Arc<str> {

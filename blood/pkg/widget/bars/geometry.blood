@@ -14,6 +14,13 @@ pub struct Given {
     pub is_legend_open: bool = false
     pub is_expanded: bool = false
 }
+/// For `WidgetGiven.data`: the bars and all that was chosen on the widget itself.
+pub fn Given.picture(given: Given) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    draw.marks.Keyed.feed((given.stamp.bits, given.is_legend_open, given.is_expanded), mut digest)
+    if given.sort is .Some(own) { draw.marks.Keyed.feed((match own.0 { .Name => 1u8, .Left => 2u8, .Right => 3u8, .Ratio => 4u8 }, own.1 is .Descending), mut digest) }
+    digest.stamp()
+}
 
 /// What a click on a row does.
 priv enum Click { Drill(widget.core.Into), Detail(str), History { view: str, option: str, tag: str } }

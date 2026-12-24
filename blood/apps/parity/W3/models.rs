@@ -38,7 +38,7 @@ impl Read for Store<'_> {
         Delivery { request: request.clone(), found: self.0.ask(instance, request) }
     }
 }
-fn models<F: Made>(opened: &mut Opened, view: &'static View, country: &str, hour: i32) -> Result<(F::Model, Option<F::Model>), String>
+fn models<F: Made + 'static>(opened: &mut Opened, view: &'static View, country: &str, hour: i32) -> Result<(F::Model, Option<F::Model>), String>
 where
     F::Model: Clone,
 {
@@ -58,7 +58,7 @@ where
     let model = panel.model().ok_or_else(|| format!("{:?}", panel.body()).chars().take(200).collect::<String>())?;
     Ok((F::Model::clone(model), panel.next().map(|own| F::Model::clone(own))))
 }
-fn go<F: Made>(opened: &mut Opened, view: &'static View, country: &str, hours: usize) -> (String, String, String)
+fn go<F: Made + 'static>(opened: &mut Opened, view: &'static View, country: &str, hours: usize) -> (String, String, String)
 where
     F::Model: Clone,
 {
@@ -92,6 +92,9 @@ where
 }
 
 fn main() {
+    std::thread::Builder::new().stack_size(1 << 29).spawn(all).unwrap().join().unwrap();
+}
+fn all() {
     widget_frame::install();
     dashboard_widgets::install();
     replay_combat::install();

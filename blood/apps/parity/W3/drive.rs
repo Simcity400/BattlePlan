@@ -185,7 +185,12 @@ where
         let mut is_looked = false;
         for _ in 0..d.below(4) {
             let room = panel.picture_rect().unwrap();
-            let at = match d.below(5) {
+            let places: Vec<scene_marks::Rect> = panel.scene_mut().semantics().iter().filter(|n| matches!(n.role, scene_marks::Role::Button | scene_marks::Role::ListItem) && n.bounds.width() > 1.0 && n.bounds.height() > 1.0).map(|n| n.bounds).collect();
+            let at = match d.below(9) {
+                5.. if !places.is_empty() => {
+                    let own = places[d.below(places.len() as u64) as usize];
+                    Point::new(f32::midpoint(own.x0, own.x1), f32::midpoint(own.y0, own.y1))
+                }
                 0 => Point::new(room.x0 + d.below(size.0 as u64) as f32, room.y0 + d.below(30) as f32),
                 1 => Point::new(room.x1 + cx.styles.frame.rail_gap + 1.0, room.y0 + d.below(size.1 as u64) as f32),
                 _ => Point::new(room.x0 + d.below(size.0 as u64) as f32 * 0.9, room.y0 + d.below(size.1 as u64) as f32 * 0.9),

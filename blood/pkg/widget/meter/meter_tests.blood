@@ -1,0 +1,55 @@
+/// One case for each rule. What they are worth against the Rust app: apps/parity/W3.
+namespace widget.meter
+
+priv fn track(key: str, move figure: value.Value<value.number.Fixed>, move max: value.Value<value.number.Fixed>) -> Row { Row { key: value.RowKey.of(key), who: Who { name: widget.family.named("Row $key") }, of: .Meter { figure, max, ticks: [] } } }
+priv fn made(move rows: Vec<Row>) -> Meters { Meters.of(100, Spec { label: "Progress" }, rows) catch { Refused { .. } => { assert false; return made([]) } } }
+priv fn heading(key: str) -> Row { Row { key: value.RowKey.of(key), who: Who { name: widget.family.named("Heading") }, of: .Heading { count: .None, caption: .None } } }
+
+test "one changed row costs its own part and nothing else" {
+    provide { sys.maths.C, sys.maths.C64, widget.family.Halves, widget.family.Shown1, value.missing.Met.Nowhere } {
+        let kit = widget.family.Kit.new()
+        let w = widget.core.Widget.new()
+        let laid: Option<Layout> = .None
+        let figures: Vec<i64> = [90, 80, 70, 60, 50, 40]
+        let built: Vec<(u64, u64)> = []
+        for step in 0..3u64 {
+            if step == 1 { figures[3] = 61 }
+            let rows = [track("$i", widget.family.counted(figures[i]), widget.family.counted(100)) for i in 0..figures.len()]
+            let own = Given { now: made(rows), stamp: draw.marks.Stamp { bits: if step == 0 { 1 } else { 2 } } }
+            w.build(widget.family.framed(500.0, 400.0, own.picture()), mut laid, draw.marks.Fades.NONE, kit.cx(), kit.design, { room, move before, look =>
+                provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { lay_meters(own, room, move before, look) }
+            }, { out, moves, rails, l, _, look =>
+                let from = out.items.len()
+                let due = draw_meters(own, l, mut out, mut moves, mut rails, look)
+                built.push(widget.family.parts_since(out, from))
+                due
+            })
+        }
+        assert built[0] == (built[0].0, 0) && built[0].0 >= 6
+        assert built[1] == (1, built[0].0 - 1) && built[2] == (0, built[0].0)
+    }
+}
+test "a track that means nothing is not drawn, and says why" {
+    provide { value.missing.Met.Nowhere } {
+        let lost: value.Value<value.number.Fixed> = value.not_recorded(value.Reason.of("lost"))
+        let meters = made([track("a", widget.family.counted(5), widget.family.counted(0)), track("b", widget.family.counted(5), lost), track("c", widget.family.counted(5), widget.family.counted(10))])
+        let reasons: Vec<str> = []
+        for i in 0..3u64 { if meter_facts(meters, i).fill.reason() is .Some(why) { reasons.push("${why.text()}") } else { reasons.push("") } }
+        assert reasons == [FLAT_TRACK, NO_TRACK, ""]
+        assert meter_facts(meters, 0).fill is .Absent { gap, .. } && gap is .NotApplicable
+        assert meter_facts(meters, 1).fill is .Absent { gap: own, .. } && own is .NotRecorded
+    }
+}
+test "a mark is reached by what is at least known, and by nothing that is only partly known" {
+    let limit = widget.family.counted(10)
+    let part = value.part(value.number.Fixed.integer(12), value.Reason.of("some"), .AtLeast)
+    let half = value.part(value.number.Fixed.integer(12), value.Reason.of("some"), .Partial)
+    assert reached_by(part, limit) is .Yes && reached_by(half, limit) is .Unknown && reached_by(widget.family.counted(9), limit) is .No && reached_by(widget.family.counted(10), limit) is .Yes
+}
+test "one heading alone stays open, and the same key twice is refused" {
+    let one = made([heading("h"), track("a", widget.family.counted(1), widget.family.counted(2))])
+    let two = made([heading("h"), track("a", widget.family.counted(1), widget.family.counted(2)), heading("g")])
+    assert !is_foldable(one, 0) && is_foldable(two, 0) && !is_foldable(two, 2)
+    let refused = try { let _ = Meters.of(1, Spec { label: "x" }, [heading("h"), heading("h")])?; "" } catch { Refused { row, .. } => row.text.clone() }
+    assert refused == "h"
+}

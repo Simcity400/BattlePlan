@@ -16,6 +16,17 @@ priv fn Held.pointed(held: Held, w: widget.core.Widget) -> Option<draw.marks.Key
 priv fn Held.card(held: Held, key: draw.marks.Key, at: Option<draw.marks.Rect>, is_under: bool, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } { match held.family { .Bars => held.bars.card(key, at, is_under, cx), .Flow => held.flow.card(key, at, is_under, cx), .Meters => held.meters.card(key, at, is_under, cx), .Cards => held.cards.card(key, at, is_under), .Upgrades => held.upgrades.card(key, at) } }
 priv fn Held.facts(held: Held) -> Vec<widget.family.Drawn> needs { value.missing.Met } { match held.family { .Bars => held.bars.facts(), .Flow => held.flow.facts(), .Meters => held.meters.facts(), .Cards => held.cards.facts(), .Upgrades => held.upgrades.facts() } }
 priv fn Held.drillable(held: Held) -> Option<widget.core.Drillable> { match held.family { .Bars => held.bars.drillable(), .Flow => held.flow.drillable(), .Meters => held.meters.drillable(), .Cards => .None, .Upgrades => .None } }
+/// The stamp that the page gives the widget.
+priv fn Held.picture(held: Held) -> Option<draw.marks.Stamp> {
+    match held.family {
+        .Bars => if held.bars.given is .Some(own) { return .Some(own.picture()) }
+        .Flow => if held.flow.given is .Some(own) { return .Some(own.picture()) }
+        .Meters => if held.meters.given is .Some(own) { return .Some(own.picture()) }
+        .Cards => if held.cards.given is .Some(own) { return .Some(own.picture()) }
+        .Upgrades => if held.upgrades.given is .Some(own) { return .Some(own.picture()) }
+    }
+    .None
+}
 /// A step of its own that the way back undoes first.
 priv fn Held.step(held: Held) -> Option<widget.core.Drill> { match held.family { .Bars => .None, .Flow => held.flow.step(), .Meters => .None, .Cards => .None, .Upgrades => .None } }
 priv fn Held.leave(mut held: Held) -> bool { match held.family { .Bars => false, .Flow => held.flow.leave(), .Meters => false, .Cards => false, .Upgrades => false } }
@@ -23,7 +34,7 @@ priv fn Held.leave(mut held: Held) -> bool { match held.family { .Bars => false,
 priv fn Held.play(mut held: Held, on: bool) -> bool { match held.family { .Bars => false, .Flow => held.flow.play(on), .Meters => false, .Cards => false, .Upgrades => false } }
 
 /// What a page holds for one widget.
-priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, rows: u64, choice: u64, drilling: widget.core.Drilling, held: Held }
+priv struct Shown { w: widget.core.Widget, given: widget.core.WidgetGiven, hour: i32, rows: u64, drilling: widget.core.Drilling, held: Held }
 
 /// The way back through what was opened; the page keeps it.
 priv fn back_of(s: Shown) -> Option<widget.core.Drill> { if s.held.step() is .Some(own) { .Some(own) } else { s.drilling.frame(s.held.drillable()) } }
@@ -34,9 +45,9 @@ priv fn renew(mut s: Shown, fades: draw.marks.Fades, cx: widget.core.Cx, design:
     s.held.build(mut s.w, s.given, fades, cx, design)
     true
 }
-/// The body would look different: another stamp.
-priv fn stamp(mut s: Shown) { s.given.data = .Some(draw.marks.Stamp.of((s.rows, s.choice))) }
-priv fn choose(mut s: Shown, is_changed: bool) { if is_changed { s.choice += 1; stamp(mut s) } }
+/// The body would look different: what the family says of itself has changed.
+priv fn stamp(mut s: Shown) { s.given.data = s.held.picture() }
+priv fn choose(mut s: Shown, is_changed: bool) { if is_changed { stamp(mut s) } }
 priv fn card_of(mut s: Shown, cx: widget.core.Cx) -> Option<widget.core.Tooltip> needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let key = draw.marks.Key {}
     match s.w.card(s.given, .None) {
@@ -64,9 +75,7 @@ priv fn BarsHeld.read(mut held: BarsHeld, mut g: Given, rows: u64, mut given: wi
 priv fn BarsHeld.build(mut held: BarsHeld, mut w: widget.core.Widget, given: widget.core.WidgetGiven, fades: draw.marks.Fades, cx: widget.core.Cx, design: draw.style.Design) needs { draw.text.Plain, draw.icons.Atlas, value.missing.Met, sys.maths.C, sys.maths.C64 } {
     let .Some(own) = std.mem.replace(mut held.given, .None) else { return }
     own.is_expanded = given.is_expanded
-    w.build(given, mut held.laid, fades, cx, design, { room, move before, look =>
-        provide { draw.text.Measure.Pilled(draw.text.PillLook.of(look.tokens)) } { widget.bars.lay(own, room, move before, look) }
-    }, { out, moves, rails, laid, _, look => widget.bars.draw_bars(own, laid, mut out, mut moves, mut rails, look) })
+    widget.bars.build_bars(mut w, given, own, mut held.laid, fades, cx, design)
     held.given = .Some(own)
 }
 priv fn BarsHeld.obey(mut held: BarsHeld, mut w: widget.core.Widget, input: widget.core.Input, f: draw.style.FrameStyle) -> (Vec<widget.family.Intent>, bool) {
@@ -348,7 +357,7 @@ priv fn intent_text(intent: widget.family.Intent) -> str {
     match intent {
         .Action(action) => "do ${action.label()}"
         .Menu => "Menu"
-        .Drill(into) => "drill ${std.text.join(into.ids, ",")} ${into.name} ${into.title} ${if into.sibling is .Some(own) { "${own.view} ${pairs_text(own.options)} None" } else { "-" }}"
+        .Drill(into) => "drill ${std.text.join(into.ids, ",")} ${into.name} ${into.title} ${if into.sibling is .Some(own) { "${own.view} ${pairs_text(own.options)} ${if own.hour is .Some(hour) { "Some($hour)" } else { "None" }}" } else { "-" }}"
         .OpenDetail(open) => "open ${open.window} ${open.subject}"
         .Copy(text) => "copy $text"
         .Rows { option, keys } => "rows $option ${std.text.join(keys, ",")}"
@@ -431,7 +440,7 @@ priv fn go_through(move held: Held, first_look: u64, mut g: Given, mut out: str,
     let width = g.float()
     let height = g.float()
     let subject = value.body.Subject { subject: "x", things: "y", loading_label: .None, pinned: false }
-    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, hour: 0, rows: 0, choice: 0, drilling: widget.core.Drilling.rooted([]), held }
+    let s = Shown { w: widget.core.Widget.new(), given: widget.core.WidgetGiven { frame: widget.core.Frame { title: "Title" }, body: .Picture, subject, width, height }, hour: 0, rows: 0, drilling: widget.core.Drilling.rooted([]), held }
     let step: u64 = 0
     let is_looked = false
     loop {
