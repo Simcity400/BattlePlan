@@ -1,0 +1,26 @@
+/// Names in a description that lead to the thing itself.
+namespace script.effects
+
+/// What a marked name is. In JSON its name is as in the released app: `"subUnit"`.
+@derive(Copy, Eq, Ord, sys.json.Cases)
+@sys.json.Cases(rename_all: "camelCase")
+pub enum EntityKind { Equipment, Module, SubUnit, Building, Tactic, Technology }
+
+/// A piece of a description. What stands between `Open` and `Close` is the name of the thing.
+@derive(Eq)
+pub enum Span {
+    Piece(content.texts.localisation.Piece)
+    Open(Link)
+    Close
+}
+/// `index`: the number of the equipment's recorded template, where the text resolved one.
+@derive(Eq)
+pub struct Link { pub kind: EntityKind, pub token: str, pub index: Option<i32> }
+
+/// The pieces of a text that was told with `Telling.links`. Fails if a mark is broken, which no text of ours is.
+///
+/// `"\u{1}einfantry_equipment\u{2}Infantry Equipment\u{3}: +5%"` gives `Open`, the text `Infantry Equipment`, `Close` and the text `: +5%`.
+pub fn spans(text: str) -> Vec<Span> fails { content.Refused } { sys.missing() }
+
+/// The text without the new lines, tabs and blanks at both ends. No other blank counts, unlike `game.text.trim`.
+pub fn trim_description(text: str) -> view str from { text } { sys.missing() }

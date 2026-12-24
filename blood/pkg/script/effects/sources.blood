@@ -1,0 +1,53 @@
+/// What effects need of the game's files beside what triggers (`Facts`), texts (`script.texts.Content`) and `KeyNameProducts` hold already.
+namespace script.effects
+
+/// A part of the content that is read by itself.
+@derive(Copy, Eq, Ord)
+pub enum Source {
+    /// With the descriptions of technologies and the combat tactics that they unlock.
+    Doctrines
+    Decisions, DynamicModifiers, OpinionModifiers, PowerBalances, NameLists, ScriptedEffects, IndustrialOrganisations, Collections, CountryScorers
+    Resources, AutonomyStates, StateCategories, DivisionNames, Wargoals, Focuses, Tactics, AgencyUpgrades, OperationTokens, TechnologySharing
+    /// With the tooltips inside, which `Facts` leaves out.
+    ScriptedTriggers
+    Characters
+    /// Read with the modifiers of the world where a trait asks for them, and missing again when a world has others.
+    UnitLeaders
+    ScientistTraits, RaidNameGroups
+    /// What mods that the game did not prove may have changed.
+    Withheld
+}
+/// All of them, for whoever describes everything.
+pub const ALL_SOURCES: [Source; 26] = [
+    .Doctrines, .Decisions, .DynamicModifiers, .OpinionModifiers, .PowerBalances, .NameLists, .ScriptedEffects, .IndustrialOrganisations, .Collections, .CountryScorers
+    .Resources, .AutonomyStates, .StateCategories, .DivisionNames, .Wargoals, .Focuses, .Tactics, .AgencyUpgrades, .OperationTokens, .TechnologySharing
+    .ScriptedTriggers, .Characters, .UnitLeaders, .ScientistTraits, .RaidNameGroups, .Withheld
+]
+
+/// What the app has read of the same content already. It is only lent.
+@derive(Copy)
+pub struct ReadBefore {
+    pub defines: view content.defines_values.Defines
+    pub products: view content.names.key_name_products.KeyNameProducts
+    /// The rules that the game's program knows, from its tables.
+    pub rules: view Result<Vec<exe.auxiliary.Rule>, content.Refused>
+}
+
+/// The sources that were read, for one campaign. All threads may share it; only its owner reads more into it, between two uses.
+pub struct Content {
+    priv known: Vec<Source>
+}
+/// Nothing is read yet.
+pub fn Content.nothing() -> Content { sys.missing() }
+/// Reads those of the sources that are not there yet, side by side. It never fails: a source that can't be read keeps the reason, and whatever
+/// needs it is refused with that. `world` says which modifiers the recording has.
+pub fn Content.read(mut own: Content, layers: content.layers.Layers, before: ReadBefore, world: script.triggers.World, sources: [Source]) needs { content.Reading } { sys.missing() }
+/// Reads the events with these identifiers. `events` is the campaign's own list, which keeps what it has read.
+pub fn Content.read_events(mut own: Content, layers: content.layers.Layers, names: content.script.key_names.KeyNames, events: content.events.LazyEvents, ids: [Vec<u8>]) needs { content.Reading } { sys.missing() }
+/// Whether the source was read, or refused for good.
+pub fn Content.has(own: Content, source: Source) -> bool { sys.missing() }
+
+/// The technologies as descriptions need them, with the combat tactics. Fails if `.Doctrines` was refused or is not read yet.
+pub fn Content.technologies(own: Content) -> view content.military.technology.descriptions.Catalog from { own } fails { content.Refused } { sys.missing() }
+/// Fails if `.DynamicModifiers` was refused or is not read yet.
+pub fn Content.dynamic_modifiers(own: Content) -> view content.politics.dynamic_modifiers.Database from { own } fails { content.Refused } { sys.missing() }

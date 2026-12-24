@@ -1,0 +1,41 @@
+/// Shorter texts for hover cards and the game's windows, told with the same rules as effects.
+namespace script.effects
+
+/// An ability: its modifiers, its adjusters by terrain, and what it does once, every hour and every day.
+///
+/// ```blood
+/// let graph = script.triggers.EventScopes.new([script.triggers.EventScope.of(.CountryUnitLeader { country: owner, leader: reference })])
+/// let told = script.effects.Telling.of(texts, lent, "common/abilities", viewer).ability(mut d, mut x, definition, mut graph)
+/// ```
+pub fn Telling.ability(telling: Telling, mut d: Describer, mut x: script.texts.Expander, definition: content.units.abilities.Definition, mut graph: script.triggers.EventScopes) -> Description { sys.missing() }
+
+/// A modifier of an occupied state: its name, what ends with it, what it changes, and its own text.
+pub fn Telling.occupation_modifier(telling: Telling, mut d: Describer, mut x: script.texts.Expander, definition: content.politics.occupation_modifiers.Definition, mut graph: script.triggers.EventScopes) -> Description { sys.missing() }
+
+/// The lines of a static modifier, each behind `prefix`. `scale` is a fixed number: 100_000 gives the modifier's own values.
+///
+/// ```blood
+/// telling.static_modifiers(mut d, mut x, "naval_mines_effect", "  ", density)?
+/// ```
+pub fn Telling.static_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, token: str, prefix: str, scale: i64) -> str fails { content.Refused } { sys.missing() }
+
+/// The doctrines, milestones and rewards that unlock a combat tactic for the country, a line for each. `number_of` says which tactic a name is.
+/// `refused` counts the reasons why a line is missing; it fails if there are reasons and no line.
+///
+/// ```blood
+/// telling.tactic_sources(mut d, mut x, viewer, candidate.tactic_id, { name => battle_content.number_of(name) }, mut refused)?
+/// ```
+pub fn Telling.tactic_sources(telling: Telling, mut d: Describer, mut x: script.texts.Expander, country: u32, tactic: i32, number_of: ([u8]) -> Result<i32, content.Refused>, mut refused: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } { sys.missing() }
+/// The same for the doctrines that raise a modifier.
+pub fn Telling.modifier_sources(telling: Telling, mut d: Describer, mut x: script.texts.Expander, country: u32, modifier: str, mut refused: std.BTreeMap<str, u64>) -> Vec<str> fails { content.Refused } { sys.missing() }
+
+/// The bonuses of an industrial organisation or its trait, a line for each or why it can't be said.
+///
+/// ```blood
+/// telling.organisation_bonuses(mut d, mut x, own.bonuses, script.triggers.EventScopes.organisation(reference, .Some(owner)))
+/// ```
+pub fn Telling.organisation_bonuses(telling: Telling, mut d: Describer, mut x: script.texts.Expander, bonuses: [content.military.mio_traits.Bonus], graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { sys.missing() }
+/// The modifiers of an organisation or a policy, in the same way.
+pub fn Telling.organisation_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, modifiers: content.script.modifiers.Modifiers, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { sys.missing() }
+/// What a trait changes for its organisation and for production.
+pub fn Telling.trait_modifiers(telling: Telling, mut d: Describer, mut x: script.texts.Expander, own: content.military.mio_traits.TraitName, graph: script.triggers.EventScopes) -> Vec<Result<str, str>> { sys.missing() }
