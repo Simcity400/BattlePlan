@@ -37,8 +37,8 @@ pub struct Answer {
     /// Two answers of one version hold the same rows with the same figures. What the rows are called may still differ: that is
     /// told by `Names.held` and `Keys.held`.
     pub version: u64
-    /// Why this hour cannot be told. A page then shows the reason and nothing else. Rows beside it are what a dataset that
-    /// gathers had shown last; the replies for agents give them too, as in the Rust app.
+    /// Why this hour cannot be told. Rows beside it are what a dataset that gathers had shown last: a page shows them with the
+    /// reason, as the Rust app does.
     pub missing: Option<value.missing.Missing>
     pub population: value.missing.Population
     pub keys: Vec<RowKey>

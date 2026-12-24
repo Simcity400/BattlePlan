@@ -53,25 +53,54 @@ pub struct Cover { pub hours: Coverage, pub dark: Option<Light>, pub varied: boo
 
 pub const NO_REASON: u32 = 4_294_967_295
 
-/// Whole steps of some hours, once worked out. Which hours a block has does not depend on the chart, so blocks are made side by
-/// side, stay while the page moves through the campaign, and make those of longer steps.
+/// 64 whole steps, once worked out. Which steps a block has does not depend on the chart, so blocks are made side by side, stay while the
+/// page moves through the campaign, and make those of longer steps.
 struct Block {
-    /// The place of the block in the campaign: its first hour is this times `BLOCK_HOURS`.
+    /// The place of the block in the campaign: its first step is this times 64.
     at: i64
     shift: u32
-    /// How many steps it has, and the number of the first.
+    /// The number of its first step, and how many it has: fewer where the campaign begins or ends.
     first: i64
     steps: u64
-    /// In rising order. For each line all steps, one after the other: what they come to, and the first reason given in each.
+    /// In rising order. For each line all steps, one after the other.
     keys: Vec<u64>
-    sums: Vec<Sum>
-    reasons: Vec<u32>
+    figures: Vec<StepFigures>
+    flags: Vec<u8>
+    /// By place among the steps of all lines: what few of them have.
+    extras: Vec<Extra>
     /// The first is that of its first hour.
     lights: Vec<LightFrom>
 }
-/// 4,096 hours, about half a year: enough work for a thread, and as much as the longest step of a campaign of 400 years on a small
-/// chart. A step that is longer is a block of its own.
-const BLOCK_SHIFT: u32 = 12
+@derive(Copy)
+struct StepFigures { first: i64, last: i64, min: i64, max: i64 }
+/// What incomplete figures come to, and the first reason given in the step.
+@derive(Copy)
+struct Extra { place: u32, partial_min: i64, partial_max: i64, why: u32 }
+const BLOCK_STEPS: u32 = 6
+
+fn Block.push(mut block: Block, sum: Sum, why: u32) {
+    if sum.is_partial() || why != NO_REASON { block.extras.push(Extra { place: block.flags.len().to_u32(), partial_min: sum.partial_min, partial_max: sum.partial_max, why }) }
+    block.figures.push(StepFigures { first: sum.first, last: sum.last, min: sum.min, max: sum.max })
+    block.flags.push(sum.flags)
+}
+/// What a step of a line comes to, and the first reason given in it.
+fn Block.step(block: Block, line: u64, step: u64) -> (Sum, u32) {
+    let place = line * block.steps + step
+    let flags = block.flags[place]
+    if flags == 0 { return (Sum.EMPTY, NO_REASON) }
+    let own = block.figures[place]
+    let sum = Sum { first: own.first, last: own.last, min: own.min, max: own.max, partial_min: 0, partial_max: 0, flags }
+    if flags & (value.series.PARTIAL | value.series.MISSING) == 0 { return (sum, NO_REASON) }
+    let at = block.extras.view_of().partition_point({ extra => extra.place.to_u64() < place })
+    if at == block.extras.len() || block.extras[at].place.to_u64() != place { return (sum, NO_REASON) }
+    let extra = block.extras[at]
+    (Sum { partial_min: extra.partial_min, partial_max: extra.partial_max, ..sum }, extra.why)
+}
+/// The place of a line, if the block has it.
+fn Block.line(block: Block, key: u64) -> Option<u64> {
+    let at = block.keys.view_of().partition_point({ held => held < key })
+    if at < block.keys.len() && block.keys[at] == key { .Some(at) } else { .None }
+}
 
 /// A line in the hours after the last whole step.
 pub struct OpenLine {
@@ -114,13 +143,26 @@ fn Lines.has_block(lines: Lines, at: i64, shift: u32) -> bool {
     place < lines.blocks.len() && lines.blocks[place].at == at && lines.blocks[place].shift == shift
 }
 /// Takes in whole steps that were drawn. Their reasons get the numbers that they have here.
-fn Lines.take_block(mut lines: Lines, move points: Points) {
-    let (block, reasons) = points.into_block()
-    let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in reasons]
-    for reason in mut block.reasons { if reason != NO_REASON { reason = numbers[reason.to_u64()] } }
-    for held in mut block.lights { held.light = held.light.renumbered(numbers) }
+fn Lines.take_blocks(mut lines: Lines, move points: Points) {
+    let numbers: Vec<u32> = [place_of(mut lines.reasons, text) for text in points.reasons]
+    for block in move points.into_blocks() {
+        for extra in mut block.extras { if extra.why != NO_REASON { extra.why = numbers[extra.why.to_u64()] } }
+        for held in mut block.lights { held.light = held.light.renumbered(numbers) }
+        lines.put_block(move block)
+    }
+}
+priv fn Lines.put_block(mut lines: Lines, move block: Block) {
     let place = lines.block_from(block.at, block.shift)
     lines.blocks.insert(place, move block) catch { _ => assert false }
+}
+/// Lets go of blocks that are far from what is shown: another length of steps than the next ones, or more than a chart's length away.
+fn Lines.drop_far(mut lines: Lines, frame: Frame) {
+    let across = (frame.shift + BLOCK_STEPS).to_i64()
+    let (low, high) = (frame.first.to_i64() >> across, frame.last.to_i64() >> across)
+    let length = high - low + 1
+    lines.blocks.retain { block =>
+        if block.shift == frame.shift { block.at >= low - length && block.at <= high + length } else { block.shift + 2 >= frame.shift && block.shift <= frame.shift + 2 }
+    }
 }
 priv fn Light.renumbered(light: Light, numbers: [u32]) -> Light {
     match light {
@@ -136,36 +178,51 @@ priv fn Reading.renumbered(reading: Reading, numbers: [u32]) -> Reading {
         _ => reading
     }
 }
-/// Makes a block out of one with shorter steps over the same hours. False when there is none.
-fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32) -> bool {
-    let from: Option<u64> = .None
-    for place in 0..lines.blocks.len() { if lines.blocks[place].at == at && lines.blocks[place].shift < shift { from = .Some(place) } }
-    let .Some(place) = from else { return false }
-    let block = lines.blocks[place].coarser(shift)
-    let next = lines.block_from(at, shift)
-    lines.blocks.insert(next, move block) catch { _ => assert false }
-    true
+/// Makes a block out of those with shorter steps over the same hours. False when they are not all there. `within`: the first and the last
+/// hour of the line of history.
+fn Lines.coarsen(mut lines: Lines, at: i64, shift: u32, within: (i32, i32)) -> bool {
+    let across = shift + BLOCK_STEPS
+    let first = std.num.max(at << across.to_i64(), within.0.to_i64())
+    let end = std.num.min((at + 1) << across.to_i64(), within.1.to_i64() + 1)
+    for less in 1..=std.num.min(shift, 4) {
+        let fine = shift - less
+        let (low, high) = (first >> (fine + BLOCK_STEPS).to_i64(), (end - 1) >> (fine + BLOCK_STEPS).to_i64())
+        let whole = true
+        for own in low..=high { if !lines.has_block(own, fine) { whole = false; break } }
+        if !whole { continue }
+        let from = lines.block_from(low, fine)
+        let block = joined(lines.blocks.view_of()[from..from + (high - low + 1).to_u64()], at, shift, first >> shift.to_i64(), end >> shift.to_i64())
+        lines.put_block(move block)
+        return true
+    }
+    false
 }
-priv fn Block.coarser(fine: Block, shift: u32) -> Block {
-    let up = (shift - fine.shift).to_i64()
-    let first = fine.first >> up
-    let end = (fine.first + fine.steps.to_i64()) >> up
-    let steps = if end > first { (end - first).to_u64() } else { 0 }
-    let block = Block { at: fine.at, shift, first, steps, keys: fine.keys.clone(), sums: Vec.with_capacity(fine.keys.len() * steps), reasons: Vec.with_capacity(fine.keys.len() * steps), lights: fine.lights.clone() }
+/// The steps from `first` up to `end`, out of blocks that follow each other.
+priv fn joined(fine: [Block], at: i64, shift: u32, first: i64, end: i64) -> Block {
+    let keys: Vec<u64> = []
+    let lights: Vec<LightFrom> = []
+    for block in fine {
+        keys.append_copy(block.keys)
+        for held in block.lights { if lights.is_empty() || lights[lights.len() - 1].light != held.light { lights.push(held) } }
+    }
+    keys.sort()
+    keys.dedup()
+    let up = (shift - fine[0].shift).to_i64()
+    let block = Block { at, shift, first, steps: if end > first { (end - first).to_u64() } else { 0 }, keys: [], figures: [], flags: [], extras: [], lights }
     let absent = Sum.held(.Absent)
-    for line in 0..fine.keys.len() {
-        for step in 0..steps {
+    for key in keys {
+        let places: Vec<Option<u64>> = [own.line(key) for own in fine]
+        block.keys.push(key)
+        for step in first..first + block.steps.to_i64() {
             let (sum, why) = (Sum.EMPTY, NO_REASON)
-            let low = std.num.max((first + step.to_i64()) << up, fine.first)
-            for own in low..(first + step.to_i64() + 1) << up {
-                let place = line * fine.steps + (own - fine.first).to_u64()
-                sum = sum.then(if fine.sums[place].flags == 0 { absent } else { fine.sums[place] })
-                let reason = fine.reasons[place]
+            for own in std.num.max(step << up, fine[0].first)..(step + 1) << up {
+                let part = ((own >> BLOCK_STEPS.to_i64()) - fine[0].at).to_u64()
+                let (more, reason) = if places[part] is .Some(line) { fine[part].step(line, (own - fine[part].first).to_u64()) } else { (Sum.EMPTY, NO_REASON) }
+                sum = sum.then(if more.is_empty() { absent } else { more })
                 if reason == NO_REASON { continue }
                 if why == NO_REASON { why = reason } else if why != reason { sum.flags |= VARIED }
             }
-            block.sums.push(if sum.shows() { sum } else { Sum.EMPTY })
-            block.reasons.push(why)
+            block.push(if sum.shows() { sum } else { Sum.EMPTY }, why)
         }
     }
     block
@@ -189,8 +246,7 @@ pub fn Lines.stepped(lines: Lines) -> Vec<u64> {
     let keys: Vec<u64> = []
     lines.each_block { block, from, to =>
         for line in 0..block.keys.len() {
-            let sums = block.sums.view_of()[line * block.steps + from..line * block.steps + to]
-            if sums.any({ sum => sum.flags != 0 }) { keys.push(block.keys[line]) }
+            if block.flags.view_of()[line * block.steps + from..line * block.steps + to].any({ flags => flags != 0 }) { keys.push(block.keys[line]) }
         }
     }
     keys.sort()
@@ -202,11 +258,10 @@ pub fn Lines.stepped(lines: Lines) -> Vec<u64> {
 pub fn Lines.each_step(lines: Lines, key: u64, f: (u64, Sum, u32) -> ()) {
     let first = step_of(lines.frame.first, lines.frame.shift)
     lines.each_block { block, from, to =>
-        let line = block.keys.view_of().partition_point({ held => held < key })
-        if line < block.keys.len() && block.keys[line] == key {
+        if block.line(key) is .Some(line) {
             for step in from..to {
-                let at = line * block.steps + step
-                if block.sums[at].flags != 0 { f((block.first + step.to_i64() - first).to_u64(), block.sums[at], block.reasons[at]) }
+                let (sum, why) = block.step(line, step)
+                if !sum.is_empty() { f((block.first + step.to_i64() - first).to_u64(), sum, why) }
             }
         }
     }

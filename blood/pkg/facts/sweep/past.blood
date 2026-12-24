@@ -22,6 +22,9 @@ pub fn Moves.all(moves: Moves) -> Vec<u32> {
 priv struct Other { hour: i32, table: u32, plane: u32, row: u32, state: record.file.State, number: i64, bytes: Vec<u8> }
 @derive(Copy)
 priv struct OtherStand { hour: i32, table: u64, stand: facts.kit.Stand }
+/// How the tables stand for one of those who look: where a column is damaged that only another one reads, his table is whole. The list
+/// is that of `Past.others`, for standings.
+priv struct Viewer { now: Vec<facts.kit.Stand>, stood: Vec<bool>, others: Vec<OtherStand>, done: u64 }
 priv const ALIVE: u32 = std.u32.MAX
 
 pub struct Past {
@@ -34,13 +37,25 @@ pub struct Past {
     /// What moved since the earliest hour that some sweep may go back to, and how much of it is done.
     others: Vec<Other>
     done: u64
-    stands: Vec<OtherStand>
-    stands_done: u64
+    viewers: Vec<Viewer>
+    /// Whose standings the tables show.
+    viewer: u64
 }
 
 fn Past.new(move tables: Vec<facts.kit.TableAt>) -> Past {
     let moves: Vec<Moves> = [Moves { touched: [], died: [], stood: false } for _ in tables]
-    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, stands: [], stands_done: 0 }
+    let first = Viewer { now: [table.stand for table in tables], stood: [false for _ in tables], others: [], done: 0 }
+    Past { hour: 0, whole: true, tables: facts.kit.Tables { hour: 0, held: move tables }, moves, others: [], done: 0, viewers: [first], viewer: 0 }
+}
+/// So many look at the tables. Nothing has moved yet.
+fn Past.shown_to(mut past: Past, count: u64) { while past.viewers.len() < count { past.viewers.push(past.viewers[0].clone()) } }
+/// Shows the tables as one of them sees them. They are at the hour that the sweeps are called with.
+fn Past.turn_to(mut past: Past, viewer: u64) {
+    past.viewer = viewer
+    for table in 0..past.moves.len() {
+        past.tables.held[table].stand = past.viewers[viewer].now[table]
+        past.moves[table].stood = past.viewers[viewer].stood[table]
+    }
 }
 /// Of the tables that are named, no other rows are looked at.
 fn Past.look_only_at(mut past: Past, only: [facts.kit.KeyRange]) { for table in mut past.tables.held { table.only = [range for range in only if range.table == table.table] } }
@@ -63,20 +78,21 @@ pub fn Past.go_to(mut past: Past, hour: i32) {
         past.exchange(past.done)
         past.done += 1
     }
-    while past.stands_done > 0 && past.stands[past.stands_done - 1].hour > hour {
-        past.stands_done -= 1
-        past.exchange_stand(past.stands_done)
+    let viewer = past.viewer
+    while past.viewers[viewer].done > 0 && past.viewers[viewer].others[past.viewers[viewer].done - 1].hour > hour {
+        past.viewers[viewer].done -= 1
+        past.exchange_stand(past.viewers[viewer].done)
     }
-    while past.stands_done < past.stands.len() && past.stands[past.stands_done].hour <= hour {
-        past.exchange_stand(past.stands_done)
-        past.stands_done += 1
+    while past.viewers[viewer].done < past.viewers[viewer].others.len() && past.viewers[viewer].others[past.viewers[viewer].done].hour <= hour {
+        past.exchange_stand(past.viewers[viewer].done)
+        past.viewers[viewer].done += 1
     }
     past.tables.hour = hour
 }
 priv fn Past.exchange_stand(mut past: Past, at: u64) {
-    let (table, stand) = (past.stands[at].table, past.stands[at].stand)
-    past.stands[at].stand = past.tables.held[table].stand
-    past.tables.held[table].stand = stand
+    let other = past.viewers[past.viewer].others[at]
+    past.viewers[past.viewer].others[at].stand = past.tables.held[other.table].stand
+    past.tables.held[other.table].stand = other.stand
 }
 priv fn Past.exchange(mut past: Past, at: u64) {
     let (hour, table, plane, row) = (past.others[at].hour, past.others[at].table.to_u64(), past.others[at].plane, past.others[at].row.to_u64())
@@ -91,10 +107,11 @@ fn Past.forget(mut past: Past, hour: i32) {
         past.others = past.others.slice(old, past.others.len())
         past.done -= old
     }
-    let old_stands = past.stands.view_of().partition_point({ other => other.hour <= hour })
-    if old_stands > 0 {
-        past.stands = past.stands.slice(old_stands, past.stands.len())
-        past.stands_done -= old_stands
+    for viewer in mut past.viewers {
+        let gone = viewer.others.view_of().partition_point({ other => other.hour <= hour })
+        if gone == 0 { continue }
+        viewer.others = viewer.others.slice(gone, viewer.others.len())
+        viewer.done -= gone
     }
 }
 
@@ -119,13 +136,21 @@ fn Past.begin(mut past: Past, hour: i32, first: i32) {
         moves.died.clear()
         moves.stood = false
     }
+    for viewer in mut past.viewers { for stood in mut viewer.stood { stood = false } }
 }
+/// From this hour on a table stands so for one of those who look. `turn_to` shows it.
+fn Past.stand_for(mut past: Past, viewer: u64, table: u64, stand: facts.kit.Stand) {
+    let was = past.viewers[viewer].now[table]
+    if was == stand { return }
+    past.viewers[viewer].others.push(OtherStand { hour: past.hour, table, stand: was })
+    past.viewers[viewer].done += 1
+    past.viewers[viewer].now[table] = stand
+    past.viewers[viewer].stood[table] = true
+}
+/// The same where only one looks.
 fn Past.stand(mut past: Past, table: u64, stand: facts.kit.Stand) {
-    if past.tables.held[table].stand == stand { return }
-    past.stands.push(OtherStand { hour: past.hour, table, stand: past.tables.held[table].stand })
-    past.stands_done += 1
-    past.tables.held[table].stand = stand
-    past.moves[table].stood = true
+    past.stand_for(0, table, stand)
+    past.turn_to(0)
 }
 fn Past.change(mut past: Past, table: u64, plane: u32, change: Change, bytes: [u8]) {
     let row = change.row.to_u64()

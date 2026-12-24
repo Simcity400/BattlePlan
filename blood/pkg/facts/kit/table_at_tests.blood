@@ -65,12 +65,12 @@ test "a column that the recording does not know yet leaves the table whole" {
     let table = TableAt { stand: .Complete, ..TableAt.keyed(39, [key(0, 1), key(0, 2)]) }
     table.alive.put_number(0, 0)
     table.alive.put_number(1, 0)
-    assert table.take_columns(held, wanted, [known.clone(), lacking.clone()])
-    table.show_current(5)
+    assert table.take_columns(held, wanted, [known.clone(), lacking.clone()]).is_empty()
+    table.show_only(wanted.fields)
     assert table.complete() && table.number(FACTORIES, 0) == .Some(5)
     assert !table.recorded(LISTED, 0) && table.bytes(LISTED, 0) is .None && !table.recorded(LISTED, 1)
-    // One that it declares as something else can't be read, and nothing of the table is believed.
-    assert !table.take_columns(directory(39, [declared(FACTORIES.column, .Number), declared(LISTED.column, .Number)], []), wanted, [known, lacking])
+    // One that it declares as something else can't be read.
+    assert table.take_columns(directory(39, [declared(FACTORIES.column, .Number), declared(LISTED.column, .Number)], []), wanted, [known, lacking]) == [LISTED]
 }
 const LISTED: Field = Field { table: 39, column: 200, letter: 'l' }
 
