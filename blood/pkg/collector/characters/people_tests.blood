@@ -1,0 +1,414 @@
+namespace collector.characters
+
+priv const GAME: u64 = 0x1000
+priv const MANAGER: u64 = 0x2000
+priv const RULER: u64 = 0x3100
+priv const GENERAL: u64 = 0x3200
+priv const SCHOLAR: u64 = 0x3300
+priv const SPY: u64 = 0x3400
+priv const HEIR: u64 = 0x3500
+/// What they are: the role of a head of state, that of an adviser, a commander, a scientist, an operative.
+priv const RULES_AS: u64 = 0x5000
+priv const ADVISES_AS: u64 = 0x5600
+priv const COMMANDS_AS: u64 = 0x6000
+priv const TRAIT: u64 = 0x7200
+priv const STUDIES_AS: u64 = 0x7b00
+priv const SPIES_AS: u64 = 0x9000
+priv const REGISTRY: u64 = 0x8000
+priv const SPY_REFERENCE: u64 = (78u64 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+
+priv fn put_character(mut made: Made, at: u64, id: u32, country: u32, name: str) {
+    made.put_64(at, engine.equipment.Character.VTABLE_RVA.at)
+    made.put_32(at + engine.equipment.Character.TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(at + engine.equipment.Character.ID.offset, id)
+    made.put_32(at + engine.equipment.Character.COUNTRY.offset, country)
+    made.put_text(at + engine.equipment.Character.NAME.offset, name)
+    made.put_text(at + engine.equipment.Character.TOKEN.offset, "token")
+    // One portrait, which lies at 0x3800 and on.
+    let picture = 0x3800 + (at - 0x3000) / 4
+    made.put_head(at + engine.equipment.Character.PORTRAIT_DATA.offset, picture, 1)
+    made.put_32(picture, 1)
+    made.put_text(picture + engine.politics.CharacterPortraitEntry.IDENTITY.offset, "face")
+}
+/// A map of the game with one entry.
+priv fn put_map(mut made: Made, at: u64, head: u64, entry: u64) {
+    made.put_64(at, head)
+    made.put_64(at + 8, 1)
+    for link in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] {
+        made.put_64(head + link, entry)
+        made.put_64(entry + link, head)
+    }
+    made.put_8(head + engine.memory.TreeNode.NIL.offset, 1)
+}
+priv fn put_commander(mut made: Made, at: u64, id: u32, character: u32, name: str) {
+    made.put_64(at, engine.army.ArmyLeader.VTABLE_RVA.at)
+    made.put_32(at + engine.army.UnitLeader.TYPE.offset, engine.army.UnitLeader.REFERENCE_TYPE)
+    made.put_32(at + engine.army.UnitLeader.ID.offset, id)
+    made.put_32(at + engine.army.UnitLeader.CHARACTER_TYPE.offset, game.values.native.character.REFERENCE_TYPE)
+    made.put_32(at + engine.army.UnitLeader.CHARACTER_ID.offset, character)
+    made.put_text(at + engine.army.UnitLeader.NAME.offset, name)
+    made.put_text(at + engine.army.UnitLeader.TOKEN.offset, "tok")
+}
+priv fn put_roster(mut made: Made, historical: [u64], dynamic: [u64]) {
+    // The offsets are those of `CharacterManager`.
+    made.put_list(MANAGER + 0x10, 0x2100, historical)
+    made.put_list(MANAGER + 0x28, 0x2200, dynamic)
+}
+/// A head of state who is an adviser too, a general, a scientist and an operative; the last two came after the game began.
+priv fn realm() -> Made {
+    let made = Made.new(0xb000)
+    made.put_64(GAME + engine.world.GameState.CHARACTER_MANAGER.offset, MANAGER)
+    made.put_64(MANAGER, engine.equipment.CharacterManager.VTABLE_RVA.at)
+    put_roster(mut made, [RULER, GENERAL], [SCHOLAR, SPY])
+    for (at, id, country, name) in [(RULER, 11u32, 1u32, "ruler"), (GENERAL, 12, 1, "general"), (SCHOLAR, 13, 2, "scholar"), (SPY, 14, 2, "spy"), (HEIR, 15, 3, "heir")] { put_character(mut made, at, id, country, name) }
+
+    put_map(mut made, RULER + engine.equipment.Character.LEADER_MAP_HEAD.offset, 0x4000, 0x4040)
+    made.put_32(0x4040 + engine.parts.CharacterLeaderNode.IDEOLOGY.offset, 5)
+    made.put_64(0x4040 + engine.parts.CharacterLeaderNode.LEADER.offset, RULES_AS)
+    made.put_64(RULES_AS, engine.parts.CountryLeader.VTABLE_RVA.at)
+    made.put_64(RULES_AS + engine.parts.CountryLeader.CHARACTER.offset, RULER)
+    made.put_64(RULES_AS + engine.parts.CountryLeader.CURRENT_IDEOLOGY.offset, 0x5200)
+    made.put_64(0x5200, engine.parts.CountryLeader.IDEOLOGY_VTABLE_RVA.at)
+    made.put_32(0x5208, 71)
+    made.put_list(RULES_AS + engine.parts.CountryLeader.TRAITS.offset, 0x4080, [0x5300])
+    made.put_64(0x5300, engine.parts.CountryLeader.TRAIT_VTABLE_RVA.at)
+    made.put_32(0x5308, 101)
+    made.put_32(0x5300 + engine.parts.CountryLeader.TRAIT_ORDINAL.offset, 4)
+
+    put_map(mut made, RULER + engine.equipment.Character.ADVISOR_MAP_HEAD.offset, 0x4100, 0x4140)
+    made.put_text(0x4140 + engine.parts.CharacterAdvisorNode.KEY.offset, "key")
+    made.put_64(0x4140 + engine.parts.CharacterAdvisorNode.ADVISOR.offset, ADVISES_AS)
+    made.put_64(ADVISES_AS, engine.equipment.Advisor.VTABLE_RVA.at)
+    made.put_64(ADVISES_AS + engine.equipment.Advisor.CHARACTER.offset, RULER)
+    made.put_text(ADVISES_AS + engine.equipment.Advisor.IDEA_TOKEN.offset, "idea")
+    made.put_text(ADVISES_AS + engine.equipment.Advisor.SLOT.offset, "slot")
+    made.put_head(ADVISES_AS + engine.equipment.Advisor.MODIFIER_ENTRIES.offset, 0x5880, 1)
+    made.put_32(0x5880, 9)
+    made.put_64(0x5888, 100_000)
+
+    made.put_64(GENERAL + engine.equipment.Character.UNIT_LEADER.offset, COMMANDS_AS)
+    put_commander(mut made, COMMANDS_AS, 77, 12, "Guderian")
+    made.put_64(COMMANDS_AS + engine.army.UnitLeader.EXPERIENCE.offset, 500)
+    made.put_list(COMMANDS_AS + engine.army.UnitLeader.TRAIT_DATA.offset, 0x7100, [TRAIT])
+    made.put_64(TRAIT, engine.parts.UnitLeaderTrait.VTABLE_RVA.at)
+    made.put_32(TRAIT + engine.parts.UnitLeaderTrait.TOKEN_ID.offset, 31)
+    made.put_32(TRAIT + engine.parts.UnitLeaderTrait.ORDINAL.offset, 3)
+    made.put_text(TRAIT + engine.parts.UnitLeaderTrait.TOKEN.offset, "panzer")
+    made.put_head(COMMANDS_AS + engine.army.UnitLeader.TRAIT_EXPERIENCE_DATA.offset, 0x7180, 1)
+    made.put_64(0x7180, TRAIT)
+    made.put_64(0x7188, 40)
+
+    made.put_64(SCHOLAR + engine.equipment.Character.SCIENTIST.offset, STUDIES_AS)
+    made.put_64(STUDIES_AS, engine.equipment.Scientist.VTABLE_RVA.at)
+    made.put_list(STUDIES_AS + engine.equipment.Scientist.TRAIT_DATA.offset, 0x7a00, [0x7c00])
+    made.put_64(0x7c00, engine.equipment.Scientist.TRAIT_VTABLE_RVA.at)
+    made.put_32(0x7c08, 201)
+
+    made.put_64(SPY + engine.equipment.Character.OPERATIVE.offset, SPY_REFERENCE)
+    put_commander(mut made, SPIES_AS, 78, 14, "Alias")
+    made.put_far(engine.equipment.ReferenceRegistry.HIGH_ROOT_RVA.at, REGISTRY)
+    made.put_64(REGISTRY + engine.equipment.ReferenceRegistry.ENTRIES, 0x8100)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.COUNT.offset, 1)
+    made.put_32(REGISTRY + engine.equipment.ReferenceRegistry.MASK.offset, 7)
+    made.put_8(REGISTRY + engine.equipment.ReferenceRegistry.OVERFLOW_DISTANCE.offset, 5)
+    made.put_8(0x8100 + 13 * 24 + 4, 255)
+    let hash = ((SPY_REFERENCE << 32) | (SPY_REFERENCE >> 32)).wrapping_mul(game.values.native.reference_registry.HASH_MULTIPLIER)
+    let bucket = 0x8100 + (((hash >> 32) ^ hash) & 7) * 24
+    made.put_8(bucket + 4, 1)
+    made.put_64(bucket + 8, SPY_REFERENCE)
+    made.put_64(bucket + 16, SPIES_AS)
+    made
+}
+
+priv const WATCHED: [collector.timing.Watch; 8] = [
+    collector.observe.changes.characters.CHARACTERS
+    collector.observe.changes.characters.IDENTITIES
+    collector.observe.changes.characters.LEADER_IDEOLOGIES
+    collector.observe.changes.rosters.CHARACTER_ROSTER
+    collector.observe.changes.rosters.ROLE_CENSUS
+    collector.observe.changes.rosters.SCIENTISTS
+    collector.observe.changes.leaders.LEADERS
+    collector.observe.changes.leaders.LEADER_TRAITS
+]
+priv fn only(watch: collector.timing.Watch) needs { collector.timing.Marking } { watch.touch_also(collector.observe.changes.ONLY) }
+
+priv fn play_with(mut characters: Characters, hour: i32, is_forced: bool, made: Made, no_hooks: Option<str>) -> CharacterTables needs { Outfit } {
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing, engine.equipment.PreImages.Logged } {
+        let times = collector.timing.TableTimes.new()
+        let at = at_hour(GAME, hour, collector.timing.Marking.look(), is_forced)
+        characters.walk_alone(at, no_hooks, mut times)
+        let tables = characters.tell(collector.projection.Stretch.from_hour(1, 0), at, mut times)
+        characters.settled()
+        tables
+    }
+}
+priv fn play(mut characters: Characters, hour: i32, made: Made) -> CharacterTables needs { Outfit } { play_with(mut characters, hour, false, made, .None) }
+
+priv fn rows_in<R: std.Clone>(told: collector.projection.Told<R>) -> Vec<R> {
+    match told {
+        .Whole(rows) => rows.clone()
+        .Changed { rows, .. } => rows.clone()
+        _ => []
+    }
+}
+priv fn gone_in<R>(told: collector.projection.Told<R>) -> u64 { if told is .Changed { gone, .. } { gone.len() } else { 0 } }
+/// How many of the hour's tables were read or vouched for, and are as they were.
+priv fn stand(tables: CharacterTables) -> u64 {
+    let count: u64 = 0
+    for one in [
+        tables.characters is .Same { .. }, tables.country_leader_roles is .Same { .. }, tables.advisor_roles is .Same { .. }, tables.unit_leaders is .Same { .. }, tables.unit_leader_traits is .Same { .. }
+        tables.unit_leader_trait_experience is .Same { .. }, tables.character_role_traits is .Same { .. }, tables.character_operatives is .Same { .. }, tables.character_portraits is .Same { .. }
+    ] { if one { count += 1 } }
+    count
+}
+priv const PROVIDED_ALL: u64 = 8
+
+test "everybody is told as he is" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let tables = play_with(mut characters, 0, true, realm(), .None)
+        assert [(row.id, row.country, row.roster, row.ordinal) for row in rows_in(tables.characters)] == [(11u32, 1u32, 0u8, 0u32), (12, 1, 0, 1), (13, 2, 1, 0), (14, 2, 1, 1)]
+        let ruler = rows_in(tables.characters)[0].clone()
+        assert ruler.name == b"ruler" && ruler.token == b"token" && ruler.template_present == 0 && ruler.template_file.is_empty()
+        assert rows_in(tables.country_leader_roles) == [record.tables.domains.intelligence.CountryLeaderRoleRow { character: 11, ideology: 5, country: 1, current_ideology: .Value(.Some(.Some(71))) }]
+        let adviser = record.tables.domains.intelligence.AdvisorRoleRow {
+            character: 11, ordinal: 0, country: 1, key: b"key", idea: b"idea", slot: b"slot"
+            modifier_cache: .Value(.Some(record.tables.domains.intelligence.AdvisorModifierCache { entries: [record.tables.domains.intelligence.CachedModifier { definition: 9, value: 100_000 }] })), tooltip_keys: .Value(.Some([]))
+        }
+        assert rows_in(tables.advisor_roles) == [move adviser]
+        let general = rows_in(tables.unit_leaders)[0].clone()
+        assert general.id == 77 && general.character_id == 12 && general.experience == 500 && general.kind == 1 && general.inherited_text_a == b"tok" && general.inherited_text_b == b"Guderian"
+        assert general.codename == .Value(.None) && general.visible_state == .Value(.Some(0)) && general.visible_origin == .Value(.None) && general.formation_reference == .Value(.Some(0)) && general.deployment_command_power == .Value(.Some(0))
+        let reference = (77u64 << 32) | engine.army.UnitLeader.REFERENCE_TYPE.to_u64()
+        assert rows_in(tables.unit_leader_traits) == [record.tables.domains.intelligence.UnitLeaderTraitRow { leader_reference: reference, ordinal: 0, token_id: 31, definition_ordinal: 3, token: b"panzer" }]
+        assert rows_in(tables.unit_leader_trait_experience) == [record.tables.domains.intelligence.UnitLeaderTraitExperienceRow { leader_reference: reference, list: 0, ordinal: 0, token_id: 31, definition_ordinal: 3, experience: 40 }]
+        assert rows_in(tables.character_role_traits) == [
+            record.tables.domains.intelligence.CharacterRoleTraitRow { character: 11, kind: 0, role: 5, tokens: [101], definitions: [4] }
+            record.tables.domains.intelligence.CharacterRoleTraitRow { character: 13, kind: 2, role: 0, tokens: [201], definitions: [] }
+        ]
+        assert rows_in(tables.character_operatives) == [record.tables.domains.intelligence.CharacterOperativeRow {
+            character: 14, reference: SPY_REFERENCE, resolved: true, category: 0, owner: 0, skill_level: .None, trait_definitions: [], codename: .Value(.None), name: .Value(.Some(b"Alias"))
+        }]
+        assert rows_in(tables.character_portraits).len() == 4 && rows_in(tables.character_portraits)[3] == record.tables.domains.presentation.CharacterPortraitRow {
+            character: 14, portraits: [record.tables.domains.presentation.CharacterPortrait { category: 1, size: 0, is_set: 0, kind: 0, identity: b"face" }]
+        }
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "nobody is read whom no hook has told of" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        let _ = play_with(mut characters, 0, true, made, .None)
+        // A game of which nothing can be read isn't noticed.
+        let quiet = play(mut characters, 1, Made.new(2))
+        assert stand(quiet) == PROVIDED_ALL && quiet.unit_leader_trait_experience == .NotRead
+        // All names are other ones, and a hook tells of one.
+        for (at, name) in [(RULER, "r"), (GENERAL, "g"), (SCHOLAR, "s"), (SPY, "y")] { made.put_text(at + engine.equipment.Character.NAME.offset, name) }
+        collector.observe.changes.characters.IDENTITIES.touch_also(SCHOLAR)
+        let named = play(mut characters, 2, made)
+        assert stand(named) == PROVIDED_ALL - 1 && rows_in(named.characters).len() == 1 && rows_in(named.characters)[0].name == b"s"
+        // The same for an adviser's part, a head of state's ideology, a scientist, a commander's traits, a portrait.
+        made.put_text(ADVISES_AS + engine.equipment.Advisor.IDEA_TOKEN.offset, "other")
+        collector.observe.changes.characters.CHARACTERS.touch_also(RULER)
+        let advised = play(mut characters, 3, made)
+        assert stand(advised) == PROVIDED_ALL - 1 && rows_in(advised.advisor_roles)[0].idea == b"other"
+        made.put_32(0x5208, 72)
+        only(collector.observe.changes.characters.LEADER_IDEOLOGIES)
+        let ruled = play(mut characters, 4, made)
+        assert stand(ruled) == PROVIDED_ALL - 1 && rows_in(ruled.country_leader_roles)[0].current_ideology == .Value(.Some(.Some(72)))
+        made.put_32(0x7c08, 202)
+        only(collector.observe.changes.rosters.SCIENTISTS)
+        let studied = play(mut characters, 5, made)
+        assert stand(studied) == PROVIDED_ALL - 1 && rows_in(studied.character_role_traits)[0].tokens == [202] && rows_in(studied.character_role_traits).len() == 1
+        made.put_text(TRAIT + engine.parts.UnitLeaderTrait.TOKEN.offset, "tank")
+        collector.observe.changes.leaders.LEADER_TRAITS.touch_also(COMMANDS_AS)
+        let learned = play(mut characters, 6, made)
+        assert stand(learned) == PROVIDED_ALL - 1 && rows_in(learned.unit_leader_traits)[0].token == b"tank"
+        made.put_32(0x3800 + (GENERAL - 0x3000) / 4, 8)
+        collector.characters.portraits.note_change(GENERAL + engine.equipment.Character.PORTRAIT_DATA.offset)
+        let painted = play(mut characters, 7, made)
+        assert stand(painted) == PROVIDED_ALL - 1 && rows_in(painted.character_portraits)[0].character == 12 && rows_in(painted.character_portraits)[0].portraits[0].category == 8
+        // The operative has another name, and is told of as a commander.
+        made.put_text(SPIES_AS + engine.army.UnitLeader.NAME.offset, "Mole")
+        collector.observe.changes.leaders.LEADERS.touch_also(SPIES_AS)
+        let found = play(mut characters, 8, made)
+        assert stand(found) == PROVIDED_ALL - 1 && rows_in(found.character_operatives)[0].name == .Value(.Some(b"Mole"))
+        assert stand(play(mut characters, 9, Made.new(2))) == PROVIDED_ALL
+        // Without a watch nobody vouches: a game that can't be read is noticed.
+        collector.observe.changes.end(WATCHED)
+        assert play(mut characters, 10, Made.new(2)).characters is .Unavailable(_)
+        collector.characters.portraits.close()
+    }
+}
+
+test "whoever comes is read, and whoever goes takes his rows with him" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        let _ = play_with(mut characters, 0, true, made, .None)
+        // Another historical character: whoever stands behind him in that list has another place, and the other list doesn't move.
+        put_roster(mut made, [HEIR, RULER, GENERAL], [SCHOLAR, SPY])
+        only(collector.observe.changes.rosters.CHARACTER_ROSTER)
+        let more = play(mut characters, 1, made)
+        assert [(row.id, row.roster, row.ordinal) for row in rows_in(more.characters)] == [(11u32, 0u8, 1u32), (12, 0, 2), (15, 0, 0)] && gone_in(more.characters) == 0
+        assert [row.character for row in rows_in(more.character_portraits)] == [15] && stand(more) == PROVIDED_ALL - 2
+        // The general goes, and with him the commander.
+        put_roster(mut made, [HEIR, RULER], [SCHOLAR, SPY])
+        only(collector.observe.changes.rosters.CHARACTER_ROSTER)
+        let fewer = play(mut characters, 2, made)
+        assert gone_in(fewer.characters) == 1 && rows_in(fewer.characters).is_empty() && gone_in(fewer.unit_leaders) == 1 && gone_in(fewer.unit_leader_traits) == 1 && gone_in(fewer.character_portraits) == 1
+        assert stand(fewer) == PROVIDED_ALL - 4
+        // The ruler serves another country, and advises nobody any more. Nothing else of him is read.
+        made.put_32(RULER + engine.equipment.Character.COUNTRY.offset, 7)
+        made.put_text(RULER + engine.equipment.Character.NAME.offset, "nobody")
+        made.put_64(RULER + engine.equipment.Character.ADVISOR_MAP_SIZE.offset, 0)
+        for link in [engine.memory.TreeNode.LEFT.offset, engine.memory.TreeNode.PARENT.offset, engine.memory.TreeNode.RIGHT.offset] { made.put_64(0x4100 + link, 0x4100) }
+        only(collector.observe.changes.rosters.ROLE_CENSUS)
+        let moved = play(mut characters, 3, made)
+        assert rows_in(moved.characters)[0].country == 7 && rows_in(moved.characters)[0].name == b"ruler" && rows_in(moved.country_leader_roles)[0].country == 7
+        assert gone_in(moved.advisor_roles) == 1 && rows_in(moved.advisor_roles).is_empty() && moved.character_role_traits is .Same { .. }
+        // What the commander had learned is gone at noon.
+        let noon = play(mut characters, 12, made)
+        assert gone_in(noon.unit_leader_trait_experience) == 1
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "a commander's experience is that of noon" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        // The first look isn't at noon, and brings his experience all the same.
+        assert rows_in(play(mut characters, 10, made).unit_leaders)[0].experience == 500
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.EXPERIENCE.offset, 600)
+        made.put_32(COMMANDS_AS + engine.army.UnitLeader.OWNER.offset, 3)
+        made.put_64(0x7188, 41)
+        collector.observe.changes.leaders.LEADERS.touch_also(COMMANDS_AS)
+        let before = play(mut characters, 11, made)
+        assert rows_in(before.unit_leaders)[0].experience == 500 && rows_in(before.unit_leaders)[0].owner == 3 && before.unit_leader_trait_experience == .NotRead
+        let noon = play(mut characters, 12, made)
+        assert rows_in(noon.unit_leaders)[0].experience == 600 && noon.unit_leader_trait_experience is .Whole(_) && rows_in(noon.unit_leader_trait_experience)[0].experience == 41
+        // At the next noon nobody has been touched, and nobody is read.
+        let quiet = play(mut characters, 36, Made.new(2))
+        assert quiet.unit_leaders is .Same { .. } && quiet.unit_leader_trait_experience is .Same { .. }
+        // A noon in which nobody could read: whoever is read next brings what he has then.
+        made.put_64(COMMANDS_AS + engine.army.UnitLeader.EXPERIENCE.offset, 700)
+        collector.observe.changes.leaders.LEADERS.touch_also(COMMANDS_AS)
+        assert rows_in(play(mut characters, 37, made).unit_leaders).is_empty()
+        let missed = characters.missed(collector.projection.Stretch.from_hour(1, 0), at_hour(GAME, 60, collector.timing.Marking.look(), false), "gone")
+        assert missed.unit_leaders == .Unavailable("gone") && missed.unit_leader_trait_experience == .Unavailable("gone")
+        collector.observe.changes.leaders.LEADERS.touch_also(COMMANDS_AS)
+        let after = play(mut characters, 61, made)
+        assert after.unit_leaders is .Whole(_) && rows_in(after.unit_leaders)[0].experience == 700 && after.characters is .Whole(_)
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "what can't be read costs its table the hour, and no other" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        let _ = play_with(mut characters, 0, true, made, .None)
+        let torn = realm()
+        torn.put_64(ADVISES_AS, 0)
+        collector.observe.changes.characters.CHARACTERS.touch_also(RULER)
+        let refused = play(mut characters, 1, torn)
+        assert refused.advisor_roles == .Unavailable("advisor role vtable mismatch") && refused.character_role_traits is .Unavailable(_) && stand(refused) == PROVIDED_ALL - 2
+        // He is still due, and the table is told whole again.
+        let healed = play(mut characters, 2, made)
+        assert healed.advisor_roles is .Whole(rows) && rows.len() == 1 && healed.character_role_traits is .Whole(traits) && traits.len() == 2 && stand(healed) == PROVIDED_ALL - 2
+        assert stand(play(mut characters, 3, Made.new(2))) == PROVIDED_ALL
+        // Without the roster nobody is anybody. Who was touched in that hour isn't forgotten.
+        made.put_text(SPY + engine.equipment.Character.NAME.offset, "y")
+        only(collector.observe.changes.rosters.CHARACTER_ROSTER)
+        collector.observe.changes.characters.IDENTITIES.touch_also(SPY)
+        let nobody = play(mut characters, 4, Made.new(2))
+        assert nobody.characters == .Unavailable("character manager unreadable or null") && nobody.character_portraits is .Unavailable(_) && nobody.unit_leader_trait_experience == .NotRead
+        let back = play(mut characters, 5, made)
+        assert back.characters is .Whole(all) && all.len() == 4 && all[3].name == b"y"
+        // One number for two is refused, as in Rust, until one of them is gone.
+        made.put_32(SPY + engine.equipment.Character.ID.offset, 13)
+        only(collector.observe.changes.rosters.CHARACTER_ROSTER)
+        assert play(mut characters, 6, made).characters is .Unavailable(_)
+        put_roster(mut made, [RULER, GENERAL], [SCHOLAR])
+        only(collector.observe.changes.rosters.CHARACTER_ROSTER)
+        assert play(mut characters, 7, made).characters is .Whole(three) && three.len() == 3
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "an operative whose object isn't there is looked for at every hour" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        // Nobody stands under his number.
+        let gone = realm()
+        for i in 0u64..8 { gone.put_64(0x8100 + i * 24 + 8, 0) }
+        let first = play_with(mut characters, 0, true, gone, .None)
+        assert rows_in(first.character_operatives).len() == 1 && !rows_in(first.character_operatives)[0].resolved
+        assert play(mut characters, 1, gone).character_operatives is .Same { .. }
+        let found = play(mut characters, 2, made)
+        assert rows_in(found.character_operatives)[0].resolved && stand(found) == PROVIDED_ALL - 1
+        assert stand(play(mut characters, 3, Made.new(2))) == PROVIDED_ALL
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "a portrait that changes while we read is told as it was, and read again" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Observing, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let _ = collector.observe.changes.begin(WATCHED)
+        let characters = Characters.new(.Full)
+        let made = realm()
+        let _ = play_with(mut characters, 0, true, made, .None)
+        let list = SPY + engine.equipment.Character.PORTRAIT_DATA.offset
+        let picture = 0x3800 + (SPY - 0x3000) / 4
+        made.put_32(picture, 2)
+        // The gate is closed, and the game changes the list once more.
+        assert collector.characters.portraits.begin(1)
+        let call = collector.observe.changes.call_of(.PortraitAssign, [list])
+        provide { engine.memory.Memory.Recorded(made.image()) } { collector.characters.portraits.change_begins(mut call, list, { => 1u32 }, { _closing => assert false }) }
+        made.put_32(picture, 3)
+        let torn = play(mut characters, 1, made)
+        collector.characters.portraits.change_ends(call)
+        collector.characters.portraits.end_images()
+        assert rows_in(torn.character_portraits)[0].portraits[0].category == 2
+        let after = play(mut characters, 2, made)
+        assert rows_in(after.character_portraits)[0].portraits[0].category == 3 && stand(after) == PROVIDED_ALL - 1
+        assert stand(play(mut characters, 3, Made.new(2))) == PROVIDED_ALL
+        // Without its hooks nobody can say what the list was.
+        assert play_with(mut characters, 4, false, made, .Some("no hooks")).character_portraits == .Unavailable("no hooks")
+        collector.observe.changes.end(WATCHED)
+        collector.characters.portraits.close()
+    }
+}
+
+test "a map recording has the five tables that the map needs" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        collector.characters.portraits.open()?
+        let characters = Characters.new(.Map)
+        let tables = play_with(mut characters, 0, true, realm(), .None)
+        assert tables.characters is .Whole(_) && tables.unit_leaders is .Whole(_) && tables.unit_leader_traits is .Whole(_) && tables.character_role_traits is .Whole(_) && tables.character_portraits is .Whole(_)
+        assert tables.country_leader_roles == .NotRead && tables.advisor_roles == .NotRead && tables.unit_leader_trait_experience == .NotRead && tables.character_operatives == .NotRead
+        collector.characters.portraits.close()
+    }
+}

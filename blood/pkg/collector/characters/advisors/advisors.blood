@@ -1,0 +1,107 @@
+/// Whom each country has: its advisers in office, those it can choose, who serves it and who has served it, and the keywords of all advisers of the game
+/// (Rust: `collector-advisors`). Five tables.
+///
+///     let advisors = Advisors.new(mode)
+///     advisors.walk(at, mut times)                                       // behind the closed gate
+///     let tables = advisors.tell(stretch, at, mut times)                 // once the game goes on
+///     advisors.settled()                                                 // the frame with the tables is staged, and only then
+///
+/// **Who vouches** (`collector.observe.changes`):
+///
+/// | Table | Watches |
+/// |---|---|
+/// | HiredAdvisors | `ADVISOR_POOLS`, `CHARACTERS`, `CHARACTER_ROSTER`, and that the list of countries is the same |
+/// | CountryCharacters, CountryRetiredCharacters | the same |
+/// | AdvisorTokens | `ADVISOR_POOLS` by the address of the game's character manager, and the head of its table |
+/// | AvailableAdvisors | `ADVISOR_POOLS` by the address of a country's characters, its list, and `CHARACTERS` for each one in it |
+///
+/// `AvailableAdvisors` is read a country at a time, each once in 24 hours (`Selection.staggered`), and a new country at once. A pool that nobody has touched since its last turn isn't read then either.
+///
+/// Everything that was read is kept with the look as of which it is right. So an hour that isn't staged costs no second reading: `forget` is what makes the next hour read all.
+///
+/// **What it costs.** An hour in which nobody was touched reads the list of countries, the head of the table of keywords (25 bytes), and of each country whose turn it is where its characters lie and the head
+/// of its list. The first four tables are `.Same` then.
+namespace collector.characters.advisors
+
+/// What the hour says. A table that this recording doesn't keep is `.NotRead` at every hour.
+pub struct AdvisorTables {
+    pub hired_advisors: collector.projection.Told<record.tables.domains.intelligence.HiredAdvisorRow>
+    pub country_characters: collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow>
+    pub country_retired_characters: collector.projection.Told<record.tables.domains.intelligence.CountryCharacterRow>
+    /// Sorted by their bytes and numbered in that order, so a new keyword moves all behind it.
+    pub advisor_tokens: collector.projection.Told<record.tables.domains.intelligence.AdvisorTokenRow>
+    /// The rows of the countries that `available` has read, and of no other.
+    pub available_advisors: collector.projection.Told<record.tables.domains.intelligence.AvailableAdvisorRow>
+}
+
+pub struct Advisors {
+    priv mode: record.file.CaptureMode
+    priv selection: collector.workers.owners.Selection
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+    priv records: Records
+    priv tokens: Tokens
+    priv pools: Pools
+}
+
+const NOT_READ: str = "advisers weren't read this hour"
+
+/// `mode` says which of the tables are recorded. A map recording keeps none of them, and then nothing here reads anything.
+pub fn Advisors.new(mode: record.file.CaptureMode) -> Advisors {
+    Advisors { mode, selection: collector.workers.owners.Selection.staggered(0, false), withheld: collector.memory.Withheld.nothing(), records: Records.new(), tokens: Tokens.new(), pools: Pools.new() }
+}
+/// The five tables are kept together or not at all.
+priv fn Advisors.are_recorded(advisors: Advisors) -> bool { record.tables.Table.is_recorded_in(.HiredAdvisors, advisors.mode) }
+priv fn nothing_recorded() -> AdvisorTables { AdvisorTables { hired_advisors: .NotRead, country_characters: .NotRead, country_retired_characters: .NotRead, advisor_tokens: .NotRead, available_advisors: .NotRead } }
+
+/// Behind the closed gate. A quiet hour reads the list of countries and a few heads of lists.
+pub fn Advisors.walk(mut advisors: Advisors, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) needs { collector.core.Reading } {
+    if !advisors.are_recorded() {
+        advisors.selection = collector.workers.owners.Selection.staggered(at.hour, false)
+        return
+    }
+    advisors.records.walk(at, mut advisors.withheld, mut times)
+    times.timed(.AdvisorTokens) { mut _times => advisors.tokens.walk(at, mut advisors.withheld) }
+    times.timed(.AvailableAdvisors) { mut _times =>
+        advisors.selection = advisors.pools.select(at, mut advisors.withheld)
+        advisors.pools.walk(at, advisors.selection, mut advisors.withheld)
+    }
+}
+
+/// Once the gate is open, after `walk` in the same hour. It has no way to the game's memory.
+pub fn Advisors.tell(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, mut times: collector.timing.TableTimes) -> AdvisorTables needs { std.sys.Clock } {
+    if !advisors.are_recorded() { return nothing_recorded() }
+    AdvisorTables {
+        hired_advisors: times.timed(.HiredAdvisors) { mut _times => advisors.records.tell_hired(stretch.at(.HiredAdvisors, at.hour)) }
+        country_characters: times.timed(.CountryCharacters) { mut _times => advisors.records.tell_serving(stretch.at(.CountryCharacters, at.hour)) }
+        country_retired_characters: times.timed(.CountryRetiredCharacters) { mut _times => advisors.records.tell_retired(stretch.at(.CountryRetiredCharacters, at.hour)) }
+        advisor_tokens: times.timed(.AdvisorTokens) { mut _times => advisors.tokens.tell(stretch.at(.AdvisorTokens, at.hour)) }
+        available_advisors: times.timed(.AvailableAdvisors) { mut _times => advisors.pools.tell(stretch.at(.AvailableAdvisors, at.hour)) }
+    }
+}
+
+/// Which countries' part of `AvailableAdvisors` the last `walk` has read, for the table `SliceReads` and the report (`sliced()`, "available_advisors"). It stands until the next `walk`, and costs nothing.
+pub fn Advisors.available(advisors: Advisors) -> view collector.workers.owners.Selection from { advisors } { advisors.selection }
+
+/// In place of `walk` and `tell` in an hour in which nobody could read. The tables that were due are told whole the next time.
+pub fn Advisors.missed(mut advisors: Advisors, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> AdvisorTables {
+    advisors.selection = collector.workers.owners.Selection.staggered(at.hour, false)
+    if !advisors.are_recorded() { return nothing_recorded() }
+    AdvisorTables {
+        hired_advisors: advisors.records.miss_hired(stretch.at(.HiredAdvisors, at.hour), at.is_forced, why)
+        country_characters: advisors.records.miss_serving(stretch.at(.CountryCharacters, at.hour), at.is_forced, why)
+        country_retired_characters: advisors.records.miss_retired(stretch.at(.CountryRetiredCharacters, at.hour), at.is_forced, why)
+        advisor_tokens: advisors.tokens.missed(stretch.at(.AdvisorTokens, at.hour), at.is_forced, why)
+        available_advisors: advisors.pools.missed(stretch.at(.AvailableAdvisors, at.hour), at.is_forced, why)
+    }
+}
+
+/// The frame with the last tables is staged. What was read is noted with its look when it is read, so there is nothing to do.
+pub fn Advisors.settled(mut _advisors: Advisors) { }
+
+/// Another world, or a frame that was lost. The next hour reads everything, all countries of `AvailableAdvisors` too.
+pub fn Advisors.forget(mut advisors: Advisors) {
+    advisors.records = Records.new()
+    advisors.tokens = Tokens.new()
+    advisors.pools = Pools.new()
+}

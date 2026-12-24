@@ -1,0 +1,326 @@
+/// Who there is, what is known of each, and what is still to be read of him.
+///
+/// A character has a slot as long as he is in the game's roster, wherever he stands in it. So what is known of him stays where it is when another one comes or goes.
+namespace collector.characters
+
+// What can be read of a character. Each is a bit, so one number says all that is wanted of him.
+/// His name, his token, his template.
+const PERSON: u32 = 1
+/// What he is as a head of state, and as an adviser.
+const RULES: u32 = 2
+const ADVISES: u32 = 4
+/// What he is as a commander, and his traits as one.
+const COMMANDS: u32 = 8
+const LEARNED: u32 = 16
+/// His experience as a commander, with the traits he is learning. It waits for noon.
+const NOON: u32 = 32
+/// His traits as a head of state and as an adviser, and those as a scientist.
+const TRAITS: u32 = 64
+const SCIENCE: u32 = 128
+const OPERATES: u32 = 256
+const PICTURES: u32 = 512
+
+/// A character as the game has him. `rulers` and `advisers` are the first 16 bytes of his maps of roles: where the head node lies, and how many roles there are.
+@derive(Copy, Eq)
+struct Face { pointer: u64, id: u32, country: u32, rulers: [u8; 16], advisers: [u8; 16], unit: u64, scientist: u64, operative: u64 }
+/// How many roles a map has.
+fn roles_in(map: [u8; 16]) -> u64 { std.bytes.load_u64_le(map, 8) }
+/// Everything there is to read of him.
+fn Face.all(face: Face) -> u32 {
+    let bits = PERSON | PICTURES
+    if roles_in(face.rulers) != 0 { bits |= RULES | TRAITS }
+    if roles_in(face.advisers) != 0 { bits |= ADVISES | TRAITS }
+    if face.unit != 0 { bits |= COMMANDS | LEARNED | NOON }
+    if face.scientist != 0 { bits |= SCIENCE }
+    if face.operative != 0 { bits |= OPERATES }
+    bits
+}
+
+@derive(Copy)
+struct Person {
+    face: Face
+    /// Where he stands in the roster. The historical characters come first.
+    place: u32
+    /// What is to be read of him. It stays until it was read, however many hours that takes.
+    due: u32
+    /// The last count of all characters that he was in.
+    counted: u32
+    /// His number as a commander, once that was read.
+    leader: Option<u32>
+    /// Which noon's experience his row has, see `People.noon`.
+    noon: u32
+    /// Where he lies as an operative, 0 when his object isn't there, and the look as of which he was read.
+    agent: u64
+    agent_looked: u32
+}
+
+/// The rows that were made of a character last. Most have few of them.
+struct Kept {
+    person: Vec<record.tables.domains.intelligence.CharacterRow>
+    rules: Vec<record.tables.domains.intelligence.CountryLeaderRoleRow>
+    advises: Vec<record.tables.domains.intelligence.AdvisorRoleRow>
+    commands: Vec<record.tables.domains.intelligence.UnitLeaderRow>
+    learned: Vec<record.tables.domains.intelligence.UnitLeaderTraitRow>
+    training: Vec<record.tables.domains.intelligence.UnitLeaderTraitExperienceRow>
+    traits: Vec<record.tables.domains.intelligence.CharacterRoleTraitRow>
+    operates: Vec<record.tables.domains.intelligence.CharacterOperativeRow>
+    pictures: Vec<record.tables.domains.presentation.CharacterPortraitRow>
+}
+fn Kept.nothing() -> Kept { Kept { person: [], rules: [], advises: [], commands: [], learned: [], training: [], traits: [], operates: [], pictures: [] } }
+
+/// What is to be told of a table: whose rows aren't those that were told last, or why it can't be told in this hour. An owner is the number that the keys of his rows begin with: that of a character, or that of a commander.
+struct Ledger { keys: collector.projection.Keys, owners: Vec<u32>, refusal: Option<str> }
+priv fn Ledger.new() -> Ledger { Ledger { keys: collector.projection.Keys.new(), owners: [], refusal: .None } }
+/// The first reason counts.
+fn Ledger.refuse(mut ledger: Ledger, move why: str) { if ledger.refusal.is_none() { ledger.refusal = .Some(move why) } }
+
+struct Ledgers { person: Ledger, rules: Ledger, advises: Ledger, commands: Ledger, learned: Ledger, training: Ledger, traits: Ledger, operates: Ledger, pictures: Ledger }
+fn Ledgers.new() -> Ledgers {
+    Ledgers { person: Ledger.new(), rules: Ledger.new(), advises: Ledger.new(), commands: Ledger.new(), learned: Ledger.new(), training: Ledger.new(), traits: Ledger.new(), operates: Ledger.new(), pictures: Ledger.new() }
+}
+/// Nobody could be read.
+fn Ledgers.refuse(mut ledgers: Ledgers, why: str) {
+    ledgers.person.refuse(why.clone())
+    ledgers.rules.refuse(why.clone())
+    ledgers.advises.refuse(why.clone())
+    ledgers.commands.refuse(why.clone())
+    ledgers.learned.refuse(why.clone())
+    ledgers.training.refuse(why.clone())
+    ledgers.traits.refuse(why.clone())
+    ledgers.operates.refuse(why.clone())
+    ledgers.pictures.refuse(why.clone())
+}
+
+struct People {
+    /// What this recording wants of anybody.
+    wanted: u32
+    /// By slot. A slot that nobody has is in `free`, and its `pointer` is 0.
+    all: Vec<Person>
+    kept: Vec<Kept>
+    free: Vec<u32>
+    /// The slots in the order of the roster, and how many of them are historical characters.
+    order: Vec<u32>
+    /// Those of them who are operatives.
+    operatives: Vec<u32>
+    historical: u32
+    /// Whether `order` is the roster as of the last look.
+    is_known: bool
+    counts: u32
+    /// Slots by the character's address and number, and by his commander's.
+    by_pointer: Map<u64, u32>
+    by_id: Map<u32, u32>
+    by_unit: Map<u64, u32>
+    by_leader: Map<u32, u32>
+    /// Whether two characters have one number, or two commanders. Then these maps know only one of them, and the tables are told as Rust does: not at all.
+    has_twins: bool
+    has_twin_leaders: bool
+    /// Slots with something due, in no order and some perhaps twice.
+    waiting: Vec<u32>
+    /// Goes up when what was read at a noon doesn't count any more: whoever is read next brings the experience he has then.
+    noon: u32
+    ledgers: Ledgers
+}
+
+fn People.new(wanted: u32) -> People {
+    People {
+        wanted, all: [], kept: [], free: [], order: [], operatives: [], historical: 0, is_known: false, counts: 0, by_pointer: Map.new(), by_id: Map.new(), by_unit: Map.new(), by_leader: Map.new()
+        has_twins: false, has_twin_leaders: false, waiting: [], noon: 1, ledgers: Ledgers.new()
+    }
+}
+
+/// Has these read of a character, as far as the recording keeps them.
+fn People.want(mut people: People, slot: u32, bits: u32) {
+    let at = slot.to_u64()
+    let more = bits & people.wanted
+    if more == 0 { return }
+    if people.all[at].due == 0 { people.waiting.push(slot) }
+    people.all[at].due |= more
+}
+/// Has them read of everybody to whom they apply.
+fn People.want_of_all(mut people: People, bits: u32) {
+    for place in 0..people.order.len() {
+        let slot = people.order[place]
+        let more = bits & people.all[slot.to_u64()].face.all()
+        people.want(slot, more)
+    }
+}
+
+/// A count of all characters: these are all there are, in the order of the roster, and as the game has them now.
+fn People.count(mut people: People, historical: u32, faces: [Face]) {
+    people.counts = people.counts.wrapping_add(1)
+    let order: Vec<u32> = Vec.with_capacity(faces.len())
+    let new: Vec<u32> = []
+    for place in 0..faces.len() {
+        let slot = people.slot_of(place, faces[place])
+        if slot is .Some(own) {
+            people.all[own.to_u64()].counted = people.counts
+            order.push(own)
+        } else {
+            new.push(place.to_u32())
+            order.push(NOBODY)
+        }
+    }
+    // Whoever is gone goes first: another one may lie at his address by now.
+    for place in 0..people.order.len() {
+        let slot = people.order[place]
+        if people.all[slot.to_u64()].counted != people.counts { people.remove(slot) }
+    }
+    for place in new { order[place.to_u64()] = people.add(faces[place.to_u64()]) }
+    people.order = move order
+    people.historical = historical
+    people.operatives.clear()
+    for place in 0..faces.len() {
+        let slot = people.order[place]
+        if faces[place].operative != 0 { people.operatives.push(slot) }
+        people.all[slot.to_u64()].place = place.to_u32()
+        people.see(slot, faces[place])
+        people.set_place(slot)
+    }
+    if people.has_twins { people.map_anew() }
+    people.is_known = true
+}
+priv const NOBODY: u32 = std.u32.MAX
+
+/// Who that is, if he was there before and hasn't been counted yet.
+priv fn People.slot_of(people: People, place: u64, face: Face) -> Option<u32> {
+    let slot = if place < people.order.len() && people.all[people.order[place].to_u64()].face.pointer == face.pointer { people.order[place] } else { people.by_pointer.lookup(face.pointer)? }
+    let person = people.all[slot.to_u64()]
+    if person.face.pointer == face.pointer && person.face.id == face.id && person.counted != people.counts { .Some(slot) } else { .None }
+}
+priv fn People.add(mut people: People, face: Face) -> u32 {
+    let blank = Person { face, place: 0, due: 0, counted: people.counts, leader: .None, noon: 0, agent: 0, agent_looked: 0 }
+    let slot = people.free.try_pop() ?? NOBODY
+    if slot == NOBODY {
+        slot = people.all.len().to_u32()
+        people.all.push(blank)
+        people.kept.push(Kept.nothing())
+    } else { people.all[slot.to_u64()] = blank }
+    people.by_pointer.insert(face.pointer, slot)
+    if people.by_id.contains(face.id) { people.has_twins = true }
+    people.by_id.insert(face.id, slot)
+    if face.unit != 0 { people.by_unit.insert(face.unit, slot) }
+    people.want(slot, face.all())
+    slot
+}
+priv fn People.remove(mut people: People, slot: u32) {
+    let at = slot.to_u64()
+    let face = people.all[at].face
+    people.lose_unit(slot)
+    let had = std.mem.replace(mut people.kept[at], Kept.nothing())
+    if !had.person.is_empty() { people.ledgers.person.owners.push(face.id) }
+    if !had.rules.is_empty() { people.ledgers.rules.owners.push(face.id) }
+    if !had.advises.is_empty() { people.ledgers.advises.owners.push(face.id) }
+    if !had.traits.is_empty() { people.ledgers.traits.owners.push(face.id) }
+    if !had.operates.is_empty() { people.ledgers.operates.owners.push(face.id) }
+    if !had.pictures.is_empty() { people.ledgers.pictures.owners.push(face.id) }
+    if people.by_pointer.lookup(face.pointer) == .Some(slot) { let _ = people.by_pointer.remove(face.pointer) }
+    if people.by_id.lookup(face.id) == .Some(slot) { let _ = people.by_id.remove(face.id) }
+    people.all[at].face.pointer = 0
+    people.all[at].due = 0
+    people.free.push(slot)
+}
+/// He commands nobody any more, or as another commander.
+priv fn People.lose_unit(mut people: People, slot: u32) {
+    let unit = people.all[slot.to_u64()].face.unit
+    if unit != 0 && people.by_unit.lookup(unit) == .Some(slot) { let _ = people.by_unit.remove(unit) }
+    people.lose_leader(slot)
+}
+/// His rows as this commander are told no more.
+priv fn People.lose_leader(mut people: People, slot: u32) {
+    let at = slot.to_u64()
+    let .Some(id) = people.all[at].leader else { return }
+    people.all[at].leader = .None
+    people.all[at].noon = 0
+    if people.by_leader.lookup(id) == .Some(slot) { let _ = people.by_leader.remove(id) }
+    if !people.kept[at].commands.is_empty() { people.ledgers.commands.owners.push(id) }
+    if !people.kept[at].learned.is_empty() { people.ledgers.learned.owners.push(id) }
+    if !people.kept[at].training.is_empty() { people.ledgers.training.owners.push(id) }
+    people.kept[at].commands.clear()
+    people.kept[at].learned.clear()
+    people.kept[at].training.clear()
+}
+/// He was read as the commander with this number. If he was another one before, at the same address, all of it is read again.
+fn People.leads(mut people: People, slot: u32, id: u32) {
+    let at = slot.to_u64()
+    if people.all[at].leader == .Some(id) { return }
+    if people.all[at].leader.is_some() {
+        people.lose_leader(slot)
+        people.want(slot, COMMANDS | LEARNED | NOON)
+    }
+    people.all[at].leader = .Some(id)
+    if people.by_leader.contains(id) { people.has_twin_leaders = true }
+    people.by_leader.insert(id, slot)
+}
+/// The number in a commander's reference.
+fn leader_of(reference: u64) -> u32 { (reference >> 32).to_u32() }
+
+/// Takes what the game has of him now. Whatever isn't as it was is read again; his country stands in rows that need no reading for it.
+fn People.see(mut people: People, slot: u32, face: Face) {
+    let at = slot.to_u64()
+    let before = people.all[at].face
+    if before == face { return }
+    if before.unit != face.unit {
+        people.lose_unit(slot)
+        if face.unit != 0 { people.by_unit.insert(face.unit, slot) }
+    }
+    people.all[at].face = face
+    if before.country != face.country { people.set_country(slot) }
+    let bits: u32 = 0
+    if before.rulers != face.rulers { bits |= RULES | TRAITS }
+    if before.advisers != face.advisers { bits |= ADVISES | TRAITS }
+    if before.unit != face.unit && face.unit != 0 { bits |= COMMANDS | LEARNED | NOON }
+    if before.scientist != face.scientist { bits |= SCIENCE }
+    if before.operative != face.operative { bits |= OPERATES }
+    people.want(slot, bits)
+}
+priv fn People.set_country(mut people: People, slot: u32) {
+    let at = slot.to_u64()
+    let (id, country) = (people.all[at].face.id, people.all[at].face.country)
+    for i in 0..people.kept[at].person.len() { people.kept[at].person[i].country = country }
+    for i in 0..people.kept[at].rules.len() { people.kept[at].rules[i].country = country }
+    for i in 0..people.kept[at].advises.len() { people.kept[at].advises[i].country = country }
+    if !people.kept[at].person.is_empty() { people.ledgers.person.owners.push(id) }
+    if !people.kept[at].rules.is_empty() { people.ledgers.rules.owners.push(id) }
+    if !people.kept[at].advises.is_empty() { people.ledgers.advises.owners.push(id) }
+}
+/// In which of the game's two lists he stands, and where.
+fn People.list_place(people: People, slot: u32) -> (u8, u32) {
+    let place = people.all[slot.to_u64()].place
+    if place < people.historical { (0u8, place) } else { (1u8, place - people.historical) }
+}
+priv fn People.set_place(mut people: People, slot: u32) {
+    let at = slot.to_u64()
+    if people.kept[at].person.is_empty() { return }
+    let (roster, ordinal) = people.list_place(slot)
+    if people.kept[at].person[0].roster == roster && people.kept[at].person[0].ordinal == ordinal { return }
+    people.kept[at].person[0].roster = roster
+    people.kept[at].person[0].ordinal = ordinal
+    people.ledgers.person.owners.push(people.all[at].face.id)
+}
+
+/// Makes the maps anew, and says whether two still have one number. Only needed when that was so: when one of them goes, the maps don't know the other.
+priv fn People.map_anew(mut people: People) {
+    people.has_twins = false
+    people.by_pointer.clear()
+    people.by_id.clear()
+    people.by_unit.clear()
+    for place in 0..people.order.len() {
+        let slot = people.order[place]
+        let face = people.all[slot.to_u64()].face
+        if people.by_id.contains(face.id) { people.has_twins = true }
+        people.by_id.insert(face.id, slot)
+        people.by_pointer.insert(face.pointer, slot)
+        if face.unit != 0 { people.by_unit.insert(face.unit, slot) }
+    }
+}
+/// The same for the numbers of commanders.
+fn People.map_leaders_anew(mut people: People) {
+    people.has_twin_leaders = false
+    people.by_leader.clear()
+    for place in 0..people.order.len() {
+        let slot = people.order[place]
+        let .Some(id) = people.all[slot.to_u64()].leader else { continue }
+        if people.by_leader.contains(id) { people.has_twin_leaders = true }
+        people.by_leader.insert(id, slot)
+    }
+}

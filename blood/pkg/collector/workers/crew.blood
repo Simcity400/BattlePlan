@@ -39,6 +39,7 @@ pub shareable extern service Crews {
     priv fn report(crew: u32, mut out: CrewReport) = "crew_report"
     @c_symbol("collector_census_part") fn census_part() -> std.ffi.CFn<fn(u64) -> u32>
     @c_symbol("collector_panels_part") fn panels_part() -> std.ffi.CFn<fn(u64) -> u32>
+    @c_symbol("collector_people_part") fn people_part() -> std.ffi.CFn<fn(u64) -> u32>
 }
 
 /// A clock for callbacks: the ticks of `QueryPerformanceCounter`, 100 ns each in a test on Linux.

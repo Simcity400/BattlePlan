@@ -1,0 +1,178 @@
+/// The advisers that each country can choose from (Rust: `PoolReuse`). A country is asked once in 24 hours, a new one at once, and its pool is read only if a hook has told of it or of one of those in it, or if the game's list is another one.
+///
+/// Every country's rows are kept here as they were read last, so the table can be told whole at any hour without reading it again.
+namespace collector.characters.advisors
+
+priv const AVAILABLE: record.tables.Table = .AvailableAdvisors
+
+/// What one country could choose from when it was read last.
+priv struct Pool {
+    of: engine.politics.CountryCharactersPool
+    /// The look as of which the rows are right. 0: they aren't.
+    looked: u32
+    /// Whether they were right before this hour looked.
+    stands: bool
+    characters: Vec<u64>
+    rows: Vec<engine.politics.CountryCharactersRow>
+    text: Vec<u8>
+}
+
+/// What the walk carries: all pools, and what this hour finds out.
+priv struct Carried {
+    pools: Vec<Pool>
+    /// Where each country's pool stands.
+    places: Map<u32, u64>
+    look: u32
+    /// The countries that the walk has met, and those whose rows are other ones than before.
+    met: Vec<u32>
+    changed: Vec<u32>
+    /// Who is in the pool that is being read.
+    characters: Vec<u64>
+}
+
+struct Pools {
+    priv carried: Carried
+    priv prints: collector.workers.owners.Prints
+    /// The countries there were.
+    priv owners: Vec<u32>
+    priv outcome: engine.memory.Outcome
+    priv keys: collector.projection.Keys
+}
+
+fn Pools.new() -> Pools {
+    Pools {
+        carried: Carried { pools: [], places: Map.new(), look: 0, met: [], changed: [], characters: [] }, prints: collector.workers.owners.Prints.new(), owners: [], outcome: .Unavailable(NOT_READ), keys: collector.projection.Keys.new()
+    }
+}
+
+impl engine.politics.AvailableCarry for Carried {
+    /// A pool that stands is carried without its text: nobody looks at the rows of the walk itself.
+    fn plan(mut own: Carried, pool: engine.politics.CountryCharactersPool) -> (u64, Option<(u64, u64)>) {
+        let place = own.place_of(pool.country)
+        own.met.push(pool.country)
+        if own.pools[place].stands && own.pools[place].of == pool { return (place, .Some((own.pools[place].rows.len(), 0u64))) }
+        own.pools[place].of = pool
+        own.pools[place].looked = 0
+        own.characters.clear()
+        (place, .None)
+    }
+    fn carry(mut own: Carried, token: u64, mut _rows: [engine.politics.CountryCharactersRow], mut _bytes: [u8]) { own.pools[token].looked = own.look }
+    fn advisor(mut own: Carried, _token: u64, character: u64) { own.characters.push(character) }
+    fn read(mut own: Carried, token: u64, rows: [engine.politics.CountryCharactersRow], bytes: [u8]) {
+        own.keep(token, rows, bytes)
+        own.pools[token].characters = own.characters.clone()
+        own.pools[token].looked = own.look
+    }
+}
+priv fn Carried.place_of(mut carried: Carried, country: u32) -> u64 {
+    if carried.places.lookup(country) is .Some(place) { return place }
+    let place = carried.pools.len()
+    carried.pools.push(Pool { of: engine.politics.CountryCharactersPool { country, object: 0, data: 0, count: 0 }, looked: 0, stands: false, characters: [], rows: [], text: [] })
+    carried.places.insert(country, place)
+    place
+}
+/// Takes the rows of a pool, and notes the country if they are other ones.
+priv fn Carried.keep(mut carried: Carried, place: u64, rows: [engine.politics.CountryCharactersRow], bytes: [u8]) {
+    if carried.pools[place].rows.view_of() == rows && carried.pools[place].text.view_of() == bytes { return }
+    carried.changed.push(carried.pools[place].of.country)
+    carried.pools[place].rows = rows.to_vec()
+    carried.pools[place].text = bytes.to_vec()
+}
+
+/// Whose turn it is this hour. When not all countries can be read, it is everybody's.
+fn Pools.select(mut pools: Pools, at: collector.observe.events.market.At, mut withheld: collector.memory.Withheld) -> collector.workers.owners.Selection needs { collector.core.Reading } {
+    let selection = collector.workers.owners.Selection.staggered(at.hour, at.is_forced)
+    let is_complete = withheld.reading(AVAILABLE, { => scan_countries(at.game, mut selection, mut pools.prints) })
+    selection.finish(mut pools.prints, is_complete)
+    selection
+}
+priv fn scan_countries(game: u64, mut selection: collector.workers.owners.Selection, mut prints: collector.workers.owners.Prints) -> bool needs { engine.memory.Game } {
+    let .Some(countries) = (try engine.country.CountryReader.new(game)).ok() else { return false }
+    let is_complete = true
+    for slot in 1..countries.count() {
+        match (try countries.at(slot)) {
+            .Ok(.Some(country)) => selection.scan(mut prints, country.id, .Some(0))
+            .Ok(.None) => {}
+            .Err(_) => is_complete = false
+        }
+    }
+    is_complete
+}
+
+/// Behind the closed gate.
+fn Pools.walk(mut pools: Pools, at: collector.observe.events.market.At, selection: collector.workers.owners.Selection, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
+    pools.carried.begin(selection, at.look)
+    pools.outcome = .Rows(0)
+    if selection.reads_any() {
+        let read = withheld.reading(AVAILABLE, { => try walk_pools(at.game, selection, mut pools.carried) })
+        if read is .Err(refused) {
+            // What this hour has read is right all the same, but it isn't told: the next hour asks everybody.
+            pools.outcome = .Unavailable(refused.why.clone())
+            pools.prints.forget()
+            return
+        }
+    }
+    pools.carried.end(selection, mut pools.owners)
+}
+/// Asks who vouches for the pools whose turn it is.
+priv fn Carried.begin(mut carried: Carried, selection: collector.workers.owners.Selection, look: u32) needs { collector.timing.Marking } {
+    carried.look = look
+    carried.met.clear()
+    carried.changed.clear()
+    for place in 0..carried.pools.len() {
+        let is_right = selection.contains(carried.pools[place].of.country) && is_vouched(carried.pools[place])
+        carried.pools[place].stands = is_right
+    }
+}
+priv fn is_vouched(pool: Pool) -> bool needs { collector.timing.Marking } {
+    if pool.looked == 0 || !collector.observe.changes.advisor_pools.ADVISOR_POOLS.is_same(pool.of.object, pool.looked) { return false }
+    for character in pool.characters { if !collector.observe.changes.characters.CHARACTERS.is_same(character, pool.looked) { return false } }
+    true
+}
+priv fn walk_pools(game: u64, selection: collector.workers.owners.Selection, mut carried: Carried) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let rows: Vec<engine.politics.CountryCharactersRow> = []
+    let bytes: Vec<u8> = []
+    engine.politics.CountryCharacters.walk_available_carried(game, mut rows, mut bytes, mut carried, { country => selection.contains(country) })?
+}
+/// Whoever was asked and has no characters has no advisers either, and neither has a country that is gone.
+priv fn Carried.end(mut carried: Carried, selection: collector.workers.owners.Selection, mut owners: Vec<u32>) {
+    carried.met.sort()
+    for place in 0..carried.pools.len() {
+        let country = carried.pools[place].of.country
+        if selection.has_read(country) && (try carried.met.binary_search(country)).is_err() { carried.lose(place) }
+    }
+    if selection.owners() == owners.view_of() { return }
+    for place in 0..carried.pools.len() { if !selection.is_there(carried.pools[place].of.country) { carried.lose(place) } }
+    owners = selection.owners().to_vec()
+}
+priv fn Carried.lose(mut carried: Carried, place: u64) {
+    carried.pools[place].looked = 0
+    carried.keep(place, [], [])
+}
+
+fn Pools.tell(mut pools: Pools, moment: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.intelligence.AvailableAdvisorRow> {
+    let rows: Vec<record.tables.domains.intelligence.AvailableAdvisorRow> = []
+    if !(pools.outcome is .Rows(_)) { return pools.keys.tell_whole(moment, pools.outcome, move rows) }
+    if !pools.keys.stands(moment) {
+        for pool in pools.carried.pools { push_rows(pool, mut rows) }
+        let count = rows.len()
+        return pools.keys.tell_whole(moment, .Rows(count), move rows)
+    }
+    let covers: Vec<collector.projection.Range> = []
+    for country in pools.carried.changed {
+        covers.push(collector.projection.Range.from_owner<record.tables.domains.intelligence.AvailableAdvisorRow>(country))
+        if pools.carried.places.lookup(country) is .Some(place) { push_rows(pools.carried.pools[place], mut rows) }
+    }
+    pools.keys.tell(moment, covers, move rows)
+}
+priv fn push_rows(pool: Pool, mut rows: Vec<record.tables.domains.intelligence.AvailableAdvisorRow>) {
+    for row in pool.rows {
+        rows.push(record.tables.domains.intelligence.AvailableAdvisorRow { country: row.country, ordinal: row.ordinal, character: row.character, idea: pool.text[row.idea_start..row.idea_start + row.idea_len].to_vec() })
+    }
+}
+
+/// Everybody is asked in the next hour, and the pools that stand aren't read then.
+fn Pools.missed(mut pools: Pools, moment: collector.projection.Moment, is_forced: bool, why: str) -> collector.projection.Told<record.tables.domains.intelligence.AvailableAdvisorRow> {
+    pools.prints.forget()
+    pools.keys.missed(AVAILABLE, moment, is_forced, why)
+}
