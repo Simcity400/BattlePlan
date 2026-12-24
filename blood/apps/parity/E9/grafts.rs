@@ -478,6 +478,13 @@ impl<M: Memory> Graft<'_, M> {
             }
         }
         let stray = { let held = self.entries(keys); self.modifier(&held) }; children.push(stray as u64);
+        for held in [vec![(1, 500), (2, 7)], vec![(2, -7)], Vec::new()] {
+            let parent = self.modifier(&held);
+            let below: Vec<u64> = (0..1 + self.r.below(2)).map(|_| { let own = [(3, self.r.raw()), (9, 1)]; let some = self.r.below(3); let one = self.modifier(&own[..some]); if self.r.one_in(3) { let deep = self.modifier(&[(4, 11), (6, 2)]); self.pointers(one + 0x10 + 0x18, &[deep as u64]) } one as u64 }).collect();
+            self.pointers(parent + 0x10 + 0x18, &below);
+            children.push(parent as u64);
+        }
+        self.raws(c + ccountry::STABILITY, 2); self.raws(c + 0x14c0, 5); self.raws(c + 0x1600, 1);
         if self.r.one_in(6) { let more = children.clone(); children.extend(more) }
         self.pointers(c + 0x5b8 + 0x18, &children);
         let sunk = u8::from(self.r.one_in(2)); self.u8(c + 0x270, sunk);
@@ -519,13 +526,40 @@ impl<M: Memory> Graft<'_, M> {
         let data = self.list(own + status::TIMED_IDEAS, count, status::TIMED_IDEA_STRIDE);
         for i in 0..count { let (idea, days) = (self.r.pick(ideas), self.r.below(900) as u32); self.table(data + i * 0x18, status::TIMED_IDEA_VTABLE_RVA); self.u64(data + i * 0x18 + 8, idea as u64); self.u32(data + i * 0x18 + 16, days) }
     }
+    fn elections(&mut self, country: Country) {
+        use parts::{ccountry_leader_layout as leader, cpolitical_status_layout as status};
+        let own = self.word(country.pointer + ccountry::POLITICAL_STATUS);
+        let last = self.r.pick(&[cgame_date::NULL_RAW_HOUR, 43_800_000 - 365 * 24, 43_800_000 - 364 * 24, 43_808_000]);
+        let (next, every, allowed) = (self.r.next() as u32, self.r.pick(&[0, 1, 48, u32::MAX]), self.r.pick(&[0, 1, 1, 7]));
+        self.u32(own + status::LAST_ELECTION, last as u32); self.u32(own + status::NEXT_ELECTION_CACHE, next); self.u32(own + status::ELECTION_FREQUENCY, every); self.u8(own + status::ELECTIONS_ALLOWED, allowed);
+        for party in self.read_list(own + status::PARTIES, 9) {
+            for role in self.read_list(party + 0x70, 9) {
+                let kind = self.r.pick(&[leader::IDEOLOGY_VTABLE_RVA, leader::NULL_IDEOLOGY_VTABLE_RVA, leader::VTABLE_RVA]);
+                let ideology = self.object(0x10, kind); let token = self.r.next() as u32;
+                self.u32(ideology + 8, token); self.u64(role + leader::CURRENT_IDEOLOGY, ideology as u64);
+            }
+        }
+    }
+    fn idler(&mut self, people: &[u64]) {
+        let at = self.object(0xb00, parts::cin_game_idler::VTABLE_RVA);
+        let (camera, controller) = (self.room(0x700), self.room(0x1d0));
+        let view: Vec<u8> = (0..6).flat_map(|_| (self.r.raw() as f32 / 1000.0).to_le_bytes()).collect();
+        let owner = if self.r.one_in(5) { 1 } else { at as u64 };
+        self.u64(at + 0x760, camera as u64); self.u64(at + 0xa48, controller as u64); self.u64(camera + 8, owner);
+        self.put(camera + 0x190, &view); self.put(camera + 0x680, &view); self.raws(camera + 0x6c0, 2);
+        if self.r.one_in(5) { self.u8(camera + 0x190 + 23, 1) }
+        let warned: Vec<u64> = (0..self.r.below(40)).map(|_| self.some_handle(people)).collect();
+        self.pointers(controller + 0x1b8, &warned);
+        let singleton = site(self.base, parts::cin_game_idler::SINGLETON_A_RVA) as usize;
+        self.u64(singleton, at as u64);
+    }
     fn players(&mut self) {
         let count = self.r.pick(&[0, 1, 3, 9]);
         let data = self.list(self.state + cgame_state::PLAYER_RECORDS, count, 0xa0);
         for i in 0..count {
             let at = data + i * 0xa0;
             let (country, flags) = (self.country().id, self.r.next() as u8);
-            self.table(at, Rva(0x0279_edb8)); self.text(at + chuman_layout::PLATFORM_USER); self.u32(at + 0x70, country); self.u8(at + 0x94, flags); self.u32(at + chuman_layout::PLAYER_KEY, i as u32 * 5);
+            self.table(at, Rva(0x0279_edb8)); self.text(at + chuman_layout::PLATFORM_USER); self.u32(at + 0x70, country); self.u8(at + 0x94, flags); let key = match self.r.below(40) { 0 => u32::MAX, 1 => 0, _ => i as u32 * 5 }; self.u32(at + chuman_layout::PLAYER_KEY, key);
             if self.r.one_in(3) { let same: Vec<u8> = (0..32).map(|j| read::<u8>(&self.memory, at + chuman_layout::PLATFORM_USER + j).unwrap()).collect(); self.put(at + chuman_layout::NAME, &same) } else { self.text(at + chuman_layout::NAME) }
         }
     }
@@ -540,10 +574,13 @@ impl<M: Memory> Graft<'_, M> {
             self.table(seat + 0x10, cgame_date::VTABLE_RVA); self.table(seat + 0x10 + cgame_date::PERSISTENT_BASE, cgame_date::PERSISTENT_VTABLE_RVA); self.u32(seat + 0x10 + cgame_date::DATE_BASE, hour as u32 - i as u32);
             for offset in [0x28, 0xe8] { let own = self.entries(&[3, 9]); self.table(seat + offset, cmodifier::VTABLE_RVA); self.modifiers(seat + offset + cmodifier::ACCUMULATOR, &own); self.text(seat + offset + cmodifier::DISPLAY_NAME) }
         }
-        let own: Vec<u64> = (0..self.r.below(4)).map(|_| self.r.next()).collect();
+        let own: Vec<u64> = (0..self.r.below(4)).map(|_| if self.r.one_in(4) { 0 } else { self.r.next() }).collect();
         self.pointers(at + 0x7c8 + 8, &own);
         let rules: Vec<u64> = (0..self.r.below(5)).map(|_| { let one = self.object(0x10, Rva(0x0279_7ee8)); let token = self.token(); self.u32(one + 8, token); one as u64 }).collect();
         self.pointers(at + 0x570 + 0x58, &rules);
+        let owner = if self.r.one_in(6) { at + 8 } else { at }; self.u64(at + 0x570 + 8, owner as u64);
+        let folders: Vec<u64> = (0..self.r.below(4)).map(|_| { let one = self.object(0x80, engine_native::cdoctrine_folder_template::VTABLE_RVA); let token = self.token(); self.u32(one + engine_native::cdoctrine_folder_template::TOKEN, token); one as u64 }).collect();
+        self.pointers(at + cfaction::UPGRADE_STATUS + 0x78 + engine_native::cdoctrine_sharing_status::FOLDERS, &folders);
     }
     fn balances(&mut self) {
         let manager = self.room(0x20);
@@ -558,7 +595,9 @@ impl<M: Memory> Graft<'_, M> {
                 self.modifiers(source + 0x10, &held); self.text(source + 0x1a8);
                 let tooltip = u32::from(self.r.one_in(5)); self.u32(source + 0x88, tooltip);
                 sources.push(source as u64);
-                if !held.is_empty() || tooltip != 0 || self.r.one_in(9) { let child = self.room(0x100); self.modifiers(child + 0x10, &held); self.text(child + 0x10 + 0x48); children.push(child as u64) }
+                let own = self.r.one_in(4);
+                if own { let one = self.modifier(&[(0x98, 5)]); self.pointers(source + 0x28, &[one as u64]) }
+                if own || !held.is_empty() || tooltip != 0 || self.r.one_in(9) { let child = self.room(0x100); self.modifiers(child + 0x10, &held); self.text(child + 0x10 + 0x48); children.push(child as u64) }
             }
             self.pointers(record + 0x50, &sources);
             let sums = self.entries(&[0x98, 0x99]); self.modifiers(record + 0xc8, &sums); self.pointers(record + 0xc8 + 0x18, &children); self.text(record + 0xc8 + 0x48);
@@ -607,6 +646,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     let people: Vec<u64> = people.iter().map(|one| one.0).collect();
     for country in &order[..order.len().min(30)] { g.captured(*country, &people) }
     for (_, at) in &operations { g.assign(*at, &people) }
+    g.idler(&people);
     let manager = g.word(state + cgame_state::STRATEGIC_OPERATIVE_MANAGER);
     let objects = Array::read(inner, manager + 8, 8);
     for country in &order[order.len().min(4)..order.len().min(26)] { let own = g.influence(*country, &people); if let Some(slot) = objects.and_then(|objects| objects.element(country.canonical_slot, 8)) { g.u64(slot, own as u64) } }
@@ -655,7 +695,12 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
 
     for country in &order[..order.len().min(25)] { g.stability(*country, &keys, &advisors) }
     if !ideas.is_empty() { for country in &order[..order.len().min(12)] { g.ideas(*country, &ideas) } }
+    for country in &order[..order.len().min(60)] { g.elections(*country) }
     g.players();
+    if seed % 3 == 0 && known.len() > 40 {
+        let links = g.word(state + cgame_state::COUNTRY_LINKS);
+        if links != 0 { let (alias, to) = (order[order.len() - 1].id as usize, known[0].canonical_slot); g.u32(links + alias * 4, to) }
+    }
     let mut factions = Vec::new();
     let _ = cfaction::walk_with(inner, base, state, &mut Vec::new(), &mut Vec::new(), |pointer, _| factions.push(pointer));
     for faction in factions { g.faction(faction, &advisors, hour) }
