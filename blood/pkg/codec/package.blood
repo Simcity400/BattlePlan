@@ -8,7 +8,9 @@ Package {
         common: Link {
             c_sources: ["native/zstd.c"]
             include_dirs: ["native/zstd"]
-            c_flags: ["-std=c17", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
+            // zstd's loops are laid out by hand. What clang 22 makes of them from -O2 on unpacks a recording's sections 5 to 12
+            // percent slower, and packs them no faster.
+            c_flags: ["-std=c17", "-O1", "-w", "-DZSTD_DISABLE_ASM", "-DZSTD_LIB_DEPRECATED=0", "-DZSTD_LEGACY_SUPPORT=0", "-DZSTDLIB_VISIBLE=", "-DZSTDERRORLIB_VISIBLE="]
         }
     }
     deps: [Dep { name: "sys", allow_ffi: true }]
