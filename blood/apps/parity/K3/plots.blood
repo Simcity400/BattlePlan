@@ -66,8 +66,9 @@ fn plots(script: str, defs: str, out: str, is_timed: bool) needs {
         scene.text.push("game $seed\n")
         provide {
             engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
-            Overheard(number_of(.WarTied))
+            Overheard()
         } {
+            Overhearing.calls(number_of(.WarTied))
             if !is_open { is_open = (try collector.observe.events.feed.open()).is_ok() }
             // In a made-up game no code has moved, so the moved build is told here.
             collector.observe.events.feed.AIDS.with { mut aids => aids.moved = if is_postern { std.u32.MAX } else { 0 } }

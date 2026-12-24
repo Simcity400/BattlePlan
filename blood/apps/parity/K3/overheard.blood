@@ -10,8 +10,9 @@ pub service Overhearing {
 }
 priv struct Overhead { caller: u32, told: Vec<(u32, [u64; 6])> }
 
-layer Overheard(first: u32): collector.observe.events.notes.Telling, Overhearing {
-    let heard: Shared<Mutex<Overhead>> = Shared.new_mutex<Overhead>(Overhead { caller: first, told: [] })
+/// Whoever provides it says first which hook is under way.
+layer Overheard(): collector.observe.events.notes.Telling, Overhearing {
+    let heard: Shared<Mutex<Overhead>> = Shared.new_mutex<Overhead>(Overhead { caller: 0, told: [] })
     fn tell(fields: [u64; 6]) { Shared.with_mutex(heard) { mut all => all.told.push((all.caller, fields)) } }
     fn tell_as(hook: u32, fields: [u64; 6]) { Shared.with_mutex(heard) { mut all => all.told.push((hook, fields)) } }
     fn calls(hook: u32) { Shared.with_mutex(heard) { mut all => all.caller = hook } }

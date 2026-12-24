@@ -176,8 +176,11 @@ fn made(script_path: str, out: str, is_timed: bool) needs {
             VARIABLES.touch_every()
             provide {
                 engine.memory.Memory.Live, exe.sites.Sites.Synthetic(exe.sites.Synthetic { base: BASE, is_postern_1_20_2: is_postern }), engine.memory.Known.Nothing
-                Overheard(number_of(.AgreementAmended))
-            } { let _ = playing.go(script, mut at, mut reserved) }
+                Overheard()
+            } {
+                Overhearing.calls(number_of(.AgreementAmended))
+                let _ = playing.go(script, mut at, mut reserved)
+            }
             text.push(playing.text)
             for fault in playing.faults { if faults.len() < 12 { faults.push("game $seed: $fault") } }
             for i in 0u64..4 {
