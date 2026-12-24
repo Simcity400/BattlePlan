@@ -1,0 +1,310 @@
+/// Takes the journal's hours into a store. It also watches that rows of a log stay as they were written: a table whose
+/// collector breaks that rule counts as unavailable for the rest of the run, with the reason.
+namespace record.columnar.store
+
+/// What the journal's sections of one table left behind that the next ones need.
+priv struct LogRows {
+    /// Whether the run had a section of it.
+    met: bool
+    /// The number of the row in each slot the collector uses, and its key.
+    rows: record.columnar.table.Table
+    /// One more than the highest slot that was ever used.
+    reach: u64
+    given: GivenKeys
+    refusal: Option<Refusal>
+}
+
+/// Why a table is unavailable, and the number of that text.
+priv struct Refusal { reason: u32, text: Vec<u8> }
+
+priv fn LogRows.none() -> LogRows { LogRows { met: false, rows: record.columnar.table.Table.new([.U64]), reach: 0, given: GivenKeys.new(), refusal: .None } }
+
+pub struct Intake {
+    tables: Vec<LogRows>
+    /// The tables that the recorder works out itself, one bit for each.
+    own: record.columnar.table.Flags
+    /// Which tables have a section this hour, and which were read.
+    sectioned: record.columnar.table.Flags
+    read: record.columnar.table.Flags
+    /// How many tables were refused. Their reasons are numbered from the highest number down.
+    refused: u32
+    parts: record.columnar.section.Parts
+    scratch: record.columnar.section.Scratch
+}
+
+/// For a store of `count` tables, of which the recorder works out `own` itself.
+pub fn Intake.new(count: u64, own: [u64]) -> Intake {
+    let intake = Intake {
+        tables: [], own: record.columnar.table.Flags.none(), sectioned: record.columnar.table.Flags.none(), read: record.columnar.table.Flags.none(), refused: 0
+        parts: record.columnar.section.Parts.new(), scratch: record.columnar.section.Scratch.new()
+    }
+    for _ in 0..count { intake.tables.push(LogRows.none()) }
+    for table in own { intake.own.set(table) }
+    intake
+}
+
+/// Begins the hour of a manifest. Its sections follow, then `finish_sections`.
+pub fn Intake.begin_hour(mut intake: Intake, mut store: Store, manifest: record.columnar.section.Manifest) needs { codec.zstd.Library } fails { record.Invalid } {
+    let tables = store.tables.len()
+    if manifest.statuses.len() != tables || manifest.read.len() != (tables + 63) / 64 { fail record.Invalid { why: "Manifest disagrees with the schema's tables" } }
+    store.begin_hour(manifest.hour, manifest.appends)?
+    if store.is_first() {
+        for table in 0..tables { intake.tables[table] = LogRows.none() }
+        intake.refused = 0
+    }
+    intake.sectioned = record.columnar.table.Flags.none()
+    intake.read = record.columnar.table.Flags.none()
+    for section in manifest.sections {
+        if intake.own.get(section.table) { fail record.Invalid { why: "The journal holds a section of ${store.tables[section.table].shape.name}, which the recorder writes" } }
+        if section.table >= tables { fail record.Invalid { why: "A section names a table past the schema" } }
+        intake.sectioned.set(section.table)
+    }
+    let next: u64 = 0
+    for table in 0..tables {
+        if intake.own.get(table) { continue }
+        let read = manifest.was_read(table)
+        let sampled: Option<i32> = if read { .Some(manifest.hour) } else { store.tables[table].sampled }
+        while next < manifest.samples.len() && manifest.samples[next].table < table { next += 1 }
+        if next < manifest.samples.len() && manifest.samples[next].table == table { sampled = manifest.samples[next].hour }
+        let status = manifest.statuses[table]
+        if intake.tables[table].refusal is .Some(refusal) {
+            store.strings.pin(refusal.reason, refusal.text)?
+            status = .Unavailable { reason: refusal.reason }
+        } else if status.is_truncated() && !intake.sectioned.get(table) { fail record.Invalid { why: "A partly read table names no rows it read" } }
+        if read { intake.read.set(table) }
+        store.set_status(table, status, read, sampled, intake.sectioned.get(table))?
+    }
+}
+
+/// Takes one section of the hour. When it is refused with an error the store holds half of it and must not be used again.
+pub fn Intake.take(mut intake: Intake, mut store: Store, section: record.columnar.section.Section, bytes: [u8]) needs { codec.zstd.Library } fails { record.Invalid } {
+    if bytes.len() != section.bytes { fail record.Invalid { why: "Section length differs from its manifest's" } }
+    let table = section.table
+    if intake.tables[table].refusal.is_some() { return }
+    let truncated = store.tables[table].status.is_truncated()
+    intake.parts.open(bytes, truncated)?
+    if store.tables[table].shape.is_log { return intake.take_log(mut store, table, bytes)? }
+    // The last slot number stands for none, so no row can have it.
+    let inserted = intake.parts.inserted.len()
+    if inserted != 0 && intake.parts.inserted[inserted - 1].to_u64() >= record.columnar.table.SLOTS {
+        intake.refuse(mut store, table, "${store.tables[table].shape.name}: more than 4,294,967,295 rows, the format's slot width")?
+        return
+    }
+    store.open(table)
+    if truncated {
+        store.read_rows(table, intake.parts.read)?
+        intake.parts.check_read()?
+    }
+    store.taking = table
+    let kinds = store.tables[table].shape.kinds.clone()
+    intake.parts.run(bytes, kinds, mut intake.scratch, mut store)?
+    if truncated { store.read_done(table) }
+}
+
+/// Ends the sections of the hour. What they changed can be read now, and the recorder's own tables follow.
+pub fn Intake.finish_sections(intake: Intake, mut store: Store) fails { record.Invalid } {
+    for table in 0..intake.tables.len() { store.tables[table].note_last(intake.sectioned.get(table)) }
+    store.settle()?
+}
+
+/// The rows a section adds to a log, before any of them is taken.
+priv struct NewRows {
+    /// The rows by their place in the section.
+    rows: record.columnar.table.Table
+    slots: Vec<u32>
+    deleted: Vec<u32>
+    /// The log as it was before.
+    log: LogRows
+    /// The first cell of an old row that the section writes.
+    written: Option<CellAt>
+}
+
+// A section of a log. Nothing changes until all of it was read.
+impl record.columnar.section.Taker for NewRows {
+    fn delete(mut to: NewRows, slot: u32) fails { record.Invalid } { to.deleted.push(slot) }
+    fn insert(mut to: NewRows, slot: u32, key: uint.U128) fails { record.Invalid } {
+        to.rows.insert(to.slots.len(), key)?
+        to.slots.push(slot)
+    }
+    fn new_cell(mut to: NewRows, at: u64, _slot: u32, column: u64, value: record.columnar.table.Value) fails { record.Invalid } { to.rows.set(at, column, value)? }
+    fn takes_changes(mut to: NewRows, slot: u32, column: u64) -> bool {
+        to.note(slot, column)
+        false
+    }
+    fn held(_to: NewRows, _slot: u32, _column: u64) -> record.columnar.table.Value fails { record.Invalid } { .Unrecorded }
+    fn change(mut to: NewRows, slot: u32, column: u64, _value: record.columnar.table.Value) fails { record.Invalid } { to.note(slot, column) }
+    fn change_again(mut to: NewRows, slot: u32, column: u64) fails { record.Invalid } { to.note(slot, column) }
+    fn fill(mut to: NewRows, column: u64, value: record.columnar.table.Value, except: [u32]) fails { record.Invalid } {
+        let slot = to.log.rows.next(0)
+        while slot != NONE && (is_in(to.deleted, slot) || is_in(except, slot)) { slot = to.log.rows.next(slot + 1) }
+        if slot != NONE { to.note(slot.to_u32(), column) }
+        for at in 0..to.slots.len() { if !is_in(except, to.slots[at].to_u64()) { to.rows.set(at, column, value)? } }
+    }
+    fn unrecord(mut to: NewRows, slot: u32, column: u64, at: u64) fails { record.Invalid } { if at == NONE { to.note(slot, column) } else { to.rows.set(at, column, .Unrecorded)? } }
+    fn touch(mut _to: NewRows, _slot: u32) fails { record.Invalid } {}
+}
+
+priv fn is_in(slots: [u32], slot: u64) -> bool { record.columnar.section.place_in(slots, slot.to_u32()) != NONE }
+
+priv fn NewRows.note(mut new: NewRows, slot: u32, column: u64) { if new.written.is_none() { new.written = .Some(CellAt { slot, column: column.to_u32() }) } }
+
+/// The first key that was given before, or twice at once.
+priv fn NewRows.given_again(new: NewRows) -> Option<uint.U128> needs { codec.zstd.Library } {
+    let keys: Vec<uint.U128> = Vec.with_capacity(new.slots.len())
+    for at in 0..new.slots.len() { keys.push(new.rows.key(at)) }
+    keys.sort_unstable()
+    for key in keys { if new.log.given.holds(key) { return .Some(key) } }
+    for at in 1..keys.len() { if keys[at] == keys[at - 1] { return .Some(keys[at]) } }
+    .None
+}
+
+priv fn Intake.take_log(mut intake: Intake, mut store: Store, table: u64, bytes: [u8]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let log = std.mem.replace(mut intake.tables[table], LogRows.none())
+    log.met = true
+    for slot in intake.parts.deleted { if !log.rows.holds(slot.to_u64()) { fail record.Invalid { why: "A section deletes slot $slot, which holds no row" } } }
+    for slot in intake.parts.inserted {
+        if log.rows.holds(slot.to_u64()) && !is_in(intake.parts.deleted, slot.to_u64()) { fail record.Invalid { why: "Insert names slot $slot, which holds a row" } }
+    }
+    let kinds = store.tables[table].shape.kinds.clone()
+    let new = NewRows { rows: record.columnar.table.Table.new(kinds), slots: [], deleted: [], log, written: .None }
+    intake.parts.run(bytes, kinds, mut intake.scratch, mut new)?
+    let again = new.given_again()
+    let NewRows { rows, slots, deleted, log, written } = move new
+    let name = store.tables[table].shape.name.clone()
+    let refusal: str = ""
+    if again is .Some(key) { refusal = "a log row changed after it was written: $name key ${record.columnar.table.key_text(key)} given again" } else if written is .Some(cell) {
+        let key = if log.rows.holds(cell.slot.to_u64()) { log.rows.key(cell.slot.to_u64()) } else { uint.U128.ZERO }
+        refusal = "a log row changed after it was written: $name key ${record.columnar.table.key_text(key)} column ${store.tables[table].shape.columns[cell.column.to_u64()]}"
+    }
+    intake.tables[table] = log
+    if refusal != "" { return intake.refuse(mut store, table, refusal)? }
+    store.open(table)
+    intake.tables[table].take_rows(mut store, table, rows, slots, deleted)?
+}
+
+/// Forgets the rows that went and appends the new ones.
+priv fn LogRows.take_rows(mut log: LogRows, mut store: Store, table: u64, rows: record.columnar.table.Table, slots: [u32], deleted: [u32]) needs { codec.zstd.Library } fails { record.Invalid } {
+    for slot in deleted {
+        store.forget(table, log.rows.columns[0].number(slot.to_u64()).to_u64(), 1)?
+        let _ = log.rows.delete(slot.to_u64())?
+    }
+    for at in 0..slots.len() {
+        let cells = [rows.value(at, column) for column in 0..rows.columns.len()]
+        let key = rows.key(at)
+        let row = store.append(table, key, cells)?
+        let slot = slots[at].to_u64()
+        log.rows.insert(slot, key)?
+        log.rows.set(slot, 0, .Number(row.to_i64()))?
+        log.reach = std.num.max(log.reach, slot + 1)
+        log.given.add(key)
+    }
+}
+
+/// Counts the table as unavailable from now on.
+priv fn Intake.refuse(mut intake: Intake, mut store: Store, table: u64, why: str) fails { record.Invalid } {
+    if intake.refused == std.u32.MAX { fail record.Invalid { why: "Refusals pass the string ids" } }
+    let reason = std.u32.MAX - intake.refused
+    intake.refused += 1
+    store.strings.pin(reason, std.bytes.of_str(why))?
+    store.set_status(table, .Unavailable { reason }, intake.read.get(table), store.tables[table].sampled, true)?
+    let text: Vec<u8> = []
+    text.push_str(why)
+    intake.tables[table].met = true
+    intake.tables[table].refusal = .Some(Refusal { reason, text })
+}
+
+/// Adds the reasons of the refused tables to a store that was put together again.
+pub fn Intake.pin_refusals(intake: Intake, mut store: Store) fails { record.Invalid } {
+    for table in intake.tables { if table.refusal is .Some(refusal) { store.strings.pin(refusal.reason, refusal.text)? } }
+}
+
+/// The memory that the keys of all logs take.
+pub fn Intake.given_bytes(intake: Intake) -> u64 {
+    let bytes: u64 = 0
+    for table in intake.tables { bytes += table.given.bytes() }
+    bytes
+}
+
+/// Gives back the room that only an hour needs.
+pub fn Intake.shed(mut intake: Intake, mut store: Store) {
+    intake.parts = record.columnar.section.Parts.new()
+    intake.scratch = record.columnar.section.Scratch.new()
+    store.shed()
+}
+
+/// Writes what the next hours need, for a recorder that goes on after a restart.
+pub fn Intake.save(intake: Intake, mut out: std.bytes.Bytes) {
+    // How many tables the store holds in other slots than the journal. There is none since the store packs no slots.
+    record.codec.push_varint_u64(mut out, 0)
+    let met: u64 = 0
+    for table in intake.tables { if table.met { met += 1 } }
+    record.codec.push_varint_u64(mut out, met)
+    for i in 0..intake.tables.len() {
+        if !intake.tables[i].met { continue }
+        record.codec.push_varint_u64(mut out, i)
+        intake.tables[i].save(mut out)
+    }
+    record.codec.push_varint_u64(mut out, intake.refused.to_u64())
+}
+
+priv fn LogRows.save(log: LogRows, mut out: std.bytes.Bytes) {
+    match log.refusal {
+        .None => record.codec.push_varint_u64(mut out, 0)
+        .Some(refusal) => {
+            record.codec.push_varint_u64(mut out, refusal.reason.to_u64() + 1)
+            record.codec.push_varint_u64(mut out, refusal.text.len())
+            out.push_bytes(refusal.text)
+        }
+    }
+    record.codec.push_varint_u64(mut out, log.reach)
+    for slot in 0..log.reach {
+        if log.rows.holds(slot) {
+            record.codec.push_varint_u64(mut out, log.rows.columns[0].number(slot).to_u64() + 1)
+            let key = log.rows.key(slot)
+            out.push_u64_le(key.low_u64())
+            out.push_u64_le(key.high_u64())
+        } else { record.codec.push_varint_u64(mut out, 0) }
+    }
+    log.given.put(mut out)
+}
+
+/// Reads all of what `save` wrote.
+pub fn Intake.load(mut intake: Intake, bytes: [u8]) needs { codec.zstd.Library } fails { record.Invalid } {
+    let at: u64 = 0
+    if take_number(bytes, mut at)? != 0 { fail record.Invalid { why: "Adapter state holds tables in other slots than the journal" } }
+    for table in 0..intake.tables.len() { intake.tables[table] = LogRows.none() }
+    for _ in 0..take_number(bytes, mut at)? {
+        let table = take_number(bytes, mut at)?
+        if table >= intake.tables.len() { fail record.Invalid { why: "Adapter state names a table past the schema" } }
+        intake.tables[table] = LogRows.load(bytes, mut at)?
+    }
+    let refused = take_number(bytes, mut at)?
+    if refused > std.u32.MAX.to_u64() { fail record.Invalid { why: "Adapter state counts more refusals than string ids" } }
+    intake.refused = refused.to_u32()
+    if at != bytes.len() { fail record.Invalid { why: "Adapter state holds bytes past its end" } }
+}
+
+priv fn LogRows.load(bytes: [u8], mut at: u64) -> LogRows needs { codec.zstd.Library } fails { record.Invalid } {
+    let log = LogRows.none()
+    log.met = true
+    let reason = take_number(bytes, mut at)?
+    if reason != 0 {
+        let length = take_number(bytes, mut at)?
+        if length > bytes.len() - at { fail record.Invalid { why: "Adapter state ends inside a refusal" } }
+        if reason - 1 > std.u32.MAX.to_u64() { fail record.Invalid { why: "A refusal's string id passes 32 bits" } }
+        log.refusal = .Some(Refusal { reason: (reason - 1).to_u32(), text: bytes[at..at + length].to_vec() })
+        at += length
+    }
+    log.reach = take_number(bytes, mut at)?
+    if log.reach > bytes.len() { fail record.Invalid { why: "Adapter state counts more log rows than it holds" } }
+    for slot in 0..log.reach {
+        let row = take_number(bytes, mut at)?
+        if row == 0 { continue }
+        if bytes.len() - at < 16 { fail record.Invalid { why: "Adapter state ends inside a key" } }
+        log.rows.insert(slot, uint.U128.from_halves(std.bytes.load_u64_le(bytes, at + 8), std.bytes.load_u64_le(bytes, at)))?
+        log.rows.set(slot, 0, .Number((row - 1).to_i64()))?
+        at += 16
+    }
+    log.given = GivenKeys.take(bytes, mut at)?
+    log
+}

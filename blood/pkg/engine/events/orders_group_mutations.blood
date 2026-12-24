@@ -1,14 +1,21 @@
+/// Where an army or an army group changes.
 namespace engine.events
 
 @derive(Copy)
 pub struct OrdersGroupMutations {}
 
+/// The place in the list.
 pub const OrdersGroupMutations.DAILY_UPDATE: u64 = 3
-pub fn OrdersGroupMutations.mutations() -> [(AdvisorMutationsMutationSite, OrdersGroupMutationsReceiver); 6] { sys.missing() }
 
+/// Which argument of the function is the group.
 @derive(Copy, Eq)
 pub enum OrdersGroupMutationsReceiver { First, Second }
 
-pub fn OrdersGroupMutationsReceiver.handle(receiver: OrdersGroupMutationsReceiver) -> Option<u64> { sys.missing() }
-pub fn OrdersGroupMutationsReceiver.own(receiver: OrdersGroupMutationsReceiver) -> OrdersGroupMutationsReceiver { sys.missing() }
-pub fn OrdersGroupMutationsReceiver.renames(receiver: OrdersGroupMutationsReceiver) -> bool { sys.missing() }
+pub fn OrdersGroupMutations.mutations() -> [(MutationSite, OrdersGroupMutationsReceiver); 6] { [
+    (change_at("set_leader", 0xc4b460), .First)
+    (change_at("set_training", 0xc4bd10), .First)
+    (change_at("assign_to_army_group", 0xc403a0), .Second)
+    (change_at("daily_update", 0xc41cd0), .First)
+    (change_at("set_deployed_leader", 0xc4b600), .First)
+    (change_at("clear_hq_provider", 0xc498c0), .First)
+] }

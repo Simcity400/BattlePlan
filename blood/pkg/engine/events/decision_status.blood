@@ -1,29 +1,38 @@
+/// The decisions of a country, `CDecisionStatus`: those it has taken, those that wait or run, and the random numbers
+/// that belong to them.
 namespace engine.events
 
 @derive(Copy)
 pub struct DecisionStatus {}
 
-pub const DecisionStatus.ACTIVE_TIMED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const DecisionStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868760 }
 pub const DecisionStatus.COUNTRY: engine.memory.Field<DecisionStatus, u64> = engine.memory.Field { offset: 0x8 }
-pub const DecisionStatus.DECISIONS_TAKEN: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+/// Lists of pointers: to definitions in the first, then to `DecisionCooldown`, `TimedDecision` and `TargetedDecision`.
+pub const DecisionStatus.DECISIONS_TAKEN: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x40 }
+pub const DecisionStatus.RE_ENABLE: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x58 }
+pub const DecisionStatus.REMOVE: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x70 }
+pub const DecisionStatus.ACTIVE_TIMED: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0xa0 }
+pub const DecisionStatus.TARGETED: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0xe8 }
+pub const DecisionStatus.TARGETED_TIMED: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x100 }
 pub const DecisionStatus.RANDOM_ITEMS: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x148 }
+
+/// An entry of `RANDOM_ITEMS`: a definition, the number drawn for it and the target it was drawn for.
+pub const DecisionStatus.RANDOM_ITEM_STRIDE: u64 = 0x18
 pub const DecisionStatus.RANDOM_ITEM_DEFINITION: engine.memory.Field<DecisionStatus, u64> = engine.memory.Field { offset: 0x8 }
 pub const DecisionStatus.RANDOM_ITEM_SEED: engine.memory.Field<DecisionStatus, i32> = engine.memory.Field { offset: 0x10 }
-pub const DecisionStatus.RANDOM_ITEM_STRIDE: u64 = 0x18
 pub const DecisionStatus.RANDOM_ITEM_TARGET: engine.memory.Field<DecisionStatus, u32> = engine.memory.Field { offset: 0x14 }
-pub const DecisionStatus.REMOVE: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
-pub const DecisionStatus.RE_ENABLE: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
-pub const DecisionStatus.TARGETED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
-pub const DecisionStatus.TARGETED_TIMED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
-pub const DecisionStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868760 }
+priv const RANDOM_ITEM_TABLE_RVA: exe.Rva = exe.Rva { at: 0x2868710 }
 
-@derive(Copy, Eq)
-pub enum DecisionStatusContainer { ReEnable, Remove, Timed, Targeted, TargetedTimed }
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum DecisionStatusContainer { @std.Default(default) ReEnable, Remove, Timed, Targeted, TargetedTimed }
 
-@derive(Copy, Eq)
+/// How long the lists are.
+@derive(Copy, Eq, Default)
 pub struct DecisionStatusCounts { pub taken: u32, pub re_enable: u32, pub remove: u32, pub timed: u32, pub targeted_timed: u32, pub targeted: u32 }
 
-@derive(Copy, Eq)
+/// `token_start` and `token_len` lie in the bytes that the reader fills. `description_seed` is there for a decision whose
+/// text is wanted, with nothing inside when no number was drawn for it.
+@derive(Copy, Eq, Default)
 pub struct DecisionStatusRow {
     pub container: DecisionStatusContainer
     pub ordinal: u32
@@ -37,27 +46,152 @@ pub struct DecisionStatusRow {
     pub ignore: u8
     pub description_seed: Option<Option<i32>>
 }
-
-@derive(Eq)
-pub struct DecisionStatusWalk {
-    pub outcome: engine.memory.Outcome
-    pub counts: Option<DecisionStatusCounts>
-    pub bytes_len: u64
-    pub required_bytes: u64
-}
-
-@derive(Copy, Eq)
-pub struct RandomItemDemand { pub rows: u64, pub bytes: u64 }
-
 @derive(Copy, Eq)
 pub struct RandomItemRow { pub country: u32, pub ordinal: u32, pub token_start: u64, pub token_len: u64, pub count: i32, pub target: i32 }
 
-@derive(Eq)
-pub struct RandomItemWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+/// Whose texts are wanted: decisions against somebody whose names an effect of a border conflict removes.
+@derive(Copy)
+priv struct WantedTexts { demand: view BorderEffectDemand, game_state: u64 }
 
-pub fn DecisionStatus.count(country: u64) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DecisionStatus.random_item_demand(state: u64) -> RandomItemDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DecisionStatus.status(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn DecisionStatus.walk_buffer(country: u64, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DecisionStatus.walk_random_items(state: u64, mut output: Vec<RandomItemRow>, mut tokens: Vec<u8>) -> RandomItemWalk needs { engine.memory.Game } { sys.missing() }
-pub fn DecisionStatus.walk_with_description_demand_buffer(game_state: u64, country: u64, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>, move demand: BorderEffectDemand) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }
+/// Reads the decisions of the country at `country`. The lengths of its lists are there as soon as all of them make sense,
+/// also when a decision in them does not.
+pub fn DecisionStatus.walk(country: u64, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) -> (engine.memory.Outcome, Option<DecisionStatusCounts>) needs { engine.memory.Game } {
+    walk_decisions(country, .None, mut output, mut tokens)
+}
+/// The same with the random numbers of those decisions that `demand` names.
+pub fn DecisionStatus.walk_with_description_demand(game_state: u64, country: u64, demand: BorderEffectDemand, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) -> (engine.memory.Outcome, Option<DecisionStatusCounts>) needs { engine.memory.Game } {
+    walk_decisions(country, .Some(WantedTexts { demand, game_state }), mut output, mut tokens)
+}
+
+priv fn walk_decisions(country: u64, wanted: Option<WantedTexts>, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) -> (engine.memory.Outcome, Option<DecisionStatusCounts>) needs { engine.memory.Game } {
+    let row_count = output.len()
+    let byte_count = tokens.len()
+    let counts: Option<DecisionStatusCounts> = .None
+    let read = try push_decisions(country, wanted, mut counts, mut output, mut tokens)
+    if read.is_err() { tokens.truncate(byte_count) }
+    (engine.memory.Outcome.of(read, mut output, row_count), counts)
+}
+
+priv fn push_decisions(country: u64, wanted: Option<WantedTexts>, mut counts: Option<DecisionStatusCounts>, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let status = DecisionStatus.of_country(country)?
+    let taken = decision_list(status, DecisionStatus.DECISIONS_TAKEN)?
+    let re_enable = decision_list(status, DecisionStatus.RE_ENABLE)?
+    let remove = decision_list(status, DecisionStatus.REMOVE)?
+    let timed = decision_list(status, DecisionStatus.ACTIVE_TIMED)?
+    let targeted_timed = decision_list(status, DecisionStatus.TARGETED_TIMED)?
+    let targeted = decision_list(status, DecisionStatus.TARGETED)?
+    counts = .Some(DecisionStatusCounts {
+        taken: taken.count
+        re_enable: re_enable.count
+        remove: remove.count
+        timed: timed.count
+        targeted_timed: targeted_timed.count
+        targeted: targeted.count
+    })
+    let seeds = DecisionSeeds { status, items: .None, countries: .None }
+    let lists: [(DecisionStatusContainer, engine.memory.List); 5] = [(.ReEnable, re_enable), (.Remove, remove), (.Timed, timed), (.Targeted, targeted), (.TargetedTimed, targeted_timed)]
+    for (container, list) in lists {
+        list.pointers("decision row pointer unreadable or null") { ordinal, pointer =>
+            if pointer == 0 { return refused("decision row pointer unreadable or null")? }
+            let (row, definition) = read_decision(container, ordinal, pointer)?
+            let token = push_place(Decision.find_token(definition)?, mut tokens, "decision token bytes unreadable")?
+            row.token_start = token.start
+            row.token_len = token.length
+            if container == .Targeted || container == .TargetedTimed {
+                if wanted is .Some(texts) { row.description_seed = wanted_seed(texts, row, definition, token.of(tokens), mut seeds)? }
+            }
+            output.push(row)
+        }?
+    }
+}
+
+/// The decision status of the country at an address, which must be the country's own.
+fn DecisionStatus.of_country(country: u64) -> engine.memory.Object<DecisionStatus> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "decision country vtable mismatch"
+    check_class(country, engine.country.Country.VTABLE_RVA, other, other)?
+    let status = object<engine.country.Country>(country).read(engine.country.Country.DECISION_STATUS) ?? 0
+    if status == 0 { return refused("decision status pointer unreadable or null")? }
+    let head: [u8; 16] = [0; 16]
+    fill(status, mut head, "decision status identity unreadable")?
+    if exe.sites.at(DecisionStatus.VTABLE_RVA) != .Some(std.bytes.load_u64_le(head, 0)) { return refused("decision status vtable mismatch")? }
+    if held(head, DecisionStatus.COUNTRY) != country { return refused("decision status owner mismatch")? }
+    object(status)
+}
+priv fn decision_list(status: engine.memory.Object<DecisionStatus>, list: engine.memory.Field<DecisionStatus, engine.memory.List>) -> engine.memory.List needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    need(status.list(list, 8), "decision vector header unreadable or invalid")?
+}
+
+/// The row of the object at `pointer`, still without its name, and its definition.
+priv fn read_decision(container: DecisionStatusContainer, ordinal: u32, pointer: u64) -> (DecisionStatusRow, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let row = DecisionStatusRow { container, ordinal, ..Default.default() }
+    match container {
+        .ReEnable | .Remove => {
+            let (definition, days) = DecisionCooldown.read(pointer)?
+            row.days = days
+            (row, definition)
+        }
+        .Timed => {
+            let (definition, days, state) = TimedDecision.read(pointer)?
+            row.days = days
+            row.lifecycle = state
+            (row, definition)
+        }
+        .Targeted | .TargetedTimed => {
+            let value = TargetedDecision.read(pointer)?
+            row.days = value.days
+            row.lifecycle = value.lifecycle
+            row.ignore = value.ignore
+            row.country_target = value.country_target
+            row.numeric_target = value.numeric_target.to_u32()
+            row.target_kind = if value.country_target.to_i32() > 0 { .Country } else { .Numeric }
+            (row, value.definition)
+        }
+    }
+}
+
+/// What the random numbers are found with. Both are read when the first decision needs them.
+priv struct DecisionSeeds { status: engine.memory.Object<DecisionStatus>, items: Option<engine.memory.List>, countries: Option<engine.country.CountryReader> }
+
+/// The number for the text of a decision, if that text is wanted and has one.
+priv fn wanted_seed(wanted: WantedTexts, row: DecisionStatusRow, definition: u64, token: [u8], mut seeds: DecisionSeeds) -> Option<Option<i32>> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let is_wanted = for name in wanted.demand.names { if is_same_name(name.of(wanted.demand.bytes), token)? { break true } } else { false }
+    if !is_wanted { return .None }
+    let is_fixed = object<Decision>(definition).expect(Decision.FIXED_RANDOM_SEED, "decision fixed-random-seed flag unreadable")?
+    if is_fixed != 0 { return .None }
+    let target = row.numeric_target.to_i32()
+    if row.country_target.to_i32() > 0 {
+        if seeds.countries.is_none() { seeds.countries = .Some(engine.country.CountryReader.new(wanted.game_state)?) }
+        if seeds.countries is .Some(countries) { target = countries.resolve(row.country_target)?.canonical_slot.to_i32() }
+    }
+    if seeds.items.is_none() { seeds.items = .Some(need(seeds.status.list(DecisionStatus.RANDOM_ITEMS, DecisionStatus.RANDOM_ITEM_STRIDE), "decision seed header unreadable or invalid")?) }
+    .Some(drawn_seed(seeds.items ?? engine.memory.List {}, definition, token, target)?)
+}
+/// The number drawn for a target. An item can name the decision by another definition of the same name.
+priv fn drawn_seed(items: engine.memory.List, definition: u64, token: [u8], target: i32) -> Option<i32> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let item: [u8; 0x18] = [0; 0x18]
+    for ordinal in 0..items.count {
+        fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item, "decision seed row unreadable")?
+        if exe.sites.at(RANDOM_ITEM_TABLE_RVA) != .Some(std.bytes.load_u64_le(item, 0)) { return refused("decision seed row vtable mismatch")? }
+        let candidate = held(item, DecisionStatus.RANDOM_ITEM_DEFINITION)
+        if candidate == 0 { return refused("decision seed definition is null")? }
+        let is_same = candidate == definition || is_name_there(Decision.find_token(candidate)?, token)?
+        if is_same && held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() == target { return .Some(held(item, DecisionStatus.RANDOM_ITEM_SEED)) }
+    }
+    .None
+}
+
+/// Reads the random numbers of all countries.
+pub fn DecisionStatus.walk_random_items(game_state: u64, mut output: Vec<RandomItemRow>, mut tokens: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let item: [u8; 0x18] = [0; 0x18]
+    for slot in 1..countries.count() {
+        let .Some(country) = countries.at(slot)? else { continue }
+        let items = need(DecisionStatus.of_country(country.pointer)?.list(DecisionStatus.RANDOM_ITEMS, DecisionStatus.RANDOM_ITEM_STRIDE), "decision random-item array unreadable or invalid")?
+        for ordinal in 0..items.count {
+            fill(items.data + ordinal.to_u64() * DecisionStatus.RANDOM_ITEM_STRIDE, mut item, "decision random-item entry unreadable")?
+            if exe.sites.at(RANDOM_ITEM_TABLE_RVA) != .Some(std.bytes.load_u64_le(item, 0)) { return refused("decision random-item vtable mismatch")? }
+            let token = push_place(Decision.find_token(held(item, DecisionStatus.RANDOM_ITEM_DEFINITION))?, mut tokens, "decision random-item token bytes unreadable")?
+            output.push(RandomItemRow { country: country.id, ordinal, token_start: token.start, token_len: token.length, count: held(item, DecisionStatus.RANDOM_ITEM_SEED), target: held(item, DecisionStatus.RANDOM_ITEM_TARGET).to_i32() })
+        }
+    }
+}

@@ -1,4 +1,37 @@
+/// The peace conferences of this hour, `CPeaceConference`.
 namespace engine.events
 
+@derive(Copy)
+pub struct PeaceConference {}
+
+/// `ordinal` is the place in the game's list, and `finalized` the game's own byte.
 @derive(Copy, Eq)
 pub struct PeaceConferenceRow { pub id: u64, pub ordinal: u32, pub current_turn: i32, pub finalized: u8 }
+
+/// Reads every conference, in the order of their references.
+pub fn PeaceConference.walk(game_state: u64, mut output: Vec<PeaceConferenceRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if game_state == 0 { return refused("peace conference module or game state is null")? }
+    let table = site(engine.parts.PeaceConference.VTABLE_RVA, "peace conference module address overflow")?
+    let conferences = list_at(game_state, engine.world.GameState.PEACE_CONFERENCES_DATA.offset, 8, "peace conference roster address overflow", "peace conference roster unreadable or invalid")?
+    let rows: Vec<PeaceConferenceRow> = []
+    conferences.pointers("peace conference pointer unreadable or null") { ordinal, pointer => rows.push(read_conference(pointer, ordinal, table)?) }?
+    rows.sort_by { a, b => a.id.cmp(b.id) }
+    for i in 1..std.num.max(rows.len(), 1) { if rows[i - 1].id == rows[i].id { return refused("duplicate peace conference handle")? } }
+    output.append_move(move rows)
+}
+priv fn read_conference(pointer: u64, ordinal: u32, table: u64) -> PeaceConferenceRow needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return refused("peace conference pointer unreadable or null")? }
+    let head: [u8; 16] = [0; 16]
+    fill(pointer, mut head, "peace conference identity unreadable")?
+    if std.bytes.load_u64_le(head, 0) != table { return refused("peace conference vtable mismatch")? }
+    let id = held(head, engine.parts.PeaceConference.REFERENCE)
+    if id == 0 { return refused("non-null peace conference has null handle")? }
+    let behind = "peace conference object address overflow"
+    let unread = "peace conference turn or finalized byte unreadable"
+    PeaceConferenceRow {
+        id
+        ordinal
+        current_turn: value_at(pointer, engine.parts.PeaceConference.CURRENT_TURN.offset, behind, unread)?
+        finalized: take(object(pointer), engine.parts.PeaceConference.FINALIZED, behind, unread)?
+    }
+}

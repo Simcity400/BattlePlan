@@ -1,9 +1,29 @@
+/// Where one country's opinion of another changes, and where a relation between them begins or ends.
 namespace engine.events
 
 @derive(Copy)
 pub struct OpinionMutations {}
 
-pub fn OpinionMutations.mutations() -> [OpinionMutationsMutationSite; 4] { sys.missing() }
-pub fn OpinionMutations.relations() -> [OpinionMutationsMutationSite; 15] { sys.missing() }
-
-pub struct OpinionMutationsMutationSite { pub name: str, pub rva: exe.Rva }
+pub fn OpinionMutations.mutations() -> [MutationSite; 4] { [
+    change_at("recompute_opinion", 0xd8f350)
+    change_at("reset", 0xd7fdf0)
+    change_at("load_token", 0xd8cd80)
+    change_at("construct", 0xd79480)
+] }
+pub fn OpinionMutations.relations() -> [MutationSite; 15] { [
+    change_at("air_relation", 0xd76610)
+    change_at("attache_relation", 0xd768c0)
+    change_at("boost_party_relation", 0xd76b70)
+    change_at("subject_relation", 0xd76e20)
+    change_at("docking_relation", 0xd770d0)
+    change_at("embargo_relation", 0xd77380)
+    change_at("equipment_purchase_relation", 0xd77630)
+    change_at("guarantee_relation", 0xd778e0)
+    change_at("improve_relation", 0xd77b90)
+    change_at("lend_lease_relation", 0xd77e40)
+    change_at("licence_relation", 0xd780f0)
+    change_at("market_access_relation", 0xd783a0)
+    change_at("military_access_relation", 0xd78650)
+    change_at("blockade_relation", 0xd78900)
+    change_at("non_aggression_relation", 0xd78bb0)
+] }

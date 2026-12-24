@@ -1,0 +1,162 @@
+/// The game, its content and the recorder, as the records hold them, and one start of the game that was recorded.
+namespace record.records
+
+priv fn put_names(mut out: std.bytes.Bytes, names: [str]) fails { record.Invalid } {
+    put_length(mut out, names.len(), "identity list exceeds u32")?
+    for name in names { put_text(mut out, name)? }
+}
+
+priv fn put_roster(mut out: std.bytes.Bytes, roster: record.identity.Roster) fails { record.Invalid } {
+    put_names(mut out, roster.dlc)?
+    put_names(mut out, roster.mods)?
+}
+
+priv fn take_names(bytes: [u8], mut at: u64) -> Vec<str> fails { record.Invalid } {
+    let names: Vec<str> = []
+    for _ in 0..take_length(bytes, mut at, 4)? { names.push(take_text(bytes, mut at)?) }
+    names
+}
+
+priv fn take_roster(bytes: [u8], mut at: u64) -> record.identity.Roster fails { record.Invalid } {
+    let dlc = take_names(bytes, mut at)?
+    let roster = record.identity.Roster { dlc, mods: take_names(bytes, mut at)? }
+    roster.check()?
+    roster
+}
+
+pub fn put_identity(mut out: std.bytes.Bytes, identity: record.identity.Identity) fails { record.Invalid } {
+    identity.check()?
+    put_text(mut out, identity.game_version)?
+    out.push_bytes(identity.exe_hash)
+    out.push_u64_le(identity.exe_size)
+    out.push_bytes(identity.vanilla_hash)
+    put_length(mut out, identity.dlc.len(), "identity list exceeds u32")?
+    for layer in identity.dlc {
+        put_text(mut out, layer.id)?
+        out.push_bytes(layer.hash)
+        put_flag(mut out, layer.declared_checksum.is_some())
+        if layer.declared_checksum is .Some(checksum) { put_text(mut out, checksum)? }
+    }
+    put_length(mut out, identity.mods.len(), "identity list exceeds u32")?
+    for layer in identity.mods {
+        put_text(mut out, layer.id)?
+        put_text(mut out, layer.display_name)?
+        put_text(mut out, layer.declared_version)?
+        out.push_bytes(layer.hash)
+    }
+    out.push_u32_le(identity.coverage_policy)
+    put_text(mut out, identity.language)?
+    put_text(mut out, identity.recorder_version)?
+    out.push_bytes(identity.collector_hash)
+    match identity.verification {
+        .Unchecked => out.push_byte(0)
+        .Verified { launcher, memory } => {
+            out.push_byte(1)
+            put_roster(mut out, launcher)?
+            put_roster(mut out, memory)?
+        }
+        .Unverified { reason, launcher, memory } => {
+            out.push_byte(2)
+            put_text(mut out, reason)?
+            put_roster(mut out, launcher)?
+            put_roster(mut out, memory)?
+        }
+        .Partial { reason, launcher, memory, loaded } => {
+            out.push_byte(3)
+            put_text(mut out, reason)?
+            put_roster(mut out, launcher)?
+            put_roster(mut out, memory)?
+            put_roster(mut out, loaded.unproven)?
+            put_roster(mut out, loaded.absent)?
+            put_roster(mut out, loaded.order)?
+            put_roster(mut out, loaded.shadowed)?
+        }
+    }
+}
+
+pub fn take_identity(bytes: [u8], mut at: u64) -> record.identity.Identity fails { record.Invalid } {
+    let game_version = take_text(bytes, mut at)?
+    let exe_hash = take_hash(bytes, mut at)?
+    let exe_size = take_u64(bytes, mut at)?
+    let vanilla_hash = take_hash(bytes, mut at)?
+    let dlc: Vec<record.identity.Dlc> = []
+    for _ in 0..take_length(bytes, mut at, 37)? {
+        let id = take_text(bytes, mut at)?
+        let hash = take_hash(bytes, mut at)?
+        dlc.push(record.identity.Dlc { id, hash, declared_checksum: if take_flag(bytes, mut at)? { .Some(take_text(bytes, mut at)?) } else { .None } })
+    }
+    let mods: Vec<record.identity.Mod> = []
+    for _ in 0..take_length(bytes, mut at, 44)? {
+        let id = take_text(bytes, mut at)?
+        let display_name = take_text(bytes, mut at)?
+        let declared_version = take_text(bytes, mut at)?
+        mods.push(record.identity.Mod { id, display_name, declared_version, hash: take_hash(bytes, mut at)? })
+    }
+    let coverage_policy = record.codec.take_u32_le(bytes, mut at)?
+    let language = take_text(bytes, mut at)?
+    let recorder_version = take_text(bytes, mut at)?
+    let collector_hash = take_hash(bytes, mut at)?
+    let identity = record.identity.Identity {
+        game_version, exe_hash, exe_size, vanilla_hash, dlc, mods, coverage_policy, language, recorder_version, collector_hash, verification: take_verification(bytes, mut at)?
+    }
+    identity.check()?
+    identity
+}
+
+priv fn take_verification(bytes: [u8], mut at: u64) -> record.identity.Verification fails { record.Invalid } {
+    let tag = record.codec.take_byte(bytes, mut at)?
+    if tag == 0 { return .Unchecked }
+    if tag > 3 { fail record.Invalid { why: "unknown identity verification tag" } }
+    let reason = if tag == 1 { "" } else { take_text(bytes, mut at)? }
+    let launcher = take_roster(bytes, mut at)?
+    let memory = take_roster(bytes, mut at)?
+    if tag == 1 { return .Verified { launcher, memory } }
+    if tag == 2 { return .Unverified { reason, launcher, memory } }
+    let unproven = take_roster(bytes, mut at)?
+    let absent = take_roster(bytes, mut at)?
+    let order = take_roster(bytes, mut at)?
+    .Partial { reason, launcher, memory, loaded: record.identity.Loaded { unproven, absent, order, shadowed: take_roster(bytes, mut at)? } }
+}
+
+/// One start of the game that was recorded.
+@derive(Eq)
+pub struct Session {
+    pub id: u64
+    pub process_id: u32
+    pub process_start_time: u64
+    /// How many ticks of the computer's clock a second has.
+    pub qpc_frequency: u64
+    pub sample_boundary: record.identity.SampleBoundary
+    pub capture_mode: record.file.CaptureMode
+    pub identity: record.identity.Identity
+}
+
+pub fn Session.check(session: Session) fails { record.Invalid } {
+    if session.qpc_frequency == 0 { fail record.Invalid { why: "session QPC frequency is zero" } }
+    session.identity.check()?
+}
+
+pub fn Session.put(session: Session, mut out: std.bytes.Bytes) fails { record.Invalid } {
+    session.check()?
+    out.push_u64_le(session.id)
+    out.push_u32_le(session.process_id)
+    out.push_u64_le(session.process_start_time)
+    out.push_u64_le(session.qpc_frequency)
+    out.push_byte(session.sample_boundary.byte())
+    out.push_byte(if session.capture_mode == .Full { 0 } else { 1 })
+    put_identity(mut out, session.identity)?
+}
+
+pub fn Session.take(bytes: [u8], mut at: u64) -> Session fails { record.Invalid } {
+    let id = take_u64(bytes, mut at)?
+    let process_id = record.codec.take_u32_le(bytes, mut at)?
+    let process_start_time = take_u64(bytes, mut at)?
+    let qpc_frequency = take_u64(bytes, mut at)?
+    let boundary = record.codec.take_byte(bytes, mut at)?
+    let sample_boundary = record.identity.SampleBoundary.from_byte(boundary)?
+    let mode = record.codec.take_byte(bytes, mut at)?
+    let .Some(capture_mode) = record.file.CaptureMode.from_tag(mode) else { fail record.Invalid { why: "unknown capture mode" } }
+    let session = Session { id, process_id, process_start_time, qpc_frequency, sample_boundary, capture_mode, identity: take_identity(bytes, mut at)? }
+    session.check()?
+    session
+}

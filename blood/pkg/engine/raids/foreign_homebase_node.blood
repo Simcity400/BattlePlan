@@ -1,12 +1,24 @@
+/// A province in which a country draws supply from another one's land, `CForeignHomebaseNode`.
 namespace engine.raids
 
 @derive(Copy)
 pub struct ForeignHomebaseNode {}
 
-pub const ForeignHomebaseNode.SOURCE: engine.memory.Field<ForeignHomebaseNode, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
 pub const ForeignHomebaseNode.STRIDE: u64 = 0x70
+priv const ForeignHomebaseNode.PROVINCE: engine.memory.Field<ForeignHomebaseNode, u32> = engine.memory.Field { offset: 0 }
+priv const ForeignHomebaseNode.SUPPLY: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x08 }
+priv const ForeignHomebaseNode.START: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x10 }
+priv const ForeignHomebaseNode.PENALTY: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x18 }
+priv const ForeignHomebaseNode.ADDED_PENALTY: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x20 }
+/// What gave the supply, in the game's own words.
+pub const ForeignHomebaseNode.SOURCE: engine.memory.Field<ForeignHomebaseNode, engine.memory.Text> = engine.memory.Field { offset: 0x28 }
+priv const ForeignHomebaseNode.DURATION: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x48 }
+priv const ForeignHomebaseNode.PROVINCE_COPY: engine.memory.Field<ForeignHomebaseNode, u32> = engine.memory.Field { offset: 0x50 }
+priv const ForeignHomebaseNode.HOURS: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x58 }
+priv const ForeignHomebaseNode.DECAY: engine.memory.Field<ForeignHomebaseNode, i64> = engine.memory.Field { offset: 0x60 }
+priv const ForeignHomebaseNode.BASE: engine.memory.Field<ForeignHomebaseNode, u8> = engine.memory.Field { offset: 0x68 }
 
-@derive(Eq)
+@derive(Copy, Eq)
 pub struct ForeignHomebaseNodeRow {
     pub country: u32
     pub ordinal: u32
@@ -19,11 +31,55 @@ pub struct ForeignHomebaseNodeRow {
     pub hours: i64
     pub decay: i64
     pub base: u8
-    pub source_start: u64
-    pub source_len: u64
+    pub source: engine.memory.Span
 }
 
-@derive(Eq)
-pub struct SourceWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+/// The nodes of all countries, each country's in the game's order. `sources` gets the words.
+pub fn ForeignHomebaseNode.walk(game_state: u64, mut output: Vec<ForeignHomebaseNodeRow>, mut sources: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let systems = engine.world.CountrySupplySystemWorldReader.new(game_state)?
+    for slot in 1..systems.count() {
+        if systems.at(slot)? is .Some(system) { push_homebases(system.pointer, system.country.id, mut output, mut sources)? }
+    }
+}
 
-pub fn ForeignHomebaseNode.walk_buffer(game_state: u64, mut output: Vec<ForeignHomebaseNodeRow>, mut sources: Vec<u8>) -> SourceWalk needs { engine.memory.Game } { sys.missing() }
+priv fn push_homebases(system: u64, country: u32, mut output: Vec<ForeignHomebaseNodeRow>, mut sources: Vec<u8>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if country == 0 { return refused("foreign homebase country is zero")? }
+    let nodes = list_at(object<engine.world.CountrySupplySystem>(system), engine.world.CountrySupplySystem.FOREIGN_HOMEBASE_DATA, ForeignHomebaseNode.STRIDE, "foreign homebase array unreadable or invalid")?
+    let unreadable = "foreign homebase row unreadable"
+    for ordinal in 0..nodes.count {
+        let node = object<ForeignHomebaseNode>(some(nodes.element(ordinal, ForeignHomebaseNode.STRIDE), "foreign homebase address overflow")?)
+        let (at, length) = homebase_source(node.address_of(ForeignHomebaseNode.SOURCE))?
+        let first = bytes_at(node.address, ForeignHomebaseNode.SOURCE.offset, unreadable)?
+        let from = ForeignHomebaseNode.DURATION.offset
+        let last = bytes_at(node.address + from, ForeignHomebaseNode.BASE.offset + 1 - from, unreadable)?
+        let province = u32_in(first, 0)
+        if province == 0 || province != u32_in(last, ForeignHomebaseNode.PROVINCE_COPY.offset - from) { return refused("foreign homebase province identity differs")? }
+        let base = last[ForeignHomebaseNode.BASE.offset - from]
+        if base > 1 { return refused("foreign homebase base flag invalid")? }
+        let source = engine.memory.Span { start: sources.len(), length }
+        engine.memory.push_bytes(at, length, mut sources, "foreign homebase source bytes unreadable")?
+        output.push(ForeignHomebaseNodeRow {
+            country, ordinal, province, base, source
+            supply: i64_in(first, ForeignHomebaseNode.SUPPLY.offset)
+            start: i64_in(first, ForeignHomebaseNode.START.offset)
+            penalty: i64_in(first, ForeignHomebaseNode.PENALTY.offset)
+            added_penalty: i64_in(first, ForeignHomebaseNode.ADDED_PENALTY.offset)
+            duration: i64_in(last, 0)
+            hours: i64_in(last, ForeignHomebaseNode.HOURS.offset - from)
+            decay: i64_in(last, ForeignHomebaseNode.DECAY.offset - from)
+        })
+    }
+}
+
+/// Where the bytes of a node's words lie and how many they are.
+priv fn homebase_source(text: u64) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header = bytes_at(text, engine.memory.Text.STRIDE, "foreign homebase source header unreadable")?
+    let length = u64_in(header, engine.memory.Text.LENGTH.offset)
+    let capacity = u64_in(header, engine.memory.Text.CAPACITY.offset)
+    if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("foreign homebase source header invalid")? }
+    let source = if capacity == engine.memory.Text.INLINE_CAPACITY { text } else { u64_in(header, engine.memory.Text.DATA.offset) }
+    if source == 0 { return refused("foreign homebase source pointer invalid")? }
+    let end = plus(source, length, "foreign homebase source address overflow")?
+    if engine.memory.read<u8>(end) != .Some(0) { return refused("foreign homebase source terminator invalid")? }
+    (source, length)
+}

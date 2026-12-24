@@ -1,6 +1,9 @@
 /// The tables of one hour, in the order and with the words of `trace-replay countries`.
 namespace parity_e4
 
+/// As many slots are asked one by one. A damaged count can say millions.
+const MOST_COUNTRIES: u32 = 4096
+
 /// `only` names the one table that is wanted, "" all of them.
 struct Lines { hour: i32, name: str, only: str, not_held: Map<str, bool>, text: std.bytes.Bytes }
 
@@ -81,7 +84,7 @@ priv fn listed(state: u64) -> Vec<(engine.memory.Country, u64)> needs { engine.m
     let all: Vec<(engine.memory.Country, u64)> = []
     let made = try engine.country.CountryReader.new(state)
     let .Ok(reader) = made else { return all }
-    for slot in 1..reader.count() {
+    for slot in 1..std.num.min(reader.count(), MOST_COUNTRIES) {
         let found = try reader.at(slot)
         if found is .Ok(.Some(country)) { all.push((country, engine.memory.read<u64>(country.pointer + engine.country.Country.DIPLOMACY_STATUS.offset) ?? 0)) }
     }
@@ -165,7 +168,7 @@ fn Lines.read_countries(mut lines: Lines, state: u64) needs { engine.memory.Game
         let made = try engine.country.CountryReader.new(state)
         if made is .Ok(reader) {
             let context = engine.country.NativeReferenceContext.new(state)
-            for raw in 0..reader.count() + 2 {
+            for raw in 0..std.num.min(reader.count(), MOST_COUNTRIES) + 2 {
                 let found = try context.resolve(raw)
                 lines.line("country") { mut to => push_one(mut to, found) }
             }
@@ -181,7 +184,7 @@ priv fn Lines.read_identities(mut lines: Lines, state: u64) needs { engine.memor
     }
     let reserved = try reader.reserved()
     lines.line("reserved") { mut to => push_one(mut to, reserved) }
-    for slot in 0..reader.count() + 2 {
+    for slot in 0..std.num.min(reader.count(), MOST_COUNTRIES) + 2 {
         let at = try reader.at(slot)
         lines.line("at") { mut to => push_found(mut to, at) }
         let physical = try reader.read_physical_at(slot)
@@ -422,7 +425,7 @@ priv fn Lines.read_visibility(mut lines: Lines, state: u64) needs { engine.memor
         .Err(refusal) => lines.said("source", " '${refusal.why}'")
         .Ok(source) => {
             lines.said("slots", " ${source.required_slots()}")
-            for slot in 0..reader.count() {
+            for slot in 0..std.num.min(reader.count(), MOST_COUNTRIES) {
                 let cell = source.cell(.Some(reader.clone()), slot, .None)
                 lines.line("cell") { mut to => push_reverse_zero_visibility_capture(mut to, cell) }
             }
