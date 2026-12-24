@@ -1,0 +1,164 @@
+/// Every setting of the game that a naval battle asks for (`common/defines`).
+namespace simulator.battle
+
+/// How a setting is written: a number, a list of numbers, or a whole number, which is held without the 100,000.
+@derive(Copy, Eq)
+pub enum Kind { Fixed, List, Whole }
+
+/// A setting as the files have it; one value in the list for all but `.List`.
+pub fn authored(defines: content.defines_values.Defines, section: str, key: str, kind: Kind) -> Vec<i64> fails { content.Failure } { sys.missing() }
+
+/// How well planes withstand the fighters that meet them: for attack, defence and speed what each is worth and the most it can be.
+@derive(Copy, Eq)
+pub struct Resisting { pub worth: [i64; 3], pub most: [i64; 3] }
+/// `fixed` gives a setting of `NAir`:
+///
+///     Resisting.read({ key => defines.fixed5("NAir", key)? })?
+pub fn Resisting.read(fixed: str -> i64 fails E) -> Resisting fails E { sys.missing() }
+
+/// How convoys of one kind are found.
+@derive(Copy, Eq)
+pub struct Sought { pub chance: i64, pub base_effect: i64, pub speed_effect: i64, pub speed_base: i64, pub speed: i64 }
+
+/// Looking for each other, before the battle.
+@derive(Eq)
+pub struct Hunting {
+    pub base: i64, pub from_radar: i64, pub from_navy: i64, pub from_air: i64, pub from_decryption: i64
+    pub navy_detection: i64, pub air_detection: i64, pub control_bonus: i64, pub visibility: i64, pub repair_visibility: i64
+    pub search_base: i64, pub search_radar: i64, pub search_air: i64
+    pub speed_base: i64, pub surface: i64, pub submarine: i64, pub evasion: i64, pub catching_up: i64, pub falling_behind: i64, pub coordination: i64
+    pub least_progress: i64, pub naval_speed: i64
+    pub submarine_chance: i64, pub submarine_base_effect: i64, pub submarine_base_power: i64, pub submarine_speed_effect: i64
+    /// In the order of `Cargo`.
+    pub cargo: [Sought; 3]
+    pub convoy_count_power: i64, pub convoys_found: i64, pub convoys_found_luck: i64, pub route_size: i64
+    pub spread_base: i64, pub efficiency_spread: i64, pub efficiency_delay: i64, pub low_organisation_delay: i64, pub coordination_delay: i64
+    pub control_threshold: i64, pub escort_positioning: i64, pub escort_positioning_ratio: i64
+    /// Nothing in a battle asks for these two, but they stand in the list of settings that the page shows.
+    pub least_intel: i64, pub full_intel: i64
+    pub air_wing_size: i32, pub join_hours: i32
+    /// In the order of `AirMission`, at least 18.
+    pub air_missions: Vec<i64>
+    /// In the order of `Mission`, at least 5.
+    pub mission_spreads: Vec<i64>
+    /// In the order of `RepairPriority`, at least 1; the last counts for those behind it.
+    pub least_repair: Vec<i64>
+}
+
+/// Submarines found by planes. The weights are for agility, attack, targeting and speed.
+@derive(Copy, Eq)
+pub struct AirSearch { pub external: i64, pub sortie: i64, pub weights: [i64; 4], pub planes: i64, pub slope: i64, pub most: i64, pub decay: i64, pub factor: i64 }
+
+/// What crews learn. `most` is above 0.
+@derive(Eq)
+pub struct Learning { pub hourly: i64, pub scale: i64, pub guns: i64, pub carriers: i64, pub convoys: i64, pub most: i64, pub levels: Vec<i64>, pub base_level: i64 }
+
+/// What admirals learn, and how many task forces one can lead without loss.
+@derive(Eq)
+pub struct Commanding { pub from_ships: i64, pub hourly: i64, pub gain: i64, pub task_forces: i64, pub picks: i32, pub weights: Vec<i64> }
+
+/// What sailing costs. `away` and `near` are in the order of `Mission`, at least 5.
+@derive(Eq)
+pub struct Sailing { pub recovery: i64, pub control_recovery: i64, pub away: Vec<i64>, pub near: Vec<i64>, pub least_organisation: i64, pub control_rescue: i64, pub rescued_strength: i64 }
+
+/// How much help from support ships a ship needs: a share of what she counts for in a sea region.
+@derive(Copy, Eq)
+pub struct SupportNeed { pub share: i64, pub power: game.values.naval_supremacy.ShipPower }
+
+@derive(Copy, Eq)
+pub struct Attrition { pub moving: i64, pub organisation: i64, pub strength_chance: i64, pub strength: i64 }
+
+@derive(Copy, Eq)
+pub struct Mines {
+    pub balance: i64, pub critical_chance: i64, pub critical_scale: i64, pub strength: i64, pub organisation: i64, pub sweeping: i64, pub pride_chance: i64
+    pub pride_critical: i64
+}
+
+/// Lists by weapon are for heavy guns, torpedoes and light guns, at least 3. Those by risk are in the order of `Risk`, at least 5.
+@derive(Eq)
+pub struct Rules {
+    pub base_hit_chance: i64, pub minimum_hit_chance: i64, pub minimum_profile_factor: i64, pub low_organisation_hit_penalty: i64, pub low_manpower_hit_penalty: i64
+    pub gun_profiles: Vec<i64>
+    pub gun_cooldowns: Vec<i64>
+    /// Above 0, or guns would never stop firing.
+    pub minimum_cooldown: i64
+    pub base_critical_chance: i64, pub critical_damage: i64, pub torpedo_critical_chance: i64, pub torpedo_critical_damage: i64, pub critical_part_chance: i64
+    pub armour_damage_reduction: i64
+    /// The next two have at least as many values as this.
+    pub piercing_thresholds: Vec<i64>
+    pub piercing_damage: Vec<i64>
+    pub piercing_critical: Vec<i64>
+    pub damage_randomness: i64, pub damage_to_strength: i64, pub damage_to_organisation: i64, pub positioning_damage_penalty: i64
+    pub depth_charge_damage: i64, pub depth_charge_hit_chance: i64, pub depth_charge_profile: i64
+    pub experience_loss: i64, pub crew_loss: i64, pub crew_floor: i64
+    pub stealth_base: i64, pub reveal_detection: i64, pub reveal_torpedo_firing: i64, pub reveal_positioning_penalty: i64, pub hide_hours: i32, pub revealed_hours: i32
+    /// For low, medium and high risk.
+    pub retreat_strength: [i64; 3]
+    pub capital_retreat_factor: i64, pub retreat_decision_chance: i64
+    pub initial_hours: i32, pub carriers_open_fire: i32, pub capitals_open_fire: i32, pub all_open_fire: i32
+    pub no_fuel_attack: i64, pub no_fuel_torpedo: i64, pub no_fuel_speed: i64
+    pub profile_factor: i64, pub profile_speed_factor: i64, pub profile_speed_base: i64, pub convoy_profile: i64
+    pub base_escape_speed: i64, pub speed_to_escape: i64, pub escape_per_day: i64, pub escape_from_duration: i64, pub escape_submarine: i64
+    pub escape_hidden_submarine: i64
+    pub base_positioning: i64, pub detection_to_positioning: i64, pub most_detection_positioning: i64, pub larger_fleet_penalty: i64
+    pub most_larger_fleet_penalty: i64, pub larger_fleet_from: i32, pub carrier_air_penalty: i64, pub most_carrier_air_penalty: i64
+    pub late_join_penalty: i64, pub late_join_decay: i64, pub most_late_join_penalty: i64
+    pub screening_positioning_penalty: i64, pub screens_per_capital: i64, pub screens_per_convoy: i64, pub capitals_per_carrier: i64, pub capitals_per_convoy: i64
+    pub submarine_search_factor: i64, pub fleet_anti_air: i64
+    pub risk_values: Vec<i64>
+    pub submarine_escape_ratios: Vec<i64>
+    pub risk_in_battle: i64
+    pub odds_light_on_light: i64, pub odds_light_on_heavy: i64, pub odds_heavy_on_light: i64, pub odds_heavy_on_heavy: i64, pub odds_torpedo_on_light: i64
+    pub odds_torpedo_on_heavy: i64
+    pub convoy_spillover: i64, pub shortest_battle: i32, pub shortest_wait: i32, pub minimum_speed: i64
+    pub stance_ratios: Vec<i64>
+    pub stance_from: i32, pub base_sortie: i64, pub uncrowded_planes: i32, pub crowded_sky_penalty: i64
+    pub anti_air_targeting: i64, pub anti_air_chance: i64, pub anti_air_amount: i64, pub anti_air_power: i64, pub anti_air_multiplier: i64
+    /// Below 0 no strike against guns can be reckoned: `Unfought`.
+    pub most_anti_air_reduction: i64
+    pub piercing_critical_bonus: i64, pub air_part_chance: i64, pub air_strength_score: i64, pub air_low_anti_air_score: i64
+    pub carrier_defenders: i64, pub planes_on_one: i64, pub carrier_air_damage: i64, pub agility_reduction: i64, pub speed_increase: i64, pub most_agility_gap: i64
+    pub most_speed_gap: i64, pub top_speed_bonus: i64
+    pub resisting: Resisting
+    pub half_dark: i64, pub top_speed: i64
+    pub strike_amount: i64, pub strike_strength: i64, pub strike_organisation: i64, pub carrier_strike: i64, pub strike_agility: i64, pub full_carrier_planes: i64
+    pub air_delay: i32, pub joining_planes: i64, pub joining_planes_daily: i64, pub least_joining_planes: i32
+    pub ace_wing: i64, pub most_ace_effect: i64
+    /// The chance by itself, and for each ten planes.
+    pub ace_earned: [i64; 2]
+    pub ace_dies: [i64; 2]
+    pub deck_planes: i64
+    /// For submarines, screens, capitals, carriers and convoys: what counts under full cover, and what counts without.
+    pub air_targets: [[i64; 2]; 5]
+    /// For capitals, screens, carriers, support ships, convoys and submarines.
+    pub silhouettes: [i64; 6]
+    pub screen_silhouette_reduction: i64
+    pub hunting: Hunting
+    pub mines: Mines
+    pub air_search: AirSearch
+    pub learning: Learning
+    pub command: Commanding
+    pub attrition: Attrition
+    pub sailing: Sailing
+    pub support: SupportNeed
+}
+
+pub fn Rules.read(defines: content.defines_values.Defines) -> Rules fails { content.Failure } { sys.missing() }
+/// The same out of anything that knows the settings, for those the player has changed. `ask` hears them always in the same order,
+/// that of the pull request, in which the page lists them; `NAir.AIR_WING_MAX_STATS_SPEED` and
+/// `NNavy.UNIT_TRANSFER_DETECTION_CHANCE_BASE` come twice there and here. Lists that are too short and a cooldown or an experience
+/// that is not above 0 are refused by name.
+///
+///     let asked: Vec<str> = []
+///     let rules = Rules.read_with({ section, key, kind =>
+///         asked.push(key.clone())
+///         authored(defines, section, key, kind)?
+///     })?
+pub fn Rules.read_with(ask: (str, str, Kind) -> Vec<i64> fails E) -> Rules fails { content.Failure, E } { sys.missing() }
+
+/// How much of an admiral is left with so many task forces: all of him up to the limit, nothing at twice the limit.
+pub fn Rules.attended(rules: Rules, task_forces: i64) -> i64 { sys.missing() }
+/// The level of a crew with this experience, as a share of the most there can be.
+pub fn Rules.crew_level(rules: Rules, experience: i64) -> i64 { sys.missing() }
+/// Every how many hours the planes over a region strike, at least 1.
+pub fn Rules.strike_period(rules: Rules) -> i32 { sys.missing() }
