@@ -1,0 +1,51 @@
+/// How countries look and what their counters on the map say (Rust: `collector-country-counters`): `CountryAppearance`, `ReservedCountryNaming`, `CountryCounterInputs`, `CountryCivilWars`.
+///
+///     let countries = Countries.new()
+///     countries.walk(at)                                                          // behind the closed gate
+///     if !countries.has_reserved_prefix() { .. }                                  // K12: the reserved country's own divisions aren't told either
+///     let tables = countries.tell(at, stretch, Neighbours { launch_bases, land_theatres })
+///     ..                                                                          // the frame with the tables is staged
+///     countries.settled()                                                         // and only then
+///
+/// **No `forget`.** If the last hour never came to `settled`, or the world is another one, every country is read.
+///
+/// **What vouches.** For a country's look `collector.observe.changes.countries.APPEARANCES`, together with the list of the tags and the number at which made-up tags begin. For its counters
+/// `.COUNTERS`, together with the two lists of countries and three pointers of the country (its production, its diplomacy, its characters), which no hook covers. For the name of its flagship, for
+/// `ReservedCountryNaming` and for `CountryCivilWars` nobody: they are read in every hour, as in Rust. A country of which anything couldn't be read is not kept.
+///
+/// **What it costs.** For a country that nobody touched its identity and 3 pointers; its rows aren't made. A country that was touched is read whole, and its relation to every other. The reserved country is
+/// read against every other one in each hour. The first hour and every hour without these hooks read all. Not timed yet.
+///
+/// All of it is one job for `collector.workers.Crew.Readers`: the counters need what the looks have found of the reserved country.
+namespace collector.combat.countries
+
+pub struct Tables {
+    pub appearance: collector.projection.Told<record.tables.domains.presentation.CountryAppearanceRow>
+    pub reserved: collector.projection.Told<record.tables.domains.presentation.ReservedCountryNamingRow>
+    pub counters: collector.projection.Told<record.tables.domains.presentation.CountryCounterInputRow>
+    pub civil_wars: collector.projection.Told<record.tables.domains.politics.CountryCivilWarRow>
+}
+
+/// What other units have read for `ReservedCountryNaming` in the same hour. `.None`: they didn't look, and the recording says that it isn't known.
+pub struct Neighbours {
+    /// The naval bases from which the reserved country could launch, out of the first navy (K12).
+    pub launch_bases: Option<record.tables.domains.presentation.LaunchNavalBases>
+    /// How many theatres on land the reserved country has (K12).
+    pub land_theatres: Option<u32>
+}
+
+pub struct Countries {}
+
+pub fn Countries.new() -> Countries { sys.missing() }
+
+/// Behind the closed gate.
+pub fn Countries.walk(mut countries: Countries, at: collector.observe.events.market.At) needs { collector.core.Reading } { sys.missing() }
+
+/// Whether the reserved country's tag, names, group and autonomy could all be read in this hour. Stands from `walk` to the next `walk`.
+pub fn Countries.has_reserved_prefix(countries: Countries) -> bool { sys.missing() }
+
+/// The tables of the hour that `walk` was given last.
+pub fn Countries.tell(mut countries: Countries, at: collector.observe.events.market.At, stretch: collector.projection.Stretch, neighbours: Neighbours) -> Tables { sys.missing() }
+
+/// The frame with the last tables is staged. Only now may a country be carried over the next hour.
+pub fn Countries.settled(mut countries: Countries) { sys.missing() }

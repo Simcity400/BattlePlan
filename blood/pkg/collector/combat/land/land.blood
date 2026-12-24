@@ -1,0 +1,40 @@
+/// What happened in the battles on land since the hour before: how they ended, which divisions were destroyed, who joined and left, and what damage each division did to whom (Rust:
+/// `collector-land-events` without `combat_progress.rs`).
+///
+///     let land = LandEvents.new()
+///     let tables = land.tell(at, events, stretch, hooks, progress.lost_reads())       // once `collector.combat.progress` has finished
+///     ..                                                                              // the frame with the tables is staged
+///     land.settled()                                                                  // and only then
+///
+/// **It reads nothing of the game.** The hooks copy what an event needs while the game stands at them. So `tell` may run on any thread once the gate is open.
+///
+/// **What vouches.** The events, and `collector.observe.events.interval` for their being all. An hour is told whole or not at all; `LandEventCoverage` says which, in every hour. The damage that a
+/// division has taken is added up until it leaves its battle, over as many hours as that takes, and forgotten when an hour is missing: then nobody knows how much there was before.
+///
+/// **What it costs.** Nothing but `LandEventCoverage` in an hour without battles. Otherwise each event once. Not timed yet.
+namespace collector.combat.land
+
+/// Why hooks don't stand, if they don't. They are three families, because the recording can do without the later ones. `edges`: who joins and leaves. `damage`: who hits whom; it needs `edges`.
+pub struct Hooks { pub events: Option<str>, pub edges: Option<str>, pub damage: Option<str> }
+
+pub struct Tables {
+    pub results: collector.projection.Told<record.tables.domains.land.LandCombatResultsRow>
+    pub destroyed: collector.projection.Told<record.tables.domains.land.DestroyedDivisionsRow>
+    /// One row in every hour, also when the others are unavailable.
+    pub coverage: collector.projection.Told<record.tables.domains.land.LandEventCoverageRow>
+    pub edges: collector.projection.Told<record.tables.domains.land.LandCombatEdgesRow>
+    /// The table `LandCombatResultObservers`: what the game observed about the battles that ended.
+    pub observers: collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow>
+    pub damage: collector.projection.Told<record.tables.domains.land.LandDivisionDamageRow>
+}
+
+pub struct LandEvents {}
+
+pub fn LandEvents.new() -> LandEvents { sys.missing() }
+
+/// The tables of the hour. `events` are all that the core hands out, of any unit. `lost_reads` is how many battles couldn't be read for their losses in this hour: they count in
+/// `LandEventCoverage.lost_events`, which only ever grows.
+pub fn LandEvents.tell(mut land: LandEvents, at: collector.observe.events.market.At, events: [collector.core.Event], stretch: collector.projection.Stretch, hooks: Hooks, lost_reads: u64) -> Tables needs { collector.memory.Keeping } { sys.missing() }
+
+/// The frame with the last tables is staged. Lets go of what the events kept.
+pub fn LandEvents.settled(mut land: LandEvents) needs { collector.memory.Keeping } { sys.missing() }

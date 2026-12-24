@@ -1,0 +1,45 @@
+/// The battles on land that go on: what each side has lost so far, and what the game observes about it (Rust: `combat_progress.rs`, `observer_projection.rs`).
+///
+/// It has no walk of its own. Whoever walks the battles for `LandCombats` (K14) hands each one over, so that the game's list of battles is read once:
+///
+///     progress.begin(at)
+///     let walked = try engine.army.LandCombat.walk_units(at.game, mut rows, mut participants, mut classes) { source => progress.visit(source) }
+///     progress.finish(if walked is .Err(refused) { .Unavailable(refused.why) } else { .Rows(rows.len()) })
+///     ..                                                                      // the gate may be open again
+///     let tables = progress.tell(at, stretch)
+///     ..                                                                      // the frame with the tables is staged
+///     progress.settled()                                                      // and only then
+///
+/// When nobody records these two tables, call none of it: `lost_reads` is 0 then.
+///
+/// **What vouches.** Nobody. Every battle is read in every hour, as in Rust. The columns `a` and `b` of `CombatLogObservers` are taken anew once a day, at `COMBAT_LOG_NUMERIC_HOUR`; in between a line that
+/// was there an hour ago for the same army or design keeps what it had, or the recording would hold all of them anew in every hour. A line keeps its number (`ordinal`) as long as it is there.
+///
+/// **What it costs.** For each battle its two sides with what they lost, and two observers of 752 bytes with their lists. Not timed yet.
+namespace collector.combat.progress
+
+pub struct Tables {
+    pub progress: collector.projection.Told<record.tables.domains.land.LandCombatProgressRow>
+    pub observers: collector.projection.Told<record.tables.domains.economy.CombatLogObserverRow>
+}
+
+pub struct Progress {}
+
+pub fn Progress.new() -> Progress { sys.missing() }
+
+/// Behind the closed gate, before the first battle. If the last hour never came to `settled`, or the world is another one, no line keeps anything.
+pub fn Progress.begin(mut progress: Progress, at: collector.observe.events.market.At) { sys.missing() }
+
+/// A battle that a walk has found. One that can't be read is no failure of the walk: it takes these two tables away, or the second alone, and nothing else.
+pub fn Progress.visit(mut progress: Progress, source: engine.army.LandCombatSource) needs { engine.memory.Game } { sys.missing() }
+
+/// All battles were handed over. `walked` is how the walk ended, with the number of its battles.
+pub fn Progress.finish(mut progress: Progress, walked: engine.memory.Outcome) { sys.missing() }
+
+/// How many battles of this hour couldn't be read for their losses, for `LandEvents.tell`: 1 when all of them are missing. Stands from `finish` to the next `begin`.
+pub fn Progress.lost_reads(progress: Progress) -> u64 { sys.missing() }
+
+pub fn Progress.tell(mut progress: Progress, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables { sys.missing() }
+
+/// The frame with the last tables is staged.
+pub fn Progress.settled(mut progress: Progress) { sys.missing() }

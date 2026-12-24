@@ -1,0 +1,78 @@
+/// The game's combat log: what every army has lost and won, month by month, with the battles it remembers (Rust: `collector-combat-log` without
+/// `observer_projection.rs`, which is in `collector.combat.progress`).
+///
+///     let log = CombatLog.new()                                         // the unit keeps it from hour to hour
+///     log.walk(at, events, hooks)                                       // behind the closed gate
+///     let tables = log.tell(at, stretch)                                // the gate may be open again
+///     ..                                                                // the frame with the tables is staged
+///     log.settled()                                                     // and only then
+///
+/// **No `forget`.** Whoever didn't come to `settled`, or comes with another world, finds that nothing he had kept stands: the next `walk` reads everything anew. The events of a
+/// frame that was lost are handed out again, and none is counted twice.
+///
+/// **What vouches.** For the eleven tables of the history: the fourteen hooks in the functions that write the log. If one of them couldn't read what it saw, or a save was loaded, the
+/// history is read whole in that same hour and told whole. For `CombatLogEquipment` nobody: one country in 24 is read in each hour, and besides each of which the game has just
+/// dropped an army's log or is about to. Months that the game no longer writes to are kept (`engine.land.SealedMonths`); every second month a whole reading compares them.
+///
+/// **What it costs.** By the code, nothing is timed yet: an ordinary hour reads the head of every country's log, the logs of about 18 of 439 countries without their closed months, and the
+/// reference counts of the battles that events name. A row of the history is made only when a fact changes it. Everything is read in the first hour, after a load and after a refusal.
+namespace collector.combat.log
+
+/// Why hooks don't stand, if they don't. `prune`: the one that sees logs go. `writers`: those of the history.
+pub struct Hooks { pub prune: Option<str>, pub writers: Option<str> }
+
+pub struct Tables {
+    pub equipment: collector.projection.Told<record.tables.domains.economy.CombatLogEquipmentRow>
+    pub state: collector.projection.Told<record.tables.domains.economy.CombatLogStateRow>
+    /// Once a day.
+    pub lend_lease: collector.projection.Told<record.tables.domains.economy.LendLeaseEquipmentRow>
+    pub groups: collector.projection.Told<record.tables.domains.economy.CombatLogGroupRow>
+    pub months: collector.projection.Told<record.tables.domains.economy.CombatLogMonthRow>
+    pub manpower: collector.projection.Told<record.tables.domains.economy.CombatLogManpowerRow>
+    pub templates: collector.projection.Told<record.tables.domains.economy.CombatLogTemplateRow>
+    pub references: collector.projection.Told<record.tables.domains.economy.CombatLogReferenceRow>
+    pub battles: collector.projection.Told<record.tables.domains.economy.CombatLogBattleRow>
+    pub enemy_equipment: collector.projection.Told<record.tables.domains.economy.CombatLogEnemyEquipmentRow>
+    pub battle_sides: collector.projection.Told<record.tables.domains.economy.CombatLogBattleSideRow>
+    pub battle_equipment: collector.projection.Told<record.tables.domains.economy.CombatLogBattleEquipmentRow>
+    pub battle_modifiers: collector.projection.Told<record.tables.domains.economy.CombatLogBattleModifierRow>
+    pub battle_countries: collector.projection.Told<record.tables.domains.economy.CombatLogBattleCountryRow>
+}
+
+pub struct CombatLog {}
+
+pub fn CombatLog.new() -> CombatLog { sys.missing() }
+
+/// Behind the closed gate. `events` are all that the core hands out, of any unit. All that is read of the game is read here.
+pub fn CombatLog.walk(mut log: CombatLog, at: collector.observe.events.market.At, events: [collector.core.Event], hooks: Hooks) needs { collector.core.Reading } { sys.missing() }
+
+/// The tables of the hour that `walk` was given last.
+pub fn CombatLog.tell(mut log: CombatLog, at: collector.observe.events.market.At, stretch: collector.projection.Stretch) -> Tables { sys.missing() }
+
+/// The countries whose rows `CombatLogEquipment` has in this hour, for the table `SliceReads`: `read_owners()` of it. Stands from `walk` to the next `walk`.
+pub fn CombatLog.selection(log: CombatLog) -> view collector.workers.owners.Selection from { log } { sys.missing() }
+
+/// The frame with the last tables is staged. Lets go of what the events kept.
+pub fn CombatLog.settled(mut log: CombatLog) needs { collector.memory.Keeping } { sys.missing() }
+
+/// A closed month that a whole reading found changed. There should be none: closed months are carried and not read.
+@derive(Copy, Eq, std.Json)
+pub struct ChangedMonth { pub hour: i32, pub country: u32, pub group: u32, pub kind: u8, pub date: i32 }
+
+/// `combat_log_history` in `status.json`. The first three names are the Rust collector's.
+@derive(Eq, std.Json)
+pub struct HistoryStatus {
+    pub lost: u64
+    pub first_loss: Option<str>
+    pub last_sealed_equipment_month_changed_on_whole_read: Option<ChangedMonth>
+    /// How often the history was read whole, and why the last time.
+    pub rebuilt: u64
+    pub last_rebuild: Option<str>
+}
+
+/// `combat_log_prune` in `status.json`.
+@derive(Copy, Eq, std.Json)
+pub struct PruneStatus { pub rows_logged: u64, pub failed_reads: u64, pub unobserved_drains: u64 }
+
+pub fn CombatLog.history_status(log: CombatLog) -> HistoryStatus { sys.missing() }
+pub fn CombatLog.prune_status(log: CombatLog) -> PruneStatus { sys.missing() }
