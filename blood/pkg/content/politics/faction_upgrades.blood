@@ -1,0 +1,25 @@
+namespace content.politics.faction_upgrades
+
+pub struct Catalog {
+    pub upgrades: std.BTreeMap<content.parser.Token, Upgrade>
+    pub groups: std.BTreeMap<content.parser.Token, Group>
+    pub warnings: Vec<str>
+}
+
+@derive(Default)
+pub struct Upgrade {
+    pub name: Option<Vec<u8>>
+    pub bonus_raw: i64
+    pub cost_raw: i64
+}
+
+@derive(Default)
+pub struct Group {
+    pub name: Option<Vec<u8>>
+    pub upgrade_type: Option<Vec<u8>>
+    pub upgrades: Vec<Vec<u8>>
+}
+
+pub fn Catalog.upgrade(catalog: Catalog, name: [u8]) -> view Upgrade from { catalog, name } fails { content.Refused } { sys.missing() }
+pub fn Catalog.group(catalog: Catalog, name: [u8]) -> view Group from { catalog, name } fails { content.Refused } { sys.missing() }
+pub fn Catalog.screen_name(catalog: Catalog, upgrade: [u8]) -> [u8] from { catalog, upgrade } fails { content.Refused } { sys.missing() }

@@ -1,0 +1,187 @@
+/// Names of countries, their flags, models and looks, over made-up texts: the questions of `names.rs`.
+namespace parity_r7
+
+@derive(Copy)
+struct Texts { nothing: u8 = 0 }
+priv fn word(key: str) -> u64 { digest(std.bytes.of_str(key)) }
+priv fn localised(key: str) -> str fails { game.Refused } {
+    let number = word(key)
+    if number % 43 == 0 { fail game.Refused { why: "no text of $key" } }
+    if number % 37 == 0 { "[scripted $key]" } else { "$key!" }
+}
+impl game.values.localisation.Lookup for Texts {
+    fn defines(texts: Texts, key: str) -> bool { word(key) % 3 != 0 || key.len() == 3 }
+    fn withheld(texts: Texts, key: str) -> Option<str> { if word(key) % 41 == 0 { .Some("held back") } else { .None } }
+    fn is_empty(texts: Texts) -> bool { false }
+    fn localise(texts: Texts, key: [u8]) -> str fails { game.Refused } { localised(std.text.from_utf8_lossy(key))? }
+    fn localise_texts(texts: Texts, key: [u8], arguments: [game.values.localisation.Argument], deferred: [str]) -> game.values.localisation.Filled {
+        let name = std.text.from_utf8_lossy(key)
+        for at in 0..deferred.len() { if made(word(name), word(deferred[at])) % 3 == 0 { return .Deferred(at) } }
+        let given = ["(${one.name}=${one.text})" for one in arguments]
+        match (try localised(name)) {
+            .Ok(text) => .Done("$text${words(given)}")
+            .Err(refused) => .Refused(refused.why.clone())
+        }
+    }
+}
+
+priv fn parts(held: Result<record.derive.names.Operands, record.Invalid>) -> str {
+    match held {
+        .Ok(own) => "${maybe(own.overlord)} ${own.tag}|${own.cosmetic}|${own.overlord_suffix}|${own.subtype_suffix}|${own.group_suffix}|${own.autonomy_suffix}"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+priv fn chain_told(chain: record.derive.names.FlagChain) -> str {
+    let key = chain.art_key()
+    let back: Option<u64> = .None
+    if key is .Some(own) && record.derive.names.FlagChain.from_art_key(own) is .Some(read) { back = .Some(read.candidates.len()) }
+    "${std.text.join(chain.candidates, "|")} ${maybe(chain.refusal)} ${maybe(key)} ${maybe(back)}"
+}
+
+fn tell_names(mut tell: Tell, at: str, frame: record.derive.Frame) {
+    let links = (try record.derive.Links.read(frame)).ok() ?? record.derive.Links.of([])
+    let slots = slots_of(links)
+    if tell.wants("names") { tell.topic(at, "names", if (try record.derive.names.NamingOperands.read(frame)) is .Ok(naming) { named(naming, slots) } else { Lines.new() }) }
+    if tell.wants("selected") { tell.topic(at, "selected", selected(frame, slots)) }
+    if tell.wants("originals") { tell.topic(at, "originals", originals(frame, slots)) }
+    if tell.wants("looks") { tell.topic(at, "looks", looks(frame)) }
+    if tell.wants("models") { tell.topic(at, "models", models(frame, links)) }
+}
+
+priv fn selected(frame: record.derive.Frame, slots: [u32]) -> Lines {
+    let out = Lines.new()
+    for start in [0u64, 1, 5, 11] {
+        let chosen: Vec<u32> = [slots[at] for at in 0..slots.len() if at >= start * 7 && (at - start * 7) % 31 == 0]
+        if start == 0 { chosen.push(0) }
+        let read = try record.derive.names.NamingOperands.selected(frame, chosen)
+        if read is .Err(refused) { out.refused(refused) }
+        let .Ok(held) = read else { break }
+        let there = [slot for slot in slots if held.by_slot.contains(slot)]
+        out.say("${maybe(held.reserved_built)} ${numbers(there)}")
+        for slot in chosen { out.say("$slot ${answer(try held.name(Texts {}, slot))}") }
+    }
+    out
+}
+
+priv fn named(naming: record.derive.names.NamingOperands, slots: [u32]) -> Lines {
+    let out = Lines.new()
+    let texts = Texts {}
+    out.say(maybe(naming.reserved_built))
+    for slot in slots {
+        let held = naming.by_slot.get_view(slot)
+        out.say("$slot ${if held is .Some(own) { parts(own) } else { "-" }}")
+        out.say("${answer(try naming.name(texts, slot))} | ${answer(try naming.name_with(texts, slot, "_DEF"))} | ${answer(try naming.name_with(texts, slot, "_ADJ"))} | ${answer(try naming.name_with(texts, slot, "_long"))}")
+        match (try naming.resolve_name(texts, slot)) {
+            .Ok(.Plain(name)) => out.say("plain $name")
+            .Ok(.Scripted { key, text }) => out.say("scripted $key $text")
+            .Err(refused) => out.refused(refused)
+        }
+        out.say(answered(try naming.ruling_group(slot)))
+        if held is .Some(own) && own is .Ok(operands) {
+            let first: Option<str> = operands.name_key("_Def", { key => word(key) % 5 == 0 })
+            let second: Option<str> = operands.name_key("", { key => word(key) % 5 == 0 })
+            out.say("${maybe(first)} ${maybe(second)}")
+        }
+    }
+    out
+}
+
+priv fn rows_told(frame: record.derive.Frame, slot: u32) -> str fails { record.Invalid } {
+    let rows = record.derive.names.original_rows(frame, slot)?
+    "${rows.country.id}/${text_of(rows.country.tag)}/${text_of(rows.appearance.cosmetic_tag)}"
+}
+priv fn originals(frame: record.derive.Frame, slots: [u32]) -> Lines {
+    let out = Lines.new()
+    out.say(answer(try record.derive.names.reserved_tag(frame)))
+    for slot in slots { out.say("$slot ${answer(try record.derive.names.original_or_own_tag(frame, slot))} ${answer(try record.derive.names.original_or_own_reference(frame, slot))} ${answer(try rows_told(frame, slot))}") }
+    out
+}
+
+priv fn look_id(bytes: [u8]) -> u32 fails { record.Invalid } { record.derive.names.Look.decode(bytes)?.id }
+priv fn look_again(bytes: [u8]) -> str fails { record.Invalid } { text_of(record.derive.names.Look.decode(bytes)?.encode()) }
+priv fn looks(frame: record.derive.Frame) -> Lines {
+    let out = Lines.new()
+    let read = try record.derive.names.NamingOperands.read(frame)
+    if read is .Err(refused) { out.refused(refused) }
+    let .Ok(naming) = read else { return out }
+    let countries: Result<Vec<record.tables.domains.world.CountryRow>, record.Invalid> = try frame.complete()
+    let .Ok(rows) = countries else {
+        out.say("no countries")
+        return out
+    }
+    if !frame.is_complete(.CountryAppearance) || !frame.is_complete(.Politics) || !frame.is_complete(.PoliticalParties) {
+        out.say("no countries")
+        return out
+    }
+    for country in rows {
+        let appearance: Option<record.derive.names.FlagAppearance> = .None
+        let known: Option<record.tables.domains.presentation.CountryAppearanceRow> = (try frame.find_by<record.tables.domains.presentation.CountryAppearanceRow>(country.id.to_u64())).ok() ?? .None
+        if known is .Some(row) && country.id % 41 != 0 { appearance = .Some(record.derive.names.FlagAppearance { cosmetic: row.cosmetic_tag.clone(), reference: row.original_tag_reference, original: row.original_tag.clone() }) }
+        let ruling: Option<Option<u32>> = .None
+        let politics: Option<record.tables.domains.politics.PoliticsRow> = (try frame.find_by<record.tables.domains.politics.PoliticsRow>(country.id.to_u64())).ok() ?? .None
+        if politics is .Some(row) && country.id % 43 != 0 { ruling = .Some(row.ruling_party) }
+        let group: Option<Vec<u8>> = .None
+        if ruling is .Some(.Some(party)) {
+            let found: Option<record.tables.domains.politics.PoliticalPartyRow> = (try frame.find_by<record.tables.domains.politics.PoliticalPartyRow>(country.id.to_u64() << 32 | party.to_u64())).ok() ?? .None
+            if found is .Some(row) { group = .Some(row.token.clone()) }
+        }
+        let flag = record.derive.names.FlagInputs { appearance, ruling, group }
+        out.say("${country.id} ${chain_told(flag.chain(country.id, country.tag))}")
+        let chain: Vec<record.derive.names.ChainLink> = []
+        let next: Option<u32> = .Some(country.canonical_slot)
+        while next is .Some(slot) {
+            if chain.any({ link => link.slot == slot }) { break }
+            let own: Result<record.derive.names.Operands, record.Invalid> = naming.by_slot.get_cloned(slot) ?? .Err(record.Invalid { why: "nobody" })
+            next = if own is .Ok(held) { held.overlord } else { .None }
+            chain.push(record.derive.names.ChainLink { slot, operands: move own })
+        }
+        if country.id % 7 == 0 && flag.appearance is .Some(held) { flag.appearance = .Some(record.derive.names.FlagAppearance { cosmetic: held.cosmetic.clone(), reference: held.reference, original: .NotRecorded }) }
+        let colour: Option<[u8; 3]> = if country.id % 3 != 0 { .Some([country.id.to_u8(), 0, 200]) } else { .None }
+        let built: Option<u8> = if country.id % 5 == 0 { .Some(3) } else { .None }
+        let look = record.derive.names.Look { slot: country.canonical_slot, id: country.id, colour, chain, built, flag }
+        let bytes = look.encode()
+        out.say(text_of(bytes))
+        out.say(bit((try look_again(bytes)) is .Ok(again) && again == text_of(bytes)))
+        for cut in [0u64, 1, bytes.len() / 3, bytes.len() / 2, bytes.len() - 1] { out.say("$cut ${answer(try look_id(bytes[..cut]))}") }
+        let other = bytes.clone()
+        let place = made(country.id.to_u64(), 9) % bytes.len()
+        other[place] = other[place] ^ (1u32 << (country.id % 8)).to_u8()
+        out.say("changed ${answer(try look_again(other))}")
+        bytes.push(0)
+        out.say("longer ${answer(try look_id(bytes))}")
+    }
+    out
+}
+
+priv fn continent_of(state: u32) -> Result<Option<str>, record.Invalid> {
+    if state % 29 == 0 { return .Err(record.Invalid { why: "state $state lies nowhere" }) }
+    .Ok(if state % 31 != 0 { .Some("continent ${state % 7}") } else { .None })
+}
+priv fn context_told(held: record.derive.names.CountryContexts, raw: u32) -> str fails { record.Invalid } {
+    let .Some(one) = held.context(raw)? else { return "-" }
+    "${one.tag} [${std.text.join(one.faction_tags, " ")}] ${answered(one.capital_continent)}"
+}
+priv fn models(frame: record.derive.Frame, links: record.derive.Links) -> Lines {
+    let out = Lines.new()
+    match (try record.derive.names.model_countries(frame)) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => for one in held {
+            let ideology = if one.ruling_ideology is .Some(own) { maybe(own) } else { "?" }
+            out.say("${one.slot} ${one.tag} ${one.cosmetic} ${maybe(one.graphical_culture)} ${maybe(one.original_tag)} ${maybe(one.original_graphical_culture)} $ideology")
+        }
+    }
+    match (try record.derive.names.CountryContexts.read(frame, { state => continent_of(state) })) {
+        .Err(refused) => out.refused(refused)
+        .Ok(held) => {
+            let raws: Vec<u32> = []
+            links.for_each { raw, _ => raws.push(raw) }
+            raws.push(0)
+            raws.push(999_999)
+            for raw in some(raws, 2, frame.hour) {
+                let context = answer(try context_told(held, raw))
+                out.say("$raw ${maybe(held.slot(raw))} ${maybe(held.capital_state(raw))} ${maybe(held.capital_continent_token(raw))} $context")
+            }
+        }
+    }
+    out
+}

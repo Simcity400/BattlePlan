@@ -1,0 +1,27 @@
+namespace content.politics.country_scorers
+
+@derive(Default)
+pub struct ScriptTargets {
+    pub arrays: Vec<Vec<u8>>
+    pub targets: Vec<Vec<u8>>
+    pub root_limit: Vec<content.parser.Item>
+    pub target_limit: Vec<content.parser.Item>
+    pub dynamic: bool
+    pub non_existing: bool
+    pub unported: Vec<str>
+}
+
+pub struct Database {
+    pub notes: Vec<str>
+}
+
+@derive(Default)
+pub struct Entry {
+    pub targets: ScriptTargets
+    pub score: Vec<content.parser.Item>
+}
+
+pub fn script_targets(fields: [content.parser.Item]) -> ScriptTargets { sys.missing() }
+pub fn read(layers: content.layers.Layers, names: content.script.key_names.KeyNames) -> Database needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Database.get(database: Database, name: [u8]) -> Option<[Entry]> from { database, name } fails { content.Refused } { sys.missing() }
+pub fn Database.read_file(mut database: Database, input: [u8], names: content.script.key_names.KeyNames) { sys.missing() }

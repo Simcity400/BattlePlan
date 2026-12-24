@@ -1,0 +1,180 @@
+namespace content.save.projects
+
+@derive(Eq, Default)
+pub struct Pack {
+    pub countries: std.BTreeMap<Vec<u8>, Country>
+    pub raids: Option<Vec<RaidCountry>>
+    pub raid_targets: Option<Vec<RaidTargetStatus>>
+    pub conferences: Option<std.BTreeMap<u64, Conference>>
+}
+
+@derive(Eq, Default)
+pub struct Country {
+    pub nukes: Option<Vec<Nuke>>
+    pub status: Option<ProgramStatus>
+}
+
+@derive(Eq)
+pub struct RaidCountry {
+    pub ordinal: u32
+    pub country: Option<Vec<u8>>
+    pub instances: Vec<Raid>
+    pub used_types: Vec<Vec<u8>>
+    pub cooldowns: Vec<RaidCooldown>
+}
+
+@derive(Eq)
+pub struct RaidTargetStatus {
+    pub valid: bool
+    pub target: RaidTarget
+    pub detected: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Conference {
+    pub id: u64
+    pub ordinal: u32
+    pub finalized: bool
+    pub history_turns: std.BTreeMap<Vec<u8>, i32>
+    pub bids: std.BTreeMap<Vec<u8>, Vec<PeaceBid>>
+    pub bid_countries: Vec<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct Nuke {
+    pub amount: content.parser.Decimal
+    pub ready: i32
+}
+
+@derive(Eq, Default)
+pub struct ProgramStatus {
+    pub programs: std.BTreeMap<u64, Program>
+    pub program_order: Vec<u64>
+    pub projects: std.BTreeMap<u64, Project>
+    pub breakthroughs: std.BTreeMap<Vec<u8>, i32>
+}
+
+@derive(Eq)
+pub struct Raid {
+    pub id: u64
+    pub phase: i32
+    pub outcome: i32
+    pub show_for: Vec<Vec<u8>>
+    pub source: Option<RaidSource>
+    pub raid_type: Option<Vec<u8>>
+    pub detected: bool
+    pub target: Option<RaidTarget>
+    pub army: Option<u64>
+    pub air_wing: Option<u64>
+    pub travelled: Option<content.parser.Decimal>
+    pub preparation_hours: i32
+    pub equipment: Option<content.save.production.Pool>
+    pub nukes: i32
+    pub end_date: Option<content.parser.SavedDate>
+    pub victim_country: Option<Vec<u8>>
+}
+
+@derive(Eq)
+pub struct RaidCooldown {
+    pub raid_type: Vec<u8>
+    pub target: RaidTarget
+    pub days: i32
+}
+
+@derive(Eq, Default)
+pub struct RaidTarget {
+    pub province: Option<u32>
+    pub state: Option<u32>
+    pub leader_province: Option<u32>
+    pub building_template: Option<Vec<u8>>
+    pub building_location: Option<i64>
+    pub leader: Option<u64>
+}
+
+@derive(Eq, Default)
+pub struct PeaceBid {
+    pub country: Option<Vec<u8>>
+    pub actions: Vec<PeaceAction>
+}
+
+@derive(Eq)
+pub struct Program {
+    pub id: u64
+    pub country: Option<Vec<u8>>
+    pub province: u32
+    pub active_project: Option<Vec<u8>>
+    pub scientist: Option<u64>
+    pub building: Vec<u8>
+    pub unread_rewards: i32
+    pub assignments: Vec<ScientistAssignment>
+}
+
+@derive(Eq)
+pub struct Project {
+    pub id: u64
+    pub definition: Vec<u8>
+    pub program: Option<u64>
+    pub started: bool
+    pub completed: bool
+    pub current_state: i32
+    pub prototype_phase_progress: content.parser.Decimal
+    pub prototype_progress: i32
+    pub iterations: i32
+    pub stopping_phase_progress: content.parser.Decimal
+    pub history: Vec<History>
+    pub pending_reward: Option<Vec<u8>>
+    pub variables: content.save.intel.Variables
+}
+
+@derive(Eq)
+pub struct RaidSource {
+    pub kind: u32
+    pub province: Option<u32>
+    pub ship: Option<u64>
+    pub country: Option<Vec<u8>>
+    pub building_template: Option<Vec<u8>>
+    pub building_location: Option<i64>
+}
+
+@derive(Eq)
+pub struct PeaceAction {
+    pub token: Vec<u8>
+    pub name: Option<Vec<u8>>
+    pub taker: Option<Vec<u8>>
+    pub giver: Option<Vec<u8>>
+    pub negotiator: Option<Vec<u8>>
+    pub status: i32
+    pub cost: i32
+    pub state: Option<i32>
+    pub flags: [bool; 4]
+    pub puppet: Option<Vec<u8>>
+    pub liberate: Option<Vec<u8>>
+    pub ship: Option<u64>
+    pub ratio: Option<content.parser.Decimal>
+}
+
+@derive(Eq)
+pub struct ScientistAssignment {
+    pub scientist: u64
+    pub target: i32
+    pub current: i32
+    pub timed: bool
+}
+
+@derive(Eq)
+pub struct History {
+    pub reward: Vec<u8>
+    pub option: Vec<u8>
+    pub date: content.parser.GameDate
+    pub context: Context
+}
+
+@derive(Eq)
+pub struct Context {
+    pub province: i32
+    pub progress: i32
+    pub character: Option<u64>
+    pub country: Option<u32>
+    pub scientist: Option<u32>
+    pub state: Option<u32>
+}

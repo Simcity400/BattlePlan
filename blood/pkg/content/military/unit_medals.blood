@@ -1,0 +1,23 @@
+namespace content.military.unit_medals
+
+@derive(Default)
+pub struct Medals {
+    pub definitions: Vec<Medal>
+    pub refusals: Vec<str>
+}
+
+pub struct Medal {
+    pub name: Vec<u8>
+    pub source: str
+    pub unit: content.script.modifiers.Modifiers
+    pub leader: content.script.modifiers.Modifiers
+    pub ship: content.script.modifiers.Modifiers
+    pub officer_xp: Option<content.parser.Value>
+    pub icon: Option<Vec<u8>>
+    pub frame: Option<u32>
+    pub on_grant: Vec<content.parser.Item>
+    pub refusals: Vec<str>
+}
+
+pub fn Medals.load(layers: content.layers.Layers, registry: ([u8]) -> Option<bool>) -> Medals needs { content.Reading } fails { content.Failure } { sys.missing() }
+pub fn Medals.get(medals: Medals, ordinal: i32, name: [u8]) -> view Medal from { medals, name } fails { content.Refused } { sys.missing() }
