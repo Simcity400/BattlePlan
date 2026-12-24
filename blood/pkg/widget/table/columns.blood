@@ -1,0 +1,173 @@
+/// Tables: what a view says of its columns and of the table as a whole. How wide and how high things are is decided later, from
+/// this and from the room there is.
+namespace widget.table
+
+/// What stands in the cells of a column, which decides how they are measured, drawn and sorted.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Kind { Figure, OutOf, Track, Share, TwoWay, Shaded, Skill, Text, Who, Flags, Icons, Date, WinRate, Status, Action, Pair, Mark }
+pub fn Kind.is_numeric(kind: Kind) -> bool { kind is .Figure | .OutOf | .Track | .Share | .TwoWay | .Shaded | .Skill | .WinRate | .Pair }
+pub fn Kind.holds_figures(kind: Kind) -> bool { kind is .Figure | .OutOf | .Track | .Share | .TwoWay | .Shaded | .Skill }
+pub fn Kind.can_sort(kind: Kind) -> bool { !(kind is .Flags | .Icons | .Action | .Mark) }
+pub fn Kind.is_text_like(kind: Kind) -> bool { kind is .Text | .Who | .Status }
+pub fn Kind.grows(kind: Kind) -> bool { kind is .Figure | .OutOf | .Text | .Who | .Icons | .Flags | .Pair }
+/// A cell without a reading may stay blank.
+pub fn Kind.is_decorative(kind: Kind) -> bool { kind is .Action | .Mark }
+
+@derive(Copy, Eq, Hash, Default, std.arena.Ordinal)
+pub enum Tone { @std.Default(default) Plain, Secondary, Muted, Accent, Positive, Negative, Warning, Grey }
+/// `Hide`: the column goes before others when there is no room.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Narrow { @std.Default(default) Keep, Hide, Primary, Total }
+/// The least width of a column; `Cut` gives way first.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Width { @std.Default(default) Auto, Slim, Text, Wide, Cut }
+/// `Expanded`: shown when the table has the page. `Manual`: only when somebody chose it. `Hidden`: never.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Visibility { @std.Default(default) Always, Expanded, Manual, Hidden }
+pub fn Visibility.is_optional(visibility: Visibility) -> bool { visibility is .Expanded | .Manual }
+
+/// A line of small words below the head of a column.
+@derive(Eq)
+pub struct HeadPart { pub label: str, pub operator: Option<str> = .None, pub missing: Option<value.Reason> = .None }
+@derive(Eq)
+pub enum HeadGroup { ShortOver, Pair { left: str, right: str }, Parts(Vec<HeadPart>) }
+
+/// Which window of details something opens, and for what.
+@derive(Eq)
+pub struct Detail { pub window: str, pub name: str, pub subject: str }
+/// A column that stands for a thing of its own, such as a template beside others.
+@derive(Eq)
+pub struct Subject { pub art: Option<value.Art> = .None, pub flag: Option<value.Art> = .None, pub sub: Option<str> = .None, pub short: Option<str> = .None, pub mark: Option<str> = .None, pub detail: Option<Detail> = .None }
+
+/// `can_hide`: it may be left out where there is no room. `is_balance`: its figures are green above and red below zero.
+/// `is_led`: an arrow leads from its first flag to the others. `sort_by`: the column by whose values it is sorted. `missing`:
+/// the recording has nothing for it, `partial`: only some. `inapplicable`: the word where a row has no such value.
+@derive(Eq)
+pub struct Column {
+    pub key: str
+    pub label: str
+    pub kind: Kind
+    pub format: value.format.Format = .Integer
+    pub priority: u16 = 0
+    pub is_pinned: bool = false
+    pub can_hide: bool = true
+    pub can_sort: bool = true
+    pub has_bars: bool = false
+    pub visibility: Visibility = .Always
+    pub is_led: bool = false
+    pub short: Option<str> = .None
+    pub widest: Vec<str> = []
+    pub unit: Option<str> = .None
+    pub tone: Tone = .Plain
+    pub is_balance: bool = false
+    pub head: Option<HeadGroup> = .None
+    pub narrow: Narrow = .Keep
+    pub width: Width = .Auto
+    pub grows: bool = false
+    pub names: bool = false
+    pub trims_art: bool = false
+    pub icon: Option<value.Art> = .None
+    pub missing: Option<value.Reason> = .None
+    pub partial: Option<value.Reason> = .None
+    pub sort_by: Option<u64> = .None
+    pub subject: Option<Subject> = .None
+    pub inapplicable: Option<str> = .None
+}
+pub fn Column.of(key: str, label: str, format: value.format.Format, kind: Kind) -> Column {
+    Column { key: key.clone(), label: label.clone(), kind, format: format.clone(), can_sort: kind.can_sort(), is_balance: kind is .TwoWay, grows: kind.grows(), names: kind is .Who | .Flags }
+}
+pub const NONE: str = "None"
+/// The word for a value a row cannot have.
+pub fn Column.blank_word(column: Column) -> str { if column.inapplicable is .Some(word) { word.clone() } else { NONE.clone() } }
+/// The words above the two halves of a pair.
+pub fn Column.pair_heads(column: Column) -> (str, str) { if column.head is .Some(group) { if group is .Pair { left, right } { return (left.clone(), right.clone()) } }; ("", "") }
+
+/// Who decides the order: the columns, the view, the view where values are equal, or the option of the page in `Stored`.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Order { @std.Default(default) Sorted, Product, ProductTies, Stored }
+pub fn Order.is_local(order: Order) -> bool { order is .Sorted | .ProductTies }
+/// The order is an option of the widget: which column stands for which choice, and the option that turns it around.
+@derive(Eq)
+pub struct Stored { pub option: str, pub reverse: str, pub is_reversed: bool, pub columns: Vec<(str, str)> }
+pub fn Stored.choice(stored: Stored, column: str) -> Option<str> {
+    for held in stored.columns { if held.0 == column { return .Some(held.1.clone()) } }
+    .None
+}
+/// `Markers`: with the arrows that show who went up or down.
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum Ranks { @std.Default(default) Off, On, Markers }
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum BarsMode { Off, @std.Default(default) Sorted, All }
+@derive(Copy, Eq, Default, std.arena.Ordinal)
+pub enum NarrowMode { @std.Default(default) Hide, Scroll }
+
+@derive(Eq)
+pub struct Group { pub key: str, pub label: value.Value<value.Text>, pub order: i64, pub art: Option<value.Art> = .None }
+@derive(Eq)
+pub struct Pane { pub key: str, pub title: value.Value<value.Text>, pub art: Option<value.Art> = .None }
+/// Hours the recording does not hold. A `Blind` or `Load` one is only a line between two rows.
+@derive(Copy, Eq, Hash, std.arena.Ordinal)
+pub enum Darkness { Gap, Blind, Varies, Load }
+pub fn Darkness.is_marker(kind: Darkness) -> bool { kind is .Blind | .Load }
+/// What every kind of it is called.
+pub const DARK: str = value.missing.NOT_RECORDED
+@derive(Eq)
+pub struct Gap { pub first: i32, pub last: i32, pub kind: Darkness, pub reason: value.Reason }
+
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Feed { Day, Cards }
+/// A table of events, the newest first. `by_date`: a date is written once for all events of a day.
+@derive(Copy, Eq)
+pub struct LogLook { pub by_date: bool, pub feed: Option<Feed> }
+/// Rows with a second line and room for a picture; `Landscape`: wide pictures in this column.
+@derive(Copy, Eq)
+pub enum Media { Standard, Landscape { column: u64 } }
+/// Why there are no rows. `is_unavailable`: there can be none.
+@derive(Eq)
+pub struct NoRows { pub message: str, pub is_unavailable: bool = false, pub unfiltered: Option<str> = .None }
+@derive(Eq)
+pub struct SummaryPart { pub label: str, pub paint: widget.core.Paint, pub amount: value.Value<value.number.Fixed> }
+/// The figure and the bar above the rows, for the hours from `first` to `last`.
+@derive(Eq)
+pub struct Summary { pub first: i32, pub last: i32, pub unit: str, pub total: value.Value<value.number.Fixed>, pub parts: Vec<SummaryPart> }
+/// Rows of the same list that this table does not hold.
+@derive(Copy, Eq)
+pub struct Paged { pub newer: u64, pub older: u64 }
+
+/// All that a view says of the table besides its columns and rows. `followed`: the row that stays in sight, on a band of its own
+/// with `emphasis`. `noun`: one row and many. `foot_unit`: what the figures are in. `picks`: the option that lists the columns
+/// with a subject. `counts`: how many rows each option would leave.
+@derive(Eq)
+pub struct Spec {
+    pub sort: Option<(u64, value.Direction)> = .None
+    pub order: Order = .Sorted
+    pub ranks: Ranks = .Off
+    pub density: draw.style.Density = draw.style.CONTROL_DENSITY
+    pub bars: BarsMode = .Sorted
+    pub narrow: NarrowMode = .Hide
+    pub media: Option<Media> = .None
+    pub has_head: bool = true
+    pub top: Option<u32> = .None
+    pub groups: Vec<Group> = []
+    pub panes: Vec<Pane> = []
+    pub log: Option<LogLook> = .None
+    pub gaps: Vec<Gap> = []
+    pub followed: Option<str> = .None
+    pub emphasis: bool = true
+    pub warnings: Vec<str> = []
+    pub empty: Option<NoRows> = .None
+    pub refused: Option<value.missing.Missing> = .None
+    pub end_note: Option<str> = .None
+    pub title: Option<str> = .None
+    pub summary: Option<Summary> = .None
+    pub paged: Option<Paged> = .None
+    pub noun: Option<(str, str)> = .None
+    pub foot_unit: Option<str> = .None
+    pub drill: Option<widget.core.Drillable> = .None
+    pub total: Option<widget.core.Total> = .None
+    pub counts: Vec<(str, u64)> = []
+    pub picks: Option<str> = .None
+    pub stored: Option<Stored> = .None
+}
+pub fn Spec.feed(spec: Spec) -> Option<Feed> { if spec.log is .Some(log) { log.feed } else { .None } }
+pub fn Spec.is_illustrated(spec: Spec, column: u64) -> bool { spec.media == .Some(.Landscape { column }) }
