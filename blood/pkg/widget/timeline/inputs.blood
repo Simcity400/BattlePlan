@@ -1,0 +1,131 @@
+/// The pointer, the wheel and the keyboard on a timeline: lanes open and close, the hours are zoomed over the dates and moved, and
+/// the keyboard walks from lane to lane and from run to run.
+namespace widget.timeline
+
+/// What an input asks of the page. `is_used`: a wheel did something over the dates, so the page does not scroll by it.
+pub struct TimelineAnswer { pub asks: Vec<widget.family.Intent> = [], pub is_used: bool = false }
+
+/// Whether a wheel here zooms the hours.
+pub fn TimelineLayout.is_over_axis(l: TimelineLayout, at: draw.marks.Point) -> bool { l.plan.geo.axis.contains(at) && at.x >= l.plan.geo.plot.0 && at.x <= l.plan.geo.plot.1 }
+priv fn zoom_from(all: Span, start: i32, hours: i32) -> TimelineZoom {
+    let from = between_hours(start, all.start, all.end - hours)
+    let end = from + hours
+    TimelineZoom { span: hours, end: if end < all.end { .Some(end) } else { .None } }
+}
+/// Moved by so many hours; nothing where all of them are shown.
+priv fn moved_zoom(t: Timeline, l: TimelineLayout, zoom: Option<TimelineZoom>, by: i32) -> Option<TimelineZoom> {
+    let all = full_span(t, l.room)
+    let window = shown_span(t, zoom, l.room)
+    if window.hours() >= all.hours() { return .None }
+    .Some(zoom_from(all, window.start.saturating_add(by), window.hours()))
+}
+/// The hour under the pointer stays where it is.
+priv fn wheeled_zoom(t: Timeline, l: TimelineLayout, zoom: Option<TimelineZoom>, at: draw.marks.Point, by: draw.marks.Point, st: draw.style.TimelineStyle) -> Option<TimelineZoom> {
+    let all = full_span(t, l.room)
+    let window = shown_span(t, zoom, l.room)
+    if by.y == 0.0 {
+        if by.x == 0.0 { return zoom }
+        let per = px_per_hour(window, l.plan.geo.plot)
+        return moved_zoom(t, l, zoom, if per > 0.0 { (by.x.to_f64() / per).round().to_i32() } else { 0 })
+    }
+    let factor = if by.y > 0.0 { st.zoom_step } else { 1.0 / st.zoom_step }
+    let least = std.num.max(std.num.min(st.zoom_min_hours.to_i32(), all.hours()), 1)
+    let span = between_hours((window.hours().to_f32() * factor).round().to_i32(), least, std.num.max(all.hours(), 1))
+    if span >= all.hours() { return .None }
+    let pivot = hour_at_x(window, l.plan.geo.plot, at.x)
+    let left = ((pivot - window.start).to_f64() * span.to_f64() / std.num.max(window.hours(), 1).to_f64()).round().to_i32()
+    .Some(zoom_from(all, pivot - left, span))
+}
+
+/// From a lane to its first run, from run to run and back to the lane.
+priv fn stepped(t: Timeline, l: TimelineLayout, focus: Option<TimelinePlace>, forward: bool) -> Option<TimelinePlace> {
+    let .Some(from) = focus else { return .None }
+    let .Some(lane) = t.lane_of(from) else { return .None }
+    let all = full_span(t, l.room)
+    let runs: Vec<u64> = [i for i in t.lane_runs[lane] if t.runs[i].start < all.end && (t.runs[i].end ?? t.hour).saturating_add(1) > all.start]
+    match from {
+        .Lane(_) => if forward && !runs.is_empty() { .Some(.Run(runs[0])) } else { .None }
+        .Run(own) => {
+            let .Some(at) = runs.find_index({ i => i == own }) else { return .None }
+            if forward { .Some(.Run(runs[std.num.min(at + 1, runs.len() - 1)])) } else if at == 0 { .Some(.Lane(lane)) } else { .Some(.Run(runs[at - 1])) }
+        }
+        _ => .None
+    }
+}
+priv fn toggle_lane(mut state: TimelineState, t: Timeline, lane: u64, every: bool) {
+    if t.lanes[lane].opens is .None { return }
+    let key = t.lanes[lane].key
+    let held = if every { state.shut.clone() } else { state.flipped.clone() }
+    let keys: Vec<value.RowKey> = [own.clone() for own in held if own != key]
+    if keys.len() == held.len() { keys.push(key.clone()) }
+    if every { state.shut = keys } else { state.flipped = keys }
+}
+priv fn openable(t: Timeline, keys: [value.RowKey]) -> Vec<value.RowKey> {
+    let out: Vec<value.RowKey> = []
+    for key in keys { if t.places.lookup(place_key(0, key.text, "")) is .Some(.Lane(i)) { if t.lanes[i].opens is .Some(_) { out.push(key.clone()) } } }
+    out
+}
+/// Lets go of what this timeline no longer has. The page need not call it: the layout and every input do.
+pub fn TimelineState.settle(mut state: TimelineState, given: TimelineGiven, l: TimelineLayout) {
+    state.zoom = settled_zoom(given.now, state.zoom, l.room)
+    state.flipped = openable(given.now, state.flipped)
+    state.shut = if state.is_expanded { openable(given.now, state.shut) } else { [] }
+}
+/// The window with details that a click on a lane or a run opens.
+priv fn detail_of(given: TimelineGiven, place: TimelinePlace) -> Option<widget.family.Intent> {
+    if !(place is .Lane(_) | .Run(_)) { return .None }
+    let .Some(i) = given.now.lane_of(place) else { return .None }
+    let lane = given.now.lanes[i]
+    if !has_offered_detail(lane, given.around) { return .None }
+    let .Some(detail) = lane.detail else { return .None }
+    .Some(.OpenDetail(widget.family.Open { window: detail.0.clone(), subject: detail.1.clone() }))
+}
+
+/// Obeys an input. `state` becomes another one; when it does, the timeline gets another `TimelineGiven.data`.
+pub fn obey_timeline(mut w: widget.core.Widget, mut state: TimelineState, given: TimelineGiven, l: TimelineLayout, input: widget.core.Input, cx: widget.core.Cx) -> TimelineAnswer {
+    let t = given.now
+    let st = cx.styles.timeline
+    let out = TimelineAnswer {}
+    state.settle(given, l)
+    let rows = l.rows(given)
+    if input is .Wheel { at, by, .. } { if l.is_over_axis(at) {
+        state.zoom = wheeled_zoom(t, l, state.zoom, at, by, st)
+        out.is_used = true
+        return out
+    } }
+    if input is .Key { nav, .. } { if nav is .Left | .Right {
+        let focus: Option<TimelinePlace> = if w.list.focus is .Some(key) { rows.find(key) } else { .None }
+        let window = shown_span(t, state.zoom, l.room)
+        if stepped(t, l, focus, nav is .Right) is .Some(place) {
+            if place is .Run(i) && state.zoom is .Some(_) {
+                let start = t.runs[i].start
+                if start < window.start || start >= window.end { state.zoom = moved_zoom(t, l, state.zoom, start - window.start - (window.hours().to_f32() * st.pan_ratio).round().to_i32()) }
+            }
+            w.list.focus = .Some(t.key(place))
+            w.list.keyboard = true
+            w.kept.is_due = true
+            return out
+        }
+        if state.zoom is .Some(_) {
+            let by = std.num.max((window.hours().to_f32() * st.pan_ratio).round().to_i32(), 1)
+            state.zoom = moved_zoom(t, l, state.zoom, if nav is .Left { -by } else { by })
+            return out
+        }
+    } }
+    let .Some(event) = w.obey(input, rows, cx.styles.frame) else { return out }
+    let .Activate(key) = event else { out.asks.push(.Menu); return out }
+    let .Some(place) = rows.find(key) else { return out }
+    match place {
+        .Gap(_, _) | .Blank(_, _) => {}
+        .Legend(id) => if id == widget.core.MORE_ID { state.is_legend_open = !state.is_legend_open } else { out.asks.push(widget.family.toggle_entry(t.spec.hidden, id)) }
+        .Toggle(lane) => toggle_lane(mut state, t, lane, l.plan.is_every)
+        _ => if detail_of(given, place) is .Some(open) { out.asks.push(open) } else if place is .Lane(lane) { toggle_lane(mut state, t, lane, l.plan.is_every) }
+    }
+    out
+}
+/// What a click on this place would open.
+pub fn timeline_click(given: TimelineGiven, l: TimelineLayout, key: Option<draw.marks.Key>) -> Option<widget.core.Click> {
+    let .Some(own) = key else { return .None }
+    let .Some(place) = l.rows(given).find(own) else { return .None }
+    if detail_of(given, place) is .Some(_) { .Some(.Detail) } else { .None }
+}
