@@ -20,6 +20,27 @@
    "06-about.png": "1500x950 98a9813d9e1d54f139965994864097fc4a1a19fb8e69cb037131b8d6d6d7aae4",
    "06-about.state.json": "e4f1f6758434a6fc0009b88ba50cf121cea620ba07d12faab8ae790c35f0b983",
    "replies.json": "58233fa9693f47cc8d9cdd99158d8535ab91608c7915f88462047e6127c2235a"
+  },
+  "light@1.5": {
+   "01-folders.nodes.json": "7729bb67bffe90bc5a4abeafffc3090eef7fd8d4ba570ee82aff116a737607f6",
+   "01-folders.png": "2250x1425 82063ec8a0db520d5362cb4b3429953208514cb95080e83b1a990f29ad9889dc",
+   "01-folders.state.json": "7ba2677ce754f7696c67ddbb5f26e0fc904449943dbdd6a256a6f9824dbe81fc",
+   "02-appearance.nodes.json": "8e65848d9b8799ffbd92cfee1003ca0f8b9c31a67bf7c35657c03b26a57491bb",
+   "02-appearance.png": "2250x1425 82085e73e8077cce8ce061d56a9efe00886f0358b3b32f3a961903a351577134",
+   "02-appearance.state.json": "46a44dc9fd2fe331015be06fee4e6082230bcf2bdb2465068c29892bf2691fcf",
+   "03-map.nodes.json": "bf94217637048cad17771e4cf9c61f41a6970ac65c95c390bf4f7c097e178a18",
+   "03-map.png": "2250x1425 419fb74f7de51704c735f9455e08a27193fdd04c1acf9cd3fac7a7f982b3c630",
+   "03-map.state.json": "7616d433a59bf1ce7209037f522a14163193b9bcfe243fad66dbd4e4c2c1c885",
+   "04-widgets.nodes.json": "8d2ab457cbe78c3dc1350f93048740250bced321b471623c3fbd216ffdb5d925",
+   "04-widgets.png": "2250x1425 efd29b0136dfd6cd95f7da3dac7858259ce207ae05160a58e5b181ec17ffa6d8",
+   "04-widgets.state.json": "c690f98205754c639cf565aa2738fbb51fab88dfb310633bad666e7718284198",
+   "05-key-bindings.nodes.json": "f84f0aae4a1c29070b054fea388ac8f04d68c3d268d09d946b4fb271e69063d8",
+   "05-key-bindings.png": "2250x1425 885fd9bec459ca49fa023015b26c5d50f262b342a4d76655621ccb015897f9c5",
+   "05-key-bindings.state.json": "698ebb86f1daacd08903c172a75a96d89ddaf055ca2beaa707b0807d104adc0a",
+   "06-about.nodes.json": "ff812a751f1f96784ea6f4a8a0001bebc6fcab57ab877a3fed094799cebfd4b2",
+   "06-about.png": "2250x1425 ae855c5b82498ce9dc1e14efa4054e33e9798b7d7c4afb6d76142a3e79531ec4",
+   "06-about.state.json": "e6d2dd8948b105e4c8fbcbada6f8a5c357f4916bd75a65181d3cb7cb9f27fa43",
+   "replies.json": "58233fa9693f47cc8d9cdd99158d8535ab91608c7915f88462047e6127c2235a"
   }
  },
  "card": {

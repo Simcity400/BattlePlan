@@ -14,21 +14,6 @@
    "04-value-hovered.png": "1500x950 94cfbb20dde9d1b7eba4a891d1f64665e3884e164b3f952144bba7966a5b3675",
    "04-value-hovered.state.json": "5252578a5dcdbefa87bfc95b0906c090521384580d96703adad8b2eebcb2cddc",
    "replies.json": "e0c081cc8ed3862375e35ced2c3356b575d75649fd80f3189124595e6f1977e5"
-  },
-  "light@1.5": {
-   "01-marker.nodes.json": "d09cd9efae8eae68ab7ba66e18bd3df840b5c245757d0f172834512b08dad17c",
-   "01-marker.png": "2250x1425 532c91ee8c654206f890dc1dc08e2c58f430b75b2ad7ed1626cc9965c5ba9588",
-   "01-marker.state.json": "47fbc88682f53a57ee067579d7c6a5ed98418851a098ad38b03c40d701d08ba9",
-   "02-window.nodes.json": "5064c3d6ef38be6f5115ff244c4df3785fdd65519e71f5f57489927dd8a1aa9f",
-   "02-window.png": "2250x1425 43f3d03a027d9b9a8d8a568ff5676893022d4ddc5a4c5db1bdb61b87c4691133",
-   "02-window.state.json": "0af13054b6eb40737cbf3de83db571bf82e0736ab185f764b33a1d075ace1158",
-   "03-ships-hovered.nodes.json": "5064c3d6ef38be6f5115ff244c4df3785fdd65519e71f5f57489927dd8a1aa9f",
-   "03-ships-hovered.png": "2250x1425 eb0e54a4de51c5235e3531d4c52dc61349d3205b49bad67612db51e40b75bc80",
-   "03-ships-hovered.state.json": "0af13054b6eb40737cbf3de83db571bf82e0736ab185f764b33a1d075ace1158",
-   "04-value-hovered.nodes.json": "5064c3d6ef38be6f5115ff244c4df3785fdd65519e71f5f57489927dd8a1aa9f",
-   "04-value-hovered.png": "2250x1425 42a3bfef3c431c9cf131901cca3911ba82061aa4ca59b2d8c7cf547a84449e41",
-   "04-value-hovered.state.json": "0af13054b6eb40737cbf3de83db571bf82e0736ab185f764b33a1d075ace1158",
-   "replies.json": "cfdd339e3283324723c0b61755ab459b7fbb0c6960da7e3010970f7d417f52c4"
   }
  },
  "card": {

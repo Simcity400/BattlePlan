@@ -10,7 +10,8 @@ blood/e2e/NAME/CASE.json is one script:
      "steps": [["app", "open", "{recording}", "--hour", "60801000"], {"keep": "map"},
                {"fails": "map.modeUnavailable", "words": ["app", "map", "--mode", "supply"]}]}
 
-"size" is in points, so every look shows the same layout. A step is a command of battleplan-cli, word by word, run in a
+"size" is in points, so every look shows the same layout, but for the game's own windows on the map: they keep their size in
+pixels and lie elsewhere at another scale. A step is a command of battleplan-cli, word by word, run in a
 headless session of its own profile. The app's time stands still between commands. `app wait --seconds` lets it run, piece
 by piece, each after the program has finished what it had begun, so moving things look the same in every run.
 A picture is kept only when the map reports itself whole, the program has nothing left to do (at_rest.py) and the
@@ -26,6 +27,7 @@ wall. The other steps:
     {"click": NAME, "in": WINDOW}    clicks the middle of a node that has this name and lies in that window or widget;
                                      "nth" picks among several, "role" narrows, "also" adds words like --double
     {"hover": NAME, ...}             the same with the pointer only
+    {"hover": [X, Y], LOOK: [X, Y]}  or a place, in the app's points, and another one for a look
     {"row": NAME, "in": WIDGET}      scrolls a list down until it shows the row, then clicks it
     {"fails": CODE, "words": [...]}  a command that has to be refused with that code
 
@@ -344,7 +346,9 @@ class App:
         return found
 
     def point(self, step, does):
-        name, nth = step[does], step.get("nth", 0)
+        name, nth = step.get(f"{self.scheme}@{self.scale}", step[does]), step.get("nth", 0)
+        if not isinstance(name, str):
+            return self.step(["app", does, f"at:{name[0]},{name[1]}", *step.get("also", [])])
         found = self.nodes(name, step.get("in"), step.get("role"))
         if len(found) <= nth:
             raise Refused(f"{len(found)} nodes named {name!r} show in {step.get('in', 'the window')}, not {nth + 1}")

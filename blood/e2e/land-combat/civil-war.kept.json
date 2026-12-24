@@ -17,24 +17,6 @@
    "05-tactics.png": "1500x950 cf3c381a2989464c01a4a7e6e2e821bc83db12d10c9f30b5eed77252f9264c95",
    "05-tactics.state.json": "0c365162e3b83003d5d70dc7e171e4983f4dd7b0c446a7702822a86af13edfee",
    "replies.json": "38f4a7e53f4227a2875df4ea3ba1ca22faf7f6e4d2b86eee5c84ba97ef1679ae"
-  },
-  "light@1.5": {
-   "01-markers.nodes.json": "fec755210e5c9a9fe593de9c64a1f59149a269eeeac63d2130c106ec724c34e2",
-   "01-markers.png": "2250x1425 c86c99fd0c974acc3d6b2cb811854485dad1a9e2893a85fa1de617f33bda9596",
-   "01-markers.state.json": "da7efc84bda09966e957d390c10c0c5024b90f8b8efa50afe04ed7297c558959",
-   "02-window.nodes.json": "2cd22420be777cad2b555679654c35b55a02f7efe628014c8d669a426348516e",
-   "02-window.png": "2250x1425 27f63f8636313f97ac0967156e9e211807ab0ba010cccfcd8147cbbc92c4d502",
-   "02-window.state.json": "c0cd9dee64f377c0de2eca016b6896e5df9cfdf2c72325242da8648bdb4364a2",
-   "03-commander-hovered.nodes.json": "2cd22420be777cad2b555679654c35b55a02f7efe628014c8d669a426348516e",
-   "03-commander-hovered.png": "2250x1425 bc7f6713e59737e83f91c97501b8a7703612a8d7a6e5b7dbcd298e134ebc4bc2",
-   "03-commander-hovered.state.json": "c0cd9dee64f377c0de2eca016b6896e5df9cfdf2c72325242da8648bdb4364a2",
-   "04-division-hovered.nodes.json": "2cd22420be777cad2b555679654c35b55a02f7efe628014c8d669a426348516e",
-   "04-division-hovered.png": "2250x1425 cb2aaae9d03a89cc570e059b8e9fe3d0536f55565cd48d1348182d2ef6ae2579",
-   "04-division-hovered.state.json": "c0cd9dee64f377c0de2eca016b6896e5df9cfdf2c72325242da8648bdb4364a2",
-   "05-tactics.nodes.json": "2c2f901992c611782755bda1903b3a0b928e732bc887b04d39f3537eb54d0989",
-   "05-tactics.png": "2250x1425 812213f7b4428a5b14dfbb1eb3115ef1d942e8141d96a1a5ca10f927788c1377",
-   "05-tactics.state.json": "c0cd9dee64f377c0de2eca016b6896e5df9cfdf2c72325242da8648bdb4364a2",
-   "replies.json": "f52c2658f48aa48e86152f2e2472dfc2d9873e094c39355ef078e6d66f7ddbf1"
   }
  },
  "card": {
