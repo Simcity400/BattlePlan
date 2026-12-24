@@ -2,7 +2,7 @@
 #include "ledger.h"
 
 _Atomic(u32) core_gate;
-static _Atomic(u32) for_a_stop, waiting, admitted, batches_seen;
+static _Atomic(u32) closings, for_a_stop, waiting, admitted, batches_seen;
 
 enum { ASLEEP, REQUESTED, STOP };
 static _Atomic(u32) work, game_runs_on;
@@ -22,15 +22,15 @@ static void begin_to_wait(void) {
     atomic_fetch_add(&waiting, 1);
     WakeByAddressAll(&waiting);
 }
-static void wait_once(void) {
-    u32 closed = 1;
+static void wait_once(u32 closing) {
+    if (!closing) return;
     if (reader && !atomic_load(&for_a_stop)) hurry_reader();
-    WaitOnAddress(&core_gate, &closed, sizeof closed, INFINITE);
+    WaitOnAddress(&core_gate, &closing, sizeof closing, INFINITE);
 }
 void core_wait_at_gate(void) {
     u64 since = now(), waited, longest = atomic_load(&longest_wait);
     begin_to_wait();
-    while (atomic_load(&core_gate)) wait_once();
+    for (u32 closing; (closing = atomic_load(&core_gate));) wait_once(closing);
     atomic_fetch_sub(&waiting, 1);
     waited = now() - since;
     atomic_fetch_add(&waited_for, waited);
@@ -39,7 +39,7 @@ void core_wait_at_gate(void) {
 
 static int close_gate(void) {
     u32 open = 0;
-    return atomic_compare_exchange_strong(&core_gate, &open, 1);
+    return atomic_compare_exchange_strong(&core_gate, &open, atomic_fetch_add(&closings, 2) | 1);
 }
 static void open_gate(void) {
     atomic_store(&core_gate, 0);
@@ -105,7 +105,7 @@ static void read_hour(u32 placement) {
 void core_gate_take(void) {
     if (!close_gate()) {
         begin_to_wait();
-        while (!close_gate()) wait_once();
+        while (!close_gate()) wait_once(atomic_load(&core_gate));
         atomic_fetch_sub(&waiting, 1);
     }
     atomic_store(&for_a_stop, 1);
