@@ -40,7 +40,7 @@ priv fn recover_all(bytes: [u8], mut recovery: Recovery, mut state: SegmentState
         let body = bytes[from..from + place.length]
         if std.hash.crc32(body) != place.sum { fail invalid("record CRC mismatch") }
         if body[0] == FRAME {
-            decoder.advance(body[1..])?
+            decoder.take(body[1..])?
             let .Some(head) = decoder.head else { fail invalid("recovered spool frame is missing") }
             state.accept_frame(head)?
             recovery.found.push(.Frame(FrameFound { head, place, load_signal: decoder.load_signal() }))

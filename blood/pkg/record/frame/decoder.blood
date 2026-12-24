@@ -68,6 +68,17 @@ fn take_head(bytes: [u8], mut at: u64) -> FrameHead fails { record.Invalid } {
 /// Reads all of a frame, which stands behind its tag. A table that can't be right is unavailable, with the reason. After a refusal
 /// the decoder holds no hour.
 pub fn FrameDecoder.advance(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
+    let before = decoder.head
+    decoder.take(bytes)?
+    let advances = if before is .Some(last) && decoder.head is .Some(head) { last.branch != head.branch || last.hour < head.hour } else { true }
+    if !advances {
+        decoder.clear()
+        fail record.Invalid { why: "frame hour did not advance on its branch" }
+    }
+}
+
+/// The same for whoever knows by himself whether the hour may come after the last one.
+pub fn FrameDecoder.take(mut decoder: FrameDecoder, bytes: [u8]) fails { record.Invalid } {
     let done = try decoder.read(bytes)
     if done is .Err(_) { decoder.clear() }
     done?
@@ -92,8 +103,6 @@ priv fn FrameDecoder.read(mut decoder: FrameDecoder, bytes: [u8]) fails { record
         decoder.tables[id] = if decoder.asked[id] { next } else { .NotAsked }
     }
     record.codec.finish(bytes, at)?
-    let advances = if before is .Some(last) { last.branch != head.branch || last.hour < head.hour } else { true }
-    if !advances { fail record.Invalid { why: "frame hour did not advance on its branch" } }
     decoder.head = .Some(head)
     decoder.metrics = metrics
 }
