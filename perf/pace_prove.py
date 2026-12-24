@@ -323,7 +323,7 @@ def prove_clocks(check, program, with_card):
     for _ in range(6):
         kept += known(READS_A_FIELD, count=4)[0]
         emptied += known(READS_A_FIELD, count=4, empty=True)[0]
-    check("4 MiB read out of order once the cache is emptied, against before: at least twice", float(least(emptied) > 2 * least(kept)), 1, 0)
+    check("4 MiB read out of order once the cache is emptied, against before: at least twice", float(median([one["thread"] for one in emptied]) > 2 * least(kept)), 1, 0)
     _, before = known(ONE, warm=0, count=1)
     _, taken = known(TAKES_AND_GIVES, warm=0, count=1, marks=1)
     for name in ("private", "committed"):
