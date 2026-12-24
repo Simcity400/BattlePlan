@@ -130,7 +130,8 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
+    // With OWN_SPIRV=0 the library reads our SPIR-V and writes it anew, as it does for its other shaders.
+    wgpu.CardAsk { own_spirv: std.sys.Env.var("OWN_SPIRV") != .Some("0"), ..wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None) }
 }
 
 /// The own frame's textures, with the captured pictures in the places it draws, to compare with.

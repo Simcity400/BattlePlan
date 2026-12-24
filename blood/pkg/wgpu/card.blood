@@ -188,6 +188,7 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     if !card.has(Feature.DUAL_SOURCE_BLENDING) {
         missing.push("the adapter lacks DUAL_SOURCE_BLENDING: compiled effects whose blend state reads the second source colour are not drawn on this device (a viewer hardware requirement, not missing replay data)")
     }
+    if !card.has(Feature.OWN_SPIRV) { missing.push("finished shaders are translated by the graphics library before the driver gets them: loading takes longer, and the pictures are the same") }
     missing
 }
 

@@ -15,7 +15,7 @@ NAMES = {
     "CBufferLayout": "BufferBindingLayout", "CSamplerLayout": "SamplerBindingLayout", "CTextureLayout": "TextureBindingLayout", "CStorageTextureLayout": "StorageTextureBindingLayout",
     "CStencilFace": "StencilFaceState", "CColorTarget": "ColorTargetState", "CColorAttachment": "RenderPassColorAttachment", "CDepthAttachment": "RenderPassDepthStencilAttachment",
     "CBufferLayoutOfTexels": "TexelCopyBufferLayout", "CTexelBuffer": "TexelCopyBufferInfo", "CTexelTexture": "TexelCopyTextureInfo", "CWindowSource": "SurfaceSourceWindowsHWND",
-    "CSurfaceExtras": "SurfaceConfigurationExtras", "CPipelineExtras": "PipelineDescriptorExtras", "CNamed": "ShaderModuleDescriptor", "Extent": "Extent3D", "Color": "Color",
+    "CSurfaceExtras": "SurfaceConfigurationExtras", "CPipelineExtras": "PipelineDescriptorExtras", "CNamed": "ShaderModuleDescriptor", "COwnSpirv": "ShaderModuleDescriptorSpirV", "Extent": "Extent3D", "Color": "Color",
 }
 ALSO = {"CWindowSource": ["SurfaceSourceXlibWindow", "SurfaceSourceWaylandSurface"], "CNamed": ["CommandEncoderDescriptor", "CommandBufferDescriptor", "SurfaceDescriptor"],
         "CCallbackInfo": ["BufferMapCallbackInfo"]}

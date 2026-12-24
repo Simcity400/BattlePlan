@@ -7,7 +7,7 @@ Each --card is a part of the adapter's name and vulkan, dx12 or gl; without one 
 programs run there with the same environment. --quick leaves out the runs with freed memory overwritten and guarded.
 The cases come from cases.py, which knows nothing of either side. With --z5 the frames that the capturing viewer wrote
 (--reference as for Z5's run.py) are drawn as well: by the oracle, by z5 from the same inputs, and by z5 from SPIR-V of its
-own. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
+own, which the driver gets as it is and once more translated by the library. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
 
 `memory` is asked of the oracle without wgpu's check of indirect draws, which has a buffer of its own: ours goes without it,
 except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
@@ -111,7 +111,11 @@ def on_card(ask, card, plans):
         print(done.stdout, end="")
         say(done.returncode == 0 and "FAIL" not in done.stdout, f"{where}: {side} ran every case and left nothing on the card")
     compare_cases(answers(out / "theirs"), answers(out / "ours"), where)
-    for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), run(ask.program, "card", **env)):
+    finished(ask, where, env, out, plans)
+    told, translated = run(ask.program, "card", **env), "finished shaders are translated by the graphics library"
+    say((translated in told.stdout) == ("dx12" in card), f"{where}: whether the driver takes finished shaders is said")
+    told.stdout = "".join(line for line in told.stdout.splitlines(True) if translated not in line)
+    for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), told):
         print(f"  {line}")
     its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
@@ -150,6 +154,24 @@ def on_card(ask, card, plans):
                 say(done.returncode == 0 or "NOTE" in done.stdout, f"{where}, {mode} with {memory}: exit {done.returncode}")
 
 
+def finished(ask, where, env, out, plans):
+    """The jobs that the oracle drew, with its shaders as finished SPIR-V: once as the driver's own matter, once translated again.
+    A job that the library refuses stays out, because nobody looks at a finished shader before the driver does."""
+    folder, sheet, theirs = out / "spirv", json.loads(plans.read_text(encoding="utf-8")), answers(out / "theirs")
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir()
+    (out / "drawn.json").write_text(json.dumps({**sheet, "cases": [case for case in sheet["cases"] if isinstance(theirs[case["name"]], bytes)]}), encoding="utf-8", newline="\n")
+    made = run(ask.oracle, "spirv", plans, folder)
+    say(made.returncode == 0 and len(list(folder.glob("*.spv"))) == len(sheet["shaders"]), f"{where}: {len(sheet['shaders'])} shaders are finished")
+    drawn = {name: data for name, data in theirs.items() if isinstance(data, bytes)}
+    for way, note in (("1", "the library translates the shaders" if "dx12" in where else "the driver gets the shaders as they are"), ("0", "the library translates the shaders")):
+        side = out / f"finished-{way}"
+        side.mkdir(exist_ok=True)
+        done = run(ask.program, "cases", out / "drawn.json", side, folder, **env, OWN_SPIRV=way)
+        say(done.returncode == 0 and note in done.stdout, f"{where}: finished shaders with OWN_SPIRV={way}: {done.stdout.strip()}")
+        compare_cases(drawn, answers(side), f"{where} with OWN_SPIRV={way}")
+
+
 def waiting(ask, where, env):
     """Two pictures more may wait, so the driver holds two more, each of 3840 by 2160 texels."""
     (few, one), (many, other) = (z5_run.held_on_card(ask.program, "waiting", latency, **env) for latency in ("1", "3"))
@@ -159,14 +181,15 @@ def waiting(ask, where, env):
 def pictures(ask, where, env, out):
     for scene, camera in SCENES.items():
         inputs, found = ask.reference / "capture" / f"{scene}-inputs", {}
-        for side, program, words in (("theirs", ask.oracle, ("frame", inputs, "OUT")), ("ours", ask.z5, ("captured", inputs, "OUT")),
-                                     ("direct", ask.z5, ("direct", inputs, "OUT", ask.game, camera, ask.compiler))):
-            if (scene, side) == ("wall", "direct"):
+        direct = ("direct", inputs, "OUT", ask.game, camera, ask.compiler)
+        for side, program, words, way in (("theirs", ask.oracle, ("frame", inputs, "OUT"), "1"), ("ours", ask.z5, ("captured", inputs, "OUT"), "1"),
+                                          ("direct", ask.z5, direct, "1"), ("translated", ask.z5, direct, "0")):
+            if scene == "wall" and words is direct:
                 continue
             folder = out / side / scene
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
-            run(program, *(folder if word == "OUT" else word for word in words), **env)
+            run(program, *(folder if word == "OUT" else word for word in words), **env, OWN_SPIRV=way)
             found[side] = {path.name: path.read_bytes() for path in folder.glob("*.bin")}
         for side in found:
             if side == "theirs":

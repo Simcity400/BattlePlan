@@ -51,6 +51,12 @@ priv const SAMPLER_EXTRAS: u32 = 0x0003_000B
 priv const PIPELINE_EXTRAS: u32 = 0x0003_FF01
 
 @repr(C) @derive(Copy)
+priv struct CAdapterList {
+    count: u64
+    adapters: u64
+}
+
+@repr(C) @derive(Copy)
 priv struct CInstanceDescriptor {
     next: u64
     feature_count: u64
@@ -613,8 +619,8 @@ pub shareable extern service Calls {
     priv fn version() -> u32 = "wgpuGetVersion";
     priv fn create_instance(descriptor: CInstanceDescriptor) -> CInstance = "wgpuCreateInstance";
     priv fn release_instance(instance: CInstance) = "wgpuInstanceRelease";
-    /// Counts the adapters, and fills them in where `out` is given.
-    priv fn adapters(instance: CInstance, options: u64, out: u64) -> std.ffi.CSize = "wgpuInstanceEnumerateAdapters";
+    priv fn adapters(instance: CInstance, mut list: CAdapterList) = "wgpuInstanceTakeAdapters";
+    priv fn free_adapters(move list: CAdapterList) = "wgpuAdapterListFreeMembers";
     priv fn release_adapter(adapter: CAdapter) = "wgpuAdapterRelease";
     priv fn adapter_info(adapter: CAdapter, mut info: CAdapterInfo) -> u32 = "wgpuAdapterGetInfo";
     priv fn free_adapter_info(move info: CAdapterInfo) = "wgpuAdapterInfoFreeMembers";
