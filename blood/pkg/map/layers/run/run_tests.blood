@@ -261,7 +261,6 @@ test "a layer gets no column that only another one named" {
         defer on.close()
         on.hold_epochs()
         let table = record.tables.Table.of(200) ?? .Clock
-        let refused = "The radar layer is refused: it reads ${table.name()}"
         // The snow names both columns, the radar one of them, the weather only which rows are there, and the names nothing.
         let bench = Bench.new(on, set_of([(.Snow, named([MOVING, OTHER])), (.Radar, named([OTHER])), (.Weather, named([record.file.Column { table: .Recorded(200), field: .Alive }])), (.Names, named([])), (.Viewer, named([]))]))
         let made = Pretended.new()

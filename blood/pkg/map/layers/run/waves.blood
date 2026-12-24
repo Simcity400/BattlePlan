@@ -156,7 +156,8 @@ pub fn Layers.build(mut layers: Layers, scene: Scene, part: Part) needs { Buildi
 
 /// Takes notice of other options and of parts of the still map that have arrived. Every layer may have used either.
 fn Layers.look_at(mut layers: Layers, scene: Scene) {
-    if layers.options is .Some(before) && before == scene.options && layers.world == scene.world.version() { return }
+    let same_options = if layers.options is .Some(before) { before == scene.options } else { false }
+    if same_options && layers.world == scene.world.version() { return }
     layers.options = .Some(scene.options.to_owned())
     layers.world = scene.world.version()
     layers.choice += 1
