@@ -1,0 +1,93 @@
+namespace script.triggers
+
+/// Names that say whom they stand for.
+priv struct Plain { depth: i32 }
+impl Host for Plain {
+    fn country_name(mut _host: Self, country: u32) -> str fails { content.Refused } { if country == FRA { fail content.Refused { why: "no name" } } else { "country $country" } }
+    fn country_tag(mut _host: Self, country: u32) -> str fails { content.Refused } { "T$country" }
+    fn state_name(mut _host: Self, state: u32) -> str fails { content.Refused } { "state $state" }
+    fn marked_name(mut _host: Self, country: u32) -> str fails { content.Refused } { "marked $country" }
+    fn viewing_tag(mut _host: Self) -> str fails { content.Refused } { "GER" }
+    fn expand(mut _host: Self, mut e: Evaluator, given: Given, text: str, scopes: Scopes) -> str fails { content.Refused } { "$text for ${e.describe(given, scopes.this)}" }
+    fn enter_scope(mut host: Self, _parsed: content.script.scopes.Scope, _entered: Scopes) { host.depth += 1 }
+    fn leave_scope(mut host: Self) { host.depth -= 1 }
+    fn terrain_name(mut _host: Self, _operand: [u8]) -> Option<Vec<u8>> fails { content.Refused } { .None }
+}
+/// The lines of a description. Texts that the game does not have are told by their keys.
+priv fn lines(text: str, scope: Scope) -> str fails { content.Failure } {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let e = Evaluator.new()
+    let host = Plain { depth: 0 }
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+    let told = e.describe_lines(given, sample_items(text), mut host, texts, Scopes.of(scope), 0, 1)
+    assert host.depth == 0
+    std.text.join([match line.text { .Ok(own) => own.replace("TRIGGER_", "").replace("FULLFILLED_PREFIX", "+").replace("UN+", "-").replace("\n", ";"), .Err(why) => "(${line.key}: $why)" } for line in told], "")
+}
+
+test "a line for each trigger, marked by whether it holds" {
+    let ger = Scope.Country(GER)
+    assert lines("has_war = yes always = no", ger)? == "+HAS_WAR;-ALWAYS_FALSE;"
+    assert lines("not = { has_war = yes }", ger)? == "-HAS_NOT_WAR;"
+    assert lines("tag = ENG", ger)? == "-COUNTRY_IS;"
+    assert lines("has_country_flag = x", ger)? == "(has_country_flag: trigger has_country_flag description is not reproduced)"
+}
+
+test "or, if, scripted triggers and texts of their own" {
+    let ger = Scope.Country(GER)
+    assert lines("or = { has_war = yes always = no }", ger)? == "+OR_STARTS:;   HAS_WAR;   ALWAYS_FALSE;"
+    assert lines("if = { limit = { has_war = no } always = no } else = { always = yes }", ger)? == "+ALWAYS_TRUE;"
+    assert lines("if = { limit = { always = no } always = no }", ger)? == ""
+    assert lines("made_rule = no", ger)? == "-HAS_NOT_WAR;"
+    assert lines("custom_trigger_tooltip = { tooltip = made_text has_war = yes }", ger)? == "+made_text;"
+    assert lines("not = { custom_trigger_tooltip = { tooltip = made_text has_war = yes } }", ger)? == "-made_text_NOT;"
+    assert lines("hidden_trigger = { has_war = yes }", ger)? == ""
+    assert lines("loop_a = yes", ger)?.contains("loop_a is evaluated inside itself")
+}
+
+test "a scope: its name before a single line, or above several" {
+    let ger = Scope.Country(GER)
+    assert lines("ENG = { has_war = no }", ger)? == "+\u{11}Ycountry 2\u{11}!: HAS_NOT_WAR;"
+    assert lines("ENG = { has_war = no always = yes }", ger)? == "+\u{11}Ycountry 2\u{11}!:;   HAS_NOT_WAR;   ALWAYS_TRUE;"
+    assert lines("FRA = { has_war = no }", ger)? == "(FRA: no name)   HAS_NOT_WAR;"
+    assert lines("99 = { always = yes }", ger)? == "(99: trigger scope 99 resolves no target)"
+    assert lines("owner = { has_war = yes }", .State(1))? == "+OWNER: HAS_WAR;"
+}
+
+test "a whole text counts what could not be said" {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let e = Evaluator.new()
+    let host = Plain { depth: 0 }
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")])?
+    let refusals: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    let text = e.describe_text(given, sample_items("always = yes has_country_flag = x has_country_flag = y"), mut host, texts, Scopes.of(.Country(GER)), 0, 1, mut refusals)?
+    assert text == "TRIGGER_FULLFILLED_PREFIXTRIGGER_ALWAYS_TRUE\n" && refusals.get_cloned("trigger has_country_flag description is not reproduced") == .Some(2)
+}
+
+test "after an if that nobody can decide, temporary variables are unknown only if a later branch can't be read" {
+    assert left_after("if = { limit = { lost_rule = yes } always = yes }") == "500000"
+    assert left_after("if = { limit = { lost_rule = yes } always = yes } else_if = yes").contains("trigger tooltip session is uncertain")
+}
+/// What is known of a variable that was 5 once these triggers were told.
+priv fn left_after(text: str) -> str {
+    let world = sample_world()
+    let facts = sample_facts()
+    let words = sample_words()
+    let code = Code.new(.Caller)
+    let given = Given { world, facts, words, battle: .None, code }
+    let ger = Scopes.of(.Country(GER))
+    let e = Evaluator.new()
+    e.begin_description(given, ger)
+    e.store_temp(std.bytes.of_str("x"), 500_000)
+    let host = Plain { depth: 0 }
+    let texts = content.texts.localisation.Localisation.from_pairs("english", [("made", "made")]) catch { _ => return "no texts" }
+    let _ = e.describe_lines(given, sample_items(text), mut host, texts, ger, 0, 1)
+    match e.temp_value("x") { .Some(.Ok(value)) => "$value", .Some(.Err(why)) => why.message.clone(), .None => "nothing" }
+}

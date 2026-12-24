@@ -1,0 +1,94 @@
+/// Lists about the rows of an hour that are made when somebody first asks for them, whichever thread it is. Nobody waits for anybody: two
+/// threads that ask at the same time both make the list, and as the rows never change, they write the same numbers.
+namespace script.triggers
+
+priv const MADE: u8 = 1
+priv const SHORT: u8 = 2
+
+struct Late { priv made: std.sync.Atomic<u8>, priv cells: Vec<std.sync.Atomic<u64>> }
+
+/// Room for a list of at most so many numbers. The system gives it out when it is written.
+fn Late.room(cells: u64) -> Late { Late { made: std.sync.Atomic.new(0u8), cells: Vec.zeroed_atomic_u64(cells) } }
+
+@inline
+fn Late.is_made(late: Late) -> bool { late.made.load(.Acquire) != 0 }
+/// Whether something that belongs into the list was missing.
+fn Late.is_short(late: Late) -> bool { late.made.load(.Acquire) == SHORT }
+/// Writes the list. What is left of its room behind it holds the largest number.
+fn Late.fill(late: Late, values: [u64], short: bool) {
+    assert values.len() <= late.cells.len()
+    for at in 0..late.cells.len() { late.set(at, if at < values.len() { values[at] } else { std.u64.MAX }) }
+    late.made.store(if short { SHORT } else { MADE }, .Release)
+}
+@inline
+fn Late.len(late: Late) -> u64 { late.cells.len() }
+@inline
+fn Late.at(late: Late, at: u64) -> u64 {
+    let cells = late.cells.view_of()
+    cells[at].load(.Relaxed)
+}
+/// Writes one number of a list whose numbers stand for themselves; 0 is one that nobody has written.
+fn Late.set(late: Late, at: u64, value: u64) {
+    let cells = late.cells.view_of()
+    cells[at].store(value, .Relaxed)
+}
+
+/// In a sorted list the first place that holds `value` or more.
+fn Late.first_from(late: Late, value: u64) -> u64 {
+    let low: u64 = 0
+    let high = late.cells.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if late.at(middle) < value { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// Whose a number is, and the number: such pairs are sorted by whose they are.
+@inline
+fn owned(owner: u32, number: u64) -> u64 { (owner.to_u64() << 32) | number }
+/// Visits the numbers of one owner in a list of sorted pairs, until `visit` says that it is enough.
+fn Late.each_of(late: Late, owner: u32, visit: (u64) -> bool) {
+    let at = late.first_from(owned(owner, 0))
+    while at < late.cells.len() {
+        let pair = late.at(at)
+        if pair >> 32 != owner.to_u64() || pair == std.u64.MAX { return }
+        if !visit(pair & 0xffff_ffff) { return }
+        at += 1
+    }
+}
+
+/// How large a table of so many words is. At least half of it stays empty.
+fn room_for_words(words: u64) -> u64 {
+    if words == 0 { return 0 }
+    let size: u64 = 2
+    while size < words * 2 { size *= 2 }
+    size
+}
+/// The same for words that differ only in the case of their letters.
+@overflow(wrap)
+fn word_hash(word: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in word { hash = (hash ^ content.parser.small(byte).to_u64()) * 0x100_0000_01b3 }
+    hash * 0x9e37_79b9_7f4a_7c15
+}
+/// Puts a word into the table: its place, and half of its hash, by which most others are told apart without a look at the word. Equal words
+/// stand behind each other in the order in which they came.
+fn put_word(mut table: Vec<u64>, hash: u64, place: u64) {
+    let mask = table.len() - 1
+    let at = (hash >> 32) & mask
+    while table[at] != 0 { at = (at + 1) & mask }
+    table[at] = (hash << 32) | (place + 1)
+}
+/// Visits the places of the words that may be the one with this hash, until `visit` says that it is enough.
+fn Late.each_word(late: Late, hash: u64, visit: (u64) -> bool) {
+    if late.cells.is_empty() { return }
+    let mask = late.cells.len() - 1
+    let at = (hash >> 32) & mask
+    while true {
+        let held = late.at(at)
+        if held == 0 { return }
+        if held >> 32 == hash & 0xffff_ffff && !visit((held & 0xffff_ffff) - 1) { return }
+        at = (at + 1) & mask
+    }
+}
