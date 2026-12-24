@@ -472,25 +472,30 @@ static void cores() {
     std::vector<Set> sets;
     for (ULONG at = 0; at < length; at += ((SYSTEM_CPU_SET_INFORMATION *)(bytes + at))->Size) { auto &c = ((SYSTEM_CPU_SET_INFORMATION *)(bytes + at))->CpuSet; sets.push_back({c.Id, c.LogicalProcessorIndex, c.CoreIndex}); }
     DWORD_PTR ours = 0, all = 0;
-    GetProcessAffinityMask(GetCurrentProcess(), &ours, &all);
-    std::vector<uint8_t> usable;
-    for (auto &s : sets) if (ours >> s.processor & 1) usable.push_back(s.processor);
+    auto pin = [&](int which) {
+        GetProcessAffinityMask(GetCurrentProcess(), &ours, &all);
+        std::vector<uint8_t> usable;
+        for (auto &s : sets) if (ours >> s.processor & 1) usable.push_back(s.processor);
+        uint8_t processor = usable[(usable.size() - 1) * (size_t)which / 2];
+        return SetThreadAffinityMask(GetCurrentThread(), 1ull << processor) ? (int)processor : -1;
+    };
     check(r.attach(), "ready");
     bool kept = true, moved = true;
-    for (uint8_t processor : {usable.front(), usable[usable.size() / 2], usable.back()}) {
+    for (int which = 0; which < 3; which++) {
+        int processor = -1;
+        wait_until([&] { return (processor = pin(which)) >= 0; });
         uint8_t core = 0;
         for (auto &s : sets) if (s.processor == processor) core = s.core;
-        bool pinned = SetThreadAffinityMask(GetCurrentThread(), 1ull << processor) != 0;
         for (int i = 0; i < 5; i++) { play_hour(); r.settle(); }
         Look l = r.look();
         size_t others = 0;
         for (auto &s : sets) others += s.core != core;
         for (uint32_t i = 0; i < l.reader_sets; i++) for (auto &s : sets) kept &= s.id != l.reader_set[i] || s.core != core;
         moved &= l.reader_sets == others;
-        if (!kept || l.reader_sets != others) printf("INFO pinned to %u: %d, now on %lu of core %u; the reader has %llu sets, %zu are of other cores\n", processor, pinned, GetCurrentProcessorNumber(), core, l.reader_sets, others);
+        if (!kept || l.reader_sets != others) printf("INFO pinned to %d, now on %lu of core %u; the reader has %llu sets, %zu are of other cores\n", processor, GetCurrentProcessorNumber(), core, l.reader_sets, others);
     }
     check(kept && moved, "the reader is kept off both halves of the core that the game's thread runs on, wherever that goes");
-    SetThreadAffinityMask(GetCurrentThread(), ours);
+    wait_until([&] { GetProcessAffinityMask(GetCurrentProcess(), &ours, &all); return SetThreadAffinityMask(GetCurrentThread(), ours) != 0; });
     {
         Crowd crowd(4);
         Player player;

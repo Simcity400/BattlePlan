@@ -8,15 +8,15 @@ blood = "python blood/parity/Z4/run.py"
 
 [[case]]
 kind = "scenarios"
-what = "85 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
+what = "91 scenarios in 4 variants (as built, for an old processor, with freed memory overwritten, with guard pages): torn, stale, lost and doubled values, how long the game stands still on a full computer with a hundred threads and what ends a stop that takes too long, worlds that can't be read, throws, traps, loads, families that can't be hooked, all files of the handshake, the way out"
 
 [[case]]
 kind = "controls"
-what = "86 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
+what = "100 mechanisms, each broken in the code of the unit; a scenario named beforehand must fail for the reason named beforehand"
 
 [[case]]
 kind = "hooks"
-what = "every kind of hook alone: 17 kinds of place called, thrown through 1,000 times, unwound from every step, published 500 times under load, made to fail in each step; the bytes of a tap beside those of the Rust collector's own generator for 600,000 random places and every 61st byte of the game's code"
+what = "every kind of hook alone: 17 kinds of place called, thrown through 1,000 times, unwound from every step, published 500 times under load, made to fail in each step; 170 of them in one stop beside a hundred threads, timed next to the way of today's collector; the bytes of a tap beside those of the Rust collector's own generator for 600,000 random places and every 61st byte of the game's code"
 
 [[case]]
 kind = "ship"
@@ -40,11 +40,11 @@ what = "`dev finalize` reads a session of ours that was called off, and one that
 [[case]]
 kind = "stand-in"
 inputs = "a folder that `game.py build` made, Z4_BUILT, for the case with today's recorder"
-what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder); and 9 of its safeguards taken out once each"
+what = "the script of the first game runs, all nine steps, with a program that only pretends to be the game: that they pass when nothing is wrong; what must stop or fail it (a wrong reading or place, a crash after the last step, a missing hour, a game that stands still, a silent trap, a recorder started meanwhile, a killed script, a run that takes too long, a failed try of today's own recorder); and 11 of its safeguards taken out once each"
 
 [[case]]
 kind = "game"
-what = "blood/parity/Z4/game.py, B1 to B9. Not run: the first game run is the lead's decision"
+what = "blood/parity/Z4/game.py, B1 to B9. B1 passed in the game on 24 December. B2 stopped, because the game stood still while the hooks were placed: that is what the scenarios `still-*` are for. Each further run is the lead's decision"
 
 [[allowed]]
 where = "status.json, `state` of a DLL that must stay"
@@ -54,6 +54,16 @@ approved = false
 [[allowed]]
 where = "a world without an hour of its own that can't be read"
 why = "Rust reads it once and counts one lost hour of an unknown date. Here it is asked for again at each batch return until its first update, and then counted apart (`capture.worlds_unread`), so that `dropped_frames` holds hours only. A recording that has nothing else ends with an error in both."
+approved = false
+
+[[allowed]]
+where = "progress, while hooks are placed and taken out"
+why = "`hooks_placed`, `hooks_taken_out` and `game_let_go` stand where Rust has its `publication` lines, and say the same: how often and how long the game stood. Today's recorder shows the last line and reads only `attach_started` and `ready`."
+approved = false
+
+[[allowed]]
+where = "an attach whose hooks can't be placed because the game's threads don't stop in time"
+why = "Rust waits for as long as it takes, with the whole game standing still. Here the game goes on after two ticks of Windows' clock, and we try again for up to a minute; then the attach ends by name, and today's recorder tries again by itself."
 approved = false
 
 [[allowed]]
