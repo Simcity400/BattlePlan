@@ -112,6 +112,8 @@ pub fn Planes.born(planes: Planes, place: u64, began: i32) -> Option<i32> {
 /// Where the cells of a column come from.
 priv enum Source {
     Epoch(record.file.EpochPlace)
+    /// An era that is kept, and the first hour of its epoch.
+    Kept { at: EraPlace, kind: record.file.ColumnKind, first: i32 }
     /// The run's declaration of the table does not name the column.
     Undeclared
 }
@@ -145,11 +147,11 @@ pub fn read(on: record.file.Recording, kept: Kept, wishes: [Wish], at: [record.f
     let pieces = pieces_of(plans, sections)
     let decoded = decode(plans, pieces, sections)
     let read: Vec<Planes> = Vec.with_capacity(plans.len())
-    let next: u64 = 0
+    let (next, codes): (u64, Vec<u16>) = (0, [])
     for i in 0..plans.len() {
         let from = next
         while next < pieces.len() && pieces[next].plan == i { next += 1 }
-        read.push(assemble(plans[i], wishes[i % wishes.len()], pieces.view_of()[from..next], from, mut decoded))
+        read.push(assemble(plans[i], wishes[i % wishes.len()], pieces.view_of()[from..next], from, mut decoded, kept, mut codes))
     }
     read
 }
@@ -180,7 +182,7 @@ priv fn plan(on: record.file.Recording, kept: Kept, wish: Wish, at: record.file.
         }
         let found = on.container.epoch_at(column, run.directory.first, at.hour, mut unpacker) catch { refused => return unreadable_at(at, .None, .Some(refused)) }
         match found {
-            .Some(place) => sources.push(.Epoch(place))
+            .Some(place) => sources.push(if kept.era_for(at.run, record.file.Column { table: wish.table, field }, place, at.hour) is .Some(era) { .Kept { at: era, kind: column.kind, first: place.entry.first } } else { .Epoch(place) })
             .None => return unreadable_at(at, .None, .None)
         }
     }
@@ -256,6 +258,8 @@ priv fn extents_of(plans: [Plan]) -> Vec<record.file.Extent> {
 priv struct Piece {
     plan: u64
     source: u64
+    /// Where the section lies that the epoch begins in.
+    section: u64
     chunks: record.file.Chunks
     /// The cells and changes that are decoded.
     work: u64
@@ -279,12 +283,14 @@ priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
         for j in 0..plans[i].sources.len() {
             let .Epoch(place) = plans[i].sources[j] else { continue }
             let chunks = std.num.max(place.entry.chunks(), 1)
-            let whole = place.entry.keys.to_u64() + place.entry.changes.to_u64()
+            // Columns that share a section also share most of its work, and are cut alike so that they can.
+            let first = place.parts[0].section
+            let whole = if first.slot is .Some(_) { std.num.max(first.extent.raw.to_u64() / 4, place.entry.keys.to_u64()) } else { place.entry.keys.to_u64() + place.entry.changes.to_u64() }
             let a_chunk = std.num.max(whole / chunks, 1)
             // Damage is told when the piece is decoded.
             let apart = (try sections.comes_apart(place.entry, place.parts, plans[i].at.hour)).ok() ?? false
             if plans[i].listed is .Some(rows) {
-                push_listed(mut pieces, i, j, rows, a_chunk, if apart { 1 } else { chunks }, record.file.Chunks.for_rows(plans[i].rows))
+                push_listed(mut pieces, Piece { plan: i, source: j, section: first.extent.offset, chunks: record.file.EVERY_CHUNK, work: 0 }, rows, a_chunk, if apart { 1 } else { chunks }, record.file.Chunks.for_rows(plans[i].rows))
                 continue
             }
             // Rows that were born after the snapshot belong to the last piece.
@@ -293,7 +299,7 @@ priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
             let from: u64 = 0
             while from < std.num.min(chunks, end) {
                 let last = from + step >= std.num.min(chunks, end)
-                pieces.push(Piece { plan: i, source: j, chunks: record.file.Chunks { from, to: if last { end } else { from + step } }, work: a_chunk * std.num.min(step, chunks - from) })
+                pieces.push(Piece { plan: i, source: j, section: first.extent.offset, chunks: record.file.Chunks { from, to: if last { end } else { from + step } }, work: a_chunk * std.num.min(step, chunks - from) })
                 from += step
             }
         }
@@ -302,9 +308,9 @@ priv fn pieces_of(plans: [Plan], sections: record.file.Sections) -> Vec<Piece> {
 }
 
 /// The pieces that hold the listed rows: a chunk each, or all of them in one when the column does not come apart.
-priv fn push_listed(mut pieces: Vec<Piece>, planned: u64, source: u64, rows: [u32], a_chunk: u64, together: u64, every: record.file.Chunks) {
+priv fn push_listed(mut pieces: Vec<Piece>, like: Piece, rows: [u32], a_chunk: u64, together: u64, every: record.file.Chunks) {
     if together > 1 {
-        if !rows.is_empty() { pieces.push(Piece { plan: planned, source, chunks: every, work: a_chunk * together }) }
+        if !rows.is_empty() { pieces.push(Piece { chunks: every, work: a_chunk * together, ..like }) }
         return
     }
     let last: Option<u64> = .None
@@ -312,53 +318,71 @@ priv fn push_listed(mut pieces: Vec<Piece>, planned: u64, source: u64, rows: [u3
         let chunks = record.file.Chunks.holding(row.to_u64())
         if last == .Some(chunks.from) { continue }
         last = .Some(chunks.from)
-        pieces.push(Piece { plan: planned, source, chunks, work: a_chunk })
+        pieces.push(Piece { chunks, work: a_chunk, ..like })
     }
 }
+
+/// Whether two pieces are read from the same bytes for the same rows and hour, so that they may share what they find.
+priv fn Piece.is_beside(piece: Piece, other: Piece, plans: [Plan]) -> bool { piece.section == other.section && piece.chunks == other.chunks && plans[piece.plan].at.hour == plans[other.plan].at.hour }
+
+/// Pieces that one thread decodes one after the other.
+@derive(Copy)
+priv struct Batch { from: u64, to: u64, work: u64 }
 
 /// Decodes the pieces side by side, the largest first, and returns them in the order that was asked.
 priv fn decode(plans: [Plan], pieces: [Piece], sections: record.file.Sections) -> Vec<Decoded> needs { std.tasks.Tasks } {
     let order: Vec<u32> = [i.to_u32() for i in 0..pieces.len()]
-    order.sort_by { a, b => pieces[b.to_u64()].work.cmp(pieces[a.to_u64()].work).then(a.cmp(b)) }
-    let batches: Vec<(u64, u64)> = []
+    order.sort_by { a, b =>
+        let (one, other) = (pieces[a.to_u64()], pieces[b.to_u64()])
+        one.section.cmp(other.section).then(one.chunks.from.cmp(other.chunks.from)).then(plans[one.plan].at.hour.cmp(plans[other.plan].at.hour)).then(a.cmp(b))
+    }
+    let batches: Vec<Batch> = []
     let (from, work) = (0u64, 0u64)
     for i in 0..order.len() {
-        work += pieces[order[i].to_u64()].work
-        if work >= WORTH_A_JOB || i + 1 == order.len() {
-            batches.push((from, i + 1))
+        let piece = pieces[order[i].to_u64()]
+        let is_last = i + 1 == order.len()
+        if i == from || !piece.is_beside(pieces[order[i - 1].to_u64()], plans) { work += piece.work } else { work += piece.work / 4 }
+        if is_last || work >= WORTH_A_JOB && !piece.is_beside(pieces[order[i + 1].to_u64()], plans) {
+            batches.push(Batch { from, to: i + 1, work })
             from = i + 1
             work = 0
         }
     }
-    let done = std.tasks.par_map_dynamic(batches, 1) { batch => [decode_piece(plans, pieces[order[i].to_u64()], sections) for i in batch.0..batch.1] }
+    batches.sort_by { a, b => b.work.cmp(a.work).then(a.from.cmp(b.from)) }
+    let done = std.tasks.for_n_bounded(batches.len(), record.file.READERS) { number =>
+        let events = record.file.SharedEvents.nothing()
+        [decode_piece(plans, pieces[order[i].to_u64()], sections, mut events) for i in batches[number].from..batches[number].to]
+    }
     let planes: Vec<Decoded> = [Decoded.nothing(.None) for _ in pieces]
-    let next: u64 = 0
+    let number: u64 = 0
     for batch in move done {
+        let next = batches[number].from
         for plane in move batch {
             planes[order[next].to_u64()] = move plane
             next += 1
         }
+        number += 1
     }
     planes
 }
 
-priv fn decode_piece(plans: [Plan], piece: Piece, sections: record.file.Sections) -> Decoded {
+priv fn decode_piece(plans: [Plan], piece: Piece, sections: record.file.Sections, mut events: record.file.SharedEvents) -> Decoded {
     let planned = plans[piece.plan]
     // Only epochs come in pieces.
     let .Epoch(place) = planned.sources[piece.source] else { return Decoded.nothing(.None) }
-    let plane = sections.cells_in(place.entry, place.parts, planned.at.hour, piece.chunks) catch { refused => return Decoded.nothing(.Some(refused)) }
+    let plane = sections.cells_beside(place.entry, place.parts, planned.at.hour, piece.chunks, mut events) catch { refused => return Decoded.nothing(.Some(refused)) }
     Decoded { plane, refused: .None }
 }
 
 /// Puts the pieces of a wish together. Their planes begin at number `from` and are taken out of `decoded`.
-priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>) -> Planes {
+priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>, kept: Kept, mut codes: Vec<u16>) -> Planes {
     let empty = record.file.Plane.with_capacity(.Number, 0)
     let planes = Planes { table: wish.table, at: planned.at, standing: planned.standing.clone(), listed: planned.listed.clone(), alive: empty, read: .None, columns: [], held: planned.held, same_rows: planned.same_rows }
     let next: u64 = 0
     for source in 0..planned.sources.len() {
         let first = next
         while next < pieces.len() && pieces[next].source == source { next += 1 }
-        let column = join_pieces(planned, planned.sources[source], pieces[first..next], from + first, mut decoded) catch { refused => {
+        let column = column_at(planned, planned.sources[source], pieces[first..next], from + first, mut decoded, kept, mut codes) catch { refused => {
             planes.refuse(Damage { epoch: first_hour_of(planned.sources[source]), why: .Some(refused) })
             return planes
         } }
@@ -368,10 +392,17 @@ priv fn assemble(planned: Plan, wish: Wish, pieces: [Piece], from: u64, mut deco
     planes
 }
 
-priv fn first_hour_of(source: Source) -> Option<i32> { if source is .Epoch(place) { .Some(place.entry.first) } else { .None } }
+priv fn first_hour_of(source: Source) -> Option<i32> {
+    match source {
+        .Epoch(place) => .Some(place.entry.first)
+        .Kept { first, .. } => .Some(first)
+        .Undeclared => .None
+    }
+}
 
-/// One column from its pieces: all rows one after the other, or only the listed ones.
-priv fn join_pieces(planned: Plan, source: Source, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>) -> record.file.Plane fails { record.file.Refused } {
+/// One column, copied together from what is kept or joined from its pieces: all rows one after the other, or only the listed ones.
+priv fn column_at(planned: Plan, source: Source, pieces: [Piece], from: u64, mut decoded: Vec<Decoded>, kept: Kept, mut codes: Vec<u16>) -> record.file.Plane fails { record.file.Refused } {
+    if source is .Kept { at, kind, .. } { return kept.plane(at, kind, planned.at.hour, planned.listed, mut codes)? }
     if source is .Undeclared { return record.file.Plane.unrecorded(.Number, if planned.listed is .Some(rows) { rows.len() } else { planned.rows }) }
     if planned.listed is .Some(rows) { return pick_rows(rows, source, pieces, decoded.view_of()[from..from + pieces.len()])? }
     let Decoded { plane, refused } = std.mem.replace(mut decoded[from], Decoded.nothing(.None))

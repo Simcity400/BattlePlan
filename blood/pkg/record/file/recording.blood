@@ -81,7 +81,7 @@ pub fn Recording.newer(on: Recording, mut unpacker: Unpacker) -> Option<Recordin
     let .Some(container) = move container else { return .None }
     errdefer container.close()
     container.decoder = on.container.decoder
-    let read = std.tasks.par_map(container.runs) { listed => try container.read_run_after(listed, on) }
+    let read = std.tasks.for_n_bounded(container.runs.len(), READERS) { number => try container.read_run_after(container.runs[number], on) }
     let runs: Vec<Run> = Vec.with_capacity(read.len())
     for result in move read {
         match move result {
@@ -103,7 +103,7 @@ pub fn Recording.close(move recording: Recording) needs { std.sys.Fs } {
 
 /// Reads the runs side by side. When several are damaged, the first by number is the one that is told.
 priv fn Container.every_run(container: Container) -> Vec<Run> needs { Reading, std.tasks.Tasks } fails { Refused } {
-    let read = std.tasks.par_map(container.runs) { listed => try container.read_run(listed) }
+    let read = std.tasks.for_n_bounded(container.runs.len(), READERS) { number => try container.read_run(container.runs[number]) }
     let runs: Vec<Run> = Vec.with_capacity(read.len())
     for result in move read { runs.push((move result)?) }
     runs

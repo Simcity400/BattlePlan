@@ -135,6 +135,7 @@ impl Card {
         self.queue.submit([encoder.finish()]);
         let times = self.bytes(&self.read);
         let word = |at: usize| u64::from_le_bytes(times[at..at + 8].try_into().expect("eight bytes"));
+        pace::sent(1);
         pace::card(word(0), word(8), f64::from(self.queue.get_timestamp_period()));
         pace::answer(pace::hash(&self.bytes(&self.corner)));
     }

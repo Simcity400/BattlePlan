@@ -20,8 +20,7 @@ priv fn value_of(trace: record.file.Trace, cell: u64) -> Option<u64> {
     match trace.cells.states[cell] {
         .Absent => .None
         .Value => .Some(if trace.kind == .Bytes { folded(trace.cells.bytes(cell)) } else { trace.cells.numbers[cell].to_u64() })
-        .Missing => .Some(4)
-        .Unrecorded => .Some(5)
+        .Missing | .Unrecorded => .Some(5)
     }
 }
 

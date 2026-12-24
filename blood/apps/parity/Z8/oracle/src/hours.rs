@@ -1,11 +1,9 @@
 use std::fs::File;
 use std::sync::Arc;
 
-use recording::{At, Cell, Choices, ColumnAt, ColumnId, Field, Generation, Keys, Limits, Line, Place, Reader, RunId, Scalar, TableId, Threads};
+use recording::{At, Cell, Choices, ColumnAt, ColumnId, Field, Generation, Keys, Limits, Line, Place, Reader, RunId, Scalar, Standing, TableId, Threads};
 
 use crate::pace;
-
-const REFUSED: u64 = 5;
 
 #[derive(Clone)]
 pub struct Asked {
@@ -55,13 +53,23 @@ impl Asked {
     }
 }
 
+fn number_of(plane: &Option<ColumnAt<'_>>) -> u64 {
+    match plane.as_ref().map(|plane| &plane.standing) {
+        Some(Standing::Complete) => 0,
+        Some(Standing::Truncated { missing }) => 6 + u64::from(*missing),
+        Some(Standing::Unavailable(_)) => 2,
+        Some(Standing::NotRecorded(_)) => 3,
+        Some(Standing::Withheld(_)) => 4,
+        None => 5,
+    }
+}
+
 pub fn digest(planes: &[Option<ColumnAt<'_>>]) -> Option<u64> {
-    let mut digest = 0;
+    let (mut digest, mut answered) = (0, false);
     for plane in planes {
-        let Some(plane) = plane else {
-            digest = pace::folded(digest, REFUSED);
-            continue;
-        };
+        digest = pace::folded(digest, number_of(plane));
+        let Some(plane) = plane.as_ref().filter(|plane| matches!(plane.standing, Standing::Complete | Standing::Truncated { .. })) else { continue };
+        answered = true;
         for ordinal in 0..plane.values.ordinals() as u32 {
             let (state, value) = match plane.values.at(ordinal) {
                 Cell::Value(Scalar::Int(value)) => (1, value as u64),
@@ -75,5 +83,5 @@ pub fn digest(planes: &[Option<ColumnAt<'_>>]) -> Option<u64> {
             digest = pace::folded(pace::folded(pace::folded(digest, u64::from(ordinal)), state), value);
         }
     }
-    planes.iter().any(Option::is_some).then_some(digest)
+    answered.then_some(digest)
 }

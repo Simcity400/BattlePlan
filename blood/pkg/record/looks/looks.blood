@@ -9,7 +9,8 @@ namespace record.looks
 pub enum Look {
     /// LandCombats: what an attacker sees of it in the lower two bits, what a defender sees above them, each a `Colour`.
     Colour
-    /// DivisionStatus: 0 for the crate of the lowest supply, then 1 and 2, and 3 for no crate.
+    /// DivisionStatus: 0 for the crate of the lowest supply, then 1 and 2, 3 for no crate, and `UNDECIDED`. A division without a value has no
+    /// recorded supply: then the app says nothing of the whole stack.
     Crate
     /// DivisionStatus: 1 where attrition is above the division's own threshold.
     Attrition
@@ -24,6 +25,9 @@ pub const BEHIND: i64 = 1
 pub const EVEN: i64 = 2
 /// A row that the colour needs is missing, or its table was not read in this hour.
 pub const UNKNOWN: i64 = 3
+
+/// The supply is recorded only in the steps that the game shows, and a threshold lies within the step.
+pub const UNDECIDED: i64 = 4
 
 pub fn Look.table(look: Look) -> record.tables.Table { match look { .Colour => .LandCombats, .Crate | .Attrition => .DivisionStatus, .Countries => .NavalCombatDetails } }
 

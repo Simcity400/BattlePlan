@@ -97,21 +97,30 @@ fn Plane.note_runs(mut plane: Plane, runs: [KeyRun], hours: [i32], upto: i32) {
     }
 }
 
-/// Reads the hour of every change, key by key, and counts the ones that are due.
-fn read_hours(mut c: Cursor, mut runs: Vec<KeyRun>, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
-    let hours: Vec<i32> = Vec.with_capacity(std.num.min(replay.changes, c.remaining()))
+/// Reads the hour of every change, key by key, and counts the ones that are due. There are `changes` of them, and `passed` holds a byte or
+/// more for each.
+@overflow(wrap)
+fn read_hours(mut passed: Cursor, mut runs: Vec<KeyRun>, changes: u64, replay: Replay, what: str) -> Vec<i32> fails { Refused } {
+    let hours: Vec<i32> = Vec.filled(changes, 0i32)
+    // A cursor of its own can stay in the processor's registers.
+    let c = passed
+    let (after, through, upto) = (replay.after.to_i64(), replay.through.to_i64(), replay.upto.to_i64())
+    let from: u64 = 0
     for run in mut runs {
-        let hour = replay.after.to_i64()
-        let step: i64 = 1
-        for _ in 0..run.changes {
-            step = step.wrapping_add(c.zigzag()?)
-            let next = hour.wrapping_add(step)
-            if next <= hour || next > replay.through.to_i64() { fail damaged(what, "holds a change outside its part or out of hour order") }
+        let (hour, step, due): (i64, i64, u64) = (after, 1, 0)
+        let to = from + run.changes
+        for at in from..to {
+            step += c.zigzag()?
+            let next = hour + step
+            if next <= hour || next > through { fail damaged(what, "holds a change outside its part or out of hour order") }
             hour = next
-            if hour <= replay.upto.to_i64() { run.due += 1 }
-            hours.push(hour.to_i32())
+            due += if hour <= upto { 1 } else { 0 }
+            hours[at] = hour.to_i32()
         }
+        run.due = due
+        from = to
     }
+    passed.skip(c.position() - passed.position())?
     hours
 }
 
@@ -129,7 +138,7 @@ priv fn Plane.replay_numbers<W: Watcher>(mut plane: Plane, mut c: Cursor, law: N
         let runs = read_key_runs(mut body, chunk - replay.wanted.from, heads[chunk].changes, CHANGE_RUN)?
         let marks = Marks.flagged(body, heads[chunk].changes)?
         body.skip(1 + marks.bits.len())?
-        let hours = read_hours(mut body, mut runs, replay, CHANGE_RUN)?
+        let hours = read_hours(mut body, mut runs, heads[chunk].changes, replay, CHANGE_RUN)?
         plane.note_runs(runs, hours, replay.upto)
         plane.replay_key_numbers(body, runs, hours, marks, law, mut watcher)?
     }

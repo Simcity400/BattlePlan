@@ -217,7 +217,8 @@ pub fn Walker.tell<W: Watcher>(mut walker: Walker, on: Container, place: EpochPl
 
 /// Goes through the decoder for one hour, up to the epoch's last one.
 priv fn tell_all<W: Watcher>(on: Container, place: EpochPlace, wanted: Chunks, first: Opened, mut later: Opened, mut unpacker: Unpacker, mut watcher: W) needs { Reading } fails { Refused } {
-    let plane = open_epoch(first.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut watcher)?
+    let events = SharedEvents.nothing()
+    let plane = open_epoch(first.raw(), place.entry, place.parts[0], place.entry.last, wanted, mut events, mut watcher)?
     for part in parts_due(place.parts, place.entry.last)[1..] {
         let _read = later.open(on, part.section.extent, mut unpacker)?
         plane.replay_part(own_bytes(later.raw(), part.section)?, place.entry, part, place.entry.last, wanted, mut watcher)?

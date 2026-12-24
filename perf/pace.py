@@ -11,11 +11,11 @@
 A COMMAND starts a program that holds blood/pkg/pace/native/pace.c and answers its turns; what follows the program's name is
 handed on. On Linux a program that ends in .exe is started with Wine.
 
-`run` starts five programs at once and lets one of them work at a time: Rust, Blood, Rust again (the control), and Rust and
-Blood with a little work added inside the clock. All do the same rounds on the same input, one after the other, and the
-order changes from pair to pair so that each stands in each place equally often. Fresh programs are started twenty times,
-because where a program lies in memory changes its speed for as long as it runs. A pair is one turn of each; a turn counts
-as the mean of its rounds. Judged is one of these clocks, none of which goes on while others have the processor:
+`run` starts three programs at once and lets one of them work at a time: Rust, Blood, and Rust again (the control). All do the
+same rounds on the same input, one after the other, each once as it is and once with a little work added inside the clock,
+and the order of these six turns changes from pair to pair so that each stands in each place equally often. Fresh programs are
+started twenty times, because where a program lies in memory changes its speed for as long as it runs. A pair is one turn of
+each; a turn counts as the mean of its rounds. Judged is one of these clocks, none of which goes on while others have the processor:
     chain    what must run one after another on four cores, and the card. All rows of the speed gate are judged by it
     thread   the cycles that the thread itself ran, for a piece of the app that works on one thread. What helpers did beside
              it is printed as missing
@@ -27,14 +27,16 @@ The chain counts the threads at the marks that the program sets where one stage 
 computer with free cores would need: of each stage the busiest thread, or all threads divided by the cores, or the time that
 the program itself asked a timer for, whichever is most; then the time that the card took by its own clock. A turn of the app
 that works on one thread and ends its clock at the last send is a chain of one stage and needs no marks. A mark costs about a
-microsecond. It is the least that a free computer needs: waking threads and uneven work come on top.
+microsecond. Waking threads and uneven work come on top of it on a free computer. Where a stage keeps both threads of every
+core busy it can also be longer than the time that passes, by a quarter where it was tried, because both count their cycles:
+that can cost a program a pass and never give it one.
 
 Each start gives one figure: the mean of the ratios of its pairs (of their logarithms) without the lowest and the highest fifth.
 The result is the mean over the starts, and its 95 percent interval is Student's over the starts, because pairs of the same
 programs are not independent of each other. This rule was chosen on runs of a program against itself, before Rust and Blood
 were paired for the first time. With `--at 95` each start gives the 95th percentile of all its rounds instead. A run counts
 only if
-    the answers of all five were equal in every round. Of an operation that may show another hour than the one asked for, only
+    the answers of all were equal in every round. Of an operation that may show another hour than the one asked for, only
     rounds with the exact picture have to be, and Blood has to be exact in all of them. If Rust was not, it does the same turns
     once more behind each start's pairs, with as much time as it wants, and its exact pictures are what all others are held
     against. Its share of exact rounds is printed,
@@ -42,15 +44,16 @@ only if
     the control is the Rust program, and its whole interval lies within 3 percent of 1,
     the added work is read back: 10 us within 2 us on both sides, or for a long operation a tenth of it within a fifth, on the
     card a tenth more layers,
-    the clocks of all five go at the same rate within 2 percent (all are converted by the middle one), and no thread ran longer
+    the clocks of all three go at the same rate within half a percent (all are converted by the middle one), and no thread ran longer
     than the time that passed.
-Otherwise it says so and ends with 3.
+Otherwise it says so and ends with 3. A row with a goal in milliseconds is judged by Blood's length alone: there the control and
+what was added to Rust are only told.
 
 With `--row` the run is held against that row of operations.toml: on four cores with two threads each, by the chain, at the
-row's percentile. It ends with 4 when the row does not hold in it, that is unless
+row's percentile, a cold row without a round to warm up. It ends with 4 when the row does not hold in it, that is unless
     the upper end of Blood against Rust is at most a tenth, and the upper end of Blood's own length at most a tenth of the
     committed baseline. A row with a goal of the user's own (goal_ms) has that in place of both. Where the baseline timed a map
-    that stood still, only the comparison with Rust counts,
+    that stood still, only the comparison with Rust counts. Neither the first round of a start nor its slowest is worse than Rust's,
     Blood holds no more memory than Rust in the same turns, nor than the baseline: of its own and committed, now and at most,
     and of the card. The baseline's own 5 percent are allowed,
     Blood's other threads do no more than Rust's outside the clock, between the rounds and in the 50 ms behind each turn,
@@ -68,14 +71,15 @@ of the same two programs, and the rows are judged on the finished app.
 
 `chain` prints the chain of one program and with `--wall` the time that passed beside it, for a machine that does nothing else
 (perf/alone.py). A goal in milliseconds needs that as well: there the time that passed has to stay below it too, for the part
-without a card.
+without a card, and every picture has to be the exact one. Whether the machine is free is looked at while the program waits.
 
 `prove` tries the judging on made-up runs, and with a program its clocks, the marks, the rounds that only warm up, the memory
 and the work outside the clock on work whose size is known. The harness in the program does that work itself, so every program
 that holds it can be tried. `--floors` prints beside a run what an empty send and one triangle over the whole picture take.
 
-Pairs and `prove` belong on Windows itself, where a thread's clock counts cycles. Under Wine it counts the nanoseconds that the
+Pairs and `prove` belong on Windows itself, where a thread's clock counts cycles. Under Wine 9 it counts the nanoseconds that the
 thread ran, and a machine whose speed changes makes them wander by several percent. The runs notice it and count for nothing.
+Wine 12 lets no program ask Linux for its clocks: there answers can be compared and nothing timed.
 
 `table` prints the 59 operations of perf/desktop-baseline.toml with what perf/operations.toml says of each.
 """
@@ -94,6 +98,7 @@ from pace_program import Program, lengths, orders, started_with
 from pace_prove import prove
 
 ADDED_SHARE = 0.1
+REST_S = 1.0
 LONG_US = 500.0
 
 
@@ -114,6 +119,7 @@ def for_the_row(options):
         row = row_named(options.row)
         options.operation = row["number"] if options.operation is None else options.operation
         options.name, options.clock, options.at, options.cores = options.row, "chain", row.get("at", 0), options.cores or CORES
+        options.warm = row.get("warm", options.warm)
     if options.operation is None:
         raise Failed("--operation or --row is missing")
 
@@ -126,9 +132,7 @@ def card_floors(program):
 def run(options, begin):
     for_the_row(options)
     commands = {"rust": options.rust, "blood": options.blood or options.rust, "control": options.rust}
-    if not options.no_added:
-        commands |= {"rust_added": options.rust, "blood_added": options.blood or options.rust}
-    turns = orders(list(commands), options.seed)
+    turns = orders([*commands] if options.no_added else [*commands, *(side + "_added" for side in commands)], options.seed)
     began, cores = time.monotonic(), options.cores or CORES
     more, how = round(options.input * ADDED_SHARE), {"marks": int(options.clock == "chain"), "empty": options.empty_cache, "after": options.after}
 
@@ -146,8 +150,10 @@ def run(options, begin):
         for start in range(options.starts):
             programs = {}
             try:
-                for side in next(turns):
+                for side in commands:
                     programs[side] = begin(commands[side], options.cores * options.threads)
+                for program in programs.values():
+                    program.ready()
                 rates = {side: programs[side].hz["thread"] for side in programs}
                 for program in programs.values():
                     program.hz["thread"] = median(list(rates.values()))
@@ -163,13 +169,15 @@ def run(options, begin):
                     line["added_ns"][side] = ADDED_SHARE * length if options.added_share or length > LONG_US * 1000 else ADDED_US * 1000
                     if options.clock == "card":
                         line["added_ns"][side] = more / options.input * length if options.input else 0
+                line["added_ns"]["control"] = line["added_ns"]["rust"]
                 write(line)
                 late = set()
                 for pair in range(options.pairs):
                     at, held = options.input + (pair * (options.warm + options.count) if options.walk else 0), {}
                     for side in next(turns):
-                        extra = line["added_ns"][side.removesuffix("_added")] if side.endswith("_added") else 0
-                        held[side] = turn(programs[side], at + more) if extra and options.clock == "card" else turn(programs[side], at, extra)
+                        plain = side.removesuffix("_added")
+                        extra = line["added_ns"][plain] if side != plain else 0
+                        held[side] = turn(programs[plain], at + more) if extra and options.clock == "card" else turn(programs[plain], at, extra)
                     if any(one["behind"] for one in held["rust"]["rounds"]):
                         late.add(at)
                     write({"start": start, "pair": pair, "at": at, "sides": held})
@@ -202,9 +210,17 @@ def chain(options, begin):
     """What must run one after another, and on a free machine the time that passed."""
     for_the_row(options)
     print(f"{options.program}\n  operation {options.operation}, input {options.input}, for {options.cores} cores with {options.threads} threads each")
-    found, walls, firsts, others, peaks = [], [], [], [], []
+    found, passed, firsts, others, peaks, resting = [], [], [], [], [], []
+
+    def busy_for(seconds):
+        idle, whole = machine_ticks()
+        time.sleep(seconds)
+        idle2, whole2 = machine_ticks()
+        return 1 - (idle2 - idle) / max(whole2 - whole, 1e-9)
+
     for _ in range(options.starts):
-        program = begin(options.program, options.cores * options.threads)
+        program = begin(options.program, options.cores * options.threads).ready()
+        resting.append(busy_for(REST_S))
         try:
             for at in range(options.pairs):
                 asked = options.input + (at * options.count if options.walk else 0)
@@ -212,7 +228,7 @@ def chain(options, begin):
                 idle, whole = machine_ticks()
                 rounds, memory = program.turn(options.operation, asked, options.warm, options.count, empty=options.empty_cache)
                 idle2, whole2 = machine_ticks()
-                walls.extend(one["wall"] for one in rounds)
+                passed.extend({"wall": one["wall"], "behind": one["behind"]} for one in rounds)
                 firsts.append(rounds[0]["wall"])
                 peaks.append(memory["peak_committed"])
                 ran = sum(one["process"] for one in rounds) / 1e9
@@ -227,13 +243,17 @@ def chain(options, begin):
     long, cards = [one["chain"] for one in found], [one["card"] for one in found]
     print(f"  one after another{', the card with it' if any(cards) else ''}: median {shown(median(long))}, 95th {shown(quantile(long, 0.95))}, "
           f"of {shown(median([1000 * sum(total for _, _, total in one['stages']) for one in found]))} work in all threads" + (f" and {shown(median(cards))} of the card" if any(cards) else ""))
+    late = sum(bool(one["behind"]) for one in (*found, *passed))
+    if late:
+        print(f"  NOT THE EXACT PICTURE in {late} of {len(found) + len(passed)} rounds")
+    walls = [one["wall"] for one in passed]
     if options.wall:
         print(f"  passed: median {shown(median(walls))}, 95th {shown(quantile(walls, 0.95))}, slowest {shown(max(walls))}, first of a turn {shown(median(firsts))}")
-        print(f"  others had at most {max(others, default=0):.1%} of the machine, {median(others or [0]):.1%} at the median; memory at most {max(peaks) / 1048576:.0f} MiB")
+        print(f"  the machine was busy for {median(resting):.1%} of the time while the program waited. While it worked others, Wine among them, had {median(others or [0]):.1%} at the median; memory at most {max(peaks) / 1048576:.0f} MiB")
         print(f"  passed / one after another: {median(walls) / median(long):.3f}")
     if options.out:
-        note = {"kind": "free", "row": options.row, "program": identity(options.program), "cores": options.cores, "others": others or [0.0], "began": now()}
-        Path(options.out).write_text("".join(json.dumps(line) + "\n" for line in (note, *found, *({"wall": wall} for wall in walls))), encoding="utf-8")
+        note = {"kind": "free", "row": options.row, "program": identity(options.program), "cores": options.cores, "resting": resting, "began": now()}
+        Path(options.out).write_text("".join(json.dumps(line) + "\n" for line in (note, *found, *passed)), encoding="utf-8")
     return 0
 
 

@@ -18,12 +18,12 @@ SHARE_WITHIN = 0.2
 GOAL = 0.1
 LEAST_STARTS = 5
 LEAST_RUNS = 3
-SAME_RATE = 0.02
+SAME_RATE = 0.005
 PAST_THE_WALL = 1.02
 HELPERS = 0.05
 OUTSIDE_SHARE = 0.05
 UNTOLD_SHARE, UNTOLD_US = 0.5, 200.0
-OTHERS_ON_A_FREE_MACHINE = 0.02
+BUSY_ON_A_FREE_MACHINE = 0.02
 COUNTS, FOR_NOTHING, NOT_MET = 0, 3, 4
 MEMORY = {"private": "private", "committed": "committed", "peak_private": "private at most", "peak_committed": "committed at most", "card": "card"}
 
@@ -67,6 +67,8 @@ def interval(groups):
 
 
 def interval_of_logs(groups):
+    if min(map(min, groups)) <= 0:
+        raise Failed("a round took no time by this clock")
     return tuple(map(math.exp, interval([[math.log(value) for value in group] for group in groups])))
 
 
@@ -90,6 +92,8 @@ def operations():
         faults += [f"{row['name']}: the baseline has no memory called {name}" for name in row["memory"] if name not in scenes]
         if row["name"].endswith("_p95") and row.get("at") != 95:
             faults.append(f"{row['name']} is not judged at its 95th percentile")
+        if "_cold" in row["name"] and row.get("warm") != 0:
+            faults.append(f"{row['name']} may not warm up")
         if not faults:
             row.update(baseline_ms=held[row["name"]]["baseline_ms"], spread_ms=held[row["name"]]["spread_ms"], mem_noise=baseline["mem_noise_pct"],
                        memory_mib={name: scenes[name] for name in row["memory"]})
@@ -203,6 +207,9 @@ def conditions(run, row, result):
         found["a tenth of Rust"] = result["high"] <= GOAL, f"{result['ratio']:.4f} [{result['low']:.4f}, {result['high']:.4f}]"
         if goal_ms(row):
             found["a tenth of the baseline"] = high <= goal_ms(row) * 1e6, f"{shown(point)} [{shown(low)}, {shown(high)}], allowed {goal_ms(row):.4g} ms"
+        for name, of in (("the first round", lambda rounds: rounds[0]), ("the slowest round", max)):
+            ratio = interval_of_logs([[of([one[run.clock] for one in run.rounds("blood", group)]) / of([one[run.clock] for one in run.rounds("rust", group)])] for group in run.groups])
+            found[name] = ratio[2] <= 1, f"{ratio[0]:.4f} [{ratio[1]:.4f}, {ratio[2]:.4f}] of Rust's in each start, allowed 1"
     grown = {MEMORY[name]: ratio for name, ratio in result["memory"].items() if ratio[2] > noise}
     found["memory beside Rust"] = not grown, ", ".join(f"{name} {ratio[0]:.2f} [{ratio[1]:.2f}, {ratio[2]:.2f}]" for name, ratio in grown.items()) or f"nothing over {noise:.2f}"
     over = []
@@ -241,8 +248,8 @@ def faults_of(run):
     if run.behind("blood")[0] < 1:
         faults.append("Blood showed another hour than the one asked for")
     programs = note["programs"]
-    if programs["control"] != programs["rust"] or programs.get("rust_added", programs["rust"]) != programs["rust"] or programs.get("blood_added", programs["blood"]) != programs["blood"]:
-        faults.append("the control is not the program it stands for")
+    if programs["control"] != programs["rust"]:
+        faults.append("the control is not the Rust program")
     rates = [rate for one in run.starts.values() for rate in one["rates"].values()]
     if max(rates) > min(rates) * (1 + SAME_RATE):
         faults.append(f"the clocks go at rates from {min(rates) / 1e9:.4f} to {max(rates) / 1e9:.4f} GHz")
@@ -251,19 +258,23 @@ def faults_of(run):
         faults.append(f"a thread ran {past:.3f} times as long as the time that passed")
     if note["row"] and (run.clock, note["at"]) != ("chain", row_named(note["row"]).get("at", 0)):
         faults.append("a row is judged by the chain and at its own percentile")
+    if note["row"] and "blood_added" not in run.sides:
+        faults.append("a row is judged with work added, so that it can be read back")
     return faults, lines
 
 
 def tell(run, say=print):
     """Prints what a run says. Gives back the figures, with `code`: how the command ends."""
     note, clock = run.note, run.clock
+    row = row_named(note["row"]) if note["row"] else {}
     kept = [one for one in (f"on {note['cores']} cores" if note["cores"] else "", "the cache emptied before each round" if note["emptied"] else "") if one]
-    say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, input {note['input']}, by the {clock} clock{f', the {run.share:.0%} percentile' if run.share else ''}, "
+    place = f", the {note['at']}th percentile" if run.share else ""
+    say(f"\n{note['name'] or 'operation ' + str(note['operation'])}, input {note['input']}, by the {clock} clock{place}, "
         f"{len(run.groups)} starts, {len(run.pairs)} pairs, turns of {note['count']} rounds{''.join(', ' + one for one in kept)} ({note['began']})")
     faults, lines = faults_of(run)
     for line in lines:
         say(line)
-    for side in run.sides:
+    for side in (*run.plain, *(side for side in ("rust_added", "blood_added") if side in run.sides)):
         every = [one[clock] for one in run.rounds(side)]
         firsts = [group[0]["sides"][side]["rounds"][0][clock] for group in run.groups]
         mib = {name: median(run.held(side, name)) for name in MEMORY}
@@ -273,8 +284,7 @@ def tell(run, say=print):
     point, low, high = run.ratio("control", "rust")
     good = 1 - CONTROL_WITHIN <= low and high <= 1 + CONTROL_WITHIN
     say(f"  control      Rust / Rust  {point:.4f}  [{low:.4f}, {high:.4f}]  {'within' if good else 'NOT within'} {CONTROL_WITHIN:.0%}")
-    if not good:
-        faults.append("the control is not 1")
+    unsure = [] if good else ["the control is not 1"]
     for plain in ("rust", "blood"):
         if plain + "_added" not in run.sides:
             continue
@@ -285,7 +295,11 @@ def tell(run, say=print):
         good = 1 - within <= low and high <= 1 + within
         say(f"  added {plain:<6} {shown(ns)} asked, {shown(point * ns)} read back  [{shown(low * ns)}, {shown(high * ns)}]  {'found' if good else 'NOT found'}")
         if not good:
-            faults.append(f"what was added to {plain} is not read back")
+            (unsure if plain == "rust" else faults).append(f"what was added to {plain} is not read back")
+    if row.get("goal_ms") and unsure:
+        say("  the ratio proves nothing here, but this row has a goal of its own that does not go by it: " + "; ".join(unsure))
+    else:
+        faults += unsure
     floors(run, say)
     result = {"name": note["name"], "row": note["row"], "clock": clock, "emptied": note["emptied"], "faults": faults, "exact_rust": run.behind("rust")[0]}
     if note["blood"]:
@@ -310,7 +324,6 @@ def tell(run, say=print):
                 if is_untold(least["passed"], least[clock]):
                     say(f"  A WAIT THAT NOBODY TOLD OF, or a full computer: {side} never passed a round in less than {shown(least['passed'])}, its {clock} says {shown(least[clock])}")
         if note["row"] and not faults:
-            row = row_named(note["row"])
             result["conditions"] = {name: held[0] for name, held in say_conditions(conditions(run, row, result), say).items()}
     result["code"] = FOR_NOTHING if faults else COUNTS if all(result.get("conditions", {"": True}).values()) else NOT_MET
     say("  THIS RUN COUNTS FOR NOTHING: " + "; ".join(faults) if faults else f"  this run counts{'' if 'conditions' not in result else ', and the row holds in it' if result['code'] == COUNTS else ', and THE ROW DOES NOT HOLD in it'}")
@@ -370,9 +383,11 @@ def judge(files, say=print):
             no.append("the runs are not of the same programs")
         passed = [free_run(lines, row) for lines in free]
         for lines, one in zip(free, passed, strict=True):
-            if one["others"] > OTHERS_ON_A_FREE_MACHINE:
-                still.append(f"others had {one['others']:.1%} of the machine that should have been free")
-        settled = [one for one in passed if one["others"] <= OTHERS_ON_A_FREE_MACHINE]
+            if one["busy"] > BUSY_ON_A_FREE_MACHINE:
+                still.append(f"the machine that should have been free was busy for {one['busy']:.1%} of the time while the program waited")
+        settled = [one for one in passed if one["busy"] <= BUSY_ON_A_FREE_MACHINE]
+        if not all(one["exact"] for one in settled):
+            no.append("Blood showed another hour than the one asked for on the free machine")
         for condition in {condition for _, one in counted for condition in one["conditions"]}:
             holds = [one["conditions"][condition] for _, one in counted]
             if False in holds:
@@ -393,7 +408,7 @@ def judge(files, say=print):
 
 def free_run(lines, row):
     """What a run of `pace.py chain` on a free machine shows of a row."""
-    passed = quantile([one["wall"] for one in lines if "wall" in one], row.get("at", 50) / 100)
+    passed = quantile([one["wall"] for one in lines if "wall" in one and "chain" not in one], row.get("at", 50) / 100)
     least = min((one for one in lines if "chain" in one), key=lambda one: one["passed"] - one["chain"])
     allowed = goal_ms(row)
-    return {"others": median(lines[0]["others"]), "passed": passed, "within": allowed is None or passed <= allowed * 1e6, "told": not is_untold(least["passed"], least["chain"])}
+    return {"busy": median(lines[0]["resting"]), "exact": not any(one.get("behind") for one in lines), "passed": passed, "within": allowed is None or passed <= allowed * 1e6, "told": not is_untold(least["passed"], least["chain"])}

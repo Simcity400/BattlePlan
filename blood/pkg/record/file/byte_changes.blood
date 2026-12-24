@@ -224,7 +224,7 @@ priv fn Plane.replay_bytes_chunk<W: Watcher>(
     for at in 0..changes {
         if marks.state(at) == .Missing { reasons.push(c.zigzag()?) }
     }
-    let hours = read_hours(mut c, mut runs, replay, CHANGE_RUN)?
+    let hours = read_hours(mut c, mut runs, changes, replay, CHANGE_RUN)?
     plane.note_runs(runs, hours, replay.upto)
     let xors = if codec == .Xors { XorPlanes.read(mut c, values_in(marks, changes))? } else { XorPlanes.none() }
     let value: Vec<u8> = []
