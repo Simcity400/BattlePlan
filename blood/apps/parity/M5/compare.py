@@ -1,0 +1,179 @@
+"""Compares unit M5 with the Rust app's own code: land, water, sky, trees, snow and weather, on the processor and on the card.
+
+    python blood/apps/parity/M5/reference.py TREE OUT          builds the Rust side
+    python blood/apps/parity/M5/compare.py --rust OUT/m5.exe --blood PROGRAM --game GAME --stacks STACKS --work WORK --dxc DXC
+        [--recording FILE --hours FILE] [--dump] [KIND ..]
+
+KIND is `land:STACK`, `trees:STACK`, `snow:STACK`, `weather:STACK`, `pictures:STACK` or
+`pictures=3,15:STACK` (only those). `ahead:STACK` is ours alone: whether the load compiles all shaders of the first picture. STACK is a user folder below
+--stacks, or `spoilt` or `high`: the plain game with a visual mod that is made here. `snow` reads the
+hours `RUN HOUR` of --hours in --recording. Both programs write named pieces of bytes, equal only byte for byte. A Rust answer stays
+until another program or other cases are given. `--dump` keeps the pictures of `pictures` that differ and says how far."""
+import argparse
+import hashlib
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).parent))
+import cases
+
+spec = importlib.util.spec_from_file_location("m1_compare", Path(__file__).parents[1] / "M1/compare.py")
+shared = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(shared)
+
+MADE = {"land": lambda: cases.cameras(600, 11), "trees": lambda: cases.cameras(1500, 12), "weather": cases.sky, "pictures": cases.pictures}
+
+
+def look(work, stacks, game, name):
+    """The plain game with a mod that is only looked at: `spoilt` breaks shaders, a tree and its tint, so that both sides have to fall
+    back to the game's own files; `high` has the water stand higher, the weather end lower, and one tree look like another."""
+    user, mod = work / f"stacks/{name}", work / f"mods/{name}"
+    if user.exists():
+        return user
+    forest, beech = ("gfx/models/mapitems/trees/" + tree for tree in ("forest_dunge.mesh", "beech_blend.mesh"))
+    put = lambda path, data: ((mod / path).parent.mkdir(parents=True, exist_ok=True), (mod / path).write_bytes(data))
+    read = lambda path: (game / path).read_bytes()
+    if name == "spoilt":
+        put("gfx/FX/pdxmap.shader", read("gfx/FX/pdxmap.shader").replace(b"clip( WATER_HEIGHT -", b"clip( nothing_there -"))
+        for shader in ("pdxwater", "sky", "tree", "particle"):
+            put(f"gfx/FX/{shader}.shader", read(f"gfx/FX/{shader}.shader").replace(b"return ", b"return nothing_there + "))
+        put(forest, read(forest)[:300])
+        put("map/terrain/Tree_tint.bmp", read("map/terrain/Tree_tint.bmp")[:40])
+    else:
+        put("gfx/FX/constants.fxh", read("gfx/FX/constants.fxh").replace(b"WATER_HEIGHT = 9.5f", b"WATER_HEIGHT = 10.5f"))
+        put("common/defines/look.lua", b"NDefines.NGraphics.WEATHER_DISTANCE_CUTOFF = 700\nNDefines.NGraphics.WEATHER_PLAYBACK_RATE = 0.5\n")
+        put(forest, read(beech))
+    shutil.copytree(stacks / "vanilla", user)
+    (user / "mod").mkdir(exist_ok=True)
+    (user / "mod/look.mod").write_text(f'name="a look"\npath="{mod.resolve().as_posix()}"\nsupported_version="1.*"\n', encoding="utf-8")
+    return user
+
+
+def run(program, arguments, env, what):
+    done = subprocess.run([str(program), *map(str, arguments)], env=env, capture_output=True, text=True, errors="replace", timeout=1800)
+    for line in done.stderr.splitlines():
+        print(f"{what}: {program.name}: {line[:400]}")
+    if done.returncode:
+        print(f"{what}: {program.name} ended with {done.returncode}")
+        sys.exit(1)
+
+
+def floats(half):
+    sign, exponent, rest = half >> 15, half >> 10 & 31, half & 1023
+    value = rest * 2.0**-24 if exponent == 0 else (1 + rest / 1024) * 2.0 ** (exponent - 15) if exponent < 31 else float("inf")
+    return -value if sign else value
+
+
+def far(one, other):
+    a, b = one.read_bytes(), other.read_bytes()
+    if len(a) != len(b):
+        return f"{len(a)} and {len(b)} bytes"
+    texel = 8 if "land" in one.name or "water" in one.name or "trees" in one.name and "shadowed" not in one.name or "sky" in one.name or "particles" in one.name or "hatch" in one.name else 4
+    places = [at for at in range(0, len(a), texel) if a[at:at + texel] != b[at:at + texel]]
+    if not places:
+        return "equal"
+    shown = [f"texel {at // texel}: {a[at:at + texel].hex()} {b[at:at + texel].hex()}" for at in places[:: max(1, len(places) // 4)][:4]]
+    worst = max(abs(floats(x) - floats(y)) for at in places[:20000] for x, y in zip(struct.unpack("<4H", a[at:at + 8]), struct.unpack("<4H", b[at:at + 8]))) if texel == 8 else max(abs(x - y) for at in places[:20000] for x, y in zip(a[at:at + texel], b[at:at + texel]))
+    return f"{len(places)} of {len(a) // texel} texels, at most {worst}: " + "; ".join(shown)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    for name in ("rust", "blood", "game", "stacks", "work", "dxc", "recording", "hours"):
+        parser.add_argument(f"--{name}", type=Path, required=name not in ("recording", "hours"))
+    parser.add_argument("--dump", action="store_true")
+    parser.add_argument("kinds", nargs="+")
+    args = parser.parse_args()
+    args.work.mkdir(parents=True, exist_ok=True)
+    own = args.work / "own"
+    env = dict(os.environ, LOCALAPPDATA=str(own), APPDATA=str(own), BATTLEPLAN_CACHE=str(own / "cache"))
+    rust_id = hashlib.sha256(args.rust.read_bytes()).hexdigest()[:12]
+    bad = total = count = 0
+    for kind in args.kinds:
+        what, stack = kind.split(":")
+        what, _, only = what.partition("=")
+        env.pop("M5_VISUAL", None)
+        user = args.stacks / stack
+        if stack in ("spoilt", "high"):
+            user = look(args.work, args.stacks, args.game, stack)
+            env["M5_VISUAL"] = "mod/look.mod"
+        if what == "snow":
+            name = f"snow-{stack}-{args.recording.stem}-{args.hours.stem}-{rust_id}"
+            rust, given = args.work / f"{name}.rust", args.work / f"{name}.given"
+            first, second = [args.recording, args.hours, given], [args.dxc, given, args.hours]
+        elif what != "ahead":
+            made = bytes(cases.pictures(only.split(",")) if only else MADE[what]())
+            name = f"{what}-{stack}-{hashlib.sha256(made).hexdigest()[:8]}-{rust_id}"
+            case, rust, given = args.work / f"{name}.cases", args.work / f"{name}.rust", args.work / f"{name}.given"
+            case.write_bytes(made)
+            first, second = [case] + [given] * (what == "pictures"), [args.dxc, case] + [given] * (what == "pictures")
+            if args.dump:
+                for side, more in (("rust", first), ("blood", second)):
+                    (args.work / f"dump-{side}").mkdir(exist_ok=True)
+                    more.append(args.work / f"dump-{side}")
+        blood = args.work / f"{what}-{stack}.blood"
+        if what == "ahead":
+            shutil.rmtree(args.work / "cache-ahead", ignore_errors=True)
+            run(args.blood, [what, args.game, user, args.work / "cache-ahead", blood, args.dxc, "-"], env, kind)
+            line = dict(shared.pieces(blood))["ahead"].decode()
+            count, bad = count + 1, bad + (line != "true shaders ahead, 0 later")
+            print(f"{kind}: {line}")
+            continue
+        if args.dump or not rust.is_file():
+            run(args.rust, [what, args.game, user, args.work / "cache-rust", rust, *first], env, kind)
+        blood.unlink(missing_ok=True)
+        run(args.blood, [what, args.game, user, args.work / "cache-blood", blood, *second], env, kind)
+        left, right = list(shared.pieces(rust)), list(shared.pieces(blood))
+        if what == "pictures" and only:
+            left = [one for one in left if not one[0].startswith("quality") or one[0] in dict(right)]
+        if sorted(one[0] for one in left) != sorted(one[0] for one in right):
+            print(f"{kind}: DIFFERS in its pieces: Rust {[one[0] for one in left if one[0] not in dict(right)][:20]}, Blood {[one[0] for one in right if one[0] not in dict(left)][:20]}")
+            bad += 1
+        ours, wrong = dict(right), 0
+        for piece, data in left:
+            count += 1
+            total += len(data)
+            if piece in ours and ours[piece] != data:
+                wrong += 1
+                if wrong <= 25:
+                    print(f"{kind}: {piece} DIFFERS: {told(piece, data, ours[piece])}")
+        bad += wrong
+        print(f"{kind}: {len(left)} pieces, {wrong} differ")
+        if what == "pictures":
+            print(f"{kind}: " + passes(left, ours))
+            if args.dump:
+                for file in sorted((args.work / "dump-rust").glob("*.raw"), key=lambda file: (int(file.name.split("-")[0]), file.stat().st_mtime_ns)):
+                    other = args.work / "dump-blood" / file.name
+                    line = far(file, other) if other.is_file() else "missing"
+                    if line != "equal":
+                        print(f"  {file.stem}: {line}")
+    print(f"M5: {count} pieces, {total:,} bytes compared, {bad} differ")
+    sys.exit(bool(bad))
+
+
+def told(piece, one, other):
+    if piece.startswith("picture ") and "refusals" not in piece:
+        a, b = (struct.unpack(f"<{len(side) // 4}I", side) for side in (one, other))
+        return f"passes {[at // 3 for at in range(0, max(len(a), len(b)), 3) if a[at:at + 3] != b[at:at + 3]]}, texels changed: Rust {list(a[2::3])}, Blood {list(b[2::3])}"
+    return shared.where(one, other)
+
+
+def passes(left, ours):
+    """How many passes were compared, and how many of them changed anything in their picture."""
+    drawn = all_ = 0
+    for piece, data in left:
+        if piece.startswith("picture ") and "refusals" not in piece:
+            changed = struct.unpack(f"<{len(data) // 4}I", data)[2::3]
+            all_ += len(changed)
+            drawn += sum(own > 0 for own in changed)
+    return f"{all_} passes, {drawn} of which drew something"
+
+
+if __name__ == "__main__":
+    main()

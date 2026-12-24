@@ -1,0 +1,493 @@
+/// How the models of a picture reach the card: a row for each body in view, and one draw for all that are alike.
+///
+/// Every picture begins anew, `begin`. For the solid things and then for those that shine through M2 calls `list` for each camera of
+/// `map.base.views` and adds the crowds in the order of the Rust app: the table, houses of towns, buildings, units, bridges, aircraft,
+/// trains. What the light sees goes into a list of its own. `settle` writes what differs from the picture before, `bind` ties the
+/// buffers, and `draw` records a list.
+namespace map.models
+
+/// Words of a figure's own block: where it stands, eight numbers for its shader, and nothing behind them.
+priv const OBJECT_WORDS: u64 = 52
+priv const PLACE_WORDS: u64 = 16
+priv const OWN_WORDS: u64 = 24
+/// Words from one block of first rows to the next.
+priv const STEP_WORDS: u64 = 64
+
+/// One kind of figures of a picture.
+@derive(Copy)
+pub struct Cast {
+    pub library: view Library
+    pub art: view Art
+    pub ways: view Ways
+    /// How much of it shows, for trains.
+    pub alpha: f32 = 1.0f32
+}
+
+@derive(Copy, Eq)
+priv struct Draw {
+    pass: u32
+    set: u32
+    /// Bytes at which its blocks stand: the frame's, its own and its bones' where no rows are read, and its first rows.
+    frame: u32
+    own: u32
+    bones: u32
+    first_rows: u32
+    vertices: u32
+    skin: u32
+    corners: u32
+    first: u32
+    count: u32
+    base: i32
+    instances: u32
+    /// Which of the arts its buffers are from.
+    art: u32
+}
+
+/// Bodies of one model on one copy of the map at one level: their rows lie one behind the other.
+@derive(Copy)
+priv struct Block { model: u32, body: u32, level: u32, copy: u32, is_played: bool, count: u32 }
+@derive(Copy)
+priv struct Unit { look: u32, block: u32, slot: u32, own: [f32; 8] }
+/// Draws that become one.
+@derive(Copy)
+priv struct Group { block: u32, piece: u32, way: Way, band: u32, first: u32, count: u32 }
+/// Rows of a block at a width.
+@derive(Copy)
+priv struct Region { block: u32, words: u32, is_skin: bool, first: u32 }
+
+/// Words on the card that stay from picture to picture, so that only what differs is written.
+priv struct Held {
+    words: Vec<u32> = []
+    card: Vec<u32> = []
+    buffer: map.base.Growing
+}
+priv fn Held.settle(mut held: Held, card: wgpu.Card, mut writes: map.base.Writes) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    while held.words.len() < STEP_WORDS { held.words.push(0) }
+    if held.buffer.fit(card, held.words.len() * 4, 16384)? { held.card.clear() }
+    let to = held.buffer.buffer()
+    let (size, same) = (held.words.len(), std.num.min(held.card.len(), held.words.len()))
+    let at: u64 = 0
+    while at < size {
+        let end = std.num.min(at + STEP_WORDS, size)
+        if end > same || held.words.view_of()[at..end] != held.card.view_of()[at..end] { writes.put(to, at * 4, held.words.view_of()[at..end]) }
+        at = end
+    }
+    std.mem.swap(mut held.words, mut held.card)
+}
+
+pub struct ModelsView {
+    shop: Workshop = Workshop {}
+    rows: Held = Held { buffer: map.base.Growing { label: "rows of models", usage: wgpu.BufferUsage.STORAGE } }
+    firsts: Held = Held { buffer: map.base.Growing { label: "first rows of models", usage: wgpu.BufferUsage.UNIFORM } }
+    draws: Vec<Draw> = []
+    before: Vec<Draw> = []
+    /// Where each list ends in `draws`.
+    lists: Vec<u32> = []
+    /// The own block of the last body that was drawn, and what the pixels' stage was left with.
+    left: [f32; 24] = [0.0f32; 24]
+    left_pixels: Option<[f32; 24]> = .None
+    units: Vec<Unit> = []
+    blocks: Vec<Block> = []
+    groups: Vec<Group> = []
+    regions: Vec<Region> = []
+    widest: u64 = 0
+}
+
+/// Compiles the shaders of some models and makes their pipelines, on a task of its own. Until then a model is not drawn.
+pub fn ModelsView.open(mut view_: ModelsView, opening: map.ground.Opening, relief: map.world.Relief, library: Library, art: Art, mut ways: Ways, models: [u32]) needs { map.world.Loading } {
+    view_.shop.reflects_cube = relief.reflection_is_cube
+    view_.shop.open(opening, library, art, mut ways, models)
+}
+
+/// Begins a picture.
+pub fn ModelsView.begin(mut view_: ModelsView) {
+    std.mem.swap(mut view_.draws, mut view_.before)
+    view_.draws.clear()
+    view_.lists.clear()
+    view_.rows.words.clear()
+    view_.firsts.words.clear()
+    view_.left_pixels = .None
+    view_.widest = 0
+}
+
+/// Begins a list for the next camera or queue and answers its number.
+pub fn ModelsView.list(mut view_: ModelsView) -> u32 {
+    view_.left = [0.0f32; 24]
+    view_.lists.push(view_.draws.len().to_u32())
+    (view_.lists.len() - 1).to_u32()
+}
+/// Something else than a model was drawn between two lists: arrows of movements, texts, smoke.
+pub fn ModelsView.forget_pixels(mut view_: ModelsView) { view_.left_pixels = .None }
+
+/// The eight numbers that a figure's shader is given besides its place. None when it finds those of the figure before.
+priv fn Kind.numbers(kind: Kind, root: Node, instance: Instance, alpha: f32) -> Option<[f32; 8]> fails { content.Refused } {
+    let out: [f32; 8] = [0.0f32, 0.0f32, 1.0f32, 1.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32]
+    match kind {
+        .Unchanged => return .None
+        .Plain => {}
+        .Units => if instance.has_looks && root.game_data is .Some(authored) {
+            match authored {
+                .Ok(data) => {
+                    let last = data.atlas_size[0].wrapping_sub(1).to_u32()
+                    out[0] = std.num.min(last, 3).to_f32()
+                    out[2] = data.atlas_size[0].to_f32()
+                    out[3] = data.atlas_size[1].to_f32()
+                    out[4] = if instance.looks_move { data.texture_anim_speed } else { 0.0f32 }
+                }
+                .Err(why) => fail content.Refused { why: why.clone() }
+            }
+        }
+        .Trains => out = [1.0f32, 1.0f32, 1.0f32, alpha, instance.clip[0], instance.clip[1], instance.clip[2], instance.clip[3]]
+    }
+    .Some(out)
+}
+
+priv fn Queue.takes(queue: Queue, is_clear: bool, is_forced: bool) -> bool {
+    match queue {
+        .Solid => !is_clear && !is_forced
+        .Clear => is_clear || is_forced
+        .Casting => true
+    }
+}
+priv fn Queue.takes_body(queue: Queue, has: [bool; 2], is_forced: bool) -> bool {
+    match queue {
+        .Solid => has[0] && !is_forced
+        .Clear => has[1] || is_forced
+        .Casting => has[0]
+    }
+}
+
+/// Adds the bodies of a crowd that `looks` holds to the last list: those on one copy of the map, or on all of them. `frames` says by copy
+/// at which byte of the constants the frame's block stands. What cannot be drawn costs that figure.
+pub fn ModelsView.add(mut view_: ModelsView, cast: Cast, art_number: u32, mut crowd: Crowd, looks: Looks, queue: Queue, copy: Option<u32>, frames: [u32], mut constants: map.base.Constants) {
+    view_.units.clear()
+    view_.blocks.clear()
+    view_.groups.clear()
+    view_.regions.clear()
+    let kind = cast.ways.kind
+    let band: u32 = 0
+    let held: Option<Option<Trace>> = .None
+    let drawn: u64 = 0
+    for at in 0..looks.rows.len() {
+        let look = looks.rows[at]
+        if copy is .Some(own) && look.copy != own { continue }
+        let figure = crowd.placed[look.figure.to_u64()]
+        if figure.model.to_u64() >= cast.ways.models.len() || !cast.ways.is_ready[figure.model.to_u64()] { continue }
+        let model: view Model = cast.library.models[figure.model.to_u64()]
+        let body: view Body = model.bodies[look.body.to_u64()]
+        let ways: view BodyWays = cast.ways.models[figure.model.to_u64()][look.body.to_u64()]
+        let (from_, to) = body.pieces_at(look.level)
+        let bones: u32 = 0
+        let is_skinned = false
+        for number in from_..to {
+            let shape: view Shape = cast.library.shapes[body.pieces[number].shape.to_u64()]
+            if shape.is_skinned {
+                is_skinned = true
+                bones = std.num.max(bones, shape.bones)
+            }
+        }
+        let fault = ways.fault_at(look.level)
+        if fault is .None && is_skinned {
+            match (try crowd.pose_of(look.bent).bones(body.node.to_u64())) {
+                .Ok(moved) => if queue.takes_body(ways.has, kind.is_forced()) && bones.to_u64() > moved.len() { fault = .Some("skin: vertex reads outside ${moved.len()} initialized bones") }
+                .Err(refused) => fault = .Some("skin: ${refused.why}")
+            }
+        }
+        if fault is .Some(why) {
+            crowd.refuse(cast.library, look.figure, .Some(look.body), why)
+            continue
+        }
+        if !queue.takes_body(ways.has, kind.is_forced()) { continue }
+        let numbers: Option<[f32; 8]> = .None
+        if queue != .Casting {
+            match (try kind.numbers(model.rig.nodes[0], figure.instance, cast.alpha)) {
+                .Ok(own) => numbers = own
+                .Err(refused) => {
+                    crowd.refuse(cast.library, look.figure, .Some(look.body), refused.why)
+                    continue
+                }
+            }
+            if numbers is .None && view_.left_pixels is .None && ways.needs_left(view_.shop, from_, to) {
+                crowd.refuse(cast.library, look.figure, .Some(look.body), "native constant buffer 1 has not been bound")
+                continue
+            }
+            for word in 0..PLACE_WORDS { view_.left[word] = look.world[word / 4][word % 4] }
+            if numbers is .Some(own) {
+                for word in 0u64..8 { view_.left[PLACE_WORDS + word] = own[word] }
+                view_.left_pixels = .Some(view_.left)
+            }
+        }
+        let block = Block { model: figure.model, body: look.body, level: look.level, copy: look.copy, is_played: look.bent is .Seat(_), count: 0 }
+        let place = view_.block(block)
+        let slot = view_.blocks[place.to_u64()].count
+        view_.blocks[place.to_u64()].count = slot + 1
+        let own: [f32; 8] = [0.0f32; 8]
+        if queue != .Casting { for word in 0u64..8 { own[word] = view_.left[PLACE_WORDS + word] } }
+        view_.units.push(Unit { look: at.to_u32(), block: place, slot, own })
+        for number in from_..to {
+            let .Some(way) = ways.pieces[number] else { continue }
+            if !queue.takes(way.is_clear, kind.is_forced()) { continue }
+            let chosen = if queue == .Casting { way.casting } else { way.lit }
+            let pass: view ModelPass = view_.shop.passes[chosen.pass.to_u64()]
+            if held is .Some(trace) && (trace is .None || trace != pass.trace) { band += 1 }
+            held = .Some(pass.trace)
+            view_.join(Group { block: place, piece: number.to_u32(), way: chosen, band, first: slot, count: 1 }, pass.strides[0] == 0)
+            drawn += 1
+        }
+    }
+    view_.lay_rows(cast, crowd, looks)
+    view_.lay_draws(cast, art_number, crowd, looks, frames, mut constants)
+    view_.lists[view_.lists.len() - 1] = view_.draws.len().to_u32()
+    if queue != .Casting { crowd.counted.drawn += drawn }
+}
+
+/// The places of a level's pieces.
+priv fn Body.pieces_at(body: Body, level: u32) -> (u64, u64) {
+    let from_ = std.slice.partition_point(body.pieces, { piece => piece.level < level })
+    let to = from_
+    while to < body.pieces.len() && body.pieces[to].level == level { to += 1 }
+    (from_, to)
+}
+
+priv fn BodyWays.needs_left(ways: BodyWays, shop: Workshop, from_: u64, to: u64) -> bool {
+    for number in from_..to { if ways.pieces[number] is .Some(way) && shop.passes[way.lit.pass.to_u64()].needs_left { return true } }
+    false
+}
+
+priv fn ModelsView.block(mut view_: ModelsView, wanted: Block) -> u32 {
+    let at = view_.blocks.len()
+    while at > 0 {
+        at -= 1
+        let own = view_.blocks[at]
+        if own.model == wanted.model && own.body == wanted.body && own.level == wanted.level && own.copy == wanted.copy && own.is_played == wanted.is_played { return at.to_u32() }
+    }
+    view_.blocks.push(wanted)
+    (view_.blocks.len() - 1).to_u32()
+}
+
+/// Joins a draw with one that is alike, unless something in between has to keep its order.
+priv fn ModelsView.join(mut view_: ModelsView, wanted: Group, is_alone: bool) {
+    if !is_alone {
+        let at = view_.groups.len()
+        while at > 0 {
+            at -= 1
+            let own = view_.groups[at]
+            if own.band != wanted.band { break }
+            if own.block == wanted.block && own.piece == wanted.piece {
+                view_.groups[at].count = own.count + 1
+                return
+            }
+        }
+    }
+    view_.groups.push(wanted)
+}
+
+/// Makes room for the rows of every block at every width that its passes read, and fills them.
+priv fn ModelsView.lay_rows(mut view_: ModelsView, cast: Cast, crowd: Crowd, looks: Looks) {
+    for at in 0..view_.groups.len() {
+        let group = view_.groups[at]
+        let strides = view_.shop.passes[group.way.pass.to_u64()].strides
+        for which in 0u64..3 { if strides[which] != 0 { view_.make_room(group.block, strides[which] / 4, which == 2) } }
+    }
+    for unit in view_.units {
+        let look = looks.rows[unit.look.to_u64()]
+        for stretch in view_.regions {
+            if stretch.block != unit.block { continue }
+            let (width, start) = (stretch.words.to_u64(), (stretch.first + unit.slot).to_u64() * stretch.words.to_u64())
+            if stretch.is_skin {
+                let node = cast.library.models[view_.blocks[unit.block.to_u64()].model.to_u64()].bodies[look.body.to_u64()].node
+                if (try crowd.pose_of(look.bent).bones(node.to_u64())) is .Ok(bones) { put_bones(mut view_.rows.words, start, width, bones) }
+                continue
+            }
+            for word in 0..std.num.min(width, PLACE_WORDS) { view_.rows.words[start + word] = look.world[word / 4][word % 4].to_bits() }
+            for word in PLACE_WORDS..std.num.min(width, OWN_WORDS) { view_.rows.words[start + word] = unit.own[word - PLACE_WORDS].to_bits() }
+        }
+    }
+}
+
+priv fn put_bones(mut words: Vec<u32>, start: u64, width: u64, bones: [[[f32; 4]; 4]]) {
+    for at in 0..std.num.min(bones.len(), width / PLACE_WORDS) {
+        let bone = bones[at]
+        let base = start + at * PLACE_WORDS
+        for word in 0..PLACE_WORDS { words[base + word] = bone[word / 4][word % 4].to_bits() }
+    }
+}
+
+priv fn ModelsView.make_room(mut view_: ModelsView, block: u32, words: u32, is_skin: bool) {
+    if view_.rows_of(block, words, is_skin) is .Some(_) { return }
+    let width = words.to_u64()
+    let first = (view_.rows.words.len() + width - 1) / width
+    let end = (first + view_.blocks[block.to_u64()].count.to_u64()) * width
+    view_.rows.words.reserve(end - view_.rows.words.len())
+    while view_.rows.words.len() < end { view_.rows.words.push(0) }
+    view_.regions.push(Region { block, words, is_skin, first: first.to_u32() })
+}
+priv fn ModelsView.rows_of(view_: ModelsView, block: u32, words: u32, is_skin: bool) -> Option<u32> {
+    for own in view_.regions { if own.block == block && own.words == words && own.is_skin == is_skin { return .Some(own.first) } }
+    .None
+}
+
+/// Makes the draws out of the groups.
+priv fn ModelsView.lay_draws(mut view_: ModelsView, cast: Cast, art_number: u32, crowd: Crowd, looks: Looks, frames: [u32], mut constants: map.base.Constants) {
+    for at in 0..view_.groups.len() {
+        let group = view_.groups[at]
+        let block = view_.blocks[group.block.to_u64()]
+        let pass: view ModelPass = view_.shop.passes[group.way.pass.to_u64()]
+        let strides = pass.strides
+        let (needs_left, is_skinned, widest) = (pass.needs_left, pass.is_skinned, pass.tied.widest_block())
+        let body: view Body = cast.library.models[block.model.to_u64()].bodies[block.body.to_u64()]
+        let .Some(place) = cast.art.shapes[body.pieces[group.piece.to_u64()].shape.to_u64()] else { continue }
+        let (own, bones, first_rows): (u32, u32, u32) = (0, 0, 0)
+        if strides[0] == 0 {
+            // A shader whose draws cannot be joined finds its blocks among the constants.
+            let unit = std.slice.find_index(view_.units, { one => one.block == group.block && one.slot == group.first }) ?? 0
+            let look = looks.rows[view_.units[unit].look.to_u64()]
+            own = constants.add_floats(object_block(look.world, view_.units[unit].own))
+            if is_skinned && (try crowd.pose_of(look.bent).bones(body.node.to_u64())) is .Ok(moved) { bones = constants.add_floats(flat(moved)) }
+            view_.widest = std.num.max(view_.widest, widest)
+        } else {
+            let firsts: [u32; 3] = [0, 0, 0]
+            for which in 0u64..3 { if strides[which] != 0 { firsts[which] = (view_.rows_of(group.block, strides[which] / 4, which == 2) ?? 0) + group.first } }
+            first_rows = view_.first_rows(firsts)
+        }
+        if needs_left && view_.left_pixels is .Some(left) { own = constants.add_floats(object_block([[left[0], left[1], left[2], left[3]], [left[4], left[5], left[6], left[7]], [left[8], left[9], left[10], left[11]], [left[12], left[13], left[14], left[15]]], [left[16], left[17], left[18], left[19], left[20], left[21], left[22], left[23]])) }
+        view_.draws.push(Draw {
+            pass: group.way.pass, set: group.way.set, frame: frames[block.copy.to_u64()], own, bones, first_rows, vertices: place.vertices, skin: place.skin ?? std.u32.MAX, corners: place.corners
+            first: place.first, count: place.count, base: place.base, instances: group.count, art: art_number
+        })
+    }
+    if view_.widest > 0 { constants.keep_behind(view_.widest) }
+}
+
+priv fn object_block(world: [[f32; 4]; 4], own: [f32; 8]) -> [f32; 52] {
+    let out: [f32; 52] = [0.0f32; 52]
+    for word in 0..PLACE_WORDS { out[word] = world[word / 4][word % 4] }
+    for word in 0u64..8 { out[PLACE_WORDS + word] = own[word] }
+    out
+}
+priv fn flat(bones: [[[f32; 4]; 4]]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(bones.len() * PLACE_WORDS)
+    for bone in bones { for column in bone { for value in column { out.push(value) } } }
+    out
+}
+
+/// The byte at which a block with these first rows stands.
+priv fn ModelsView.first_rows(mut view_: ModelsView, firsts: [u32; 3]) -> u32 {
+    let (vertex, pixel, skin) = (map.base.vertex_slot(1).to_u64(), map.base.pixel_slot(1).to_u64(), map.base.vertex_slot(2).to_u64())
+    let size = view_.firsts.words.len()
+    if size >= STEP_WORDS {
+        let last = size - STEP_WORDS
+        if view_.firsts.words[last + vertex] == firsts[0] && view_.firsts.words[last + pixel] == firsts[1] && view_.firsts.words[last + skin] == firsts[2] { return (last * 4).to_u32() }
+    }
+    for _ in 0..STEP_WORDS { view_.firsts.words.push(0) }
+    view_.firsts.words[size + vertex] = firsts[0]
+    view_.firsts.words[size + pixel] = firsts[1]
+    view_.firsts.words[size + skin] = firsts[2]
+    (size * 4).to_u32()
+}
+
+/// Writes what differs from the picture before, behind the last `add`. Whether other things are drawn than in it, so that commands which
+/// were finished ahead no longer fit.
+pub fn ModelsView.settle(mut view_: ModelsView, card: wgpu.Card, mut writes: map.base.Writes) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if view_.draws.is_empty() { return !view_.before.is_empty() }
+    view_.rows.settle(card, mut writes)?
+    view_.firsts.settle(card, mut writes)?
+    view_.draws != view_.before
+}
+/// The next `settle` writes everything: what was written before never reached the card.
+pub fn ModelsView.lost(mut view_: ModelsView) {
+    view_.rows.card.clear()
+    view_.firsts.card.clear()
+}
+
+/// The map's own pictures that models show: snow, fog, the light of lamps, the colours of countries.
+fn views_around(relief: map.world.Relief, pictures: map.ground.ViewPictures, own: [wgpu.TextureView; 3]) -> [wgpu.TextureView; 16] {
+    let out = [relief.picture(.Nothing).view_; 16]
+    for at in 0u64..3 { out[at] = own[at] }
+    out[4] = pictures.snow_mud
+    out[5] = pictures.fog
+    out[6] = relief.picture(.FogNoise).view_
+    out[7] = relief.picture(.Reflection).view_
+    out[8] = pictures.light_places
+    out[9] = pictures.light_data
+    out[10] = pictures.first
+    out[11] = pictures.second
+    out[12] = pictures.stripes
+    out[13] = relief.picture(.WaterSpecular).view_
+    out
+}
+
+/// Ties buffers and pictures to the passes that this picture draws with, behind `Constants.settle`. Whether anything was tied anew.
+pub fn ModelsView.bind(mut view_: ModelsView, relief: map.world.Relief, pictures: map.ground.ViewPictures, passes: shade.Passes, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if view_.draws.is_empty() { return false }
+    let no_cube = passes.empty_cube(card)?
+    let by_rows = map.base.ByRows { firsts: view_.firsts.buffer.buffer(), rows: view_.rows.buffer.buffer(), stream: view_.rows.buffer.buffer(), bases: view_.rows.buffer.buffer() }
+    let used: Vec<bool> = Vec.filled(view_.shop.passes.len(), false)
+    for draw in view_.draws { used[draw.pass.to_u64()] = true }
+    let changed = false
+    for at in 0..used.len() {
+        if !used[at] { continue }
+        if view_.shop.passes[at].tied.bind_constants(card, constants.at_card(), .Some(by_rows))? { changed = true }
+        for set in 0..view_.shop.passes[at].sets.len() {
+            let own = view_.shop.passes[at].sets[set]
+            if view_.shop.passes[at].tied.bind_pictures(card, set, views_around(relief, pictures, own), no_cube)? { changed = true }
+        }
+    }
+    changed
+}
+
+/// Records the draws of a list. `arts` are the arts by the numbers that `add` was given.
+pub fn ModelsView.draw(view_: ModelsView, list: u32, arts: [view Art], constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    let start: u32 = if list == 0 { 0 } else { view_.lists[(list - 1).to_u64()] }
+    let before: Option<Draw> = .None
+    for at in start..view_.lists[list.to_u64()] {
+        let draw = view_.draws[at.to_u64()]
+        let own: view ModelPass = view_.shop.passes[draw.pass.to_u64()]
+        let same_pass = if before is .Some(last) { last.pass == draw.pass } else { false }
+        if !same_pass { own.tied.begin(mut pass) }
+        if before is .None || view_.reference_of(before) != own.reference { pass.set_stencil(own.reference) }
+        let same_set = if before is .Some(last) { same_pass && last.set == draw.set } else { false }
+        if !same_set { own.tied.set_pictures(mut pass, draw.set.to_u64()) }
+        let same_blocks = if before is .Some(last) { same_pass && last.frame == draw.frame && last.own == draw.own && last.bones == draw.bones && last.first_rows == draw.first_rows } else { false }
+        if !same_blocks { own.tied.set_blocks(mut pass, [draw.frame, draw.frame, draw.own, draw.own, draw.bones, constants.light_grid], draw.first_rows) }
+        let art: view Art = arts[draw.art.to_u64()]
+        let same_shape = if before is .Some(last) { last.art == draw.art && last.vertices == draw.vertices && last.corners == draw.corners } else { false }
+        if !same_shape {
+            pass.set_vertex(0, art.buffers[draw.vertices.to_u64()].whole())
+            if draw.skin != std.u32.MAX { pass.set_vertex(1, art.buffers[draw.skin.to_u64()].whole()) }
+            pass.set_index(art.buffers[draw.corners.to_u64()].whole(), .Uint32)
+        }
+        pass.draw_indexed(draw.count, draw.instances, draw.first, draw.base, 0)
+        before = .Some(draw)
+    }
+}
+priv fn ModelsView.reference_of(view_: ModelsView, draw: Option<Draw>) -> u32 { if draw is .Some(own) { view_.shop.passes[own.pass.to_u64()].reference } else { 0 } }
+
+/// How the models of the picture move by themselves while they stand still.
+pub fn ModelsView.motion(view_: ModelsView, fog: bool) -> map.base.Motion {
+    let out: map.base.Motion = .Still
+    for draw in view_.draws {
+        let pass: view ModelPass = view_.shop.passes[draw.pass.to_u64()]
+        if !pass.is_casting { out = out.or(pass.moves.live(fog)) }
+    }
+    out
+}
+
+/// How many draws the picture takes, and how many bodies they show.
+pub fn ModelsView.counted(view_: ModelsView) -> (u64, u64) {
+    let bodies: u64 = 0
+    for draw in view_.draws { bodies += draw.instances.to_u64() }
+    (view_.draws.len(), bodies)
+}
+
+/// Gives everything back but the pipelines, which belong to `shade.Passes`.
+pub fn ModelsView.release(mut view_: ModelsView) needs { wgpu.Gpu } {
+    for pass in mut view_.shop.passes { pass.tied.release() }
+    view_.shop = Workshop {}
+    view_.rows.buffer.release()
+    view_.firsts.buffer.release()
+    view_.lost()
+    view_.draws.clear()
+    view_.before.clear()
+    view_.lists.clear()
+}

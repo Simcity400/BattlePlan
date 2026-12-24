@@ -1,0 +1,129 @@
+/// The command `cost`: the ticks of the processor and how often memory was taken for placing the figures, moving them on, making the draws
+/// of all cameras, and recording them, as reference/cost.rs counts it.
+namespace parity_m9
+
+priv struct Stops { at: u64 = 0, taken: u64 = 0, line: str = "" }
+priv fn Stops.begin(mut stops: Stops) needs { sys.process.Native } {
+    stops.taken = std.perf.heap_allocs()
+    stops.at = sys.process.Native.cycle_counter()
+}
+priv fn Stops.stop(mut stops: Stops) needs { sys.process.Native } {
+    let (at, taken) = (sys.process.Native.cycle_counter(), std.perf.heap_allocs())
+    stops.line.push(" ${at - stops.at} ${taken - stops.taken}")
+    stops.begin()
+}
+
+fn costs(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, mut ring: wgpu.Ring, mut input: Input, mut out: Vec<str>) needs { All } fails { Broken } {
+    let samples = input.words(input.u().to_u64())
+    let (begun, clock) = (sys.process.Native.cycle_counter(), std.sys.Clock.now())
+    for turn in 0..input.u() {
+        let (start, taken) = (sys.process.Native.cycle_counter(), std.perf.heap_allocs())
+        let unsaid: Vec<str> = []
+        let scene = Scene.read(bench, mut input, mut unsaid)?
+        out.push("load $turn ${sys.process.Native.cycle_counter() - start} ${std.perf.heap_allocs() - taken}")
+        scene.applies = false
+        let done = try cost_of(bench, mut card, passes, around, samples[scene.quality], mut scene, mut ring, mut input, turn, mut out)
+        if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+    }
+    out.push("rate ${sys.process.Native.cycle_counter() - begun} ${std.sys.Clock.now() - clock}")
+}
+
+priv fn cost_of(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, around: Around, samples: u32, mut scene: Scene, mut ring: wgpu.Ring, mut input: Input, turn: u32, mut out: Vec<str>) needs { All } fails { wgpu.CardFault } {
+    let view_ = View { samples, lights: map.ground.LightTiles.open(card)? }
+    let kinds: Vec<Drawn> = []
+    for at in 0..scene.kinds.len() {
+        let drawn = Drawn { kind: kind_of(scene.kinds[at].label), ways: map.models.Ways.new(kind_of(scene.kinds[at].label)) }
+        bring(bench, mut card, mut scene.libraries[at], mut drawn.art, scene.kinds[at].name())?
+        let every = [model.to_u32() for model in 0..scene.libraries[at].models.len()]
+        view_.models.open(opening_of(bench, card, passes, samples), around.relief, scene.libraries[at], drawn.art, mut drawn.ways, every)
+        kinds.push(move drawn)
+    }
+    let looks = [map.models.Looks {} for _ in kinds]
+    let arts: Vec<view map.models.Art> = Vec.with_capacity(8)
+    for at in 0..kinds.len() {
+        let art: view map.models.Art = kinds[at].art
+        arts.push(art)
+    }
+    let own: Vec<Canvases> = []
+    let block: Vec<u32> = Vec.filled(104, 0u32)
+    let writes = map.base.Writes {}
+    let lists: Vec<u32> = []
+    for at in 0..scene.steps {
+        let step = input.step(bench, mut scene)
+        let (camera, size) = (step.camera, step.size)
+        if own.is_empty() { own.push(canvases(card, size, samples)?) }
+        let ground = camera.visible_ground(size, 16.0f32)
+        let copies = copies_of(ground, camera.map.x())
+        let cameras = map.base.views(camera, size)
+        let places = [cameras[0].center[0] - one.center[0] for one in cameras]
+        view_.constants.begin()
+        let actors = [view_.constants.add(block) for _ in cameras]
+        view_.lights.lay(camera, step.lights, mut writes)
+        view_.constants.light_grid = view_.constants.add_floats(view_.lights.cells.grid)
+        let stops = Stops {}
+        stops.begin()
+        for number in 0..scene.kinds.len() { scene.apply(number) }
+        stops.stop()
+        for number in 0..scene.kinds.len() { play(mut scene, number, step, ground, copies) }
+        stops.stop()
+        view_.models.begin()
+        lists.clear()
+        for number in 0..scene.kinds.len() {
+            let kind = take(mut scene, number)
+            kind.crowd.look(scene.libraries[number], map.models.Eyes.of(cameras[0], size, places, false), mut looks[number])
+            scene.kinds[number] = move kind
+        }
+        for queue in [map.models.Queue.Solid, map.models.Queue.Clear] { for copy in 0..cameras.len() {
+            lists.push(view_.models.list())
+            for number in 0..scene.kinds.len() {
+                let kind = take(mut scene, number)
+                let cast = map.models.Cast { library: scene.libraries[number], art: kinds[number].art, ways: kinds[number].ways }
+                view_.models.add(cast, number.to_u32(), mut kind.crowd, looks[number], queue, .Some(copy.to_u32()), actors, mut view_.constants)
+                scene.kinds[number] = move kind
+            }
+        } }
+        view_.constants.settle(card, mut writes)?
+        let _ = view_.models.settle(card, mut writes)?
+        view_.tie(around, passes, own[0], card)?
+        let piece = ring.take(card, writes.size())?
+        let encoder = card.encoder()
+        writes.record(mut piece, mut encoder)
+        stops.stop()
+        let cleared = own[0].pass(mut encoder, .Clear)
+        cleared.end()
+        stops.begin()
+        let pass = own[0].pass(mut encoder, .Load)
+        for list in lists { view_.models.draw(list, arts, view_.constants, mut pass) }
+        pass.end()
+        stops.stop()
+        let drawn: u64 = 0
+        for kind in scene.kinds { drawn += kind.crowd.len() }
+        out.push("cost $turn $at $drawn${stops.line}")
+        match move (try encoder.finish()) {
+            .Ok(commands) => {
+                let sent = ring.send_one(mut card, move piece, move commands)?
+                card.wait(sent)?
+            }
+            .Err(fault) => {
+                ring.give_back(move piece)
+                fail fault
+            }
+        }
+    }
+    for one in own { one.release() }
+    for one in kinds { one.art.release() }
+    view_.release()
+}
+
+/// Ties what the hour's pictures and the light are read from.
+fn View.tie(mut own: View, around: Around, passes: shade.Passes, canvas: Canvases, card: wgpu.Card) needs { All } fails { wgpu.CardFault } {
+    let lit = around.relief.picture(.Nothing).view_
+    let pictures = map.ground.ViewPictures {
+        snow_mud: around.hour[0].view_, unknown: around.hour[1].view_, fog: around.hour[2].view_, first: around.hour[3].view_, second: around.hour[4].view_, stripes: around.hour[5].view_
+        light_places: own.lights.places.view_, light_data: own.lights.data.view_, shadow: lit, sea_bed_shadow: lit, light_depth: canvas.cast.view_, sea_bed: lit
+    }
+    let _ = own.models.bind(around.relief, pictures, passes, own.constants, card) catch {
+        shade.ShaderFault { why } => fail wgpu.CardFault { why }
+        wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
+    }
+}

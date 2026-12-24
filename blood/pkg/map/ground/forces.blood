@@ -1,0 +1,195 @@
+/// What pushes particles about.
+namespace map.ground
+
+/// A way of length one, or nothing for a way without a length.
+fn unit(v: [f32; 3]) -> [f32; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    if length == 0.0f32 { [0.0f32, 0.0f32, 0.0f32] } else { [v[0] / length, v[1] / length, v[2] / length] }
+}
+
+/// The game's noise: directions that turn, one for each of 256 places, and an order without a pattern.
+struct Noise {
+    order: Vec<u8>
+    first: Vec<[f32; 3]>
+    axes: Vec<[f32; 3]>
+    speeds: Vec<f32>
+    now: Vec<[f32; 3]>
+    /// Into how many parts the renewal is split, and which comes next.
+    division: u64
+    part: u64
+}
+
+/// A direction out of numbers without a pattern: drawn again until it lies in the ball around the middle.
+priv fn some_direction(mut seed: u64) -> [f32; 3] {
+    loop {
+        let x = 2.0f32 * random(mut seed) - 1.0f32
+        let y = 2.0f32 * random(mut seed) - 1.0f32
+        let z = 2.0f32 * random(mut seed) - 1.0f32
+        let square = x * x + y * y + z * z
+        if square >= 0.001f32 && square <= 1.0f32 { return unit([x, y, z]) }
+    }
+}
+
+fn Noise.new(mut seed: u64, division: u64) -> Noise {
+    let noise = Noise { order: Vec.from_fn(256) { at => at.to_u8() }, first: Vec.with_capacity(256), axes: Vec.with_capacity(256), speeds: Vec.with_capacity(256), now: [], division, part: 0 }
+    for _ in 0..256 {
+        let first = some_direction(mut seed)
+        let axis = some_direction(mut seed)
+        let chance = random(mut seed)
+        noise.first.push(first)
+        noise.axes.push(axis)
+        noise.speeds.push((1.0f32 + chance) * std.f32.PI)
+    }
+    for at in 1u64..256 {
+        let bits = random_bits(mut seed)
+        noise.order.swap(at, bits.to_u64() % (at + 1))
+    }
+    noise.now = noise.first.clone()
+    noise
+}
+
+/// Turns the next part of the directions to where they stand at `time`.
+fn Noise.advance(mut noise: Noise, time: f32) needs { sys.maths.C } {
+    let count = 256 / noise.division
+    for at in noise.part * count..(noise.part + 1) * count {
+        let (v, a) = (noise.first[at], noise.axes[at])
+        let angle = time * noise.speeds[at]
+        let (s, c) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+        let along = a[0] * v[0] + a[1] * v[1] + a[2] * v[2]
+        let across: [f32; 3] = [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]]
+        let turned: [f32; 3] = [0.0f32; 3]
+        for j in 0..3 { turned[j] = v[j] * c + across[j] * s + a[j] * along * (1.0f32 - c) }
+        noise.now[at] = turned
+    }
+    noise.part = (noise.part + 1) % noise.division
+}
+
+/// The game reads on beyond the end of its order, where its directions lie.
+priv fn Noise.look_up(noise: Noise, index: u64) -> u64 {
+    if index < 256 { return noise.order[index].to_u64() }
+    let offset = index - 256
+    let bits = noise.now[offset / 12][offset % 12 / 4].to_bits()
+    (bits >> (offset % 4 * 8).to_u32() & 255).to_u64()
+}
+
+priv fn Noise.at(noise: Noise, p: [f32; 3]) -> f32 {
+    let cell: [i32; 3] = [p[0].to_i32(), p[1].to_i32(), p[2].to_i32()]
+    let f: [f32; 3] = [(p[0] - cell[0].to_f32()).abs(), (p[1] - cell[1].to_f32()).abs(), (p[2] - cell[2].to_f32()).abs()]
+    let value = 0.0f32
+    for z in 0i32..2 {
+        for y in 0i32..2 {
+            for x in 0i32..2 {
+                let ix = (cell[0].wrapping_add(x).to_u32() & 255).to_u64()
+                let iy = (cell[1].wrapping_add(y).to_u32() & 255).to_u64()
+                let iz = (cell[2].wrapping_add(z).to_u32() & 255).to_u64()
+                let g = noise.now[noise.look_up(noise.look_up(noise.look_up(ix) + iy) + iz)]
+                let dot = g[0] * (f[0] - x.to_f32()) + g[1] * (f[1] - y.to_f32()) + g[2] * (f[2] - z.to_f32())
+                let weight = (if x == 0 { 1.0f32 - f[0] } else { f[0] }) * (if y == 0 { 1.0f32 - f[1] } else { f[1] }) * (if z == 0 { 1.0f32 - f[2] } else { f[2] })
+                value += dot * weight
+            }
+        }
+    }
+    value
+}
+
+/// Which way the noise pushes at a place.
+fn Noise.push(noise: Noise, p: [f32; 3]) -> [f32; 3] {
+    unit([noise.at(p), noise.at([p[1] + 31.416f32, p[2] - 47.853f32, p[0] + 12.793f32]), noise.at([p[2] - 233.145f32, p[0] - 113.408f32, p[1] - 185.31f32])])
+}
+
+/// A force as it is for one step of a system.
+@derive(Copy)
+struct Applied {
+    kind: ForceKind
+    amount: f32
+    center: [f32; 3]
+    way: [f32; 3]
+    yaw: [f32; 2]
+    /// Which noise of the system it takes.
+    noise: u64
+    /// For a spin the turn of the step and the one back.
+    onward: [f32; 9]
+    back: [f32; 9]
+    step: f32
+}
+
+/// The turn about an axis, by columns.
+priv fn turn_about(axis: [f32; 3], angle: f32) -> [f32; 9] needs { sys.maths.C } {
+    let (s, c) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
+    let (x, y, z) = (axis[0], axis[1], axis[2])
+    let t = 1.0f32 - c
+    let (zx, zy, xy) = (z * x * t, z * y * t, x * y * t)
+    [x * x * t + c, z * s + xy, zx - y * s, xy - z * s, y * y * t + c, x * s + zy, y * s + zx, zy - x * s, z * z * t + c]
+}
+
+fn Applied.of(force: Force, amount: f32, scale: f32, place: [f32; 3], dt: f32, mut noise: u64) -> Applied needs { sys.maths.C } {
+    let none: [f32; 9] = [0.0f32; 9]
+    let center: [f32; 3] = [0.0f32; 3]
+    for at in 0..3 { center[at] = force.position[at] * scale + (if force.is_local { place[at] } else { 0.0f32 }) }
+    let out = Applied { kind: force.kind, amount, center, way: force.direction, yaw: force.yaw, noise: 0, onward: none, back: none, step: 0.0f32 }
+    match force.kind {
+        .Point | .Vortex => out.amount = amount * scale
+        .Turbulence => {
+            out.noise = noise
+            noise += 1
+        }
+        .Spin => {
+            let axis = unit(force.direction)
+            out.onward = turn_about(axis, -(amount * dt))
+            out.back = turn_about(axis, -(-amount * dt))
+            out.step = scale * dt * dt
+        }
+        .Planar | .Friction => ()
+    }
+    out
+}
+
+/// Adds what the force does to a particle at `p` with the speed `v`.
+fn Applied.add(applied: Applied, mut force: [f32; 3], p: [f32; 3], v: [f32; 3], mass: f32, dt: f32, noise: Vec<Noise>) {
+    let amount = applied.amount
+    match applied.kind {
+        .Planar => for i in 0..3 { force[i] = force[i] + applied.way[i] * amount }
+        .Friction => for i in 0..3 { force[i] = force[i] - v[i] * amount }
+        .Point => {
+            let d = map.base.subtract(p, applied.center)
+            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            if length > 0.01f32 {
+                let k = amount / length
+                for i in 0..3 { force[i] = force[i] + k * d[i] }
+            }
+        }
+        .Vortex => {
+            let a = applied.way
+            let d = map.base.subtract(p, applied.center)
+            let along = a[0] * d[0] + a[1] * d[1] + a[2] * d[2]
+            for i in 0..3 { d[i] = d[i] - a[i] * along }
+            let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+            if length > 0.01f32 {
+                let k = amount / length
+                let (s, c) = (applied.yaw[0], applied.yaw[1])
+                if s == 0.0f32 && c == 0.0f32 {
+                    for i in 0..3 { force[i] = force[i] + k * d[i] }
+                } else {
+                    force[0] = force[0] + ((a[2] * d[1] - a[1] * d[2]) * s + d[0] * c) * k
+                    force[1] = force[1] + ((a[0] * d[2] - a[2] * d[0]) * s + c * d[1]) * k
+                    force[2] = force[2] + ((a[1] * d[0] - a[0] * d[1]) * s + c * d[2]) * k
+                }
+            }
+        }
+        .Turbulence => if applied.noise < noise.len() {
+            let n = noise[applied.noise].push(p)
+            for i in 0..3 { force[i] = force[i] + amount * n[i] }
+        }
+        .Spin => {
+            let (c, m, n) = (applied.center, applied.onward, applied.back)
+            let d = map.base.subtract(p, c)
+            let turned: [f32; 3] = [d[0] * m[0] + d[1] * m[3] + d[2] * m[6] + c[0], d[0] * m[1] + d[1] * m[4] + d[2] * m[7] + c[1], d[0] * m[2] + d[1] * m[5] + d[2] * m[8] + c[2]]
+            let u: [f32; 3] = [p[0] - (n[3] * d[1] + n[0] * d[0] + n[6] * d[2] + c[0]), p[1] - (n[4] * d[1] + n[1] * d[0] + n[7] * d[2] + c[1]), p[2] - (n[5] * d[1] + n[2] * d[0] + n[8] * d[2] + c[2])]
+            let length = (u[0] * u[0] + u[1] * u[1] + u[2] * u[2]).sqrt()
+            if length != 0.0f32 { u = [u[0] / length, u[1] / length, u[2] / length] }
+            let along = v[1] * u[1] + v[0] * u[0] + v[2] * u[2]
+            let k = applied.step / mass
+            for i in 0..3 { force[i] = force[i] + (turned[i] - p[i] - u[i] * along * dt) / k }
+        }
+    }
+}

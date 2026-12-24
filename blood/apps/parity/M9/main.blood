@@ -1,0 +1,102 @@
+/// `parity_m9 COMMAND GAME USER CACHE OUT ..`, as reference/main.rs does it.
+///
+/// `models PART PARTS [NAME]`  what the files say of every model, in shares
+/// `poses PART PARTS [NAME]`   how each model stands and what happens on it at six moments, in some dozen ways of playing
+/// `crowds CASES`              figures that come, go and play under moving cameras: who plays, what happens, which bodies are seen and how bent
+/// `ways CASES`                when something passes through a picture
+/// `table CASES`               the table around the map with its birds and impacts
+/// `pictures CASES GIVEN [DUMP]`, `wall CASES GIVEN [DUMP]`  the models on the card, without and with the table: GIVEN holds the frame
+///                             constants and matrices from the Rust side
+/// `cost CASES`                what a picture costs, step by step
+namespace parity_m9
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let args = std.os.args()
+    if args.len() < 5 {
+        std.sys.Stdio.eprintln("usage: models|poses|crowds|ways|table|pictures|wall|cost GAME USER CACHE OUT ..")
+        return 2
+    }
+    provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } {
+        let out: Vec<str> = []
+        if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
+        if (try std.sys.Fs.write(args[4], std.bytes.of_str(std.text.join(out, "\n")))) is .Err(_) {
+            std.sys.Stdio.eprintln("cannot write ${args[4]}")
+            return 1
+        }
+        0
+    } } }
+}
+
+pub struct Broken { why: str }
+pub bundle All = { map.world.Loading, map.world.PartReader, std.sys.Stdio, std.sys.Env, std.sys.Clock }
+
+/// What every command works with.
+@derive(Copy)
+struct Bench {
+    basis: view map.world.Basis
+    ask: view map.world.LoadAsk
+    shaders: view shade.Store
+    args: view Vec<str>
+}
+
+priv fn run(args: Vec<str>, mut out: Vec<str>) needs { All } fails { Broken } {
+    let tables = exe.tables.Tables.from_game(args[1]) catch { std.sys.IoError { path, .. } => fail Broken { why: "cannot read $path" } }
+    let (mount, _) = content.layers.gather(content.layers.GatherOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone(), dlc_order: .None }) catch { content.Failure { why, .. } => fail Broken { why } }
+    mount.words = content.script.Vocabulary.of(tables.tables)
+    // A visual mod over the recorded files, by the path of its descriptor.
+    if std.sys.Env.var("M9_VISUAL") is .Some(id) {
+        let go = content.layers.Stop.new()
+        let options = content.layers.ResolveOptions { game_dir: args[1].clone(), user_dir: args[2].clone(), cache_dir: args[3].clone() }
+        let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id, name: "a look" }], [], go) catch { content.Failure { why, .. } => {
+            let _ = mount.close()
+            fail Broken { why }
+        } }
+    }
+    let ask = map.world.LoadAsk {
+        user_dir: args[2].clone(), language: "english", game_version: "", program: "parity", texture_quality: 0, cache: .None
+        opening: map.world.Opening { options: every_option(), placement: .None, viewport: [1920, 1080], interface: true }
+    }
+    let shaders = shade.Store.open(std.sys.Env.var("M9_DXC") ?? "dxcompiler.dll", .Some("${args[3]}/shaders"))
+    let read = try load_basis(move mount, ask, shaders)
+    match move read {
+        .Err(failure) => {
+            shaders.close()
+            fail failure
+        }
+        .Ok(basis) => {
+            let bench = Bench { basis, ask, shaders, args }
+            let done = try answer(bench, mut out)
+            basis.close()
+            shaders.close()
+            if done is .Err(broken) { fail Broken { why: broken.why.clone() } }
+        }
+    }
+}
+
+priv fn answer(bench: Bench, mut out: Vec<str>) needs { All } fails { Broken } {
+    match bench.args[0] {
+        "models" => models(bench, false, mut out)?
+        "poses" => models(bench, true, mut out)?
+        "crowds" => crowds(bench, mut out)?
+        "ways" => ways(bench, mut out)?
+        "table" => table(bench, mut out)?
+        "pictures" | "wall" | "cost" => on_the_card(bench, mut out)?
+        other => fail Broken { why: "no command $other" }
+    }
+}
+
+priv fn load_basis(move mount: content.layers.Mount, ask: map.world.LoadAsk, shaders: shade.Store) -> map.world.Basis needs { All } fails { Broken } {
+    let stop = content.layers.Stop.new()
+    map.world.Basis.load(move mount, ask, shaders, stop) catch {
+        content.Failure { why, .. } => fail Broken { why }
+        map.world.Changed { why } => fail Broken { why }
+    }
+}
+
+priv fn every_option() -> map.layers.run.MapOptions {
+    let graphics = content.settings.map_display.MapGraphics.default()
+    map.layers.run.MapOptions {
+        mode: .Stock(.Default), country: .Recorded, fog: true, graphics, sound: false, audio: content.settings.map_display.MapAudio.default()
+        overlay: map.layers.run.Overlay.shown(graphics, .None), player_counters: false, selected: .None
+    }
+}

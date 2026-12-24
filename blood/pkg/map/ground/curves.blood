@@ -1,0 +1,239 @@
+/// The numbers of the game's particle files: a value with a spread, and a curve that changes it over time.
+namespace map.ground
+
+/// What a curve does to a value.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum CurveWay { Add, Multiply, Replace }
+
+/// Which time a curve runs over.
+@derive(Copy, Eq, std.arena.Ordinal)
+enum CurveTime {
+    /// The age of the whole system when a particle begins.
+    Spawn
+    System
+    /// The share of a particle's life.
+    Life
+    /// Its age in seconds.
+    Age
+}
+
+struct Curve {
+    samples: Vec<f32>
+    start: f32
+    duration: f32
+    way: CurveWay
+    time: CurveTime
+    repeats: bool
+}
+
+/// The curves of a file by name. A later one takes the place of an earlier one of the same name.
+struct Curves {
+    names: Vec<str> = []
+    own: Vec<Curve> = []
+}
+
+fn Curves.put(mut curves: Curves, name: str, move curve: Curve) {
+    if curves.names.find_index({ own => own == name }) is .Some(at) { curves.own[at] = curve } else {
+        curves.names.push(name.clone())
+        curves.own.push(curve)
+    }
+}
+
+const NO_CURVE: u32 = 0xffff_ffff
+
+/// The place of a curve, or `NO_CURVE`.
+fn Curves.place(curves: Curves, name: str) -> u32 { if curves.names.find_index({ own => own == name }) is .Some(at) { at.to_u32() } else { NO_CURVE } }
+
+/// The last value of a key.
+fn last_of(items: [content.parser.Item], key: str) -> Option<view content.parser.Value> from { items } {
+    let at = items.len()
+    while at > 0 {
+        at -= 1
+        if items[at].has_key(std.bytes.of_str(key)) { return .Some(items[at].value) }
+    }
+    .None
+}
+
+fn block_of(items: [content.parser.Item], key: str) -> [content.parser.Item] from { items } {
+    if last_of(items, key) is .Some(value) && value.items() is .Some(own) { return own }
+    items[0..0]
+}
+
+fn text_of(items: [content.parser.Item], key: str) -> str { if last_of(items, key) is .Some(value) { value.scalar_str() ?? "" } else { "" } }
+
+/// The words of a value: itself, or those of its block.
+fn tokens_of(items: [content.parser.Item], key: str) -> Vec<str> {
+    let .Some(value) = last_of(items, key) else { return [] }
+    if value.scalar() is .Some(_) { return if value.scalar_str() is .Some(own) { [own] } else { [] } }
+    let .Some(inside) = value.items() else { return [] }
+    let out: Vec<str> = []
+    for item in inside { if item.value.scalar_str() is .Some(own) { out.push(own) } }
+    out
+}
+
+fn parsed(text: str) -> Option<f32> { (try std.num.parse_f32(text)).ok() }
+
+/// The first number of a key.
+fn number_of(items: [content.parser.Item], key: str, otherwise: f32) -> f32 {
+    let tokens = tokens_of(items, key)
+    if tokens.is_empty() { return otherwise }
+    parsed(std.text.split(tokens[0], ",")[0]) ?? otherwise
+}
+
+/// The last of the numbers in a word, whose parts commas part.
+priv fn last_number(tokens: Vec<str>, at: u64) -> Option<f32> {
+    if at >= tokens.len() { return .None }
+    let out: Option<f32> = .None
+    for part in std.text.split(tokens[at], ",") { if parsed(part) is .Some(number) { out = .Some(number) } }
+    out
+}
+
+fn Curve.read(items: [content.parser.Item]) -> Curve fails { content.Failure } {
+    let name = game.text.quoted(text_of(items, "name"))
+    let values: Vec<f32> = []
+    if last_of(items, "curve") is .Some(raw) {
+        let .Some(entries) = raw.items() else { fail content.Failure.invalid("animation curve $name has malformed curve value") }
+        for entry in entries {
+            if entry.key is .Some(_) { fail content.Failure.invalid("animation curve $name has malformed curve entry") }
+            let .Some(token) = entry.value.scalar_str() else { fail content.Failure.invalid("animation curve $name has nested non-scalar item in curve") }
+            let .Some(number) = parsed(token) else { fail content.Failure.invalid("animation curve $name has malformed curve value ${game.text.quoted(token)}") }
+            if !number.is_finite() { fail content.Failure.invalid("animation curve $name has non-finite curve value ${game.text.quoted(token)}") }
+            values.push(number)
+        }
+    }
+    if values.len() % 2 != 0 { fail content.Failure.invalid("animation curve $name has an odd number of curve values (${values.len()})") }
+    let knots: Vec<[f32; 2]> = [[values[at * 2], values[at * 2 + 1]] for at in 0..values.len() / 2]
+    for at in 1..std.num.max(knots.len(), 1) { if !(knots[at][0] > knots[at - 1][0]) { fail content.Failure.invalid("animation curve $name has a non-increasing knot domain") } }
+    let way = CurveWay.Multiply
+    if last_of(items, "op") is .Some(value) {
+        let .Some(raw) = value.scalar_str() else { fail content.Failure.invalid("animation curve $name has malformed op value") }
+        let word = std.text.ascii_lower_str(raw)
+        way = match word {
+            "" | "mul" => .Multiply
+            "add" => .Add
+            "abs" => .Replace
+            _ => fail content.Failure.invalid("animation curve $name has unsupported op ${game.text.quoted(word)}")
+        }
+    }
+    let time = CurveTime.Spawn
+    if last_of(items, "time") is .Some(value) {
+        let .Some(word) = value.scalar_str() else { fail content.Failure.invalid("animation curve $name has malformed time value") }
+        time = match word { "life_abs" => .Age, "life" => .Life, "system" => .System, _ => .Spawn }
+    }
+    let start = curve_number(items, name, "start", 0.0f32)?
+    let duration = curve_number(items, name, "duration", 1.0f32)?
+    let least = curve_number(items, name, "minValue", 0.0f32)?
+    let most = curve_number(items, name, "maxValue", 1.0f32)?
+    Curve { samples: samples_of(knots, least, most), start, duration: if duration.is_finite() && duration > 0.0f32 { duration } else { 1.0f32 }, way, time, repeats: content.parser.read_bool_field(items, "repeat", false) }
+}
+
+priv fn curve_number(items: [content.parser.Item], name: str, key: str, otherwise: f32) -> f32 fails { content.Failure } {
+    let .Some(value) = last_of(items, key) else { return otherwise }
+    let token: Option<str> = value.scalar_str()
+    if value.items() is .Some(own) { token = if own.len() == 1 && own[0].key is .None { own[0].value.scalar_str() } else { .None } }
+    let .Some(text) = token else { fail content.Failure.invalid("animation curve $name has malformed $key value") }
+    let .Some(number) = parsed(text) else { fail content.Failure.invalid("animation curve $name has malformed $key value ${game.text.quoted(text)}") }
+    if !number.is_finite() { fail content.Failure.invalid("animation curve $name has non-finite $key value ${game.text.quoted(text)}") }
+    number
+}
+
+/// The curve through the knots at 64 places from 0 to 1, stretched from `least` to `most`. Nothing everywhere without two knots.
+fn samples_of(knots: Vec<[f32; 2]>, least: f32, most: f32) -> Vec<f32> {
+    let count = knots.len()
+    if count < 2 { return Vec.filled(64, 0.0f32) }
+    // One more knot on either side, as far away as the next one is.
+    let through: Vec<[f32; 2]> = [[2.0f32 * knots[0][0] - knots[1][0], 2.0f32 * knots[0][1] - knots[1][1]]]
+    for knot in knots { through.push(knot) }
+    through.push([2.0f32 * knots[count - 1][0] - knots[count - 2][0], 2.0f32 * knots[count - 1][1] - knots[count - 2][1]])
+    let out: Vec<f32> = Vec.with_capacity(64)
+    for at in 0u64..64 {
+        let x = at.to_f32() / 63.0f32
+        let k: u64 = 2
+        while k < through.len() - 1 && !(x < through[k][0]) { k += 1 }
+        if k == through.len() - 1 { k = through.len() - 2 }
+        let t = (x - through[k - 1][0]) / (through[k][0] - through[k - 1][0])
+        let (a, b, c, d) = (through[k - 2][1], through[k - 1][1], through[k][1], through[k + 1][1])
+        let t2 = t * t
+        let t3 = t2 * t
+        let y = 0.5f32 * (a * (2.0f32 * t2 - t3 - t) + b * (3.0f32 * t3 - 5.0f32 * t2 + 2.0f32) + c * (4.0f32 * t2 - 3.0f32 * t3 + t) + d * (t3 - t2))
+        out.push(least + y * (most - least))
+    }
+    out
+}
+
+fn Curve.sample(curve: Curve, age: f32) -> f32 {
+    let x = (age - curve.start) * 64.0f32 / curve.duration
+    if x <= 0.0f32 { return curve.samples[0] }
+    if x >= 63.0f32 { return curve.samples[63] }
+    let at = x.to_u64()
+    curve.samples[at] + (curve.samples[at + 1] - curve.samples[at]) * (x - at.to_f32())
+}
+
+fn Curve.apply(curve: Curve, value: f32, time: f32) -> f32 {
+    let end = curve.start + curve.duration
+    let sample = curve.sample(if curve.repeats && end != 0.0f32 { time % end } else { time })
+    match curve.way { .Add => value + sample, .Multiply => value * sample, .Replace => sample }
+}
+
+/// A value of a particle file.
+@derive(Copy, Eq)
+struct Parameter {
+    base: f32 = 0.0f32
+    spread: f32 = 0.0f32
+    curve: u32 = NO_CURVE
+}
+
+fn Parameter.read(items: [content.parser.Item], key: str, otherwise: f32, curves: Curves) -> Parameter {
+    let tokens = tokens_of(items, key)
+    let curve = NO_CURVE
+    if !tokens.is_empty() { for part in std.text.split(tokens[0], ",") { if curve == NO_CURVE { curve = curves.place(part) } } }
+    Parameter { base: last_number(tokens, 0) ?? otherwise, spread: last_number(tokens, 1) ?? 0.0f32, curve }
+}
+
+/// The value for a new particle. `chance` lies between 0 and 1.
+fn Parameter.begin(parameter: Parameter, curves: [Curve], chance: f32, system_age: f32) -> f32 {
+    let base = parameter.base
+    if parameter.curve != NO_CURVE && curves[parameter.curve.to_u64()].time == .Spawn { base = curves[parameter.curve.to_u64()].apply(base, system_age) }
+    base + (chance * 2.0f32 - 1.0f32) * parameter.spread
+}
+
+/// Whether the value goes on changing after a particle has begun.
+fn Parameter.is_live(parameter: Parameter, curves: [Curve]) -> bool { parameter.curve != NO_CURVE && curves[parameter.curve.to_u64()].time != .Spawn }
+
+/// The value of a particle that began with `value`.
+fn Parameter.now(parameter: Parameter, curves: [Curve], value: f32, age: f32, life: f32, system_age: f32) -> f32 {
+    if parameter.curve == NO_CURVE { return value }
+    let curve: view Curve = curves[parameter.curve.to_u64()]
+    match curve.time {
+        .Spawn => value
+        .Life => curve.apply(value, age / life)
+        .Age => curve.apply(value, age)
+        .System => curve.apply(value, system_age)
+    }
+}
+
+/// A value of the system itself. It asks for a number only when there is a spread.
+fn Parameter.at(parameter: Parameter, curves: [Curve], mut seed: u64, time: f32) -> f32 {
+    let base = parameter.base
+    if parameter.curve != NO_CURVE && curves[parameter.curve.to_u64()].time is .Spawn | .System { base = curves[parameter.curve.to_u64()].apply(base, time) }
+    if parameter.spread == 0.0f32 { return base }
+    let chance = random(mut seed)
+    chance * (parameter.spread + parameter.spread) + (base - parameter.spread)
+}
+
+/// The game's own way to numbers without a pattern: a count in the lower half of the seed, whose upper half stays.
+fn random_bits(mut seed: u64) -> u32 {
+    let count = seed.to_u32()
+    let v = count.wrapping_mul(0xb529_7a4d).wrapping_add((seed >> 32).to_u32())
+    seed = seed & 0xffff_ffff_0000_0000 | count.wrapping_add(1).to_u64()
+    v = (v ^ v >> 8).wrapping_add(0x68e3_1da4)
+    v = (v ^ v << 8).wrapping_mul(0x1b56_c4e9)
+    v = (v ^ v >> 8).wrapping_mul(0x92d6_8ca2)
+    (v ^ v >> 8) & 0x7fff_ffff
+}
+
+/// From 0 to 1.
+fn random(mut seed: u64) -> f32 {
+    let bits = random_bits(mut seed)
+    bits.to_f32() * (1.0f32 / 2147483648.0f32)
+}

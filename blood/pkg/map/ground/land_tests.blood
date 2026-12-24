@@ -1,0 +1,137 @@
+/// Squares of land, their heights beside water, trees, and the numbers that go to the card.
+namespace map.ground
+
+priv const SMALL: [u32; 2] = [256, 128]
+priv const NO_FIELD: map.base.FieldDefines = map.base.FieldDefines { center: 0.0f32, country_thickness: [0.0f32, 0.0f32], country_area: [0.0f32, 0.0f32], strategic_thickness: 0.0f32, optimization_range: 0.0f32, navy_neutral: [0, 0, 0], mode_thickness_max: 0.0f32 }
+priv const DEFINES: map.base.MapDefines = map.base.MapDefines {
+    tilt_lead: 30.0f32, heights: [50.0f32, 3000.0f32], outside: [200.0f32, 200.0f32], sun: [0.0f32, 0.0f32, 0.0f32], moon: [0.0f32, 0.0f32], second_latitude: [0.0f32, 0.0f32]
+    gradient_borders: [0.0f32, 0.0f32, 0.0f32, 0.0f32], shadows: [0.0f32, 0.0f32], fog: [0.0f32, 0.0f32], tree_fade: [0.0f32, 0.0f32]
+    ambient: [[0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32]]
+    sun_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], moon_diffuse: [0.0f32, 0.0f32, 0.0f32, 0.0f32], raid_icons: [0.0f32, 0.0f32], raid_icons_raid_mode: 0.0f32, sun_specular: 0.0f32, cubemap: 0.0f32
+    country_names_cutoff: 0.0f32, gradient_field: NO_FIELD, border_width: 0.0f32, border_fades: [[0.0f32, 0.0f32], [0.0f32, 0.0f32]], sprawl_cutoff: 0.0f32, map_objects_cutoff: 1100.0f32
+    railway_cutoff: 0.0f32, railway_cutoff_speed: 0.0f32, projection: .FitHeight
+}
+
+/// A camera over a made-up map of 256 by 128 pixels.
+priv fn over(x: f32, z: f32, height: f32) -> map.base.Camera {
+    map.base.Camera { center: [x, z], height, map: map.base.MapSize { width: SMALL[0], height: SMALL[1] }, defines: DEFINES, pose: .Map }
+}
+
+test "every pixel in view lies in one square, and an edge follows its less fine neighbour" {
+    provide { sys.maths.C } {
+        let cover = Cover {}
+        let copies: Vec<f32> = [0.0f32]
+        cover.find(Seen { camera: over(128.0f32, 64.0f32, 300.0f32), size: [800, 600], copies, shadows: .None })
+        assert !cover.squares.is_empty()
+        let covered: Vec<u32> = Vec.filled(8, 0u32)
+        for own in cover.squares {
+            assert own.step & (own.step - 1) == 0 && own.origin[0] % SIDE == 0 && own.origin[1] % SIDE == 0
+            for z in own.origin[1] / SIDE..std.num.min(own.origin[1] / SIDE + own.step, 2) { for x in own.origin[0] / SIDE..std.num.min(own.origin[0] / SIDE + own.step, 4) { covered[(z * 4 + x).to_u64()] += 1 } }
+        }
+        for count in covered { assert count <= 1 }
+        assert !is_tiled([100, 128]) && !is_tiled([0, 64]) && is_tiled(SMALL)
+        // A map that is not cut into squares shows none.
+        let odd = over(10.0f32, 10.0f32, 100.0f32)
+        odd.map.width = 250
+        cover.find(Seen { camera: odd, size: [800, 600], copies, shadows: .None })
+        assert cover.squares.is_empty()
+    }
+}
+
+test "a map shows its copy where the camera looks over its end" {
+    provide { sys.maths.C } {
+        let out: Vec<f32> = []
+        copies_in_view(over(128.0f32, 64.0f32, 20.0f32), [800, 600], mut out)
+        assert out == [0.0f32]
+        copies_in_view(over(2.0f32, 64.0f32, 60.0f32), [800, 600], mut out)
+        assert out.len() == 2 && out[0] == 0.0f32 && out[1] == -256.0f32
+        copies_in_view(over(254.0f32, 64.0f32, 60.0f32), [800, 600], mut out)
+        assert out.contains(256.0f32)
+    }
+}
+
+/// A map of 256 by 128 pixels at height 200 with one pixel of water.
+priv fn one_wet_pixel(x: u64, z: u64) -> Vec<u8> {
+    let bytes: Vec<u8> = Vec.filled(256 * 128, 200u8)
+    bytes[(127 - z) * 256 + x] = 10
+    bytes
+}
+
+test "a coarse square is held down beside water and nowhere else" {
+    let bytes = one_wet_pixel(33, 20)
+    let coast = Coast.new(bytes, SMALL, 9.5f32)
+    assert coast.cap == 940
+    let out: Vec<u32> = Vec.filled(VERTICES, 0u32)
+    let fine = measure(.None, bytes, SMALL, Patch { origin: [0, 0], power: 0 }, mut out)
+    assert !fine.capped && fine.lowest == 100 && out[20 * ACROSS + 33] & 0xffff == 100 && out[20 * ACROSS + 34] & 0xffff == 2000
+    let coarse = measure(.Some(coast), bytes, SMALL, Patch { origin: [0, 0], power: 1 }, mut out)
+    // The pixel lies in the cell 16, 10 of the wider step: its four corners go down, the next vertex does not.
+    assert coarse.capped && coarse.lowest == 940
+    for corner in [[16u64, 10u64], [17, 10], [16, 11], [17, 11]] { assert out[corner[1] * ACROSS + corner[0]] & 0xffff == 940 }
+    assert out[10 * ACROSS + 18] & 0xffff == 2000 && out[12 * ACROSS + 16] & 0xffff == 2000
+    let dry = measure(.Some(Coast.new(Vec.filled(256 * 128, 200u8), SMALL, 9.5f32)), bytes, SMALL, Patch { origin: [0, 0], power: 1 }, mut out)
+    assert !dry.capped
+}
+
+test "two squares of different steps have the same heights where they meet" {
+    let bytes = one_wet_pixel(127, 60)
+    let coast = Coast.new(bytes, SMALL, 9.5f32)
+    let drawn = DrawnSteps {}
+    let squares: [Square; 2] = [Square { origin: [0, 0], step: 2, copy: 0, snap: 0 }, Square { origin: [128, 0], step: 1, copy: 0, snap: 0 }]
+    drawn.lay(squares, [0.0f32], SMALL)
+    let around: Vec<u8> = []
+    assert drawn.around(Patch { origin: [0, 0], power: 1 }, 0, mut around)
+    let out: Vec<u32> = Vec.filled(VERTICES, 0u32)
+    let _ = measure(.Some(coast), bytes, SMALL, Patch { origin: [0, 0], power: 1 }, mut out)
+    // Beside the finest squares nothing is held down, so the eastern rim goes up again.
+    assert out[30 * ACROSS + 64] & 0xffff == 940
+    assert coast.fit_rim(drawn, bytes, SMALL, Patch { origin: [0, 0], power: 1 }, 0, mut out)
+    assert out[30 * ACROSS + 64] & 0xffff == 2000 && out[30 * ACROSS + 63] & 0xffff == 940
+    assert !coast.fit_rim(drawn, bytes, SMALL, Patch { origin: [0, 0], power: 1 }, 0, mut out)
+}
+
+test "a cell of the grid without triangles is where the map ends" {
+    let out: Vec<u16> = []
+    put_triangles([2, 1], mut out)
+    assert out == [0u16, 1, 66, 0, 66, 65, 1, 2, 66, 2, 67, 66]
+    assert (Patch { origin: [128, 64], power: 2 }).cells(SMALL) == [32u32, 16u32]
+}
+
+test "trees stand in buckets and keep their turn" {
+    let kinds: Vec<u8> = Vec.filled(64 * 32, 0u8)
+    kinds[0] = 3
+    kinds[31 * 64 + 5] = 7
+    let image = content.image.Indexed { width: 64, height: 32, indices: kinds, palette: [] }
+    let heights: Vec<u8> = Vec.filled(256 * 256, 100u8)
+    let field = plant(image, map.base.HeightField { width: 256, height: 256, values: heights })?
+    assert field.palettes == [3u8, 7u8] && field.buckets.len() == 2 && field.trees.len() == 2 * TREE_WORDS
+    let first = field.buckets[0]
+    assert first.palette == 3 && first.count == 1
+    // The land lies flat at ten map units.
+    assert field.trees[1] == 10.0f32
+    assert (try plant(content.image.Indexed { width: 3, height: 3, indices: [], palette: [] }, map.base.HeightField { width: 256, height: 256, values: heights })) is .Err(_)
+    // A map without room for one part of 256 pixels has no trees.
+    assert (try plant(image, map.base.HeightField { width: 256, height: 128, values: heights })) is .Err(_)
+}
+
+test "trees fade out as the camera rises" {
+    let defines = map.base.MapDefines { tree_fade: [100.0f32, 300.0f32], ..DEFINES }
+    assert tree_fade(defines, 50.0f32) == 1.0f32 && tree_fade(defines, 200.0f32) == 0.5f32 && tree_fade(defines, 301.0f32) == 0.0f32
+}
+
+test "unknown cells are counted by square" {
+    let coverage = Coverage {}
+    assert coverage.is_empty()
+    let marks: Vec<u8> = Vec.filled(64 * 32, 0u8)
+    marks[17] = 1
+    coverage.count(marks, [64, 32])
+    assert !coverage.is_empty() && coverage.touches(Square { origin: [64, 0], step: 1, copy: 0, snap: 0 }) && !coverage.touches(Square { origin: [0, 0], step: 1, copy: 0, snap: 0 })
+    assert coverage.touches(Square { origin: [0, 0], step: 2, copy: 0, snap: 0 })
+    coverage.clear()
+    assert coverage.is_empty()
+}
+
+test "equal floats are the same bits" {
+    assert same_floats([0.0f32, 1.0f32], [0.0f32, 1.0f32]) && !same_floats([0.0f32], [-0.0f32]) && !same_floats([0.0f32], [])
+    assert same_floats([std.f32.NAN], [std.f32.NAN])
+}

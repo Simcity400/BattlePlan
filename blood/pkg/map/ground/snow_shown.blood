@@ -1,0 +1,278 @@
+/// Snow and mud as one view shows them. While time runs the game keeps a picture for some seconds and then fades to the next one; a
+/// jump, and every step of a drag, shows its own hour at once.
+namespace map.ground
+
+pub struct SnowShown {
+    pub picture: map.base.CardPicture
+    pub unknown: map.base.CardPicture
+    pub coverage: Coverage = Coverage {}
+    /// The settings of the program, its two sets of provinces and edges, and how many groups of it have to run.
+    buffers: Vec<wgpu.Buffer>
+    group: wgpu.BindGroup
+    written: wgpu.TextureView
+    /// What the picture shows: now, and what it fades from.
+    now: SnowHour = SnowHour {}
+    before: SnowHour = SnowHour {}
+    /// What it shows next.
+    next: Vec<SnowHour> = []
+    is_empty: bool = true
+    /// Set when the card has to work the picture out anew: with what it fades from, or without.
+    due: Option<bool> = .None
+    /// Whether the picture on the card was made with what it fades from.
+    holds_before: bool = false
+    runs: bool = false
+    unknown_due: bool = true
+    fades: bool = false
+    fade: f32 = 0.0f32
+    last_time: Option<f32> = .None
+    last_refresh: f64 = 0.0
+    delta: SmoothDelta = SmoothDelta {}
+    room: Vec<u32> = []
+    marks: Vec<u8> = []
+}
+
+pub fn SnowShown.open(snow: Snow, card: wgpu.Card) -> SnowShown needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let size = wgpu.Extent { width: snow.grid[0], height: snow.grid[1] }
+    let texture = card.new_texture(wgpu.TextureAsk { label: "SnowMudTexture", size, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING | wgpu.TextureUsage.COPY_SRC })?
+    errdefer texture.release()
+    let seen = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
+    errdefer seen.release()
+    let written = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm, usage: wgpu.TextureUsage.STORAGE_BINDING })?
+    errdefer written.release()
+    let mask = card.new_texture(wgpu.TextureAsk { label: "unknown snow and mud", size, format: .R8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    errdefer mask.release()
+    let mask_view = card.new_view(mask, wgpu.ViewAsk { format: .R8Unorm })?
+    errdefer mask_view.release()
+    let buffers = snow_buffers(snow, card)?
+    errdefer release_all(buffers)
+    let group = card.new_group(snow.program.group, [
+        wgpu.Entry { binding: 0, bound: .Buffer(buffers[0].whole()) }, wgpu.Entry { binding: 1, bound: .Buffer(snow.buffers[0].whole()) }, wgpu.Entry { binding: 2, bound: .Buffer(snow.buffers[1].whole()) }
+        wgpu.Entry { binding: 3, bound: .Buffer(snow.buffers[2].whole()) }, wgpu.Entry { binding: 4, bound: .Buffer(buffers[1].whole()) }, wgpu.Entry { binding: 5, bound: .Buffer(buffers[2].whole()) }
+        wgpu.Entry { binding: 6, bound: .Buffer(buffers[3].whole()) }, wgpu.Entry { binding: 7, bound: .Buffer(buffers[4].whole()) }, wgpu.Entry { binding: 8, bound: .View(written) }
+    ])?
+    SnowShown {
+        picture: map.base.CardPicture { texture, view_: seen, size, mips: 1, format: .Rgba8Unorm }, unknown: map.base.CardPicture { texture: mask, view_: mask_view, size, mips: 1, format: .R8Unorm }
+        buffers, group, written
+    }
+}
+
+priv fn snow_buffers(snow: Snow, card: wgpu.Card) -> Vec<wgpu.Buffer> needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let provinces = (snow.largest.to_u64() + 1) * 4
+    let edges = std.num.max(snow.edge_cells(), 1) * 4
+    let out: Vec<wgpu.Buffer> = []
+    for own in [("snow settings", 32u64, wgpu.BufferUsage.UNIFORM), ("snow provinces", provinces, wgpu.BufferUsage.STORAGE), ("snow provinces before", provinces, wgpu.BufferUsage.STORAGE), ("snow edges", edges, wgpu.BufferUsage.STORAGE), ("snow edges before", edges, wgpu.BufferUsage.STORAGE), ("snow groups", 16u64, wgpu.BufferUsage.INDIRECT)] {
+        match (try card.new_buffer(wgpu.BufferAsk { label: own.0.clone(), size: own.1, usage: own.2 | wgpu.BufferUsage.COPY_DST })) {
+            .Ok(buffer) => out.push(buffer)
+            .Err(fault) => {
+                release_all(out)
+                fail fault
+            }
+        }
+    }
+    out
+}
+
+fn release_all(buffers: [wgpu.Buffer]) needs { wgpu.Gpu } { for buffer in buffers { buffer.release() } }
+
+pub fn SnowShown.release(shown: SnowShown) needs { wgpu.Gpu } {
+    shown.group.release()
+    shown.written.release()
+    shown.picture.release()
+    shown.unknown.release()
+    for buffer in shown.buffers { buffer.release() }
+}
+
+priv fn SnowHour.same_as(hour: SnowHour, other: SnowHour) -> bool { hour.provinces == other.provinces && hour.edges == other.edges && hour.unknown == other.unknown }
+
+fn SnowHour.copy_from(mut hour: SnowHour, other: SnowHour) {
+    hour.provinces.clear()
+    map.base.put_words(mut hour.provinces, other.provinces)
+    hour.edges.clear()
+    map.base.put_words(mut hour.edges, other.edges)
+    hour.unknown.clear()
+    hour.unknown.push_bytes(other.unknown)
+    hour.refresh = other.refresh
+}
+
+/// Takes the snow of another hour. `jumps` says that time did not run there: after a jump, in a drag and for a single picture.
+pub fn SnowShown.take(mut shown: SnowShown, hour: SnowHour, jumps: bool) {
+    let anew = jumps || shown.is_empty
+    let had = if shown.next.is_empty() { shown.now.refresh } else { shown.next[0].refresh }
+    if !anew && had == hour.refresh {
+        if shown.next.is_empty() { if shown.now.same_as(hour) { return } } else if shown.next[0].same_as(hour) { return }
+    }
+    if anew || hour.refresh is .None {
+        shown.now.copy_from(hour)
+        shown.next.clear()
+        shown.before.unknown.clear()
+        shown.is_empty = false
+        shown.due = .Some(false)
+        shown.unknown_due = true
+        shown.fade = 0.0f32
+        shown.fades = false
+        if anew {
+            shown.last_time = .None
+            shown.last_refresh = 0.0
+        }
+        return
+    }
+    if shown.next.is_empty() { shown.next.push(SnowHour {}) }
+    shown.next[0].copy_from(hour)
+    // What the next picture does not know is hatched at once.
+    shown.unknown_due = true
+}
+
+/// Goes on to the clock's time, in seconds. Call it once a picture, before the frame constants are made.
+pub fn SnowShown.advance(mut shown: SnowShown, now: f32) {
+    let delta = shown.delta.advance(now)
+    let step = if shown.last_time is .Some(_) { delta } else { 0.0f32 }
+    if shown.last_time is .None { shown.last_refresh = now.to_f64() }
+    shown.last_time = .Some(now)
+    if !shown.next.is_empty() && shown.next[0].refresh is .Some(refresh) && (refresh.interval.to_f32() / 100000.0f32).to_f64() <= now.to_f64() - shown.last_refresh {
+        shown.last_refresh = now.to_f64()
+        std.mem.swap(mut shown.before, mut shown.now)
+        std.mem.swap(mut shown.now, mut shown.next[0])
+        shown.next.clear()
+        shown.due = .Some(true)
+        shown.unknown_due = true
+        shown.fade = 0.0f32
+        shown.fades = true
+    }
+    shown.fade = (shown.fade + step).clamp(0.0f32, 1.0f32)
+    if shown.fade >= 1.0f32 && shown.fades {
+        shown.fades = false
+        if !shown.before.unknown.is_empty() {
+            shown.before.unknown.clear()
+            shown.unknown_due = true
+        }
+    }
+}
+
+/// How far the picture has gone from the one before to this one, for the frame constants.
+pub fn SnowShown.faded(shown: SnowShown) -> f32 { shown.fade }
+
+/// Whether it still changes while the hour stands still.
+pub fn SnowShown.is_changing(shown: SnowShown) -> bool { !shown.next.is_empty() || shown.fades }
+
+/// Puts what changed among the writes, and what is unknown into the picture for the hatch.
+pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.Writes) {
+    if shown.due is .Some(from_before) {
+        let count = snow.largest.to_u64() + 1
+        put_numbers(mut shown.room, shown.now.provinces, count)
+        writes.put(shown.buffers[1], 0, shown.room)
+        let edges = snow.edge_cells()
+        if !shown.now.edges.is_empty() {
+            put_numbers(mut shown.room, shown.now.edges, edges)
+            writes.put(shown.buffers[3], 0, shown.room)
+        }
+        if from_before {
+            put_numbers(mut shown.room, shown.before.provinces, count)
+            writes.put(shown.buffers[2], 0, shown.room)
+            if !shown.before.edges.is_empty() {
+                put_numbers(mut shown.room, shown.before.edges, edges)
+                writes.put(shown.buffers[4], 0, shown.room)
+            }
+        }
+        let has_edges: u32 = if shown.now.edges.is_empty() { 0 } else { 1 }
+        let had_edges: u32 = if !from_before { has_edges } else if shown.before.edges.is_empty() { 0 } else { 1 }
+        writes.put(shown.buffers[0], 0, [snow.grid[0], snow.grid[1], count.to_u32(), if snow.is_wide { 0u32 } else { 1u32 }, if from_before { 0u32 } else { 1u32 }, has_edges, had_edges, 0])
+        writes.put(shown.buffers[5], 0, [(snow.grid[0] + 7) / 8, (snow.grid[1] + 7) / 8, 1, 0])
+        shown.due = .None
+        shown.holds_before = from_before
+        shown.runs = true
+    } else if shown.runs {
+        writes.put(shown.buffers[5], 0, [0u32, 0u32, 0u32, 0u32])
+        shown.runs = false
+    }
+    if !shown.unknown_due { return }
+    shown.unknown_due = false
+    let next: Option<view SnowHour> = if shown.next.is_empty() { .None } else { .Some(shown.next[0]) }
+    let any = !shown.now.unknown.is_empty() || !shown.before.unknown.is_empty()
+    if next is .Some(own) && !own.unknown.is_empty() { any = true }
+    if !any && shown.marks.is_empty() && !shown.is_empty { return }
+    let count = snow.grid[0].to_u64() * snow.grid[1].to_u64()
+    shown.marks.clear()
+    if any {
+        for cell in 0..count {
+            let mark: u8 = 0
+            if cell < shown.now.unknown.len() { mark |= shown.now.unknown[cell] }
+            if cell < shown.before.unknown.len() { mark |= shown.before.unknown[cell] }
+            if !shown.next.is_empty() && cell < shown.next[0].unknown.len() { mark |= shown.next[0].unknown[cell] }
+            shown.marks.push(mark)
+        }
+        shown.coverage.count(shown.marks, snow.grid)
+    } else {
+        shown.coverage.clear()
+    }
+    // Rows of whole words, each filled up as the card wants them.
+    shown.room.clear()
+    let row_words = (snow.grid[0].to_u64() + 255) / 256 * 64
+    for z in 0..snow.grid[1].to_u64() {
+        for word in 0..row_words {
+            let four: u32 = 0
+            if any { for byte in 0u64..4 {
+                let x = word * 4 + byte
+                if x < snow.grid[0].to_u64() { four |= shown.marks[z * snow.grid[0].to_u64() + x].to_u32() << (byte * 8).to_u32() }
+            } }
+            shown.room.push(four)
+        }
+    }
+    writes.put_texels(shown.unknown.texture, snow.grid, shown.room)
+}
+
+priv fn put_numbers(mut out: Vec<u32>, numbers: [u32], count: u64) {
+    out.clear()
+    for at in 0..count { out.push(if at < numbers.len() { numbers[at] } else { 0 }) }
+}
+
+/// Has the card work the picture out, before anything is drawn with it. The commands are the same for every hour: without a change
+/// they run nothing.
+pub fn SnowShown.run(shown: SnowShown, snow: Snow, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
+    let pass = encoder.compute("snow mud compute")
+    pass.set_pipeline(snow.program.pipeline)
+    pass.set_group(0, shown.group, [])
+    pass.dispatch_indirect(shown.buffers[5], 0)
+    pass.end()
+}
+
+/// What was prepared last never reached the card.
+pub fn SnowShown.lost(mut shown: SnowShown) {
+    if !shown.is_empty && shown.due is .None { shown.due = .Some(shown.holds_before) }
+    shown.unknown_due = true
+    shown.marks.push(0)
+}
+
+/// The time between two pictures as the game's renderer smooths it: half of the last one, half of the middle of the last 32.
+struct SmoothDelta {
+    samples: [f32; 32] = [0.0f32; 32]
+    next: u64 = 0
+    last_time: Option<f32> = .None
+}
+
+fn SmoothDelta.advance(mut delta: SmoothDelta, now: f32) -> f32 {
+    let before = delta.last_time
+    delta.last_time = .Some(now)
+    let .Some(previous) = before else { return 0.0f32 }
+    if now < previous {
+        delta.samples = [0.0f32; 32]
+        delta.next = 0
+        return 0.0f32
+    }
+    if now == previous { return 0.0f32 }
+    let time = now - previous
+    delta.samples[delta.next] = time
+    delta.next = (delta.next + 1) % 32
+    // Sorted in place, as the game does it: the next one replaces whatever then stands at its place.
+    for at in 1u64..32 {
+        let value = delta.samples[at]
+        let hole = at
+        while hole > 0 && game.number.total_cmp_f32(value, delta.samples[hole - 1]) == .Less {
+            delta.samples[hole] = delta.samples[hole - 1]
+            hole -= 1
+        }
+        delta.samples[hole] = value
+    }
+    let sum = 0.0f32
+    for at in 3u64..29 { sum += delta.samples[at] }
+    (sum / 26.0f32 * 0.5f32 + time * 0.5f32).clamp(0.0f32, 0.5f32)
+}

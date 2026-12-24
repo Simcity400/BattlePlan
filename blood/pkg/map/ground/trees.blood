@@ -1,13 +1,635 @@
-/// Trees and where they stand. Unit M5 writes it.
+/// Trees and where they stand.
 namespace map.ground
 
-/// What it holds of the game's files, and on the card.
-pub struct Trees {}
+const TREE_FILE: str = "gfx/FX/tree.shader"
+fn tree_technique(high: bool) -> str { if high { "tree" } else { "tree_low_gfx" } }
 
-pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Trees needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } { sys.missing() }
+pub struct Trees {
+    effect: shade.Effect
+    /// By `TreeKind.slots` the leaves and their slopes.
+    leaves: Vec<[map.base.CardPicture; 2]>
+    /// The tint, the seasons, and where rivers leave trees out.
+    pictures: Vec<map.base.CardPicture>
+    /// Vertices, triangles and trees; empty when nothing grows.
+    buffers: Vec<wgpu.Buffer>
+    buckets: Vec<TreeBucket>
+    /// By kind of the picture `map/trees.bmp`.
+    kinds: Vec<TreeKind>
+}
 
-/// The shaders that the first picture needs of it. They are compiled before `load` begins, the longest of the whole map first.
-pub fn Trees.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } { [] }
+struct TreeKind {
+    palette: u8
+    /// From which distance on each form is drawn.
+    distances: Vec<f32>
+    forms: Vec<TreeForm>
+}
+
+/// One form of a kind, finer or coarser. Without a slot it has nothing to draw.
+@derive(Copy)
+struct TreeForm {
+    slot: Option<u32> = .None
+    first: u32 = 0
+    count: u32 = 0
+}
+
+/// The shaders that the first picture draws trees with.
+pub fn Trees.programs(given: map.world.LoadGiven) -> Vec<map.world.ProgramAsk> needs { map.world.Loading } fails { content.Failure } {
+    let options: view map.layers.run.MapOptions = given.ask.opening.options
+    let graphics = options.graphics
+    let techniques = [tree_technique(graphics.high_gfx_shaders)].to_vec()
+    if graphics.shadows { techniques.push("treeshadow") }
+    if graphics.shadows || options.fog { techniques.push("treeunlit") }
+    [map.world.ProgramAsk { file: TREE_FILE, techniques }]
+}
+
+pub fn Trees.load(given: map.world.LoadGiven, mut uploads: map.base.Uploads, mut notes: Vec<str>) -> Trees needs { map.world.Loading } fails { content.Failure, shade.ShaderFault, wgpu.CardFault } {
+    let basis: view map.world.Basis = given.basis
+    let layers = basis.layers()
+    let field = plant(basis.bitmaps.trees, basis.heights())?
+    let effect = given.effect(map.world.ProgramAsk { file: TREE_FILE, techniques: [] })?
+    let read = layers.artwork("trees") { stack => try read_trees(basis, stack, field.palettes) }
+    let gathered: GatheredKinds = match move read {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    for line in gathered.notes { notes.push(line.clone()) }
+    let trees = Trees { effect, leaves: [], pictures: [], buffers: [], buckets: [], kinds: gathered.kinds.clone() }
+    errdefer trees.release()
+    for own in gathered.leaves {
+        let diffuse = uploads.picture(given.card, "${own.name} diffuse", own.pictures[0], .Srgb)?
+        let normal = uploads.picture(given.card, "${own.name} normal", own.pictures[1], .Linear) catch {
+            content.Failure { cause, why } => {
+                diffuse.release()
+                fail content.Failure { cause, why }
+            }
+            wgpu.CardFault { why, lost } => {
+                diffuse.release()
+                fail wgpu.CardFault { why, lost }
+            }
+        }
+        trees.leaves.push([diffuse, normal])
+    }
+    let (tint, season): (view content.image.Rgba, view content.image.Rgba) = (gathered.shades[0], gathered.shades[1])
+    let mask = river_mask(basis.bitmaps.rivers)?
+    trees.pictures.push(uploads.texels(given.card, "TintMap (Tree_tint.bmp)", [tint.width, tint.height], .Rgba8Unorm, 0, tint.pixels)?)
+    trees.pictures.push(uploads.texels(given.card, "SeasonMap (Tree_season.bmp)", [season.width, season.height], .Rgba8Unorm, 0, season.pixels)?)
+    let wide: Vec<u8> = Vec.filled(mask.texels.len() * 4, 0u8)
+    for at in 0..mask.texels.len() { wide[at * 4 + 3] = mask.texels[at] }
+    trees.pictures.push(uploads.texels(given.card, "TreeMaskTexture (map/rivers.bmp)", mask.size, .Rgba8Unorm, 0, wide)?)
+    if gathered.triangles.is_empty() || field.trees.is_empty() { return trees }
+    trees.buffers.push(uploads.buffer(given.card, "tree canopy vertices", gathered.vertices, wgpu.BufferUsage.VERTEX)?)
+    trees.buffers.push(uploads.buffer(given.card, "tree canopy indices", bytes_of_words(gathered.triangles), wgpu.BufferUsage.INDEX)?)
+    trees.buffers.push(uploads.buffer(given.card, "tree instances", bytes_of_floats(field.trees), wgpu.BufferUsage.VERTEX)?)
+    trees.buckets = field.buckets.clone()
+    trees
+}
+
+/// All kinds behind one another, as they go to the card.
+struct GatheredKinds {
+    kinds: Vec<TreeKind> = []
+    /// By slot.
+    leaves: Vec<GatheredLeaves> = []
+    vertices: Vec<u8> = []
+    triangles: Vec<u32> = []
+    /// The tint and the seasons.
+    shades: Vec<content.image.Rgba> = []
+    notes: Vec<str> = []
+}
+
+struct GatheredLeaves {
+    name: str
+    pictures: Vec<content.image.Texture>
+}
+
+/// Reads all kinds with the files of the visual mods or, where that is asked, only with the recording's.
+fn read_trees(basis: map.world.Basis, layers: content.layers.Layers, palettes: [u8]) -> GatheredKinds needs { map.world.Loading } fails { content.Failure } {
+    let models = models_of(basis, layers)?
+    let out = GatheredKinds {}
+    let unreadable: view Vec<str> = models.roster.unreadable
+    if !unreadable.is_empty() { out.notes.push("Tree descriptor roster has ${unreadable.len()} unreadable files: ${std.text.join(unreadable, ", ")}") }
+    out.gather(palettes, read_kinds(basis, layers, models, palettes))
+    let season = read_plain_shown(layers, "map/terrain/Tree_season.bmp", basis.decode)?
+    if season.width != 8 { out.notes.push("map/terrain/Tree_season.bmp is ${season.width} columns wide, not the 8 the                  engine indexes by season; the tree season tint may be taken from the wrong                  column.") }
+    out.shades.push(read_plain_shown(layers, "map/terrain/Tree_tint.bmp", basis.decode)?)
+    out.shades.push(season)
+    out
+}
+
+priv fn GatheredKinds.gather(mut out: GatheredKinds, palettes: [u8], read: Vec<Result<ReadKind, content.Failure>>) {
+    let missing: Vec<str> = []
+    for at in 0..read.len() {
+        match read[at] {
+            .Err(failure) => missing.push("index ${palettes[at]} (${failure.why})")
+            .Ok(own) => {
+                let kind = TreeKind { palette: palettes[at], distances: own.distances.clone(), forms: [] }
+                for form in own.forms {
+                    if form.pictures.is_empty() {
+                        kind.forms.push(TreeForm {})
+                        continue
+                    }
+                    let first = out.triangles.len()
+                    let base = (out.vertices.len() / TREE_VERTEX).to_u32()
+                    out.vertices.push_bytes(form.vertices)
+                    for corner in form.triangles { out.triangles.push(base.wrapping_add(corner)) }
+                    kind.forms.push(TreeForm { slot: .Some(out.leaves.len().to_u32()), first: first.to_u32(), count: (out.triangles.len() - first).to_u32() })
+                    out.leaves.push(GatheredLeaves { name: own.name.clone(), pictures: form.pictures.clone() })
+                }
+                out.kinds.push(kind)
+            }
+        }
+    }
+    if !missing.is_empty() { out.notes.push("${missing.len()} tree kinds unresolved for map/trees.bmp palette ${std.text.join(missing, ", ")}; trees of those kinds are not drawn.") }
+}
 
 /// Gives back what it holds on the card.
-pub fn Trees.release(part: Trees) needs { wgpu.Gpu } { sys.missing() }
+pub fn Trees.release(part: Trees) needs { wgpu.Gpu } {
+    for pair in part.leaves { for picture in pair { picture.release() } }
+    for picture in part.pictures { picture.release() }
+    for buffer in part.buffers { buffer.release() }
+}
+
+/// A plain picture as it is shown, a visual mod's own first.
+fn read_plain_shown(layers: content.layers.Layers, name: str, decode: content.image.Decode) -> content.image.Rgba needs { content.Reading } fails { content.Failure } {
+    let read = layers.artwork(name) { stack => try map.base.read_plain_picture(stack, name, decode) }
+    match move read {
+        .Ok(picture) => picture
+        .Err(failure) => fail failure
+    }
+}
+
+fn bytes_of_words(words: [u32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(words.len() * 4)
+    for word in words { out.push_u32_le(word) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn bytes_of_floats(numbers: [f32]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(numbers.len() * 4)
+    for number in numbers { out.push_u32_le(number.to_bits()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// The bytes of a tree's vertex: place, slope, the way of the texture, and two places in it.
+priv const TREE_VERTEX: u64 = 56
+
+struct ReadKind {
+    name: str
+    distances: Vec<f32>
+    forms: Vec<ReadForm>
+}
+
+/// The leaves with their slopes, and what is drawn with them; empty for a form without anything to draw.
+struct ReadForm {
+    pictures: Vec<content.image.Texture> = []
+    vertices: Vec<u8> = []
+    triangles: Vec<u32> = []
+}
+
+/// Reads all kinds side by side. One that a visual mod's files spoil is read as the recording has it.
+priv fn read_kinds(basis: map.world.Basis, layers: content.layers.Layers, models: map.world.Models, palettes: [u8]) -> Vec<Result<ReadKind, content.Failure>> needs { map.world.Loading } {
+    let below = basis.recorded_models()
+    let recorded = layers.without_overlays()
+    std.tasks.par_map(palettes) { palette =>
+        layers.artwork_item("tree kind $palette", recorded is .Some(_) && below is .Some(_)) { from_recording =>
+            if from_recording && recorded is .Some(stack) && below is .Some(own) { try read_kind(basis, stack, own, palette) } else { try read_kind(basis, layers, models, palette) }
+        }
+    }
+}
+
+priv fn read_kind(basis: map.world.Basis, layers: content.layers.Layers, models: map.world.Models, palette: u8) -> ReadKind needs { map.world.Loading } fails { content.Failure } {
+    let name = "mapobject_$palette"
+    let .Some(definition) = models.roster.mesh_definitions().get_view(name) else { fail content.Failure.invalid("content declares no pdxmesh \"$name\"") }
+    let path = definition.file.clone()
+    let bytes = layers.read_uncovered(std.bytes.of_str(path))?
+    let mesh = content.map.mesh.read(bytes) catch { content.Failure { why, .. } => fail content.Failure.invalid("$path: $why") }
+    let directory = if (try std.text.rsplit_once(path, "/")) is .Ok(pair) { pair.before.clone() } else { "" }
+    let programs: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    let out = ReadKind { name, distances: mesh.lod_distances.clone(), forms: [] }
+    for shapes in mesh.lods() {
+        let form = ReadForm {}
+        if first_drawn(layers, mesh, definition, shapes, mut programs)? is .Some((shape, at)) {
+            let part: view content.map.mesh.SubMesh = mesh.shapes[shape].meshes[at]
+            let material = definition.material(mesh.shapes[shape].name, part)
+            let vertices = tree_vertices(part, definition.scale) catch { shade.ShaderFault { why } => fail content.Failure.invalid("$path: $why") }
+            form = ReadForm { pictures: [leaf_picture(basis, layers, models.textures, path, directory, material.diffuse)?, leaf_picture(basis, layers, models.textures, path, directory, material.normal)?], vertices, triangles: part.indices.clone() }
+        }
+        out.forms.push(form)
+    }
+    out
+}
+
+/// The first part of the shapes that is meant to be seen and has a shader.
+priv fn first_drawn(layers: content.layers.Layers, mesh: content.map.mesh.Mesh, definition: content.map.mesh.descriptors.MeshDefinition, shapes: Vec<u64>, mut programs: std.BTreeMap<str, Vec<str>>) -> Option<(u64, u64)> needs { map.world.Loading } fails { content.Failure } {
+    for shape in shapes {
+        for at in 0..mesh.shapes[shape].meshes.len() {
+            let part: view content.map.mesh.SubMesh = mesh.shapes[shape].meshes[at]
+            if map.base.is_drawn(part) && is_admitted_by(layers, definition.material(mesh.shapes[shape].name, part), part, mut programs)? { return .Some((shape, at)) }
+        }
+    }
+    .None
+}
+
+/// Whether there is a shader for a part: its own, or else the plain one for models.
+priv fn is_admitted_by(layers: content.layers.Layers, material: content.map.mesh.Material, part: content.map.mesh.SubMesh, mut programs: std.BTreeMap<str, Vec<str>>) -> bool needs { map.world.Loading } fails { content.Failure } {
+    let skinned = part.skin is .Some(_)
+    let base = material.shader ?? ""
+    let file = material.shader_file ?? map.base.MESH_SHADERS
+    if base != "" && has_technique(layers, file, "$base${if skinned { "Skinned" } else { "" }}", mut programs)? { return true }
+    has_technique(layers, map.base.MESH_SHADERS, if skinned { "PdxMeshColorSkinned" } else { "PdxMeshColor" }, mut programs)?
+}
+
+priv fn has_technique(layers: content.layers.Layers, file: str, technique: str, mut programs: std.BTreeMap<str, Vec<str>>) -> bool needs { map.world.Loading } fails { content.Failure } {
+    if !programs.contains(file) {
+        let program = content.gui.pdxshader.program.read(layers, std.bytes.of_str(file)) catch { content.Refused { why } => fail content.Failure.content(why) }
+        programs.insert(file.clone(), [own.name.clone() for own in program.techniques])
+    }
+    let .Some(names) = programs.get_view(file) else { return false }
+    std.slice.any(names, { own => std.text.eq_ignore_ascii_case(own, technique) })
+}
+
+priv fn leaf_picture(basis: map.world.Basis, layers: content.layers.Layers, index: content.map.mesh.descriptors.TextureIndex, path: str, directory: str, file: str) -> content.image.Texture needs { map.world.Loading } fails { content.Failure } {
+    if file.is_empty() { fail content.Failure.invalid("$path names no texture") }
+    let full = index.resolve(directory, file)?
+    match move content.layers.textures.texture(layers, std.bytes.of_str(full), basis.decode, .None)? {
+        .Ok(found) => found.image
+        .Err(refused) => fail content.Failure.invalid("$full: ${refused.why()}")
+    }
+}
+
+/// How the game's shaders for trees expect a vertex. Numbers that a model lacks move the later ones forward, and those behind its end
+/// read as nothing, as on the game's own renderer.
+priv fn tree_vertices(part: content.map.mesh.SubMesh, scale: f32) -> Vec<u8> fails { shade.ShaderFault } {
+    let count = part.positions.len()
+    if count == 0 { fail shade.ShaderFault { why: "native mesh has no positions" } }
+    let (normals, tangents, first) = (part.normals.len() == count, part.tangents.len() == count, part.uv0.len() == count)
+    let numbers: Vec<f32> = []
+    for at in 0..count {
+        for value in part.positions[at] { numbers.push(value * scale) }
+        if normals { for value in some_way(part.normals[at]) { numbers.push(value) } }
+        if tangents {
+            let own = part.tangents[at]
+            for value in some_way([own[0], own[1], own[2]]) { numbers.push(value) }
+            numbers.push(if own[3] == 0.0f32 { 0.01f32 } else { own[3] })
+        }
+        if first { for value in part.uv0[at] { numbers.push(value) } }
+        if part.uv1 is .Some(own) && own.len() == count { for value in own[at] { numbers.push(value) } }
+        if part.uv2 is .Some(own) && own.len() == count { for value in own[at] { numbers.push(value) } }
+        if part.uv3 is .Some(own) && own.len() == count { for value in own[at] { numbers.push(value) } }
+    }
+    let size = numbers.len() * 4
+    let declared = wgpu.VertexStream { stride: size / count, attributes: [
+        wgpu.VertexAttribute { format: .Float32x3, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x3, offset: 12, location: 1 }, wgpu.VertexAttribute { format: .Float32x4, offset: 24, location: 2 }
+        wgpu.VertexAttribute { format: .Float32x2, offset: 40, location: 3 }, wgpu.VertexAttribute { format: .Float32x2, offset: 48, location: 4 }
+    ] }
+    let given = shade.Given.Stream(Box.new(shade.GivenStream { bytes: bytes_of_floats(numbers), size, offset: 0, known: [shade.Stretch { start: 0, end: size }] }))
+    let packed = shade.pack_streams([declared], [given], count.to_u32(), 1)?
+    packed.bytes[0].clone()
+}
+
+/// A direction without a length gets a small one upwards.
+priv fn some_way(way: [f32; 3]) -> [f32; 3] { if way[0] == 0.0f32 && way[1] == 0.0f32 && way[2] == 0.0f32 { [way[0], 0.01f32, way[2]] } else { way } }
+
+/// How strongly the trees still show at a height: they fade out as the camera rises.
+pub fn tree_fade(defines: map.base.MapDefines, height: f32) -> f32 {
+    let (near, far) = (defines.tree_fade[0], defines.tree_fade[1])
+    if height > far { return 0.0f32 }
+    1.0f32 - (height.max(near) - near) / (far - near)
+}
+
+/// Trees of one form in one part of the map.
+@derive(Copy, Eq)
+priv struct TreeBatch {
+    slot: u32
+    first: u32
+    count: u32
+    first_tree: u32
+    trees: u32
+}
+
+/// The trees as one view draws them.
+pub struct TreesView {
+    lit: Vec<map.base.Tied> = []
+    shadowed: Vec<map.base.Tied> = []
+    casting: Vec<map.base.Tied> = []
+    lit_moves: [map.base.Moves; 2] = [map.base.NEVER_MOVES, map.base.NEVER_MOVES]
+    shadowed_moves: map.base.Moves = map.base.NEVER_MOVES
+    reads_borders: bool = false
+    /// Which camera `batches` were found for.
+    found_for: Vec<map.base.Camera> = []
+    size: [u32; 2] = [0, 0]
+    copies: Vec<f32> = []
+    entries: Vec<Vec<TreeEntry>> = []
+    /// By copy of the map.
+    batches: Vec<Vec<TreeBatch>> = []
+    lit_block: u32 = 0
+    /// By copy the blocks of what lies in shadow, and of what casts it.
+    shadowed_blocks: Vec<u32> = []
+    casting_blocks: Vec<u32> = []
+    shows: bool = false
+    pub refusals: Vec<map.base.Refusal> = []
+    /// What a person should hear, in the Rust app's words.
+    pub notes: Vec<str> = []
+}
+
+pub fn TreesView.open(trees: Trees, relief: map.world.Relief, opening: Opening) -> TreesView needs { map.world.Loading } {
+    let view_ = TreesView {}
+    for which in [TreePass.Lit, TreePass.Shadowed, TreePass.Casting] {
+        let made = try opening.shaders.with_fall_back(trees.effect, opening.basis.layers()) { effect => try made_trees(trees, relief, opening, effect, which) }
+        match move made {
+            .Ok(own) => match which {
+                .Lit => {
+                    view_.lit_moves = own.moves
+                    if own.by_texel is .Some(why) { view_.notes.push(why.clone()) }
+                    view_.reads_borders = own.reads_borders
+                    view_.lit.push(own.tied)
+                }
+                .Shadowed => {
+                    view_.shadowed_moves = own.moves[1]
+                    view_.shadowed.push(own.tied)
+                }
+                .Casting => view_.casting.push(own.tied)
+            }
+            .Err(fault) => {
+                let what = match which { .Lit => "canopy", .Shadowed => "shadow receiver", .Casting => "shadow caster" }
+                view_.refusals.push(map.base.Refusal { pass: "trees", why: "Map shader tree $what: 1 refused pass: ${fault.why}" })
+            }
+        }
+    }
+    view_
+}
+
+pub fn TreesView.release(mut view_: TreesView) needs { wgpu.Gpu } {
+    for tied in mut view_.lit { tied.release() }
+    for tied in mut view_.shadowed { tied.release() }
+    for tied in mut view_.casting { tied.release() }
+}
+
+@derive(Copy, Eq)
+priv enum TreePass { Lit, Shadowed, Casting }
+
+priv struct OpenedTrees {
+    tied: map.base.Tied
+    moves: [map.base.Moves; 2]
+    by_texel: Option<str>
+    reads_borders: bool
+}
+
+/// What the caster's block holds: a matrix, two numbers, and nothing in the rest of the places that the game writes.
+priv const CASTER_KNOWN: [shade.ByteRange; 12] = [
+    shade.ByteRange { start: 0, end: 156 }, shade.ByteRange { start: 160, end: 172 }, shade.ByteRange { start: 176, end: 188 }, shade.ByteRange { start: 192, end: 204 }
+    shade.ByteRange { start: 208, end: 220 }, shade.ByteRange { start: 224, end: 236 }, shade.ByteRange { start: 240, end: 284 }, shade.ByteRange { start: 288, end: 300 }
+    shade.ByteRange { start: 304, end: 348 }, shade.ByteRange { start: 352, end: 364 }, shade.ByteRange { start: 368, end: 400 }, shade.ByteRange { start: 404, end: 408 }
+]
+
+priv fn made_trees(trees: Trees, relief: map.world.Relief, opening: Opening, effect: shade.Effect, which: TreePass) -> OpenedTrees needs { map.world.Loading } fails { shade.ShaderFault } {
+    let technique = match which {
+        .Lit => tree_technique(opening.quality.high_shaders)
+        .Shadowed => "treeunlit"
+        .Casting => "treeshadow"
+    }
+    let (compiled, state) = technique_of(opening, effect, technique)?
+    let raster = content.gui.pdxshader.RasterizerState.new()
+    let (front_face, cull) = shade.faces_of(raster)
+    let (format, depth, samples, slots) = match which {
+        .Lit => (map.base.SCENE_FORMAT, map.base.DEPTH_FORMAT, opening.quality.samples, LIT_TREES)
+        .Shadowed => (map.base.SHADOW_FORMAT, map.base.SHADOW_DEPTH_FORMAT, 1u32, SHADOWED_TREES)
+        .Casting => (map.base.LIGHT_DEPTH_FORMAT, map.base.DEPTH_FORMAT, 1u32, CASTING_TREES)
+    }
+    let ask = shade.PassAsk { streams: tree_streams(compiled.vertex.facts.inputs)?, front_face, cull, depth: .Some(shade.depth_of(content.gui.pdxshader.DepthStencilState.new(), raster, depth).0), samples, targets: [map.base.target_of(state, format)] }
+    let known: Vec<map.base.Known> = if which == .Casting { [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: CASTER_KNOWN }] } else { [map.base.Known { register: 0, held: map.base.FRAME_BYTES, ranges: map.base.FRAME_KNOWN }, map.base.Known { register: 1, held: 80, ranges: [shade.ByteRange { start: 0, end: 76 }] }] }
+    if which == .Lit { known.push(map.base.Known { register: 2, held: 32, ranges: [shade.ByteRange { start: 0, end: 24 }] }) }
+    let reads_borders = false
+    for block in compiled.pixel.facts.blocks { if block.binding == map.base.pixel_slot(2) && std.slice.any(block.reads, { read => read.end > 16 }) { reads_borders = true } }
+    let formats: [wgpu.TextureFormat; 5] = [if trees.leaves.is_empty() { .Rgba8Unorm } else { trees.leaves[0][0].format }, if trees.leaves.is_empty() { .Rgba8Unorm } else { trees.leaves[0][1].format }, .Rgba8Unorm, .Rgba8Unorm, .Rgba8Unorm]
+    let by_texel: Option<str> = if which == .Lit { shadow_by_texel(compiled, 8, technique, "tree canopy") } else { .None }
+    let moves: [map.base.Moves; 2] = if which == .Casting { [map.base.NEVER_MOVES, map.base.NEVER_MOVES] } else { [map.base.moves_of(compiled, .None, .Some(13)), map.base.moves_of(compiled, .None, .None)] }
+    let tied = map.base.Tied.open(opening.passes, opening.card, compiled, state, ask, if which == .Casting { CASTING_FILLED } else { map.base.ALL_FILLED }, cubes_in(slots, relief), known, formats_of(slots, relief, formats))?
+    OpenedTrees { tied, moves, by_texel, reads_borders }
+}
+
+/// The vertices of a form and the trees themselves.
+priv fn tree_streams(inputs: Vec<shade.VertexInput>) -> Vec<wgpu.VertexStream> fails { shade.ShaderFault } {
+    let out: Vec<wgpu.VertexStream> = [wgpu.VertexStream { stride: TREE_VERTEX, attributes: [] }, wgpu.VertexStream { stride: TREE_WORDS * 4, step: .Instance, attributes: [] }]
+    for input in inputs {
+        let place: Option<(u64, u64, wgpu.VertexFormat, u32)> = match input.semantic {
+            "POSITION" | "POSITION0" => .Some((0, 0, .Float32x3, 3))
+            "TEXCOORD" | "TEXCOORD0" => .Some((0, 12, .Float32x3, 3))
+            "TEXCOORD1" => .Some((0, 24, .Float32x4, 4))
+            "TEXCOORD2" => .Some((0, 40, .Float32x2, 2))
+            "TEXCOORD3" => .Some((0, 48, .Float32x2, 2))
+            "TEXCOORD4" => .Some((1, 0, .Float32x4, 4))
+            "TEXCOORD5" => .Some((1, 16, .Float32x2, 3))
+            _ => .None
+        }
+        let .Some((stream, offset, format, most)) = place else { fail shade.ShaderFault { why: "native tree declaration cannot supply ${map.base.told_input(input)}" } }
+        if input.kind != .Real || input.components > most { fail shade.ShaderFault { why: "native tree declaration cannot supply ${map.base.told_input(input)}" } }
+        out[stream].attributes.push(wgpu.VertexAttribute { format, offset, location: input.location })
+    }
+    out
+}
+
+/// How high a part of the map with trees may reach.
+priv const TILE_CEILING: f32 = 25.5f32
+
+/// Finds the trees in view and adds the blocks of their passes. Call it once a picture, behind the frame constants and before
+/// `Constants.settle`. Whether something is drawn otherwise than before, so that commands finished ahead no longer fit.
+pub fn TreesView.prepare(mut view_: TreesView, trees: Trees, seen: Seen, mut constants: map.base.Constants) -> bool needs { sys.maths.C } {
+    let camera = seen.camera
+    let shown = !trees.buffers.is_empty() && camera.height <= camera.defines.tree_fade[1]
+    let casts = !trees.buffers.is_empty() && seen.shadows is .Some(_)
+    let changed = shown != view_.shows
+    view_.shows = shown
+    if shown || casts {
+        if view_.found_for.len() != 1 || view_.found_for[0] != camera || view_.size != seen.size || !same_floats(view_.copies, seen.copies) {
+            if view_.find(trees, seen) { changed = true }
+            view_.found_for.clear()
+            view_.found_for.push(camera)
+            view_.size = seen.size
+            view_.copies.clear()
+            for offset in seen.copies { view_.copies.push(offset) }
+        }
+    }
+    let fade = tree_fade(camera.defines, camera.height)
+    if shown {
+        let was = view_.lit_block
+        view_.lit_block = constants.add_floats(tree_block([[0.0f32; 4]; 4], fade))
+        if was != view_.lit_block { changed = true }
+        for tied in view_.lit { constants.keep_behind(tied.widest_block()) }
+    }
+    let .Some(shadows) = seen.shadows else { return changed }
+    for copy in 0..seen.copies.len() {
+        if view_.shadowed_blocks.len() <= copy {
+            view_.shadowed_blocks.push(0)
+            view_.casting_blocks.push(0)
+        }
+        let own = constants.add_floats(tree_block(moved_by(shadows.received, seen.copies[copy]), fade))
+        let cast = constants.add_floats(caster_block(moved_by(shadows.cast, seen.copies[copy])))
+        if view_.shadowed_blocks[copy] != own || view_.casting_blocks[copy] != cast { changed = true }
+        view_.shadowed_blocks[copy] = own
+        view_.casting_blocks[copy] = cast
+    }
+    changed
+}
+
+priv fn tree_block(matrix: [[f32; 4]; 4], fade: f32) -> [f32; 20] {
+    let out: [f32; 20] = [0.0f32; 20]
+    for at in 0..16 { out[at] = matrix[at / 4][at % 4] }
+    out[18] = fade
+    out
+}
+
+priv fn caster_block(matrix: [[f32; 4]; 4]) -> [f32; 104] {
+    let out: [f32; 104] = [0.0f32; 104]
+    for at in 0..16 { out[at] = matrix[at / 4][at % 4] }
+    out[83] = 1.0f32
+    out[101] = 1.0f32
+    out
+}
+
+/// Which trees each copy of the map shows, each part of the map on the copy where it lies nearest. Whether they are others than before.
+priv fn TreesView.find(mut view_: TreesView, trees: Trees, seen: Seen) -> bool needs { sys.maths.C } {
+    let sides = map.base.side_planes(seen.camera, seen.size)
+    let eye = seen.camera.eye()
+    while view_.entries.len() < seen.copies.len() {
+        view_.entries.push([])
+        view_.batches.push([])
+    }
+    for entries in mut view_.entries { entries.clear() }
+    for at in 0..trees.buckets.len() {
+        let bucket = trees.buckets[at]
+        let (west, south) = (bucket.tile[0] * bucket.pitch[0], bucket.tile[1] * bucket.pitch[1])
+        let low: [f32; 3] = [west.to_f32(), 0.0f32, south.to_f32()]
+        let high: [f32; 3] = [(west + bucket.pitch[0]).to_f32(), TILE_CEILING, (south + bucket.pitch[1]).to_f32()]
+        let nearest: Option<u64> = .None
+        let least = std.f32.MAX
+        for copy in 0..seen.copies.len() {
+            if !sides.admits_box(low, high, seen.copies[copy]) { continue }
+            let x = eye[0] - seen.copies[copy]
+            let dx = x - x.clamp(low[0], high[0])
+            let dy = eye[1] - map.base.WATER_HEIGHT
+            let dz = eye[2] - eye[2].clamp(low[2], high[2])
+            let distance = dy * dy + dx * dx + dz * dz
+            if distance < least {
+                least = distance
+                nearest = .Some(copy)
+            }
+        }
+        if nearest is .Some(copy) { view_.entries[copy].push(TreeEntry { palette: bucket.palette, distance: least, bucket: at.to_u32() }) }
+    }
+    let changed = false
+    for copy in 0..view_.entries.len() {
+        sort_trees(mut view_.entries[copy])
+        let count: u64 = 0
+        for entry in view_.entries[copy] {
+            let .Some(batch) = trees.batch_of(entry) else { continue }
+            if count < view_.batches[copy].len() {
+                if view_.batches[copy][count] != batch {
+                    view_.batches[copy][count] = batch
+                    changed = true
+                }
+            } else {
+                view_.batches[copy].push(batch)
+                changed = true
+            }
+            count += 1
+        }
+        if count != view_.batches[copy].len() {
+            view_.batches[copy].truncate(count)
+            changed = true
+        }
+    }
+    changed
+}
+
+/// The form of a kind for its distance.
+priv fn Trees.batch_of(trees: Trees, entry: TreeEntry) -> Option<TreeBatch> {
+    let kind = std.slice.find_index(trees.kinds, { own => own.palette == entry.palette })?
+    let own: view TreeKind = trees.kinds[kind]
+    let form: u64 = 0
+    for at in 0..own.distances.len() {
+        if entry.distance < own.distances[at] * own.distances[at] { break }
+        form = at
+    }
+    form = std.num.min(form, own.forms.len().saturating_sub(1))
+    if form >= own.forms.len() { return .None }
+    let chosen = own.forms[form]
+    let slot = chosen.slot?
+    if chosen.count == 0 { return .None }
+    let bucket = trees.buckets[entry.bucket.to_u64()]
+    .Some(TreeBatch { slot, first: chosen.first, count: chosen.count, first_tree: bucket.first, trees: bucket.count })
+}
+
+/// Ties buffers and pictures to the passes, behind `Constants.settle`. Whether anything was tied anew.
+pub fn TreesView.bind(mut view_: TreesView, trees: Trees, relief: map.world.Relief, seen: Seen, passes: shade.Passes, pictures: ViewPictures, constants: map.base.Constants, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { shade.ShaderFault, wgpu.CardFault } {
+    if trees.buffers.is_empty() || !(view_.shows || seen.shadows is .Some(_)) { return false }
+    let no_cube = passes.empty_cube(card)?
+    let buffer = constants.at_card()
+    let changed = false
+    if view_.shows { for tied in mut view_.lit { if bind_trees(mut tied, trees, relief, LIT_TREES, buffer, pictures, no_cube, card)? { changed = true } } }
+    if seen.shadows is .Some(_) {
+        for tied in mut view_.shadowed { if bind_trees(mut tied, trees, relief, SHADOWED_TREES, buffer, pictures, no_cube, card)? { changed = true } }
+        for tied in mut view_.casting { if bind_trees(mut tied, trees, relief, CASTING_TREES, buffer, pictures, no_cube, card)? { changed = true } }
+    }
+    changed
+}
+
+priv fn bind_trees(mut tied: map.base.Tied, trees: Trees, relief: map.world.Relief, slots: [Shown; 16], constants: wgpu.Buffer, pictures: ViewPictures, no_cube: wgpu.TextureView, card: wgpu.Card) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let changed = tied.bind_constants(card, constants, .None)?
+    for slot in 0..trees.leaves.len() {
+        let own = Own { pictures: [trees.leaves[slot][0].view_, trees.leaves[slot][1].view_, trees.pictures[0].view_, trees.pictures[1].view_, trees.pictures[2].view_] }
+        if tied.bind_pictures(card, slot, views_of(slots, relief, pictures, own), no_cube)? { changed = true }
+    }
+    changed
+}
+
+/// Draws the batches of one copy.
+priv fn TreesView.draw(view_: TreesView, tied: map.base.Tied, trees: Trees, copy: u32, places: [u32; 4], mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if copy.to_u64() >= view_.batches.len() || view_.batches[copy.to_u64()].is_empty() { return }
+    tied.begin(mut pass)
+    pass.set_vertex(0, trees.buffers[0].whole())
+    pass.set_index(trees.buffers[1].whole(), .Uint32)
+    pass.set_vertex(1, trees.buffers[2].whole())
+    tied.set_constants(mut pass, places, 0)
+    let slot: Option<u32> = .None
+    for batch in view_.batches[copy.to_u64()] {
+        if slot != .Some(batch.slot) {
+            tied.set_pictures(mut pass, batch.slot.to_u64())
+            slot = .Some(batch.slot)
+        }
+        pass.draw_indexed(batch.count, batch.trees, batch.first, 0, batch.first_tree)
+    }
+}
+
+/// Draws the trees of a copy, behind land, borders, rivers and railways and before the water.
+pub fn TreesView.draw_trees(view_: TreesView, trees: Trees, constants: map.base.Constants, copy: u32, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if !view_.shows || view_.reads_borders && constants.behind_borders_known < 24 { return }
+    for tied in view_.lit { view_.draw(tied, trees, copy, [constants.frame(copy), view_.lit_block, constants.behind_borders, 0], mut pass) }
+}
+
+/// Draws what lies in shadow on the trees of all copies, before the land's.
+pub fn TreesView.draw_shadowed(view_: TreesView, trees: Trees, constants: map.base.Constants, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if !view_.shows { return }
+    for tied in view_.shadowed { for copy in 0u32..view_.copies.len().to_u32() { view_.draw(tied, trees, copy, [constants.frame(copy), view_.shadowed_blocks[copy.to_u64()], 0, 0], mut pass) } }
+}
+
+/// Draws the trees of all copies as the light sees them, whatever height the camera has.
+pub fn TreesView.draw_casting(view_: TreesView, trees: Trees, mut pass: wgpu.RenderPass) needs { wgpu.Gpu } {
+    if trees.buffers.is_empty() { return }
+    for tied in view_.casting { for copy in 0u32..view_.copies.len().to_u32() { view_.draw(tied, trees, copy, [view_.casting_blocks[copy.to_u64()], 0, 0, 0], mut pass) } }
+}
+
+/// How the lit trees and what lies in shadow on them move by themselves.
+pub fn TreesView.motion(view_: TreesView, fog: bool, pulses: bool) -> [map.base.Motion; 2] {
+    let own = view_.lit_moves[if pulses { 1u64 } else { 0u64 }]
+    [if view_.lit.is_empty() || !view_.shows { map.base.Motion.Still } else { own.live(fog).or(own.sampling(view_.reads_borders)) }, if view_.shadowed.is_empty() || !view_.shows { map.base.Motion.Still } else { view_.shadowed_moves.live(fog) }]
+}
+
+/// How many trees and parts of the map the last picture shows, for reports.
+pub fn TreesView.counted(view_: TreesView) -> (u64, u64) {
+    let (trees, parts): (u64, u64) = (0, 0)
+    if view_.shows { for batches in view_.batches { for batch in batches {
+        trees += batch.trees.to_u64()
+        parts += 1
+    } } }
+    (trees, parts)
+}
