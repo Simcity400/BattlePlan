@@ -6,6 +6,7 @@ usage: python tools/agent_guard.py -- COMMAND...   print each refusal; exit 2 wh
 Each rule names what it refuses and what to do instead. Claude Code runs `--hook` before every
 Bash and PowerShell call (.claude/settings.json); any other harness can run the first form.
 """
+import hashlib
 import json
 import re
 import sys
@@ -216,17 +217,28 @@ def shared_folder():
 
 
 def news(agent, folder):
-    """The lead's newest message, once for each agent of the rewrite in Blood; its command is refused that one time. Goes at the switch."""
-    letter = folder / "news.md"
-    if not agent or not re.fullmatch(r"[\w-]+", agent) or not letter.exists():
+    """The lead's messages to this agent of the rewrite in Blood, each once; its command is refused that one time. A part of
+    news.md begins with a line `@ PATTERN` for the agents whose label it matches (labels.json). Goes at the switch."""
+    letter, labels = folder / "news.md", folder / "labels.json"
+    if not agent or not re.fullmatch(r"[\w-]+", agent) or not letter.exists() or not labels.exists():
         return []
-    told = folder / "news-told" / agent
-    stamp = str(letter.stat().st_mtime_ns)
-    if told.exists() and told.read_text(encoding="utf-8") == stamp:
+    label = json.loads(labels.read_text(encoding="utf-8")).get(agent)
+    if not label:
         return []
-    told.parent.mkdir(exist_ok=True)
-    told.write_text(stamp, encoding="utf-8")
-    return [("news", "A message of the lead, shown to you once. Your command was NOT run: read this, then send it again, changed where the message says so.\n" + letter.read_text(encoding="utf-8"))]
+    record = folder / "news-told" / agent
+    told = record.read_text(encoding="utf-8").split() if record.exists() else []
+    fresh, marks = [], []
+    for part in re.split(r"(?m)^@ ", letter.read_text(encoding="utf-8"))[1:]:
+        whom, _, words = part.partition("\n")
+        mark = hashlib.sha256(part.strip().encode()).hexdigest()[:16]
+        if mark not in told and re.fullmatch(whom.strip(), label):
+            fresh.append(words.strip())
+            marks.append(mark)
+    if not fresh:
+        return []
+    record.parent.mkdir(exist_ok=True)
+    record.write_text(" ".join([*told, *marks]), encoding="utf-8")
+    return [("news", "A message of the lead, shown to you once. Your command was NOT run: read this, then send it again, changed where the message says so.\n" + "\n\n".join(fresh))]
 
 
 def main(argv):
