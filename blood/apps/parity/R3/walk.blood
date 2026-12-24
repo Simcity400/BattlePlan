@@ -193,6 +193,10 @@ priv fn Walked.some_rows_of(mut walked: Walked, recording: record.file.Recording
         let value = all[i].columns[column].numbers[place]
         let equal: Vec<u32> = [row.to_u32() for row in 0..all[i].columns[column].len() if all[i].columns[column].states[row] == .Value && all[i].columns[column].numbers[row] == value]
         walked.compare_rows(recording, run, wishes[i], .Equals { field: wishes[i].fields[column], value }, equal, all[i], mut dice)
+        // Without cells of their own, only the hours of the picked column can tell when other rows are meant.
+        let bare = [record.hour.Wish { table: wishes[i].table, fields: [], rows: .Equals { field: wishes[i].fields[column], value } }]
+        walked.some_rows += 1
+        walked.held_of(recording, run, bare, record.hour.read(recording, nothing, bare, at), mut dice)
     }
 }
 

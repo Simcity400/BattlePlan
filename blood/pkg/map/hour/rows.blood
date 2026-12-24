@@ -6,16 +6,21 @@ pub struct MapRows { tables: Vec<RowsOfTable> }
 
 pub struct RowsOfTable {
     pub table: record.file.TableId
-    /// One, or none when a run's keys cannot be read. Whoever asks the file for the table is told why.
-    rows: Vec<record.hour.CampaignRows>
-    /// For each run that has the table its rows by key, or nothing where they stand in that order already.
-    priv orders: Vec<RunOrder>
+    /// The key of each row, in the order in which the runs first have them. The place in it is the campaign's number of the row.
+    keys: Vec<record.file.Key>
+    /// The runs that have the table.
+    priv runs: Vec<TableInRun>
 }
 
-priv struct RunOrder {
+priv struct TableInRun {
     run: u32
+    /// The campaign's number of each row.
+    numbers: Vec<u32>
+    /// The rows by key, or nothing where they stand in that order already.
     rising: bool
-    rows: Vec<u32>
+    order: Vec<u32>
+    /// Why the keys of this run cannot be read. The other runs are none the worse for it.
+    refused: Option<str>
 }
 
 pub fn MapRows.of(on: record.file.Recording, wanted: Wanted) -> MapRows needs { record.file.Reading, std.tasks.Tasks } {
@@ -24,40 +29,49 @@ pub fn MapRows.of(on: record.file.Recording, wanted: Wanted) -> MapRows needs { 
 }
 
 priv fn rows_of(on: record.file.Recording, table: record.file.TableId) -> RowsOfTable needs { record.file.Reading, std.tasks.Tasks } {
-    let read = try record.hour.CampaignRows.of(on, record.hour.Kept.nothing(), table)
-    let made = RowsOfTable { table, rows: [], orders: [] }
-    if move read is .Ok(rows) {
-        for run in on.runs {
-            if rows.in_run(run.directory.run) is .Some(numbers) { made.orders.push(order_of(run.directory.run, numbers, rows.keys)) }
-        }
-        made.rows.push(rows)
+    let known: Map<record.file.Key, u32> = Map.new()
+    let made = RowsOfTable { table, keys: [], runs: [] }
+    for run in on.runs {
+        let .Some(held) = run.directory.table(table) else { continue }
+        let read = try on.keys_of(record.hour.Kept.nothing(), held)
+        made.add(run.directory.run, move read.map_err({ move refused => refused.text() }), mut known)
     }
     made
 }
 
-priv fn order_of(run: u32, numbers: [u32], keys: [record.file.Key]) -> RunOrder {
-    let rising = true
-    for row in 1..numbers.len() {
-        if keys[numbers[row].to_u64()] <= keys[numbers[row - 1].to_u64()] { rising = false }
+/// Numbers the rows of the next run. `known` has the number of every key so far.
+fn RowsOfTable.add(mut rows: RowsOfTable, run: u32, move read: Result<Vec<record.file.Key>, str>, mut known: Map<record.file.Key, u32>) {
+    let begun = TableInRun { run, numbers: [], rising: true, order: [], refused: .None }
+    match move read {
+        .Err(why) => { begun.refused = .Some(why) }
+        .Ok(keys) => {
+            begun.numbers.reserve(keys.len())
+            for key in keys {
+                let number = known.get_cloned(key) ?? rows.keys.len().to_u32()
+                if number.to_u64() == rows.keys.len() {
+                    known.insert(key, number)
+                    rows.keys.push(key)
+                }
+                begun.numbers.push(number)
+            }
+            begun.put_in_order(keys)
+        }
     }
-    let order = RunOrder { run, rising, rows: [] }
-    if !rising {
-        order.rows = Vec.from_fn(numbers.len()) { row => row.to_u32() }
-        order.rows.sort_by { a, b => keys[numbers[a.to_u64()].to_u64()].cmp(keys[numbers[b.to_u64()].to_u64()]).then(a.cmp(b)) }
-    }
-    order
+    rows.runs.push(begun)
+}
+
+priv fn TableInRun.put_in_order(mut rows: TableInRun, keys: [record.file.Key]) {
+    for row in 1..keys.len() { if keys[row] <= keys[row - 1] { rows.rising = false } }
+    if rows.rising { return }
+    rows.order = Vec.from_fn(keys.len()) { row => row.to_u32() }
+    rows.order.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) }
 }
 
 fn MapRows.memory(rows: MapRows) -> u64 {
     let bytes: u64 = 0
     for table in rows.tables {
-        for order in table.orders { bytes += 4 * order.rows.len() }
-        for held in table.rows {
-            bytes += 16 * held.keys.len()
-            for order in table.orders {
-                if held.in_run(order.run) is .Some(numbers) { bytes += 4 * numbers.len() }
-            }
-        }
+        bytes += 16 * table.keys.len()
+        for run in table.runs { bytes += 4 * (run.numbers.len() + run.order.len()) }
     }
     bytes
 }
@@ -73,16 +87,13 @@ pub struct RunRows {
     order: [u32]
 }
 
-fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } {
-    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { return .None }
-    rows.tables[at].in_run(run)
-}
-
-fn RowsOfTable.in_run(table: RowsOfTable, run: u32) -> Option<RunRows> {
-    if table.rows.is_empty() { return .None }
-    let .Some(numbers) = table.rows[0].in_run(run) else { return .None }
-    let .Some(at) = table.orders.find_index({ order => order.run == run }) else { return .None }
-    .Some(RunRows { numbers, keys: table.rows[0].keys, rising: table.orders[at].rising, order: table.orders[at].rows })
+/// The rows of a table in a run that has it, or why nobody knows them. None when the run does not have the table.
+fn MapRows.in_run(rows: MapRows, table: record.file.TableId, run: u32) -> Option<RunRows> from { rows } fails { Withheld } {
+    let .Some(at) = rows.tables.find_index({ held => held.table == table }) else { fail Withheld { why: "${name_of(table)} is not known to the history, so nobody knows its rows" } }
+    let held: view RowsOfTable = rows.tables[at]
+    let .Some(place) = held.runs.find_index({ one => one.run == run }) else { return .None }
+    if held.runs[place].refused is .Some(why) { fail Withheld { why: "${name_of(table)} cannot be read: $why" } }
+    .Some(RunRows { numbers: held.runs[place].numbers, keys: held.keys, rising: held.runs[place].rising, order: held.runs[place].order })
 }
 
 pub fn RunRows.len(rows: RunRows) -> u64 { rows.numbers.len() }

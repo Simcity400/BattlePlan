@@ -1,4 +1,4 @@
-/// How every state table stands at single hours, how many rows are there, and when it was last read: the lines of
+/// How every table stands at single hours, how many rows are there, and when it was last read: the lines of
 /// blood/parity/R3/lines.rs, which asks the Rust app's reader.
 namespace parity_m3
 
@@ -12,10 +12,12 @@ fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.
     let wanted = map.hour.Wanted.nothing()
     for id in 0..record.tables.TABLE_COUNT { if record.tables.Table.of(id.to_u16()) is .Some(table) { wanted.table(table) } }
     wanted.number(map.hour.number(.SliceReads, "sample_hour"))
+    wanted.add_all(map.layers.run.report_reads())
     let history = map.hour.History.fill(on, wanted, wanted, map.hour.FAR_SHARE)
     let shown = map.hour.HourColumns.of(history, wanted)
     let chosen = shown.choose(wanted)
     let out = std.bytes.Bytes.new()
+    let not_given: Vec<str> = []
     for (run, hour) in read_pairs(hours)? {
         let line = histories.line(run.to_u64(), []) catch { refused => fail Failed { message: refused.text() } }
         let place = try map.hour.Moment.of(line, hour.to_i32())
@@ -24,17 +26,29 @@ fn tell_standings(path: str, hours: str) -> std.bytes.Bytes needs { record.file.
         map.hour.show(on, history, map.hour.Near.nothing(), moment, chosen, mut shown)
         for id in 0..record.tables.TABLE_COUNT {
             let .Some(table) = record.tables.Table.of(id.to_u16()) else { continue }
-            if table.is_log() { continue }
             tell_one(mut out, shown.look(history), table, "run $run hour $hour ${table.name()}")
         }
+        let (facts, missing) = map.layers.run.row_facts(shown.look(history))
+        // What the report says of the counters has to agree with the rows of the hour.
+        for (table, there) in [(record.tables.Table.Divisions, facts.divisions), (record.tables.Table.TaskForces, facts.task_forces)] {
+            let whole = try shown.look(history).whole(table)
+            let .Ok(rows) = whole else { continue }
+            let any = false
+            for row in 0..rows.count { any = any || rows.holds(row) }
+            if any != there { out.push_str("run $run hour $hour the report is wrong about ${table.name()}\n") }
+        }
+        for line in missing { if !not_given.contains(line) { not_given.push(line.clone()) } }
     }
+    out.push_str("the report was not given ${not_given.len()} things\n")
+    for line in not_given { out.push_str("  $line\n") }
     out
 }
 
 priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.tables.Table, head: str) {
     let known = try hour.known(table)
     let rows: u64 = 0
-    if known is .Ok(there) { for row in 0..there.count { if there.holds(row) { rows += 1 } } }
+    // Asked for one hour of a log, the Rust reader gives the rows that were born in it.
+    if known is .Ok(there) { for row in 0..there.count { if there.holds(row) && (!table.is_log() || there.born(row) == hour.hour()) { rows += 1 } } }
     let standing = match hour.seen(table) {
         .Complete => "complete with $rows rows"
         .Truncated { missing } => "truncated with $rows rows, $missing missing"
@@ -45,7 +59,10 @@ priv fn tell_one(mut out: std.bytes.Bytes, hour: map.hour.Hour, table: record.ta
     out.push_str("$head $standing\n")
     let sampled = try hour.sampled(table)
     match sampled {
-        .Ok(held) => out.push_str("$head ${sampled_text(held)}\n")
+        .Ok(held) => {
+            out.push_str("$head ${sampled_text(held)}\n")
+            if hour.last_read(table) != held.last { out.push_str("$head was last read at another hour\n") }
+        }
         .Err(why) => out.push_str("$head withheld: ${why.why}\n")
     }
 }

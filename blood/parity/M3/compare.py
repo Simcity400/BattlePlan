@@ -60,12 +60,14 @@ def cells(program, recording, hours, rust, *part):
         left = {table(head) for head in theirs} - mine
         print(f"{way}: {same} lines equal, {len(bad)} differ, {withheld} withheld with the same standing, {len(extra)} that only ours has, {len(mine)} tables"
               + ("" if part else f", {len(left)} left out"))
-        for note in [line for line in told if not line.startswith("run ")][:8]:
+        notes = [line for line in told if not line.startswith("run ")]
+        for note in notes[:8]:
             print("  ", note)
         for line, got in bad[:6]:
             print("   rust:", line)
             print("   ours:", got)
-        failed |= bool(bad or extra or not same or (left and not part))
+        # A history that leaves its work to the file proves nothing about itself.
+        failed |= bool(bad or extra or not same or (left and not part) or any("left to the file" in note or "not held" in note for note in notes))
     return failed
 
 
@@ -83,15 +85,21 @@ def standings(program, recording, hours, rust):
     code, got = asked(program, "standings", recording, hours)
     lacking = "is not in this session of the recording"
     head = lambda line: " ".join(line.split(" ")[:5])
+    told, got = [line for line in got if not line.startswith("run ")], [line for line in got if line.startswith("run ")]
+    kind = lambda line: (head(line), " read " in line or " withheld: " in line)
+    answered = {kind(line) for line in got}
+    silent = [line for line in want if line.startswith("run ") and kind(line) not in answered]
     same = sum(line in want for line in got)
     rows = [line for line in got if line not in want and head(line) in typed and " complete with " in line]
     session = sum(lacking in line for line in got)
     bad = [line for line in got if line not in want and lacking not in line and line not in rows]
-    print(f"standings: {same} lines equal, {len(bad)} differ, {len(rows)} left to the typed rows, {session} of tables that the session lacks")
+    print(f"standings: {same} lines equal, {len(bad)} differ, {len(rows)} left to the typed rows, {session} of tables that the session lacks, {len(silent)} not answered")
+    for line in [*told[:9], *silent[:4]]:
+        print("  ", line)
     for line in bad[:6]:
         print("   ours:", line)
         print("   rust:", [one for one in want if one.startswith(head(line) + " ")][:2])
-    return bool(code or bad or not same)
+    return bool(code or bad or silent or not same)
 
 
 def walk(program, recording, seed, steps):

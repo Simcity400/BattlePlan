@@ -148,5 +148,6 @@ priv fn state_name(state: record.file.State) -> str {
 
 priv fn coded_text(cells: map.hour.Numbers, row: u64) -> str {
     let .Some(coded) = cells.coded() else { return "not coded" }
+    if row >= coded.codes.len() { return "no row" }
     "code ${coded.codes[row]} of era ${coded.era} in run ${coded.run} with ${coded.codes.len()} rows and ${coded.book.len()} codes"
 }

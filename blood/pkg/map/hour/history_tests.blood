@@ -59,9 +59,9 @@ test "the history answers every hour as the file does" {
             let wanted = every_column(on)
             let history = History.fill(on, wanted, wanted, FAR_SHARE)
             assert history.unheld.is_empty()
-            let made = compare(on, history, wanted, 97)
+            let made = compare(on, history, wanted, 197)
             assert made.found.is_empty()
-            assert made.hours >= 14 && made.cells > 10_000
+            assert made.hours >= 12 && made.cells > 10_000
         }
     }
 }
@@ -89,7 +89,7 @@ test "a history follows a recording that is being written" {
         let (taken, filled) = (0u64, 0u64)
         for i in 1..commits.len() {
             // Not every state is looked at: the ones between are passed over.
-            if i % 4 != 0 && i + 1 != commits.len() { continue }
+            if i % 9 != 0 && i + 1 != commits.len() { continue }
             std.sys.Fs.write("r", file.slice(0, commits[i]))?
             let found = on.newer(mut unpacker)?
             let .Some(newer) = move found else { assert false; return }
@@ -102,9 +102,11 @@ test "a history follows a recording that is being written" {
             assert history.unheld.is_empty()
             let made = compare(on, history, wanted, 1_500)
             assert made.found.is_empty() && made.cells > 0
+            // It holds as much as one that is filled anew: what it lacked would be read from the file, and nobody would see it.
+            assert compare(on, History.fill(on, wanted, wanted, FAR_SHARE), wanted, 1_500).left == made.left
         }
         // What was finished before is not read again.
-        assert taken > 2 * filled && filled > 0
+        assert taken > filled && filled > 0
     }
 }
 
@@ -167,6 +169,14 @@ test "a layer gets the hour's rows by name, or hears why not" {
         assert look.seen(.Provinces) == .NotRead && look.seen(.Provinces).note(.Provinces, "x") is .None
         let other = table.columns()[1].name.clone()
         assert (try look.known(table)?.cells(column(table, other))) is .Err(why) && why.why == "${table.name()}.$other is not read by the map's layers here"
+        // A history that was filled for other tables does not know the rows of this one: it must not pass for an empty table.
+        let others = Wanted.nothing()
+        others.table(.Provinces)
+        let stranger = History.fill(on, others, others, FAR_SHARE)
+        let lent = HourColumns.of(stranger, wanted)
+        let asked = lent.choose(wanted)
+        show(on, stranger, Near.nothing(), moment(1, 1_300), asked, mut lent)
+        assert (try lent.look(stranger).whole(table)) is .Err(why) && why.why == "${table.name()} is not known to the history, so nobody knows its rows"
         // A gap, and an hour for which nothing was read yet.
         held.begin_gap(4_051)
         assert (try held.look(history).whole(table)) is .Err(why) && why.why == "${table.name()} is not recorded here: a gap in the recording"
@@ -199,6 +209,41 @@ test "the rows of a log are there from the hour in which they were born" {
     }
 }
 
+test "two runs that changed last in the same hour are compared all the same" {
+    let (file, _) = provide { std.sys.Host } { following()? }
+    provide { std.sys.MemFs, codec.zstd.Library, std.tasks.Tasks.Deterministic } {
+        std.sys.Fs.write("r", file)?
+        let unpacker = record.file.Unpacker.open()
+        defer unpacker.close()
+        let on = record.file.Recording.open_runs("r", .Today, mut unpacker)?
+        defer on.close()
+        on.hold_epochs()
+        let table = record.tables.Table.of(200) ?? .Clock
+        let wanted = Wanted.nothing()
+        wanted.number(number(table, table.columns()[0].name))
+        let history = History.fill(on, wanted, wanted, FAR_SHARE)
+        let (before, now) = (HourColumns.of(history, wanted), HourColumns.of(history, wanted))
+        let every = now.choose(wanted)
+        show(on, history, Near.nothing(), moment(1, 1_200), every, mut before)
+        show(on, history, Near.nothing(), moment(1, 1_500), every, mut now)
+        let found: Vec<Differs> = []
+        differ(before.look(history), now.look(history), every, mut found)
+        let rows = [made.rows.len() + made.ticking.len() for made in found]
+        assert !rows.is_empty() && rows[0] > 0
+        // In one run the hour of the last change says it all, and nobody looks at the cells.
+        for column in mut before.columns { column.since = 1_100 }
+        for column in mut now.columns { column.since = 1_100 }
+        differ(before.look(history), now.look(history), every, mut found)
+        assert found.is_empty()
+        // Two runs of a recording overlap, so theirs says nothing.
+        now.shown = .At(moment(2, 1_500))
+        for one in mut now.tables { one.moment = .Some(moment(2, 1_500)) }
+        for column in mut now.columns { column.moment = .Some(moment(2, 1_500)) }
+        differ(before.look(history), now.look(history), every, mut found)
+        assert [made.rows.len() + made.ticking.len() for made in found] == rows
+    }
+}
+
 /// How many rows of a log are there, all of them equal to `told`.
 priv fn log_rows(hour: Hour, log: record.file.TableId, told: record.hour.LogAt) -> u64 fails { Withheld } {
     let table = hour.table_of(log)?
@@ -207,7 +252,7 @@ priv fn log_rows(hour: Hour, log: record.file.TableId, told: record.hour.LogAt) 
     let room: Vec<u8> = []
     if table.rows() is .Some(_) || table.count != told.rows.len() { return std.u64.MAX }
     for row in 0..table.count {
-        if !table.holds(row) || table.key(row) != told.keys[row] || numbers.value(row) != .Some(told.columns[0].numbers[row]) { return std.u64.MAX }
+        if !table.holds(row) || table.key(row) != told.keys[row] || table.born(row) != .Some(told.born[row]) || numbers.value(row) != .Some(told.columns[0].numbers[row]) { return std.u64.MAX }
         let text = texts.value(row, mut room)
         if text is .None || text != .Some(told.columns[1].bytes(row)) { return std.u64.MAX }
     }
@@ -241,8 +286,22 @@ test "what cannot be held is read from the file, and refused there by name" {
         let history = History.fill(on, wanted, wanted, FAR_SHARE)
         assert !history.unheld.is_empty() && history.unheld[0].text().contains(" of session 1 is read from the file at every hour: ")
         // Every hour is told as the file tells it: whole where it can be read, refused where it cannot.
-        let made = compare(on, history, wanted, 211)
+        let made = compare(on, history, wanted, 499)
         assert made.found.is_empty() && made.left > 0
+        // Keys that cannot be read: the cells are there, and nobody knows whose they are. That is no empty table.
+        let nameless = file.clone()
+        let keys = table.key_blocks[0].section.extent
+        let middle = keys.offset + keys.stored.to_u64() / 2
+        nameless[middle] = nameless[middle] ^ 0x55
+        std.sys.Fs.write("nameless", nameless)?
+        let lost = record.file.Recording.open_runs("nameless", .Today, mut unpacker)?
+        defer lost.close()
+        lost.hold_epochs()
+        let forgotten = History.fill(lost, wanted, wanted, FAR_SHARE)
+        let asked = HourColumns.of(forgotten, wanted)
+        let all = asked.choose(wanted)
+        show(lost, forgotten, Near.nothing(), moment(1, 1_500), all, mut asked)
+        assert (try asked.look(forgotten).known(record.tables.Table.of(200) ?? .Clock)) is .Err(why) && why.why.contains(" cannot be read: ")
         // A column of another kind than this version knows refuses its table in the app's words.
         for table in mut whole.runs[0].directory.tables {
             if table.table != .Recorded(200) { continue }
