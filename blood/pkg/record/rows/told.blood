@@ -61,12 +61,15 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
         if told.all_new { continue }
         let slot = record.columnar.table.NONE
         if by_key is .Some(by_key) {
-            while next < by_key.len() && table.key(by_key[next].to_u64()).lt(key) {
+            while next < by_key.len() {
+                let held = table.key(by_key[next].to_u64())
+                if held == key {
+                    slot = by_key[next].to_u64()
+                    next += 1
+                    break
+                }
+                if key.lt(held) { break }
                 told.gone.push(by_key[next])
-                next += 1
-            }
-            if next < by_key.len() && table.key(by_key[next].to_u64()) == key {
-                slot = by_key[next].to_u64()
                 next += 1
             }
         } else {
@@ -89,6 +92,7 @@ pub fn find_told<T: Row>(rows: [T], kept: [u64], by_key: Option<[u32]>, table: r
 /// Gives a batch the cells that changed, and all those of new rows.
 pub fn push_told<T: Row>(rows: [T], told: ToldChanges, mut batch: record.columnar.writer.Batch, mut cells: Cells) fails { record.Invalid } {
     let all = std.u64.MAX
+    batch.make_room(if told.all_new { rows.len() } else { told.changed.len() })
     if told.all_new { for row in rows { push_told_row(row, NEW_ROW, all, mut batch, mut cells)? } }
     for change in told.changed {
         push_told_row(rows[change.row.to_u64()], change.slot, change.columns, mut batch, mut cells)?

@@ -93,6 +93,13 @@ pub fn Batch.push_at(mut batch: Batch, slot: u32, key: uint.U128, cells: record.
     batch.slots.push(slot)
 }
 
+/// Has room for so many rows more, as far as that can be told before they come.
+pub fn Batch.make_room(mut batch: Batch, rows: u64) {
+    batch.keys.reserve(rows)
+    batch.slots.reserve(rows)
+    for given in mut batch.columns { if given.kind.is_number() { given.numbers.reserve(rows) } else { given.ends.reserve(rows) } }
+}
+
 /// The memory it keeps.
 pub fn Batch.bytes(batch: Batch) -> u64 {
     let bytes = batch.keys.cap() * 16 + batch.slots.cap() * 4
