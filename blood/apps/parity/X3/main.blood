@@ -140,6 +140,7 @@ fn damage(path: str, index: u32, seed: u32, count: u32, to: str) needs { glyph.s
         let word = "AVe\u{301} fi 9\u{5d0}\u{5b0}"
         let _ = shaper.shape(word, 0, word.len(), glyph.shape.Ask { flags: 0, right_to_left: false, script: .None, equal_digits: true })
         shaper.close()
+        assert file.len() == whole.len()
     }
     std.sys.Fs.write(to, out.into_vec())?
 }

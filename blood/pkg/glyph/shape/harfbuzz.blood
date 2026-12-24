@@ -52,7 +52,8 @@ pub const TEXT_ENDS: u32 = 2
 @derive(Copy, Eq)
 pub struct Shaper { priv font: u64 }
 
-/// `file` has to stay where it lies until `Shaper.close`. The weight is `.None` for a face that has only one.
+/// `file` has to stay where it lies until `Shaper.close`, because HarfBuzz reads it there. Blood frees a value after its last
+/// use, so whoever holds the file in a local uses it once more behind `close`. The weight is `.None` for a face that has only one.
 pub fn Shaper.open(file: [u8], index: u32, weight: Option<u16>) -> Shaper needs { HarfBuzz } {
     let blob = HarfBuzz.blob_create(file, file.len().to_u32(), READ_ONLY, 0, 0)
     let face = HarfBuzz.face_create(blob, index)
