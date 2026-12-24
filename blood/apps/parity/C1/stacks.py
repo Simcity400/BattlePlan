@@ -44,7 +44,7 @@ for path, text in {
     "common/defines/00_defines.lua": "NDefines = {}", "events/x.txt": "event", "history/states/1-One.txt": "state", "map/default.map": "map",
     "map/terrain/colormap.dds": "dds", "interface/main.gui": "gui", "interface/Core.gfx": "gfx", "gfx/flags/GER.tga": "flag", "gfx/units/tank.dds": "outside",
     "gfx/units/tank.asset": "asset", "gfx/loadingscreens/load_1.dds": "never", "gfx/loadingscreens/screens.gfx": "never", "sound/s.asset": "sound", "sound/deep/T.ASSET": "sound",
-    "localisation/english/a_l_english.yml": "text", "music/m.asset": "music", "hoi4.exe": "exe", "launcher.txt": "x",
+    "common/units/equipment/plane.txt": "plane", "common/country_tags/00_tags.txt": "tags", "localisation/english/a_l_english.yml": "text", "music/m.asset": "music", "hoi4.exe": "exe", "launcher.txt": "x",
     "dlc/dlc002_two/dlc002.dlc": 'name="Two"\npath="dlc/dlc002_two/files"\nchecksum="abc"\n', "dlc/dlc002_two/files/common/ideas/B.txt": "b of two", "dlc/dlc002_two/files/gfx/flags/ger.tga": "flag of two",
     "dlc/dlc003_three/dlc003.dlc": 'name="Three"\narchive="dlc/dlc003_three/dlc003.zip"\ndependencies={ "Two" }\n',
     "dlc/dlc004_off/dlc004.dlc": 'name="Off"\npath="dlc/dlc004_off/files"\n', "dlc/dlc004_off/files/common/off.txt": "off",
@@ -132,7 +132,7 @@ requests = [
     "common/ideas/stored.txt", "common/Ideas/Stored.txt", "events/x.txt", "events/X.txt", "events/y.txt", "events/z.txt", "interface/main.gui", "Interface/main.gui", "interface/core.gfx", "interface/tweaker.gui", "INTERFACE/Tweaker.gui", "gfx/flags/GER.tga", "gfx/flags/ger.tga",
     "gfx/units/tank.dds", "GFX/units/Tank.dds", "gfx/units/tank.asset", "gfx/loadingscreens/load_1.dds", "sound/s.asset", "sound/deep/t.asset", "music/m.asset", "launcher.txt", "hoi4.exe", "common/three.txt", "common/Three.txt", "gfx/interface/three.dds",
     "notes/readme.txt", "empty", "empty/", "common/packed.txt", "history/states/1-One.txt", "common/off.txt", "common/relative.txt", "common/loose.txt", "common/shared.txt", "common/ideas/ten.txt", "interface/ten.gfx", "map/terrain/colormap.dds", "map/default.map",
-    "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "C:/x", "common/ideas/ä.txt",
+    "map/provinces.bmp", "common/defines/00_defines.lua", "gfx/flags/ENG.tga", "gfx/flags/medium/GER.tga", "common/ideas/a.txt:stream", "common/ideas/a.txt$word", "common/ideas/stored.txt$word", "common/units/equipment/plane.txt", "common/units/equipment/deep/new.txt", "common/country_tags/01_look.txt", "common/units/names.txt", "C:/x", "common/ideas/ä.txt",
 ]
 (work.parent / "requests.list").write_text("".join(x + "\n" for x in requests), encoding="utf-8", newline="\n")
 
@@ -185,10 +185,14 @@ put(mods / "look/gfx/units/tank.dds", "tank of the look")
 put(mods / "look/common/ideas/a.txt", "a visual mod shows no ideas")
 put(mods / "look/common/defines/look.lua", "NDefines.NGraphics.X = 1")
 put(mods / "look/events/x.txt", "nor events")
+put(mods / "look/common/units/equipment/Plane.txt", "plane of the look")
+put(mods / "look/common/units/equipment/deep/new.txt", "new plane of the look")
+put(mods / "look/common/country_tags/01_look.txt", "tags of the look")
+put(mods / "look/common/units/names.txt", "a name that no visual mod shows")
 put(mods / "map/map/provinces.bmp", "another map")
 put(mods / "map/gfx/flags/ENG.tga", "flag of the map mod")
 put(small / "map/provinces.bmp", "the map")
-archive(mods / "look.zip", [("interface/main.gui", "gui of the archive"), ("Interface/Tweaker.gui", "tweaker of the archive"), ("gfx/flags/GER.tga", "flag of the archive"), ("map/provinces.bmp", "the map")])
+archive(mods / "look.zip", [("interface/main.gui", "gui of the archive"), ("Interface/Tweaker.gui", "tweaker of the archive"), ("gfx/flags/GER.tga", "flag of the archive"), ("map/provinces.bmp", "the map"), ("common/units/equipment/plane.txt", "plane of the archive")])
 looks = user("looks")
 descriptor(looks, "look.mod", "Look", f'path="{path_of("look")}"\n')
 descriptor(looks, "zip.mod", "Zip", f'archive="{path_of("look.zip")}"\nreplace_path="gfx/flags"\nreplace_path="common/ideas"\ndependencies={{ "Look" }}\n')

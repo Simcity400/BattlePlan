@@ -1,0 +1,57 @@
+/// What only Windows itself can say about a path: its true name, and which kind of link it is.
+namespace sys.files
+
+pub shareable extern service Native {
+    @target(os = "windows") fn open(@ptr path: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW"
+    @target(os = "windows") fn close(handle: u64) -> i32 = "CloseHandle"
+    @target(os = "windows") fn true_name(handle: u64, mut into: [u16], how: u32) -> u32 = "GetFinalPathNameByHandleW"
+    @target(os = "windows") fn find(@ptr path: [u16], @ptr mut into: [u8]) -> u64 = "FindFirstFileW"
+    @target(os = "windows") fn end_find(handle: u64) -> i32 = "FindClose"
+    @target(os = "windows") fn last_error() -> u32 = "GetLastError"
+}
+
+const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+
+/// The path as Windows' own functions take it: with the mark for long paths where it is one.
+priv fn wide(path: str) -> Vec<u16> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if path.len() <= 240 || path.starts_with("\\\\?\\") { return std.sys.utf8_to_utf16_nul(path) }
+    let own = std.sys.Fs.resolve(path)?.replace("/", "\\")
+    std.sys.utf8_to_utf16_nul(if own.starts_with("\\\\?\\") { own } else if own.starts_with("\\\\") { "\\\\?\\UNC\\${own[2..]}" } else { "\\\\?\\$own" })
+}
+priv fn refused(path: str, error: u32) -> std.sys.IoError { std.sys.io_of(std.sys.win32_error_to_errno(error), path) }
+
+/// The path without links and in the letters of the disk, as Rust's `canonicalize` gives it, but without Windows' mark for long
+/// paths. What it names must be there.
+pub fn canonical(path: str) -> str needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) {
+        let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+        return std.sys.Fs.resolve(path)?
+    }
+    if path == "" { fail std.sys.io_of(std.os.ENOENT, path) }
+    // Asks for nothing but the name, shared with everybody, only if it is there; opens folders too.
+    let handle = Native.open(wide(path)?, 0, 0x7, 0, 3, 0x0200_0000, 0)
+    if handle == NO_HANDLE { fail refused(path, Native.last_error()) }
+    let units: Vec<u16> = std.Vec.filled(300, 0u16)
+    let length = Native.true_name(handle, mut units, 0).to_u64()
+    if length > units.len() {
+        units = std.Vec.filled(length + 1, 0u16)
+        length = Native.true_name(handle, mut units, 0).to_u64()
+    }
+    let error = Native.last_error()
+    let _ = Native.close(handle)
+    if length == 0 || length > units.len() { fail refused(path, error) }
+    let name = std.sys.utf16_slice_to_utf8(units[..length]) catch { _ => fail std.sys.io_of(std.os.EINVAL, path) }
+    if name.starts_with("\\\\?\\UNC\\") { "\\\\${name[8..]}" } else if name.starts_with("\\\\?\\") { "${name[4..]}" } else { name }
+}
+
+/// Whether a link is one that Windows makes between folders (a junction, or a drive mounted in a folder), and no symbolic link.
+pub fn is_junction(path: str) -> bool needs { Native, std.sys.Fs } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return false }
+    // `WIN32_FIND_DATAW`: the attributes stand at its beginning, the kind of link at 36.
+    let found: [u8; 592] = [0; 592]
+    let handle = Native.find(wide(path)?, mut found)
+    if handle == NO_HANDLE { fail refused(path, Native.last_error()) }
+    let _ = Native.end_find(handle)
+    let (attributes, link) = (std.bytes.load_u32_le(found, 0), std.bytes.load_u32_le(found, 36))
+    attributes & 0x410 == 0x410 && link != 0xa000_000c
+}

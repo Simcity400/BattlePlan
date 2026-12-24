@@ -39,35 +39,34 @@ priv fn describe(mut candidate: Candidate, document: content.parser.Document) fa
     candidate.item.recorded_id = mod_id(document, candidate.request)?
     candidate.replace_paths = replaced_paths(document)?
 }
-priv fn local_source(document: content.parser.Document, user_dir: str) -> LayerSource needs { std.sys.Fs } fails { content.Failure } {
+priv fn local_source(document: content.parser.Document, user_dir: str, workshop: Option<str>) -> LayerSource needs { content.Files } fails { content.Failure } {
+    let remote = scalar(document, "remote_file_id")? ?? ""
     let folder = scalar(document, "path")?
     let archive = scalar(document, "archive")?
     if folder is .Some(text) && archive is .None {
-        let end = text.len()
-        while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
-        return .Folder(source_path(user_dir, cut(text, 0, end), true, true) catch { content.Failure { why, .. } => fail content.Failure.invalid("its folder $text cannot be read: $why") })
+        return .Folder(source_path(user_dir, without_marks(text), true, workshop, remote, true) catch { content.Failure { why, .. } => fail content.Failure.invalid("its folder $text cannot be read: $why") })
     }
     if archive is .Some(text) && folder is .None {
-        return .Archive(source_path(user_dir, text, true, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $text cannot be read: $why") })
+        return .Archive(source_path(user_dir, text, true, workshop, remote, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $text cannot be read: $why") })
     }
     fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
 }
-priv fn local_mod(user_dir: str, file: str) -> Candidate needs { std.sys.Fs } {
+priv fn local_mod(user_dir: str, file: str, workshop: Option<str>) -> Candidate needs { content.Files } {
     let path = joined(joined(user_dir, "mod"), file)
     let candidate = new_candidate("mod/$file", file.clone(), "mod/$file", path.clone())
-    let told = try fill_local(mut candidate, path, user_dir)
+    let told = try fill_local(mut candidate, path, user_dir, workshop)
     if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
     candidate
 }
-priv fn fill_local(mut candidate: Candidate, path: str, user_dir: str) needs { std.sys.Fs } fails { content.Failure } {
+priv fn fill_local(mut candidate: Candidate, path: str, user_dir: str, workshop: Option<str>) needs { content.Files } fails { content.Failure } {
     let document = read_document(path)?
     candidate.document = .Some(document.clone())
     describe(mut candidate, document)?
-    let source = local_source(document, user_dir)?
+    let source = local_source(document, user_dir, workshop)?
     candidate.item.source = path_of(source)
     candidate.source = .Some(source)
 }
-priv fn workshop_mod(folder: str, item: str) -> Candidate needs { std.sys.Fs } {
+priv fn workshop_mod(folder: str, item: str) -> Candidate needs { content.Files } {
     let candidate = new_candidate("workshop/$item", item.clone(), "mod/ugc_$item.mod", joined(folder, "descriptor.mod"))
     candidate.item.source = folder.clone()
     candidate.workshop_item = .Some(item.clone())
@@ -75,9 +74,9 @@ priv fn workshop_mod(folder: str, item: str) -> Candidate needs { std.sys.Fs } {
     if told is .Err(failure) { candidate.item.problem = .Some(failure.why.clone()) }
     candidate
 }
-priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { std.sys.Fs } fails { content.Failure } {
-    let names = matching(folder, "descriptor.mod", .File)?
-    if names.len() > 0 { candidate.descriptor = joined(folder, names[0]) }
+priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { content.Files } fails { content.Failure } {
+    let names = folded(folder, "descriptor.mod", false)?
+    if names.len() > 0 { candidate.descriptor = names[0].clone() }
     let document = read_document(candidate.descriptor)?
     candidate.document = .Some(document.clone())
     describe(mut candidate, document)?
@@ -87,7 +86,7 @@ priv fn fill_workshop(mut candidate: Candidate, folder: str, item: str) needs { 
     if scalar(document, "archive")? is .Some(archive) {
         let name = last_name(archive)
         if name == "" || (try normalize_text(name)) is .Err(_) { fail content.Failure.invalid("its archive $archive has no file name") }
-        source = .Archive(source_path(folder, name, true, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $archive cannot be read: $why") })
+        source = .Archive(located(folder, name, false) catch { content.Failure { why, .. } => fail content.Failure.invalid("its archive $archive cannot be read: $why") })
     }
     candidate.item.source = path_of(source)
     candidate.source = .Some(source)
@@ -106,14 +105,14 @@ priv fn entries_of(folder: str, mut problems: Vec<Candidate>) -> Vec<std.sys.Dir
 }
 
 /// Every installed mod once: a mod that the player's folder and the Workshop both know is the player's.
-priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<Candidate> needs { std.sys.Fs } fails { content.Failure } {
+priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<Candidate> needs { content.Files } fails { content.Failure } {
     let found: Vec<Candidate> = []
     let problems: Vec<Candidate> = []
     let root: Option<str> = if game_dir == "" { .None } else { workshop_root(game_dir) }
     if user_dir != "" {
         for entry in entries_of(joined(user_dir, "mod"), mut problems) {
             if stop is .Some(asked) && asked.requested() { fail cancelled() }
-            if entry.name.ends_with(".mod") && entry.kind is .File { found.push(local_mod(user_dir, entry.name)) }
+            if entry.name.ends_with(".mod") && entry.kind is .File { found.push(local_mod(user_dir, entry.name, root)) }
         }
     }
     let sources: Set<str> = Set.new()
@@ -134,11 +133,11 @@ priv fn discover(game_dir: str, user_dir: str, stop: Option<view Stop>) -> Vec<C
         if fresh && ids.insert(candidate.item.id.clone()) { candidates.push(candidate) }
     }
     if root is .Some(workshop) {
-        let home = canonical(workshop) ?? workshop.clone()
         for entry in entries_of(workshop, mut problems) {
             if stop is .Some(asked) && asked.requested() { fail cancelled() }
-            if entry.kind is .File { continue }
-            let real = try canonical_listed(joined(home, entry.name))
+            // A link is no folder of the Workshop's own.
+            if !(entry.kind is .Dir) { continue }
+            let real = try canonical(joined(workshop, entry.name))
             let candidate: Candidate = match real {
                 .Ok(path) => workshop_mod(path, entry.name)
                 .Err(failure) => unreadable("workshop/${entry.name}", entry.name, "its Workshop folder cannot be read: ${failure.why}")

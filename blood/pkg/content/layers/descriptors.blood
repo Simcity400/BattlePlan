@@ -30,37 +30,8 @@ pub fn layer_id_is_valid(id: str) -> bool {
     true
 }
 
-/// Absolute, without links and in the letters of the disk, for something that is there. The mark for long paths is left out.
-priv fn canonical(path: str) -> str needs { std.sys.Fs } fails { content.Failure } { as_listed(resolved(path)?) }
-/// The same for a path that comes from a listing of such a folder: only a link leads to other letters.
-priv fn canonical_listed(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
-    let real = resolved(path)?
-    if real == path { real } else { as_listed(real) }
-}
-/// Windows takes a name in any case and in its short form, and `resolve` keeps it as it was given.
-priv fn as_listed(path: str) -> str needs { std.sys.Fs } {
-    if !(std.os.target() is .Windows) { return path.clone() }
-    let parts = path.split("\\")
-    let shared = path.starts_with("\\\\")
-    let own = if shared { "" } else { std.text.ascii_upper_str(parts[0]) }
-    for at in 1..parts.len() {
-        if parts[at] == "" && !shared { continue }
-        let name = parts[at].clone()
-        if !(shared && at < 4) {
-            let entries = std.sys.Fs.list("$own\\") ?? []
-            if !entries.any({ entry => entry.name == name }) && (try stamp_of("$own\\$name")) is .Ok(wanted) {
-                for entry in entries { if (try stamp_of("$own\\${entry.name}")) is .Ok(found) && found.identity == wanted.identity && found.volume == wanted.volume { name = entry.name.clone() } }
-            }
-        }
-        own.push("\\$name")
-    }
-    if parts.len() == 2 && parts[1] == "" { own.push("\\") }
-    own
-}
-priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { content.Failure } {
-    let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { kind, .. } => fail system(kind) }
-    plain(std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail system(kind) })
-}
+/// Absolute, without links and in the letters of the disk, for something that is there.
+priv fn canonical(path: str) -> str needs { content.Files } fails { content.Failure } { sys.files.canonical(path) catch { std.sys.IoError { kind, .. } => fail system(kind) } }
 priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .Dir } else { false } }
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(stat) { stat.kind is .File } else { false } }
 
@@ -70,25 +41,75 @@ priv fn windows_absolute(path: str) -> bool {
     drive || path.starts_with("\\\\") || path.starts_with("//")
 }
 
-/// Where a descriptor's `path` or `archive` leads.
-priv fn source_path(base: str, value: str, is_mod: bool, folder: bool) -> str needs { std.sys.Fs } fails { content.Failure } {
-    if windows_absolute(value) || value.starts_with("/") {
+/// Where a descriptor's `path` or `archive` leads. `remote` is the mod's own number in the Workshop.
+priv fn source_path(base: str, value: str, is_mod: bool, workshop: Option<str>, remote: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+    let on_windows = std.os.target() is .Windows
+    if is_mod && !on_windows && windows_absolute(value) { return same_mod_here(value, base, workshop, remote, folder)? }
+    if if on_windows { windows_absolute(value) } else { value.starts_with("/") } {
         if !is_mod { fail content.Failure.invalid("DLC source must be relative to the game folder") }
         return canonical(value) catch { content.Failure { cause, why } => {
             fail content.Failure { cause, why: if cause == .NotFound { "its descriptor names $value, which is not on this system" } else { "its descriptor names $value, which can't be opened: $why" } }
         } }
     }
-    let exact = joined(base, normalize_text(value)?)
+    located(base, normalize_text(value)?, folder)?
+}
+/// A path below `base`. On a system that tells `Mod` from `mod` the names count without their case where the exact ones are not there.
+priv fn located(base: str, relative: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+    let exact = joined(base, relative)
     if folder && is_folder(exact) || !folder && is_file(exact) { return canonical(exact)? }
-    // On a system that tells `Mod` from `mod`, the names in the file count without their case.
-    let at = base.clone()
-    let parts = normalize_text(value)?.split("/")
-    for index in 0..parts.len() {
-        let names = matching(at, parts[index], if folder || index + 1 < parts.len() { .Dir } else { .File })?
-        if names.len() == 0 { fail content.Failure.not_found("$exact is not installed") }
-        at = joined(at, names[0])
+    let found = folded(base, relative, folder)?
+    if found.len() == 0 { fail content.Failure.not_found("$exact is not installed") }
+    canonical(found[0])?
+}
+priv fn windows_parts(value: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    for part in value.replace("\\", "/").split("/") { if part != "" && part != "." { parts.push(part.clone()) } }
+    parts
+}
+
+/// The number that an installed mod's own descriptor gives it.
+priv fn installed_mod_id(folder: str) -> Option<str> needs { std.sys.Fs } fails { content.Failure } {
+    let names = folded(folder, "descriptor.mod", false)?
+    if names.len() == 0 { return .None }
+    let id = try installed_id_of(names[0])
+    match id { .Ok(id) => if id == "" { .None } else { .Some(id.clone()) }, .Err(failure) => fail content.Failure.invalid("the installed descriptor ${names[0]} cannot be read: ${failure.why}") }
+}
+priv fn installed_id_of(path: str) -> str needs { std.sys.Fs } fails { content.Failure } { scalar(content.parser.parse(whole_file(path)?)?, "remote_file_id")? ?? "" }
+
+/// The mod that a descriptor written on Windows means, on another system: by its place in the Workshop or in the folder `mod`.
+pub fn same_mod_here(value: str, user_dir: str, workshop: Option<str>, remote: str, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+    let parts = windows_parts(value)
+    for at in 0..parts.len() {
+        if at + 1 >= parts.len() || !content.parser.same_word(parts[at], "workshop") || !content.parser.same_word(parts[at + 1], "content") { continue }
+        if at + 3 >= parts.len() { fail no_mod_here(value) }
+        let (app, item) = (parts[at + 2].clone(), parts[at + 3].clone())
+        let .Some(root) = workshop else { fail not_here(value, "Workshop app $app item $item, and no Workshop folder is installed here") }
+        let here = last_name(root)
+        if !content.parser.same_word(app, here) { fail not_here(value, "in Workshop app $app, but this system's Workshop folder is for app $here") }
+        if remote != "" && !same_mod_id(remote, item) { fail not_here(value, "in Workshop item $item, but its own id is $remote") }
+        let path = place_here(value, root, parts, at + 3, folder)?
+        claimed_here(value, joined(root, item), item)?
+        return path
     }
-    canonical(at)?
+    let named: Vec<u64> = []
+    for at in 0..parts.len() { if content.parser.same_word(parts[at], "mod") { named.push(at) } }
+    if named.len() == 0 { fail no_mod_here(value) }
+    if named.len() > 1 { fail not_here(value, "whose mod folder is ambiguous: ${named.len()} of its folders are named mod") }
+    let path = place_here(value, joined(user_dir, "mod"), parts, named[0] + 1, folder)?
+    if remote != "" && folder { claimed_here(value, path, remote)? }
+    path
+}
+priv fn not_here(value: str, why: str) -> content.Failure { content.Failure.invalid("its descriptor names the Windows path $value, $why") }
+priv fn no_mod_here(value: str) -> content.Failure { not_here(value, "and no mod of the same id is installed in this system's mod or Workshop folder") }
+priv fn place_here(value: str, root: str, parts: Vec<str>, from: u64, folder: bool) -> str needs { content.Files } fails { content.Failure } {
+    let rest: Vec<str> = []
+    for at in from..std.num.max(from, parts.len()) { rest.push(parts[at].clone()) }
+    if rest.len() == 0 || rest.contains("..") { fail no_mod_here(value) }
+    located(root, std.text.join(rest, "/"), folder) catch { content.Failure { cause, why } => fail if cause == .NotFound { no_mod_here(value) } else { not_here(value, "and $why") } }
+}
+priv fn claimed_here(value: str, folder: str, own: str) needs { std.sys.Fs } fails { content.Failure } {
+    let installed = installed_mod_id(folder) catch { content.Failure { why, .. } => fail not_here(value, "and $why") }
+    if installed is .Some(id) && !same_mod_id(id, own) { fail not_here(value, "whose installed descriptor names mod $id, not $own") }
 }
 
 priv fn read_document(path: str) -> content.parser.Document needs { std.sys.Fs } fails { content.Failure } { parsed(path, whole_file(path)?)? }
@@ -97,30 +118,29 @@ priv fn parsed(path: str, bytes: [u8]) -> content.parser.Document fails { conten
     content.parser.parse(bytes) catch { content.Failure { cause, why } => fail content.Failure { cause, why: "$path: $why" } }
 }
 
+/// A folder's path without the separators behind it.
+priv fn without_marks(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
+    cut(text, 0, end)
+}
 priv struct Described { layer: Layer, document: content.parser.Document }
 
 /// A layer from its descriptor, with nothing read of its content yet.
-priv fn described(move id: str, path: str, base: str, is_mod: bool) -> Described needs { std.sys.Fs } fails { content.Failure } {
+priv fn described(move id: str, path: str, base: str, is_mod: bool, workshop: Option<str>) -> Described needs { content.Files } fails { content.Failure } {
     let bytes = whole_file(path)?
     let document = parsed(path, bytes)?
     let folder = scalar(document, "path")?
     let archive = scalar(document, "archive")?
+    let remote = quietly(document, "remote_file_id")
     let source: LayerSource = if folder is .Some(text) && archive is .None {
-        let end = text.len()
-        while end > 0 && text.byte(end - 1) is '/' | '\\' { end -= 1 }
-        .Folder(source_path(base, cut(text, 0, end), is_mod, true)?)
+        .Folder(source_path(base, without_marks(text), is_mod, workshop, remote, true)?)
     } else if archive is .Some(text) && folder is .None {
-        .Archive(source_path(base, text, is_mod, false)?)
+        .Archive(source_path(base, text, is_mod, workshop, remote, false)?)
     } else {
         fail content.Failure.invalid("its descriptor must declare exactly one of path or archive")
     }
-    let replaced: Vec<Vec<u8>> = []
-    for value in document.get_all("replace_path") {
-        let .Some(text) = value.scalar() else { fail content.Failure.invalid("replace_path is not a scalar") }
-        let end = text.len()
-        while end > 0 && text[end - 1] is '/' | '\\' { end -= 1 }
-        replaced.push(normalize_path(text[..end])?)
-    }
+    let replaced = replaced_paths(document)?
     if !is_mod && replaced.len() > 0 { fail content.Failure.invalid("DLC replace_path is not supported by this coverage policy") }
     let layer = new_layer(if is_mod { .Mod } else { .Dlc }, id, source)
     let read = std.crypto.sha256(bytes)
@@ -320,8 +340,7 @@ priv fn mount_order(mut mods: Vec<Enabled>, mut shared: Vec<SharedName>) {
 /// Whether a descriptor's path leads into the Workshop folder of this very item.
 priv fn names_workshop_item(document: content.parser.Document, id: str) -> bool {
     for key in ["path", "archive"] {
-        let parts: Vec<str> = []
-        for part in quietly(document, key).replace("\\", "/").split("/") { if part != "" && part != "." { parts.push(part.clone()) } }
+        let parts = windows_parts(quietly(document, key))
         for at in 3..std.num.max(parts.len(), 3u64) {
             if content.parser.same_word(parts[at - 3], "workshop") && content.parser.same_word(parts[at - 2], "content") && same_mod_id(parts[at], id) { return true }
         }
@@ -330,8 +349,8 @@ priv fn names_workshop_item(document: content.parser.Document, id: str) -> bool 
 }
 
 /// The Workshop folder of the game, if the game lies in a Steam library.
-priv fn workshop_root(game_dir: str) -> Option<str> needs { std.sys.Fs } {
-    let common = folder_of(game_dir)
+priv fn workshop_root(game_dir: str) -> Option<str> needs { content.Files } {
+    let common = folder_of((try canonical(game_dir)).ok()?)
     if !content.parser.same_word(last_name(common), "common") { return .None }
     let library = folder_of(common)
     let root = joined(library, "workshop/content/394360")
