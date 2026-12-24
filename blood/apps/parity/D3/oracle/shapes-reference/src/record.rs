@@ -7,6 +7,8 @@ use std::sync::Arc;
 pub struct Record {
     shapes: String,
     answers: String,
+    pictures: String,
+    card: Option<crate::card::Card>,
 }
 
 pub struct Selected {
@@ -134,9 +136,13 @@ fn same_but_places(a: &Galley, b: &Galley) -> bool {
 }
 
 impl Record {
+    pub fn new(card: Option<crate::card::Card>) -> Self {
+        Self { card, ..Default::default() }
+    }
+
     pub fn save(self, shapes: &str, answers: &str) {
         crate::save(shapes, &self.shapes);
-        crate::save(answers, &self.answers);
+        crate::save(answers, if self.card.is_some() { &self.pictures } else { &self.answers });
     }
 
     fn galley(&mut self, g: &Galley) {
@@ -283,6 +289,10 @@ impl Record {
         }
         let atlas = fonts.texture_atlas();
         let primitives = egui::epaint::Tessellator::new(scene.scale, Default::default(), atlas.size(), atlas.prepared_discs()).tessellate_shapes(again);
+        if let Some(card) = &mut self.card {
+            let digest = card.digest(&primitives, atlas.image(), scene.scale);
+            writeln!(self.pictures, "scene {}\npicture {digest:016x}", scene.name.replace(' ', "_")).expect("text");
+        }
         for ClippedPrimitive { clip_rect, primitive } in &primitives {
             let Primitive::Mesh(mesh) = primitive else { continue };
             write!(self.answers, "mesh {} {} {}", texture(mesh.texture_id), mesh.vertices.len(), mesh.indices.len()).expect("text");

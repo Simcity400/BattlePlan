@@ -12,7 +12,9 @@ app-state.workspace = true
 app-ui.workspace = true
 chrome-controls.workspace = true
 egui.workspace = true
+egui-wgpu.workspace = true
 fearless_simd = "=0.4.1"
+pollster.workspace = true
 recorder-app = { path = "../recorder-app" }
 replay-settings.workspace = true
 scene-style.workspace = true

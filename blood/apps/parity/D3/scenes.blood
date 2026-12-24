@@ -238,8 +238,9 @@ fn Reader.shape(mut r: Reader, mut letters: draw.shapes.Letters, scale: f32, mut
     }
 }
 
-fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
-    let out = std.bytes.Bytes.new()
+/// Reads a scene: its name, its letters after all texts were laid out, its shapes and how many pixels a point has. What the texts
+/// became goes to `out`.
+fn read_scene(lines: [str], mut out: std.bytes.Bytes) -> (str, draw.shapes.Letters, Vec<(draw.marks.Rect, draw.shapes.Shape)>, f32) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
     let head = Reader { words: std.text.split(lines[0], " "), at: 1 }
     let name = head.word()?
     let fonts = head.word()?
@@ -253,6 +254,12 @@ fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.s
         let clip = r.rect()?
         shapes.push((clip, r.shape(mut letters, scale, mut out)?))
     }
+    (name, letters, shapes, scale)
+}
+
+fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs } fails { Fault, std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let (_, letters, shapes, scale) = read_scene(lines, mut out)?
     let painter = draw.shapes.Painter.new(letters.atlas, scale)
     for (clip, shape) in shapes { painter.add(clip, shape) }
     for drawn in (move painter).finish() {
@@ -280,13 +287,18 @@ fn answer(lines: [str]) -> std.bytes.Bytes needs { glyph.fill.Processor, glyph.s
     out
 }
 
-fn scenes(shapes: str, answers: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
-    let text = std.sys.Fs.read_text(shapes) catch { _ => fail Fault { why: "the shapes can't be read" } }
+fn scenes_in(path: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { Fault } {
+    let text = std.sys.Fs.read_text(path) catch { _ => fail Fault { why: "the shapes can't be read" } }
     let jobs: Vec<Vec<str>> = []
     let now: Vec<str> = []
     for line in text.lines() {
         if line == "end" { jobs.push(std.mem.replace(mut now, [])) } else { now.push("$line") }
     }
+    jobs
+}
+
+fn scenes(shapes: str, answers: str) needs { glyph.fill.Processor, glyph.shape.HarfBuzz, std.sys.Fs, std.tasks.Tasks } fails { Fault, std.sys.IoError } {
+    let jobs = scenes_in(shapes)?
     let parts = std.tasks.par_map(jobs) { job => answer(job) ?? std.bytes.Bytes.new() }
     let all: Vec<u8> = []
     for part in parts {

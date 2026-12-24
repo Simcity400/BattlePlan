@@ -7,7 +7,7 @@ namespace draw.shapes
 
 /// A colour whose parts are multiplied with how much it covers: red in the lowest byte, the cover in the highest. A cover of 0 with
 /// other parts adds light.
-@derive(Copy, Eq, Hash)
+@repr(C) @derive(wgpu.Record, Copy, Eq, Hash)
 pub struct Ink { pub bits: u32 = 0 }
 pub const Ink.CLEAR: Ink = Ink { bits: 0 }
 /// Stands in a text for the colour that is known only when it is drawn.
@@ -78,7 +78,7 @@ pub enum Shape {
 }
 
 /// What the card gets for each corner of a triangle. `u` and `v` say where in the texture, 0 and 0 is its white pixel.
-@repr(C) @derive(Copy, Eq)
+@repr(C) @derive(wgpu.Record, Copy, Eq)
 pub struct Corner { pub x: f32, pub y: f32, pub u: f32, pub v: f32, pub ink: Ink }
 
 /// Triangles, three numbers of corners each. Texture 0 holds the letters.

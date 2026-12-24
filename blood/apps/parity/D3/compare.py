@@ -10,6 +10,8 @@ A PART is one of
     texts:SEED:FONT                       the same with a font of its own; FONT is a name in one of the folders, NAME#2 its third face
     bundled:LEVEL:SIZES:WEIGHTS           every glyph of the program's own fonts and egui's, as hashes; LEVEL is `fused` or `plain`
     folder:LEVEL:SIZES:WEIGHTS            the same for every font in the folders
+    picture:PART                          one of the scenes above as pictures, drawn by this computer's card with egui's own renderer and with
+                                          ours; run it with `tools/blood.py ticket card`
 Sizes are in 1/64 pixel: 512,832 or 512..4224/32.
 
 What the reference says about a part is kept in WORK and not asked again. The last line of a part says how much was compared and how
@@ -99,6 +101,8 @@ def compare(options, part):
         if left_out:
             said += f", {len(left_out)} files with the draft table VARC left out"
     else:
+        on_card = words[0] == "picture"
+        words = words[1:] if on_card else words
         if not kept.exists():
             if words[0] in SURFACES:
                 ask = ["surfaces", words[0]]
@@ -117,10 +121,12 @@ def compare(options, part):
                 if not places:
                     sys.exit(f"no font {file} in the folders")
                 ask += [places[0].as_posix(), face or 0]
-            run(options.reference, ask, work / f"{name}.reference.log")
-        run(options.ours, ["scenes", shapes, ours], work / f"{name}.ours.log")
+            run(options.reference, ["pictures", *ask] if on_card else ask, work / f"{name}.reference.log")
+        run(options.ours, ["pictures" if on_card else "scenes", shapes, ours], work / f"{name}.ours.log")
         kinds, bad = differing(kept, ours)
         said = f"{kinds['scene']} scenes, {kinds['text']} texts in {kinds['row']} rows, {kinds['mesh']} meshes of {kinds['v']} corners, {kinds['atlas']} letter textures"
+        if on_card:
+            said = f"{kinds['picture']} pictures of 1280 by 960 pixels, each drawn in two halves over one another"
     for number, scene, line, other in bad[:3]:
         print(f"  line {number} {scene}\n    reference {line[:300].decode('utf-8', 'replace').strip()}\n    ours      {other[:300].decode('utf-8', 'replace').strip()}")
     print(f"{part}: {said}: {len(bad)} differ", flush=True)

@@ -1,3 +1,4 @@
+mod card;
 mod hinted;
 mod made_up;
 mod record;
@@ -39,33 +40,33 @@ pub fn number(word: &str) -> u32 {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let on_card = words.first() == Some(&"pictures");
+    if on_card {
+        words.remove(0);
+    }
+    let mut to = record::Record::new(on_card.then(card::Card::open));
     match words.as_slice() {
         ["hinted", font, index, level, sizes, weights, out] => hinted::digests(font, number(index), level, sizes, weights, out),
         ["fonts", list, level, sizes, weights, out] => hinted::fonts(list, level, sizes, weights, out),
         ["glyphs", font, index, level, size, weight, bin, out] => hinted::glyphs(font, number(index), level, number(size), number(weight), number(bin), out),
         ["surfaces", part, shapes, answers] => {
-            let mut to = record::Record::default();
             surfaces::all(&mut to, part);
             to.save(shapes, answers);
         }
         ["recorder", shapes, answers] => {
-            let mut to = record::Record::default();
             recorder_panel::all(&mut to);
             to.save(shapes, answers);
         }
         ["made-up", seed, count, shapes, answers] => {
-            let mut to = record::Record::default();
             made_up::all(&mut to, number(seed), number(count));
             to.save(shapes, answers);
         }
         ["texts", list, seed, shapes, answers] => {
-            let mut to = record::Record::default();
             made_up::texts(&mut to, list, number(seed), None);
             to.save(shapes, answers);
         }
         ["texts", list, seed, shapes, answers, font, index] => {
-            let mut to = record::Record::default();
             made_up::texts(&mut to, list, number(seed), Some((font, number(index))));
             to.save(shapes, answers);
         }

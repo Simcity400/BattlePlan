@@ -1,0 +1,191 @@
+/// Brings shapes to the card with egui's own program for it. They are drawn where a picture calls back for a `Step.Other`.
+///
+/// Whoever owns the `Letters` keeps one press beside them, for all windows: the letters' texture on the card is in it.
+namespace draw.shapes
+
+/// A picture that boxes and meshes can show, by the number they name. The press holds the view as long as it is registered.
+priv struct Shown { number: u64, group: wgpu.BindGroup }
+
+/// What the card has of the letters.
+@derive(Copy)
+priv struct Sheet { texture: wgpu.Texture, view: wgpu.TextureView, group: wgpu.BindGroup, width: u32, height: u32 }
+
+/// A buffer that grows with what is put into it.
+@derive(Copy)
+priv struct Store { buffer: wgpu.Buffer, room: u64 }
+
+pub linear struct Press {
+    priv pipeline: wgpu.RenderPipeline
+    priv layout: wgpu.PipelineLayout
+    priv numbers_layout: wgpu.BindGroupLayout
+    priv picture_layout: wgpu.BindGroupLayout
+    priv sampler: wgpu.Sampler
+    /// How large the window is in points, and that colours are dithered.
+    priv numbers: wgpu.Buffer
+    priv numbers_group: wgpu.BindGroup
+    priv letters: Option<Sheet>
+    priv pictures: Vec<Shown>
+    priv corners: Option<Store>
+    priv order: Option<Store>
+    priv corner_list: Vec<Corner>
+    priv order_list: Vec<u32>
+}
+
+priv const OVER: wgpu.BlendPart = wgpu.BlendPart { source: .One, destination: .OneMinusSrcAlpha }
+priv const COVER: wgpu.BlendPart = wgpu.BlendPart { source: .OneMinusDstAlpha, destination: .One }
+
+/// `format` is that of every picture it draws into. Colours are mixed as they are shown, so it is not one of those that decode them.
+pub fn Press.open(card: wgpu.Card, format: wgpu.TextureFormat) -> Press needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let fragment = wgpu.ShaderStage.FRAGMENT
+    let code = card.new_wgsl("egui", std.text.from_utf8_lossy(EGUI_WGSL))?
+    defer code.release()
+    let numbers_layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.VERTEX | fragment, reads: .Uniform { size: 16, moves: false } }])?
+    errdefer numbers_layout.release()
+    let picture_layout = card.new_group_layout([
+        wgpu.Slot { binding: 0, visibility: fragment, reads: .Texture { sample: .Float, dimension: .D2, multisampled: false } }
+        wgpu.Slot { binding: 1, visibility: fragment, reads: .Sampler(.Filtering) }
+    ])?
+    errdefer picture_layout.release()
+    let layout = card.new_layout([numbers_layout, picture_layout])?
+    errdefer layout.release()
+    let pipeline = card.new_render_pipeline(wgpu.RenderAsk {
+        label: "egui", layout, vertex: wgpu.Stage { module: code, entry: "vs_main" }, fragment: .Some(wgpu.Stage { module: code, entry: "fs_main_gamma_framebuffer" })
+        streams: [wgpu.VertexStream { stride: 20, attributes: [wgpu.VertexAttribute { format: .Float32x2, offset: 0, location: 0 }, wgpu.VertexAttribute { format: .Float32x2, offset: 8, location: 1 }, wgpu.VertexAttribute { format: .Uint32, offset: 16, location: 2 }] }]
+        targets: [wgpu.ColorTarget { format, blend: .Some(wgpu.Blend { color: OVER, alpha: COVER }) }]
+    })?
+    errdefer pipeline.release()
+    let sampler = card.new_sampler(wgpu.SamplerAsk { mip: .Nearest })?
+    errdefer sampler.release()
+    let numbers = card.new_buffer(wgpu.BufferAsk { label: "shapes' window", size: 16, usage: wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST })?
+    errdefer numbers.release()
+    let numbers_group = card.new_group(numbers_layout, [wgpu.Entry { binding: 0, bound: .Buffer(numbers.whole()) }])?
+    Press { pipeline, layout, numbers_layout, picture_layout, sampler, numbers, numbers_group, letters: .None, pictures: [], corners: .None, order: .None, corner_list: [], order_list: [] }
+}
+pub fn Press.close(move press: Press) needs { wgpu.Gpu } {
+    let Press { pipeline, layout, numbers_layout, picture_layout, sampler, numbers, numbers_group, letters, pictures, corners, order, .. } = move press
+    if letters is .Some(sheet) { sheet.release() }
+    for one in pictures { one.group.release() }
+    if corners is .Some(store) { store.buffer.release() }
+    if order is .Some(store) { store.buffer.release() }
+    numbers_group.release()
+    numbers.release()
+    sampler.release()
+    pipeline.release()
+    layout.release()
+    picture_layout.release()
+    numbers_layout.release()
+}
+priv fn Sheet.release(sheet: Sheet) needs { wgpu.Gpu } {
+    sheet.group.release()
+    sheet.view.release()
+    sheet.texture.release()
+}
+
+/// From here on shapes that name `number`, any but 0, show this picture.
+pub fn Press.show(mut press: Press, card: wgpu.Card, number: u64, view: wgpu.TextureView) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let group = press.picture_group(card, view)?
+    press.forget(number)
+    press.pictures.push(Shown { number, group })
+}
+/// What names it draws nothing from here on.
+pub fn Press.forget(mut press: Press, number: u64) needs { wgpu.Gpu } {
+    for i in 0..press.pictures.len() {
+        if press.pictures[i].number == number {
+            press.pictures[i].group.release()
+            let last = press.pictures.len() - 1
+            press.pictures.swap(i, last)
+            press.pictures.truncate(last)
+            return
+        }
+    }
+}
+priv fn Press.picture_group(press: Press, card: wgpu.Card, view: wgpu.TextureView) -> wgpu.BindGroup needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    card.new_group(press.picture_layout, [wgpu.Entry { binding: 0, bound: .View(view) }, wgpu.Entry { binding: 1, bound: .Sampler(press.sampler) }])?
+}
+
+/// Brings to the card what is new of the letters. All of it goes when the texture grew or began anew.
+priv fn Press.bring_letters(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut atlas: Atlas) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let change = atlas.change()
+    let fits = if press.letters is .Some(sheet) { sheet.width == atlas.width && sheet.height == atlas.height } else { false }
+    if !fits {
+        let texture = card.new_texture(wgpu.TextureAsk { label: "running letters", size: wgpu.Extent { width: atlas.width, height: atlas.height }, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+        errdefer texture.release()
+        let view = card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
+        errdefer view.release()
+        let group = press.picture_group(card, view)?
+        if press.letters is .Some(old) { old.release() }
+        press.letters = .Some(Sheet { texture, view, group, width: atlas.width, height: atlas.height })
+        change = .Some(Change { x: 0, y: 0, width: atlas.width, height: atlas.height })
+    }
+    let .Some(new) = change else { return }
+    let .Some(sheet) = press.letters else { return }
+    let texels: Vec<u8> = Vec.with_capacity(new.width.to_u64() * new.height.to_u64() * 4)
+    for y in new.y..new.y + new.height {
+        let start = y.to_u64() * atlas.width.to_u64()
+        for x in new.x..new.x + new.width {
+            let alpha = atlas.pixels[start + x.to_u64()]
+            for _ in 0..4u32 { texels.push(alpha) }
+        }
+    }
+    frame.write_texels(card, mut ring, wgpu.Texels { texture: sheet.texture, x: new.x, y: new.y }, texels, new.width * 4, wgpu.Extent { width: new.width, height: new.height })?
+}
+
+priv fn grown_store(card: wgpu.Card, old: Option<Store>, bytes: u64, usage: u64) -> Store needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    if old is .Some(store) && store.room >= bytes { return store }
+    let room = std.num.max(bytes, if old is .Some(store) { store.room * 2 } else { 20 * 1024 })
+    let buffer = card.new_buffer(wgpu.BufferAsk { label: "shapes", size: room, usage: usage | wgpu.BufferUsage.COPY_DST })?
+    if old is .Some(store) { store.buffer.release() }
+    Store { buffer, room }
+}
+
+/// The whole pixels that a clip shows, as egui rounds them.
+priv fn pixels_in(clip: draw.marks.Rect, scale: f32) -> draw.Area { draw.Area.of((scale * clip.x0).round().to_u32(), (scale * clip.y0).round().to_u32(), (scale * clip.x1).round().to_u32(), (scale * clip.y1).round().to_u32()) }
+
+/// Draws what a `Painter` made into the picture that the frame is at. `scale` is the one it was painted with.
+pub fn Press.draw(mut press: Press, card: wgpu.Card, mut ring: wgpu.Ring, mut frame: draw.Frame, mut letters: Letters, drawn: [Drawn], scale: f32) needs { wgpu.Gpu, std.Unsafe } fails { wgpu.CardFault } {
+    press.bring_letters(card, mut ring, mut frame, mut letters.atlas)?
+    if drawn.is_empty() { return }
+    press.corner_list.clear()
+    press.order_list.clear()
+    for one in drawn {
+        for corner in one.mesh.corners { press.corner_list.push(corner) }
+        for i in one.mesh.order { press.order_list.push(i) }
+    }
+    let corners = grown_store(card, press.corners, press.corner_list.len() * 20, wgpu.BufferUsage.VERTEX)?
+    press.corners = .Some(corners)
+    let order = grown_store(card, press.order, press.order_list.len() * 4, wgpu.BufferUsage.INDEX)?
+    press.order = .Some(order)
+    let target = frame.target()
+    frame.write_words(card, mut ring, press.numbers, 0, [(target.width.to_f32() / scale).to_bits(), (target.height.to_f32() / scale).to_bits(), 1, 0])?
+    frame.write(card, mut ring, corners.buffer, 0, press.corner_list)?
+    frame.write_words(card, mut ring, order.buffer, 0, press.order_list)?
+    let areas = frame.areas().to_vec()
+    let groups: Vec<Option<wgpu.BindGroup>> = [press.group_of(one.mesh.texture) for one in drawn]
+    let (pipeline, numbers_group) = (press.pipeline, press.numbers_group)
+    frame.paint(card) { mut pass =>
+        pass.set_pipeline(pipeline)
+        pass.set_group(0, numbers_group, [])
+        pass.set_vertex(0, corners.buffer.whole())
+        pass.set_index(order.buffer.whole(), .Uint32)
+        let (first, base) = (0u32, 0i32)
+        for i in 0..drawn.len() {
+            let count = drawn[i].mesh.order.len().to_u32()
+            if groups[i] is .Some(group) {
+                pass.set_group(1, group, [])
+                for area in areas {
+                    let part = pixels_in(drawn[i].clip, scale).cut(area)
+                    if part.is_empty() { continue }
+                    pass.set_scissor(part.x0, part.y0, part.width(), part.height())
+                    pass.draw_indexed(count, 1, first, base, 0)
+                }
+            }
+            first += count
+            base += drawn[i].mesh.corners.len().to_i32()
+        }
+    }
+}
+priv fn Press.group_of(press: Press, texture: u64) -> Option<wgpu.BindGroup> {
+    if texture == 0 { return if press.letters is .Some(sheet) { .Some(sheet.group) } else { .None } }
+    for one in press.pictures { if one.number == texture { return .Some(one.group) } }
+    .None
+}
