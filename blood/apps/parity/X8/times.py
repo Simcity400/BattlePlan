@@ -5,12 +5,12 @@ usage: python times.py X8 FRAMES [--films NAME...] [--settings 75 small] [--thre
        python times.py --judge FILE                    says again what --raw kept
 
 FRAMES holds NAME.rgbx, frames of the app: a page, the map standing still and the map moving. If no film is named, each is taken in three sizes:
-1920x1080 (page, map, moving), 960x540 (page960 and so on) and 480x270 (page480), where the app's list of sizes for a loop begins. The app must
-have drawn each at its own size (`battleplan render RECORDING --target map --size 480x270 --hour H --out PNG`): a large frame scaled down has
-softer edges, so less to pack. X8 writes the same films with the C library and with Blood by turns, in one process, and stops if two files are
-not the same (times.blood). The settings are quality 75, and `small`: 75 with three fifths of the bytes that it takes by itself, which needs up
-to six passes. The app also has 60 and 90: `--settings 60 75 90`. Each film gets --pairs rounds at each setting and five seconds, however long
-that takes; what is left of --minutes goes to those that had the least time.
+1920x1080 (page, map, moving), 960x540 (page960 and so on) and 480x270 (page480), where the app's list of sizes for a loop begins. Each must be
+drawn by the app at its own size (`battleplan-cli render RECORDING --target map --size 480x270 --hour H --out PNG`): a large frame scaled down
+has blurred lines and letters, which no export has. X8 writes the same films with the C library and with Blood by turns, in one process, and
+stops if two files are not the same (times.blood). The settings are quality 75, and `small`: 75 with three fifths of the bytes that it takes by
+itself, which needs up to six passes. The app also has 60 and 90: `--settings 60 75 90`. Each film gets --pairs rounds at each setting and five
+seconds, however long that takes; what is left of --minutes goes to those that had the least time.
 
 A pair is one film written by both sides. On one thread the two take turns picture by picture, and what counts is the processor's cycles of
 that thread, which leave out the time it waited for a turn. On several threads whole films follow one another, and what counts is the time on
@@ -26,8 +26,9 @@ around 1: who writes a small film after whom can matter more than chance. So a r
 below that of its control, `slower` only if it lies above both, else `not shown`.
 
 In the end the films at quality 75, or else at the first setting, are written again on --cores whole cores, with as many threads and more; 0
-leaves that out. --slowed puts
-C, slowed on purpose by so many thousandths, in the place of Blood, and tells how many pairs it takes to see that. PAIRS_SEEN
+leaves that out. --slowed puts C, slowed on purpose by so many thousandths, in the place of Blood, and tells how many pairs it takes to see
+that. On a full computer 3 percent showed in the cycles of one thread after 6 to 30 pairs, for the page of 480x270 after 90. The cycles of all
+threads needed 17 to 150, the time on the clock of several threads hundreds: there only large differences show.
 
 It ends with 0 only if every row says `faster`.
 """
