@@ -122,8 +122,10 @@ priv fn Journal.fill(mut journal: Journal, from: u64, count: u64) -> bool needs 
 
 /// Reads as many of `count` bytes as there are.
 fn read_up_to(file: std.os.Fd, at: u64, count: u64, mut into: std.bytes.Bytes) needs { std.sys.Fs } fails { Failed } {
-    let there = std.num.min(count, size_of(file)?.saturating_sub(at))
-    if there > 0 { read_into(file, at, there, mut into)? }
+    // With the room there it is one read, which ends where the file does. A damaged length may ask for far more than there is, and
+    // room for that comes only with the bytes.
+    into.reserve(std.num.min(count, AHEAD))
+    read_into(file, at, count, mut into)?
 }
 
 priv fn Journal.view(journal: Journal, from: u64, count: u64) -> [u8] from { journal } {
