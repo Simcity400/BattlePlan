@@ -25,6 +25,16 @@ test "a line's whole numbers stay whole for a stage that takes them so" {
     assert words_in(out) == [0xffff_ffffu32, 2, (-1.0f32).to_bits()]
 }
 
+/// Moves one vertex out of a large buffer. A copy of the buffer would be one more, however large it is.
+@budget(max_buffer_copies: 0)
+priv fn one_vertex_of(streams: Vec<wgpu.VertexStream>, given: Vec<Given>) -> u64 { if (try pack_streams(streams, given, 1, 0)) is .Ok(made) { made.bytes[0].len() } else { 0 } }
+
+test "a buffer is lent while its vertices are moved" {
+    let stream = wgpu.VertexStream { stride: 4, attributes: [wgpu.VertexAttribute { format: .Uint32, offset: 0, location: 0 }] }
+    let large = GivenStream { bytes: Vec.filled(1 << 20, 7u8), size: 1 << 20, offset: 0, known: [Stretch { start: 0, end: 1 << 20 }] }
+    assert one_vertex_of([stream], [.Stream(Box.new(large))]) == 4
+}
+
 test "a stream is moved together, reads nothing behind its end, and refuses bytes that were never written" {
     let stream = wgpu.VertexStream { stride: 12, attributes: [wgpu.VertexAttribute { format: .Uint8x2, offset: 4, location: 1 }, wgpu.VertexAttribute { format: .Uint32, offset: 8, location: 2 }] }
     let bytes = [byte.to_u8() for byte in 0u32..24]

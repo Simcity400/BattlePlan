@@ -122,8 +122,40 @@ test "a damaged value refuses its row and everything made of the whole table, an
     frame.put(move held)
     assert right_of(frame, 3) is .Ok(.Some(_)) && right_of(frame, 9) is .Ok(.Some(_))
     assert right_of(frame, 5) is .Err(_) && all_rights(frame) is .Err(_) && rights_there(frame) is .Err(_)
+    let subjects = frame.loose_column(.RelationLinks, "transport_subject")?
+    let whole = try subjects.nested<record.rows.Recorded<Option<record.tables.domains.politics.TransportSubjectAccess>>>(0)
+    let broken = try subjects.nested<record.rows.Recorded<Option<record.tables.domains.politics.TransportSubjectAccess>>>(1)
+    assert whole is .Ok(.Value(.None)) && broken is .Err(refused) && refused.why.starts_with("hour 100 RelationLinks is unavailable: column transport_subject: ")
+    // Who looks at another column only does not meet it.
     let links = Links.of([(3, 1), (5, 2), (9, 3)])
-    assert (try record.derive.visibility.AccessLinks.read(frame, links)) is .Err(_)
+    assert record.derive.visibility.AccessLinks.read(frame, links)?.military(2, 1)
+}
+
+priv fn looks() -> Frame fails { record.Invalid } {
+    let rows: Vec<record.tables.domains.presentation.CountryAppearanceRow> = [record.rows.blank_row(uint.U128.from_u64(4))?, record.rows.blank_row(uint.U128.from_u64(5))?, record.rows.blank_row(uint.U128.from_u64(9))?]
+    rows[0].original_tag_reference = .Value(.Some(-7))
+    rows[1].original_tag_reference = .Value(.None)
+    rows[1].cosmetic_tag = std.bytes.of_str("GER_x")
+    rows[2].original_tag_reference = .NotRecorded
+    let frame = Frame.empty(100)
+    frame.put(Held.of_rows(rows, .Complete, .None)?)
+    frame
+}
+test "a column finds its rows" {
+    let frame = looks()?
+    let reference = frame.loose_column(.CountryAppearance, "original_tag_reference")?
+    assert reference.find(5) == .Some(1) && reference.find(9) == .Some(2) && reference.find(3) == .None && reference.find(6) == .None && reference.find(10) == .None && reference.first_from(6) == 2 && reference.first_from(10) == 3
+    let none = Frame.without_rows(100, [Reads { table: .CountryAppearance, columns: "" }])
+    assert none.column(.CountryAppearance, "red")?.len() == 0 && none.loose_column(.CountryAppearance, "red")?.find(4) == .None
+}
+test "a cell without a value is told, and refused where a value is needed" {
+    let frame = looks()?
+    let reference = frame.loose_column(.CountryAppearance, "original_tag_reference")?
+    assert reference.recorded(0) == .Value(.Some(-7)) && reference.recorded(1) == .Value(.None) && reference.recorded(2) == .NotRecorded
+    assert (try frame.column(.CountryAppearance, "original_tag_reference")) is .Err(_)
+    let tags: Vec<str> = []
+    frame.each_text(.CountryAppearance, "cosmetic_tag") { key, tag => tags.push("${key.low}${std.text.from_utf8_lossy(tag)}") }?
+    assert tags == ["4", "5GER_x", "9"] && frame.loose_column(.CountryAppearance, "cosmetic_tag")?.bytes(1) == std.bytes.of_str("GER_x")
 }
 
 test "an original tag in a strange form counts as not recorded" {
