@@ -228,8 +228,8 @@ new = 'while index < 127 && (quality < LEAST_QUALITY[index] || (WRONG && quality
 [[wrong]]
 what = "the first step of chroma ends one entry later"
 file = "pkg/codec/webp/vp8/settings.blood"
-old = 'std.num.min(index.saturating_sub(2), 117)'
-new = 'std.num.min(index.saturating_sub(2), if WRONG { 118 } else { 117 })'
+old = 'std.num.min(index.saturating_sub(Head.CHROMA_FIRST.unsigned_abs().to_u64()), 117)'
+new = 'std.num.min(index.saturating_sub(Head.CHROMA_FIRST.unsigned_abs().to_u64()), if WRONG { 118 } else { 117 })'
 
 [[wrong]]
 what = "a flat macroblock counts for the filter from 19 steps on"

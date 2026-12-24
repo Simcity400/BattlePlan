@@ -21,6 +21,7 @@ fn pack_and_keep(planes: codec.webp.Planes, quality: f32, frame_bytes: Option<u6
     (room.desk.coder.written().to_vec(), move kept)
 }
 
+@derive(Copy)
 struct Wish { quality: f32, frame_bytes: Option<u64>, filter_strength: u32, keep: bool }
 
 /// Everything of a picture but the choice of its blocks, `VP8EncTokenLoop` and `VP8EncWrite`.
