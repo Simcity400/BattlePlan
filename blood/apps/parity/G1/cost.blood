@@ -21,6 +21,30 @@ priv fn measure(name: str, count: u64, mut app: settings.app.App, run: (mut sett
     }
     std.sys.Stdio.eprintln("$name\t${allocs / count}\t${least / count}\t$sum")
 }
+/// Work without the app: opening and saving. `count` turns are one round.
+priv fn measure_alone(name: str, count: u64, run: () -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let (least, allocs, sum) = (std.u64.MAX, std.u64.MAX, 0u64)
+    for _ in 0..TURNS {
+        let before = std.perf.heap_allocs()
+        let begin = std.sys.Clock.now()
+        sum = 0
+        for _ in 0..count { sum += run() }
+        let end = std.sys.Clock.now()
+        let after = std.perf.heap_allocs()
+        least = std.num.min(least, end - begin)
+        allocs = std.num.min(allocs, after - before)
+    }
+    std.sys.Stdio.eprintln("$name\t${allocs / count}\t${least / count}\t$sum")
+}
+priv fn once(name: str, run: () -> u64) needs { std.sys.Stdio, std.sys.Clock } {
+    let before = std.perf.heap_allocs()
+    let begin = std.sys.Clock.now()
+    let sum = run()
+    let end = std.sys.Clock.now()
+    let after = std.perf.heap_allocs()
+    std.sys.Stdio.eprintln("first $name\t${after - before}\t${end - begin}\t$sum")
+}
+priv fn reads<T: settings.machine.Document + game.json.Serde>(text: str) -> u64 { one(settings.machine.restored<T>(text) is .Read(_)) }
 priv fn one(yes: bool) -> u64 { if yes { 1 } else { 0 } }
 priv fn did(mut app: settings.app.App, event: settings.app.AppEvent) -> u64 { one((try app.step(event)).is_ok()) }
 priv fn drag(at: u64) -> settings.app.AppEvent { .Playback(.ScrubMove(100.0 + (at % 200000).to_f64() / 4.0)) }
@@ -57,6 +81,10 @@ priv fn frame(mut app: settings.app.App, at: u64) -> u64 {
     let shown = one(app.campaigns().shown().is_some()) + one(app.compare().is_some())
     moved + speed + shown + app.arrangement().widgets.len() + options_of(app) + countries_of(app) + titles_of(app) + states_of(app) + one(app.map_options().fog)
 }
+priv fn press(mut app: settings.app.App) -> u64 {
+    let down = did(mut app, .Input(.KeyDown(settings.app.KeyPressed { code: 1, key: .Char('x'), mods: settings.keys.Mods {}, repeat: false })))
+    down + did(mut app, .Input(.KeyUp(settings.app.KeyReleased { code: 1 })))
+}
 priv fn crop(at: u64) -> settings.export.Crop { settings.export.Crop { x: (at % 40).to_f32() / 100.0f32, y: 0.1f32, width: 0.5f32, height: 0.5f32 } }
 priv fn move_crop(mut app: settings.app.App, at: u64) -> u64 {
     let .Some(held) = app.export().configuring() else { return 0 }
@@ -69,11 +97,23 @@ priv fn pan(mut app: settings.app.App, at: u64) -> u64 {
     did(mut app, .Map(.Page, .Changed(changed)))
 }
 
-fn tell_cost(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
+fn tell_cost(folder: str, size: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Failed } {
     let catalogue = read_catalogue(folder)?
-    let text = std.sys.Fs.read_text("$folder/cost.txt") catch { _ => fail Failed { message: "cost.txt can't be read" } }
+    let text = std.sys.Fs.read_text("$folder/cost-$size.txt") catch { _ => fail Failed { message: "cost-$size.txt can't be read" } }
     let lines = text.split("\n")
-    let (app, _first) = started(game.json.from_bytes<StartFile>(lines[0]) catch { refused => fail unread("cost.txt", refused) }, catalogue)
+    let file = game.json.from_bytes<StartFile>(lines[0]) catch { refused => fail unread("cost-$size.txt", refused) }
+    once("open: start the app", { => started(file, catalogue).1.len() })
+    measure_alone("open: start the app", 2, { => started(file, catalogue).1.len() })
+    let saved = file.pages ?? settings.machine.written(catalogue.document())
+    measure_alone("open: read the pages", 3, { => reads<settings.pages.PagesDocument>(saved) })
+    let restored = settings.machine.restored<settings.pages.PagesDocument>(saved)
+    let .Read(pages) = restored else { fail Failed { message: "the pages of $size can't be read" } }
+    measure_alone("save: write the pages", 3, { => settings.machine.written(pages).len() })
+    let own = settings.choices.Settings.new()
+    let settings_text = settings.machine.written(own)
+    measure_alone("open: read the settings", 10, { => reads<settings.choices.Settings>(settings_text) })
+    measure_alone("save: write the settings", 10, { => settings.machine.written(own).len() })
+    let (app, _first) = started(file, catalogue)
     for at in 1..lines.len() {
         let line = lines[at]
         let blank: Option<u64> = try line.find(" ")
@@ -82,6 +122,12 @@ fn tell_cost(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fai
         if !told.starts_with("applied") { fail Failed { message: "$told: $line" } }
     }
     std.sys.Stdio.eprintln("widgets\t0\t0\t${app.pages().placements().len()}")
+    let before = std.perf.heap_allocs()
+    let begin = std.sys.Clock.now()
+    let first = frame(mut app, 7)
+    let end = std.sys.Clock.now()
+    let after = std.perf.heap_allocs()
+    std.sys.Stdio.eprintln("first a frame: a drag step and all its questions\t${after - before}\t${end - begin}\t$first")
     measure("step: drag the timeline", 100, mut app, { mut own, at => did(mut own, drag(at)) })
     measure("step: tick", 100, mut app, { mut own, _ => did(mut own, .Tick(0.0001)) })
     measure("step: pointer move", 100, mut app, { mut own, _ => did(mut own, .Input(.PointerMove(settings.app.MovedTo { pointer: settings.app.PointerId { number: 0 }, over: .Some(.Dashboard) }))) })
@@ -98,6 +144,12 @@ fn tell_cost(folder: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fai
     measure("ask: which options follow a default", 5, mut app, { mut own, _ => followed_options(own) })
     measure("ask: snapshot", 10, mut app, { mut own, _ => own.snapshot().pages.len() })
     let page = app.pages().shown().to_owned()
+    let second = app.pages().document().pages[1].id.clone()
+    measure("step: show another page", 10, mut app, { mut own, at => did(mut own, .Pages(.Show(if at % 2 == 0 { second.clone() } else { page.clone() }))) })
+    let widget = app.pages().placements()[0].id
+    measure("step: change the title of a widget", 10, mut app, { mut own, at => did(mut own, .Frames(.Set(widget, .Title(.Some("Title ${at % 7}"))))) })
+    measure("step: change a setting", 10, mut app, { mut own, at => did(mut own, .MapChoice(.Fog(at % 2 == 1))) })
+    measure("step: press and release a key", 20, mut app, { mut own, _ => press(mut own) })
     let _ = did(mut app, .Playback(.ScrubEnd))
     let _ = did(mut app, .ExportOf(.Page(page)))
     measure("step: seek in the export dialog", 20, mut app, { mut own, at => did(mut own, .Export(.Seek(100 + (at % 9000).to_i32()))) })
