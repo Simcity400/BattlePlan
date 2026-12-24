@@ -7,9 +7,10 @@ use viewer_terrain::terrain;
 use wgpu::TextureFormat as Format;
 
 pub fn relief(read: &Read, device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<BTreeMap<String, Bound>> {
-    let reader = viewer_world::scene_content::TerrainReader::new(&read.layers, &read.files, &read.bitmaps, 0, read.decode)?;
+    let ground = read.ground.as_ref().unwrap();
+    let reader = viewer_world::scene_content::TerrainReader::new(&read.layers, &ground.files, &ground.bitmaps, 0, read.decode)?;
     let made = std::sync::Mutex::new(BTreeMap::new());
-    reader.read_into(&read.bitmaps.heightmap, |label, texture, space: ColorSpace| {
+    reader.read_into(&ground.bitmaps.heightmap, |label, texture, space: ColorSpace| {
         if ["FOWNoise", "SpecularMap", "ReflectionCubeMap"].contains(&label) { made.lock().unwrap().insert(label.to_owned(), textures::upload(device, queue, label, texture, space)?); }
         Ok(())
     }, |_| Ok(()))?;
@@ -60,7 +61,7 @@ pub fn pictures(read: &Read, input: &mut Input, given: &str, dump: Option<&str>,
     let hour = hour_pictures(input, &device, &queue)?;
     let [snow_mud, _, intel, gradient1, gradient2, secondary] = std::array::from_fn(|at| &hour[at].view);
     let samples: Vec<u32> = input.words();
-    let blur = std::sync::Arc::clone(&read.effects[4]);
+    let blur = std::sync::Arc::clone(&read.ground.as_ref().unwrap().effects[4]);
     let mut shadows = ShadowPass::new(&device, &blur)?;
     let arena = shader_pipeline::gpu::Arena::new(&device);
     let mut told = Vec::<u32>::new();

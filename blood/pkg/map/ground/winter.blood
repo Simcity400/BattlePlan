@@ -144,21 +144,40 @@ priv struct Extent {
     known: bool = false
 }
 
+/// Where the pixels from `from_` on stop being the same, at most at `end`.
+fn run_end(ids: [u32], from_: u64, end: u64) -> u64 {
+    let at = from_
+    let same = std.simd.u32x8.splat(ids[from_])
+    while at + 8 <= end {
+        let other = (std.simd.u32x8.load_slice(ids, at) == same).bitmask() ^ 0xff
+        if other != 0 { return at + other.trailing_zeros().to_u64() }
+        at += 8
+    }
+    while at < end && ids[at] == ids[from_] { at += 1 }
+    at
+}
+
 priv fn extents_of(provinces: content.map.MapData) -> Vec<Extent> {
     let last: u32 = 0
     provinces.definitions.for_each { id, _ => last = std.num.max(last, id) }
-    for id in provinces.province_ids { last = std.num.max(last, id) }
     let out: Vec<Extent> = Vec.filled(last.to_u64() + 1, Extent {})
     let ends: Vec<[i32; 4]> = Vec.filled(last.to_u64() + 1, [std.i32.MAX, std.i32.MAX, -1, -1])
     provinces.definitions.for_each { id, own => out[id.to_u64()] = Extent { land: own.kind == .Land, known: true } }
-    let width = std.num.max(provinces.width, 1).to_u64()
-    for at in 0..provinces.province_ids.len() {
-        let id = provinces.province_ids[at].to_u64()
-        if !out[id].known { continue }
-        let (column, row) = ((at % width).to_i32(), provinces.height.to_i32() - 1 - (at / width).to_i32())
-        out[id].area = out[id].area.wrapping_add(1)
-        let own = ends[id]
-        ends[id] = [std.num.min(own[0], column), std.num.min(own[1], row), std.num.max(own[2], column), std.num.max(own[3], row)]
+    let (width, height): (u64, u64) = (provinces.width.to_u64(), provinces.height.to_u64())
+    let ids: [u32] = provinces.province_ids
+    for line in 0..height {
+        let row = (height - 1 - line).to_i32()
+        let at = line * width
+        while at < (line + 1) * width {
+            let end = run_end(ids, at, (line + 1) * width)
+            let id = ids[at].to_u64()
+            if id < out.len() && out[id].known {
+                out[id].area = out[id].area.wrapping_add((end - at).to_i32())
+                let own = ends[id]
+                ends[id] = [std.num.min(own[0], (at - line * width).to_i32()), std.num.min(own[1], row), std.num.max(own[2], (end - 1 - line * width).to_i32()), std.num.max(own[3], row)]
+            }
+            at = end
+        }
     }
     for id in 0..out.len() {
         let own = ends[id]

@@ -1,3 +1,4 @@
+mod cost;
 mod pictures;
 mod sky;
 
@@ -248,6 +249,7 @@ fn main() {
             let done = read(&args[1], &args[2], &args[3]).and_then(|read| match args[0].as_str() {
                 "land" => land(&mut out, &read, &mut Input::open(&args[5])?),
                 "trees" => forest(&mut out, &read, &mut Input::open(&args[5])?),
+                "cost" => cost::cost(&mut out, &read, &mut Input::open(&args[5])?, &args[6], &args[7]),
                 "fields" => fields(&args[5], &args[6], &args[7]),
                 "snow" => snow(&mut out, &read, &args[5], &args[6], &args[7]),
                 "weather" => sky::weather(&mut out, &read, &mut Input::open(&args[5])?),

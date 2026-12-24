@@ -9,14 +9,25 @@ fn unit(v: [f32; 3]) -> [f32; 3] {
 
 /// The game's noise: directions that turn, one for each of 256 places, and an order without a pattern.
 struct Noise {
-    order: Vec<u8>
-    first: Vec<[f32; 3]>
-    axes: Vec<[f32; 3]>
-    speeds: Vec<f32>
-    now: Vec<[f32; 3]>
+    /// The order, and behind it what the game reads when it goes on beyond its end: the bytes of its first directions.
+    order: [u8; 512]
+    turns: Vec<Turn>
+    /// The directions as they stand now.
+    x: [f32; 256]
+    y: [f32; 256]
+    z: [f32; 256]
     /// Into how many parts the renewal is split, and which comes next.
     division: u64
     part: u64
+}
+
+/// How one direction turns about an axis of its own.
+@derive(Copy)
+priv struct Turn {
+    first: [f32; 3]
+    across: [f32; 3]
+    along: [f32; 3]
+    speed: f32
 }
 
 /// A direction out of numbers without a pattern: drawn again until it lies in the ball around the middle.
@@ -31,64 +42,83 @@ priv fn some_direction(mut seed: u64) -> [f32; 3] {
 }
 
 fn Noise.new(mut seed: u64, division: u64) -> Noise {
-    let noise = Noise { order: Vec.from_fn(256) { at => at.to_u8() }, first: Vec.with_capacity(256), axes: Vec.with_capacity(256), speeds: Vec.with_capacity(256), now: [], division, part: 0 }
-    for _ in 0..256 {
-        let first = some_direction(mut seed)
-        let axis = some_direction(mut seed)
+    let noise = Noise { order: [0; 512], turns: Vec.with_capacity(256), x: [0.0f32; 256], y: [0.0f32; 256], z: [0.0f32; 256], division, part: 0 }
+    for at in 0u64..256 {
+        noise.order[at] = at.to_u8()
+        let v = some_direction(mut seed)
+        let a = some_direction(mut seed)
         let chance = random(mut seed)
-        noise.first.push(first)
-        noise.axes.push(axis)
-        noise.speeds.push((1.0f32 + chance) * std.f32.PI)
+        let along = a[0] * v[0] + a[1] * v[1] + a[2] * v[2]
+        noise.turns.push(Turn {
+            first: v, across: [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]], along: [a[0] * along, a[1] * along, a[2] * along]
+            speed: (1.0f32 + chance) * std.f32.PI
+        })
+        noise.set(at, v)
     }
     for at in 1u64..256 {
-        let bits = random_bits(mut seed)
-        noise.order.swap(at, bits.to_u64() % (at + 1))
+        let other = random_bits(mut seed).to_u64() % (at + 1)
+        let held = noise.order[at]
+        noise.order[at] = noise.order[other]
+        noise.order[other] = held
     }
-    noise.now = noise.first.clone()
     noise
+}
+
+priv fn Noise.set(mut noise: Noise, at: u64, way: [f32; 3]) {
+    noise.x[at] = way[0]
+    noise.y[at] = way[1]
+    noise.z[at] = way[2]
+    if at >= 22 { return }
+    for axis in 0u64..3 { for byte in 0u64..4 {
+        let place = 256 + at * 12 + axis * 4 + byte
+        if place < 512 { noise.order[place] = (way[axis].to_bits() >> (byte * 8).to_u32()).to_u8() }
+    } }
 }
 
 /// Turns the next part of the directions to where they stand at `time`.
 fn Noise.advance(mut noise: Noise, time: f32) needs { sys.maths.C } {
     let count = 256 / noise.division
     for at in noise.part * count..(noise.part + 1) * count {
-        let (v, a) = (noise.first[at], noise.axes[at])
-        let angle = time * noise.speeds[at]
+        let own = noise.turns[at]
+        let angle = time * own.speed
         let (s, c) = (sys.maths.C.sin(angle), sys.maths.C.cos(angle))
-        let along = a[0] * v[0] + a[1] * v[1] + a[2] * v[2]
-        let across: [f32; 3] = [a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0]]
         let turned: [f32; 3] = [0.0f32; 3]
-        for j in 0..3 { turned[j] = v[j] * c + across[j] * s + a[j] * along * (1.0f32 - c) }
-        noise.now[at] = turned
+        for j in 0..3 { turned[j] = own.first[j] * c + own.across[j] * s + own.along[j] * (1.0f32 - c) }
+        noise.set(at, turned)
     }
     noise.part = (noise.part + 1) % noise.division
 }
 
-/// The game reads on beyond the end of its order, where its directions lie.
-priv fn Noise.look_up(noise: Noise, index: u64) -> u64 {
-    if index < 256 { return noise.order[index].to_u64() }
-    let offset = index - 256
-    let bits = noise.now[offset / 12][offset % 12 / 4].to_bits()
-    (bits >> (offset % 4 * 8).to_u32() & 255).to_u64()
-}
-
+/// How the noise stands at a place: what the directions at the eight corners around it say, the nearer ones more.
 priv fn Noise.at(noise: Noise, p: [f32; 3]) -> f32 {
     let cell: [i32; 3] = [p[0].to_i32(), p[1].to_i32(), p[2].to_i32()]
-    let f: [f32; 3] = [(p[0] - cell[0].to_f32()).abs(), (p[1] - cell[1].to_f32()).abs(), (p[2] - cell[2].to_f32()).abs()]
-    let value = 0.0f32
-    for z in 0i32..2 {
-        for y in 0i32..2 {
-            for x in 0i32..2 {
-                let ix = (cell[0].wrapping_add(x).to_u32() & 255).to_u64()
-                let iy = (cell[1].wrapping_add(y).to_u32() & 255).to_u64()
-                let iz = (cell[2].wrapping_add(z).to_u32() & 255).to_u64()
-                let g = noise.now[noise.look_up(noise.look_up(noise.look_up(ix) + iy) + iz)]
-                let dot = g[0] * (f[0] - x.to_f32()) + g[1] * (f[1] - y.to_f32()) + g[2] * (f[2] - z.to_f32())
-                let weight = (if x == 0 { 1.0f32 - f[0] } else { f[0] }) * (if y == 0 { 1.0f32 - f[1] } else { f[1] }) * (if z == 0 { 1.0f32 - f[2] } else { f[2] })
-                value += dot * weight
-            }
-        }
+    let (fx, fy, fz) = ((p[0] - cell[0].to_f32()).abs(), (p[1] - cell[1].to_f32()).abs(), (p[2] - cell[2].to_f32()).abs())
+    let (x, y, z) = (cell[0].to_u32().to_u8(), cell[1].to_u32().to_u8(), cell[2].to_u32().to_u8())
+    let (y0, y1, z0, z1) = (y.to_u64(), y.wrapping_add(1).to_u64(), z.to_u64(), z.wrapping_add(1).to_u64())
+    let (west, east) = (noise.order[x.to_u64()].to_u64(), noise.order[x.wrapping_add(1).to_u64()].to_u64())
+    let around: [u64; 4] = [noise.order[west + y0].to_u64(), noise.order[east + y0].to_u64(), noise.order[west + y1].to_u64(), noise.order[east + y1].to_u64()]
+    let corners: [u64; 8] = [
+        noise.order[around[0] + z0].to_u64(), noise.order[around[1] + z0].to_u64(), noise.order[around[2] + z0].to_u64(), noise.order[around[3] + z0].to_u64()
+        noise.order[around[0] + z1].to_u64(), noise.order[around[1] + z1].to_u64(), noise.order[around[2] + z1].to_u64(), noise.order[around[3] + z1].to_u64()
+    ]
+    let (xs, ys, zs): ([f32; 8], [f32; 8], [f32; 8]) = ([0.0f32; 8], [0.0f32; 8], [0.0f32; 8])
+    for at in 0..8 {
+        xs[at] = noise.x[corners[at]]
+        ys[at] = noise.y[corners[at]]
+        zs[at] = noise.z[corners[at]]
     }
+    let (ex, ey, ez) = (fx - 1.0f32, fy - 1.0f32, fz - 1.0f32)
+    let away_x = std.simd.f32x8.from_array([fx, ex, fx, ex, fx, ex, fx, ex])
+    let away_y = std.simd.f32x8.from_array([fy, fy, ey, ey, fy, fy, ey, ey])
+    let away_z = std.simd.f32x8.from_array([fz, fz, fz, fz, ez, ez, ez, ez])
+    let says = std.simd.f32x8.from_array(xs) * away_x + std.simd.f32x8.from_array(ys) * away_y + std.simd.f32x8.from_array(zs) * away_z
+    let (wx, wy, wz) = (1.0f32 - fx, 1.0f32 - fy, 1.0f32 - fz)
+    let flat = std.simd.f32x8.from_array([wx * wy, fx * wy, wx * fy, fx * fy, wx * wy, fx * wy, wx * fy, fx * fy])
+    let counts = flat * std.simd.f32x8.from_array([wz, wz, wz, wz, fz, fz, fz, fz])
+    let parts: [f32; 8] = (says * counts).to_array()
+    // One after the other, as the game adds them.
+    let value = 0.0f32
+    for part in parts { value += part }
     value
 }
 

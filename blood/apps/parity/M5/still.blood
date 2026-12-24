@@ -188,6 +188,8 @@ fn ahead(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
     defer ground.release()
     let grown = trees_of(bench, mut card, mut notes)?
     defer grown.release()
+    let part = weather_of(bench, mut card, mut notes)?
+    defer part.release()
     let graphics = bench.ask.opening.options.graphics
     let passes = shade.Passes.open()
     let own = opening(bench, card, passes, map.ground.Quality { samples: 1, high_shaders: graphics.high_gfx_shaders, reflections: graphics.water_reflections })
@@ -196,6 +198,9 @@ fn ahead(bench: Bench, mut card: wgpu.Card, mut out: Out) needs { All } fails { 
     let after = bench.shaders.told().compiled
     out.lines("ahead", ["${before > 0} shaders ahead, ${after - before} later"])
     std.sys.Stdio.eprintln("$before shaders were compiled ahead, ${after - before} later")
+    // Those of the particles nobody names ahead. They are only compiled here, so that a mod's can be looked through before they draw.
+    let particles = map.ground.WeatherView.open(part, relief, own)
+    particles.release()
     trees_view.release()
     if move opened is .Ok(view_) {
         let held = view_

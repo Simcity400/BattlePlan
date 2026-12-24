@@ -1,10 +1,11 @@
-/// What our layers cost: a picture with the camera at rest, with a panning camera, and with another hour of a recording in every one.
+/// What our layers cost: a picture with the camera at rest, with a panning camera, with another hour of a recording in every one, with the
+/// wheel turning, and somewhere else on the map in every one.
 namespace parity_m5
 
 priv const PICTURES: u64 = 120
 
 @derive(Copy, Eq)
-priv enum Goes { Rests, Pans, Drags }
+priv enum Goes { Rests, Pans, Drags, Zooms, Jumps }
 
 /// The hours that a drag runs through.
 struct Hours {
@@ -85,6 +86,15 @@ fn times(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, 
     defer part.release()
     let hours = hours_of(bench, part) catch { Broken { why } => fail wgpu.CardFault { why } }
     let lines: Vec<str> = []
+    for round in 0..3 {
+        loads(bench, mut card, round, mut lines) catch { Broken { why } => fail wgpu.CardFault { why } }
+        let mark = sys.process.Native.process_ns()
+        let own = shade.Passes.open()
+        defer own.close()
+        let views = views_of(bench, card, own, parts, map.ground.Quality { samples: n[0], high_shaders: n[1] != 0, reflections: n[2] != 0 })?
+        lines.push("load $round views: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
+        views.release()
+    }
     let ring = wgpu.Ring.new()
     defer ring.close()
     for _ in 0..input.u() {
@@ -93,13 +103,34 @@ fn times(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, 
         let asked = Asked.read(bench, parts, mut input, mut given, mut views)
         let own = canvases(card, asked.size, views.quality.samples)?
         let shown = map.ground.SnowShown.open(part, card)?
-        for goes in [Goes.Rests, Goes.Pans, Goes.Drags] { lines.push(one_way(bench, mut card, passes, parts, mut views, part, mut shown, mut asked, own, hours, goes, mut ring)?) }
+        for goes in [Goes.Rests, Goes.Pans, Goes.Drags, Goes.Zooms, Goes.Jumps] { lines.push(one_way(bench, mut card, passes, parts, mut views, part, mut shown, mut asked, own, hours, goes, mut ring)?) }
         shown.release()
         own.release()
         views.release()
     }
     for line in lines { std.sys.Stdio.eprintln(line) }
     out.lines("times", lines)
+}
+
+/// What each part takes to load, in the time of all threads together.
+priv fn loads(bench: Bench, mut card: wgpu.Card, round: u64, mut lines: Vec<str>) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let mark = sys.process.Native.process_ns()
+    let ground = ground_of(bench, mut card, mut notes)?
+    lines.push("load $round ground: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
+    ground.release()
+    mark = sys.process.Native.process_ns()
+    let grown = trees_of(bench, mut card, mut notes)?
+    lines.push("load $round trees: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
+    grown.release()
+    mark = sys.process.Native.process_ns()
+    let snow = snow_of(bench, mut card, mut notes)?
+    lines.push("load $round snow: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
+    snow.release()
+    mark = sys.process.Native.process_ns()
+    let weather = weather_of(bench, mut card, mut notes)?
+    lines.push("load $round weather: ${(sys.process.Native.process_ns() - mark) / 1000000} ms")
+    weather.release()
 }
 
 /// What one part of the work took in each picture.
@@ -131,15 +162,19 @@ priv fn Spent.told(mut spent: Spent, name: str) -> str {
 
 priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: Parts, mut views: Views, snow: map.ground.Snow, mut shown: map.ground.SnowShown, mut asked: Asked, own: Canvases, hours: Hours, goes: Goes, mut ring: wgpu.Ring) -> str needs { All } fails { wgpu.CardFault } {
     let writes = map.base.Writes {}
-    let from_ = asked.camera.center[0]
+    let from_ = asked.camera
     let unfit: u64 = 0
-    let (falling, flakes, laid, tied, listed) = (Spent {}, Spent {}, Spent {}, Spent {}, Spent {})
+    let (falling, flakes, drawn) = (Spent {}, Spent {}, Spent {})
+    // Of what is drawn: our own preparing and binding, our calls that record, and the library's end of the list.
+    let (made, listed, ended) = (Spent {}, Spent {}, Spent {})
     let (heard, events, finished): (Heard, Vec<map.ground.EffectEvent>, Vec<u32>) = (Heard {}, [], [])
     let pieces: u64 = 0
     for turn in 0..PICTURES {
         let clock = 5.0f32 + turn.to_f32() / 60.0f32
         let counts = turn >= PICTURES / 2
-        if goes == .Pans { asked.camera.center[0] = from_ + turn.to_f32() * 3.0f32 }
+        if goes == .Pans { asked.camera.center[0] = from_.center[0] + turn.to_f32() * 3.0f32 }
+        if goes == .Zooms { asked.camera.height = from_.height * (1.0f32 + std.num.min(turn % 40, 40 - turn % 40).to_f32() * 0.03f32) }
+        if goes == .Jumps { asked.camera.center = [(turn * 977 % from_.map.width.to_u64()).to_f32(), (from_.map.height.to_u64() / 5 + turn * 613 % (from_.map.height.to_u64() * 3 / 5)).to_f32()] }
         for frame in mut asked.frames { frame[59] = clock.to_bits() }
         let stops = Stops.now()
         map.ground.copies_in_view(asked.camera, asked.size, mut asked.copies)
@@ -152,25 +187,35 @@ priv fn one_way(bench: Bench, mut card: wgpu.Card, passes: shade.Passes, parts: 
         shown.prepare(snow, mut writes)
         stops.stop(mut flakes, counts)
         while asked.frames.len() < asked.copies.len() { asked.frames.push(asked.frames[0].clone()) }
+        stops = Stops.now()
         let anew = prepare(bench, card, passes, parts, mut views, asked, mut writes)?
-        stops.stop(mut laid, counts)
         let bound = bind(bench, card, passes, parts, mut views, asked, own, own.shadow.view_) catch {
             shade.ShaderFault { why } => fail wgpu.CardFault { why }
             wgpu.CardFault { why, lost } => fail wgpu.CardFault { why, lost }
         }
         if counts && (anew || bound) { unfit += 1 }
-        stops.stop(mut tied, counts)
+        let mark = stops
+        mark.stop(mut made, counts)
         pieces = writes.size()
         let piece = ring.take(card, writes.size())?
         let encoder = card.encoder()
         record(parts, mut views, snow, shown, asked, own, mut writes, mut piece, mut encoder)
-        stops.stop(mut listed, counts)
-        let sent = send(mut card, mut ring, move piece, move encoder)?
+        mark.stop(mut listed, counts)
+        let finished_list = try encoder.finish()
+        mark.stop(mut ended, counts)
+        stops.stop(mut drawn, counts)
+        let sent = match move finished_list {
+            .Ok(commands) => ring.send_one(mut card, move piece, move commands)?
+            .Err(fault) => {
+                ring.give_back(move piece)
+                fail fault
+            }
+        }
         if turn % 8 == 7 { card.wait(sent)? }
     }
-    asked.camera.center[0] = from_
-    let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags" }
+    asked.camera = from_
+    let what = match goes { .Rests => "rests", .Pans => "pans", .Drags => "drags", .Zooms => "zooms", .Jumps => "jumps" }
     let (trees, buckets) = views.trees.counted()
-    let parts_told = [falling.told("weather"), flakes.told("snow"), laid.told("prepare"), tied.told("bind"), listed.told("record")]
+    let parts_told = [falling.told("weather"), flakes.told("snow"), drawn.told("draw"), made.told("prepare"), listed.told("record"), ended.told("finish")]
     "height ${asked.camera.height.to_i32()} $what: ${std.text.join(parts_told.to_vec(), ", ")}; ${views.ground.squares()} squares, $trees trees in $buckets draws, $pieces bytes, $unfit of ${PICTURES / 2} with other commands"
 }

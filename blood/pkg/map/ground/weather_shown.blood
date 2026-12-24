@@ -129,7 +129,7 @@ pub struct WeatherShown {
     sides: Vec<map.base.Sides> = []
     /// What the picture draws.
     packets: Vec<Packet> = []
-    instances: Vec<u32> = []
+    instances: map.base.Words = map.base.Words {}
     spaces: Vec<Space> = []
     /// Events left out of the picture because another one has the same key.
     left_out: Vec<bool> = []

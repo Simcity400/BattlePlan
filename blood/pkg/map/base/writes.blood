@@ -3,7 +3,7 @@ namespace map.base
 
 /// Words of four bytes on their way to the card. Everybody who prepares a picture adds to them; they go in one piece at the head of it.
 pub struct Writes {
-    words: Vec<u32> = []
+    words: Words = Words {}
     copies: Vec<Copying> = []
     pictures: Vec<CopyingTexels> = []
 }
@@ -29,7 +29,7 @@ struct CopyingTexels {
 pub fn Writes.put(mut writes: Writes, to: wgpu.Buffer, at: u64, words: [u32]) {
     if words.is_empty() { return }
     let start = writes.words.len()
-    put_words(mut writes.words, words)
+    writes.words.add(words)
     let last = writes.copies.len()
     // What follows on in the same buffer goes in one copy.
     if last > 0 && writes.copies[last - 1].to == to && writes.copies[last - 1].end == start && writes.copies[last - 1].at + (start - writes.copies[last - 1].start) * 4 == at {
@@ -42,9 +42,9 @@ pub fn Writes.put(mut writes: Writes, to: wgpu.Buffer, at: u64, words: [u32]) {
 /// Writes a whole picture. Its rows stand behind one another, each filled up to a multiple of `wgpu.COPY_ROW` bytes.
 pub fn Writes.put_texels(mut writes: Writes, to: wgpu.Texture, size: [u32; 2], words: [u32]) {
     // The card wants the first texel at a multiple of 16 bytes.
-    while writes.words.len() % 4 != 0 { writes.words.push(0) }
+    writes.words.fill_up(4)
     let start = writes.words.len()
-    put_words(mut writes.words, words)
+    writes.words.add(words)
     writes.pictures.push(CopyingTexels { to, size, start, end: writes.words.len() })
 }
 
@@ -56,7 +56,7 @@ pub fn Writes.size(writes: Writes) -> u64 { writes.words.len() * 4 + 16 }
 /// Puts everything into the piece and records the copies. Then the list is empty and keeps its memory.
 pub fn Writes.record(mut writes: Writes, mut piece: wgpu.Piece, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } {
     if !writes.is_empty() {
-        let words: [u32] = writes.words
+        let words: [u32] = writes.words.view_of()
         let whole = piece.write { mut part => part.put_words(words) }
         for copy in writes.copies { encoder.copy_span(wgpu.Span { buffer: whole.buffer, at: whole.at + copy.start * 4, len: (copy.end - copy.start) * 4 }, copy.to, copy.at) }
         for copy in writes.pictures {

@@ -13,7 +13,7 @@ priv fn follow_heights(land: Land, writes: map.base.Writes, mut held: Vec<u32>) 
     while held.len() < size { held.push(0) }
     for copy in writes.copies {
         if copy.to != buffer { continue }
-        for at in copy.start..copy.end { held[copy.at / 4 + at - copy.start] = writes.words[at] }
+        for at in copy.start..copy.end { held[copy.at / 4 + at - copy.start] = writes.words.room[at] }
     }
 }
 
@@ -167,6 +167,6 @@ pub fn WeatherShown.told(shown: WeatherShown, mut out: Vec<u32>) {
         for row in own.world { put_floats(mut out, row) }
         put_floats(mut out, own.scale)
         for word in [own.tiles[0].to_u32(), own.tiles[1].to_u32(), own.time.to_bits(), own.count] { out.push(word) }
-        for word in shown.instances[own.first..own.first + own.count.to_u64() * INSTANCE_WORDS] { out.push(word) }
+        for word in shown.instances.view_of()[own.first..own.first + own.count.to_u64() * INSTANCE_WORDS] { out.push(word) }
     }
 }

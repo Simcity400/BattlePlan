@@ -200,7 +200,7 @@ priv fn made_land(relief: map.world.Relief, opening: Opening, effect: shade.Effe
         streams[at].attributes.push(wgpu.VertexAttribute { format: if at == 0 { .Sint16x4 } else { .Sint16x2 }, offset: 0, location: input.location })
     }
     let raster = content.gui.pdxshader.RasterizerState { front_ccw: true, ..content.gui.pdxshader.RasterizerState.new() }
-    let (front_face, cull) = shade.faces_of(raster)
+    let (front_face, cull) = shade.faces_of(raster)?
     let ask = shade.PassAsk {
         streams, front_face, cull, depth: .Some(shade.depth_of(content.gui.pdxshader.DepthStencilState.new(), raster, depth).0), samples, targets: [map.base.target_of(state, format)]
         rows: 1u32 << map.base.vertex_slot(1) | 1u32 << map.base.pixel_slot(1), stream_by_rows: true
@@ -222,7 +222,7 @@ priv fn made_flat(opening: Opening, relief: map.world.Relief, effect: shade.Effe
     let (compiled, state) = technique_of(opening, effect, technique)?
     let stream = stream_of(compiled, "$what stream", ["POSITION", "POSITION0"], 2, 4, .Sint16x2)?
     let raster = content.gui.pdxshader.RasterizerState.new()
-    let (front_face, cull) = shade.faces_of(raster)
+    let (front_face, cull) = shade.faces_of(raster)?
     let tests = content.gui.pdxshader.DepthStencilState { depth_write_mask: if writes_depth { 1 } else { 0 }, ..content.gui.pdxshader.DepthStencilState.new() }
     let ask = shade.PassAsk {
         streams: [stream], topology, front_face, cull, depth: .Some(shade.depth_of(tests, raster, map.base.DEPTH_FORMAT).0), samples: opening.quality.samples, targets: [map.base.target_of(state, map.base.SCENE_FORMAT)]
