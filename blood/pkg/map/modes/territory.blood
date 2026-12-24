@@ -16,17 +16,516 @@ pub struct Territory {
     pub colors: Vec<u32>
     /// What the app tells of colours and holders that are missing, in its order.
     pub warnings: Vec<str>
+    /// How many of `warnings` tell whose colour nobody knows.
+    told_of_ties: u64
+    /// The state of every province, of the sea too.
+    all_states: Vec<u32>
+    /// By province the place of its holder in `Viewer.slots` plus one.
+    places: Vec<u32>
+    /// By the place in `Viewer.slots` the number of the country, of two in one slot the higher. `Viewer.numbers` has the lower.
+    numbers: Vec<u32>
+    /// By the same place the number of the country whose colour it wears, `NO_SLOT` when nobody can say.
+    wears: Vec<u32>
+    /// By the same place the lowest province that the country holds, `NO_SLOT` when it holds none.
+    first_held: Vec<u32>
+    ground: Ground
+    priv ties: ColourTies
+    /// Land without a holder.
+    priv nobody: Vec<u32>
+    /// By number of a country its place plus one, `NO_SLOT` without a link and `NO_COUNTRY` when the slot has no country.
+    priv by_number: Vec<u32>
+    priv ids: Vec<u32>
+    priv rows: Vec<u32>
+    priv one: Vec<i64>
+    priv two: Vec<i64>
+    priv three: Vec<i64>
+    priv text: Vec<u8>
 }
 
-pub fn Territory.nothing() -> Territory { sys.missing() }
+/// What a province is.
+const NO_PROVINCE: u8 = 0
+const IS_LAND: u8 = 1
+const IS_SEA: u8 = 2
+const IS_LAKE: u8 = 3
+
+/// What the game's files say, in lists that need no search: they are asked for every province at every hour.
+struct Ground {
+    /// Of which map: the size of its picture and how many provinces it has.
+    priv size: [u32; 2]
+    priv count: u64
+    /// By province. The list is as long as the highest number and one more.
+    kinds: Vec<u8>
+    /// How many provinces besides number 0 there are.
+    priv named: u64
+    /// Every autonomy, and whether a subject in it wears its overlord's colour.
+    priv autonomies: Vec<(Vec<u8>, bool)>
+    /// Autonomies that a recording has and the files do not.
+    priv strangers: Vec<Vec<u8>>
+}
+
+/// A country whose number leads to a slot in which there is none.
+priv const NO_COUNTRY: u32 = 0xffff_fffe
+
+const PROVINCE_STATE: map.hour.NumberColumn = map.hour.number(.Provinces, "state")
+priv const PROVINCE_OWNER: map.hour.NumberColumn = map.hour.number(.Provinces, "owner")
+priv const PROVINCE_HOLDER: map.hour.NumberColumn = map.hour.number(.Provinces, "controller")
+priv const COUNTRY_PLACE: map.hour.NumberColumn = map.hour.number(.Countries, "canonical_slot")
+priv const COUNTRY_NAME: map.hour.ByteColumn = map.hour.bytes(.Countries, "tag")
+const AUTONOMY_STATE: map.hour.ByteColumn = map.hour.bytes(.Autonomy, "state")
+const SUBJECT_START: map.hour.NumberColumn = map.hour.number(.Subjects, "start_hour")
+const SUBJECT_END: map.hour.NumberColumn = map.hour.number(.Subjects, "end_hour")
+const SUBJECT_CANCEL: map.hour.NumberColumn = map.hour.number(.Subjects, "cancel")
+const LOOK_RED: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "red")
+const LOOK_GREEN: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "green")
+const LOOK_BLUE: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "blue")
+
+pub fn Territory.nothing() -> Territory {
+    Territory {
+        holders: [], owners: [], states: [], colors: [], warnings: [], told_of_ties: 0, all_states: [], places: [], numbers: [], wears: [], first_held: []
+        ground: Ground.nothing(), ties: ColourTies.nothing()
+        nobody: [], by_number: [], ids: [], rows: [], one: [], two: [], three: [], text: []
+    }
+}
 
 /// Adds the columns that `Territory.read` reads.
-pub fn Territory.wants(mut wanted: map.hour.Wanted) { sys.missing() }
+pub fn Territory.wants(mut wanted: map.hour.Wanted) {
+    for column in [PROVINCE_STATE, PROVINCE_OWNER, PROVINCE_HOLDER, COUNTRY_PLACE, SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL, LOOK_RED, LOOK_GREEN, LOOK_BLUE] { wanted.number(column) }
+    wanted.bytes(COUNTRY_NAME)
+    wanted.bytes(AUTONOMY_STATE)
+}
 
 /// Works out the hour from the start. It refuses the hour in the app's words when a province names a country that is not there, when a
 /// province of the map has no row, or when rows contradict each other, such as two overlords of one country or a ring of them. It asks the
 /// hour only whether a subject's time has ended (`Hour.reached`), so the result of a layer holds until one does.
-pub fn Territory.read(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData) fails { map.hour.Withheld } { sys.missing() }
+pub fn Territory.read(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer, land: content.map.MapData) fails { map.hour.Withheld } {
+    territory.ground.follow(land)
+    territory.read_hour(hour, viewer)?
+}
+
+/// The same when the files have been looked through already.
+fn Territory.read_hour(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    territory.ground.strangers.clear()
+    territory.warnings.clear()
+    let provinces = core_table(hour, .Provinces)?
+    territory.read_numbers(hour, viewer)?
+    territory.ties.read(hour, viewer, mut territory.ground, mut territory.rows, mut territory.text)?
+    let rows = provinces.there(mut territory.rows)
+    territory.ids.clear()
+    territory.ids.reserve(rows.len())
+    for row in rows { territory.ids.push(provinces.key(row.to_u64()).low.to_u32()) }
+    let _ = provinces.numbers(PROVINCE_STATE)?.of_rows(rows, map.reads.NOTHING, mut territory.one)
+    let _ = provinces.numbers(PROVINCE_OWNER)?.of_rows(rows, map.reads.NOTHING, mut territory.two)
+    let _ = provinces.numbers(PROVINCE_HOLDER)?.of_rows(rows, map.reads.NOTHING, mut territory.three)
+    let in_land = territory.paint(viewer)
+    territory.ties.tell(mut territory.warnings)
+    territory.told_of_ties = territory.warnings.len()
+    territory.tell_nobody()
+    let in_colors = territory.find_sources(viewer)
+    // Of both the one in the lower province is told.
+    let colors_first = in_colors is .Some(b) && !(in_land is .Some(a) && a.province <= b.province)
+    let fault = if colors_first { in_colors } else { in_land }
+    if fault is .Some(held) { fail map.hour.Withheld { why: held.wrong.text(held.province, hour) } }
+    territory.read_colors(hour, viewer)?
+}
+
+/// The line about land without a holder.
+priv fn Territory.tell_nobody(mut territory: Territory) {
+    if territory.nobody.is_empty() { return }
+    territory.nobody.sort()
+    let numbers = ["$id" for id in territory.nobody.view_of()[0..std.num.min(territory.nobody.len(), 13)]]
+    territory.warnings.push("${territory.nobody.len()} land provinces have a zero controller reference and take no political fill; province ids ${first_twelve(numbers)}")
+}
 
 /// The colour that the land of the country in this slot wears, or none when it is no country of the hour.
-pub fn Territory.color(territory: Territory, viewer: map.reads.Viewer, slot: u32) -> Option<u32> { sys.missing() }
+pub fn Territory.color(territory: Territory, viewer: map.reads.Viewer, slot: u32) -> Option<u32> {
+    if place_of_slot(viewer.slots, slot) is .Some(place) && place < territory.colors.len() { .Some(territory.colors[place]) } else { .None }
+}
+
+/// The place of a slot in a rising list.
+fn place_of_slot(slots: [u32], slot: u32) -> Option<u64> {
+    let at = slots.partition_point { held => held < slot }
+    if at < slots.len() && slots[at] == slot { .Some(at) } else { .None }
+}
+
+/// A table without which there is no map.
+fn core_table(hour: map.hour.Hour, table: record.tables.Table) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    let seen = hour.seen(table)?
+    if seen is .Truncated { .. } | .Unavailable { .. } | .NotRecorded { .. } && seen.refusal(.Recorded(table.id())) is .Some(refused) {
+        fail map.hour.Withheld { why: "hour ${hour.hour() ?? 0} ${refused.why}; the core tables Provinces, CountryLinks and Countries carry the political map itself, so this hour cannot be drawn" }
+    }
+    hour.whole(table)?
+}
+
+/// Why a table does not have all its rows, or none when it has.
+fn gap_of(hour: map.hour.Hour, table: record.tables.Table) -> Option<str> fails { map.hour.Withheld } {
+    let seen = hour.seen(table)?
+    if seen.refusal(.Recorded(table.id())) is .Some(refused) { .Some(refused.why.clone()) } else { .None }
+}
+
+/// Whether some rows of the table can be read, all of them or not.
+fn has_rows(hour: map.hour.Hour, table: record.tables.Table) -> bool fails { map.hour.Withheld } {
+    let seen = hour.seen(table)?
+    seen is .Complete | .Truncated { .. }
+}
+
+/// The first twelve, and dots when there are more.
+fn first_twelve(items: [str]) -> str {
+    let first = std.text.join(items[0..std.num.min(items.len(), 12)].to_vec(), ", ")
+    if items.len() > 12 { "$first, …" } else { first }
+}
+
+fn Ground.nothing() -> Ground { Ground { size: [0, 0], count: 0, kinds: [], named: 0, autonomies: [], strangers: [] } }
+
+/// Looks the files through again when they are another map's.
+fn Ground.follow(mut ground: Ground, land: content.map.MapData) {
+    ground.strangers.clear()
+    if ground.size == [land.width, land.height] && ground.count == land.definitions.len() && ground.autonomies.len() == land.country_colors.use_overlord_color.len() { return }
+    ground.size = [land.width, land.height]
+    ground.count = land.definitions.len()
+    ground.named = 0
+    let highest: u64 = 0
+    land.definitions.for_each { id, _ => highest = std.num.max(highest, id.to_u64()) }
+    map.reads.fill(mut ground.kinds, highest + 1, NO_PROVINCE)
+    land.definitions.for_each { id, own =>
+        ground.kinds[id.to_u64()] = match own.kind { .Land => IS_LAND, .Sea => IS_SEA, .Lake => IS_LAKE }
+        if id != 0 { ground.named += 1 }
+    }
+    ground.autonomies.clear()
+    land.country_colors.use_overlord_color.for_each { name, wears => ground.autonomies.push((name.clone(), wears)) }
+}
+
+/// The number of an autonomy by its name, 0 for none. Equal names have equal numbers.
+priv fn Ground.autonomy(mut ground: Ground, name: [u8]) -> u32 {
+    if name.is_empty() { return 0 }
+    for at in 0..ground.autonomies.len() { if ground.autonomies[at].0.view_of() == name { return at.to_u32() + 1 } }
+    for at in 0..ground.strangers.len() { if ground.strangers[at].view_of() == name { return (ground.autonomies.len() + at).to_u32() + 1 } }
+    ground.strangers.push(name.to_vec())
+    (ground.autonomies.len() + ground.strangers.len()).to_u32()
+}
+
+/// What an hour is refused for.
+struct Fault { province: u32, wrong: Wrong }
+
+@derive(Eq)
+enum Wrong {
+    NoRow
+    NoCells
+    NotOfTheMap
+    OwnerLink(u32)
+    OwnerSlot
+    HolderLink(u32)
+    HolderCountry { number: u32, slot: u32 }
+    HolderSlot
+    Color(str)
+}
+
+fn Wrong.text(wrong: Wrong, province: u32, hour: map.hour.Hour) -> str {
+    match wrong {
+        .NoRow => "hour ${hour.hour() ?? 0} has no recorded row for map province $province"
+        .NoCells => "hour ${hour.hour() ?? 0} does not record province $province's state, owner and controller"
+        .NotOfTheMap => "recorded province $province is absent from map/definition.csv"
+        .OwnerLink(number) => missing_link(number, "owner")
+        .OwnerSlot => "owner country slot exceeds the border key range"
+        .HolderLink(number) => missing_link(number, "controller")
+        .HolderCountry { number, slot } => "political fill country link $number resolves to missing country slot $slot"
+        .HolderSlot => "country slot exceeds the gradient border region key range"
+        .Color(why) => why.clone()
+    }
+}
+
+priv fn missing_link(number: u32, role: str) -> str { "political fill references missing country link $number for $role" }
+
+/// The number and the place of every country.
+priv fn Territory.read_numbers(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    territory.numbers.clear()
+    territory.numbers.append_copy(viewer.numbers)
+    if viewer.has_twins {
+        let countries = hour.whole(.Countries)?
+        let rows = countries.there(mut territory.rows)
+        let slots = countries.numbers(COUNTRY_PLACE)?.of_rows(rows, map.reads.NOTHING, mut territory.one)
+        for at in 0..rows.len() {
+            if slots[at] == map.reads.NOTHING { continue }
+            let number = countries.key(rows[at].to_u64()).low.to_u32()
+            if place_of_slot(viewer.slots, slots[at].to_u32()) is .Some(place) { territory.numbers[place] = std.num.max(territory.numbers[place], number) }
+        }
+    }
+    map.reads.fill(mut territory.by_number, viewer.slot_by_number.len(), map.reads.NO_SLOT)
+    for pair in viewer.pairs {
+        if pair.0.to_u64() >= territory.by_number.len() { continue }
+        territory.by_number[pair.0.to_u64()] = if place_of_slot(viewer.slots, pair.1) is .Some(place) { place.to_u32() + 1 } else { NO_COUNTRY }
+    }
+}
+
+/// The place of a number's country plus one, or `NO_SLOT`, or `NO_COUNTRY`.
+@inline
+priv fn place_of_number(by_number: [u32], viewer: map.reads.Viewer, number: u32) -> u32 {
+    if number.to_u64() < by_number.len() { return by_number[number.to_u64()] }
+    let .Some(slot) = viewer.links.slot(number) else { return map.reads.NO_SLOT }
+    if place_of_slot(viewer.slots, slot) is .Some(place) { place.to_u32() + 1 } else { NO_COUNTRY }
+}
+
+/// Fills the lists by province from `ids` and the numbers beside them: `one` the states, `two` the owners, `three` the holders. The answer
+/// is the lowest province at which something is wrong.
+priv fn Territory.paint(mut territory: Territory, viewer: map.reads.Viewer) -> Option<Fault> {
+    let count = territory.ground.kinds.len()
+    map.reads.fill(mut territory.holders, count, 0u32)
+    map.reads.fill(mut territory.owners, count, 0u32)
+    map.reads.fill(mut territory.states, count, 0u32)
+    map.reads.fill(mut territory.all_states, count, 0u32)
+    map.reads.fill(mut territory.places, count, 0u32)
+    map.reads.fill(mut territory.first_held, viewer.slots.len(), map.reads.NO_SLOT)
+    territory.nobody.clear()
+    let fault: Option<Fault> = .None
+    let there: u64 = 0
+    for at in 0..territory.ids.len() {
+        let id = territory.ids[at]
+        let kind = if id.to_u64() < count { territory.ground.kinds[id.to_u64()] } else { NO_PROVINCE }
+        if kind != NO_PROVINCE && id != 0 { there += 1 }
+        let (state, owner, holder) = (territory.one[at], territory.two[at], territory.three[at])
+        let known = state != map.reads.NOTHING && owner != map.reads.NOTHING && holder != map.reads.NOTHING
+        if known && id.to_u64() < count { territory.all_states[id.to_u64()] = state.to_u32() }
+        if known && (kind == IS_SEA || (kind == IS_LAKE && holder == 0)) { continue }
+        let wrong: Option<Wrong> = if !known { .Some(.NoCells) } else if kind == NO_PROVINCE { .Some(.NotOfTheMap) } else { territory.paint_one(viewer, id, state.to_u32(), owner.to_u32(), holder.to_u32()) }
+        if wrong is .Some(held) && (fault is .None || (fault is .Some(before) && id < before.province)) { fault = .Some(Fault { province: id, wrong: held.clone() }) }
+    }
+    if there == territory.ground.named { return fault }
+    // Somebody is missing: who has the lowest number.
+    let marks = Vec.filled(count, false)
+    for id in territory.ids { if id.to_u64() < count { marks[id.to_u64()] = true } }
+    for id in 1..count {
+        if marks[id] || territory.ground.kinds[id] == NO_PROVINCE { continue }
+        if fault is .None || (fault is .Some(before) && id.to_u32() < before.province) { fault = .Some(Fault { province: id.to_u32(), wrong: .NoRow }) }
+        break
+    }
+    fault
+}
+
+@inline
+priv fn Territory.paint_one(mut territory: Territory, viewer: map.reads.Viewer, id: u32, state: u32, owner: u32, holder: u32) -> Option<Wrong> {
+    let at = id.to_u64()
+    let owned: u32 = 0
+    if owner != 0 {
+        let slot = viewer.slot_or_none(owner)
+        if slot == map.reads.NO_SLOT { return .Some(if viewer.links.slot(owner) is .Some(_) { Wrong.OwnerSlot } else { Wrong.OwnerLink(owner) }) }
+        owned = slot + 1
+    }
+    if holder == 0 {
+        territory.nobody.push(id)
+    } else {
+        let place = place_of_number(territory.by_number, viewer, holder)
+        if place == map.reads.NO_SLOT { return .Some(Wrong.HolderLink(holder)) }
+        if place == NO_COUNTRY { return .Some(Wrong.HolderCountry { number: holder, slot: viewer.links.slot(holder) ?? 0 }) }
+        let slot = viewer.slots[place.to_u64() - 1]
+        if slot == map.reads.NO_SLOT { return .Some(Wrong.HolderSlot) }
+        territory.holders[at] = slot + 1
+        territory.places[at] = place
+        if id < territory.first_held[place.to_u64() - 1] { territory.first_held[place.to_u64() - 1] = id }
+    }
+    territory.owners[at] = owned
+    territory.states[at] = state
+    .None
+}
+
+/// Whose colour every country wears. The answer is the fault in the lowest province. A country without land may wear one that nobody can
+/// tell, which is no fault of the hour.
+priv fn Territory.find_sources(mut territory: Territory, viewer: map.reads.Viewer) -> Option<Fault> {
+    let fault: Option<Fault> = .None
+    territory.wears.clear()
+    for place in 0..viewer.slots.len() {
+        let source_of = try territory.ties.source(viewer.slots[place])
+        let (wears, wrong): (u32, Option<str>) = match source_of {
+            .Err(map.hour.Withheld { why }) => (map.reads.NO_SLOT, .Some(why.clone()))
+            .Ok(.None) => (map.reads.NO_SLOT, .None)
+            .Ok(.Some(source)) => if place_of_slot(viewer.slots, source) is .Some(other) { (territory.numbers[other], .None) } else { (map.reads.NO_SLOT, .Some("political fill country slot $source has no Countries row")) }
+        }
+        territory.wears.push(wears)
+        let first = territory.first_held[place]
+        if wrong is .Some(why) && first != map.reads.NO_SLOT && (fault is .None || (fault is .Some(held) && first < held.province)) { fault = .Some(Fault { province: first, wrong: .Color(why.clone()) }) }
+    }
+    fault
+}
+
+/// A colour that is still to be found. It is none, because the upper byte of a colour is 0.
+const NOT_FOUND: u32 = 0xffff_ffff
+
+/// The colour of every country out of what it wears.
+priv fn Territory.read_colors(mut territory: Territory, hour: map.hour.Hour, viewer: map.reads.Viewer) fails { map.hour.Withheld } {
+    map.reads.fill(mut territory.colors, viewer.slots.len(), NOT_FOUND)
+    if has_rows(hour, .CountryAppearance)? {
+        let looks = hour.known(.CountryAppearance)?
+        let (red, green, blue) = (looks.numbers(LOOK_RED)?, looks.numbers(LOOK_GREEN)?, looks.numbers(LOOK_BLUE)?)
+        for place in 0..territory.wears.len() {
+            if territory.wears[place] == map.reads.NO_SLOT { continue }
+            let .Some(row) = looks.find(record.file.Key { high: 0, low: territory.wears[place].to_u64() }) else { continue }
+            if red.value(row) is .Some(r) && green.value(row) is .Some(g) && blue.value(row) is .Some(b) { territory.colors[place] = byte_of(r) | byte_of(g) << 8 | byte_of(b) << 16 }
+        }
+    }
+    let without: Vec<str> = []
+    for place in 0..territory.colors.len() {
+        if territory.colors[place] != NOT_FOUND { continue }
+        territory.colors[place] = UNKNOWN_COLOR
+        if territory.wears[place] != map.reads.NO_SLOT && territory.first_held[place] != map.reads.NO_SLOT { without.push(tag_of(hour, territory.numbers[place])?) }
+    }
+    if without.is_empty() { return }
+    without.sort()
+    without.dedup()
+    let gap = gap_of(hour, .CountryAppearance)?
+    territory.warnings.push("${without.len()} countries have no recorded colour this hour (${gap ?? "CountryAppearance has no row for them"}) and are filled grey: ${first_twelve(without)}")
+}
+
+/// A channel out of the bits of its fraction.
+@inline
+fn byte_of(bits: i64) -> u32 { (std.f32.from_bits(bits.to_u32()) * 255.0f32).to_u8().to_u32() }
+
+/// The tag of a country by its number.
+priv fn tag_of(hour: map.hour.Hour, number: u32) -> str fails { map.hour.Withheld } {
+    let countries = hour.whole(.Countries)?
+    let .Some(row) = countries.find(record.file.Key { high: 0, low: number.to_u64() }) else { return "" }
+    let room: Vec<u8> = []
+    let tags = countries.bytes(COUNTRY_NAME)?
+    if tags.value(row, mut room) is .Some(tag) { std.text.from_utf8_lossy(tag) } else { "<tag not recorded>" }
+}
+
+/// Which countries wear another's colour, and of which nobody can tell.
+struct ColourTies {
+    /// The autonomy of each country by slot and number, as `Ground.autonomy` numbers them.
+    priv autonomies: Vec<(u32, u32, u32)>
+    /// Who is whose subject now: the slot, the key of the row and the slot of the overlord.
+    priv subjects: Vec<(u32, u64, u32)>
+    /// The slots that have an autonomy, rising.
+    priv told: Vec<u32>
+    /// Whose colour a slot wears, by slot.
+    priv inherited: Vec<(u32, u32)>
+    /// Of which slots nobody knows it, and why, by slot.
+    priv undecided: Vec<(u32, str)>
+    priv autonomy_gap: Option<str>
+    priv subject_gap: Option<str>
+}
+
+fn ColourTies.nothing() -> ColourTies { ColourTies { autonomies: [], subjects: [], told: [], inherited: [], undecided: [], autonomy_gap: .None, subject_gap: .None } }
+
+fn ColourTies.read(mut ties: ColourTies, hour: map.hour.Hour, viewer: map.reads.Viewer, mut ground: Ground, mut rows: Vec<u32>, mut text: Vec<u8>) fails { map.hour.Withheld } {
+    ties.autonomies.clear()
+    ties.subjects.clear()
+    ties.autonomy_gap = gap_of(hour, .Autonomy)?
+    ties.subject_gap = gap_of(hour, .Subjects)?
+    let unlinked: Option<u32> = .None
+    if has_rows(hour, .Autonomy)? {
+        let autonomy = hour.known(.Autonomy)?
+        let states = autonomy.bytes(AUTONOMY_STATE)?
+        for row in autonomy.there(mut rows) {
+            let number = autonomy.key(row.to_u64()).low.to_u32()
+            let slot = viewer.slot_or_none(number)
+            if slot == map.reads.NO_SLOT {
+                unlinked = .Some(std.num.min(unlinked ?? number, number))
+                continue
+            }
+            let state = ground.autonomy(states.value(row.to_u64(), mut text) ?? [])
+            ties.autonomies.push((slot, number, state))
+        }
+    }
+    // The country of a subject's row that has no link, and the row.
+    let lost: Option<(u64, u32)> = .None
+    if has_rows(hour, .Subjects)? {
+        let subjects = hour.known(.Subjects)?
+        let (starts, ends, cancels) = (subjects.numbers(SUBJECT_START)?, subjects.numbers(SUBJECT_END)?, subjects.numbers(SUBJECT_CANCEL)?)
+        for row in subjects.there(mut rows) {
+            let at = row.to_u64()
+            if !is_active(hour, cancels.value(at) ?? 0, starts.value(at) ?? 0, ends.value(at) ?? 0) { continue }
+            let key = subjects.key(at).low
+            let (slot, overlord) = (viewer.slot_or_none(key.to_u32()), viewer.slot_or_none((key >> 32).to_u32()))
+            if slot != map.reads.NO_SLOT && overlord != map.reads.NO_SLOT {
+                ties.subjects.push((slot, key, overlord))
+                continue
+            }
+            let number = if slot == map.reads.NO_SLOT { key.to_u32() } else { (key >> 32).to_u32() }
+            if lost is .None || (lost is .Some(held) && key < held.0) { lost = .Some((key, number)) }
+        }
+    }
+    ties.settle(ground, unlinked, if lost is .Some(held) { .Some(held.1) } else { .None })?
+}
+
+/// Whether a relation that may end runs at the hour.
+fn is_active(hour: map.hour.Hour, cancel: i64, start: i64, end: i64) -> bool { cancel == 0 && (end <= start || !hour.reached(end)) }
+
+/// Decides for every country whose colour it wears. `unlinked` is the lowest number of an autonomy that has no link, `lost` that of the
+/// first subject or overlord.
+priv fn ColourTies.settle(mut ties: ColourTies, ground: Ground, unlinked: Option<u32>, lost: Option<u32>) fails { map.hour.Withheld } {
+    ties.told.clear()
+    ties.inherited.clear()
+    ties.undecided.clear()
+    ties.autonomies.sort()
+    ties.subjects.sort()
+    // Two numbers of one slot must say the same. The lowest number that does not is told.
+    let differs: Option<(u32, u32)> = .None
+    let first: u64 = 0
+    for at in 0..ties.autonomies.len() {
+        let (slot, number, state) = ties.autonomies[at]
+        if ties.autonomies[first].0 != slot || at == 0 {
+            first = at
+            ties.told.push(slot)
+            continue
+        }
+        if state == ties.autonomies[first].2 { continue }
+        if differs is .None || (differs is .Some(held) && number < held.0) { differs = .Some((number, slot)) }
+    }
+    if unlinked is .Some(number) && (differs is .None || (differs is .Some(held) && number < held.0)) { fail map.hour.Withheld { why: missing_link(number, "autonomy colour") } }
+    if differs is .Some(held) { fail map.hour.Withheld { why: "country slot ${held.1} has conflicting current autonomy definitions" } }
+    if lost is .Some(number) { fail map.hour.Withheld { why: missing_link(number, "subject colour") } }
+    let last: Option<u32> = .None
+    for one in ties.autonomies {
+        let (slot, _, state) = one
+        if last == .Some(slot) { continue }
+        last = .Some(slot)
+        if state == 0 { continue }
+        let place = state.to_u64() - 1
+        if place >= ground.autonomies.len() {
+            ties.undecided.push((slot, "its current autonomy definition ${std.text.from_utf8_lossy(ground.strangers[place - ground.autonomies.len()])} is not an autonomy state the content defines, so its use_overlord_color flag is unknown"))
+            continue
+        }
+        if !ground.autonomies[place].1 { continue }
+        let at = ties.subjects.view_of().partition_point { held => held.0 < slot }
+        let overlord: Option<u32> = .None
+        while at < ties.subjects.len() && ties.subjects[at].0 == slot {
+            if overlord is .Some(before) && before != ties.subjects[at].2 { fail map.hour.Withheld { why: "country slot $slot has conflicting colour overlords" } }
+            overlord = .Some(ties.subjects[at].2)
+            at += 1
+        }
+        if overlord is .Some(held) { ties.inherited.push((slot, held)) } else if ties.subject_gap is .Some(gap) {
+            ties.undecided.push((slot, "its current autonomy inherits, and $gap"))
+        } else { ties.undecided.push((slot, "its current autonomy inherits, but no active Subjects row names its overlord")) }
+    }
+}
+
+/// The slot whose colour a country wears, or the reason when nobody can say: for the stripes over occupied land.
+fn ColourTies.told_source(ties: ColourTies, slot: u32) -> u32 fails { map.hour.Withheld } {
+    let source = slot
+    for _ in 0..ties.inherited.len() + 1 {
+        let own = source
+        if ties.undecided.find_index({ held => held.0 == own }) is .Some(at) { fail map.hour.Withheld { why: "country slot $own's colour source is unknown: ${ties.undecided[at].1}" } }
+        if ties.autonomy_gap is .Some(gap) && place_of_slot(ties.told, own) is .None { fail map.hour.Withheld { why: "country slot $own's current autonomy status is unknown: $gap" } }
+        let at = ties.inherited.view_of().partition_point { held => held.0 < own }
+        if at >= ties.inherited.len() || ties.inherited[at].0 != own { return own }
+        source = ties.inherited[at].1
+    }
+    fail map.hour.Withheld { why: "cycle in subject colour inheritance" }
+}
+
+/// The slot whose colour a country wears, or none when nobody can say.
+fn ColourTies.source(ties: ColourTies, slot: u32) -> Option<u32> fails { map.hour.Withheld } {
+    let source = slot
+    for _ in 0..ties.inherited.len() + 1 {
+        let own = source
+        if ties.undecided.any({ held => held.0 == own }) || (ties.autonomy_gap is .Some(_) && place_of_slot(ties.told, own) is .None) { return .None }
+        let at = ties.inherited.view_of().partition_point { held => held.0 < own }
+        if at >= ties.inherited.len() || ties.inherited[at].0 != own { return .Some(own) }
+        source = ties.inherited[at].1
+    }
+    fail map.hour.Withheld { why: "cycle in subject colour inheritance" }
+}
+
+/// The app's lines about it.
+priv fn ColourTies.tell(ties: ColourTies, mut warnings: Vec<str>) {
+    if ties.autonomy_gap is .Some(gap) { warnings.push("$gap, so a country without a recorded current autonomy has an unknown colour source; its colour is withheld") }
+    for one in ties.undecided { warnings.push("Country slot ${one.0}'s colour source is unknown (${one.1}); its colour is withheld") }
+}

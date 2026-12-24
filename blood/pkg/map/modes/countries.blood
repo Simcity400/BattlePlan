@@ -1,0 +1,345 @@
+/// The modes that give each country another colour: factions, players, ideology and diplomacy
+/// (crates/viewer-map-modes/src/map_mode/country_fold.rs and map_mode.rs).
+namespace map.modes
+
+priv const LOOK_ALPHA: map.hour.NumberColumn = map.hour.number(.CountryAppearance, "alpha")
+priv const FACTION_RED: map.hour.NumberColumn = map.hour.number(.Factions, "color_red")
+priv const FACTION_GREEN: map.hour.NumberColumn = map.hour.number(.Factions, "color_green")
+priv const FACTION_BLUE: map.hour.NumberColumn = map.hour.number(.Factions, "color_blue")
+priv const RULING_PARTY: map.hour.NumberColumn = map.hour.number(.Politics, "ruling_party")
+priv const PARTY_TOKEN: map.hour.ByteColumn = map.hour.bytes(.PoliticalParties, "token")
+priv const WAR_GOALS: map.hour.ByteColumn = map.hour.bytes(.Capitulation, "war_goal_recipients")
+priv const OPINION: map.hour.NumberColumn = map.hour.number(.RelationOpinions, "opinion")
+
+/// Adds the columns that a mode of this file reads.
+fn country_columns(stock: Stock, mut wanted: map.hour.Wanted) {
+    match stock {
+        .Factions => for column in [LOOK_ALPHA, FACTION_RED, FACTION_GREEN, FACTION_BLUE, MEMBER_OF] { wanted.number(column) }
+        .Players => for column in [LOOK_ALPHA, PLAYER_COUNTRY] { wanted.number(column) }
+        .Ideology => {
+            for column in [LOOK_ALPHA, RULING_PARTY] { wanted.number(column) }
+            wanted.bytes(PARTY_TOKEN)
+        }
+        .Diplomacy => {
+            for column in [MEMBER_OF, OPINION, SUBJECT_START, SUBJECT_END, SUBJECT_CANCEL] { wanted.number(column) }
+            for column in [WAR_GOALS, DIRECTED_WARS] { wanted.bytes(column) }
+            want_reads(mut wanted, record.derive.wars.READS)
+        }
+        _ => {}
+    }
+}
+
+/// Whether a mode has all rows of a table. If not, the app's line says so.
+fn Painting.has_whole(mut painting: Painting, given: PaintGiven, table: record.tables.Table, mode: str) -> bool fails { map.hour.Withheld } {
+    let gap = mode_gap(given.hour, table, mode)?
+    if gap is .Some(why) { painting.warnings.push(why.clone()) }
+    gap is .None
+}
+
+/// The colours of all countries that hold land, as the recording has them.
+priv fn Painting.read_colors(mut painting: Painting, given: PaintGiven) fails { map.hour.Withheld } {
+    let territory = given.territory
+    for at in 0..territory.told_of_ties { painting.warnings.push(territory.warnings[at].clone()) }
+    map.reads.fill(mut painting.room.colors, given.viewer.slots.len(), Option<[f32; 4]>.None)
+    let missing: u64 = 0
+    if has_rows(given.hour, .CountryAppearance)? {
+        let table = given.hour.known(.CountryAppearance)?
+        let channels = [table.numbers(LOOK_RED)?, table.numbers(LOOK_GREEN)?, table.numbers(LOOK_BLUE)?, table.numbers(LOOK_ALPHA)?]
+        for place in 0..territory.wears.len() {
+            if territory.first_held[place] == map.reads.NO_SLOT || territory.wears[place] == map.reads.NO_SLOT { continue }
+            if table.find(record.file.Key { high: 0, low: territory.wears[place].to_u64() }) is .Some(row) { painting.room.colors[place] = color_in(channels, row) }
+            if painting.room.colors[place] is .None { missing += 1 }
+        }
+    } else {
+        for place in 0..territory.wears.len() { if territory.first_held[place] != map.reads.NO_SLOT && territory.wears[place] != map.reads.NO_SLOT { missing += 1 } }
+    }
+    if missing != 0 { painting.warnings.push("$missing countries have no recorded colour this hour and take no fill in this map mode") }
+}
+
+/// A colour out of the bits of its four fractions.
+priv fn color_in(channels: [map.hour.Numbers], row: u64) -> Option<[f32; 4]> {
+    let color: [f32; 4] = [0.0f32; 4]
+    for at in 0..4 {
+        let .Some(bits) = channels[at].value(row) else { return .None }
+        color[at] = std.f32.from_bits(bits.to_u32())
+    }
+    .Some(color)
+}
+
+/// Paints every country in its own colour with the strength that the recording has for it. Only scripted modes show this layer.
+fn Painting.paint_recorded(mut painting: Painting, given: PaintGiven) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+    painting.read_colors(given)?
+    let slots: [u32] = given.viewer.slots
+    painting.country.begin(given.territory.holders.len(), .None)
+    map.reads.fill(mut painting.room.places, slots.len() + 1, 0u32)
+    for place in 0..slots.len() { if painting.room.colors[place] is .Some(color) { painting.room.places[place + 1] = painting.country.add(Area.plain(slots[place].wrapping_add(1), color, .None)) } }
+    painting.country.spread(given.territory.places, painting.room.places)
+    .Some(given.modes.looks.country_channel)
+}
+
+/// Paints one of the three modes that colour whole countries. The answer has its constants, or is none when a table is not whole.
+fn Painting.paint_countries(mut painting: Painting, stock: Stock, given: PaintGiven) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+    painting.read_colors(given)?
+    let looks: view ModeLooks = given.modes.looks
+    let (territory, slots): (view Territory, [u32]) = (given.territory, given.viewer.slots)
+    let is_laid = match stock {
+        .Factions => painting.has_whole(given, .FactionMembers, "factions")? && painting.has_whole(given, .Factions, "factions")?
+        .Players => painting.has_whole(given, .Players, "players")?
+        _ => painting.has_whole(given, .Politics, "ideology")? && painting.has_whole(given, .PoliticalParties, "ideology")?
+    }
+    if !is_laid { return .None }
+    painting.country.begin(territory.holders.len(), .None)
+    map.reads.fill(mut painting.room.places, slots.len() + 1, 0u32)
+    match stock {
+        .Factions => {
+            painting.pick_factions(given)?
+            let factions = given.hour.whole(.Factions)?
+            let channels = [factions.numbers(FACTION_RED)?, factions.numbers(FACTION_GREEN)?, factions.numbers(FACTION_BLUE)?]
+            for place in 0..slots.len() {
+                if territory.first_held[place] == map.reads.NO_SLOT { continue }
+                let color = looks.factions_not_member
+                if painting.room.best[place] >= 0 && factions.find(record.file.Key { high: 0, low: painting.room.picks[place].to_u64() }) is .Some(row) {
+                    color = [fraction_of(channels[0], row), fraction_of(channels[1], row), fraction_of(channels[2], row), looks.factions_member_alpha]
+                }
+                painting.room.places[place + 1] = painting.country.add(Area.plain(slots[place].wrapping_add(1), color, .None))
+            }
+        }
+        .Players => {
+            painting.pick(given, .Players, PLAYER_COUNTRY)?
+            for place in 0..slots.len() {
+                let .Some(color) = painting.room.colors[place] else { continue }
+                let shown = color
+                if painting.room.best[place] < 0 { shown[3] = looks.players_other_alpha }
+                let area = Area.plain(slots[place].wrapping_add(1), shown, .None)
+                if slots[place] == given.viewer.ours {
+                    area.pulses = true
+                    area.fill = looks.selected_fill
+                }
+                painting.room.places[place + 1] = painting.country.add(area)
+            }
+        }
+        _ => painting.lay_ideologies(given)?
+    }
+    painting.country.spread(territory.places, painting.room.places)
+    .Some(if stock == .Factions { looks.factions_channel } else { looks.country_channel })
+}
+
+@inline
+priv fn fraction_of(channel: map.hour.Numbers, row: u64) -> f32 { std.f32.from_bits((channel.value(row) ?? 0).to_u32()) }
+
+/// The faction of every country, into `picks`. Of two rows for one country the later one counts, and `best` is below 0 without any.
+priv fn Painting.pick_factions(mut painting: Painting, given: PaintGiven) fails { map.hour.Withheld } {
+    let count = given.viewer.slots.len()
+    map.reads.fill(mut painting.room.best, count, -1i64)
+    map.reads.fill(mut painting.room.picks, count, 0i64)
+    let members = given.hour.whole(.FactionMembers)?
+    let rows = members.there(mut painting.room.rows)
+    let factions = members.numbers(MEMBER_OF)?.of_rows(rows, 0, mut painting.room.one)
+    for at in 0..rows.len() {
+        let number = members.key(rows[at].to_u64()).low.to_i64()
+        let .Some(slot) = given.viewer.slot(number.to_u32()) else { continue }
+        let .Some(place) = place_of_slot(given.viewer.slots, slot) else { continue }
+        if number <= painting.room.best[place] { continue }
+        painting.room.best[place] = number
+        painting.room.picks[place] = factions[at]
+    }
+}
+
+/// Which countries some row of a table names in one of its columns: `best` is 0 for them and below 0 for the rest.
+priv fn Painting.pick(mut painting: Painting, given: PaintGiven, table: record.tables.Table, country: map.hour.NumberColumn) fails { map.hour.Withheld } {
+    map.reads.fill(mut painting.room.best, given.viewer.slots.len(), -1i64)
+    let held = given.hour.whole(table)?
+    let rows = held.there(mut painting.room.rows)
+    for number in held.numbers(country)?.of_rows(rows, 0, mut painting.room.one) {
+        let .Some(slot) = given.viewer.slot(number.to_u32()) else { continue }
+        if place_of_slot(given.viewer.slots, slot) is .Some(place) { painting.room.best[place] = 0 }
+    }
+}
+
+/// The colour of the group that each country's ruling ideology belongs to.
+priv fn Painting.lay_ideologies(mut painting: Painting, given: PaintGiven) fails { map.hour.Withheld } {
+    let viewer = given.viewer
+    let politics = given.hour.whole(.Politics)?
+    let parties = given.hour.whole(.PoliticalParties)?
+    let (ruling, tokens) = (politics.numbers(RULING_PARTY)?, parties.bytes(PARTY_TOKEN)?)
+    let unknown: Vec<str> = []
+    for place in 0..viewer.slots.len() {
+        let .Some(color) = painting.room.colors[place] else { continue }
+        let slot = viewer.slots[place]
+        let party: Option<i64> = .None
+        for number in viewer.numbers_of(slot) { if politics.find(record.file.Key { high: 0, low: number.to_u64() }) is .Some(row) && ruling.value(row) is .Some(own) { party = .Some(own) } }
+        let shown: Option<[f32; 4]> = .Some(color)
+        if party is .Some(own) {
+            for number in viewer.numbers_of(slot) {
+                let .Some(row) = parties.find(record.derive.pair_key(number, own.to_u32())) else { continue }
+                let word: [u8] = tokens.value(row, mut painting.room.text) ?? []
+                shown = given.modes.ideology(word)
+                if shown is .None { unknown.push(std.text.from_utf8_lossy(word)) }
+                break
+            }
+        }
+        if shown is .Some(held) { painting.room.places[place + 1] = painting.country.add(Area.plain(slot.wrapping_add(1), held, .None)) }
+    }
+    if unknown.is_empty() { return }
+    unknown.sort()
+    unknown.dedup()
+    painting.warnings.push("The ideology map mode leaves countries unfilled whose ruling ideology has no readable content colour: ${std.text.join(unknown, ", ")}")
+}
+
+/// The colour of an ideology on the map, or none when the files have none that can be read.
+fn Modes.ideology(modes: Modes, word: [u8]) -> Option<[f32; 4]> {
+    for at in 0..modes.ideologies.len() {
+        if !content.parser.same_word(modes.ideologies[at].0, word) { continue }
+        let .Some(color) = modes.ideologies[at].1 else { return .None }
+        color[3] = modes.looks.ideology_alpha
+        return .Some(color)
+    }
+    .None
+}
+
+priv const DIPLOMACY_SELF: [f32; 4] = [0.1f32, 0.66f32, 0.1f32, 1.0f32]
+priv const DIPLOMACY_WAR: [f32; 4] = [0.7f32, 0.0f32, 0.0f32, 1.0f32]
+priv const DIPLOMACY_FACTION: [f32; 4] = [0.035f32, 0.426f32, 0.91f32, 1.0f32]
+priv const DIPLOMACY_WAR_GOAL: [f32; 4] = [1.0f32, 0.35f32, 0.0f32, 1.0f32]
+priv const DIPLOMACY_GOOD: [f32; 4] = [0.0f32, 0.4f32, 0.0f32, 1.0f32]
+priv const DIPLOMACY_BAD: [f32; 4] = [1.0f32, 0.64f32, 0.0f32, 1.0f32]
+const WAR_GOALS_UNRECORDED:str = "the selected country's owned war goals are not recorded, and the war-goal test comes before the opinions"
+
+/// How a country stands to the one that was clicked.
+struct Standing {
+    is_self: bool
+    at_war: bool
+    same_faction: bool
+    /// None when nobody knows it.
+    war_goal: Option<bool>
+    opinion: i64
+}
+
+/// What a standing is painted in. The outer answer is none when it needs a war goal that nobody knows.
+fn Standing.color(standing: Standing, thresholds: [i32; 2]) -> Option<Option<[f32; 4]>> {
+    if standing.is_self { return .Some(.Some(DIPLOMACY_SELF)) }
+    if standing.at_war { return .Some(.Some(DIPLOMACY_WAR)) }
+    if standing.same_faction { return .Some(.Some(DIPLOMACY_FACTION)) }
+    let .Some(has_goal) = standing.war_goal else { return .None }
+    if has_goal { return .Some(.Some(DIPLOMACY_WAR_GOAL)) }
+    if standing.opinion > thresholds[0].to_i64() { return .Some(.Some(DIPLOMACY_GOOD)) }
+    if standing.opinion < thresholds[1].to_i64() { return .Some(.Some(DIPLOMACY_BAD)) }
+    .Some(.None)
+}
+
+/// Whom the clicked country fights.
+priv enum SelectedWars {
+    Own(OwnWars)
+    Ruled { frame: record.derive.Frame, owners: record.derive.wars.Owners, owner: record.derive.wars.Owner }
+}
+
+priv fn Painting.selected_wars(mut painting: Painting, given: PaintGiven, slot: u32, number: u32) -> SelectedWars fails { map.hour.Withheld } {
+    if own_wars(given.hour, given.viewer, slot, mut painting.room.text)? is .Some(wars) { return .Own(wars.clone()) }
+    let frame = map.reads.frame_of(given.hour, record.derive.wars.READS)?
+    let owners = said_once(try record.derive.wars.Owners.read(frame))?
+    let owner = said_once(try owners.owner(frame, number))?
+    .Ruled { frame: move frame, owners: move owners, owner: move owner }
+}
+
+/// An answer that is taken out of its result.
+fn said_once<T>(move answer: Result<T, record.Invalid>) -> T fails { map.hour.Withheld } {
+    match move answer {
+        .Ok(value) => value
+        .Err(record.Invalid { why }) => fail map.hour.Withheld { why }
+    }
+}
+
+priv fn SelectedWars.hold(wars: SelectedWars, given: PaintGiven, slot: u32, target: u32, number: u32) -> bool fails { map.hour.Withheld } {
+    if slot == target { return false }
+    match wars {
+        .Own(own) => own.hold(given.viewer, slot, target)?
+        .Ruled { owners, owner, .. } => said_once(try owners.at_war(owner, number))?
+    }
+}
+
+/// The slots that the clicked country has a war goal against, with the overlords of those.
+priv fn Painting.war_goals(mut painting: Painting, given: PaintGiven, number: u32) -> Vec<u32> fails { map.hour.Withheld } {
+    let capitulation = mode_table(given.hour, .Capitulation, "diplomacy")?
+    let .Some(row) = capitulation.find(record.file.Key { high: 0, low: number.to_u64() }) else { fail map.hour.withheld("the selected country has no Capitulation row") }
+    let cells = capitulation.bytes(WAR_GOALS)?
+    if cells.state(row) == .Unrecorded { fail map.hour.Withheld { why: WAR_GOALS_UNRECORDED.clone() } }
+    let at: u64 = 0
+    let read: Result<Option<Vec<u32>>, record.Invalid> = if cells.value(row, mut painting.room.text) is .Some(bytes) { try record.rows.Value.take(bytes, mut at) } else { .Ok(.None) }
+    let .Some(recipients) = said_once(move read)? else { fail map.hour.withheld("a war goal of the selected country did not read") }
+    let subjects = mode_table(given.hour, .Subjects, "diplomacy")?
+    let rows = subjects.there(mut painting.room.rows)
+    let (starts, ends, cancels) = (subjects.numbers(SUBJECT_START)?, subjects.numbers(SUBJECT_END)?, subjects.numbers(SUBJECT_CANCEL)?)
+    let marked: Vec<u32> = []
+    for recipient in recipients {
+        let .Some(slot) = given.viewer.slot(recipient) else { fail map.hour.Withheld { why: "war goal recipient $recipient has no CountryLinks row" } }
+        marked.push(slot)
+        // The first row by its key is the one that is told when several have no link.
+        let lost: Option<u32> = .None
+        for one in rows {
+            let place = one.to_u64()
+            let key = subjects.key(place).low
+            if key.to_u32() != recipient || !is_active(given.hour, cancels.value(place) ?? 0, starts.value(place) ?? 0, ends.value(place) ?? 0) { continue }
+            let overlord = (key >> 32).to_u32()
+            if given.viewer.slot(overlord) is .Some(own) { marked.push(own) } else { lost = .Some(std.num.min(lost ?? overlord, overlord)) }
+        }
+        if lost is .Some(overlord) { fail map.hour.Withheld { why: "overlord $overlord has no CountryLinks row" } }
+    }
+    marked
+}
+
+/// Paints how every country stands to the one that was clicked, or to the viewer's own.
+fn Painting.paint_diplomacy(mut painting: Painting, given: PaintGiven) -> Option<[f32; 2]> fails { map.hour.Withheld } {
+    let (territory, viewer, looks): (view Territory, view map.reads.Viewer, view ModeLooks) = (given.territory, given.viewer, given.modes.looks)
+    let selected = given.selected ?? viewer.ours
+    let .Some(own) = place_of_slot(viewer.slots, selected) else {
+        painting.warnings.push("The diplomacy map mode's viewing country has no Countries row")
+        return .None
+    }
+    if !painting.has_whole(given, .FactionMembers, "diplomacy")? || !painting.has_whole(given, .RelationOpinions, "diplomacy")? { return .None }
+    let number = territory.numbers[own]
+    painting.pick_factions(given)?
+    let wars = try painting.selected_wars(given, selected, number)
+    let goals = try painting.war_goals(given, number)
+    let opinions = given.hour.whole(.RelationOpinions)?
+    let values = opinions.numbers(OPINION)?
+    painting.mode.begin(territory.holders.len(), .Some(looks.diplomacy_thickness))
+    map.reads.fill(mut painting.room.places, viewer.slots.len() + 1, 0u32)
+    painting.room.reasons.clear()
+    for place in 0..viewer.slots.len() {
+        if territory.first_held[place] == map.reads.NO_SLOT { continue }
+        let slot = viewer.slots[place]
+        let fights: Result<bool, map.hour.Withheld> = match wars {
+            .Ok(held) => try held.hold(given, selected, slot, territory.numbers[place])
+            .Err(map.hour.Withheld { why }) => .Err(map.hour.Withheld { why: why.clone() })
+        }
+        if fights is .Err(map.hour.Withheld { why }) {
+            count_reason(mut painting.room.reasons, why)
+            continue
+        }
+        let standing = Standing {
+            is_self: slot == selected, at_war: fights is .Ok(true)
+            same_faction: painting.room.best[place] >= 0 && painting.room.best[own] >= 0 && painting.room.picks[place] == painting.room.picks[own]
+            war_goal: if goals is .Ok(marked) { .Some(marked.contains(slot)) } else { .None }
+            opinion: if slot == selected { 0 } else { opinion_of(opinions, values, viewer, slot, selected) }
+        }
+        match standing.color(given.modes.opinion_thresholds) {
+            .Some(.Some(color)) => { painting.room.places[place + 1] = painting.mode.add(Area.plain(slot.wrapping_add(1), color, .None)) }
+            .Some(.None) => {}
+            .None => if goals is .Err(map.hour.Withheld { why }) { count_reason(mut painting.room.reasons, why) }
+        }
+    }
+    painting.mode.spread(territory.places, painting.room.places)
+    painting.room.reasons.sort()
+    for at in 0..painting.room.reasons.len() { painting.warnings.push("The diplomacy map mode leaves ${painting.room.reasons[at].1} countries unfilled: ${painting.room.reasons[at].0}") }
+    .Some(looks.diplomacy_channel)
+}
+
+/// What a country thinks of another, 0 without a row. Of several the first one counts.
+priv fn opinion_of(opinions: map.hour.TableAt, values: map.hour.Numbers, viewer: map.reads.Viewer, slot: u32, target: u32) -> i64 {
+    for owner in viewer.numbers_of(slot) {
+        for other in viewer.numbers_of(target) {
+            if opinions.find(record.derive.pair_key(owner, other)) is .Some(row) { return values.value(row) ?? 0 }
+        }
+    }
+    0
+}

@@ -11,14 +11,284 @@ pub struct Modes {
     /// The first and the last button of the picker that the player may give another mode, as the game's settings have them. Nobody has
     /// checked them against the number of buttons.
     pub configurable_slots: [i32; 2]
+    looks: ModeLooks
+    /// The colour of a sea that nobody rules on the plain map. Red lies in the lowest byte.
+    open_sea: u32
+    /// The kinds of states in small letters, and the colour of each; none where it cannot be read.
+    categories: Vec<(Vec<u8>, Option<[f32; 4]>)>
+    /// Every ideology and every kind of one, with the colour of its group; none where it cannot be read.
+    ideologies: Vec<(str, Option<[f32; 4]>)>
+    areas: Areas
+    /// What each province is, for the hours of scripted modes.
+    ground: Ground
+    terrain: Result<TerrainPlane, str>
+    infrastructure: Result<InfrastructureKind, str>
+    stripes: StripeRules
+    templates: Result<content.politics.faction_templates.Catalog, str>
+    /// The language in which the campaign was recorded.
+    language: str
+}
+
+/// The numbers of the game's files that the modes are painted with.
+struct ModeLooks {
+    factions_not_member: [f32; 4]
+    factions_member_alpha: f32
+    players_other_alpha: f32
+    selected_fill: f32
+    ideology_alpha: f32
+    /// For each kind of area the distance and the cut-off that the shader mixes it with.
+    country_channel: [f32; 2]
+    factions_channel: [f32; 2]
+    state_channel: [f32; 2]
+    diplomacy_channel: [f32; 2]
+    terrain_channel: [f32; 2]
+    resistance_cutoff: f32
+    state_thickness: f32
+    diplomacy_thickness: f32
+    resistance_thickness: f32
+    scripted_thickness: f32
+    opinions: [i32; 2]
+    /// Lists of a value and its colour, for `record.derive.listed_colour`.
+    resistance_colors: Vec<f32>
+    compliance_colors: Vec<f32>
+    resistance_uninitialised: [f32; 4]
+    manpower_max: f32
+    manpower_colors: [[f32; 4]; 2]
+    network_colors: [[f32; 4]; 2]
+    quiet_network_colors: [[f32; 4]; 2]
+    infrastructure_colors: [[f32; 4]; 2]
+    /// Of land and of the sea.
+    terrain_alpha: [f32; 2]
+    configurable_slots: [i32; 2]
+    /// Bad, good, average and neutral.
+    air: [[f32; 4]; 4]
+    navy: [f32; 4]
+}
+
+priv fn color4(rules: content.defines_values.Defines, section: str, name: str) -> [f32; 4] fails { content.Failure } {
+    let held = rules.numbers(section, name)?
+    if held.len() < 4 { fail content.Failure.invalid("NDefines.$section.$name is not a four-component colour") }
+    [held[0].to_f32(), held[1].to_f32(), held[2].to_f32(), held[3].to_f32()]
+}
+
+priv fn graphics(rules: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { rules.number("NGraphics", name)?.to_f32() }
+priv fn mode_rule(rules: content.defines_values.Defines, name: str) -> f32 fails { content.Failure } { rules.number("NMapMode", name)?.to_f32() }
+priv fn color_list(rules: content.defines_values.Defines, name: str) -> Vec<f32> fails { content.Failure } { [value.to_f32() for value in rules.numbers("NGraphics", name)?] }
+
+fn ModeLooks.load(rules: content.defines_values.Defines) -> ModeLooks fails { content.Failure } {
+    let state_cutoff = graphics(rules, "GRADIENT_BORDERS_OUTLINE_CUTOFF_STATE")?
+    ModeLooks {
+        factions_not_member: color4(rules, "NMapMode", "FACTIONS_COLOR_NOT_MEMBER")?
+        factions_member_alpha: mode_rule(rules, "FACTIONS_MEMBER_TRANSPARENCY")?
+        players_other_alpha: mode_rule(rules, "PLAYER_MAPMODE_NOT_SELECTED_COUNTRY_TRANSPARENCY")?
+        selected_fill: mode_rule(rules, "SELECTED_COUNTRY_HIGHLIGHT_THICKNESS_MULT")?
+        ideology_alpha: mode_rule(rules, "MAP_MODE_IDEOLOGY_COLOR_TRANSPARENCY")?
+        country_channel: [graphics(rules, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_COUNTRY")?, graphics(rules, "GRADIENT_BORDERS_OUTLINE_CUTOFF_COUNTRY")?]
+        factions_channel: [graphics(rules, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_FACTIONS")?, graphics(rules, "GRADIENT_BORDERS_OUTLINE_CUTOFF_FACTIONS")?]
+        state_channel: [graphics(rules, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_STATE")?, state_cutoff]
+        diplomacy_channel: [graphics(rules, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_DIPLOMACY")?, graphics(rules, "GRADIENT_BORDERS_OUTLINE_CUTOFF_DIPLOMACY")?]
+        terrain_channel: [graphics(rules, "GRADIENT_BORDERS_CAMERA_DISTANCE_OVERRIDE_TERRAIN")?, state_cutoff]
+        resistance_cutoff: graphics(rules, "GRADIENT_BORDERS_OUTLINE_CUTOFF_RESISTANCE")?
+        state_thickness: graphics(rules, "GRADIENT_BORDERS_THICKNESS_STATE")?
+        diplomacy_thickness: graphics(rules, "GRADIENT_BORDERS_THICKNESS_DIPLOMACY")?
+        resistance_thickness: graphics(rules, "GRADIENT_BORDERS_THICKNESS_RESISTANCE")?
+        scripted_thickness: graphics(rules, "GRADIENT_BORDERS_THICKNESS_COUNTRY_HIGH")?
+        opinions: [rules.int32("NDiplomacy", "VERY_GOOD_OPINION")?, rules.int32("NDiplomacy", "VERY_BAD_OPINION")?]
+        resistance_colors: color_list(rules, "OCCUPATION_RESISTANCE_MAP_MODE_COLORS")?
+        compliance_colors: color_list(rules, "OCCUPATION_COMPLIANCE_MAP_MODE_COLORS")?
+        resistance_uninitialised: color4(rules, "NGraphics", "OCCUPATION_RESISTANCE_NON_INITIALIZED_COLOR")?
+        manpower_max: mode_rule(rules, "MAP_MODE_MANPOWER_RANGE_MAX")?
+        manpower_colors: [color4(rules, "NMapMode", "MAP_MODE_MANPOWER_RANGE_COLOR_FROM")?, color4(rules, "NMapMode", "MAP_MODE_MANPOWER_RANGE_COLOR_TO")?]
+        network_colors: [color4(rules, "NMapMode", "MAP_MODE_INTEL_NETWORK_STRENGTH_COLOR_LOW")?, color4(rules, "NMapMode", "MAP_MODE_INTEL_NETWORK_STRENGTH_COLOR_HIGH")?]
+        quiet_network_colors: [color4(rules, "NMapMode", "MAP_MODE_INTEL_NETWORK_STRENGTH_QUIET_COLOR_LOW")?, color4(rules, "NMapMode", "MAP_MODE_INTEL_NETWORK_STRENGTH_QUIET_COLOR_HIGH")?]
+        infrastructure_colors: [color4(rules, "NMapMode", "MAP_MODE_INFRA_RANGE_COLOR_FROM")?, color4(rules, "NMapMode", "MAP_MODE_INFRA_RANGE_COLOR_TO")?]
+        terrain_alpha: [mode_rule(rules, "MAP_MODE_TERRAIN_TRANSPARENCY")?, mode_rule(rules, "MAP_MODE_NAVAL_TERRAIN_TRANSPARENCY")?]
+        configurable_slots: [rules.int32("NMapMode", "UI_CONFIGURABLE_SLOT_FROM")?, rules.int32("NMapMode", "UI_CONFIGURABLE_SLOT_TO")?]
+        air: [
+            color4(rules, "NGraphics", "STRATEGIC_AIR_COLOR_BAD")?, color4(rules, "NGraphics", "STRATEGIC_AIR_COLOR_GOOD")?
+            color4(rules, "NGraphics", "STRATEGIC_AIR_COLOR_AVERAGE")?, color4(rules, "NGraphics", "STRATEGIC_AIR_COLOR_NEUTRAL")?
+        ]
+        navy: color4(rules, "NGraphics", "STRATEGIC_NAVY_COLOR_NEUTRAL")?
+    }
+}
+
+/// The strategic regions in lists by province.
+struct Areas {
+    /// The numbers of the regions, rising, as in `SeaRules.regions`.
+    regions: Vec<u32>
+    /// By province the place of its region plus one, 0 for none: of all provinces, and of the sea alone.
+    region_of: Vec<u32>
+    sea_of: Vec<u32>
+}
+
+fn Areas.of(land: content.map.MapData, regions: std.BTreeMap<u32, content.map.regions.StrategicRegion>) -> Areas {
+    let count: u64 = 1
+    land.definitions.for_each { id, _ => count = std.num.max(count, id.to_u64() + 1) }
+    let areas = Areas { regions: [], region_of: Vec.filled(count, 0u32), sea_of: Vec.filled(count, 0u32) }
+    regions.for_each { id, own =>
+        areas.regions.push(id)
+        let place = areas.regions.len().to_u32()
+        for province in own.provinces {
+            let .Some(definition) = land.definitions.get_view(province) else { continue }
+            areas.region_of[province.to_u64()] = place
+            if definition.kind == .Sea { areas.sea_of[province.to_u64()] = place }
+        }
+    }
+    areas
+}
+
+/// The terrain mode never changes, so it is painted once. An area is a province here, and its key the province's own number.
+struct TerrainPlane {
+    area_of: Vec<u32>
+    areas: Vec<Area>
+    warnings: Vec<str>
+}
+
+/// The kind of building that the infrastructure mode shows.
+struct InfrastructureKind {
+    name: str
+    /// Whether states have it, and not provinces or coasts.
+    in_states: bool
 }
 
 /// `notes` gets `Scripted map modes: 3 unread entries mine.top.type = odd` for whatever a mod declares that the game does not know. Terrain,
 /// infrastructure or stripes that cannot be read cost that one mode and say so when it is painted; colours that every mode needs fail.
-pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { map.world.Loading } fails { content.Failure } { sys.missing() }
+pub fn Modes.read(basis: map.world.Basis, mut notes: Vec<str>) -> Modes needs { map.world.Loading } fails { content.Failure } {
+    let layers = basis.layers()
+    let scripted = content.map.scripted_map_modes.read(layers)?
+    for refused in scripted.refusal_counts() { notes.push("Scripted map modes: ${refused.1} unread entries ${refused.0}") }
+    let shown: Option<view content.defines_values.Defines> = if basis.art_rules.is_empty() { .None } else { .Some(basis.art_rules[0]) }
+    let looks = match move layers.graphics_define("map modes", shown, basis.rules, { rules => try ModeLooks.load(rules) }) {
+        .Ok(own) => own
+        .Err(failure) => fail failure
+    }
+    let ideologies = content.names.ideologies.read(layers)?.0
+    let templates: Result<content.politics.faction_templates.Catalog, str> = match move (try content.politics.faction_templates.read(layers, basis.names.names)) {
+        .Ok(own) => .Ok(own)
+        .Err(failure) => .Err(failure.why.clone())
+    }
+    let areas = Areas.of(basis.provinces, basis.regions)
+    let terrain = terrain_of(basis, areas, looks)
+    let sea = basis.camera.gradient_field.navy_neutral
+    let ground = Ground.nothing()
+    ground.follow(basis.provinces)
+    Modes {
+        ground
+        open_sea: sea[0].to_u32() | sea[1].to_u32() << 8 | sea[2].to_u32() << 16
+        scripted, opinion_thresholds: looks.opinions, configurable_slots: looks.configurable_slots
+        categories: categories_of(content.units.state_categories.read(layers, basis.names.names)?), ideologies: colors_of(ideologies)
+        infrastructure: infrastructure_of(basis.names), stripes: StripeRules.read(basis), templates, language: basis.language.clone(), terrain, areas, looks
+    }
+}
+
+/// A kind of state that the files name without a colour wears this one.
+const WITHOUT_COLOR: [f32; 4] = [0.0f32, 0.0f32, 1.0f32, 0.25f32]
+
+priv fn categories_of(read: content.units.state_categories.Database) -> Vec<(Vec<u8>, Option<[f32; 4]>)> {
+    let categories: Vec<(Vec<u8>, Option<[f32; 4]>)> = []
+    for name in read.names {
+        let color = try read.color(name)
+        let shown: Option<[f32; 4]> = match color {
+            .Ok(.Some(own)) => .Some(own)
+            .Ok(.None) => .Some(WITHOUT_COLOR)
+            .Err(_) => .None
+        }
+        categories.push((content.parser.lower(name), shown))
+    }
+    categories
+}
+
+/// The colour of each word that a ruling party's ideology may be.
+priv fn colors_of(read: content.names.ideologies.Ideologies) -> Vec<(str, Option<[f32; 4]>)> {
+    let words: Vec<str> = []
+    let (groups, _) = read.groups()
+    for group in groups { words.push(group.token.clone()) }
+    for group in groups { for kind in group.types { words.push(kind.clone()) } }
+    [(word.clone(), ideology_color(read, word)) for word in words]
+}
+
+/// A word that names no group itself is a kind of one.
+priv fn ideology_color(read: content.names.ideologies.Ideologies, word: str) -> Option<[f32; 4]> {
+    let own = try read.get(word)
+    let group: Option<view content.names.ideologies.Ideology> = match own {
+        .Ok(.Some(held)) => .Some(held)
+        .Ok(.None) => {
+            let wider = try read.group_of(word)
+            if wider is .Ok(.Some(held)) { .Some(held) } else { .None }
+        }
+        .Err(_) => .None
+    }
+    if group is .Some(held) && held.color is .Ok(color) { .Some(color) } else { .None }
+}
+
+priv fn infrastructure_of(names: content.names.key_name_products.KeyNameProducts) -> Result<InfrastructureKind, str> {
+    let .Some(buildings) = names.buildings else { return .Err(NO_INFRASTRUCTURE.clone()) }
+    let found = try buildings.infrastructure()
+    match found {
+        .Ok(.Some(kind)) => .Ok(InfrastructureKind { name: kind.name.clone(), in_states: !kind.provincial() && !kind.only_costal })
+        .Ok(.None) => .Err(NO_INFRASTRUCTURE.clone())
+        .Err(content.Refused { why }) => .Err(why.clone())
+    }
+}
+priv const NO_INFRASTRUCTURE: str = "no building type declares infrastructure = yes"
+
+/// The strength of the terrain's bands.
+priv const TERRAIN_GRADIENT: u8 = 127
+
+/// What each province shows in the terrain mode.
+priv fn terrain_of(basis: map.world.Basis, areas: Areas, looks: ModeLooks) -> Result<TerrainPlane, str> {
+    let ways = try basis.movement()
+    let .Ok(movement) = ways else { return .Err("the provinces' terrain records did not read (unit movement is unavailable)") }
+    let plane = TerrainPlane { area_of: Vec.filled(areas.region_of.len(), 0u32), areas: [NO_AREA], warnings: [] }
+    let provinces: Vec<u32> = []
+    basis.provinces.definitions.for_each { id, _ => provinces.push(id) }
+    let refused: Vec<(str, u64)> = []
+    for province in provinces {
+        let region_at = areas.region_of[province.to_u64()]
+        let waters: Option<str> = if region_at != 0 && basis.regions.get_view(areas.regions[region_at.to_u64() - 1]) is .Some(own) { own.naval_terrain.clone() } else { .None }
+        match (try terrain_color(basis.terrain, movement.map.terrain(province), waters, looks.terrain_alpha)) {
+            .Ok(color) => {
+                plane.area_of[province.to_u64()] = plane.areas.len().to_u32()
+                plane.areas.push(Area.plain(province, color, .Some(TERRAIN_GRADIENT)))
+            }
+            .Err(content.Refused { why }) => count_reason(mut refused, why)
+        }
+    }
+    refused.sort()
+    for one in refused { plane.warnings.push("The terrain map mode leaves ${one.1} provinces unfilled: ${one.0}") }
+    .Ok(plane)
+}
+
+/// Counts how often something was left out for one reason.
+fn count_reason(mut reasons: Vec<(str, u64)>, why: str) {
+    if reasons.find_index({ held => held.0 == why }) is .Some(at) { reasons[at].1 += 1 } else { reasons.push((why.clone(), 1)) }
+}
+
+/// The colour of a province's terrain. `waters` names what kind of sea the province's region is.
+fn terrain_color(kinds: content.script.terrain.TerrainDefinitions, own: Option<content.map.movement.ProvinceTerrain>, waters: Option<str>, alpha: [f32; 2]) -> [f32; 4] fails { content.Refused } {
+    let .Some(terrain) = own else { fail content.Refused { why: "provinces without a terrain record" } }
+    let is_land = terrain.flags & 1 != 0
+    let place: u64 = 0
+    if is_land {
+        let index = terrain.index.to_i64()
+        if index < 1 || index > kinds.categories.len().to_i64() { fail content.Refused { why: "land provinces on the null terrain" } }
+        place = index.to_u64() - 1
+    } else {
+        let .Some(sea) = kinds.naval_category(waters) else { fail content.Refused { why: "sea and lake provinces without a naval terrain, as the terrain database declares no ocean" } }
+        place = sea
+    }
+    let color = kinds.categories[place].color()?
+    color[3] = if is_land { alpha[0] } else { alpha[1] }
+    color
+}
 
 /// Whether there is such a mode. All of the game's own are there.
-pub fn Modes.knows(modes: Modes, mode: MapMode) -> bool { sys.missing() }
+pub fn Modes.knows(modes: Modes, mode: MapMode) -> bool {
+    match mode {
+        .Stock(_) => true
+        .Scripted(name) => modes.scripted.get(name) is .Some(_)
+    }
+}
 
 /// What the names over the map stand for: far from the ground, and near it.
 @derive(Copy, Eq)
@@ -31,7 +301,33 @@ pub struct NameLayers {
 pub enum NameLayer { Countries, Factions, Nothing, StrategicRegions, States, Players }
 
 /// A scripted mode that is not declared has no names: ask `knows` first.
-pub fn Modes.name_layers(modes: Modes, mode: MapMode) -> NameLayers { sys.missing() }
+pub fn Modes.name_layers(modes: Modes, mode: MapMode) -> NameLayers {
+    let stock = match mode {
+        .Stock(own) => own
+        .Scripted(name) => {
+            let .Some(declared) = modes.scripted.get(name) else { return NameLayers { far: .Nothing, near: .Nothing } }
+            return NameLayers { far: layer_of(declared.far_text), near: layer_of(declared.near_text) }
+        }
+    }
+    match stock {
+        .Factions => NameLayers { far: .Factions, near: .Factions }
+        .Players => NameLayers { far: .Players, near: .Players }
+        .StrategicAir | .StrategicNavy => NameLayers { far: .StrategicRegions, near: .StrategicRegions }
+        .Raids => NameLayers { far: .Countries, near: .Countries }
+        .States | .Diplomacy | .Infrastructure | .Manpower | .Ideology | .Terrain | .Operatives => NameLayers { far: .Countries, near: .States }
+        .Default | .Supply | .Resistance | .Compliance | .Resources => NameLayers { far: .Countries, near: .Nothing }
+    }
+}
+
+priv fn layer_of(text: Option<content.map.scripted_map_modes.MapText>) -> NameLayer {
+    match text {
+        .Some(.Country) => .Countries
+        .Some(.Faction) => .Factions
+        .Some(.State) => .States
+        .Some(.Player) => .Players
+        .Some(.None) | .None => .Nothing
+    }
+}
 
 /// Names over the land of several countries together: a faction, or the player who leads a country.
 pub struct GroupLabels {
@@ -50,20 +346,220 @@ pub struct GroupLabel {
     pub name: Result<str, str>
 }
 
+priv const FACTION_NAME: map.hour.ByteColumn = map.hour.bytes(.Factions, "name")
+priv const FACTION_TEMPLATE: map.hour.NumberColumn = map.hour.number(.Factions, "template_token")
+const MEMBER_OF: map.hour.NumberColumn = map.hour.number(.FactionMembers, "faction")
+const WORD: map.hour.ByteColumn = map.hour.bytes(.LexicalTokens, "literal")
+const PLAYER_COUNTRY: map.hour.NumberColumn = map.hour.number(.Players, "country")
+priv const PLAYER_NAME: map.hour.ByteColumn = map.hour.bytes(.Players, "name")
+priv const PLAYER_ORDINAL: map.hour.NumberColumn = map.hour.number(.Players, "ordinal")
+
 /// Adds the columns that the names of a layer read here. Only `.Factions` and `.Players` have any.
-pub fn NameLayer.wants(layer: NameLayer, mut wanted: map.hour.Wanted) { sys.missing() }
+pub fn NameLayer.wants(layer: NameLayer, mut wanted: map.hour.Wanted) {
+    if layer == .Factions {
+        wanted.bytes(FACTION_NAME)
+        wanted.number(FACTION_TEMPLATE)
+        wanted.number(MEMBER_OF)
+        wanted.bytes(WORD)
+    }
+    if layer == .Players {
+        wanted.number(PLAYER_COUNTRY)
+        wanted.bytes(PLAYER_NAME)
+        wanted.number(PLAYER_ORDINAL)
+    }
+}
 
-pub fn GroupLabels.of_factions(hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, words: content.texts.localisation.Localisation) -> GroupLabels fails { map.hour.Withheld } { sys.missing() }
+/// A table that a mode needs with all its rows, or a refusal in the mode's words.
+fn mode_table(hour: map.hour.Hour, table: record.tables.Table, mode: str) -> map.hour.TableAt from { hour } fails { map.hour.Withheld } {
+    if mode_gap(hour, table, mode)? is .Some(why) { fail map.hour.Withheld { why } }
+    hour.whole(table)?
+}
 
-pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> GroupLabels fails { map.hour.Withheld } { sys.missing() }
+/// Why a mode cannot have a table with all its rows, or none when it can.
+fn mode_gap(hour: map.hour.Hour, table: record.tables.Table, mode: str) -> Option<str> fails { map.hour.Withheld } {
+    let start = "the $mode map mode needs ${table.name()}"
+    match hour.seen(table)? {
+        .Complete => .None
+        .NotRead => .Some("$start, unavailable this hour: it was not read")
+        .Truncated { missing } => .Some("$start, truncated this hour ($missing missing rows)")
+        .Unavailable { reason } => .Some("$start, unavailable this hour: $reason")
+        .NotRecorded { capture } => .Some("$start, not recorded in a ${if capture == .Full { "full" } else { "map" }} recording")
+    }
+}
+
+/// The number of each word of the game's own list, turned round when somebody asks for the first.
+priv struct Numbers {
+    is_read: bool
+    refused: Option<str>
+    /// The number of each word in small letters, or how the last one is written of which there are several.
+    by_word: std.BTreeMap<Vec<u8>, Result<u32, str>>
+}
+
+priv fn Numbers.of(mut numbers: Numbers, hour: map.hour.Hour, word: [u8]) -> Option<u32> fails { content.Refused } {
+    if !numbers.is_read {
+        numbers.is_read = true
+        let read = try numbers.read(hour)
+        if read is .Err(map.hour.Withheld { why }) { numbers.refused = .Some(why.clone()) }
+    }
+    if numbers.refused is .Some(why) { fail content.Refused { why: why.clone() } }
+    match numbers.by_word.get_cloned(content.parser.lower(word)) {
+        .None => .None
+        .Some(.Ok(number)) => .Some(number)
+        .Some(.Err(written)) => fail content.Refused { why: "$written names several lexer tokens" }
+    }
+}
+
+priv fn Numbers.read(mut numbers: Numbers, hour: map.hour.Hour) fails { map.hour.Withheld } {
+    match hour.seen(.LexicalTokens)? {
+        .Complete => {}
+        .Truncated { missing } => fail map.hour.Withheld { why: "lexical tokens is not recorded completely: $missing rows missing" }
+        .Unavailable { reason } => fail map.hour.Withheld { why: "lexical tokens is not recorded completely: $reason" }
+        _ => fail map.hour.withheld("lexical tokens has the wrong table layout")
+    }
+    let table = hour.whole(.LexicalTokens)?
+    let words = table.bytes(WORD)?
+    let (rows, text): (Vec<u32>, Vec<u8>) = ([], [])
+    for row in table.there(mut rows) {
+        let written: [u8] = words.value(row.to_u64(), mut text) ?? []
+        let word = content.parser.lower(written)
+        let held: Result<u32, str> = if numbers.by_word.contains(word) { .Err(std.text.from_utf8_lossy(written)) } else { .Ok(table.key(row.to_u64()).low.to_u32()) }
+        let _ = numbers.by_word.replace(word, held)
+    }
+}
+
+/// How the game writes the word with this number.
+priv fn template_word(hour: map.hour.Hour, token: u32) -> str fails { map.hour.Withheld } {
+    if gap_of(hour, .LexicalTokens)? is .Some(why) { fail map.hour.Withheld { why: "lexical tokens is not recorded completely: hour ${hour.hour() ?? 0} $why" } }
+    let table = hour.whole(.LexicalTokens)?
+    let .Some(row) = table.find(record.file.Key { high: 0, low: token.to_u64() }) else { fail map.hour.Withheld { why: "Faction template token $token has no lexical tokens spelling" } }
+    let text: Vec<u8> = []
+    let words = table.bytes(WORD)?
+    std.text.from_utf8_slice(words.value(row, mut text) ?? []) catch { std.Malformed { .. } => fail map.hour.Withheld { why: "Faction template token $token is not UTF-8" } }
+}
+
+/// The faction of every member with its name. It takes memory: ask again only when a column of `NameLayer.wants` differs.
+pub fn GroupLabels.of_factions(hour: map.hour.Hour, viewer: map.reads.Viewer, modes: Modes, words: content.texts.localisation.Localisation) -> GroupLabels fails { map.hour.Withheld } {
+    let factions = mode_table(hour, .Factions, "factions")?
+    let members = mode_table(hour, .FactionMembers, "factions")?
+    let (names, templates) = (factions.bytes(FACTION_NAME)?, factions.numbers(FACTION_TEMPLATE)?)
+    let numbers = Numbers { is_read: false, refused: .None, by_word: std.BTreeMap.new() }
+    let catalog: Result<view content.politics.faction_templates.Catalog, str> = lent_catalog(modes.templates)
+    let named: std.BTreeMap<u64, Result<str, str>> = std.BTreeMap.new()
+    let (rows, text): (Vec<u32>, Vec<u8>) = ([], [])
+    for row in factions.there(mut rows) {
+        let at = row.to_u64()
+        let own: [u8] = names.value(at, mut text) ?? []
+        let template: Result<Option<str>, map.hour.Withheld> = if own.is_empty() && templates.value(at) is .Some(token) { some_text(try template_word(hour, token.to_u32())) } else { .Ok(.None) }
+        let name: Result<str, str> = match template {
+            .Err(map.hour.Withheld { why }) => .Err(why.clone())
+            .Ok(held) => match (try script.texts.faction_name(own, held.clone(), catalog, words, modes.language, { word => try numbers.of(hour, word) })) {
+                .Ok(said) => .Ok(said.clone())
+                .Err(content.Refused { why }) => .Err(why.clone())
+            }
+        }
+        let _ = named.replace(factions.key(at).low, name)
+    }
+    let groups: Vec<GroupLabel> = []
+    let of = members.numbers(MEMBER_OF)?
+    let taken: Vec<(u32, u32, u64)> = []
+    for row in members.there(mut rows) {
+        let number = members.key(row.to_u64()).low.to_u32()
+        if viewer.slot(number) is .Some(slot) { taken.push((slot, number, (of.value(row.to_u64()) ?? 0).to_u64())) }
+    }
+    taken.sort()
+    for at in 0..taken.len() {
+        // Of two members in one slot the last one counts.
+        if at + 1 < taken.len() && taken[at + 1].0 == taken[at].0 { continue }
+        let (slot, _, faction) = taken[at]
+        groups.push(GroupLabel { slot, group: faction, name: named.get_cloned(faction) ?? .Err("faction $faction has no Factions row") })
+    }
+    GroupLabels { groups, others_named: true }
+}
+
+priv fn lent_catalog(read: Result<content.politics.faction_templates.Catalog, str>) -> Result<view content.politics.faction_templates.Catalog, str> from { read } {
+    if read is .Ok(own) { .Ok(own) } else if read is .Err(why) { .Err(why.clone()) } else { .Err("") }
+}
+
+/// What was read of the files, or why it could not be.
+fn lent<T>(read: Result<T, str>) -> view T from { read } fails { map.hour.Withheld } {
+    if read is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let .Ok(own) = read else { fail map.hour.withheld("") }
+    own
+}
+
+priv fn some_text(move read: Result<str, map.hour.Withheld>) -> Result<Option<str>, map.hour.Withheld> {
+    match move read {
+        .Ok(text) => .Ok(.Some(text))
+        .Err(refused) => .Err(refused)
+    }
+}
+
+/// The player who leads each country, the first of several.
+pub fn GroupLabels.of_players(hour: map.hour.Hour, viewer: map.reads.Viewer) -> GroupLabels fails { map.hour.Withheld } {
+    let players = mode_table(hour, .Players, "players")?
+    let (countries, names, ordinals) = (players.numbers(PLAYER_COUNTRY)?, players.bytes(PLAYER_NAME)?, players.numbers(PLAYER_ORDINAL)?)
+    let rows: Vec<u32> = []
+    let taken: Vec<PlayerSeat> = []
+    for row in players.there(mut rows) {
+        let at = row.to_u64()
+        let .Some(slot) = viewer.slot((countries.value(at) ?? 0).to_u32()) else { continue }
+        taken.push(PlayerSeat { slot, id: players.key(at).low.to_i32(), ordinal: ordinals.value(at), row })
+    }
+    let text: Vec<u8> = []
+    let made = GroupLabels { groups: [], others_named: false }
+    for one in leaders_of(move taken) {
+        let name: Result<str, str> = match one.1 {
+            .Ok(seat) => .Ok(game.values.player_name.PlayerName.of(names.value(seat.row.to_u64(), mut text) ?? []).label(seat.id))
+            .Err(why) => .Err(why.clone())
+        }
+        made.groups.push(GroupLabel { slot: one.0, group: one.0.to_u64(), name })
+    }
+    made
+}
+
+@derive(Copy)
+struct PlayerSeat { slot: u32, id: i32, ordinal: Option<i64>, row: u32 }
+
+/// For each slot, rising, the player who came first, or why nobody knows him.
+fn leaders_of(move seats: Vec<PlayerSeat>) -> Vec<(u32, Result<PlayerSeat, str>)> {
+    seats.sort_by { a, b => a.slot.cmp(b.slot).then(a.id.cmp(b.id)) }
+    let leaders: Vec<(u32, Result<PlayerSeat, str>)> = []
+    let first: u64 = 0
+    while first < seats.len() {
+        let end = first + 1
+        while end < seats.len() && seats[end].slot == seats[first].slot { end += 1 }
+        leaders.push((seats[first].slot, first_of(seats[first..end])))
+        first = end
+    }
+    leaders
+}
+
+priv fn first_of(seats: [PlayerSeat]) -> Result<PlayerSeat, str> {
+    if seats.len() == 1 { return .Ok(seats[0]) }
+    let (best, lowest, times): (u64, i64, u64) = (0, std.i64.MAX, 0)
+    for at in 0..seats.len() {
+        let .Some(ordinal) = seats[at].ordinal else { return .Err("its players' roster order was not recorded") }
+        if ordinal < lowest {
+            best = at
+            lowest = ordinal
+            times = 0
+        }
+        if ordinal == lowest { times += 1 }
+    }
+    if times == 1 { .Ok(seats[best]) } else { .Err("its first player has a duplicate roster ordinal") }
+}
 
 /// How far the infrastructure of the state around a province is built, for its hover. 0 for a province without a state.
-pub fn Modes.infrastructure_level(modes: Modes, hour: map.hour.Hour, province: u32) -> i32 fails { map.hour.Withheld } { sys.missing() }
-
-/// Runs the scripts of a scripted mode for every country or state that they choose. `given` is the world of the scripts at the same hour.
-/// The answer still has to be laid over what the mode had painted before, which is nothing for a single picture. It fails when no mod
-/// declares the mode.
-///
-///     let program = fills.modes.script("my_mode", scripts, hour, viewer)?
-///     painting.take_script(program.apply(.None), given)
-pub fn Modes.script(modes: Modes, name: str, given: script.triggers.Given, hour: map.hour.Hour, viewer: map.reads.Viewer) -> record.derive.ScriptedProjection fails { map.hour.Withheld } { sys.missing() }
+pub fn Modes.infrastructure_level(modes: Modes, hour: map.hour.Hour, province: u32) -> i32 fails { map.hour.Withheld } {
+    if modes.infrastructure is .Err(why) { fail map.hour.Withheld { why: why.clone() } }
+    let provinces = whole_at(hour, .Provinces)?
+    let state: i64 = if provinces.find(record.file.Key { high: 0, low: province.to_u64() }) is .Some(row) { provinces.numbers(PROVINCE_STATE)?.value(row) ?? 0 } else { 0 }
+    if state == 0 { return 0 }
+    let states = whole_at(hour, .States)?
+    let .Some(row) = states.find(record.file.Key { high: 0, low: state.to_u64() }) else { fail map.hour.withheld("the province's state was not captured") }
+    let text: Vec<u8> = []
+    let .Ok(kind) = modes.infrastructure else { return 0 }
+    let built = built_in(states.bytes(STATE_BUILT)?, row, mut text)?
+    check_building(hour, built.building_type, kind.name, mut text)?
+    built.level
+}

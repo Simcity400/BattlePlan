@@ -64,10 +64,13 @@ pub fn Layer.reads(layer: Layer, options: MapOptions, camera: Heights, limits: L
     for table in layer.rows() { wanted.rows(table) }
     match layer {
         .Orders => if options.graphics.show_allied_plans { for table in ALLIED_PLANS { wanted.rows(table) } }
+        .Political => map.modes.Territory.wants(mut wanted)
         .ModeFills => {
-            if options.mode is .Stock(stock) { for table in stock.tables() { wanted.rows(table) } }
-            if options.mode.is(.Resistance) || options.mode.is(.Compliance) || options.mode.is(.Operatives) { for table in COUNTRY_NAMES { wanted.rows(table) } }
+            map.modes.Territory.wants(mut wanted)
+            map.modes.Dominance.wants(mut wanted)
+            options.mode.wants(mut wanted)
         }
+        .Naval => map.modes.Dominance.wants(mut wanted)
         .Names => if !options.mode.is(.Default) { for table in OTHER_NAMES { wanted.rows(table) } }
         _ => ()
     }
@@ -78,20 +81,3 @@ priv const RAW_SNOW: record.file.Column = map.hour.column(.WeatherProvinces, "sn
 /// What names over other areas than the countries' may be made from (crates/viewer-layers-political/src/names.rs, `row_tables`).
 priv const OTHER_NAMES: [record.tables.Table; 7] = [.Campaign, .States, .ReservedCountryNaming, .LexicalTokens, .Players, .Factions, .FactionMembers]
 
-/// The tables that colour a mode (crates/viewer-map-modes/src/map_mode.rs, `Stock::tables`).
-priv fn map.modes.Stock.tables(stock: map.modes.Stock) -> Vec<record.tables.Table> {
-    match stock {
-        .Players => [record.tables.Table.Players]
-        .Ideology => [record.tables.Table.Politics, record.tables.Table.PoliticalParties]
-        .Factions => [record.tables.Table.Factions, record.tables.Table.FactionMembers]
-        .Diplomacy => [record.tables.Table.Capitulation, record.tables.Table.Subjects, record.tables.Table.FactionMembers, record.tables.Table.RelationOpinions]
-        .Resistance | .Compliance => [record.tables.Table.StateResistance]
-        .Operatives => [record.tables.Table.IntelNetworks]
-        .Infrastructure => [record.tables.Table.States, record.tables.Table.LexicalTokens]
-        .StrategicAir => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs]
-        .StrategicNavy => [record.tables.Table.RaidAirScores, record.tables.Table.CountryCounterInputs, record.tables.Table.NavalSupremacy, record.tables.Table.RelationTuples]
-        .Resources => [record.tables.Table.StateResources]
-        .Raids => [record.tables.Table.RaidTargetStatuses]
-        _ => []
-    }
-}

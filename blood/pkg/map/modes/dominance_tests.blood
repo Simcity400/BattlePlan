@@ -1,0 +1,89 @@
+namespace map.modes
+
+/// Countries below 10 are friends, those below 20 enemies.
+priv fn side_of(country: u32) -> Side { if country < 10 { .Friendly } else if country < 20 { .Enemy } else { .Neutral } }
+
+priv fn shown(claims: [Claim], blockades: bool) -> [u8; 2] fails { map.hour.Withheld } { classify(claims, 100_000, 60_000, { country => side_of(country) }, { _ => blockades })? }
+
+priv fn claim(country: u32, current: i64, previous: i64) -> Claim { Claim { country, current, previous } }
+
+test "who has more than the other side rules a sea" {
+    assert shown([], false)? == [0u8, 0]
+    // Alone, and it grows: there is no second one who could contest it.
+    assert shown([claim(1, 500_000, 400_000)], false)? == [255u8, 0]
+    assert shown([claim(11, 500_000, 400_000)], false)? == [128u8, 0]
+    // The second one is on its way up.
+    assert shown([claim(1, 900_000, 900_000), claim(11, 100_000, 50_000)], false)? == [255u8, 128]
+    assert shown([claim(1, 900_000, 900_000), claim(11, 100_000, 100_000)], false)? == [255u8, 0]
+    // Too little of both: nobody rules, and the first one is about to.
+    assert shown([claim(1, 1_000, 500), claim(11, 900, 900)], false)? == [0u8, 255]
+    // A neutral country only counts where it blockades us.
+    assert shown([claim(1, 900_000, 0), claim(21, 100_000, 0)], false)? == [255u8, 0] && shown([claim(1, 900_000, 0), claim(21, 100_000, 0)], true)? == [255u8, 128]
+}
+
+test "two seconds of one strength on different sides cannot be told apart" {
+    let read = try shown([claim(1, 900_000, 0), claim(2, 100_000, 0), claim(11, 100_000, 0)], false)
+    assert read is .Err(refused) && refused.why == "native sorted dominance rank 1 has ambiguous equal-current countries"
+    let failing = try classify([claim(1, 5, 0)], 100_000, 60_000, { _ => fail map.hour.Withheld { why: "no" } }, { _ => false })
+    assert failing is .Err(why) && why.why == "no"
+}
+
+priv fn made_seas(ratio: Result<i64, str>) -> SeaRules {
+    let terrain = content.script.terrain.TerrainDefinitions { categories: [], palette: std.BTreeMap.new(), skipped: [] }
+    SeaRules.made(made_land(), made_regions(), terrain, ratio.clone())
+}
+
+test "the files say which regions are sea" {
+    let seas = made_seas(.Ok(60_000))
+    assert seas.regions == [10u32, 20, 30]
+    assert !seas.rules[0].has_sea && seas.rules[0].gradient == .Some(255) && seas.rules[1].has_sea && seas.rules[1].gradient is .None
+    assert seas.rules[1].minimum == .Err("naval terrain ocean and executable ocean fallback absent from recorded content")
+}
+
+test "a sea whose numbers cannot be read is withheld, and land is not" {
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made_countries())
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let dominance = Dominance.nothing()
+    assert dominance.warning() is .None
+    dominance.read(hour, viewer, made_seas(.Ok(60_000)))?
+    let why = "NavalSupremacy acquisition provenance is unrecorded"
+    assert dominance.refused == ["region 20 (REGION_20): $why", "region 30 (REGION_30): $why"]
+    assert dominance.warning() == .Some("Naval dominance FX withheld for 2 strategic regions: region 20 (REGION_20): $why; region 30 (REGION_30): $why")
+    assert dominance.attributes.len() == 3 && dominance.attributes[0] == record.derive.Attributes { control: 0, contested: 0, gradient: .Some(255) }
+}
+
+test "factions, subjects and wars decide the sides" {
+    let made = made_countries()
+    made.push(MadeTable { table: .FactionMembers, fields: ["faction"], rows: [row(1, [.Number(70)]), row(2, [.Number(70)])] })
+    made.push(MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 3, [])] })
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let sides = Dominance.nothing().sides
+    sides.begin(viewer)
+    // The second time the answer is remembered.
+    for _ in 0..2 {
+        assert sides.side(hour, viewer, 1)? == .Friendly && sides.side(hour, viewer, 2)? == .Friendly && sides.side(hour, viewer, 3)? == .Enemy && sides.side(hour, viewer, 4)? == .Neutral
+        assert (try sides.side(hour, viewer, 9)) is .Err(refused) && refused.why == "naval dominance raw country link 9 is missing"
+    }
+    let blockades = Blockades { is_read: false, refused: .None, pairs: [], text: [] }
+    assert (try blockades.holds(hour, viewer, 2)) is .Err(refused) && refused.why.starts_with("fixed keyword withheld: naval blockade relation is unproven")
+}
+
+test "a country's own list of wars counts before the wars of the hour" {
+    let wars = record.tables.domains.presentation.DirectedWars {
+        sample_hour: .Host, receiver_raw_id: 1, receiver_slot: 11, matrix_count: 20, complete_active_domain: true, cells: [record.tables.domains.presentation.WarCell { target_slot: 12, active: true }], refused_slots: []
+    }
+    let made = made_countries()
+    made.push(MadeTable { table: .WarRelations, rows: [row(1u64 << 32 | 3, [])] })
+    made.push(MadeTable { table: .CountryCounterInputs, fields: ["directed_wars"], rows: [row(1, [nested(Option.Some(wars))])] })
+    let (columns, history) = made_hour(all_wanted(.Stock(.Default)), made)
+    let hour = columns.look(history)
+    let viewer = made_viewer(hour)?
+    let text: Vec<u8> = []
+    let .Some(own) = own_wars(hour, viewer, 11, mut text)? else { assert false; return }
+    assert own.hold(viewer, 11, 12)? && !own.hold(viewer, 11, 13)?
+    let .Some(other) = own_wars(hour, viewer, 13, mut text)? else { assert false; return }
+    assert other.hold(viewer, 13, 11)? && !other.hold(viewer, 13, 12)?
+}

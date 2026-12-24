@@ -36,8 +36,6 @@ priv const POLITICAL: [record.file.Column; 15] = [
     c(.States, "")
 ]
 
-priv const MODE_FILLS_ROWS: [record.tables.Table; 31] = [.Provinces, .Countries, .CountryLinks, .CountryAppearance, .Subjects, .Autonomy, .StateFlags, .States, .LocalPlayer, .FactionMembers, .WarRelations, .RelationLinks, .UnitIntel, .CountryVisibility, .CountryIntel, .CountryCounterInputs, .ReservedCountryNaming, .Divisions, .DivisionMovement, .RadarCoverage, .SimulationFeatures, .StateVisibility, .Fleets, .TaskForces, .StationedUnits, .LandTheatres, .TheatreAreas, .VolunteerHosts, .Campaign, .NavalSupremacy, .RelationTuples]
-
 priv const VISION: [record.file.Column; 43] = [
     c(.CountryLinks, "canonical_slot")
     c(.Countries, "canonical_slot")
@@ -654,13 +652,12 @@ priv const LABELS: [record.file.Column; 16] = [
 
 const ALLIED_PLANS: [record.tables.Table; 6] = [.ReservedCountryNaming, .FactionMembers, .WarRelations, .Subjects, .SentVolunteers, .CountryCounterInputs]
 
-const COUNTRY_NAMES: [record.tables.Table; 7] = [.Countries, .CountryLinks, .CountryAppearance, .Politics, .PoliticalParties, .Autonomy, .ReservedCountryNaming]
-
 /// The columns that a layer names.
 fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
     match layer {
         .Viewer => VIEWER.to_vec()
-        .Political => POLITICAL.to_vec()
+        // A map mode draws the same lines between countries. `Layer.reads` adds what its colours read.
+        .Political | .ModeFills => POLITICAL.to_vec()
         .Vision => VISION.to_vec()
         .Scripts => SCRIPTS.to_vec()
         .Radar => RADAR.to_vec()
@@ -694,7 +691,6 @@ fn Layer.columns(layer: Layer) -> Vec<record.file.Column> {
 /// The tables of which a layer reads whole rows.
 fn Layer.rows(layer: Layer) -> Vec<record.tables.Table> {
     match layer {
-        .ModeFills => MODE_FILLS_ROWS.to_vec()
         .Scripts => SCRIPTS_ROWS.to_vec()
         .MapText => MAP_TEXT_ROWS.to_vec()
         .Ships => SHIPS_ROWS.to_vec()

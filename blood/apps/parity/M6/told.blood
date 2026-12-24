@@ -1,0 +1,282 @@
+/// What the folds of the map modes say of an hour, in lines.
+namespace parity_m6
+
+/// The columns of an hour, and who looks at the map.
+struct Stage {
+    history: map.hour.History
+    near: map.hour.Near
+    columns: map.hour.HourColumns
+    chosen: map.hour.Chosen
+    layers: map.layers.run.Layers
+    parts: map.world.Parts
+    options: map.layers.run.MapOptions
+    marks: map.reads.BattleMarks
+}
+
+fn Stage.of(basis: map.world.Basis, on: record.file.Recording, modes: [map.modes.MapMode]) -> Stage needs { All } {
+    let options = options_of(.Stock(.Default))
+    let camera = map.layers.run.Heights { height: 1_000.0f32, target: .None }
+    let viewer = map.hour.Wanted.nothing()
+    map.layers.run.Layer.Viewer.reads(options, camera, basis.limits, mut viewer)
+    let every = map.hour.Wanted.nothing()
+    every.add_all(viewer)
+    map.modes.Territory.wants(mut every)
+    map.modes.Dominance.wants(mut every)
+    for layer in [map.modes.NameLayer.Factions, map.modes.NameLayer.Players] { layer.wants(mut every) }
+    for mode in modes {
+        mode.wants(mut every)
+        map.modes.Stripes.wants(mode, true, mut every)
+    }
+    for table in [record.tables.Table.AirWings, .TaskForces, .Fleets] { every.table(table) }
+    let set = map.layers.run.LayerSet { layers: [map.layers.run.Layer.Viewer], reads: [viewer], refused: [.None], report: true }
+    let history = map.hour.History.fill(on, every, every, map.hour.NEAR_SHARE)
+    let columns = map.hour.HourColumns.of(history, every)
+    let chosen = columns.choose(every)
+    let layers = map.layers.run.Layers.nothing()
+    layers.adopt(set, columns)
+    let near = map.hour.Near.nothing()
+    near.fill(on, every)
+    Stage { history, near, columns, chosen, layers, parts: map.world.Parts.nothing(), options, marks: map.reads.BattleMarks.none() }
+}
+
+fn Stage.show(mut stage: Stage, basis: map.world.Basis, on: record.file.Recording, at: record.file.RunHour) needs { All } {
+    map.hour.show(on, stage.history, stage.near, map.hour.Moment { at, read_from: std.i32.MIN }, stage.chosen, mut stage.columns)
+    let scene = map.layers.run.Scene {
+        hour: stage.columns.look(stage.history), world: stage.parts.world(basis), options: stage.options, camera: map.layers.run.Heights { height: 1_000.0f32, target: .None }
+        ground: map.layers.run.Ground { west: 0.0f32, east: 5632.0, south: 0.0, north: 2048.0 }, marks: .Some(stage.marks)
+    }
+    stage.layers.build(scene, .Every)
+}
+
+fn Stage.hour(stage: Stage) -> map.hour.Hour from { stage } { stage.columns.look(stage.history) }
+
+/// Who looks, or why nobody can say it.
+fn Stage.viewer(stage: Stage) -> view map.reads.Viewer from { stage } fails { Broken } {
+    let .Some(slot) = stage.layers.slot(.Viewer) else { fail Broken { why: "there is no viewer" } }
+    if slot.fault is .Some(own) { fail Broken { why: own.why.clone() } }
+    slot.out.viewer[0]
+}
+
+/// What one mode of an hour is painted into.
+struct Folds {
+    territory: map.modes.Territory
+    dominance: map.modes.Dominance
+    painting: map.modes.Painting
+    stripes: map.modes.Stripes
+    fleets: map.modes.FleetChoice
+}
+
+fn Folds.nothing() -> Folds { Folds { territory: map.modes.Territory.nothing(), dominance: map.modes.Dominance.nothing(), painting: map.modes.Painting.nothing(), stripes: map.modes.Stripes.nothing(), fleets: map.modes.FleetChoice.nothing() } }
+
+/// Reads the hour for all modes. The answer is why there is no map.
+fn Folds.read(mut folds: Folds, bench: Bench, seas: map.modes.SeaRules, stage: Stage) fails { Broken } {
+    let viewer = stage.viewer()?
+    folds.territory.read(stage.hour(), viewer, bench.basis.provinces) catch { map.hour.Withheld { why } => fail Broken { why } }
+    folds.dominance.read(stage.hour(), viewer, seas) catch { map.hour.Withheld { why } => fail Broken { why } }
+}
+
+fn Folds.paint(mut folds: Folds, modes: map.modes.Modes, stage: Stage, stock: map.modes.Stock, selected: Option<u32>) fails { Broken } {
+    let given = map.modes.PaintGiven { hour: stage.hour(), viewer: stage.viewer()?, territory: folds.territory, dominance: folds.dominance, modes, selected }
+    folds.painting.build(.Stock(stock), given) catch { map.hour.Withheld { why } => fail Broken { why } }
+}
+
+/// The stripes of a mode, with the first units of the hour chosen where `chosen` says so.
+fn Folds.stripe(mut folds: Folds, bench: Bench, modes: map.modes.Modes, stage: Stage, stock: map.modes.Stock, chosen: bool) fails { Broken } {
+    let (hour, viewer) = (stage.hour(), stage.viewer()?)
+    let done: Result<(), map.hour.Withheld> = match stock {
+        .StrategicAir => {
+            let wings = if chosen { first_keys(hour, .AirWings, 40) } else { [] }
+            try folds.stripes.of_air(hour, viewer, wings, modes, bench.basis)
+        }
+        .Resistance | .Compliance => try folds.stripes.of_occupation(hour, viewer, modes, bench.basis)
+        _ => {
+            folds.stripes.clear()
+            .Ok(())
+        }
+    }
+    if done is .Err(refused) { fail Broken { why: refused.why.clone() } }
+    let units: Vec<map.base.Unit> = if chosen { [map.base.Unit.TaskForce(id) for id in first_keys(hour, .TaskForces, 12)] } else { [] }
+    let fleets = if chosen { first_keys(hour, .Fleets, 3) } else { [] }
+    let read = try folds.fleets.read(hour, viewer, units, fleets, modes, bench.basis)
+    if read is .Err(refused) { fail Broken { why: refused.why.clone() } }
+}
+
+/// Every third of the first keys of a table.
+priv fn first_keys(hour: map.hour.Hour, table: record.tables.Table, count: u64) -> Vec<u64> {
+    let read = try hour.whole(table)
+    let .Ok(held) = read else { return [] }
+    let .Some(rows) = held.rows() else { return [] }
+    let keys: Vec<u64> = []
+    let place: u64 = 0
+    while place < rows.len() && keys.len() < count {
+        let row = rows.by_key(place)
+        if held.holds(row) { keys.push(rows.key(row).low) }
+        place += 3
+    }
+    keys
+}
+
+fn tell_modes(bench: Bench, on: record.file.Recording, hours: Vec<record.file.RunHour>, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let modes = map.modes.Modes.read(bench.basis, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    let seas = map.modes.SeaRules.of(bench.basis)
+    out.lines("notes", notes)
+    let every: Vec<map.modes.MapMode> = [map.modes.MapMode.Stock(stock) for stock in map.modes.STOCKS]
+    let known: Vec<str> = ["${mode.token()} ${modes.knows(mode)} ${mode.unavailable_in(.Full) ?? "-"} ${mode.unavailable_in(.Map) ?? "-"}" for mode in every]
+    out.lines("modes", known)
+    let stage = Stage.of(bench.basis, on, every)
+    let folds = Folds.nothing()
+    for at in hours {
+        stage.show(bench.basis, on, at)
+        let name = "${at.run} ${at.hour}"
+        let read = try folds.read(bench, seas, stage)
+        if read is .Err(broken) {
+            out.lines("$name refused", [broken.why.clone()])
+            continue
+        }
+        folds.tell_ground(name, stage, mut out)?
+        let slots: [u32] = stage.viewer()?.slots
+        // Somebody else is clicked at every hour.
+        let turns = (if at.hour < 0 { -at.hour } else { at.hour }).to_u64()
+        let clicked: Option<u32> = if slots.is_empty() { .None } else { .Some(slots[turns % slots.len()]) }
+        for stock in map.modes.STOCKS {
+            for selected in [Option<u32>.None, clicked] {
+                if selected is .Some(_) && stock != .Diplomacy { continue }
+                let painted = try folds.paint(modes, stage, stock, selected)
+                let own = "$name ${stock.token()} ${selected ?? 0}"
+                if painted is .Err(broken) { out.lines("$own refused", [broken.why.clone()]) } else { tell_painting(folds.painting, own, mut out) }
+            }
+            for chosen in [false, true] {
+                let striped = try folds.stripe(bench, modes, stage, stock, chosen)
+                let own = "$name ${stock.token()} stripes $chosen"
+                if striped is .Err(broken) {
+                    out.lines("$own refused", [broken.why.clone()])
+                    continue
+                }
+                if stock is .StrategicAir | .Resistance | .Compliance { tell_stripes(folds.stripes, own, mut out) }
+                if stock == .StrategicNavy {
+                    tell_stripes(folds.fleets.stripes, own, mut out)
+                    let seas_shown: Vec<str> = ["${sea.key} ${tell_style(sea.style)}" for sea in folds.fleets.seas]
+                    out.lines("$own seas", seas_shown)
+                }
+            }
+        }
+        tell_names(bench.basis, stage, modes, name, mut out)?
+    }
+}
+
+/// Who holds the land and rules the seas.
+priv fn Folds.tell_ground(folds: Folds, name: str, stage: Stage, mut out: Out) fails { Broken } {
+    let territory: view map.modes.Territory = folds.territory
+    let land: Vec<str> = ["$at ${territory.holders[at]} ${territory.owners[at]} ${territory.states[at]}" for at in 0..territory.holders.len()]
+    out.lines("$name land", land)
+    let viewer = stage.viewer()?
+    let colors: Vec<str> = ["$slot ${std.text.fmt_hex_u64((territory.color(viewer, slot) ?? 0).to_u64(), 6)}" for slot in viewer.slots]
+    out.lines("$name colours", colors)
+    out.lines("$name told", territory.warnings)
+    let seas: Vec<str> = ["$at ${folds.dominance.attributes[at].packed()}" for at in 0..folds.dominance.attributes.len()]
+    out.lines("$name seas", seas)
+    out.lines("$name seas told", [folds.dominance.warning() ?? "-"])
+}
+
+priv fn tell_style(style: record.derive.Style) -> str { "${style.color[0]} ${style.color[1]} ${style.color[2]} ${style.color[3]} ${style.pulse} ${style.fill.to_bits()}" }
+
+/// By province how its area looks, for each half.
+fn tell_painting(painting: map.modes.Painting, name: str, mut out: Out) {
+    for half in 0u64..2 {
+        let what = match painting.channels[half] { .Strategic => "seas", .Country => "countries", .Mode => "mode", .Second => "second", .Empty => "nothing" }
+        let constants = if painting.constants[half] is .Some(own) { "${own[0].to_bits()} ${own[1].to_bits()}" } else { "-" }
+        let lines: Vec<str> = ["$what $constants"]
+        match painting.channels[half] {
+            .Strategic => tell_plane(painting.strategic, mut lines)
+            .Country => tell_plane(painting.country, mut lines)
+            .Mode => tell_plane(painting.mode, mut lines)
+            .Second => tell_plane(painting.second, mut lines)
+            .Empty => {}
+        }
+        out.lines("$name half $half", lines)
+    }
+    let quiet = match painting.quiet { .Some(.Occupies(slot)) => "$slot occupies nothing", .Some(.Networks(slot)) => "$slot has no networks", .None => "-" }
+    let told: Vec<str> = [quiet]
+    for line in painting.warnings { told.push(line.clone()) }
+    out.lines("$name told", told)
+}
+
+priv fn tell_plane(plane: map.modes.Plane, mut lines: Vec<str>) {
+    lines.push(if plane.thickness is .Some(own) { "band ${own.to_bits()}" } else { "band by size" })
+    for province in 0..plane.area_of.len() {
+        let area = plane.areas[plane.area_of[province].to_u64()]
+        if area.key != 0 { lines.push("$province ${area.key} ${std.text.fmt_hex_u64(area.color.to_u64(), 6)} ${area.alpha} ${area.attributes} ${area.pulses} ${area.fill.to_bits()}") }
+    }
+}
+
+fn tell_stripes(stripes: map.modes.Stripes, name: str, mut out: Out) {
+    let colors: Vec<str> = ["$at ${std.text.fmt_hex_u64(stripes.colors[at].to_u64(), 8)}" for at in 0..stripes.colors.len() if stripes.colors[at] != 0]
+    out.lines(name, colors)
+    let refused: Vec<str> = ["${one.1} ${one.0}" for one in stripes.refused]
+    out.lines("$name told", refused)
+}
+
+/// The names over groups of countries, and what the pointer says of the infrastructure.
+priv fn tell_names(basis: map.world.Basis, stage: Stage, modes: map.modes.Modes, name: str, mut out: Out) fails { Broken } {
+    let (hour, viewer) = (stage.hour(), stage.viewer()?)
+    tell_groups("$name players", try map.modes.GroupLabels.of_players(hour, viewer), mut out)
+    tell_groups("$name factions", try map.modes.GroupLabels.of_factions(hour, viewer, modes, basis.texts), mut out)
+    let lines: Vec<str> = []
+    basis.provinces.definitions.for_each { id, _ =>
+        let level = try modes.infrastructure_level(hour, id)
+        if level is .Ok(own) { lines.push("$id $own") } else if level is .Err(refused) { lines.push("$id !${refused.why}") }
+    }
+    out.lines("$name infrastructure", lines)
+}
+
+priv fn tell_groups(name: str, read: Result<map.modes.GroupLabels, map.hour.Withheld>, mut out: Out) {
+    match read {
+        .Ok(labels) => {
+            let lines: Vec<str> = ["others ${labels.others_named}"]
+            for one in labels.groups {
+                let said = match one.name { .Ok(own) => own.clone(), .Err(why) => "!$why" }
+                lines.push("${one.slot} ${one.group} $said")
+            }
+            out.lines(name, lines)
+        }
+        .Err(refused) => out.lines(name, ["!${refused.why}"])
+    }
+}
+
+/// The modes of the recording's mods.
+fn tell_scripted(bench: Bench, on: record.file.Recording, hours: Vec<record.file.RunHour>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>, mut out: Out) needs { All } fails { Broken } {
+    let notes: Vec<str> = []
+    let modes = map.modes.Modes.read(bench.basis, mut notes) catch { content.Failure { why, .. } => fail Broken { why } }
+    let seas = map.modes.SeaRules.of(bench.basis)
+    out.lines("notes", notes)
+    let every: Vec<map.modes.MapMode> = [map.modes.MapMode.Scripted(own.name.clone()) for own in modes.scripted.modes]
+    let stage = Stage.of(bench.basis, on, every)
+    let folds = Folds.nothing()
+    let facts = script.triggers.Facts.read(bench.basis.layers(), script.triggers.ReadBefore {}, rules) catch { content.Failure { why, .. } => fail Broken { why } }
+    let kept = record.hour.Kept.nothing()
+    for at in hours {
+        stage.show(bench.basis, on, at)
+        let name = "${at.run} ${at.hour}"
+        let read = try folds.read(bench, seas, stage)
+        if read is .Err(broken) {
+            out.lines("$name refused", [broken.why.clone()])
+            continue
+        }
+        let world = script.triggers.World.read(on, kept, at, at.hour)
+        world.learn(bench.basis.layers())
+        let code = script.triggers.Code.new(.Caller)
+        let given = script.triggers.Given { world, facts, words: bench.basis.layers().words(), battle: .None, code, texts: .Some(bench.basis.texts) }
+        for mode in modes.scripted.modes {
+            let read_mode = try modes.script(mode.name, given, stage.hour(), stage.viewer()?)
+            match read_mode {
+                .Ok(program) => {
+                    let made = map.modes.PaintGiven { hour: stage.hour(), viewer: stage.viewer()?, territory: folds.territory, dominance: folds.dominance, modes }
+                    folds.painting.take_script(program.apply(.None), made)
+                    tell_painting(folds.painting, "$name ${mode.name}", mut out)
+                }
+                .Err(refused) => out.lines("$name ${mode.name} refused", [refused.why.clone()])
+            }
+        }
+    }
+}
