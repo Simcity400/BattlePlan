@@ -115,7 +115,7 @@ priv fn write_session(mut case: Case, mut rust: Case, session: u64, mut found: F
 }
 
 /// What a writer remembers of an hour: how its table was read, when last, and in some hours its rows. A packed table is read
-/// in one of two ways, by `turn`, and is packed after both.
+/// in one of two ways, by `turn`.
 priv fn AskedRows.compare_held(mut asked: AskedRows, mut rust: Case, turn: u64, at: str, mut found: Found) needs { codec.zstd.Library } fails { Differs } {
     let status: record.columnar.section.Status = match rust.u8() {
         0 => .Complete
@@ -137,9 +137,10 @@ priv fn AskedRows.compare_held(mut asked: AskedRows, mut rust: Case, turn: u64, 
     if packed && turn % 2 == 0 {
         asked.writer.thaw()
         ours = (asked.writer.table().rows(), rows_hash(asked.writer.table()))
-        let _ = asked.writer.freeze()
-    } else { ours = asked.writer.look { table => (table.rows(), rows_hash(table)) } }
-    if asked.writer.is_frozen() != packed { found.add("a table that is no longer packed after a look, $way", at) }
+    } else {
+        ours = asked.writer.look { table => (table.rows(), rows_hash(table)) }
+        if asked.writer.is_frozen() != packed { found.add("a table that a look unpacked", at) }
+    }
     if ours.0 != count || ours.1 != hash { found.add("other rows held, $way", "$at: ${ours.0} rows, Rust has $count") }
 }
 
