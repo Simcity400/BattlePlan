@@ -2,7 +2,8 @@
 /// `CounterReport`).
 namespace map.counters.naval
 
-/// The lines in the order of the app's list. Those about land stand between `Windows` and `Results`: M15 puts them there.
+/// The lines in the order of the app's list. Lines about land stand before `PortFlags`, between `PortFlags` and `Forces`, and between `Windows` and
+/// `Results`: `map.counters.land.LandNoteGroup` has the whole order, and M15 puts them together.
 @derive(Copy, Eq, std.arena.Ordinal)
 pub enum NoteGroup {
     PortFlags
@@ -106,8 +107,10 @@ fn take_told(mut into: Vec<(str, Vec<u64>)>, told: [(str, Vec<u64>)]) { for one 
 /// Adds the finished lines of a group, in the app's words and order.
 ///
 /// ```
-/// for group in [NoteGroup.PortFlags, .Forces, .MapIcons, .KeptWindows, .BattleGrids, .Counters, .Windows] { canvas.notes.put_lines(group, mut lines) }
-/// // M15: the lines about land
+/// canvas.notes.put_lines(.PortFlags, mut lines)
+/// // M15: the lines about the places of guns and about shared sight
+/// for group in [NoteGroup.Forces, .MapIcons, .KeptWindows, .BattleGrids, .Counters, .Windows] { canvas.notes.put_lines(group, mut lines) }
+/// // M15: the other lines about land
 /// for group in [NoteGroup.Results, .Missions] { canvas.notes.put_lines(group, mut lines) }
 /// ```
 pub fn SeaNotes.put_lines(notes: SeaNotes, group: NoteGroup, mut lines: Vec<str>) {
