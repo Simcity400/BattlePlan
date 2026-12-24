@@ -1,0 +1,31 @@
+commit     7d6d22e787, with the joined branch, E2, E3, E4, E5, E6 and E7 merged on 24 December. Later commits change nothing in the folders
+reference  the readers of the crates at b74e6a7415, by the example `research` of the branch blood/E13-reference, 30a23131a3
+compiler   the pin of blood/toolchain/pin.toml; the shipped build, made on Linux for Windows. The patched compiler (8f883a1) passes
+           check and all 117 tests; the comparison program was not built with it
+reader     nobody yet: a second agent has to read the code (plan 4.2, 4)
+
+python blood/apps/parity/E13/compare.py OUT GAME_FILE TRACE CAPTURES --rust research --built parity_e13 ...
+    the day, 26 hours                                  10783085 lines, 0 places differ
+    the paused game, and 12 times one word in 20,000    3183653 lines, 0 places differ
+    4 made games of the day's last hour, each also
+    3 times with one word in 200,000                    5728061 lines, 0 places differ
+    4 made games of the paused hour                     1813070 lines, 0 places differ
+Refusals are equal too, word for word, also where two things are broken at once.
+At many hours some bytes are older than the hour, because the trace has what the collector last read at an address. Both sides
+read the same bytes, so the comparison is one of the readers, not of the values of that hour.
+
+wrong values: 36, one in each reader of both folders, all in one build (e13-work/wrong.py), compared in one made game. 36 found, each in
+the rows of its own reader. technology.blood and technology_status.blood change the same rows, but not the same column.
+
+blood test pkg/engine/research pkg/engine/projects: 117 passed, on Linux and on Windows, with --guard, with BLOOD_RT_SCRUB=1 and with
+BLOOD_CPU=generic (these three on Linux).
+Rust tests that are not ported: how often and how much is read, capacities and counting without rows; the carried and confirmed
+designs, which no product code uses; tests/native of engine-visibility (fleet_names, unit_scale), which test readers of ships, wings
+and bases.
+
+reached by unit tests only: a sharing group's member without the technology, a reader in the layout before 1.20.2, the refusals of
+objects that a damaged word does not happen to hit.
+reached by nothing: CensusWalk.hint, which only announces reads; CensusWalk.resolve_operative and operative_resolved by themselves
+(CensusWalk.operative is made of them).
+catch_unwind: none in these six crates.
+speed: not timed. Linux: the tests ran there, the comparison not.
