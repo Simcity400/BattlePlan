@@ -280,6 +280,7 @@ fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: s
     let products = content.names.key_name_products.KeyNameProducts.read(layers, try content.defines.read(layers))?
     if part == "raids" { return raids_told(mut out, layers, products)? }
     if part == "pools" { return pools(mut out, layers, products.names)? }
+    if part == "categories" { return categories_told(mut out, layers, products.names) }
     focuses(mut out, layers, products.names)?
     raids_told(mut out, layers, products)?
     name_groups(mut out, layers, products.names)
@@ -291,7 +292,7 @@ fn content_told(mut out: std.bytes.Bytes, layers: content.layers.Layers, work: s
     push_binds(mut out, layers, user, stack)
     for at in 0..PLAYERS { push_binds(mut out, layers, "$work/players/$at", "$at") }
 }
-/// Mounts the game with the mods of a user folder and answers; of the parts `raids` and `pools` only these.
+/// Mounts the game with the mods of a user folder and answers; of the parts `raids`, `categories` and `pools` only these.
 fn mounted(mut out: std.bytes.Bytes, move words: content.script.Vocabulary, work: str, game: str, stack: str, part: str) needs { content.Reading, sys.maths.C, lua.Native } fails { content.Failure } {
     let user = "$work/stacks/$stack"
     let mount = gathered(work, game, stack)?

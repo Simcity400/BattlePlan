@@ -56,12 +56,25 @@ test "the grants of each kind of building by its token" {
     assert lists.len() == 3 && lists.get_cloned(10) == .Some(.Ok([(1, 5)])) && lists.get_cloned(11) == .Some(.Err("building lost's resource grants are refused: odd")) && lists.get_cloned(12) == .Some(.Err("building twice is declared more than once with resource grants"))
 }
 
+@budget(max_heap_allocs: 0, max_buffer_copies: 0)
+priv fn letters_without_a_copy(names: content.tables.table_access.TokenNames, keys: content.tables.table_access.TokenKeys) -> [u64; 3] fails { content.tables.table_access.TokenError } {
+    let letters: [u64; 3] = [0; 3]
+    names.for_each { _, name => letters[0] += name.len() }
+    names.for_each_matching(keys, { _, name => letters[1] += name.len() })
+    letters[2] = names.name(2)?.len()
+    letters
+}
+test "the names of tokens are lent from the rows" {
+    let literals: Vec<Vec<u8>> = [std.bytes.of_str(text) for text in ["none", "a name that is longer than what fits in place", "steel", "a\0b"]]
+    let names = content.tables.table_access.TokenNames.new([0, 2, 5, 6], literals, true)?
+    assert letters_without_a_copy(names, content.tables.table_access.TokenKeys.new(["steel"]))? == [50, 5, 45]
+}
 test "a token's name, and the token of a key" {
     let literals: Vec<Vec<u8>> = [std.bytes.of_str(text) for text in ["none", "Oil", "steel", "a\0b", "STEEL"]]
     let names = content.tables.table_access.TokenNames.new([0, 2, 5, 6, 9], literals, true)?
-    assert names.name(2)? == "Oil"
+    assert names.name(2)? == b"Oil"
     let refused: Vec<str> = []
-    for token in [0u32, 3, 6] { refused.push(match (try names.name(token)) { .Ok(name) => name.clone(), .Err(why) => why.text() }) }
+    for token in [0u32, 3, 6] { if (try names.name(token)) is .Err(why) { refused.push(why.text()) } }
     assert refused == ["token 0 stands for every key the lexer rejects", "token 3 is not in lexical tokens", "token 6 is not spelled as text"]
     let partly = content.tables.table_access.TokenNames.new([2], [std.bytes.of_str("Oil")], false)?
     assert (try partly.name(3)) == .Err(content.tables.table_access.TokenError.Missing(3))

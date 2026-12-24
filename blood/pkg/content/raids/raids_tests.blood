@@ -92,7 +92,13 @@ test "what a raid's success hangs on" {
     }
     // What stood before the fault is kept.
     let odd = content.raids.tooltips.read(content.script.sample_items("days_to_prepare = 4 success_factors = 3 days_to_prepare = 5"))
-    assert odd.days_to_prepare == 4 && odd.refused is .Some(_) && odd.success.modifiers.is_empty()
+    assert odd.days_to_prepare == 4 && odd.refused == .Some("success_factors is not a block") && odd.success.modifiers.is_empty()
+    let told: Vec<str> = []
+    for text in ["target_loc_key = { a }", "success_factors = { success = 3 }", "success_factors = { success = { radar = 5 } }"] {
+        let own = content.raids.tooltips.read(content.script.sample_items(text))
+        told.push(own.refused.clone() ?? "-")
+    }
+    assert std.text.join(told, " / ") == "target_loc_key: a block where one value is stored / success_factors.success is not a block / radar is not a block"
 }
 
 test "arrows by their words, and a raid's picture" {

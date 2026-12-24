@@ -201,9 +201,11 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
         layers.push(user_layer)
     }
 
+    // A DLC that comes later is for the next mount.
+    let unasked = Seen.new()
     let integrated = joined(game_dir, "integrated_dlc")
     if is_folder(integrated) {
-        for descriptor in sorted_descriptors(integrated)? {
+        for descriptor in sorted_descriptors(integrated, mut unasked)? {
             let parent = folder_of(descriptor)
             let prefix = normalize_text(cut(parent, game_dir.len() + 1, parent.len()))?
             let layer = new_layer(.Builtin, prefix.clone(), .Folder(parent))
@@ -218,7 +220,7 @@ priv fn gather_from(options: GatherOptions, recorded: Option<view Identity>, mut
     for path in launcher.disabled_dlcs { disabled.push(normalize_text(path)?) }
     let found: Vec<(Layer, Dlc)> = []
     let dependent: Vec<str> = []
-    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity)? } else { sorted_descriptors(joined(game_dir, "dlc"))? }
+    let installed: Vec<str> = if recorded is .Some(identity) { recorded_descriptors(game_dir, options.dlc_order.clone() ?? [], identity)? } else { sorted_descriptors(joined(game_dir, "dlc"), mut unasked)? }
     for descriptor in installed {
         if disabled.contains(normalize_text(cut(descriptor, game_dir.len() + 1, descriptor.len()))?) { continue }
         let id = last_name(folder_of(descriptor))
@@ -456,9 +458,10 @@ priv fn enabled_mod(descriptor: str, id: str, user_dir: str, workshop: Option<st
 }
 
 /// The descriptors of the DLC that a recording names, sorted.
-priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity) -> Vec<str> needs { std.sys.Fs } fails { content.Failure } {
+priv fn recorded_descriptors(game_dir: str, wanted: Vec<str>, identity: Identity) -> Vec<str> needs { content.Files } fails { content.Failure } {
     let folder = joined(game_dir, "dlc")
-    let found: Vec<str> = if wanted.len() > 0 && (std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }) { sorted_descriptors(folder)? } else { [] }
+    let unasked = Seen.new()
+    let found: Vec<str> = if wanted.len() > 0 && (std.sys.Fs.exists(folder) catch { std.sys.IoError { kind, .. } => fail system(kind) }) { sorted_descriptors(folder, mut unasked)? } else { [] }
     let out: Vec<str> = []
     for dlc in identity.dlc {
         if !wanted.contains(dlc.id) { continue }

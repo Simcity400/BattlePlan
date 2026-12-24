@@ -4,14 +4,30 @@ namespace content.graphics
 priv fn sprites(folder: str, text: str) -> content.graphics.gfx.SpriteSet needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let mount = content.script.sample_mount(folder, [("interface/made.gfx", text.clone())])?
     defer content.script.close_sample(move mount)
+    mount.words = sprite_words()
+    content.graphics.gfx.read(mount.layers())?
+}
+/// The sprites of a game with a mod that it is not proven to have loaded.
+priv fn doubted_sprites(folder: str, game: str, changed: str) -> content.graphics.gfx.SpriteSet needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let root = folder.replace("\\", "/")
+    content.layers.installation(root)?
+    content.layers.put("$root/steamapps/common/Game/interface/made.gfx", game)?
+    content.layers.put("$root/steamapps/workshop/content/394360/111/interface/changed.gfx", changed)?
+    let (mount, _) = content.layers.gather(content.layers.options_of(root))?
+    defer content.script.close_sample(move mount)
+    mount.words = sprite_words()
+    for layer in mut mount.layers { if layer.role == .Mod { layer.unproven = .Some("nobody saw it") } }
+    content.graphics.gfx.read(mount.layers())?
+}
+priv fn sprite_words() -> content.script.Vocabulary {
+    let base = content.script.sample_words()
     let words: Vec<(u32, str)> = []
     let number: u32 = 100
     for word in ["spritetypes", "spritetype", "name", "texturefile", "noofframes"] {
         words.push((number, word.clone()))
         number += 1
     }
-    mount.words = content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, [], true, [])), mount.words.registries.clone(), .Ok(mount.words.auxiliary.clone()), mount.words.variables.clone())
-    content.graphics.gfx.read(mount.layers())?
+    content.script.Vocabulary.new(.Ok(exe.keywords.KeywordTables.synthetic(words, [], true, [])), base.registries.clone(), .Ok(base.auxiliary.clone()), base.variables.clone())
 }
 test "a sprite has its texture and its frames, and one that no file declares is named" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
@@ -26,6 +42,30 @@ test "a sprite has its texture and its frames, and one that no file declares is 
         assert (try set.declared("GFX_none")) == .Ok(false)
         let missed: Option<content.graphics.gfx.SpriteType> = try set.lookup("GFX_none")
         assert missed is .None
+    }
+}
+const BROKEN: str = "spriteTypes = { spriteType = { name = \"GFX_Broken\" noOfFrames = -2 } spriteType = { name = \"gfx_low\" noOfFrames = -3 } spriteType = { name = \"GFX_Low\" } spriteType = { name = \"GFX_mended\" noOfFrames = -4 } spriteType = { name = \"GFX_mended\" } spriteType = { name = \"GFX_good\" } }"
+test "a sprite is refused by its last declaration, and with a name in small letters all that differ only in capitals" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-graphics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let set = sprites(folder.path(), BROKEN)?
+        assert set.names() == ["GFX_good", "GFX_mended"] && set.refused_names() == [("GFX_Broken", "interface/made.gfx: its noOfFrames is -2"), ("gfx_low", "interface/made.gfx: its noOfFrames is -3")]
+        assert set.refused.len() == 3 && set.refused[0] == "interface/made.gfx: sprite \"GFX_Broken\" is refused: its noOfFrames is -2"
+        assert (try set.declared("GFX_Low")) == .Err(content.Refused { why: "sprite GFX_Low is refused: interface/made.gfx: its noOfFrames is -3" })
+        assert set.refusal("GFX_mended") is .None && set.refusal("gfx_broken") is .None
+    }
+}
+test "a mod that may not have been loaded withholds what it names, but a sprite that its own declaration refuses keeps that reason" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-graphics")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let set = doubted_sprites(folder.path(), BROKEN, "spriteTypes = { spriteType = { name = \"GFX_BROKEN\" } spriteType = { name = \"GFX_Good\" } }")?
+        let doubt = "is withheld: Mine could change it, and nobody saw it"
+        assert set.names() == ["GFX_mended"] && set.refusal("GFX_Broken") == .Some("sprite GFX_Broken is refused: interface/made.gfx: its noOfFrames is -2")
+        // The names in small letters stand for every other spelling.
+        assert set.refusal("GFX_good") == .Some("sprite GFX_good is refused: GFX_good $doubt") && set.refusal("GFX_BROKEN") == .Some("sprite GFX_BROKEN is refused: gfx_broken $doubt")
+        assert set.refusal("GFX_mended") is .None && set.refusal("GFX_none") is .None && set.misses() is .None
     }
 }
 

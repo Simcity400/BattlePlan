@@ -36,9 +36,12 @@ test "an ability has a picture, texts, modifiers for terrain and effects; the fi
 priv fn categories(folder: str, files: [(str, str)]) -> content.units.state_categories.Database needs { content.Reading } fails { content.Failure, std.sys.IoError } {
     let mount = content.script.sample_mount(folder, files)?
     defer content.script.close_sample(move mount)
-    content.units.state_categories.read(mount.layers(), content.script.sample_names())?
+    // Whether a name that nobody declares is a modifier can't be said then.
+    let names = content.script.sample_names()
+    names.effects.modifiers_gap = .Some("a file")
+    content.units.state_categories.read(mount.layers(), names)?
 }
-test "a state category keeps its first spelling and its last colour, and a file that can't be read leaves all in doubt" {
+test "a state category keeps its first spelling and its last colour" {
     provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
         let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
         defer std.r#test.TempDir.close_quiet(move folder)
@@ -48,5 +51,17 @@ test "a state category keeps its first spelling and its last colour, and a file 
         assert own.color("town")? == .Some([0.0f32, 1.0f32, 0.0f32, 1.0f32]) && own.color("plain")? is .None
         assert own.find("TOWN")? is .Some(name) && name == b"Town"
         assert (try own.color("nothing")) == .Err(content.Refused { why: "state category nothing is not declared" })
+    }
+}
+test "a file of state categories that can't be read leaves the names and colours of all in doubt, and the first such file is told" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-units")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let own = categories(folder.path(), [("common/state_category/a.txt", "state_categories = { town = { color = { 255 0 51 } } }"), ("common/state_category/b.txt", "state_categories = { lost = { nobody_knows { 1 } } }"), ("common/state_category/c.txt", "state_categories = { more = { nor_this { 1 } } }")])?
+        let why = "State categories unavailable in common/state_category/b.txt: state categories: line 1: nobody_knows has a block value, which modifier value reader reads as its value when nobody_knows is registered (the block's contents then read as the enclosing entries) and skips otherwise; the content does not say which"
+        assert own.notes.len() == 2 && own.notes[0] == why && own.notes[1].starts_with("State categories unavailable in common/state_category/c.txt: ")
+        let refused: Result<Option<[f32; 4]>, content.Refused> = .Err(content.Refused { why: "state-category definitions uncertain: $why" })
+        assert (try own.color("town")) == refused && (try own.color("nothing")) == refused
+        assert (try own.find("town")) is .Err(told) && told.why == "state-category definitions uncertain: $why"
     }
 }

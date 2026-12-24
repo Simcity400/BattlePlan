@@ -1,6 +1,6 @@
 Unit C5: pkg/content units, graphics, focus, raids, settings, tables, aircraft
 WAITING for R1, R2 and R6: what of Rust's dashboard-tables works on a recording's rows (see WAITS)
-commit       the one that adds this file, on blood/C5, with blood/C1, C2 and C3 after their repairs and t3/rewrite-repo-in-blood-1 merged
+commit       the one that adds this file, on blood/C5, with blood/C1, C2 and C3 after their repairs and t3/rewrite-repo-in-blood-1 (d41bf89e60) merged
 reference    19f46a0997afac7d24e5ef193b7c21d30d042dbb; the Rust side is the branch blood/C5-reference, built on Boat
 compiler     v0.0.19; the patched one accepts the whole tree and passes the same tests
 
@@ -43,6 +43,8 @@ aircraft:gone: 0 of 14509 lines differ
 aircraft:broken-1: 0 of 14418 lines differ
 aircraft:broken-2: 0 of 14491 lines differ
 In all 2,374,205 lines of 37 kinds, 0 differ. Not timed.
+They ran at 6008be4e17. After the last merge (the joined branch at d41bf89e60, C2, C3) content, content:broken-1, raids:raids, pools:pools-good and rest
+ran again: 0 differ. The seven folders were searched for the five forms that also the patched compiler lets through in silence: none.
 The Rust answers of settings, documents, sprites and aircraft were partly made by the first round's oracle: their Rust source has not changed since,
 except for its comments.
 
