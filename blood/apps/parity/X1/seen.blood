@@ -1,0 +1,118 @@
+/// What stands in the window for whoever looks at it, read back from the system and not from the card. The window lies beside every
+/// screen and takes no focus, so nobody sees it.
+namespace x1
+
+const FAR_OUT: i32 = -20_000
+/// Is shown, takes no focus and has no place in the taskbar.
+const VISIBLE_POPUP: u32 = 0x9000_0000
+const QUIETLY: u32 = 0x0800_0080
+/// Of `PrintWindow`: with what the graphics card drew.
+const WITH_THE_CARDS: u32 = 2
+/// `ZPixmap`.
+const WHOLE_PIXELS: i32 = 2
+const EVERY_PLANE: u64 = 0xffff_ffff_ffff_ffff
+
+priv fn open_seen_window() -> Option<wgpu.Window> needs { Windows } {
+    if std.os.target() is .Windows {
+        let instance = Windows.module(0)
+        let window = Windows.create(QUIETLY, DIALOG_CLASS, 0, VISIBLE_POPUP, FAR_OUT, FAR_OUT, PLACE_WIDTH.to_i32(), PLACE_HEIGHT.to_i32(), 0, 0, instance, 0)
+        if window == 0 { .None } else { .Some(.Windows { instance, window }) }
+    } else {
+        let opened = open_window()
+        if opened is .Some(.X11 { display, window }) {
+            let _ = Windows.map_window(display, window)
+            let _ = Windows.flush(display, 0)
+        }
+        opened
+    }
+}
+
+/// The colour in the middle of the window as red, green and blue in hexadecimal digits.
+priv fn middle(shown: wgpu.Window) -> str needs { Windows } {
+    let (x, y) = ((PLACE_WIDTH / 2).to_i32(), (PLACE_HEIGHT / 2).to_i32())
+    let color: u32 = 0
+    if std.os.target() is .Windows {
+        if shown is .Windows { window, .. } {
+            let screen = Windows.screen(0)
+            let place = Windows.new_place(screen)
+            let picture = Windows.new_picture(screen, PLACE_WIDTH.to_i32(), PLACE_HEIGHT.to_i32())
+            let before = Windows.choose(place, picture)
+            let _ = Windows.print(window, place, WITH_THE_CARDS)
+            let read = Windows.pixel(place, x, y)
+            // Windows has red in the lowest byte.
+            color = (read & 0xff) << 16 | read & 0xff00 | read >> 16 & 0xff
+            let _ = Windows.choose(place, before)
+            let _ = Windows.drop_picture(picture)
+            let _ = Windows.drop_place(place)
+            let _ = Windows.drop_screen(0, screen)
+        }
+    } else {
+        if shown is .X11 { display, window } {
+            let _ = Windows.flush(display, 0)
+            let image = Windows.image(display, window, x, y, 1, 1, EVERY_PLANE, WHOLE_PIXELS)
+            if image != 0 {
+                color = (Windows.pixel_of(image, 0, 0) & 0xff_ffff).to_u32()
+                let _ = Windows.drop_image(image)
+            }
+        }
+    }
+    let digits = "0123456789abcdef"
+    let out = ""
+    for place in 0u32..6 {
+        let digit = (color >> (20 - place * 4) & 15).to_u64()
+        out.push(digits[digit..digit + 1])
+    }
+    out
+}
+
+priv fn rest(milliseconds: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(milliseconds.to_i64())) }
+
+/// Looks until the colour is `wanted`, for ten seconds at most, because the system shows a picture when it finds the time.
+priv fn seen_soon(shown: wgpu.Window, wanted: str) -> str needs { Windows, std.sys.Clock } {
+    let found = middle(shown)
+    for _ in 0..100 {
+        if found == wanted { return found }
+        rest(100)
+        found = middle(shown)
+    }
+    found
+}
+
+/// Clears the next picture to a colour, and shows it or gives it back unseen.
+priv fn paint(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat, clear: wgpu.Color, shows: bool) -> bool needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Ready { texture, .. } = surface.acquire(card)? else { return false }
+    defer texture.release()
+    let view = card.new_view(texture, wgpu.ViewAsk { format })?
+    defer view.release()
+    let encoder = card.encoder()
+    wgpu.RenderPass.end(encoder.render("", [wgpu.ColorAttachment { view, load: .Clear, clear }], .None))
+    let _ = card.send_one(encoder.finish()?)?
+    if shows { surface.present(card)? }
+    true
+}
+
+/// A red picture is shown, twenty blue ones fail, a green one is shown. The oracle draws no blue ones, as the Rust app skips a frame it
+/// cannot show, and says the same.
+pub fn seen(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_seen_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let wanted = plain_ask(surface, card)?
+    surface.configure(card, wanted)?
+    let first = paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.8, g: 0.0, b: 0.0, a: 1.0 }, true)?
+    let red = seen_soon(place, "cc0000")
+    let failed: u32 = 0
+    for _ in 0..20 { if paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.0, g: 0.0, b: 0.8, a: 1.0 }, false)? { failed += 1 } }
+    rest(500)
+    let still = middle(place)
+    let next = paint(mut card, mut surface, wanted.format, wgpu.Color { r: 0.0, g: 0.8, b: 0.0, a: 1.0 }, true)?
+    say("seen $red, half a second later $still, and then ${seen_soon(place, "00cc00")}")?
+    let marks = Marks {}
+    marks.mark(first && next && failed == 20 && red == "cc0000" && still == red, "$failed of 20 blue pictures failed behind a red one, and none of it was to be seen")?
+    marks.failed == 0
+}

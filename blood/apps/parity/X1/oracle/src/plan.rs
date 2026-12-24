@@ -251,4 +251,5 @@ pub enum Step {
     TextureToBuffer { buffer: usize, offset: u64, row: u32, rows: u32, texture: usize, at: Texels, size: [u32; 3] },
     TextureToTexture { texture: usize, at: Texels, into: usize, into_at: Texels, size: [u32; 3] },
     Resolve { set: usize, first: u32, count: u32, to: usize, to_at: u64 },
+    NextList,
 }

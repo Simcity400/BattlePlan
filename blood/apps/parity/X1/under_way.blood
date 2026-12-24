@@ -108,19 +108,99 @@ priv fn asked_too_early(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu
     marks.mark(before == 3 && refused == 14 && shown == 7, "with a picture out another picture and another size were refused $refused times of 14, and $shown of 7 pictures were shown all the same")?
 }
 
-/// Pictures that are given back without being shown, as when a frame fails.
-priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
-    let wanted = plain_ask(surface, card)?
+/// Nine tenths of a second, in nanoseconds. wgpu waits for a window's picture no longer than a second.
+const LONG: u64 = 900_000_000
+
+/// What became of frames of which some failed.
+@derive(Copy)
+priv struct Turns {
+    shown: u64 = 0
+    failed: u64 = 0
+    /// Turns without a picture, whatever the window said instead.
+    empty: u64 = 0
+    /// Pictures behind a failed frame that came only when wgpu had waited as long as it does at most. A busy computer can hold up one
+    /// or two of them, and a turn that is gone holds up nearly all.
+    late: u64 = 0
+}
+
+/// Draws a frame that fails or one that is shown. Every other one that fails is not even drawn, and the rest is sent and goes back unseen.
+/// Nothing else is done about a frame that failed.
+priv fn Turns.turn(mut turns: Turns, mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat, fails: bool) needs { wgpu.Gpu, std.sys.Clock } fails { wgpu.CardFault } {
+    let from = std.sys.Clock.now()
+    let acquired = surface.acquire(card)?
+    let waited = std.sys.Clock.now() - from
+    let .Ready { texture, .. } = acquired else {
+        turns.empty += 1
+        return
+    }
+    defer texture.release()
+    if turns.failed > 0 && waited > LONG { turns.late += 1 }
+    if !fails || turns.failed % 2 == 0 { draw_into(mut card, texture, format, .None)? }
+    if fails {
+        turns.failed += 1
+        return
+    }
+    surface.present(card)?
+    turns.shown += 1
+}
+
+/// Pictures that are given back without being shown, as when a frame fails: twenty in a row, every third one, and one before each new
+/// size. The window goes on each time, and only the driver could tell that anything had happened.
+priv fn given_back(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let plain = plain_ask(surface, card)?
+    for latency in 1u32..4 {
+        let wanted = wgpu.SurfaceAsk { latency, ..plain }
+        surface.configure(card, wanted)?
+        let (row, third, sizes) = (Turns {}, Turns {}, Turns {})
+        for turn in 0..23 { row.turn(mut card, mut surface, wanted.format, turn < 20)? }
+        marks.mark(row.failed == 20 && row.shown == 3 && row.empty == 0 && row.late < 10, "at most $latency waiting: ${row.failed} of 20 frames in a row failed and ${row.shown} of 3 behind them were shown, ${row.empty} turns had no picture, ${row.late} pictures were late")?
+        for turn in 0..30 { third.turn(mut card, mut surface, wanted.format, turn % 3 == 2)? }
+        marks.mark(third.failed == 10 && third.shown == 20 && third.empty == 0 && third.late < 10, "at most $latency waiting: ${third.shown} of 20 frames were shown while every third failed, ${third.empty} turns had no picture, ${third.late} pictures were late")?
+        for step in 0u32..10 {
+            sizes.turn(mut card, mut surface, wanted.format, true)?
+            surface.configure(card, wgpu.SurfaceAsk { width: 200 + step, ..wanted })?
+        }
+        for _ in 0..3 { sizes.turn(mut card, mut surface, wanted.format, false)? }
+        marks.mark(sizes.failed == 10 && sizes.shown == 3 && sizes.empty == 0 && sizes.late < 5, "at most $latency waiting: a frame failed before each of ten new sizes and ${sizes.shown} of 3 behind them were shown, ${sizes.empty} turns had no picture, ${sizes.late} pictures were late")?
+    }
+    let answers: Vec<str> = []
+    surface.configure(card, plain)?
+    for _ in 0..4 {
+        answers.push(next_word(mut surface, card)?)
+        let nothing = try surface.configure(card, wgpu.SurfaceAsk { width: 0, ..plain })
+        answers.push(if nothing is .Err(_) { next_word(mut surface, card)? } else { "no size was taken" })
+        surface.configure(card, plain)?
+    }
+    let told = std.text.join(answers, ", ")
+    let after = show(mut card, mut surface, plain)?
+    marks.mark(told == "success, outdated, success, outdated, success, outdated, success, outdated" && after == 3, "a size that is refused behind a failed frame leaves the window to be set up again: $told, then $after of 3 pictures")?
+}
+
+/// With Direct3D 12 the program waits before it draws until the window has a turn for it, and not only when it shows what it drew: else
+/// more pictures would lie waiting than were asked for. A computer that is too busy to be ahead of the screen has nothing to wait for,
+/// so it gets some more rounds.
+priv fn waits_its_turn(mut marks: Marks, mut card: wgpu.Card, place: wgpu.Window) needs { wgpu.Gpu, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    if card.about.backend != .Dx12 { return }
+    let surface = card.new_surface(place)?
+    defer wgpu.Surface.close(move surface)
+    let wanted = wgpu.SurfaceAsk { latency: 1, ..plain_ask(surface, card)? }
     surface.configure(card, wanted)?
-    let given: u64 = 0
-    for _ in 0..2 {
-        if surface.acquire(card)? is .Ready { texture, .. } {
-            texture.release()
-            given += 1
+    let (waited, rounds): (u64, u64) = (0, 0)
+    while waited < 30 && rounds < 10 {
+        waited = 0
+        rounds += 1
+        for _ in 0..60 {
+            let from = std.sys.Clock.now()
+            let acquired = surface.acquire(card)?
+            if std.sys.Clock.now() - from > 1_000_000 { waited += 1 }
+            if acquired is .Ready { texture, .. } {
+                defer texture.release()
+                draw_into(mut card, texture, wanted.format, .None)?
+                surface.present(card)?
+            }
         }
     }
-    let after = show(mut card, mut surface, wanted)?
-    marks.mark(given == 2 && after == 3, "after $given pictures that were given back unseen the window shows $after of 3")?
+    marks.mark(waited >= 30, "with one picture waiting at most, $waited of 60 were waited for before they were drawn, seen in round $rounds")?
 }
 
 /// The window itself goes while its picture is out. X11 ends a program that draws into a window that is gone, so only Windows is asked.
@@ -165,7 +245,7 @@ priv fn card_first(mut marks: Marks, ask: wgpu.CardAsk, place: wgpu.Window) need
 }
 
 /// Everything but losses, on one card, and then its own end.
-pub fn orders(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+pub fn orders(ask: wgpu.CardAsk) -> bool needs { std.sys.Clock, wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(place) = open_window() else {
         say("NOTE this system opens no window")?
         return false
@@ -175,6 +255,7 @@ pub fn orders(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     {
         let card = wgpu.Card.open(ask)?
         defer wgpu.Card.close(move card)
+        waits_its_turn(mut marks, mut card, place)?
         surface_first(mut marks, mut card, place)?
         {
             let surface = card.new_surface(place)?
@@ -188,6 +269,15 @@ pub fn orders(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     }
     card_first(mut marks, ask, place)?
     marks.failed == 0
+}
+
+/// What the window has as its next picture, which is shown.
+priv fn shown_word(mut card: wgpu.Card, mut surface: wgpu.Surface, format: wgpu.TextureFormat) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    let .Ready { texture, stale } = surface.acquire(card)? else { return next_word(mut surface, card)? }
+    defer texture.release()
+    draw_into(mut card, texture, format, .None)?
+    surface.present(card)?
+    if stale { "suboptimal" } else { "success" }
 }
 
 /// What a window that is gone gives as its next picture, and what the user is told when it can't be set up any more, the driver's
@@ -206,8 +296,8 @@ pub fn broken(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
         surface.present(card)?
         texture.release()
     }
-    let first = next_word(mut surface, card)?
-    say("the next pictures of a window that is gone: $first, ${next_word(mut surface, card)?}")?
+    let first = shown_word(mut card, mut surface, wanted.format)?
+    say("the next pictures of a window that is gone: $first, ${shown_word(mut card, mut surface, wanted.format)?}")?
     let answer = try surface.configure(card, wanted)
     say(if answer is .Err(fault) { fault.told() } else { "it was set up all the same" })?
     true
