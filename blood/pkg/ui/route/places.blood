@@ -1,0 +1,188 @@
+/// The one way from the pointer and the keyboard to whatever they are meant for: menus, bars, dialogs, fields, and the widgets
+/// and maps below them. Whoever shows something lists its places in a layer; the router keeps the one record of what is pointed
+/// at, held down, dragged and focused, and says what was meant.
+///
+/// The rules are those of egui 0.36.2 and of the Rust app's own router: a place is hit from up to five points beside it when
+/// nothing is nearer, a press that moves more than six points or lasts longer than 0.8 seconds is no click, and the keyboard goes
+/// from place to place in the order in which they are listed.
+namespace ui.route
+
+/// Keys that a place wants for itself while it has the keyboard. All others may take the keyboard elsewhere.
+@derive(Copy, Eq)
+pub struct Keeps { pub across: bool = false, pub down: bool = false, pub tab: bool = false, pub escape: bool = false }
+
+/// What can be done to a place. `stops`: the keyboard stops there. `types`: it is a field, and gets everything that is typed.
+/// `is_inner`: something with places of its own, a widget or a map, that is told what the pointer and the keyboard do in it.
+@derive(Copy, Eq)
+pub struct Sense { pub clicks: bool = false, pub drags: bool = false, pub stops: bool = false, pub types: bool = false, pub is_inner: bool = false, pub keeps: Keeps = Keeps {} }
+/// It only shows that it is pointed at, for a tip or the like.
+pub const Sense.HOVER: Sense = Sense {}
+pub const Sense.CLICK: Sense = Sense { clicks: true, stops: true }
+pub const Sense.DRAG: Sense = Sense { drags: true, stops: true }
+pub const Sense.BOTH: Sense = Sense { clicks: true, drags: true, stops: true }
+/// Clicked and dragged by the pointer alone, as a rail or a title bar.
+pub const Sense.HANDLE: Sense = Sense { clicks: true, drags: true }
+pub const Sense.STOP: Sense = Sense { stops: true }
+/// A slider: left and right belong to it.
+pub const Sense.SLIDER: Sense = Sense { clicks: true, drags: true, stops: true, keeps: Keeps { across: true } }
+/// A field of one line. The arrows move in it.
+pub const Sense.FIELD: Sense = Sense { clicks: true, drags: true, stops: true, types: true, keeps: Keeps { across: true, down: true } }
+pub const Sense.INNER: Sense = Sense { stops: true, is_inner: true }
+
+/// `rect` is the part of the place that is seen, in points of the window. One that is scrolled out of sight is a line at the edge.
+@derive(Copy, Eq)
+pub struct Place { pub key: draw.marks.Key, pub rect: draw.marks.Rect, pub sense: Sense }
+
+/// Choices of which one counts, as in a row of buttons: the arrows go around in them and choose.
+pub struct Choice { pub keys: Vec<draw.marks.Key>, pub chosen: Option<draw.marks.Key> }
+
+/// Everything that lies on one plane, a menu or all bars, its places from the lowest to the highest and in the order in which the
+/// keyboard goes through them.
+///
+/// `cover`: where nothing below can be reached. `holds_tab`: Tab goes around in it, as in a menu. `is_popup`: it lies over the page
+/// for a while, and no widget or map gets anything meanwhile. `is_modal`: nothing below it gets the keyboard at all.
+/// `walk`: rows that Up, Down, Home and End go through, from the last to the first again.
+pub struct Layer {
+    pub key: draw.marks.Key
+    pub cover: Option<draw.marks.Rect> = .None
+    pub holds_tab: bool = false
+    pub is_popup: bool = false
+    pub is_modal: bool = false
+    pub places: Vec<Place> = []
+    pub walk: Vec<draw.marks.Key> = []
+    pub choices: Vec<Choice> = []
+}
+pub fn Layer.new(key: draw.marks.Key) -> Layer { Layer { key } }
+/// Takes everything off it, but keeps the memory.
+pub fn Layer.clear(mut layer: Layer) {
+    layer.places.clear()
+    layer.walk.clear()
+    layer.choices.clear()
+}
+
+priv fn place_of(layers: [Layer], key: draw.marks.Key) -> Option<Place> {
+    for back in 0..layers.len() {
+        let l = layers.len() - 1 - back
+        for p in layers[l].places { if p.key == key { return .Some(p) } }
+        if layers[l].key == key && layers[l].cover is .Some(rect) { return .Some(cover_place(layers[l].key, rect)) }
+    }
+    .None
+}
+priv fn layer_of(layers: [Layer], key: draw.marks.Key) -> Option<u64> {
+    for back in 0..layers.len() {
+        let l = layers.len() - 1 - back
+        for p in layers[l].places { if p.key == key { return .Some(l) } }
+    }
+    .None
+}
+/// What covers takes clicks itself, so that they do not fall through.
+priv fn cover_place(key: draw.marks.Key, rect: draw.marks.Rect) -> Place { Place { key, rect, sense: Sense { clicks: true } } }
+/// The lowest layer the keyboard reaches.
+priv fn lowest(layers: [Layer]) -> u64 {
+    let l = layers.len()
+    while l > 0 {
+        l -= 1
+        if layers[l].is_modal { return l }
+    }
+    0
+}
+
+/// How far a place is still hit from, in points.
+priv const REACH: f32 = 5.0f32
+/// How far a pointer may move and how long it may be held for a click, and how soon the second one of two follows.
+pub const CLICK_SLOP: f32 = 6.0f32
+pub const CLICK_SECONDS: f64 = 0.8
+pub const TWICE_SECONDS: f64 = 0.3
+
+priv fn holds(r: draw.marks.Rect, p: draw.marks.Point) -> bool { r.x0 <= p.x && p.x <= r.x1 && r.y0 <= p.y && p.y <= r.y1 }
+priv fn contains(r: draw.marks.Rect, o: draw.marks.Rect) -> bool { r.x0 <= o.x0 && r.y0 <= o.y0 && r.x1 >= o.x1 && r.y1 >= o.y1 }
+/// The square of how far a point is from a box; 0 inside.
+priv fn away(r: draw.marks.Rect, p: draw.marks.Point) -> f32 {
+    let dx: f32 = if r.x0 > p.x { r.x0 - p.x } else { if p.x > r.x1 { p.x - r.x1 } else { 0.0 } }
+    let dy: f32 = if r.y0 > p.y { r.y0 - p.y } else { if p.y > r.y1 { p.y - r.y1 } else { 0.0 } }
+    dx * dx + dy * dy
+}
+priv fn distance(a: draw.marks.Point, b: draw.marks.Point) -> f32 { (a.x - b.x).hypot(a.y - b.y) }
+
+/// A place near the pointer.
+@derive(Copy)
+priv struct Near { place: Place, layer: u64, is_hidden: bool = false }
+/// What a press would click and what it would drag.
+@derive(Copy, Eq)
+priv struct Hits { click: Option<Place> = .None, drag: Option<Place> = .None }
+
+/// Lists what is near `at`, from the lowest to the highest, without what lies below something that covers it.
+priv fn find_near(layers: [Layer], at: draw.marks.Point, mut near: Vec<Near>) {
+    near.clear()
+    for l in 0..layers.len() {
+        if layers[l].cover is .Some(rect) { consider(cover_place(layers[l].key, rect), l, at, mut near) }
+        for p in layers[l].places { if !p.sense.is_inner { consider(p, l, at, mut near) } }
+    }
+    // What fills everything around the pointer hides the layers below its own.
+    let first: u64 = 0
+    for back in 0..near.len() {
+        let own = near[near.len() - 1 - back]
+        first = own.layer
+        if holds(own.place.rect.inset(REACH), at) { break }
+    }
+    near.retain { own => own.layer >= first }
+    for i in 0..near.len() {
+        for j in i + 1..near.len() {
+            if near[j].layer != near[i].layer && contains(near[j].place.rect, near[i].place.rect) {
+                near[i].is_hidden = true
+                break
+            }
+        }
+    }
+    near.retain { own => !own.is_hidden }
+}
+priv fn consider(place: Place, layer: u64, at: draw.marks.Point, mut near: Vec<Near>) {
+    if place.rect.x1 < place.rect.x0 || place.rect.y1 < place.rect.y0 { return }
+    if away(place.rect, at) <= REACH * REACH { near.push(Near { place, layer }) }
+}
+@derive(Copy, Eq)
+priv enum Wanted { Click, Drag, Either, OtherDrag(draw.marks.Key) }
+priv fn is_wanted(sense: Sense, key: draw.marks.Key, wanted: Wanted) -> bool {
+    match wanted {
+        .Click => sense.clicks
+        .Drag => sense.drags
+        .Either => sense.clicks || sense.drags
+        .OtherDrag(than) => sense.drags && key != than
+    }
+}
+/// The nearest place, the highest of those that are as near.
+priv fn nearest(near: Vec<Near>, at: draw.marks.Point, wanted: Wanted, most: f32) -> Option<Place> {
+    let out: Option<Place> = .None
+    let best = most
+    for own in near {
+        if !is_wanted(own.place.sense, own.place.key, wanted) { continue }
+        let d = away(own.place.rect, at)
+        if d <= best {
+            best = d
+            out = .Some(own.place)
+        }
+    }
+    out
+}
+priv fn rank(near: Vec<Near>, key: draw.marks.Key) -> Option<u64> { near.find_index { own => own.place.key == key } }
+/// What is right under the pointer counts before what is only near. Something small to click on something large to drag can be
+/// clicked from beside it, while the large one is still dragged.
+priv fn hits_of(near: Vec<Near>, at: draw.marks.Point) -> Hits {
+    let click = nearest(near, at, .Click, 0.0)
+    let drag = nearest(near, at, .Drag, 0.0)
+    if click is .Some(on) {
+        let .Some(under) = drag else { return Hits { click } }
+        if (rank(near, under.key) ?? 0) < (rank(near, on.key) ?? 0) { return Hits { click, drag: if on.sense.drags { click } else { drag } } }
+        return Hits { click: if under.sense.clicks { drag } else { .None }, drag }
+    }
+    if drag is .Some(large) {
+        if nearest(near, at, .Click, std.f32.INFINITY) is .Some(small) {
+            if !contains(large.rect, small.rect) { return Hits { drag } }
+            return Hits { click: .Some(small), drag: if small.sense.drags { .Some(small) } else { drag } }
+        }
+        if nearest(near, at, .OtherDrag(large.key), std.f32.INFINITY) is .Some(small) { if contains(large.rect, small.rect) { return Hits { drag: .Some(small) } } }
+        return Hits { drag }
+    }
+    let .Some(beside) = nearest(near, at, .Either, std.f32.INFINITY) else { return Hits {} }
+    Hits { click: if beside.sense.clicks { .Some(beside) } else { .None }, drag: if beside.sense.drags { .Some(beside) } else { .None } }
+}
