@@ -9,8 +9,9 @@ priv fn target_at(rows: Rows, at: u64) -> Target {
     if at < heroes { .Hero(rows.given.now.heroes[at].key.clone()) } else { .Row(rows.given.now.rows[at - heroes].key.clone()) }
 }
 priv fn place_at(rows: Rows, key: draw.marks.Key) -> Option<u64> {
-    for at in 0..rows.given.now.heroes.len() + rows.laid.slots.len() { if target_at(rows, at).key() == key { return .Some(at) } }
-    .None
+    let heroes = rows.given.now.heroes.len()
+    for at in 0..heroes { if target_at(rows, at).key() == key { return .Some(at) } }
+    if rows.laid.hits.find_index({ own => own == key }) is .Some(i) { .Some(heroes + i) } else { .None }
 }
 impl widget.core.Rows for Rows {
     fn row_count(rows: Rows) -> u64 { rows.given.now.heroes.len() + rows.laid.slots.len() }

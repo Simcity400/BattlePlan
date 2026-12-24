@@ -51,7 +51,7 @@ priv fn draw_placed(p: MeterPlaced, l: Layout, offset: f32, look: draw.marks.Dig
     let d = look
     draw.marks.Keyed.feed((rect, p.height, p.is_focused, p.is_hovered), mut d)
     draw.marks.Keyed.feed((has_line, is_place, p.is_heading, p.folded), mut d)
-    d.u64(p.bits)
+    d.u64(p.made)
     moves.part(mut out, p.keys.group, d.stamp()) { out, moves =>
         if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
         draw_meter_row(p.row, marks, .Some(slot), mut out, mut moves, cx)

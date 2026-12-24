@@ -72,8 +72,8 @@ priv fn draw_body(given: Given, l: Layout, mut out: draw.marks.Out, mut moves: w
     draw.marks.Keyed.feed((cx.look, cx.tokens.scale.factor(), cx.letters(.Body).size, cx.hairline()), mut look)
     let offset = l.body.y0 - l.scroll
     if l.head.height > 0.0 { draw_head(given, l, offset, look, mut out, mut moves, cx) }
-    for row in card.rows { let _ = moves.members.insert(row_slot(row.key)) }
-    for p in l.visible { draw_placed(given, p, offset, look, mut out, mut moves, cx) }
+    for slot in l.row_slots { let _ = moves.members.insert(slot) }
+    for p in l.visible { draw_placed(given, p, (l.row_slots[p.index], l.hits[p.index]), offset, look, mut out, mut moves, cx) }
     widget.core.back_to_body(mut out)
     out.set_clip(draw.marks.ClipId.SHEET)
     rails.beside(mut out, draw.marks.Key.of(("card", "rail")), l.body, l.scroll, widget.core.Track.of(l.starts, l.extent, l.viewport), cx)
@@ -129,10 +129,11 @@ priv fn draw_head(given: Given, l: Layout, offset: f32, look: draw.marks.Digest,
         if split > track.x0 { out.rect(slot.child("playing"), track.with_x(track.x0, split), draw.marks.RectStyle.filled(cx.ink(st.running_mark)).with_radius(radius)) }
     }
 }
-priv fn draw_placed(given: Given, p: CardPlaced, offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
+/// `at`: its slot, and its key as a place that can be hit.
+priv fn draw_placed(given: Given, p: CardPlaced, at: (draw.marks.Key, draw.marks.Key), offset: f32, look: draw.marks.Digest, mut out: draw.marks.Out, mut moves: widget.core.Moves, cx: widget.core.Cx) needs { draw.text.Measure, draw.icons.Atlas, sys.maths.C, sys.maths.C64 } {
     let inset = cx.hairline()
-    let slot = row_slot(p.key)
-    let marks = draw.marks.Key.of(("card", "marks", p.key.text.clone()))
+    let slot = at.0
+    let marks = p.keys.marks
     // Another thing told under the same key does not roll its figures from those of the last one.
     if look_of(given.now.rows[p.index]) is .Some(.Lead) { marks = marks.child(p.laid.name.clone()) }
     let _ = moves.slide(mut out, widget.core.Slide.row(slot, p.slot.top, offset))
@@ -141,14 +142,14 @@ priv fn draw_placed(given: Given, p: CardPlaced, offset: f32, look: draw.marks.D
     let stand_in: Option<value.Art> = if p.index == 0 { given.now.spec.lead_placeholder.clone() } else { .None }
     let d = look
     draw.marks.Keyed.feed((rect, p.is_focused, p.is_hovered, p.is_folded), mut d)
-    feed_laid(p.laid, mut d)
+    d.u64(p.made)
     if stand_in is .Some(art) { d.text(art.handle) }
-    moves.part(mut out, draw.marks.Key.of(("card", "group", p.key.text.clone())), d.stamp()) { out, moves =>
+    moves.part(mut out, p.keys.group, d.stamp()) { out, moves =>
         if p.is_focused { widget.core.draw_focus(mut out, marks.child("focus"), rect, cx) }
         if stand_in is .Some(art) { draw_stand_in(art, p.laid.marks, marks.child("placeholder"), mut out, cx) }
         draw_marks(p.laid.marks, marks, slot, mut out, mut moves, cx)
-        out.hit(Target.Row(p.key.clone()).key(), rect, .Named)
-        let said = draw.acts.Said { key: draw.marks.Key.of(("card", "node", p.key.text.clone())), role: if p.is_section { .Button } else { .ListItem }, bounds: rect, name: if p.is_section { p.laid.spoken.clone() } else { p.laid.name.clone() } }
+        out.hit(at.1, rect, .Named)
+        let said = draw.acts.Said { key: p.keys.node, role: if p.is_section { .Button } else { .ListItem }, bounds: rect, name: if p.is_section { p.laid.spoken.clone() } else { p.laid.name.clone() } }
         said.value = .Some(if p.is_section { draw.acts.SpokenValue { printed: "", spoken: if p.is_folded { "Folded" } else { "Open" } } } else { draw.acts.SpokenValue { printed: p.laid.printed.clone(), spoken: p.laid.spoken.clone() } })
         let _ = out.say_in(said, card_list_key())
     }

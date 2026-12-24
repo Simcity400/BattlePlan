@@ -87,7 +87,7 @@ fn a_card(items: usize, hour: i32, period: i32) -> CardModel {
         if n % 4 == 3 {
             let _ = b.meter(&format!("r{n}"), None, Who { name: plain(&named(n)), art: Some(flag(n)) }, known(turned(n + 9, hour, period)), known(12_000)).sub(plain("What it is about"));
         } else {
-            let _ = b.item(&format!("r{n}"), plain(&named(n))).art(flag(n)).sub(plain("In the north")).date(hour - n as i32 * 100).figure("Cost", plain(&turned(n + 9, hour, period).to_string()));
+            let _ = b.item(&format!("r{n}"), plain(&named(n))).art(flag(n)).sub(plain("In the north")).date(BEGIN - n as i32 * 100).figure("Cost", plain(&turned(n + 9, hour, period).to_string()));
         }
     }
     CardModel::clone(&b.build().unwrap())

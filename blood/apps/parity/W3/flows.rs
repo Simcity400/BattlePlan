@@ -1,4 +1,4 @@
-use crate::bars::{a_figure, a_format, a_paint, a_text, an_into, cell, fixed, plain, put_drill, put_total};
+use crate::bars::{a_figure, a_format, a_paint, a_text, an_into, cell, fixed, plain, put_drill, put_total, turn, turned};
 use crate::drive::{Around, Made, drive};
 use crate::fit::a_name;
 use crate::given::{Given, arc};
@@ -72,6 +72,7 @@ struct World {
     right: Vec<Person>,
     parts: Vec<(String, TextValue, Option<Paint>, Option<Art>)>,
     seed: u64,
+    turns: Option<Vec<u64>>,
 }
 fn a_world(d: &mut Draws) -> World {
     let form = if d.one_in(4) { Form::Centred } else { Form::Bipartite };
@@ -92,7 +93,7 @@ fn a_world(d: &mut Draws) -> World {
         let name = if d.one_in(9) { a_text(d, &name) } else { plain(&name) };
         (format!("q{n}"), name, (!d.one_in(7)).then(|| a_paint(d)), d.one_in(4).then(|| an_art(d)))
     }).collect();
-    World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], left, right, parts, seed: d.next() }
+    World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], left, right, parts, seed: d.next(), turns: None }
 }
 #[derive(Clone)]
 struct Chosen {
@@ -136,6 +137,8 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     let mut nodes = 0;
     let mut person = |d: &mut Draws, b: &mut FlowBuilder, key: &str, side: Side, own: &Person| {
         nodes += 1;
+        let mut own_draws = turned(&w.turns, w.seed, nodes as usize % TURNS);
+        let d = own_draws.as_mut().unwrap_or(d);
         let name = if own.odd { a_text(d, &own.name) } else { plain(&own.name) };
         let mut who = Who::new(name);
         if let Some(paint) = own.paint { who = who.paint(paint); }
@@ -153,6 +156,8 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     let hub = Person { name: "The Hub".to_owned(), art: None, paint: Some(Paint::Series(2)), odd: false, tag: Some("HUB".to_owned()), partners: 0 };
     if w.form == Form::Centred { person(d, &mut b, "hub", Side::Centre, &hub); }
     for (n, own) in w.right.iter().enumerate().filter(|x| !is_gone(x.0 + 3)) { person(d, &mut b, &right[n], Side::Right, own); }
+    let mut own_draws = w.turns.as_ref().map(|_| Draws::new(&w.seed.to_string()));
+    let d = own_draws.as_mut().unwrap_or(d);
     let mut pairs: Vec<(String, String)> = Vec::new();
     if w.form == Form::Centred {
         for n in 0..left.len() { if !is_gone(n) && !d.one_in(8) { pairs.push((left[n].clone(), "hub".to_owned())) } }
@@ -166,7 +171,9 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
             }
         }
     }
-    for (from, to) in &pairs {
+    for (n, (from, to)) in pairs.iter().enumerate() {
+        let mut own_draws = turned(&w.turns, w.seed, n % TURNS);
+        let d = own_draws.as_mut().unwrap_or(&mut *d);
         let mut parts: Vec<(String, Value)> = Vec::new();
         for p in w.parts.iter().filter(|p| !c.hidden.iter().any(|h| **h == *p.0)) {
             if !d.one_in(6) { parts.push((p.0.clone(), a_figure(d, w.most / 3 + 1, scale, false))) }
@@ -178,15 +185,27 @@ fn a_model(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> FlowModel {
     let made = b.build().expect("flows that can be drawn");
     FlowModel::clone(&made)
 }
+/// So many numbers stand for all nodes and flows that change by themselves.
+const TURNS: usize = 40;
 pub fn flows(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_flows(d, given, out, false);
+}
+/// The same, but from hour to hour only a few flows change.
+pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_flows(d, given, out, true);
+}
+fn some_flows(d: &mut Draws, given: &mut Given, out: &mut String, is_calm: bool) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
-        let world = a_world(d);
+        let mut world = a_world(d);
+        let few = if is_calm { [0, 1, 1, 3][d.below(4) as usize] } else { 0 };
+        if is_calm { world.turns = Some(vec![0; TURNS]); }
         let mut chosen = a_choice(d, &world);
         let around = Around { withheld: Vec::new(), history: false, start: None };
         drive::<Flow>(d, given, out, &around, |d, hour, is_first| {
-            if !is_first && d.one_in(3) { chosen = Chosen { drilled: chosen.drilled.clone(), ..a_choice(d, &world) }; }
-            if d.one_in(4) { chosen.drilled = if chosen.drilled.is_none() { Some(format!("l{}", d.below(3))) } else { None }; }
+            if !is_first && d.one_in(if is_calm { 9 } else { 3 }) { chosen = Chosen { drilled: chosen.drilled.clone(), ..a_choice(d, &world) }; }
+            if d.one_in(if is_calm { 12 } else { 4 }) { chosen.drilled = if chosen.drilled.is_none() { Some(format!("l{}", d.below(3))) } else { None }; }
             let model = a_model(d, &world, &chosen, hour);
+            turn(d, &mut world.turns, few);
             chosen.repainted = d.one_in(6);
             let next = d.one_in(2).then(|| a_model(d, &world, &chosen, hour + 1));
             chosen.repainted = false;

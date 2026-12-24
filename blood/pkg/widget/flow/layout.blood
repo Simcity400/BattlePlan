@@ -29,6 +29,22 @@ pub struct Layout {
     priv links: Vec<FlowPlaced>
     priv nodes: Vec<FlowPlaced>
     priv present: Vec<draw.marks.Key>
+    /// What it was made of, for the next layout. `strip`: the room for the legend that it was laid out with.
+    priv now: Flow
+    priv next: Option<Flow>
+    priv room: draw.marks.Rect
+    priv list: widget.core.ListState
+    priv opened: Option<(Side, u16)>
+    priv is_legend_open: bool
+    priv is_playing: bool
+    priv strip: (f32, f32)
+}
+/// Whether two hours have the same flows, whatever hour they are.
+priv fn is_same_flow(a: Flow, b: Flow) -> bool { a.nodes == b.nodes && a.edges == b.edges && a.parts == b.parts && a.spec == b.spec }
+/// Whether the last layout was of the same flows in the same room. What is looked at may be something else.
+priv fn is_like(last: Layout, given: Given, room: draw.marks.Rect) -> bool {
+    if last.room != room || last.is_playing != given.is_playing || last.opened != given.opened || last.is_legend_open != given.is_legend_open || last.order != given.order || !is_same_flow(last.now, given.now) { return false }
+    if last.next is .Some(was) { given.next is .Some(next) && is_same_flow(was, next) } else { given.next is .None }
 }
 priv fn layout_placed(l: Layout, target: Target) -> Option<view FlowPlaced> from { l } {
     for i in 0..l.links.len() { if l.links[i].target == target { return .Some(l.links[i]) } }
@@ -221,9 +237,25 @@ priv fn FlowTask.lay(t: FlowTask, strip: (f32, f32), cx: widget.core.Cx) -> Flow
 
 /// Lays the body out. `earlier`: the last layout, as long as it counts.
 pub fn lay_flow(given: Given, room: widget.core.BodyGiven, move earlier: Option<Layout>, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas, value.missing.Met, sys.maths.C64 } {
+    let is_same = false
+    if earlier is .Some(last) { is_same = is_like(last, given, room.rect) && last.list == room.list && plan_ends(last.plan) == last.order }
+    if is_same {
+        let .Some(l) = earlier else { return lay_flow(given, room, .None, cx) }
+        // Nothing is new with other data, so nothing comes from anywhere.
+        if l.stamp != given.stamp {
+            for p in mut l.links { p.enter = .None }
+            for p in mut l.nodes { p.enter = .None }
+        }
+        l.stamp = given.stamp
+        l.drill = given.now.spec.drill.clone()
+        return flow_laid(given, room, l, cx)
+    }
     let l = lay_in_order(given, room, given.order, earlier, cx)
     // Nodes go to the places of their figures as soon as time stands still. What is new comes from where it would have been.
     if given.order.view_of() != l.order.view_of() && is_same_set(given.order, l.order) { if given.is_playing { l.order = given.order.clone() } else { l = lay_in_order(given, room, [], .Some(l), cx) } }
+    flow_laid(given, room, l, cx)
+}
+priv fn flow_laid(given: Given, room: widget.core.BodyGiven, move l: Layout, cx: widget.core.Cx) -> (widget.core.BodyLaid, Layout) needs { draw.text.Measure, draw.icons.Atlas } {
     let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { laid: l })), stops: [stop.1 for stop in flow_legend_stops(l, cx)] }
     if !l.plan.entries.is_empty() { laid.natural = .Some(widget.core.Natural.chart(cx.styles.flow.max_aspect)) }
     if l.plan.cut is .Some(n) { if given.now.spec.top is .Some(top) { if n < top.to_u64() { laid.view = widget.core.DrawnView { shown: .Some(n.to_u32()) } } } }
@@ -262,8 +294,15 @@ priv fn lay_in_order(given: Given, room: widget.core.BodyGiven, order: Vec<End>,
     // The legend depends on what is drawn, and what is drawn on the room that the legend leaves.
     let guess: (f32, f32) = (0.0, 0.0)
     if has_parts || is_unsure(flow) { guess.0 = cx.styles.legend.row_height }
+    // The same flows in the same room need the same strip, whatever is looked at.
+    let is_known = false
+    if earlier is .Some(last) { if is_like(last, given, body) { guess = last.strip; is_known = true } }
+    let strip = guess
     let pass = t.lay(guess, cx)
-    if pass.strip != guess { pass = t.lay(pass.strip, cx) }
+    if !is_known && pass.strip != guess {
+        strip = pass.strip
+        pass = t.lay(strip, cx)
+    }
 
     let plot = pass.plot
     let content_top = plot.y0 + (if has_heads { st.header_height } else { 0.0 }) + st.body_gap
@@ -283,7 +322,7 @@ priv fn lay_in_order(given: Given, room: widget.core.BodyGiven, order: Vec<End>,
     let legend: Option<draw.marks.Rect> = .None
     if !pass.entries.is_empty() && (pass.strip.0 > 0.0 || pass.strip.1 > 0.0) { legend = .Some(if at is .Side { pass.legend.with_y(pass.legend.y0, (pass.legend.y0 + pass.entries.len().to_f32() * cx.styles.legend.row_height).min(body.y1)) } else { pass.legend }) }
     let heads = lay_heads(spec, said, plot, pass.columns, cx)
-    Layout { stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
+    Layout { now: flow.clone(), next: given.next.clone(), room: body, list: room.list.clone(), opened: given.opened, is_legend_open: given.is_legend_open, is_playing: given.is_playing, strip, stamp: given.stamp, drill: spec.drill.clone(), body: plot, order: pass.natural, striped: if spec.tint is .Own { pass.alike } else { [] }, plan: pass.plan, parts, starts: [own.span.0 for own in stops], stops, top: content_top, viewport, extent: pass.geo.extent, legend, legend_at: at, entries: pass.entries, heads, links, nodes, present }
 }
 priv fn seen_only(placed: [FlowPlaced], viewport: f32) -> Vec<FlowPlaced> { [own.clone() for own in placed if own.rect.y1 >= 0.0 && own.rect.y0 <= viewport] }
 

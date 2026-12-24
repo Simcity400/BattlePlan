@@ -1,4 +1,4 @@
-use crate::bars::{a_figure, a_format, a_text, cell, plain};
+use crate::bars::{a_figure, a_format, a_text, cell, plain, turn, turned};
 use crate::drive::{Around, Made, drive};
 use crate::fit::a_name;
 use crate::given::{Given, arc};
@@ -120,6 +120,7 @@ struct World {
     most: i64,
     things: Vec<Thing>,
     heroes: Vec<Thing>,
+    turns: Option<Vec<u64>>,
 }
 fn a_thing(d: &mut Draws, kinds: u64) -> Thing {
     let name = match d.below(8) {
@@ -132,9 +133,12 @@ fn a_thing(d: &mut Draws, kinds: u64) -> Thing {
 fn a_world(d: &mut Draws) -> World {
     let count = [0, 3, 8, 30][d.below(4) as usize];
     let most = [0, 1, 3, 6][d.below(4) as usize];
-    World { seed: d.next(), format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], things: (0..d.below(count + 1)).map(|_| a_thing(d, 12)).collect(), heroes: (0..d.below(most + 1)).map(|_| a_thing(d, 4)).collect() }
+    World { seed: d.next(), format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], things: (0..d.below(count + 1)).map(|_| a_thing(d, 12)).collect(), heroes: (0..d.below(most + 1)).map(|_| a_thing(d, 4)).collect(), turns: None }
 }
 fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> CardModel {
+    // The head is one of the rows that change now and then.
+    let mut own_draws = turned(&w.turns, w.seed, 0);
+    let d = own_draws.as_mut().unwrap_or(d);
     let mut o = Draws::new(&w.seed.to_string());
     let scale = if w.format == Format::Integer { 0 } else { 2 };
     let mut b = CardBuilder::new(hour, "Progress", w.format.clone());
@@ -168,9 +172,12 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> CardModel {
     let [sections, leads, tiles, gutters, one_day, led, missing_days, one_figure, ticks] = std::array::from_fn(|_| o.one_in(3));
     let per = 2 + o.below(6) as usize;
     let mixed = o.one_in(3);
-    let day = d.below(900) as i32;
+    let day = if w.turns.is_some() { hour - 60_700_000 } else { d.below(900) as i32 };
     for (n, own) in w.things.iter().enumerate() {
         if n as u64 == gone { continue }
+        let mut own_draws = turned(&w.turns, w.seed, n);
+        let d = own_draws.as_mut().unwrap_or(&mut *d);
+        let hour = if w.turns.is_some() && !one_day { 60_700_000 } else { hour };
         if sections && n % per == 0 {
             let section = b.section(&format!("s{n}"), a_text(d, "A Heading"));
             if d.one_in(2) { section.tally(a_text(d, "12")); }
@@ -217,13 +224,23 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> CardModel {
     m
 }
 pub fn cards(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_cards(d, given, out, false);
+}
+/// The same, but from hour to hour only a few rows change.
+pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_cards(d, given, out, true);
+}
+fn some_cards(d: &mut Draws, given: &mut Given, out: &mut String, is_calm: bool) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
-        let world = a_world(d);
+        let mut world = a_world(d);
+        let few = if is_calm { [0, 1, 1, 3][d.below(4) as usize] } else { 0 };
+        if is_calm { world.turns = Some(vec![0; world.things.len().max(1)]); }
         let mut gone = d.below(12);
         let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: false, start: None };
         drive::<Card>(d, given, out, &around, |d, hour, _| {
-            if d.one_in(3) { gone = d.below(12); }
+            if d.one_in(if is_calm { 9 } else { 3 }) { gone = d.below(12); }
             let model = a_model(d, &world, gone, hour);
+            turn(d, &mut world.turns, few);
             let next = d.one_in(2).then(|| a_model(d, &world, gone, hour + 1));
             (model, next)
         });

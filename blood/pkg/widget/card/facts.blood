@@ -167,7 +167,9 @@ priv fn row_name(card: Card, i: u64) -> str needs { value.missing.Met } {
 
 /// `figures`: the label of the figures that every item of the section leads with. `said`: a date or a figure that all of them
 /// have. `is_undated` and `is_unfigured`: whether each row leaves it to the heading.
-priv struct Shared { figures: Vec<Option<str>>, said: Vec<Option<str>>, is_undated: Vec<bool>, is_unfigured: Vec<bool> }
+priv struct Shared { figures: Vec<Option<str>> = [], said: Vec<Option<str>> = [], is_undated: Vec<bool> = [], is_unfigured: Vec<bool> = [] }
+/// Whether both leave the same to the headings at these places.
+priv fn is_shared_alike(a: Shared, i: u64, b: Shared, j: u64) -> bool { a.is_undated[i] == b.is_undated[j] && a.is_unfigured[i] == b.is_unfigured[j] && a.figures[i] == b.figures[j] && a.said[i] == b.said[j] }
 /// What all of them say, if there are several and they agree.
 priv fn agreed(said: [Option<str>]) -> Option<str> {
     if said.len() < 2 { return .None }

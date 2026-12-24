@@ -1,4 +1,4 @@
-use crate::bars::{a_figure, a_format, a_text, cell, plain};
+use crate::bars::{a_figure, a_format, a_text, cell, plain, turn, turned};
 use crate::drive::{Around, Made, drive};
 use crate::fit::a_name;
 use crate::given::Given;
@@ -76,6 +76,7 @@ struct World {
     chips: bool,
     pairs: bool,
     seed: u64,
+    turns: Option<Vec<u64>>,
 }
 fn a_world(d: &mut Draws) -> World {
     let has_flags = d.one_in(2);
@@ -86,7 +87,7 @@ fn a_world(d: &mut Draws) -> World {
         let (first, second) = (art(d), art(d));
         Person { name, art: first, other: a_name(d), other_art: second, odd: d.one_in(9), line: n / (1 + d.below(5)) }
     }).collect();
-    World { format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], people, sections: d.one_in(2), chips: d.one_in(4), pairs: d.one_in(3), seed: d.next() }
+    World { format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], people, sections: d.one_in(2), chips: d.one_in(4), pairs: d.one_in(3), seed: d.next(), turns: None }
 }
 fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
     let mut o = Draws::new(&w.seed.to_string());
@@ -102,9 +103,11 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
     if o.one_in(3) { b.chip_label("Until"); }
     let (subs, notes, shorts, ticks, facts, folds) = (o.one_in(2), o.one_in(2), o.one_in(2), o.one_in(2), o.one_in(3), o.one_in(3));
     let one_end = o.one_in(2).then(|| if o.one_in(3) { widget_core::Value::known(crate::bars::fixed(100, 0)) } else { a_figure(&mut o, w.most, scale, false) });
-    let is_brief = d.one_in(2);
+    let is_brief = if w.turns.is_some() { w.seed % 2 == 0 } else { d.one_in(2) };
     for (n, own) in w.people.iter().enumerate() {
         if n as u64 == gone { continue }
+        let mut own_draws = turned(&w.turns, w.seed, n);
+        let d = own_draws.as_mut().unwrap_or(&mut *d);
         if w.sections && n % 4 == 0 {
             let mut section = b.section(&format!("s{n}"), a_text(d, "A Heading"));
             if d.one_in(2) { section = section.count(a_text(d, "12")); }
@@ -135,13 +138,23 @@ fn a_model(d: &mut Draws, w: &World, gone: u64, hour: i32) -> MeterModel {
     m
 }
 pub fn meters(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_meters(d, given, out, false);
+}
+/// The same, but from hour to hour only a few rows change.
+pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
+    some_meters(d, given, out, true);
+}
+fn some_meters(d: &mut Draws, given: &mut Given, out: &mut String, is_calm: bool) {
     crate::drive::survivors(260, d, given, out, |d, given, out| {
-        let world = a_world(d);
+        let mut world = a_world(d);
+        let few = if is_calm { [0, 1, 1, 3][d.below(4) as usize] } else { 0 };
+        if is_calm && !world.people.is_empty() { world.turns = Some(vec![0; world.people.len()]); }
         let mut gone = d.below(12);
         let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: false, start: None };
         drive::<Meters>(d, given, out, &around, |d, hour, _| {
-            if d.one_in(3) { gone = d.below(12); }
+            if d.one_in(if is_calm { 9 } else { 3 }) { gone = d.below(12); }
             let model = a_model(d, &world, gone, hour);
+            turn(d, &mut world.turns, few);
             let next = d.one_in(2).then(|| a_model(d, &world, gone, hour + 1));
             (model, next)
         });

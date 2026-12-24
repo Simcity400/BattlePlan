@@ -223,6 +223,15 @@ fn a_world(d: &mut Draws) -> World {
     }).collect();
     World { form, format: a_format(d), most: [3, 40, 9_000, 4_000_000][d.below(4) as usize], names, parts, seed: d.next(), turns: None }
 }
+/// Where hours are like each other: what is drawn for a row, the same until its number in `turns` changes.
+pub fn turned(turns: &Option<Vec<u64>>, seed: u64, n: usize) -> Option<Draws> {
+    turns.as_ref().map(|turns| Draws::new(&format!("{seed} {n} {}", turns[n])))
+}
+/// Changes a few rows.
+pub fn turn(d: &mut Draws, turns: &mut Option<Vec<u64>>, few: u64) {
+    let Some(turns) = turns else { return };
+    for _ in 0..few { let at = d.below(turns.len() as u64) as usize; turns[at] += 1; }
+}
 fn a_readout(d: &mut Draws, notes: bool) -> Readout {
     let words = ["12 of 40", "Rifles / Tanks / Aircraft", "1,234"][d.below(3) as usize];
     Readout { primary: a_text(d, words), note: (notes && d.one_in(2)).then(|| a_text(d, "(3.5)")), shortfall: (notes && d.one_in(3)).then(|| a_text(d, "-7")) }
@@ -292,7 +301,7 @@ fn a_builder(d: &mut Draws, w: &World, c: &Chosen, hour: i32) -> (BarsBuilder, V
     let of_parts = |d: &mut Draws| -> Vec<(Arc<str>, Value)> { parts.iter().map(|p| (p.key.clone(), a_figure(d, w.most / 4 + 1, scale, false))).collect() };
     for (n, name) in w.names.iter().enumerate() {
         if c.gone == n as u64 { continue }
-        let mut own = w.turns.as_ref().map(|turns| Draws::new(&format!("{} {n} {}", w.seed, turns[n])));
+        let mut own = turned(&w.turns, w.seed, n);
         let d = own.as_mut().unwrap_or(&mut *d);
         if c.sections && n % 5 == 0 {
             let art = d.one_in(2).then(|| an_art(d));
@@ -438,11 +447,10 @@ pub fn calm(d: &mut Draws, given: &mut Given, out: &mut String) {
         let around = Around { withheld: if d.one_in(3) { vec!["army"] } else { vec!["battle"] }, history: d.one_in(3), start: None };
         let has_next = d.one_in(2);
         let few = [0, 1, 1, 3][d.below(4) as usize];
-        let turn = |d: &mut Draws, world: &mut World| for _ in 0..few { let at = d.below(world.names.len() as u64) as usize; world.turns.as_mut().unwrap()[at] += 1 };
         drive::<Bars>(d, given, out, &around, |d, hour, is_first| {
             if !is_first && d.one_in(6) { chosen = Chosen { sections: chosen.sections, ..a_choice(d, &world) }; }
             let model = a_model(d, &world, &chosen, hour);
-            turn(d, &mut world);
+            turn(d, &mut world.turns, few);
             (model, has_next.then(|| a_model(d, &world, &chosen, hour + 1)))
         });
     });

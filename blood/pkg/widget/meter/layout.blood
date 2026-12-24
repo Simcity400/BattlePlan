@@ -2,8 +2,8 @@
 namespace widget.meter
 
 /// A row that is seen. `index`: its number among the rows. `folded`: for a heading that a click folds or opens.
-/// `bits`: a digest of all that is drawn of `row`. `later`: its place among the rows of the next hour.
-priv struct MeterPlaced { index: u64, key: value.RowKey, top: f32, height: f32, is_heading: bool, is_focused: bool, is_hovered: bool, folded: Option<bool>, row: Laid, chip: Option<ChipSpot>, keys: RowKeys, bits: u64, later: Option<u64> = .None }
+/// `made`: another number whenever the row was laid out anew. `later`: its place among the rows of the next hour.
+priv struct MeterPlaced { index: u64, key: value.RowKey, top: f32, height: f32, is_heading: bool, is_focused: bool, is_hovered: bool, folded: Option<bool>, row: Laid, chip: Option<ChipSpot>, keys: RowKeys, made: u64, later: Option<u64> = .None }
 /// The keys under which a row is drawn.
 @derive(Copy)
 priv struct RowKeys { slot: draw.marks.Key, marks: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key }
@@ -36,6 +36,7 @@ pub struct Layout {
     priv hits: Vec<draw.marks.Key>
     priv slots: Vec<draw.marks.Key>
     /// What the next layout takes over: the rows as they were seen, what was worked out of them, and where their lines began.
+    priv turn: u64
     priv is_open: bool
     priv form: value.format.Shared
     priv rows: Vec<Row>
@@ -142,17 +143,17 @@ priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
     out.push(own)
     out
 }
-/// What still holds of the last layout. `is_steady`: it was drawn by the same rules in the same place. `is_formed`: figures are
-/// written in the same form as well. `names`: all rows are where they were and about the same. `is_next_steady`: the rules and
+/// What still holds of the last layout. `is_steady`: it was drawn by the same rules in the same place. `is_formed`: the same is
+/// worked out of each row, and its figures are written in the same form. `names`: all rows are where they were and about the same. `is_next_steady`: the rules and
 /// the form of the next hour are the same.
 priv struct Old { is_steady: bool = false, is_formed: bool = false, names: bool = false, is_next_steady: bool = false, now: widget.family.Compared = widget.family.Compared {}, next: widget.family.Compared = widget.family.Compared {} }
 priv fn seen_beside(held: [Layout], given: Given, body: draw.marks.Rect) -> Old {
     let old = Old {}
     if held.is_empty() { return old }
     let last = held[0]
-    old.is_steady = last.body == body && last.is_open == given.is_expanded && last.folds == given.folds && last.spec == given.now.spec
+    old.is_steady = last.body == body && last.spec == given.now.spec
     if !old.is_steady { return old }
-    old.is_formed = last.form == given.now.form
+    old.is_formed = last.form == given.now.form && last.is_open == given.is_expanded
     old.now = widget.family.compared(last.rows, given.now.rows)
     old.names = old.now.in_place
     if old.names { for i in 0..given.now.rows.len() { if !old.now.is_same[i] && !is_about_alike(last.rows[i], given.now.rows[i]) { old.names = false } } }
@@ -179,7 +180,9 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
     let owner = (x0, (x0 + if look.owner { st.chip_owner_width } else { base.media.0 }).min(x1))
     let held = held_layout(move earlier)
     let old = seen_beside(held, given, body)
-    let is_same = old.is_steady && old.now.all_same
+    let is_same = old.is_formed && old.now.all_same && held[0].folds == given.folds
+    let turn = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus)).bits
+    if !held.is_empty() { turn = draw.marks.Stamp.of((held[0].turn, turn)).bits }
     let lines = if is_same { std.mem.replace(mut held[0].lines, Lines {}) } else { lay_lines(given, base.height, base.media.0, (owner.1 + st.name_gap).min(x1), x1, look, cx) }
     let rows_top = body.y0 + st.pad_top
     let viewport = (body.height() - st.pad_top - st.pad_bottom).max(0.0)
@@ -245,7 +248,7 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
 
     let hits = if old.now.in_place { std.mem.replace(mut held[0].hits, []) } else { [meter_key(row.key) for row in meters.rows] }
     let slots = if old.now.in_place { std.mem.replace(mut held[0].slots, []) } else { [row_slot(row.key) for row in meters.rows] }
-    let is_kept = old.is_formed && old.is_next_steady && held[0].columns == columns && held[0].base == base
+    let is_kept = old.is_formed && old.is_next_steady && held[0].shape == shape && held[0].columns == columns && held[0].base == base
     let from: u64 = 0
     let visible: Vec<MeterPlaced> = []
     for i in first..end {
@@ -274,12 +277,12 @@ pub fn lay_meters(given: Given, room: widget.core.BodyGiven, move earlier: Optio
         if all[i] is .Some(facts) {
             if lines.chips[i] is .Some(spot) { laid = place_chip(row, facts, spot, owner, chip_columns, spec, cx) } else { laid = place_meter(row, facts, facts_ahead(given, later), (x0, x1), columns, spec, cx) }
         } else { laid = place_heading(row, (x0, x1), height, folded, cx) }
-        visible.push(MeterPlaced { index: i, key: row.key.clone(), top, height, is_heading: row.is_heading(), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), folded, bits: row_bits(laid), row: laid, chip: lines.chips[i], keys: row_keys(row.key), later })
+        visible.push(MeterPlaced { index: i, key: row.key.clone(), top, height, is_heading: row.is_heading(), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), folded, made: turn, row: laid, chip: lines.chips[i], keys: row_keys(row.key), later })
     }
     let is_folding = !held.is_empty() && held[0].folds != given.folds
     let l = Layout {
         spec: if old.is_steady { std.mem.replace(mut held[0].spec, Spec { label: "" }) } else { spec.clone() }, shape, folds: given.folds.clone(), body, lane, columns, tops, starts, rows_top, viewport, window, extent: stacked.extent, scroll, visible, is_folding
-        hits, slots, is_open: given.is_expanded, form: meters.form, rows: [], next_rows: [], next_form: .None, facts: all, lines, widths: each, measured, widest: widths, base
+        hits, slots, turn, is_open: given.is_expanded, form: meters.form, rows: [], next_rows: [], next_form: .None, facts: all, lines, widths: each, measured, widest: widths, base
     }
     l.rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].rows, []), meters.rows, old.now) } else { meters.rows.clone() }
     if given.next is .Some(next) {
@@ -301,13 +304,8 @@ priv fn facts_ahead(given: Given, at: Option<u64>) -> Option<Facts> needs { valu
     if at is .Some(j) { if !next.rows[j].is_heading() { return .Some(meter_facts(next, j)) } }
     .None
 }
-priv fn row_bits(row: Laid) -> u64 {
-    let d = draw.marks.Digest.new()
-    feed_meter_row(row, mut d)
-    d.finish()
-}
 /// What stands for a row that was taken over.
 priv fn no_row() -> MeterPlaced {
     let none = draw.marks.Key {}
-    MeterPlaced { index: widget.family.NOWHERE, key: value.RowKey.of(""), top: 0.0, height: 0.0, is_heading: false, is_focused: false, is_hovered: false, folded: .None, row: Laid { seen: widget.core.Seen.new() }, chip: .None, keys: RowKeys { slot: none, marks: none, group: none, node: none }, bits: 0 }
+    MeterPlaced { index: widget.family.NOWHERE, key: value.RowKey.of(""), top: 0.0, height: 0.0, is_heading: false, is_focused: false, is_hovered: false, folded: .None, row: Laid { seen: widget.core.Seen.new() }, chip: .None, keys: RowKeys { slot: none, marks: none, group: none, node: none }, made: 0 }
 }

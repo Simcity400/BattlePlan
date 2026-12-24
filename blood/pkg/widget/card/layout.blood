@@ -1,7 +1,17 @@
 /// Lays cards out: the columns of the items, where every row is, in one or two columns, and which rows are seen.
 namespace widget.card
 
-priv struct CardPlaced { index: u64, key: value.RowKey, slot: CardSlot, is_section: bool, is_focused: bool, is_hovered: bool, is_folded: bool, laid: CardLaid }
+/// `made`: another number whenever it was laid out anew. `later`: its place among the rows of the next hour. `is_ruled`: a heading with a
+/// line above it.
+priv struct CardPlaced { index: u64, key: value.RowKey, slot: CardSlot, is_section: bool, is_focused: bool, is_hovered: bool, is_folded: bool, is_ruled: bool, laid: CardLaid, keys: RowKeys, made: u64, later: Option<u64> }
+/// The keys under which a row is drawn.
+@derive(Copy)
+priv struct RowKeys { marks: draw.marks.Key, group: draw.marks.Key, node: draw.marks.Key }
+priv fn row_keys(row: str) -> RowKeys { RowKeys { marks: draw.marks.Key.of(("card", "marks", row.clone())), group: draw.marks.Key.of(("card", "group", row.clone())), node: draw.marks.Key.of(("card", "node", row.clone())) } }
+impl widget.family.Keyed for Row {
+    fn row_key(row: Row) -> view value.RowKey { row.key }
+    fn blank() -> Row { let none: value.Value<value.Text> = .Absent { gap: .Pending, reason: value.Reason.of("-") }; Row { key: value.RowKey.of(""), of: .Section { title: none, count: .None } } }
+}
 /// What was laid out, for drawing, inputs and hover cards, and for the next layout.
 pub struct Layout {
     priv folds: Vec<value.RowKey>
@@ -19,7 +29,49 @@ pub struct Layout {
     priv visible: Vec<CardPlaced>
     /// Something was folded or opened just now.
     priv is_folding: bool
+    /// The keys of all rows, as places that can be hit and as slots.
+    priv hits: Vec<draw.marks.Key>
+    priv row_slots: Vec<draw.marks.Key>
+    /// What the next layout takes over: the rows as they were seen and by which rules, and what was measured of them. `plain`:
+    /// the columns before tracks were seen to.
+    priv turn: u64
+    priv is_open: bool
+    priv spec: Spec
+    priv around: widget.family.Around
+    priv form: value.format.Shared
+    priv rows: Vec<Row>
+    priv next_rows: Vec<Row>
+    priv next_form: Option<(value.format.Shared, Spec)>
+    priv shared: Shared
+    priv plain: CardGeo
+    priv widths: Vec<Option<ItemWidths>>
+    priv heights: Vec<f32>
+    priv shown: Vec<u64>
 }
+/// What still holds of the last layout. `is_steady`: it was laid out by the same rules in the same place; `is_next_steady`: the
+/// rules of the next hour are the same.
+priv struct Old { is_steady: bool = false, is_next_steady: bool = false, now: widget.family.Compared = widget.family.Compared {}, next: widget.family.Compared = widget.family.Compared {} }
+priv fn held_layout(move earlier: Option<Layout>) -> Vec<Layout> {
+    let out: Vec<Layout> = []
+    let .Some(own) = earlier else { return out }
+    out.push(own)
+    out
+}
+priv fn seen_beside(held: [Layout], given: Given, body: draw.marks.Rect) -> Old {
+    let old = Old {}
+    if held.is_empty() { return old }
+    let last = held[0]
+    old.is_steady = last.body == body && last.is_open == given.is_expanded && last.around == given.around && last.form == given.now.meters.form && last.spec == given.now.spec
+    if !old.is_steady { return old }
+    old.now = widget.family.compared(last.rows, given.now.rows)
+    if given.next is .Some(next) { if last.next_form is .Some(was) {
+        old.is_next_steady = was.0 == next.meters.form && was.1 == next.spec
+        old.next = widget.family.compared(last.next_rows, next.rows)
+    } } else { old.is_next_steady = last.next_form is .None }
+    old
+}
+/// Where a row was that has not changed, if the last layout still holds.
+priv fn Old.same(old: Old, i: u64) -> Option<u64> { if old.is_steady && old.now.is_same[i] { .Some(old.now.at[i]) } else { .None } }
 
 /// The widest texts of the columns of the items.
 @derive(Copy)
@@ -53,29 +105,45 @@ priv fn widest_of(texts: [(u64, f32)], sample: u64) -> f32 {
     widest
 }
 priv fn words_length(text: value.Value<value.Text>) -> u64 { if measured_words(text) is .Some(words) { words.len() } else { 1 } }
-priv fn measure_items(card: Card, shared: Shared, cx: widget.core.Cx) -> Wanted needs { draw.text.Measure, value.missing.Met } {
+/// What the texts of an item need, each with how long it is.
+@derive(Copy)
+priv struct ItemWidths { date: Option<(u64, f32, f32)> = .None, figure: (u64, f32) = NO_WIDTH, state: (u64, f32) = NO_WIDTH }
+priv const NO_WIDTH: (u64, f32) = (0, 0.0f32)
+priv fn item_widths(item: Item, shared: Shared, i: u64, cx: widget.core.Cx) -> ItemWidths needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.card
+    let own = ItemWidths {}
+    if !shared.is_undated[i] {
+        let (n, long, short): (u64, f32, f32) = (0, 0.0, 0.0)
+        if item.date is .Some(date) {
+            let text = date_text(date)
+            n = if date is .Missing(why) { words_length(why) } else { 1 }
+            long = if text.look.is_missing() { st.date_width } else { cx.width(text.drawn, st.date_font) }
+            short = if text.look.is_missing() { st.date_width } else { cx.width(date_short(date).drawn, st.date_font) }
+        }
+        own.date = .Some((n, long, short))
+    }
+    if item.figure is .Some(figure) {
+        let text = figure_text(figure, shared.figures[i] is .Some(_))
+        own.figure = (words_length(figure.words), if text.look.is_missing() { 0.0 } else { cx.width(text.drawn, st.figure_font) })
+    }
+    if item.state is .Some(state) { own.state = (words_length(state.1), st.state_dot + st.state_gap + cx.width(said_of(state.1, "State").drawn, st.state_font)) }
+    own
+}
+/// `each`: what is known of the items already; it gets the rest.
+priv fn measure_items(card: Card, shared: Shared, mut each: Vec<Option<ItemWidths>>, cx: widget.core.Cx) -> Wanted needs { draw.text.Measure, value.missing.Met } {
     let (dates, shorts): (Vec<(u64, f32)>, Vec<(u64, f32)>) = ([], [])
     let (figures, states): (Vec<(u64, f32)>, Vec<(u64, f32)>) = ([], [])
     for i in 0..card.rows.len() {
         let .Item(item) = card.rows[i].of else { continue }
         if !(item.look is .Row) { continue }
-        if !shared.is_undated[i] {
-            let (n, long, short): (u64, f32, f32) = (0, 0.0, 0.0)
-            if item.date is .Some(date) {
-                let text = date_text(date)
-                n = if date is .Missing(why) { words_length(why) } else { 1 }
-                long = if text.look.is_missing() { st.date_width } else { cx.width(text.drawn, st.date_font) }
-                short = if text.look.is_missing() { st.date_width } else { cx.width(date_short(date).drawn, st.date_font) }
-            }
-            dates.push((n, long))
-            shorts.push((n, short))
+        if each[i] is .None { each[i] = .Some(item_widths(item, shared, i, cx)) }
+        let own = each[i] ?? ItemWidths {}
+        if own.date is .Some(date) {
+            dates.push((date.0, date.1))
+            shorts.push((date.0, date.2))
         }
-        if item.figure is .Some(figure) {
-            let text = figure_text(figure, shared.figures[i] is .Some(_))
-            figures.push((words_length(figure.words), if text.look.is_missing() { 0.0 } else { cx.width(text.drawn, st.figure_font) }))
-        } else { figures.push((0, 0.0)) }
-        if item.state is .Some(state) { states.push((words_length(state.1), st.state_dot + st.state_gap + cx.width(said_of(state.1, "State").drawn, st.state_font))) } else { states.push((0, 0.0)) }
+        figures.push(own.figure)
+        states.push(own.state)
     }
     let sample = cx.styles.frame.label_sample_count.to_u64()
     Wanted { date: widest_of(dates, sample), short: widest_of(shorts, sample), figure: widest_of(figures, sample), state: widest_of(states, sample) }
@@ -146,7 +214,8 @@ priv fn lead_height(g: CardGeo, has_art: bool, cx: widget.core.Cx) -> f32 {
 }
 
 /// Where every row is. `start`: the end of the head. Answers the end of the rows as well.
-priv fn lay_slots(given: Given, g: CardGeo, start: f32, cx: widget.core.Cx) -> (Vec<CardSlot>, f32) needs { draw.text.Measure, value.missing.Met } {
+/// `heights`: those of the items that are known already; it gets the rest.
+priv fn lay_slots(given: Given, g: CardGeo, start: f32, mut heights: Vec<f32>, cx: widget.core.Cx) -> (Vec<CardSlot>, f32) needs { draw.text.Measure, value.missing.Met } {
     let st = cx.styles.card
     let card = given.now
     let sole = sole_section(card)
@@ -189,8 +258,11 @@ priv fn lay_slots(given: Given, g: CardGeo, start: f32, cx: widget.core.Cx) -> (
         let height = st.meter_height
         if row.of is .Item(item) {
             if item.look is .Lead { height = lead_height(g, item.art is .Some(_), cx) } else {
-                let shape = item_shape(item, g, cx)
-                height = shape.head + shape.below
+                if heights[i] < 0.0 {
+                    let shape = item_shape(item, g, cx)
+                    heights[i] = shape.head + shape.below
+                }
+                height = heights[i]
             }
         }
         slots.push(CardSlot { top: y, height, x0: g.x0, x1: g.x1 })
@@ -258,13 +330,24 @@ pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     let head = lay_head(given, body, column, room.list, cx)
     let is_summary_only = given.is_expanded && n == 0 && head.profile is .None && head.flag is .None
     let head_top = if is_summary_only { st.hero_gap } else { st.pad_top }
-    let shared = shared_of(card)
+    let held = held_layout(move earlier)
+    let old = seen_beside(held, given, body)
+    let is_same = old.is_steady && old.now.all_same && held[0].folds == given.folds
+    let turn = draw.marks.Stamp.of((given.stamp.bits, body, room.list.hover, room.list.focus)).bits
+    if !held.is_empty() { turn = draw.marks.Stamp.of((held[0].turn, turn)).bits }
+    let shared = if is_same { held[0].shared.clone() } else { shared_of(card) }
     let own_body = if column is .Some(w) { body.with_x(body.x0, body.x0 + st.pad_x + w + st.pad_x) } else { body }
     let cue: f32 = 0.0
     for row in card.rows { if is_plain(row) { if row.detail is .Some(detail) { if given.around.offers(detail) { cue = cx.drill_cue_width() } } } }
-    let g = geo_of(needs_of(card), own_body, given.is_expanded, measure_items(card, shared, cx), cue, cx)
+    let widths: Vec<Option<ItemWidths>> = Vec.filled(n, .None)
+    for i in 0..n { if old.same(i) is .Some(j) { if is_shared_alike(shared, i, held[0].shared, j) { widths[i] = held[0].widths[j] } } }
+    let wanted = measure_items(card, shared, mut widths, cx)
+    let plain = geo_of(needs_of(card), own_body, given.is_expanded, wanted, cue, cx)
+    let g = plain.clone()
     let start = head_top + head.height
-    let (slots, end) = lay_slots(given, g, start, cx)
+    let heights: Vec<f32> = Vec.filled(n, -1.0f32)
+    if !held.is_empty() { if held[0].plain == plain { for i in 0..n { if old.same(i) is .Some(j) { heights[i] = held[0].heights[j] } } } }
+    let (slots, end) = lay_slots(given, g, start, mut heights, cx)
     let lift: f32 = if head.height > 0.0 { 0.0 } else { opening_lift(card, slots, start, g, cx) }
     for i in 0..n { slots[i].top -= lift }
     end -= lift
@@ -288,22 +371,69 @@ pub fn lay_card(given: Given, room: widget.core.BodyGiven, move earlier: Option<
     let shown = [i for i in 0..n if slots[i].height > 0.0 && slots[i].top + slots[i].height > scroll && slots[i].top < scroll + window]
 
     let facts: Vec<Option<widget.meter.Facts>> = [if card.meter_at[i] is .Some(at) { .Some(widget.meter.meter_facts(card.meters, at)) } else { .None } for i in shown]
-    fit_meters(mut g, card, slots, shown, facts, cx)
+    if is_same && held[0].plain == plain && held[0].shown == shown && are_sized_alike(held[0].slots, slots) { g = held[0].g.clone() } else { fit_meters(mut g, card, slots, shown, facts, cx) }
+    let in_place = old.is_steady && old.now.in_place
+    let hits = if in_place { std.mem.replace(mut held[0].hits, []) } else { [Target.Row(row.key.clone()).key() for row in card.rows] }
+    let row_slots = if in_place { std.mem.replace(mut held[0].row_slots, []) } else { [row_slot(row.key) for row in card.rows] }
+    let is_kept = old.is_steady && old.is_next_steady && held[0].g == g
+    let from: u64 = 0
     let visible: Vec<CardPlaced> = []
     for k in 0..shown.len() {
         let i = shown[k]
         let row = card.rows[i]
-        let key = Target.Row(row.key.clone()).key()
+        let key = hits[i]
+        let is_ruled = is_section(row) && (i > 0 || head.height > 0.0)
+        let ahead = place_ahead(given, i)
+        let (is_focused, is_hovered) = (room.list.keyboard && room.list.focus == .Some(key), room.list.hover == .Some(key))
+        if is_kept { if old.same(i) is .Some(j) { if is_shared_alike(shared, i, held[0].shared, j) {
+            let found: Option<u64> = .None
+            for at in from..held[0].visible.len() { if held[0].visible[at].index == j { found = .Some(at); from = at + 1; break } }
+            if found is .Some(at) {
+                let was = held[0].visible[at]
+                let is_later_same = if ahead is .Some(own) { was.later is .Some(_) && old.next.is_same[own] && was.later == .Some(old.next.at[own]) } else { was.later is .None }
+                if is_later_same && was.is_ruled == is_ruled && was.is_folded == (is_section(row) && given.folds.contains(row.key)) && is_sized_alike(was.slot, slots[i]) {
+                    let own = std.mem.replace(mut held[0].visible[at], no_row())
+                    visible.push(CardPlaced { index: i, slot: slots[i], is_focused, is_hovered, later: ahead, ..own })
+                    continue
+                }
+            }
+        } } }
         let is_shut = is_section(row) && given.folds.contains(row.key)
         let later: Option<widget.meter.Facts> = if facts[k] is .Some(_) { later_meter(given, row.key) } else { .None }
-        let t = RowTask { given, i, g, slot: slots[i], meter: facts[k].clone(), later, is_folded: is_shut, is_ruled: is_section(row) && (i > 0 || head.height > 0.0), head: shared.figures[i].clone(), said: shared.said[i].clone(), is_undated: shared.is_undated[i], is_unfigured: shared.is_unfigured[i] }
-        visible.push(CardPlaced { index: i, key: row.key.clone(), slot: slots[i], is_section: is_section(row), is_focused: room.list.keyboard && room.list.focus == .Some(key), is_hovered: room.list.hover == .Some(key), is_folded: is_shut, laid: draw_row(t, cx) })
+        let t = RowTask { given, i, g, slot: slots[i], meter: facts[k].clone(), later, is_folded: is_shut, is_ruled, head: shared.figures[i].clone(), said: shared.said[i].clone(), is_undated: shared.is_undated[i], is_unfigured: shared.is_unfigured[i] }
+        let laid = draw_row(t, cx)
+        visible.push(CardPlaced { index: i, key: row.key.clone(), slot: slots[i], is_section: is_section(row), is_focused, is_hovered, is_folded: is_shut, is_ruled, made: turn, laid, keys: row_keys(row.key.text), later: ahead })
     }
-    let is_folding = if earlier is .Some(last) { last.folds != given.folds } else { false }
-    let l = Layout { folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding }
+    let is_folding = !held.is_empty() && held[0].folds != given.folds
+    let l = Layout {
+        folds: given.folds.clone(), body, g, head, head_top, slots, starts, viewport, window, extent, scroll, visible, is_folding, hits, row_slots
+        turn, is_open: given.is_expanded, spec: card.spec.clone(), around: given.around.clone(), form: card.meters.form, rows: [], next_rows: [], next_form: .None, shared, plain, widths, heights, shown
+    }
+    l.rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].rows, []), card.rows, old.now) } else { card.rows.clone() }
+    if given.next is .Some(next) {
+        l.next_rows = if old.is_steady { widget.family.renewed(std.mem.replace(mut held[0].next_rows, []), next.rows, old.next) } else { next.rows.clone() }
+        l.next_form = .Some((next.meters.form, next.spec.clone()))
+    }
     let laid = widget.core.BodyLaid { list: .Some(room.list.settled(Rows { given, laid: l })) }
     if !is_blank(card) { laid.natural = .Some(widget.core.Natural { width: .Some(st.pad_x + lanes + st.pad_x), height: .Some(end + st.pad_bottom) }) }
     (laid, l)
+}
+/// Where the same row is at the next hour.
+priv fn place_ahead(given: Given, i: u64) -> Option<u64> {
+    let .Some(next) = given.next else { return .None }
+    let key = given.now.rows[i].key
+    if i < next.rows.len() && next.rows[i].key == key { .Some(i) } else { next.rows.find_index { row => row.key == key } }
+}
+priv fn is_sized_alike(a: CardSlot, b: CardSlot) -> bool { a.height == b.height && a.x0 == b.x0 && a.x1 == b.x1 }
+priv fn are_sized_alike(a: [CardSlot], b: [CardSlot]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !is_sized_alike(a[i], b[i]) { return false } }
+    true
+}
+/// What stands for a row that was taken over.
+priv fn no_row() -> CardPlaced {
+    let none = draw.marks.Key {}
+    CardPlaced { index: widget.family.NOWHERE, key: value.RowKey.of(""), slot: CardSlot {}, is_section: false, is_focused: false, is_hovered: false, is_folded: false, is_ruled: false, laid: CardLaid { seen: widget.core.Seen.new() }, keys: RowKeys { marks: none, group: none, node: none }, made: 0, later: .None }
 }
 /// The room for the figures and names of all tracks that are seen, and whether names beside flags fit.
 priv fn fit_meters(mut g: CardGeo, card: Card, slots: [CardSlot], shown: [u64], facts: [Option<widget.meter.Facts>], cx: widget.core.Cx) needs { draw.text.Measure, value.missing.Met } {
