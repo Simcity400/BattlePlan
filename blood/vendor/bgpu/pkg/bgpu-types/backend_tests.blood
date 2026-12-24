@@ -43,12 +43,3 @@ test "a comma separated list of backends skips what it does not know" {
         assert Backends.from_comma_list("") == 0
     }
 }
-
-test "instance flags read the environment" {
-    let pairs: Vec<(str, str)> = Vec.new()
-    pairs.push(("WGPU_VALIDATION", "1"))
-    pairs.push(("WGPU_VALIDATION_INDIRECT_CALL", "0"))
-    provide { std.sys.Env.Fixed(std.sys.EnvMap.from(pairs) catch { std.Malformed { .. } => std.sys.EnvMap.empty() }) } {
-        assert InstanceFlags.from_env_or_default() == InstanceFlags.VALIDATION
-    }
-}

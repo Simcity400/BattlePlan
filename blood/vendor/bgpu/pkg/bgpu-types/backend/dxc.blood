@@ -42,14 +42,3 @@ pub fn Dx12Compiler.parse(value: str) -> Dx12Compiler {
     if v == "auto" { return .Auto }
     .DynamicDxc { dxc_path: v }
 }
-
-pub fn Dx12Compiler.from_env() -> Option<Dx12Compiler> needs { std.sys.Env } {
-    match env_var("WGPU_DX12_COMPILER") {
-        .Some(v) => .Some(Dx12Compiler.parse(v)),
-        .None => .None,
-    }
-}
-
-pub fn Dx12Compiler.with_env(c: Dx12Compiler) -> Dx12Compiler needs { std.sys.Env } {
-    Dx12Compiler.from_env() ?? c.clone()
-}

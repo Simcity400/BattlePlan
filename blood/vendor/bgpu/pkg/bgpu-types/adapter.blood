@@ -22,14 +22,6 @@ pub fn RequestAdapterOptions.default<S>() -> RequestAdapterOptions<S> { RequestA
 @derive(Copy, Eq, Hash, Show) pub enum PowerPreference { None, LowPower, HighPerformance }
 pub fn PowerPreference.default() -> PowerPreference { PowerPreference.None }
 
-pub fn PowerPreference.from_env() -> Option<PowerPreference> needs { std.sys.Env } {
-    let v = env_lower("WGPU_POWER_PREF")?
-    if v == "low" { return .Some(.LowPower) }
-    if v == "high" { return .Some(.HighPerformance) }
-    if v == "none" { return .Some(PowerPreference.None) }
-    .None
-}
-
 @derive(Copy, Eq, Hash, Show) pub enum DeviceType { Other, IntegratedGpu, DiscreteGpu, VirtualGpu, Cpu }
 
 /// The values of the bucket an adapter was put in, before they were lowered to it.

@@ -11,26 +11,6 @@ namespace bgpu_types
 
 pub fn BackendOptions.default() -> BackendOptions { BackendOptions {} }
 
-pub fn BackendOptions.from_env_or_default() -> BackendOptions needs { std.sys.Env, std.Log } {
-    BackendOptions {
-        gl: GlBackendOptions.from_env_or_default(),
-        dx12: Dx12BackendOptions.from_env_or_default(),
-        vulkan: VulkanBackendOptions.from_env_or_default(),
-        metal: MetalBackendOptions.from_env_or_default(),
-        noop: NoopBackendOptions.from_env_or_default(),
-    }
-}
-
-pub fn BackendOptions.with_env(o: BackendOptions) -> BackendOptions needs { std.sys.Env, std.Log } {
-    BackendOptions {
-        gl: o.gl.with_env(),
-        dx12: o.dx12.with_env(),
-        vulkan: o.vulkan.with_env(),
-        metal: o.metal.with_env(),
-        noop: o.noop.with_env(),
-    }
-}
-
 @derive(Copy, Eq, Hash, Ord, Show) pub enum MetalShadingLanguageVersion {
     Version1_0, Version1_1, Version1_2, Version2_0, Version2_1, Version2_2, Version2_3, Version2_4,
     Version3_0, Version3_1, Version3_2, Version4_0,
@@ -58,14 +38,6 @@ pub fn MetalShadingLanguageVersion.parse(value: str) -> Result<MetalShadingLangu
     pub probe_msl_version: bool = false
 }
 
-pub fn MetalBackendOptions.from_env_or_default() -> MetalBackendOptions needs { std.sys.Env, std.Log } {
-    MetalBackendOptions {}.with_env()
-}
-
-pub fn MetalBackendOptions.with_env(o: MetalBackendOptions) -> MetalBackendOptions needs { std.sys.Env, std.Log } {
-    o.with_env_values(env_var("WGPU_METAL_MSL_VERSION"), env_is_set("WGPU_METAL_PROBE_MSL_VERSION"))
-}
-
 pub fn MetalBackendOptions.with_env_values(o: MetalBackendOptions, version: Option<str>, probe: bool) -> MetalBackendOptions needs { std.Log } {
     let out = o
     if version is .Some(value) {
@@ -91,20 +63,3 @@ pub fn MetalBackendOptions.with_env_values(o: MetalBackendOptions, version: Opti
 
 pub fn NoopBackendOptions.default() -> NoopBackendOptions { NoopBackendOptions {} }
 pub fn NoopBackendOptions.enabled() -> NoopBackendOptions { NoopBackendOptions { enable: true } }
-
-pub fn NoopBackendOptions.from_env_or_default() -> NoopBackendOptions needs { std.sys.Env } {
-    NoopBackendOptions { enable: noop_enable_from_env() ?? false }
-}
-
-pub fn NoopBackendOptions.with_env(o: NoopBackendOptions) -> NoopBackendOptions needs { std.sys.Env } {
-    let out = o
-    out.enable = noop_enable_from_env() ?? o.enable
-    out
-}
-
-priv fn noop_enable_from_env() -> Option<bool> needs { std.sys.Env } {
-    let value = env_var("WGPU_NOOP_BACKEND")?
-    if value == "1" { return .Some(true) }
-    if value == "0" { return .Some(false) }
-    .None
-}

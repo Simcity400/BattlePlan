@@ -4,14 +4,13 @@ Package {
     name: "bgpu_hal"
     src: "."
     deps: [
-        Dep { name: "bgpu_types", caps: [.Env] }
+        Dep { name: "bgpu_types" }
         Dep { name: "bgpu_vk", allow_ffi: true }
         Dep { name: "bgpu_d3d12", allow_ffi: true }
         Dep { name: "bgpu_gl", allow_ffi: true }
         Dep { name: "bnaga" }
     ]
-    // Only for `bgpu-types`, which can read options from the environment.
-    caps: [.Env]
+    caps: []
     // Vulkan and Windows call it back, the Direct3D 12 back end copies its records to and from C's heap, and the tests have
     // to wire the C that `bgpu-vk` calls.
     ffi: Ffi { symbols: ["bgpu_hal_debug_callback", "bgpu_hal_dx12_exception", "memcpy", "clock_gettime", "close", "ioctl", "statx", "@indirect", "CreateEventW", "WaitForSingleObject", "CloseHandle",

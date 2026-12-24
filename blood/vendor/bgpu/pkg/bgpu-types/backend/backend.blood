@@ -35,17 +35,6 @@ pub fn Backends.from_backend(b: Backend) -> u32 { 1 << b.index() }
 
 pub fn Backends.default() -> u32 { Backends.all() }
 
-pub fn Backends.from_env() -> Option<u32> needs { std.sys.Env, std.Log } {
-    match env_var("WGPU_BACKEND") {
-        .Some(list) => .Some(Backends.from_comma_list(list)),
-        .None => .None,
-    }
-}
-
-pub fn Backends.with_env(backends: u32) -> u32 needs { std.sys.Env, std.Log } {
-    Backends.from_env() ?? backends
-}
-
 /// Unknown names are skipped with a warning.
 pub fn Backends.from_comma_list(list: str) -> u32 needs { std.Log } {
     let backends: u32 = 0

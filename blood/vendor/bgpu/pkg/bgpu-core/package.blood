@@ -3,12 +3,11 @@ Package {
     name: "bgpu_core"
     src: "."
     deps: [
-        Dep { name: "bgpu_types", caps: [.Env] }
-        Dep { name: "bgpu_hal", caps: [.Env], allow_ffi: true }
+        Dep { name: "bgpu_types" }
+        Dep { name: "bgpu_hal", allow_ffi: true }
         Dep { name: "bnaga" }
     ]
-    // Only for `bgpu-types`, which can read options from the environment.
-    caps: [.Env]
+    caps: []
     // Tests use a device from several threads.
     test_caps: [.Scheduler]
     // Its functions call C through `bgpu-hal`, and its tests have to wire that.
