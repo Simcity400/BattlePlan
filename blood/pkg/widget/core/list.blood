@@ -39,13 +39,21 @@ pub enum Nav { Up, Down, Left, Right, Home, End, PageUp, PageDown, Activate, Men
 /// How a wheel went: as far as it says, or by whole steps up or down.
 @derive(Copy, Eq)
 pub enum WheelStep { Free, Notches(i32), Pages(i32) }
-/// What a widget is told. `over`: the key of the place under the pointer.
+/// What the pointer is on: the key of a place, its box on the sheet, and where in it the pointer is, in the units the place is
+/// drawn in. On a plot whose slot is scaled by a time axis these are hours, wherever the plot has moved to.
+@derive(Copy, Eq)
+pub struct Over { pub key: draw.marks.Key, pub rect: draw.marks.Rect, pub local: draw.marks.Point }
+priv fn key_of(over: Option<Over>) -> Option<draw.marks.Key> { if over is .Some(own) { .Some(own.key) } else { .None } }
+/// What a widget is told. `over`: what the pointer is on, if that is a place of the body.
 @derive(Copy, Eq)
 pub enum Input {
-    Move { at: draw.marks.Point, over: Option<draw.marks.Key> }
+    Move { at: draw.marks.Point, over: Option<Over> }
+    /// The pointer rests, but what is under it was built anew or has moved. A list does nothing about it: its widget has
+    /// already pointed at the row.
+    Rest { at: draw.marks.Point, over: Option<Over> }
     Leave
-    Press { at: draw.marks.Point, over: Option<draw.marks.Key>, button: Button }
-    Release { at: draw.marks.Point, over: Option<draw.marks.Key>, button: Button }
+    Press { at: draw.marks.Point, over: Option<Over>, button: Button }
+    Release { at: draw.marks.Point, over: Option<Over>, button: Button }
     /// `by`: how far, in pixels both ways.
     Wheel { at: draw.marks.Point, by: draw.marks.Point, step: WheelStep }
     Key { nav: Nav, mods: Mods, time_ms: u64 }
@@ -101,10 +109,12 @@ pub fn ListState.turn_pages<R: Rows>(mut list: ListState, pages: i32, rows: R) {
 
 /// Obeys an input and answers what it asks of the widget.
 pub fn ListState.obey<R: Rows>(mut list: ListState, input: Input, rows: R, f: draw.style.FrameStyle) -> Option<ListEvent> {
+    if input is .Rest { .. } { return .None }
     list.forget_gone(rows)
     match input {
+        .Rest { .. } => {}
         .Move { at, over } => {
-            list.hover = over
+            list.hover = key_of(over)
             if list.press is .Some(press) { if distance(at, press.at) > f.click_slop { list.press = .None } }
         }
         .Leave => {
@@ -113,8 +123,8 @@ pub fn ListState.obey<R: Rows>(mut list: ListState, input: Input, rows: R, f: dr
         }
         .Press { at, over, button } => {
             list.keyboard = false
-            if button is .Primary { list.press = .Some(Press { at, over }) } else {
-                if over is .Some(_) { list.focus = over }
+            if button is .Primary { list.press = .Some(Press { at, over: key_of(over) }) } else {
+                if over is .Some(own) { list.focus = .Some(own.key) }
                 return .Some(.Menu)
             }
         }
@@ -122,9 +132,9 @@ pub fn ListState.obey<R: Rows>(mut list: ListState, input: Input, rows: R, f: dr
             if button is .Secondary { return .None }
             let .Some(press) = list.press else { return .None }
             list.press = .None
-            if distance(at, press.at) > f.click_slop || press.over != over { return .None }
-            let .Some(key) = over else { return .None }
-            list.focus = over
+            if distance(at, press.at) > f.click_slop || press.over != key_of(over) { return .None }
+            let .Some(key) = press.over else { return .None }
+            list.focus = .Some(key)
             return .Some(.Activate(key))
         }
         .Wheel { by, step, .. } => match step {
