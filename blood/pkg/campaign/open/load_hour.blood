@@ -53,24 +53,25 @@ priv fn LoadHour.tables(held: LoadHour, is_new: bool) -> view facts.kit.Tables f
 priv fn LoadHour.logs(held: LoadHour, is_new: bool) -> [Born] from { held } { if is_new { held.loaded_logs.view_of() } else { held.earlier_logs.view_of() } }
 
 /// Whether what a dataset counts goes on from the parent's end of the join's hour. False also when it cannot be told.
-fn Campaign.goes_on(campaign: Campaign, dataset: str, join: record.hour.Join) -> bool needs { record.file.Reading, std.tasks.Tasks } {
+fn Ground.goes_on(ground: Ground, dataset: str, join: record.hour.Join) -> bool needs { record.file.Reading, std.tasks.Tasks } {
     let .Some(counting) = counting_of(dataset) else { return false }
-    let (.Some(parent), .Some(child)) = (campaign.recording.run(join.parent), campaign.recording.run(join.child)) else { return false }
+    let .Some(parent) = ground.on.run(join.parent) else { return false }
+    let .Some(child) = ground.on.run(join.child) else { return false }
     let (old, new): (view record.file.RunDirectory, view record.file.RunDirectory) = (parent.directory, child.directory)
     let hour = join.hour
     if old.through <= hour || old.first >= hour || new.first != hour || (new.start.loaded is .Some(loaded) && loaded != hour) { return false }
-    if !campaign.recording.counters_go_on(parent, child, hour) { return false }
+    if !ground.on.counters_go_on(parent, child, hour) { return false }
     let fields: Vec<facts.kit.Field> = []
     for table in counting.tables() { for field in table.every_field() { fields.push(field) } }
     let wanted = facts.kit.wanted(fields)
-    let read = try campaign.load_hour(wanted, counting, parent, child, hour)
+    let read = try ground.load_hour(wanted, counting, parent, child, hour)
     if read is .Ok(held) { held.matches(counting) } else { false }
 }
-priv fn Campaign.load_hour(campaign: Campaign, wanted: [facts.kit.Wanted], counting: Counting, parent: record.file.Run, child: record.file.Run, hour: i32) -> LoadHour needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+priv fn Ground.load_hour(ground: Ground, wanted: [facts.kit.Wanted], counting: Counting, parent: record.file.Run, child: record.file.Run, hour: i32) -> LoadHour needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let (old, new) = (parent.directory.run, child.directory.run)
-    let (before, _) = facts.kit.read_tables(campaign.recording, campaign.kept, wanted, record.file.RunHour { run: old, hour: hour - 1 })?
-    let (earlier, _) = facts.kit.read_tables(campaign.recording, campaign.kept, wanted, record.file.RunHour { run: old, hour })?
-    let (loaded, _) = facts.kit.read_tables(campaign.recording, campaign.kept, wanted, record.file.RunHour { run: new, hour })?
+    let (before, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: old, hour: hour - 1 })?
+    let (earlier, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: old, hour })?
+    let (loaded, _) = facts.kit.read_tables(ground.on, ground.kept, wanted, record.file.RunHour { run: new, hour })?
     let logs: Vec<facts.kit.Table> = match counting {
         .Air => [facts.kit.AIR_LOSS_EVENTS]
         .Bombing => [facts.kit.BUILDING_BOMBING_DAMAGE]
@@ -79,8 +80,8 @@ priv fn Campaign.load_hour(campaign: Campaign, wanted: [facts.kit.Wanted], count
     }
     let (earlier_logs, loaded_logs): (Vec<Born>, Vec<Born>) = ([], [])
     for log in logs {
-        earlier_logs.push(born_in(campaign.recording, parent, log, hour)?)
-        loaded_logs.push(born_in(campaign.recording, child, log, hour)?)
+        earlier_logs.push(born_in(ground.on, parent, log, hour)?)
+        loaded_logs.push(born_in(ground.on, child, log, hour)?)
     }
     LoadHour { hour, before, earlier, loaded, earlier_logs, loaded_logs }
 }

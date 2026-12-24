@@ -5,34 +5,184 @@ namespace campaign.open
 /// the recorded mods are shown in part.
 pub struct ToldByContent { pub builds: Vec<str> = [], pub mods: Option<str> = .None, pub dlc: Vec<str> = [], pub levels: settings.play.MapLevels = .Unread }
 
+const ANALYTICS_STILL_RECORDING: str = "This recording is still open for recording, so BattlePlan has not updated its analytics, and views that need them say so. They update when it is opened after the recorder has finished it."
+const ANALYTICS_NOT_UPDATED: str = "BattlePlan could not update this recording's analytics, so views that need them say so. Opening it again tries once more."
+
 /// The recording as `settings.campaigns` keeps it: its histories with their joins, its notices in the Rust app's words and order,
 /// damage among them, and the names of its campaign and of its state. Whoever has the game's files later calls it again.
 ///
 /// Once for an opening and after `change_to`. It may cost some microseconds, for `start` has read everything.
-pub fn Campaign.about(campaign: Campaign, told: ToldByContent) -> settings.campaigns.Recording { sys.missing() }
+pub fn Campaign.about(campaign: Campaign, told: ToldByContent) -> settings.campaigns.Recording {
+    let path = settings.paths.Path.of(campaign.recording.container.path)
+    settings.campaigns.Recording {
+        id: settings.campaigns.RecordingId { text: campaign.campaign_id() }, origin: campaign.origin(), revision: revision_name(campaign.recording.container.revision())
+        name: path.name() ?? campaign.recording.container.path.clone(), path, branches: campaign.branches(), notices: campaign.notices(told), map_levels: told.levels.clone()
+    }
+}
+/// The number of the campaign as its recorder wrote it, two letters for each byte.
+fn Campaign.campaign_id(campaign: Campaign) -> str { if campaign.told is .Some(own) { hex(own.records.campaign) } else { "" } }
+priv const DIGITS: str = "0123456789abcdef"
+fn hex(bytes: [u8]) -> str {
+    let text = ""
+    for byte in bytes {
+        let (high, low) = ((byte >> 4).to_u64(), (byte & 15).to_u64())
+        text.push(DIGITS[high..high + 1])
+        text.push(DIGITS[low..low + 1])
+    }
+    text
+}
+/// Where the campaign's first file came from: its choices of joins are kept by it, also when it is copied or goes on.
+priv fn Campaign.origin(campaign: Campaign) -> str {
+    if campaign.told is .Some(own) && !own.records.records.cursors.is_empty() {
+        let cursor: view record.records.JournalCursor = own.records.records.cursors[0]
+        let bytes: Vec<u8> = []
+        bytes.push_u64_le(cursor.session)
+        bytes.push_u32_le(cursor.capture)
+        bytes.push_bytes(std.bytes.of_str(cursor.source))
+        return hex(std.hash.blake3(bytes))
+    }
+    revision_name(campaign.recording.container.revision())
+}
+/// How `settings.campaigns.Recording.revision` names a state of a file.
+pub fn revision_name(revision: record.file.RevisionPlace) -> str {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(std.bytes.of_str("battleplan-recording-revision/v3"))
+    for number in [revision.number, revision.length, revision.digest.0, revision.digest.1] { bytes.push_u64_le(number) }
+    hex(std.hash.blake3(bytes))
+}
+
+priv fn Campaign.notices(campaign: Campaign, told: ToldByContent) -> Vec<settings.campaigns.Notice> {
+    let notices: Vec<settings.campaigns.Notice> = []
+    let .Some(own) = campaign.told else { return notices }
+    if own.records.partial() is .Some(control) && control is .Partial { reason, .. } { notices.push(.Partial(settings.campaigns.Detail { detail: reason.clone() })) }
+    if campaign.damage() is .Some(detail) { notices.push(.Damaged(settings.campaigns.DamagedParts { parts: std.num.min(own.records.damaged_parts, std.u32.MAX.to_u64()).to_u32(), detail })) }
+    for version in told.builds { notices.push(.UnrecognisedBuild(settings.campaigns.GameVersion { version: version.clone() })) }
+    if told.mods is .Some(detail) { notices.push(.Mods(settings.campaigns.Detail { detail: detail.clone() })) }
+    for control in own.records.records.controls { if control is .EventLoss { after_hour, hour, .. } { notices.push(.EventLoss(settings.campaigns.LostHours { after: after_hour, hour })) } }
+    let analytics: Option<str> = if campaign.is_live() { .Some(ANALYTICS_STILL_RECORDING) } else if campaign.wants.trouble is .Some(_) { .Some(ANALYTICS_NOT_UPDATED) } else { .None }
+    if analytics is .Some(detail) { notices.push(.Analytics(settings.campaigns.Detail { detail: detail.clone() })) }
+    notices
+}
 /// What of the recording cannot be read, in words for the user, or nothing. Agents get it as a warning, and nobody writes onto such a
 /// recording.
-pub fn Campaign.damage(campaign: Campaign) -> Option<str> { sys.missing() }
+pub fn Campaign.damage(campaign: Campaign) -> Option<str> {
+    let .Some(own) = campaign.told else { return .None }
+    if own.records.warnings.is_empty() { .None } else { .Some(std.text.join(own.records.warnings, " ")) }
+}
+
+/// The histories as the app lists them, the main one first.
+priv fn Campaign.branches(campaign: Campaign) -> Vec<settings.campaigns.Branch> {
+    let .Some(main) = campaign.main_line() else { return [] }
+    let branches: Vec<settings.campaigns.Branch> = [campaign.branch(at, main) for at in 0..campaign.lines.len()]
+    branches.sort_by { a, b => b.main.cmp(a.main).then(a.id.cmp(b.id)) }
+    branches
+}
+priv fn Campaign.branch(campaign: Campaign, at: u64, main: u64) -> settings.campaigns.Branch {
+    let line: view record.hour.Line = campaign.lines[at]
+    let gaps: Vec<game.time.Extent> = []
+    for next in 1..line.stretches.len() {
+        let gap = game.time.Extent { first: line.stretches[next - 1].last.saturating_add(1), last: line.stretches[next].first.saturating_sub(1) }
+        if gap.first <= gap.last { gaps.push(gap) }
+    }
+    settings.campaigns.Branch {
+        id: line.branch.id, player_slot: campaign.player_of(line.stretches[0]), extent: game.time.Extent { first: line.stretches[0].first, last: line.through() }, gaps
+        fork: if at == main { .None } else { parting(line.stretches, campaign.lines[main].stretches) }, joins: [campaign.join_of(join) for join in line.joins], main: at == main
+    }
+}
+priv fn Campaign.player_of(campaign: Campaign, start: record.hour.Stretch) -> Option<u32> {
+    let .Some(own) = campaign.told else { return .None }
+    let at = own.players.find_index({ player => player.run == start.run && player.first == start.first })?
+    own.players[at].slot
+}
+/// The first hour of a history that is not that of the main one, or nothing when they have nothing in common.
+fn parting(own: [record.hour.Stretch], main: [record.hour.Stretch]) -> Option<i32> {
+    let shared = std.num.min(own.len(), main.len())
+    for at in 0..shared {
+        if own[at].run != main[at].run || own[at].first != main[at].first { return if at == 0 { .None } else { .Some(std.num.min(own[at].first, main[at].first)) } }
+        if own[at].last != main[at].last { return .Some(std.num.min(own[at].last, main[at].last).saturating_add(1)) }
+    }
+    if shared == 0 { .None } else { .Some(own[shared - 1].last.saturating_add(1)) }
+}
+/// A join as the user sees it. Only where it is not sure can another play be chosen.
+priv fn Campaign.join_of(campaign: Campaign, join: record.hour.Join) -> settings.campaigns.Join {
+    let run = campaign.histories.runs.find_index({ held => held.run == join.child })
+    let evidence: record.hour.Evidence = .Unrecorded
+    if campaign.choices.any({ choice => choice.run == join.child }) { evidence = .Chosen } else if run is .Some(at) && campaign.histories.runs[at].parent is .Some(parent) { evidence = parent.evidence }
+    let choices: Vec<settings.campaigns.JoinChoice> = []
+    if run is .Some(at) && evidence is .Unconfirmed | .Unrecorded | .Chosen {
+        for candidate in campaign.histories.runs[at].candidates {
+            let .Some(from) = campaign.histories.runs.find_index({ held => held.run == candidate.run }) else { continue }
+            choices.push(settings.campaigns.JoinChoice { segment: "${candidate.run}", extent: game.time.Extent { first: campaign.histories.runs[from].first, last: campaign.histories.runs[from].last } })
+        }
+    }
+    settings.campaigns.Join { segment: "${join.child}", at: join.hour, evidence: evidence_shown(evidence), parent: "${join.parent}", choices }
+}
+priv fn evidence_shown(evidence: record.hour.Evidence) -> settings.campaigns.Evidence {
+    match evidence {
+        .Process | .Only | .Counters => .Confirmed
+        .Unrecorded => .Unrecorded
+        .Unconfirmed => .Unconfirmed
+        .Chosen => .Chosen
+    }
+}
 
 /// What it was recorded with, for the page about it.
 @derive(Eq)
 pub struct RecordedWith { pub game_version: str, pub format: u32, pub recorder: Option<str>, pub mods: Vec<str>, pub dlc: Vec<str>, pub histories: u64 }
-pub fn Campaign.recorded_with(campaign: Campaign, told: ToldByContent) -> RecordedWith { sys.missing() }
-/// The game and its mods as the recorder saw them, for whoever mounts their files (`campaign.content`).
-pub fn Campaign.records(campaign: Campaign) -> view record.session.RecordedCampaign from { campaign } { sys.missing() }
+/// Nothing for a campaign that was opened for questions alone (`Campaign.open`).
+pub fn Campaign.recorded_with(campaign: Campaign, told: ToldByContent) -> Option<RecordedWith> {
+    let .Some(own) = campaign.told else { return .None }
+    let identity: view record.identity.Identity = own.records.identity
+    let recorder: str = "${game.text.trim(identity.recorder_version)}"
+    .Some(RecordedWith {
+        game_version: identity.game_version.clone(), format: campaign.recording.container.format, recorder: if recorder.is_empty() { .None } else { .Some(recorder) }
+        mods: [held.display_name.clone() for held in identity.mods], dlc: told.dlc.clone(), histories: own.records.records.branches.len()
+    })
+}
+/// The game and its mods as the recorder saw them, for whoever mounts their files (`campaign.content.Files.open`). Nothing for a campaign that
+/// was opened for questions alone.
+pub fn Campaign.records(campaign: Campaign) -> Option<view record.session.RecordedCampaign> from { campaign } { if campaign.told is .Some(own) { .Some(own.records) } else { .None } }
 
 /// The name of the campaign in a file, without opening it: for the library. A few reads at the end of the file.
-pub fn campaign_of(path: str) -> settings.campaigns.RecordingId needs { record.file.Reading } fails { NotStarted } { sys.missing() }
-/// How `settings.campaigns.Recording.revision` names a state of a file.
-pub fn revision_name(revision: record.file.RevisionPlace) -> str { sys.missing() }
+pub fn campaign_of(path: str) -> settings.campaigns.RecordingId needs { record.file.Reading } fails { NotStarted } {
+    let newest = record.session.Newest.of(path) catch { refused => fail NotStarted.of(NotOpened.File(.File(refused))) }
+    let .Some(campaign) = newest.campaign else { fail NotStarted.Nameless }
+    if campaign.is_empty() { fail NotStarted.Nameless }
+    settings.campaigns.RecordingId { text: hex(campaign) }
+}
 
-/// Bytes, for the app's own report.
+/// Bytes, for the app's own report. What the lines bring from run to run is not counted, it is small beside the findings.
 @derive(Copy, Eq, Default)
-pub struct Memory { pub directories: u64, pub columns: u64, pub findings: u64, pub brought: u64 }
-pub fn Campaign.memory(campaign: Campaign) -> Memory { sys.missing() }
+pub struct Memory { pub directories: u64, pub columns: u64, pub findings: u64 }
+/// Counts through all directories: when somebody asks, not in a frame.
+pub fn Campaign.memory(campaign: Campaign) -> Memory {
+    let memory = Memory { directories: 0, columns: campaign.kept.bytes(), findings: 0 }
+    for run in campaign.recording.runs {
+        for word in run.words { memory.directories += word.len() }
+        for table in run.directory.tables {
+            memory.directories += 32 * table.key_blocks.len() + 12 * table.standings.len() + 48 * table.log_blocks.len() + 48 * table.amendments.len()
+            for column in table.columns { memory.directories += bytes_of(column) }
+        }
+    }
+    for found in campaign.found { memory.findings += found.memory() }
+    memory
+}
+/// An epoch with one part, as nearly all are.
+priv const EPOCH_BYTES: u64 = 88
+priv fn bytes_of(column: record.file.ColumnDirectory) -> u64 {
+    let epochs = column.recent.entries.len()
+    for page in column.held { if page is .Some(held) && held is .Epochs(list) { epochs += list.entries.len() } }
+    EPOCH_BYTES * epochs + 40 * column.years.len()
+}
 /// Lets go of what can be had again from the file: held columns, and with `all` also what the lines bring along. Findings stay, for
-/// they belong to the open recording as its directories do. It is `missing` afterwards; until it is made again answers are as exact
-/// as before and read the file. Freed memory goes back to the system.
+/// they belong to the open recording as its directories do. It is `missing` afterwards. Until columns are held again answers are as exact as
+/// before and read the file; a dataset whose lines bring something along is `.Making` until that is made again. The memory goes back to the
+/// system when somebody beside the frames calls `sys.heap.return_freed`.
 ///
 /// When the app is hidden, or a map or a film needs the room.
-pub fn Campaign.release(mut campaign: Campaign, all: bool) { sys.missing() }
+pub fn Campaign.release(mut campaign: Campaign, all: bool) {
+    campaign.kept = record.hour.Kept.nothing()
+    campaign.shelf = Shelf { columns: [], runs: [] }
+    if all { campaign.forget_all() }
+    campaign.count_anew()
+}
