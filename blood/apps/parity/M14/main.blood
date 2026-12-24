@@ -14,7 +14,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let out: Vec<str> = []
         if (try run(args, mut out)) is .Err(broken) { out.push("refused ${broken.why}") }
         let text = "${std.text.join(out, "\n")}\n"
-        if (try std.sys.Fs.write(args[4], std.bytes.of_str(text).to_vec())) is .Err(_) {
+        if (try std.sys.Fs.write(args[4], std.bytes.of_str(text))) is .Err(_) {
             std.sys.Stdio.eprintln("cannot write ${args[4]}")
             return 1
         }
