@@ -6,14 +6,82 @@ namespace map.view.ribbons
 /// What a raid says when the recording does not hold how far its plane has come.
 pub const PLANE_UNRECORDED: str = "the raid's travelled distance (RaidRow.travelled) is not in this recording"
 
+/// The game's phases of a raid whose unit is under way, and whose is over.
+priv const LAUNCHED: i32 = 4
+priv const ENDED: i32 = 5
+
 /// The ends of a way over a map of this width. None for a way without points.
-pub fn Ends.of(way: [[i64; 2]], heights: map.base.HeightField) -> Option<Ends> { sys.missing() }
+@overflow(wrap)
+pub fn Ends.of(way: [[i64; 2]], heights: map.base.HeightField) -> Option<Ends> {
+    if way.is_empty() { return .None }
+    let (first, last) = (way[0], way[way.len() - 1])
+    let width = heights.width.to_i32()
+    let east = rounded(first[0]).to_i32() - rounded(last[0]).to_i32()
+    let north = rounded(first[1]).to_i32() - rounded(last[1]).to_i32()
+    let across = if east < 0 { -east } else { east }
+    let shorter = if across <= width / 2 { east } else { width - across }
+    let squared = shorter * shorter + north * north
+    let distance = content.map.province_geometry.native_fixed_sqrt(squared.to_u32()).to_f32() / 100000.0f32
+    .Some(Ends { distance, first: heights.fixed_height(first[0], first[1], heights.width.to_i64()), last: heights.fixed_height(last[0], last[1], heights.width.to_i64()) })
+}
+
+/// How the game goes from one number to another: exact at both ends and never beyond them.
+priv fn between_ends(a: f32, b: f32, t: f32) -> f32 {
+    if !(a.is_finite() && b.is_finite() && t.is_finite()) { return a + t * (b - a) }
+    if (0.0f32 < a || b < 0.0f32) && (a < 0.0f32 || 0.0f32 < b) {
+        if t == 1.0f32 { return b }
+        let value = t.fma(b - a, a)
+        return if (1.0f32 < t) != (a < b) { value.min(b) } else { value.max(b) }
+    }
+    (1.0f32 - t) * a + b * t
+}
+
+/// How high the slope of a flight is `x` behind its foot.
+priv fn slope(x: f32, low: f32, high: f32, steepness: f32, length: f32) -> f32 {
+    if length == 0.0f32 { return high }
+    let held = if x <= length { if 0.0f32 <= x { x } else { 0.0f32 } } else { length }
+    let share = held / length
+    let rest = (1.0f32 - share) * steepness
+    let base = (1.0f32 - steepness * steepness).sqrt()
+    let height = 1.0f32 - base
+    if height != 0.0f32 { share = ((1.0f32 - rest * rest).sqrt() - base) / height }
+    between_ends(low, high, share)
+}
 
 /// How high a plane flies at step `at` of `count`.
-pub fn air_height(ends: Ends, at: i32, count: i32, rules: content.raids.RaidGraphicsDefines) -> f32 { sys.missing() }
+pub fn air_height(ends: Ends, at: i32, count: i32, rules: content.raids.RaidGraphicsDefines) -> f32 {
+    if count == 0 { return 0.0f32 }
+    let distance = ends.distance
+    let reach = distance / (rules.air_target_length + rules.air_source_length)
+    let scale = if 1.0f32 < reach { 1.0f32 } else { reach }
+    let top = scale * rules.air_height + (if ends.first < ends.last { ends.last } else { ends.first })
+    let x = at.to_f32() / count.to_f32() * distance
+    let down = slope(distance - x, ends.last, top, rules.air_target_steepness, scale * rules.air_target_length)
+    let up = slope(x, ends.first, top, rules.air_source_steepness, scale * rules.air_source_length)
+    if down < up { down } else { up }
+}
 
 /// The same for a rocket.
-pub fn ballistic_height(ends: Ends, at: i32, count: i32, rules: content.raids.RaidGraphicsDefines) -> f32 { sys.missing() }
+pub fn ballistic_height(ends: Ends, at: i32, count: i32, rules: content.raids.RaidGraphicsDefines) -> f32 {
+    let distance = ends.distance
+    if count == 0 || distance == 0.0f32 { return 0.0f32 }
+    let a = -rules.ballistic_shape
+    if a == 0.0f32 { return 0.0f32 }
+    let rise = ends.last - ends.first
+    let b = rise / distance - a * distance
+    let most = rules.ballistic_max_height
+    if most < -(b * b) / (a * 4.0f32) + ends.first {
+        let climb = if rise <= 0.0f32 { 0.0f32 } else { rise }
+        let apex = if climb + 0.01f32 <= most - ends.first { most - ends.first } else { climb + 0.01f32 }
+        if apex == 0.0f32 { return 0.0f32 }
+        let k = distance * distance * apex
+        let root = ((apex - rise) * k).sqrt() + apex * distance
+        a = -(root * root) / (k * distance * distance)
+        b = rise / distance - a * distance
+    }
+    let x = at.to_f32() / count.to_f32() * distance
+    x * a * x + x * b + ends.first
+}
 
 /// How a raid's unit goes along the points of its arrow during the shown hour.
 @derive(Copy, Eq)
@@ -38,26 +106,114 @@ pub struct FlightPose { pub position: [f32; 3], pub facing: [f32; 3], pub progre
 /// // in the picture, `tick` being how much of the hour has passed (0 in a drag)
 /// let pose = flight.place(way, heights, rules, tick)
 /// ```
-pub fn Flight.of(way: [[i64; 2]], kind: content.raids.RaidArrowKind, heights: map.base.HeightField, travelled: i64, distance: i64, speed: i64, start_offset: i64) -> Option<Flight> { sys.missing() }
+pub fn Flight.of(way: [[i64; 2]], kind: content.raids.RaidArrowKind, heights: map.base.HeightField, travelled: i64, distance: i64, speed: i64, start_offset: i64) -> Option<Flight> {
+    if way.len() < 2 { return .None }
+    let (elapsed, remaining) = (elapsed_hours(travelled, speed), remaining_hours(distance, travelled, speed))
+    let length = way_length(way)
+    let offset = start_offset.to_f32() / 100000.0f32
+    .Some(Flight {
+        kind, ends: Ends.of(way, heights)
+        progress: [phase_progress(elapsed, remaining).to_f32() / 100000.0f32, next_hour_progress(elapsed, remaining).to_f32() / 100000.0f32]
+        start: (if offset <= length { offset } else { length }) / length
+    })
+}
 
 /// How much of its way is behind it when `tick` of the hour has passed.
-pub fn Flight.progress(flight: Flight, tick: f32) -> f32 { sys.missing() }
+pub fn Flight.progress(flight: Flight, tick: f32) -> f32 { movement_progress(LAUNCHED, flight.progress[0], flight.progress[1], tick) }
 
 /// Where on the arrow it is then: 0 at its begin, 1 at its end.
-pub fn Flight.share(flight: Flight, tick: f32) -> f32 { sys.missing() }
+pub fn Flight.share(flight: Flight, tick: f32) -> f32 { between_ends(flight.start, 1.0f32, flight.progress(tick)) }
 
 /// Where it is then. The points are those that `of` was given. Under 1 us.
-pub fn Flight.place(flight: Flight, way: [[i64; 2]], heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines, tick: f32) -> Option<FlightPose> { sys.missing() }
+pub fn Flight.place(flight: Flight, way: [[i64; 2]], heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines, tick: f32) -> Option<FlightPose> {
+    if way.len() < 2 { return .None }
+    let share = flight.share(tick)
+    let (at, t) = if 0.0f32 <= share && share <= 1.0f32 { place_along(way, way_length(way) * share) } else { (0u64, 0.0f32) }
+    let (a, b) = (flight.point(way, at, heights, rules), flight.point(way, at + 1, heights, rules))
+    let first = direction_of(map.base.subtract(b, a))
+    // The last point looks where the one before it looks.
+    let second = if at + 2 == way.len() { first } else { direction_of(map.base.subtract(flight.point(way, at + 2, heights, rules), b)) }
+    let place = part_way(a, b, t)
+    let facing = direction_of(part_way(first, second, t))
+    let width = heights.width.to_f32()
+    let x = if width < place[0] { place[0] - width } else { place[0] }
+    .Some(FlightPose { position: [x + rules.unit_offset[0], place[1] + rules.unit_offset[1], place[2] + rules.unit_offset[2]], facing: [-facing[0], -facing[1], -facing[2]], progress: flight.progress(tick) })
+}
+
+/// A point of the arrow with the height at which the unit passes it.
+priv fn Flight.point(flight: Flight, way: [[i64; 2]], at: u64, heights: map.base.HeightField, rules: content.raids.RaidGraphicsDefines) -> [f32; 3] {
+    let own = to_world(way[at])
+    let height = if flight.kind == .Air && flight.ends is .Some(ends) { air_height(ends, at.to_i32(), way.len().to_i32(), rules) } else if flight.kind == .Ballistic && flight.ends is .Some(ends) { ballistic_height(ends, at.to_i32(), way.len().to_i32(), rules) } else { heights.native_height(own[0], own[1]) }
+    [own[0], height, own[1]]
+}
+
+@inline
+priv fn part_way(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [(b[0] - a[0]) * t + a[0], (b[1] - a[1]) * t + a[1], (b[2] - a[2]) * t + a[2]] }
+
+/// The length of the stretch behind point `at`. The game adds the way to the north first.
+@inline
+priv fn stretch(way: [[i64; 2]], at: u64) -> f32 {
+    let (a, b) = (to_world(way[at]), to_world(way[at + 1]))
+    let (x, z) = (b[0] - a[0], b[1] - a[1])
+    (z * z + x * x).sqrt()
+}
+
+priv fn way_length(way: [[i64; 2]]) -> f32 {
+    let sum = 0.0f32
+    for at in 0..way.len() - 1 { sum += stretch(way, at) }
+    sum
+}
+
+/// Behind which point a distance along the way lies, and how much of the stretch behind that point.
+priv fn place_along(way: [[i64; 2]], distance: f32) -> (u64, f32) {
+    let walked = 0.0f32
+    for at in 0..way.len() - 1 {
+        let run = stretch(way, at)
+        if run != 0.0f32 && distance <= run + walked { return (at, (distance - walked) / run) }
+        walked += run
+    }
+    (way.len() - 2, 1.0f32)
+}
 
 /// The last of the stages that a flight has come to and that its model can show: a place in `stages`.
-pub fn stage_at(stages: [content.raids.RaidAnimationStage], progress: f32, has_state: (str) -> bool) -> Option<u64> { sys.missing() }
+pub fn stage_at(stages: [content.raids.RaidAnimationStage], progress: f32, has_state: (str) -> bool) -> Option<u64> {
+    let chosen: Option<u64> = .None
+    for at in 0..stages.len() {
+        if progress < stages[at].at_progress_raw.to_f32() / 100000.0f32 { break }
+        if has_state(stages[at].state) { chosen = .Some(at) }
+    }
+    chosen
+}
 
 /// How far the unit of a raid in this phase is, between its progress at the begin and at the end of the hour.
-pub fn movement_progress(phase: i32, begin: f32, end: f32, tick: f32) -> f32 { sys.missing() }
+pub fn movement_progress(phase: i32, begin: f32, end: f32, tick: f32) -> f32 { if phase == LAUNCHED { between_ends(begin, end, tick) } else if phase == ENDED { between_ends(1.0f32, 1.0f32, tick) } else { 0.0f32 } }
 
 /// Whole hours of a flight that are behind it, and those before it, as the card of a raid tells them.
-pub fn elapsed_hours(travelled: i64, speed: i64) -> i32 { sys.missing() }
-pub fn remaining_hours(distance: i64, travelled: i64, speed: i64) -> i32 { sys.missing() }
+@overflow(wrap)
+pub fn elapsed_hours(travelled: i64, speed: i64) -> i32 {
+    let hours = if speed == 0 || !is_number(travelled) { NO_ANSWER } else { quotient(travelled * SCALE, speed) }
+    if hours % SCALE == 0 { (hours / SCALE).to_i32() } else { (hours / SCALE + (hours >> 63)).to_i32() }
+}
+@overflow(wrap)
+pub fn remaining_hours(distance: i64, travelled: i64, speed: i64) -> i32 {
+    let rest = distance - travelled
+    let hours = if speed == 0 || !is_number(rest) { NO_ANSWER } else { quotient(rest * SCALE, speed) }
+    if hours % SCALE == 0 { (hours / SCALE).to_i32() } else { (hours / SCALE + (if 0 < hours { 1i64 } else { 0i64 })).to_i32() }
+}
 
 /// The share of the hours that are behind it, 100,000 for all.
-pub fn phase_progress(elapsed: i32, remaining: i32) -> i64 { sys.missing() }
+@overflow(wrap)
+pub fn phase_progress(elapsed: i32, remaining: i32) -> i64 {
+    let hours = remaining + elapsed
+    if hours < 1 { return 0 }
+    elapsed.to_i64() * 10000000000 / (hours.to_i64() * SCALE)
+}
+
+/// The same at the end of the hour.
+@overflow(wrap)
+priv fn next_hour_progress(elapsed: i32, remaining: i32) -> i64 {
+    let total = (elapsed + remaining).to_i64() * SCALE
+    if total == 0 { return 0 }
+    let next = (elapsed.to_i64() + 1) * SCALE
+    (if total < next { total } else { next }) * SCALE / total
+}

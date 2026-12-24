@@ -1,0 +1,196 @@
+namespace map.view.ribbons
+
+test "a way of length one, turned by a quarter with the game's own sine" {
+    assert unit_way([300000, 400000]) == [60000, 80000] && unit_way([0, 0]) == [0, 0]
+    // The game's sine ends behind its third term, so a quarter is neither 1 nor 0.
+    assert quarter_turn([100000, 0]) == [-1, 100453]
+    assert cross_y([0, 100000], [100000, 0]) == 100000 && cross_y([100000, 0], [0, 100000]) == -100000
+    // Numbers that the game holds for none, and a division by nothing.
+    assert unit_way([std.i64.MAX, 0])[0] == 0xffff_ffff && divided([5, 5], 0) == [0xffff_ffff, 0xffff_ffff] && divided([-7, 7], 2) == [-3, 3]
+}
+
+test "points between whole pixels and places" {
+    assert rounded(-50000) == -1 && rounded(49999) == 0 && rounded(50000) == 1
+    assert from_place([1.25f32, 7.0f32, -1.25f32]) == [125000, -125000] && from_pixel([3, -2]) == [300000, -200000]
+    let back = to_world([125000, -200000])
+    assert back[0] == 1.25f32 && back[1] == -2.0f32 && span([0.0f32, 0.0f32], [3.0f32, 4.0f32]) == 5.0f32
+}
+
+test "a way is smoothed between its neighbours as they were, and only from its first point on" {
+    let points: Vec<[i64; 2]> = [[9, 9], [0, 0], [100000, 0], [100000, 100000]]
+    smooth(mut points, 1, 50000)
+    assert points == [[9i64, 9], [0, 0], [75000, 25000], [100000, 100000]]
+    let two: Vec<[i64; 2]> = [[0, 0], [100001, -3]]
+    smooth(mut two, 0, 50000)
+    subdivide(mut two, 0)
+    // Halves are cut towards nothing.
+    assert two == [[0i64, 0], [50000, -1], [100001, -3]]
+    subdivide(mut points, 2)
+    assert points.len() == 5 && points[1] == [0, 0] && points[3] == [87500, 62500]
+    let one: Vec<[i64; 2]> = [[4, 4]]
+    curve(mut one, 0, Smoothing { smoothness: 50000, passes: 3 }, true)
+    assert one == [[4i64, 4]]
+    let line: Vec<[i64; 2]> = [[0, 0], [800000, 0]]
+    curve(mut line, 0, Smoothing { smoothness: 50000, passes: 2 }, true)
+    assert line == [[0i64, 0], [200000, 0], [400000, 0], [600000, 0], [800000, 0]]
+}
+
+test "a straight way goes over the seam, in pieces" {
+    let points: Vec<[i64; 2]> = []
+    straight_way([10.0f32, 0.0f32, 0.0f32], [5630.0f32, 0.0f32, 0.0f32], 5632.0f32, .None, mut points)
+    assert points == [[564200000i64, 0], [563000000, 0]]
+    points.clear()
+    straight_way([0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], 5632.0f32, .Some((4.0f32, 100)), mut points)
+    assert points.len() == 4 && points[3] == [1000000, 0]
+    points.clear()
+    straight_way([0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], 5632.0f32, .Some((0.5f32, 2)), mut points)
+    assert points == [[0i64, 0], [500000, 0], [1000000, 0]]
+    assert beside(5.0f32, 5630.0f32, 5632.0f32) == 5637.0f32 && beside(5637.0f32, 4.0f32, 5632.0f32) == 5.0f32
+    // It ends also where no width brings it nearer.
+    assert beside(1.0f32, 2.0f32, 0.0f32) == 1.0f32 && beside(std.f32.INFINITY, 2.0f32, 5632.0f32) == std.f32.INFINITY
+}
+
+priv fn is_at(point: [f32; 3], x: f32, z: f32) -> bool { (point[0] - x).abs() < 0.0001f32 && point[1] == 0.0f32 && (point[2] - z).abs() < 0.0001f32 }
+
+test "a sharp turn is drawn around, and a corner that is met twice is parted" {
+    let turn: Vec<[f32; 3]> = [[20.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], [0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32]]
+    smooth_sharp_turns(mut turn, 1.0f32)
+    assert turn.len() == 6 && is_at(turn[2], 2.5f32, -3.0f32) && is_at(turn[3], 0.0f32, 0.0f32) && is_at(turn[4], 2.5f32, 3.0f32)
+    let again: Vec<[f32; 3]> = [[0.0f32, 0.0f32, 0.0f32], [10.0f32, 0.0f32, 0.0f32], [20.0f32, 0.0f32, 0.0f32], [20.0f32, 0.0f32, 10.0f32], [20.0f32, 0.0f32, 0.0f32], [30.0f32, 0.0f32, 0.0f32]]
+    smooth_sharp_turns(mut again, 1.0f32)
+    // The last visit but one stays, so the first moves by twice the amount.
+    assert is_at(again[2], 18.0f32, 0.0f32)
+}
+
+priv const NO_PATH: content.raids.PathArrowDefines = content.raids.PathArrowDefines { subdivisions: 1, sharp_turn_smoothness: 0.0f32, use_midpoints: false }
+priv fn rules(highest: f32) -> content.raids.RaidGraphicsDefines {
+    let none: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+    content.raids.RaidGraphicsDefines {
+        preparing_color: none, ready_color: none, active_color: none, ballistic_shape: 1.0f32, ballistic_max_height: highest, ballistic_max_segment_length: 1.0f32, ballistic_max_segments: 1
+        air_height: 10.0f32, air_source_steepness: 0.0f32, air_source_length: 10.0f32, air_target_steepness: 0.0f32, air_target_length: 10.0f32, air_max_segment_length: 1.0f32, air_max_segments: 1
+        naval: NO_PATH, land: NO_PATH, unit_base_scale: 1.0f32, unit_offset: [0.0f32, 1.0f32, 0.0f32], speed_multiplier_raw: 100000
+    }
+}
+
+test "how high planes and rockets fly" {
+    let flat = Ends { distance: 40.0f32, first: 0.0f32, last: 0.0f32 }
+    assert air_height(flat, 0, 4, rules(5.0f32)) == 0.0f32 && air_height(flat, 1, 4, rules(5.0f32)) == 10.0f32 && air_height(flat, 4, 4, rules(5.0f32)) == 0.0f32
+    // On a short way a plane climbs less: it is 10 long, and 20 are wanted.
+    assert air_height(Ends { distance: 10.0f32, first: 0.0f32, last: 0.0f32 }, 1, 2, rules(5.0f32)) == 5.0f32
+    let near = Ends { distance: 2.0f32, first: 0.0f32, last: 0.0f32 }
+    assert ballistic_height(near, 1, 2, rules(5.0f32)) == 1.0f32 && ballistic_height(near, 1, 2, rules(0.5f32)) == 0.5f32
+    assert ballistic_height(near, 1, 0, rules(5.0f32)) == 0.0f32 && air_height(near, 1, 0, rules(5.0f32)) == 0.0f32
+}
+
+test "the hours of a raid, and where its unit is" {
+    assert elapsed_hours(250000, 100000) == 2 && remaining_hours(500000, 250000, 100000) == 3 && elapsed_hours(200000, 100000) == 2 && remaining_hours(300000, 100000, 100000) == 2
+    // Without a speed the game takes its number for none.
+    assert elapsed_hours(1, 0) == 42949 && remaining_hours(1, 0, 0) == 42950 && elapsed_hours(-150000, 100000) == -2
+    // A damaged number does not end the program.
+    assert elapsed_hours(std.i64.MIN + 2, -1) == -2
+    assert phase_progress(2, 3) == 40000 && phase_progress(0, 0) == 0 && next_hour_progress(2, 3) == 60000 && next_hour_progress(5, 0) == 100000
+    assert movement_progress(4, 0.25f32, 0.75f32, 1.0f32) == 0.75f32 && movement_progress(5, 0.25f32, 0.75f32, 0.5f32) == 1.0f32 && movement_progress(3, 0.25f32, 0.75f32, 0.5f32) == 0.0f32
+
+    let bytes: Vec<u8> = Vec.filled(256, 0u8)
+    let heights = map.base.HeightField { width: 16, height: 16, values: bytes }
+    let way: Vec<[i64; 2]> = [[0, 0], [400000, 0], [1000000, 0]]
+    let flight = Flight.of(way, .Line, heights, 0, 200000, 100000, 0)
+    let .Some(own) = flight else { assert false; return }
+    let .Some(begin) = own.place(way, heights, rules(5.0f32), 0.0f32) else { assert false; return }
+    assert begin.position[0] == 0.0f32 && begin.position[1] == map.base.WATER_HEIGHT + 1.0f32 && begin.facing[0] == -1.0f32 && begin.progress == 0.0f32
+    let .Some(end) = own.place(way, heights, rules(5.0f32), 1.0f32) else { assert false; return }
+    assert end.position[0] == 5.0f32 && end.progress == 0.5f32
+    assert Flight.of(way.view_of()[..1], .Line, heights, 0, 1, 1, 0) is .None
+}
+
+test "the stage of a flight is the last that its model can show" {
+    let stages: Vec<content.raids.RaidAnimationStage> = [
+        content.raids.RaidAnimationStage { state: "start", intro: .None, at_progress_raw: 0 }, content.raids.RaidAnimationStage { state: "fly", intro: .None, at_progress_raw: 50000 }
+        content.raids.RaidAnimationStage { state: "land", intro: .None, at_progress_raw: 90000 }
+    ]
+    assert stage_at(stages, 0.6f32, { _ => true }) == .Some(1) && stage_at(stages, 1.0f32, { state => state != "land" }) == .Some(1) && stage_at(stages, 1.0f32, { _ => false }) == .None
+}
+
+priv const ARROWS: str = "
+colors = { leader_group = { 1 0.5 0 } leader_group = { 1 0 0 0.25 } leader_group = { 1 0 } }
+arrowText = { font = \"first\" technique = One }
+arrowText = { technique = Two }
+arrowType = nothing
+arrowType = {
+    name = \"front\" technique = Line texture_masks = { \"a.dds\" \"b.dds\" } texture_patterns = { \"p.dds\" }
+    body_uv_scale = 2.5 body_width = { 3 4 } draw_last = yes mask_inner = { 1 2 } global_scale_min_size = 0.5 global_scale_max_points = 10 texture_variant_count = 0
+}
+arrowType = { name = \"tip\" head_length = 7 body_width = { 1 1 } body_uv_scale_2 = 4 }
+arrowType = { name = \"front\" body_uv_scale = 9 }
+arrowType = { technique = nameless }
+"
+
+test "what the file of the arrows says" {
+    let types = ArrowTypes.parse(std.bytes.of_str(ARROWS))?
+    assert types.rows.len() == 2 && types.find("tip") == .Some(1) && types.find("nameless") == .None
+    assert types.text_font == .Some("first") && types.text_technique == "Two" && types.leader_colors.len() == 2 && types.leader_colors[0][3] == 1.0f32 && types.leader_colors[1][3] == 0.25f32
+    let front: view ArrowType = types.rows[0]
+    // The one that is no block is counted all the same, and of two with one name the first stays.
+    assert front.declared == 1 && types.rows[1].declared == 2 && front.reach == 2.5f32 && front.second_reach == 2.5f32 && types.rows[1].second_reach == 4.0f32
+    assert front.masks.len() == 2 && front.patterns == ["p.dds"] && front.draw_last && front.draw_shadows && front.variants == 1 && front.mask_inner[1] == 1.0f32
+    assert front.size_of(0) == 0.5f32 && front.size_of(5) == 0.75f32 && front.size_of(20) == 1.0f32 && types.rows[1].size_of(0) == 1.0f32
+    assert (try ArrowTypes.parse(b"colors = { }")) is .Err(why) && why.why == "gfx/maparrows/maparrows.txt declares no arrowType"
+}
+
+test "a list of ribbons keeps only what has a length" {
+    let types = ArrowTypes.parse(std.bytes.of_str(ARROWS))?
+    let ribbons = Ribbons {}
+    let red: [f32; 4] = [1.0f32, 0.0f32, 0.0f32, 0.5f32]
+    ribbons.points.push([100000, 0])
+    ribbons.points.push([900000, 400000])
+    assert ribbons.add(types, 0, Ribbon.plain(0, .Front, 2.0f32, red)) == .Some(0)
+    let own = ribbons.rows[0]
+    // Half as wide as its wider end, times the reach of its picture and its size.
+    assert own.first == 0 && own.count == 2 && own.outer[3] == 0.5f32 && own.bounds[0] <= 1.0f32 - 20.0f32 && own.bounds[0] > -19.1f32 && own.bounds[3] >= 24.0f32 && own.bounds[3] < 24.1f32
+    ribbons.points.push([500000, 0])
+    assert ribbons.add(types, 2, Ribbon.plain(0, .Front, 1.0f32, red)) == .None && ribbons.points.len() == 2
+    for _ in 0..3 { ribbons.points.push([500000, 0]) }
+    assert ribbons.add(types, 2, Ribbon.plain(0, .Front, 1.0f32, red)) == .None && ribbons.points.len() == 2
+    // A thousandth of a hundredth of a pixel is no way for the numbers that the card draws with.
+    ribbons.points.push([500000000, 0])
+    ribbons.points.push([500000001, 0])
+    assert ribbons.add(types, 2, Ribbon.plain(1, .Raid, 1.0f32, red)) == .None && ribbons.rows.len() == 1
+    ribbons.points.push([0, 0])
+    ribbons.points.push([100000, 0])
+    assert ribbons.add(types, 2, Ribbon.plain(9, .Raid, 1.0f32, red)) == .None
+    ribbons.points.push([0, 0])
+    ribbons.points.push([100000, 0])
+    assert ribbons.add(types, 2, Ribbon.plain(1, .Raid, 1.0f32, red)) == .Some(1) && ribbons.rows[1].first == 2
+    // The tip may leave the way by its length.
+    assert ribbons.rows[1].bounds[2] >= 9.0f32
+    ribbons.clear()
+    assert ribbons.rows.is_empty() && ribbons.points.is_empty()
+}
+
+test "how high a ribbon lies" {
+    provide { sys.maths.C } {
+        let bytes: Vec<u8> = Vec.filled(256, 200u8)
+        let heights = map.base.HeightField { width: 16, height: 16, values: bytes }
+        assert ribbon_height(heights, 4.0f32, 4.0f32) == 20.01f32 && ribbon_height(heights, -4.0f32, 4.0f32) == 20.01f32
+        let none: [f32; 4] = [0.0f32, 0.0f32, 0.0f32, 0.0f32]
+        let still = Smoothing { smoothness: 0, passes: 0 }
+        let orders = OrderDefines {
+            order_move: still, order_front: still, root_front: still, snapped_off_front: still, root_front_offset: 0, most_tests_order: 0, most_tests_front: 0, most_offsets: 0
+            text_points_limit: 0, virtual_color: none, allied_color: none, paradrop_height_to_length: 0.5f32, paradrop_height_most: 3.0f32
+        }
+        let .Some(low) = Arch.over([[0, 0], [400000, 0]], heights, orders) else { assert false; return }
+        let .Some(high) = Arch.over([[0, 0], [1200000, 0]], heights, orders) else { assert false; return }
+        assert low.height == 2.0f32 && high.height == 3.0f32 && low.first == 20.0f32 && Arch.over([[0, 0]], heights, orders) is .None
+        assert low.at(0.0f32) == 20.0f32 && (low.at(0.5f32) - 22.0f32).abs() < 0.0001f32
+        // With a head the steps are two more than the points.
+        let (lifted, flat): (Lift, Lift) = (.Arch(low), .Ground)
+        assert lifted.height(2, 2, true, 0.0f32, rules(5.0f32)) == low.at(0.5f32) && flat.height(2, 2, true, 7.0f32, rules(5.0f32)) == 7.0f32
+    }
+}
+
+test "how fast a band runs and whether it glows" {
+    let (idle, ready, stuck) = (Execution {}, Execution { active: true, prerequisites: true }, Execution { active: true })
+    assert idle.shader_terms(2.0f32, false) == [2.0f32, 0.0f32] && ready.shader_terms(2.0f32, false) == [2.0f32, 1.0f32]
+    // An order that is carried out and cannot be stands still, and the rim never glows.
+    assert stuck.shader_terms(2.0f32, true) == [0.0f32, 0.0f32]
+}
