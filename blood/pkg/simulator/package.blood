@@ -4,5 +4,9 @@ Package {
     name: "simulator"
     // Only what `content` passes on: the engine itself reaches nothing outside.
     caps: [.Fs, .Scheduler]
-    deps: [Dep { name: "sys" }, Dep { name: "game" }, Dep { name: "content", caps: [.Fs, .Scheduler] }]
+    deps: [
+        Dep { name: "sys" }, Dep { name: "game" }, Dep { name: "content", caps: [.Fs, .Scheduler] }
+        // For `loadout` (NS5): the setups, the rules of the game's program, night over a province, and the files with the settings.
+        Dep { name: "naval" }, Dep { name: "exe", caps: [.Fs, .Scheduler] }, Dep { name: "record", caps: [.Fs, .Scheduler] }, Dep { name: "lua" }
+    ]
 }

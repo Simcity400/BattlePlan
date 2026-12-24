@@ -41,6 +41,7 @@ pub struct Benefits {
     pub prose: Option<content.script.localization_binding.BoundLocalization>
     pub units: Vec<content.parser.Item>
     pub modifiers: content.script.modifiers.Modifiers
+    pub equipment: Vec<content.script.modifiers.EquipmentBonus>
     pub effects: Vec<content.parser.Item>
     pub tactics: Vec<Vec<u8>>
 }

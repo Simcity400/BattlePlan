@@ -1,0 +1,26 @@
+/// National spirits: ideas of the files, advisors, and modifiers whose values a script sets.
+namespace simulator.loadout
+
+/// What a spirit gives, its own and that of its traits.
+pub struct Spirit {
+    pub modifiers: Vec<view content.script.modifiers.Modifiers>
+    pub equipment: Vec<view content.script.modifiers.EquipmentBonus>
+    /// Against one country, those with a bonus that a naval battle knows.
+    pub targeted: Vec<view content.script.modifiers.TargetedModifier>
+}
+/// The idea with this name, or else the advisor. None for one that the files don't have. Under a microsecond, but for the lists.
+///
+///     if own.spirit(token) is .Some(spirit) { for block in spirit.modifiers { sum.add(gathered(block)) } }
+pub fn Content.spirit(own: Content, token: str) -> Option<Spirit> from { own } { sys.missing() }
+
+/// Whether a modifier with values from a script can change anything in a naval battle.
+pub fn is_naval(dynamic: content.politics.dynamic_modifiers.Dynamic) -> bool { sys.missing() }
+/// What such a modifier gives with the values that a recording holds, by the names of the bonuses and without those that are 0. None when
+/// the number of values fits neither the keys that a script sets nor those that are read from the file: then the recording was made with
+/// another definition.
+///
+///     match own.library.dynamics.find(token) catch { content.Refused { .. } => .None } {
+///         .Some(found) if is_naval(found) => match recorded_bonuses(found, row.values) { .Some(values) => .., .None => .. }
+///         _ => ..
+///     }
+pub fn recorded_bonuses(dynamic: content.politics.dynamic_modifiers.Dynamic, values: [i64]) -> Option<std.BTreeMap<str, i64>> { sys.missing() }

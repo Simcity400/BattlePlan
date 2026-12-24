@@ -49,6 +49,8 @@ pub struct TraitEffects {
     pub sub_units: Vec<SubUnitModifiers>
     /// Attack, defense, logistics, planning, maneuvering, coordination.
     pub skills: [i32; 6]
+    /// How much more a new level is drawn to each of them (`attack_skill_factor` and its like); 100,000 is 1.
+    pub skill_weights: [i64; 6]
     pub proximity_offset: i32
     pub required_experience: Option<i32>
     pub experience_factors: Vec<(str, i64)>
@@ -404,7 +406,7 @@ priv fn TraitEffects.new(move name: str) -> TraitEffects {
     let none = content.script.modifiers.Modifiers.default()
     TraitEffects {
         name, army_only: false, trait_type: .None, override_tooltips: [], custom_tooltips: [], blocks: [none.clone(), none.clone(), none.clone(), none], adjusters: [], sub_units: []
-        skills: [0, 0, 0, 0, 0, 0], proximity_offset: 0, required_experience: .None, experience_factors: [], advisor_slot: .None, advisor_traits: [.None, .None, .None], conditions: [], unsupported: [], ignored: []
+        skills: [0, 0, 0, 0, 0, 0], skill_weights: [0; 6], proximity_offset: 0, required_experience: .None, experience_factors: [], advisor_slot: .None, advisor_traits: [.None, .None, .None], conditions: [], unsupported: [], ignored: []
     }
 }
 pub fn TraitEffects.required_experience(effects: TraitEffects) -> i32 { effects.required_experience ?? DEFAULT_EXPERIENCE }

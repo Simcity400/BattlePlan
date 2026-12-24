@@ -1,0 +1,9 @@
+/// Which equipment a bonus or a limit means.
+namespace content.names.equipment
+
+/// Whether a bonus for `name` reaches the equipment: `name` is the equipment, its archetype, the archetype's family, a category that the equipment has as a whole, or a group that holds it.
+/// Fails if nobody can say what a group holds. `at` is the equipment's number, as `Database.get` gives it.
+pub fn Database.selected(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, name: [u8], at: u64) -> bool fails { content.Refused } { sys.missing() }
+
+/// Whether something that is limited to these names, categories and groups counts for the equipment. Without a limit it does.
+pub fn Database.limited_to(database: Database, words: content.script.Vocabulary, groups: content.names.equipment.groups.Groups, limits: [Vec<u8>], at: u64) -> bool fails { content.Refused } { sys.missing() }

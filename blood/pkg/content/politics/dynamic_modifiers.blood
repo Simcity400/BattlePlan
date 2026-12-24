@@ -12,6 +12,8 @@ pub struct Dynamic {
     pub name: str
     pub modifiers: content.script.modifiers.Modifiers
     pub scoped_modifiers: Vec<(str, Vec<u8>)>
+    /// The keys whose value a script sets, in small letters and in the order of the file: a recording has one number for each. Also keys that the game doesn't know.
+    pub scripted: Vec<str>
     pub icon: Vec<u8>
     pub unsupported_keys: std.BTreeSet<str>
     pub literal_candidates: std.BTreeSet<str>
@@ -92,7 +94,7 @@ priv fn own_modifier(words: content.script.Vocabulary, field: content.script.nat
 }
 priv fn definition_of(words: content.script.Vocabulary, item: content.parser.Item, names: content.script.key_names.KeyNames) -> Dynamic fails { content.Failure } {
     let name = content.parser.text(content.parser.c_string(content.politics.key_of(item))) catch { refused => fail content.Failure.invalid(refused.why()) }
-    let result = Dynamic { name, modifiers: content.script.modifiers.Modifiers.default(), scoped_modifiers: [], icon: [], unsupported_keys: std.BTreeSet.new(), literal_candidates: std.BTreeSet.new() }
+    let result = Dynamic { name, modifiers: content.script.modifiers.Modifiers.default(), scoped_modifiers: [], scripted: [], icon: [], unsupported_keys: std.BTreeSet.new(), literal_candidates: std.BTreeSet.new() }
     if item.value.items() is .Some(fields) {
         for field in fields {
             match content.politics.word(field) {
