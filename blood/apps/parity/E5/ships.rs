@@ -237,7 +237,7 @@ fn census<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, out
                 Ok(Some(terms)) => {
                     line!(out, "terms", terms.owner(), terms.pride(), terms.support(), terms.leader(), last.as_ref().map(|last| terms.differences(last)));
                     if let Some(own) = &own {
-                        line!(out, "again", cship::read_maximum_organisation_from_terms(memory, base, pointer, own, &terms, &mut other));
+                        line!(out, "again", cship::read_maximum_organisation_from_terms(memory, base, pointer, own, &terms, &mut other), other.organisation_operands(pointer).map(|own| own.modifier_guard()));
                         line!(out, "guard", cship::organisation_modifier_guard_matches(memory, base, own.modifier_guard(), &mut other), cship::organisation_modifier_guard_matches(memory, base, 5, &mut other));
                     }
                     last = Some(terms);
@@ -413,25 +413,24 @@ fn counters<M: Memory>(memory: &M, base: usize, state: usize, hour: i32, kept: &
 fn visits<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
     let countries = match ccountry::Reader::new(memory, base, state) { Ok(countries) => countries, Err(why) => return line!(out, "countries", Err::<u8, _>(why)) };
     let (mut tasks, mut whole) = (Vec::new(), true);
-    for detail in 0..3 {
+    for detail in 1..3 {
         let mut text = String::new();
         let mut seen = |visit: cfleet::Visit| {
             match visit {
-                cfleet::Visit::Fleet { country, fleet, handle, tasks, colour_and_regions } => line!(&mut text, "visit fleet", country, fleet, handle, tasks, colour_and_regions),
+                cfleet::Visit::Fleet { country, fleet, handle, tasks, .. } => line!(&mut text, "visit fleet", country, fleet, handle, tasks),
                 cfleet::Visit::TaskForce(v, ordinal) => {
                     line!(&mut text, "visit task", v.country, v.task, v.id, v.fleet, v.fleet_handle, v.leader, v.kind, ordinal);
-                    if detail == 0 { tasks.push((v.country, v.task)) }
+                    if detail == 1 { tasks.push((v.country, v.task)) }
                 }
             }
             Ok(())
         };
         let end = match detail {
-            0 => cfleet::visit_task_forces(memory, base, &countries, &mut seen),
             1 => cfleet::visit_mission_task_forces(memory, base, &countries, &mut seen),
             _ => cfleet::visit_fuel_task_forces(memory, base, &countries, &mut seen),
         };
         if end.is_ok() { out.push_str(&text) }
-        if detail == 0 { whole = end.is_ok() }
+        if detail == 1 { whole = end.is_ok() }
         line!(out, "visits", detail, end.map(|()| 0u8));
     }
     let mut fields = cship::ShipFields::new(base);
@@ -586,10 +585,13 @@ fn made_games(games: u64, seeds: u64, rate: u64, out: &str) -> Result<(), Box<dy
         }
         let base = made::settled(base);
         let made = if game % 4 == 0 { base } else { made::filled(&base, game + 1, |made| battles(made, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut String::new())) };
-        made::write(&made, &mut file);
-        for seed in 0..=seeds {
-            line!(&mut text, if seed == 0 { "hour" } else { "seed" }, if seed == 0 { game } else { game * 1000 + seed });
-            battles(&Damaged { inner: &made, seed, rate }, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut text);
+        for made in [made.clone(), made::moved(made)] {
+            made::write(&made, &mut file);
+            for seed in 0..=seeds {
+                if seed == 0 { line!(&mut text, "hour", game); line!(&mut text, "updated", made.is_moved) } else { line!(&mut text, "seed", game * 1000 + seed) }
+                let mut read = || battles(&Damaged { inner: &made, seed, rate }, naval_details_fixtures::IMAGE, naval_details_fixtures::STATE, &mut text);
+                if made.is_moved { engine_sites::with_postern_1_20_2(read) } else { read() }
+            }
         }
     }
     std::fs::write(std::path::Path::new(out).with_file_name("games"), file)?;
@@ -633,13 +635,17 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             let mut file = grafts.to_le_bytes().to_vec();
             for graft in 1..=grafts {
-                let made = grafts::graft(&memory, base, state, graft);
+                let mut made = grafts::graft(&memory, base, state, graft);
                 grafts::write(&made, &mut file);
                 for seed in 0..=seeds {
                     let mut text = if seed == 0 { format!("graft {graft}\n") } else { format!("seed {}\n", graft * 1000 + seed) };
                     hour(&Damaged { inner: &made, seed, rate }, base, state, step.hour, &mut kept, &mut text);
                     to.write_all(text.as_bytes())?;
                 }
+                made.lose();
+                let mut text = format!("loss {graft}\n");
+                hour(&Damaged { inner: &made, seed: 0, rate }, base, state, step.hour, &mut kept, &mut text);
+                to.write_all(text.as_bytes())?;
             }
             memory.told.borrow_mut().holes.clear();
             std::fs::write(std::path::Path::new(out).with_file_name("grafts"), file)?;
