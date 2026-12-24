@@ -1,4 +1,11 @@
-/// The windows of naval battles and their results. Unit M20 writes it.
+/// The windows of a battle at sea and of its result. Unit M20 writes it, after pull request #2060.
+///
+/// They stand in the window of `map.windows.land_combat.host`, which reads the rows, lays out and paints. This folder has three things:
+/// - what those windows show, written from the rows of an hour: `bind_environment`, `bind_details`, `bind_summary_hovers`, `bind_ship_hovers`, `SeaFigures`, `marker_card`;
+/// - every text of the sea window as a function of plain values, which a simulated battle fills from its report: ships.blood, planes.blood, sides.blood, sky.blood;
+/// - how the entry of a ship or a wing is fitted: entries.blood.
+///
+/// No battle at sea is drawn on the map: the game never shows one there.
 namespace map.windows.naval_combat
 
 /// What it holds of the game's files, and on the card.
@@ -11,3 +18,58 @@ pub fn NavalCombat.programs(given: map.world.LoadGiven) -> Vec<map.world.Program
 
 /// Gives back what it holds on the card.
 pub fn NavalCombat.release(part: NavalCombat) needs { wgpu.Gpu } { sys.missing() }
+
+/// The columns that the window of a battle, or of a result, is read from, besides `map.windows.land_combat.host.DESK_READS`.
+pub fn reads(is_result: bool) -> Vec<record.derive.Reads> { sys.missing() }
+/// Those of the card over a battle's marker.
+pub fn marker_reads() -> Vec<record.derive.Reads> { sys.missing() }
+
+// The four steps of a window, in the order of the app's `Bindings::read`. The host's room calls them between its own. None fails: what cannot be shown is refused in `out`.
+
+/// Terrain, weather, the power of the guns and torpedoes, and what too many carriers cost (Rust: `naval_environment::bind`). It fills `out.naval_penalties`.
+pub fn bind_environment(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) { sys.missing() }
+/// The ships and wings of a battle, into `out.naval_entries`, or everything that the window of a result shows (Rust: `naval_details::bind`, `naval_results::bind`). Another selection does nothing.
+pub fn bind_details(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, selection: map.reads.combat.Selection) { sys.missing() }
+/// The hovers of the numbers above the battle: weapons, positioning, screening (Rust: `naval_summary_tooltips::bind`).
+pub fn bind_summary_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, battle: u64) { sys.missing() }
+/// The hovers of the ships that `bind_details` has put in (Rust: `naval_ship_tooltips::bind`). Those of ships and wings stand beside the window, those of sunken ships at the pointer.
+pub fn bind_ship_hovers(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, mut speech: map.windows.land_combat.host.Speech, battle: u64) { sys.missing() }
+
+/// Opens or closes the details of a result. It writes three widgets, so a click may call it in a picture.
+///
+/// ```blood
+/// show_details(mut bindings.values, true)        // `attacker_details`, `defender_details` and the frame of `open_details`; without details to open they stay hidden
+/// ```
+pub fn show_details(mut values: map.windows.land_combat.host.Values, is_open: bool) { sys.missing() }
+
+/// The numbers at the top of the window that are worked out anew, for the attacker and the defender. A refusal is the reason in the words of the header (Rust: `details::naval`), without the name of the
+/// battle: the hovers of the same numbers give other reasons.
+pub struct SeaFigures {
+    pub screening: [Result<Screening, str>; 2]
+    /// `value` is what the window shows, the rest is where it comes from.
+    pub positioning: [Result<Terms, str>; 2]
+    pub anti_air: [Result<i64, str>; 2]
+    /// Why whole groups of them are missing, for `Bindings.warnings`.
+    pub notes: Vec<str>
+}
+/// Works them out for the header (Rust: `naval_screening::calculate`, `naval_positioning::positioning_values`, `naval_anti_air::calculate`).
+///
+/// ```blood
+/// let figures = SeaFigures.read(desk, detail)
+/// match figures.screening[0] { .Ok(own) => out.values.set_text("left_wnd_capital_screening_efficiency", fixed5_percent(own.capital, 0, true)), .Err(why) => out.withhold(paths, "Naval combat $battle attacker screening is hidden: $why.") }
+/// ```
+pub fn SeaFigures.read(desk: map.windows.land_combat.host.Desk, battle: record.tables.domains.land.NavalCombatDetailsRow) -> SeaFigures { sys.missing() }
+
+/// The card over the marker of a battle: who fights with how many units and convoys (Rust: `naval_marker_tooltips::build`). It never fails, what it could not tell stands in `refused`.
+///
+/// ```blood
+/// room.card(given, marker_reads(), { desk => marker_card(desk, battle) })
+/// ```
+pub fn marker_card(desk: map.windows.land_combat.host.Desk, battle: u64) -> map.base.Tooltip { sys.missing() }
+
+/// The lines of a recorded tree of modifiers, each value multiplied with `scale` (Rust: `naval_trees::breakdown`). Without `labels` the lines have no names.
+///
+/// ```blood
+/// breakdown(words, nodes, definitions.row(index)?, 100_000, "  ", .Some(cards.labels))?       // "  Admiral: +5%\n"
+/// ```
+pub fn breakdown(words: map.windows.land_combat.texts.Wording, nodes: [game.values.modifier_breakdown.Node], definition: record.tables.domains.politics.ModifierDefinitionRow, scale: i64, prefix: str, labels: Option<view map.base.RecordedLabels>) -> str fails { content.Refused } { sys.missing() }

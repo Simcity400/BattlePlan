@@ -1,0 +1,70 @@
+/// What the window says of the planes over a battle at sea.
+namespace map.windows.naval_combat
+
+/// A ship that planes have hit.
+@derive(Eq)
+pub struct PlaneHit {
+    /// Its name, or why nobody knows it: that refuses the text when its turn comes.
+    pub ship: Result<str, content.Refused>
+    pub damage: i64
+    /// What the damage is counted against. Below 1 the damage is told as it is.
+    pub denominator: i64
+    pub last_hit: bool
+}
+
+/// Wings that fly together, from one carrier or one base (Rust: a `NavalCombatPlane` with its two names and its suffix, in three lists that had to be equally long).
+///
+/// ```blood
+/// let flight = Flight {
+///     from: "HMS Ark Royal", kinds: "Nav. Bombers", from_outside: false, initial: 30, current: 24, lost: 6, joined: 0, strikers: 3
+///     kills: [(0x400, 2)], hits: [PlaneHit { ship: .Ok("Bismarck"), damage: 4_000_000, denominator: 100_000_000, last_hit: false }], organisation: ""
+/// }
+/// ```
+@derive(Eq)
+pub struct Flight {
+    /// The carrier or the state it comes from. Empty: nobody says.
+    pub from: str
+    /// The short names of its kinds of wings, each once, with commas between.
+    pub kinds: str
+    /// Whether it came from outside the battle: then the text tells since when it is there.
+    pub from_outside: bool
+    pub initial: i32
+    pub current: i32
+    pub lost: i32
+    /// The hour in which it came.
+    pub joined: i32
+    /// How many of its wings can strike at ships.
+    pub strikers: i32
+    /// What it shot down: the game's bits for a kind of equipment, and how many. Equal kinds are added up.
+    pub kills: Vec<(u64, i32)>
+    pub hits: Vec<PlaneHit>
+    /// What `carrier_org_suffix` says, or nothing.
+    pub organisation: str
+}
+
+/// The hover of an entry of planes: `prefix` from `efficiency_prefix`, then each flight below an empty line. `hour` is the hour of the window, `stacking` what too many planes leave of a strike.
+///
+/// ```blood
+/// let text = group_hover(words, [flight], efficiency_prefix(words, sortie, 60_000, 50_000, "")?, 17_532, 100_000)?
+/// ```
+pub fn group_hover(words: map.windows.land_combat.texts.Wording, flights: [Flight], prefix: str, hour: i32, stacking: i64) -> str fails { content.Refused } { sys.missing() }
+
+/// What changes how many planes a carrier sends up. All values count already: bounds and additions to the game are applied.
+@derive(Copy, Eq)
+pub struct Sortie {
+    /// What room the deck leaves, 100,000 is enough.
+    pub crowding: i64
+    /// What the weather adds, as a rule below 0.
+    pub weather: i64
+    /// What the night adds in the province. None: it adds nothing, and the text has no line for it.
+    pub province_night: Option<i64>
+    /// What the country adds at night.
+    pub country_night: i64
+    /// How dark it is. Only above 0 does the country's part count.
+    pub darkness: i64
+}
+/// How well a carrier's planes get off, and why. `efficiency` is what comes out, `base` what it begins with, `lines` the finished lines of ships and commanders. Nothing at exactly 100,000.
+/// It is for planes from a carrier alone: whoever asks leaves the others out.
+pub fn efficiency_prefix(words: map.windows.land_combat.texts.Wording, sortie: Sortie, efficiency: i64, base: i64, lines: str) -> str fails { content.Refused } { sys.missing() }
+/// The same for one flight, with what the carrier's organisation leaves of it. Nothing at exactly 100,000.
+pub fn carrier_org_suffix(words: map.windows.land_combat.texts.Wording, efficiency: i64, organisation: i64) -> str fails { content.Refused } { sys.missing() }

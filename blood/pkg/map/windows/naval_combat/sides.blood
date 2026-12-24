@@ -1,0 +1,84 @@
+/// What the window says of a whole side: the damage it did, its screens, its positioning.
+namespace map.windows.naval_combat
+
+/// The weapons that have a number at the top of the window, in the order of the columns of `Dealt.history`. Planes are the column after them.
+@derive(Copy, Eq, std.arena.Ordinal)
+pub enum Weapon { LightGuns, HeavyGuns, Torpedoes, DepthCharges }
+
+/// The damage that a side has done.
+///
+/// ```blood
+/// let dealt = Dealt { history, total: 5_000_000, by_unit: [(.Ok("Destroyer"), 5_000_000)], enemy_health: 80_000_000 }
+/// let text = flag_description(words, dealt)?
+/// ```
+@derive(Eq)
+pub struct Dealt {
+    /// To screens, capital ships, carriers, convoys, submarines and planes; each by light guns, heavy guns, torpedoes, depth charges and planes. The sixth column has no line of its own, but counts in
+    /// the sums of what was hit.
+    pub history: [[i64; 6]; 6]
+    pub total: i64
+    /// By the kinds of units that did it, or why nobody knows their name. The text puts the smallest first, equal ones as they come.
+    pub by_unit: Vec<(Result<str, content.Refused>, i64)>
+    /// The strength that the enemy began with. Below 0 the flag has no text.
+    pub enemy_health: i64
+}
+/// The same from the two sides of a recorded battle. `named` tells the name of a kind of unit by its token.
+pub fn Dealt.of_sides(own: record.tables.domains.land.NavalCombatSideDetails, enemy: record.tables.domains.land.NavalCombatSideDetails, named: (u32) -> Result<str, content.Refused>) -> Dealt { sys.missing() }
+
+/// The longer hover of a flag: all damage, by weapon, by what it hit, by who did it.
+pub fn flag_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt) -> str fails { content.Refused } { sys.missing() }
+/// The longer hover of a weapon's number. For guns it ends with what armour lets through, which `defines` tell; without them the text of a gun is refused.
+///
+/// ```blood
+/// weapon_description(words, dealt, .Torpedoes, .None)?
+/// ```
+pub fn weapon_description(words: map.windows.land_combat.texts.Wording, dealt: Dealt, weapon: Weapon, defines: Option<view content.tables.naval_combat_defines.Defines>) -> str fails { content.Refused } { sys.missing() }
+
+/// How many ships of a side stand in the battle, by what they are to a screen.
+@derive(Copy, Eq, Default)
+pub struct Census { pub capitals: i64, pub screens: i64, pub carriers: i64, pub convoys: i64, pub eligible_submarines: i64 }
+/// How well a side is covered, in 1/100,000.
+@derive(Copy, Eq)
+pub struct Screening {
+    /// Capital ships behind screens.
+    pub capital: i64
+    /// Carriers and convoys behind capital ships.
+    pub carrier: i64
+    /// Whether the country's bonus stands in for screens that are not there.
+    pub country_bonus_applied: bool
+}
+/// The longer hover of a screening number, and the names in the game's file that are no modifiers of the recording. `rear` is the one of carriers and convoys.
+///
+/// `correction` are finished lines that stand first when `rear` is false. `bonus` is the static modifier `screening_bonus`, or `capital_screening_bonus` for the rear.
+/// `bonus` and `definitions` may be the reasons why there are none; that refuses only a text that needs them.
+///
+/// ```blood
+/// let (text, dropped) = screening_description(words, false, census, screening, defines, "", .Ok(bonus), .Ok(definitions))?
+/// ```
+pub fn screening_description(
+    words: map.windows.land_combat.texts.Wording, rear: bool, census: Census, screening: Screening, defines: content.tables.naval_combat_defines.Defines, correction: str
+    bonus: Result<view content.script.modifiers.Modifiers, str>, definitions: Result<view map.windows.land_combat.texts.Definitions, str>
+) -> (str, Vec<str>) fails { content.Refused } { sys.missing() }
+
+/// What the positioning of a side is made of, in 1/100,000 (Rust: `naval_positioning::Terms`).
+@derive(Copy, Eq)
+pub struct Terms {
+    /// What the window shows, from 0 to 100,000.
+    pub value: i64
+    pub base: i64
+    pub escort: i64
+    pub detection: i64
+    /// Penalties, all of them 0 or more.
+    pub ship_ratio: i64
+    pub carrier_ratio: i64
+    pub recent_join: i64
+    /// Whether the side was attacked and the battle has just begun.
+    pub early_defender: bool
+}
+/// The hover of the positioning: where it comes from, and below 100 percent what it costs. `sources` are the finished lines of countries, terrain and commanders with their line ends, or why there are
+/// none.
+///
+/// ```blood
+/// positioning_description(words, terms, .Ok("Admiral: +5%\n"), defines)?
+/// ```
+pub fn positioning_description(words: map.windows.land_combat.texts.Wording, terms: Terms, sources: Result<str, content.Refused>, defines: content.tables.naval_combat_defines.Defines) -> str fails { content.Refused } { sys.missing() }

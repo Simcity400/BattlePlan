@@ -1,0 +1,56 @@
+/// Sea and sky above a battle: the names of the pictures, the weather's badges, and what terrain, weather and night do to ships. The window of a sea region (M21) shows the same.
+namespace map.windows.naval_combat
+
+/// The static modifiers of the weather, in the order of their badges.
+pub const WEATHERS: [str; 6] = ["weather_rain_light", "weather_rain_heavy", "weather_snow", "weather_blizzard", "weather_sandstorm", "weather_arctic_water"]
+/// The window of the game's files that one badge is.
+pub const MODIFIER_ENTRY: str = "naval_region_modifier_entry"
+
+/// Which of `WEATHERS` there are in a region, in that order.
+pub fn active_weathers(weather: record.tables.domains.weather.WeatherRegionRow) -> Vec<str> { sys.missing() }
+/// How the names of pictures call the worst of these weathers: `storm`, `rain`, `snow_storm`, `snow`, or nothing.
+///
+/// ```blood
+/// weather_suffix(["weather_rain_light", "weather_snow"]) == "rain"
+/// ```
+pub fn weather_suffix(active: [str]) -> str { sys.missing() }
+/// Whether the picture is one of the night when it is dark: not while the game runs fast (Rust: `night_picture`).
+pub fn is_night_shown(speed: i32, paused: bool) -> bool { speed <= 3 || paused }
+/// The names that the picture of a sea may have, the best first; the first one that the interface has counts. `ongoing`: a battle is fought there.
+///
+/// ```blood
+/// picture_names(.Some("fjord"), true, "rain", false)      // GFX_terrain_fjord_night_rain, GFX_terrain_fjord_night, GFX_terrain_water_night_rain, GFX_terrain_water_night
+/// ```
+pub fn picture_names(terrain: Option<str>, night: bool, weather: str, ongoing: bool) -> Vec<str> { sys.missing() }
+
+/// The switches of the region's own sea modifiers, one for each name in its file: from a battle there if the recording has them of one, otherwise from the weather.
+pub fn region_custom_sea(desk: map.windows.land_combat.host.Desk, area: u32, weather: record.tables.domains.weather.WeatherRegionRow) -> Vec<i16> fails { content.Refused } { sys.missing() }
+/// The badges of a region with their hovers, for a grid of `MODIFIER_ENTRY`: first the region's own modifiers, then the weather's. What is missing is refused in `out`.
+///
+/// ```blood
+/// let entries = weather_entries(mut out, desk, area, weather, try region_custom_sea(desk, area, weather))
+/// out.values.put("modifier_grid", Widget { entry_template: .Some(MODIFIER_ENTRY), entries })
+/// ```
+pub fn weather_entries(mut out: map.windows.land_combat.host.Bindings, desk: map.windows.land_combat.host.Desk, area: u32, weather: record.tables.domains.weather.WeatherRegionRow, custom_sea: Result<Vec<i16>, content.Refused>) -> Vec<map.windows.land_combat.host.Entry> { sys.missing() }
+
+/// The hover of a badge: the name in yellow, and below it what the block does.
+pub fn weather_tooltip(words: map.windows.land_combat.texts.Wording, name: str, block: map.windows.land_combat.texts.Block, definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } { sys.missing() }
+
+/// What the game's files say of kinds of sea besides the terrain itself. Read once.
+pub struct Seas {
+    /// The kinds of ships, in the order in which the game counts them.
+    ship_classes: Vec<Vec<u8>>
+    dominance_ratio: Result<i64, str>
+}
+pub fn Seas.of(units: content.script.sub_units.SubUnits, defines: content.defines_values.Defines) -> Seas fails { content.Refused } { sys.missing() }
+/// The first half of the hover over the picture: the terrain's name, who may rule there, and what it does to each kind of ship. `tag` is the country that looks, or why nobody knows it.
+/// Names that are no modifiers of the recording come into `dropped` as finished sentences.
+pub fn Seas.prefix(seas: Seas, words: map.windows.land_combat.texts.Wording, terrain: content.script.terrain.TerrainDefinitions, name: [u8], definitions: map.windows.land_combat.texts.Definitions, tag: Result<str, str>, mut dropped: Vec<str>) -> str fails { content.Refused } { sys.missing() }
+/// All of that hover: `prefix`, then the weather by its names in `active`, then the night. An empty block has no lines.
+///
+/// ```blood
+/// let dropped: Vec<str> = []
+/// let prefix = seas.prefix(words, basis.terrain, "fjord", definitions, .Ok("ENG"), mut dropped)?
+/// let text = sky_text(words, prefix, Block.of_values([(rain, -20_000)]), Block.of_values([]), ["weather_rain_light"], definitions)?
+/// ```
+pub fn sky_text(words: map.windows.land_combat.texts.Wording, prefix: str, weather: map.windows.land_combat.texts.Block, night: map.windows.land_combat.texts.Block, active: [str], definitions: map.windows.land_combat.texts.Definitions) -> str fails { content.Refused } { sys.missing() }

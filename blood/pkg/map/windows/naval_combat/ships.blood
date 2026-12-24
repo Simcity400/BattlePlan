@@ -1,0 +1,76 @@
+/// What the window says of single ships and of those that stand for one entry. The rows of a recording fill these values here, the report of a simulated battle fills them in
+/// `map.windows.simulated`. Fixed numbers are the game's, in 1/100,000.
+namespace map.windows.naval_combat
+
+/// A ship or a convoy as the hover of its entry tells of it.
+///
+/// ```blood
+/// let hood = Member {
+///     tag: "ENG", name: "HMS Hood", kind: "Battlecruiser", state: 2, gone: false, strength: 54_000, organisation: 80_000, arrival_hours: 0, escape: "", sunk_by: ""
+///     criticals: 1, received: [0, 1_200_000, 0, 0, 0], evacuation: "", shot_down: []
+/// }
+/// ```
+@derive(Eq)
+pub struct Member {
+    /// The country, or its flag, that stands before the name.
+    pub tag: str
+    pub name: str
+    /// Its type in the game's words.
+    pub kind: str
+    /// The game's number: 0 not begun, 1 waiting, 2 fighting, 4 on its way, 8 fleeing, 16 got away, 32 sunk. Any other refuses the text.
+    pub state: u32
+    /// Sunk, and nothing of it is left: the text is then only its name and who sank it.
+    pub gone: bool
+    pub strength: i64
+    pub organisation: i64
+    /// The hours until it arrives, told in state 4.
+    pub arrival_hours: i32
+    /// What `escape_lines` says of a ship that flees, otherwise nothing.
+    pub escape: str
+    pub sunk_by: str
+    pub criticals: i32
+    /// The damage it took from light guns, heavy guns, torpedoes, depth charges and planes.
+    pub received: [i64; 5]
+    /// What became of the planes of a sunken carrier, with the line end before it, or nothing.
+    pub evacuation: str
+    /// The planes it shot down, in as many lists as the game keeps: how many, and of which kind.
+    pub shot_down: Vec<Vec<(i32, str)>>
+}
+
+/// The text of one ship: flag, name and type, state, strength, organisation, hits and what it shot down.
+pub fn member_text(words: map.windows.land_combat.texts.Wording, member: Member) -> str fails { content.Refused } { sys.missing() }
+
+/// Everything that kept a text from being told, each reason for itself: the report counts them one by one.
+@derive(Eq)
+pub struct Unsaid { pub reasons: Vec<str> }
+
+/// The hover of an entry: its ships one below the other with a line between. `hidden` are submarines that the enemy does not see.
+/// One ship that cannot be told refuses them all, with the reasons of every one.
+///
+/// ```blood
+/// let told = [try member_text(words, ship) for ship in ships]
+/// let text = group_text(words, false, told)?
+/// ```
+pub fn group_text(words: map.windows.land_combat.texts.Wording, hidden: bool, members: [Result<str, content.Refused>]) -> str fails { Unsaid } { sys.missing() }
+
+/// What the chance to get away is made of (Rust: `naval_escape::Parts`).
+@derive(Copy, Eq)
+pub struct EscapeParts {
+    pub base: i64
+    pub duration: i64
+    pub ship_speed: i64
+    /// What being a submarine gives, seen or not.
+    pub detection: i64
+    /// All of them with the modifiers, never below 0.
+    pub total: i64
+}
+/// How far a ship has got away, and why it goes as fast as it does. `modifiers` are finished lines with a line end each, `submarine` says whether that submarine is hidden; none is for another ship.
+/// The text begins with a line end.
+///
+/// ```blood
+/// let parts = EscapeParts { base: 5_000, duration: 1_200, ship_speed: 30_000, detection: 0, total: 36_200 }
+/// let escape = escape_lines(words, 42_000, parts, screening_line(words, 10_000)?, .None)?
+/// ```
+pub fn escape_lines(words: map.windows.land_combat.texts.Wording, progress: i64, parts: EscapeParts, modifiers: str, submarine: Option<bool>) -> str fails { content.Refused } { sys.missing() }
+/// What the ships in front give to a value, as a line of its own. 0 gives none.
+pub fn screening_line(words: map.windows.land_combat.texts.Wording, value: i64) -> str fails { content.Refused } { sys.missing() }
