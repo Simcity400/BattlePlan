@@ -1,0 +1,20 @@
+# Input for drive.py: a window that reaches over to a screen to the left of the main one and above it. compare.py reads the scale off
+# the first finger.
+say on the main screen
+finger 1 down 100 50
+finger 1 up 100 50
+say to the left
+finger 1 down -500.25 40.5
+finger 1 moved -510.75 41.25
+finger 1 moved -511 42
+finger 1 up -511 42
+say above
+finger 2 down 60.5 -300.25
+finger 2 moved 61 -299
+finger 2 up 61 -299
+say both, with a second one
+finger 3 down -400.5 -200.5
+finger 4 down -350 -250.25
+finger 4 moved -340.75 -249
+finger 4 up -340.75 -249
+finger 3 up -400.5 -200.5

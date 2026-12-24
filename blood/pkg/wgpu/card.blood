@@ -200,13 +200,20 @@ pub fn CommandBuffer.discard(move commands: CommandBuffer) needs { Gpu } {
     Calls.release_commands(raw)
 }
 
-/// Sends `work` in its order, behind everything written since the last send.
-pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
+/// Sends `work` in its order, behind everything written since the last send. The list is empty afterwards, also where the card
+/// refuses the work, and keeps its memory for the next.
+pub fn Card.send(mut card: Card, mut work: Vec<CommandBuffer>) -> Sent needs { Gpu } fails { CardFault } {
     let raws: Vec<CCommandBuffer> = []
-    Vec.drain_with(move work) { move commands =>
+    while true {
+        let commands = work.pop_linear() catch { std.NotFound {} => break }
         let CommandBuffer { raw } = move commands
         raws.push(raw)
     }
+    raws.reverse()
+    card.submit(raws)?
+}
+
+priv fn Card.submit(mut card: Card, raws: [CCommandBuffer]) -> Sent needs { Gpu } fails { CardFault } {
     let number = Calls.submit(card.queue, std.ffi.CSize.from_u64(raws.len()), raws)
     for raw in raws { Calls.release_commands(raw) }
     if fault_of(card.device) is .Some(fault) {
@@ -221,9 +228,8 @@ pub fn Card.send(mut card: Card, move work: Vec<CommandBuffer>) -> Sent needs { 
 
 /// Sends what one encoder recorded.
 pub fn Card.send_one(mut card: Card, move commands: CommandBuffer) -> Sent needs { Gpu } fails { CardFault } {
-    let work = Vec.new_linear<CommandBuffer>()
-    work.push_linear(move commands)
-    card.send(move work)?
+    let CommandBuffer { raw } = move commands
+    card.submit([raw])?
 }
 
 /// Whether the card has finished `sent`. Never waits.
