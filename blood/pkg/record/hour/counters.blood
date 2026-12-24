@@ -19,6 +19,16 @@ fn record.file.Recording.reads_again(recording: record.file.Recording, run: reco
     then is .Some(from) && now is .Some(to) && follows(from, to)
 }
 
+/// Whether the counters of `run` at an hour go on from those that `before` has there, whatever became of `before` afterwards. False when
+/// nobody can say.
+pub fn record.file.Recording.counters_go_on(recording: record.file.Recording, before: record.file.Run, run: record.file.Run, hour: i32) -> bool needs { record.file.Reading } {
+    let unpacker = recording.container.unpacker()
+    defer unpacker.close()
+    let then = (try read_counters(recording.container, before, hour, mut unpacker)).ok()
+    let now = (try read_counters(recording.container, run, hour, mut unpacker)).ok()
+    then is .Some(from) && now is .Some(to) && follows(from, to)
+}
+
 /// Whether counters that read `now` can be the ones that read `then` before. Without one that both hold nobody can say.
 fn follows(then: [Option<u32>], now: [Option<u32>]) -> bool {
     let compared = false
