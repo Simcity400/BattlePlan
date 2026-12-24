@@ -1,0 +1,86 @@
+/// Several threads that pack one film. The caller draws the pictures and adds them one after the other; what is packed goes to whoever is
+/// free. The file is the same for every number of threads.
+///
+///     let jobs = std.sync.Channel.unbounded<codec.webp.Job>()
+///     let done = std.sync.Channel.unbounded<codec.webp.Job>()
+///     let crew = codec.webp.Crew { threads, jobs, done, stop }
+///     let file = scope {
+///         let helpers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+///         for _ in 1..crew.threads { helpers.push_linear(fork { crew.help() }) }
+///         let file = try film(crew)       // Writer.with_crew, add, finish; close if something fails
+///         std.sync.Channel.close(jobs)    // lets the helpers go, also when `film` failed before it had a writer
+///         Vec.drain_with(move helpers) { move helper => helper.join_ok() }
+///         file
+///     }
+///     std.sync.Channel.release(move jobs)
+///     std.sync.Channel.release(move done)
+///
+/// The two channels are the caller's because a `fork` may borrow a channel, but nothing that owns one. They serve one film: its writer closes
+/// them. `add` may pack a whole picture itself, so it doesn't belong on a window's thread. Each thread costs memory, so choose their number by
+/// `film_bytes`. Helpers need real threads (`std.tasks.PoolTasks`), also in tests: a layer that runs a fork on the spot would wait for ever.
+namespace codec.webp
+
+/// What the threads of one film share.
+@derive(Copy)
+pub struct Crew {
+    /// All that pack, the caller among them. That many pictures and one more are held at a time.
+    pub threads: u64
+    /// Pictures that wait to be packed, and those that are.
+    pub jobs: view std.sync.Channel<Job>
+    pub done: view std.sync.Channel<Job>
+    /// Whoever sets it, on whatever thread, ends the film: the writer refuses, and every packer gives up within a row of macroblocks, or after
+    /// the alpha plane if it is at that. To give a film up quickly set it and then close the writer. A film on one thread can be stopped too, by
+    /// a crew of one.
+    pub stop: view std.sync.Atomic<bool>
+}
+
+/// The memory that a film of the app takes while it is written, measured on a map with a moving camera and rounded up. The finished file comes
+/// on top, twice at the end. Pictures of pure noise can take four times as much. When there is no more memory the program ends, so ask before.
+pub fn film_bytes(width: u64, height: u64, threads: u64) -> u64 {
+    let others = threads.saturating_sub(1)
+    width * height * (40 + 17 * others) + others * (3 << 20)
+}
+
+/// A picture on its way to a packer and back.
+pub struct Job { index: u64, planes: Planes, blend: bool, how: How, alpha: Vec<u8>, image: Vec<u8>, refused: bool }
+
+/// Packs pictures until the writer has finished or closed. To be forked once for each thread but the caller's; a film gets done with fewer,
+/// or none, because the writer packs too while it has to wait.
+pub fn Crew.help(crew: Crew) {
+    let room = Room.new()
+    while next_of(crew.jobs) is .Some(job) {
+        let mine = move job
+        mine.pack(crew.stop, mut room)
+        let _ = crew.done.send(move mine)
+    }
+}
+
+/// Sleeps until there is one. Nothing once the channel is closed and empty.
+fn next_of(channel: std.sync.Channel<Job>) -> Option<Job> { (try channel.recv()).ok() }
+
+/// The next one if there is one now.
+fn next_waiting(channel: std.sync.Channel<Job>) -> Option<Job> { channel.try_recv().ok() }
+
+/// Gives the picture back if the channel is closed or full.
+fn offer(channel: std.sync.Channel<Job>, move job: Job) -> Option<Job> {
+    match channel.try_send(move job) {
+        .Ok(_) => .None
+        .Err(.Full { item }) => .Some(item)
+        .Err(.Closed { item }) => .Some(item)
+    }
+}
+
+fn Job.pack(mut job: Job, stop: std.sync.Atomic<bool>, mut room: Room) {
+    if is_set(stop) {
+        job.refused = true
+        return
+    }
+    let (alpha, image) = job.planes.pack(job.how, job.blend, stop, mut room) catch { codec.Refused { .. } => {
+        job.refused = true
+        return
+    } }
+    job.alpha = move alpha
+    job.image = move image
+}
+
+fn is_set(flag: std.sync.Atomic<bool>) -> bool { flag.load(.Relaxed) }
