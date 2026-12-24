@@ -116,6 +116,23 @@ test "a frame forgets what the one before did not show, and a full texture is be
     }
 }
 
+test "what no font of ours has comes from the last ones, and only then a box stands for it" {
+    provide { glyph.fill.Processor, glyph.shape.HarfBuzz } {
+        // A sign that Fraunces has and none of the others.
+        let sign: u32 = 0x2052
+        let (without, with) = (Letters.of_recorder([], 2048), Letters.of_recorder([FontFile { file: glyph.fonts.theme_face(0) }], 2048))
+        assert without.face_for(.Proportional, sign) == without.lists[0].box.0
+        for family in [Family.Proportional, .Monospace] { assert with.face_for(family, sign).to_u64() == with.faces.len() - 1 && with.face_for(family, 'a') == 0 }
+        assert lay(mut with, "\u{2052}", INFINITE).rect.x1 != lay(mut without, "\u{2052}", INFINITE).rect.x1
+        (move without).close()
+        (move with).close()
+        // A font that can't be read is left out.
+        let app = Letters.of_app(OwnFonts { fonts: [FontFile { file: [1, 2, 3] }], display: .Some(0), tables: .Some(7) }, [FontFile { file: [] }], 2048)
+        assert app.face_for(.Display, 'a') == 0 && app.face_for(.Tables, 'a') == 0 && app.face_for(.Figures, '1') != app.face_for(.Tables, '1')
+        (move app).close()
+    }
+}
+
 test "the texture begins with a white pixel and nine discs, and never writes beside itself" {
     let atlas = Atlas.new(1024)
     assert atlas.pixels[0] == 255 && atlas.discs.len() == 9 && atlas.height == 32

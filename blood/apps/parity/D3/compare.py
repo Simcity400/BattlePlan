@@ -15,10 +15,14 @@ A PART is one of
                                           ours; run it with `tools/blood.py ticket card`
 Sizes are in 1/64 pixel: 512,832 or 512..4224/32.
 
+Shapes are compared on Windows only: the reference asks the system for `hypotf`, and Wine's answer has another last digit than
+Windows', so that corners of slanted lines differ there. Ours are the same in both places. Fonts and texts agree everywhere.
+
 What the reference says about a part is kept in WORK and not asked again. The last line of a part says how much was compared and how
 many lines differ. The exit code is 1 when any does."""
 import argparse
 import collections
+import os
 import pathlib
 import subprocess
 import sys
@@ -29,7 +33,8 @@ DRAFT = b"VARC"
 
 def run(program, words, log):
     with open(log, "wb") as out:
-        code = subprocess.run([str(program), *map(str, words)], stdout=out, stderr=subprocess.STDOUT).returncode
+        wine = ["wine"] if program.suffix == ".exe" and os.name != "nt" else []
+        code = subprocess.run([*wine, str(program), *map(str, words)], stdout=out, stderr=subprocess.STDOUT).returncode
     if code:
         text = log.read_text(encoding="utf-8", errors="replace")
         sys.exit(f"{program} {' '.join(map(str, words))} ended with {code}: {text[-600:]}")

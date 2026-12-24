@@ -2,8 +2,8 @@
 
 TREE is a checkout of its own that may be changed; it is put back at the end. All wrong values below go into one program, each behind
 a question for one byte of it. For each value a copy of the program with that byte set runs the parts of compare.py that should see
-it. Values 60 and up need the graphics card, so run them with `tools/blood.py ticket card`. A copy without any set byte runs first
-and must agree everywhere. REFERENCE and WORK are those of compare.py; what the reference said is taken from there."""
+it. Values 60 and up need the graphics card, so run them with `tools/blood.py ticket card`, and 16 and 30 to 45 need Windows, see
+compare.py. A copy without any set byte runs first and must agree everywhere. REFERENCE and WORK are those of compare.py; what the reference said is taken from there."""
 import argparse
 import os
 import pathlib
@@ -32,7 +32,7 @@ VALUES = [
     (7, HINT + "letters.blood", "(if range.rides { RIDES } else { 0 })", "(if range.rides && !? { RIDES } else { 0 })", ALL, "signs go to the letters' heights"),
     (8, HINT + "heights.blood", "known.apart[i] = widths[0] / 5", "known.apart[i] = widths[0] / (if ? { 2 } else { 5 })", ALL, "segments farther apart are one edge"),
     (9, HINT + "strokes.blood", "let near = 20 * units / 2048", "let near = (if ? { 60 } else { 20 }) * units / 2048", ALL, "points farther apart count as one"),
-    (10, HINT + "fitting.blood", "let fitted = (here + 40) & -64", "let fitted = (here + (if ? { 32 } else { 40 })) & -64", OWN, "the height of small letters is rounded, not lifted"),
+    (10, HINT + "fitting.blood", "let fitted = (here + 40) & -64", "let fitted = (here + (if ? { 32 } else { 40 })) & -64", ALL, "the height of small letters is rounded, not lifted"),
     (11, HINT + "stems.blood", "39322 - glyph.outline.mul_div(39322, scale, most)", "39322 - glyph.outline.mul_div(if ? { 30000 } else { 39322 }, scale, most)", ALL, "small letters of CFF fonts are lifted more"),
     (12, HINT + "hinter.blood", "glyph.outline.scale(font, size)\n", "glyph.outline.scale(font, size) + (if ? { 40 } else { 0 })\n", ALL, "the automatic hinter's scale is a little too large"),
     (13, HINT + "styles.blood", None, None, ALL, "a letter that shows a height of Latin is another one"),
