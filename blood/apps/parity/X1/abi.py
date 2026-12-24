@@ -146,7 +146,7 @@ def same(mine, its):
 
 functions = 0
 prototypes = {name: (answer, words) for answer, name, words in re.findall(r"([\w][\w \*]*?)\s*\b(wgpu\w+)\(([^()]*)\)[^;(]*;", header)}
-for words, answer, name in re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.]+))? = \"(wgpu\w+)\"", source):
+for words, answer, name in re.findall(r"fn \w+\(([^)]*)\)(?: -> ([\w.<>]+))? = \"(wgpu\w+)\"", source):
     mine = [one for word in words.split(", ") if word for one in our_words(word.split(":")[0], word.split(": ", 1)[1])] + (our_words("", answer) if answer else [])
     if name not in prototypes:
         bad += 1

@@ -65,15 +65,13 @@ priv fn open_surface(instance: CInstance, shown: Window) -> CSurface needs { Gpu
         .Wayland { display, surface } => (WAYLAND_SOURCE, display, surface)
     }
     let source = CWindowSource { chain: CChain { next: 0, kind }, owner, window }
-    let raw = Calls.create_surface(instance, CNamed { next: room.window_source([source]), label: CText.none() })
-    if raw.at == 0 {
-        let fault = CFault { kind: 0, lost: 0, message: CText.none() }
-        Calls.take_instance_fault(instance, mut fault)
-        let why = fault.message.read()
-        Calls.free_fault(fault)
-        fail CardFault { why }
-    }
-    raw
+    let made = Calls.create_surface(instance, CNamed { next: room.window_source([source]), label: CText.none() })
+    if made is .Some(raw) { return raw }
+    let fault = CFault { kind: 0, lost: 0, message: CText.none() }
+    Calls.take_instance_fault(instance, mut fault)
+    let why = fault.message.read()
+    Calls.free_fault(fault)
+    fail CardFault { why }
 }
 
 /// One more window for a card that is open, or the same one again after it was lost.
@@ -92,7 +90,8 @@ pub fn Surface.offer(surface: Surface, card: Card) -> Offer needs { Gpu } fails 
     offer
 }
 
-/// Fits the surface to its window. After a refusal it keeps what it had, and may be asked again.
+/// Fits the surface to its window. After a refusal it may be asked again. While a picture is out it is always refused, and the
+/// surface keeps what it had.
 pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) needs { Gpu } fails { CardFault } {
     known(ask.format != .Undefined && ask.usage & ~TextureUsage.KNOWN == 0, "A word of the window's picture")?
     let room = Room.open()
@@ -105,11 +104,15 @@ pub fn Surface.configure(mut surface: Surface, card: Card, ask: SurfaceAsk) need
     card.check()?
 }
 
-/// The picture to draw next. It is released after `present`.
+/// The picture to draw next, one at a time. It is released after `present`, or without it when its frame has failed.
 pub fn Surface.acquire(mut surface: Surface, card: Card) -> Acquired needs { Gpu } fails { CardFault } {
     let given = CSurfaceTexture { next: 0, texture: 0, status: 0 }
     Calls.acquire(surface.raw, mut given)
-    card.check()?
+    if fault_of(card.device) is .Some(fault) {
+        // Nobody would hear of the picture and give it back.
+        if given.texture != 0 { Texture { at: given.texture }.release() }
+        fail fault
+    }
     match given.status {
         1 => .Ready { texture: Texture { at: given.texture }, stale: false }
         2 => .Ready { texture: Texture { at: given.texture }, stale: true }
@@ -132,6 +135,8 @@ pub fn Surface.present(mut surface: Surface, card: Card) needs { Gpu } fails { C
 /// `configure` turns it off.
 pub fn Surface.keep_awake(mut surface: Surface, card: Card, on: bool) -> bool needs { Gpu } { Calls.keep_awake(surface.raw, card.device, if on { 1 } else { 0 }) != 0 }
 
+/// A picture that is still out goes with its surface: drawing into it then fails, and its texture is released as always. The surface
+/// may go before its card or after it.
 pub fn Surface.close(move surface: Surface) needs { Gpu } {
     let Surface { raw } = move surface
     Calls.release_surface(raw)

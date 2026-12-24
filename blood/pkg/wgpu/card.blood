@@ -7,6 +7,17 @@ pub struct CardFault {
     pub lost: bool = false
 }
 
+/// The failure in one line for the user, and behind it the last errors of wgpu's own layers, as the Rust app says it. What the
+/// driver gave as its reason often stands only there.
+pub fn CardFault.told(fault: CardFault) -> str needs { Gpu } {
+    let why = std.text.join([word.to_owned() for word in game.text.words(fault.why)], " ")
+    let errors = CText.none()
+    Calls.last_errors(mut errors)
+    let last = errors.read()
+    Calls.free_text(errors)
+    if last.is_empty() { why } else { "$why Recent errors of wgpu: $last" }
+}
+
 /// What an adapter may lack. A card has those it asked for and got.
 @derive(Copy) pub struct Feature {}
 pub const Feature.TEXTURE_COMPRESSION_BC: u32 = 0x04
@@ -94,8 +105,8 @@ priv fn open_instance(backends: u64) -> CInstance needs { Gpu } fails { CardFaul
         dx12_compiler: 0, gles3_minor: 0, gl_fence: 0, dxc_path: CText.none(), dxc_shader_model: 0, dx12_swapchain: 0
         creation_budget: 0, loss_budget: 0, display_kind: 0, display: [0, 0]
     }
-    let instance = Calls.create_instance(CInstanceDescriptor { next: room.instance_extras([extras]), feature_count: 0, features: 0, limits: 0 })
-    if instance.at == 0 { fail CardFault { why: "The graphics library did not start" } }
+    let made = Calls.create_instance(CInstanceDescriptor { next: room.instance_extras([extras]), feature_count: 0, features: 0, limits: 0 })
+    let .Some(instance) = made else { fail CardFault { why: "The graphics library did not start" } }
     instance
 }
 
@@ -192,15 +203,24 @@ pub fn Card.lacks(card: Card) -> Vec<str> {
     missing
 }
 
-/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn. What an older driver made is left out
-/// without a word. What another card made is a failure, and the store stays as it was: save it with `about`.
-pub fn Card.recall(mut card: Card, held: [u8]) needs { Gpu } fails { CardFault } {
-    let store = store_of(card.device, card.features, held)?
+/// Takes up what `Card.pipelines` gave an earlier run, before anything is drawn, and answers whether it is whole. Bytes that were
+/// damaged since never reach the driver, because NVIDIA's loses the device over a single wrong bit: the store then stays as it was.
+/// What an older driver made is left out without a word. What another card made is a failure: save it with `about`.
+pub fn Card.recall(mut card: Card, held: [u8]) -> bool needs { Gpu } fails { CardFault } {
+    if held.len() < SUM { return false }
+    let size = held.len() - SUM
+    let sum = std.hash.blake3(held[..size])
+    if held[size..] != sum { return false }
+    let store = store_of(card.device, card.features, held[..size])?
     if card.store.at != 0 { Calls.release_cache(card.store) }
     card.store = store
+    true
 }
 
-/// What the driver has made of the shaders so far. Empty where the card keeps nothing.
+/// The bytes of the checksum that stands behind a saved store. wgpu's own header has room for one and never looks at it.
+priv const SUM: u64 = 32
+
+/// What the driver has made of the shaders so far, and its checksum. Empty where the card keeps nothing.
 pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
     card.check()?
     if card.store.at == 0 { return [] }
@@ -216,7 +236,9 @@ pub fn Card.pipelines(card: Card) -> Vec<u8> needs { Gpu } fails { CardFault } {
             size = now
             continue
         }
-        return bytes_at(place, now)
+        let store = bytes_at(place, now)
+        for byte in std.hash.blake3(store) { store.push(byte) }
+        return store
     }
 }
 

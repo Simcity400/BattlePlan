@@ -3,6 +3,7 @@ namespace x1
 
 pub extern service Windows {
     @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os = "windows") priv fn module_named(@ptr name: [u16]) -> u64 = "GetModuleHandleW"
     @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
     @target(os = "windows") priv fn place(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
     @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow"
@@ -88,6 +89,55 @@ priv fn show(mut card: wgpu.Card, mut surface: wgpu.Surface, ask: wgpu.SurfaceAs
     shown
 }
 
+/// A window's picture is as large as was asked for, to the texel: its far corner can be read, and one row or column more cannot.
+priv fn to_the_corner(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, ask: wgpu.SurfaceAsk) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    if ask.usage & wgpu.TextureUsage.COPY_SRC == 0 {
+        say("NOTE this window's pictures cannot be read")?
+        return
+    }
+    surface.configure(card, ask)?
+    let .Ready { texture, .. } = surface.acquire(card)? else {
+        marks.mark(false, "there was no picture to measure")?
+        return
+    }
+    defer texture.release()
+    let view = card.new_view(texture, wgpu.ViewAsk { format: ask.format })?
+    defer view.release()
+    let encoder = card.encoder()
+    wgpu.RenderPass.end(encoder.render("", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: 0.2, g: 1.0, b: 0.2, a: 1.0 } }], .None))
+    let _ = card.send_one(encoder.finish()?)?
+    let texels = card.read_texture(texture, ask.format, ask.width, ask.height)?
+    let wider = try card.read_texture(texture, ask.format, ask.width + 1, ask.height)
+    let higher = try card.read_texture(texture, ask.format, ask.width, ask.height + 1)
+    surface.present(card)?
+    let whole = texels.len() == ask.width.to_u64() * ask.height.to_u64() * 4 && texels[texels.len() - 4..] == texels[..4] && texels[1] == 255
+    marks.mark(whole && wider is .Err(_) && higher is .Err(_), "a picture of ${ask.width} by ${ask.height} is drawn to its far corner and ends there")?
+}
+
+pub fn next_word(mut surface: wgpu.Surface, card: wgpu.Card) -> str needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    match surface.acquire(card)? {
+        .Ready { texture, stale } => {
+            texture.release()
+            if stale { "suboptimal" } else { "success" }
+        }
+        .Timeout => "timeout"
+        .Outdated => "outdated"
+        .Lost => "lost"
+        .Occluded => "occluded"
+    }
+}
+
+/// What the driver says of the next picture when the window has changed its size and nobody has set it up again, and then when
+/// somebody has.
+priv fn resized(mut card: wgpu.Card, mut surface: wgpu.Surface, place: wgpu.Window, ask: wgpu.SurfaceAsk) needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let _ = show(mut card, mut surface, ask)?
+    resize(place, 500, 300)
+    let first = next_word(mut surface, card)?
+    surface.configure(card, wgpu.SurfaceAsk { width: 500, height: 300, ..ask })?
+    say("window after a resize: $first, then ${next_word(mut surface, card)?}")?
+    resize(place, ask.width, ask.height)
+}
+
 priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, offer: wgpu.Offer) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(format) = offer.format() else {
         marks.mark(false, "the window takes no format at all")?
@@ -111,6 +161,7 @@ priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surfac
         let answer = try show(mut card, mut surface, wgpu.SurfaceAsk { present, ..ask })
         marks.mark(answer is .Err(_), "${present_word(present)}, which is not offered, is refused")?
     }
+    to_the_corner(mut marks, mut card, mut surface, ask)?
     surface.configure(card, ask)?
     let (up, down) = (surface.keep_awake(card, true), surface.keep_awake(card, false))
     // The one maker whose driver has the switch, and only with Vulkan.
@@ -147,7 +198,8 @@ priv fn offered(card: wgpu.Card, offer: wgpu.Offer) needs { std.sys.Stdio } fail
     say("window format ${if offer.format() is .Some(format) { format_word(format) } else { "none" }}")?
 }
 
-pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+/// `opened` says whether a failure came after the card was found.
+pub fn window(ask: wgpu.CardAsk, mut opened: bool) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(place) = open_window() else {
         say("NOTE this system opens no window")?
         return false
@@ -157,9 +209,11 @@ pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
     let (card, surface) = wgpu.Card.open_for(ask, place)?
     defer wgpu.Card.close(move card)
     defer wgpu.Surface.close(move surface)
+    opened = true
     let own = wgpu.held_objects()
     let offer = surface.offer(card)?
     offered(card, offer)?
+    resized(mut card, mut surface, place, wgpu.SurfaceAsk { width: 320, height: 200, format: offer.format() ?? .Bgra8Unorm })?
     pictures(mut marks, mut card, mut surface, offer)?
     rules(mut marks)?
     let held = wgpu.held_objects()
@@ -168,7 +222,7 @@ pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdi
 }
 
 /// Loses the card in the middle of a drag at the window's edge. Every call afterwards must say so and none may end the
-/// program; a new card then shows in the same window.
+/// program. Then a new card shows in the same window, and is lost while a picture is out.
 pub fn lost(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
     let .Some(place) = open_window() else {
         say("NOTE this system opens no window")?
@@ -200,13 +254,8 @@ pub fn lost(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio 
         let held = try card.pipelines()
         marks.mark(held is .Err(fault) && fault.lost, "the store of pipelines of a lost card is a failure")?
     }
-    let (card, surface) = wgpu.Card.open_for(ask, place)?
-    defer wgpu.Card.close(move card)
-    defer wgpu.Surface.close(move surface)
-    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
-    resize(place, 600, 400)
-    let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width: 600, height: 400, format })?
-    marks.mark(shown == 3, "a new card shows $shown of 3 pictures in the same window")?
+    resize(place, PLACE_WIDTH, PLACE_HEIGHT)
+    losses(mut marks, ask, place)?
     marks.failed == 0
 }
 
