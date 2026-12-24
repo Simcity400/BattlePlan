@@ -1,3 +1,5 @@
+mod hours;
+
 use std::io;
 use std::sync::Arc;
 
@@ -183,6 +185,7 @@ impl<'a> Read<'a> {
 }
 
 const CHAIN: &str = "recorder.records";
+const RESUME: &str = "recorder.resume";
 
 struct Play {
     writer: Option<FileWriter<Vec<u8>>>,
@@ -367,10 +370,14 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
             }
             23 => {
                 let floor = play.floor;
+                let mut had_pending = waiting.take().is_some();
+                if had_pending {
+                    play.writer().unlay();
+                }
                 play.writer().settle(&[CHAIN], floor)?;
                 for _ in 0..2 {
                     let settled = play.writer().settled()?;
-                    if settled.moving.is_none() && settled.revision == play.writer().revision() && settled.hours == play.writer().hours() {
+                    if !had_pending && settled.moving.is_none() && settled.revision == play.writer().revision() && settled.hours == play.writer().hours() {
                         break;
                     }
                     let length = play.writer().sink().len() as u64;
@@ -378,6 +385,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
                     if from >= length {
                         break;
                     }
+                    had_pending = false;
                     let image = play.laid(length, from, true, 24 << 20)?;
                     if play.writer().install(image)?.is_some() {
                         play.writer().settle(&[CHAIN], floor)?;
@@ -393,11 +401,7 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
                 out.set_parallel_compression(false);
                 let mut go = || true;
                 out.copy_facts(&file)?;
-                for (name, extent) in &file.root().named {
-                    if name != cycle::SETTLED && name != cycle::PENDING {
-                        out.copy_named_raw(&file, name, extent)?;
-                    }
-                }
+                copy_beside_runs(&file, &mut out)?;
                 let mut tightener = recording_format::writer::tighten::Tightener::new(&mut go)?;
                 for held in file.runs() {
                     out.append_tightened_run(&file, &file.run_dir(held.run)?, &mut tightener)?;
@@ -413,6 +417,46 @@ fn play(script: &[u8], trace: bool) -> Res<Vec<u8>> {
         println!("memory {:?}", play.writer().memory_bytes());
     }
     Ok(play.writer.take().map(FileWriter::into_sink).unwrap_or_default())
+}
+
+fn copy_beside_runs(file: &RecordingFile, out: &mut FileWriter<Vec<u8>>) -> Res<()> {
+    let mut chunks = Vec::new();
+    let mut next = file.root().named.iter().find(|(name, _)| name == CHAIN).map(|(_, extent)| *extent);
+    while let Some(extent) = next {
+        let raw = file.section(&extent)?;
+        let (previous, chunk) = cycle::chain_link(&raw[1..])?;
+        chunks.push(chunk.to_vec());
+        next = previous;
+    }
+    for chunk in chunks.iter().rev() {
+        let body = cycle::chained_body(out.named_extent(CHAIN), chunk);
+        out.named(CHAIN, &body)?;
+    }
+    if let Some(held) = file.named(RESUME)? {
+        out.named(RESUME, &entry(own_state(&held)))?;
+    }
+    for (name, extent) in &file.root().named {
+        if ![CHAIN, RESUME, cycle::SETTLED, cycle::PENDING, recording_format::writer::tighten::TIGHT].contains(&name.as_str()) {
+            out.copy_named_raw(file, name, extent)?;
+        }
+    }
+    Ok(())
+}
+
+fn entry(state: &[u8]) -> Vec<u8> {
+    let mut body = 1u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&[0; 17]);
+    body.extend_from_slice(&(state.len() as u64).to_le_bytes());
+    body.extend_from_slice(state);
+    body
+}
+
+fn own_state(entry: &[u8]) -> &[u8] {
+    let mut at = if entry[4] == 1 { 17 } else { 5 };
+    for _ in 0..2 {
+        at += 8 + u64::from_le_bytes(entry[at..at + 8].try_into().unwrap_or_default()) as usize;
+    }
+    &entry[at + 8..]
 }
 
 struct Events {
@@ -599,7 +643,7 @@ fn dump(path: &str, hours: i32, cycles: bool) -> Res<Vec<u8>> {
             let past = hour - first;
             if cycles && past % 24 == 0 {
                 out.u8(20).blob(format!("records of hour {hour}, {}", "record ".repeat((past % 7) as usize * 40)).as_bytes());
-                out.u8(16).blob(b"recorder.resume").blob(&vec![(past / 24) as u8; 300 + past as usize]);
+                out.u8(16).blob(RESUME.as_bytes()).blob(&entry(&vec![(past / 24) as u8; 300 + past as usize]));
             }
             if past % 24 == 23 {
                 out.u8(13);
@@ -880,7 +924,7 @@ fn made(seed: u64, hours: i32) -> Vec<u8> {
                 if dice.one_in(2) {
                     out.u8(20).blob(&vec![3; dice.below(900) as usize]);
                 }
-                out.u8(16).blob(b"recorder.resume").blob(&vec![5; dice.below(4000) as usize]);
+                out.u8(16).blob(RESUME.as_bytes()).blob(&entry(&vec![5; dice.below(4000) as usize]));
                 out.u8(13);
                 commits += 1;
                 match commits % cycle_every {
@@ -926,6 +970,8 @@ fn main() -> Res<()> {
                 std::fs::write(format!("{}{seed}.rust", args[3]), &out)?;
             }
         }
+        "hours" => hours::seeds(number(1, 0) as u64, number(2, 10) as u64, &args[3], number(4, 300) as i32)?,
+        "take-up" => hours::take_up(&args[1], &args[2])?,
         other => return Err(format!("unknown command {other}").into()),
     }
     Ok(())

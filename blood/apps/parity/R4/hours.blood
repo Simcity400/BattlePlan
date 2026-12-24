@@ -75,6 +75,8 @@ priv struct Stage {
     /// The first part is written by a recorder with tables of its own, which only the Rust side has.
     is_foreign: bool
     parts: u64
+    /// Whether the file that goes on is the one that the Rust side left.
+    takes_part: bool
 }
 
 priv fn wrong(why: record.Invalid) -> record.write.NotWritten { .Misused { why: why.why.clone() } }
@@ -85,12 +87,17 @@ priv fn play_hours(script_path: str, path: str, part: str, mut out: std.bytes.By
     let script = Script { bytes, at: 0 }
     let asked = script.asked()
     let _ = try std.sys.Fs.remove(path)
-    let stage = Stage { store: record.columnar.store.Store.new(asked.shapes), beside: asked.beside(path), begun: .None, hour: 0, pins: [], is_foreign: script.bytes[script.at] == 15, parts: 0 }
+    let stage = Stage { store: record.columnar.store.Store.new(asked.shapes), beside: asked.beside(path), begun: .None, hour: 0, pins: [], is_foreign: script.bytes[script.at] == 15, parts: 0, takes_part: false }
     let is_new = true
     let is_done = false
     while !is_done {
-        is_done = hours_stretch(mut script, asked, path, part, is_new, mut stage, mut out)?
+        is_done = hours_stretch(mut script, asked, path, is_new, mut stage, mut out)?
         is_new = false
+        if stage.takes_part {
+            stage.takes_part = false
+            let bytes = std.sys.Fs.read("$part${stage.parts}") catch { error => fail .File(error) }
+            std.sys.Fs.write(path, bytes) catch { error => fail .File(error) }
+        }
     }
     dump(mut stage.store, mut out)
     !stage.is_foreign
@@ -99,7 +106,7 @@ priv fn play_hours(script_path: str, path: str, part: str, mut out: std.bytes.By
 priv fn Asked.beside(asked: Asked, path: str) -> record.write.hours.Compactions { record.write.hours.Compactions.of(path, asked.every, asked.budget, 0, .ByTable) }
 
 /// Goes on until the recording is to be taken up again. True at the script's end.
-priv fn hours_stretch(mut script: Script, asked: Asked, path: str, part: str, is_new: bool, mut stage: Stage, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn hours_stretch(mut script: Script, asked: Asked, path: str, is_new: bool, mut stage: Stage, mut out: std.bytes.Bytes) -> bool needs { record.write.Writing } fails { record.write.NotWritten } {
     let writer = if is_new {
         let fd = std.sys.Fs.open(path, .ReadWriteCreate) catch { error => fail .File(error) }
         record.write.hours.HourWriter.create(move fd, asked.rules, asked.cadence, asked.recorded.clone())?
@@ -112,8 +119,7 @@ priv fn hours_stretch(mut script: Script, asked: Asked, path: str, part: str, is
                 stage.parts += 1
                 stage.is_foreign = false
                 out = std.bytes.Bytes.new()
-                let bytes = std.sys.Fs.read("$part${stage.parts}") catch { error => fail .File(error) }
-                std.sys.Fs.write(path, bytes) catch { error => fail .File(error) }
+                stage.takes_part = true
             }
             return false
         }
@@ -388,7 +394,7 @@ priv fn pad16(text: str) -> str { "${"0000000000000000"[text.len()..]}$text" }
 
 /// The scripts are PREFIXn.hours, Rust's files PREFIXn.rust and what it said PREFIXn.trace.
 fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 needs { record.write.Writing } fails { Failed } {
-    let (same, bytes, foreign) = (0u64, 0u64, 0u64)
+    let (same, bytes, foreign, reordered) = (0u64, 0u64, 0u64, 0u64)
     for seed in from..to {
         let path = "$prefix$seed.out"
         let said = std.bytes.Bytes.new()
@@ -410,12 +416,32 @@ fn hour_seeds(prefix: str, from: u64, to: u64, mut out: std.bytes.Bytes) -> u8 n
             let _ = try std.sys.Fs.remove(path)
             continue
         }
+        let apart = where_apart(path, "$prefix$seed.rust")
+        if apart.is_empty() && told_lines(said.view_of()) == told_lines(trace) {
+            reordered += 1
+            let _ = try std.sys.Fs.remove(path)
+            continue
+        }
+        out.push_str("$seed: $apart\n")
         let at: u64 = 0
         while at < ours.len() && at < rust.len() && ours[at] == rust[at] { at += 1 }
         out.push_str("$seed: differs at $at, ${ours.len()} bytes and ${rust.len()} from Rust; ${first_line_apart(said.view_of(), trace)}\n")
     }
-    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $foreign for the Rust side alone\n")
-    if same + foreign == to - from { 0 } else { 1 }
+    out.push_str("$same of ${to - from} files the same byte for byte, $bytes bytes, $reordered with the same epochs in shared sections in another order, $foreign for the Rust side alone\n")
+    if same + foreign + reordered == to - from { 0 } else { 1 }
+}
+
+/// What was said but for the lengths of files, which another order inside a section changes by a few bytes.
+priv fn told_lines(text: [u8]) -> Vec<u8> {
+    let kept = std.bytes.Bytes.new()
+    let from: u64 = 0
+    for at in 0..text.len() {
+        if text[at] != '\n' { continue }
+        let line = text[from..at + 1]
+        if !line.starts_with(b"hour ") && !line.starts_with(b"compacted ") { kept.push_bytes(line) }
+        from = at + 1
+    }
+    kept.into_vec()
 }
 
 priv fn first_line_apart(ours: [u8], rust: [u8]) -> str {
@@ -439,7 +465,7 @@ fn take_up(path: str, prefix: str, mut out: std.bytes.Bytes) -> u8 needs { recor
     let bytes = std.sys.Fs.read(path) catch { error => fail Failed { message: std.text.show(error) } }
     std.sys.Fs.write(ours, bytes) catch { error => fail Failed { message: std.text.show(error) } }
     let said = std.bytes.Bytes.new()
-    end_run(ours, mut said) catch { why => fail Failed { message: why.text() } }
+    end_run(ours, "$prefix.pins", mut said) catch { why => fail Failed { message: why.text() } }
     let made = std.sys.Fs.read(ours) catch { error => fail Failed { message: std.text.show(error) } }
     let rust = std.sys.Fs.read("$prefix.rust") catch { error => fail Failed { message: std.text.show(error) } }
     let trace = std.sys.Fs.read("$prefix.trace") catch { error => fail Failed { message: std.text.show(error) } }
@@ -448,14 +474,22 @@ fn take_up(path: str, prefix: str, mut out: std.bytes.Bytes) -> u8 needs { recor
     if is_same { 0 } else { 1 }
 }
 
-priv fn end_run(path: str, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn end_run(path: str, pins_path: str, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+    // The texts that Rust's writers of derived tables pinned: they stand in the recording by their numbers only.
+    let bytes = std.sys.Fs.read(pins_path) catch { error => fail .File(error) }
+    let script = Script { bytes, at: 0 }
+    let pins: Vec<(u32, Vec<u8>)> = []
+    for _ in 0..script.num() {
+        let id = script.num().to_u32()
+        pins.push((id, script.blob().to_vec()))
+    }
     let container = record.file.Container.open(path, .Today) catch { why => fail .Held(why) }
-    let done = try end_run_of(container, path, mut out)
+    let done = try end_run_of(container, path, pins, mut out)
     container.close()
     (move done)?
 }
 
-priv fn end_run_of(container: record.file.Container, path: str, mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
+priv fn end_run_of(container: record.file.Container, path: str, pins: [(u32, Vec<u8>)], mut out: std.bytes.Bytes) needs { record.write.Writing } fails { record.write.NotWritten } {
     if container.root.open.is_empty() { fail .Misused { why: "no run goes on" } }
     let unpacker = container.unpacker()
     let read = try container.run_directory(container.root.open[0], mut unpacker)
@@ -472,7 +506,7 @@ priv fn end_run_of(container: record.file.Container, path: str, mut out: std.byt
     let writer = record.write.hours.HourWriter.resume(move fd, container, record.write.LIVE_RULES, record.write.hours.RECORDING, recorded)?
     defer writer.close()
     let store = record.columnar.store.Store.new(shapes)
-    let rebuilt = writer.rebuild(container, mut store) { _ => () }?
+    let rebuilt = writer.rebuild(container, mut store) { mut store => { for (id, text) in pins { let _ = try store.strings.pin(id, text) } } }?
     out.push_str(if rebuilt is .GoesOn { "goes on\n" } else { "retires\n" })
     dump(mut store, mut out)
     writer.finish_run(b"")?
