@@ -1,0 +1,70 @@
+/// Pictures of the game and the app: what names one, and where it stands in a box.
+namespace draw.icons
+
+/// `handle` names the picture, `short` says it in words.
+@derive(Eq, Hash)
+pub struct Art { pub handle: str, pub short: str }
+pub const FLAG_NOT_RECORDED: str = "Flag Not Recorded"
+priv const MISSING: str = "missing/1/"
+/// A place where the recording holds no picture, with the reason.
+pub fn Art.missing(what: str, why: str) -> Art { Art { handle: "$MISSING$why", short: what.clone() } }
+pub fn Art.why_missing(art: Art) -> Option<str> { if art.handle.starts_with(MISSING) { .Some("${art.handle[MISSING.len()..]}") } else { .None } }
+pub fn Art.is_flag(art: Art) -> bool { art.handle.contains("flag-chain/1/") || art.why_missing() == .Some(FLAG_NOT_RECORDED.clone()) }
+
+/// What is known of a picture without drawing it. `content` is the part that is not empty.
+@derive(Copy, Eq)
+pub struct ArtLook { pub size: [u32; 2], pub luminance: f32, pub opaque: bool, pub content: [u32; 4] }
+/// `.None` for an empty picture.
+pub fn ArtLook.of(size: [u32; 2], rgba: [u8]) -> Option<ArtLook> needs { sys.maths.C64 } {
+    let .Some(luminance) = draw.style.art_luminance(rgba) else { return .None }
+    .Some(ArtLook { size, luminance, opaque: draw.style.art_opaque(rgba), content: draw.style.art_content(size, rgba) })
+}
+
+/// The pictures on the card. Asking for one that is not there yet orders it.
+pub service Atlas {
+    /// The picture at a size in pixels, or one that stands in for it.
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId>
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool
+    fn look(sprite: draw.marks.ArtId) -> Option<ArtLook>
+    /// Rises when a picture came or changed.
+    fn revision() -> u64
+    /// Rises only when something already drawn has to be drawn anew.
+    fn invalidation_revision() -> u64
+}
+pub layer Atlas.Empty(): Atlas {
+    fn sprite(handle: str, size: [u32; 2]) -> Option<draw.marks.ArtId> { .None }
+    fn is_placeholder(sprite: draw.marks.ArtId) -> bool { false }
+    fn look(sprite: draw.marks.ArtId) -> Option<ArtLook> { .None }
+    fn revision() -> u64 { 0 }
+    fn invalidation_revision() -> u64 { 0 }
+}
+/// Whether the picture itself is there.
+pub fn is_shown(handle: str) -> bool needs { Atlas } { if Atlas.sprite(handle, [1, 1]) is .Some(sprite) { !Atlas.is_placeholder(sprite) } else { false } }
+pub const ART_UNSHOWN: str = "picture not available"
+
+/// A box as whole pixels, at least one each way.
+pub fn pixels(rect: draw.marks.Rect) -> [u32; 2] { [rect.width().round().max(1.0).to_u32(), rect.height().round().max(1.0).to_u32()] }
+pub fn snapped(rect: draw.marks.Rect) -> draw.marks.Rect {
+    let size = pixels(rect)
+    draw.marks.Rect.from_size(rect.x0.round(), rect.y0.round(), size[0].to_f32(), size[1].to_f32())
+}
+/// The largest place for a picture of `size` in the middle of a box.
+pub fn contained(rect: draw.marks.Rect, size: [u32; 2]) -> draw.marks.Rect {
+    if size[0] == 0 || size[1] == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 { return rect }
+    let (width, height) = (size[0].to_f32(), size[1].to_f32())
+    let scale = (rect.width() / width).min(rect.height() / height)
+    let (w, h) = (width * scale, height * scale)
+    let centre = rect.centre()
+    draw.marks.Rect.from_size(centre.x - w * 0.5, centre.y - h * 0.5, w, h)
+}
+/// The same for what is in the picture, without its empty edge.
+pub fn trimmed(rect: draw.marks.Rect, look: ArtLook) -> draw.marks.Rect {
+    let c = look.content
+    let (cw, ch) = (c[2].saturating_sub(c[0]), c[3].saturating_sub(c[1]))
+    if cw == 0 || ch == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 { return contained(rect, look.size) }
+    let scale = (rect.width() / cw.to_f32()).min(rect.height() / ch.to_f32())
+    let centre = rect.centre()
+    let left = centre.x - (c[0].to_f32() + cw.to_f32() * 0.5) * scale
+    let top = centre.y - (c[1].to_f32() + ch.to_f32() * 0.5) * scale
+    draw.marks.Rect.from_size(left, top, look.size[0].to_f32() * scale, look.size[1].to_f32() * scale)
+}
