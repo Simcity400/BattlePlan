@@ -1,0 +1,98 @@
+/// Our names as AccessKit's C header counts them. `x7 headers` compares the numbers with the header.
+namespace window.access
+
+pub fn Role.code(role: Role) -> u8 {
+    match role {
+        .Unknown => 0
+        .Window => 133
+        .Dialog => 66
+        .AlertDialog => 45
+        .Alert => 44
+        .Group => 78
+        .Pane => 20
+        .Label => 3
+        .Heading => 80
+        .Paragraph => 13
+        .Image => 4
+        .Button => 18
+        .CheckBox => 15
+        .RadioButton => 16
+        .RadioGroup => 102
+        .Switch => 29
+        .Slider => 113
+        .SpinButton => 114
+        .ProgressIndicator => 101
+        .Link => 5
+        .TextInput => 17
+        .MultilineTextInput => 31
+        .PasswordInput => 40
+        .ComboBox => 56
+        .ListBox => 87
+        .ListBoxOption => 10
+        .List => 24
+        .ListItem => 7
+        .Menu => 30
+        .MenuItem => 11
+        .MenuItemCheckBox => 94
+        .MenuItemRadio => 95
+        .Tab => 120
+        .TabList => 121
+        .TabPanel => 122
+        .Table => 25
+        .Row => 6
+        .Cell => 2
+        .ColumnHeader => 22
+        .RowHeader => 21
+        .Toolbar => 127
+        .Tooltip => 128
+        .Status => 116
+        .Canvas => 51
+        .Splitter => 115
+        .ScrollView => 108
+        .ColorWell => 55
+        .GenericContainer => 14
+        .TextRun => 1
+    }
+}
+
+pub fn Action.code(action: Action) -> u8 {
+    match action {
+        .Click => 0
+        .Focus => 1
+        .Blur => 2
+        .Collapse => 3
+        .Expand => 4
+        .Decrement => 6
+        .Increment => 7
+        .ScrollDown => 11
+        .ScrollLeft => 12
+        .ScrollRight => 13
+        .ScrollUp => 14
+        .ScrollIntoView => 15
+        .SetValue => 20
+        .SetTextSelection => 18
+        .ShowContextMenu => 21
+    }
+}
+
+/// The action with this number. `.None` for those that no node of ours offers.
+pub fn Action.coded(code: u8) -> Option<Action> {
+    match code {
+        0 => .Some(.Click)
+        1 => .Some(.Focus)
+        2 => .Some(.Blur)
+        3 => .Some(.Collapse)
+        4 => .Some(.Expand)
+        6 => .Some(.Decrement)
+        7 => .Some(.Increment)
+        11 => .Some(.ScrollDown)
+        12 => .Some(.ScrollLeft)
+        13 => .Some(.ScrollRight)
+        14 => .Some(.ScrollUp)
+        15 => .Some(.ScrollIntoView)
+        20 => .Some(.SetValue)
+        18 => .Some(.SetTextSelection)
+        21 => .Some(.ShowContextMenu)
+        _ => .None
+    }
+}

@@ -1,24 +1,80 @@
+/// The wings on the air bases that take part in a sea battle.
 namespace engine.naval
 
 @derive(Copy)
 pub struct NavalCombatAirBaseWings {}
 
+/// A base and its wings, by where they begin and how many they are.
 @derive(Copy, Eq)
 pub struct NavalCombatAirBaseWingsRow { pub base: u64, pub wings_start: u64, pub wings_len: u64 }
+pub fn NavalCombatAirBaseWingsRow.key(row: NavalCombatAirBaseWingsRow) -> u64 { row.base }
 
-@derive(Eq)
-pub struct NavalCombatAirBaseWingsWalk { pub outcome: engine.memory.Outcome, pub wings_len: u64, pub required_wings: u64 }
+/// Handles, each once, in the order in which they came first.
+pub struct UniqueHandles { priv order: Vec<u64> = [], priv known: Set<u64> = Set.new() }
+pub fn UniqueHandles.new() -> UniqueHandles { UniqueHandles {} }
+pub fn UniqueHandles.clear(mut handles: UniqueHandles) {
+    handles.order.clear()
+    handles.known.clear()
+}
+pub fn UniqueHandles.insert(mut handles: UniqueHandles, handle: u64) { if handles.known.insert(handle) { handles.order.push(handle) } }
+pub fn UniqueHandles.as_slice(handles: UniqueHandles) -> [u64] from { handles } { handles.order.view_of() }
 
-pub struct UniqueHandles {}
+priv const WING_PARTS: engine.memory.Shape<engine.parts.AirWing> = engine.memory.Shape.new([
+    engine.memory.Part { from: 0, length: 8 }
+    engine.parts.AirWing.SECONDARY.part()
+    engine.parts.AirWing.REFERENCE_TYPE.part()
+])
 
-pub fn NavalCombatAirBaseWings.walk(base_handles: UniqueHandles, mut rows: Vec<NavalCombatAirBaseWingsRow>, mut wings: Vec<u64>) -> NavalCombatAirBaseWingsWalk needs { engine.memory.Game } { sys.missing() }
-pub fn NavalCombatAirBaseWingsRow.key(row: NavalCombatAirBaseWingsRow) -> u64 { sys.missing() }
-pub fn UniqueHandles.try_with_capacity(capacity: u64) -> UniqueHandles { sys.missing() }
-pub fn UniqueHandles.clear(mut handles: UniqueHandles) { sys.missing() }
-pub fn UniqueHandles.try_insert(mut handles: UniqueHandles, handle: u64) { sys.missing() }
-pub fn UniqueHandles.as_slice(handles: UniqueHandles) -> [u64] from { handles } { sys.missing() }
-pub fn UniqueHandles.len(handles: UniqueHandles) -> u64 { sys.missing() }
-pub fn UniqueHandles.is_empty(handles: UniqueHandles) -> bool { sys.missing() }
-pub fn UniqueHandles.capacity(handles: UniqueHandles) -> u64 { sys.missing() }
-pub fn UniqueHandles.try_reserve(mut handles: UniqueHandles, capacity: u64) { sys.missing() }
-pub fn UniqueHandles.allocated_bytes(handles: UniqueHandles) -> u64 { sys.missing() }
+pub fn NavalCombatAirBaseWings.walk(base_handles: UniqueHandles, mut rows: Vec<NavalCombatAirBaseWingsRow>, mut wings: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    for handle in base_handles.order {
+        if handle == 0 || handle.to_u32() != engine.parts.AirBase.TYPE { return refused("naval combat air base handle invalid")? }
+        let pointer = some(engine.equipment.ReferenceRegistry.resolve(handle)?, "naval combat air base unresolved")?
+        let wings_start = wings.len()
+        push_base_wings(handle, pointer, mut wings)?
+        rows.push(NavalCombatAirBaseWingsRow { base: handle, wings_start, wings_len: wings.len() - wings_start })
+    }
+}
+
+priv fn push_base_wings(handle: u64, pointer: u64, mut wings: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let base = object<engine.parts.AirBase>(pointer)
+    check_dense(pointer, engine.parts.AirBase.VTABLE_RVA)?
+    if base.expect(engine.parts.AirBase.HANDLE, "dense air base field unreadable")? != handle { return refused("naval combat air base registry identity mismatch")? }
+    let containers = dense_list(base, engine.parts.AirBase.REGISTERED_CONTAINERS)?
+    containers.pointers(NO_MEMBER) { _, container =>
+        if container == 0 { return refused("dense air base container pointer null")? }
+        check_dense(container, engine.parts.CountryAirContainer.VTABLE_RVA)?
+        let pools = dense_list(object<engine.parts.CountryAirContainer>(container), engine.parts.CountryAirContainer.POOLS)?
+        push_pool_wings(pools, mut wings)?
+    }?
+}
+priv fn push_pool_wings(pools: engine.memory.List, mut wings: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    pools.pointers(NO_MEMBER) { _, pool =>
+        if pool == 0 { return refused("dense air base pool pointer null")? }
+        check_dense(pool, engine.parts.AirWingPool.VTABLE_RVA)?
+        push_wings(dense_list(object<engine.parts.AirWingPool>(pool), engine.parts.AirWingPool.WINGS)?, mut wings)?
+    }?
+}
+priv fn push_wings(members: engine.memory.List, mut wings: Vec<u64>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let withheld = "module address overflow"
+    let table = site(engine.parts.AirWing.VTABLE_RVA, withheld)?
+    let secondary = site(engine.parts.AirWing.SECONDARY_VTABLE_RVA, withheld)?
+    members.pages(NO_MEMBER) { _, page =>
+        let rows = engine.memory.gather(page.to_vec(), WING_PARTS)
+        for i in 0..rows.len() {
+            if page[i] == 0 { return refused("dense air base wing pointer null")? }
+            let first = rows.read(i, engine.memory.Field<engine.parts.AirWing, u64> { offset: 0 })
+            if first != .Some(table) || rows.read(i, engine.parts.AirWing.SECONDARY) != .Some(secondary) { return refused(NO_IDENTITY)? }
+            let id = some(rows.read(i, engine.parts.AirWing.REFERENCE_TYPE), "dense air base field unreadable")?
+            if id == 0 || id.to_u32() != engine.parts.AirWing.TYPE { return refused("dense air base wing handle invalid")? }
+            wings.push(id)
+        }
+    }?
+}
+
+priv const NO_MEMBER: str = "dense air base member pointer unreadable or overflow"
+priv const NO_IDENTITY: str = "dense air base object vtable mismatch"
+priv fn check_dense(pointer: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, "module address overflow")?
+    if engine.memory.read<u64>(pointer) != .Some(expected) { return refused(NO_IDENTITY)? }
+}
+priv fn dense_list<Of>(at: engine.memory.Object<Of>, place: engine.memory.Field<Of, engine.memory.List>) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { some(at.list(place, 8), "dense air base vector unreadable or invalid")? }

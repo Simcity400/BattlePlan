@@ -1,0 +1,26 @@
+namespace window.sdl
+
+/// As `sizeof` says in the headers of the version in libs/sdl3.toml.
+test "records are as large as SDL's" {
+    assert std.mem.size_of<Event>() == 128
+    assert std.mem.size_of<WindowEvent>() == 32
+    assert std.mem.size_of<KeyEvent>() == 40
+    assert std.mem.size_of<EditingEvent>() == 40
+    assert std.mem.size_of<TextEvent>() == 32
+    assert std.mem.size_of<MotionEvent>() == 48
+    assert std.mem.size_of<ButtonEvent>() == 40
+    assert std.mem.size_of<WheelEvent>() == 56
+    assert std.mem.size_of<FingerEvent>() == 56
+    assert std.mem.size_of<DropEvent>() == 48
+    assert std.mem.size_of<UserEvent>() == 40
+    assert std.mem.size_of<Rect>() == 16
+    assert std.mem.size_of<DisplayMode>() == 40
+    assert std.mem.size_of<AudioSpec>() == 12
+    assert std.mem.size_of<FileFilter>() == 16
+}
+
+test "an event of ours comes back as it went" {
+    let event = Event { kind: USER, reserved: 0, at: 5, rest: [0x0000_0003_0000_0007, 11, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+    let ours = event.as_user()
+    assert ours.window == 7 && ours.code == 3 && ours.one == 11 && ours.two == 13
+}

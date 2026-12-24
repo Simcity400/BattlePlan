@@ -1,19 +1,78 @@
+/// The keywords of all advisors, as the game's character manager keeps them: a hash table of texts.
 namespace engine.projects
 
 @derive(Copy)
 pub struct AdvisorTokens {}
 
+/// In the character manager.
+priv const TOKEN_TABLE_AT: u64 = 0x60
+/// In the table: its buckets, how many are taken, one less than a power of two, and how far a text can lie from its place.
+priv const TOKEN_BUCKETS_AT: u64 = 0x08
+priv const TOKEN_COUNT_AT: u64 = 0x10
+priv const TOKEN_MASK_AT: u64 = 0x14
+priv const TOKEN_REACH_AT: u64 = 0x18
+/// What the game uses for a table without texts.
+priv const NO_BUCKETS_RVA: exe.Rva = exe.Rva { at: 0x30fd240 }
+priv const BUCKET_STRIDE: u64 = 0x30
+priv const BUCKET_DISTANCE_AT: u64 = 0x04
+priv const BUCKET_TEXT_AT: u64 = 0x08
+
+/// So many bytes tell whether the table is still the same.
 pub const AdvisorTokens.HEADER: u64 = 25
 
 @derive(Copy, Eq)
 pub struct AdvisorTokensRow { pub start: u64, pub len: u64 }
 
-pub trait TokenCarry {
-    fn plan(mut own: Self, manager: u64, header: [u8; 25]) -> Option<(u64, u64)>
-    fn carry(mut own: Self, mut rows: [AdvisorTokensRow], mut bytes: [u8])
-    fn read(mut own: Self, rows: [AdvisorTokensRow], bytes: [u8])
+pub struct AdvisorTokenTable { pub rows: Vec<AdvisorTokensRow>, pub bytes: Vec<u8> }
+pub fn AdvisorTokenTable.new() -> AdvisorTokenTable { AdvisorTokenTable { rows: [], bytes: [] } }
+
+/// Reads the keywords in the order of the buckets. `is_kept` hears where the manager lies and the head of its table, and
+/// answers whether the caller's keywords of an earlier hour still stand. Then nothing is read, and the answer is false.
+pub fn AdvisorTokens.walk(game_state: u64, mut output: AdvisorTokenTable, is_kept: (u64, [u8; 25]) -> bool) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let manager = target(object<engine.world.GameState>(game_state).address_of(engine.world.GameState.CHARACTER_MANAGER), "character manager unreadable or null")?
+    if engine.memory.read<u64>(manager) != .Some(site(engine.equipment.CharacterManager.VTABLE_RVA, NO_MODULE)?) { return refused("character manager vtable mismatch")? }
+    let header: [u8; 25] = [0; 25]
+    if !engine.memory.read_bytes(manager.wrapping_add(TOKEN_TABLE_AT), mut header) { return refused("advisor token table unreadable")? }
+    let buckets = std.bytes.load_u64_le(header, TOKEN_BUCKETS_AT)
+    let count = std.bytes.load_u32_le(header, TOKEN_COUNT_AT).to_u64()
+    let mask = std.bytes.load_u32_le(header, TOKEN_MASK_AT).to_u64()
+    if buckets == 0 { return refused("advisor token table has null buckets")? }
+    if count > mask + 1 { return refused("advisor token count exceeds its buckets")? }
+    if buckets == site(NO_BUCKETS_RVA, NO_MODULE)? {
+        if count != 0 { return refused("advisor token table counts keys in the empty buckets")? }
+        return true
+    }
+    if is_kept(manager, header) { return false }
+    push_tokens(buckets, mask + header[TOKEN_REACH_AT].to_u64() + 1, count, mut output)?
+    true
 }
 
-pub fn AdvisorTokens.count(game_state: u64) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn AdvisorTokens.walk(game_state: u64, mut output: Vec<AdvisorTokensRow>, mut bytes: Vec<u8>) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
-pub fn AdvisorTokens.walk_carried<A: TokenCarry>(game_state: u64, mut output: Vec<AdvisorTokensRow>, mut bytes: Vec<u8>, mut carry: A) -> engine.equipment.CharacterNameWalk needs { engine.memory.Game } { sys.missing() }
+/// `span` is how many buckets there are, `count` how many of them hold a text.
+priv fn push_tokens(buckets: u64, span: u64, count: u64, mut output: AdvisorTokenTable) needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let live: u64 = 0
+    let first: u64 = 0
+    while first < span {
+        let some = std.num.min(span - first, 16)
+        let at = buckets.wrapping_add(first * BUCKET_STRIDE)
+        let batch: [u8; 768] = [0; 768]
+        if !engine.memory.read_bytes(at, mut batch[..some * BUCKET_STRIDE]) { return refused("advisor token buckets unreadable")? }
+        for i in 0..some {
+            let bucket = i * BUCKET_STRIDE
+            // The distance from where the text belongs, plus one. 0 is an empty bucket, 0xff the end of all.
+            let distance = batch[bucket + BUCKET_DISTANCE_AT]
+            if distance == 0 { continue }
+            if distance == 0xff { return refused("advisor token end bucket inside the table")? }
+            live += 1
+            if live > count { return refused("advisor token buckets exceed the count")? }
+            let header: [u8; 32] = [0; 32]
+            sys.bytes.copy(mut header, batch[bucket + BUCKET_TEXT_AT..bucket + BUCKET_TEXT_AT + 32])
+            let texts = [engine.memory.Literal.from_header(at.wrapping_add(bucket + BUCKET_TEXT_AT), header)?]
+            engine.memory.Literal.check(texts)?
+            let start = output.bytes.len()
+            engine.memory.Literal.push_all(texts, mut output.bytes)?
+            output.rows.push(AdvisorTokensRow { start, len: output.bytes.len() - start })
+        }
+        first += some
+    }
+    if live != count { return refused("advisor token buckets differ from the count")? }
+}

@@ -1,0 +1,35 @@
+/// The system's own dialogs. A file dialog is asked for with `window.Ask.Pick` and answers with `window.Told.Picked`.
+namespace window.dialog
+
+@derive(Copy, Eq)
+pub enum What { File, SaveFile, Folder }
+
+/// Which files a dialog shows: a name for the person and the endings without the dot.
+@derive(Eq)
+pub struct Filter { pub name: str, pub endings: Vec<str> }
+
+pub struct Pick {
+    pub what: What
+    pub title: str
+    pub filter: Option<Filter> = .None
+    /// The folder it opens in.
+    pub start: Option<str> = .None
+    /// The name `SaveFile` proposes.
+    pub name: str = ""
+    /// The window it belongs to; that one takes no input while the dialog is open.
+    pub over: Option<window.Id> = .None
+}
+
+@derive(Eq)
+pub enum Picked { Path(str), Nothing, Failed { why: str } }
+
+/// Says that something went wrong and waits until the person closes it. Works without a window and before
+/// `window.Desk.open`.
+pub fn alert(title: str, text: str) needs { window.sdl.Sdl, window.win32.Win32 } {
+    // `MB_ICONERROR`, with nothing but "OK".
+    if std.os.target() is .Windows { let _ = window.win32.Win32.message_box(0, window.win32.wide(text), window.win32.wide(title), 0x10); return }
+    provide { std.mem.Arena } {
+        // `SDL_MESSAGEBOX_ERROR`.
+        let _ = window.sdl.Sdl.message_box(0x10, window.sdl.text(title), window.sdl.text(text), window.sdl.Window.none())
+    }
+}

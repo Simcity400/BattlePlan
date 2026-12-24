@@ -36,7 +36,7 @@ fn push_supply(state: u64, mut out: str) needs { engine.memory.Game } {
         .Err(refused) => out.push("systems !${refused.why}\n")
         .Ok(reader) => {
             say(mut out, "systems", reader.count())
-            for slot in 0..reader.count() + 1 {
+            for slot in 0..std.num.min(reader.count(), MANY) + 1 {
                 let country = try reader.country(slot)
                 match (try reader.at(slot)) {
                     .Err(refused) => say(mut out, "system", (slot, country, Result<u64, engine.memory.Refused>.Err(engine.memory.Refused { why: refused.why.clone() })))
@@ -246,7 +246,7 @@ priv fn push_accumulator(country: engine.memory.Country, nth: u64, mut kept: Kep
     }
     out.push("requested $count [$line ]\n")
 
-    if engine.memory.List.read(at, 16) is .Some(list) {
+    if engine.memory.List.read(at, 16) is .Some(list) && list.count < 5 * MANY {
         let bytes: Vec<u8> = Vec.zeroed_u8(list.count.to_u64() * 16)
         if bytes.len() == 0 || engine.memory.read_bytes(list.data, mut bytes) {
             let own = if entries.len() == 0 { 1u32 } else { entries[0].0 }
@@ -360,7 +360,7 @@ priv fn push_raid_roster(state: u64, reader: engine.country.CountryReader, mut t
     let bytes = engine.world.CountryRaidStatus.PARENT_BYTES
     let records: Vec<u8> = Vec.zeroed_u8(bytes * 16)
     let first: u32 = 0
-    while first < roster.count {
+    while first < std.num.min(roster.count, MANY) {
         let count = std.num.min((roster.count - first).to_u64(), 16)
         let read = try engine.world.CountryRaidStatus.copy_parents(roster, first, count, mut records)
         let is_read = read.is_ok()
@@ -425,7 +425,7 @@ fn push_small(base: u64, state: u64, places: [Place], mut out: str) needs { engi
     push_air_slots(state, mut out)
     let regions = engine.memory.List.read(state + 0x2e0, 8)
     if regions is .Some(regions) {
-        for i in 0..regions.count { say(mut out, "strategic region", (i, try engine.world.StrategicRegion.id(pointer(regions.data + i.to_u64() * 8)))) }
+        for i in 0..std.num.min(regions.count, MANY) { say(mut out, "strategic region", (i, try engine.world.StrategicRegion.id(pointer(regions.data + i.to_u64() * 8)))) }
     }
     out.push("strategic region")
     add(mut out, (try engine.world.StrategicRegion.id(0), try engine.world.StrategicRegion.id(base)))
@@ -496,7 +496,7 @@ priv fn push_faction_modifiers(state: u64, mut out: str) needs { engine.memory.G
     let factions = engine.memory.List.read(pointer(state + 0x3f8).wrapping_add(0x20), 8)
     say(mut out, "factions", factions)
     let .Some(factions) = factions else { return }
-    for i in 0..factions.count {
+    for i in 0..std.num.min(factions.count, MANY) {
         let faction = pointer(factions.data + i.to_u64() * 8)
         let slots = engine.memory.List.read(faction.wrapping_add(0x8d0), ADVISOR_SLOT)
         let .Some(slots) = slots else { continue }

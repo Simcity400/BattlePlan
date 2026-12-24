@@ -1,9 +1,32 @@
+/// Where the numbers, the experience, the history or the officer of a division change.
 namespace engine.events
 
 @derive(Copy)
 pub struct ArmyStatMutations {}
 
+/// Places in the list: the first that changes the experience, the first that changes the history, and the change of template.
 pub const ArmyStatMutations.EXPERIENCE_FIRST: u64 = 3
-pub const ArmyStatMutations.EXPERIENCE_TEMPLATE_SITE: u64 = 16
 pub const ArmyStatMutations.HISTORY_FIRST: u64 = 8
-pub fn ArmyStatMutations.mutations() -> [AdvisorMutationsMutationSite; 19] { sys.missing() }
+pub const ArmyStatMutations.EXPERIENCE_TEMPLATE_SITE: u64 = 16
+
+pub fn ArmyStatMutations.mutations() -> [MutationSite; 19] { [
+    change_at("update_active_stats", 0xcea3c0)
+    change_at("refresh_cached_name", 0xa0c820)
+    change_at("refresh_country_names", 0xa05020)
+    change_at("award_experience", 0xccb810)
+    change_at("add_manpower_experience", 0xccb940)
+    change_at("refresh_experience", 0xcecd10)
+    change_at("rebind_experience", 0xcd6700)
+    change_at("construct_division", 0xcca1b0)
+    change_at("construct_division_history", 0x14e23c0)
+    change_at("destroy_division_history", 0x14e2980)
+    change_at("append_division_history", 0x14e2de0)
+    change_at("apply_division_award", 0x14e33b0)
+    change_at("clear_medal_inheritance", 0x14e76e0)
+    change_at("construct_medal_store", 0x14e28d0)
+    change_at("destroy_medal_store", 0x14e2d40)
+    change_at("promote_division_officer", 0x14ecd00)
+    change_at("bind_division_template", 0xceb320)
+    change_at("add_officer_experience", 0x1484b80)
+    change_at("set_officer_experience", 0x14869e0)
+] }

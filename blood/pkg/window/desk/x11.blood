@@ -1,0 +1,109 @@
+/// What X11 can do and SDL does not offer: hand a window to the window manager for moving or resizing, and click for a test.
+/// The libraries are found when they are needed, so that a computer without them still gets a window.
+namespace window.desk
+
+/// Only a function that C calls can provide this, because it takes `std.Unsafe`.
+pub extern service X11 {
+    @indirect fn root(function: u64, display: u64) -> u64;
+    @indirect fn pointer(function: u64, display: u64, window: u64, mut root: u64, mut child: u64, mut x: i32, mut y: i32, mut inside_x: i32, mut inside_y: i32, mut buttons: u32) -> i32;
+    @indirect fn let_go(function: u64, display: u64, time: u64) -> i32;
+    @indirect fn atom(function: u64, display: u64, name: std.ffi.CStr, only_known: i32) -> u64;
+    @indirect fn send(function: u64, display: u64, window: u64, propagate: i32, mask: i64, mut message: Message) -> i32;
+    @indirect fn send_release(function: u64, display: u64, window: u64, propagate: i32, mask: i64, mut release: Release) -> i32;
+    @indirect fn flush(function: u64, display: u64) -> i32;
+    @indirect fn translate(function: u64, display: u64, from: u64, to: u64, x: i32, y: i32, mut there_x: i32, mut there_y: i32, mut child: u64) -> i32;
+    @indirect fn can_fake(function: u64, display: u64, mut event: i32, mut error: i32, mut major: i32, mut minor: i32) -> i32;
+    @indirect fn fake_move(function: u64, display: u64, screen: i32, x: i32, y: i32, delay: u64) -> i32;
+    @indirect fn fake_button(function: u64, display: u64, button: u32, down: i32, delay: u64) -> i32;
+}
+
+/// `XClientMessageEvent` in an `XEvent`.
+@repr(C)
+pub struct Message {
+    pub kind: i32 = 33, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub name: u64, pub format: i32 = 32
+    pub words: [i64; 5], pub rest: [u64; 12] = [0; 12]
+}
+
+/// `XButtonEvent` in an `XEvent`: the left button goes up.
+@repr(C)
+pub struct Release {
+    pub kind: i32 = 5, pub serial: u64 = 0, pub sent: i32 = 0, pub display: u64, pub window: u64, pub root: u64, pub under: u64 = 0, pub time: u64 = 0
+    pub x: i32, pub y: i32, pub root_x: i32, pub root_y: i32, pub state: u32 = 0x100, pub button: u32 = 1, pub same_screen: i32 = 1
+    pub rest: [u64; 12] = [0; 12]
+}
+
+/// Something to do with a window of X11.
+@derive(Copy)
+pub enum Deed {
+    /// 0 to 7 are the edges clockwise from the top left, 8 is the whole window.
+    Drag { direction: i64 }
+    Click { x: i32, y: i32 }
+}
+
+pub struct Errand { priv display: u64, priv window: u64, priv deed: Deed, priv why: str }
+
+/// Has it done, and says why not if it was not.
+priv fn on_x11(handle: window.sdl.Window, move deed: Deed) -> Option<str> needs { window.System } {
+    let properties = window.sdl.Sdl.window_properties(handle)
+    let errand = Errand {
+        display: window.sdl.Sdl.address(properties, c"SDL.window.x11.display", 0)
+        window: window.sdl.Sdl.number(properties, c"SDL.window.x11.window", 0).to_u64(), deed: move deed, why: ""
+    }
+    let number = match std.hot.try_box_new_shared(move errand) { .Ok(number) => number, .Err(_) => 0 }
+    // On this thread it happens before the call returns.
+    let _ = window.sdl.Sdl.run_on_main_thread(window.Callbacks.on_x11(), number, true)
+    let errand: Errand = std.hot.box_into_inner(number)
+    if errand.why.is_empty() { .None } else { .Some(errand.why) }
+}
+
+@c_fn("window_on_x11")
+pub fn run_errand(number: u64) {
+    provide { window.System, std.Unsafe } { provide { X11 } {
+        let errand: Errand = std.hot.box_take(number)
+        let library = window.sdl.Sdl.load_library(c"libX11.so.6")
+        let (display, at) = (errand.display, errand.window)
+        if library == 0 || display == 0 { errand.why = "there is no X11 here" } else {
+            match errand.deed {
+                .Drag { direction } => drag_on_x11(library, display, at, direction)
+                .Click { x, y } => { if click_on_x11(library, display, at, x, y) is .Some(why) { errand.why = why } }
+            }
+            let _ = X11.flush(find(library, c"XFlush"), display)
+        }
+        std.hot.box_put(number, move errand)
+    } }
+}
+
+priv fn find(library: u64, name: std.ffi.CStr) -> u64 needs { window.sdl.Sdl } {
+    let at = window.sdl.Sdl.library_function(library, name)
+    assert at != 0
+    at
+}
+
+priv fn drag_on_x11(library: u64, display: u64, at: u64, direction: i64) needs { window.sdl.Sdl, X11 } {
+    let (root, child, x, y, inside_x, inside_y, buttons): (u64, u64, i32, i32, i32, i32, u32) = (0, 0, 0, 0, 0, 0, 0)
+    let _ = X11.pointer(find(library, c"XQueryPointer"), display, at, mut root, mut child, mut x, mut y, mut inside_x, mut inside_y, mut buttons)
+    // The press gave us the pointer; the window manager needs it now.
+    let _ = X11.let_go(find(library, c"XUngrabPointer"), display, 0)
+    let name = X11.atom(find(library, c"XInternAtom"), display, c"_NET_WM_MOVERESIZE", 0)
+    let message = Message { display, window: at, name, words: [x.to_i64(), y.to_i64(), direction, 1, 1] }
+    // `SubstructureRedirectMask | SubstructureNotifyMask`.
+    let _ = X11.send(find(library, c"XSendEvent"), display, root, 0, 0x18_0000, mut message)
+    // The window manager keeps the release to itself. Without one SDL would take the next press for the same one.
+    let release = Release { display, window: at, root, x: inside_x, y: inside_y, root_x: x, root_y: y }
+    let _ = X11.send_release(find(library, c"XSendEvent"), display, at, 0, 0, mut release)
+}
+
+priv fn click_on_x11(library: u64, display: u64, at: u64, x: i32, y: i32) -> Option<str> needs { window.sdl.Sdl, X11 } {
+    let faker = window.sdl.Sdl.load_library(c"libXtst.so.6")
+    let (event, error, major, minor): (i32, i32, i32, i32) = (0, 0, 0, 0)
+    if faker == 0 || X11.can_fake(find(faker, c"XTestQueryExtension"), display, mut event, mut error, mut major, mut minor) == 0 {
+        return .Some("os-click needs the X server's XTEST extension, which this display does not offer")
+    }
+    let (there_x, there_y, child): (i32, i32, u64) = (0, 0, 0)
+    let root = X11.root(find(library, c"XDefaultRootWindow"), display)
+    let _ = X11.translate(find(library, c"XTranslateCoordinates"), display, at, root, x, y, mut there_x, mut there_y, mut child)
+    let _ = X11.fake_move(find(faker, c"XTestFakeMotionEvent"), display, -1, there_x, there_y, 0)
+    let _ = X11.fake_button(find(faker, c"XTestFakeButtonEvent"), display, 1, 1, 0)
+    let _ = X11.fake_button(find(faker, c"XTestFakeButtonEvent"), display, 1, 0, 0)
+    .None
+}
