@@ -14,7 +14,7 @@ priv fn all_parts() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, sys.ma
         for part in parts {
             let from = Given { bytes: std.sys.Fs.read("${given[0]}/$part.draws")?, at: 0 }
             let out: str = ""
-            provide { value.missing.Met.Gathering, Ruled } { provide { Pictures } { play(mut from, mut out, looks, design) } }
+            provide { value.missing.Met.Gathering, Ruled } { provide { Pictures } { play(mut from, mut out, looks, design, part.starts_with("bench")) } }
             if !from.is_done() { std.sys.Stdio.eprintln("$part: not every given word was used") }
             std.sys.write_text("${given[0]}/$part.blood", out)?
         }

@@ -30,6 +30,13 @@ impl TextMeasure for Ruled {
         }
         ShapedText { truncated: true, ..lay("") }
     }
+    fn width(&self, text: &str, style: &TypeStyle) -> f32 {
+        let mut sum = 0.0;
+        for c in text.chars() {
+            sum += wide(c, style);
+        }
+        sum
+    }
 }
 pub fn looks() -> Vec<(Tokens, FamilyStyles)> {
     [(Mode::Dark, 1.0), (Mode::Light, 1.25)]

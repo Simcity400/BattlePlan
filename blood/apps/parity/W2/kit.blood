@@ -4,10 +4,10 @@ namespace parity.w2
 /// Letters of three widths. Both sides measure like this, so that only what tables make of it is compared.
 priv layer Ruled: draw.text.Plain {
     fn shape(words: str, style: glyph.TypeStyle, max_width: Option<f32>) -> glyph.ShapedText { ruled(words, style, max_width) }
-    fn width(words: str, style: glyph.TypeStyle) -> f32 { lay(words, style).width }
+    fn width(words: str, style: glyph.TypeStyle) -> f32 { width_of(words, style) }
     fn widest(words: [str], style: glyph.TypeStyle) -> f32 {
         let most: f32 = 0.0
-        for text in words { most = most.max(lay(text, style).width) }
+        for text in words { most = most.max(width_of(text, style)) }
         most
     }
 }
@@ -15,6 +15,11 @@ priv fn letter_width(c: std.text.Char, style: glyph.TypeStyle) -> f32 {
     let share: f32 = if c >= '0' && c <= '9' { 0.55f32 } else if c == 'i' || c == 'l' || c == '.' || c == ' ' || c == ',' { 0.25f32 } else { 0.6f32 }
     let family: f32 = if style.family is .Tables { 1.125f32 } else { 1.0f32 }
     share * style.size * family
+}
+priv fn width_of(words: str, style: glyph.TypeStyle) -> f32 {
+    let sum: f32 = 0.0
+    for c in words.chars() { sum += letter_width(c, style) }
+    sum
 }
 priv fn lay(words: str, style: glyph.TypeStyle) -> glyph.ShapedText {
     let out = glyph.ShapedText { glyphs: [], width: 0.0, ascent: style.size * 0.75, descent: style.size * 0.25, truncated: false }

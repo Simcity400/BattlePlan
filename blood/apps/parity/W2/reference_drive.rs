@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Instant;
 use unheld::Unheld;
 use widget_core::body::{Action, Body, Set, Subject};
 use widget_core::frame::KeyStop;
@@ -69,6 +70,8 @@ pub struct Stage {
     pub notes: String,
     start: usize,
     is_moving: bool,
+    pub quiet: bool,
+    pub times: Vec<(u8, u64)>,
 }
 fn fades(on: bool) -> Fades {
     if on { Fades { enter: 0.1, exit: 0.12 } } else { Fades::NONE }
@@ -121,6 +124,8 @@ impl Stage {
             notes: String::new(),
             start: 0,
             is_moving: false,
+            quiet: false,
+            times: Vec::new(),
         }
     }
     pub fn begin(&mut self, name: &str, look: usize, size: (f32, f32), head: &Head, withheld: Vec<&'static str>, collected: Vec<Arc<str>>) {
@@ -156,6 +161,9 @@ impl Stage {
     }
     fn lines(&self) -> usize {
         self.out[self.start..].bytes().filter(|&byte| byte == b'\n').count()
+    }
+    fn took(&mut self, kind: u8, from: Instant) {
+        self.times.push((kind, from.elapsed().as_nanos() as u64));
     }
     pub fn is_due(&mut self) -> bool {
         self.with(|panel, cx| panel.needs_rebuild(cx))
@@ -282,7 +290,9 @@ impl Stage {
         let met = Arc::new(Unheld::default());
         {
             let _within = met.enter();
+            let from = Instant::now();
             self.with(|panel, cx| panel.rebuild(cx, fades(soft)));
+            self.took(1, from);
         }
         if std::mem::take(&mut self.is_first) {
             for group in met.groups() {
@@ -318,10 +328,14 @@ impl Stage {
             self.given.yes(on);
         }
         let clock = Clock { dt: beat.dt, fraction: beat.fraction, interval: beat.interval, playing: beat.playing, reduced: beat.reduced, reset: beat.reset };
+        let from = Instant::now();
         let looked = self.with(|panel, cx| panel.pose(cx, &clock));
+        self.took(3, from);
         self.renew(beat.fades);
         let clock = Clock { dt: 0.0, reset: false, ..clock };
+        let from = Instant::now();
         self.with(|panel, cx| panel.pose(cx, &clock));
+        self.took(3, from);
         let due = if self.panel.rail_drag.is_some() { "drag".to_owned() } else { p(&self.panel.due()) };
         writeln!(self.out, "frame {looked} {due}").unwrap();
         self.see(false);
@@ -352,6 +366,7 @@ impl Stage {
         writeln!(self.notes, "line {} {act:?}", self.lines()).unwrap();
         let before = self.panel.state().clone();
         let button = |primary: bool| if primary { Button::Primary } else { Button::Secondary };
+        let from = Instant::now();
         let done = self.with(|panel, cx| match act {
             Act::Move(at) => panel.pointer_move(cx, at),
             Act::Leave => panel.pointer_leave(cx),
@@ -366,6 +381,7 @@ impl Stage {
                 Vec::new()
             }
         });
+        self.took(2, from);
         let mut said: Vec<String> = done.iter().map(intent_text).collect();
         if !self.panel.drilling().steps.is_empty() {
             said.extend(self.panel.drilling().steps.iter().map(|into| format!("drill {} {}", into.name, into.ids.join("/"))));
@@ -447,6 +463,9 @@ impl Stage {
         }
     }
     fn see_state(&mut self) {
+        if self.quiet {
+            return;
+        }
         let key = |own: &Option<TableTarget>| p(&own.as_ref().map(|own| hit_key(&Target::Body(own.clone())).0));
         let s = self.panel.state();
         let list = &s.list;
@@ -475,6 +494,10 @@ impl Stage {
         writeln!(self.out, " t {tip}").unwrap();
     }
     pub fn see(&mut self, whole: bool) {
+        if self.quiet {
+            let _ = self.panel.scene_mut().patch();
+            return;
+        }
         self.see_state();
         let foot = self.panel.foot();
         writeln!(self.out, " f {} | {} {} {} | {}", foot.scope.as_ref().map_or("-".to_owned(), |scope| scope.text()), p(&foot.all.map(|all| all as u64)), p(&foot.share), foot.total.is_some(), p(&self.panel.drawn_view().and_then(|own| own.shown))).unwrap();

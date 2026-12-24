@@ -15,15 +15,15 @@ use widget_models::table::{
     Tone, Who, Width,
 };
 
-const COUNTRIES: [(&str, &str); 24] = [
+pub const COUNTRIES: [(&str, &str); 24] = [
     ("GER", "German Reich"), ("SOV", "Soviet Union"), ("ENG", "United Kingdom"), ("USA", "United States of America"), ("FRA", "France"), ("ITA", "Italy"), ("JAP", "Japan"), ("CHI", "Nationalist China"), ("PRC", "Communist China"), ("RAJ", "British Raj"), ("CAN", "Dominion of Canada"),
     ("AST", "Australia"), ("NZL", "New Zealand"), ("SAF", "South Africa"), ("POL", "Poland"), ("ROM", "Romania"), ("HUN", "Hungary"), ("BUL", "Bulgaria"), ("YUG", "Yugoslavia"), ("GRE", "Greece"), ("TUR", "Turkey"), ("SWE", "Sweden"), ("NOR", "Norway"), ("XXX", "X"),
 ];
-const THINGS: [&str; 20] = [
+pub const THINGS: [&str; 20] = [
     "1st Panzer Division", "2nd Panzer Division", "Hood ( sunk )", "Infantry - Motorised", "Großdeutschland", "HMS Hood", "HMS Hood (sunk)", "12", "1,234", "Soviet Volunteers", "½ track", "A / B / C", "Operation Barbarossa Has Begun In The East", "Won", "None", "Medium Tank III", "Light Cruiser", "Kriegsmarine High Seas Fleet", "Li",
     "Gewehr 98k",
 ];
-const LABELS: [&str; 16] = ["Divisions", "Manpower", "Losses", "Fuel", "Won", "Industrial Capacity", "Win rate", "Balance", "Research Slots", "Date", "Template", "Steel (t)", "Air Superiority Missions Flown", "XP", "Stability", "Units"];
+pub const LABELS: [&str; 16] = ["Divisions", "Manpower", "Losses", "Fuel", "Won", "Industrial Capacity", "Win rate", "Balance", "Research Slots", "Date", "Template", "Steel (t)", "Air Superiority Missions Flown", "XP", "Stability", "Units"];
 const UNITS: [&str; 6] = ["t", "%", "divisions", "Units", "Factories", " "];
 
 fn pick<T: Copy>(d: &mut Draws, all: &[T]) -> T {

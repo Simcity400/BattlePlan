@@ -1,3 +1,5 @@
+#[path = "bench.rs"]
+mod bench;
 #[path = "drive.rs"]
 mod drive;
 #[path = "given.rs"]
@@ -18,7 +20,13 @@ fn main() {
     if wanted.first().is_some_and(|own| own == "largest") {
         return largest();
     }
+    if wanted.first().is_some_and(|own| own == "bench") {
+        return bench::bench(dir);
+    }
     let count: u64 = std::env::var("COUNT").ok().and_then(|own| own.parse().ok()).unwrap_or(120);
+    if wanted.first().is_some_and(|own| own == "keep") {
+        return bench::keep(dir, count);
+    }
     for part in 0..8u64 {
         let name = format!("tables-{part}");
         if !wanted.is_empty() && !wanted.contains(&name) {
