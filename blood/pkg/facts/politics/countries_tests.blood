@@ -69,11 +69,11 @@ test "a government abroad stands beside its host, by slot where the host has one
 
 priv const A_TERM_KIND: i64 = 9
 priv const A_TOTAL_KIND: i64 = 12
-priv fn part_of(country: u64, measure: u64, handle: u64) -> record.file.Key { facts.kit.key(0, (country << 40) | (measure << 32) | handle) }
+priv fn factor_place(country: u64, measure: u64, handle: u64) -> record.file.Key { facts.kit.key(0, (country << 40) | (measure << 32) | handle) }
 priv fn named_part(word: str, kind: i64) -> Vec<facts.kit.Made> { [.Number(kind), facts.kit.text(word)] }
 test "parts of one source are one, one that was not recorded leaves the sum open, and a country's measure stands together" {
     let parts = facts.kit.made_table([FACTOR_UNITS], .Complete, [
-        (part_of(1, 0, 1), [.Number(10)]), (part_of(1, 0, 2), [.Number(-4)]), (part_of(1, 0, 3), [.Missing]), (part_of(1, 0, 4), [.Number(50_000)]), (part_of(1, 1, 4), [.Number(60_000)]), (part_of(9, 0, 1), [.Number(1)])
+        (factor_place(1, 0, 1), [.Number(10)]), (factor_place(1, 0, 2), [.Number(-4)]), (factor_place(1, 0, 3), [.Missing]), (factor_place(1, 0, 4), [.Number(50_000)]), (factor_place(1, 1, 4), [.Number(60_000)]), (factor_place(9, 0, 1), [.Number(1)])
     ])
     let keys = facts.kit.made_table([FACTOR_KIND_OF, FACTOR_IDENTITY], .Complete, [(facts.kit.key(0, 1), named_part("base", A_TERM_KIND)), (facts.kit.key(0, 2), named_part("base", A_TERM_KIND)), (facts.kit.key(0, 3), named_part("war", A_TERM_KIND)), (facts.kit.key(0, 4), named_part("", A_TOTAL_KIND))])
     let tables = made_hour(stability_parts_reads(), [parts, keys])
