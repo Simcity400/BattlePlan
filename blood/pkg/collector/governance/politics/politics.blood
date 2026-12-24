@@ -34,7 +34,7 @@ pub struct Tables {
     pub decision_counts: collector.projection.Told<record.tables.domains.politics.DecisionCountsRow>
     pub decisions: collector.projection.Told<record.tables.domains.politics.DecisionRow>
     pub random_items: collector.projection.Told<record.tables.domains.politics.DecisionRandomItemRow>
-    /// `world_inputs.DYNAMIC_MODIFIERS`, by the country's address. The daily update that counts their days down is hooked too.
+    /// `world_inputs.DYNAMIC_MODIFIERS` and `leaders.MODIFIER_TREES`, both by the country's address. The daily update that counts their days down is hooked too.
     pub modifiers: collector.projection.Told<record.tables.domains.politics.DynamicModifierRow>
     /// Once a day, whole.
     pub tactics: collector.projection.Told<record.tables.domains.land.PreferredTacticRow>

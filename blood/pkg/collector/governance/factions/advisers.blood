@@ -18,7 +18,7 @@ fn Advisers.read(mut advisers: Advisers, known: [KnownFaction], at: collector.ob
     let touches = advisers.kept.touches(ADVISERS, at.is_forced)
     if !touches.is_vouched { advisers.unset = .None }
     withheld.reading(.FactionAdvisorModifiers, { =>
-        advisers.kept.read(known, touches, at.look, engine.politics.FactionUpgradeStatus.STATUS.offset, { faction, mut seats => try read_seats(faction, mut seats) }, { mut seats => try read_touched(touches, mut seats) })
+        advisers.kept.read(known, touches, at.look, engine.politics.FactionUpgradeStatus.STATUS.offset, { i, mut seats => try read_seats(known[i], mut seats) }, { mut seats => try read_touched(touches, mut seats) })
         if advisers.unset.is_none() && advisers.kept.all.any({ one => !one.value.all.is_empty() }) { advisers.unset = unset_date() }
     })
 }

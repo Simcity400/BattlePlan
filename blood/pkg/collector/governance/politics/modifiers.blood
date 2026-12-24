@@ -1,4 +1,5 @@
-/// The dynamic modifiers of each country. They stand until a hook names the country; the daily update that counts their days down is hooked as well.
+/// The dynamic modifiers of each country. They stand until a hook names the country. Two watches together vouch for them: one for the list and its days, which the daily update counts down, and the one of all
+/// modifiers of a country, for whether an entry counts and what it is worth is worked out along with those.
 namespace collector.governance.politics
 
 struct Modifiers {
@@ -29,14 +30,15 @@ fn ModifiersRead.new() -> ModifiersRead { ModifiersRead { rows: [], tokens: [], 
 fn Modifiers.read(mut own: Modifiers, at: collector.observe.events.market.At, countries: [engine.memory.Country], look: Option<u32>, mut withheld: collector.memory.Withheld) needs { collector.core.Reading } {
     own.read = ModifiersRead.new()
     let touched = collector.governance.Touches.since(collector.observe.changes.world_inputs.DYNAMIC_MODIFIERS, look)
+    let weighed = collector.governance.Touches.since(collector.observe.changes.leaders.MODIFIER_TREES, look)
     let is_same_roster = std.slice.eq(own.known, countries)
     let is_anew = at.is_forced || own.is_lost
-    if !is_anew && is_same_roster && touched.is_quiet() && own.lost.is_empty() { return }
+    if !is_anew && is_same_roster && touched.is_quiet() && weighed.is_quiet() && own.lost.is_empty() { return }
     let lost = std.mem.take(mut own.lost)
     own.is_lost = false
     for country in countries {
         let is_known = is_same_roster || own.known.contains(country)
-        if !is_anew && is_known && !touched.has(country.pointer) && !lost.contains(country.id) { continue }
+        if !is_anew && is_known && !touched.has(country.pointer) && !weighed.has(country.pointer) && !lost.contains(country.id) { continue }
         let (first, token, value) = (own.read.rows.len(), own.read.tokens.len(), own.read.values.len())
         let walk = withheld.reading(.DynamicModifiers, { => engine.world.DynamicModifierContainer.walk(country.pointer, country.id, mut own.read.rows, first, mut own.read.tokens, token, mut own.read.values, value) })
         if walk.outcome is .Unavailable(why) {

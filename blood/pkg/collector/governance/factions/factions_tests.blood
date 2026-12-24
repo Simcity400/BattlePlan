@@ -91,7 +91,7 @@ test "an account is read once, then followed, and read again when it is named" {
         let events = happened(1, [amount_seen(.Added, .Contribution, account_at(1), 7), influence_seen(.Set, account_at(1), 3, 12), amount_seen(.Added, .Contribution, account_at(1) + 8, 7)])
         let third = hour(mut factions, later, 12, look, events)
         let .Changed { on, rows: changed, gone, .. } = third.accounts else { return assert false }
-        assert on == 11 && gone.is_empty() && changed.len() == 2 && changed[0].account == 1 && changed[0].contribution_raw == 107 && changed[1].ordinal == 3 && changed[1].statistic_raw == 12
+        assert on == 11 && gone.is_empty() && changed.len() == 9 && changed[0].account == 1 && changed[0].contribution_raw == 107 && changed[4].ordinal == 3 && changed[4].statistic_raw == 12
         // The same events once more, as after a frame that was lost.
         look = collector.timing.Marking.look()
         assert hour(mut factions, later, 13, look, events).accounts == .Same { on: 12 }
@@ -100,7 +100,7 @@ test "an account is read once, then followed, and read again when it is named" {
         look = collector.timing.Marking.look()
         let last = hour(mut factions, later, 14, look, [])
         let .Changed { rows: again, .. } = last.accounts else { return assert false }
-        assert again.len() == 1 && again[0].account == 2 && again[0].contribution_raw == 999
+        assert again.len() == 9 && again[0].account == 2 && again[0].contribution_raw == 999
         let .Changed { rows: amounts, .. } = last.resources else { return assert false }
         assert amounts.len() == 2 && amounts[0].faction == 0 && amounts[1].faction == 7 && amounts[1].token == 33 && amounts[1].raw == 6
         collector.observe.changes.end(WATCHES)
@@ -143,7 +143,7 @@ test "a refresh gives the influence and the ranks to those who can work them out
         let again = hour(mut factions, world, 12, look, happened(20, [begins(.Rank), phase_seen(.Ends, .Rank, FACTION)]))
         let .Changed { rows: unranked, .. } = again.accounts else { return assert false }
         let two = main_row(unranked, 1)
-        assert unranked.len() == 2 && two.rank_derived == 0 && two.projection_rank == 2
+        assert unranked.len() == 2 * 9 && two.rank_derived == 0 && two.projection_rank == 2
         collector.observe.changes.end(WATCHES)
     }
 }
@@ -170,10 +170,10 @@ test "a term is told with the numbers behind it, and without them everything is 
         let .Changed { rows, .. } = tables.accounts else { return assert false }
         let one = main_row(rows, 1)
         assert one.projection_derived == 5 && one.contribution_raw == 100
-        // Two terms count as 0 now. Seven sources of the account and seven factors of all are new.
+        // The account has seven sources now, and the seven factors of all stand with the first account, so both are told with all their rows.
         let sources = [row.statistic_raw for row in rows if row.kind == PROJECTION_SOURCES]
         assert sources == [500_000i64, 7, 0, -3, 4, 0, 0]
-        assert rows.len() == 1 + 2 + 7 + 7
+        assert rows.len() == 2 * (9 + 7)
         look = collector.timing.Marking.look()
         let lost = hour(mut factions, World { contribution: 999, amount: 5 }, 12, look, happened(3, [term_seen(account_at(1), 1, 5)]))
         let .Changed { rows: all, gone, .. } = lost.accounts else { return assert false }
@@ -211,18 +211,19 @@ test "only a faction that is new, lies elsewhere, was touched or couldn't be rea
     let read: Vec<u64> = []
     let quiet = collector.governance.Touches { is_vouched: true, keys: [] }
     let known: Vec<KnownFaction> = [KnownFaction { address: 0x2000, id: 9 }, KnownFaction { address: 0x1000, id: 4 }]
-    kept.read(known, quiet, 1, 0x10, { faction, mut rows => try read_made(faction, 9, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    kept.read(known, quiet, 1, 0x10, { i, mut rows => try read_made(known[i], 9, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read == [9u64, 4] && kept.why() == .Some("no") && kept.all[0].id == 4 && kept.all[0].value == [1u32]
     kept.is_changed = false
-    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x1010] }, 2, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x1010] }, 2, 0x10, { i, mut rows => try read_made(known[i], 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read == [9u64, 4, 9, 4] && kept.why().is_none() && kept.is_changed
     kept.is_changed = false
-    kept.read(known, quiet, 3, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    kept.read(known, quiet, 3, 0x10, { i, mut rows => try read_made(known[i], 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
     assert read.len() == 4 && !kept.is_changed
     // Somebody else was touched, so each is asked for its parts.
-    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x5000] }, 4, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
+    kept.read(known, collector.governance.Touches { is_vouched: true, keys: [0x5000] }, 4, 0x10, { i, mut rows => try read_made(known[i], 0, mut read, mut rows) }, { mut _rows => .Ok(true) })
     assert read.len() == 4 && kept.is_changed
-    kept.read([KnownFaction { address: 0x3000, id: 4 }], quiet, 5, 0x10, { faction, mut rows => try read_made(faction, 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
+    known = [KnownFaction { address: 0x3000, id: 4 }]
+    kept.read(known, quiet, 5, 0x10, { i, mut rows => try read_made(known[i], 0, mut read, mut rows) }, { mut _rows => .Ok(false) })
     assert read.len() == 5 && kept.all.len() == 1 && kept.look == .Some(5)
 }
 
