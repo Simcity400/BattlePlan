@@ -19,9 +19,10 @@ pub struct Treated {
 /// New states and found tables may take this many hundredths of what the recording takes without them. The tables that save least
 /// are left out when they would take more.
 const MOST_ADDED: u64 = 9
-/// So many of them are for the states. When those would take more, each must pay off twice as much, at most this many times over.
-priv const MOST_STATES: u64 = 4
-priv const DOUBLINGS: u64 = 3
+/// So many of them are for the states: a recording has about as many as the Rust app would give it, but where they pay off. When
+/// they would take more, each must pay off twice as much, at most this many times over.
+priv const MOST_STATES: u64 = 1
+priv const DOUBLINGS: u64 = 4
 
 /// With which version of the list of readers a treated recording was laid out.
 priv const LAYOUT_NAME: str = "format.layout"

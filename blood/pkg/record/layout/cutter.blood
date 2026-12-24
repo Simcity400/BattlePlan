@@ -7,9 +7,9 @@ namespace record.layout
 priv const A_BYTE: u64 = 7
 priv const A_CHANGE: u64 = 50
 
-/// How many tenths of a nanosecond, summed over the hours of an epoch, one stored byte of a new state is worth: 264 microseconds.
-/// With that a long campaign takes 3 % more than the Rust app packs it into, which leaves room for what was found in its runs.
-pub const KAPPA: u64 = 2_640_000
+/// How many tenths of a nanosecond, summed over the hours of an epoch, one stored byte of a new state is worth at least: 33
+/// microseconds. A treatment asks for more when the states would take too much of the file (`record.write.treat`).
+pub const KAPPA: u64 = 330_000
 
 @derive(Copy)
 pub struct Cutter {
