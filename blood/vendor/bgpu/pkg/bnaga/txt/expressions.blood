@@ -15,7 +15,7 @@ fn Printer.literal(mut p: Printer, l: bnaga.Literal) {
         .F64(v) => p.value("F64", bnaga.back.f64_debug(v))
         .F32(v) => p.value("F32", bnaga.back.f32_debug(v))
         // Rust writes a half as the `f32` it equals.
-        .F16(bits) => p.value("F16", bnaga.back.f32_debug(std.f16.from_bits(bits).to_f64().to_f32()))
+        .F16(bits) => p.value("F16", bnaga.back.f32_debug(bnaga.half_value(bits)))
         .U16(v) => p.value("U16", "$v")
         .I16(v) => p.value("I16", "$v")
         .U32(v) => p.value("U32", "$v")

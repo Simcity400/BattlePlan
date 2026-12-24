@@ -136,8 +136,8 @@ priv fn dec_float(text: [u8], kind: NumberKind) -> Number {
         if kind is .F32 {
             return if v.is_finite() { Number { kind, bits: v.to_bits().to_u64() } } else { TOO_BIG }
         }
-        let half = v.to_f16()
-        return if half.to_f32().is_finite() { Number { kind, bits: half.to_bits().to_u64() } } else { TOO_BIG }
+        let half = bnaga.half_bits(v)
+        return if bnaga.half_value(half).is_finite() { Number { kind, bits: half.to_u64() } } else { TOO_BIG }
     }
     let v = std.num.parse_f64_bytes(text) ?? std.f64.from_bits(std.f64.INF)
     if v.is_finite() { Number { kind, bits: v.to_bits() } } else { TOO_BIG }

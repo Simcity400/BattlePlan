@@ -367,7 +367,7 @@ priv fn number_text(n: Number) -> str {
         .F32 => "${hex_text(n.bits, 23, 127)}f"
         .F64 => "${hex_text(n.bits, 52, 1023)}lf"
         // Hex floats have no `h` suffix here, and an `f32` holds every `f16` exactly.
-        .F16 => "${std.f16.from_bits(n.bits.to_u16()).to_f32()}h"
+        .F16 => "${bnaga.half_value(n.bits.to_u16())}h"
         .Invalid | .NotRepresentable => "0"
     }
 }

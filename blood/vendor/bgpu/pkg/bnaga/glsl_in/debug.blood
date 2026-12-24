@@ -218,7 +218,7 @@ priv fn literal_debug(l: bnaga.Literal) -> str {
     match l {
         .F64(v) => "F64(${bnaga.back.f64_debug(v)})"
         .F32(v) => "F32(${bnaga.back.f32_debug(v)})"
-        .F16(bits) => "F16(${std.f16.from_bits(bits).to_f32()})"
+        .F16(bits) => "F16(${bnaga.half_value(bits)})"
         .U16(v) => "U16($v)"
         .I16(v) => "I16($v)"
         .U32(v) => "U32($v)"

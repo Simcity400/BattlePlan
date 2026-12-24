@@ -11,7 +11,7 @@ priv fn put_literal(mut out: str, l: bnaga.Literal) fails { Error } {
     match l {
         .F64(_) => fail .CapabilityNotSupported(bnaga.CAP_FLOAT64)
         .F16(bits) => {
-            let v = std.f16.from_bits(bits).to_f32()
+            let v = bnaga.half_value(bits)
             if !put_special(mut out, v) {
                 put_float(mut out, v, true)
                 out.push("h")
