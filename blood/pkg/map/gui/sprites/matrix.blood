@@ -44,12 +44,3 @@ fn Matrix.land(own: Matrix, at: [f32; 3]) -> [f32; 2] {
     let m = own.of
     [m[0] * at[0] + m[4] * at[1] + m[8] * at[2] + m[12], -(m[1] * at[0] + m[5] * at[1] + m[9] * at[2] + m[13])]
 }
-/// The interface's places to clip space, for a window of this size.
-fn Matrix.projection(size: [f32; 2]) -> Matrix {
-    let own = Matrix { of: ONE }
-    own.of[0] = 2.0f32 / size[0]
-    own.of[5] = 2.0f32 / size[1]
-    own.of[12] = -1.0
-    own.of[13] = 1.0
-    own
-}

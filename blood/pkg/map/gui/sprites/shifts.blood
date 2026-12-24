@@ -27,7 +27,6 @@ pub struct Moved {
     pub movers: u64 = 0
     pub movers_still: u64 = 0
     pub step_max: i32 = 0
-    pub quads: u64 = 0
     pub steps: [u64; 4] = [0, 0, 0, 0]
     pub travel_milli: u64 = 0
     pub tracked: u64 = 0
@@ -35,48 +34,47 @@ pub struct Moved {
     pub past_samples: u64 = 0
 }
 
-/// How far each anchor of a batch has been pushed since it was filled.
+/// Pushes the icons of a batch along.
 pub struct Shifts {
-    applied: Vec<[i32; 2]> = []
     wanted: Vec<[i32; 2]> = []
-    icons: IconNumbers
+    /// How far the camera alone has moved the icon that it moved farthest.
     pub largest: f32 = 0.0
-    painting: u64 = 0
 }
-pub fn Shifts.new() -> Shifts { Shifts { icons: IconNumbers.new() } }
+pub fn Shifts.new() -> Shifts { Shifts {} }
 
-/// For each icon the anchor of its last sprite. It is worked out once for every filling of a batch.
-struct IconNumbers { of: Map<(IconFamily, u64), u32>, painting: u64, quads: u64 }
-fn IconNumbers.new() -> IconNumbers { IconNumbers { of: Map.new(), painting: 0, quads: 0 } }
-fn IconNumbers.follow(mut icons: IconNumbers, batch: Batch) {
-    if icons.painting != batch.painting || icons.quads > batch.quads.len() {
-        icons.of.clear()
-        icons.painting = batch.painting
-        icons.quads = 0
-    }
+/// The anchors of each icon's sprites, in their order. They are looked through once for every painting.
+struct IconNumbers {
+    /// An anchor, and where the icon's one before it lies here.
+    all: Vec<(u32, Option<u32>)> = []
+    of: Map<(IconFamily, u64), u32>
+    painting: u64 = std.u64.MAX
+}
+fn IconNumbers.new() -> IconNumbers { IconNumbers { of: Map.new() } }
+fn Batch.number_icons(mut batch: Batch) {
+    if batch.icons.painting == batch.painting { return }
+    batch.icons.of.clear()
+    batch.icons.all.clear()
+    batch.icons.painting = batch.painting
     let last: ((IconFamily, u64), u32) = ((.Pins, 0), NO_ANCHOR)
-    for quad in batch.quads.view_of()[icons.quads..] {
+    for quad in batch.now.quads {
         if quad.anchor == NO_ANCHOR { continue }
-        let own = ((batch.anchors[quad.anchor.to_u64()].family, quad.layer / CHILD_SLOTS.to_u64()), quad.anchor)
+        let own = ((batch.now.anchors[quad.anchor.to_u64()].family, quad.layer / CHILD_SLOTS.to_u64()), quad.anchor)
         if own == last { continue }
-        icons.of.insert(own.0, own.1)
+        batch.icons.all.push((own.1, batch.icons.of.get_cloned(own.0)))
+        batch.icons.of.insert(own.0, (batch.icons.all.len() - 1).to_u32())
         last = own
     }
-    icons.quads = batch.quads.len()
 }
+fn Batch.last_of(batch: Batch, family: IconFamily, layer: u64) -> Option<u32> { batch.icons.of.get_cloned((family, layer / CHILD_SLOTS.to_u64())) }
 
-pub fn Shifts.is_empty(shifts: Shifts) -> bool { shifts.applied.is_empty() }
+/// Whether the icons were moved since they were painted, if only by nothing.
+pub fn Batch.is_pushed(batch: Batch) -> bool { !batch.pushed.is_empty() }
 
-/// How far an icon has been pushed, for what lies under the pointer.
-pub fn Shifts.of(shifts: Shifts, family: IconFamily, layer: u64) -> Option<[i32; 2]> {
-    if shifts.applied.is_empty() { return .None }
-    if shifts.icons.of.get_cloned((family, layer / CHILD_SLOTS.to_u64())) is .Some(own) && own.to_u64() < shifts.applied.len() { .Some(shifts.applied[own.to_u64()]) } else { .None }
-}
-
-pub fn Shifts.clear(mut shifts: Shifts) {
-    shifts.applied.clear()
-    shifts.largest = 0.0
-    shifts.painting = 0
+/// How far the icon under a layer has been pushed, for what lies under the pointer.
+pub fn Batch.push_of(batch: Batch, family: IconFamily, layer: u64) -> Option<[i32; 2]> {
+    if batch.pushed.is_empty() { return .None }
+    let (anchor, _) = batch.icons.all[batch.last_of(family, layer)?.to_u64()]
+    if anchor.to_u64() < batch.pushed.len() { .Some(batch.pushed[anchor.to_u64()]) } else { .None }
 }
 
 /// Two cameras over one picture: the one that the icons were laid out for, and the one of this frame.
@@ -112,15 +110,11 @@ pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) ->
         if !zoom_covered(placed, camera, step.viewport, extent) { fail .PastThePad }
         pad = PAD * 3.0f32
     }
-    if shifts.painting != batch.painting {
-        shifts.clear()
-        shifts.painting = batch.painting
-    }
-    let moved = Moved { anchors: batch.anchors.len() }
+    let moved = Moved { anchors: batch.now.anchors.len() }
     let largest = 0.0f32
     shifts.wanted.clear()
-    for at in 0..batch.anchors.len() {
-        let anchor = batch.anchors[at]
+    for at in 0..batch.now.anchors.len() {
+        let anchor = batch.now.anchors[at]
         if step.allow_zoom && is_free {
             if elevated && anchor.world[1] > FREE_ICON_MAX_Y || (placed.icon_distance(anchor.world) < anchor.cutoff) != (camera.icon_distance(anchor.world) < anchor.cutoff) { fail .PastThePad }
         } else if zooms && (placed.height <= anchor.cutoff) != (camera.height <= anchor.cutoff) { fail .PastThePad }
@@ -134,7 +128,7 @@ pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) ->
         if largest > pad { fail .PastThePad }
         let moves = own.step[0] != 0.0f32 || own.step[1] != 0.0f32
         if moves { moved.movers += 1 }
-        let before: [i32; 2] = if at < shifts.applied.len() { shifts.applied[at] } else { [0, 0] }
+        let before = batch.pushed_by(at.to_u32())
         let by = std.num.max((own.whole[0] - before[0]).abs(), (own.whole[1] - before[1]).abs())
         moved.step_max = std.num.max(moved.step_max, by)
         if anchor.moves is .Some(_) {
@@ -150,42 +144,12 @@ pub fn Shifts.move_to(mut shifts: Shifts, mut batch: Batch, step: CameraMove) ->
         }
         shifts.wanted.push(own.whole)
     }
-    while shifts.applied.len() < shifts.wanted.len() { shifts.applied.push([0, 0]) }
-    for at in 0..shifts.wanted.len() { if shifts.wanted[at] != shifts.applied[at] { moved.anchors_moved += 1 } }
-    if moved.anchors_moved > 0 {
-        for at in 0..batch.quads.len() {
-            let anchor = batch.quads[at].anchor
-            if anchor == NO_ANCHOR { continue }
-            let (to, from) = (shifts.wanted[anchor.to_u64()], shifts.applied[anchor.to_u64()])
-            if to == from { continue }
-            batch.push_along(at, [to[0] - from[0], to[1] - from[1]])
-            moved.quads += 1
-        }
-    }
-    shifts.icons.follow(batch)
-    shifts.applied.clear()
-    for own in shifts.wanted { shifts.applied.push(own) }
+    for at in 0..shifts.wanted.len() { if shifts.wanted[at] != batch.pushed_by(at.to_u32()) { moved.anchors_moved += 1 } }
+    if moved.anchors_moved > 0 { batch.moves += 1 }
+    std.mem.swap(mut batch.pushed, mut shifts.wanted)
+    batch.number_icons()
     shifts.largest = largest
     moved
-}
-
-/// Moves one sprite by whole pixels.
-pub fn Batch.push_along(mut batch: Batch, at: u64, step: [i32; 2]) {
-    let quad = batch.quads[at]
-    let by = [step[0].to_f32(), step[1].to_f32()]
-    quad.rect[0] += by[0]
-    quad.rect[1] += by[1]
-    if quad.exact is .Some(exact) {
-        for corner in 0u64..4 { exact.corners[corner] = [exact.corners[corner][0] + by[0], exact.corners[corner][1] + by[1]] }
-        if exact.scissor is .Some(clip) { exact.scissor = .Some([clip[0] + step[0], clip[1] + step[1], clip[2] + step[0], clip[3] + step[1]]) }
-        quad.exact = .Some(exact)
-        if exact.draw != NO_DRAW {
-            let from = batch.draws[exact.draw.to_u64()].constants.start()
-            batch.constants[from + 12] = batch.constants[from + 12] + by[0]
-            batch.constants[from + 13] = batch.constants[from + 13] - by[1]
-        }
-    }
-    batch.quads[at] = quad
 }
 
 priv fn moved_over_the_map(placed: map.base.Camera, camera: map.base.Camera) -> bool { !placed.is_free() && !camera.is_free() && placed == map.base.Camera { center: placed.center, ..camera } }

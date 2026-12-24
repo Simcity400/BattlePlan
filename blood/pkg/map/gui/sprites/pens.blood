@@ -68,6 +68,8 @@ struct Pen {
     fault: Option<str> = .None
     /// Many sprites go into one draw.
     joins: bool
+    /// The pixels read of the matrix too.
+    pixels_read_matrix: bool = false
     /// Drawn as a strip, by a pipeline that joins nothing.
     strip: bool
     /// The buffer of rows for each of the pass's constant blocks.
@@ -85,7 +87,7 @@ struct Pens {
     all: Vec<Pen> = []
     /// By way and what is drawn on, for lists: a place in `all`, or none yet.
     places: Vec<Option<u32>> = []
-    /// The bytes from one row to the next in each area of constants.
+    /// How many numbers a row has in each area of constants.
     strides: Vec<u32> = []
     /// What the group of pictures of a shelf looks like: place, kind and whether it is filtered.
     shelves: Vec<Vec<shade.PassTexture>> = []
@@ -135,8 +137,9 @@ priv fn Pens.make(mut pens: Pens, card: wgpu.Card, passes: shade.Passes, own: Wa
         .Err(fault) => out.fault = .Some(fault.why)
         .Ok(pass) => {
             out.joins = ask.sprites
-            for block in pass.blocks { out.areas.push(if out.joins { pens.area(block.stride ?? block.size) } else { 0 }) }
+            for block in pass.blocks { out.areas.push(if out.joins { pens.area((block.stride ?? block.size) / 4) } else { 0 }) }
             out.shelf = pens.shelf(pass.textures)
+            out.pixels_read_matrix = std.slice.any(drawable.compiled.pixel.facts.blocks, { block => block.binding == 1 && std.slice.any(block.reads, { read => read.start < 64 }) })
             out.made.push(pass)
         }
     }

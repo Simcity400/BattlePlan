@@ -40,29 +40,36 @@ priv fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
     t * t * (3.0f32 - 2.0f32 * t)
 }
 
-/// How the icons of a batch look now.
+/// Works out how the icons of a batch look for a free camera.
 pub struct Looks {
-    of_anchor: Vec<Look> = []
     /// The anchors that are seen, the farthest first.
     shown: Vec<u32> = []
-    icons: Map<(IconFamily, u64), u32>
     /// How visible a place is that several anchors share.
     seen: Map<PlaceKey, f32>
     pub is_empty: bool = true
 }
-pub fn Looks.new() -> Looks { Looks { icons: Map.new(), seen: Map.new() } }
+pub fn Looks.new() -> Looks { Looks { seen: Map.new() } }
 
 @derive(Copy, Eq, Hash)
 struct PlaceKey { x: u32, y: u32, z: u32 }
+/// How a free camera shows the sprites of an anchor, if it sees them.
 @derive(Copy)
-priv struct Look { present: Present, distance: f32, shown: bool }
+pub struct Look { pub present: Present, pub distance: f32, pub shown: bool }
 
-/// The sprite's look under a layer of an icon.
-pub fn Looks.of(looks: Looks, family: IconFamily, layer: u64) -> Option<Present> { if looks.icons.get_cloned((family, layer / CHILD_SLOTS.to_u64())) is .Some(own) { .Some(looks.of_anchor[own.to_u64()].present) } else { .None } }
+/// How the sprites under a layer of an icon look: those of its last anchor that is seen.
+pub fn Batch.look_under(batch: Batch, family: IconFamily, layer: u64) -> Option<Present> {
+    let at = batch.last_of(family, layer)
+    while at is .Some(place) {
+        let (anchor, before) = batch.icons.all[place.to_u64()]
+        if batch.look_of(anchor) is .Some(look) && look.shown { return .Some(look.present) }
+        at = before
+    }
+    .None
+}
 
 /// The point as it lies in the icon, and how far up that icon lies, if it is visible enough to be pointed at.
-pub fn Looks.hit(looks: Looks, family: IconFamily, layer: u64, point: [f32; 2]) -> Option<([f32; 2], u32)> {
-    let own = looks.of(family, layer)?
+pub fn Batch.hit(batch: Batch, family: IconFamily, layer: u64, point: [f32; 2]) -> Option<([f32; 2], u32)> {
+    let own = batch.look_under(family, layer)?
     if own.alpha >= HIT_ALPHA { .Some((own.unscale(point), own.rank)) } else { .None }
 }
 
@@ -70,51 +77,30 @@ pub fn Looks.hit(looks: Looks, family: IconFamily, layer: u64, point: [f32; 2]) 
 @derive(Copy)
 pub struct Seen { pub camera: map.base.Camera, pub viewport: [u32; 2], pub ui_scale: f32, pub ground: Option<Ground>, pub head: Head }
 
-/// Gives every sprite of a batch its look for this camera. For the map's own camera all look as they are.
+/// Gives the sprites of every anchor of a batch their look for this camera. For the map's own camera all look as they are.
 pub fn Looks.present(mut looks: Looks, mut batch: Batch, seen: Seen) needs { sys.maths.C } {
-    looks.icons.clear()
     looks.is_empty = true
-    batch.presented += 1
-    if !seen.camera.is_free() {
-        for at in 0..batch.quads.len() { if batch.quads[at].hidden || batch.quads[at].present is .Some(_) { batch.quads[at] = Quad { present: .None, hidden: false, ..batch.quads[at] } } }
-        return
-    }
+    let had = batch.looks.len() > 0
+    batch.looks.clear()
+    if had || seen.camera.is_free() { batch.presented += 1 }
+    if !seen.camera.is_free() { return }
     let camera = seen.camera
     let (range, extent, matrix) = (camera.object_range(), extent_of(seen.viewport, seen.ui_scale), camera.view_projection(seen.viewport))
-    looks.of_anchor.clear()
     looks.shown.clear()
     looks.seen.clear()
-    for at in 0..batch.anchors.len() {
-        let anchor = batch.anchors[at]
+    for at in 0..batch.now.anchors.len() {
+        let anchor = batch.now.anchors[at]
         let own = looks.look(seen, matrix, extent, range, anchor, batch.stands(anchor, seen.head))
         if own.shown { looks.shown.push(at.to_u32()) }
-        looks.of_anchor.push(own)
+        batch.looks.push(own)
     }
-    let of_anchor: view Vec<Look> = looks.of_anchor
+    let all: view Vec<Look> = batch.looks
     std.slice.sort_by(mut looks.shown, { a, b =>
-        let order = game.number.total_cmp_f32(of_anchor[b.to_u64()].distance, of_anchor[a.to_u64()].distance)
+        let order = game.number.total_cmp_f32(all[b.to_u64()].distance, all[a.to_u64()].distance)
         if order != .Equal { order } else { a.cmp(b) }
     })
-    for rank in 0..looks.shown.len() { looks.of_anchor[looks.shown[rank].to_u64()].present.rank = rank.to_u32() }
-    let last: ((IconFamily, u64), u32) = ((.Pins, 0), NO_ANCHOR)
-    for at in 0..batch.quads.len() {
-        let quad = batch.quads[at]
-        quad.present = .None
-        quad.hidden = false
-        if quad.anchor != NO_ANCHOR {
-            let own = looks.of_anchor[quad.anchor.to_u64()]
-            quad.hidden = !own.shown
-            if own.shown {
-                quad.present = .Some(own.present)
-                let slot = ((batch.anchors[quad.anchor.to_u64()].family, quad.layer / CHILD_SLOTS.to_u64()), quad.anchor)
-                if slot != last {
-                    looks.icons.insert(slot.0, slot.1)
-                    last = slot
-                }
-            }
-        }
-        batch.quads[at] = quad
-    }
+    for rank in 0..looks.shown.len() { batch.looks[looks.shown[rank].to_u64()].present.rank = rank.to_u32() }
+    batch.number_icons()
     looks.is_empty = looks.shown.is_empty()
 }
 

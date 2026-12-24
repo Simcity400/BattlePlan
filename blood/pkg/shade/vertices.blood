@@ -27,17 +27,21 @@ priv enum Lies {
 /// Where an input lies in one vertex of a declaration.
 priv struct Taken {
     semantic: str
-    kind: NumberKind
     from: u64
-    count: u64
-    lies: Lies
-    wanted: u64
+    size: u64
 }
+
+/// Where one word of a packed vertex comes from: a word of the game's vertex, one of the four bytes of a word, or half of one.
+@derive(Copy)
+priv enum Source { Same(u32), Fixed(u32), Byte { at: u32, shift: u32 }, Short { at: u32, shift: u32, real: bool } }
 
 /// How the vertices of a declaration go into the inputs of a stage. Made once for a stage.
 pub struct Packing {
     priv declaration: Declaration
     priv inputs: Vec<Taken>
+    priv words: Vec<Source>
+    /// How many words of the game's vertex are read, from its first on.
+    priv reach: u64
 }
 
 priv fn place_in(declaration: Declaration, semantic: str) -> Option<(u64, u64, Lies)> {
@@ -62,52 +66,67 @@ priv fn place_in(declaration: Declaration, semantic: str) -> Option<(u64, u64, L
     }
 }
 
-/// The bytes of a colour in the order red, green, blue, opacity.
-priv const FROM_BLUE: [u64; 4] = [2, 1, 0, 3]
+/// How far the bytes of a colour are shifted in their word, in the order red, green, blue, opacity.
+priv const FROM_BLUE: [u32; 4] = [16, 8, 0, 24]
 
 priv fn kind_word(kind: NumberKind) -> str { match kind { .Real => "Float", .Signed => "Sint", .Unsigned => "Uint" } }
 
+/// An input with more numbers than the declaration has gets 0, 0, 0, 1 for the rest.
 pub fn Packing.of(declaration: Declaration, inputs: Vec<VertexInput>) -> Packing fails { ShaderFault } {
-    let out = Packing { declaration, inputs: [] }
+    let out = Packing { declaration, inputs: [], words: [], reach: 0 }
     for input in inputs {
         if input.kind != .Real && declaration != .LineChart {
             fail ShaderFault { why: "native ${declaration.name()} declaration supplies floats for ${game.text.quoted(input.semantic)}, shader expects ${kind_word(input.kind)}" }
         }
-        let .Some(place) = place_in(declaration, std.text.ascii_upper_str(input.semantic)) else { fail ShaderFault { why: "native ${declaration.name()} declaration has no ${game.text.quoted(input.semantic)} input" } }
-        out.inputs.push(Taken { semantic: input.semantic.clone(), kind: input.kind, from: place.0, count: place.1, lies: place.2, wanted: input.components.to_u64() })
+        let .Some((from, count, lies)) = place_in(declaration, std.text.ascii_upper_str(input.semantic)) else { fail ShaderFault { why: "native ${declaration.name()} declaration has no ${game.text.quoted(input.semantic)} input" } }
+        for k in 0u32..input.components {
+            let at = (from / 4).to_u32()
+            out.words.push(match lies {
+                .Reals => if k.to_u64() < count { .Same(at + k) } else { .Fixed(if k == 3 { (1.0f32).to_bits() } else { 0 }) }
+                .Colour => .Byte { at, shift: FROM_BLUE[k.to_u64()] }
+                .Shorts => .Short { at: at + k / 2, shift: k % 2 * 16, real: input.kind == .Real }
+            })
+        }
+        let size = match lies { .Reals => count * 4, .Colour => 4, .Shorts => count * 2 }
+        out.reach = std.num.max(out.reach, (from + size) / 4)
+        out.inputs.push(Taken { semantic: input.semantic.clone(), from, size })
     }
     out
 }
 
-/// Puts `count` vertices of `bytes`, `stride` bytes from one to the next, behind `out`. An input with more numbers than the
-/// declaration has gets 0, 0, 0, 1 for the rest.
-pub fn Packing.put(packing: Packing, bytes: [u8], stride: u64, count: u64, mut out: Vec<u8>) fails { ShaderFault } {
+/// Puts `count` vertices of `given`, `stride` words from one to the next, behind `out`, and `last` behind each of them.
+pub fn Packing.put(packing: Packing, given: [u32], stride: u64, count: u64, last: Option<u32>, mut out: Vec<u32>) fails { ShaderFault } {
     for vertex in 0..count {
-        for input in packing.inputs {
-            let size = match input.lies {
-                .Reals => input.count * 4
-                .Colour => 4
-                .Shorts => input.count * 2
-            }
-            // The bytes are there, so the place of the vertex is no larger than they are many, and nothing here runs over.
-            let from = vertex.saturating_mul(stride).saturating_add(input.from)
-            if from > bytes.len() || size > bytes.len() - from {
-                fail ShaderFault { why: "native ${packing.declaration.name()} input ${game.text.quoted(input.semantic)} at vertex $vertex reads beyond supplied buffer (${bytes.len()} bytes)" }
-            }
-            let own = bytes[from..from + size]
-            for k in 0..input.wanted {
-                let missing = if k == 3 { (1.0f32).to_bits() } else { 0u32 }
-                out.push_u32_le(match input.lies {
-                    .Reals => if k < input.count { std.bytes.load_u32_le(own, k * 4) } else { missing }
-                    .Colour => (own[FROM_BLUE[k]].to_f32() / 255.0f32).to_bits()
-                    .Shorts => {
-                        let whole = (own[k * 2].to_u32() | own[k * 2 + 1].to_u32() << 8).to_u16().to_i16().to_i32()
-                        if input.kind == .Real { whole.to_f32().to_bits() } else { whole.to_u32() }
-                    }
-                })
-            }
+        // The words are there, so the place of the vertex is no larger than they are many, and nothing here runs over.
+        let from = if packing.reach == 0 { 0 } else { vertex.saturating_mul(stride) }
+        if from > given.len() || packing.reach > given.len() - from { fail packing.beyond(given.len() * 4, vertex, from.saturating_mul(4)) }
+        let own = given[from..from + packing.reach]
+        for word in packing.words {
+            out.push(match word {
+                .Same(at) => own[at.to_u64()]
+                .Fixed(value) => value
+                .Byte { at, shift } => ((own[at.to_u64()] >> shift & 0xff).to_f32() / 255.0f32).to_bits()
+                .Short { at, shift, real } => {
+                    let whole = (own[at.to_u64()] >> shift & 0xffff).to_u16().to_i16().to_i32()
+                    if real { whole.to_f32().to_bits() } else { whole.to_u32() }
+                }
+            })
+        }
+        if last is .Some(value) { out.push(value) }
+    }
+}
+
+/// The first input of a vertex that lies past the end.
+priv fn Packing.beyond(packing: Packing, bytes: u64, vertex: u64, from: u64) -> ShaderFault {
+    let name = ""
+    for input in packing.inputs {
+        let at = from.saturating_add(input.from)
+        if at > bytes || input.size > bytes - at {
+            name = input.semantic.clone()
+            break
         }
     }
+    ShaderFault { why: "native ${packing.declaration.name()} input ${game.text.quoted(name)} at vertex $vertex reads beyond supplied buffer ($bytes bytes)" }
 }
 
 /// Bytes from one place to another.

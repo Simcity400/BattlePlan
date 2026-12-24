@@ -181,47 +181,65 @@ priv fn Room.fit(mut room: Room, card: wgpu.Card, label: str, bytes: u64) -> boo
     true
 }
 
-/// Copies what `fill` worked out to the card, at the head of the picture's commands.
+/// Copies what `fill` worked out and the card lacks to the card, at the head of the picture's commands.
 pub fn Painter.write(mut painter: Painter, card: wgpu.Card, mut ring: wgpu.Ring, mut pieces: Vec<wgpu.Piece>, mut encoder: wgpu.Encoder) needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if painter.strokes.is_empty() { return }
-    while painter.row_rooms.len() < painter.rows.len() { painter.row_rooms.push(Room { buffer: .None, bytes: 0, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST }) }
-    let moved = false
-    for at in 0..painter.rows.len() { if painter.row_rooms[at].fit(card, "sprite constants", painter.rows[at].len())? { moved = true } }
-    if painter.record_room.fit(card, "sprite records", painter.records.len() * 4)? { moved = true }
-    if painter.uniform_room.fit(card, "sprite uniforms", painter.uniforms.len())? { moved = true }
-    let _ = painter.corner_room.fit(card, "sprite vertices", painter.corners.len())?
-    let _ = painter.plain_room.fit(card, "plain sprite vertices", painter.plain.len() * 4)?
-    let _ = painter.composite_room.fit(card, "sprite page vertices", painter.composites.len() * 4)?
-    if moved { painter.rooms += 1 }
-    painter.bind_constants(card)?
-    let bytes = painter.records.len() * 4 + painter.uniforms.len() + painter.corners.len() + painter.plain.len() * 4 + painter.composites.len() * 4
-    for rows in painter.rows { bytes += rows.len() }
+    // What an earlier picture sent was drawn with it.
+    for text in mut painter.texts {
+        if text.sent { text.drawn = true }
+        text.sent = true
+    }
+    let fresh = painter.fresh
+    let bytes: u64 = 0
+    if fresh.rows { for rows in painter.rows { bytes += rows.len() * 4 } }
+    if fresh.records { bytes += painter.records.len() * 4 }
+    if fresh.uniforms { bytes += painter.uniforms.len() * 4 }
+    if fresh.corners { bytes += painter.corners.len() * 4 }
+    if fresh.plain { bytes += painter.plain.len() * 4 }
+    if fresh.composites { bytes += painter.composites.len() * 4 }
+    if bytes == 0 { return }
+    if fresh.corners { painter.fit_rooms(card)? }
     let piece = ring.take(card, bytes)?
-    for at in 0..painter.rows.len() { if painter.rows[at].len() > 0 && painter.row_rooms[at].buffer is .Some(buffer) {
-        let span = piece.write { mut part => part.put_bytes(painter.rows[at]) }
+    if fresh.rows { for at in 0..painter.rows.len() { if painter.rows[at].len() > 0 && painter.row_rooms[at].buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_floats(painter.rows[at]) }
         encoder.copy_span(span, buffer, 0)
-    } }
-    if painter.records.len() > 0 && painter.record_room.buffer is .Some(buffer) {
+    } } }
+    if fresh.records && painter.records.len() > 0 && painter.record_room.buffer is .Some(buffer) {
         let span = piece.write { mut part => part.put_words(painter.records) }
         encoder.copy_span(span, buffer, 0)
     }
-    if painter.uniforms.len() > 0 && painter.uniform_room.buffer is .Some(buffer) {
-        let span = piece.write { mut part => part.put_bytes(painter.uniforms) }
+    if fresh.uniforms && painter.uniforms.len() > 0 && painter.uniform_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_floats(painter.uniforms) }
         encoder.copy_span(span, buffer, 0)
     }
-    if painter.corners.len() > 0 && painter.corner_room.buffer is .Some(buffer) {
-        let span = piece.write { mut part => part.put_bytes(painter.corners) }
+    if fresh.corners && painter.corners.len() > 0 && painter.corner_room.buffer is .Some(buffer) {
+        let span = piece.write { mut part => part.put_words(painter.corners) }
         encoder.copy_span(span, buffer, 0)
     }
-    if painter.plain.len() > 0 && painter.plain_room.buffer is .Some(buffer) {
+    if fresh.plain && painter.plain.len() > 0 && painter.plain_room.buffer is .Some(buffer) {
         let span = piece.write { mut part => part.put_words(painter.plain) }
         encoder.copy_span(span, buffer, 0)
     }
-    if painter.composites.len() > 0 && painter.composite_room.buffer is .Some(buffer) {
+    if fresh.composites && painter.composites.len() > 0 && painter.composite_room.buffer is .Some(buffer) {
         let span = piece.write { mut part => part.put_floats(painter.composites) }
         encoder.copy_span(span, buffer, 0)
     }
     pieces.push_linear(move piece)
+    painter.fresh = NOTHING_FRESH
+}
+
+/// Room on the card for the lists, which only grow when they are filled anew.
+priv fn Painter.fit_rooms(mut painter: Painter, card: wgpu.Card) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    while painter.row_rooms.len() < painter.rows.len() { painter.row_rooms.push(Room { buffer: .None, bytes: 0, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST }) }
+    let moved = false
+    for at in 0..painter.rows.len() { if painter.row_rooms[at].fit(card, "sprite constants", painter.rows[at].len() * 4)? { moved = true } }
+    if painter.record_room.fit(card, "sprite records", painter.records.len() * 4)? { moved = true }
+    if painter.uniform_room.fit(card, "sprite uniforms", painter.uniforms.len() * 4)? { moved = true }
+    let _ = painter.corner_room.fit(card, "sprite vertices", painter.corners.len() * 4)?
+    let _ = painter.plain_room.fit(card, "plain sprite vertices", painter.plain.len() * 4)?
+    let _ = painter.composite_room.fit(card, "sprite page vertices", painter.composites.len() * 4)?
+    if moved { painter.rooms += 1 }
+    painter.bind_constants(card)?
 }
 
 /// Binds the buffers for every pen that draws, after they changed.
@@ -315,6 +333,7 @@ priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: 
     for stroke in painter.strokes {
         if stroke.onto != onto { continue }
         let cut = stroke.cut ?? [0, 0, size[0], size[1]]
+        if cut[2] == 0 || cut[3] == 0 { continue }
         if placed is .Some(own) {
             let .Some(left) = own.cut(cut) else { continue }
             cut = left
@@ -335,7 +354,7 @@ priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: 
                     pass.set_group(2, made.samplers, [])
                 }
                 pass.set_group(1, painter.bound_groups[shelf.to_u64()], [])
-                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64(), len: painter.corners.len() - stroke.first.to_u64() })
+                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64() * 4, len: (painter.corners.len() - stroke.first.to_u64()) * 4 })
                 pass.draw(stroke.count, 1, 0, 0)
             }
             .Single { pen, shelf, offsets } => {
@@ -347,7 +366,7 @@ priv fn Painter.strokes_onto(painter: Painter, mut pass: wgpu.RenderPass, onto: 
                 if own.constants is .Some(group) { pass.set_group(0, group, offsets[..made.blocks.len()]) }
                 pass.set_group(1, painter.bound_groups[shelf.to_u64()], [])
                 pass.set_group(2, made.samplers, [])
-                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64(), len: painter.corners.len() - stroke.first.to_u64() })
+                pass.set_vertex(0, wgpu.Span { buffer, at: stroke.first.to_u64() * 4, len: (painter.corners.len() - stroke.first.to_u64()) * 4 })
                 pass.draw(stroke.count, 1, 0, 0)
             }
             .Plain { stack } => {

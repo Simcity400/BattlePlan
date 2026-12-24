@@ -61,9 +61,9 @@ pub struct Plan {
 
 priv fn Plan.fits(plan: Plan, at: [i32; 2], size: [i32; 2], viewport: [i32; 2]) -> bool { if plan.padded { is_admitted(at, size, viewport) } else { is_inside(at, size, viewport) } }
 
-/// A window that is drawn: whose, where it begins, and which it is.
+/// A window that is drawn: whose, which it is, and where it begins. `version` is another number for every layout of the view.
 @derive(Copy)
-pub struct Drawn<K> { pub owner: K, pub slot: map.gui.files.SlotId, pub origin: [i32; 2] }
+pub struct Drawn<K> { pub owner: K, pub slot: map.gui.files.SlotId, pub origin: [i32; 2], pub version: u64 }
 
 /// One of the last picture's windows.
 priv struct ShownWindow<K> { slot: map.gui.files.SlotId, owner: K, version: Option<u64>, read_flags: bool }
@@ -95,11 +95,31 @@ pub struct PoolView<K> {
     /// The windows of the last `present`, in the order in which they are drawn.
     pub drawn: Vec<Drawn<K>>
     is_running: bool
+    /// The version of each slot's layout, and the last that was given.
+    layouts: Vec<u64>
+    version: u64
+    /// The view's number in the batch that it paints into, once it did.
+    number: Option<u32>
 }
-pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, owners: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], versions: Map.new(), stamps: .None, is_kept: false, kept_outside: false, drawn: [], is_running: false } }
+pub fn PoolView.new<K: std.Storable>() -> PoolView<K> { PoolView { windows: [], pools: [], firsts: [], count: 0, failed: .None, viewport: [0, 0], last: .None, owners: Map.new(), pass: map.gui.files.Pass.new(), visible: [], written: [], touched: [], shown: [], versions: Map.new(), stamps: .None, is_kept: false, kept_outside: false, drawn: [], is_running: false, layouts: [], version: 0, number: .None } }
 
 /// Forgets all windows: for another recording, or when the interface was read for another size of the picture.
-pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) { view_ = PoolView.new() }
+pub fn PoolView.clear<K: std.Storable>(mut view_: PoolView<K>) {
+    let (version, number) = (view_.version, view_.number)
+    view_ = PoolView.new()
+    // What was painted for an earlier window is never taken for a new one.
+    view_.version = version
+    view_.number = number
+}
+
+/// Paints one of the windows in `drawn`, with the layer and the anchors that the batch is at, or takes it over from the last picture. A view
+/// always paints into the same batch.
+pub fn PoolView.paint<K: std.Copy + std.Storable + Eq + Hash>(mut view_: PoolView<K>, own: Drawn<K>, art: Art, mut batch: Batch) needs { sys.maths.C } fails { Lacking } {
+    let number = view_.number ?? batch.new_view()
+    view_.number = .Some(number)
+    let .Some(instance) = view_.instance(own.slot) else { return }
+    if instance.layout() is .Some(layout) { batch.window(WindowKey { view_: number, id: own.slot.at.to_u64() }, own.version, layout, own.origin, art)? }
+}
 
 /// Whether the next picture shows something else although nobody writes anything.
 pub fn PoolView.is_running<K: std.Storable>(view_: PoolView<K>) -> bool { view_.is_running }
@@ -276,13 +296,17 @@ priv fn PoolView.lay_all<K: std.Copy + std.Storable + Eq + Hash, P: map.gui.file
             count_note(mut notes, "${plan.name} is not drawn: $why", 1)
             continue
         }
-        let _ = view_.pools[0].lay(now.given, window, slot, map.gui.files.LayFor { regions: plan.regions, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut walk)
+        while view_.layouts.len() <= slot.at.to_u64() { view_.layouts.push(0) }
+        if view_.pools[0].lay(now.given, window, slot, map.gui.files.LayFor { regions: plan.regions, stamp: now.stamp, flag_stamp: now.flag_stamp }, mut walk) {
+            view_.version += 1
+            view_.layouts[slot.at.to_u64()] = view_.version
+        }
         let .Some(instance) = view_.pools[0].instance(slot) else { continue }
         count_refused(mut notes, plan.name, instance.refused())
         if instance.layout() is .Some(layout) {
             count_noted(mut notes, plan.name, layout.diagnostics)
             view_.shown[at].read_flags = layout.read_flags
-            view_.drawn.push(Drawn { owner: held.clone(), slot, origin: instance.position() })
+            view_.drawn.push(Drawn { owner: held.clone(), slot, origin: instance.position(), version: view_.layouts[slot.at.to_u64()] })
         }
     }
 }

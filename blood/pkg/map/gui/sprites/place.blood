@@ -28,6 +28,8 @@ fn Placement.sides(own: Placement, sides: [f32; 4]) -> [f32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
+/// None where nothing is scaled or moved.
+fn Placement.clip_move(own: Placement) -> Option<ClipMove> { if own.is_none() { .None } else { .Some(own.clip()) } }
 fn Placement.clip(own: Placement) -> ClipMove {
     let (width, height) = (own.size[0].to_f32(), own.size[1].to_f32())
     let (out_width, out_height) = (own.out[0].to_f32(), own.out[1].to_f32())

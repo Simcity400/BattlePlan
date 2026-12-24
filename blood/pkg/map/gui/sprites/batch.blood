@@ -1,5 +1,4 @@
-/// The sprites of one picture in the order in which they were given. Its lists stay when it is cleared, so a picture of a size that was there
-/// before allocates nothing. What a draw needs besides its own few numbers lies in lists that all draws share.
+/// The sprites of one picture, and what the next one can take over of them.
 namespace map.gui.sprites
 
 /// A stretch of one of the batch's lists.
@@ -8,7 +7,6 @@ pub struct Run { pub at: u32 = 0, pub count: u32 = 0 }
 
 pub fn Run.start(run: Run) -> u64 { run.at.to_u64() }
 pub fn Run.end(run: Run) -> u64 { run.at.to_u64() + run.count.to_u64() }
-priv fn Run.moved(run: Run, by: u64) -> Run { Run { at: run.at + by.to_u32(), count: run.count } }
 fn run_from(at: u64, end: u64) -> Run { Run { at: at.to_u32(), count: (end - at).to_u32() } }
 
 /// Constants for a slot besides the first, and which of their bytes the game writes.
@@ -31,6 +29,7 @@ pub struct Draw {
     pub default_blend: bool = false
     /// Whether the pixel stage gets the constants too.
     pub pixel_constants: bool
+    /// How many words lie from one vertex to the next.
     pub stride: u32
     /// How many draws the game makes of it.
     pub sources: u32 = 1
@@ -51,7 +50,12 @@ pub struct Draw {
 }
 
 @derive(Copy, Eq)
-pub struct Bake { pub size: [u32; 2], pub draws: Run }
+pub struct Bake {
+    pub size: [u32; 2]
+    pub draws: Run
+    /// Equal for texts that make the same picture.
+    key: [u8; 32]
+}
 
 /// What a draw of the game covers.
 @derive(Copy, Eq)
@@ -91,10 +95,7 @@ pub struct Quad {
     pub exact: Option<Exact> = .None
     /// The number of its anchor in the batch, or `NO_ANCHOR`.
     pub anchor: u32 = NO_ANCHOR
-    pub present: Option<Present> = .None
     pub zoom: Option<Zoom> = .None
-    /// A free camera doesn't see it.
-    pub hidden: bool = false
 }
 pub const NO_ANCHOR: u32 = 0xffff_ffff
 
@@ -111,15 +112,67 @@ pub fn hovered_layer(priority: i8, hovered: bool, icon: u32, child: u32) -> u64 
 pub fn gui_layer(icon: u32, child: u32) -> u64 { band_layer(GUI_BAND, icon, child) }
 pub fn icon_offset(icons: u32) -> u64 { icons.to_u64() * CHILD_SLOTS.to_u64() }
 
-pub struct Batch {
+/// What one picture is made of. What a draw needs besides its own few numbers lies in lists that all draws share.
+pub struct Painting {
     pub quads: Vec<Quad> = []
     pub draws: Vec<Draw> = []
-    pub vertices: Vec<u8> = []
+    pub vertices: Vec<u32> = []
     pub constants: Vec<f32> = []
     pub pictures: Vec<Slotted> = []
     pub extras: Vec<Extra> = []
     pub known: Vec<shade.ByteRange> = []
     pub bakes: Vec<Bake> = []
+    /// Each anchor once, in the order in which sprites came with them.
+    pub anchors: Vec<IconAnchor> = []
+    sections: Vec<Section> = []
+}
+
+/// Names a window, so that the next picture can take it over: a number for all windows of one view, and one for each of them.
+@derive(Copy, Eq, Hash)
+pub struct WindowKey { pub view_: u32, pub id: u64 }
+
+/// How long the lists are at one point.
+@derive(Copy, Eq)
+struct Mark { quads: u64, draws: u64, vertices: u64, constants: u64, pictures: u64, extras: u64, known: u64, bakes: u64, anchors: u64 }
+priv const NOWHERE: Mark = Mark { quads: 0, draws: 0, vertices: 0, constants: 0, pictures: 0, extras: 0, known: 0, bakes: 0, anchors: 0 }
+
+/// The sprites of one window, or of anything else that is taken over as a whole.
+priv struct Section {
+    key: WindowKey
+    /// The same for the same sprites.
+    version: u64
+    origin: [i32; 2]
+    layer: u64
+    anchor: Option<IconAnchor>
+    part_anchor: Option<(map.gui.files.Spot, IconAnchor)>
+    /// The numbers of the two, or `NO_ANCHOR` where no sprite has it.
+    numbers: [u32; 2]
+    from: Mark
+    to: Mark
+    /// Why it was not painted.
+    lacking: Option<Lacking>
+}
+
+@derive(Copy, Eq)
+priv enum Phase {
+    /// After `clear`: anybody adds what he likes.
+    Loose
+    /// Between `begin` and `done`, and so far all is as in the last picture, which still lies in `last`.
+    Standing
+    /// The same, after the first difference.
+    Parted
+    Done
+}
+
+/// The sprites of a picture in the order in which they were given. The lists stay, so a picture of a size that was there before allocates
+/// nothing.
+///
+/// From picture to picture: `begin`, then `window` for every window (or `keep` for other sprites), then `done`. What has the version of the
+/// last picture is taken over, moved if it stands elsewhere now. If all is, the painting stays the same one, and the painter has nothing
+/// to do.
+pub struct Batch {
+    pub now: Painting = Painting {}
+    last: Painting = Painting {}
     layer: u64 = 0
     anchor: Option<IconAnchor> = .None
     /// An anchor for one element.
@@ -127,43 +180,321 @@ pub struct Batch {
     current: Option<IconAnchor> = .None
     /// The number of `current`, once a sprite has it.
     current_number: u32 = NO_ANCHOR
-    /// Each anchor once, in the order in which sprites came with them.
-    pub anchors: Vec<IconAnchor> = []
+    /// Whether `current` is that of the one element.
+    is_part: bool = false
     numbers: Map<AnchorKey, u32>
     tracks: Vec<Track> = []
-    /// Rises whenever the batch is filled anew.
-    pub painting: u64 = 0
-    /// Rises whenever a free camera looks at it anew.
+    phase: Phase = .Loose
+    /// How many sections of the last picture stand so far.
+    stood: u64 = 0
+    /// Whether any of them stands elsewhere now.
+    is_moved: bool = false
+    /// The numbers of the anchors of the section that is being painted.
+    used: [u32; 2] = [NO_ANCHOR, NO_ANCHOR]
+    is_inside: bool = false
+    /// The places of the last picture's sections, once one is not where it is looked for first.
+    places: Map<WindowKey, u64>
+    is_placed: bool = false
+    next: u64 = 0
+    /// The version of the art that the sections were painted with.
+    art: u64 = 0
+    views: u32 = 0
+    /// How far the sprites of each anchor have been pushed since they were painted. Behind its end: not at all.
+    pushed: Vec<[i32; 2]> = []
+    /// How a free camera shows the sprites of each anchor. Without any they look as they are.
+    looks: Vec<Look> = []
+    icons: IconNumbers
+    /// Rises whenever other sprites are in the batch.
+    painting: u64 = 0
+    /// Rises whenever some stand elsewhere.
+    moves: u64 = 0
+    /// Rises whenever a free camera looks at them anew.
     presented: u64 = 0
 }
 
-pub fn Batch.new() -> Batch { Batch { numbers: Map.new() } }
+pub fn Batch.new() -> Batch { Batch { numbers: Map.new(), places: Map.new(), icons: IconNumbers.new() } }
 
+/// Empties the batch for sprites that nothing is known of.
 pub fn Batch.clear(mut batch: Batch) {
-    batch.quads.clear()
-    batch.draws.clear()
-    batch.vertices.clear()
-    batch.constants.clear()
-    batch.pictures.clear()
-    batch.extras.clear()
-    batch.known.clear()
-    batch.bakes.clear()
-    batch.layer = 0
-    batch.anchor = .None
-    batch.part_anchor = .None
-    batch.set_current(.None)
-    batch.anchors.clear()
+    batch.now.clear()
+    batch.last.clear()
     batch.numbers.clear()
-    batch.tracks.clear()
+    batch.at_rest()
+    batch.phase = .Loose
     batch.painting += 1
 }
 
-pub fn Batch.is_empty(batch: Batch) -> bool { batch.quads.is_empty() }
+priv fn Painting.clear(mut own: Painting) {
+    own.quads.clear()
+    own.draws.clear()
+    own.vertices.clear()
+    own.constants.clear()
+    own.pictures.clear()
+    own.extras.clear()
+    own.known.clear()
+    own.bakes.clear()
+    own.anchors.clear()
+    own.sections.clear()
+}
+
+/// Nothing is pushed, nothing is looked at, and the next sprite has neither layer nor anchor.
+priv fn Batch.at_rest(mut batch: Batch) {
+    batch.layer = 0
+    batch.at_anchor(.None)
+    batch.tracks.clear()
+    if std.slice.any(batch.pushed, { own => own[0] != 0 || own[1] != 0 }) { batch.moves += 1 }
+    batch.pushed.clear()
+    if batch.looks.len() > 0 { batch.presented += 1 }
+    batch.looks.clear()
+    batch.is_inside = false
+}
+
+/// Begins the next picture. `done` ends it.
+pub fn Batch.begin(mut batch: Batch, art: Art) {
+    assert batch.phase is .Loose | .Done
+    if batch.art != art.version {
+        batch.clear()
+        batch.art = art.version
+    }
+    std.mem.swap(mut batch.now, mut batch.last)
+    batch.now.clear()
+    batch.numbers.clear()
+    batch.at_rest()
+    batch.stood = 0
+    batch.is_moved = false
+    batch.is_placed = false
+    batch.next = 0
+    batch.phase = if batch.last.sections.is_empty() { .Parted } else { .Standing }
+}
+
+pub fn Batch.done(mut batch: Batch) {
+    assert batch.is_open()
+    if batch.phase == .Standing && batch.stood == batch.last.sections.len() && batch.end_of_stood() == batch.last.mark() {
+        std.mem.swap(mut batch.now, mut batch.last)
+        if batch.is_moved { batch.moves += 1 }
+    } else {
+        batch.part()
+        batch.painting += 1
+    }
+    batch.phase = .Done
+}
+fn Batch.is_open(batch: Batch) -> bool { batch.phase is .Standing | .Parted }
+
+priv fn Painting.mark(own: Painting) -> Mark { Mark { quads: own.quads.len(), draws: own.draws.len(), vertices: own.vertices.len(), constants: own.constants.len(), pictures: own.pictures.len(), extras: own.extras.len(), known: own.known.len(), bakes: own.bakes.len(), anchors: own.anchors.len() } }
+priv fn Batch.end_of_stood(batch: Batch) -> Mark { if batch.stood == 0 { NOWHERE } else { batch.last.sections[batch.stood - 1].to } }
+
+/// How long the lists are, to take back what a refused window has put there.
+fn Batch.mark(mut batch: Batch) -> Mark {
+    batch.part()
+    batch.now.mark()
+}
+fn Batch.back_to(mut batch: Batch, mark: Mark) {
+    batch.now.quads.truncate(mark.quads)
+    batch.now.draws.truncate(mark.draws)
+    batch.now.vertices.truncate(mark.vertices)
+    batch.now.constants.truncate(mark.constants)
+    batch.now.pictures.truncate(mark.pictures)
+    batch.now.extras.truncate(mark.extras)
+    batch.now.known.truncate(mark.known)
+    batch.now.bakes.truncate(mark.bakes)
+}
+
+/// Puts items behind a list's own, all at once.
+fn append_items<T: std.Copy>(mut to: Vec<T>, from: [T]) {
+    if from.len() == 0 { return }
+    let had = to.len()
+    to.items.reserve(from.len())
+    to.items.copy_from_slice(had, from, 0, from.len())
+}
+
+/// Comes before all that adds something. From here on the picture differs from the last one: what stood so far is copied, and all else is
+/// added behind it.
+fn Batch.part(mut batch: Batch) {
+    if batch.phase == .Loose { batch.painting += 1 }
+    if batch.phase != .Standing {
+        assert batch.phase != .Done
+        return
+    }
+    batch.phase = .Parted
+    batch.next = batch.stood
+    if batch.stood == 0 { return }
+    let end = batch.end_of_stood()
+    append_items(mut batch.now.quads, batch.last.quads.view_of()[..end.quads])
+    append_items(mut batch.now.draws, batch.last.draws.view_of()[..end.draws])
+    append_items(mut batch.now.vertices, batch.last.vertices.view_of()[..end.vertices])
+    append_items(mut batch.now.constants, batch.last.constants.view_of()[..end.constants])
+    append_items(mut batch.now.pictures, batch.last.pictures.view_of()[..end.pictures])
+    append_items(mut batch.now.extras, batch.last.extras.view_of()[..end.extras])
+    append_items(mut batch.now.known, batch.last.known.view_of()[..end.known])
+    append_items(mut batch.now.bakes, batch.last.bakes.view_of()[..end.bakes])
+    append_items(mut batch.now.anchors, batch.last.anchors.view_of()[..end.anchors])
+    for at in 0..end.anchors { batch.numbers.insert(batch.now.anchors[at].key(), at.to_u32()) }
+    for at in 0..batch.stood { batch.now.sections.push(batch.last.sections[at].clone()) }
+}
+
+/// Copies a stretch of another painting behind the own one. The sprites keep the numbers of their anchors there.
+priv fn Painting.take(mut to: Painting, from: Painting, begin: Mark, end: Mark) {
+    let had = to.mark()
+    append_items(mut to.vertices, from.vertices.view_of()[begin.vertices..end.vertices])
+    append_items(mut to.constants, from.constants.view_of()[begin.constants..end.constants])
+    append_items(mut to.pictures, from.pictures.view_of()[begin.pictures..end.pictures])
+    append_items(mut to.known, from.known.view_of()[begin.known..end.known])
+    append_items(mut to.extras, from.extras.view_of()[begin.extras..end.extras])
+    append_items(mut to.bakes, from.bakes.view_of()[begin.bakes..end.bakes])
+    append_items(mut to.draws, from.draws.view_of()[begin.draws..end.draws])
+    append_items(mut to.quads, from.quads.view_of()[begin.quads..end.quads])
+    if had == begin { return }
+    let extras = to.extras.slice_mut(had.extras, to.extras.len())
+    for own in mut extras {
+        own.constants.at = rebased(own.constants.at, begin.constants, had.constants)
+        own.known.at = rebased(own.known.at, begin.known, had.known)
+    }
+    let bakes = to.bakes.slice_mut(had.bakes, to.bakes.len())
+    for own in mut bakes { own.draws.at = rebased(own.draws.at, begin.draws, had.draws) }
+    let draws = to.draws.slice_mut(had.draws, to.draws.len())
+    for own in mut draws {
+        own.vertices.at = rebased(own.vertices.at, begin.vertices, had.vertices)
+        own.constants.at = rebased(own.constants.at, begin.constants, had.constants)
+        own.pictures.at = rebased(own.pictures.at, begin.pictures, had.pictures)
+        if own.extras.count > 0 { own.extras.at = rebased(own.extras.at, begin.extras, had.extras) }
+        if own.bake is .Some(at) { own.bake = .Some(rebased(at, begin.bakes, had.bakes)) }
+    }
+    if had.draws == begin.draws { return }
+    let quads = to.quads.slice_mut(had.quads, to.quads.len())
+    for own in mut quads {
+        if own.exact is .Some(exact) && exact.draw != NO_DRAW { own.exact = .Some(Exact { draw: rebased(exact.draw, begin.draws, had.draws), ..exact }) }
+    }
+}
+priv fn rebased(at: u32, from: u64, to: u64) -> u32 { (at.to_u64() - from + to).to_u32() }
+
+/// Pushes sprites by whole pixels.
+priv fn Painting.push_along(mut own: Painting, from: u64, end: u64, step: [i32; 2]) {
+    if step[0] == 0 && step[1] == 0 { return }
+    for at in from..end {
+        let quad = own.quads[at].pushed(step)
+        own.quads[at] = quad
+        if quad.exact is .Some(exact) && exact.draw != NO_DRAW {
+            let first = own.draws[exact.draw.to_u64()].constants.start()
+            own.constants[first + 12] = own.constants[first + 12] + step[0].to_f32()
+            own.constants[first + 13] = own.constants[first + 13] - step[1].to_f32()
+        }
+    }
+}
+fn Quad.pushed(quad: Quad, step: [i32; 2]) -> Quad {
+    let out = quad
+    let by = [step[0].to_f32(), step[1].to_f32()]
+    out.rect[0] += by[0]
+    out.rect[1] += by[1]
+    if quad.exact is .Some(exact) {
+        for corner in 0u64..4 { exact.corners[corner] = [exact.corners[corner][0] + by[0], exact.corners[corner][1] + by[1]] }
+        exact.scissor = pushed_clip(exact.scissor, step)
+        out.exact = .Some(exact)
+    }
+    out
+}
+fn pushed_clip(clip: Option<[i32; 4]>, step: [i32; 2]) -> Option<[i32; 4]> { if clip is .Some(own) { .Some([own[0] + step[0], own[1] + step[1], own[2] + step[0], own[3] + step[1]]) } else { .None } }
+
+/// How far a sprite has been pushed since it was painted.
+fn Batch.pushed_by(batch: Batch, anchor: u32) -> [i32; 2] { if anchor.to_u64() < batch.pushed.len() { batch.pushed[anchor.to_u64()] } else { [0, 0] } }
+/// How a free camera shows the sprites of an anchor, if one looks and they have one.
+fn Batch.look_of(batch: Batch, anchor: u32) -> Option<Look> { if anchor.to_u64() < batch.looks.len() { .Some(batch.looks[anchor.to_u64()]) } else { .None } }
+/// A sprite where it stands now.
+pub fn Batch.sprite(batch: Batch, at: u64) -> Quad {
+    let quad = batch.now.quads[at]
+    quad.pushed(batch.pushed_by(quad.anchor))
+}
+
+/// Paints a window with its origin at a place, with the layer and the anchors that the batch is at, unless the last picture has the same one.
+/// `version` is another one whenever the layout is.
+pub fn Batch.window(mut batch: Batch, key: WindowKey, version: u64, layout: map.gui.files.Layout, origin: [i32; 2], art: Art) needs { sys.maths.C } fails { Lacking } {
+    batch.keep(key, version, origin, { mut own => (try draw(layout, origin, art, mut own)).err() })?
+}
+
+/// The same for any sprites that `paint` adds, unless it says why there are none. All of them move with `origin`.
+pub fn Batch.keep(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2], paint: (mut Batch) -> Option<Lacking>) fails { Lacking } {
+    if batch.takes_over(key, version, origin) {
+        if batch.section_told() is .Some(why) { fail why }
+        return
+    }
+    batch.used = [NO_ANCHOR, NO_ANCHOR]
+    batch.is_inside = true
+    let from = batch.now.mark()
+    let lacking = paint(mut batch)
+    batch.is_inside = false
+    batch.now.sections.push(Section { key, version, origin, layer: batch.layer, anchor: batch.anchor, part_anchor: batch.part_anchor, numbers: batch.used, from, to: batch.now.mark(), lacking: lacking.clone() })
+    if lacking is .Some(own) { fail own }
+}
+priv fn Batch.section_told(batch: Batch) -> Option<Lacking> { if batch.phase == .Standing { batch.last.sections[batch.stood - 1].lacking.clone() } else { batch.now.sections[batch.now.sections.len() - 1].lacking.clone() } }
+
+/// Takes a section over from the last picture, if it holds one that is the same but for where it stands.
+priv fn Batch.takes_over(mut batch: Batch, key: WindowKey, version: u64, origin: [i32; 2]) -> bool {
+    assert batch.is_open() && !batch.is_inside
+    if batch.phase == .Standing {
+        if batch.stood < batch.last.sections.len() {
+            let own: view Section = batch.last.sections[batch.stood]
+            if own.key == key && own.version == version && own.layer == batch.layer && own.anchor == batch.anchor && own.part_anchor == batch.part_anchor && own.from == batch.end_of_stood() {
+                let (from, end, step) = (own.from.quads, own.to.quads, [origin[0] - own.origin[0], origin[1] - own.origin[1]])
+                if step[0] != 0 || step[1] != 0 {
+                    batch.last.push_along(from, end, step)
+                    batch.last.sections[batch.stood].origin = origin
+                    batch.is_moved = true
+                }
+                batch.stood += 1
+                return true
+            }
+        }
+        batch.part()
+    }
+    let .Some(at) = batch.place_of(key) else { return false }
+    let own = batch.last.sections[at].clone()
+    let (before, now): (Option<map.gui.files.Spot>, Option<map.gui.files.Spot>) = (if own.part_anchor is .Some(part) { .Some(part.0) } else { .None }, if batch.part_anchor is .Some(part) { .Some(part.0) } else { .None })
+    if own.version != version || before != now { return false }
+    batch.next = at + 1
+    let from = batch.now.mark()
+    batch.now.take(batch.last, own.from, own.to)
+    // The anchors are numbered in the order in which sprites come with them.
+    let numbers: [u32; 2] = [NO_ANCHOR, NO_ANCHOR]
+    let known: [bool; 2] = [batch.anchor is .None, batch.part_anchor is .None]
+    for one in from.quads..batch.now.quads.len() {
+        let which: u64 = if batch.now.quads[one].anchor == own.numbers[0] { 0 } else { 1 }
+        if !known[which] {
+            let anchor: Option<IconAnchor> = if which == 0 { batch.anchor } else if batch.part_anchor is .Some(part) { .Some(part.1) } else { .None }
+            if anchor is .Some(anew) { numbers[which] = batch.number_of(anew) }
+            known[which] = true
+        }
+        batch.now.quads[one].layer = batch.layer
+        batch.now.quads[one].anchor = numbers[which]
+    }
+    let to = batch.now.mark()
+    batch.now.push_along(from.quads, to.quads, [origin[0] - own.origin[0], origin[1] - own.origin[1]])
+    batch.now.sections.push(Section { key, version, origin, layer: batch.layer, anchor: batch.anchor, part_anchor: batch.part_anchor, numbers, from, to, lacking: own.lacking })
+    true
+}
+
+/// Where the last picture's section with a key lies among all.
+priv fn Batch.place_of(mut batch: Batch, key: WindowKey) -> Option<u64> {
+    if batch.next < batch.last.sections.len() && batch.last.sections[batch.next].key == key { return .Some(batch.next) }
+    if !batch.is_placed {
+        batch.places.clear()
+        for at in 0..batch.last.sections.len() { batch.places.insert(batch.last.sections[at].key, at) }
+        batch.is_placed = true
+    }
+    batch.places.get_cloned(key)
+}
+
+/// A number for the windows of one more view that paints into this batch.
+fn Batch.new_view(mut batch: Batch) -> u32 {
+    batch.views += 1
+    batch.views
+}
+
+pub fn Batch.is_empty(batch: Batch) -> bool { batch.now.quads.is_empty() }
 pub fn Batch.at_layer(mut batch: Batch, layer: u64) { batch.layer = layer }
 
 pub fn Batch.at_anchor(mut batch: Batch, anchor: Option<IconAnchor>) {
     batch.anchor = anchor
     batch.part_anchor = .None
+    batch.is_part = false
     batch.set_current(anchor)
 }
 priv fn Batch.set_current(mut batch: Batch, anchor: Option<IconAnchor>) {
@@ -174,21 +505,26 @@ priv fn Batch.set_current(mut batch: Batch, anchor: Option<IconAnchor>) {
 priv fn Batch.number_of(mut batch: Batch, anchor: IconAnchor) -> u32 {
     let key = anchor.key()
     if batch.numbers.get_cloned(key) is .Some(own) { return own }
-    let own = batch.anchors.len().to_u32()
-    batch.anchors.push(anchor)
+    let own = batch.now.anchors.len().to_u32()
+    batch.now.anchors.push(anchor)
     batch.numbers.insert(key, own)
     own
 }
 /// The anchor that sprites get now.
 priv fn Batch.anchored(mut batch: Batch) -> u32 {
-    if batch.current_number == NO_ANCHOR && batch.current is .Some(own) { batch.current_number = batch.number_of(own) }
+    let .Some(own) = batch.current else { return NO_ANCHOR }
+    if batch.current_number == NO_ANCHOR { batch.current_number = batch.number_of(own) }
+    batch.used[if batch.is_part { 1u64 } else { 0u64 }] = batch.current_number
     batch.current_number
 }
 
 /// One element of a window gets another anchor than the rest of it.
 pub fn Batch.at_part_anchor(mut batch: Batch, path: map.gui.files.Spot, anchor: IconAnchor) { batch.part_anchor = .Some((path, anchor)) }
 
-fn Batch.at_part(mut batch: Batch, path: map.gui.files.Spot) { batch.set_current(if batch.part_anchor is .Some(own) && own.0 == path { .Some(own.1) } else { batch.anchor }) }
+fn Batch.at_part(mut batch: Batch, path: map.gui.files.Spot) {
+    batch.is_part = batch.part_anchor is .Some(own) && own.0 == path
+    batch.set_current(if batch.is_part && batch.part_anchor is .Some(own) { .Some(own.1) } else { batch.anchor })
+}
 
 /// The number that anchors of a moving icon name it by, until the batch is cleared.
 pub fn Batch.add_track(mut batch: Batch, move track: Track) -> u32 {
@@ -211,10 +547,11 @@ fn Batch.stands(batch: Batch, anchor: IconAnchor, head: Head) -> [f32; 3] {
 }
 
 pub fn Batch.push(mut batch: Batch, quad: Quad) {
+    batch.part()
     let anchor = batch.anchored()
-    batch.quads.push(Quad { layer: batch.layer, anchor, ..quad })
+    batch.now.quads.push(Quad { layer: batch.layer, anchor, ..quad })
 }
-pub fn Batch.anchor_of(batch: Batch, quad: Quad) -> Option<IconAnchor> { if quad.anchor == NO_ANCHOR { .None } else { .Some(batch.anchors[quad.anchor.to_u64()]) } }
+pub fn Batch.anchor_of(batch: Batch, quad: Quad) -> Option<IconAnchor> { if quad.anchor == NO_ANCHOR { .None } else { .Some(batch.now.anchors[quad.anchor.to_u64()]) } }
 
 /// A frame of a sheet in a rectangle.
 pub fn Batch.scaled(mut batch: Batch, sheet: Sheet, frame: u32, at: [f32; 2], size: [f32; 2], color: [f32; 4]) { batch.push(Quad { picture: sheet.picture, rect: [at[0], at[1], size[0], size[1]], uv: sheet.frame_uv(frame), color }) }
@@ -244,64 +581,27 @@ pub fn Batch.bar(mut batch: Batch, sheet: Sheet, at: [f32; 2], size: [f32; 2], p
     batch.push(Quad { picture: sheet.picture, rect: [middle[0] - width * 0.5f32, middle[1] - height * 0.5f32, width, height], uv, color, rotation: .Some(rotation) })
 }
 
-/// Puts all sprites of another batch behind the own ones, as they are.
+/// Puts all sprites of another batch behind the own ones, as they were painted.
 pub fn Batch.append(mut batch: Batch, other: Batch) {
     let tracks = batch.tracks.len()
     for own in other.tracks { batch.tracks.push(own.clone()) }
+    let first = batch.mark().quads
+    batch.now.take(other.now, NOWHERE, other.now.mark())
     let last = (NO_ANCHOR, NO_ANCHOR)
-    for at in 0..other.quads.len() {
-        let quad = other.quads[at]
-        if quad.exact is .Some(exact) && exact.draw != NO_DRAW {
-            let draw = batch.take_draw(other, other.draws[exact.draw.to_u64()])
-            batch.draws.push(draw)
-            quad.exact = .Some(Exact { draw: (batch.draws.len() - 1).to_u32(), ..exact })
+    for at in first..batch.now.quads.len() {
+        let anchor = batch.now.quads[at].anchor
+        if anchor == NO_ANCHOR { continue }
+        if anchor != last.0 {
+            let own = other.now.anchors[anchor.to_u64()]
+            if own.moves is .Some(track) { own.moves = .Some(track + tracks.to_u32()) }
+            last = (anchor, batch.number_of(own))
         }
-        if quad.anchor != NO_ANCHOR {
-            if quad.anchor != last.0 {
-                let anchor = other.anchors[quad.anchor.to_u64()]
-                if anchor.moves is .Some(track) { anchor.moves = .Some(track + tracks.to_u32()) }
-                last = (quad.anchor, batch.number_of(anchor))
-            }
-            quad.anchor = last.1
-        }
-        batch.quads.push(quad)
+        batch.now.quads[at].anchor = last.1
     }
 }
 
 /// A sprite that only marks a place.
 pub const NO_DRAW: u32 = 0xffff_ffff
-
-priv fn Batch.take_draw(mut batch: Batch, other: Batch, draw: Draw) -> Draw {
-    let own = draw
-    own.vertices = Run { at: batch.vertices.len().to_u32(), count: draw.vertices.count }
-    batch.vertices.push_bytes(other.vertices.view_of()[draw.vertices.start()..draw.vertices.end()])
-    own.constants = Run { at: batch.constants.len().to_u32(), count: draw.constants.count }
-    for value in other.constants.view_of()[draw.constants.start()..draw.constants.end()] { batch.constants.push(value) }
-    own.pictures = Run { at: batch.pictures.len().to_u32(), count: draw.pictures.count }
-    for slot in other.pictures.view_of()[draw.pictures.start()..draw.pictures.end()] { batch.pictures.push(slot) }
-    if draw.extras.count > 0 {
-        let first = batch.extras.len()
-        for at in draw.extras.start()..draw.extras.end() {
-            let extra = other.extras[at]
-            let constants = Run { at: batch.constants.len().to_u32(), count: extra.constants.count }
-            for value in other.constants.view_of()[extra.constants.start()..extra.constants.end()] { batch.constants.push(value) }
-            let known = Run { at: batch.known.len().to_u32(), count: extra.known.count }
-            for range in other.known.view_of()[extra.known.start()..extra.known.end()] { batch.known.push(range) }
-            batch.extras.push(Extra { slot: extra.slot, constants, known })
-        }
-        own.extras = Run { at: first.to_u32(), count: draw.extras.count }
-    }
-    if draw.bake is .Some(at) {
-        let bake = other.bakes[at.to_u64()]
-        // Its draws lie side by side, so they are all copied before the first of them is noted.
-        let made: Vec<Draw> = [batch.take_draw(other, other.draws[one]) for one in bake.draws.start()..bake.draws.end()]
-        let first = batch.draws.len()
-        for one in made { batch.draws.push(one) }
-        batch.bakes.push(Bake { size: bake.size, draws: Run { at: first.to_u32(), count: bake.draws.count } })
-        own.bake = .Some((batch.bakes.len() - 1).to_u32())
-    }
-    own
-}
 
 /// The corners of a plain sprite in pixels of the screen.
 fn Quad.device_corners(quad: Quad, ui_scale: f32) -> [[f32; 2]; 4] needs { sys.maths.C } {
@@ -367,7 +667,8 @@ priv fn Exact.sides(exact: Exact) -> [f32; 4] {
 /// Left, top, width and height of the whole pixels that all sprites cover.
 pub fn Batch.bounds(batch: Batch) -> Option<[i32; 4]> needs { sys.maths.C } {
     let all: [f32; 4] = [std.f32.INFINITY, std.f32.INFINITY, std.f32.NEG_INFINITY, std.f32.NEG_INFINITY]
-    for quad in batch.quads {
+    for at in 0..batch.now.quads.len() {
+        let quad = batch.sprite(at)
         let sides: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
         if quad.exact is .Some(exact) { sides = exact.sides() } else {
             let rect = quad.screen_bounds()
