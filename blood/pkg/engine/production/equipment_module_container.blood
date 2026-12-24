@@ -1,9 +1,10 @@
+/// The modules that each design has in its slots.
 namespace engine.production
 
 @derive(Copy)
 pub struct EquipmentModuleContainer {}
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, Default)
 pub struct EquipmentModuleContainerRow {
     pub variant: u64
     pub source_ordinal: u32
@@ -13,4 +14,57 @@ pub struct EquipmentModuleContainerRow {
     pub definition_pointer: u64
 }
 
-pub fn EquipmentModuleContainer.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// The list of modules, eight bytes into the part of a design that holds them.
+priv const MODULE_LIST: engine.memory.Field<engine.equipment.EquipmentVariant, engine.memory.List> = engine.memory.Field { offset: engine.equipment.EquipmentVariant.MODULES.offset + 8 }
+priv const MODULE_LISTS: engine.memory.Shape<engine.equipment.EquipmentVariant> = engine.memory.Shape.new([MODULE_LIST.span(16)])
+priv const MODULE_TABLE: engine.memory.Field<engine.parts.EquipmentModule, u64> = engine.memory.Field { offset: 0 }
+priv const MODULE_TOKEN: engine.memory.Field<engine.parts.EquipmentModule, u32> = engine.memory.Field { offset: 8 }
+/// A row holds them side by side: eight bytes, four and one.
+priv const MODULE_SHAPE: engine.memory.Shape<engine.parts.EquipmentModule> = engine.memory.Shape.new([MODULE_TABLE.part(), MODULE_TOKEN.part(), engine.parts.EquipmentModule.ACTIVE.part()])
+/// So many designs are read together, and of one design so many modules or upgrades.
+priv const DESIGNS_AT_ONCE: u64 = 64
+priv const ENTRIES_AT_ONCE: u64 = 32
+
+/// Pushes the modules of these designs in the order of their slots.
+pub fn EquipmentModuleContainer.walk(variants: [engine.equipment.RegistryRow], mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let table = site(engine.parts.EquipmentModule.VTABLE_RVA, "module definition address overflow")?
+    let first: u64 = 0
+    while first < variants.len() {
+        let some = variants[first..std.num.min(variants.len(), first + DESIGNS_AT_ONCE)]
+        let lists = engine.memory.gather([variant.pointer() for variant in some], MODULE_LISTS)
+        for i in 0..some.len() {
+            let invalid = "variant module array unreadable or invalid"
+            let modules = need(engine.memory.List.from_header(need(lists.bytes(i, MODULE_LIST.offset, 16), invalid)?, engine.parts.EquipmentModuleEntry.STRIDE), invalid)?
+            push_modules(some[i].id, modules, table, mut output)?
+        }
+        first += some.len()
+    }
+}
+
+priv fn push_modules(variant: u64, modules: engine.memory.List, table: u64, mut output: Vec<EquipmentModuleContainerRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let page: [u8; 512] = [0; 512]
+    let pointers: [u64; 32] = [0; 32]
+    let fields: [u8; 416] = [0; 416]
+    let stride = MODULE_SHAPE.stride()
+    let first: u32 = 0
+    while first < modules.count {
+        let count = std.num.min((modules.count - first).to_u64(), ENTRIES_AT_ONCE)
+        fill(need(modules.element(first, engine.parts.EquipmentModuleEntry.STRIDE), "module entry address overflow")?, mut page[..count * engine.parts.EquipmentModuleEntry.STRIDE], "module entry unreadable")?
+        for i in 0..count { pointers[i] = std.bytes.load_u64_le(page, i * engine.parts.EquipmentModuleEntry.STRIDE + engine.parts.EquipmentModuleEntry.DEFINITION.offset) }
+        let whole = engine.memory.Memory.rows(pointers[..count], MODULE_SHAPE.parts(), stride, mut fields[..count * stride])
+        for i in 0..count {
+            if pointers[i] == 0 { return refuse("module definition pointer null or invalid")? }
+            if i >= whole { return refuse("module definition identity or active byte unreadable")? }
+            if std.bytes.load_u64_le(fields, i * stride) != table { return refuse("module definition vtable mismatch")? }
+            output.push(EquipmentModuleContainerRow {
+                variant
+                source_ordinal: first + i.to_u32()
+                slot: std.bytes.load_u32_le(page, i * engine.parts.EquipmentModuleEntry.STRIDE)
+                definition_token: std.bytes.load_u32_le(fields, i * stride + 8)
+                definition_active: fields[i * stride + 12]
+                definition_pointer: pointers[i]
+            })
+        }
+        first += count.to_u32()
+    }
+}
