@@ -1,0 +1,19 @@
+[package]
+name = "x1-oracle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+egui-wgpu.workspace = true
+pollster.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+shader-pipeline = { path = "../shader-pipeline" }
+viewer-gpu = { path = "../viewer-gpu" }
+wgpu = { version = "30.0.1", features = ["serde"] }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
