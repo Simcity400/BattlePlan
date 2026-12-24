@@ -78,19 +78,19 @@ pub fn held_of(on: record.file.Recording, kept: record.hour.Kept, wanted: Wanted
 }
 
 /// Why the rows of a table can't be told: one of the columns that `mask` wants was recorded in another kind than this build knows.
-priv fn other_kind(table: record.tables.Table, described: [record.rows.Column], directory: record.file.TableDirectory, mask: u64) -> Option<str> {
+fn other_kind(table: record.tables.Table, described: [record.rows.Column], directory: record.file.TableDirectory, mask: u64) -> Option<str> {
     for column in 0..described.len() {
         if mask >> column & 1 == 0 { continue }
         let .Some(declared) = directory.column(.Value(column.to_u16())) else { continue }
         let expected: record.file.ColumnKind = if described[column].kind.is_number() { .Number } else { .Bytes }
-        if declared.kind != expected { return .Some("changed table: ${table.name()} column $column was recorded in another kind") }
+        if declared.kind != expected { return .Some("changed table: ${table.name()} column $column was recorded as ${declared.kind.name()}; this build's schema expects ${expected.name()}") }
     }
     .None
 }
 
 /// A table out of the cells of its wanted columns, in the order of the columns. `keys` and the cells are found by the `places`,
 /// which `sorted` says rise by their keys.
-priv fn held_from(table: record.tables.Table, move stand: Stand, described: [record.rows.Column], mask: u64, keys: [record.file.Key], move places: Vec<u32>, sorted: bool, move columns: Vec<record.file.Plane>) -> Held {
+fn held_from(table: record.tables.Table, move stand: Stand, described: [record.rows.Column], mask: u64, keys: [record.file.Key], move places: Vec<u32>, sorted: bool, move columns: Vec<record.file.Plane>) -> Held {
     if !sorted { places.sort_by { a, b => keys[a.to_u64()].cmp(keys[b.to_u64()]).then(a.cmp(b)) } }
     let shown = [keys[place.to_u64()] for place in places]
     let held: Vec<record.file.Plane> = []
@@ -131,7 +131,7 @@ priv fn unsayable(columns: [record.file.Plane], places: [u32], described: [recor
     first
 }
 
-priv fn stand_of(table: record.tables.Table, standing: record.hour.Standing, hour: i32) -> Stand {
+fn stand_of(table: record.tables.Table, standing: record.hour.Standing, hour: i32) -> Stand {
     match standing {
         .Complete => .Complete
         .Truncated { missing } => .Truncated { missing }

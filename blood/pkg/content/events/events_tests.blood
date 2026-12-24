@@ -83,6 +83,61 @@ test "one file that is not read cleanly makes the index refuse" {
     }
 }
 
+/// The first event has a trigger that nobody reads (`content.politics.made_words`): what stands behind it is lost, unless that event is skipped.
+const BESIDE: str = "add_namespace = beside country_event = { id = beside.1 option = { name = beside.a trigger = { made_unread = { a = 1 } } } } country_event = { id = beside.2 option = { name = beside.b } }"
+/// How an event reads, with whatever is wrong about it.
+priv fn read_text(answer: Result<Event, content.Refused>) -> str {
+    match answer {
+        .Ok(event) => "${event.source} ${content.script.native.lossy(event.id)} ${std.text.join([content.script.native.lossy(name) for name in event.option_names], ",")} ${std.text.join([content.script.shown(own) for own in event.options], ",")} ${if event.refused is .Some(why) { why.clone() } else { "-" }}"
+        .Err(refused) => "!${refused.why}"
+    }
+}
+test "events that were read ahead are what each of them is when it is asked for alone" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = folder.path().replace("\\", "/")
+        let mount = content.script.sample_mount(root, [("events/a.txt", MADE), ("events/b.txt", INNER), ("events/c.txt", BESIDE)])?
+        defer content.script.close_sample(move mount)
+        mount.words = content.politics.made_words()?
+        let (layers, names) = (mount.layers(), content.script.sample_names())
+        let asked: Vec<Vec<u8>> = [std.bytes.of_str(id) for id in ["MADE.01", "made.3", "made.4", "inner.2", "beside.1", "beside.2", "other.1", "no name", "made.1"]]
+        let (alone, ahead) = (LazyEvents.new(), LazyEvents.new())
+        defer events_closed(move alone)
+        defer events_closed(move ahead)
+        let wanted: Vec<str> = [read_text(try alone.get(layers, names, id)) for id in asked]
+        ahead.prefetch(layers, names, [])
+        assert !ahead.kept.with({ mut kept => kept.has_index })
+        ahead.prefetch(layers, names, asked)
+        // The last of two definitions is the one that `get` reads.
+        assert ahead.kept.with({ mut kept => kept.events.len() }) == 5 && alone.kept.with({ mut kept => kept.events.len() }) == 5
+        // From here on there is no file to read.
+        for name in ["a", "b", "c"] { std.sys.Fs.remove("$root/game/events/$name.txt")? }
+        let found: Vec<str> = [read_text(try ahead.get(layers, names, id)) for id in asked]
+        assert found == wanted
+        assert found[0].starts_with("events/a.txt:1 made.1 ") && found[2].starts_with("!event made.4 indexed") && found[3] == "events/b.txt:1 inner.2 inner.a give_points=4 -" && found[5] == "events/c.txt:1 beside.2 beside.b  -" && found[7].starts_with("!event no name has no namespace")
+        // Asked for again, nothing is read a second time.
+        ahead.prefetch(layers, names, asked)
+        assert ahead.kept.with({ mut kept => kept.events.len() }) == 5
+    }
+}
+test "nothing is read ahead when the index can't be used or the reading is to stop" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library, sys.files.Native } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let mount = content.script.sample_mount(folder.join("odd")?, [("events/a.txt", MADE), ("events/b.txt", "country_event = { id = { odd } }")])?
+        defer content.script.close_sample(move mount)
+        let events = LazyEvents.new()
+        defer events_closed(move events)
+        let stop = content.layers.Stop.new()
+        stop.request()
+        events.prefetch(mount.layers().stopped_by(stop), content.script.sample_names(), [std.bytes.of_str("made.1")])
+        assert !events.kept.with({ mut kept => kept.has_index })
+        events.prefetch(mount.layers(), content.script.sample_names(), [std.bytes.of_str("made.1")])
+        assert events.kept.with({ mut kept => kept.has_index && kept.events.len() == 0 })
+    }
+}
+
 test "aces are met by the events that their hooks fire" {
     let aces = content.events.on_actions.AceEvents.default()
     aces.read(content.script.sample_words(), "made.txt", "on_actions = { on_ace_killed = { random_events = { 10 = Made.01 5 = 0 } effect = { GER = { give_points = 1 } } } on_startup = { random_events = { 1 = made.2 } } }", content.script.sample_names())
