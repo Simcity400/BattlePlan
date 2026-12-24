@@ -1,47 +1,89 @@
 Unit W4: pkg/widget/chart and pkg/widget/timeline
-commit       babce79778 on blood/W4, with the joined branch as of 9a87f261ef in it; what follows it changes only parity/W4.toml and this file
-reference    e1be81a536 (crates as at the pin), with crates/w4-reference laid in and nine faults of the Rust app repaired by blood/apps/parity/W4/reference.py
-             (REPAIRED); all of them are listed in W4.toml, none is approved yet
-compiler     v0.0.19 as in blood/toolchain/pin.toml, and the patched one
-machines     both programs are Windows programs. They ran on Boat (Wine 9), and once on Windows itself
+commit       213a1784aa on blood/W4, with the joined branch as of 5775ea907d in it; what follows it changes only parity/W4.toml and this file
+reference    crates as at the pin, with crates/w4-reference laid in and the faults of the Rust app repaired by blood/apps/parity/W4/reference.py
+             (REPAIRED); all of them are listed in W4.toml, one is not approved yet
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the program that was compared is the one that ships (an empty store, ThinLTO)
+machines     both programs are Windows programs and ran on Boat (Wine 9). Draw 0 and the part kept ran once on Windows itself as well:
+             charts: 260 widgets, 2234764 lines, 0 differ in 0 widgets
+             timelines: 260 widgets, 1347753 lines, 0 differ in 0 widgets
+             kept charts: 200 widgets, 6000 turns, 0 differ
+             kept timelines: 200 widgets, 6000 turns, 0 differ
 
-COMPARED (python blood/apps/parity/W4/compare.py OUT; the release program, on the merged tree)
-charts: 260 widgets, 2235130 lines, 0 differ
-timelines: 260 widgets, 1347753 lines, 0 differ
-The same with BLOOD_RT_SCRUB=1 and as a release build of the patched compiler: 0 differ.
-With BLOOD_RT_GUARD=1: all 260 timelines, and 60 charts (548509 lines) and 60 timelines (321308) of the release program: 0 differ. All 260 charts with the guard did
-not end within 15 minutes and were not compared.
-On Windows itself, the same release program: 0 of 3582883 lines differ.
+COMPARED (the release program, on the merged tree)
+Eight draws of 260 charts and 260 timelines (AGAIN=0 to 7), each through four to seven changes and the inputs between them.
+charts:    17829041 lines, 2 differ
+timelines: 11528142 lines, 4 differ
+Draw 0, the one of W4.toml: charts 2234764 lines, 0 differ; timelines 1347753 lines, 0 differ. The 6 lines are in two widgets of draw 5: 2 are digits that roll, 4 the
+time a widget is due while a wheeled list is dragged; both are agreed (W4.toml).
+kept against new: 1600 charts, 48000 turns, 0 differ; 1600 timelines, 48000 turns, 0 differ
 
-SEVEN MORE DRAWS (AGAIN=1 to 7, 260 charts and 260 timelines each)
-All eight together: 2080 charts with 17837107 lines, 2080 timelines with 11528142 lines. 6 lines differ, in two widgets of AGAIN=5: 4 are the time a widget is due while a wheeled
-list is dragged (the fourth entry of W1.toml), 2 are digits that roll (W4.toml).
-They showed what the first draw did not, all repaired: five slips of ours (what a click does over a month without readings, and in a year that is open already; the
-order of ceilings over a stack; an announcement where no line is shown; a sign with just enough room) and three faults of the Rust app (W4.toml: the old name of a
-marker, the gap in the stripes of a bar, the card while the hours are zoomed).
+THE COST: the table in W4.toml
 
 AGAINST THE RUST APP AS IT IS (reference.py --as-it-is)
 charts: 40846 of 2004762 lines differ in 16 of 260 widgets, and the Rust app ended in a panic on 8 widgets, which were left out
 timelines: 473 of 1347753 lines differ in 9 of 260 widgets
+(These two are of 24 December, before the last three repairs.)
 
-TESTS
-python tools/blood.py test pkg/widget: 60 of 60 pass, 19 of them this unit's (12 charts, 7 timelines), on Linux (Boat).
-Also with BLOOD_RT_SCRUB=1, with --guard and with the patched compiler: 60 of 60 each time.
-check ok with both compilers. lint of the two folders: no warning, advice only (names that repeat their namespace, three structs of views that are copied).
-The three Rust crates have no unit test and no catch_unwind.
+TESTS (pkg/widget/chart, timeline and family; PATCHED=1: the patched compiler)
+== 
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+== BLOOD_RT_SCRUB=1
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+== PATCHED=1
+Sending 4175 files of 4175
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+== guard
+Sending 664 files of 4175
+ok listed=0 picked=30 executed=30 passed=30 failed=0 skipped=0 refused=0
+== check patched
+ok: check
+== lint
+one warning (draw.blood, draw_dots: `space` is never read), the rest advice: names that repeat their namespace, structs that could be or should not be Copy, bool parameters
 
-WRONG VALUES
-By the comparison, one build with a letter patched into the program for each, before the last merge: 16, of which 15 are found.
-chart (8): a point a thousandth of an hour aside, partly recorded hours an hour early, a gap not left out of a line, a picture beside a label a pixel aside, the hour under
-the pointer the next one, a layer a thousandth too high, a stamp that forgets the look of a line: found. A hover card that says nothing new: not found by the comparison
-since its frames are posed as in the app; the test 'a card comes only where it says more than is drawn, or a click does something' was written for it and finds it.
-timeline (8): the date a hundredth of a pixel aside, a name behind a bar an hour off, a blank of one hour lost, an open lane said to be closed, a wheel an hour beside the
-pointer, the corners of a bar, a hover card that says nothing new, a stamp that forgets words: all found.
-By the unit tests, six more, three in each folder: all found.
-
-PUBLIC FUNCTIONS THAT NO CASE OF THE COMPARISON REACHES
-ChartState.saved, .root_in and .hold, ChartLayout.stop, TimelineLayout.hour_at and .lines: only unit tests do.
+WRONG VALUES, one build with a letter patched into the program for each: lines that differ in 200 kept widgets and in draw 0
+0 chart/ | nothing wrong | kept charts 0, kept timelines 0, draw charts 0, draw timelines 0
+l chart/state.blood | ChartGiven.data forgets the hour under the pointer | kept charts 192, draw charts 113071
+m chart/state.blood | ChartGiven.data forgets the hours that are shown | kept charts 1762, draw charts 58830
+d chart/history.blood | the stamp of a stack forgets how high the plot is | kept charts 0, draw charts 0
+e chart/ends.blood | a step that is not over is kept for the axis | kept charts 0, draw charts 19334
+g chart/labels.blood | the labels of a stack forget the window | kept charts 0, draw charts 0
+w chart/draw.blood | the stamp of a month forgets its gap | kept charts 2, draw charts 0
+A chart/ends.blood | earlier steps of the axis are kept the wrong way round | kept charts 0, draw charts 0
+B chart/ends.blood | where a line crosses the edge above all others the axis does not know it | kept charts 0, draw charts 0
+C chart/history.blood | a stretch forgets whether the line goes on behind it | kept charts 0, draw charts 0
+D chart/history.blood | a reading alone in the last step of a stretch is left out | kept charts 0, draw charts 11978
+E chart/legend.blood | a legend is taken over although it names other lines | kept charts 4, draw charts 160
+F chart/layout.blood | the numbers of an axis with as many of them are taken over | kept charts 8, draw charts 8925
+G chart/layout.blood | the words of a date are those that stood there before | kept charts 2626, draw charts 307203
+H chart/layout.blood | a level line goes on over hours without a reading | kept charts 8, draw charts 37900
+I chart/ends.blood | a block of steps is asked for that reaches one step too far | kept charts 0, draw charts 0
+J timeline/runs.blood | what is said of a run forgets a gap that grows | kept timelines 50, draw timelines 0
+K timeline/runs.blood | a run that has ended is taken over as it was | kept timelines 95, draw timelines 560
+M timeline/runs.blood | where an open run will be is left out | kept timelines 0, draw timelines 7396
+N timeline/runs.blood | items are taken over although hours are counted from another one | kept timelines 0, draw timelines 0
+O timeline/runs.blood | a stretch without a run has the key of another one | kept timelines 0, draw timelines 0
+P timeline/lanes.blood | the plan is kept although a lane is another | kept timelines 0, draw timelines 0
+Q timeline/runs.blood | an event whose half is still seen is left out | kept timelines 0, draw timelines 0
+R timeline/layout.blood | the pointer is on a gap that is no longer there | kept timelines 0, draw timelines 0
+S timeline/runs.blood | where a run is spoken is the same for all | kept timelines 0, draw timelines 89146
+T timeline/runs.blood | the name of a bar is as wide as in another room | kept timelines 3, draw timelines 8954
+V timeline/layout.blood | a head is taken over although its lane is another | kept timelines 0, draw timelines 0
+k timeline/head.blood | a head that is taken over says an old number of lanes | kept timelines 0, draw timelines 9
+v timeline/timeline.blood | TimelineGiven.data forgets the hours that are shown | kept timelines 2420, draw timelines 4184
+X timeline/runs.blood | runs that a finer grain tells apart stay one | kept timelines 0, draw timelines 0
+Y timeline/draw.blood | the stamp of a lane forgets its items | kept timelines 4828, draw timelines 290589
+They ran against commit 568195a6e9, before kept widgets changed their size and before the last merge.
+Unit tests of pkg/widget/chart and timeline with the letters of charts that show 0 twice, and with w:
+d ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.a stack whose plot is of another height is drawn anew#57bb644c3790 (pkg/w', 'failed=1 skipped=0 refused=0']
+g ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.a layer that has gone out of the hours shown has no label any more#3771b6', 'failed=1 skipped=0 refused=0']
+w ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.a month in which a gap begins is drawn anew#60eb0a6531d8 (pkg/widget/char', 'failed=1 skipped=0 refused=0']
+A ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.an axis ends where it would without the steps that were kept#cfc6fcf90eb9', 'failed=1 skipped=0 refused=0']
+B ['listed=0 picked=27 executed=27 passed=27 failed=0 skipped=0 refused=0'] ['failed=0 skipped=0 refused=0']
+C ['listed=0 picked=27 executed=27 passed=26 failed=1 skipped=0 refused=0'] ['assert failed in widget:widget.chart.a reading alone at the end of a stretch is drawn as soon as the line does', 'failed=1 skipped=0 refused=0']
+I ['listed=0 picked=27 executed=27 passed=27 failed=0 skipped=0 refused=0'] ['failed=0 skipped=0 refused=0']
+Found by nothing: B and I of charts (the axis), N, O, P, Q, R, V and X of timelines, 9 of 30. They are on the list for later; the code beside each was read again.
+The letters of the first version (16 and 6, all found) were not repeated.
 
 NOT DONE
 The models of the 49 real views: they come with the units of their views; the widgets that are compared are made up. Pixels: D2. Fonts: both sides measure letters by the same
-made-up rule. Nothing was timed. 13 tests of crates/app-shell/tests/integration/widgets_sweep.rs that name these widgets are not ported. No second agent has read the code yet.
+made-up rule. 13 tests of crates/app-shell/tests/integration/widgets_sweep.rs that name these widgets are not ported.
