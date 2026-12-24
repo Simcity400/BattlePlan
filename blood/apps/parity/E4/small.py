@@ -10,7 +10,7 @@ reader can refuse. Into this world it puts, each with its own values:
   modifier on rivers, a government in exile, a capitulation, a justified war goal;
 - a war of the player's country that is over, and a war that his former enemy goes on with, so that what the war window shows of
   a country's strength depends on it;
-- numbers that mean another country's slot.
+- states that the reserved country owns, and numbers that mean another country's slot.
 What a reader asks for beyond that is taken from the recorded memory, or is zero where the trace has nothing: the Rust program is
 run until it misses nothing.
 
@@ -31,7 +31,7 @@ import zstandard
 PAGE = 4096
 GATE_CLOSED, MORE, SITES = 8, 100, 102
 COUNTRIES, LINKS, TAGS = 0x310, 0x340, 0x358
-FACTION_SYSTEM, PLAYER, NAVY_MANAGER = 0x3f8, 0x520, 0x698
+STATES, FACTION_SYSTEM, PLAYER, NAVY_MANAGER = 0x2c8, 0x3f8, 0x520, 0x698
 DIPLOMACY = 0xf88
 FIRST, SECOND, RETIRED = 0x10, 0x14, 0x49
 TARGET, SUBRELATIONS, SERIALIZABLE, OWNER, WAR = 0x50, 0xd0, 0xe8, 0x1f0, 0x2e8
@@ -250,7 +250,6 @@ class World:
     def fill(self):
         """What the recorded runs lack."""
         memory = self.memory
-        base = self.base
         memory.set(self.state + PLAYER, 2, 4)
         self.fight(5, 33)
         memory.set(memory.number(self.status(2, 5) + WAR) + RETIRED, 1, 1)
@@ -269,17 +268,23 @@ class World:
         slots = memory.new(4 * 0x1a8)
         for index, token in ((0, b"advisor_one"), (2, b"an_advisor_with_a_longer_token")):
             advisor = memory.new(0x60)
-            memory.set(advisor, base + 0x2a231d0)
+            memory.set(advisor, self.sites[0x2a231d0])
             self.text(advisor + 0x30, token)
             memory.set(slots + index * 0x1a8, advisor)
         memory.put(self.factions[0] + 0x8d0, struct.pack("<QII", slots, 4, 4))
+        table = memory.number(self.status(1, 2))
+        for diplomacy, statuses in zip(self.diplomacies, self.statuses):
+            for raw, status in zip(self.raws, statuses):
+                for offset, width, value in ((0, 8, table), (TARGET, 4, raw), (OWNER, 8, diplomacy), *((offset, 8, 0) for offset in (0x240, 0x248, 0x250, 0x258))):
+                    if memory.get(status + offset, width) is None:
+                        memory.set(status + offset, value, width)
         for raw, other, sent in ((1, 77, (1, -2, 3, 4)), (2, 33, (0, 0, 0, 9)), (5, 0, (2 ** 40, 0, 0, 0))):
             memory.put(self.status(raw, other) + 0x240, struct.pack("<4q", *sent))
         navy = memory.new(0x40)
         bases = []
         for province in (3838, 0, 11_401):
             harbour = memory.new(0x40)
-            memory.set(harbour, base + 0x29ef8b0)
+            memory.set(harbour, self.sites[0x29ef8b0])
             memory.set(harbour + 8, navy)
             memory.set(harbour + 0x10, province, 4)
             bases.append(harbour)
@@ -288,6 +293,16 @@ class World:
         manager = memory.number(self.state + NAVY_MANAGER)
         navies = memory.list(manager + 8)[:3]
         memory.set_list(manager + 8, [*navies, navy, 0, bases[1]])
+        states, _, count = struct.unpack("<QII", self.recorded.get(self.state + STATES, 16))
+        table = next(self.recorded.number(state) for state in self.recorded.list(self.state + STATES) if self.recorded.number(state))
+        owned = []
+        for number in (9, 3, count - 1):
+            state = self.recorded.number(states + number * 8)
+            memory.set(states + number * 8, state)
+            memory.set(state, table)
+            memory.set(state + 0x58, number, 4)
+            owned.append(state)
+        memory.set_list(self.objects[0] + 0x478, [*owned, owned[1]])
         exiled = self.diplomacies[self.slots[85]]
         memory.set(exiled + 0x1f0, 2, 4)
         memory.put(exiled + 0x1f8, struct.pack("<qi", 5_432_100, 3))
@@ -348,7 +363,8 @@ def whole(memory):
 
 
 def broken(world, seed):
-    """Some words of the relations changed or gone, all others as they are."""
+    """Some words of the relations changed or gone, all others as they are. A pointer to a list is null or gone: another one leads
+    to rows of which the trace holds some, and `gather` goes on behind a row that cannot be read, where Rust stops."""
     choice, memory = random.Random(seed), world.memory
     words = [(country + DIPLOMACY, 8) for country in world.objects[1:]]
     words += [(diplomacy + offset, 8) for diplomacy in world.diplomacies for offset in (0, 8, 16, 0x2d0, 0x2d8)]
@@ -357,14 +373,16 @@ def broken(world, seed):
             words += [(status + offset, width) for offset, width in ((0, 8), (TARGET, 4), (OWNER, 8), (WAR, 8), (SUBJECT, 8), (ACCESS, 8), (MODIFIERS, 8), (MODIFIERS + 8, 8), (0x240, 8), (0x258, 8))]
             for relation in (memory.number(status + WAR), memory.number(status + SUBJECT)):
                 words += [(relation + offset, width) for offset, width in ((0, 8), (8, 4), (FIRST, 4), (SECOND, 4), (RETIRED, 1))] if relation else []
+    lists = {diplomacy + 8 for diplomacy in world.diplomacies}
     navy = memory.list(memory.number(world.state + NAVY_MANAGER) + 8)[-3]
     words += [(navy + offset, 8) for offset in (0x10, 0x18, 0x20)] + [(harbour + offset, 8) for harbour in memory.list(navy + 0x18) for offset in (0, 8, 0x10)]
+    lists |= {navy + 0x18}
     spans, refused = {}, []
     for address, width in choice.sample(sorted(set(words)), len(set(words)) // 25):
         old = memory.get(address, width)
         if old is None:
             continue
-        how = choice.randrange(5)
+        how = choice.randrange(3 if address in lists else 5)
         if how < 2:
             refused.append((address, width))
         else:
@@ -385,13 +403,14 @@ def main():
     options.out.mkdir(parents=True, exist_ok=True)
     recorded, sites, last = last_capture(options.trace)
     world = World(recorded, struct.unpack_from("<Q", last[2])[0])
-    world.base = struct.unpack("<Q", options.trace.read_bytes()[8:16])[0]
+    world.sites = dict(struct.iter_unpack("<QQ", sites))
+    base = struct.unpack("<Q", options.trace.read_bytes()[8:16])[0]
     world.shrink()
     world.fill()
     empty = [([], [])] * 24
     small, zeros = options.out / "small.trace", 0
     for turn in range(100):
-        write(small, world.base, sites, last, [*empty, (whole(world.memory), []), ([], [])])
+        write(small, base, sites, last, [*empty, (whole(world.memory), []), ([], [])])
         done = subprocess.run([options.rust, "countries", options.game / "hoi4.exe", small], capture_output=True, env={**os.environ, "E4_FROM": "25", "E4_SEEDS": "0"})
         told = done.stderr.decode(errors="replace")
         holes = {(int(address, 16), int(count)) for count, address in re.findall(r"reads (\d+) bytes at (0x[0-9a-f]+)", told)}
@@ -420,7 +439,7 @@ def main():
         before = {**dict(spans), **{address: world.memory.get(address, width) for address, width in refused}}
         now = {**back, **dict(spans)}
         asks.append((merged(all_of_it, now) if index == 0 else sorted(now.items()), refused))
-    write(options.out / "asks.trace", world.base, sites, last, asks)
+    write(options.out / "asks.trace", base, sites, last, asks)
     print(f"{small}: {sum(len(data) for _, data in all_of_it)} bytes in {len(all_of_it)} stretches after {turn + 1} runs, {zeros} bytes that the trace does not hold are zero")
 
 

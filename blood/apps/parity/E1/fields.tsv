@@ -107,6 +107,7 @@ engine.country.AREA_MEMBERS	List	engine-native/src/ccountry.rs	movement_array(me
 engine.country.AREA_PROVINCES	i32	engine-native/src/ccountry.rs	movement_field::<i32>(memory, area, engine_native_parts::ccontroller_area::PROVINCE_COUNT)?
 engine.country.AUTONOMY_STATE	u64	engine-native/src/ccountry.rs	pointer(at(status, engine_native_parts::ccurrent_autonomy_status_layout::STATE)?)?	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
 engine.country.AUTONOMY_SUBJECT	u64	engine-native/src/ccountry.rs	pointer(at( status, engine_native_parts::ccurrent_autonomy_status_layout::SUBJECT_COUNTRY, )?)?	engine-native/src/ccountry.rs	let pointer = |address| { read::<u64>(memory, address)
+engine.country.BASE_TABLE	u64	engine-native/src/ccountry/launch_sources.rs	if u64::from_le_bytes(record[..8].try_into().unwrap()) != expected || u64::from_le_bytes(record[8..16].try_into().unwrap()) != navy as u64
 engine.country.Country.ACES	List	engine-native-air/src/cace.rs	checked_add(ccountry::ACES) .and_then(|p| Array::read(memory, p, 8))
 engine.country.Country.ADJECTIVE	Text	collector-observers/src/event_feed_history.rs	Some([text(NAME)?, text(DEFINITE_NAME)?, text(ADJECTIVE)?])
 engine.country.Country.ALLOCATED_COMMAND_POWER	i64	engine-native-air/src/raid_launch_inputs.rs	source_offset: ccountry::ALLOCATED_COMMAND_POWER, destination_offset: 16, len: 8	engine-native-air/src/raid_launch_inputs.rs	allocated_raw: i64::from_le_bytes(header[16..24].try_into().unwrap())
@@ -273,6 +274,7 @@ engine.country.RelationSubject.AUTONOMY_STATE	u64	engine-native/src/crelation/su
 engine.country.RelationSubject.OVERLORD	u32	engine-native/src/crelation/subject.rs	self.field::<u32>(pointer, OVERLORD
 engine.country.RelationSubject.SUBJECT	u32	engine-native/src/crelation/subject.rs	self.field::<u32>(pointer, OVERLORD)?, self.field::<u32>(pointer, SUBJECT
 engine.country.RelationSubject.TYPE_ID	u32	engine-native/src/ccountry.rs	movement_field::<u32>(memory, subject, crate::crelation::subject::TYPE_ID
+engine.country.STATE_TABLE	u64	engine-native/src/ccountry/launch_sources.rs	if u64::from_le_bytes(record[..8].try_into().unwrap()) != expected { return Err("reserved launch state identity mismatch")
 engine.country.STATUS_TABLE	u64	engine-native/src/crelation/subject.rs	read::<u64>(self.memory, pointer) == Some(expected as u64)
 engine.country.SUPPLY_COMPANION	u64	engine-native/src/ccountry.rs	movement_pointer( memory, system.pointer, crate::ccountry_supply_system::COMPANION, )?
 engine.country.SupplyOwner.DATA	u64	engine-native/src/ccountry.rs	movement_pointer(memory, object, 0x28)?
