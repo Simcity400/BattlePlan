@@ -73,7 +73,6 @@ def taskbar(window, message, wide, long):
             said.append(f"icon {data.what} size {data.size} id {data.id} flags {data.flags:x} message {data.message:x}{shown} tip {data.tip!r} info {data.info!r} title {data.title!r} {data.info_flags:x} version {data.version}")
             return 1
         if copied.what == 3:
-            # Shell_NotifyIconGetRect asks for the corner first and then for the size.
             return 1400 << 16 | 3000 if ctypes.cast(copied.data, ctypes.POINTER(wintypes.DWORD))[1] == 1 else 40 << 16 | 32
     return user32.DefWindowProcW(window, message, wide, long)
 
@@ -139,7 +138,6 @@ def main(command):
     if window:
         def step(what, message, wide, long):
             said.append(f"-- {what}")
-            # Windows lets nobody post a message that points at something, as this one may.
             if message == 0x1A:
                 user32.SendMessageTimeoutW(window, message, wide, long, 0, 5000, None)
             user32.PostMessageW(window, message if message != 0x1A else 0, wide, long)

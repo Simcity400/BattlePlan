@@ -1,5 +1,3 @@
-//! The Rust side of the comparison of unit X7: the window the Rust app opens (winit 0.30.13, egui-winit 0.36.2, arboard
-//! 3.6.1, made as crates/app-runtime/src/window.rs makes them), asked and driven as `x7` is, printing the same lines.
 #[cfg(windows)]
 #[path = "../../recorder-app/src/tray.rs"]
 #[allow(dead_code)]
@@ -14,7 +12,6 @@ mod map {
     pub const POPOUT_TITLE: &str = "BattlePlan Map";
 }
 
-/// As much of the recorder as its tray.rs names.
 #[cfg(windows)]
 mod host {
     use crate::{panel::Area, tray};
@@ -179,7 +176,6 @@ fn mods(m: egui::Modifiers) -> String {
     format!("ctrl={} shift={} alt={}", m.ctrl, m.shift, m.alt)
 }
 
-/// As `mark_keypad` of the app: the system's word on repeats, and which keys lie in the number block.
 fn pad(event: &WindowEvent) -> (bool, bool) {
     use winit::keyboard::{KeyCode as K, PhysicalKey};
     let WindowEvent::KeyboardInput { event: key, .. } = event else { return (false, false) };
@@ -288,7 +284,6 @@ fn action(name: &str) -> egui::accesskit::Action {
     }
 }
 
-/// The nodes of tree.txt, whose first line says what each column is.
 fn tree(text: &str) -> egui::accesskit::TreeUpdate {
     use egui::accesskit::{Live, Node, NodeId, Rect, Toggled, Tree, TreeId, TreeUpdate};
     let mut nodes = Vec::new();
@@ -343,7 +338,6 @@ const STEPS: [&str; 13] = ["open", "show", "resize", "place", "maximise", "resto
 
 #[cfg(windows)]
 impl Main {
-    /// The controls over a full screen, as full_screen of crates/app-runtime/src/window.rs opens them.
     fn cover(&mut self, event_loop: &ActiveEventLoop, attributes: winit::window::WindowAttributes) {
         use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, GetWindowLongPtrW};
         let window = std::sync::Arc::new(event_loop.create_window(attributes).unwrap());
@@ -376,7 +370,6 @@ impl ApplicationHandler<Ask> for Main {
         }
         let window = event_loop.create_window(attributes).unwrap();
         if self.theme {
-            // As the start of `frames` in crates/app-runtime/src/window.rs.
             println!("dark {}", window.theme().is_none_or(|theme| theme == winit::window::Theme::Dark));
             return event_loop.exit();
         }
@@ -398,7 +391,6 @@ impl ApplicationHandler<Ask> for Main {
                 for step in STEPS {
                     std::thread::sleep(Duration::from_millis(400));
                     let _ = proxy.send_event(Ask::Do(step));
-                    // linux.py looks at the window and then lets it go on.
                     #[cfg(not(windows))]
                     let _ = std::io::stdin().read_line(&mut String::new());
                 }
@@ -453,7 +445,6 @@ impl ApplicationHandler<Ask> for Main {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let (true, Some(window)) = (self.hold, &self.window) {
-            // As `Main::grab` and the CursorMoved of crates/app-runtime/src/window.rs.
             let size = window.inner_size();
             let middle = PhysicalPosition::new(f64::from(size.width / 2), f64::from(size.height / 2));
             match event {
@@ -521,7 +512,6 @@ impl ApplicationHandler<Ask> for Main {
     }
 }
 
-/// The icon goes up, changes twice and says something; what is done to it is printed.
 #[cfg(windows)]
 fn icon() {
     use snapshot::Light;
@@ -547,7 +537,6 @@ fn icon() {
     }
 }
 
-/// The icons themselves, for the Blood side to show: the drawing of them is the recorder's own work.
 #[cfg(windows)]
 fn icons(folder: &str) {
     use snapshot::Light;
@@ -610,7 +599,6 @@ fn show(proxy: Option<ureq::Proxy>, host: &str) {
     }
 }
 
-/// As `x7 proxies`.
 fn proxies(path: &str) {
     const NAMES: [&str; 4] = ["ALL_PROXY", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
     for line in std::fs::read_to_string(path).unwrap().split('\n') {
@@ -619,7 +607,6 @@ fn proxies(path: &str) {
             continue;
         }
         for (name, given) in NAMES.iter().zip(&parts) {
-            // SAFETY: this program has one thread here.
             unsafe { if *given == "-" { std::env::remove_var(name) } else { std::env::set_var(name, given) } }
         }
         show(ureq::Proxy::try_from_env(), parts[4]);
@@ -630,7 +617,6 @@ fn main() {
     let what = std::env::args().nth(1).unwrap_or_default();
     #[cfg(windows)]
     if what == "pick" {
-        // As pick_file, pick_save and pick_folder of crates/app-details/src/io.rs.
         let given: Vec<String> = std::env::args().skip(2).collect();
         let dialog = rfd::FileDialog::new().set_title(&given[1]);
         let picked = match given[0].as_str() {
@@ -643,7 +629,6 @@ fn main() {
     }
     #[cfg(windows)]
     if what == "alert" {
-        // As alert of crates/app-base/src/console.rs.
         let given: Vec<String> = std::env::args().skip(2).collect();
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title(&given[0]).set_description(&given[1]).set_buttons(rfd::MessageButtons::Ok).show();
         return;
@@ -675,7 +660,6 @@ fn main() {
         return proxies(&std::env::args().nth(2).unwrap());
     }
     if what == "through" {
-        // As the client of crates/app-update/src/http.rs, but over plain HTTP: ureq asks a proxy for that the same way.
         let agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(ureq::Proxy::try_from_env()).build().new_agent();
         for address in std::env::args().skip(2) {
             println!("{}", agent.get(&address).call().map_or("unreachable".into(), |answer| format!("status {}", answer.status().as_u16())));

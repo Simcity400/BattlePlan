@@ -67,11 +67,12 @@ impl Roots {
 const ROOT_BLOCK: usize = 512;
 
 #[derive(Clone, Default)]
-struct Changes { bytes: BTreeMap<u64, u8>, used: usize }
+struct Changes { shared: std::rc::Rc<BTreeMap<u64, u8>>, bytes: BTreeMap<u64, u8>, used: usize }
 const MADE: usize = 0x1234_0000_0000;
 
 impl Changes {
-    fn word_at(&self, at: usize) -> usize { (0..8).map(|nth| (self.bytes.get(&((at + nth) as u64)).copied().unwrap_or(0) as usize) << (nth * 8)).sum() }
+    fn byte(&self, at: u64) -> Option<u8> { self.bytes.get(&at).or_else(|| self.shared.get(&at)).copied() }
+    fn word_at(&self, at: usize) -> usize { (0..8).map(|nth| (self.byte((at + nth) as u64).unwrap_or(0) as usize) << (nth * 8)).sum() }
     fn text(&mut self, at: usize, text: &str) {
         let into = if text.len() < 16 { self.put(at, [0; 16]); at } else { let room = self.room(text.len() + 1); self.word(at, room); self.word(at + 8, 0); room };
         for (nth, byte) in text.bytes().enumerate() { self.bytes.insert((into + nth) as u64, byte); }
@@ -124,17 +125,17 @@ impl Changes {
     fn ints(&mut self, at: usize, ints: &[i32]) { let data = self.list(at, ints.len(), 4); for (nth, int) in ints.iter().enumerate() { self.int(data + nth * 4, *int) } }
     fn copy(&self, inner: &Replayed, address: usize, to: &mut [u8]) -> bool {
         let from = address as u64;
-        if self.bytes.is_empty() || from.checked_add(to.len() as u64).is_none_or(|end| self.bytes.range(from..end).next().is_none()) { return inner.copy(address, to) }
-        to.iter_mut().enumerate().all(|(nth, byte)| match self.bytes.get(&(from + nth as u64)) {
-            Some(own) => { *byte = *own; true }
+        if from.checked_add(to.len() as u64).is_none_or(|end| [&self.bytes, &*self.shared].iter().all(|bytes| bytes.range(from..end).next().is_none())) { return inner.copy(address, to) }
+        to.iter_mut().enumerate().all(|(nth, byte)| match self.byte(from + nth as u64) {
+            Some(own) => { *byte = own; true }
             None => inner.copy(address + nth, std::slice::from_mut(byte)),
         })
     }
-    fn lines(&self, base: &Changes) -> String {
+    fn share(&mut self) { self.shared = std::rc::Rc::new(std::mem::take(&mut self.bytes)) }
+    fn lines(&self, bytes: &BTreeMap<u64, u8>) -> String {
         use std::fmt::Write as _;
-        assert!(base.bytes.keys().all(|at| self.bytes.contains_key(at)), "a case has to keep every shared change");
         let (mut text, mut next) = (String::new(), None);
-        for (&at, &byte) in self.bytes.iter().filter(|(at, byte)| base.bytes.get(at) != Some(byte)) {
+        for (&at, &byte) in bytes.iter().filter(|(at, byte)| std::ptr::eq(bytes, &*self.shared) || self.shared.get(at) != Some(byte)) {
             if next != Some(at) { let _ = write!(text, "{}{at} ", if next.is_some() { "\n" } else { "" }); }
             let _ = write!(text, "{byte:02x}");
             next = Some(at + 1);
@@ -860,7 +861,7 @@ fn modifiers<M: Memory>(memory: &M, base: usize, state: usize, kept: &mut Kept, 
         accumulator::requested_effective_many_with_census_memo(memory, base, at, &KEYS, &[1, 6, 9, 141, 300], &[9], &mut scratch, &kept.memo, |key, value| heard.push((key, value)));
         line!(out, "requested", Every(&heard));
 
-        if let Some(list) = Array::read(memory, at, 16) {
+        if let Some(list) = Array::read(memory, at, 16).filter(|list| list.count < 5 * MANY) {
             let mut bytes = vec![0; list.count as usize * 16];
             if engine_native_memory::read_slice(memory, list.data, &mut bytes) {
                 line!(out, "snapshot", done(accumulator::validate_snapshot(&bytes)), accumulator::lookup_snapshot(&bytes, 77), accumulator::lookup_snapshot(&bytes, entries.first().map_or(1, |entry| entry.0)));
@@ -1102,6 +1103,7 @@ impl Made {
         let mut templates = vec![0, definition];
         templates.extend(made.templates.iter().map(|(_, at)| *at));
         made.changes.words(database + cbuilding_database::TEMPLATES, &templates);
+        made.changes.share();
         Some(made)
     }
 
@@ -1224,7 +1226,7 @@ impl Made {
         later.int(self.definition + STATE_MAXIMUM, 12);
         let mut unset = made.clone();
         unset.int(self.definition + STATE_MAXIMUM, 0);
-        vec![made, later, unset]
+        vec![made, later, unset.clone(), unset]
     }
 
     fn shared_slots(&self, base: usize) -> Vec<Changes> {
@@ -1606,14 +1608,15 @@ fn main() -> Result<(), Box<dyn Error>> {
             if changed != "1" { break }
             let whole = Damaged { inner: &memory, changes: &unchanged, seed: 0, rate, claims, roots: &no_roots };
             let made = Made::new(&whole, base, state).ok_or("the trace lacks what the changed memory is made from")?;
-            let mut file = format!("base\n{}", made.changes.lines(&unchanged));
+            let mut file = format!("base\n{}", made.changes.lines(&made.changes.shared));
             let cases = made.cases(&whole, base, state);
             for (name, steps) in &cases {
                 file.push_str("case\n");
                 let mut kept = Kept::new()?;
                 for (nth, changes) in steps.iter().enumerate() {
                     file.push_str("step\n");
-                    file.push_str(&changes.lines(&made.changes));
+                    assert!(std::rc::Rc::ptr_eq(&changes.shared, &made.changes.shared), "a case has to keep every shared change");
+                    file.push_str(&changes.lines(&changes.bytes));
                     let mut text = String::new();
                     let changed = Damaged { inner: &memory, changes, seed: 0, rate, claims, roots: &no_roots };
                     if *name == OTHER_TABLES { hour(&changed, base, state, &mut kept, &mut text) } else { changed_hour(&changed, base, state, &mut kept, &mut text) }

@@ -26,7 +26,6 @@ def main(command):
     name = f"X7-{os.getpid()}"
     desktop = apart.made(user32.CreateDesktopW(name, None, None, 0, apart.ALL, None), "CreateDesktopW")
     apart.made(user32.SetThreadDesktop(desktop), "SetThreadDesktop")
-    # The station has the name that Windows gives each of ours, so it may be one of before.
     if user32.OpenClipboard(None):
         user32.EmptyClipboard()
         user32.CloseClipboard()

@@ -19,7 +19,6 @@ import wanted as source
 HERE = Path(__file__).resolve().parent
 PYTHON = [sys.executable]
 FULL = {"full screen", "full screen from maximised", "maximised again"}
-# case, what differs, why it is meant
 ALLOWED = [
     ("shapes, popout", "extended style 0x10", "SDL takes dropped files through OLE, winit through WM_DROPFILES, which needs this bit"),
     ("shapes, popout", "three steps around full screen", "winit leaves the first row empty and cuts the last, and covers only the free part of the screen when the window was maximised; ours covers the screen and comes back maximised"),
@@ -49,7 +48,6 @@ def shapes(lines):
         elif line.startswith("told "):
             pass
         elif step in FULL:
-            # Only that the window covers the whole screen, and that it is maximised again afterwards.
             line = "covers the screen" if step != "maximised again" and "window 0,0 " in line else f"zoomed {re.search(r'zoomed (.)', line)[1]}" if step == "maximised again" else line
         else:
             line = re.sub(r"(style \w+) (\w+)", lambda found: f"{found[1]} {int(found[2], 16) & ~0x10:x}", line)
@@ -208,7 +206,6 @@ def cases(work):
         ("ok", ["folder", "Choose A Folder", str(pick / "folder")]), ("cancel", ["folder", "Choose A Folder", str(pick / "missing")]),
     ]:
         yield f"pick, {given[0]}, {Path(answer).name}", [*PYTHON, str(HERE / "pick.py"), answer], ["pick", *given], ["pick", *given], None
-    # The only button of a message box has the number of "Cancel", so that Escape closes it too.
     yield "alert", [*PYTHON, str(HERE / "pick.py"), "cancel"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], ["alert", "X7 ä", "It didn’t work.\n\nC:\\a & b"], None
     yield "reader", [*PYTHON, str(HERE / "reader.py")], ["speak", str(HERE / "tree.txt")], ["speak", str(HERE / "tree.txt")], (counted, reader)
     yield "theme", hidden, ["theme"], ["theme"], None
@@ -281,7 +278,6 @@ def main(arguments):
         evens = even if isinstance(even, tuple) else (even, even)
         left, right = (change(lines) if change else lines for change, lines in zip(evens, sides))
         wrong = [(at, a, b) for at, (a, b) in enumerate(zip(left + [""] * (len(right) - len(left)), right + [""] * (len(left) - len(right)))) if a != b]
-        # A side that says nothing would agree with another that says nothing.
         if not any(left):
             wrong.append((0, "the side to compare with printed nothing", ""))
         count, compared, differ = count + 1, compared + len(left), differ + len(wrong)

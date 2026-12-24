@@ -1,5 +1,3 @@
-// Calls of Windows that no Linux program reaches: every one stands behind a question for the system. Blood still names them,
-// so the linker wants to find them; a build says when one is missing here. The last lines are the same for Linux on Windows.
 #include <stdio.h>
 #include <stdlib.h>
 #define NOT_HERE(name) long name(void) { fputs("" #name " belongs to another system\n", stderr); abort(); }

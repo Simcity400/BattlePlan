@@ -23,7 +23,6 @@ user32.IsWindowVisible.argtypes = [wintypes.HWND]
 
 def text_of(window):
     text = ctypes.create_unicode_buffer(1024)
-    # One that is too busy to answer must not count as one without a text.
     ctypes.set_last_error(0)
     if not user32.SendMessageTimeoutW(window, 0x0D, 1024, ctypes.addressof(text), 0, 60000, ctypes.byref(ctypes.c_size_t())):
         raise ctypes.WinError(ctypes.get_last_error(), "a window did not say its text")
@@ -82,7 +81,6 @@ def main(arguments):
             out.append(f"asks {text_of(second)!r}")
             user32.PostMessageW(second, 0x111, 6, 0)
             time.sleep(0.5)
-            # A question of the newer kind takes its answer another way.
             if user32.IsWindowVisible(second):
                 user32.PostMessageW(second, 0x466, 6, 0)
     if not dialog:

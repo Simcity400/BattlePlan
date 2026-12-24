@@ -1,5 +1,3 @@
-// Fills a Wayland surface with grey, for the test only: a compositor shows no window before something is drawn in it, and the
-// window package draws nothing. Everything else needs no painter.
 #define _GNU_SOURCE
 #include <stdint.h>
 #ifdef __linux__

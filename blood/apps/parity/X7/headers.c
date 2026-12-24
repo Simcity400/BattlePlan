@@ -1,5 +1,3 @@
-// The numbers and sizes of the C headers behind pkg/window/sdl, win32 and access, as `x7 headers` prints Blood's.
-// clang -I pkg/window/native/sdl/include -I pkg/window/native/accesskit/include headers.c
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #ifdef _WIN32

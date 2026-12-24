@@ -1,4 +1,3 @@
-# Reads a window as a screen reader would, through Windows' own UI Automation, and uses some of what it offers.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -6,7 +5,6 @@ Add-Type -Namespace X7 -Name Native -MemberDefinition '[DllImport("user32.dll", 
 $window = [X7.Native]::FindWindowW([NullString]::Value, 'X7')
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($window)
 $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-# The program sends its tree after the first question.
 for ($i = 0; $i -lt 50 -and $null -eq $walker.GetFirstChild($root); $i++) { Start-Sleep -Milliseconds 100 }
 $found = @{}
 function Show($element, $depth) {

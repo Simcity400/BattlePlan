@@ -9,7 +9,6 @@ the compositor takes away together come in no order from winit, and the newest f
 crates/app-runtime/src/window.rs)."""
 SWIFT, BY = 50, (4, -2)
 
-# The names winit asks a theme for, and the numbers of the same looks in Wayland's cursor-shape-v1.
 CURSORS = [
     ("default", 1), ("pointer", 4), ("text", 9), ("grab", 16), ("grabbing", 17), ("move", 13), ("not-allowed", 15), ("crosshair", 8),
     ("wait", 6), ("progress", 5), ("ew-resize", 26), ("ns-resize", 27), ("nesw-resize", 28), ("nwse-resize", 29),

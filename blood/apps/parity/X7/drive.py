@@ -266,7 +266,6 @@ def main(arguments):
         active(window)
         settle(window)
         time.sleep(0.3)
-        # What it says about being shown differs with how much of it the system tells here.
         out[:] = [line for line in out if not line.startswith(("focused ", "mods "))]
         try:
             play(window, script, folder, out, command[1] == "keys")

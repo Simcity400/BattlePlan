@@ -177,7 +177,7 @@ agreed = "the lead, 2026-12-24, 16:07"
 case = "taken"
 line = "a finger or a pen that goes up because it broke off (POINTER_FLAG_CANCELED)"
 reason = "Windows asks programs to take it as not completed. winit makes a click of it; ours tells it as lost, like one that is taken away."
-approved = false
+agreed = "the lead, 2026-12-24, 19:10"
 
 [[allowed]]
 case = "beside"

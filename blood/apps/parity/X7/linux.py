@@ -165,13 +165,10 @@ def keys(program):
         time.sleep(0.3)
     out = []
     for line in lines:
-        # On X11 winit tells of a modifier after the key that brought it, on Windows before it; ours does so everywhere. Every
-        # other line says which were held.
         if line.startswith("mods "):
             continue
         if re.match(r"key (Shift|Control|Alt)(Left|Right) ", line):
             line = line.split(" ctrl=")[0]
-        # Under openbox winit reports moves and turns of the wheel twice, once from each of the two pointers of X11.
         if out and line == out[-1] and line.startswith(("moved ", "wheel ")):
             continue
         out.append(line)
@@ -206,7 +203,6 @@ def shapes(program):
             state = held(at) if at else "no window"
             print(file=process.stdin, flush=True)
             if steps[seen - 1] in ("-- show", "-- resize"):
-                # winit forgets where a window is to open; ours opens there.
                 state = state.partition(" ")[2]
             out += [steps[seen - 1], state]
         time.sleep(0.01)
@@ -248,7 +244,6 @@ def grab(program):
                 time.sleep(0.05)
             run("xdotool", "mouseup", "1")
             time.sleep(0.4)
-            # One more step, so that the program says where the pointer is in the window now.
             run("xdotool", "mousemove_relative", "--", "-3", "-3")
             time.sleep(0.2)
             out += [f"-- {name}", held(at), *[line for line in lines if line.startswith("at ")][-1:], *[line for line in lines if line.startswith("refused")]]
@@ -338,14 +333,12 @@ def wayland(program):
 
     out = []
     try:
-        # Weston opens it anywhere; look until the pointer is in it, with room on every side.
         for x, y in [(x, y) for y in range(150, 900, 150) for x in range(200, 1400, 150)]:
             run("xdotool", "mousemove", str(x), str(y))
             by(1, 1)
             if any(line.startswith("at ") and line != "at 0.0 0.0" for line in lines):
                 break
         time.sleep(0.3)
-        # To the upper left of the screen, so that there is room to grow.
         origin = [int(number) for number in re.findall(r"[xy]:(\d+)", run("xdotool", "getmouselocation"))]
         start = pointer()
         drag(*(int((wanted - (at - inside)) // 5 * 5) for wanted, at, inside in zip((200, 150), origin, start)))
@@ -431,7 +424,6 @@ def cursor_shapes(program):
 
 def shapes_asked(scale, pointer, process, lines):
     del scale
-    # The window is painted at its own size, which the compositor shows in the middle.
     for step in range(3):
         pointer.go(700 + step, 450, 1400, 900)
     out, seen = [], 0

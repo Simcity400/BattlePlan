@@ -1,5 +1,3 @@
-# The Rust side of the comparison of unit X7. It is built as crates/window-oracle, because it takes the app's own files by their
-# place: copy this folder there, `python tools/cargo.py --local build -p window-oracle`, and do not commit the copy.
 [package]
 name = "window-oracle"
 version.workspace = true
