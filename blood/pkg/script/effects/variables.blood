@@ -100,13 +100,13 @@ priv fn Telling.destination(telling: Telling, mut w: Work, fields: [content.pars
 }
 
 @derive(Copy)
-priv struct Score { hash: u32, distance: u64, country: u32, value: i64 }
+struct Score { hash: u32, distance: u64, country: u32, value: i64 }
 /// The game's own table of scores. Countries with the same score come in the order in which they lie in it, so it is built just as the game does.
-priv struct ScoreMap { slots: Vec<Option<Score>>, mask: u64, bits: u64, size: u64 }
-priv fn ScoreMap.new() -> ScoreMap { ScoreMap { slots: [], mask: 0, bits: 0, size: 0 } }
+struct ScoreMap { slots: Vec<Option<Score>>, mask: u64, bits: u64, size: u64 }
+fn ScoreMap.new() -> ScoreMap { ScoreMap { slots: [], mask: 0, bits: 0, size: 0 } }
 /// How far from its place an entry may lie.
 priv fn ScoreMap.reach(own: ScoreMap) -> u64 { own.bits + 2 }
-priv fn ScoreMap.insert(mut own: ScoreMap, country: u32, value: i64) {
+fn ScoreMap.insert(mut own: ScoreMap, country: u32, value: i64) {
     let once = ((country >> 16) ^ country).wrapping_mul(0x045d_9f3b)
     let twice = ((once >> 16) ^ once).wrapping_mul(0x045d_9f3b)
     own.put(Score { hash: (twice >> 16) ^ twice, distance: 1, country, value })
@@ -167,7 +167,7 @@ priv fn ScoreMap.grow(mut own: ScoreMap) {
     for slot in old { if slot is .Some(score) { own.put(score) } }
 }
 /// The countries with their scores, the highest first.
-priv fn ScoreMap.sorted(own: ScoreMap) -> Vec<(u32, i64)> {
+fn ScoreMap.sorted(own: ScoreMap) -> Vec<(u32, i64)> {
     let values: Vec<(u32, i64)> = []
     for slot in own.slots { if slot is .Some(score) { values.push((score.country, score.value)) } }
     values.sort_by { a, b => b.1.cmp(a.1) }
