@@ -34,9 +34,9 @@ pub const AIDS: collector.slots.Root<Aids> = collector.slots.Root.at(.EventFeedA
 fn look(spot: Spot, is_after: bool, mut call: collector.core.Call, seen: Seen) -> bool needs { collector.core.Hooked } {
     provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(call.hook) } {
         let kept = AIDS.with { mut aids =>
-            collector.core.LOCATED.with { mut located =>
+            collector.core.LOCATED.look { found =>
                 let at = seen
-                provide { exe.sites.Sites.Installed(located, aids.words) } { act(spot, is_after, mut at, mut aids) }
+                provide { exe.sites.Sites.Installed(found.sites, found.words) } { act(spot, is_after, mut at, mut aids) }
                 at.kept
             }
         }

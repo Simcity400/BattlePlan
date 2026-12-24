@@ -14,9 +14,10 @@ mechanism once to see that a scenario notices.
                                                      pretends to be the game (standin.py); takes the ticket of the game
     python blood/parity/Z4/run.py cost               what a hooked call costs; needs a computer that does nothing else
 
-BLOOD_HOME names the folder with blood.exe and std-store; without it the pinned toolchain is taken (tools/blood.py setup).
-One compiler works at a time, under a heavy ticket of its own; the test's games run without one, Z4_JOBS of them side by side
-and never below normal priority, where a full computer would starve them.
+The compiler runs where tools/blood.py runs it: on the computer that its setting `boat` names, Z4_LANES controls at once, and
+PATCHED=1 asks for the patched one. Without such a computer, or with HERE=1, it runs here, one at a time under a heavy ticket of
+its own; then BLOOD_HOME names the folder with blood.exe and std-store, or the pinned toolchain is taken. The test's games run
+here without a ticket, Z4_JOBS of them side by side and never below normal priority, where a full computer would starve them.
 Everything is built below Z4_WORK, or blood/build/Z4. HOI4_EXE adds the checks against the real game's file, which is only
 read, and RUST_CLI those with the command line of today's app.
 
@@ -62,12 +63,14 @@ SCENARIOS = """play crowded held unproved unreadable within overrun double-hour 
     kinds throw-call throw-table inside-table stray straggler-tail load load-unseen load-while-reading refused-family busy-family files
     not-continued damaged-length cores exceptions trap-nested trap-nobody look-only trap-hour paused paused-held
     times blind first-frame double-world last-hour backlog opens-first still-inside undone witness-hook witness-reading trap-standing trap-look
-    still-late still-late-list still-woken still-classes still-queued still-asleep still-full still-limited still-reading still-reading-limited""".split()
-FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited")
+    still-late still-late-list still-woken still-classes still-queued still-asleep still-late-out still-late-then-busy
+    still-late-then-busy-out still-late-then-inside still-closing still-hurried still-full still-limited still-reading still-reading-limited still-gate""".split()
+FILLS_THE_PROCESSOR = ("still-full", "still-limited", "still-reading", "still-reading-limited", "still-gate")
 VARIANTS = {"normal": ("normal", {}), "generic": ("generic", {}), "scrubbed": ("normal", {"BLOOD_RT_SCRUB": "1"}), "guarded": ("normal", {"BLOOD_RT_GUARD": "1"})}
 AT_HELD = 17
-SIDE_BY_SIDE = int(os.environ.get("Z4_JOBS", "2"))
-ALONE = threading.Lock()
+NOBODY_THERE = 75
+SIDE_BY_SIDE, LANES = int(os.environ.get("Z4_JOBS", "2")), int(os.environ.get("Z4_LANES", "2"))
+ALONE, PLAYING = threading.Lock(), threading.BoundedSemaphore(SIDE_BY_SIDE)
 FEWER = next(line for line in (TREE / "pkg" / "collector" / "politics" / "hooks.def").read_text(encoding="utf-8").splitlines(True) if line.startswith("HOOK(set_capital,"))
 
 
@@ -99,6 +102,23 @@ def edit(path, *pairs):
             raise SystemExit(f"{path}: {text.count(old)} places like {old!r}")
         text = text.replace(old, new)
     path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def sources(name, work=None):
+    """Where the sources of one build are put together. The other computer keeps a store for each folder's name."""
+    return (work or WORK) / name / f"z4-{name}" / "blood"
+
+
+def as_repository(source):
+    """The script of the setting `boat` sends what a repository holds, after joining its pieces. These are joined already, and one
+    of the joined files is meant to differ."""
+    top, joined = source.parent, source.parent / "tools" / "blood" / "join.py"
+    joined.parent.mkdir(parents=True, exist_ok=True)
+    joined.write_text("def join(packages):\n    pass\n", encoding="utf-8")
+    (top / ".gitignore").write_text(".blood*/\n", encoding="utf-8")
+    if not (top / ".git").is_dir():
+        subprocess.run(["git", "init", "--quiet"], cwd=top, check=True)
+    subprocess.run(["git", "-c", "core.autocrlf=false", "add", "--all"], cwd=top, check=True)
 
 
 def stage(flavour, to):
@@ -167,6 +187,12 @@ def run(command, log, timeout, cwd=None, **env):
 
 
 def compiler(words, log, cwd, **env):
+    if (script := blood.setting("boat")) and not os.environ.get("HERE"):
+        if cwd != TREE:
+            as_repository(cwd)
+        code = run([sys.executable, script, *words], log, 5400, cwd=cwd, **env)
+        if code != NOBODY_THERE:
+            return code
     with ALONE, blood.ticket(["heavy"], f"Z4: {' '.join(words[:2])}"):
         return run([str(toolchain() / "blood.exe"), *words], log, 5400, cwd=cwd, **env)
 
@@ -181,7 +207,7 @@ def compile_dll(source, out, log, package="collector_dll", **env):
 
 
 def build_dll(variant, flavour="game"):
-    source, log = WORK / variant / "src", WORK / f"build-{variant}.log"
+    source, log = sources(variant), WORK / f"build-{variant}.log"
     log.unlink(missing_ok=True)
     stage(flavour, source)
     env = {"BLOOD_CPU": "generic"} if variant != "normal" else {}
@@ -219,7 +245,7 @@ def play(dll, folder, scenario, patience=300, **env):
     folder.mkdir(parents=True)
     log = folder.with_suffix(".log")
     log.unlink(missing_ok=True)
-    with open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
+    with PLAYING, open(log, "wb") as out, open(folder.with_suffix(".err"), "wb") as err:
         started = subprocess.Popen([str(WORK / "host.exe"), str(dll), str(folder), scenario, str(patience)], stdout=out, stderr=err, env=apart(**env))
         try:
             code = started.wait(patience + 60)
@@ -277,7 +303,7 @@ def scenarios(variants, names):
 
 def control_lane(lane, names):
     """Works its controls off in one copy of the sources, so only what a control breaks is built again."""
-    source, results = WORK / f"lane-{lane}" / "src", []
+    source, results = sources(f"lane-{lane}"), []
     stage("game", source)
     clean = {path: path.read_bytes() for path in source.rglob("*") if path.is_file() and ".blood" not in path.parts}
     for name in names:
@@ -308,7 +334,7 @@ def control_lane(lane, names):
     return results
 
 
-def run_controls(names, lanes=2):
+def run_controls(names, lanes=LANES):
     (WORK / "controls").mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(lanes) as pool:
@@ -352,7 +378,7 @@ def ship():
     """The DLL as it ships: nobody can make it fail on purpose, it runs on an old processor, and it never starts Blood's pool."""
     if not build_dll("ship", "ship"):
         return False
-    dll, source = WORK / "ship" / "collector.dll", WORK / "ship" / "src"
+    dll, source = WORK / "ship" / "collector.dll", sources("ship")
     ok = is_harmless(dll, "ship")
     ok &= says(not (source / "apps/collector/native/rehearsal.c").exists() and "core_reach" not in (source / "pkg/collector/core/rehearsal.blood").read_text(encoding="utf-8"), "the places where a test makes it fail are not in its sources")
     wide = wide_instructions(dll)

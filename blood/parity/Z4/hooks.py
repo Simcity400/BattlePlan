@@ -41,7 +41,7 @@ def stage(run, to):
 
 
 def build_dll(run, work, variant):
-    source, log = work / variant / "src", work / f"build-{variant}.log"
+    source, log = run.sources(f"hooks-{variant}", work), work / f"build-{variant}.log"
     log.unlink(missing_ok=True)
     stage(run, source)
     if variant == "broken":

@@ -4,7 +4,7 @@ namespace collector.observe.events.windows
 priv fn look(spot: Spot, notice: collector.core.Notice) -> bool needs { collector.core.Hooked } {
     provide { engine.memory.Known.Nothing, collector.observe.events.notes.Telling.Game(notice.call.hook) } {
         let seen = collector.observe.events.feed.seen_at_tap(notice)
-        collector.core.LOCATED.with { mut located => provide { exe.sites.Sites.Installed(located, exe.sites.FixedWords.Unknown) } { act(spot, seen) } }
+        collector.core.LOCATED.look { found => provide { exe.sites.Sites.Installed(found.sites, found.words) } { act(spot, seen) } }
     }
     if collector.slots.Slot.EventFeedNoRoom.load() == 0 { true } else { collector.core.refuse("no memory for what a hook of the event windows saw") }
 }

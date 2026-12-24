@@ -178,7 +178,7 @@ fn day(game_path: str, trace_path: str, defs: [str], out: str) needs { std.sys.F
     let powers: Map<u64, i64> = Map.new()
     let last: str = "nothing"
     provide { engine.trace.Replayed(move trace), exe.sites.Sites.Installed(located, words), engine.memory.Known.Nothing } {
-        collector.observe.events.feed.open(keywords.fixed_words()) catch { collector.core.Failure { why } => fail Failure { text: why } }
+        collector.observe.events.feed.open() catch { collector.core.Failure { why } => fail Failure { text: why } }
         loop {
             let next = engine.trace.Replay.next() catch { halt => {
                 write_file(out, text)?

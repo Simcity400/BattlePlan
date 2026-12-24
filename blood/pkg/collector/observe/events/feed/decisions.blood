@@ -7,7 +7,6 @@ namespace collector.observe.events.feed
 
 /// What the hooks need and can't work out themselves. The reader makes room in it, so that a hook takes no memory.
 pub struct Aids {
-    pub words: exe.sites.FixedWords
     /// The country of each decision and of each event that is to come to one, by their addresses.
     owners: Map<u64, u64>
     /// What the taps inside a detour have found, for the end of that detour.
@@ -16,7 +15,7 @@ pub struct Aids {
     /// A bit for each place whose code this build has moved to other registers.
     moved: u32
 }
-pub fn Aids.new(move words: exe.sites.FixedWords) -> Aids { Aids { words: move words, owners: Map.new(), found: [], ties: [], moved: 0 } }
+fn Aids.new() -> Aids { Aids { owners: Map.new(), found: [], ties: [], moved: 0 } }
 
 priv const LEAST_ROOM: u64 = 4096
 /// Behind the gate, once an hour: as much room again as was used.

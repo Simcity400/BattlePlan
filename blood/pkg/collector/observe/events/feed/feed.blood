@@ -1,7 +1,7 @@
 /// The table `EventFeedHistory`: wars, annexations and peace, events and missions, decisions, and the windows that events opened.
 ///
 ///     let feed = Feed.new(last_sequence, last_counts)?                      // when the recording is opened
-///     collector.observe.events.feed.open(words)?                            // before any hook stands
+///     collector.observe.events.feed.open()?                                 // before any hook stands
 ///     let row = feed.look(events, capture.world, clock.hour, is_full, hooks) // behind the closed gate
 ///     ..                                                                    // the frame with the row is staged
 ///     feed.settled()                                                        // and only then
@@ -33,9 +33,9 @@ pub fn Feed.new(last: Option<u64>, counts: record.tables.domains.events.EventFee
     Feed { store: Store.new(last, counts)?, windows: collector.observe.events.windows.Windows.new(), played: .None, pages: [], is_open: false }
 }
 
-/// Room for what the hooks remember. `words` are the keywords of the game that are the same in this build.
-pub fn open(move words: exe.sites.FixedWords) needs { collector.slots.Native, exe.sites.Sites } fails { collector.core.Failure } {
-    let aids = Aids.new(move words)
+/// Room for what the hooks remember.
+pub fn open() needs { collector.slots.Native, exe.sites.Sites } fails { collector.core.Failure } {
+    let aids = Aids.new()
     aids.learn_places()
     aids.make_room()
     if !AIDS.open(move aids) { fail collector.core.Failure { why: "no memory for the hooks of the event feed" } }
