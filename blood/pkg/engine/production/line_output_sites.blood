@@ -1,0 +1,35 @@
+namespace engine.production
+
+@derive(Copy)
+pub struct LineOutputSites {}
+
+pub const LineOutputSites.CONVERSION_SOURCE_LAYOUT: [exe.Rva; 2] = [exe.Rva { at: 0x19c2900 }, exe.Rva { at: 0x1ac2810 }]
+pub fn LineOutputSites.credit() -> HookSite { sys.missing() }
+pub fn LineOutputSites.delivery() -> HookSite { sys.missing() }
+pub const LineOutputSites.LINE_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+pub const LineOutputSites.LINE_ORGANISATION: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub const LineOutputSites.LINE_VARIANT: engine.memory.Field<LineOutputSites, u64> = engine.memory.Field { offset: 0x88 }
+pub fn LineOutputSites.rocket_advance() -> EntrySite { sys.missing() }
+pub const LineOutputSites.ROCKET_DELIVERY_RETURN: exe.Rva = exe.Rva { at: 0xff5a7a }
+pub const LineOutputSites.UNIT_SCALE: i64 = 100000
+pub const LineOutputSites.VARIANT_HANDLE: engine.memory.Field<LineOutputSites, engine.memory.Place> = engine.memory.Field { offset: 0x8 }
+
+@derive(Copy)
+pub struct EntrySite { pub rva: exe.Rva }
+
+pub struct HookSite { pub name: str, pub rva: exe.Rva, pub callers: [exe.Rva; 4] }
+
+@derive(Copy, Eq)
+pub enum RocketFailure { None, Country, Design, Line, Amount, Instant }
+
+@derive(Copy, Eq)
+pub struct RocketTick { pub country: u32, pub variant: u64, pub spent_raw: i64, pub instant_raw: i64, pub failure: RocketFailure }
+
+pub fn LineOutputSites.applied_spending(country: u32, producer: u64, speed: i64) -> (i64, i64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LineOutputSites.conversion_source(line: u64) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LineOutputSites.converting(line: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LineOutputSites.output_events_per_pass(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LineOutputSites.producing_country(line: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn LineOutputSites.read_rocket_spending<A: engine.equipment.StatWitness>(pointer: u64, witness: A) -> Option<RocketTick> needs { engine.memory.Game } { sys.missing() }
+pub fn RocketFailure.reason(failure: RocketFailure) -> Option<str> { sys.missing() }
+pub fn RocketFailure.from_raw(raw: u8) -> RocketFailure { sys.missing() }

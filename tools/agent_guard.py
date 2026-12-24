@@ -195,8 +195,8 @@ def check(command):
     return list(dict.fromkeys(refusals))
 
 
-def rust_on_boat(command):
-    """While BattlePlan is rewritten in Blood, Rust compiles on Boat and this computer is for Blood. Goes at the switch."""
+def on_boat(command):
+    """While BattlePlan is rewritten in Blood, Rust compiles on Boat; tools/blood.py sends Blood there by itself. Goes at the switch."""
     for part in SEGMENT.findall(command):
         words = tokens(part)
         executable, subcommand, _ = cargo_subcommand(words)
@@ -214,7 +214,7 @@ def main(argv):
         command = " ".join(argv[1:])
     else:
         sys.exit(__doc__)
-    refusals = check(command) + rust_on_boat(command)
+    refusals = check(command) + on_boat(command)
     for rule, why in refusals:
         print(f"agent-guard {rule}: {why}", file=sys.stderr)
     return 2 if refusals else 0

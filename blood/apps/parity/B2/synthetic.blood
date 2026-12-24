@@ -1,0 +1,106 @@
+/// What the synthetic game writes to the disk and holds in its tables. `oracle/synthetic.rs` writes the same with the Rust one.
+namespace parity_b2
+
+priv fn lossy_line(bytes: [u8]) -> str {
+    if bytes.len() >= 400 || std.bytes.find_byte(bytes, 0, bytes.len(), 0) != bytes.len() { return "" }
+    match (try std.bytes.to_str(bytes)) { .Ok(text) => std.text.join(text.split("\n"), "|"), .Err(_) => "" }
+}
+priv fn walk(root: str, below: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list(std.path.join(root, below))? {
+        let shown = if below == "" { entry.name.clone() } else { "$below/${entry.name}" }
+        if entry.kind == .Dir {
+            out.push("$shown/")
+            walk(root, shown, mut out)?
+        } else {
+            let bytes = std.sys.Fs.read(std.path.join(root, shown))?
+            out.push("$shown ${bytes.len()} ${sha(bytes)} ${lossy_line(bytes)}")
+        }
+    }
+}
+priv fn show_built(mut out: str, name: str, made: exe.synthetic.Installation) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let built = made.build()?
+    let lines: Vec<str> = []
+    let walked = try walk(built.root(), "", mut lines)
+    let are_inside = built.game_dir().starts_with(built.root()) && built.user_dir().starts_with(built.root()) && built.cache_dir().starts_with(built.root())
+    built.remove()
+    walked?
+    assert are_inside
+    lines.sort()
+    out.push("$name: ${lines.len()} entries\n")
+    for line in lines { out.push("  $line\n") }
+}
+
+priv fn show(mut out: str, name: str, move made: exe.synthetic.Executable) {
+    let tables = made.build()
+    let bytes = tables.encode()
+    out.push("$name: ${bytes.len()} bytes ${sha(bytes)}\n")
+    if bytes.len() < 4000 {
+        out.push("  ")
+        for byte in bytes { exe.build.push_hex(mut out, byte) }
+        out.push("\n")
+    }
+    for withheld in tables.withheld() { out.push("  $withheld\n") }
+    out.push("  warning ${tables.build_warning() ?? ""}\n")
+    out.push("  recognised ${tables.identity.is_recognised()}\n")
+    tables.keywords.with { keywords =>
+        out.push("  modifiers ${match (try keywords.fixed_modifiers()) { .Ok(names) => "${names.len()}", .Err(refusal) => refusal.why.clone() }}\n")
+        for place in 0..game.values.fixed_tokens.FixedToken.COUNT {
+            let token = game.values.fixed_tokens.FixedToken.at(place)
+            let word = if keywords.by_id(token.id()) is .Some(word) { word.to_owned() } else { "-" }
+            out.push("  ${hexadecimal(token.id().to_u64())} $word ${keywords.proves(token)} ${match (try keywords.fixed(token)) { .Ok(word) => word.to_owned(), .Err(refusal) => refusal.why.clone() }}\n")
+        }
+    }
+    tables.cursors.with { cursors => out.push("  cursors ${cursors.slots.len()}\n") }
+}
+
+priv fn rich() -> exe.synthetic.Executable {
+    let made = exe.synthetic.Executable.empty().executable("game").version("9.9.9").keyword(7, "Seven").words(["army", "ARMY", "navy", "Seven"]).keyword(0x200000, "far").word("after_far")
+    let tested = made.trigger("has_war", 3, .Assign, 5).trigger_at(6, "early", 1, .Own(0xabc), 6).trigger("army", 9, .Comparison, 7).trigger("zz", 0, .Body, 1u64 << 40)
+    let acting = tested.effect("add_x", 1, 2, 0xfeed).effect_at(5, "first_effect", 3, 4, 0).named_effect_class("army", 77)
+    let filled = acting.auxiliary { mut tables =>
+        tables.equipment_categories = exe.Part.of([(1u32, 2u64, "tank"), (9, 4, "plane")])
+        tables.missions = exe.Part.of([("bomb", 3u32)])
+        tables.rules = exe.Part.of([exe.auxiliary.Rule { name: "zz_rule", label: "ZZ", is_default: true, fulfilled: false }])
+        tables.air_graph_scale = exe.Part.of(2.5f32)
+    }
+    let named = filled.variables { mut tables =>
+        tables.country.push("stability")
+        tables.global.push("date")
+    }
+    let ordered = named.command(0x300, "CLater", .Word(4), .Units(0x20)).command(0x100, "CFirst", .Constant(12), .Sources([.Country(8), .Reference(16, .Group)]))
+    ordered.folds(0xe4, 'a').folds(0xdf, 's').cursors(["gfx/cursors/a.cur", "", "gfx/b.ani"])
+}
+
+priv fn synthetic() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let out = ""
+    show_built(mut out, "plain", exe.synthetic.Installation.new("plain"))?
+    let begun = exe.synthetic.Installation.new("full-1_A").executable("other bytes").language("l_german").setting("volume", "3").file("common/a.txt", "first").file("common/a.txt", "second").file("deep/er/x.bin", [0, 1, 2])
+    let named = begun.localisation("l_german", "names", [("KEY", "W\u{e4}rter"), ("OTHER", "say \"x\"")]).localisation("english", "plain", [])
+    let packed = named.dlc(exe.synthetic.Dlc.new("dlc001_x", "First Pack").file("history/b.txt", "b")).dlc(exe.synthetic.Dlc.new("dlc002_y", "Second").disabled()).dlc(exe.synthetic.Dlc.new("dlc003_z", "Third").disabled())
+    show_built(mut out, "full", packed.with_map(exe.synthetic.Map.quarters()).file("map/default.map", "replaced"))?
+    let wide = exe.synthetic.Map { width: 128, height: 64, provinces: [
+        exe.synthetic.Province { id: 1, rgb: [1, 2, 3], kind: .Sea, area: [0, 0, 100, 64] }
+        exe.synthetic.Province { id: 2, rgb: [250, 0, 9], kind: .Land, area: [100, 0, 128, 63] }
+        exe.synthetic.Province { id: 3, rgb: [0, 0, 1], kind: .Sea, area: [0, 0, 128, 64] }
+    ] }
+    for (path, bytes) in wide.facts() { out.push("wide $path ${bytes.len()} ${sha(bytes)}\n") }
+    for (path, bytes) in wide.art() { out.push("wide $path ${bytes.len()} ${sha(bytes)}\n") }
+    let settings = ["(\"$key\", \"$value\")" for (key, value) in exe.synthetic.SETTINGS]
+    out.push("[${std.text.join(settings, ", ")}]\n")
+
+    show(mut out, "empty", exe.synthetic.Executable.empty())
+    let tokens: Vec<game.values.fixed_tokens.FixedToken> = []
+    for place in 0..game.values.fixed_tokens.FixedToken.COUNT { if place % 3 == 0 { tokens.push(game.values.fixed_tokens.FixedToken.at(place)) } }
+    show(mut out, "fixed", exe.synthetic.Executable.fixed_layout(tokens).unproven(tokens[0]).unproven(tokens[30]))
+    let unselected: game.values.fixed_tokens.FixedToken = .Unselected
+    show(mut out, "made up", exe.synthetic.Executable.empty().keyword(unselected.id(), "made_up").keyword(game.values.fixed_tokens.FixedToken.at(7).id(), "other"))
+    show(mut out, "pinned only", exe.synthetic.Executable.empty().modifiers(["a", "b"]).pinned())
+    show(mut out, "unproven only", exe.synthetic.Executable.empty().unproven(game.values.fixed_tokens.FixedToken.at(1)))
+    show(mut out, "rich", rich())
+    out.push("tokens ${maybe_number(rich().token("NAVY"))} ${maybe_number(rich().token("far"))} ${maybe_number(rich().token("nothing"))}\n")
+    let parts: Vec<(exe.synthetic.Part, str)> = [(.Version, "version"), (.Keywords, "keywords"), (.Registries, "registries"), (.Auxiliary, "auxiliary"), (.Variables, "variables"),
+        (.Numeric, "numeric"), (.Commands, "commands"), (.Folding, "folding"), (.Cursors, "cursors")]
+    for (part, name) in parts { show(mut out, name, rich().withhold(part, "first reason").withhold(part, "last reason")) }
+    show(mut out, "two", rich().withhold(.Auxiliary, "own reason").withhold(.Keywords, "no words"))
+    out
+}

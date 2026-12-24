@@ -1,0 +1,16 @@
+namespace engine.parts
+
+@derive(Copy)
+pub struct PeaceConference {}
+
+pub const PeaceConference.CURRENT_TURN: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0xd8 }
+pub const PeaceConference.FINALIZED: engine.memory.Field<PeaceConference, u8> = engine.memory.Field { offset: 0xdd }
+pub const PeaceConference.GOVERNMENT_PARTICIPANTS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x158 }
+pub const PeaceConference.HISTORY: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x1f8 }
+pub const PeaceConference.LIBERATED_PARTICIPANTS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x128 }
+pub const PeaceConference.LOSERS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x78 }
+pub const PeaceConference.REFERENCE: engine.memory.Field<PeaceConference, u64> = engine.memory.Field { offset: 0x8 }
+pub const PeaceConference.SUBJECT_PARTICIPANTS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x140 }
+pub const PeaceConference.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29cda28 }
+pub const PeaceConference.WINNERS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0x60 }
+pub const PeaceConference.WINNER_PARTICIPANTS: engine.memory.Field<PeaceConference, engine.memory.Place> = engine.memory.Field { offset: 0xf8 }

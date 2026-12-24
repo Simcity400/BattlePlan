@@ -1,0 +1,29 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct NetworkAuxiliary {}
+
+pub const NetworkAuxiliary.NATIONAL: u32 = 4294967295
+pub fn NetworkAuxiliary.sites() -> [NetworkAuxiliarySite; 7] { sys.missing() }
+
+@derive(Copy, Eq)
+pub struct NetworkAuxiliaryEntry {
+    pub kind: u8
+    pub subnetwork: u32
+    pub ordinal: u64
+    pub country: u32
+    pub count_a: i32
+    pub count_b: i32
+    pub count_c: i32
+    pub first: i64
+    pub second: i64
+    pub third: i64
+}
+
+pub struct NetworkAuxiliarySite { pub name: str, pub rva: exe.Rva }
+
+@derive(Copy)
+pub struct NetworkAuxiliaryState { pub ordinal: u32, pub state: i32, pub selector: i32 }
+
+pub fn NetworkAuxiliary.acquire(seed: CountryIntelNetworkSummary, states: [NetworkAuxiliaryState], mut out: Vec<NetworkAuxiliaryEntry>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn NetworkAuxiliaryEntry.key(entry: NetworkAuxiliaryEntry) -> (u8, u32, u64) { sys.missing() }

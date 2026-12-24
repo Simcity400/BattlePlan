@@ -1,0 +1,36 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct CountrySupplySystem {}
+
+pub const CountrySupplySystem.ALLOCATED_TRUCKS: engine.memory.Field<CountrySupplySystem, i32> = engine.memory.Field { offset: 0x138 }
+pub const CountrySupplySystem.COMPANION: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x80 }
+pub const CountrySupplySystem.DISRUPTED_BUCKETS: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x90 }
+pub const CountrySupplySystem.DISRUPTED_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x98 }
+pub const CountrySupplySystem.DISRUPTED_MASK: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x9c }
+pub const CountrySupplySystem.DISRUPTED_MAX_DISTANCE: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const CountrySupplySystem.FOREIGN_HOMEBASE_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1ec }
+pub const CountrySupplySystem.FOREIGN_HOMEBASE_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x1e0 }
+pub const CountrySupplySystem.HUB_SETTINGS_COUNT: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x194 }
+pub const CountrySupplySystem.HUB_SETTINGS_DATA: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0x188 }
+pub const CountrySupplySystem.REQUIRED_TRUCKS: engine.memory.Field<CountrySupplySystem, engine.memory.Place> = engine.memory.Field { offset: 0xc8 }
+pub const CountrySupplySystem.SIZE: u64 = 0x290
+
+@derive(Copy, Eq)
+pub struct CountrySupplySystemRow {
+    pub owner: u32
+    pub actor: u32
+    pub node_index: u32
+    pub map_entry_index: u32
+    pub province: i32
+    pub node_type: i32
+    pub level: u8
+}
+
+@derive(Copy, Eq)
+pub struct FloatingHarborDeployment { pub country: u32, pub ordinal: u32, pub province: i32, pub status: u8 }
+
+pub fn CountrySupplySystem.count(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystem.count_floating_harbor_deployments(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystem.walk(game_state: u64, mut output: Vec<CountrySupplySystemRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn CountrySupplySystem.walk_floating_harbor_deployments(game_state: u64, mut output: Vec<FloatingHarborDeployment>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

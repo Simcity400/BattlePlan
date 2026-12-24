@@ -1,0 +1,10 @@
+namespace engine.world
+
+@derive(Copy, Eq)
+pub struct ProvinceCarryCounts { pub carried: u64, pub read: u64, pub refreshed: u64, pub quiet: bool, pub full: bool }
+
+pub struct RowStore { pub force_full: bool }
+
+pub fn RowStore.new() -> RowStore { sys.missing() }
+pub fn RowStore.forget(mut store: RowStore) { sys.missing() }
+pub fn RowStore.allocated_bytes(store: RowStore) -> u64 { sys.missing() }

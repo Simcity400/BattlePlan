@@ -1,0 +1,71 @@
+namespace engine.world
+
+@derive(Copy)
+pub struct State {}
+
+pub const State.BASE_MODIFIERS: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x558 }
+pub const State.BUILDING_STATUS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x120 }
+pub const State.CONTROLLER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xcc }
+pub const State.CORES: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0xb0 }
+pub const State.COUNTRY_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x8d0 }
+pub const State.COUNTRY_MODIFIER_STRIDE: u64 = 0xd0
+pub const State.DEMILITARIZED: engine.memory.Field<State, u16> = engine.memory.Field { offset: 0x864 }
+pub const State.DYNAMIC_MODIFIERS: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x788 }
+pub const State.FLAGS: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x540 }
+pub const State.ID: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0x58 }
+pub const State.OWNER: engine.memory.Field<State, u32> = engine.memory.Field { offset: 0xc8 }
+pub const State.PROVINCES: engine.memory.Field<State, engine.memory.List> = engine.memory.Field { offset: 0x18 }
+pub const State.RESISTANCE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x268 }
+pub const State.RESOURCE_MODIFIER: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x548 }
+pub const State.RESOURCE_MODIFIER_GATE: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b4 }
+pub const State.RESOURCE_POOL: engine.memory.Field<State, engine.memory.Place> = engine.memory.Field { offset: 0x1b8 }
+pub const State.TEMPLATE: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x30 }
+pub const State.VARIABLES: engine.memory.Field<State, u64> = engine.memory.Field { offset: 0x7f8 }
+pub const State.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b4d58 }
+
+@derive(Eq)
+pub struct FlagRow { pub state: u32, pub demilitarized: u8, pub border_conflict_active: u8, pub border_conflict_countries: Vec<[i32; 2]> }
+
+@derive(Copy, Eq)
+pub struct NameSpan { pub start: u64, pub len: u64 }
+
+@derive(Eq)
+pub struct NameWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+@derive(Eq)
+pub struct StateRow {
+    pub infrastructure: Option<StateInfrastructureMapInfrastructure>
+    pub id: u32
+    pub owner: u32
+    pub controller: u32
+    pub movement_infrastructure: i64
+    pub manpower_available: i32
+    pub manpower_locked: i32
+    pub population: i32
+    pub best_vp_index: Option<i32>
+    pub category: Option<u32>
+    pub custom_name: NameSpan
+    pub owner_name: NameSpan
+    pub single_controller: Option<bool>
+    pub continent: Option<u32>
+    pub marked_owners: Option<NameSpan>
+}
+
+@derive(Copy, Eq)
+pub struct StateSource { pub pointer: u64, pub id: u32 }
+
+pub fn State.copy_ids(source: engine.memory.List, mut output: [u32], pointer_error: str, id_error: str) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.country_modifier_accumulator(game_state: u64, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.country_modifier_accumulator_with_canonical(state: u64, owner_raw: u32, header: [u8; 17], canonical: (u32) -> u32 fails E) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn State.country_modifier_accumulator_with_links(links: Option<engine.memory.List>, state: u64, owner_raw: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.header(game_state: u64) -> Option<[u8; 16]> needs { engine.memory.Game } { sys.missing() }
+pub fn State.ids_and_controllers(states: [u64], mut out: Vec<(u64, Result<(u32, u32), engine.memory.Refused>)>) needs { engine.memory.Game } { sys.missing() }
+pub fn State.movement_modifier(game_state: u64, state: u64, owner_raw: u32, key: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.movement_modifier_with(game_state: u64, state: u64, owner_raw: u32, key: u32, effective: (u64, u32) -> i64 fails E) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused, E } { sys.missing() }
+pub fn State.name_demand(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.read_continents(game_state: u64, census: engine.memory.Outcome, mut rows: [StateRow]) needs { engine.memory.Game } { sys.missing() }
+pub fn State.read_flags(game_state: u64, sources: [StateSource], parent: engine.memory.Outcome, mut output: Vec<FlagRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.read_movement_infrastructure(game_state: u64, census: engine.memory.Outcome, mut rows: Vec<StateRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.read_names_carried_scripted(game_state: u64, census: engine.memory.Outcome, mut rows: [StateRow], mut bytes: Vec<u8>, carried: (u64) -> Option<([Vec<u8>; 2], Option<bool>, Option<i32>, Option<Vec<u8>>)>, scripted: (u32) -> (bool, bool)) -> NameWalk needs { engine.memory.Game } { sys.missing() }
+pub fn State.read_slots(array: engine.memory.List, mut output: [u64]) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn State.walk_with(game_state: u64, mut output: Vec<StateRow>, visit: (StateSource) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }

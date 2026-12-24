@@ -1,0 +1,63 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct DecisionStatus {}
+
+pub const DecisionStatus.ACTIVE_TIMED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0xa0 }
+pub const DecisionStatus.COUNTRY: engine.memory.Field<DecisionStatus, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionStatus.DECISIONS_TAKEN: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x40 }
+pub const DecisionStatus.RANDOM_ITEMS: engine.memory.Field<DecisionStatus, engine.memory.List> = engine.memory.Field { offset: 0x148 }
+pub const DecisionStatus.RANDOM_ITEM_DEFINITION: engine.memory.Field<DecisionStatus, u64> = engine.memory.Field { offset: 0x8 }
+pub const DecisionStatus.RANDOM_ITEM_SEED: engine.memory.Field<DecisionStatus, i32> = engine.memory.Field { offset: 0x10 }
+pub const DecisionStatus.RANDOM_ITEM_STRIDE: u64 = 0x18
+pub const DecisionStatus.RANDOM_ITEM_TARGET: engine.memory.Field<DecisionStatus, u32> = engine.memory.Field { offset: 0x14 }
+pub const DecisionStatus.REMOVE: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x70 }
+pub const DecisionStatus.RE_ENABLE: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x58 }
+pub const DecisionStatus.TARGETED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0xe8 }
+pub const DecisionStatus.TARGETED_TIMED: engine.memory.Field<DecisionStatus, engine.memory.Place> = engine.memory.Field { offset: 0x100 }
+pub const DecisionStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2868760 }
+
+@derive(Copy, Eq)
+pub enum DecisionStatusContainer { ReEnable, Remove, Timed, Targeted, TargetedTimed }
+
+@derive(Copy, Eq)
+pub struct DecisionStatusCounts { pub taken: u32, pub re_enable: u32, pub remove: u32, pub timed: u32, pub targeted_timed: u32, pub targeted: u32 }
+
+@derive(Copy, Eq)
+pub struct DecisionStatusRow {
+    pub container: DecisionStatusContainer
+    pub ordinal: u32
+    pub token_start: u64
+    pub token_len: u64
+    pub days: i32
+    pub lifecycle: i32
+    pub target_kind: TargetKind
+    pub country_target: u32
+    pub numeric_target: u32
+    pub ignore: u8
+    pub description_seed: Option<Option<i32>>
+}
+
+@derive(Eq)
+pub struct DecisionStatusWalk {
+    pub outcome: engine.memory.Outcome
+    pub counts: Option<DecisionStatusCounts>
+    pub bytes_len: u64
+    pub required_bytes: u64
+}
+
+@derive(Copy, Eq)
+pub struct RandomItemDemand { pub rows: u64, pub bytes: u64 }
+
+@derive(Copy, Eq)
+pub struct RandomItemRow { pub country: u32, pub ordinal: u32, pub token_start: u64, pub token_len: u64, pub count: i32, pub target: i32 }
+
+@derive(Eq)
+pub struct RandomItemWalk { pub outcome: engine.memory.Outcome, pub bytes_len: u64, pub required_bytes: u64 }
+
+pub fn DecisionStatus.count(country: u64) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DecisionStatus.random_item_demand(state: u64) -> RandomItemDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DecisionStatus.status(country: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn DecisionStatus.walk_buffer(country: u64, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DecisionStatus.walk_random_items(state: u64, mut output: Vec<RandomItemRow>, mut tokens: Vec<u8>) -> RandomItemWalk needs { engine.memory.Game } { sys.missing() }
+pub fn DecisionStatus.walk_with_description_demand_buffer(game_state: u64, country: u64, mut output: Vec<DecisionStatusRow>, mut tokens: Vec<u8>, move demand: BorderEffectDemand) -> DecisionStatusWalk needs { engine.memory.Game } { sys.missing() }

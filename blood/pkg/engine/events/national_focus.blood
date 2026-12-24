@@ -1,0 +1,6 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct NationalFocus {}
+
+pub const NationalFocus.TOKEN: engine.memory.Field<NationalFocus, engine.memory.Text> = engine.memory.Field { offset: 0x18 }

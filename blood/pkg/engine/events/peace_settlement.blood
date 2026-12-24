@@ -1,0 +1,48 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct PeaceSettlement {}
+
+@derive(Eq)
+pub struct PeaceSettlementAction {
+    pub country: u32
+    pub turn: u32
+    pub ordinal: u32
+    pub operands: PeaceActionRow
+    pub name_len: u64
+    pub name_start: u64
+    pub name_inline: [u8; 15]
+}
+
+pub struct PeaceSettlementOutput {
+    pub winners: Vec<u32>
+    pub losers: Vec<u32>
+    pub actions: Vec<PeaceSettlementAction>
+    pub transfers: Vec<PeaceSettlementTransfer>
+    pub subjects: Vec<PeaceSettlementSubject>
+    pub name_bytes: Vec<u8>
+}
+
+@derive(Eq)
+pub struct PeaceSettlementSnapshot {
+    pub id: Option<u64>
+    pub winners: u64
+    pub losers: u64
+    pub actions: u64
+    pub transfers: u64
+    pub subjects: u64
+    pub name_bytes: u64
+    pub required_name_bytes: u64
+    pub omitted: u64
+    pub failure: Option<str>
+}
+
+@derive(Copy, Eq)
+pub struct PeaceSettlementSubject { pub overlord: u32, pub subject: u32 }
+
+@derive(Copy, Eq)
+pub struct PeaceSettlementTransfer { pub state: i32, pub taker: u32, pub automatic: bool }
+
+pub fn PeaceSettlement.copy_to(pointer: u64, mut output: PeaceSettlementOutput) -> PeaceSettlementSnapshot needs { engine.memory.Game } { sys.missing() }
+pub fn PeaceSettlement.copy_bids(pointer: u64, mut output: PeaceSettlementOutput) -> PeaceSettlementSnapshot needs { engine.memory.Game } { sys.missing() }
+pub fn PeaceSettlement.demand(pointer: u64) -> PeaceSettlementSnapshot needs { engine.memory.Game } { sys.missing() }

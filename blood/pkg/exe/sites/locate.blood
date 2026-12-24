@@ -1,0 +1,511 @@
+/// Finding every site in a build of the game. A function is found by its unique fingerprint or through a reference from
+/// one already found, a method table through its class's name, a global through an operand of located code. Whatever
+/// fails its own check is no evidence for anything else, and all is worked out again until no check fails.
+namespace exe.sites
+
+@derive(Copy, Eq)
+priv enum Reason { Changed, Ambiguous, Unreached, Disagree, Section, Shape, Retargeted, Dependent, Unwitnessed, Unreadable, Layout(u64) }
+
+priv fn reason_text(reason: Reason) -> str {
+    match reason {
+        .Changed => "its code differs from the reference build beyond moved addresses"
+        .Ambiguous => "its code occurs more than once and no unique reference reaches it"
+        .Unreached => "no located code references it"
+        .Disagree => "references from located code disagree"
+        .Section => "its reference leaves the expected section"
+        .Shape => "its vtable has a different number of slots"
+        .Retargeted => "an operand reaches a different function or global than in the reference build"
+        .Dependent => "an operand reaches a function or global that is withheld"
+        .Unwitnessed => "no constructor witnesses its class layout on this build"
+        .Unreadable => "part of the running image could not be read"
+        .Layout(vtable) => "struct layouts are unverified on this build: the constructor of ${vtable_name(vtable)} changed"
+    }
+}
+priv fn vtable_name(vtable: u64) -> str {
+    for i in 0..KEY_COUNT {
+        let key = key_row(i)
+        if key.kind is .Vtable(of) && of == vtable { return key_name(key) }
+    }
+    "a class"
+}
+
+@derive(Copy)
+priv struct CodeLocation { rva: u32, function: u32, end: u32 }
+
+priv const ORIGINAL: u64 = 32
+/// The bytes at a site and how many of them were checked.
+@derive(Copy)
+priv struct Original { bytes: [u8; 32], verified: u64 }
+priv const NO_ORIGINAL: Original = Original { bytes: [0u8; 32], verified: 0 }
+
+/// How many parts were found and how many keys are withheld.
+@derive(Copy, Eq)
+pub struct Summary {
+    pub functions: u64
+    pub functions_found: u64
+    pub keys: u64
+    pub keys_verified: u64 = 0
+    pub code_withheld: u64 = 0
+    pub vtables_withheld: u64 = 0
+    pub data_withheld: u64 = 0
+    /// The reference layouts were checked on this very build.
+    pub layout_checked: bool
+    pub layout_verified: bool
+}
+
+/// Every site of the build at hand.
+pub struct Located {
+    priv base: u64
+    priv identity: Option<[u8; 32]>
+    priv postern_1_20_2: bool
+    priv functions: Vec<Result<u32, Reason>>
+    priv vtables: Vec<Result<u32, Reason>>
+    priv globals: Vec<Result<u32, Reason>>
+    /// The found functions as (start, end, index), in order.
+    priv by_live: Vec<(u32, u32, u64)>
+    priv live_code_end: u32
+    /// From a key to its place and back.
+    priv places: Pairs
+    priv keys: Pairs
+    priv originals: Vec<Original>
+    priv alternate_code: Map<u32, Result<CodeLocation, Reason>>
+    priv layout: Option<Reason>
+    priv summary: Summary
+}
+
+/// The layouts of these builds are checked, so their method tables need no witness.
+pub fn is_layout_checked(sha256: [u8; 32]) -> bool {
+    sha256 == exe.build.BUILD_1_19_5.exe_sha256 || sha256 == exe.build.BUILD_1_19_4_2.exe_sha256
+}
+
+/// Functions with unwind data as (start, end), in order.
+priv fn unwind_ranges(mut reader: Reader) -> Vec<(u32, u32)> needs { Source } {
+    let ranges: Vec<(u32, u32)> = []
+    let .Some((_, bytes)) = whole_section(mut reader, ".pdata") else { return ranges }
+    for i in 0..bytes.len() / 12 {
+        let start = std.bytes.load_u32_le(bytes, i * 12)
+        let end = std.bytes.load_u32_le(bytes, i * 12 + 4)
+        if start == 0 { break }
+        if end > start { ranges.push((start, end)) }
+    }
+    ranges.sort()
+    ranges.dedup()
+    ranges
+}
+/// The length of the function with unwind data that starts at `rva`.
+priv fn range_len(ranges: [(u32, u32)], rva: u32) -> Option<u32> {
+    let low: u64 = 0
+    let high = ranges.len()
+    while low < high {
+        let middle = (low + high) / 2
+        if ranges[middle].0 <= rva { low = middle + 1 } else { high = middle }
+    }
+    if low > 0 && ranges[low - 1].0 == rva { .Some(ranges[low - 1].1 - rva) } else { .None }
+}
+
+priv fn moved(rva: u32, by: i64) -> Option<u32> {
+    let to = rva.to_i64() + by
+    if to < 0 || to > std.u32.MAX.to_i64() { .None } else { .Some(to.to_u32()) }
+}
+priv fn place(places: [Result<u32, Reason>], index: u64) -> Option<u32> { places[index].ok() }
+
+/// The one function with exactly these bytes, as (start, end).
+priv fn locate_exact(exact: Exact, mut reader: Reader, ranges: [(u32, u32)]) -> Result<(u32, u32), Reason> needs { Source } {
+    let found: Option<(u32, u32)> = .None
+    for range in ranges {
+        if range.1 - range.0 != exact.len || !is_code(reader, range.0) || !load(mut reader, range.0, exact.len.to_u64()) { continue }
+        if head(reader.scratch, NO_MASKS) != exact.head || fingerprint(reader.scratch, NO_MASKS) != exact.hash { continue }
+        if found.is_some() { return .Err(.Ambiguous) }
+        found = .Some(range)
+    }
+    if found is .Some(range) { .Ok(range) } else { .Err(.Changed) }
+}
+
+/// Where the operand at `field` of a function leads. It counts from `end`, the end of its instruction.
+priv fn operand(mut reader: Reader, functions: [Result<u32, Reason>], from: u64, field: u32, end: u32) -> Option<u32> needs { Source } {
+    let start = place(functions, from)?
+    let distance = u32_at(mut reader, moved(start, field.to_i64())?)?.to_i32().to_i64()
+    moved(moved(start, end.to_i64())?, distance)
+}
+priv fn follow(mut reader: Reader, edge: Edge, functions: [Result<u32, Reason>], vtables: [Result<u32, Reason>]) -> Option<u32> needs { Source } {
+    match edge {
+        .Field { from, field, end } => operand(mut reader, functions, from, field, end)
+        .Slot { vtable, slot } => pointer_at(mut reader, moved(place(vtables, vtable)?, 8 * slot.to_i64())?)
+        .After { function, delta } => moved(place(functions, function)?, delta.to_i64())
+    }
+}
+
+/// Where an edge leads, if the whole function `wanted` is there.
+priv fn reached_function(mut reader: Reader, edge: Edge, wanted: Function, ranges: [(u32, u32)], functions: [Result<u32, Reason>], vtables: [Result<u32, Reason>]) -> Option<u32> needs { Source } {
+    let target = follow(mut reader, edge, functions, vtables)?
+    if wanted.pdata && range_len(ranges, target) != .Some(wanted.len) { return .None }
+    if fingerprint_at(mut reader, target, wanted.len.to_u64(), wanted.masks)? != wanted.hash { return .None }
+    .Some(target)
+}
+
+priv fn global_place(mut reader: Reader, global: Global, functions: [Result<u32, Reason>], vtables: [Result<u32, Reason>]) -> Result<u32, Reason> needs { Source } {
+    let found: Option<u32> = .None
+    for i in global.edges.from..global.edges.from + global.edges.count {
+        let .Some(target) = follow(mut reader, edge_row(i), functions, vtables) else { continue }
+        if found is .Some(before) && before != target { return .Err(.Disagree) }
+        found = .Some(target)
+    }
+    let .Some(target) = found else { return .Err(.Unreached) }
+    if section_of(reader, target) == .Some(global.section) { .Ok(target) } else { .Err(.Section) }
+}
+
+priv fn verdict(target: Result<u32, Reason>, operand: Option<u32>) -> Option<Reason> {
+    match target {
+        .Err(_) => .Some(.Dependent)
+        .Ok(place) => if operand == .Some(place) { .None } else { .Some(.Retargeted) }
+    }
+}
+
+/// Every method table by its class's name and its offset in the class.
+priv fn vtable_places(mut reader: Reader) -> Vec<Result<u32, Reason>> needs { Source } {
+    let wanted: Map<(u64, u32), u64> = Map.new()
+    for i in 0..VTABLE_COUNT {
+        let vtable = vtable_row(i)
+        wanted.insert((vtable.name, vtable.offset), i)
+    }
+    let places: Vec<Result<u32, Reason>> = [.Err(.Changed) for _ in 0..VTABLE_COUNT]
+    let .Some((rdata, bytes)) = whole_section(mut reader, ".rdata") else { return places }
+    let locators: Map<u32, u64> = Map.new()
+    for i in 0..bytes.len() / 4 {
+        if std.bytes.load_u32_le(bytes, i * 4) != 1 { continue }
+        let at = rdata + (i * 4).to_u32()
+        let .Some(own) = later_word(mut reader, at, 20) else { continue }
+        if own != at { continue }
+        let .Some(descriptor) = later_word(mut reader, at, 12) else { continue }
+        let .Some(offset) = later_word(mut reader, at, 4) else { continue }
+        let .Some(text) = moved(descriptor, 16) else { continue }
+        let .Some(name) = text_fingerprint_at(mut reader, text) else { continue }
+        if wanted.lookup((name, offset)) is .Some(index) { locators.insert(at, index) }
+    }
+    let counts: Vec<u32> = [0 for _ in 0..VTABLE_COUNT]
+    let first = ((8 - rdata % 8) % 8).to_u64()
+    let at = first
+    while at + 8 <= bytes.len() {
+        if narrow(std.bytes.load_u64_le(bytes, at), reader.pointer_base) is .Some(target) && locators.lookup(target) is .Some(index) {
+            counts[index] += 1
+            places[index] = .Ok(rdata + at.to_u32() + 8)
+        }
+        at += 8
+    }
+    for i in 0..VTABLE_COUNT { if counts[i] > 1 { places[i] = .Err(.Ambiguous) } }
+    places
+}
+priv fn later_word(mut reader: Reader, at: u32, offset: i64) -> Option<u32> needs { Source } { u32_at(mut reader, moved(at, offset)?) }
+
+/// How many pointers to code follow one another from `table` on.
+priv fn slot_count(mut reader: Reader, table: u32) -> u64 needs { Source } {
+    let count: u64 = 0
+    loop {
+        let .Some(at) = moved(table, 8 * count.to_i64()) else { break }
+        let .Some(target) = pointer_at(mut reader, at) else { break }
+        if !is_code(reader, target) { break }
+        count += 1
+        if count > 4096 { break }
+    }
+    count
+}
+
+priv fn shows_layout(witness: LayoutWitness, mut reader: Reader, ranges: [(u32, u32)], table: u32) -> bool needs { Source } {
+    let slot_start: Option<u32> = .None
+    if witness.slot is .Some(slot) {
+        let .Some(at) = moved(table, 8 * slot.to_i64()) else { return false }
+        slot_start = pointer_at(mut reader, at)
+        if slot_start.is_none() { return false }
+    }
+    for range in ranges {
+        let start = range.0
+        if range.1 - start != witness.len || (slot_start.is_some() && slot_start != .Some(start)) { continue }
+        let distance = [0u8; 4]
+        std.bytes.store_u32_le_slice(mut distance, 0, start.wrapping_sub(table))
+        if fingerprint(distance, NO_MASKS) != witness.position_hash || !is_code(reader, start) { continue }
+        if fingerprint_at(mut reader, start, witness.len.to_u64(), NO_MASKS) != .Some(witness.hash) { continue }
+        let .Some(callee) = witness.callee else { return true }
+        let call = std.bytes.load_i32_le(reader.scratch, callee.call_end.to_u64() - 4).to_i64()
+        let .Some(after) = moved(start, callee.call_end.to_i64()) else { continue }
+        let .Some(target) = moved(after, call) else { continue }
+        if is_code(reader, target) && fingerprint_at(mut reader, target, callee.len.to_u64(), NO_MASKS) == .Some(callee.hash) { return true }
+    }
+    false
+}
+
+/// Whether another proof than its constructors shows the layout of `vtable`.
+priv fn has_other_proof(layouts: Layouts, vtable: u64, mut reader: Reader, ranges: [(u32, u32)], table: u32) -> bool needs { Source } {
+    for (of, run) in layouts.rows {
+        if of != vtable { continue }
+        let holds = true
+        for row in run.from..run.from + run.count { if holds { holds = shows_layout(layout_witness_row(row), mut reader, ranges, table) } }
+        if holds { return true }
+    }
+    false
+}
+
+/// What a method table without any proof of its layout means: for itself, or for every site if readers stand on it.
+priv fn withhold(vtable: Vtable, index: u64, mut table: Result<u32, Reason>, mut layout: Option<Reason>) {
+    if vtable.witnesses.count > 0 && vtable.veto {
+        if layout.is_none() { layout = .Some(.Layout(index)) }
+    } else if table.is_ok() {
+        table = .Err(if vtable.witnesses.count == 0 { .Unwitnessed } else { .Layout(index) })
+    }
+}
+
+priv fn read_original(mut reader: Reader, at: u32, end: u32) -> Original needs { Source } {
+    let verified = std.num.min((end - at).to_u64(), ORIGINAL)
+    if !load(mut reader, at, verified) { return NO_ORIGINAL }
+    let original = NO_ORIGINAL
+    original.verified = verified
+    sys.bytes.copy(mut original.bytes[..verified], reader.scratch)
+    original
+}
+
+/// Finds everything in `image`. `layout_checked` says that the reference layouts hold for it.
+pub fn Located.locate(image: Image, layout_checked: bool) -> Located needs { Source } { search(image, layout_checked, .None) }
+/// The same for the build with this SHA-256, with what is known of that very build.
+pub fn Located.locate_build(image: Image, sha256: [u8; 32]) -> Located needs { Source } {
+    search(image, is_layout_checked(sha256), .Some(sha256))
+}
+/// The same from the bytes of an executable, for a game that would lie at `base`.
+pub fn Located.from_file(file: [u8], sha256: [u8; 32], base: u64) -> Located fails { exe.Withheld } {
+    let laid = FileImage.new(file, base)?
+    provide { Source.File(laid) } { Located.locate_build(laid.image(), sha256) }
+}
+
+priv fn search(image: Image, layout_checked: bool, identity: Option<[u8; 32]>) -> Located needs { Source } {
+    let reader = reader_of(image)
+    let ranges = unwind_ranges(mut reader)
+    let evidence: Option<BuildEvidence> = if identity is .Some(sha256) { build_evidence(sha256) } else { .None }
+    let signatures = [function_row(i) for i in 0..FUNCTION_COUNT]
+    let callees: Map<u64, Result<u32, Reason>> = Map.new()
+    if evidence is .Some(build) {
+        for row in build.functions.from..build.functions.from + build.functions.count {
+            let at = row * 32
+            let index = std.bytes.load_u64_le(CHANGED_FUNCTIONS, at)
+            signatures[index].head = std.bytes.load_u64_le(CHANGED_FUNCTIONS, at + 8)
+            signatures[index].hash = std.bytes.load_u64_le(CHANGED_FUNCTIONS, at + 16)
+            signatures[index].tail_hash = std.bytes.load_u64_le(CHANGED_FUNCTIONS, at + 24)
+            signatures[index].masks.count = 0
+            signatures[index].tail_masks.count = 0
+        }
+        for row in build.callees.from..build.callees.from + build.callees.count {
+            let (index, exact) = changed_callee(row)
+            callees.insert(index, match locate_exact(exact, mut reader, ranges) { .Ok(range) => .Ok(range.0), .Err(reason) => .Err(reason) })
+        }
+    }
+
+    let roots = find_roots(mut reader, ranges, signatures)
+    let by_name = vtable_places(mut reader)
+    let vtables = by_name.clone()
+    for i in 0..VTABLE_COUNT {
+        let .Ok(table) = vtables[i] else { continue }
+        let slots = vtable_row(i).slots
+        if evidence is .Some(build) { slots = slots_on(build, i, slots) }
+        if slot_count(mut reader, table) != slots { vtables[i] = .Err(.Shape) }
+    }
+
+    let banned: Vec<Option<Reason>> = [.None for _ in 0..FUNCTION_COUNT]
+    let functions: Vec<Result<u32, Reason>> = []
+    let globals: Vec<Result<u32, Reason>> = []
+    loop {
+        functions = [if banned[i] is .Some(reason) { Result<u32, Reason>.Err(reason) } else { roots[i] } for i in 0..FUNCTION_COUNT]
+        reach_functions(mut reader, ranges, signatures, vtables, banned, mut functions)
+        let failed = ban_doubtful(mut reader, ranges, signatures, vtables, functions, mut banned)
+        globals = [global_place(mut reader, global_row(i), functions, vtables) for i in 0..GLOBAL_COUNT]
+        if check_operands(mut reader, functions, globals, by_name, callees, mut banned) { failed = true }
+        if !failed { break }
+    }
+
+    let layout: Option<Reason> = .None
+    if !layout_checked {
+        let layouts = layouts_of(evidence)
+        for i in 0..VTABLE_COUNT {
+            let vtable = vtable_row(i)
+            let witnessed = vtable.witnesses.count > 0
+            for w in vtable.witnesses.from..vtable.witnesses.from + vtable.witnesses.count {
+                if functions[witness(w)].is_err() { witnessed = false }
+            }
+            if witnessed { continue }
+            if place(vtables, i) is .Some(table) && has_other_proof(layouts, i, mut reader, ranges, table) { continue }
+            withhold(vtable, i, mut vtables[i], mut layout)
+        }
+    }
+
+    let alternate_code: Map<u32, Result<CodeLocation, Reason>> = Map.new()
+    if layout.is_none() && identity is .Some(sha256) {
+        let run = code_alternatives(sha256)
+        for row in run.from..run.from + run.count {
+            let alternative = code_alternative_row(row)
+            let code = locate_exact(alternative.code, mut reader, ranges)
+            for site in alternative.sites.from..alternative.sites.from + alternative.sites.count {
+                let (key, offset) = code_site(site)
+                alternate_code.insert(key, match code {
+                    .Ok(range) => .Ok(CodeLocation { rva: range.0 + offset, function: range.0, end: range.1 })
+                    .Err(reason) => .Err(reason)
+                })
+            }
+        }
+    }
+    let originals = [original_of(mut reader, key_row(i), functions, signatures, alternate_code) for i in 0..KEY_COUNT]
+
+    if reader.unreadable {
+        functions = [.Err(.Unreadable) for _ in 0..FUNCTION_COUNT]
+        vtables = [.Err(.Unreadable) for _ in 0..VTABLE_COUNT]
+        globals = [.Err(.Unreadable) for _ in 0..GLOBAL_COUNT]
+        originals = [NO_ORIGINAL for _ in 0..KEY_COUNT]
+        alternate_code = Map.new()
+        layout = .Some(.Unreadable)
+    }
+    let by_live: Vec<(u32, u32, u64)> = []
+    let live_code_end: u32 = 0
+    for i in 0..FUNCTION_COUNT {
+        let .Ok(start) = functions[i] else { continue }
+        let end = start + signatures[i].len
+        by_live.push((start, end, i))
+        live_code_end = std.num.max(live_code_end, end)
+    }
+    by_live.sort()
+    let located = Located {
+        base: image.base
+        identity
+        postern_1_20_2: identity == .Some(exe.build.BUILD_1_20_2.exe_sha256) || identity == .Some(exe.build.BUILD_1_20_2_1.exe_sha256)
+        functions: move functions
+        vtables: move vtables
+        globals: move globals
+        by_live
+        live_code_end
+        places: pairs_of([])
+        keys: pairs_of([])
+        originals
+        alternate_code
+        layout
+        summary: Summary { functions: FUNCTION_COUNT, functions_found: 0, keys: KEY_COUNT, layout_checked, layout_verified: layout.is_none() }
+    }
+    count(mut located)
+    located
+}
+
+/// The functions whose fingerprint alone finds them.
+priv fn find_roots(mut reader: Reader, ranges: [(u32, u32)], signatures: [Function]) -> Vec<Result<u32, Reason>> needs { Source } {
+    let wanted: Map<u32, Vec<u64>> = Map.new()
+    for i in 0..FUNCTION_COUNT {
+        if !signatures[i].root { continue }
+        let same = wanted.remove(signatures[i].len) ?? []
+        same.push(i)
+        wanted.insert(signatures[i].len, move same)
+    }
+    let starts: Vec<u32> = [0 for _ in 0..FUNCTION_COUNT]
+    let hits: Vec<u64> = [0 for _ in 0..FUNCTION_COUNT]
+    for range in ranges {
+        let len = range.1 - range.0
+        let .Some(candidates) = wanted.get_view(len) else { continue }
+        if !load(mut reader, range.0, len.to_u64()) { continue }
+        for i in candidates.view_of() {
+            let masks = signatures[i].masks
+            if head(reader.scratch, masks) == signatures[i].head && fingerprint(reader.scratch, masks) == signatures[i].hash {
+                starts[i] = range.0
+                hits[i] += 1
+            }
+        }
+    }
+    let places: Vec<Result<u32, Reason>> = []
+    for i in 0..FUNCTION_COUNT {
+        places.push(
+            if !signatures[i].root { .Err(.Unreached) }
+            else if hits[i] == 1 { .Ok(starts[i]) }
+            else if hits[i] == 0 { .Err(.Changed) }
+            else { .Err(.Ambiguous) }
+        )
+    }
+    places
+}
+
+/// Finds the other functions through references, until none is new.
+priv fn reach_functions(mut reader: Reader, ranges: [(u32, u32)], signatures: [Function], vtables: [Result<u32, Reason>], banned: [Option<Reason>], mut functions: Vec<Result<u32, Reason>>) needs { Source } {
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..FUNCTION_COUNT {
+            let wanted = signatures[i]
+            if functions[i].is_ok() || wanted.edges.count == 0 || functions[i] == .Err(.Changed) || banned[i].is_some() { continue }
+            let found: Option<u32> = .None
+            let disagree = false
+            for e in wanted.edges.from..wanted.edges.from + wanted.edges.count {
+                let .Some(target) = reached_function(mut reader, edge_row(e), wanted, ranges, functions, vtables) else { continue }
+                if found is .Some(before) { if before != target { disagree = true } } else { found = .Some(target) }
+            }
+            if disagree { functions[i] = .Err(.Disagree) }
+            else if found is .Some(target) {
+                functions[i] = .Ok(target)
+                changed = true
+            }
+        }
+    }
+}
+
+/// Bans functions that another reference, found later, places elsewhere.
+priv fn ban_doubtful(mut reader: Reader, ranges: [(u32, u32)], signatures: [Function], vtables: [Result<u32, Reason>], functions: [Result<u32, Reason>], mut banned: Vec<Option<Reason>>) -> bool needs { Source } {
+    let failed = false
+    for i in 0..FUNCTION_COUNT {
+        let wanted = signatures[i]
+        let .Ok(start) = functions[i] else { continue }
+        if wanted.root || banned[i].is_some() { continue }
+        for e in wanted.edges.from..wanted.edges.from + wanted.edges.count {
+            let .Some(target) = reached_function(mut reader, edge_row(e), wanted, ranges, functions, vtables) else { continue }
+            if target == start { continue }
+            banned[i] = .Some(.Disagree)
+            failed = true
+            break
+        }
+    }
+    failed
+}
+
+/// Bans functions with an operand that leads elsewhere than in the reference build.
+priv fn check_operands(mut reader: Reader, functions: [Result<u32, Reason>], globals: [Result<u32, Reason>], vtables: [Result<u32, Reason>], callees: Map<u64, Result<u32, Reason>>, mut banned: Vec<Option<Reason>>) -> bool needs { Source } {
+    let failed = false
+    for i in 0..CHECK_COUNT {
+        let check = check_row(i)
+        let .Ok(start) = functions[check.function] else { continue }
+        let reason: Option<Reason> = .None
+        if check.target is .Internal(offset) {
+            let stored: Option<u32> = if moved(start, check.field.to_i64()) is .Some(at) { u32_at(mut reader, at) } else { .None }
+            if stored != moved(start, offset.to_i64()) { reason = .Some(.Retargeted) }
+        } else {
+            let target: Result<u32, Reason> = match check.target {
+                .Function(f) => callees.lookup(f) ?? functions[f]
+                .Global(g) => globals[g]
+                .Vtable(v) => vtables[v]
+                .Inside(f, offset) => inside(functions[f], offset)
+                .Internal(_) => .Err(.Unreached)
+            }
+            reason = verdict(target, operand(mut reader, functions, check.function, check.field, check.end))
+        }
+        if reason.is_some() && banned[check.function].is_none() {
+            banned[check.function] = reason
+            failed = true
+        }
+    }
+    failed
+}
+priv fn inside(function: Result<u32, Reason>, offset: u32) -> Result<u32, Reason> {
+    let .Ok(start) = function else { return function }
+    if moved(start, offset.to_i64()) is .Some(at) { .Ok(at) } else { .Err(.Unreached) }
+}
+
+priv fn original_of(mut reader: Reader, key: Key, functions: [Result<u32, Reason>], signatures: [Function], alternate_code: Map<u32, Result<CodeLocation, Reason>>) -> Original needs { Source } {
+    let .Code(f) = key.kind else { return NO_ORIGINAL }
+    if alternate_code.lookup(key.rva) is .Some(location) {
+        let .Ok(location) = location else { return NO_ORIGINAL }
+        return read_original(mut reader, location.rva, location.end)
+    }
+    let .Ok(start) = functions[f] else { return NO_ORIGINAL }
+    let function = signatures[f]
+    let end = start + function.len
+    if function.tail > 0 && fingerprint_at(mut reader, end, function.tail, function.tail_masks) == .Some(function.tail_hash) {
+        end += function.tail.to_u32()
+    }
+    read_original(mut reader, start + (key.rva - function.reference), end)
+}

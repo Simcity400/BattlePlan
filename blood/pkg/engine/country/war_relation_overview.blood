@@ -1,0 +1,50 @@
+namespace engine.country
+
+@derive(Copy)
+pub struct WarRelationOverview {}
+
+@derive(Copy, Eq)
+pub struct CountrySource { pub country: u32, pub slot: u32, pub diplomacy: u64 }
+
+pub struct DiscoveryCache {}
+
+@derive(Copy, Eq)
+pub struct OwnedRow {
+    pub source: WarRelationOverviewSource
+    pub owner: u32
+    pub ordinal: u32
+    pub first_country: u32
+    pub second_country: u32
+    pub retired: u8
+    pub first_goal_count: u32
+    pub second_goal_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct WarRelationOverviewCountryRow {
+    pub country: u32
+    pub major: u8
+    pub divisions: i32
+    pub factories: i32
+    pub view_subject: u8
+    pub score_available: u8
+}
+
+@derive(Copy, Eq)
+pub struct WarRelationOverviewDemand { pub owned: u64, pub goals: u64, pub relations: u64 }
+
+@derive(Copy, Eq)
+pub struct WarRelationOverviewSource { pub relation: u64, pub diplomacy: u64, pub owner_slot: u32, pub first_slot: u32, pub second_slot: u32 }
+
+pub fn WarRelationOverview.demand(state: u64) -> WarRelationOverviewDemand needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn WarRelationOverview.walk_cached_with_owners(state: u64, mut output: Vec<OwnedRow>, mut goals: Vec<WarRelationGoalsRelationRow>, mut scores: Vec<WarRelationOverviewCountryRow>, mut cache: DiscoveryCache, owners: (engine.memory.Country, u64) -> (), certify: () -> bool) -> [engine.memory.Outcome; 3] needs { engine.memory.Game } { sys.missing() }
+pub fn DiscoveryCache.new(countries: u64, relations: u64) -> DiscoveryCache { sys.missing() }
+pub fn DiscoveryCache.try_new(countries: u64, relations: u64) -> DiscoveryCache { sys.missing() }
+pub fn DiscoveryCache.country_sources(cache: DiscoveryCache) -> Vec<CountrySource> { sys.missing() }
+pub fn DiscoveryCache.viewpoint(cache: DiscoveryCache) -> u32 fails { engine.memory.Refused } { sys.missing() }
+pub fn DiscoveryCache.invalidate(mut cache: DiscoveryCache) { sys.missing() }
+pub fn DiscoveryCache.held_rows(cache: DiscoveryCache) -> Option<[OwnedRow]> from { cache } { sys.missing() }
+pub fn DiscoveryCache.carried(cache: DiscoveryCache) -> bool { sys.missing() }
+pub fn DiscoveryCache.grow(mut cache: DiscoveryCache, countries: u64, relations: u64) { sys.missing() }
+pub fn DiscoveryCache.try_grow(mut cache: DiscoveryCache, countries: u64, relations: u64) { sys.missing() }
+pub fn DiscoveryCache.allocated_bytes(cache: DiscoveryCache) -> u64 { sys.missing() }

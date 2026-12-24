@@ -1,0 +1,6 @@
+namespace engine.events
+
+@derive(Copy)
+pub struct NavyLedgerMutations {}
+
+pub fn NavyLedgerMutations.mutations() -> [AdvisorMutationsMutationSite; 2] { sys.missing() }

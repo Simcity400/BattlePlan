@@ -1,0 +1,15 @@
+namespace engine.intel
+
+@derive(Copy)
+pub struct CountryOperationTokenManager {}
+
+pub const CountryOperationTokenManager.COUNTRY: engine.memory.Field<CountryOperationTokenManager, u64> = engine.memory.Field { offset: 0x8 }
+pub const CountryOperationTokenManager.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a39558 }
+
+@derive(Copy, Eq)
+pub struct CountryOperationTokenManagerRow { pub owner: u32, pub target: u32, pub tokens_start: u64, pub tokens_len: u64 }
+
+@derive(Eq)
+pub struct CountryOperationTokenManagerWalk { pub outcome: engine.memory.Outcome, pub tokens_len: u64, pub required_tokens: u64 }
+
+pub fn CountryOperationTokenManager.walk(game_state: u64, mut output: Vec<CountryOperationTokenManagerRow>, mut tokens: Vec<u32>) -> CountryOperationTokenManagerWalk needs { engine.memory.Game } { sys.missing() }
