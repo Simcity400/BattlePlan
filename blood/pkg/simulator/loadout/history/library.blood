@@ -1,0 +1,65 @@
+/// How a country starts: its history files, run as the game runs them, with its orders of battle.
+///
+/// This file: what of the game's files that stands on.
+namespace simulator.loadout.history
+
+pub struct Library {
+    /// The names that scripts are read with, for whoever reads more of the same files.
+    pub names: content.script.key_names.KeyNames
+    pub equipment: content.names.equipment.Database
+    pub ideas: content.politics.ideas.IdeaContent
+    pub dynamics: content.politics.dynamic_modifiers.Database
+    pub triggers: content.script.scripted_trigger_grammar.ScriptedTriggers
+    /// The names of the DLC.
+    pub dlc: std.BTreeSet<str>
+    /// The history files of each country, by its tag in capitals, in the order in which the game reads them. A country can have several.
+    pub files: Vec<(str, Vec<u8>)>
+    /// Everybody who can lead a navy, by the token as the files write it.
+    pub admirals: std.BTreeMap<str, Admiral>
+    /// Sorted by the token.
+    pub officials: Vec<Official>
+    /// The files of characters that can't be read to their end, and why.
+    pub unread: Vec<str>
+    priv effects: content.names.scripted_effects.ScriptedEffects
+    /// Of each grand doctrine its folder and tracks, and of each subdoctrine its track.
+    priv doctrines: Doctrines
+}
+priv struct Doctrines { grand: std.BTreeMap<str, Grand>, tracks: std.BTreeMap<str, str> }
+priv struct Grand { folder: str, naval: bool, tracks: Vec<str> }
+
+/// An admiral as the files have him. Name and portrait are keys, or already texts where a file writes them out.
+@derive(Eq)
+pub struct Admiral {
+    pub token: str
+    pub name: str
+    pub portrait: Option<str>
+    pub skill: i32
+    pub attack: i32
+    pub defence: i32
+    pub maneuvering: i32
+    pub coordination: i32
+    pub traits: Vec<str>
+    /// What must hold for him to be there and nobody can say from the files alone, as script.
+    pub conditions: Vec<str>
+}
+
+/// An advisor, who counts as a spirit of his country.
+@derive(Eq)
+pub struct Official {
+    /// The name of the spirit in small letters.
+    pub token: str
+    pub role: content.names.characters.AdvisorRole
+    pub portrait: Option<str>
+}
+
+/// Reads all of it. `Content.read` does; ask for another one only when starts come from files that differ from the content's. That is so when
+/// `starts.context_digest() != layers.context_digest()`: a recording carries its own files, and starts are read from the installed ones.
+///
+/// Most of the time that `Content.read` takes. `rules` as there.
+pub fn Library.read(layers: content.layers.Layers, defines: Result<content.defines_values.Defines, content.Failure>, rules: Result<Vec<exe.auxiliary.Rule>, content.Refused>) -> Library needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// Whether the conditions in a block of script hold, all of them; none when nobody can say. It knows `and`, `or`, `not`, `always`, the DLC and
+/// the triggers that the files write themselves, and asks `leaf` about any other.
+///
+///     let is_for = library.holds(allowed, { item => if item.keyword_is("tag") && item.value.scalar_str() is .Some(own) { .Some(own == "ENG") } else { .None } })
+pub fn Library.holds(library: Library, items: [content.parser.Item], leaf: (content.parser.Item) -> Option<bool>) -> Option<bool> { sys.missing() }

@@ -1,0 +1,25 @@
+/// Battles, fleets and designs as a line of text that players send each other: `BPN1.` and the letters of base64url, without padding,
+/// over a checksum and the packed JSON. Blanks and line breaks in it are passed over.
+namespace naval.setup
+
+/// What a code holds.
+@derive(Eq, game.json.Serde)
+pub enum Shared { Battle(Setup), Fleet(Side), Design(Design) }
+
+@derive(Eq)
+pub enum ShareError {
+    NotACode
+    NewerVersion
+    /// `why` is for us; the user reads the same words for every damage.
+    Damaged { why: str }
+}
+/// What `{error}` prints in Rust, without a full stop.
+pub fn ShareError.text(error: ShareError) -> str { sys.missing() }
+
+/// Reads a code from anywhere. Whether the game has what it names is `Catalogue.missing`'s question.
+pub fn Shared.of_code(text: str) -> Shared needs { codec.zstd.Library } fails { ShareError } { sys.missing() }
+pub fn Shared.code(shared: Shared) -> str needs { codec.zstd.Library } fails { ShareError } { sys.missing() }
+/// The code of a battle, a fleet or a design that stays where it is: the same bytes as `Shared.code`, without a copy of it.
+pub fn Setup.code(setup: Setup) -> str needs { codec.zstd.Library } fails { ShareError } { sys.missing() }
+pub fn Side.code(side: Side) -> str needs { codec.zstd.Library } fails { ShareError } { sys.missing() }
+pub fn Design.code(design: Design) -> str needs { codec.zstd.Library } fails { ShareError } { sys.missing() }

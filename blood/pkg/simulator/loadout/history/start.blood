@@ -1,0 +1,79 @@
+/// A country on the day a game begins. Names are keys, as the files write them.
+namespace simulator.loadout.history
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Date { pub year: u16, pub month: u8, pub day: u8 }
+
+@derive(Eq)
+pub struct Start {
+    pub tag: str
+    pub date: Date
+    pub capital: Option<u32>
+    pub cosmetic_tag: Option<str>
+    pub ruling_party: Option<str>
+    /// In small letters.
+    pub technologies: std.BTreeSet<str>
+    pub ideas: Vec<str>
+    /// Of each spirit with values from a script those that a naval battle knows.
+    pub bonuses: std.BTreeMap<str, std.BTreeMap<str, i64>>
+    pub focuses: Vec<str>
+    /// By the names of their folders.
+    pub doctrines: Vec<School>
+    pub designs: Vec<StartDesign>
+    pub fleets: Vec<Fleet>
+    /// Those of the country that can lead a navy (`Library.admirals`), in the order in which they are recruited.
+    pub admirals: Vec<str>
+    /// Those that the files make on the spot.
+    pub created_admirals: Vec<Admiral>
+    /// What could not be followed, a sentence each, in the order in which it was met; at the end `Library.unread`.
+    pub skipped: Vec<str>
+}
+/// The doctrines of one folder.
+@derive(Eq)
+pub struct School {
+    pub naval: bool
+    pub grand: str
+    /// By the place of the track.
+    pub subdoctrines: std.BTreeMap<u64, str>
+    pub mastery: std.BTreeMap<str, i64>
+}
+@derive(Eq)
+pub struct StartDesign {
+    pub name: str
+    pub hull: str
+    pub modules: std.BTreeMap<str, str>
+    pub upgrades: std.BTreeMap<str, u8>
+    pub maker: Option<str>
+    pub role_icon: Option<i32>
+    pub obsolete: bool
+}
+@derive(Eq)
+pub struct Fleet { pub name: str, pub naval_base: Option<u32>, pub forces: Vec<Force> }
+@derive(Eq)
+pub struct Force { pub name: str, pub location: Option<u32>, pub ships: Vec<StartShip> }
+@derive(Eq)
+pub struct StartShip {
+    pub name: str
+    /// The type of ship.
+    pub class: str
+    pub hull: str
+    /// The name of her design, and the country it is from.
+    pub design: Option<str>
+    pub designer: str
+    pub experience: Option<i64>
+    pub pride: bool
+}
+
+/// The country on each of these days, in their order. A day on which it has no history fails with the cause `.NotFound`. The country's
+/// own files are read once for all days, its orders of battle for each. `layers` are those the library was read from, or others with
+/// the same `context_digest`.
+///
+/// Some files to read and run: in a job, many countries side by side.
+///
+///     for start in own.library.starts(layers, "GER", [Date { year: 1936, month: 1, day: 1 }]) {
+///         match start { .Ok(start) => .., .Err(failure) if failure.cause == .NotFound => .., .Err(failure) => fail failure.clone() }
+///     }
+pub fn Library.starts(library: Library, layers: content.layers.Layers, tag: str, dates: [Date]) -> Vec<Result<Start, content.Failure>> needs { content.Reading } { sys.missing() }
+
+/// The design with this name for this hull; of several the one that was made last. Letters of the hull may differ in case.
+pub fn Start.design(start: Start, hull: str, name: str) -> Option<view StartDesign> from { start } { sys.missing() }

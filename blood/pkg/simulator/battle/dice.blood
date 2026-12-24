@@ -1,0 +1,15 @@
+/// The game's dice.
+namespace simulator.battle
+
+/// A hash of the seed and of how many rolls went before. The same seed and the same number of rolls give the same battle.
+@derive(Copy, Eq)
+pub struct Dice { priv seed: u32, priv rolls: u32 }
+pub fn Dice.new(seed: u32) -> Dice { sys.missing() }
+/// 0 to 99,999.
+pub fn Dice.roll(mut dice: Dice) -> i64 { sys.missing() }
+/// A place in `weights`, the likelier the heavier. It rolls once, also when no weight is above 0 and there is no answer.
+///
+///     Dice.new(1).choose([0, 5, 0]) == .Some(1)
+pub fn Dice.choose(mut dice: Dice, weights: [i64]) -> Option<u64> { sys.missing() }
+/// How many rolls there were. It wraps, as the hash does.
+pub fn Dice.count(dice: Dice) -> u32 { sys.missing() }

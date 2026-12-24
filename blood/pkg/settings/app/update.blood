@@ -1,0 +1,244 @@
+/// New versions of the app: looked for, downloaded and installed.
+namespace settings.app
+
+const FIRST_CHECK_SECONDS: f64 = 15.0
+const CHECK_EVERY_SECONDS: f64 = 240.0
+
+@derive(Copy, Eq, game.json.Serde)
+pub enum Offer { Update, Downgrade }
+@derive(Eq, game.json.Serde)
+pub struct ReleaseHighlight { pub label: str, pub detail: str }
+@derive(Eq, game.json.Serde)
+pub struct ReleaseNote {
+    pub version: str
+    pub date: Option<str>
+    pub changes: u32
+    @game.json.Serde(default: true) pub more: Option<u32>
+    pub highlights: Option<Vec<ReleaseHighlight>>
+    pub pulls: Vec<(u64, str)>
+}
+@derive(Eq, game.json.Serde)
+pub struct OfVersion { pub version: str }
+@derive(Eq, game.json.Serde)
+pub struct Offered { pub version: str, pub offer: Offer }
+@derive(Eq, game.json.Serde)
+pub struct OfferedWithNotes { pub version: str, pub offer: Offer, pub notes: Vec<ReleaseNote> }
+@derive(Eq, game.json.Serde)
+pub struct Because { pub why: str }
+@derive(Eq, game.json.Serde)
+pub enum Found {
+    NoStableRelease
+    @game.json.Serde(fields: true) UpToDate(OfVersion)
+    @game.json.Serde(fields: true) Available(Offered)
+    @game.json.Serde(fields: true) AvailableWithNotes(OfferedWithNotes)
+    @game.json.Serde(fields: true) Disabled(Because)
+}
+@derive(Eq)
+pub enum Updating {
+    Disabled { why: str }
+    Idle
+    /// `kept` is an offer that stands while it is looked for a newer one.
+    Checking { token: settings.machine.Token, asked: bool, kept: Option<KeptOffer> }
+    NoStableRelease
+    UpToDate { version: str }
+    CheckFailed { why: str }
+    Available(Offered)
+    Downloading { token: settings.machine.Token, of: Offered, percent: u8 }
+    DownloadFailed { of: Offered, why: str }
+    Downloaded(Offered)
+    /// It is there and can't be installed here.
+    Blocked { of: Offered, why: str }
+    Installing { token: settings.machine.Token, of: Offered }
+    InstallFailed { of: Offered, why: str }
+}
+/// An offer, and why its download failed if it did.
+@derive(Eq)
+pub struct KeptOffer { pub of: Offered, pub failed: Option<str> }
+
+@derive(Eq, game.json.Serde)
+pub struct CheckedVersion { pub token: settings.machine.Token, pub found: Found }
+@derive(Copy, Eq, game.json.Serde)
+pub struct DownloadProgress { pub token: settings.machine.Token, pub percent: u8 }
+@derive(Eq, game.json.Serde)
+pub struct DownloadedVersion { pub token: settings.machine.Token, pub blocked: Option<str> }
+@derive(Eq, game.json.Serde)
+pub enum UpdateEvent {
+    Check
+    Download
+    Tick(f64)
+    @game.json.Serde(fields: true) Checked(CheckedVersion)
+    @game.json.Serde(fields: true) NotChecked(settings.campaigns.Failed)
+    @game.json.Serde(fields: true) Progress(DownloadProgress)
+    @game.json.Serde(fields: true) Downloaded(DownloadedVersion)
+    @game.json.Serde(fields: true) NotDownloaded(settings.campaigns.Failed)
+    @game.json.Serde(fields: true) NotInstalled(settings.campaigns.Failed)
+}
+pub fn UpdateEvent.reply(event: UpdateEvent) -> Option<settings.machine.Token> {
+    match event {
+        .Checked(e) => .Some(e.token)
+        .NotChecked(e) => .Some(e.token)
+        .Progress(e) => .Some(e.token)
+        .Downloaded(e) => .Some(e.token)
+        .NotDownloaded(e) => .Some(e.token)
+        .NotInstalled(e) => .Some(e.token)
+        _ => .None
+    }
+}
+@derive(Copy, Eq)
+pub enum UpdateEffect { Check { token: settings.machine.Token }, Download { token: settings.machine.Token }, Install { token: settings.machine.Token } }
+const NOTHING_TO_INSTALL: str = "No update has been downloaded."
+const WAIT_TO_CHANGE: str = "Wait for the update to finish before changing the channel."
+pub const CHECK_FAILED_NOTICE: str = "update check"
+pub const DOWNLOAD_FAILED_NOTICE: str = "update download"
+pub const DOWNLOADED_NOTICE: str = "update downloaded"
+
+@derive(Eq)
+pub struct Update { priv state: Updating, priv due: f64, priv mint: settings.machine.Mint, priv release_notes: Vec<ReleaseNote> }
+/// `disabled` says why this installation can't update itself.
+pub fn Update.new(disabled: Option<str>) -> Update {
+    Update { state: if disabled is .Some(why) { .Disabled { why: why.clone() } } else { .Idle }, due: FIRST_CHECK_SECONDS, mint: settings.machine.Mint.new(), release_notes: [] }
+}
+pub fn Update.state(update: Update) -> view Updating from { update } { update.state }
+pub fn Update.release_notes(update: Update) -> view Vec<ReleaseNote> from { update } { update.release_notes }
+pub fn Update.kind(update: Update) -> str {
+    match update.state {
+        .Disabled { .. } => "disabled"
+        .Idle => "idle"
+        .Checking { .. } => "checking"
+        .NoStableRelease => "no-stable-release"
+        .UpToDate { .. } => "up-to-date"
+        .CheckFailed { .. } => "check-failed"
+        .Available(_) => "available"
+        .Downloading { .. } => "downloading"
+        .DownloadFailed { .. } => "download-failed"
+        .Downloaded(_) => "downloaded"
+        .Blocked { .. } => "blocked"
+        .Installing { .. } => "installing"
+        .InstallFailed { .. } => "install-failed"
+    }
+}
+pub fn Update.awaited(update: Update) -> Option<settings.machine.Token> {
+    match update.state {
+        .Checking { token, .. } => .Some(token)
+        .Downloading { token, .. } => .Some(token)
+        .Installing { token, .. } => .Some(token)
+        _ => .None
+    }
+}
+/// Why it can't be installed now.
+pub fn Update.install_refusal(update: Update) -> Option<str> {
+    match update.state {
+        .Blocked { why, .. } => .Some(why.clone())
+        .Downloaded(_) => .None
+        .InstallFailed { .. } => .None
+        _ => .Some(NOTHING_TO_INSTALL)
+    }
+}
+fn Update.channel_locked(update: Update) -> Option<str> { if update.state is .Downloading { .. } | .Installing { .. } { .Some(WAIT_TO_CHANGE) } else { .None } }
+priv fn notice_of(about: str, text: str) -> Option<settings.machine.Notice> { .Some(settings.machine.Notice { about: .Fact(about.clone()), text: text.clone(), dismissal: .ByUserOrNext }) }
+/// What the user is told about an event, before it is taken.
+pub fn Update.told(update: Update, event: UpdateEvent) -> Option<settings.machine.Notice> {
+    if event.reply() is .Some(token) && update.awaited() != .Some(token) { return .None }
+    if update.state is .Checking { asked, .. } && asked && event is .NotChecked(e) { return notice_of(CHECK_FAILED_NOTICE, e.why) }
+    let .Downloading { of, .. } = update.state else { return .None }
+    if event is .NotDownloaded(e) { return notice_of(DOWNLOAD_FAILED_NOTICE, e.why) }
+    if event is .Downloaded(e) && e.blocked.is_none() { notice_of(DOWNLOADED_NOTICE, "BattlePlan ${of.version} is ready. Restart from the update button to install it.") } else { .None }
+}
+
+priv fn Update.look(mut update: Update, asked: bool, kept: Option<KeptOffer>) -> UpdateEffect {
+    let token = update.mint.next()
+    update.state = .Checking { token, asked, kept: kept.clone() }
+    update.due = CHECK_EVERY_SECONDS
+    .Check { token }
+}
+/// Looks again. An offer that stood stands on until the answer is there.
+priv fn Update.look_again(mut update: Update, asked: bool) -> UpdateEffect {
+    let kept: Option<KeptOffer> = match update.state {
+        .Checking { kept: held, .. } => held.clone()
+        .Available(of) => .Some(KeptOffer { of: of.clone(), failed: .None })
+        .DownloadFailed { of, why } => .Some(KeptOffer { of: of.clone(), failed: .Some(why.clone()) })
+        _ => .None
+    }
+    update.look(asked, kept)
+}
+priv fn Update.looks_again(update: Update) -> bool { update.state is .Idle | .NoStableRelease | .UpToDate { .. } | .CheckFailed { .. } | .Available(_) | .DownloadFailed { .. } }
+/// The user follows other versions now.
+pub fn Update.follow_channel(mut update: Update) -> UpdateEffect fails { settings.machine.Undone } {
+    if update.state is .Disabled { .. } | .Downloading { .. } | .Installing { .. } { fail .NotNow }
+    update.release_notes = []
+    update.look(true, .None)
+}
+pub fn Update.install(mut update: Update) -> UpdateEffect fails { settings.machine.Undone } {
+    let of: Offered = match update.state {
+        .Blocked { why, .. } => fail settings.machine.refused(why)
+        .Installing { .. } => fail .Unchanged
+        .Downloaded(own) => own.clone()
+        .InstallFailed { of: own, .. } => own.clone()
+        _ => fail settings.machine.refused(NOTHING_TO_INSTALL)
+    }
+    let token = update.mint.next()
+    update.state = .Installing { token, of }
+    .Install { token }
+}
+pub fn Update.step(mut update: Update, event: UpdateEvent) -> Option<UpdateEffect> fails { settings.machine.Undone } {
+    if event.reply() is .Some(token) { settings.machine.check_awaited(token, update.awaited())? }
+    let state = update.state.clone()
+    match event {
+        .Check => {
+            if !update.looks_again() && !(state is .Checking { .. }) { fail .NotNow }
+            return .Some(update.look_again(true))
+        }
+        .Tick(seconds) => {
+            if !(seconds.is_finite() && seconds > 0.0) || !update.looks_again() { fail .NotNow }
+            update.due -= seconds
+            return if update.due > 0.0 { .None } else { .Some(update.look_again(false)) }
+        }
+        .Checked(e) => {
+            if !(state is .Checking { .. }) { fail .NotNow }
+            update.release_notes = []
+            update.state = match e.found {
+                .NoStableRelease => .NoStableRelease
+                .UpToDate(own) => .UpToDate { version: own.version.clone() }
+                .Available(of) => .Available(of.clone())
+                .AvailableWithNotes(own) => .Available(Offered { version: own.version.clone(), offer: own.offer })
+                .Disabled(own) => .Disabled { why: own.why.clone() }
+            }
+            if e.found is .AvailableWithNotes(own) { update.release_notes = own.notes.clone() }
+        }
+        .NotChecked(e) => {
+            let .Checking { kept, .. } = state else { fail .NotNow }
+            update.state = .CheckFailed { why: e.why.clone() }
+            if kept is .Some(held) { update.state = if held.failed is .Some(why) { .DownloadFailed { of: held.of.clone(), why: why.clone() } } else { .Available(held.of.clone()) } }
+        }
+        .Download => {
+            let of: Offered = match state {
+                .Available(own) => own.clone()
+                .Downloading { of: own, .. } => own.clone()
+                .DownloadFailed { of: own, .. } => own.clone()
+                _ => fail .NotNow
+            }
+            let token = update.mint.next()
+            update.state = .Downloading { token, of, percent: 0 }
+            return .Some(.Download { token })
+        }
+        .Progress(e) => {
+            let .Downloading { token, of, percent } = state else { fail .NotNow }
+            let next = std.num.min(e.percent, 100)
+            if percent == next { fail .Unchanged }
+            update.state = .Downloading { token, of, percent: next }
+        }
+        .Downloaded(e) => {
+            let .Downloading { of, .. } = state else { fail .NotNow }
+            update.state = if e.blocked is .Some(why) { .Blocked { of, why: why.clone() } } else { .Downloaded(of) }
+        }
+        .NotDownloaded(e) => {
+            let .Downloading { of, .. } = state else { fail .NotNow }
+            update.state = .DownloadFailed { of, why: e.why.clone() }
+        }
+        .NotInstalled(e) => {
+            let .Installing { of, .. } = state else { fail .NotNow }
+            update.state = .InstallFailed { of, why: e.why.clone() }
+        }
+    }
+    .None
+}

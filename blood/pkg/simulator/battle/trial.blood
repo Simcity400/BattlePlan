@@ -1,0 +1,173 @@
+/// Fighting a battle, as often as one likes, and what comes out of it. Sides are 0 and 1, ships, admirals and wings are places
+/// in the lists of the operation.
+///
+///     let trial = Trial.new(rules, operation, wings)
+///     let room = Room.new()
+///     for seed in 0..256u32 { tally.count(trial.fight(mut room, seed)?) }
+///     let (typical, hours) = trial.watch(mut room, 17)?
+namespace simulator.battle
+
+@derive(Copy, Eq)
+pub enum Phase {
+    /// Not in the battle yet, or never.
+    Away
+    /// Hours until she is there.
+    Arriving(i32)
+    Waiting
+    Engaged
+    Escaping
+    Escaped
+    Sunk
+}
+/// What a ship lost her strength to. Lists by cause are in this order.
+@derive(Copy, Eq, Hash, Ord, std.arena.Ordinal)
+pub enum Cause { HeavyGuns, LightGuns, Torpedoes, DepthCharges, Aircraft, Damage }
+
+@derive(Copy, Eq)
+pub enum Choice { Fights, Runs }
+/// What a side has found: a task force, or so many convoys of a group (`Waters.convoys`).
+@derive(Copy, Eq)
+pub enum Quarry { TaskForce(u64), Convoys { group: u64, caught: i32 } }
+/// A task force has found somebody and wants to fight, or not.
+@derive(Copy, Eq)
+pub struct Sighting { pub side: u64, pub force: u64, pub quarry: Quarry, pub hours: i32, pub choice: Choice }
+/// The battle begins, after so many hours of looking.
+@derive(Copy, Eq)
+pub struct Engagement { pub hours: i32, pub attacker: u64, pub quarry: Quarry, pub choices: [Choice; 2] }
+/// A task force that joins later, in hours from the beginning of the battle.
+@derive(Copy, Eq)
+pub struct Reinforcement { pub side: u64, pub force: u64, pub hours: i32 }
+/// A mine. `ship` counts from the force's first ship.
+@derive(Copy, Eq)
+pub struct Mined { pub hour: i32, pub side: u64, pub force: u64, pub ship: u64, pub strength: i64, pub organisation_factor: i64 }
+/// How the two sides met. `called` are the attacker's task forces in the engagement. All is empty in a battle that began at once.
+@derive(Eq, Default)
+pub struct Contact {
+    pub sightings: Vec<Sighting>, pub engagement: Option<Engagement>, pub called: Vec<u64>, pub reinforcements: Vec<Reinforcement>, pub mined: Vec<Mined>
+}
+
+/// How a battle ended for one ship. One that was saved from sinking has escaped.
+@derive(Copy, Eq)
+pub struct Fate {
+    pub phase: Phase, pub strength: i64, pub organisation: i64
+    /// By `Cause`.
+    pub dealt: [i64; 6], pub received: [i64; 6]
+    pub criticals: u32
+    /// By what, and by which ship of the other side if one did it.
+    pub sunk_by: Option<(Cause, Option<u64>)>
+    pub sunk_hour: Option<i32>
+    pub rescued: bool
+}
+
+@derive(Eq)
+pub struct Outcome {
+    pub seed: u32
+    pub contact: Contact
+    /// Whether they met. If not, there are no fates, and all but the seed and the contact says nothing.
+    pub fought: bool
+    pub hours: i32
+    /// The side that lost fewer ships.
+    pub winner: Option<u64>
+    pub fates: [Vec<Fate>; 2]
+    pub lost_cost: [i64; 2]
+    pub lost_planes: [i32; 2]
+    /// The worst screening of the capitals in any hour that had some, and the positioning at the beginning.
+    pub least_cover: [i64; 2]
+    pub first_position: [i64; 2]
+}
+
+/// How well a side is placed, and where each part of it comes from.
+@derive(Copy, Eq, Default)
+pub struct Position {
+    pub value: i64, pub base: i64, pub command: i64, pub initial_defence: i64, pub escort: i64, pub detection: i64, pub larger_fleet: i64, pub carrier_air: i64
+    pub late_arrivals: i64
+}
+/// How well the screens cover the capitals, and both cover those behind.
+@derive(Copy, Eq, Default)
+pub struct Cover { pub capitals: i64, pub rear: i64 }
+/// The ships of a side that fight in an hour.
+@derive(Copy, Eq, Default)
+pub struct Fleet {
+    pub ships: u32, pub capitals: u32, pub screens: u32, pub carriers: u32, pub convoys: u32, pub submarines: u32, pub surface_detection: i64
+    pub carrier_planes: i64, pub carrier_fill: i64
+}
+@derive(Copy, Eq, Default)
+pub struct Standing { pub position: Position, pub cover: Cover, pub fleet: Fleet }
+
+/// How fast a ship gets away in a day, in parts and as a sum that is never below 0.
+@derive(Copy, Eq, Default)
+pub struct Escape { pub base: i64, pub duration: i64, pub ship_speed: i64, pub unseen: i64, pub total: i64 }
+/// A ship at the end of an hour.
+@derive(Eq)
+pub struct Sight {
+    pub phase: Phase, pub strength: i64, pub maximum_strength: i64, pub organisation: i64, pub maximum_organisation: i64
+    /// How far she has got away, 100,000 for all the way.
+    pub escape: i64
+    /// All 0 unless she is escaping.
+    pub escapes: Escape
+    /// A submarine that nobody sees.
+    pub hidden: bool
+    pub criticals: u32
+    /// By `Cause`.
+    pub dealt: [i64; 6], pub received: [i64; 6]
+    /// The first wing of each flight she shot at, and how many of its planes fell.
+    pub shot_down: Vec<(u64, i32)>
+    pub sunk_by: Option<(Cause, Option<u64>)>
+}
+/// How much of a carrier's flight takes off, and what decides it.
+@derive(Copy, Eq, Default)
+pub struct Sortie { pub base: i64, pub bonus: i64, pub fighter_bonus: i64, pub crowding: i64, pub weather: i64, pub night: i64, pub organisation: i64, pub flown: i64 }
+/// A wing at the end of an hour. `grounded`: less than half of it takes off.
+@derive(Copy, Eq)
+pub struct Squadron { pub planes: i32, pub aloft: bool, pub grounded: bool, pub joined: Option<i32>, pub sortie: Sortie }
+/// What a wing has done so far: planes lost, enemy flights (their first wing) and how many of their planes it shot down, ships it
+/// hit, how much strength that took, and whether the last hit sank her.
+@derive(Eq, Default)
+pub struct Log { pub lost: i32, pub kills: Vec<(u64, i32)>, pub hits: Vec<(u64, i64, bool)> }
+/// Who commands a side. While he rests he gives nothing: `heeded` is false and both sums are empty.
+@derive(Copy, Eq)
+pub struct Command { pub admiral: u64, pub level: i32, pub skills: [u64; 4], pub heeded: bool, pub effect: Factors, pub gained: Factors }
+@derive(Copy, Eq, Default)
+pub struct Firepower { pub light_guns: i64, pub heavy_guns: i64, pub torpedoes: i64, pub depth_charges: i64, pub anti_air: i64 }
+
+/// The battle at the end of an hour; the first frame is that before the first.
+@derive(Eq)
+pub struct Frame {
+    pub hour: i32
+    /// The hour of the day.
+    pub clock: u8
+    pub darkness: i64
+    /// Side 0's share of both sides' might.
+    pub balance: i64
+    pub standing: [Standing; 2]
+    pub ships: [Vec<Sight>; 2]
+    pub squadrons: [Vec<Squadron>; 2]
+    pub logs: [Vec<Log>; 2]
+    /// How much of its planes a side can send at once, and the size of what they fly at.
+    pub rooms: [(i64, i64); 2]
+    /// One, or none when nobody commands.
+    pub commands: [Vec<Command>; 2]
+    pub firepower: [Firepower; 2]
+}
+
+/// The settings give no answer where the battle asked for one; the pull request's program stops there with "the battles could not
+/// be fought". The only way there is `Rules.most_anti_air_reduction` below 0.
+@derive(Eq)
+pub struct Unfought { pub why: str }
+
+/// A battle made ready: everything that is the same whatever the dice say. It holds no names and nothing that was lent to it, and
+/// any number of threads can fight it at once.
+pub struct Trial { priv limit: i32 }
+/// Everything that one battle changes. Whoever fights keeps one for all battles, also of other trials: after the first it takes
+/// no more memory.
+pub struct Room { priv outcome: Outcome }
+
+/// Costs about as much as a few hours of the battle, once for each setup, not for each battle.
+pub fn Trial.new(rules: Rules, operation: Operation, wings: Wings) -> Trial { sys.missing() }
+pub fn Room.new() -> Room { sys.missing() }
+/// One battle to its end. The same seed gives the same battle, roll by roll, in any room and on any thread. The answer lies in the
+/// room until the next battle: take from it what is to stay.
+pub fn Trial.fight(trial: Trial, mut room: Room, seed: u32) -> view Outcome from { room } fails { Unfought } { sys.missing() }
+/// The battle that `fight` gives for this seed, with all its hours: one frame before the first and one after each, none when they
+/// did not meet.
+pub fn Trial.watch(trial: Trial, mut room: Room, seed: u32) -> (Outcome, Vec<Frame>) fails { Unfought } { sys.missing() }

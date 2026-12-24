@@ -1,0 +1,26 @@
+/// What the simulator calls the things of a battle, and its sentences about them.
+namespace naval.setup.wording
+
+/// `1,024 battles, give or take 1.2%`.
+pub fn steadiness(battles: u32, margin: f64) -> str { sys.missing() }
+/// `1.8 : 1`, or `No Losses`.
+pub fn trade(value: Option<f64>) -> str { sys.missing() }
+/// Who attacks. `names` are those of both sides.
+pub fn attacker(attacker: naval.setup.Attacker, names: [str; 2]) -> str { sys.missing() }
+/// A part of the positioning, by its name in a report.
+pub fn part(name: str) -> str { sys.missing() }
+/// A part of the chance to spot, by its name in a report.
+pub fn spotting(name: str) -> str { sys.missing() }
+/// What a wing does.
+pub fn wing(carrier: bool, patrol: bool, fighter: bool) -> str { sys.missing() }
+pub fn convoys(held: naval.setup.Convoys) -> str { sys.missing() }
+/// The name of a country, or its tag.
+pub fn country(tag: str, catalogue: naval.setup.Catalogue) -> view str from { tag, catalogue } { sys.missing() }
+/// The first country of a side and how many more there are, by their tags as long as there is no catalogue.
+pub fn side_name(side: naval.setup.Side, catalogue: Option<view naval.setup.Catalogue>) -> str { sys.missing() }
+/// The simulator's own word for a source of bonuses, or the key itself.
+pub fn source(key: str) -> view str from { key } { sys.missing() }
+/// A setting of the game by its key: `BASE_SPOTTING` is `Base Spotting`.
+pub fn setting(key: str) -> str { sys.missing() }
+/// A reason as a sentence. `names` are those of both sides; the report has the names of classes.
+pub fn reason(reason: naval.setup.Reason, names: [str; 2], report: naval.setup.Report) -> str { sys.missing() }

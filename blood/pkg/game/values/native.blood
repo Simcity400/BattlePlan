@@ -68,6 +68,7 @@ pub const SKILL_HOVER_KEYS: [u32; 2] = [0x5f, 0x60]
 namespace game.values.native.technology
 
 pub const CLASSIFIER_COMPLETED: u32 = 4
+pub const CLASSIFIER_RESEARCHING: u32 = 5
 
 namespace game.values.native.resistance
 

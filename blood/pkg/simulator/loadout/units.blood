@@ -1,0 +1,82 @@
+/// The types of ships and wings, and the parts of ships that can break.
+///
+/// Lists of stats hold the number of a stat (`content.script.equipment_stats`) and a value, sorted by the number, each number once.
+namespace simulator.loadout
+
+/// A type that a hull can sail as: a destroyer, a battle cruiser.
+@derive(Eq)
+pub struct UnitType {
+    /// Its key, role, needed modules and priority, as `naval.setup.sails_as` and a catalogue want them.
+    pub kind: naval.setup.Kind
+    /// The role in the engine's words.
+    pub role: simulator.battle.Role
+    pub sprite: str
+    /// Where the battle window lists it: its category, then its place in the files, -1 for one that isn't sure.
+    pub rank: [i32; 2]
+    /// Its categories and types, in small letters.
+    pub categories: std.BTreeSet<str>
+    /// The hulls that can sail as it, or their archetypes, in small letters.
+    pub hulls: Vec<str>
+    /// What it adds to the stats of a design.
+    pub stats: Vec<(u64, i64)>
+    pub profile_factor: i64
+    pub part_vulnerability: i64
+    /// The parts of every such ship that can break, by their keys in `Units.parts`.
+    pub parts: Vec<str>
+}
+
+/// A part of a ship that can break.
+@derive(Eq)
+pub struct PartType {
+    pub key: str
+    /// What each hit on it takes from the ship: stats, then bonuses.
+    pub penalties: Vec<(u64, i64)>
+    pub modifiers: content.script.modifiers.Modifiers
+    pub strength_loss: i64
+    pub organisation_loss: i64
+    pub strength_factor: i64
+    pub organisation_factor: i64
+    /// How likely it is hit beside the others.
+    pub weight: i64
+    /// How often it can break: on every such ship, for each further module that brings it, and at most. Below 0 there is no limit.
+    pub base_instances: i64
+    pub instances_per_module: i64
+    pub most_instances: i64
+}
+
+/// A type of wing.
+@derive(Eq)
+pub struct Flyer {
+    /// As the files write it.
+    pub key: str
+    /// The key and its categories in small letters: what a bonus for wings can name.
+    pub names: std.BTreeSet<str>
+    /// The equipment it flies.
+    pub plane: Vec<u8>
+}
+
+@derive(Eq)
+pub struct Units {
+    /// Ships only, by their keys in small letters.
+    pub types: std.BTreeMap<str, UnitType>
+    /// In the order of the game's list of units.
+    pub flyers: Vec<Flyer>
+    pub parts: std.BTreeMap<str, PartType>
+    /// The parts that each module brings.
+    pub module_parts: std.BTreeMap<str, Vec<str>>
+    /// The type that a module makes of its hull.
+    pub module_types: std.BTreeMap<str, str>
+    /// What each hull gives to other ships: the static modifier, and how much of it.
+    pub supports: std.BTreeMap<str, Vec<(str, i64)>>
+}
+
+/// The stats in a block of a unit or of a bonus for units; other keys are passed over, and of a stat that stands there twice the last counts.
+/// Refused when the game's program didn't tell its stats.
+///
+///     stats_in(own, items)?        // [(62, 10_000)] for `sprite = cruiser maximum_speed = 0.1`
+pub fn stats_in(own: Content, items: [content.parser.Item]) -> Vec<(u64, i64)> fails { content.Refused } { sys.missing() }
+
+/// Whether a bonus of a unit for this stat is an amount to add. All others are shares.
+pub fn is_flat(stat: u64) -> bool {
+    stat == 0 || stat >= 6 && stat <= 16 || stat >= 35 && stat <= 43 || stat >= 56 && stat <= 61 || stat >= 65 && stat <= 67 || stat == 69 || stat == 70 || stat == 74 || stat == 75
+}
