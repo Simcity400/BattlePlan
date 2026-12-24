@@ -117,7 +117,32 @@ fn weigh(asked: Asked) needs { std.sys.Fs, std.sys.Stdio, record.file.Reading, s
         let (middle, high) = (raw.len() / 2, raw.len() * 95 / 100)
         said.push("one hour, $what: ${stored[middle]} bytes stored in the middle, ${stored[high]} at the 95th; unpacked ${raw[middle]} and ${raw[high]}\n")
     }
+    said.push(allocations(asked, datasets, hours, mut unpacker)?)
     say(game.text.trim(said).to_owned())?
+}
+/// How many pieces of memory a question asks for when its sections are kept, on the longest history.
+priv fn allocations(asked: Asked, datasets: [facts.all.Dataset], hours: [(u32, i32)], mut unpacker: record.file.Unpacker) -> str needs { std.sys.Fs, record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { Failed } {
+    let opened = campaign.open.Campaign.open(asked.recording, [], mut unpacker) catch { why => fail Failed { message: why.text() } }
+    defer opened.close()
+    opened.show(datasets) catch { why => fail Failed { message: why.text() } }
+    let line: u64 = 0
+    for other in 0..opened.lines.len() { if opened.lines[other].stretches.len() >= opened.lines[line].stretches.len() { line = other } }
+    let told: str = ""
+    for dataset in datasets {
+        let counts: Vec<(u64, u64)> = []
+        for (run, hour) in hours {
+            if !opened.lines[line].stretches.any({ held => held.run == run && held.first <= hour && hour <= held.last }) { continue }
+            let given: Vec<facts.kit.Answer> = []
+            let before = std.perf.heap_allocs()
+            opened.answers(line, hour, [dataset], mut given) catch { record.hour.Gap { .. } => fail Failed { message: "an hour lies in a gap" } }
+            counts.push((std.perf.heap_allocs() - before, given[0].keys.len()))
+        }
+        counts.sort()
+        if counts.is_empty() { continue }
+        let (middle, most) = (counts[counts.len() / 2], counts[counts.len() - 1])
+        told.push("one question of ${title(dataset, opened.lines[line].branch.id)}: ${middle.0} allocations in the middle, for ${middle.1} rows; at most ${most.0}, for ${most.1}\n")
+    }
+    told
 }
 priv fn all_sections(recording: record.file.Recording, tables: [facts.kit.Wanted]) -> Vec<record.file.Extent> {
     let extents: Vec<record.file.Extent> = []
