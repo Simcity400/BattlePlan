@@ -1,0 +1,23 @@
+/// What the output and the efficiency of every production line are worked out from: `CountryProductionModifiers`, with the sources of each modifier as a tree, and `ProductionLineModifiers`.
+/// Rust: `production_modifiers.rs` of `collector-production-daily`.
+///
+/// **What it costs a frame.** Due once a day, at 8; else `read` and `tell` look at the clock and return. Then all lines and all countries are read, and the trees are the dear part: every source of every
+/// modifier with its name. The countries are shared among the readers' crew, by the lines they had the day before. A tree that comes again is read once (Rust: `RepeatCache`), and each thread keeps its own.
+namespace collector.production.modifiers
+
+pub struct ModifierTables {
+    pub countries: collector.projection.Told<record.tables.domains.economy.CountryProductionModifiersRow>
+    pub lines: collector.projection.Told<record.tables.domains.economy.ProductionLineModifiersRow>
+}
+
+pub struct Modifiers {
+    /// The tables that this build of the game withholds something from.
+    pub withheld: collector.memory.Withheld
+}
+pub fn Modifiers.new() -> Modifiers { sys.missing() }
+pub fn Modifiers.forget(mut modifiers: Modifiers) { sys.missing() }
+/// Behind the closed gate.
+pub fn Modifiers.read(mut modifiers: Modifiers, at: collector.observe.events.market.At) needs { collector.core.Reading, collector.workers.Crews } { sys.missing() }
+/// The gate is open again. Both tables stand or fall together. A modifier whose sources can't be read has the reason in its own tree.
+pub fn Modifiers.tell(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At) -> ModifierTables needs { collector.core.Reading } { sys.missing() }
+pub fn Modifiers.missed(mut modifiers: Modifiers, stretch: collector.projection.Stretch, at: collector.observe.events.market.At, why: str) -> ModifierTables { sys.missing() }
