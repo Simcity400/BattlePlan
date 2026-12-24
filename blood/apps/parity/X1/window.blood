@@ -1,0 +1,234 @@
+/// A window nobody sees: what it offers, in the oracle's words, and pictures shown in it in every way it offers.
+namespace x1
+
+pub extern service Windows {
+    @target(os = "windows") priv fn module(name: u64) -> u64 = "GetModuleHandleW"
+    @target(os = "windows") priv fn create(extended: u32, class: u64, title: u64, style: u32, x: i32, y: i32, width: i32, height: i32, parent: u64, menu: u64, instance: u64, argument: u64) -> u64 = "CreateWindowExW"
+    @target(os = "windows") priv fn place(window: u64, after: u64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    @target(os = "windows") priv fn destroy(window: u64) -> i32 = "DestroyWindow"
+    @target(os = "linux") priv fn open_display(name: u64) -> u64 = "XOpenDisplay"
+    @target(os = "linux") priv fn root(display: u64) -> u64 = "XDefaultRootWindow"
+    @target(os = "linux") priv fn create_simple(display: u64, parent: u64, x: i32, y: i32, width: u32, height: u32, border: u32, border_color: u64, color: u64) -> u64 = "XCreateSimpleWindow"
+    @target(os = "linux") priv fn resize_simple(display: u64, window: u64, width: u32, height: u32) -> i32 = "XResizeWindow"
+    @target(os = "linux") priv fn flush(display: u64, discard: i32) -> i32 = "XSync"
+    @target(os = "linux") priv fn destroy_simple(display: u64, window: u64) -> i32 = "XDestroyWindow"
+    @target(os = "linux") priv fn close_display(display: u64) -> i32 = "XCloseDisplay"
+}
+
+/// The system's class for the desktop's own dialogs, by number; it needs no text.
+const DIALOG_CLASS: u64 = 32_770
+const POPUP: u32 = 0x8000_0000
+/// Neither moves, nor changes order, nor takes the focus.
+const ONLY_SIZE: u32 = 0x16
+
+/// None where the system has no screen.
+priv fn open_window() -> Option<wgpu.Window> needs { Windows } {
+    if std.os.target() is .Windows {
+        let instance = Windows.module(0)
+        let window = Windows.create(0, DIALOG_CLASS, 0, POPUP, 0, 0, 320, 200, 0, 0, instance, 0)
+        if window == 0 { .None } else { .Some(.Windows { instance, window }) }
+    } else {
+        let display = Windows.open_display(0)
+        if display == 0 { return .None }
+        let window = Windows.create_simple(display, Windows.root(display), 0, 0, 320, 200, 0, 0, 0)
+        let _ = Windows.flush(display, 0)
+        .Some(.X11 { display, window })
+    }
+}
+
+priv fn close_window(shown: wgpu.Window) needs { Windows } {
+    if std.os.target() is .Windows {
+        if shown is .Windows { window, .. } { let _ = Windows.destroy(window) }
+    } else {
+        if shown is .X11 { display, window } {
+            let _ = Windows.destroy_simple(display, window)
+            let _ = Windows.close_display(display)
+        }
+    }
+}
+
+priv fn resize(shown: wgpu.Window, width: u32, height: u32) needs { Windows } {
+    if std.os.target() is .Windows {
+        if shown is .Windows { window, .. } { let _ = Windows.place(window, 0, 0, 0, width.to_i32(), height.to_i32(), ONLY_SIZE) }
+    } else {
+        if shown is .X11 { display, window } {
+            let _ = Windows.resize_simple(display, window, width, height)
+            let _ = Windows.flush(display, 0)
+        }
+    }
+}
+
+priv fn present_word(mode: wgpu.PresentMode) -> str {
+    match mode {
+        .Undefined => "Undefined"
+        .Fifo => "Fifo"
+        .FifoRelaxed => "FifoRelaxed"
+        .Immediate => "Immediate"
+        .Mailbox => "Mailbox"
+    }
+}
+
+/// Three pictures of one colour each.
+priv fn show(mut card: wgpu.Card, mut surface: wgpu.Surface, ask: wgpu.SurfaceAsk) -> u64 needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    surface.configure(card, ask)?
+    let shown: u64 = 0
+    for red in [0.1f64, 0.5, 0.9] {
+        let acquired = surface.acquire(card)?
+        if acquired is .Ready { texture, .. } {
+            defer texture.release()
+            let view = card.new_view(texture, wgpu.ViewAsk { format: ask.format })?
+            defer view.release()
+            let encoder = card.encoder()
+            wgpu.RenderPass.end(encoder.render("", [wgpu.ColorAttachment { view, load: .Clear, clear: wgpu.Color { r: red, g: 0.2, b: 0.3, a: 1.0 } }], .None))
+            let _ = card.send_one(encoder.finish()?)?
+            surface.present(card)?
+            shown += 1
+        }
+    }
+    shown
+}
+
+priv fn pictures(mut marks: Marks, mut card: wgpu.Card, mut surface: wgpu.Surface, offer: wgpu.Offer) needs { wgpu.Gpu, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let .Some(format) = offer.format() else {
+        marks.mark(false, "the window takes no format at all")?
+        return
+    }
+    let copies = offer.usages & (wgpu.TextureUsage.COPY_SRC | wgpu.TextureUsage.COPY_DST)
+    let ask = wgpu.SurfaceAsk { width: 320, height: 200, format, usage: wgpu.TextureUsage.RENDER_ATTACHMENT | copies }
+    for present in offer.presents {
+        for latency in [1u32, 2, 3] {
+            let shown = show(mut card, mut surface, wgpu.SurfaceAsk { present, latency, ..ask })?
+            marks.mark(shown == 3, "$shown of 3 pictures shown with ${present_word(present)}, at most $latency waiting")?
+        }
+    }
+    for vsync in [true, false] {
+        let present = offer.present(vsync)
+        let shown = show(mut card, mut surface, wgpu.SurfaceAsk { present, ..ask })?
+        marks.mark(shown == 3 && offer.presents.contains(present), "${if vsync { "with" } else { "without" }} the screen's beat it is ${present_word(present)}, $shown of 3 shown")?
+    }
+    for present in [wgpu.PresentMode.Fifo, .FifoRelaxed, .Immediate, .Mailbox] {
+        if offer.presents.contains(present) { continue }
+        let answer = try show(mut card, mut surface, wgpu.SurfaceAsk { present, ..ask })
+        marks.mark(answer is .Err(_), "${present_word(present)}, which is not offered, is refused")?
+    }
+    surface.configure(card, ask)?
+    let (up, down) = (surface.keep_awake(card, true), surface.keep_awake(card, false))
+    // The one maker whose driver has the switch, and only with Vulkan.
+    let has_switch = card.about.vendor == 0x10de && card.about.backend == .Vulkan
+    marks.mark(up == has_switch && down == has_switch, "the switch that keeps the card awake: on $up, off $down")?
+    let nothing = try surface.configure(card, wgpu.SurfaceAsk { format: .Undefined, ..ask })
+    marks.mark(nothing is .Err(_), "a window in no format is refused")?
+}
+
+/// The rule of wgpu's automatic modes for every set a window may offer besides `.Fifo`.
+priv fn rules(mut marks: Marks) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let wrong: u64 = 0
+    for set in 0u32..8 {
+        let presents: Vec<wgpu.PresentMode> = [.Fifo]
+        if set & 1 != 0 { presents.push(.FifoRelaxed) }
+        if set & 2 != 0 { presents.push(.Immediate) }
+        if set & 4 != 0 { presents.push(.Mailbox) }
+        let offer = wgpu.Offer { formats: [], presents, usages: 0 }
+        let with_beat: wgpu.PresentMode = if set & 1 != 0 { .FifoRelaxed } else { .Fifo }
+        let without: wgpu.PresentMode = if set & 2 != 0 { .Immediate } else if set & 4 != 0 { .Mailbox } else { .Fifo }
+        if offer.present(true) != with_beat || offer.present(false) != without { wrong += 1 }
+    }
+    marks.mark(wrong == 0, "$wrong of 8 offers got another way of presenting than wgpu's own rule gives")?
+}
+
+priv fn offered(card: wgpu.Card, offer: wgpu.Offer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    say("name ${card.about.name}")?
+    say("window formats ${std.text.join([format_word(format) for format in offer.formats], " ")}")?
+    say("window presents ${std.text.join([present_word(mode) for mode in offer.presents], " ")}")?
+    say("window usages ${offer.usages}")?
+    say("window format ${if offer.format() is .Some(format) { format_word(format) } else { "none" }}")?
+}
+
+pub fn window(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let marks = Marks {}
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let own = wgpu.held_objects()
+    let offer = surface.offer(card)?
+    offered(card, offer)?
+    pictures(mut marks, mut card, mut surface, offer)?
+    rules(mut marks)?
+    let held = wgpu.held_objects()
+    marks.mark(held == own, "nothing was left on the card but its own $held")?
+    marks.failed == 0
+}
+
+/// Loses the card in the middle of a drag at the window's edge. Every call afterwards must say so and none may end the
+/// program; a new card then shows in the same window.
+pub fn lost(ask: wgpu.CardAsk) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let marks = Marks {}
+    {
+        let (card, surface) = wgpu.Card.open_for(ask, place)?
+        defer wgpu.Card.close(move card)
+        defer wgpu.Surface.close(move surface)
+        let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+        let (shown, told): (u64, u64) = (0, 0)
+        let first = ""
+        for step in 0u32..40 {
+            if step == 20 { card.destroy() }
+            let (width, height) = (320 + step * 7, 200 + step * 5)
+            resize(place, width, height)
+            let drawn = try show(mut card, mut surface, wgpu.SurfaceAsk { width, height, format })
+            match drawn {
+                .Ok(pictures) => if pictures > 0 { shown += 1 }
+                .Err(fault) => {
+                    if fault.lost { told += 1 }
+                    if first.is_empty() { first = fault.why.clone() }
+                }
+            }
+        }
+        marks.mark(shown == 20 && told == 20, "of 40 sizes $shown were shown, then the lost card was named $told times: ${first.replace("\n", " ")}")?
+        let held = try card.pipelines()
+        marks.mark(held is .Err(fault) && fault.lost, "the store of pipelines of a lost card is a failure")?
+    }
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    resize(place, 600, 400)
+    let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width: 600, height: 400, format })?
+    marks.mark(shown == 3, "a new card shows $shown of 3 pictures in the same window")?
+    marks.failed == 0
+}
+
+/// The driver holds one picture more than may wait, and nothing else tells from outside how many that are.
+pub fn waiting(ask: wgpu.CardAsk, latency: str) -> bool needs { wgpu.Gpu, Windows, std.sys.Stdio } fails { Unknown, std.sys.IoError, wgpu.CardFault } {
+    let .Some(place) = open_window() else {
+        say("NOTE this system opens no window")?
+        return false
+    }
+    defer close_window(place)
+    let (width, height) = (3840u32, 2160u32)
+    resize(place, width, height)
+    let (card, surface) = wgpu.Card.open_for(ask, place)?
+    defer wgpu.Card.close(move card)
+    defer wgpu.Surface.close(move surface)
+    let format = surface.offer(card)?.format() ?? .Bgra8Unorm
+    let most: u32 = match latency {
+        "1" => 1
+        "2" => 2
+        "3" => 3
+        _ => fail Unknown { word: latency.clone() }
+    }
+    let shown = show(mut card, mut surface, wgpu.SurfaceAsk { width, height, format, latency: most })?
+    say("holding")?
+    let rest = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut rest)? > 0 {}
+    shown == 3
+}

@@ -75,7 +75,7 @@ priv fn wrong_answers(mut card: wgpu.Card, spirv: [u8]) -> (u64, u64, str) needs
 
 priv fn run_rules(mut card: wgpu.Card, spirv: [u8], given: [u8], cases: u64) -> Vec<u8> needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let layout = card.new_group_layout([
-        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4 } }
+        wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 4, moves: false } }
         wgpu.Slot { binding: 1, visibility: wgpu.ShaderStage.COMPUTE, reads: .Storage { size: 4, moves: false } }
     ])?
     defer layout.release()

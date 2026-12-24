@@ -70,7 +70,7 @@ priv fn run(args: Vec<str>) -> bool needs { shade.Compiling, CMath, Windows, wgp
     if args[0] == "shaders" { return shaders(args[1], args[2], args[3])? }
     let card = wgpu.Card.open(ask())?
     defer wgpu.Card.close(move card)
-    std.sys.Stdio.write_out("wgpu-native ${wgpu.version()} on ${card.name}\n")?
+    std.sys.Stdio.write_out("wgpu-native ${wgpu.version()} on ${card.about.name}\n")?
     match args[0] {
         "known" => draw_and_compare(mut card, known_frame(), args[1])?
         "faults" => faults(mut card, args[1])?
@@ -127,7 +127,7 @@ priv fn hold(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fail
 }
 
 pub fn ask() -> wgpu.CardAsk needs { std.sys.Env } {
-    wgpu.CardAsk { adapter: std.sys.Env.var("WGPU_ADAPTER_NAME") ?? "", backend: if (std.sys.Env.var("WGPU_BACKEND") ?? "") == "dx12" { .Dx12 } else { .Vulkan } }
+    wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)
 }
 
 /// The own frame's textures, with the captured pictures in the places it draws, to compare with.

@@ -1,4 +1,14 @@
 /// The graphics card through wgpu-native: opening it, its objects, uploads, recording and sending. The only package that sees raw addresses.
+///
+/// blood/libs/wgpu-native.toml builds the library from the released v29.0.1.1 with our patches, in this order:
+/// - errors-are-values: no failure of a driver, a device or a window ends the program. The device keeps the first one of each
+///   thread until that thread asks. A buffer says whether it is mapped, and the card whether it is done, without waiting. The
+///   card's memory is taken in blocks of 4 to 8 MiB, as the Rust app asks for them.
+/// - wgpu-30: wgpu 30.0.1 and naga 30.0.2, the Rust app's own, and workgroup memory that begins empty as there.
+/// - handles: a released handle never names the next object, and what was not released can be asked for.
+/// - offers: pipeline caches, what a device does with a format, whether a card shows in a window, what memory is held.
+/// - awake: NVIDIA's switch that keeps the card's clocks up while the user drags.
+/// - window-usages: a window says that it takes copies and storage. The release forgets one and calls the other by a wrong name.
 Package {
     name: "wgpu"
     caps: []
@@ -8,4 +18,5 @@ Package {
         windows: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
         linux: Link { lib_dirs: ["lib"], libs: ["wgpu_native"] }
     }
+    deps: [Dep { name: "game" }]
 }
