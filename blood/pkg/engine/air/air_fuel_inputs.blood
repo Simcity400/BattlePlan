@@ -252,7 +252,7 @@ priv fn AirFuelReader.capacity(mut reader: AirFuelReader, pool: FuelPool) -> i32
         host_kind(engine.memory.Object { address: host }, reference)?
     }
     let definition: engine.memory.Object<engine.army.SubUnitDefinition> = engine.memory.Object { address: pool.definition }
-    let flags: u64 = fuel_field(definition, behind_strength(engine.army.SubUnitDefinition.AIR_FLAGS))?
+    let flags: u64 = fuel_field(definition, engine.army.SubUnitDefinition.AIR_FLAGS.now())?
     if flags & (1u64 << 33) != 0 { return fuel_field(base, engine.parts.AirBase.CAPACITY)? }
     if flags & 0x1f_0037_fc00 == 0 { return refused("carrier training subtype is not air")? }
     fuel_field(definition, engine.memory.Field<engine.army.SubUnitDefinition, i32> { offset: engine.parts.AirFuelInputs.SUBTYPE_CAPACITIES.now().offset + kind * 4 })?

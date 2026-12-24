@@ -94,5 +94,27 @@ class Agree(unittest.TestCase):
         self.assertEqual(agree.masked(value, {"build"}, [("C:/run", "(run)")]), {"build": "(masked)", "result": [{"path": "(run)/a", "hour": 3}]})
 
 
+    def test_two_pictures_in_turns_are_one_only_if_next_to_nothing_swings(self):
+        one = numpy.full((40, 30, 3), 100, numpy.uint8)
+        other = one.copy()
+        other[7, 9, 0] = 101
+        there, back = (agree.settled(agree.png_of(first), agree.png_of(second), 4) for first, second in ((one, other), (other, one)))
+        self.assertEqual((there, bool((agree.pixels(there) == other).all())), (back, True))
+        other[7, 9, 0] = 102
+        self.assertIsNone(agree.settled(agree.png_of(one), agree.png_of(other), 4))
+        self.assertIsNone(agree.settled(agree.png_of(one), agree.png_of(one + 1), 4))
+
+    def test_ours_may_show_either_of_their_two_versions_and_nothing_else(self):
+        one = numpy.full((40, 30, 3), 100, numpy.uint8)
+        other = one.copy()
+        other[7, 9] = 150
+        kept = {"a.png": agree.png_of(one), "a.png.or": agree.png_of(other)}
+        self.assertEqual([self.folders({"a.png": agree.png_of(ours)}, kept).differ for ours in (one, other)], [0, 0])
+        for at, value in (((7, 9), 125), ((8, 9), 150)):
+            ours = one.copy()
+            ours[at] = value
+            self.assertEqual(self.folders({"a.png": agree.png_of(ours)}, kept).differ, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

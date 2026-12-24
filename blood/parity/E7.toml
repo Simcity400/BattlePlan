@@ -1,23 +1,22 @@
-# What unit E7 is compared by. `python blood/apps/parity/E7/compare.py OUT GAME_FILE TRACE CAPTURES ...` runs both cases.
-# The Rust side needs the crates of trace-replay (branch blood/Z6-recorder), built for release.
+unit = "E7"
+folders = ["pkg/engine/air"]
+rust = "air trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | air made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE GRAFTS_FILE OUT"
+blood = "parity_e7 trace GAME_FILE TRACE CAPTURES SEEDS RATE OUT | parity_e7 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE GRAFTS_FILE OUT"
+compare = "python blood/apps/parity/E7/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR --seeds N --rate N --grafts N --graft-seeds N --graft-rate N"
+inputs = "Z6's recorded runs of the game, build 1.20.2.1; blood/apps/parity/E7/compare.py runs both sides, and says how the Rust side is built"
 
 [[case]]
 kind = "trace"
-what = "every reader of engine.air at each of 26 hours of a recorded day of the game, and again with one word in some hundreds changed or gone"
-rust = "blood/apps/parity/E7/air.rs"
-blood = "parity_e7 trace GAME_FILE day.trace 26 150 300 OUT"
+what = "every reader of the air war at each of 26 hours of a day in August 1939: 440 countries, 408 wings on missions, bases, ships' bases, one ace, one volunteer force, launch sites and the score"
 
 [[case]]
 kind = "trace"
-what = "the last hour's memory with made-up histories, fights, missions, raids, aces, weather, orders and people in it, each game again with damage"
-rust = "blood/apps/parity/E7/air.rs, blood/apps/parity/E7/grafts.rs"
-blood = "parity_e7 made GAME_FILE day.trace 1 30 20 100 GRAFTS OUT"
+what = "the last hour again with damaged words, everywhere or heavily around one object that a walk comes to late: changed, cut to a half, null or unreadable; rows or the words of the refusal"
+
+[[case]]
+kind = "trace"
+what = "the same memory with what a day in peace has not: air histories, fights, more missions, raids with their armies, wings and ships, aces, weather, fuel for ships' planes, sea battles, people and orders of every kind; each game again with damage"
 
 [[case]]
 kind = "vectors"
-what = "the places in the game that only hooks use: orders, loss writer, histories, replacements, score multipliers"
-rust = "the lines `place` of the first case"
-blood = "the lines `place` of the first case"
-
-# The recorded day is of August 1939, in peace: 408 wings, one ace, one volunteer force, bases, figures, launch sites and the
-# score of every country, but no air history, fight, mission, raid or order. Only the made-up memory reaches what is read of those.
+what = "the places in the game that only hooks use, the lines `place` of the first case"
