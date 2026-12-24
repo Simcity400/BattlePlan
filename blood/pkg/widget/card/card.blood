@@ -1,0 +1,210 @@
+/// One thing told in full: a head with a portrait or with large figures, and below it sections of items, lists and meters.
+/// This file has what a card is made of.
+namespace widget.card
+
+/// The dot before a state.
+@derive(Copy, Eq)
+pub enum StateMark { Running, Waiting, Done, Ended }
+/// `Lead`: large, with its track below it. `Tile`: several beside each other. `Mark`: only its picture.
+@derive(Copy, Eq)
+pub enum ItemLook { Row, Lead, Tile, Mark }
+/// `Figure`: large, with a change below it. `Reading`: smaller, with an icon. `Skill`: beside a picture. `Badge`: on one.
+@derive(Copy, Eq)
+pub enum HeroLook { Figure, Reading(draw.icons.Icon), Skill, Badge }
+@derive(Copy, Eq)
+pub enum ArtShape { Icon, Square, Wide, Portrait }
+
+/// Something more that only the hover card says.
+@derive(Eq)
+pub struct Fact { pub label: value.Value<value.Text>, pub words: value.Value<value.Text>, pub tone: widget.core.Tone = .Default }
+/// What the figure was before, and how the difference is written.
+@derive(Eq)
+pub struct Earlier { pub then: value.Value<value.number.Fixed>, pub format: value.format.Format }
+/// A figure in the head.
+@derive(Eq)
+pub struct Hero {
+    pub key: str
+    pub label: str
+    pub format: value.format.Format
+    pub figure: value.Value<value.number.Fixed>
+    pub earlier: Option<Earlier> = .None
+    pub look: HeroLook = .Figure
+    pub art: Option<value.Art> = .None
+    pub facts: Vec<Fact> = []
+}
+/// A figure on a track.
+@derive(Eq)
+pub struct Gauge { pub figure: value.Value<value.number.Fixed>, pub max: value.Value<value.number.Fixed> }
+/// A person in the head: `line` are the battles below the skills. `meter`: with its label.
+@derive(Eq)
+pub struct Profile {
+    pub name: value.Value<value.Text>
+    pub art: Option<value.Art> = .None
+    pub sub: Option<value.Value<value.Text>> = .None
+    pub sub_art: Option<value.Art> = .None
+    pub state: Option<(StateMark, value.Value<value.Text>)> = .None
+    pub line: Option<value.Value<value.Text>> = .None
+    pub meter: Option<(str, Gauge)> = .None
+}
+
+@derive(Eq)
+pub enum ItemDate { Hour(i32), Missing(value.Value<value.Text>) }
+/// `is_led`: its label stands before it, or in the heading if all of a section have the same.
+@derive(Eq)
+pub struct ItemFigure { pub label: str, pub words: value.Value<value.Text>, pub is_led: bool = false }
+@derive(Eq)
+pub struct Item {
+    pub title: value.Value<value.Text>
+    pub look: ItemLook = .Row
+    pub sub: Option<value.Value<value.Text>> = .None
+    pub sub_art: Option<value.Art> = .None
+    pub flag: Option<value.Art> = .None
+    pub art: Option<value.Art> = .None
+    pub date: Option<ItemDate> = .None
+    pub place: Option<value.Value<value.Text>> = .None
+    pub meter: Option<Gauge> = .None
+    pub figure: Option<ItemFigure> = .None
+    pub state: Option<(StateMark, value.Value<value.Text>)> = .None
+    /// What it is; an expanded card writes it below the item.
+    pub note: Option<value.Value<value.Text>> = .None
+}
+@derive(Eq)
+pub enum RowOf {
+    Section { title: value.Value<value.Text>, count: Option<value.Value<value.Text>> }
+    Item(Item)
+    /// `none`: what is written if there is nothing, or why it is not known.
+    List { items: Vec<value.Value<value.Text>>, none: value.Value<value.Text> }
+    Meter(widget.meter.Row)
+}
+/// `gutter`: the label to the left of lists and meters. `detail`: the window of details that a click opens.
+@derive(Eq)
+pub struct Row { pub key: value.RowKey, pub of: RowOf, pub gutter: Option<value.Value<value.Text>> = .None, pub detail: Option<str> = .None, pub facts: Vec<Fact> = [] }
+
+@derive(Eq)
+pub struct Spec {
+    /// How all meters of the card are written.
+    pub meter: widget.meter.Spec
+    /// What a change is measured over.
+    pub change: str = "in 30 days"
+    /// The shape of the items' pictures; square if there are pictures and nothing is said.
+    pub art: Option<ArtShape> = .None
+    /// Stands in for the first item's picture until that has come.
+    pub lead_placeholder: Option<value.Art> = .None
+    /// Pictures lie on a plate.
+    pub has_plates: bool = false
+    pub empty: Option<value.body.Empty> = .None
+}
+/// The card of one hour.
+@derive(Eq)
+pub struct Card {
+    pub hour: i32
+    pub spec: Spec
+    pub flag: Option<value.Art>
+    pub profile: Option<Profile>
+    pub heroes: Vec<Hero>
+    pub rows: Vec<Row>
+    /// The meters of all rows, that of the profile first; `meter_at`: the number of each row's.
+    priv meters: widget.meter.Meters
+    priv meter_at: Vec<Option<u64>>
+}
+@derive(Eq)
+pub struct Refused { pub why: str, pub row: str }
+
+pub const PROFILE_METER: str = "profile"
+priv fn gauge_row(key: str, name: value.Value<value.Text>, own: Gauge) -> widget.meter.Row { widget.meter.Row { key: value.RowKey.of(key), who: widget.meter.Who { name: name.clone() }, of: .Meter { figure: own.figure.clone(), max: own.max.clone(), ticks: [] } } }
+/// Makes a card. It is refused when two rows or two figures have the same key, or when a row is from after its hour.
+pub fn Card.of(hour: i32, move spec: Spec, move head: (Option<value.Art>, Option<Profile>, Vec<Hero>), move rows: Vec<Row>) -> Card fails { Refused } {
+    let keys: Set<str> = Set.new()
+    for own in head.2 { if !keys.insert(own.key.clone()) { fail Refused { why: "two hero figures share the key ${game.text.quoted(own.key)}", row: own.key.clone() } } }
+    let known: Set<str> = Set.new()
+    let meters: Vec<widget.meter.Row> = []
+    let meter_at: Vec<Option<u64>> = []
+    if head.1 is .Some(profile) { if profile.meter is .Some(own) { meters.push(gauge_row(PROFILE_METER, value.text_or(.Some(own.0.clone()), value.Reason.of(NO_NAME)), own.1)) } }
+    for row in rows {
+        let key = row.key.text
+        if !known.insert(key.clone()) { fail Refused { why: "two card rows share the key ${game.text.quoted(key)}", row: key.clone() } }
+        let at: Option<u64> = .Some(meters.len())
+        match row.of {
+            .Item(item) => {
+                if item.date is .Some(.Hour(own)) { if own > hour { fail Refused { why: "row ${game.text.quoted(key)} is dated after the card's hour; a card shows nothing from after the hour it is read at", row: key.clone() } } }
+                if item.meter is .Some(own) { meters.push(gauge_row(key, item.title, own)) } else { at = .None }
+            }
+            .Meter(own) => { let named = own.clone(); named.key = row.key.clone(); meters.push(named) }
+            _ => at = .None
+        }
+        meter_at.push(at)
+    }
+    let all = widget.meter.Meters.of(hour, spec.meter.clone(), meters) catch { refused => fail Refused { why: refused.why.clone(), row: refused.row.text.clone() } }
+    Card { hour, spec, flag: head.0.clone(), profile: head.1.clone(), heroes: head.2.clone(), rows, meters: all, meter_at }
+}
+pub const NO_NAME: str = "This recording does not hold this name"
+/// A change is written with its sign.
+pub fn signed(format: value.format.Format) -> value.format.Format {
+    let points = value.format.NumberFormat { decimals: 0, signed: true, percent: .Points }
+    let plain = value.format.NumberFormat { decimals: 0, signed: true }
+    .Number(match format {
+        .Number(own) => value.format.NumberFormat { signed: true, ..own.clone() }
+        .Integer | .Date => plain
+        .Decimal1 | .Width => value.format.NumberFormat { decimals: 1, ..plain }
+        .Amount => value.format.NumberFormat { decimals: 2, ..plain }
+        .Progress | .WholePercent => points
+        .Percent2 => value.format.NumberFormat { decimals: 2, fixed: true, ..points }
+        .RecordedPercent(_) => value.format.NumberFormat { decimals: value.number.MAX_SCALE, ..points }
+        .Share => value.format.NumberFormat { decimals: 1, percent: .Fraction, ..plain }
+        .ClockSeconds => value.format.NumberFormat { unit: .Some("s"), ..plain }
+    })
+}
+
+/// The card of this hour and of the next, and what somebody has chosen on the widget itself. `stamp`: another one for another
+/// card. `folds`: sections that were folded, a list of their own while the widget is expanded. `picture` has all of them.
+pub struct Given {
+    pub now: Card
+    pub next: Option<Card> = .None
+    pub stamp: draw.marks.Stamp
+    pub around: widget.family.Around = widget.family.Around {}
+    pub folds: Vec<value.RowKey> = []
+    pub is_expanded: bool = false
+}
+/// For `WidgetGiven.data`.
+pub fn Given.picture(given: Given) -> draw.marks.Stamp {
+    let digest = draw.marks.Digest.new()
+    digest.u64(given.stamp.bits)
+    digest.u8(if given.is_expanded { 1 } else { 0 })
+    for key in given.folds { digest.text(key.text) }
+    digest.stamp()
+}
+/// A place that can be pointed at.
+@derive(Eq)
+pub enum Target { Hero(str), Row(value.RowKey) }
+pub fn Target.key(target: Target) -> draw.marks.Key {
+    let digest = widget.family.place_digest(match target { .Hero(_) => 0, .Row(_) => 1 })
+    match target { .Hero(key) => digest.text(key), .Row(key) => digest.text(key.text) }
+    widget.family.finish_place(digest)
+}
+
+priv fn is_section(row: Row) -> bool { row.of is .Section { .. } }
+priv fn look_of(row: Row) -> Option<ItemLook> { if row.of is .Item(item) { .Some(item.look) } else { .None } }
+priv fn is_plain(row: Row) -> bool { look_of(row) is .Some(.Row) }
+priv fn is_blank(card: Card) -> bool { card.rows.is_empty() && card.heroes.is_empty() && card.profile is .None }
+/// The only section of a card without a head needs no heading: the foot says it.
+priv fn sole_section(card: Card) -> Option<u64> {
+    if !card.heroes.is_empty() || card.flag is .Some(_) || card.profile is .Some(_) || card.rows.is_empty() || !is_section(card.rows[0]) { return .None }
+    for i in 1..card.rows.len() { if is_section(card.rows[i]) { return .None } }
+    .Some(0)
+}
+/// What the header need not say again.
+pub fn Card.heading(card: Card) -> Option<str> {
+    let name: Option<value.Value<value.Text>> = .None
+    if card.profile is .Some(own) { name = .Some(own.name.clone()) } else if !card.rows.is_empty() { if card.rows[0].of is .Item(item) { if item.look is .Lead { name = .Some(item.title.clone()) } } }
+    if name is .Some(own) { if own.measured() is .Some(text) { return .Some("${text.text()}") } }
+    .None
+}
+pub fn Card.foot(card: Card) -> widget.core.Foot needs { value.missing.Met } {
+    let scope: Option<Vec<widget.core.Phrase>> = .None
+    if sole_section(card) is .Some(i) { if card.rows[i].of is .Section { title, count } {
+        let words = said_of(title, "Title").drawn.clone()
+        if count is .Some(own) { words = "${said_of(own, "Count").drawn} $words" }
+        scope = .Some([.Words(words)])
+    } }
+    widget.core.Foot { scope, total: .None, all: .None, share: .None }
+}
