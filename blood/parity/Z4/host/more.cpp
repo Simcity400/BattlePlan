@@ -384,7 +384,15 @@ static void files() {
     for (int i = 0; i < 30; i++) { play_hour(); r.settle(); }
     Sleep(1200);
     status = r.status();
-    check(has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,"), "it counts the hours in the recording, and the calls of each family");
+    bool counts = has(status, "\"hours\":30,\"dropped_frames\":0,") && has(status, "\"hourly\":{\"kind\":\"detour\",\"calls\":30,\"escaped\":0,");
+    if (!counts) {
+        size_t hours = status.find("\"hours\":"), calls = status.find("\"hourly\":");
+        printf("INFO the status says %s and %s\n", hours == std::string::npos ? "no hours" : status.substr(hours, 60).c_str(), calls == std::string::npos ? "no calls" : status.substr(calls, 60).c_str());
+        Sleep(3000);
+        status = r.status(), hours = status.find("\"hours\":");
+        printf("INFO three seconds later it says %s\n", hours == std::string::npos ? "no hours" : status.substr(hours, 60).c_str());
+    }
+    check(counts, "it counts the hours in the recording, and the calls of each family");
     check(r.leave(), "called off, done and gone");
     check_left(r, nullptr);
     std::string progress = r.file(L"progress");
@@ -910,6 +918,7 @@ static void witness_hour(bool reading) {
     Session s = read_recording(r.replay).sessions.at(0);
     bool recorded = false;
     for (auto &f : s.frames) recorded |= f.hour == hour;
+    if (reading && !names) printf("INFO the witness has the phase %u, %zu hours are recorded, and it was: %s", phase, s.frames.size(), r.file(L"collector-failure-detail.json").c_str());
     if (reading) check(names && hour == game_world.hour && !recorded && phase == 3, "the witness names the hour that was being read (%d), and that isn't recorded", hour);
     else check(told && !names && phase == 2 && s.frames.size() == 5, "a hook that found no memory names no hour, for the last one is recorded: phase %u, %zu frames", phase, s.frames.size());
 }
