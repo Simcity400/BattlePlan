@@ -38,19 +38,20 @@ impl facts.sweep.Lasting for ProjectsFound {
         for at in 1..std.num.max(found.cells.len(), 1) { if (found.cells[at].project, found.cells[at].hour) < (found.cells[at - 1].project, found.cells[at - 1].hour) { return false } }
         for at in 1..std.num.max(found.outputs.len(), 1) { if (found.outputs[at].project, found.outputs[at].hour) < (found.outputs[at - 1].project, found.outputs[at - 1].hour) { return false } }
         for at in 1..std.num.max(found.buildings.len(), 1) { if found.buildings[at].token <= found.buildings[at - 1].token { return false } }
-        found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour }) && found.cells.all({ one => one.project.to_u64() < count && one.column.to_u64() < PROJECT_COLUMNS.len() }) && found.outputs.all({ one => one.project.to_u64() < count })
+        found.projects.all({ one => one.hour >= first && one.hour <= through && one.left > one.hour }) && found.cells.all({ one => one.project.to_u64() < count && one.column.to_u64() < PROJECT_COLUMNS.len() && one.hour >= first && one.hour <= through })
+            && found.outputs.all({ one => one.project.to_u64() < count && one.hour >= first && one.hour <= through })
             && are_dark_sound(found.dark, 1, first, through)
     }
 }
 
 /// The columns that a row of the log rests on, in the order in which `FoundProjectCell.column` counts them.
-const PROJECT_COLUMNS: [facts.kit.Field; 30] = [
+const PROJECT_COLUMNS: [facts.kit.Field; 27] = [
     facts.kit.CONSTRUCTION_PROJECTS.field("kind"), facts.kit.CONSTRUCTION_PROJECTS.field("output_alone"), facts.kit.CONSTRUCTION_PROJECTS.field("country"), facts.kit.CONSTRUCTION_PROJECTS.field("building_type"), facts.kit.CONSTRUCTION_PROJECTS.field("target_state")
-    facts.kit.CONSTRUCTION_PROJECTS.field("to_state"), facts.kit.CONSTRUCTION_PROJECTS.field("created_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("first_read"), facts.kit.CONSTRUCTION_PROJECTS.field("earlier_unknown"), facts.kit.CONSTRUCTION_PROJECTS.field("factories")
-    facts.kit.CONSTRUCTION_PROJECTS.field("remaining"), facts.kit.CONSTRUCTION_PROJECTS.field("repair_levels"), facts.kit.CONSTRUCTION_PROJECTS.field("built"), facts.kit.CONSTRUCTION_PROJECTS.field("repaired"), facts.kit.CONSTRUCTION_PROJECTS.field("possible")
-    facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_new"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_repair"), facts.kit.CONSTRUCTION_PROJECTS.field("end"), facts.kit.CONSTRUCTION_PROJECTS.field("cost"), facts.kit.CONSTRUCTION_PROJECTS.field("construction_raw")
-    facts.kit.CONSTRUCTION_PROJECTS.field("repair_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("observed_since_creation"), facts.kit.CONSTRUCTION_PROJECTS.field("route_provinces"), facts.kit.CONSTRUCTION_PROJECTS.field("base_level"), facts.kit.CONSTRUCTION_PROJECTS.field("target_level")
-    facts.kit.CONSTRUCTION_PROJECTS.field("end_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("end_known_at"), facts.kit.CONSTRUCTION_PROJECTS.field("census_read"), facts.kit.CONSTRUCTION_PROJECTS.field("first_repair_tick"), facts.kit.CONSTRUCTION_PROJECTS.field("left_unbuilt")
+    facts.kit.CONSTRUCTION_PROJECTS.field("to_state"), facts.kit.CONSTRUCTION_PROJECTS.field("created_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("first_read"), facts.kit.CONSTRUCTION_PROJECTS.field("factories"), facts.kit.CONSTRUCTION_PROJECTS.field("remaining")
+    facts.kit.CONSTRUCTION_PROJECTS.field("repair_levels"), facts.kit.CONSTRUCTION_PROJECTS.field("built"), facts.kit.CONSTRUCTION_PROJECTS.field("repaired"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_new"), facts.kit.CONSTRUCTION_PROJECTS.field("unaccounted_repair")
+    facts.kit.CONSTRUCTION_PROJECTS.field("end"), facts.kit.CONSTRUCTION_PROJECTS.field("cost"), facts.kit.CONSTRUCTION_PROJECTS.field("construction_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("repair_raw"), facts.kit.CONSTRUCTION_PROJECTS.field("route_provinces")
+    facts.kit.CONSTRUCTION_PROJECTS.field("base_level"), facts.kit.CONSTRUCTION_PROJECTS.field("target_level"), facts.kit.CONSTRUCTION_PROJECTS.field("end_hour"), facts.kit.CONSTRUCTION_PROJECTS.field("end_known_at"), facts.kit.CONSTRUCTION_PROJECTS.field("census_read")
+    facts.kit.CONSTRUCTION_PROJECTS.field("first_repair_tick"), facts.kit.CONSTRUCTION_PROJECTS.field("left_unbuilt")
 ]
 const PROJECT_KIND: u64 = 0
 const OUTPUT_ALONE: u64 = 1
@@ -60,25 +61,25 @@ const TARGET_STATE: u64 = 4
 const SECOND_STATE: u64 = 5
 const CREATED_HOUR: u64 = 6
 const FIRST_READ: u64 = 7
-const FACTORIES_NOW: u64 = 9
-const LEVELS_LEFT: u64 = 10
-const REPAIRS_LEFT: u64 = 11
-const LEVELS_BUILT: u64 = 12
-const LEVELS_REPAIRED: u64 = 13
-const UNKNOWN_NEW: u64 = 15
-const UNKNOWN_REPAIRS: u64 = 16
-const PROJECT_END: u64 = 17
-const LEVEL_PRICE: u64 = 18
-const BUILT_RAW: u64 = 19
-const REPAIRED_RAW: u64 = 20
-const ROUTE_PROVINCES: u64 = 22
-const BASE_LEVEL: u64 = 23
-const TARGET_LEVEL: u64 = 24
-const ENDED_HOUR: u64 = 25
-const END_KNOWN_AT: u64 = 26
-const CENSUS_READ: u64 = 27
-const FIRST_REPAIR: u64 = 28
-const LEFT_UNBUILT: u64 = 29
+const FACTORIES_NOW: u64 = 8
+const LEVELS_LEFT: u64 = 9
+const REPAIRS_LEFT: u64 = 10
+const LEVELS_BUILT: u64 = 11
+const LEVELS_REPAIRED: u64 = 12
+const UNKNOWN_NEW: u64 = 13
+const UNKNOWN_REPAIRS: u64 = 14
+const PROJECT_END: u64 = 15
+const LEVEL_PRICE: u64 = 16
+const BUILT_RAW: u64 = 17
+const REPAIRED_RAW: u64 = 18
+const ROUTE_PROVINCES: u64 = 19
+const BASE_LEVEL: u64 = 20
+const TARGET_LEVEL: u64 = 21
+const ENDED_HOUR: u64 = 22
+const END_KNOWN_AT: u64 = 23
+const CENSUS_READ: u64 = 24
+const FIRST_REPAIR: u64 = 25
+const LEFT_UNBUILT: u64 = 26
 priv const HOURS_A_STEP: i32 = 24
 
 /// What was put in by an hour that is not before the one of the entry.
@@ -89,7 +90,7 @@ fn FoundProjectOutput.at(output: FoundProjectOutput, hour: i32) -> Option<i64> {
 
 /// A project that stands in the table. `outputs`: its last entries, for new levels and for repairs.
 @derive(Copy)
-priv struct StandingProject { project: u32, cells: [Option<i64>; 30], outputs: [FoundProjectOutput; 2] }
+priv struct StandingProject { project: u32, cells: [Option<i64>; 27], outputs: [FoundProjectOutput; 2] }
 pub struct ProjectSweep {
     found: ProjectsFound
     holders: facts.sweep.Holders
@@ -134,7 +135,8 @@ impl facts.sweep.Sweep for ProjectSweep {
         let all = past.whole || was_dark
         let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.CONSTRUCTION_PROJECTS).touched.clone() }
         rows.sort_by_key { row => table.key(row).low }
-        for row in if all { sweep.standing_rows() } else { past.moves(facts.kit.CONSTRUCTION_PROJECTS).died.clone() } { if !table.holds(row) { sweep.leave(row, past.hour, was_dark) } }
+        let left: Vec<u32> = if all { sweep.standing_rows() } else { past.moves(facts.kit.CONSTRUCTION_PROJECTS).died.clone() }
+        for row in left { if !table.holds(row) { sweep.leave(row, past.hour, was_dark) } }
         let looked: Set<u32> = Set.new()
         for row in rows {
             let _ = looked.insert(row)
@@ -190,11 +192,11 @@ priv fn ProjectSweep.leave(mut sweep: ProjectSweep, row: u32, hour: i32, unseen:
 /// Notes what is another in a row than it was, or everything of a project that is new.
 priv fn ProjectSweep.look(mut sweep: ProjectSweep, tables: facts.kit.Tables, row: u32, hour: i32) {
     let table: view facts.kit.TableAt = tables.at(facts.kit.CONSTRUCTION_PROJECTS)
-    let cells: [Option<i64>; 30] = [Option.None; 30]
+    let cells: [Option<i64>; 27] = [Option.None; 27]
     for column in 0..PROJECT_COLUMNS.len() { cells[column] = table.number(PROJECT_COLUMNS[column], row) }
     let held = sweep.standing.get_cloned(row)
     let nothing = FoundProjectOutput { project: 0, hour, repairs: false, value: .None, step: 0 }
-    let own: StandingProject = held ?? StandingProject { project: sweep.found.projects.len().to_u32(), cells: [Option.None; 30], outputs: [nothing, nothing] }
+    let own: StandingProject = held ?? StandingProject { project: sweep.found.projects.len().to_u32(), cells: [Option.None; 27], outputs: [nothing, nothing] }
     let is_new = held is .None
     if is_new {
         let country = small_token(cells[PROJECT_OWNER])

@@ -152,8 +152,8 @@ pub fn projects_at(found: ProjectsFound, log: ProjectLog, span: ProjectSpan) -> 
 priv fn OpenProject.earlier_for(open: OpenProject, read: Option<i64>) -> ProjectCounts { if open.read is .Some(_) && open.read != read { open.earlier.plus(open.last) } else { open.earlier } }
 
 /// The cells of a project at an hour, by `PROJECT_COLUMNS`.
-fn ProjectsFound.cells_at(found: ProjectsFound, project: u32, hour: i32) -> [Option<i64>; 30] {
-    let cells: [Option<i64>; 30] = [Option.None; 30]
+fn ProjectsFound.cells_at(found: ProjectsFound, project: u32, hour: i32) -> [Option<i64>; 27] {
+    let cells: [Option<i64>; 27] = [Option.None; 27]
     let at = found.cells.view_of().partition_point({ one => one.project < project })
     while at < found.cells.len() && found.cells[at].project == project && found.cells[at].hour <= hour { cells[found.cells[at].column.to_u64()] = found.cells[at].value; at += 1 }
     let next = found.outputs.view_of().partition_point({ one => one.project < project })
@@ -179,7 +179,7 @@ priv fn ProjectsFound.held_around(found: ProjectsFound, project: u32, hour: i32)
         if output.step != 0 && output.hour <= hour { let days = (hour - output.hour) / 24; changes.push(output.hour + days * 24); changes.push((output.hour + days * 24).saturating_add(24)) }
         next += 1
     }
-    for change in changes { if change == std.i32.MAX { continue }; if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+    for change in changes { if change != std.i32.MAX { turns(mut held, hour, change) } }
     held
 }
 priv fn count_in(cells: [Option<i64>], column: u64) -> i64 { std.num.max(cells[column] ?? 0, 0) }
@@ -213,7 +213,7 @@ priv fn status_in(cells: [Option<i64>]) -> ProjectStatus {
 
 /// A project as it is at an hour, with all that happened to it in every run of the line by then. `lost`: it went while nobody could see it.
 /// `held`: the hours in which it stays so, as far as its last run says.
-pub struct ProjectNow { row: u32, cells: [Option<i64>; 30], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Option<i32>, held: record.hour.Held }
+pub struct ProjectNow { row: u32, cells: [Option<i64>; 27], earlier: ProjectCounts, builds: bool, repairs: bool, lost: bool, building: BuildingWord, most: Option<i32>, held: record.hour.Held }
 /// `hour`: the asked one, also when it lies in a later run.
 pub fn ProjectNow.of(found: ProjectsFound, log: ProjectLog, row: u32, hour: i32) -> ProjectNow {
     let project = log.rows[row.to_u64()]
@@ -275,7 +275,7 @@ priv const STANDS_LOST: u64 = 128
 /// Puts the project into an answer: eleven figures, and what its seven texts and its picture are made from. Returns 1, the number of rows.
 /// Some 1 us; a page has up to 256. `found`, `log`, `run`: of the run that saw it first.
 pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, run: u32, mut answer: facts.kit.Answer) -> u32 {
-    let cells: [Option<i64>; 30] = now.cells
+    let cells: [Option<i64>; 27] = now.cells
     let first = found.projects[log.rows[now.row.to_u64()].to_u64()]
     let (live, railway, census) = (is_live(cells), is_railway(cells), cells[CENSUS_READ] is .Some(_))
     answer.keys.push(facts.kit.RowKey { high: (run.to_u64() << 32) | now.row.to_u64(), low: 0 })
@@ -297,7 +297,7 @@ pub fn ProjectNow.put(now: ProjectNow, found: ProjectsFound, log: ProjectLog, ru
     answer.push(SEEN_FIRST, .Known(log.log.born[now.row.to_u64()].hour.to_i64()))
     let building: facts.kit.NameId = match now.building { .Word(word) => answer.word(word), .NoType => .Number(0), .NotNamed => .Number(1), .Unreadable => .Number(2) }
     answer.ids.push(building)
-    for column in [TARGET_STATE, SECOND_STATE] { answer.ids.push(if cells[column] is .Some(state) && state > 0 { facts.kit.NameId.Number(state.to_u64()) } else { .Nothing }) }
+    for column in [TARGET_STATE, SECOND_STATE] { answer.ids.push(if cells[column] is .Some(state) && state > 0 && state <= std.u32.MAX.to_i64() { facts.kit.NameId.Number(state.to_u64()) } else { .Nothing }) }
     let status = if now.lost { ProjectStatus.Untold } else { status_in(cells) }
     answer.ids.push(.Number(std.arena.Ordinal.index(status) | (if now.builds { STANDS_BUILDS } else { 0 }) | (if now.repairs { STANDS_REPAIRS } else { 0 }) | (if railway { STANDS_RAILWAY } else { 0 }) | (if now.lost { STANDS_LOST } else { 0 })))
     let levels: facts.kit.NameId = if levels_in(cells) is .Some(own) {

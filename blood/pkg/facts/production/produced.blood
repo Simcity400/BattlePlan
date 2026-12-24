@@ -95,15 +95,19 @@ priv fn Counting.place(counting: Counting) -> u64 { (if counting.is_units { 0u64
 /// What the runs before had counted, by country and part: for units and for IC, each with refits and without, the amount and in how many
 /// runs it was not known. It is the same for every choice.
 ///
-/// `builders`: the words of the types that this run knows, and whether dockyards build them, or nothing for a type that none builds. The
-/// game's files say it, and a drawing cannot ask them.
-pub struct ProducedTotals { made: facts.kit.Banked<(u32, u32)>, builders: Map<str, u8> }
+/// `builders`: the words of the types that the line knows by this run, and whether dockyards build them, or nothing for a type that none
+/// builds. The game's files say it, and a drawing cannot ask them. `unbroken`: no whole hour is missing from this one on.
+pub struct ProducedTotals { made: facts.kit.Banked<(u32, u32)>, builders: Map<str, u8>, unbroken: i32 }
 priv const PRODUCED_COUNTS: u64 = 8
 priv const BY_NOBODY: u8 = 0
 priv const BY_FACTORIES: u8 = 1
 priv const BY_DOCKYARDS: u8 = 2
 /// `names`: the types that were named in the run that begins.
-pub fn ProducedTotals.first(names: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } { ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders: builders_of(names) } }
+pub fn ProducedTotals.first(names: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } {
+    let builders: Map<str, u8> = Map.new()
+    add_builders(mut builders, names)
+    ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders, unbroken: std.i32.MIN }
+}
 pub fn ProducedTotals.handed_on(before: ProducedTotals, tables: facts.kit.Tables, over: facts.kit.Handover, next: Option<view TypeNamesFound>) -> ProducedTotals needs { facts.kit.Content } {
     let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
     let (keys, counts): (Vec<(u32, u32)>, Vec<i64>) = ([], [])
@@ -123,21 +127,25 @@ pub fn ProducedTotals.handed_on(before: ProducedTotals, tables: facts.kit.Tables
             }
         }
     }
-    ProducedTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), builders: builders_of(next) }
+    // A type that only an earlier run named still has its count.
+    let builders = before.builders.clone()
+    add_builders(mut builders, next)
+    let is_joined = if over.seam is .Some(seam) { !seam.missed() } else { false }
+    ProducedTotals { made: before.made.handed_on(keys, counts, over, !values.complete()), builders, unbroken: if is_joined { before.unbroken } else { over.from } }
 }
+/// A count that does not fit counts as not known.
 priv fn push_count(made: Produced, mut counts: Vec<i64>) {
-    counts.push((try made.units.to_i64()).ok() ?? 0)
-    counts.push(if made.unknown == 0 { 0 } else { 1 })
+    let units: Option<i64> = if made.unknown == 0 { (try made.units.to_i64()).ok() } else { .None }
+    counts.push(units ?? 0)
+    counts.push(if units is .None { 1 } else { 0 })
 }
-priv fn builders_of(names: Option<view TypeNamesFound>) -> Map<str, u8> needs { facts.kit.Content } {
-    let builders: Map<str, u8> = Map.new()
-    let .Some(found) = names else { return builders }
+priv fn add_builders(mut builders: Map<str, u8>, names: Option<view TypeNamesFound>) needs { facts.kit.Content } {
+    let .Some(found) = names else { return }
     for name in found.names {
         let word = std.text.from_utf8_lossy(name.word)
         if builders.contains(word) { continue }
         if facts.shared.category_of(word, false) is .Ok(category) { builders.insert(word, if category is .Some(own) { if own.is_naval() { BY_DOCKYARDS } else { BY_FACTORIES } } else { BY_NOBODY }) }
     }
-    builders
 }
 
 /// The country and the part of a row, or nothing for the rest that belongs to no type and for the row that tells the hour.
@@ -231,11 +239,13 @@ pub fn produced_refused(tables: facts.kit.Tables) -> Option<value.missing.Missin
     refused_without(tables, [])
 }
 
-/// What a part of a country's lines holds, in all runs together, with five decimals, or why it is not known.
+/// What a part of a country's lines holds, with five decimals, or why it is not known.
 @derive(Copy)
 priv struct PartMade { part: u32, amount: Amount }
-/// All parts that the countries in a slot made anything of, by number.
-priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, countries: [u32], counting: Counting, mut whys: Whys) -> Vec<PartMade> {
+/// All parts that the countries in a slot made anything of, by number. `is_total`: over all runs. Otherwise the amounts are only there to be
+/// taken from each other: then a part counts when this run has it, and what is known of the runs before goes with it, so that the difference
+/// of two hours is right on both sides of a load.
+priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: LineCoverage, countries: [u32], counting: Counting, is_total: bool, mut whys: Whys) -> Vec<PartMade> {
     let found: Vec<(u32, u64, Produced)> = []
     let values: view facts.kit.TableAt = tables.at(facts.kit.PRODUCED_VALUES)
     let place = counting.place() * 2
@@ -244,7 +254,8 @@ priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: L
         let banked = before.made.keys()
         for at in banked.partition_point({ key => key.0 < country })..banked.partition_point({ key => key.0 <= country }) {
             let key = banked[at]
-            found.push((key.1, order, if before.made.before(key, place + 1) > 0 { Produced.not(BEFORE_A_LOAD) } else { Produced.known(before.made.before(key, place)) }))
+            let is_unknown = before.made.before(key, place + 1) > 0
+            found.push((key.1, order, if is_unknown && is_total { Produced.not(BEFORE_A_LOAD) } else { Produced.known(if is_unknown { 0 } else { before.made.before(key, place) }) }))
         }
         order += 1
         let low = country.to_u64() << 32
@@ -261,8 +272,10 @@ priv fn parts_made(tables: facts.kit.Tables, before: ProducedTotals, coverage: L
     let scale = game.number.Wide.from_i64(if counting.is_units { UNIT_SCALE } else { 1 })
     while at < found.len() {
         let part = found[at].0
-        let sum = Produced.known(0)
-        while at < found.len() && found[at].0 == part { sum = plus(sum, found[at].2); at += 1 }
+        let (sum, is_own) = (Produced.known(0), is_total)
+        // The runs before have the even places in the order, this one the odd.
+        while at < found.len() && found[at].0 == part { sum = plus(sum, found[at].2); is_own = is_own || found[at].1 % 2 == 1; at += 1 }
+        if !is_own { continue }
         let units = sum.units.wrapping_mul(scale)
         let code = if sum.unknown == 0 && (try units.to_i64()) is .Err(_) { 10u8 } else { sum.unknown }
         parts.push(PartMade { part, amount: if code == 0 { Amount.known(units) } else { Amount.missing(whys.of(if code == BEFORE_A_LOAD { EARLIER_UNKNOWN } else { produced_unknown(code) })) } })
@@ -316,23 +329,23 @@ pub fn produced_at(now: ProducedHour, earlier: Option<ProducedHour>, count: game
     let is_restarted = if since is .Some(first) && start is .Some(hour) { first > hour } else { false }
     for slot in asked_slots(now.desk, which) {
         let countries = now.desk.ids_of(now.tables, slot)
-        let parts = parts_made(now.tables, now.before, coverage, countries, counting, mut whys)
+        let parts = parts_made(now.tables, now.before, coverage, countries, counting, measure == .Total, mut whys)
         if !counting.is_units { push_builders(now.tables, now.before, mut parts, mut whys) }
         if parts.is_empty() { continue }
         let then: Vec<PartMade> = []
         let is_held = false
         if measure != .Total && earlier is .Some(before) {
-            // The country in the slot has to be the one of today, and the hour one that can be told.
-            is_held = start is .Some(_) && produced_refused(before.tables) is .None && before.desk.ids_of(before.tables, slot) == countries
+            // The country in the slot has to be the one of today, and the hour one in which production was read, with no hours missing since.
+            is_held = start is .Some(hour) && hour >= now.before.unbroken && produced_refused(before.tables) is .None && clock_of(before.tables).1 == start && before.desk.ids_of(before.tables, slot) == countries
             if is_held && !is_restarted {
-                then = parts_made(before.tables, before.before, LineCoverage.at(before.tables), countries, counting, mut whys)
+                then = parts_made(before.tables, before.before, LineCoverage.at(before.tables), countries, counting, false, mut whys)
                 if !counting.is_units { push_builders(before.tables, before.before, mut then, mut whys) }
             }
         }
         for one in parts {
             let amount: Amount = if measure == .Total {
                 if missed != 0 && one.amount.told == .Known { Amount { told: .AtLeast, why: missed, ..one.amount } } else { one.amount }
-            } else if one.amount.told != .Known { in_period(one.amount, mut whys) } else if !is_held { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if is_restarted { Amount.missing(whys.of(PERIOD_RESTARTED)) } else {
+            } else if read is .None { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if one.amount.told != .Known { in_period(one.amount, mut whys) } else if !is_held { Amount.missing(whys.of(PERIOD_INCOMPLETE)) } else if is_restarted { Amount.missing(whys.of(PERIOD_RESTARTED)) } else {
                 let at = then.view_of().partition_point({ held => held.part < one.part })
                 let was: Amount = if at < then.len() && then[at].part == one.part { then[at].amount } else { Amount.known(game.number.Wide.ZERO) }
                 if was.told == .Known { Amount.known(one.amount.units.wrapping_sub(was.units)) } else { in_period(was, mut whys) }
@@ -354,14 +367,17 @@ pub struct ProducedDrawing {
     pub refits: bool
     pub measure: Measure
     desk: facts.shared.Desk
+    /// The slots in which countries stand, with their numbers: made with the desk, because finding them is a pass over all holders and links.
+    standing: Vec<(u32, Vec<u32>)>
+    /// Nothing before the first hour that is drawn, and after one that nobody could tell.
     coverage: Option<LineCoverage>
     drawn: Map<u32, Vec<u32>>
 }
-pub fn ProducedDrawing.new(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure) -> ProducedDrawing { ProducedDrawing { count, refits, measure, desk: facts.shared.Desk.empty(), coverage: .None, drawn: Map.new() } }
+pub fn ProducedDrawing.new(count: game.model.production_detail.ProducedCount, refits: bool, measure: Measure) -> ProducedDrawing { ProducedDrawing { count, refits, measure, desk: facts.shared.Desk.empty(), standing: [], coverage: .None, drawn: Map.new() } }
 impl facts.sweep.Drawing for ProducedDrawing {
     fn looks_at(drawing: ProducedDrawing) -> Vec<facts.kit.Field> { let _ = drawing.refits; produced_reads() }
     fn put_lines(mut drawing: ProducedDrawing, _found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
-        let before = ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders: Map.new() }
+        let before = ProducedTotals { made: facts.kit.Banked.nothing(PRODUCED_COUNTS), builders: Map.new(), unbroken: std.i32.MIN }
         if entry.brought is .Produced(own) { drawing.draw(own.view(), past, mut out) } else { drawing.draw(before, past, mut out) }
     }
     fn wake(drawing: ProducedDrawing) -> i32 { let _ = drawing.refits; std.i32.MAX }
@@ -369,35 +385,38 @@ impl facts.sweep.Drawing for ProducedDrawing {
 priv fn ProducedDrawing.draw(mut drawing: ProducedDrawing, before: ProducedTotals, past: facts.sweep.Past, mut out: facts.kit.Points) {
     if produced_refused(past.tables) is .Some(why) { drawing.coverage = .None; out.blind(why.why); return }
     let moved_holders = past.whole || HOLDER_TABLES.any({ table => past.moved(table) || past.moves(table).stood })
-    if moved_holders { drawing.desk = facts.shared.Desk.of(past.tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: past.hour }) }
+    if moved_holders || drawing.coverage is .None {
+        drawing.desk = facts.shared.Desk.of(past.tables, [.Holding, .Vacant], record.file.RunHour { run: 0, hour: past.hour })
+        drawing.standing = [(slot, drawing.desk.ids_of(past.tables, slot)) for slot in asked_slots(drawing.desk, .All)]
+    }
     let coverage = LineCoverage.at(past.tables)
     let is_other = if drawing.coverage is .Some(held) { held.lines != coverage.lines || held.rockets != coverage.rockets || held.has_rockets != coverage.has_rockets } else { true }
     let anew = out.lit() || moved_holders || is_other || past.moved(facts.kit.PRODUCTION_COVERAGE) || PRODUCED_TABLES.any({ table => past.moves(table).stood })
     drawing.coverage = .Some(coverage)
     if anew { out.start_over(); drawing.drawn = Map.new() }
-    let slots: Vec<u32> = if anew { asked_slots(drawing.desk, .All) } else { drawing.moved_slots(past) }
-    if slots.is_empty() { return }
+    let moved: Vec<(u32, Vec<u32>)> = if anew { drawing.standing.clone() } else { drawing.moved_slots(past) }
+    if moved.is_empty() { return }
     let whys = Whys.none()
     let counting = Counting { is_units: drawing.count is .Units, refits: drawing.refits }
     let missed: Option<str> = if drawing.measure == .Total && before.made.missed { .Some(before.made.uncounted.reason() ?? PRODUCTION_MISSED) } else { .None }
-    for slot in slots {
-        let parts = parts_made(past.tables, before, coverage, drawing.desk.ids_of(past.tables, slot), counting, mut whys)
+    for (slot, countries) in moved {
+        let parts = parts_made(past.tables, before, coverage, countries, counting, drawing.measure == .Total, mut whys)
         if !counting.is_units { push_builders(past.tables, before, mut parts, mut whys) }
         for part in drawing.drawn.get_cloned(slot) ?? [] { if !parts.any({ one => one.part == part }) { out.put(facts.shared.part_line(slot, part), .Absent) } }
         for one in parts {
             let units = (try one.amount.units.to_i64()).ok() ?? std.i64.MAX
-            out.put(facts.shared.part_line(slot, one.part), match one.amount.told {
-                .Known => if missed is .Some(why) { facts.kit.Reading.AtLeast { units, why: out.why(why) } } else { facts.kit.Reading.Value(units) }
-                .Missing => facts.kit.Reading.Missing(out.why(whys.text(one.amount.why)))
-                _ => facts.kit.Reading.AtLeast { units, why: out.why(whys.text(one.amount.why)) }
-            })
+            let reading: facts.kit.Reading = match one.amount.told {
+                .Known => if missed is .Some(why) { .AtLeast { units, why: out.why(why) } } else { .Value(units) }
+                .Missing => .Missing(out.why(whys.text(one.amount.why)))
+                _ => .AtLeast { units, why: out.why(whys.text(one.amount.why)) }
+            }
+            out.put(facts.shared.part_line(slot, one.part), reading)
         }
         drawing.drawn.insert(slot, [one.part for one in parts])
     }
 }
 priv const PRODUCED_TABLES: [facts.kit.Table; 4] = [facts.kit.PRODUCED_VALUES, facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.ROCKET_PRODUCTION_OUTPUT]
-priv fn ProducedDrawing.moved_slots(drawing: ProducedDrawing, past: facts.sweep.Past) -> Vec<u32> {
-    let slots: std.BTreeSet<u32> = std.BTreeSet.new()
+priv fn ProducedDrawing.moved_slots(drawing: ProducedDrawing, past: facts.sweep.Past) -> Vec<(u32, Vec<u32>)> {
     let countries: std.BTreeSet<u32> = std.BTreeSet.new()
     let values: view facts.kit.TableAt = past.at(facts.kit.PRODUCED_VALUES)
     for row in past.moves(facts.kit.PRODUCED_VALUES).all() { let _ = countries.insert((values.key(row).low >> 32).to_u32()) }
@@ -407,10 +426,9 @@ priv fn ProducedDrawing.moved_slots(drawing: ProducedDrawing, past: facts.sweep.
     for row in past.moves(facts.kit.PRODUCTION_COUNTRY_TOTALS).all() { let _ = countries.insert(wholes.key(row).low.to_u32()) }
     let sites: view facts.kit.TableAt = past.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
     for row in past.moves(facts.kit.ROCKET_PRODUCTION_OUTPUT).all() { let _ = countries.insert(sites.key(row).high.to_u32()) }
-    for slot in asked_slots(drawing.desk, .All) { if drawing.desk.ids_of(past.tables, slot).any({ country => countries.contains(country) }) { let _ = slots.insert(slot) } }
-    let all: Vec<u32> = []
-    slots.for_each { slot => all.push(slot) }
-    all
+    let moved: Vec<(u32, Vec<u32>)> = []
+    for own in drawing.standing { if own.1.any({ country => countries.contains(country) }) { moved.push((own.0, own.1.clone())) } }
+    moved
 }
 
 /// What a line holds for a day, a week or a month, from its running total at the hour and at the one before (`Dataset.compared`).

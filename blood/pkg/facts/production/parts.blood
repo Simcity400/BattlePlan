@@ -128,6 +128,14 @@ fn countries_in(table: facts.kit.TableAt, shift: u64) -> Vec<u32> {
     countries
 }
 
+/// Something becomes another in hour `change`: cuts the hours around `hour` in which an answer holds down to those on its side.
+fn turns(mut held: record.hour.Held, hour: i32, change: i32) { if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+/// The word of a number of the game, or nothing where it is not recorded or empty. In an hour without words the reason is that of their table,
+/// where `facts.shared.spelling` speaks of names.
+fn word_or_why(tables: facts.kit.Tables, token: u32) -> Result<Option<str>, str> {
+    let words: view facts.kit.TableAt = tables.at(facts.kit.LEXICAL_TOKENS)
+    if words.complete() { facts.shared.spelling(tables, token) } else { .Err(words.refusal().why) }
+}
 fn number_in(id: facts.kit.NameId) -> u64 { if id is .Number(number) { number } else { 0 } }
 /// The number of a design or a line out of a column: all of its 64 bits, whatever the sign.
 fn id_number(held: Option<i64>) -> u64 { (held ?? 0).to_u64() }

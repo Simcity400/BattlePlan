@@ -86,7 +86,7 @@ pub struct FoundConverting { pub hour: i32, pub line: u64, pub ordinal: u32 }
 /// stood in the hour that said so.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundConversion { pub hour: i32, pub run: Conversion }
-/// Since when a line was counted, whatever it did then, once the row that said so is gone. `observed`: from its creation on.
+/// Since when a line that converts something was counted, whatever it did then: the row that says so may go. `observed`: from its creation on.
 @derive(Copy, Eq, record.rows.Value)
 pub struct FoundLineStart { pub hour: i32, pub line: u64, pub since: i32, pub observed: bool }
 /// Every list in the order of its hours. `dark`: hours in which the output of the lines could not be read; the rows then stay as they were.
@@ -144,11 +144,11 @@ impl facts.sweep.Sweep for ConversionSweep {
         let output: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINE_OUTPUT)
         let ending: Vec<u32> = []
         for row in rows {
-            let .Some(since) = output.small_number(OUTPUT_SINCE, row) else { continue }
+            let since = output.small_number(OUTPUT_SINCE, row) ?? UNSEEN
             let held = sweep.since_of(row)
             if held != since {
                 if held != UNSEEN { leaving.push(row) }
-                coming.push((row, since))
+                if since != UNSEEN { coming.push((row, since)) }
             } else if sweep.converts[row.to_u64()] == .Yes && (output.number(OUTPUT_ENDED, row) ?? 0) != 0 { ending.push(row) }
         }
         if !leaving.is_empty() { sweep.leave(leaving, mut past) }
@@ -178,22 +178,16 @@ priv fn ConversionSweep.come(mut sweep: ConversionSweep, tables: facts.kit.Table
     let earliest = sweep.lines.get_cloned(line) ?? (std.i32.MAX, false)
     if since < earliest.0 { sweep.lines.insert(line, (since, (output.number(OUTPUT_OBSERVED, row) ?? 0) != 0)) }
     if converts { sweep.found.begun.push(FoundConverting { hour: tables.hour, line, ordinal }) }
+    if converts || sweep.noted.contains(line) { sweep.note_line(line, tables.hour) }
     converts && (output.number(OUTPUT_ENDED, row) ?? 0) != 0
 }
-/// Runs are gone. Those that converted are kept as they stood an hour ago, and since when the lines were counted where nothing says it now.
+/// Runs are gone. Those that converted are kept as they stood an hour ago.
 priv fn ConversionSweep.leave(mut sweep: ConversionSweep, rows: [u32], mut past: facts.sweep.Past) {
     let converting: Vec<u32> = [row for row in rows if sweep.converts[row.to_u64()] != .No]
-    for row in rows {
-        if sweep.converts[row.to_u64()] != .No { continue }
-        let output: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_LINE_OUTPUT)
-        let (line, _) = line_and_ordinal(output.key(row))
-        let earliest = sweep.lines.get_cloned(line) ?? (std.i32.MAX, false)
-        // A line that goes as a whole and never converted anything is no longer asked for.
-        if earliest.0 == sweep.since[row.to_u64()] && !rows_of_line(output, line).is_empty() { sweep.note_line(line, past.hour) }
-    }
     if !converting.is_empty() { sweep.keep(converting, mut past) }
     for row in rows { sweep.since[row.to_u64()] = UNSEEN; sweep.converts[row.to_u64()] = .No }
 }
+/// Since when a line was counted that converts something: only of those anybody asks it. A later hour may tell of an earlier count.
 priv fn ConversionSweep.note_line(mut sweep: ConversionSweep, line: u64, hour: i32) {
     let .Some((since, observed)) = sweep.lines.get_cloned(line) else { return }
     if sweep.noted.get_cloned(line) == .Some(since) { return }
@@ -210,7 +204,6 @@ priv fn ConversionSweep.keep(mut sweep: ConversionSweep, rows: [u32], mut past: 
         // The hour in which it ended stands with it already.
         if sweep.converts[row.to_u64()] == .Ended { run.ended = true }
         sweep.found.kept.push(FoundConversion { hour, run })
-        sweep.note_line(run.line, hour)
     }
     past.go_to(hour)
 }
@@ -382,7 +375,7 @@ priv fn ConversionsFound.steady_around(found: ConversionsFound, hour: i32) -> re
     let hours: Vec<i32> = [one.hour for one in found.kept]
     for one in found.begun { hours.push(one.hour) }
     for one in found.dark { hours.push(one.first); hours.push(one.last.saturating_add(1)) }
-    for change in hours { if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+    for change in hours { turns(mut held, hour, change) }
     held
 }
 priv fn factories_on(tables: facts.kit.Tables, line: u64) -> facts.kit.Figure {
@@ -444,7 +437,7 @@ pub fn conversions_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answ
 /// The name of an equipment type by the number of its word, or why it has none.
 fn type_text(tables: facts.kit.Tables, token: u32) -> value.Value<value.Text> needs { facts.kit.Content } {
     if token == 0 { return unrecorded("Equipment type not recorded") }
-    match facts.shared.spelling(tables, token) {
+    match word_or_why(tables, token) {
         .Ok(.Some(word)) => facts.kit.text_of(word)
         .Ok(.None) => unrecorded("This equipment type's name was not recorded")
         .Err(why) => unrecorded(why)

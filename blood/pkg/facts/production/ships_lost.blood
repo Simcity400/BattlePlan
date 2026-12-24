@@ -174,7 +174,8 @@ priv fn ShipSweep.take_count(mut sweep: ShipSweep, coverage: facts.kit.TableAt, 
         let why: str = if !text.is_empty() { plain_loss_reason(text) } else if state is .Some(own) && own != record.tables.derived.EquipmentLossCoverageRow.DRAIN_STATE_COMPLETE { plain_loss_reason(drain_reason(own)) } else { "" }
         if !why.is_empty() { count.why = place_in_texts(mut sweep.found.texts, why) + 1 }
     }
-    if is_first || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
+    // The first of them says also that the recorder spoke of its count at all.
+    if sweep.found.counts.is_empty() || (FoundLossCount { hour: sweep.count.hour, ..count }) != sweep.count { sweep.found.counts.push(count) }
     sweep.count = count
     sweep.row = now
     sweep.drain = drain

@@ -152,14 +152,14 @@ fn SpendingTotals.whole_of(before: SpendingTotals, tables: facts.kit.Tables, cou
 
 /// The first table without which the hour cannot be told.
 pub fn spending_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.PRODUCTION_TOTALS, facts.kit.PRODUCTION_COUNTRY_TOTALS, facts.kit.PRODUCTION_COVERAGE]) }
-/// Why no spending of the run is known at the hour, and the next hour in which that changes.
-fn spending_blind(tables: facts.kit.Tables) -> (Option<str>, i32) {
+/// Why no spending of the run is known at the hour, and the hours around it in which that stays so.
+fn spending_blind(tables: facts.kit.Tables) -> (Option<str>, record.hour.Held) {
     let coverage: view facts.kit.TableAt = tables.at(facts.kit.PRODUCTION_COVERAGE)
     let key = (record.tables.derived.ProductionCoverageRow.RUN.to_u64() << 8) | record.tables.derived.ProductionCoverageRow.LINES.to_u64()
-    let .Some(row) = coverage.find(0, key) else { return (.None, std.i32.MAX) }
-    let .Some(from) = coverage.small_number(SPENDING_UNKNOWN_FROM, row) else { return (.None, std.i32.MAX) }
-    if from > tables.hour { return (.None, from) }
-    (.Some(spending_unknown(small_code(coverage.number(SPENDING_REASON, row)))), std.i32.MAX)
+    let .Some(row) = coverage.find(0, key) else { return (.None, record.hour.Held.EVER) }
+    let .Some(from) = coverage.small_number(SPENDING_UNKNOWN_FROM, row) else { return (.None, record.hour.Held.EVER) }
+    if from > tables.hour { return (.None, record.hour.Held { from: std.i32.MIN, until: from }) }
+    (.Some(spending_unknown(small_code(coverage.number(SPENDING_REASON, row)))), record.hour.Held { from, until: std.i32.MAX })
 }
 
 /// The spending at an hour. `refits`: whether `.Military` and `.Dockyards` count refits and conversions. Rows by country, then by part.
@@ -170,8 +170,8 @@ fn spending_blind(tables: facts.kit.Tables) -> (Option<str>, i32) {
 pub fn spending(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, before: SpendingTotals, scope: SpendingScope, refits: bool, which: facts.kit.Which) -> facts.kit.Answer needs { facts.kit.Content } {
     if spending_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, SPENT_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, SPENT_DECIMALS)
-    let (blind, next) = spending_blind(tables)
-    answer.held = record.hour.Held { from: std.i32.MIN, until: next }
+    let (blind, held) = spending_blind(tables)
+    answer.held = held
     count_unplaced(tables, desk, before, mut answer)
     let whys = Whys.none()
     let reworks: Map<u32, (i64, u16)> = Map.new()

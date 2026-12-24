@@ -107,20 +107,19 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
     say_unplaced(desk, REPAIRS_UNPLACED, mut answer)
     let definitions: view facts.kit.TableAt = tables.at(facts.kit.VARIANT_DEFINITIONS)
     let whys = Whys.none()
-    // A rate that is not nothing adds something in every hour, so the sums of most countries hold until a rate changes.
-    let is_moving = false
+    let shown: Vec<u32> = []
     for slot in asked_slots(desk, which) {
         let (gap, split, any) = (0u16, false, false)
         let sums: std.BTreeMap<u64, game.number.Wide> = std.BTreeMap.new()
         for country in desk.ids_of(tables, slot) {
             if !repairers.contains(country) { continue }
             any = true
+            shown.push(country)
             let own = entry.repairer_at(found, country, at.hour)
             if gap == 0 && own.gap is .Some(why) { gap = whys.of(why) }
             if own.split { split = true }
             for design in entry.designs_of(found, country) {
                 let sum = entry.sum_of(found, country, design, at.hour)
-                if sum != entry.sum_of(found, country, design, at.hour.saturating_sub(1)) { is_moving = true }
                 let held = sums.get_cloned(design) ?? game.number.Wide.ZERO
                 sums.insert(design, held.wrapping_add(sum))
             }
@@ -148,17 +147,27 @@ pub fn repairs(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.fil
             node.sum.amount().push(mut answer, REPAIRED_IC, mut whys)
         }
     }
-    answer.held = if is_moving { record.hour.Held.at(at.hour) } else { found.held_around(at.hour) }
+    answer.held = found.held_around(shown, at.hour)
     answer
 }
-/// The hours around one in which no rate, no gap and no country begins, when nothing is added up in them.
-priv fn RepairsFound.held_around(found: RepairsFound, hour: i32) -> record.hour.Held {
+/// The hours around one in which nothing about the repairs of some countries changes. A rate that is not nothing adds something in every hour,
+/// so what most countries have repaired holds until a rate changes. Two searches by halves for each design.
+priv fn RepairsFound.held_around(found: RepairsFound, countries: [u32], hour: i32) -> record.hour.Held {
     let held = record.hour.Held.EVER
-    let hours: Vec<i32> = [one.first for one in found.rates]
-    for one in found.gaps { hours.push(one.hour) }
-    for one in found.seen { hours.push(one.hour) }
-    for one in found.dark { hours.push(one.first); hours.push(one.last.saturating_add(1)) }
-    for change in hours { if change <= hour { held.from = std.num.max(held.from, change) } else { held.until = std.num.min(held.until, change) } }
+    for one in found.seen { turns(mut held, hour, one.hour) }
+    for one in found.dark { turns(mut held, hour, one.first); turns(mut held, hour, one.last.saturating_add(1)) }
+    let rates = found.rates.view_of()
+    for country in countries {
+        let next = found.gaps.view_of().partition_point({ one => one.country < country })
+        while next < found.gaps.len() && found.gaps[next].country == country { turns(mut held, hour, found.gaps[next].hour); next += 1 }
+        for design in found.designs_of(country) {
+            let at = rates.partition_point({ one => (one.country, one.design, one.first) <= (country, design, hour) })
+            if at < rates.len() && rates[at].country == country && rates[at].design == design { turns(mut held, hour, rates[at].first) }
+            if at == 0 || rates[at - 1].country != country || rates[at - 1].design != design { continue }
+            if rates[at - 1].rate != 0 { return record.hour.Held.at(hour) }
+            turns(mut held, hour, rates[at - 1].first)
+        }
+    }
     held
 }
 /// A sum in IC with eight decimals: exact where that is possible, otherwise rounded to the sixth, half away from nothing.

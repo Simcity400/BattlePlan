@@ -247,7 +247,7 @@ priv const LINE_DECIMALS: [u8; 5] = [5, 5, 5, 5, 5]
 pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: SpentMonths, repairs: RepairsFound, entry: MonthEntry, scope: MonthScope, which: facts.kit.Which) -> facts.kit.Answer {
     if months_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, LINE_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, LINE_DECIMALS)
-    let (blind, next) = spending_blind(tables)
+    let (blind, held) = spending_blind(tables)
     let month = MonthHour.at(found, entry, at.hour, blind)
     let short = entry.short(month)
     for own in slots_in(places_in(tables.at(facts.kit.TAG_HOLDERS)), which) {
@@ -266,8 +266,7 @@ pub fn months_at(tables: facts.kit.Tables, at: record.file.RunHour, found: Spent
             answer.push(part, figure)
         }
     }
-    answer.held = record.hour.Held { from: std.num.max(month.first, found.counting_at(at.hour).hour), until: std.num.min(next, game.time.month_last_hour(month.month).saturating_add(1)) }
-    if scope == .Dockyards { answer.held = record.hour.Held.at(at.hour) }
+    answer.held = if scope == .Dockyards { record.hour.Held.at(at.hour) } else { held.and(record.hour.Held { from: std.num.max(month.first, found.counting_at(at.hour).hour), until: game.time.month_last_hour(month.month).saturating_add(1) }) }
     answer
 }
 
@@ -302,8 +301,9 @@ impl facts.sweep.Drawing for MonthsDrawing {
     fn put_lines(mut drawing: MonthsDrawing, found: facts.all.Found, entry: facts.all.Entry, mut past: facts.sweep.Past, mut out: facts.kit.Points) {
         let first = MonthEntry.first(std.i32.MIN)
         let brought: view MonthEntry = if entry.brought is .MonthSpent(own) { own.view() } else { first }
-        if found.spent_months is .Some(spent) {
-            if found.repairs is .Some(repairs) { drawing.draw(spent, repairs, brought, past, mut out); return }
+        // Lent, because a match on the field itself would copy the whole finding in every hour.
+        if facts.all.lent(found.spent_months) is .Some(spent) {
+            if facts.all.lent(found.repairs) is .Some(repairs) { drawing.draw(spent, repairs, brought, past, mut out); return }
         }
         out.blind("This month's spending is not worked out yet")
     }
@@ -313,8 +313,8 @@ priv fn MonthsDrawing.draw(mut drawing: MonthsDrawing, found: SpentMonths, repai
     let month = game.time.month_index(past.hour)
     drawing.wake = game.time.month_last_hour(month).saturating_add(1)
     if months_refused(past.tables) is .Some(why) { out.blind(why.why); return }
-    let (blind, next) = spending_blind(past.tables)
-    drawing.wake = std.num.min(drawing.wake, next)
+    let (blind, held) = spending_blind(past.tables)
+    drawing.wake = std.num.min(drawing.wake, held.until)
     let now = MonthHour.at(found, entry, past.hour, blind)
     let countries: view facts.kit.TableAt = past.at(facts.kit.PRODUCTION_COUNTRY_TOTALS)
     let listed: Vec<u32> = [countries.key(row).low.to_u32() for row in countries.rows()]
@@ -380,7 +380,7 @@ priv fn MonthsDrawing.add_known(drawing: MonthsDrawing, now: MonthHour, countrie
     let sums: [i64; 5] = [0i64; 5]
     let there: [bool; 5] = [false; 5]
     for country in countries {
-        if drawing.of_country.get(country) is .Some(own) {
+        if drawing.of_country.get_view(country) is .Some(own) {
             for at in own {
                 let group = drawing.groups[at.to_u64()]
                 if group.kind == KIND_UNKNOWN || group.is_lost || group.unknown > 0 { return false }
@@ -449,7 +449,7 @@ priv const WHOLE_MONTH: u8 = 255
 priv struct ShownMonth { slot: u32, month: i32, part: u8, units: i64, told: Told, why: u32 }
 /// What a line has shown when a run of it is left, one for each scope: it passes into every run, as Rust's three datasets of `monthly.rs` do.
 pub struct MonthsShown {
-    /// The first hour of the hours without a gap that the line stands in, and whether there was a gap before.
+    /// The first hour of the hours without a gap that the line stands in, and whether hours were ever missed before a run.
     from: i32
     gapped: bool
     /// Months that are over, by slot, month and part. `why`: one more than a place in `texts`.
@@ -472,7 +472,7 @@ pub fn MonthsShown.handed_on(entry: MonthsShown, tables: facts.kit.Tables, over:
     if !is_over { for one in rows { if one.month == month && one.part == WHOLE_MONTH { open_slots.push(one.slot) } } }
     let is_joined = over.joined && over.seam is .Some(_)
     MonthsShown {
-        from: if is_joined { entry.from } else { over.from }, gapped: entry.gapped || !is_joined, shown: [one for one in rows if is_over || one.month != month], texts
+        from: if is_joined { entry.from } else { over.from }, gapped: entry.gapped || !over.joined, shown: [one for one in rows if is_over || one.month != month], texts
         open: if is_over { .None } else { .Some(month) }, open_slots, running: entry.running.handed_on(tables, over, found, repairs)
     }
 }
@@ -584,12 +584,15 @@ pub fn month_totals(tables: facts.kit.Tables, at: record.file.RunHour, found: Sp
         answer.push_said(MONTH_AMOUNT, one.units, number)
         answer.ids.push(if one.part == WHOLE_MONTH { facts.kit.NameId.Nothing } else { words[one.part.to_u64()] })
     }
-    if scope == .Dockyards { answer.held = record.hour.Held.at(at.hour) } else { answer.held = record.hour.Held { from: game.time.month_first_hour(game.time.month_index(at.hour)), until: std.num.min(spending_blind_from(tables), game.time.month_last_hour(game.time.month_index(at.hour))) } }
-    if at.hour == game.time.month_last_hour(game.time.month_index(at.hour)) { answer.held = record.hour.Held.at(at.hour) }
+    let month = game.time.month_index(at.hour)
+    let last = game.time.month_last_hour(month)
+    // The month's last hour is told by itself: from it on the month is over.
+    answer.held = if scope == .Dockyards || at.hour == last { record.hour.Held.at(at.hour) } else {
+        let told = if months_refused(tables) is .Some(_) { record.hour.Held.EVER } else { spending_blind(tables).1 }
+        told.and(record.hour.Held { from: game.time.month_first_hour(month), until: last })
+    }
     answer
 }
-/// The next hour in which the recording says that nobody knows what was spent.
-priv fn spending_blind_from(tables: facts.kit.Tables) -> i32 { if months_refused(tables) is .Some(_) { std.i32.MAX } else { spending_blind(tables).1 } }
 /// `s1/m23233/new`, and `s1/m23233/` for the whole month.
 pub fn month_totals_key(answer: facts.kit.Answer, row: u64) -> str {
     let key = answer.keys[row]

@@ -60,13 +60,16 @@ priv fn RepairsFound.through(found: RepairsFound, country: u32, design: u64, hou
 /// Stands in place of a design for what a country's whole rate has beyond those of its designs. Only its spending by month counts it; the
 /// repairs by design add up what the designs say.
 const UNTOLD_REPAIRS: u64 = std.u64.MAX
-/// The designs of a country that anything was repaired of in the run, by number, `UNTOLD_REPAIRS` left out.
+/// The designs of a country that anything was repaired of in the run, by number, `UNTOLD_REPAIRS` left out. Goes from design to design by
+/// halving, not through all their stretches.
 fn RepairsFound.designs_of(found: RepairsFound, country: u32) -> Vec<u64> {
     let designs: Vec<u64> = []
-    let at = found.rates.view_of().partition_point({ one => one.country < country })
-    while at < found.rates.len() && found.rates[at].country == country {
-        if (designs.is_empty() || designs[designs.len() - 1] != found.rates[at].design) && found.rates[at].design != UNTOLD_REPAIRS { designs.push(found.rates[at].design) }
-        at += 1
+    let rates = found.rates.view_of()
+    let at = rates.partition_point({ one => one.country < country })
+    while at < rates.len() && rates[at].country == country {
+        let design = rates[at].design
+        if design != UNTOLD_REPAIRS { designs.push(design) }
+        at += rates[at..].partition_point({ one => one.country == country && one.design <= design })
     }
     designs
 }

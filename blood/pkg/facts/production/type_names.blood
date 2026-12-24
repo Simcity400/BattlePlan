@@ -38,7 +38,8 @@ impl facts.sweep.Sweep for TypeNameSweep {
         let all = sweep.is_behind || past.whole || past.moved(facts.kit.LEXICAL_TOKENS) || past.moves(facts.kit.LEXICAL_TOKENS).stood || past.moves(facts.kit.VARIANT_DEFINITIONS).stood
         sweep.is_behind = false
         let looked: Set<u32> = Set.new()
-        for row in if all { definitions.rows() } else { past.moves(facts.kit.VARIANT_DEFINITIONS).touched.clone() } {
+        let rows: Vec<u32> = if all { definitions.rows() } else { past.moves(facts.kit.VARIANT_DEFINITIONS).touched.clone() }
+        for row in rows {
             let token = small_token(definitions.number(ARCHETYPE, row))
             if token == 0 || !looked.insert(token) { continue }
             let .Ok(.Some(word)) = facts.shared.spelling(past.tables, token) else { continue }

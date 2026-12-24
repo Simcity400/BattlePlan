@@ -218,7 +218,7 @@ priv fn push_company(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: 
 /// The name of a design's type, and that of the family it belongs to: its own where it has none.
 priv fn type_and_family(tables: facts.kit.Tables, token: u32) -> (value.Value<value.Text>, value.Value<value.Text>) needs { facts.kit.Content } {
     if token == 0 { return (unrecorded("Equipment type not recorded"), unrecorded("Equipment type not recorded")) }
-    let kind = facts.shared.spelling(tables, token)
+    let kind = word_or_why(tables, token)
     let equipment: value.Value<value.Text> = match kind {
         .Ok(.Some(word)) => facts.kit.text_of(word)
         .Ok(.None) => unrecorded("This equipment type's name was not recorded")

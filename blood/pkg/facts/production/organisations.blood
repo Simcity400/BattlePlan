@@ -40,8 +40,8 @@ priv const A_WHOLE: i64 = 100_000
 pub fn organisations_refused(tables: facts.kit.Tables) -> Option<value.missing.Missing> { refused_without(tables, [facts.kit.COUNTRY_LINKS, facts.kit.INDUSTRIAL_ORGANISATIONS]) }
 /// A row for each organisation, by country and number.
 ///
-/// Some 700 rows: a pass over the table, a fraction of a microsecond a row that is asked for. `held` ends at midnight as long as a cooldown
-/// runs, because it is told in whole days.
+/// Some 700 rows: a pass over the table, a fraction of a microsecond a row that is asked for. `held` begins and ends at midnight as long as a
+/// cooldown runs, because it is told in whole days, and one that is over was still running before.
 pub fn organisations(tables: facts.kit.Tables, desk: facts.shared.Desk, at: record.file.RunHour, which: facts.kit.Which) -> facts.kit.Answer {
     if organisations_refused(tables) is .Some(why) { return facts.kit.Answer.refused(at, ORGANISATION_DECIMALS, why) }
     let answer = facts.kit.Answer.new(at, ORGANISATION_DECIMALS)
@@ -63,9 +63,12 @@ pub fn organisations(tables: facts.kit.Tables, desk: facts.shared.Desk, at: reco
         push_whole(mut answer, ORGANISATION_FUNDS, if details.number(STATE_FUNDS, row) is .Some(funds) { .Some(funds / A_WHOLE) } else { .None }, absent)
         answer.push(ORGANISATION_TRAITS, traits(details, row))
         push_whole(mut answer, ORGANISATION_POINTS, details.number(STATE_POINTS, row), absent)
-        let days: i32 = if details.small_number(STATE_COOLDOWN, row) is .Some(until) { game.number.div_euclid_i32(until, A_DAY) - today } else { 0 }
-        answer.push_said(ORGANISATION_COOLDOWN, if days > 0 { days.to_i64() } else { 0 }, if days > 0 { 0 } else { settled })
-        if days > 0 { answer.held = record.hour.Held { from: today.saturating_mul(A_DAY), until: today.saturating_add(1).saturating_mul(A_DAY) } }
+        let ends: Option<i32> = if details.small_number(STATE_COOLDOWN, row) is .Some(until) { .Some(game.number.div_euclid_i32(until, A_DAY)) } else { .None }
+        let days: i64 = if ends is .Some(day) { day.to_i64() - today.to_i64() } else { 0 }
+        answer.push_said(ORGANISATION_COOLDOWN, if days > 0 { days } else { 0 }, if days > 0 { 0 } else { settled })
+        if ends is .Some(day) {
+            answer.held = answer.held.and(if days > 0 { record.hour.Held { from: today.saturating_mul(A_DAY), until: today.saturating_add(1).saturating_mul(A_DAY) } } else { record.hour.Held { from: day.saturating_mul(A_DAY), until: std.i32.MAX } })
+        }
         answer.ids.push(if details.number(STATE_POLICY, row) is .Some(policy) { facts.kit.NameId.Number(policy.to_u32().to_u64()) } else { facts.kit.NameId.Said(absent) })
     }
     answer
@@ -83,7 +86,7 @@ pub fn organisations_key(holding: facts.kit.Holding, key: facts.kit.RowKey) -> s
 /// Its name and its policy's, and its picture. A name that the game's files work out is right for the hour only (`Names.passing`).
 pub fn organisations_names(tables: facts.kit.Tables, desk: facts.shared.Desk, answer: facts.kit.Answer, rows: [u32]) -> facts.kit.Names needs { facts.kit.Content } {
     let names = facts.kit.Names.of(2, 1)
-    let unselected = facts.shared.fixed_word(tables, game.values.fixed_tokens.FixedToken.Unselected)
+    let unselected = no_policy(tables)
     for row in rows {
         let at = row.to_u64() * ORGANISATION_IDS
         let found = facts.shared.organisation(tables, desk.holding(), number_in(answer.ids[at]))
@@ -94,14 +97,23 @@ pub fn organisations_names(tables: facts.kit.Tables, desk: facts.shared.Desk, an
     }
     names
 }
-/// `unselected`: the word by which the game says that no policy is chosen, once the recording has shown that it still is this word.
+/// The word by which the game says that no policy is chosen, once the recording has shown that it still is this word.
+priv fn no_policy(tables: facts.kit.Tables) -> Result<u32, str> {
+    let own = game.values.fixed_tokens.FixedToken.Unselected
+    match word_or_why(tables, own.id()) {
+        .Ok(.Some(word)) => if own.spells(std.bytes.of_str(word)) { .Ok(own.id()) } else { .Err(own.mismatch()) }
+        .Ok(.None) => .Err(own.mismatch())
+        .Err(why) => .Err(why)
+    }
+}
+/// `unselected`: see `no_policy`.
 priv fn policy_name(tables: facts.kit.Tables, answer: facts.kit.Answer, id: facts.kit.NameId, unselected: Result<u32, str>) -> value.Value<value.Text> needs { facts.kit.Content } {
     if id is .Said(place) { return value.not_recorded(answer.sayings[place.to_u64() - 1].reason) }
     let policy = number_in(id).to_u32()
     match unselected {
         .Err(why) => unrecorded(why)
         .Ok(nothing) => if policy == nothing { known("None") } else {
-            match facts.shared.spelling(tables, policy) {
+            match word_or_why(tables, policy) {
                 .Ok(.Some(word)) => facts.kit.text_of(word)
                 .Ok(.None) => unrecorded("The selected policy's name was not recorded")
                 .Err(why) => unrecorded(why)

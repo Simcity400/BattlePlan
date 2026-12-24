@@ -67,6 +67,8 @@ struct UseTaken { used: u64, factories: Option<i64>, unsplit: u8 }
 pub struct CivilianSweep {
     found: CivilianFound
     holders: facts.sweep.Holders
+    /// The slots in which countries stand, without those that are only kept free for one, in their order.
+    standing: Vec<u32>
     /// By slot: the uses that are there, by number.
     running: std.BTreeMap<u32, Vec<UseTaken>>
     /// By slot: its last entry of `found.power`.
@@ -77,7 +79,7 @@ pub struct CivilianSweep {
     projects: Set<u64>
     is_dark: bool
 }
-pub fn CivilianSweep.new() -> CivilianSweep { CivilianSweep { found: CivilianFound.nothing(), holders: facts.sweep.Holders.nothing(), running: std.BTreeMap.new(), powers: Map.new(), impacts: Map.new(), projects: Set.new(), is_dark: false } }
+pub fn CivilianSweep.new() -> CivilianSweep { CivilianSweep { found: CivilianFound.nothing(), holders: facts.sweep.Holders.nothing(), standing: [], running: std.BTreeMap.new(), powers: Map.new(), impacts: Map.new(), projects: Set.new(), is_dark: false } }
 pub fn CivilianSweep.found(mut sweep: CivilianSweep) -> CivilianFound {
     let found = std.mem.replace(mut sweep.found, CivilianFound.nothing())
     found.taken.sort_by_key { one => (one.slot, one.used, one.first) }
@@ -94,9 +96,15 @@ impl facts.sweep.Sweep for CivilianSweep {
         if why is .Some(text) { sweep.darken(past.hour, text); return }
         let was_dark = std.mem.replace(mut sweep.is_dark, false)
         if was_dark { let last = sweep.found.dark.len(); sweep.found.dark[last - 1].last = past.hour - 1 }
+        if past.whole || was_dark || HOLDER_TABLES.any({ own => past.moved(own) || past.moves(own).stood }) {
+            let standing = facts.kit.standing_slots(past.tables)
+            if standing != sweep.standing { moved = true }
+            sweep.standing = standing
+        }
         let all = past.whole || was_dark || moved || past.moves(facts.kit.COUNTRY_FACTORIES).stood
         let slots: Vec<u32> = if all { sweep.running_slots() } else { [] }
-        for row in if all { table.rows() } else { past.moves(facts.kit.COUNTRY_FACTORIES).all() } { for slot in sweep.holders.slots_of(table.key(row).low.to_u32()) { slots.push(slot) } }
+        let rows: Vec<u32> = if all { table.rows() } else { past.moves(facts.kit.COUNTRY_FACTORIES).all() }
+        for row in rows { for slot in sweep.holders.slots_of(table.key(row).low.to_u32()) { slots.push(slot) } }
         slots.sort()
         slots.dedup()
         for slot in slots {
@@ -137,9 +145,11 @@ priv fn CivilianSweep.darken(mut sweep: CivilianSweep, hour: i32, why: str) {
     }
     sweep.found.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: place })
 }
-/// The country whose factories a slot has, and its row: the first of those that stand there that has one.
+/// The country whose factories a slot has, and its row: the first of those that stand there that has one. A slot that is only kept free has
+/// none, whatever its row says.
 priv fn CivilianSweep.reader_of(sweep: CivilianSweep, table: facts.kit.TableAt, slot: u32) -> Option<(u32, u32)> {
-    if !sweep.holders.held(slot) { return .None }
+    let place = sweep.standing.view_of().partition_point({ held => held < slot })
+    if place == sweep.standing.len() || sweep.standing[place] != slot { return .None }
     for country in sweep.holders.ids_of(slot) { if table.find(0, country.to_u64()) is .Some(row) { return .Some((country, row)) } }
     .None
 }
@@ -180,9 +190,9 @@ priv fn CivilianSweep.take_power(mut sweep: CivilianSweep, slot: u32, hour: i32,
 priv fn CivilianSweep.power_of(mut sweep: CivilianSweep, modifiers: facts.kit.TableAt, row: u32, country: u32) -> Result<(i64, i64), str> {
     let .Some(power) = modifiers.number(POWER_SHARE, row) else { return .Err("The country's power share was not recorded at this hour") }
     let .Some(bytes) = modifiers.bytes(POWER_TREES, row) else { return .Err("The country's production modifiers were not recorded at this hour") }
-    let is_known = sweep.impacts.contains(country) && (if sweep.impacts.get(country) is .Some(held) { held.0.view_of() == bytes } else { false })
+    let is_known = if sweep.impacts.get_view(country) is .Some(held) { held.0.view_of() == bytes } else { false }
     if !is_known { sweep.impacts.insert(country, (bytes.to_vec(), power_impact(bytes))) }
-    let impact: Result<i64, str> = if sweep.impacts.get(country) is .Some(held) { held.1.clone() } else { .Err("") }
+    let impact: Result<i64, str> = if sweep.impacts.get_view(country) is .Some(held) { held.1.clone() } else { .Err("") }
     match impact { .Ok(own) => .Ok((power, own)), .Err(why) => .Err(why) }
 }
 priv fn power_impact(bytes: [u8]) -> Result<i64, str> {
@@ -245,7 +255,7 @@ priv fn CivilianSweep.uses_of(mut sweep: CivilianSweep, table: facts.kit.TableAt
 priv fn put_construction(sinks: record.tables.domains.economy.CivilianFactorySinks, built: i64, mut list: UseList) {
     if !sinks.construction_failure.is_empty() { list.put_unsplit(CONSTRUCTION_USE, 2, built); return }
     let read: i64 = 0
-    for entry in sinks.construction { read += entry.factories.to_i64() }
+    for entry in sinks.construction { read = read.saturating_add(entry.factories.to_i64()) }
     if read != built { list.put_unsplit(CONSTRUCTION_USE, 3, built); return }
     let sums: [Option<i64>; 2] = [Option.None; 2]
     for entry in sinks.construction {

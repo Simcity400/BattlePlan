@@ -191,9 +191,9 @@ impl facts.sweep.Sweep for MonthSweep {
                 if own >= game.time.month_first_hour(month) { how = FROM_ZERO } else if since is .Some(_) { how = COUNTED_ANEW }
                 since = observed
             }
-            let (blind, next) = spending_blind(past.tables)
+            let (blind, held) = spending_blind(past.tables)
             sweep.was_unknown = blind is .Some(_)
-            wake = std.num.min(wake, next)
+            wake = std.num.min(wake, held.until)
             if past.hour == last { sweep.note_end(past.tables, past.hour, true, blind) }
         }
         if is_new || how != sweep.how || since != sweep.since { sweep.found.counting.push(FoundCounting { hour: past.hour, how, since }) }

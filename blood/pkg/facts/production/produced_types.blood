@@ -108,7 +108,7 @@ pub fn produced_types(tables: facts.kit.Tables, at: record.file.RunHour, before:
         if made.is_unknown { answer.push(TYPE_UNITS, facts.kit.Figure.missing(TYPE_UNITS_UNKNOWN)) } else { answer.push_wide(TYPE_UNITS, made.units.wrapping_mul(game.number.Wide.from_i64(UNIT_SCALE)), missed) }
         answer.ids.push(.Number(made.token.to_u64()))
         let id: facts.kit.NameId = if made.token == record.tables.derived.ProductionTypeTotalRow.NO_ARCHETYPE { .Nothing } else {
-            match facts.shared.spelling(tables, made.token) {
+            match word_or_why(tables, made.token) {
                 .Ok(.Some(word)) => answer.word(word)
                 .Ok(.None) => if before.words.get_cloned(made.token) is .Some(word) { answer.word(word) } else { .Nothing }
                 .Err(why) => if before.words.get_cloned(made.token) is .Some(word) { answer.word(word) } else { .Said(answer.say(.NotRecorded, value.Reason.of(why))) }

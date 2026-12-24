@@ -51,7 +51,7 @@ test "what is put into a project grows once a day" {
 }
 
 test "how far a project came, in and out of the queue" {
-    let cells: [Option<i64>; 30] = [Option.None; 30]
+    let cells: [Option<i64>; 27] = [Option.None; 27]
     cells[LEVELS_LEFT] = .Some(3)
     assert levels_in(cells) is .None
     cells[REPAIRS_LEFT] = .Some(1)
@@ -103,4 +103,33 @@ test "repairs of a design are found at any hour, and what no design explains cou
     found.rates = [FoundRepair { country: 1, design: 7, first: 10, rate: 5, before: 0 }, FoundRepair { country: 1, design: 7, first: 20, rate: 0, before: 50 }, FoundRepair { country: 1, design: UNTOLD_REPAIRS, first: 10, rate: 1, before: 0 }]
     assert found.between(1, 7, 10, 12) == wide(15) && found.between(1, 7, 15, 40) == wide(25) && found.between(2, 7, 10, 40) == wide(0)
     assert found.designs_of(1) == [7u64] && found.whole_between(1, 10, 12) == wide(18)
+}
+test "what a country has repaired holds from one change of a rate to the next, and for one hour while a rate runs" {
+    let found = RepairsFound.nothing()
+    found.rates = [FoundRepair { country: 1, design: 7, first: 10, rate: 5, before: 0 }, FoundRepair { country: 1, design: 7, first: 20, rate: 0, before: 50 }, FoundRepair { country: 2, design: 9, first: 15, rate: 1, before: 0 }]
+    assert found.held_around([1u32], 5) == record.hour.Held { from: std.i32.MIN, until: 10 } && found.held_around([1u32], 15) == record.hour.Held.at(15)
+    // The rate of another country does not matter.
+    assert found.held_around([1u32], 25) == record.hour.Held { from: 20, until: std.i32.MAX } && found.held_around([2u32], 12) == record.hour.Held { from: std.i32.MIN, until: 15 }
+}
+
+test "an answer holds on its own side of every change" {
+    let held = record.hour.Held.EVER
+    for change in [4, 10, 25, 17] { turns(mut held, 10, change) }
+    assert held == record.hour.Held { from: 10, until: 17 }
+}
+
+test "a count that needs more than 64 bits counts as not known in the next run" {
+    let counts: Vec<i64> = []
+    push_count(Produced.known(7), mut counts)
+    push_count(Produced.not(3), mut counts)
+    push_count(Produced { units: wide(std.i64.MAX).wrapping_add(wide(1)), unknown: 0 }, mut counts)
+    assert counts == [7i64, 0, 0, 1, 0, 1]
+}
+
+test "a design has its first cost from the hour on in which it was recorded" {
+    let found = ShipsLost.nothing()
+    found.costs = [FoundCost { design: 3, hour: 12, cost: 900 }]
+    let (early, late) = (record.hour.Held.EVER, record.hour.Held.EVER)
+    assert first_cost(found, LostTotals.nothing(), 3, 10, mut early) is .None && early.until == 12
+    assert first_cost(found, LostTotals.nothing(), 3, 12, mut late) == .Some(900) && late.from == 12
 }

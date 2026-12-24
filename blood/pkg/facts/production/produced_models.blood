@@ -76,8 +76,9 @@ pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over
             let made = made_of(totals, row)
             let is_unknown = made.now.spent is .None || coverage.lines_spending
             keys.push(made.key)
-            for count in [made.now.units, made.now.inexact_rows + (if coverage.lines_units { 1i64 } else { 0 }), made.now.spent ?? 0, if is_unknown { 1i64 } else { 0 }] { counts.push(count) }
-            if is_unknown { let _ = reasons.insert(made.key, if made.now.spent is .None { made.now.spent_reason } else { coverage.lines_reason }) }
+            for count in [made.now.units, made.now.inexact_rows.saturating_add(if coverage.lines_units { 1i64 } else { 0 }), made.now.spent ?? 0, if is_unknown { 1i64 } else { 0 }] { counts.push(count) }
+            // The first reason of a line stays the one that is told.
+            if is_unknown && !reasons.contains(made.key) { reasons.insert(made.key, if made.now.spent is .None { made.now.spent_reason } else { coverage.lines_reason }) }
         }
     }
     let rockets: view facts.kit.TableAt = tables.at(facts.kit.ROCKET_PRODUCTION_OUTPUT)
@@ -94,7 +95,9 @@ pub fn ModelTotals.handed_on(before: ModelTotals, tables: facts.kit.Tables, over
     }
     let all: Vec<((u32, u64, u8), u8)> = []
     reasons.for_each { key, reason => all.push((key, reason)) }
-    ModelTotals { designs: before.designs.handed_on(keys, counts, over, !totals.complete()), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, !coverage.has_rockets), reasons: all }
+    // Both are told with one sentence about what is missing, so an hour that lacks one of them is missing for both.
+    let is_stale = !totals.complete() || !coverage.has_rockets
+    ModelTotals { designs: before.designs.handed_on(keys, counts, over, is_stale), rockets: before.rockets.handed_on(rocket_keys, rocket_counts, over, is_stale), reasons: all }
 }
 priv fn ModelTotals.reason_of(before: ModelTotals, key: (u32, u64, u8)) -> u8 {
     let at = before.reasons.view_of().partition_point({ one => one.0 < key })
@@ -140,7 +143,7 @@ priv fn made_of(totals: facts.kit.TableAt, row: u32) -> MadeRow {
     MadeRow {
         key: ((key.high >> 8).to_u32(), (key.high << 56) | (key.low >> 8), purpose), archetype: small_token(totals.number(TOTAL_ARCHETYPE, row))
         now: game.model.production_detail.DesignRow {
-            purpose, units: units ?? 0, inexact_rows: (totals.number(MODEL_INEXACT, row) ?? 1) + (if units is .None { 1i64 } else { 0 })
+            purpose, units: units ?? 0, inexact_rows: (totals.number(MODEL_INEXACT, row) ?? 1).saturating_add(if units is .None { 1i64 } else { 0 })
             spent: totals.number(TOTAL_SPENT, row), spent_reason: small_code(totals.number(TOTAL_REASON, row))
         }
     }
@@ -346,7 +349,7 @@ pub fn produced_models_names(tables: facts.kit.Tables, desk: facts.shared.Desk, 
         names.arts[MODEL_ART].push(.Some(design.art))
         facts.shared.push_category(design.category, MODEL_FACTORY, MODEL_CATEGORY_ART, mut names)
         let (name, word): (value.Value<value.Text>, value.Value<value.Text>) = if token == 0 { (unrecorded(NO_MODEL_TYPE), unrecorded(NO_MODEL_TYPE)) } else {
-            match facts.shared.spelling(tables, token) {
+            match word_or_why(tables, token) {
                 .Ok(.Some(spelled)) => { let own = archetype_word(spelled); (facts.kit.text_of(own), if (try value.Text.of(own)) is .Ok(text) { value.Value.Known(text) } else { unrecorded(NO_MODEL_TYPE) }) }
                 .Ok(.None) => (unrecorded(NO_TYPE_WORD), unrecorded(NO_TYPE_WORD))
                 .Err(why) => (unrecorded(why), unrecorded(why))
