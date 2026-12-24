@@ -1,10 +1,8 @@
-//! What cases.py writes. The words are those of the wgpu crate, which reads them itself.
 use serde::Deserialize;
 
 #[derive(Deserialize)]
 pub struct Sheet {
     pub shaders: Vec<String>,
-    /// Compute shaders and drawing ones in turn, for the store of pipelines.
     pub kept: Vec<String>,
     pub cases: Vec<Case>,
     pub choices: Vec<Choice>,
@@ -91,7 +89,6 @@ pub struct View {
     pub base_layer: u32,
     pub layers: u32,
     pub aspect: wgpu::TextureAspect,
-    /// Empty for all that the texture is for.
     pub usage: Vec<String>,
 }
 
@@ -185,7 +182,6 @@ pub struct Render {
     pub layouts: Vec<usize>,
     pub module: usize,
     pub vertex: String,
-    /// Empty for a pipeline that only writes depth.
     pub fragment: String,
     pub streams: Vec<Stream>,
     pub targets: Vec<Target>,

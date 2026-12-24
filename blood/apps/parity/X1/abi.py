@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import sys
 
-# Where our name is not the header's with a C for WGPU.
 NAMES = {
     "CText": "StringView", "CChain": "ChainedStruct", "CCallbackInfo": "RequestDeviceCallbackInfo", "CErrorCallbackInfo": "UncapturedErrorCallbackInfo",
     "CShaderSourceWgsl": "ShaderSourceWGSL", "CShaderSourceSpirv": "ShaderSourceSPIRV", "CSamplerExtras": "SamplerDescriptorExtras", "CLayoutEntry": "BindGroupLayoutEntry",
@@ -17,7 +16,6 @@ NAMES = {
     "CBufferLayoutOfTexels": "TexelCopyBufferLayout", "CTexelBuffer": "TexelCopyBufferInfo", "CTexelTexture": "TexelCopyTextureInfo", "CWindowSource": "SurfaceSourceWindowsHWND",
     "CSurfaceExtras": "SurfaceConfigurationExtras", "CPipelineExtras": "PipelineDescriptorExtras", "CNamed": "ShaderModuleDescriptor", "Extent": "Extent3D", "Color": "Color",
 }
-# These fill one of our records as well.
 ALSO = {"CWindowSource": ["SurfaceSourceXlibWindow", "SurfaceSourceWaylandSurface"], "CNamed": ["CommandEncoderDescriptor", "CommandBufferDescriptor", "SurfaceDescriptor"]}
 WIDTHS = {"u64": 8, "u32": 4, "i32": 4, "u16": 2, "f32": 4, "f64": 8, "size_t": 8, "uint64_t": 8, "uint32_t": 4, "int32_t": 4, "uint16_t": 2, "float": 4, "double": 8, "WGPUBool": 4, "WGPUFlags": 8}
 FLOATS = {"f32", "f64", "float", "double"}
@@ -28,7 +26,6 @@ header = plain("".join((package / "lib" / name).read_text(encoding="utf-8") for 
 source = plain("".join(path.read_text(encoding="utf-8") for path in sorted(package.glob("*.blood"))))
 
 theirs = {name: [line.strip() for line in body.split(";") if line.strip()] for name, body in re.findall(r"typedef struct WGPU(\w+)\s*\{([^{}]*)\}\s*WGPU\w+", header)}
-# The one record with a union: a number and the larger of its shapes.
 theirs["InstanceExtras"] = [re.sub(r"WGPUNativeDisplayHandle", "DISPLAY", line) for line in theirs["InstanceExtras"]]
 ours = {}
 for name, body in re.findall(r"@repr\(C\)[^\n]*\n(?:priv |pub )?struct (\w+) \{(.*?)\n\}", source, re.S):
@@ -102,7 +99,6 @@ for name in ours:
             continue
         mine, its = lay([name]), lay([f"WGPU{other}"])
         compared += len(its.numbers)
-        # A display handle is given as it lies in the union, a number and two addresses, or as none.
         if mine.numbers != its.numbers or mine.size() != its.size():
             bad += 1
             print(f"FAIL {name} is not WGPU{other}:\n  {mine.numbers} {mine.size()}\n  {its.numbers} {its.size()}")

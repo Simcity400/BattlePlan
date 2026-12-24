@@ -1,5 +1,3 @@
-//! Plays a frame that the capturing viewer wrote (`scene.json` and its files) through the wgpu crate, so that every card
-//! and system has a Rust picture of the same inputs. On the card of the capture it has to be the viewer's own picture.
 use crate::{Answer, Card, extent, sample_type, sampler_type};
 use serde::Deserialize;
 use std::{borrow::Cow, fs, path::Path};
@@ -207,7 +205,6 @@ struct Block {
     usage: u32,
 }
 
-/// What the wgpu crate calls `text`.
 fn word<T: serde::de::DeserializeOwned>(text: &str) -> T {
     serde_json::from_value(text.into()).unwrap_or_else(|_| panic!("no word {text}"))
 }
@@ -335,7 +332,6 @@ fn pipeline(card: &Card, plan: &Pipeline, modules: &[wgpu::ShaderModule]) -> wgp
     })
 }
 
-/// Writes every drawn colour as FORMAT.bin, rows without padding, as z5 does.
 pub fn draw(card: &Card, folder: &Path, out: &Path) -> Answer<()> {
     let scene: Scene = serde_json::from_slice(&fs::read(folder.join("scene.json"))?)?;
     let device = &card.device;

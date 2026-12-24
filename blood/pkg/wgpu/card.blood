@@ -72,8 +72,11 @@ pub fn device_ready(_status: u32, device: u64, move message: CText, reply: u64, 
 
 const ANSWER_ANY_TIME: u32 = 3
 const ALL_BACKENDS: u64 = 0
-/// The driver gets no names. wgpu's own check of indirect draws stays off, because our own code writes their counts.
+/// The driver gets no names.
 const DISCARD_HAL_LABELS: u64 = 4
+/// wgpu's own check of what an indirect draw or dispatch reads. Our code writes those numbers itself and goes without. Only
+/// DirectX 12 keeps it, because there a shader gets the first vertex, the first instance and the number of groups from it.
+const CHECK_INDIRECT: u64 = 32
 
 priv fn no_callback() -> CCallbackInfo {
     CCallbackInfo { next: 0, mode: ANSWER_ANY_TIME, callback: std.ffi.CFn.null(), user1: 0, user2: 0 }
@@ -84,7 +87,7 @@ priv fn open_instance(backends: u64) -> CInstance needs { Gpu } fails { CardFaul
     defer Room.close(move room)
     let extras = CInstanceExtras {
         chain: CChain { next: 0, kind: INSTANCE_EXTRAS }
-        backends, flags: DISCARD_HAL_LABELS
+        backends, flags: DISCARD_HAL_LABELS | if backends & Backends.DX12 != 0 { CHECK_INDIRECT } else { 0 }
         dx12_compiler: 0, gles3_minor: 0, gl_fence: 0, dxc_path: CText.none(), dxc_shader_model: 0, dx12_swapchain: 0
         creation_budget: 0, loss_budget: 0, display_kind: 0, display: [0, 0]
     }

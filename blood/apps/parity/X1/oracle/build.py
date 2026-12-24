@@ -17,7 +17,6 @@ if subprocess.run(["git", "status", "--porcelain", "--", "crates", "Cargo.lock"]
 kept, lock = contract.read_bytes(), (checkout / "Cargo.lock").read_bytes()
 try:
     shutil.copytree(HERE, crate, ignore=shutil.ignore_patterns("build.py"))
-    # The rule for choosing a card is the app's own secret; only its door is opened here.
     opened = kept
     for name in (b"struct AdapterCandidate", b"fn choose_adapter"):
         assert opened.count(b"pub(crate) " + name) == 1

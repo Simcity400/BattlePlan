@@ -8,6 +8,10 @@ programs run there with the same environment. --quick leaves out the runs with f
 The cases come from cases.py, which knows nothing of either side. With --z5 the frames that the capturing viewer wrote
 (--reference as for Z5's run.py) are drawn as well: by the oracle, by z5 from the same inputs, and by z5 from SPIR-V of its
 own. All must be equal on every card, and on the one of the capture they are the unmodified viewer's file.
+
+`memory` is asked of the oracle without wgpu's check of indirect draws, which has a buffer of its own: ours goes without it,
+except with DirectX 12. For the store of pipelines ours runs under the oracle's name, because AMD's driver finds nothing in
+the store of a program that is called otherwise. The Great Wall is a model, which `direct` does not draw.
 """
 import argparse
 import json
@@ -21,7 +25,6 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parents[2] / "pkg" / "wgpu"
 KINDS = ["buffer", "texture", "texture view", "sampler", "shader module", "bind group layout", "pipeline layout", "bind group", "compute pipeline"]
-# Z5's scenes (blood/apps/parity/Z5/run.py): the free camera of each.
 SCENES = {"europe": "3150,420,1200,0,-60", "siberia": "3900,420,1330,0,-60", "slant": "2600,420,1400,90,-32,0,24", "wall": "4560,401,1120,0,-60"}
 FAILED = []
 HOME = Path(tempfile.gettempdir()) / "x1-home"
@@ -34,7 +37,6 @@ def say(passed, what):
 
 
 def run(program, *words, ends=False, **more):
-    # Nothing the Rust side may want to keep belongs to the user's own folders.
     homes = {name: str(HOME) for name in ("LOCALAPPDATA", "APPDATA", "BATTLEPLAN_CACHE")}
     done = subprocess.run([str(program), *map(str, words)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1200, env={**os.environ, **homes, **more})
     if not ends and (done.returncode not in (0, 1) or done.stderr.strip()):
@@ -108,10 +110,8 @@ def on_card(ask, card, plans):
     compare_cases(answers(out / "theirs"), answers(out / "ours"), where)
     for line in same_lines(f"{where}: the card's own words", run(ask.oracle, "card", **env), run(ask.program, "card", **env)):
         print(f"  {line}")
-    # The one thing ours leaves out on purpose is wgpu's check of indirect draws, which has a buffer of its own.
-    its = run(ask.oracle, "memory", **env, WGPU_VALIDATION_INDIRECT_CALL="0")
+    its = run(ask.oracle, "memory", **env, **({} if "dx12" in card else {"WGPU_VALIDATION_INDIRECT_CALL": "0"}))
     print("  " + "\n  ".join(same_lines(f"{where}: memory", its, run(ask.program, "memory", **env))))
-    # Drivers go by the program's name as well: AMD's finds nothing in the store of a program that is called otherwise.
     named = out / "named" / ask.oracle.name
     named.parent.mkdir(exist_ok=True)
     for file in (ask.program, *ask.program.parent.glob("*wgpu_native.[ds]*")):
@@ -148,13 +148,11 @@ def pictures(ask, where, env, out):
         inputs, found = ask.reference / "capture" / f"{scene}-inputs", {}
         for side, program, words in (("theirs", ask.oracle, ("frame", inputs, "OUT")), ("ours", ask.z5, ("captured", inputs, "OUT")),
                                      ("direct", ask.z5, ("direct", inputs, "OUT", ask.game, camera, ask.compiler))):
-            # The Great Wall is a model, which `direct` does not draw yet.
             if (scene, side) == ("wall", "direct"):
                 continue
             folder = out / side / scene
             shutil.rmtree(folder, ignore_errors=True)
             folder.mkdir(parents=True)
-            # z5 compares with the pictures of the capture's own card, which another card need not draw.
             run(program, *(folder if word == "OUT" else word for word in words), **env)
             found[side] = {path.name: path.read_bytes() for path in folder.glob("*.bin")}
         for side in found:

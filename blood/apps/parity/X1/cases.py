@@ -342,7 +342,6 @@ def depths():
     job.draw(stay, [at("pipeline", pipeline), do("draw", 3, 1, 0, 7)], load="load", depth=depth_target(seen, "depth32float", ("load", "store", 0.0)))
     job.keep(picture, 4)
     show_depth(job, held, "depth32float")
-    # A part that is only read: no operations for the stencil, and then none for the depth.
     for name, depth, stencil in (("depth-alone", ("clear", "store", 0.5), None), ("stencil-alone", None, ("clear", "store", 7))):
         job = Job(name)
         held, picture = job.texture([4, 1, 1], "depth24plus-stencil8", "copy-src texture render"), job.texture([4, 1, 1])
@@ -359,7 +358,6 @@ STEPS = ["keep", "zero", "replace", "invert", "increment-clamp", "decrement-clam
 
 
 def stencils():
-    # The back is drawn by turning the triangle around.
     code = FULL.replace("fn corners", "fn plain") + """@vertex fn corners(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
     let turned = select(index, 2u - index, instance >= 16u);
     return plain(turned, instance % 16u);
@@ -463,11 +461,9 @@ def formats():
         job = Job(f"read-{format}")
         data = noise(5 * 3 * size, seed + 100)
         held = job.texture([5, 3, 1], format, "copy-src copy-dst texture", fill=[{"at": ALL, "size": [5, 3, 1], "row": 5 * size, "rows": 3, "data": data.hex()}])
-        # What is no number has no bits of its own, so floats go in as they are and only their copy is compared.
         if "float" not in format or format in ("rg11b10ufloat", "rgb9e5ufloat"):
             load_all(job, job.view(held), [5, 3, 1], kind)
         job.keep(held, size)
-        # AMD's cards would draw it, and wgpu itself ends the Rust program over that. Ours refuses it (asks.blood).
         if format == "rgb9e5ufloat":
             continue
         job = Job(f"draw-{format}")
@@ -633,7 +629,6 @@ def bindings():
     job("group-without-its-place", slots=1)
     job("dispatch-too-far", dispatch=(65536, 1, 1))
     job("dispatch-each-way", dispatch=(2, 3, 1))
-    # What was written at an offset has to be there for the next submission, which reads it.
     one = Job("written-at-an-offset")
     out = one.answer(1024)
     layout, group = one.group([({"kind": "written", "size": 16, "moves": True}, {"kind": "buffer", "at": out, "size": 64})], "compute")
@@ -739,9 +734,13 @@ def indirect():
         job.draw(job.view(picture), commands)
         job.keep(picture, 16)
     job = Job("indirect-dispatch")
-    held, out = job.buffer("indirect", words(9, 9, 3, 2, 1, 9)), job.answer(256)
-    layout, group = job.group([({"kind": "written", "size": 4}, {"kind": "buffer", "at": out})], "compute")
-    text = "@group(0) @binding(0) var<storage, read_write> out: array<u32>;\n@compute @workgroup_size(1) fn work(@builtin(global_invocation_id) at: vec3<u32>) { out[at.y * 8u + at.x] = at.x * 10u + at.y + 1u; }\n"
+    held, out = job.buffer("indirect", words(9, 9, 3, 2, 1, 9)), job.answer(512)
+    layout, group = job.group([({"kind": "written", "size": 16}, {"kind": "buffer", "at": out})], "compute")
+    text = """@group(0) @binding(0) var<storage, read_write> out: array<vec4<u32>>;
+@compute @workgroup_size(1) fn work(@builtin(global_invocation_id) at: vec3<u32>, @builtin(num_workgroups) size: vec3<u32>) {
+    out[at.y * 8u + at.x] = vec4<u32>(at.x * 10u + at.y + 1u, size);
+}
+"""
     job.step("compute", commands=[at("pipeline", job.compute(job.module(text), [layout])), at("group", group), at("dispatch-indirect", held, offset=8)])
 
 

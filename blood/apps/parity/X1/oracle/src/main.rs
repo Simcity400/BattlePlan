@@ -1,4 +1,3 @@
-//! The Rust side of unit X1: the wgpu crate and the app's own choice of a card, asked what blood/apps/parity/X1 asks ours.
 use std::{borrow::Cow, error::Error, fs, io::Write as _, path::Path};
 use viewer_gpu::gpu_contract::{self, AdapterCandidate};
 
@@ -14,7 +13,6 @@ struct Card {
     queue: wgpu::Queue,
 }
 
-/// As `viewer::embed::Gpu::open_with` opens the app's card.
 fn open(window: Option<&dyn Fn(&wgpu::Instance) -> wgpu::Surface<'static>>) -> Result<(Card, Option<wgpu::Surface<'static>>), String> {
     let probe = |backends: wgpu::Backends| {
         let instance = shader_pipeline::gpu::instance_for(backends);
@@ -452,7 +450,6 @@ fn run(card: &Card, case: &Case, shaders: &[String]) -> Result<Vec<u8>, String> 
     }
 }
 
-/// `answers.txt` has a line for each case, `answers.bin` the bytes of those that ran, one behind the other.
 fn cases(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     let sheet: plan::Sheet = serde_json::from_slice(&fs::read(plans)?)?;
     let (mut words, mut bytes) = (String::new(), fs::File::create(out.join("answers.bin"))?);
@@ -491,7 +488,6 @@ fn told(card: &Card) {
     }
 }
 
-/// Compiles every shader of the sheet's `kept` through `cache`.
 fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
     for (at, code) in sheet.kept.iter().enumerate() {
         let module = card.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(code)) });
@@ -526,7 +522,6 @@ fn cached(card: &Card, sheet: &plan::Sheet, cache: &wgpu::PipelineCache) {
     }
 }
 
-/// How large the driver's store is when it is new, filled, taken up again, and given damaged bytes.
 fn cache(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     let sheet: plan::Sheet = serde_json::from_slice(&fs::read(plans)?)?;
     if !card.device.features().contains(wgpu::Features::PIPELINE_CACHE) {
@@ -562,7 +557,6 @@ fn cache(card: &Card, plans: &Path, out: &Path) -> Answer<()> {
     Ok(())
 }
 
-/// What the device holds after things of many sizes were made.
 fn memory(card: &Card) {
     let device = &card.device;
     let buffers = [100, 5_000, 70_000, 3 << 20, 9 << 20].map(|size| {
@@ -597,7 +591,6 @@ fn offers(card: &Card, surface: &wgpu::Surface<'_>) {
     let word = |format: &wgpu::TextureFormat| serde_json::to_string(format).unwrap().replace(['"', '-'], "");
     println!("window formats {}", offered.formats.iter().map(word).collect::<Vec<_>>().join(" "));
     println!("window presents {}", offered.present_modes.iter().map(|mode| format!("{mode:?}")).collect::<Vec<_>>().join(" "));
-    // What lies above is wgpu's own and has no word in webgpu.h.
     println!("window usages {}", offered.usages.bits() & 0x1f);
     println!("window format {}", egui_wgpu::preferred_framebuffer_format(&offered.formats).map_or("none".to_owned(), |format| word(&format)));
 }

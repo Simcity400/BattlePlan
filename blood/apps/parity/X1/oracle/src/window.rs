@@ -1,10 +1,8 @@
-//! A window nobody sees, as blood/apps/parity/X1/window.blood makes it.
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging};
 
 pub fn hidden(instance: &wgpu::Instance) -> wgpu::Surface<'static> {
     let dialog = 32_770 as *const u16;
-    // SAFETY: the class is the system's own, and the window lives as long as this program.
     unsafe {
         let module = GetModuleHandleW(std::ptr::null());
         let none = std::ptr::null_mut();
