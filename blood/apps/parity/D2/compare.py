@@ -4,7 +4,7 @@
                       [--app BATTLEPLAN --recording FILE --game DIR --user DIR]
 
 Run it under a card ticket: it draws. --reference and --app are the Rust programs of README.md, whose renderer writes a tape of what
-it is told and of what it drew. --sessions made-up sessions are taped with the first (default 48, sixteen pictures each), and with
+it is told and of what it drew. --sessions made-up sessions are taped with the first (default 48), and as many calm ones, and with
 --app the eleven built-in pages, dark at scale 1 and light at 1.5. `PARITY_D2 --check` plays each tape, compares every picture with
 Rust's, and with one that is drawn from nothing. DIR is a new folder; --keep leaves the tapes there.
 """
@@ -16,7 +16,8 @@ import sys
 
 import pages
 
-PICTURES, AT_ONCE = 16, 8
+AT_ONCE = 8
+KINDS = {"made": (1, 16), "calm": (1000, 40)}
 LIMIT = 1800
 
 
@@ -47,10 +48,11 @@ def main():
     vectors = ask.out / "vectors.txt"
     vectors.write_text(subprocess.run([str(ask.reference), "vectors"], capture_output=True, text=True, check=True, timeout=LIMIT).stdout, encoding="utf-8", newline="\n")
     run("vectors", [ask.program, "--vectors", vectors])
-    for first in range(1, ask.sessions + 1, AT_ONCE):
-        tape = ask.out / f"made-{first}.tape"
-        run(f"taping {tape.stem}", [ask.reference, first, min(AT_ONCE, ask.sessions + 1 - first), PICTURES], BATTLEPLAN_REFERENCE_CARD=str(tape))
-        play(tape)
+    for kind, (start, pictures) in KINDS.items():
+        for done in range(0, ask.sessions, AT_ONCE):
+            tape = ask.out / f"{kind}-{start + done}.tape"
+            run(f"taping {tape.stem}", [ask.reference, start + done, min(AT_ONCE, ask.sessions - done), pictures], BATTLEPLAN_REFERENCE_CARD=str(tape))
+            play(tape)
     if ask.app:
         for scheme, scale in (("dark", "1"), ("light", "1.5")):
             tape = ask.out / f"{scheme}.tape"

@@ -1,0 +1,26 @@
+unit = "D2"
+folders = ["pkg/draw/marks", "pkg/draw/card", "pkg/draw/acts", "pkg/draw/frame.blood"]
+compare = "python blood/apps/parity/D2/compare.py --program PARITY_D2 --reference CARD_REFERENCE --app BATTLEPLAN --recording {recording:long8} --game {game:campaign} --user {user:campaign} --out DIR"
+reference = """
+The renderer of the Rust app itself, which writes a tape of what it is told and of what it drew (blood/apps/parity/D2/rust, on the
+branch blood/D2-reference). The tapes are played on the card and the computer they were written on."""
+
+[[case]]
+name = "vectors"
+kind = "vectors"
+what = "where glass is copied for 20,000 lists of boxes, and the shape and weights of 20,000 blurs"
+
+[[case]]
+name = "made"
+kind = "pictures"
+what = "every pixel of made-up sessions: every kind of mark, five layers, live glass, grounds, pictures, letters"
+
+[[case]]
+name = "pages"
+kind = "pictures"
+what = "every pixel of the eleven built-in pages, dark at scale 1 and light at 1.5"
+
+[[case]]
+name = "kept"
+kind = "pictures"
+what = "each of those pictures against one drawn from nothing (needs no Rust)"
