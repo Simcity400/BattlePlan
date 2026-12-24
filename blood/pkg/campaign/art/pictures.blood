@@ -30,7 +30,10 @@ pub linear struct Pictures {
     pub drawn: u64
 }
 /// `card`: another holder of the app's card (`wgpu.Card.again`), or none: then pictures that need a shader are refused by name.
-pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } { sys.missing() }
+pub fn Pictures.open(move card: Option<wgpu.Card>) -> Pictures needs { wgpu.Gpu } {
+    match move card { .Some(held) => held.close(), .None => {} }
+    sys.missing()
+}
 pub fn Pictures.close(move pictures: Pictures) needs { wgpu.Gpu } {
     let Pictures { .. } = move pictures
     sys.missing()

@@ -44,7 +44,10 @@ pub linear struct Files {
 /// for the whole program, so that no installed file is hashed twice. Never fails; `refusal` tells what is missing.
 pub fn Files.open(recording: record.file.Recording, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory, mut unpacker: record.file.Unpacker) -> Files needs { Reading, record.file.Reading } { sys.missing() }
 /// The same for files that somebody has already, as the recorder does while it writes.
-pub fn Files.of_pack(move pack: Option<content.layers.Pack>, identity: record.identity.Identity, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } { sys.missing() }
+pub fn Files.of_pack(move pack: Option<content.layers.Pack>, identity: record.identity.Identity, places: content.layers.ResolveOptions, stop: content.layers.Stop, mut memory: content.layers.Memory) -> Files needs { Reading } {
+    match move pack { .Some(held) => held.close(), .None => {} }
+    sys.missing()
+}
 pub fn Files.close(move files: Files) {
     let Files { .. } = move files
     sys.missing()
