@@ -15,8 +15,8 @@ A PART is one of
                                           ours; run it with `tools/blood.py ticket card`
 Sizes are in 1/64 pixel: 512,832 or 512..4224/32.
 
-Shapes are compared on Windows only: the reference asks the system for `hypotf`, and Wine's answer has another last digit than
-Windows', so that corners of slanted lines differ there. Ours are the same in both places. Fonts and texts agree everywhere.
+Shapes are compared on Windows only: under Wine the last digit of some corners of the reference is another one than on Windows, most
+likely because it asks the system for `hypotf`. Ours are the same in both places. Fonts and texts agree everywhere.
 
 What the reference says about a part is kept in WORK and not asked again. The last line of a part says how much was compared and how
 many lines differ. The exit code is 1 when any does."""
