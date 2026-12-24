@@ -326,6 +326,9 @@ pub fn TableAt.bytes(table: TableAt, column: ByteColumn) -> Bytes from { table }
 /// The cells of a column that is only known by its number, whatever they hold.
 pub fn TableAt.cells(table: TableAt, column: record.file.Column) -> Numbers from { table } fails { Withheld } { table.hour.numbers_of(table.place_of(column)?) }
 
+/// The cells of a column for somebody who keeps them beside the table: they are lent by the hour and not by `table`.
+fn Hour.cells_of(hour: Hour, table: TableAt, column: NumberColumn) -> Numbers from { hour } fails { Withheld } { hour.numbers_of(table.place_of(column.column)?) }
+
 /// The place of a column that was read for this hour, and that the reader named.
 fn TableAt.place_of(table: TableAt, column: record.file.Column) -> u64 fails { Withheld } {
     let columns = table.hour.columns

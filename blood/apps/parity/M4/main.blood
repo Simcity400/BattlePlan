@@ -7,6 +7,7 @@
 /// `units`    the rules of battles, counters, ways and planes, as reference/units.rs asks them.
 /// `glides`   where units are drawn while the time runs, three pictures an hour, in the same file.
 /// `moves`    whether divisions and guns may go somewhere, and what the game says to it, as reference/ways.rs asks.
+/// `straits`  ours alone: the standings of straits that were followed over the line, and ways over the sea, against the same out of a whole frame.
 /// `clock`    what our rules take beside the app's own functions, as reference/clock.rs asks them: the layers at HOURS, the rest at the hours of
 ///            the file FULL.
 /// `forms`    the tables that a recording was given after it was made.
@@ -15,7 +16,7 @@ namespace parity_m4
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     if args.len() < 7 {
-        std.sys.Stdio.eprintln("usage: sight|marks|plain|units|glides|moves|clock|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
+        std.sys.Stdio.eprintln("usage: sight|marks|plain|units|glides|moves|straits|clock|forms GAME USER CACHE OUT RECORDING HOURS [FULL]")
         return 2
     }
     provide { std.tasks.PoolTasks, codec.zstd.Library, sys.maths.C, sys.maths.C64, sys.files.Native, sys.process.Native, lua.Native, wgpu.Calls, wgpu.Memory, shade.Loader, std.Unsafe } { provide { shade.Com } { provide { map.world.PartReader.Own } { written(args) } } }
@@ -113,6 +114,7 @@ priv fn with_recording(args: Vec<str>, basis: map.world.Basis, names: record.der
         "glides" => glides(basis, names, recording, hours, mut out)?
         "units" => units(basis, names, recording, hours, mut out)?
         "moves" => moves(basis, rules, names, recording, hours, mut out)?
+        "straits" => straits(basis, rules, recording, hours, mut out)?
         "clock" => {
             let few = read_hours(args[7])?
             let clock = Clock { names: [], spent: [] }

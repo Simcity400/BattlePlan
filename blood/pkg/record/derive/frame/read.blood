@@ -111,6 +111,18 @@ pub fn Held.of_planes(table: record.tables.Table, move stand: Stand, move keys: 
     Held { table, stand, sampled: .None, keys, places, mask, columns: held }
 }
 
+/// Some columns with all their cells, and where the cells of each of `keys` stand in them, for whoever keeps rows of another shape. A column
+/// that was not read comes empty.
+pub fn Held.cells_of(held: Held, columns: [u16]) -> (Vec<u32>, Vec<record.file.Plane>) {
+    let described = held.table.columns()
+    let out: Vec<record.file.Plane> = Vec.with_capacity(columns.len())
+    for number in columns {
+        let at = number.to_u64()
+        if at < held.columns.len() { out.push(held.columns[at].clone()) } else { out.push(record.file.Plane.with_capacity(if described[at].kind.is_number() { .Number } else { .Bytes }, 0)) }
+    }
+    (held.places.clone(), out)
+}
+
 /// A cell that its row has no way to tell, as a rule because an older recorder did not know the column.
 @derive(Copy)
 priv struct Unsayable { row: u64, column: u64, is_text: bool }
