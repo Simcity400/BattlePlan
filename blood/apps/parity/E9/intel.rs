@@ -42,13 +42,19 @@ pub struct Kept { summaries: network::SummaryCache, passes: u32 }
 
 pub fn hour<M: Memory>(memory: &M, base: usize, state: usize, roots: &[usize], kept: &mut Kept, out: &mut String) {
     kept.passes += 1;
-    agencies(memory, base, state, out);
-    missions(memory, base, state, out);
-    networks(memory, base, state, kept, out);
-    influences(memory, base, state, out);
-    operation_tables(memory, base, state, out);
-    knowledge(memory, base, roots, out);
-    countries(memory, base, state, out);
+    for which in 0..GROUPS { group(which, memory, base, state, roots, kept, out) }
+}
+pub const GROUPS: usize = 7;
+pub fn group<M: Memory>(which: usize, memory: &M, base: usize, state: usize, roots: &[usize], kept: &mut Kept, out: &mut String) {
+    match which {
+        0 => agencies(memory, base, state, out),
+        1 => missions(memory, base, state, out),
+        2 => networks(memory, base, state, kept, out),
+        3 => influences(memory, base, state, out),
+        4 => operation_tables(memory, base, state, out),
+        5 => knowledge(memory, base, roots, out),
+        _ => countries(memory, base, state, out),
+    }
 }
 
 fn agencies<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String) {
@@ -113,7 +119,8 @@ fn influences<M: Memory>(memory: &M, base: usize, state: usize, out: &mut String
             line!(out, "propaganda days", ring.len(), ring.is_empty(), ring.newest(memory));
             for ordinal in 0..=ring.len().min(50) { line!(out, "propaganda day", ring.effort(memory, ordinal)) }
         }
-        for owner in [1, row.country, row.country % 60 + 2, 0, 5000] { line!(out, "trade", strategic::trade_influence(memory, base, state, &countries, row.country, owner)) }
+        let known = entries[row.entries_start..row.entries_start + row.trade_len.min(6)].iter().map(|entry| entry.owner);
+        for owner in [1, row.country, row.country % 60 + 2, 0, 5000].into_iter().chain(known) { line!(out, "trade", strategic::trade_influence(memory, base, state, &countries, row.country, owner)) }
     }
 }
 

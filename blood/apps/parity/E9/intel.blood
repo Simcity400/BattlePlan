@@ -158,13 +158,19 @@ impl E9Told for Lanes { fn e9_tell(value: Lanes, mut out: str) { each(value.valu
 
 fn push_intel(state: u64, roots: [u64], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
     kept.passes += 1
-    push_agencies(state, mut out)
-    push_missions(state, mut out)
-    push_networks(state, mut kept, mut out)
-    push_influences(state, mut out)
-    push_operations(state, mut out)
-    push_knowledge(roots, mut out)
-    push_countries(state, mut out)
+    for which in 0..INTEL_GROUPS { push_intel_group(which, state, roots, mut kept, mut out) }
+}
+const INTEL_GROUPS: u64 = 7
+fn push_intel_group(which: u64, state: u64, roots: [u64], mut kept: Kept, mut out: str) needs { engine.memory.Game } {
+    match which {
+        0 => push_agencies(state, mut out)
+        1 => push_missions(state, mut out)
+        2 => push_networks(state, mut kept, mut out)
+        3 => push_influences(state, mut out)
+        4 => push_operations(state, mut out)
+        5 => push_knowledge(roots, mut out)
+        _ => push_countries(state, mut out)
+    }
 }
 
 priv fn push_agencies(state: u64, mut out: str) needs { engine.memory.Game } {
@@ -251,7 +257,9 @@ priv fn push_influences(state: u64, mut out: str) needs { engine.memory.Game } {
             say(mut out, "propaganda days", (ring.len(), ring.is_empty(), try ring.newest()))
             for ordinal in 0..=std.num.min(ring.len(), 50) { say(mut out, "propaganda day", try ring.effort(ordinal)) }
         }
-        for owner in [1u32, row.country, row.country % 60 + 2, 0, 5000] { say(mut out, "trade", try engine.intel.StrategicOperatives.trade_influence(state, countries, row.country, owner)) }
+        let owners: Vec<u32> = [1, row.country, row.country % 60 + 2, 0, 5000]
+        for i in 0..std.num.min(row.trade_len, 6) { owners.push(entries[row.entries_start + i].owner) }
+        for owner in owners { say(mut out, "trade", try engine.intel.StrategicOperatives.trade_influence(state, countries, row.country, owner)) }
     }
 }
 

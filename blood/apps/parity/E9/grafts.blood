@@ -14,7 +14,7 @@ struct GraftMemory { starts: Vec<u64>, objects: Vec<Vec<u8>>, places: Vec<u64>, 
 
 struct GraftFile { priv bytes: Vec<u8>, priv at: u64 }
 fn GraftFile.new(move bytes: Vec<u8>) -> GraftFile { GraftFile { bytes: move bytes, at: 0 } }
-priv fn GraftFile.number(mut file: GraftFile) -> u64 {
+fn GraftFile.number(mut file: GraftFile) -> u64 {
     file.at += 8
     std.bytes.load_u64_le(file.bytes, file.at - 8)
 }

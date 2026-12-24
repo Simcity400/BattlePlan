@@ -3,6 +3,7 @@ mod grafts;
 mod intel;
 mod pages;
 mod politics;
+mod single;
 mod trace;
 
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, walk::Outcome};
@@ -144,6 +145,22 @@ fn main() -> Result<(), Box<dyn Error>> {
                         hour(&Damaged { inner: &graft.memory, seed: if seed == 0 { 0 } else { nth * 1000 + seed }, rate, within: grafts::AREA }, base, state, at, &graft.roots, &mut kept, &mut text);
                         to.write_all(text.as_bytes())?;
                     }
+                }
+                memory.told.borrow_mut().holes.clear();
+                Ok(())
+            })?;
+            Ok(std::fs::write(file, &told)?)
+        }
+        ["single", exe, trace, captures, count, picks, file, out] => {
+            let (count, picks): (u64, usize) = (count.parse()?, picks.parse()?);
+            let mut to = std::io::BufWriter::new(std::fs::File::create(out)?);
+            replay(exe, trace, captures.parse()?, |memory, base, state, at, is_last| {
+                for nth in 1..=if is_last { count } else { 0 } {
+                    let small = grafts::small(memory, base, state);
+                    let mut graft = grafts::graft(&small, base, state, at, 100 + nth);
+                    for (address, value) in &small.changed { graft.memory.changed.entry(*address).or_insert(*value); }
+                    grafts::write(&graft, &mut told);
+                    single::run(&graft.memory, base, state, at, &graft.roots, nth, picks, &mut told, &mut to)?;
                 }
                 memory.told.borrow_mut().holes.clear();
                 Ok(())

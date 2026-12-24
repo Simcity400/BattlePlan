@@ -40,9 +40,21 @@ impl<M: Memory> Memory for Grafted<'_, M> {
     fn prefetch(&self, _address: usize, _len: usize) {}
 }
 
+pub fn small<'a, M: Memory>(inner: &'a M, base: usize, state: usize) -> Grafted<'a, M> {
+    let mut changed = BTreeMap::new();
+    let mut count = |at: usize, most: u32| { let now = read::<u32>(inner, at).unwrap_or(0); for (i, byte) in now.min(most).to_le_bytes().into_iter().enumerate() { changed.insert(at + i, byte); } };
+    count(state + cgame_state::COUNTRIES + 12, 31);
+    count(state + cgame_state::COUNTRY_LINKS + 12, 31);
+    let manager = read::<u64>(inner, state + cgame_state::CHARACTER_MANAGER).unwrap_or(0) as usize;
+    let _ = base;
+    count(manager + 0x10 + 12, 60);
+    count(manager + 0x28 + 12, 20);
+    Grafted { inner, objects: Vec::new(), changed }
+}
+
 pub struct Graft<'a, M> {
     pub memory: Grafted<'a, M>, pub roots: Vec<usize>, base: usize, state: usize, r: Random, known: Vec<Country>, states: Vec<(u32, usize)>, tokens: Vec<u32>, ideologies: Vec<usize>,
-    handles: Vec<(u64, usize)>,
+    handles: Vec<(u64, usize)>, persons: Vec<(u64, usize)>,
 }
 
 fn site(base: usize, rva: Rva) -> u64 { engine_sites::at(base, rva).map_or(1, |at| at as u64) }
@@ -124,9 +136,9 @@ impl<M: Memory> Graft<'_, M> {
     fn handle(&mut self, object: usize) -> u64 { let handle = u64::from(instance::REFERENCE_TYPE) | (self.handles.len() as u64 + 1) << 32; self.handles.push((handle, object)); handle }
     fn some_handle(&mut self, of: &[u64]) -> u64 { match self.r.below(8) { 0 => 0, 1 => u64::from(instance::REFERENCE_TYPE) | 0x7000_0000_0000_0000, _ if of.is_empty() => 0, _ => self.r.pick(of) } }
 
-    fn registry(&mut self) {
+    fn registry(&mut self, handles: &[(u64, usize)], root: usize) {
         let hash = |handle: u64| { let hash = handle.rotate_left(32).wrapping_mul(registry::HASH_MULTIPLIER); (hash >> 32) as u32 ^ hash as u32 };
-        let items: Vec<(u32, (u64, usize))> = self.handles.iter().map(|&(handle, object)| (hash(handle), (handle, object))).collect();
+        let items: Vec<(u32, (u64, usize))> = handles.iter().map(|&(handle, object)| (hash(handle), (handle, object))).collect();
         let capacity = (items.len() * 8 / 7 + 1).next_power_of_two().max(8);
         let (cells, count) = placed(capacity, &items);
         let entries = self.room((cells.len() + 1) * 24);
@@ -134,7 +146,6 @@ impl<M: Memory> Graft<'_, M> {
         self.u8(entries + cells.len() * 24 + 4, 0xff);
         let table = self.room(0x20);
         self.u64(table + 8, entries as u64); self.u32(table + 0x10, count); self.u32(table + 0x14, capacity as u32 - 1); self.u8(table + 0x18, (cells.len() - capacity) as u8);
-        let root = site(self.base, registry::HIGH_ROOT_RVA) as usize;
         self.u64(root, table as u64);
     }
     fn by_country(&mut self, at: usize, stride: usize, some: usize, mut fill: impl FnMut(&mut Self, usize)) {
@@ -219,7 +230,7 @@ impl<M: Memory> Graft<'_, M> {
             }
             all.extend(&members);
             if self.r.one_in(4) { members.push(0) }
-            if self.r.one_in(6) { members.push(members[0]) }
+            if self.r.one_in(3) { let twice = self.r.pick(&members); members.push(twice) }
             self.pointers(own + branch::UPGRADES, &members);
             branches.push(own as u64);
         }
@@ -578,6 +589,9 @@ impl<M: Memory> Graft<'_, M> {
             if !advisors.is_empty() && self.r.one_in(2) {
                 let advisor = self.r.pick(advisors);
                 self.u64(seat, advisor as u64);
+                let person = self.word(advisor + cadvisor::CHARACTER);
+                let handle = read::<u64>(&self.memory, person + ccharacter::TYPE).unwrap_or(0);
+                if handle != 0 && !self.r.one_in(8) && !self.persons.iter().any(|known| known.0 == handle) { self.persons.push((handle, person)) }
                 if self.r.one_in(4) {
                     let id = read::<u32>(&self.memory, self.word(advisor + cadvisor::CHARACTER) + ccharacter::ID).unwrap_or(1);
                     let (twin, theirs) = (self.object(0x120, ccharacter::VTABLE_RVA), self.object(0x240, cadvisor::VTABLE_RVA));
@@ -626,7 +640,7 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     let countries = ccountry::Reader::new(inner, base, state).expect("the recorded run has countries");
     let known: Vec<Country> = (1..countries.count()).filter_map(|slot| countries.at(slot).ok().flatten()).collect();
     let tokens = cpdx_lexer::TokenNames::witnessed(inner, base).map(|(names, _)| (1..60_000).filter(|token| names.text(inner, *token).is_ok_and(|text| !text.is_empty())).take(400).collect()).unwrap_or_else(|_| vec![1]);
-    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, roots: Vec::new(), base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), known: known.clone(), states: Vec::new(), tokens, ideologies: Vec::new(), handles: Vec::new() };
+    let mut g = Graft { memory: Grafted { inner, objects: Vec::new(), changed: BTreeMap::new() }, roots: Vec::new(), base, state, r: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), known: known.clone(), states: Vec::new(), tokens, ideologies: Vec::new(), handles: Vec::new(), persons: Vec::new() };
     let states = g.read_list(state + cgame_state::STATES, 5000);
     g.states = states.iter().enumerate().filter(|(id, at)| *id != 0 && **at != 0).map(|(id, at)| (id as u32, *at)).collect();
     for (id, at) in g.states.clone() {
@@ -714,15 +728,17 @@ pub fn graft<'a, M: Memory>(inner: &'a M, base: usize, state: usize, hour: i32, 
     if !ideas.is_empty() { for country in &order[..order.len().min(12)] { g.ideas(*country, &ideas) } }
     for country in &order[..order.len().min(60)] { g.elections(*country) }
     g.players();
-    if seed % 3 == 0 && known.len() > 40 {
+    if seed % 3 == 0 && known.len() > 20 {
         let links = g.word(state + cgame_state::COUNTRY_LINKS);
-        if links != 0 { let (alias, to) = (order[order.len() - 1].id as usize, known[0].canonical_slot); g.u32(links + alias * 4, to) }
+        if links != 0 { let (alias, to) = (order[order.len() - 1].id as usize, known[0].canonical_slot); g.u32(links + alias * 4, to); let table = g.word(state + cgame_state::COUNTRIES); g.u64(table + alias * 8, known[0].pointer as u64) }
     }
     let mut factions = Vec::new();
     let _ = cfaction::walk_with(inner, base, state, &mut Vec::new(), &mut Vec::new(), |pointer, _| factions.push(pointer));
     for faction in factions { g.faction(faction, &advisors, hour) }
     g.balances();
-    g.registry();
+    let (handles, persons) = (g.handles.clone(), g.persons.clone());
+    g.registry(&handles, site(base, registry::HIGH_ROOT_RVA) as usize);
+    g.registry(&persons, site(base, registry::LOW_ROOTS_RVA) as usize + ccharacter::REFERENCE_TYPE as usize * 8);
     let _ = ccharacter::TYPE;
     g
 }

@@ -199,13 +199,19 @@ impl engine.equipment.PortraitCacheChanges for Watch {
 }
 
 fn push_politics(state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
-    push_parties(state, mut kept, mut out)
-    push_people(state, mut kept, mut out)
-    push_portraits(state, mut kept, mut out)
-    push_factions(state, mut out)
-    push_stability(state, mut out)
-    push_breakdowns(state, mut out)
-    push_rest(state, hour, mut out)
+    for which in 0..POLITICS_GROUPS { push_politics_group(which, state, hour, mut kept, mut out) }
+}
+const POLITICS_GROUPS: u64 = 7
+fn push_politics_group(which: u64, state: u64, hour: i32, mut kept: Kept, mut out: str) needs { engine.memory.Game, engine.equipment.PreImages } {
+    match which {
+        0 => push_parties(state, mut kept, mut out)
+        1 => push_people(state, mut kept, mut out)
+        2 => push_portraits(state, mut kept, mut out)
+        3 => push_factions(state, mut out)
+        4 => push_stability(state, mut out)
+        5 => push_breakdowns(state, mut out)
+        _ => push_rest(state, hour, mut out)
+    }
 }
 
 /// The countries that can be read.

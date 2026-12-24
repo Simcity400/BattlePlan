@@ -110,13 +110,19 @@ pub struct Kept {
 }
 
 pub fn hour<M: Memory>(memory: &M, base: usize, state: usize, at: i32, kept: &mut Kept, out: &mut String) {
-    parties(memory, base, state, kept, out);
-    people(memory, base, state, kept, out);
-    portraits(memory, base, state, kept, out);
-    factions(memory, base, state, out);
-    stabilities(memory, base, state, out);
-    breakdowns(memory, base, state, out);
-    rest(memory, base, state, at, out);
+    for which in 0..GROUPS { group(which, memory, base, state, at, kept, out) }
+}
+pub const GROUPS: usize = 7;
+pub fn group<M: Memory>(which: usize, memory: &M, base: usize, state: usize, at: i32, kept: &mut Kept, out: &mut String) {
+    match which {
+        0 => parties(memory, base, state, kept, out),
+        1 => people(memory, base, state, kept, out),
+        2 => portraits(memory, base, state, kept, out),
+        3 => factions(memory, base, state, out),
+        4 => stabilities(memory, base, state, out),
+        5 => breakdowns(memory, base, state, out),
+        _ => rest(memory, base, state, at, out),
+    }
 }
 
 fn countries<M: Memory>(memory: &M, base: usize, state: usize) -> Vec<engine_native_memory::country_identity::Country> {

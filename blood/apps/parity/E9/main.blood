@@ -1,8 +1,9 @@
 /// usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT
 ///        parity_e9 made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT
+///        parity_e9 single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT
 /// OUT gets one line for each row, hour by hour, for the first CAPTURES hours that were read whole, and before them what the
 /// folders say without the game. Then all of it is read again SEEDS times from the last hour's memory with one word in RATE
-/// changed or taken away. `made` puts GRAFTS times what `grafts.rs` makes up into that memory (agencies, operatives, networks,
+/// changed or taken away. `single` breaks one word at a time, see `single.blood`. `made` puts GRAFTS times what `grafts.rs` makes up into that memory (agencies, operatives, networks,
 /// operations, sources of knowledge, and politics that a quiet year lacks) and damages only what is made up.
 /// The Rust side, `state.rs`, is told the same and writes the same lines. It also writes FILE, which says where each country's
 /// sources of knowledge lie, and the grafts. The reads of the trace that it could not do lie in `holes.trace.rust` beside OUT.
@@ -17,7 +18,8 @@ pub fn main() -> u8 {
         try {
             if args.len() == 8 && args[0] == "trace" { replay(args[1], args[2], number(args[3])?, 0, number(args[4])?, number(args[5])?, args[6], args[7])? }
             else if args.len() == 9 && args[0] == "made" { replay(args[1], args[2], number(args[3])?, number(args[4])?, number(args[5])?, number(args[6])?, args[7], args[8])? }
-            else { fail Failure { text: "usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT" } }
+            else if args.len() == 8 && args[0] == "single" { replay(args[1], args[2], number(args[3])?, number(args[4])?, 0, 0, args[6], args[7])? }
+            else { fail Failure { text: "usage: parity_e9 trace GAME_FILE TRACE CAPTURES SEEDS RATE FILE OUT | made GAME_FILE TRACE CAPTURES GRAFTS SEEDS RATE FILE OUT | single GAME_FILE TRACE CAPTURES GRAFTS PICKS FILE OUT" } }
             0
         } catch {
             Failure { text } => {
@@ -71,6 +73,10 @@ priv fn replay(game_path: str, trace_path: str, captures: u64, grafts: u64, seed
             for nth in 1..=grafts {
                 let graft = file.next()
                 provide { Grafted(graft) } {
+                    if rate == 0 {
+                        push_singles(state, step.hour, nth, mut file, holes, located, words, graft.roots, mut out)
+                        continue
+                    }
                     for seed in 0..=seeds {
                         let own = if seed == 0 { 0 } else { nth * 1000 + seed }
                         push_seed(state, step.hour, "graft $nth seed $seed\n", Damage { seed: own, rate, first: MADE_START, end: MADE_END }, holes, located, words, graft.roots, mut kept, mut out)

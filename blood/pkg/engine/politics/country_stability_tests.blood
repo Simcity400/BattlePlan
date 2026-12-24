@@ -433,6 +433,20 @@ test "what a dynamic modifier's variables give is a line of its own" {
     let last = found.lines[7]
     assert (last.line, last.kind, last.identity_id, last.value) == (6, .DynamicModifierValues, 1, 250)
     assert found.name(7) == "dyn_mod"
+    // Variables that cancel each other out are no part of the line.
+    let definition = stable.made.get_64(stable.made.get_64(stable.country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES) + 0x18)
+    let entry = stable.made.get_64(stable.country + engine.country.Country.DYNAMIC_MODIFIERS.offset + engine.world.DynamicModifierContainer.ENTRIES)
+    let several = stable.made.clone()
+    let rows = several.alloc(3 * 0xd8)
+    let values = several.alloc(24)
+    for (i, key, value) in [(0u64, WAR_KEY, 9i64), (1, STABILITY_KEY, 250), (2, WAR_KEY, -9)] {
+        several.put_32(rows + i * 0xd8, key)
+        several.put_i64(values + i * 8, value)
+    }
+    several.put_64(definition + 0x1b8, rows)
+    several.put_32(definition + engine.world.DynamicModifier.VALUE_COUNT.offset, 3)
+    several.put_list(entry + 0x28, values, 3)
+    assert lines_in(several)?.all() == found.all()
     let more = usual_children()
     let tail: Vec<(Vec<(u32, i64)>, str)> = [more[4].clone(), more[5].clone(), ([(STABILITY_KEY, 250)], "Dyn")]
     more.truncate(4)

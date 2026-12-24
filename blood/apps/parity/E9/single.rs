@@ -1,0 +1,98 @@
+use crate::{intel, number, politics};
+use engine_native_memory::Memory;
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Write};
+
+const NEAR: u64 = 0x2000;
+const MOST: usize = 2500;
+
+struct Recorded<'a, M> { inner: &'a M, reads: RefCell<BTreeSet<(usize, usize)>>, pointers: RefCell<BTreeSet<u64>> }
+impl<M: Memory> Memory for Recorded<'_, M> {
+    fn copy(&self, address: usize, to: &mut [u8]) -> bool {
+        if to.is_empty() { return true }
+        self.reads.borrow_mut().insert((address, to.len()));
+        if !self.inner.copy(address, to) { return false }
+        for word in to.chunks_exact(8) { let value = u64::from_le_bytes(word.try_into().unwrap()); if value > 0x10000 && value >> 47 == 0 { self.pointers.borrow_mut().insert(value); } }
+        true
+    }
+    fn prefetch(&self, _address: usize, _len: usize) {}
+}
+
+struct Broken<'a, M> { inner: &'a M, word: usize, kind: usize, turn: u64 }
+impl<M: Memory> Memory for Broken<'_, M> {
+    fn copy(&self, address: usize, to: &mut [u8]) -> bool {
+        if to.is_empty() { return true }
+        let Some(last) = address.checked_add(to.len() - 1) else { return false };
+        let touches = (address / 8..=last / 8).contains(&self.word);
+        if touches && self.kind == 0 { return false }
+        if !self.inner.copy(address, to) { return false }
+        if touches {
+            for (at, byte) in to.iter_mut().enumerate() {
+                let place = address + at;
+                if place / 8 == self.word { let turn = (self.turn >> (place % 8 * 8)) as u8; *byte = if self.kind == 1 { turn } else { *byte ^ turn } }
+            }
+        }
+        true
+    }
+    fn prefetch(&self, _address: usize, _len: usize) {}
+}
+
+fn group<M: Memory>(which: usize, memory: &M, base: usize, state: usize, at: i32, roots: &[usize]) -> String {
+    let mut out = String::new();
+    if which < politics::GROUPS { politics::group(which, memory, base, state, at, &mut politics::Kept::default(), &mut out) } else { intel::group(which - politics::GROUPS, memory, base, state, roots, &mut intel::Kept::default(), &mut out) }
+    out
+}
+
+fn mixed(word: u64) -> u64 { let h = (word ^ (word >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); let h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); h ^ (h >> 31) }
+
+pub fn changes(whole: &str, now: &str, out: &mut String) {
+    let (a, b) = (whole.as_bytes(), now.as_bytes());
+    let mut from = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    while from > 0 && b[from - 1] != b'\n' { from -= 1 }
+    let mut behind = 0;
+    while behind < a.len() - from && behind < b.len() - from && a[a.len() - 1 - behind] == b[b.len() - 1 - behind] { behind += 1 }
+    while behind > 0 && b.len() - behind > from && b[b.len() - behind - 1] != b'\n' { behind -= 1 }
+    let changed = &now[from..now.len() - behind];
+    let sum = changed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, byte| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3));
+    out.push_str(&format!("changed {from} {behind} {sum}\n"));
+    for line in changed.split_inclusive('\n').take(12) { out.push_str(line) }
+}
+
+pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[usize], nth: u64, picks: usize, told: &mut Vec<u8>, to: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    let mut singles: Vec<(usize, usize, usize, u64)> = Vec::new();
+    let mut wholes = Vec::new();
+    for which in 0..politics::GROUPS + intel::GROUPS {
+        let recorded = Recorded { inner: memory, reads: RefCell::default(), pointers: RefCell::default() };
+        let whole = group(which, &recorded, base, state, at, roots);
+        to.write_all(format!("small {nth} group {which}\n{whole}").as_bytes())?;
+        let pointers = recorded.pointers.into_inner();
+        let mut fields: BTreeMap<(u64, usize), Vec<usize>> = BTreeMap::new();
+        for (address, len) in recorded.reads.into_inner() {
+            let start = pointers.range(..=address as u64).next_back().copied().unwrap_or(0);
+            let offset = address as u64 - start;
+            fields.entry((if offset < NEAR { offset } else { address as u64 }, len)).or_default().push(address);
+        }
+        let mut own: BTreeSet<(u64, usize, usize, u64)> = BTreeSet::new();
+        for ((offset, len), places) in &fields {
+            for pick in 0..picks {
+                let h = mixed(offset.wrapping_mul(31) ^ (*len as u64) << 40 ^ (pick as u64) << 52 ^ nth);
+                let address = places[(h >> 8) as usize % places.len()];
+                let words = address / 8..=(address + len - 1) / 8;
+                let count = words.clone().count();
+                for word in words.skip(if count > 6 { (h >> 20) as usize % (count - 5) } else { 0 }).take(6) {
+                    for (kind, turn) in [(0, 0), (1, 0), (2, 1 << ((h >> 33) % 64)), (1, u64::MAX), (2, 1)] { own.insert((mixed(h ^ word as u64 ^ (kind as u64) << 60 ^ turn), word, kind, turn)); }
+                }
+            }
+        }
+        singles.extend(own.into_iter().take(MOST).map(|(_, word, kind, turn)| (which, word, kind, turn)));
+        wholes.push(whole);
+    }
+    number(told, singles.len());
+    for (which, word, kind, turn) in singles {
+        for value in [which, word, kind, turn as usize] { number(told, value) }
+        let now = group(which, &Broken { inner: memory, word, kind, turn }, base, state, at, roots);
+        let mut out = format!("single {nth} group {which} word {word} kind {kind}\n");
+        changes(&wholes[which], &now, &mut out);
+        to.write_all(out.as_bytes())?;
+    }
+    Ok(())
+}

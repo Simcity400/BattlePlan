@@ -149,6 +149,24 @@ test "a seat is read without the seats before it, and what it held before is gon
     }
 }
 
+test "a seat's advisor is the character that the game finds by its handle" {
+    let seats = seated(1)
+    let character = put_character(mut seats.made, 1482)
+    let twin = put_character(mut seats.made, 1482)
+    seats.made.put_64(seats.slots, put_advisor(mut seats.made, character, "idea", ""))
+    let handle = seats.made.get_64(character + engine.equipment.Character.TYPE.offset)
+    engine.intel.put_reference(mut seats.made, handle, character)
+    for (person, expected) in [(character, true), (twin, false)] {
+        seats.made.put_64(seats.made.get_64(seats.slots) + engine.equipment.Advisor.CHARACTER.offset, person)
+        provide { engine.memory.Memory.Recorded(seats.made.image()), exe.sites.Sites.Synthetic(SMALL_HERE), engine.memory.Known.Nothing } {
+            let status = FactionUpgradeStatus.authenticate(seats.faction)?
+            let slot = FactionUpgradeStatusSlot.new()
+            let done = try status.slot_into(status.slots()?, 0, mut slot)
+            if expected { assert slot.advisor_character == .Some(handle) } else { assert engine.country.why(done) == "faction upgrade advisor character reference mismatch" }
+        }
+    }
+}
+
 test "a faction's status, its dates and its modifiers must be what they say" {
     let seats = seated(1)
     for address in [seats.status, seats.faction + engine.country.Faction.UPGRADE_STATUS_FACTION.offset] {

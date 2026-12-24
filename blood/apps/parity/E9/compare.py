@@ -1,14 +1,14 @@
 """Compares unit E9 with the Rust crates (Python 3.11+): what every reader of `engine.politics` and `engine.intel` answers over a
 recorded run of the game, over the same memory with changed and missing words, and over the same memory with made-up agencies,
-operatives, networks, operations and politics in it.
+operatives, networks, operations and politics in it, and with each field that a reader reads broken alone.
 
     python tools/cargo.py --local build --release -p trace-replay       (in the checkout RECORDER)
-    python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR [--seeds N] [--rate N] [--grafts N]
+    python blood/apps/parity/E9/compare.py OUT GAME_FILE TRACE CAPTURES --recorder DIR [--seeds N] [--rate N] [--grafts N] [--worlds N] [--picks N]
 
 GAME_FILE is the game's program, which is only read. TRACE is a packed trace of the recorder of unit Z6 and CAPTURES how many of
 its hours are compared. RECORDER is a checkout with that recorder (branch blood/Z6-recorder). OUT gets the programs and both
 sides' answers. `--ship` builds the Blood side as it is shipped, `--only rust|blood|look` runs one side or only compares again,
-`--what trace|made` one of the two runs, `--built` takes the programs that are there.
+`--what trace|made|single` one of the three runs, `--built` takes the programs that are there.
 """
 import argparse
 import collections
@@ -33,19 +33,22 @@ options.add_argument("--rate", default="20000")
 options.add_argument("--grafts", default="10")
 options.add_argument("--graft-seeds", default="10")
 options.add_argument("--graft-rate", default="400")
+options.add_argument("--worlds", default="2")
+options.add_argument("--picks", default="2")
 options.add_argument("--ship", action="store_true")
 options.add_argument("--built", action="store_true")
 options.add_argument("--only", choices=["rust", "blood", "look"])
-options.add_argument("--what", choices=["trace", "made"])
+options.add_argument("--what", choices=["trace", "made", "single"])
 options = options.parse_args()
 out = options.out.resolve()
 out.mkdir(parents=True, exist_ok=True)
-SOURCES = ("state.rs", "fixed.rs", "politics.rs", "intel.rs", "grafts.rs")
+SOURCES = ("state.rs", "fixed.rs", "single.rs", "politics.rs", "intel.rs", "grafts.rs")
 CRATES = sorted(set(re.findall(r"\b((?:engine|game)_\w+)(?:::| as )", "".join((here / name).read_text(encoding="utf-8") for name in SOURCES)))) + ["zstd"]
 OWN = ("engine_native_politics", "engine_native_intelligence", "engine_intelligence", "engine_stability")
 RUNS = {
     "trace": [options.game, options.trace, options.captures, options.seeds, options.rate, str(out / "told.trace")],
     "made": [options.game, options.trace, options.captures, options.grafts, options.graft_seeds, options.graft_rate, str(out / "told.made")],
+    "single": [options.game, options.trace, options.captures, options.worlds, options.picks, str(out / "told.single")],
 }
 if options.what:
     RUNS = {options.what: RUNS[options.what]}

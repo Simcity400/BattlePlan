@@ -139,6 +139,17 @@ test "an upgrade without a known definition stays with its level and says why" {
     assert found.upgrades[2].identity_status == AgencyUpgradeLevels.AUTHENTICATED
 }
 
+test "an upgrade that stands in its branch twice is known, but not trusted" {
+    let made = Agencies.new(1)
+    let members = made.world.made.alloc(24)
+    for i in 0u64..3 { made.world.made.put_64(members + i * 8, made.definitions[i % 2]) }
+    made.world.made.put_list(made.branches[0] + 0x40, members, 3)
+    let found = upgraded(made.world.made, false)
+    let states = [row.identity_status for row in found.upgrades]
+    assert states == [14, 0, 14]
+    assert found.upgrades[0].upgrade_token == .Some(7)
+}
+
 test "an agency of another country, or an upgrade that cannot be read, refuses the table" {
     let made = Agencies.new(1)
     let foreign = upgraded(made.world.made.with_64(made.agencies[0] + engine.parts.IntelligenceAgency.OWNER_COUNTRY.offset, made.world.object(1) + 8), false)
