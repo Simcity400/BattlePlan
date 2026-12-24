@@ -65,3 +65,9 @@ priv fn check_sayable(table: record.tables.Table, rows: record.columnar.table.Ta
     if strict.is_empty() { return }
     for slot in slots { for column in strict { if !rows.columns[column].is_recorded(slot) { fail record.Invalid { why: "${table.name()}.${described[column].name} is not recorded and its row cannot say so" } } } }
 }
+
+/// Notes when a table was read last, which can change while its rows stay the same.
+pub fn Frame.note_read(mut frame: Frame, table: record.tables.Table, sampled: Option<i32>) {
+    let at = frame.place(table)
+    if at < frame.held.len() && frame.held[at].table == table { frame.held[at].sampled = sampled }
+}

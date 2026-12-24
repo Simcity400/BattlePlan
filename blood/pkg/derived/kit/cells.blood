@@ -102,3 +102,6 @@ pub fn Rows.asked(out: Rows, table: record.tables.Table, move keys: Vec<uint.U12
 pub fn Rows.tell(mut out: Rows, table: record.tables.Table, key: uint.U128, cells: Option<Vec<record.columnar.table.Value>>) {
     if cells is .Some(own) { out.set(table, key, own) } else if out.table(table).find(key) != NONE { out.delete(table, key) }
 }
+
+/// Every number that leads to a slot.
+pub fn Countries.numbers(own: Countries) -> [u32] from { own } { own.links.keys_view() }

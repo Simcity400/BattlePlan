@@ -536,7 +536,7 @@ impl derived.kit.Writer for DivisionEquipment {
     }
     fn save(_writer: DivisionEquipment, mut _out: std.bytes.Bytes) { }
     fn load(mut writer: DivisionEquipment, bytes: [u8]) fails { record.Invalid } {
-        derived.kit.check_nothing_saved(bytes, "DivisionEquipment")?
+        derived.kit.check_nothing_saved(bytes, "DivisionEquipment's")?
         writer = DivisionEquipment.new()
         writer.rebuild = true
     }
