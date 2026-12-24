@@ -1,0 +1,318 @@
+/// How samples change their rate and their number of channels.
+///
+/// Altered from SDL 2.0.20's `SDL_audiocvt.c` and `SDL_audiotypecvt.c` (Copyright (C) 1997-2022 Sam Lantinga; zlib licence, see
+/// `LICENSES/SDL-LICENSE.txt`): the same arithmetic in the same order for the conversions the game reaches. The game links that version,
+/// and SDL 3 rounds otherwise, so the device gets samples that need no conversion of its own. Whole numbers of 16 bits follow SDL's SSE2
+/// path: blocks of eight that lie at an address divisible by 16 are rounded to the nearest number, the others are cut.
+namespace media.sound
+
+priv const PER_CROSSING: u64 = 512
+priv const FILTER_SIZE: u64 = 2561
+const OF_WORD: f32 = 1.0f32 / 32768.0f32
+
+/// The filter that every change of rate runs over the samples. Working it out takes a moment, so whoever converts keeps one.
+pub struct Filter {
+    /// The filter's value at each place, and how much the next one differs.
+    priv table: Vec<(f64, f64)>
+}
+
+priv fn bessel(x: f64) -> f64 needs { sys.maths.C64 } {
+    let half = x / 2.0
+    let sum: f64 = 1.0
+    let factorial: f64 = 1.0
+    let i: i32 = 1
+    loop {
+        let more = sys.maths.C64.pow(half, (i * 2).to_f64()) / (factorial * factorial)
+        if more < 1.0e-21f32.to_f64() { return sum }
+        sum += more
+        i += 1
+        factorial *= i.to_f64()
+    }
+}
+
+pub fn Filter.new() -> Filter needs { sys.maths.C, sys.maths.C64 } {
+    let beta = 0.1102 * (80.0 - 8.7)
+    let last = FILTER_SIZE.to_i32() - 1
+    let middle = bessel(beta)
+    let table: Vec<f32> = Vec.from_fn(FILTER_SIZE) { _ => 0.0f32 }
+    let differences: Vec<f32> = Vec.from_fn(FILTER_SIZE) { _ => 0.0f32 }
+    table[0] = 1.0
+    for i in 1..FILTER_SIZE {
+        let position = ((i.to_i32() - last).to_f64() / 2.0) / (last / 2).to_f64()
+        table[FILTER_SIZE - i] = (bessel(beta * (1.0 - position * position).sqrt()) / middle).to_f32()
+    }
+    for i in 1..FILTER_SIZE {
+        let x = (i.to_f32() / PER_CROSSING.to_f32()) * std.f64.PI.to_f32()
+        table[i] = table[i] * (sys.maths.C.sin(x) / x)
+        differences[i - 1] = table[i] - table[i - 1]
+    }
+    Filter { table: Vec.from_fn(FILTER_SIZE) { at => (table[at].to_f64(), differences[at].to_f64()) } }
+}
+
+/// How many frames on both sides a change of rate looks at.
+priv fn padding(in_rate: i32, out_rate: i32) -> u64 {
+    if in_rate == out_rate { return 0 }
+    if in_rate > out_rate { return ((PER_CROSSING.to_i32().wrapping_mul(in_rate)).to_f32() / out_rate.to_f32()).ceil().to_u64() }
+    PER_CROSSING
+}
+
+/// How many frames come out of so many.
+fn frames_out(frames: u64, in_rate: i32, out_rate: i32) -> u64 {
+    let count = (frames.to_f64() * (out_rate.to_f32() / in_rate.to_f32()).to_f64()).to_i64()
+    if count < 0 { 0 } else { count.to_u64() }
+}
+
+/// A sample that a change of rate sees: `left` ends where `input` begins and `right` goes on where it ends. Beyond them there is silence.
+priv fn sample_at(left: [f32], right: [f32], input: [f32], channels: u64, frame: i64, channel: u64) -> f32 {
+    if frame < 0 {
+        let (back, before) = ((-frame).to_u64(), left.len() / channels)
+        return if back <= before { left[(before - back) * channels + channel] } else { 0.0 }
+    }
+    let place = frame.to_u64() * channels + channel
+    if place < input.len() { return input[place] }
+    let behind = place - input.len()
+    if behind < right.len() { right[behind] } else { 0.0 }
+}
+
+/// Appends `input` at the new rate.
+priv fn resample(filter: Filter, channels: u64, in_rate: i32, out_rate: i32, left: [f32], right: [f32], input: [f32], mut out: Vec<f32>) {
+    let rate = in_rate.to_f64()
+    let step = 1.0 / out_rate.to_f32().to_f64()
+    let frames = input.len() / channels
+    let count = frames_out(frames, in_rate, out_rate)
+    let table: [(f64, f64)] = filter.table
+    out.reserve(count * channels)
+    let time: f64 = 0.0
+    for _ in 0..count {
+        let source = (time * rate).to_i64()
+        let at = source.to_f64() / rate
+        let next = (source + 1).to_f64() / rate
+        let first = 1.0 - ((next - time) / (next - at))
+        let second = 1.0 - first
+        let (sum, other): (f32, f32) = (0.0, 0.0)
+        // Each weight counts for both sides. Six of them at most lie on either side of the place.
+        let inside = source >= 6 && source.to_u64() + 7 < frames
+        let index = (first * PER_CROSSING.to_f64()).to_u64()
+        let frame = source
+        while index < FILTER_SIZE {
+            let weight = table[index].0 + first * table[index].1
+            if inside {
+                let place = frame.to_u64() * channels
+                sum += (input[place].to_f64() * weight).to_f32()
+                if channels == 2 { other += (input[place + 1].to_f64() * weight).to_f32() }
+            } else {
+                sum += (sample_at(left, right, input, channels, frame, 0).to_f64() * weight).to_f32()
+                if channels == 2 { other += (sample_at(left, right, input, channels, frame, 1).to_f64() * weight).to_f32() }
+            }
+            index += PER_CROSSING
+            frame -= 1
+        }
+        index = (second * PER_CROSSING.to_f64()).to_u64()
+        frame = source + 1
+        while index < FILTER_SIZE {
+            let weight = table[index].0 + second * table[index].1
+            if inside {
+                let place = frame.to_u64() * channels
+                sum += (input[place].to_f64() * weight).to_f32()
+                if channels == 2 { other += (input[place + 1].to_f64() * weight).to_f32() }
+            } else {
+                sum += (sample_at(left, right, input, channels, frame, 0).to_f64() * weight).to_f32()
+                if channels == 2 { other += (sample_at(left, right, input, channels, frame, 1).to_f64() * weight).to_f32() }
+            }
+            index += PER_CROSSING
+            frame += 1
+        }
+        out.push(sum)
+        if channels == 2 { out.push(other) }
+        time += step
+    }
+}
+
+priv fn cut_word(sample: f32) -> i16 { if sample >= 1.0 { 32767 } else if sample <= -1.0 { -32768 } else { (sample * 32767.0f32).to_i16() } }
+priv fn round_word(sample: f32) -> i16 {
+    let within = if sample < -1.0 { -1.0f32 } else if sample > 1.0 { 1.0f32 } else { sample }
+    (within * 32767.0f32).round_ties_even().to_i32().to_i16()
+}
+
+/// How many samples at the front are cut one by one, and how many behind them are rounded in blocks of eight; the rest is cut too. `offset` is
+/// where the samples lay in SDL's memory, from the last address divisible by 16.
+priv fn blocks_of(length: u64, offset: u64) -> (u64, u64) {
+    let cut: u64 = 0
+    while cut < length && (offset + cut * 2) % 16 != 0 { cut += 1 }
+    if (offset + cut * 4) % 16 != 0 { (cut, 0) } else { (cut, (length - cut) / 8 * 8) }
+}
+priv fn to_word(samples: [f32], at: u64, blocks: (u64, u64)) -> i16 { if at >= blocks.0 && at - blocks.0 < blocks.1 { round_word(samples[at]) } else { cut_word(samples[at]) } }
+
+/// A sound file's samples as the mixer takes them: 44,100 Hz, left and right in turn.
+pub fn to_mixer(filter: Filter, pcm: codec.sound.Pcm) -> Vec<i16> {
+    let rate = pcm.rate.to_i32()
+    let changed: Vec<f32> = []
+    if rate != RATE { resample(filter, pcm.channels.to_u64(), rate, RATE, [], [], pcm.samples, mut changed) }
+    let samples: [f32] = if rate == RATE { pcm.samples } else { changed }
+    if pcm.channels == 2 {
+        if rate == RATE && pcm.format == .S16 { return Vec.from_fn(samples.len()) { at => (samples[at] * 32768.0f32).to_i16() } }
+        let blocks = blocks_of(samples.len(), 0)
+        return Vec.from_fn(samples.len()) { at => to_word(samples, at, blocks) }
+    }
+    // One side is worked out and counts for both. Which samples are rounded goes by their places when both are there.
+    let blocks = blocks_of(samples.len() * 2, 0)
+    let words: Vec<i16> = Vec.with_capacity(samples.len() * 2)
+    for at in 0..samples.len() {
+        let word = if at * 2 < blocks.1 { round_word(samples[at]) } else { cut_word(samples[at]) }
+        words.push(word)
+        words.push(word)
+    }
+    words
+}
+
+/// Turns what was mixed into the samples of a device.
+pub struct Converter {
+    priv filter: Filter
+    priv rate: i32
+    priv channels: u64
+    priv words: bool
+    /// How many channels change their rate: two at most, the others come out of them.
+    priv changed: u64
+    /// How many frames before and behind the filter looks at.
+    priv around: u64
+    /// The samples just before `ahead`.
+    priv behind: Vec<f32>
+    /// What was not converted yet, because the filter wants to see what follows.
+    priv ahead: Vec<f32>
+    /// What is too little to begin with.
+    priv staged: Vec<i16>
+    priv made: Vec<f32>
+    priv spread: Vec<f32>
+}
+
+/// `words`: the device takes whole numbers of 16 bits. `.None` for a number of channels that the game has no way to serve.
+pub fn Converter.new(rate: u32, channels: u32, words: bool) -> Option<Converter> needs { sys.maths.C, sys.maths.C64 } {
+    if !(channels is 1 | 2 | 4 | 6 | 8) || rate == 0 || rate > std.i32.MAX.to_u32() { return .None }
+    let around = padding(RATE, rate.to_i32())
+    let changed = std.num.min(channels, 2).to_u64()
+    let filter = if rate.to_i32() == RATE { Filter { table: [] } } else { Filter.new() }
+    .Some(Converter { filter, rate: rate.to_i32(), channels: channels.to_u64(), words, changed, around, behind: Vec.from_fn(around * changed) { _ => 0.0f32 }, ahead: [], staged: [], made: [], spread: [] })
+}
+
+/// Appends whole frames for the device to `out`. Some come only with the next call.
+pub fn Converter.put(mut converter: Converter, mix: [i16], mut out: Vec<f32>) {
+    let least = converter.around * 2
+    let from: u64 = 0
+    while from < mix.len() {
+        if converter.staged.is_empty() && mix.len() - from >= least {
+            converter.convert(mix[from..], mut out)
+            return
+        }
+        if converter.staged.len() + mix.len() - from < least {
+            for word in mix[from..] { converter.staged.push(word) }
+            return
+        }
+        let take = least - converter.staged.len()
+        for word in mix[from..from + take] { converter.staged.push(word) }
+        let staged = std.mem.replace(mut converter.staged, [])
+        converter.convert(staged, mut out)
+        staged.clear()
+        converter.staged = move staged
+        from += take
+    }
+}
+
+priv fn Converter.convert(mut converter: Converter, mix: [i16], mut out: Vec<f32>) {
+    if converter.rate == RATE {
+        // The mixer's own numbers, divided by 32,768: whole numbers of 16 bits come back out of them unchanged.
+        if converter.channels == 2 {
+            to_floats(mix, mut converter.made)
+            out.append_copy(converter.made)
+            return
+        }
+        if converter.channels == 1 { to_one(mix, mut converter.made) } else { to_floats(mix, mut converter.made) }
+        put_frames(converter.made, converter.channels, converter.words, 0, mut converter.spread, mut out)
+        return
+    }
+    if converter.changed == 2 { to_floats(mix, mut converter.made) } else { to_one(mix, mut converter.made) }
+    converter.ahead.append_copy(converter.made)
+    let held = converter.ahead.len()
+    let offset = held * 4 % 16
+    let wanted = converter.around * converter.changed
+    let ready = held - std.num.min(wanted, held)
+    converter.made.clear()
+    if ready > 0 {
+        resample(converter.filter, converter.changed, RATE, converter.rate, converter.behind, converter.ahead[ready..], converter.ahead[..ready], mut converter.made)
+        let keep = std.num.min(wanted, ready)
+        let start = converter.behind.len() - keep
+        for at in 0..keep { converter.behind[start + at] = converter.ahead[ready - keep + at] }
+        converter.ahead.drop_front(ready)
+    }
+    put_frames(converter.made, converter.channels, converter.words, offset, mut converter.spread, mut out)
+}
+
+/// Makes the list so long. What stands in it counts for nothing.
+priv fn fit(mut out: Vec<f32>, length: u64) {
+    out.truncate(length)
+    out.reserve(length - out.len())
+    while out.len() < length { out.push(0.0) }
+}
+/// The mixer's samples as numbers between -1 and 1.
+priv fn to_floats(mix: [i16], mut out: Vec<f32>) {
+    fit(mut out, mix.len())
+    let done: u64 = 0
+    let part = std.simd.f32x8.splat(OF_WORD)
+    while done + 8 <= mix.len() {
+        let words = std.simd.i32x8.widen_i16(std.simd.i16x8.load_slice(mix, done))
+        std.simd.f32x8.store_slice(std.simd.i32x8.to_f32(words) * part, mut out, done)
+        done += 8
+    }
+    for at in done..mix.len() { out[at] = mix[at].to_f32() * OF_WORD }
+}
+/// Both sides as one.
+priv fn to_one(mix: [i16], mut out: Vec<f32>) {
+    fit(mut out, mix.len() / 2)
+    for frame in 0..mix.len() / 2 { out[frame] = (mix[frame * 2].to_f32() * OF_WORD + mix[frame * 2 + 1].to_f32() * OF_WORD) * 0.5f32 }
+}
+
+/// Spreads the frames over the device's channels and appends them.
+priv fn put_frames(made: [f32], channels: u64, words: bool, offset: u64, mut spread: Vec<f32>, mut out: Vec<f32>) {
+    if channels <= 2 {
+        put_samples(made, words, offset, mut out)
+        return
+    }
+    fit(mut spread, made.len() / 2 * channels)
+    for frame in 0..made.len() / 2 {
+        let (left, right, to) = (made[frame * 2], made[frame * 2 + 1], frame * channels)
+        if channels == 4 {
+            spread[to] = left
+            spread[to + 1] = right
+            spread[to + 2] = left
+            spread[to + 3] = right
+            continue
+        }
+        let middle = (left + right) * 0.5f32
+        let (front_left, front_right) = (0.571f32 * (left + (left - 0.5f32 * middle)), 0.571f32 * (right + (right - 0.5f32 * middle)))
+        spread[to + 2] = middle
+        spread[to + 3] = 0.0
+        if channels == 6 {
+            spread[to] = front_left
+            spread[to + 1] = front_right
+            spread[to + 4] = left
+            spread[to + 5] = right
+            continue
+        }
+        let (side_left, side_right) = ((front_left + left) * 0.5f32, (front_right + right) * 0.5f32)
+        spread[to] = 0.5f32 * (front_left + (front_left - side_left))
+        spread[to + 1] = 0.5f32 * (front_right + (front_right - side_right))
+        spread[to + 4] = 0.5f32 * (left + (left - side_left))
+        spread[to + 5] = 0.5f32 * (right + (right - side_right))
+        spread[to + 6] = side_left
+        spread[to + 7] = side_right
+    }
+    put_samples(spread, words, offset, mut out)
+}
+priv fn put_samples(samples: [f32], words: bool, offset: u64, mut out: Vec<f32>) {
+    out.reserve(samples.len())
+    if !words {
+        for sample in samples { out.push(sample) }
+        return
+    }
+    let blocks = blocks_of(samples.len(), offset)
+    for at in 0..samples.len() { out.push(to_word(samples, at, blocks).to_f32() * OF_WORD) }
+}
