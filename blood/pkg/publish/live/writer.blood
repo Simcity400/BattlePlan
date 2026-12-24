@@ -1,0 +1,146 @@
+/// Writes a capture of a session's journal into its campaign's recording, also while the collector still writes the journal. What
+/// was taken from the journal is committed together with the hours, so a recorder that starts later goes on at the same record.
+namespace publish.live
+
+/// Why a recording was not written on.
+pub enum Failed {
+    Recording(record.write.NotWritten)
+    Journal(record.journal.Failed)
+    /// Another program writes the recording, or the system doesn't open it.
+    Unopened(sys.opened.Refused)
+    /// What the journal says contradicts itself or the recording.
+    Wrong { why: str }
+}
+
+pub fn Failed.text(failed: Failed) -> str { sys.missing() }
+
+/// Whether the file or the journal is at fault and not the system: trying again won't help.
+pub fn Failed.is_wrong(failed: Failed) -> bool { sys.missing() }
+
+/// How much of the recording a session must be able to go back to. No compaction moves a byte before it. The last saved revision
+/// stays as well, which nobody has to say: `record.write.hours.Compactions` takes it from every commit, so a player who has the
+/// recording open never loses the revision that he sees.
+@derive(Copy, Eq)
+pub enum Kept {
+    Through(Option<record.file.RevisionPlace>)
+    /// Everything that is there when the writer opens the recording.
+    Newest
+}
+
+pub struct Opening {
+    /// The recording. It is made with the first hour when it isn't there.
+    pub path: str
+    /// By what the recording names the journal: the name of the session's folder.
+    pub source: str
+    pub capture: u32
+    pub kept: Kept
+    pub is_over: bool
+    pub rhythm: Rhythm
+}
+
+/// Where the reading of a journal stands.
+@derive(Copy, Eq)
+pub enum Progress {
+    /// Everything that is there was taken over.
+    Waiting
+    /// `stop` said so.
+    Paused
+    /// The next hour is of a branch about which nobody has decided.
+    Undecided(Asked)
+    /// The next hour waits for the game facts.
+    AwaitsFacts
+    /// The capture is in the recording to its end, and the recording is closed.
+    Finished
+}
+
+/// Nanoseconds since the writer was opened.
+@derive(Copy, Eq)
+pub struct Spent {
+    pub journal: u64
+    /// Taking the hours' sections into the store.
+    pub store: u64
+    /// The writers of derived tables, all together.
+    pub derived: u64
+    /// Writing hours, commits and compactions.
+    pub recording: u64
+}
+
+/// Writes one capture. A session has one for each campaign that is being written.
+///
+/// ```
+/// let opening = Opening { path, source: "session", capture: 0, kept: .Through(.None), is_over: false, rhythm: DAILY }
+/// let writer = LiveWriter.open(opening, lent)?
+/// defer writer.close()
+/// let journal = record.journal.Journal.open(folder, 0, false)
+/// defer journal.close()
+/// journal.start(writer.segments())?                                          // what the recording holds is not read again
+/// let heard = Heard.nothing()
+/// loop {
+///     match writer.advance(mut journal, orders, mut heard, lent, { heard => heard.commits.len() > 0 })? {
+///         .Finished => break
+///         .Paused => heard.commits.clear()
+///         .Undecided(asked) => ..                                            // decide, and come again with other orders
+///         .Waiting | .AwaitsFacts => ..                                      // come again later
+///     }
+/// }
+/// ```
+pub linear struct LiveWriter {
+    path: str
+    source: str
+    capture: u32
+    segments: u32
+    is_finished: bool
+    /// None before the first hour, and once the capture is in the recording to its end.
+    file: Option<record.write.hours.HourWriter>
+    /// The same file for reading, which still knows it when somebody gives it another name.
+    wrote: Option<std.os.Fd>
+    compactions: record.write.hours.Compactions
+    laid: Option<std.sync.Channel<Laid>>
+    store: record.columnar.store.Store
+    intake: record.columnar.store.Intake
+    writers: derived.kit.Writers<derived.AnyWriter>
+    spent: Spent
+}
+
+/// Opens the recording as its only writer and goes on where the last recorder committed, or begins with the first hour. A run
+/// that this build can't go on with ends there, and the recording says why.
+pub fn LiveWriter.open(opening: Opening, lent: Lent) -> LiveWriter needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Lets go of the recording. What was not committed is still in the journal.
+pub fn LiveWriter.close(move writer: LiveWriter) needs { publish.Outside } {
+    let LiveWriter { file, wrote, laid, .. } = move writer
+    if move file is .Some(file) { file.close() }
+    if move wrote is .Some(wrote) { std.sys.Fs.close_quiet(move wrote) }
+    if move laid is .Some(laid) { laid.release() }
+}
+
+/// The segment of the journal that comes next: `record.journal.Journal.start` takes it.
+pub fn LiveWriter.segments(writer: LiveWriter) -> u32 { writer.segments }
+
+pub fn LiveWriter.is_finished(writer: LiveWriter) -> bool { writer.is_finished }
+
+/// Whether the recording holds the game facts already.
+pub fn LiveWriter.carries_facts(writer: LiveWriter) -> bool { sys.missing() }
+
+/// Takes over what the journal holds, commits when it is time, and lets go of segments that are committed. After each record
+/// `stop` is asked, with what was heard until then.
+pub fn LiveWriter.advance(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, stop: Heard -> bool) -> Progress needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Ends a capture whose collector went away without ending it. The recording keeps `reason`, and where the journal is damaged.
+pub fn LiveWriter.finish_stopped(mut writer: LiveWriter, mut journal: record.journal.Journal, orders: Orders, mut heard: Heard, lent: Lent, reason: str) needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Tells the recording something about how it came about. It is written with the next commit.
+pub fn LiveWriter.note(mut writer: LiveWriter, note: record.records.RecoveryNote) fails { Failed } { sys.missing() }
+
+pub fn LiveWriter.spent(writer: LiveWriter) -> Spent { writer.spent }
+
+/// The bytes that the writer's parts hold, by name, for reports.
+pub fn LiveWriter.held(writer: LiveWriter) -> Vec<(str, u64)> { sys.missing() }
+
+/// Reads what the writers of derived tables must know of the game out of the recording's facts. What can't be read stops only
+/// those that need it.
+fn LiveWriter.define(mut writer: LiveWriter, move pack: content.layers.PackPlace, length: u64, identity: record.identity.Identity, lent: Lent) needs { publish.Outside } {
+    let wanted = writer.writers.wanted()
+    let definitions = derived.kit.read_definitions(move pack, length, identity, lent.installed, wanted)
+    writer.writers.define(move definitions)
+}

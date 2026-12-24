@@ -1,0 +1,40 @@
+/// The end of a session: the rest of the journals goes into the recordings, hours that the collector lost are named, and every
+/// recording gets its place.
+namespace publish.session
+
+@derive(Copy, Eq)
+pub enum Destination {
+    /// It is saved, and gets its place and name.
+    Recording
+    /// Its hours are written and wait to be saved.
+    Unsaved
+    /// Nothing is done with it, and its journal stays.
+    Neither
+}
+
+/// What became of a session's campaigns. One that fails hinders none of the others.
+pub struct Finalized {
+    pub recordings: Vec<str>
+    pub saved_campaigns: std.BTreeSet<str>
+    pub failed_campaigns: std.BTreeSet<str>
+    /// Recordings whose hours wait to be saved.
+    pub unsaved: Vec<str>
+    pub errors: Vec<str>
+    pub omitted: Vec<Omission>
+    /// Recordings that kept a name that is out of date, and why.
+    pub unrenamed: Vec<str>
+}
+
+pub fn Finalized.nothing() -> Finalized { Finalized { recordings: [], saved_campaigns: std.BTreeSet.new(), failed_campaigns: std.BTreeSet.new(), unsaved: [], errors: [], omitted: [], unrenamed: [] } }
+
+/// Ends a session whose collector writes no more. `live` is what the recorder had while the game ran, or a new one. Promote
+/// `lent.pace` before. `go_on` is asked after every record: when it says no, the journals stay and the session can be ended later.
+/// Findings are not made here (`publish.live.add_found`): the recording is whole and saved without them.
+pub fn finalize_session(places: Places, move live: Live, naming: Naming, lent: publish.live.Lent, destination: str -> Destination, go_on: () -> bool) -> Finalized needs { publish.Outside } fails { publish.Failed } {
+    live.close()
+    sys.missing()
+}
+
+/// The last words of a collector that failed. Nothing when it did not. Refused when a session that should have them doesn't, or
+/// has those of another one.
+pub fn read_failure_witness(session: str) -> Option<record.witness.TerminalWitness> needs { publish.Outside } fails { publish.Failed } { sys.missing() }

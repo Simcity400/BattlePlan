@@ -1,0 +1,89 @@
+/// The game's process as Windows shows it to the recorder. Linux records nothing: there every call that can fail says so, and the
+/// others find nothing.
+namespace publish.games
+
+pub shareable extern service Native {
+    /// The system's number for what it refused last on this thread.
+    @target(os = "windows") fn last_error() -> u32 = "publish_games_last_error"
+}
+
+/// Every process called `hoi4.exe`.
+pub fn game_processes() -> Vec<GameProcess> needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+pub fn is_game_present(pid: u32, start_time: u64) -> bool needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+/// The hour and the minute of a Windows time in this computer's time zone.
+pub fn local_clock(at: u64) -> Option<(u16, u16)> needs { Native } { sys.missing() }
+
+/// What a process is opened for.
+@derive(Copy, Eq)
+pub enum Rights {
+    /// To look at it and to read its memory.
+    Look
+    /// Also to load the collector into it.
+    Inject
+}
+
+pub linear struct Process {
+    priv handle: u64
+    pub pid: u32
+    /// The program's file.
+    pub path: str
+    pub start_time: u64
+}
+
+pub fn Process.open(pid: u32, rights: Rights) -> Process needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+/// Nothing when that game has ended meanwhile, also when its number belongs to another process now.
+pub fn Process.open_game(game: GameProcess, rights: Rights) -> Option<Process> needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+pub fn Process.close(move process: Process) needs { Native } {
+    let Process { .. } = move process
+    sys.missing()
+}
+
+/// Windows' own handle, to wait for the end of the process beside other things: `sys.threads.wait_for([process.handle(), ..], ..)`.
+pub fn Process.handle(process: Process) -> u64 { process.handle }
+
+pub fn Process.has_exited(process: Process) -> bool needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+/// Fills `to` with the memory of the process from `address` on. False when not all of it is there. What stands on
+/// `engine.memory.Memory` gets it through a layer of the caller's, whose `copy` and `word` ask this.
+pub fn Process.read_bytes(process: Process, address: u64, mut to: [u8]) -> bool needs { Native } { sys.missing() }
+
+/// Where the program itself lies in the process.
+pub fn Process.image_base(process: Process) -> u64 needs { Native, sys.files.Native } fails { publish.Failed } { sys.missing() }
+
+/// A library or program that a process has loaded.
+@derive(Eq)
+pub struct Module { pub base: u64, pub path: str }
+
+pub struct Modules {
+    pub found: Vec<Module>
+    /// Why there is one that nobody can name, if there is.
+    pub unnamed: Option<str>
+}
+
+pub fn Process.modules(process: Process) -> Modules needs { Native, sys.files.Native, std.sys.Clock } fails { publish.Failed } { sys.missing() }
+
+/// Whether the process has loaded this very file. Refused when a module that can't be named could be it.
+pub fn Process.has_module(process: Process, path: str) -> bool needs { Native, sys.files.Native, std.sys.Fs, std.sys.Clock } fails { publish.Failed } { sys.missing() }
+
+/// Threads in games that were still loading a collector when somebody gave up waiting for them. One for a recorder, lent to all
+/// its tasks. It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Loadings { left: Mutex<Vec<Loading>> }
+priv struct Loading { pid: u32, start_time: u64, thread: u64 }
+
+pub fn Loadings.new() -> Loadings { Loadings { left: Mutex.new<Vec<Loading>>([]) } }
+pub fn Loadings.close(move loadings: Loadings) needs { Native } {
+    let Loadings { left } = move loadings
+    let _ = Mutex.into_inner(move left)
+    sys.missing()
+}
+
+/// Whether a collector may still turn up in the game.
+pub fn Loadings.holds(loadings: Loadings, pid: u32, start_time: u64) -> bool needs { Native } { sys.missing() }
+
+/// Loads a library into the game and waits until it is there, two minutes at most. `is_cancelled` is asked twenty times a second.
+/// When it gives up, the library may still arrive: `loadings` knows of it.
+pub fn Process.inject(process: Process, library: str, loadings: Loadings, is_cancelled: () -> bool) needs { Native, sys.files.Native, std.sys.Fs, std.sys.Clock } fails { publish.Failed } { sys.missing() }

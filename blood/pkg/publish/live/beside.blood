@@ -1,0 +1,60 @@
+/// Lays compactions out beside the hours. A writer hands over what is due after a commit and takes the image at the next one, so
+/// that no hour waits for it.
+namespace publish.live
+
+/// What a recorder has once and lends to every writer.
+@derive(Copy)
+pub struct Lent {
+    pub pace: view record.session.Pace
+    /// Nothing: a compaction is laid out at the commit that installs it, and the hours wait. The file is the same.
+    pub beside: Option<view Beside>
+    /// Where the game, the player's folder and the cache are, for a recording whose facts name installed files.
+    pub installed: view content.layers.ResolveOptions
+}
+
+/// One for a recorder, for all its campaigns. `work` runs on a task of its own until `end`:
+///
+/// ```
+/// let beside = publish.live.Beside.new()
+/// scope {
+///     let works = fork { beside.work(pace) }
+///     let lent = publish.live.Lent { pace, beside: .Some(beside), installed }
+///     ..                                                    // writers are opened, fed and closed
+///     beside.end()
+///     works.join_ok()
+/// }
+/// beside.close()
+/// ```
+///
+/// It has to be closed, but isn't marked `linear`: the compiler lends no value with that mark to a task.
+pub struct Beside { jobs: std.sync.Channel<Job> }
+
+/// A compaction to lay out. It reads the recording by its path, so it fails when somebody renames the file in just that moment;
+/// the next commit does it then.
+linear struct Job {
+    path: str
+    begun: record.write.Begun
+    manner: record.write.Manner
+    teller: std.sync.Sink<Laid>
+}
+/// What came of it.
+struct Laid { image: Result<record.write.Image, record.write.NotWritten> }
+
+pub fn Beside.new() -> Beside { Beside { jobs: std.sync.Channel.unbounded<Job>() } }
+
+/// Lays out what the writers hand over, with the priority that `pace` gives, until `end` was called and nothing is left. A writer
+/// that waits for its image gets it at normal priority.
+pub fn Beside.work(beside: Beside, pace: record.session.Pace) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, codec.zstd.Library, sys.files.Native, sys.process.Native } { sys.missing() }
+
+/// No writer hands anything over any more.
+pub fn Beside.end(beside: Beside) { std.sync.Channel.close(beside.jobs) }
+
+pub fn Beside.close(move beside: Beside) {
+    let Beside { jobs } = move beside
+    jobs.close_drain({ move job => job.refuse() })
+}
+
+priv fn Job.refuse(move job: Job) {
+    let Job { teller, .. } = move job
+    teller.release()
+}

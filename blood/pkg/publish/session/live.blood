@@ -1,0 +1,121 @@
+/// Writes the campaigns of a session while the game runs. The recorder calls `advance` again and again on one task of its own; the
+/// game waits for none of it.
+namespace publish.session
+
+/// By what recordings are named.
+pub struct Naming {
+    /// The game's texts. Without them a country is called by its tag.
+    pub texts: Option<view content.texts.localisation.Localisation>
+    /// The recorder's settings, which say which names the user chose: those are kept.
+    pub settings: str
+    pub exit: view record.settings.Exit
+}
+
+/// Hours of a campaign that are written and not saved.
+@derive(Eq)
+pub struct Unsaved {
+    pub hours: u64
+    pub first_hour: Option<i32>
+    pub last_hour: Option<i32>
+    /// How much longer the recording is with them.
+    pub bytes: u64
+    /// More of them wait because nobody has decided about their load.
+    pub is_undecided: bool
+}
+
+/// What becomes of hours that are discarded.
+@derive(Copy, Eq)
+pub enum Discarded {
+    /// Those that wait to be saved go, those that were saved stay.
+    Unsaved
+    /// Everything goes that this session wrote.
+    Session
+}
+
+/// A campaign that is being written.
+linear struct Campaign {
+    name: str
+    writer: Option<publish.live.LiveWriter>
+    journal: Option<record.journal.Journal>
+    /// Its recording, once the writer is done with it: the user may have given it another name.
+    wrote: Option<std.os.Fd>
+    heard: publish.live.Heard
+}
+
+/// The recorder's hand on a session.
+///
+/// ```
+/// let live = Live.new()
+/// while !stopped() {
+///     live.rhythm = if is_behind { publish.live.CATCHING_UP } else { publish.live.WHILE_PLAYING }
+///     live.is_packing_facts = packing.load(.Acquire)
+///     let grew = live.advance(places, { campaign => saves_by_itself(campaign) }, naming, lent, { => stopped() || is_time_to_look() })?
+///     for load in live.undecided() { .. }                                    // Admissions.admit or refuse
+///     if !grew { .. }                                                       // rest for 25 ms
+/// }
+/// pace.promote()
+/// let finalized = finalize_session(places, move live, naming, lent, { campaign => .Recording }, { => true })?
+/// ```
+///
+/// A process that saves on its own begins with `Live.new()`: it finds everything in the session's folder and in the recordings, and
+/// pays for it by reading the last hour of each run that is still open.
+pub linear struct Live {
+    /// Holds from the next `advance` on.
+    pub rhythm: publish.live.Rhythm
+    /// The session's game facts are still being packed. No hour is written before they are there.
+    pub is_packing_facts: bool
+    campaigns: Vec<Campaign>
+    loads: Vec<Load>
+}
+
+pub fn Live.new() -> Live { sys.missing() }
+
+/// Lets go of all recordings. What was not committed is still in the journals.
+pub fn Live.close(move live: Live) needs { publish.Outside } {
+    let Live { campaigns, .. } = move live
+    campaigns.drain_with({ move campaign => campaign.close() })
+}
+
+priv fn Campaign.close(move campaign: Campaign) needs { publish.Outside } {
+    let Campaign { writer, journal, wrote, .. } = move campaign
+    if move writer is .Some(writer) { writer.close() }
+    if move journal is .Some(journal) { journal.close() }
+    if move wrote is .Some(wrote) { std.sys.Fs.close_quiet(move wrote) }
+}
+
+/// Takes over what the journals hold, campaign by campaign, and gives recordings that were saved their place and name. `saves`
+/// says whether a campaign's hours count as saved when they are committed. `stop` is asked after every record. Whether hours were
+/// written. A campaign that can't be written is told in the log and tried again ten seconds later; the others go on.
+pub fn Live.advance(mut live: Live, places: Places, saves: str -> bool, naming: Naming, lent: publish.live.Lent, stop: () -> bool) -> bool needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// How much of the journals was not looked at yet. Four megabytes or more say that the recorder is falling behind.
+pub fn Live.unread_bytes(live: Live) -> u64 needs { publish.Outside } { sys.missing() }
+
+/// Where each campaign is being written, by name of the campaign.
+pub fn Live.recordings(live: Live) -> Vec<(str, str)> { sys.missing() }
+
+/// The game saved the campaign at this hour. Its recording is named after it once the hour is written.
+pub fn Live.game_saved(mut live: Live, campaign: str, hour: i32) { sys.missing() }
+
+/// The loads that hold up a campaign, the earliest first.
+pub fn Live.undecided(live: Live) -> Vec<Load> { sys.missing() }
+
+/// Whether hours of the campaign may still wait in its journal.
+pub fn Live.has_more_to_read(live: Live, campaign: str) -> bool { sys.missing() }
+
+pub fn Live.unsaved(live: Live, campaign: str) -> Option<Unsaved> needs { publish.Outside } { sys.missing() }
+pub fn Live.unsaved_campaigns(live: Live) -> Vec<str> { sys.missing() }
+
+/// What each recording will be called, by campaign, as far as that can be said now.
+pub fn Live.names(mut live: Live, places: Places, naming: Naming, lent: publish.live.Lent) -> Vec<(str, str)> needs { publish.Outside } { sys.missing() }
+
+/// Saves a campaign that the game has left, and gives it its place and name. Nothing when it has no recording. When its last hours
+/// are not written yet it is refused, and `advance` saves it as soon as they are.
+pub fn Live.save(mut live: Live, places: Places, campaign: str, naming: Naming, lent: publish.live.Lent) -> Option<str> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Takes that promise back.
+pub fn Live.forget_save(mut live: Live, campaign: str) { sys.missing() }
+
+/// Whether the campaign had a recording of its own here. The discard is written down first, so that whoever takes the session up
+/// later carries it out. Refused while the game still writes the journal.
+pub fn Live.discard(mut live: Live, places: Places, campaign: str, dropped: Discarded) -> bool needs { publish.Outside } fails { publish.Failed } { sys.missing() }

@@ -1,0 +1,44 @@
+/// Where a session keeps its files, and where the recordings of its campaigns are. A session is a folder with one folder for each
+/// campaign, which holds the journal and the spool; a recording lies in the recordings' folder, or in `.unsaved` below it until
+/// somebody saves it. The names and the bytes of these files are the Rust app's.
+namespace publish.session
+
+/// The folder of a session, and the folder that its recordings go to.
+@derive(Eq)
+pub struct Places { pub session: str, pub recordings: str }
+
+/// Beside the campaigns' folders: how often a recorder took the session over from another one.
+pub const RESTARTS_FILE: str = "recorder-restarts.json"
+
+/// Which record says that a session is over.
+@derive(Copy, Eq)
+pub enum SessionEnd {
+    /// Everything of it is in recordings.
+    Completed
+    /// Hours of it wait to be saved.
+    Waiting
+}
+
+/// `completed.json` or `waiting.json`.
+pub fn SessionEnd.file_name(ended: SessionEnd) -> str { match ended { .Completed => "completed.json", .Waiting => "waiting.json" } }
+
+/// Writes that record, after every discard that was noted has been carried out.
+pub fn write_session_end(places: Places, ended: SessionEnd, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Puts a JSON file in the place of another, whole and on the disk. The keys are sorted, as `serde_json` writes them.
+pub fn write_json(path: str, value: std.json.Value) needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The recording of a campaign, saved or not. Two are refused, one here and one there: nobody could say which goes on.
+pub fn locate(recordings: str, campaign: str) -> Option<str> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Whether a path lies in the folder of recordings that wait to be saved.
+pub fn is_unsaved_recording(path: str) -> bool { sys.missing() }
+
+/// The campaigns whose journal still holds something, by name.
+pub fn journal_campaigns(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// The same, and those whose recording is still being written though the journal is gone.
+pub fn written_campaigns(session: str) -> Vec<str> needs { publish.Outside } fails { publish.Failed } { sys.missing() }
+
+/// Whether a recovery note only says that another recorder took the session over. Nothing was lost then.
+pub fn is_restart(note: record.records.RecoveryNote) -> bool { sys.missing() }

@@ -1,0 +1,50 @@
+/// Changes to a recording that nobody is writing hours into. Each is one more revision behind the others: whoever has the
+/// recording open keeps what he sees.
+namespace publish.live
+
+/// What is added to a recording.
+pub struct Added {
+    pub records: record.records.CampaignRecords
+    /// The game facts. A recording that has some keeps its own.
+    pub facts: Option<Vec<u8>>
+    /// Findings of runs that have ended (`facts.all.tables_for`), each in the place of an earlier one.
+    pub found: Vec<record.write.FoundTable>
+    /// Whether everything up to here counts as saved. Otherwise the last saved revision stays the saved one.
+    pub saves: bool
+}
+
+pub fn Added.nothing() -> Added { Added { records: record.records.CampaignRecords.none(), facts: .None, found: [], saves: false } }
+
+@derive(Copy, Eq)
+pub struct Revised {
+    pub revision: record.file.RevisionPlace
+    /// How many findings there was no room for. Whoever opens the recording works them out.
+    pub left_out: u64
+}
+
+/// Makes a recording without hours, which only says what was lost. It counts as not saved.
+pub fn create(path: str, records: record.records.CampaignRecords, mode: record.file.CaptureMode, campaign: [u8]) -> record.file.RevisionPlace needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Adds something to a recording. One whose last revision is damaged is refused: hours would be lost.
+pub fn revise(path: str, added: Added) -> Revised needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Adds findings after a session. A recording that was saved to its end stays saved, any other stays as unsaved as it was. For the
+/// recorder, once `publish.session.finalize_session` has given the recording back:
+///
+/// ```
+/// for path in finalized.recordings {
+///     let found = ..                                      // Q4's findings of the runs that have none of this version yet
+///     let _ = publish.live.add_found(path, found)?        // one more revision, or none at all when `found` is empty
+/// }
+/// ```
+pub fn add_found(path: str, found: Vec<record.write.FoundTable>) -> u64 needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Gives a recording the game facts of its last session, out of the bytes of `record.session.FACTS_FILE`. Whether it carries some
+/// now: they are not taken when they are of other content.
+pub fn attach_facts(path: str, session_facts: [u8]) -> bool needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Counts everything in the recording as saved. False when it did already. Refused for another campaign's.
+fn save_recording(path: str, campaign: [u8]) -> bool needs { publish.Outside } fails { Failed } { sys.missing() }
+
+/// Cuts everything behind `kept` off, if the recording still ends at `expected`. With a `source` only hours of that session go.
+fn discard_tail(path: str, expected: record.file.RevisionPlace, kept: record.file.RevisionPlace, source: Option<str>) needs { publish.Outside } fails { Failed } { sys.missing() }
