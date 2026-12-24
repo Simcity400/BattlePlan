@@ -196,7 +196,7 @@ priv fn Census.member(mut census: Census, id: u64) -> Option<u64> {
 }
 /// What the walk knows of a member already. Whatever it didn't get to is missing.
 priv fn Census.original(census: Census, member: u64) -> engine.naval.OriginalSelectors {
-    if census.originals.get_view(member) is .Some(known) { return known.clone() }
+    if census.originals.get_view(member) is .Some(known) { return known.to_owned() }
     engine.naval.OriginalSelectors {}
 }
 /// The same with the start of the mission, read now if nobody has before.
