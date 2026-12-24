@@ -55,10 +55,24 @@ priv fn see(spot: Spot, is_after: bool, mut seen: collector.observe.events.feed.
         .RequestRemoved => request_gone(second)?
         .ContractDestroyed => contract_gone(first, true)?
         .ContractRemoved => contract_gone(second, false)?
-        .ContractDelivery => tell(Head { what: .Delivery, kind: READ_RUNTIME | READ_PURCHASE_TOTAL, root: contract(first)?, first: first })
+        .ContractDelivery => {
+            let under_way = collector.slots.Local.MarketDelivery
+            if is_after {
+                under_way.store(seen.kept[0])
+                return
+            }
+            seen.kept[0] = under_way.load()
+            under_way.store(0)
+            tell(Head { what: .Delivery, kind: READ_RUNTIME | READ_PURCHASE_TOTAL, root: contract(first)?, first: first })
+            under_way.store(first)
+        }
         .ContractDaily => tell(Head { what: .ContractMarked, kind: READ_RUNTIME, root: contract(first)?, first: first })
         .ContractRouteRebuilt => tell(Head { what: .ContractMarked, kind: READ_RUNTIME | READ_ROUTE, root: contract(first)?, first: first })
-        .ContractPaid => tell(Head { what: .Paid, first: second })
+        .ContractPaid => {
+            let contract = collector.slots.Local.MarketDelivery.load()
+            if contract == 0 { return refused("market payment has no native contract scope")? }
+            tell(Head { what: .Paid, first: second, second: contract })
+        }
     }
 }
 

@@ -196,7 +196,7 @@ class Game:
     def country(self, number=None, old=None):
         """A new country, or the same one at another place."""
         slot = old["slot"] if old else len(self.slots)
-        own = old["id"] if old else number or (slot if self.draw.random() < 0.7 else 60 + slot)
+        own = old["id"] if old else number or (slot if self.draw.random() < 0.7 else 600 + slot)
         at, status, stock = self.take(0x2000), self.take(0x90), self.take(0x90)
         resources = old["resources"] if old else self.take(0x800)
         country = {"at": at, "id": own, "slot": slot, "status": status, "stock": stock, "resources": resources, "goods": {}}

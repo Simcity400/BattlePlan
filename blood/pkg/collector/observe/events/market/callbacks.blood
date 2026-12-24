@@ -51,6 +51,7 @@ pub fn market_request_created_after(mut call: collector.core.Call) -> bool needs
 pub fn market_request_removed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.RequestRemoved, false, mut call) }
 pub fn contract_destroyed_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDestroyed, false, mut call) }
 pub fn contract_delivery_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDelivery, false, mut call) }
+pub fn contract_delivery_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDelivery, true, mut call) }
 pub fn contract_paid_after(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractPaid, true, mut call) }
 pub fn contract_daily_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractDaily, false, mut call) }
 pub fn contract_route_rebuilt_before(mut call: collector.core.Call) -> bool needs { collector.core.Hooked } { look(.ContractRouteRebuilt, false, mut call) }

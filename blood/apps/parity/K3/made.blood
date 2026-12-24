@@ -39,7 +39,7 @@ priv fn hook_at(site: u64) -> (collector.observe.events.market.Spot, u8) {
         18 => (.RequestCreated, AFTER)
         19 => (.RequestRemoved, BEFORE)
         20 => (.ContractDestroyed, BEFORE)
-        21 => (.ContractDelivery, BEFORE)
+        21 => (.ContractDelivery, BEFORE | AFTER)
         23 => (.ContractPaid, AFTER)
         24 => (.ContractDaily, BEFORE)
         25 => (.ContractRouteRebuilt, BEFORE)
