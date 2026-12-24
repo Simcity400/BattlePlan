@@ -1,18 +1,43 @@
-commit     @COMMIT@
+commit     108fea4fd9, the unit with the joined branch merged into it (the program compared was built from it; since then only cases and
+           this file changed)
 reference  19f46a0997, whose Cargo.lock pins lz4_flex 0.14.2, miniz_oxide 0.9.1, fdeflate 0.3.7, png 0.18.1, gif 0.14.2, weezl 0.1.12,
            color_quant 2.0.0, image 0.25.10, webp-animation 0.10.0 with libwebp 1.5.0, zstd 1.6.0, symphonia 0.6.1
 compiler   Blood 0.0.19 with our patches (toolchain-patched, fourth stage of 2026-12-24, 03:41)
-reader     read by a second agent on 2026-12-24; both findings are repaired in this commit, and the repair itself has to be read
+reader     read by a second agent on 2026-12-24; both findings are repaired, and the repair itself still has to be read by another
 
 python compare.py x5-oracle X5 WORK lz4 zstd inflate png encode picture jpeg wave madeogg ogg memory      (Blood built with BLOOD_CPU=generic)
-@COMPARE@
+    lz4: 351 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    zstd: 760 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    inflate: 3600 cases, 0 of them refused, 0 where Rust stops, 0 differ
+    png: 7580 cases, 2569 of them refused, 4 where Rust stops, 0 differ
+    encode: 1200 cases, 66 of them refused, 0 where Rust stops, 0 differ
+    picture: 20980 cases, 7723 of them refused, 0 where Rust stops, 0 differ
+    jpeg: 18585 cases, 6954 of them refused, 0 where Rust stops, 0 differ
+    wave: 15096 cases, 6771 of them refused, 0 where Rust stops, 0 differ
+    madeogg: 9282 cases, 7129 of them refused, 0 where Rust stops, 0 differ
+    ogg: 1485 cases, 592 of them refused, 0 where Rust stops, 0 differ
+    memory: 58 cases, 2 of them refused, 0 where Rust stops, 0 differ
 Among them, whole, every picture and sound of the game's copy but DDS, which is C1's: 6,895 .tga, 980 .png, 100 .jpg and .jpeg,
 11 .ico, 10 .bmp, 4,896 .wav, 165 .ogg.
 
 python memory.py x5-oracle X5 WORK
-@MEMORY@
+    written to    asked for, MiB
+      rust  blood   rust  blood      (12 of the 58 rows)
+      57.1   57.3   58.0   58.1  png expand,alpha Montmartre-4K-Square.png
+      88.9   57.3   90.1   58.1  picture png Montmartre-4K-Square.png
+       1.2    0.1  367.2    0.6  png - claims-1.png
+      41.2   41.3   42.1   42.2  picture tga garamond_24.tga
+     109.1   76.2  110.1   77.2  picture - provinces.bmp
+      26.5   26.6   27.3   27.5  jpeg - HoI4_DD_1_map.jpg
+     130.3  130.4  131.5  131.5  wave - the_struggle_for_power.wav
+      38.2   38.1   40.2   39.1  wave - ima.wav
+      16.7   13.7   21.5   15.4  pngwrite - smooth.rgba
+      19.2   18.5   21.2   19.4  gif colours=256,frames=2 smooth.rgba
+     112.1  112.1  114.2  114.6  webp quality=75,frames=2 smooth.rgba
+      15.2   14.9   16.5   15.9  lz4 - smooth.rgba
+    memory: 58 cases, 0 differ, 0 hold more than Rust
 The most memory each side holds for one large file of each form. The code before this commit held more than Rust in 13 of the
-pictures and 6 of the WAVE files: 73 MiB instead of 41 for the game's largest font, 366 instead of 1 for a small PNG file
+pictures, 6 of the WAVE files and 2 LZ4 blocks: 73 MiB instead of 41 for the game's largest font, 366 instead of 1 for a small PNG file
 that claims to be large, 250 instead of 132 asked for by the game's largest WAVE file.
 
 "Where Rust stops": the png crate panics on a palette whose length is no multiple of three. Blood refuses the file.
@@ -31,10 +56,16 @@ wrong values, one put into each folder's code, and how many cases showed it
     sound    last bit of a turn of the transform    732 of 9202 madeogg
 A first one for gif (longer[run] < 17 -> < 18) was found by nothing, because it changes nothing: only the value 16 is asked for.
 
-@WRONG@
+and for the code of the repair, three in one program
+    png      MOST_PACKED 1032 -> 1000                 1 of 58 memory (the picture packed as tightly as deflate can)
+    picture  one colour less in a TGA file's table  125 of 20980, and 2 of 58 memory
+    sound    a wrong block before the first page     34 of 80, the last of madeogg. The 9,202 before them noticed nothing, so
+             these were made for it: streams at the lowest position there is
 
-scrubbed and guarded: 1,596 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
-tests:  the package's 19 pass, also with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard.
+scrubbed and guarded: 1,612 cases of all ten kinds through the parity program with BLOOD_RT_SCRUB=1 and again with BLOOD_RT_GUARD=1: 0 differ.
+tests:  the package's 24 pass with BLOOD_CPU=generic, with BLOOD_RT_SCRUB=1 and with --guard. Put back the readers as they were before
+        the repair, and exactly the four new ones fail: 'a picture gets its room once', 'a small file that claims to be a large
+        picture gets no room', 'a picture is held once', 'samples get their room once'.
 unit tests of the old code: it has none for these parts.
 
 public functions that no case reaches: codec.sound.Pcm.frames and Pcm.frame (only the package's own test).
