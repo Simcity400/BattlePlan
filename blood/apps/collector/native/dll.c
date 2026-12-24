@@ -1,4 +1,5 @@
 #include "ledger.h"
+#include "../../../pkg/collector/native/crew.h"
 #include <stdio.h>
 
 HANDLE core_thread(LPTHREAD_START_ROUTINE run) {
@@ -129,6 +130,7 @@ static void finish(HMODULE module) {
     for (u64 until = GetTickCount64() + 1000; core_unread() && !atomic_load(&core_stopped) && !core_is_called_off() && GetTickCount64() < until;) Sleep(1);
     core_step("final_hour_read", NULL, !core_unread());
     core_reader_stop();
+    if (!core_crew_stop(CREW_READERS)) stay("a thread that helps to read doesn't end");
     core_close();
     core_step("acquisitions_quiet", NULL, -1);
     int all = take_out(MOST);
@@ -136,6 +138,7 @@ static void finish(HMODULE module) {
     core_exceptions_leave();
     core_step(all && !*stays ? "restored" : "restoration_refused", NULL, -1);
     core_spool_finish();
+    if (!core_crew_stop(CREW_WRITERS)) stay("a thread that helps to write doesn't end");
     core_account(&account);
     if (account.lost) core_step("unread_hours_lost", NULL, (i64)account.lost);
     if (account.worlds_unread) core_step("unread_worlds_lost", NULL, (i64)account.worlds_unread);

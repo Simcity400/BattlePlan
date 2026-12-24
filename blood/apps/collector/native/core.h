@@ -36,7 +36,7 @@ enum {
 typedef struct Event { u64 number; u32 hook, thread; u64 fields[6], world; } Event;
 enum { EVERY_ROW = -1, NO_HOUR = EVERY_ROW };
 typedef struct Call {
-    u64 caller, arguments[8], result;
+    u64 caller, stack, arguments[8], result;
     u64 kept[2];
     i64 row;
     u32 has_event, hook;
@@ -79,6 +79,7 @@ void core_timed(const Call *call, u32 family);
 extern _Atomic(u32) core_gate;
 u32 core_waiting(void);
 HANDLE core_reader(void);
+HANDLE core_spool(void);
 void core_wait_at_gate(void);
 void core_batch_left(void);
 void core_update_left(void);
@@ -90,8 +91,15 @@ void core_reader_stop(void);
 void core_reader_close(void);
 void core_gate_ends(void);
 
+#define CORE_NOBODY 0xffffffffu
 u32 core_processor(void);
 void core_keep_away(u32 processor);
+u32 core_cores_cover(u32 processor, u32 threads);
+DWORD core_patience(void);
+void core_crews_begin(void);
+void core_readers_beside(u32 processor);
+void core_readers_hurry(void);
+int core_crew_stop(u32 crew);
 void core_read_away(void);
 
 void core_mark(u32 table, i64 row);

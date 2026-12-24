@@ -26,6 +26,8 @@ pub const EVERY_ROW: i64 = -1
 @repr(C)
 pub struct Call {
     pub caller: u64
+    /// Where the stack pointer stood when the function was entered: at the way back.
+    pub stack: u64
     /// As their bits, whatever their type is.
     pub arguments: [u64; 8]
     pub result: u64
@@ -69,7 +71,7 @@ pub fn Notice.register(notice: Notice, register: Register) -> u64 { notice.regis
 /// What a callback may use. It runs on the game's threads, so it reads and answers, and does nothing else: no files, no
 /// waiting, no lock that another thread may hold for long. The few that need a site or a reader of `pkg/engine` provide it
 /// themselves, from `LOCATED` (places.blood says how).
-pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, Words, Rehearsal }
+pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Observing, Words, Rehearsal }
 
 /// What every reader may use: all that the readers of `pkg/engine` ask for (the game's memory, where its parts lie, what the
 /// capture knows already), what the hooks told, and a clock for the times of the tables. Take this name for `needs` and not
@@ -78,14 +80,16 @@ pub bundle Hooked = { engine.memory.Memory, collector.slots.Native, collector.ti
 /// Each thread that reads has `exe.sites.Sites` for itself, or two would take each other's note of what this build withholds.
 pub bundle Reading = { engine.memory.Game, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 /// What `collector.capture` may use besides: it begins the look, takes the events and hands the frame over, and gives the readers what they
-/// need of that as values. Only the DLL has it.
-pub bundle Capturing = { Reading, Core, Rehearsal }
+/// need of that as values. Only the DLL has it. A unit whose reading is worth sharing among threads takes `{ Reading, collector.workers.Crews }`.
+pub bundle Capturing = { Reading, collector.workers.Crews, collector.workers.Observing, Core, Rehearsal }
 /// What there is before anybody has looked where the game's parts lie.
-bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock, Core, Rehearsal }
+bundle Inside = { engine.memory.Memory, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Crews, collector.workers.Observing, std.sys.Clock, Core, Rehearsal }
 
 /// The words for a failure that a callback is about to answer false for.
 pub shareable extern service Words {
     priv fn explain(cause: u32, text: [u8]) = "core_explain"
+    /// The number of the world that the game has now, or 0 while no recording runs.
+    fn world() -> u64 = "core_world_now"
 }
 pub fn refuse(why: str) -> bool needs { Words } {
     Words.explain(STILL_RUNNING, std.bytes.of_str(why))

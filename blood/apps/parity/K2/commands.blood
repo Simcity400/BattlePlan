@@ -1,0 +1,57 @@
+namespace parity_k2
+
+/// What players do in made-up games on the game's own program. `commands.rs` makes them.
+fn commands(game_path: str, case: [u8]) -> str needs { std.sys.Fs, std.tasks.Tasks } fails { Failure } {
+    let program = read_program(game_path, MODULE)?
+    let cursor = Cursor { at: 0 }
+    let text = ""
+    let seeds = cursor.word(case)
+    for seed in 0..seeds {
+        text.push("seed $seed\n")
+        let world = World.new()
+        world.take(case, mut cursor)
+        let made = provide { Made(world), exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing } { try collector.workers.commands.Commands.new(program.commands, MODULE, 1) }
+        let observer = match move made {
+            .Ok(commands) => commands
+            .Err(refused) => fail Failure { text: refused.why.clone() }
+        }
+        let drain = collector.workers.commands.Drain.new()
+        let taken = collector.workers.commands.Taken.new()
+        let steps = cursor.word(case)
+        if seed == 0 { for kind in observer.catalog() { text.push("kind ${kind.id} ${kind.token} ${kind.name} ${category_name(kind.category)}\n") } }
+        let is_active = false
+        for _ in 0..steps {
+            world.take(case, mut cursor)
+            let site = cursor.word(case)
+            let session = cursor.long(case)
+            let command = cursor.long(case)
+            let number = cursor.long(case)
+            let time = cursor.long(case)
+            let seen: collector.workers.commands.Seen = if site == 0 { .Session(session) } else if site < 3 { .Command { session, command } } else { .Clock }
+            is_active = provide { Made(world), exe.sites.Sites.Installed(program.located, exe.sites.FixedWords.Unknown), engine.memory.Known.Nothing } { observer.observe(seen, number, time).is_some() }
+            if cursor.word(case) == 0 { continue }
+            observer.take(mut taken)
+            for group in drain.add(taken) { push_group(group, mut text) }
+        }
+        let status = std.json.encode(observer.status())
+        text.push("lost ${status.replace("{\"lost\":", "").replace(",\"first_loss\":\"", " ").replace(",\"first_loss\":null}", " -").replace("\"}", "")} active $is_active\n")
+    }
+    text
+}
+priv fn category_name(category: record.records.Category) -> str {
+    let names = ["Other", "Army", "BattlePlans", "Navy", "Air", "Production", "Construction", "Research", "Politics", "Diplomacy", "Intelligence", "Logistics", "Deployment", "Equipment", "Selection", "Interface", "Session", "Automatic", "System"]
+    names[std.arena.Ordinal.index(category)].clone()
+}
+priv fn push_group(group: collector.workers.commands.Drained, mut text: str) {
+    let batch = group.batch
+    let context = if group.context is .Some(one) { "${one.campaign[..].to_str() ?? "?"} ${one.hour} ${one.load_signal} ${one.qpc}" } else { "-" }
+    text.push("world ${group.world} ${group.from}..${group.to} lost ${group.lost} $context\n")
+    for a in batch.actors { text.push(" actor ${a.id} ${a.player} ${a.country} ${a.since_qpc} ${a.at_qpc} ${a.name.to_str() ?? "?"} ${a.tag.to_str() ?? "?"}\n") }
+    for d in batch.departures { text.push(" left ${d.actor} ${d.qpc}\n") }
+    for e in batch.events {
+        let origin = match e.origin { .Unresolved => "Unresolved", .PlayerOrder => "PlayerOrder", .AutonomousCountry => "AutonomousCountry" }
+        text.push(" gave ${e.qpc} ${e.hour} ${e.actor} ${e.player} ${e.kind} ${if e.country is .Some(country) { "$country" } else { "-" }} $origin ${e.sequence} ${e.paused}\n")
+    }
+    for s in batch.spans { text.push(" ran ${s.from_qpc} ${s.to_qpc} ${s.complete} ${s.hour} ${s.paused} ${s.speed ?? -1}\n") }
+    for c in batch.clock { text.push(" clock ${c.qpc} ${if c.control == .Pause { "Pause" } else { "Speed" }} ${c.actor} ${c.player} ${c.kind}\n") }
+}

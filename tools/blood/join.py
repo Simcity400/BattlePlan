@@ -133,7 +133,7 @@ def names(packages, out):
 
 
 ASKED = {"BEFORE": ("before",), "AFTER": ("after",), "BOTH": ("before", "after"), "NOTICE": ("notice",), "NEITHER": ()}
-PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.core.Words, collector.core.Rehearsal"
+PROVIDED = "engine.memory.Native, engine.memory.Memory.Live, collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, collector.workers.Observing, collector.workers.balance.Balances, collector.core.Words, collector.core.Rehearsal"
 
 
 def callbacks(packages, out):

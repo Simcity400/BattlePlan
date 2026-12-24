@@ -138,6 +138,9 @@ def stage(flavour, to):
     if flavour == "ship-few":
         shutil.rmtree(core / "world")
         edit(core / "politics" / "hooks.def", (FEWER, ""))
+    if flavour in ("game", "ship-few"):
+        shutil.rmtree(core / "workers" / "commands")
+        (core / "workers" / "balance" / "hooks.def").unlink()
     if flavour == "ship-rehearsal":
         shutil.copy(HERE / "dll" / "core" / "world_now.blood", core / "core")
     if flavour in ("game", "ship-rehearsal"):

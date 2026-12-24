@@ -98,6 +98,7 @@ static void notice(const u64 *registers, u64 stack, const Rules *rules, u32 hook
     count_in(call, rules->family);
     call->hook = hook;
     call->caller = *(const u64 *)stack;
+    call->stack = stack;
     call->arguments[0] = registers[13]; call->arguments[1] = registers[12]; call->arguments[2] = registers[7]; call->arguments[3] = registers[6];
     for (u32 i = 0; i < 16; i++) n.registers[i] = registers[i];
     n.stack = stack;
@@ -186,6 +187,7 @@ enum { INLINE = 0, PUSHES_FRAME = 2, OVER_CALL = 3, THROUGH_TABLE = 5, MIDDLE = 
         count_in(&call, FAMILY_##family); \
         call.hook = HOOK_##name; \
         call.caller = (u64)_ReturnAddress() + (caller_is); \
+        call.stack = (u64)_AddressOfReturnAddress(); \
         EACH_##count(KEEP) \
         before(&call, rules); \
         time_original(&call); \

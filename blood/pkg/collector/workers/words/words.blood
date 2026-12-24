@@ -1,0 +1,108 @@
+/// The game's words by their numbers: `LexicalTokens`. Every script name in a recording is one of these numbers.
+///
+/// K17 calls `walk` in the hours in which the table is due (`Table.should_walk`), and `tell` after it.
+///
+/// Most are there from the start, about 100,000 of them, and scripts add some while the game runs. So behind the gate one look at the state of the
+/// lexer (64 bytes) tells whether there is anything to read: the words themselves never change, and `PreparedWitness` says that
+/// nobody has added one. Only when that has moved are the words copied, and read once the game goes on.
+/// Rust copies all of them at every full hour of the table, a megabyte and more, and compares them byte by byte with the last.
+namespace collector.workers.words
+
+pub struct Words {
+    priv log: collector.raw.Log
+    /// The words as they were told last, one behind the other, and where each ends.
+    priv text: Vec<u8>
+    priv ends: Vec<u64>
+    /// The state of the lexer when they were read.
+    priv witness: Option<engine.equipment.PreparedWitness>
+    /// The state that was found behind the gate, until `tell` has read what was copied.
+    priv found: Option<Result<engine.equipment.PreparedWitness, engine.memory.Refused>>
+    priv is_copied: bool
+    priv told: Option<collector.projection.Moment>
+}
+pub fn Words.new() -> Words { Words { log: collector.raw.Log.new(), text: [], ends: [], witness: .None, found: .None, is_copied: false, told: .None } }
+
+/// The world was replaced or a frame was lost: the words are read and told anew. A game that was loaded may have added other words than the one
+/// before, and as many, so the witness proves nothing across a load.
+pub fn Words.forget(mut words: Words) {
+    words.told = .None
+    words.witness = .None
+}
+
+/// Behind the closed gate: copies the words, if one has been added since the last time.
+pub fn Words.walk(mut words: Words) needs { engine.memory.Game } {
+    words.log.start()
+    let look = try witnessed()
+    let is_new = if look is .Ok(now) { words.witness != .Some(now) } else { false }
+    words.is_copied = is_new
+    if is_new { if look is .Ok(now) { copy_all(now, mut words.log) } }
+    words.found = .Some(move look)
+}
+priv fn witnessed() -> engine.equipment.PreparedWitness needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let (_, witness) = engine.equipment.TokenNames.witnessed()?
+    witness
+}
+
+/// What the reader of the words will ask for. A word that can't be copied is one that the reader refuses, so nobody stops here for it.
+priv fn copy_all(witness: engine.equipment.PreparedWitness, mut log: collector.raw.Log) needs { engine.memory.Game } {
+    let .Some(block) = (try engine.equipment.PdxLexer.witness_address()).ok() else { return }
+    let _ = log.take(block, 64, 1)
+    let count = witness.maximum().to_u64() + 1
+    let heads = log.take_elements(witness.table(), engine.equipment.PdxLexer.TOKEN_NAME_STRIDE, count, 1)
+    for i in 0..heads.whole {
+        let at = heads.at + i * engine.equipment.PdxLexer.TOKEN_NAME_STRIDE
+        let length = log.value<u64>(at + engine.memory.Text.LENGTH.offset)
+        let capacity = log.value<u64>(at + engine.memory.Text.CAPACITY.offset)
+        // A short word lies in its head. One of a length that it has no room for isn't one.
+        if capacity <= engine.memory.Text.INLINE_CAPACITY || length > capacity { continue }
+        let source = log.value<u64>(at)
+        // With the zero behind it, that the reader looks at.
+        if log.take(source, length.saturating_add(1), 1) is .None { return }
+    }
+}
+
+/// Once the game goes on: the words as rows, or what is new of them. Words are never changed, so after the first time only new ones are told.
+pub fn Words.tell(mut words: Words, at: collector.projection.Moment) -> collector.projection.Told<record.tables.domains.politics.LexicalTokenRow> needs { exe.sites.Sites, engine.memory.Known } {
+    let .Some(found) = std.mem.replace(mut words.found, .None) else { return .NotRead }
+    let witness = match found {
+        .Ok(witness) => witness
+        .Err(refused) => {
+            words.told = .None
+            return .Unavailable(refused.why.clone())
+        }
+    }
+    let before = words.ends.len()
+    if words.is_copied {
+        words.is_copied = false
+        if (try words.read()) is .Err(refused) {
+            // What was held still are the words of the earlier state, but nobody knows whether they are all of this one.
+            words.witness = .None
+            words.told = .None
+            return .Unavailable(refused.why.clone())
+        }
+        words.witness = .Some(witness)
+    }
+    let on: Option<i32> = if words.told is .Some(told) && told.branch == at.branch && told.hour >= at.unbroken_since && told.hour < at.hour && words.ends.len() >= before { .Some(told.hour) } else { .None }
+    words.told = .Some(at)
+    let .Some(on) = on else { return .Whole(words.rows(0)) }
+    if words.ends.len() == before { .Same { on } } else { .Changed { on, rows: words.rows(before), gone: [], kept: [] } }
+}
+
+/// Reads the copy. Words that were there are compared, for a lexer that was built anew may number them otherwise: then all are told.
+priv fn Words.read(mut words: Words) needs { exe.sites.Sites, engine.memory.Known } fails { engine.memory.Refused } {
+    let rows: Vec<engine.equipment.PdxLexerRow> = []
+    let text: Vec<u8> = []
+    words.log.prepare()
+    provide { engine.memory.Memory.Kept(words.log) } { engine.equipment.PdxLexer.walk(mut rows, mut text)? }
+    let is_longer = text.len() >= words.text.len() && rows.len() >= words.ends.len() && text[..words.text.len()] == words.text.view_of()
+    for i in 0..words.ends.len() { if is_longer && rows[i].text_start + rows[i].text_len != words.ends[i] { is_longer = false } }
+    if !is_longer { words.told = .None }
+    words.ends = [row.text_start + row.text_len for row in rows]
+    words.text = move text
+}
+priv fn Words.rows(words: Words, from: u64) -> Vec<record.tables.domains.politics.LexicalTokenRow> {
+    [record.tables.domains.politics.LexicalTokenRow { token: i.to_u32(), literal: words.word(i).to_vec() } for i in from..words.ends.len()]
+}
+/// How many words there are, and one of them.
+pub fn Words.count(words: Words) -> u64 { words.ends.len() }
+pub fn Words.word(words: Words, token: u64) -> [u8] from { words } { words.text.view_of()[if token == 0 { 0 } else { words.ends[token - 1] }..words.ends[token]] }
