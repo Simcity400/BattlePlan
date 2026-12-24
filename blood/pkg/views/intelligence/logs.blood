@@ -1,0 +1,220 @@
+/// The two logs of this family as tables: espionage operations and raids, the newest first.
+namespace views.intelligence
+
+const ROLE: str = "role"
+const ARTWORK: str = "art"
+priv const AS_TARGET: str = "target"
+priv const AS_EITHER: str = "either"
+fn espionage_log_sheet() -> views.shared.Sheet {
+    let artwork = views.shared.Offer { name: ARTWORK.clone(), label: "Game Artwork", kind: .Toggle { default: true } }
+    views.shared.Sheet {
+        kind: "espionage-log", view: "default", title: "Espionage Operations", label: "Table", family: .Table
+        offers: [views.shared.search_option(), views.shared.country_option(), choice_option(ROLE, "Country Role", [("owner", "Owner"), (AS_TARGET, "Target"), (AS_EITHER, "Either")]), artwork]
+    }
+}
+fn raid_log_sheet() -> views.shared.Sheet { views.shared.Sheet { kind: "raid-log", view: "default", title: "Raid Log", label: "Table", family: .Table, offers: [views.shared.search_option(), views.shared.country_option()] } }
+/// The rows with the chosen country on the side that is asked for. Each side is a column of its own that rows are chosen by, so it costs no
+/// pass over the log.
+fn espionage_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    let role = options.choice(ROLE)
+    let column = if role == AS_TARGET { facts.intelligence.OPERATION_TARGET_COLUMN } else if role == AS_EITHER { facts.intelligence.OPERATION_COUNTRY_COLUMN } else { facts.intelligence.OPERATION_OWNER_COLUMN }
+    views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column, option: views.shared.COUNTRY.clone() }))
+}
+fn raid_page(options: views.shared.Options, on: views.shared.Known) -> facts.kit.PageAsk {
+    views.shared.log_ask(options, on, [], .Some(views.shared.LogCountries { column: facts.intelligence.RAID_COUNTRY_COLUMN, option: views.shared.COUNTRY.clone() }))
+}
+
+priv const NOT_TEXT: str = "Not recorded"
+/// Both countries of a row. A side without a country says why, and one that the log does not know of is left out.
+priv fn put_party(on: views.shared.Ground, answer: facts.kit.Answer, row: u64, sides: [u64]) -> widget.table.Listed<widget.table.Who> {
+    let party: Vec<widget.table.Who> = []
+    for side in sides {
+        if answer.is_nothing(side, row) { continue }
+        match answer.figure(side, row) {
+            .Known(slot) => {
+                let who = on.world.who(whole_of(slot).to_u32())
+                party.push(widget.table.Who { name: who.name.clone(), paint: who.paint, art: who.art.clone() })
+            }
+            .Part { reason, .. } => party.push(widget.table.Who { name: value.not_recorded(reason) })
+            .Absent { gap, reason } => party.push(widget.table.Who { name: .Absent { gap, reason: reason.clone() } })
+        }
+    }
+    widget.table.Listed { items: party }
+}
+/// A whole number of a row, if it has it.
+fn count_at(answer: facts.kit.Answer, column: u64, row: u64) -> Option<i64> {
+    if answer.is_nothing(column, row) { return .None }
+    if answer.figure(column, row).exact() is .Some(own) { .Some(whole_of(own)) } else { .None }
+}
+/// The rows of a page in the order in which a log's table has them, the newest last, and their places in the page's answer.
+fn page_rows(page: facts.kit.Page) -> Vec<facts.kit.PageRow> { [page.rows[page.rows.len() - 1 - at] for at in 0..page.rows.len()] }
+fn page_places(rows: [facts.kit.PageRow]) -> Vec<u32> { [row.first for row in rows] }
+/// The end of both tables: how many rows there are, and where the others stand. A page without rows says whether the search or the chosen
+/// country leaves none, with the control that clears it, or that there are none at all.
+priv fn built_log(options: views.shared.Options, move table: widget.table.Builder, page: facts.kit.Page, noun: (str, str), matching: str, every: str) -> widget.table.Model fails { views.shared.Fault } {
+    let own = move table
+    own.spec.end_note = .Some(value.format.counted(page.total.to_i64(), noun.0, noun.1))
+    let offset = page_offset(page)
+    let older = page.total.saturating_sub(offset + page.rows.len())
+    if offset > 0 || older > 0 { own.spec.paged = .Some(widget.table.Paged { newer: offset, older }) }
+    if page.total == 0 {
+        own.spec.empty = .Some(widget.table.NoRows { message: matching.clone(), unfiltered: .Some(every.clone()) })
+        if page.gaps.is_empty() {
+            if clearing(options) is .Some(pick) { fail views.shared.asking(.NoMatch, value.body.Ask { title: .Some(matching.clone()), control: .Some(.Pick(pick)), rows: [] }) }
+            own.spec.empty = .Some(widget.table.NoRows { message: every.clone() })
+        }
+    }
+    views.shared.built(move own)?
+}
+/// What makes the log whole again: the search first, then the country.
+fn clearing(options: views.shared.Options) -> Option<value.body.Pick> {
+    if !game.text.trim(options.text(views.shared.SEARCH)).is_empty() { return .Some(value.body.Pick.every(views.shared.SEARCH, views.shared.CLEAR_SEARCH)) }
+    if options.country(views.shared.COUNTRY) is .Some(_) { .Some(value.body.Pick.every(views.shared.COUNTRY, views.shared.CLEAR_FILTER)) } else { .None }
+}
+/// How many rows are newer than the newest of the page. A row's position counts from the oldest one.
+fn page_offset(page: facts.kit.Page) -> u64 { if page.rows.is_empty() { page.total } else { page.total - 1 - page.rows[0].position } }
+
+/// In a frame: nothing while the page stands and no operation runs. The days that are left of one are counted from the hour itself.
+fn espionage_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows = page_rows(work.page(0)?)
+    let names = views.shared.Work.page_names(on, mut work, 0, page_places(rows))?
+    if has_running(work.page(0)?.answer, rows) { work.at_this_hour() }
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let has_art = options.toggle(ARTWORK)
+    let table = views.shared.log_table(on, options, [], page)
+    let date = table.dates("date", "Since")
+    let parties = table.flags("parties", "Owner And Target")
+    lead_parties(mut table, parties)
+    let operation = table.names("operation", "Operation")
+    let progress = table.words("progress", "Duration")
+    let state = table.statuses("status", "Status")
+    table.columns[state.at].can_hide = false
+    let outcome = table.words("outcome", "Outcome")
+    table.spec.title = .Some("Espionage operations")
+    for place in 0..rows.len() {
+        let row = rows[place].first.to_u64()
+        let when = (count_at(answer, facts.intelligence.OPERATION_DATE, row) ?? rows[place].born.to_i64()).to_i32()
+        let line = widget.table.Line.new("${rows[place].born}-${rows[place].id}")
+        line.at_hour(date, when)
+        line.put(parties, put_party(on, answer, row, [facts.intelligence.OPERATION_OWNER, facts.intelligence.OPERATION_TARGET]))
+        line.put(operation, widget.table.Who { name: views.shared.text_at(names, facts.intelligence.OPERATION_NAME, place, NOT_TEXT), art: if has_art { names.arts[0][place].clone() } else { .None } })
+        line.put(progress, widget.table.Words { text: operation_progress(answer, row, on.hour()) })
+        line.put(state, operation_status(facts.intelligence.operation_state(answer, row), views.shared.text_at(names, facts.intelligence.OPERATION_STATUS, place, NOT_TEXT)))
+        line.put(outcome, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.OPERATION_OUTCOME, place, NOT_TEXT) })
+        line.info.tips = operation_tips(answer, row, when)
+        table.push(move line)
+    }
+    built_log(options, move table, page, ("Operation", "Operations"), "No Matching Espionage Operations", "No Espionage Operations")?
+}
+priv fn has_running(answer: facts.kit.Answer, rows: [facts.kit.PageRow]) -> bool { rows.any({ row => facts.intelligence.operation_state(answer, row.first.to_u64()) is .Running }) }
+/// Two flags with an arrow between them, which is never left out.
+priv fn lead_parties(mut table: widget.table.Builder, parties: widget.table.Col<widget.table.Listed<widget.table.Who>>) {
+    table.columns[parties.at].short = .Some("Parties")
+    table.columns[parties.at].is_led = true
+    table.columns[parties.at].can_hide = false
+}
+priv fn operation_status(state: facts.intelligence.OperationState, word: value.Value<value.Text>) -> widget.table.Status {
+    let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match state {
+        .Running => (.Half, .Positive)
+        .Preparing => (.Outline, .Accent)
+        .Completed => (.Fill, .Positive)
+        .Ended => (.Dash, .Grey)
+        .Untold => (.Outline, .Grey)
+    }
+    widget.table.Status { word: word.clone(), mark, tone }
+}
+/// The dates of an operation and its phases, for the hover card. `when`: the hour of its last step.
+fn operation_tips(answer: facts.kit.Answer, row: u64, when: i32) -> Vec<widget.table.TipLine> {
+    let tips: Vec<widget.table.TipLine> = []
+    if count_at(answer, facts.intelligence.OPERATION_START, row) is .Some(start) { tips.push(day_line("Started", start.to_i32())) }
+    match facts.intelligence.operation_state(answer, row) {
+        .Completed => tips.push(day_line("Completed", when))
+        .Ended => tips.push(day_line("Ended", when))
+        _ => {}
+    }
+    if count_at(answer, facts.intelligence.OPERATION_PHASES, row) is .Some(count) {
+        let words = if count_at(answer, facts.intelligence.OPERATION_PHASE, row) is .Some(phase) { "Phase $phase of $count" } else { "$count phases" }
+        tips.push(widget.table.TipLine.words("Phases", fixed_words(words)))
+    }
+    tips
+}
+fn day_line(label: str, hour: i32) -> widget.table.TipLine { widget.table.TipLine.words(label, fixed_words(value.date.format_day(hour))) }
+priv fn game_day(hour: i32) -> i32 { game.number.div_euclid_i32(hour.wrapping_sub(game.time.HOUR_EPOCH), game.time.HOURS_PER_DAY) }
+/// How far an operation is: the days that are left, how much is prepared, or how long it took.
+fn operation_progress(answer: facts.kit.Answer, row: u64, hour: i32) -> value.Value<value.Text> {
+    let start = count_at(answer, facts.intelligence.OPERATION_START, row)
+    let days: Option<i64> = if count_at(answer, facts.intelligence.OPERATION_DAYS, row) is .Some(own) && own > 0 { .Some(own) } else { .None }
+    match facts.intelligence.operation_state(answer, row) {
+        .Running => {
+            let .Some(since) = start else { return value.not_recorded(value.Reason.of("Execution progress was not recorded")) }
+            let .Some(length) = days else { return value.not_recorded(value.Reason.of("Execution progress was not recorded")) }
+            let elapsed = std.num.max(game_day(hour) - game_day(since.to_i32()), 0).to_i64()
+            fixed_words(value.format.counted(std.num.max(length - elapsed, 0), "day left", "days left"))
+        }
+        .Preparing => {
+            let percent = answer.figure(facts.intelligence.OPERATION_PREPARED, row)
+            if percent.figure() is .Some(own) { return fixed_words("${value.format.percent_text(whole_of(own))} prepared") }
+            if percent is .Absent { gap: .Pending, reason } { return value.pending(reason) }
+            value.not_recorded(if percent.reason() is .Some(why) { why.to_owned() } else { value.Reason.of("Preparation was not recorded") })
+        }
+        .Completed | .Ended => {
+            if days is .Some(length) { return fixed_words(value.format.counted(length, "day", "days")) }
+            if facts.intelligence.operation_state(answer, row) is .Ended && start is .None { value.not_applicable(value.Reason.of("Ended before starting execution")) } else { value.not_recorded(value.Reason.of("Operation length was not recorded")) }
+        }
+        .Untold => value.not_recorded(value.Reason.of("Operation progress was not recorded"))
+    }
+}
+
+/// In a frame: nothing while the page stands.
+fn raid_log(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.table.Model needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let rows = page_rows(work.page(0)?)
+    let names = views.shared.Work.page_names(on, mut work, 0, page_places(rows))?
+    let page = work.page(0)?
+    let answer: view facts.kit.Answer = page.answer
+    let table = views.shared.log_table(on, options, [], page)
+    let date = table.dates("date", "Since")
+    let parties = table.flags("parties", "Raider And Target")
+    lead_parties(mut table, parties)
+    let where_it_is = table.words("place", "Place")
+    table.columns[where_it_is.at].can_hide = false
+    let state = table.statuses("status", "Status")
+    let raid = table.words("raid", "Raid")
+    let preparation = table.words("preparation", "Preparation")
+    table.spec.title = .Some("Raid log")
+    for place in 0..rows.len() {
+        let row = rows[place].first.to_u64()
+        let when = (count_at(answer, facts.intelligence.RAID_DATE, row) ?? rows[place].born.to_i64()).to_i32()
+        let own = facts.intelligence.raid_state(answer, row)
+        let line = widget.table.Line.new("${rows[place].born}-${rows[place].id}")
+        line.at_hour(date, when)
+        line.put(parties, put_party(on, answer, row, [facts.intelligence.RAID_RAIDER, facts.intelligence.RAID_VICTIM]))
+        line.put(raid, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.RAID_TYPE, place, NOT_TEXT) })
+        line.put(state, raid_status(own, views.shared.text_at(names, facts.intelligence.RAID_STATUS, place, NOT_TEXT)))
+        line.put(where_it_is, widget.table.Words { text: views.shared.text_at(names, facts.intelligence.RAID_PLACE, place, NOT_TEXT) })
+        line.put(preparation, widget.table.Words { text: raid_preparation(answer.figure(facts.intelligence.RAID_PREPARATION, row), own is .Prepared) })
+        if own is .Unseen { line.info.tips.push(day_line("No longer seen", when)) }
+        table.push(move line)
+    }
+    built_log(options, move table, page, ("Raid", "Raids"), "No Matching Raids", "No Raids")?
+}
+priv fn raid_status(state: facts.intelligence.RaidState, word: value.Value<value.Text>) -> widget.table.Status {
+    let (mark, tone): (widget.table.StatusMark, widget.table.Tone) = match state {
+        .Assembling | .Preparing => (.Outline, .Accent)
+        .Prepared | .InProgress => (.Half, .Positive)
+        .Succeeded | .CriticalSuccess => (.Fill, .Positive)
+        .LimitedSuccess => (.Fill, .Plain)
+        .Failed | .Cancelled => (.Cross, .Grey)
+        .Unseen | .Untold => (.Outline, .Grey)
+    }
+    widget.table.Status { word: word.clone(), mark, tone }
+}
+/// How long a raid has been preparing: in days from one day on.
+fn raid_preparation(hours: value.Value<value.number.Fixed>, is_ready: bool) -> value.Value<value.Text> {
+    if hours is .Absent { gap, reason } { return .Absent { gap, reason: reason.clone() } }
+    let count = if hours.figure() is .Some(own) { whole_of(own) } else { 0 }
+    let span = if count >= 24 { value.format.counted(count / 24, "day", "days") } else { value.format.counted(count, "hour", "hours") }
+    fixed_words("$span ${if is_ready { "prepared" } else { "preparing" }}")
+}

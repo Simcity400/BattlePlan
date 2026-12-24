@@ -328,7 +328,8 @@ const UPGRADE_DECIMALS: [u8; 4] = [0, 0, 0, 0]
 pub const UPGRADE_BRANCH_WORD: u64 = 0
 pub const UPGRADE_WORD: u64 = 1
 const UPGRADE_IDS: u64 = 2
-const LEVEL_SEEN_LATE: str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this"
+/// Also what is said of a level below one that is held, of which the recording never told. The view of the upgrades asks for it.
+pub const LEVEL_SEEN_LATE: str = "Held when the recording first read it, after an hour it did not read, and the game keeps no date for when a level was reached, so it was reached no later than this"
 const WORK_SEEN_LATE: str = "Already under way when the recording first read it, after an hour it did not read, and the game keeps no date for when an upgrade was started, so it was started no later than this"
 /// Why a level that the agency works on has no hour at which it was reached. The view of the upgrades asks for it.
 pub const NOT_REACHED: str = "The agency is working toward this level and has not reached it"

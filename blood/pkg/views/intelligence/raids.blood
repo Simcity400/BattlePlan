@@ -1,0 +1,100 @@
+/// Raids that countries launched and that succeeded: over time as lines, and at an hour as a race.
+namespace views.intelligence
+
+priv const BOTH: str = "both"
+priv const ONLY_LAUNCHED: str = "launched"
+priv const ONLY_SUCCEEDED: str = "succeeded"
+fn raid_count_option() -> views.shared.Offer { choice_option(views.shared.COUNT, "Count", [(BOTH, "Both"), (ONLY_LAUNCHED, "Launched"), (ONLY_SUCCEEDED, "Succeeded")]) }
+fn raid_lines_sheet() -> views.shared.Sheet {
+    let offers = [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), raid_count_option(), views.shared.window_option(views.shared.WHOLE_TIME), views.shared.end_labels_option()]
+    for end in views.shared.plain_axis_options() { offers.push(end) }
+    for own in [views.shared.log_scale_option(), views.shared.legend_option(), views.shared.hidden_option()] { offers.push(own) }
+    views.shared.Sheet { kind: "raid-tally", view: "lines", title: "Raid Tally", label: "Lines", family: .Chart, offers }
+}
+fn raid_race_sheet() -> views.shared.Sheet {
+    views.shared.Sheet {
+        kind: "raid-tally", view: "race", title: "Raid Tally", label: "Race", family: .Bars
+        offers: [views.shared.top_option(), views.shared.follow_option(), views.shared.countries_option(), raid_count_option(), views.shared.legend_option().shown(views.shared.equal(views.shared.COUNT, BOTH)), views.shared.hidden_option()]
+    }
+}
+
+/// Which lines the chart draws, and what they are called together.
+fn raid_look(count: str) -> (views.shared.LinesLook, str) {
+    if count == ONLY_LAUNCHED { return (views.shared.LinesLook { of: .Part(facts.intelligence.LAUNCHED) }, "Raids Launched") }
+    if count == ONLY_SUCCEEDED { return (views.shared.LinesLook { of: .Part(facts.intelligence.SUCCEEDED) }, "Raids Succeeded") }
+    (views.shared.LinesLook { of: .Pair { first: facts.intelligence.LAUNCHED, second: facts.intelligence.SUCCEEDED, labels: ("Launched", "Succeeded") } }, "Raids Launched and Succeeded")
+}
+/// In a frame: what `chart_of` does; the counts hold until the next raid, so a line has as many points as raids.
+fn raid_lines(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.chart.TimeChart needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    let (lines, measure) = raid_look(options.choice(views.shared.COUNT))
+    let look = views.shared.ChartLook { measure, format: .Integer, scale: value.number.Scale.ONE, absent: facts.intelligence.NO_RAIDS, steps: true }
+    views.shared.chart_of(on, options, look, lines, 0, [], mut work)?
+}
+
+priv const UNSUBTRACTED: str = "The launched and succeeded counts cannot be subtracted here"
+/// The raids of a country at an hour.
+struct RaidTally { slot: u32, launched: value.Value<value.number.Fixed>, succeeded: value.Value<value.number.Fixed>, has_launched: bool, has_succeeded: bool }
+/// The rows of a country's two counts put together. They stand beside each other; a count without a row is 0.
+fn raid_tallies(answer: facts.kit.Answer) -> Vec<RaidTally> {
+    let tallies: Vec<RaidTally> = []
+    let nothing: value.Value<value.number.Fixed> = .Known(value.number.Fixed.ZERO)
+    for row in 0..answer.keys.len() {
+        let (slot, part) = (answer.keys[row].high.to_u32(), answer.keys[row].low.to_u32())
+        let is_new = if tallies.is_empty() { true } else { tallies[tallies.len() - 1].slot != slot }
+        if is_new { tallies.push(RaidTally { slot, launched: nothing.clone(), succeeded: nothing.clone(), has_launched: false, has_succeeded: false }) }
+        let at = tallies.len() - 1
+        let count = answer.figure(0, row)
+        if part == facts.intelligence.LAUNCHED {
+            tallies[at].launched = count
+            tallies[at].has_launched = true
+        } else if part == facts.intelligence.SUCCEEDED {
+            tallies[at].succeeded = count
+            tallies[at].has_succeeded = true
+        }
+    }
+    tallies
+}
+/// Those that were launched and did not succeed, or have not yet.
+fn other_launched(launched: value.Value<value.number.Fixed>, succeeded: value.Value<value.number.Fixed>) -> value.Value<value.number.Fixed> {
+    let why: Option<value.Reason> = if launched.reason() is .Some(own) { .Some(own.to_owned()) } else if succeeded.reason() is .Some(own) { .Some(own.to_owned()) } else { .None }
+    if launched.figure() is .Some(all) { if succeeded.figure() is .Some(some) {
+        let rest = all.checked_sub(some) catch { std.Overflow {} => return value.not_recorded(value.Reason.of(UNSUBTRACTED)) }
+        let left = if rest.is_negative() { value.number.Fixed.ZERO } else { rest }
+        return if why is .Some(reason) { value.part(left, reason, .Partial) } else { .Known(left) }
+    } }
+    value.not_recorded(if why is .Some(reason) { reason } else { value.Reason.of(UNSUBTRACTED) })
+}
+/// "3 / 5", or nothing while one of them is not known.
+priv fn raid_readout(tally: RaidTally) -> Option<value.Value<value.Text>> {
+    let all = value.format.format_shown(tally.launched.figure()?, .Integer) catch { _ => return .None }
+    let some = value.format.format_shown(tally.succeeded.figure()?, .Integer) catch { _ => return .None }
+    .Some(fixed_words("$some / $all"))
+}
+priv const READOUT: str = "Succeeded / Launched"
+/// In a frame: nothing until a raid is counted; then a bar for each country that launched one, or had one succeed.
+fn raid_race(options: views.shared.Options, on: views.shared.Ground, mut work: views.shared.Work) -> widget.bars.Bars needs { record.file.Reading, std.tasks.Tasks, facts.kit.Content } fails { views.shared.Fault } {
+    work.has_countries(on)
+    let answer = work.answer(0)?
+    let count = options.choice(views.shared.COUNT)
+    let is_both = count != ONLY_LAUNCHED && count != ONLY_SUCCEEDED
+    let rows: Vec<widget.bars.BarRow> = []
+    for tally in raid_tallies(answer) {
+        if !(if count == ONLY_SUCCEEDED { tally.has_succeeded } else { tally.has_launched }) { continue }
+        let row = views.shared.country_bar(on, options, tally.slot)
+        row.figure = .Some(if count == ONLY_SUCCEEDED { tally.succeeded.clone() } else { tally.launched.clone() })
+        if is_both {
+            row.parts = [.Some(tally.succeeded.clone()), .Some(other_launched(tally.launched, tally.succeeded))]
+            row.readout = raid_readout(tally)
+        }
+        rows.push(row)
+    }
+    let spec = widget.bars.Spec { form: .Race, label: if count == ONLY_SUCCEEDED { "Succeeded" } else { "Launched" }, ranks: true }
+    if is_both {
+        spec.splits = true
+        spec.parts = [widget.bars.BarPart { key: "part:succeeded-part", label: "Succeeded" }, widget.bars.BarPart { key: "part:other-launched", label: "Other Launched" }]
+        spec.readout_header = .Some(READOUT.clone())
+    }
+    let ask = widget.bars.Ask { population: answer.population.clone() }
+    views.shared.by_countries(options, on.world, mut spec, mut ask)
+    views.shared.bars_from(on, move spec, rows, move ask)?
+}
