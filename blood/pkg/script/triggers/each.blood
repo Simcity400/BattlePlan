@@ -52,14 +52,15 @@ fn Evaluator.start_each(mut e: Evaluator, move each: Each, scopes: Scopes, mut f
     let own = each
     own.marks = (e.units.len(), e.branches.len())
     let result = Eval.of(own.all)
-    frames.push(Frame { result, each: .Some(own), ..Frame.of(.Each, scopes) })
+    frames.push(Frame { result, each: .Some(Box.new(own)), ..Frame.of(.Each, scopes) })
     .None
 }
 
 fn Evaluator.step_each(mut e: Evaluator, given: Given, mut frames: Vec<Frame>, move done: Option<Eval>) -> Turn {
     let top = frames.len() - 1
     let .Some(each) = std.mem.replace(mut frames[top].each, .None) else { return .Settled(.False) }
-    let own = each
+    let held = each
+    let own = std.Box.take(mut held)
     if move done is .Some(value) && e.take_answer(mut own, mut frames[top].result, value) is .Some(answer) { return e.settle(own, answer) }
     let at = frames[top].at
     let scopes = frames[top].scopes
@@ -67,18 +68,18 @@ fn Evaluator.step_each(mut e: Evaluator, given: Given, mut frames: Vec<Frame>, m
     match move turn {
         .Next => {
             frames[top].at = at + 1
-            frames[top].each = .Some(own)
+            frames[top].each = .Some(Box.new(own))
             .Waits(.None)
         }
         .Answer(value) => {
             frames[top].at = at + 1
-            frames[top].each = .Some(own)
+            frames[top].each = .Some(Box.new(own))
             .Waits(.Some(value))
         }
         .Over(value) => e.settle(own, value)
         .End => {
-            let held = std.mem.replace(mut frames[top].result, .False)
-            let answer = own.answer(held)
+            let result = std.mem.replace(mut frames[top].result, .False)
+            let answer = own.answer(result)
             e.settle(own, answer)
         }
     }
@@ -129,9 +130,13 @@ priv fn Evaluator.next_of(mut e: Evaluator, given: Given, mut each: Each, at: u6
         .Ok(.None) => return .Next
         .Err(why) => return if each.lenient { .Answer(e.unknown(why.clone())) } else { .Over(e.unknown(why.clone())) }
     }
+    if given.is_plain(each.body) {
+        e.open_units(given, [], .Some((each.body, each.skip)), entered, mut frames)
+        return .Next
+    }
     if each.units is .None { each.units = .Some(e.load(given, each.body, each.skip)) }
     let ids = each.units.clone() ?? []
-    e.open_units(given, ids, entered, mut frames)
+    e.open_units(given, ids, .None, entered, mut frames)
     .Next
 }
 /// The scopes in which the next one is asked. Nothing: it is passed over.
@@ -341,6 +346,7 @@ fn Evaluator.is_in_array(mut e: Evaluator, given: Given, block: Block, scopes: S
     }
     let entries = (e.number_of(given, count, scopes, .None)? / ONE).to_i32()
     let value = e.number_of(given, wanted, scopes, .None)?
+    if e.stored_array_holds(given, array, entries, value, scopes) is .Some(held) { return held }
     for at in 0..std.num.max(entries, 0) {
         let entry = e.array_entry(given, array, at.to_i64(), scopes)?
         if e.raw(given, entry)? == value { return true }
