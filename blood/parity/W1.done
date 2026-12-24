@@ -1,0 +1,63 @@
+Unit W1: pkg/value and pkg/widget/core
+commit       c900f1425b on blood/W1, with t3/rewrite-repo-in-blood-1 at d41bf89e60 (D1 and X3 in it) merged last. The packages are those of 7bf5bf5747;
+             after it only the comparison of whole widgets changed, and that part ran again
+reference    4d7c9a61fa (crates as at the pin), with crates/w1-reference laid in by blood/apps/parity/W1/reference.py
+compiler     v0.0.19 as in blood/toolchain/pin.toml; the patched one accepts it too: PATCHED below
+machines     both programs are Windows programs. They ran on Boat (Wine); the first 31 parts had 0 differences on Windows itself before (61f4540a69)
+
+COMPARED (the commands are in W1.toml)
+lists: 106767 lines, 0 differ
+dates: 180001 lines, 0 differ
+states: 201758 lines, 0 differ
+cards: 267398 lines, 0 differ
+scrolls: 120000 lines, 0 differ
+choices: 241399 lines, 0 differ
+numbers: 71961 lines, 0 differ
+rooms: 140000 lines, 0 differ
+written: 139814 lines, 0 differ
+body: 132018 lines, 0 differ
+ticks: 30000 lines, 0 differ
+axes: 36000 lines, 0 differ
+projections: 100000 lines, 0 differ
+feet: 265162 lines, 0 differ
+date-marks: 237323 lines, 0 differ
+colours: 10500 lines, 0 differ
+tracks: 83131 lines, 0 differ
+drills: 120000 lines, 0 differ
+order: 56207 lines, 0 differ
+legend-marks: 163462 lines, 0 differ
+fits: 122288 lines, 0 differ
+series: 81192 lines, 0 differ
+headers: 471454 lines, 0 differ
+legends: 77622 lines, 0 differ
+shares: 103094 lines, 0 differ
+signs: 97478 lines, 0 differ
+widgets: 1770278 lines, 0 differ
+frame: 96000 lines, 0 differ
+formats: 226598 lines, 0 differ
+moves: 471756 lines, 0 differ
+figures: 64000 lines, 0 differ
+pictures: 56796 lines, 0 differ
+icons: 4041 lines, 0 differ
+33 of 33 parts, 6345498 lines, 0 differ
+Each part was also run with BLOOD_RT_SCRUB=1, with BLOOD_RT_GUARD=1 and as a release build: the same bytes as the Rust side every time.
+
+TESTS
+python tools/blood.py test pkg/value pkg/widget
+ok listed=0 picked=54 executed=54 passed=54 failed=0 skipped=0 refused=0
+On Linux (Boat), there with --guard as well, and once on Windows (HERE=1). check: ok. lint of pkg/value, pkg/widget and apps/parity/W1: 0 findings.
+tools/check-game-content.py and tools/check-machine-paths.py name no file of the unit.
+
+PATCHED
+The same 54 tests pass on Boat with the patched compiler (PATCHED=1). The comparison was not built with it.
+
+WRONG VALUES, found by the comparison
+24 in value and the first files of widget/core, one a file; 15 in what is drawn; 21 in the movement; 34 in whole widgets, pointer and choices.
+Three (legend, frame, foot) hid behind another one and were tried again by themselves. Nine were not found at first, and the comparison was
+sharpened until it did: a field of a hover card, a name that is cut, a word typed in a list, a slot that leaves along with another, a dimmed body
+with bright rows, the wait of a held picture, a scrolled list that fades, one that glides although motion is reduced, a rail that is dragged.
+Two change nothing that can be seen: "Enter on a state presses its first button, not its main one", because in every state there is today the main
+button is the first, and "a list that is dragged also glides", because it rests where the drag has it.
+
+NOT DONE
+Pixels: D2. Fonts: both sides measure letters by the same made-up rule. Nothing was timed. No second reader yet.
