@@ -29,7 +29,7 @@ pub struct BuildingRow {
     pub active: bool = false
 }
 
-/// The buildings of one place. Their rows belong at `start` of the output, `length` of them, and begin as `seed`.
+/// The buildings of one place. Their rows begin as `seed`.
 @derive(Copy)
 priv struct BuildingsAt {
     status: u64
@@ -37,8 +37,6 @@ priv struct BuildingsAt {
     indices: engine.memory.List
     active: engine.memory.List
     seed: BuildingRow
-    start: u64
-    length: u64
 }
 
 /// What the list of a place says for each kind of building: its place in the vector of buildings.
@@ -60,85 +58,116 @@ priv const BUILDING_INDEX_SHAPE: engine.memory.Shape<BuildingIndex> = engine.mem
 
 priv const NOT_LISTED: str = "active building vector is not an ordered subset of the building vector"
 
-/// Pushes the pointers of a list up to the first that cannot be read. Answers whether all could.
-priv fn push_pointers(list: engine.memory.List, mut to: Vec<u64>) -> bool needs { engine.memory.Game } {
-    (try list.pages("") { _, page => for pointer in page { to.push(pointer) } }).is_ok()
+/// The buildings that some places list as working, in turn. Up to 64 are read when the first of them is asked for.
+priv struct ActiveBuildings {
+    /// The next entry that was not read, by its place and where it stands in the list of that place.
+    place: u64
+    entry: u32
+    /// Those that were read, each with its place, and which of them is the next.
+    owners: Vec<u64>
+    pointers: Vec<u64>
+    next: u64
 }
-
-/// The buildings that these places list as working, in turn. Up to 64 are read when the first of them is asked for.
-priv struct ActiveBuildings { places: Vec<u64>, entries: Vec<u64>, pointers: Vec<u64>, next: u64 }
 priv const ACTIVE_SHAPE: engine.memory.Shape<BuildingEntry> = engine.memory.Shape.new([BuildingEntry.POINTER.part()])
 @derive(Copy)
 priv struct BuildingEntry {}
 priv const BuildingEntry.POINTER: engine.memory.Field<BuildingEntry, u64> = engine.memory.Field { offset: 0x0 }
 
-priv fn ActiveBuildings.of(places: [BuildingsAt]) -> ActiveBuildings {
-    let listed = ActiveBuildings { places: [], entries: [], pointers: [], next: 0 }
-    for i in 0..places.len() {
-        for entry in 0..places[i].active.count {
-            listed.places.push(i)
-            listed.entries.push(places[i].active.element(entry, 8) ?? 0)
+priv fn ActiveBuildings.new() -> ActiveBuildings { ActiveBuildings { place: 0, entry: 0, owners: [], pointers: [], next: 0 } }
+priv fn ActiveBuildings.read_more(mut active: ActiveBuildings, places: [BuildingsAt]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    active.owners.clear()
+    active.pointers.clear()
+    active.next = 0
+    let entries: Vec<u64> = []
+    while active.place < places.len() && entries.len() < engine.memory.PAGE {
+        let list = places[active.place].active
+        if active.entry == list.count {
+            active.place += 1
+            active.entry = 0
+            continue
         }
+        entries.push(list.element(active.entry, 8) ?? 0)
+        active.owners.push(active.place)
+        active.entry += 1
     }
-    listed
+    let copied = engine.memory.gather(move entries, ACTIVE_SHAPE)
+    for i in 0..copied.len() { active.pointers.push(some(copied.get(i, BuildingEntry.POINTER), "active building pointer unreadable")?) }
 }
 /// The place that lists the next one, `.None` behind the last.
-priv fn ActiveBuildings.place(mut active: ActiveBuildings) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
-    if active.next == active.pointers.len() {
-        let end = std.num.min(active.next + engine.memory.PAGE, active.entries.len())
-        let copied = engine.memory.gather(active.entries[active.next..end].to_vec(), ACTIVE_SHAPE)
-        for i in 0..copied.len() { active.pointers.push(some(copied.get(i, BuildingEntry.POINTER), "active building pointer unreadable")?) }
-    }
-    if active.next < active.pointers.len() { .Some(active.places[active.next]) } else { .None }
+priv fn ActiveBuildings.owner(mut active: ActiveBuildings, places: [BuildingsAt]) -> Option<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if active.next == active.pointers.len() { active.read_more(places)? }
+    if active.next < active.pointers.len() { .Some(active.owners[active.next]) } else { .None }
 }
 /// Whether the building is the next one, which it then no longer is.
-priv fn ActiveBuildings.take(mut active: ActiveBuildings, place: u64, building: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let .Some(listed) = active.place()? else { return false }
+priv fn ActiveBuildings.take(mut active: ActiveBuildings, places: [BuildingsAt], place: u64, building: u64) -> bool needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(listed) = active.owner(places)? else { return false }
     if listed < place { return refused<bool>(NOT_LISTED)? }
     let is_next = listed == place && active.pointers[active.next] == building
     if is_next { active.next += 1 }
     is_next
 }
 
-/// Reads the buildings of these places into their rows of `output`. The first building with a fault names it.
-priv fn read_building_rows(places: [BuildingsAt], mut output: [BuildingRow]) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Pushes the buildings of these places, one place after the other. The first building with a fault names it. Up to 64 are
+/// looked at together, and a row is pushed when its building was read.
+priv fn push_building_rows(places: [BuildingsAt], mut output: Vec<BuildingRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let expected = site(Building.VTABLE_RVA, NO_TABLE)?
-    let pointers: Vec<u64> = []
+    for place in places { if place.active.count > place.buildings.count { fail engine.memory.Refused { why: "active building vector exceeds building vector" } } }
+    let active = ActiveBuildings.new()
+    // The next building, by its place and where it stands there.
+    let next: u64 = 0
+    let ordinal: u32 = 0
     let are_readable = true
-    for place in places {
-        if place.length > place.buildings.count.to_u64() { fail engine.memory.Refused { why: "building output exceeds native vector" } }
-        if place.active.count > place.buildings.count { fail engine.memory.Refused { why: "active building vector exceeds building vector" } }
-        if are_readable { are_readable = push_pointers(engine.memory.List { data: place.buildings.data, count: place.length.to_u32() }, mut pointers) }
+    while are_readable {
+        let pointers: Vec<u64> = []
+        let owners: Vec<(u64, u32)> = []
+        while are_readable && next < places.len() && pointers.len() < engine.memory.PAGE {
+            let list = places[next].buildings
+            let count = std.num.min((list.count - ordinal).to_u64(), engine.memory.PAGE - pointers.len()).to_u32()
+            let read = try list.window(ordinal, count, 8)?.pages("") { first, page =>
+                for i in 0..page.len() {
+                    pointers.push(page[i])
+                    owners.push((next, ordinal + first + i.to_u32()))
+                }
+            }
+            are_readable = read.is_ok()
+            ordinal += count
+            if ordinal == list.count {
+                next += 1
+                ordinal = 0
+            }
+        }
+        if are_readable && pointers.is_empty() { break }
+        push_building_page(places, move pointers, owners, expected, mut active, mut output)?
     }
+    if !are_readable { fail engine.memory.Refused { why: NO_BUILDING } }
+    if active.owner(places)?.is_some() { return refused(NOT_LISTED)? }
+}
+priv const NO_BUILDING: str = "building instance pointer unreadable or null"
+
+priv fn push_building_page(places: [BuildingsAt], move pointers: Vec<u64>, owners: [(u64, u32)], expected: u64, mut active: ActiveBuildings, mut output: Vec<BuildingRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let buildings = engine.memory.gather(move pointers, BUILDING_SHAPE)
     let templates = engine.memory.gather([buildings.get(i, Building.TEMPLATE) ?? 0 for i in 0..buildings.len()], BUILDING_TEMPLATE_SHAPE)
     let entries: Vec<u64> = []
-    for place in places {
-        for _ in 0..std.num.min(place.length, templates.len() - entries.len()) {
-            let kind = templates.get(entries.len(), engine.parts.BuildingTemplate.DATABASE_ORDINAL)
-            entries.push(if kind is .Some(kind) { place.indices.element(kind, 4) ?? 0 } else { 0 })
-        }
+    for i in 0..owners.len() {
+        let kind = templates.get(i, engine.parts.BuildingTemplate.DATABASE_ORDINAL)
+        entries.push(if kind is .Some(kind) { places[owners[i].0].indices.element(kind, 4) ?? 0 } else { 0 })
     }
     let indices = engine.memory.gather(move entries, BUILDING_INDEX_SHAPE)
-    let active = ActiveBuildings.of(places)
-    let at: u64 = 0
-    for number in 0..places.len() {
-        let place = places[number]
-        for ordinal in 0..place.length {
-            if at == buildings.len() || buildings.object(at).address == 0 { fail engine.memory.Refused { why: "building instance pointer unreadable or null" } }
-            let is_active = active.take(number, buildings.object(at).address)?
-            let row = building_row(buildings, at, place, expected)?
-            row.ordinal = ordinal.to_u32()
-            row.active = is_active
-            check_building_index(templates, indices, at, place, row)?
-            for other in output[place.start..place.start + ordinal] {
-                if other.building_type == row.building_type { fail engine.memory.Refused { why: "duplicate building type in location" } }
-            }
-            output[place.start + ordinal] = row
-            at += 1
+    for i in 0..owners.len() {
+        let (number, ordinal) = owners[i]
+        let building = buildings.object(i).address
+        if building == 0 { fail engine.memory.Refused { why: NO_BUILDING } }
+        let is_active = active.take(places, number, building)?
+        let row = building_row(buildings, i, places[number], expected)?
+        row.ordinal = ordinal
+        row.active = is_active
+        check_building_index(templates, indices, i, places[number], row)?
+        // The rows of a place stand together, so the last ones are those of its other buildings.
+        for other in output[output.len() - ordinal.to_u64()..] {
+            if other.building_type == row.building_type { fail engine.memory.Refused { why: "duplicate building type in location" } }
         }
+        output.push(row)
     }
-    if active.place()?.is_some() { return refused(NOT_LISTED)? }
 }
 
 priv fn building_row(buildings: engine.memory.Gathered<Building>, at: u64, place: BuildingsAt, expected: u64) -> BuildingRow needs { engine.memory.Game } fails { engine.memory.Refused } {

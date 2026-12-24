@@ -1,29 +1,94 @@
+/// Where events and missions of the scripts come, wait, fire and end. The hooks of the event feed stand there.
 namespace engine.events
 
 @derive(Copy)
 pub struct ScriptEventSites {}
 
-pub fn ScriptEventSites.activate_targeted() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.delayed_entries() -> [ScriptEventSitesSite; 3] { sys.missing() }
-pub fn ScriptEventSites.delayed_pass() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.delayed_taps() -> [ScriptEventSitesSite; 2] { sys.missing() }
+/// In the frame of the function that fires an event: its receiver and its scope.
 pub const ScriptEventSites.DISPATCH_ACTOR_HOME: engine.memory.Field<ScriptEventSites, u64> = engine.memory.Field { offset: 0x1a0 }
 pub const ScriptEventSites.DISPATCH_SCOPE_HOME: engine.memory.Field<ScriptEventSites, u64> = engine.memory.Field { offset: 0x1b0 }
-pub fn ScriptEventSites.insert_fired() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.lifecycle_entries() -> [ScriptEventSitesSite; 4] { sys.missing() }
-pub fn ScriptEventSites.lifecycle_taps() -> [ScriptEventSitesSite; 16] { sys.missing() }
-pub fn ScriptEventSites.mission_reactivated() -> ScriptEventSitesSite { sys.missing() }
-pub const ScriptEventSites.OPTION_COMMAND_ACTOR: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x34 }
-pub const ScriptEventSites.OPTION_COMMAND_INSTANCE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
-pub const ScriptEventSites.OPTION_COMMAND_SCOPE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
+/// The command that carries out an option.
 pub const ScriptEventSites.OPTION_COMMAND_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29b6ce0 }
-pub fn ScriptEventSites.register() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.registry_entries() -> [ScriptEventSitesSite; 4] { sys.missing() }
-pub fn ScriptEventSites.remove_pending() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.retire_pending() -> ScriptEventSitesSite { sys.missing() }
-pub fn ScriptEventSites.taps() -> [ScriptEventSitesSite; 9] { sys.missing() }
+pub const ScriptEventSites.OPTION_COMMAND_INSTANCE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x28 }
+pub const ScriptEventSites.OPTION_COMMAND_ACTOR: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x34 }
+pub const ScriptEventSites.OPTION_COMMAND_SCOPE: engine.memory.Field<ScriptEventSites, engine.memory.Place> = engine.memory.Field { offset: 0x38 }
 
-pub struct ScriptEventSitesSite { pub name: str, pub rva: exe.Rva }
+pub fn ScriptEventSites.register() -> MutationSite { change_at("ScriptEventRegistered", 0x1e1650) }
+pub fn ScriptEventSites.remove_pending() -> MutationSite { change_at("RemovePendingEvent", 0x201bd0) }
+pub fn ScriptEventSites.retire_pending() -> MutationSite { change_at("RetirePendingEvent", 0x2062b0) }
+pub fn ScriptEventSites.insert_fired() -> MutationSite { change_at("InsertFiredEvent", 0x1e0810) }
+pub fn ScriptEventSites.delayed_pass() -> MutationSite { change_at("DelayedEventPass", 0x744760) }
+pub fn ScriptEventSites.mission_reactivated() -> MutationSite { change_at("MissionReactivated", 0x77fa7d) }
+pub fn ScriptEventSites.activate_targeted() -> MutationSite { change_at("ActivateTargetedDecision", 0x76de20) }
 
-pub fn ScriptEventSitesSite.failure(move site: ScriptEventSitesSite) -> str { sys.missing() }
-pub fn ScriptEventSitesSite.label(move site: ScriptEventSitesSite) -> str { sys.missing() }
+/// `entries` are functions, `taps` places in the middle of one.
+pub fn ScriptEventSites.registry_entries() -> [MutationSite; 4] { [
+    ScriptEventSites.register()
+    ScriptEventSites.remove_pending()
+    ScriptEventSites.retire_pending()
+    ScriptEventSites.insert_fired()
+] }
+pub fn ScriptEventSites.delayed_entries() -> [MutationSite; 3] { [
+    change_at("ScheduleDelayedEvent", 0x7183d0)
+    change_at("DestroyDelayedEvent", 0x716ae0)
+    ScriptEventSites.delayed_pass()
+] }
+pub fn ScriptEventSites.delayed_taps() -> [MutationSite; 2] { [
+    change_at("DelayedEventFireBoundary", 0x744856)
+    change_at("RetireDelayedEvent", 0x744912)
+] }
+pub fn ScriptEventSites.taps() -> [MutationSite; 9] { [
+    change_at("ScriptEventAccepted", 0xa5b163)
+    change_at("ScriptEventExistingInstance", 0xa5b389)
+    change_at("ScriptEventOption", 0x120c6c2)
+    change_at("ScriptEventImmediateOption", 0x120c67d)
+    change_at("MissionAppended", 0x77fa2b)
+    ScriptEventSites.mission_reactivated()
+    change_at("ScriptedMissionAppended", 0x76e082)
+    change_at("ScriptedMissionReactivated", 0x76e0b0)
+    change_at("EraseFiredEvent", 0x1f061f)
+] }
+/// What happens to a mission or a decision that is there.
+pub fn ScriptEventSites.lifecycle_entries() -> [MutationSite; 4] { [
+    change_at("RemoveSelectedDecision", 0x77d520)
+    change_at("RemoveSelectedMission", 0x77d840)
+    change_at("ClearCooldownDecision", 0x77d5f0)
+    change_at("MissionDisplayDuration", 0x77e200)
+] }
+pub fn ScriptEventSites.lifecycle_taps() -> [MutationSite; 16] { [
+    change_at("DecisionExpired", 0x77f79a)
+    change_at("TargetedMissionReenabled", 0x77ef1a)
+    change_at("MissionCompleted", 0x77f3e9)
+    change_at("MissionTimedOut", 0x77f4b8)
+    change_at("TargetedDecisionReenabled", 0x77ed46)
+    change_at("DecisionCooldownFinished", 0x777f51)
+    change_at("TakenDecisionRemoved", 0x7802c5)
+    change_at("RefreshCooldownFinished", 0x77f59d)
+    change_at("MissionRemoved", 0x77f23a)
+    change_at("MissionCancelled", 0x77f371)
+    change_at("TargetedDecisionRemoved", 0x77edca)
+    change_at("TargetedMissionRemoved", 0x77eebf)
+    change_at("TargetedMissionCancelled", 0x77efe9)
+    change_at("TargetedMissionCompleted", 0x77f03f)
+    change_at("TargetedMissionTimedOut", 0x77f079)
+    change_at("TargetedDurationChanged", 0x77f0ed)
+] }
+
+/// Decisions whose hooks have one name together, and those whose failure is told in fewer words.
+priv const UNNAMED_HOOKS: [str; 9] = ["AutoMissionActivation", "TimedDecisionSelection", "TargetedIgnoreCommand", "IgnoreAllDecisionsCommand", "TargetedRemovalRequest", "DecisionCandidateFinalization", "ExtendMissionTimeoutCall", "ExtendDecisionRemovalCall", "ReplaceEventRetirementCall"]
+priv const SHORT_HOOKS: [str; 6] = ["DecisionCancellationEffects", "DecisionRemovalEffects", "TargetedDecisionCancellationEffects", "TargetedDecisionRemovalEffects", "TargetedDecisionExecuted", "DecisionTakenTimerRetired"]
+priv fn is_among(name: str, names: [str]) -> bool {
+    for one in names { if one == name { return true } }
+    false
+}
+
+/// How the recording names the hook at one of these places.
+pub fn ScriptEventSites.label(site: MutationSite) -> str {
+    if is_among(site.name, UNNAMED_HOOKS) || std.text.starts_with(site.name, "EventWindow") { "Event feed / selected decision effect" } else { "Event feed / ${site.name}" }
+}
+/// What the recording says when that hook has failed.
+pub fn ScriptEventSites.failure(site: MutationSite) -> str {
+    let label = ScriptEventSites.label(site)
+    let is_short = is_among(site.name, SHORT_HOOKS) || label != "Event feed / ${site.name}"
+    if is_short { "$label hook failed" } else { "$label hook sentinel, construction or publication failed" }
+}

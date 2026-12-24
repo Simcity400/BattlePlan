@@ -58,6 +58,13 @@ test "a row holds the province, its state's owner and what gates its border" {
         assert capture.rows[0].move_gate == ProvinceRow.NULL_OWNER_AREA
     }
 }
+test "only land without a lake needs an area of its owner" {
+    provide { engine.memory.Memory.Recorded(many_provinces(3, 0x13000).image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+        let capture = ProvinceCapture.new()
+        capture.walk(0x1000)?
+        assert [row.move_gate for row in capture.rows] == [ProvinceRow.NULL_OWNER_AREA, 0, 0]
+    }
+}
 
 test "provinces that are not there or not provinces are refused by name" {
     for (at, word, why) in [
@@ -126,6 +133,22 @@ test "a fort is the sum of the levels times what each kind counts" {
     }
 }
 
+test "every building counts for the fort, also behind the first 64" {
+    for (last, positive) in [(64i16, 0u8), (65, 1)] {
+        let made = many_provinces(2, 0x15000)
+        made.put_list(place_of(1) + ACTIVE_BUILDINGS, 0x14000, 65)
+        // One building of level -1 takes 64 places, and another stands last.
+        put_forts(mut made, place_of(2), 0x14800, -1, last, 1)
+        made.put_list(place_of(2) + ACTIVE_BUILDINGS, 0, 0)
+        for i in 0..65u64 { made.put_u64(0x14000 + i * 8, if i < 64 { 0x14900 } else { 0x14c00 }) }
+        provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            let capture = ProvinceCapture.new()
+            capture.walk(0x1000)?
+            assert (last, capture.rows[0].fort_positive) == (last, positive)
+        }
+    }
+}
+
 /// 67 provinces. The third has a fort and no state. 10 and 11 lie in the state 90, 30 and 31 in the state 91.
 priv fn carried_game() -> Made {
     let made = many_provinces(67, 0x20000)
@@ -181,6 +204,30 @@ test "marked provinces, marked states and provinces that moved are read again" {
         assert capture.province_store.counts().read == 0 && capture.province_store.counts().carried == 67
         assert capture.carried_rows() == 67
         assert is_like_new(capture)
+    }
+}
+
+test "a province that appears or moves in an hour without marks is read" {
+    let without = carried_game()
+    without.put_u64(0x1300 + 67 * 8, 0)
+    let moved = carried_game()
+    for i in 0..0x200u64 {
+        let byte = moved.bytes[place_of(4) - 0x1000 + i]
+        moved.put_u8(0x17000 + i, byte)
+    }
+    moved.put_u64(0x1300 + 4 * 8, 0x17000)
+    let capture = carrying()
+    // The game, how many of its provinces are read and taken over, and whether nothing but the list is looked at.
+    for (at, read, carried, is_whole) in [(0u64, 66u64, 0u64, false), (0, 0, 66, true), (1, 1, 66, false), (1, 0, 67, true), (2, 1, 66, false), (2, 0, 67, true), (0, 1, 65, false), (0, 0, 66, true)] {
+        let made = if at == 0 { without.image() } else if at == 1 { carried_game().image() } else { moved.image() }
+        capture.province_store.modifier_take = .Some(1)
+        provide { engine.memory.Memory.Recorded(move made), exe.sites.Sites.Synthetic(exe.sites.Synthetic {}), engine.memory.Known.Nothing } {
+            capture.walk_carrying(0x1000, TAKEN)?
+            let counts = capture.province_store.counts()
+            assert is_like_new(capture)
+            assert (at, counts.carried, capture.province_store.all_carried) == (at, carried, is_whole)
+            assert (at, counts.read) == (at, read)
+        }
     }
 }
 

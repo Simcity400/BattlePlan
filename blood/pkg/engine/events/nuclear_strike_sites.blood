@@ -1,12 +1,15 @@
+/// A nuclear bomb that falls: whose it is, where, and which units stand there.
 namespace engine.events
 
 @derive(Copy)
 pub struct NuclearStrikeSites {}
 
-pub fn NuclearStrikeSites.sites() -> [NuclearStrikeSitesSite; 3] { sys.missing() }
-
-@derive(Eq)
-pub struct NuclearStrikeSitesSite { pub name: str, pub rva: exe.Rva }
+/// Where the bomb falls, where the game tells the players, and where it damages the units.
+pub fn NuclearStrikeSites.sites() -> [MutationSite; 3] { [
+    change_at("impact", 0x111fdf0)
+    change_at("notify", 0x11219b0)
+    change_at("unit_damage", 0x111f4d0)
+] }
 
 @derive(Copy, Eq)
 pub struct NuclearStrikeSitesStrike {
@@ -18,15 +21,75 @@ pub struct NuclearStrikeSitesStrike {
     pub controller: u32
 }
 
-@derive(Copy, Eq)
-pub struct NuclearStrikeSitesUnit {
-    pub handle: u64
-    pub class: u32
-    pub owner: u32
-    pub strength: i64
-    pub organisation: Option<i64>
-    pub manpower: i64
+priv const STRIKE_BEHIND: str = "nuclear strike address overflow"
+priv fn strike_field<Of, T: engine.memory.Raw>(address: u64, field: engine.memory.Field<Of, T>, why: str) -> T needs { engine.memory.Memory } fails { engine.memory.Refused } { value_at(address, field.offset, STRIKE_BEHIND, why)? }
+
+/// The bomb at `nuke` that falls on the province at `province`. A province without a state belongs to nobody.
+pub fn NuclearStrikeSites.strike(game_state: u64, nuke: u64, province: u64) -> NuclearStrikeSitesStrike needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let no_nuke = "nuclear strike nuke vtable mismatch"
+    check_class(nuke, Nuke.VTABLE_RVA, no_nuke, no_nuke)?
+    let no_province = "nuclear strike province vtable mismatch"
+    check_class(province, engine.world.Province.VTABLE_RVA, no_province, no_province)?
+    let country = strike_field(nuke, Nuke.COUNTRY, "nuclear strike launcher unreadable")?
+    let countries = engine.country.CountryReader.new(game_state)?
+    let (resolved, launcher) = identify_country(countries, strike_field(country, engine.country.Country.ID, "nuclear strike launcher tag unreadable")?)?
+    if resolved.pointer != country { return refused("nuclear strike launcher is not its own reference's country")? }
+    let state = strike_field(province, engine.world.Province.STATE, "nuclear strike state unreadable")?
+    let state_id: u32 = 0
+    let owner: u32 = 0
+    if state != 0 {
+        let no_state = "nuclear strike state vtable mismatch"
+        check_class(state, engine.world.State.VTABLE_RVA, no_state, no_state)?
+        state_id = strike_field(state, engine.world.State.ID, "nuclear strike state id unreadable")?
+        owner = strike_field(state, engine.world.State.OWNER, "nuclear strike state owner unreadable")?
+    }
+    let nuke_type = strike_field(nuke, Nuke.TYPE, "nuclear strike type unreadable")?
+    let province_id = strike_field(province, engine.world.Province.ID, "nuclear strike province id unreadable")?
+    let (_, owner_identity) = identify_country(countries, owner)?
+    NuclearStrikeSitesStrike { launcher, nuke_type, province: province_id, state: state_id, owner: owner_identity, controller: strike_field(province, engine.world.Province.CONTROLLER, "nuclear strike controller unreadable")? }
 }
 
-pub fn NuclearStrikeSites.strike(game_state: u64, nuke: u64, province: u64) -> NuclearStrikeSitesStrike needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn NuclearStrikeSites.units(province: u64, visit: (Result<NuclearStrikeSitesUnit, engine.memory.Refused>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+/// A division or a railway gun, which has no organisation. `class` is the game's number of the kind.
+@derive(Copy, Eq)
+pub struct NuclearStrikeSitesUnit { pub handle: u64, pub class: u32, pub owner: u32, pub strength: i64, pub organisation: Option<i64>, pub manpower: i64 }
+priv const ARMY_CLASS: u32 = 0
+priv const TASK_FORCE_CLASS: u32 = 1
+pub const NuclearStrikeSites.RAILWAY_GUN_CLASS: u32 = 13
+
+/// Calls `visit` with every unit in a province but the ships, or with why one cannot be read.
+pub fn NuclearStrikeSites.units(province: u64, visit: (Result<NuclearStrikeSitesUnit, engine.memory.Refused>) -> ()) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let occupants = list_at(province, engine.world.Province.OCCUPANTS.offset, 8, STRIKE_BEHIND, "nuclear strike occupants unreadable")?
+    for i in 0..occupants.count {
+        let unit = need(engine.memory.read<u64>(occupants.data + i.to_u64() * 8), "nuclear strike occupant unreadable")?
+        let class = strike_field(unit, engine.army.Unit.CLASS, "nuclear strike unit class unreadable")?
+        if class == TASK_FORCE_CLASS { continue }
+        visit(try struck_unit(unit, class))
+    }
+}
+priv fn struck_unit(unit: u64, class: u32) -> NuclearStrikeSitesUnit needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if class == ARMY_CLASS { struck_division(unit)? }
+    else if class == NuclearStrikeSites.RAILWAY_GUN_CLASS { struck_railway_gun(unit)? }
+    else { refused("nuclear strike unit class unsupported")? }
+}
+priv fn struck_division(army: u64) -> NuclearStrikeSitesUnit needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "nuclear strike division vtable mismatch"
+    check_class(army, engine.army.Army.VTABLE_RVA, other, other)?
+    let unread = "nuclear strike division manpower unreadable"
+    let entries = list_at(army, engine.army.Army.MANPOWER_DATA.offset, 8, STRIKE_BEHIND, unread)?
+    let manpower: i64 = 0
+    for i in 0..entries.count { manpower += strike_field(entries.data + i.to_u64() * engine.country.ManpowerValueEntry.STRIDE, engine.country.ManpowerValueEntry.COUNT, unread)?.to_i64() }
+    let handle = strike_field(army, engine.army.Unit.HANDLE, "nuclear strike division handle unreadable")?
+    let owner = EquipmentDestruction.army_owner(army)?
+    let strength = strike_field(army, engine.army.Army.STRENGTH, "nuclear strike division strength unreadable")?
+    let organisation = strike_field(army, engine.army.Army.ORGANISATION, "nuclear strike division organisation unreadable")?
+    NuclearStrikeSitesUnit { handle, class: ARMY_CLASS, owner, strength, organisation: .Some(organisation), manpower }
+}
+priv fn struck_railway_gun(gun: u64) -> NuclearStrikeSitesUnit needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let other = "nuclear strike railway gun vtable mismatch"
+    check_class(gun, engine.parts.RailwayGun.VTABLE_RVA, other, other)?
+    let handle = strike_field(gun, engine.army.Unit.HANDLE, "nuclear strike railway gun handle unreadable")?
+    let owner = strike_field(gun, engine.army.Unit.ROSTER_OWNER, "nuclear strike railway gun owner unreadable")?
+    let strength = strike_field(gun, engine.parts.RailwayGun.CURRENT_STRENGTH, "nuclear strike railway gun strength unreadable")?
+    let manpower = strike_field(gun, engine.parts.RailwayGun.MANPOWER, "nuclear strike railway gun manpower unreadable")?
+    NuclearStrikeSitesUnit { handle, class: NuclearStrikeSites.RAILWAY_GUN_CLASS, owner, strength, organisation: .None, manpower: manpower.to_i64() }
+}

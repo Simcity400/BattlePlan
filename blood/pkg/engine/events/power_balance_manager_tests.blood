@@ -1,0 +1,97 @@
+namespace engine.events
+
+priv const BALANCED_GAME: u64 = 0x1000
+priv const BALANCE: u64 = 0x3000
+priv const BALANCED: u64 = 0x4000
+priv const BALANCE_KINDS: u64 = 0x10000
+priv const BALANCE_NAMES: u64 = 0x20000
+priv const BALANCE_RANGE: u64 = 0x21000
+priv const BALANCE_HERE: exe.sites.Synthetic = exe.sites.Synthetic {}
+priv const DAILY: u64 = game.values.modifier_keys.POWER_BALANCE_DAILY.to_u64()
+priv const WEEKLY: u64 = game.values.modifier_keys.POWER_BALANCE_WEEKLY.to_u64()
+
+/// One balance between two sides, of whose members one is there under another number, and two pictures for one side.
+priv fn balanced_world() -> engine.country.Made {
+    let made = engine.country.Made.new(BALANCED_GAME, 0x21000)
+    made.put_64(BALANCED_GAME + engine.world.GameState.POWER_BALANCE_MANAGER.offset, 0x2000)
+    made.put_list(0x2008, BALANCE, 1)
+    made.put_elsewhere(engine.world.ModifierDefinition.TABLE_RVA.at, BALANCE_KINDS)
+    made.put_32(BALANCE_KINDS + DAILY * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FLAGS.offset, 7)
+    made.put_list(BALANCED_GAME + engine.world.GameState.COUNTRIES.offset, 0x1800, 2)
+    made.put_64(0x1808, BALANCED)
+    made.put_list(BALANCED_GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0x1900, 3)
+    made.put_32(0x1904, 1)
+    made.put_32(0x1908, 1)
+    made.put_table(BALANCED, engine.country.Country.VTABLE_RVA)
+    made.put_32(BALANCED + engine.country.Country.ID.offset, 1)
+    made.put_list(BALANCED + engine.parts.Country.MODIFIER_ACCUMULATOR.offset, 0x5100, 2)
+    made.put_32(0x5100, DAILY.to_u32())
+    made.put_i64(0x5108, std.i64.MIN)
+    made.put_32(0x5110, WEEKLY.to_u32())
+    made.put_i64(0x5118, std.i64.MAX)
+    made.put_8(BALANCE + 0x8, 1)
+    made.put_i64(BALANCE + 0x30, -12_345)
+    for (i, field, name) in [(0u64, 0x10u64, "balance"), (1, 0x18, "left"), (2, 0x20, "right"), (3, 0x28, "left")] {
+        made.put_64(BALANCE + field, BALANCE_NAMES + i * 0x100)
+        made.put_text(BALANCE_NAMES + i * 0x100 + SIDE_NAME_AT, std.bytes.of_str(name))
+    }
+    made.put_64(BALANCE + 0xb0, BALANCE_RANGE)
+    made.put_text(BALANCE_RANGE + RANGE_NAME_AT, std.bytes.of_str("range"))
+    made.put_list(BALANCE + 0x38, 0x5000, 1)
+    made.put_32(0x5000, 2)
+    made.put_list(BALANCE + 0x68, 0x5200, 1)
+    made.put_64(0x5200, BALANCE_RANGE)
+    made.put_list(BALANCE + 0x178, 0x5300, 2)
+    made.put_text(0x5300 + OVERRIDE_SIDE_AT, std.bytes.of_str("left"))
+    made.put_text(0x5300 + OVERRIDE_GFX_AT, [])
+    made.put_text(0x5300 + OVERRIDE_STRIDE + OVERRIDE_SIDE_AT, std.bytes.of_str("left"))
+    made.put_text(0x5300 + OVERRIDE_STRIDE + OVERRIDE_GFX_AT, [0xff, 0, 0x58])
+    made
+}
+priv fn balances_in(made: engine.country.Made) -> (str, PowerBalanceTables) {
+    let tables = PowerBalanceTables.new()
+    let why = ""
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(BALANCE_HERE), engine.memory.Known.Nothing } { why = engine.country.why(try PowerBalanceManager.walk(BALANCED_GAME, mut tables)) }
+    (why, tables)
+}
+priv fn is_text(bytes: [u8], span: engine.memory.Span, text: str) -> bool { (std.bytes.to_str(span.of(bytes)) ?? "?") == text }
+
+test "a balance keeps its sides, its members under the game's numbers, its ranges and its pictures in their order" {
+    let (why, tables) = balances_in(balanced_world())
+    assert why == ""
+    assert (tables.records.len(), tables.members.len(), tables.ranges.len(), tables.overrides.len()) == (1, 1, 1, 2)
+    let record = tables.records[0]
+    assert record.value_raw == -12_345 && is_text(tables.text, record.balance, "balance") && is_text(tables.text, record.right, "right") && is_text(tables.text, record.active_range, "range")
+    assert tables.members[0] == PowerBalanceMemberRow { record: 0, ordinal: 0, country: 2, daily_raw: std.i64.MIN, weekly_raw: std.i64.MAX, daily_present: true, weekly_present: true, daily_flags: 7, weekly_flags: 0 }
+    assert is_text(tables.text, tables.ranges[0].identity, "range")
+    assert tables.overrides[0].gfx.length == 0 && tables.overrides[1].ordinal == 1
+    let odd: [u8; 3] = [0xff, 0, 0x58]
+    assert tables.overrides[1].gfx.of(tables.text) == odd
+}
+
+test "a manager that is missing or broken refuses all tables, and one without balances gives none" {
+    let made = balanced_world()
+    for (broken, reason) in [
+        (made.with_64(BALANCED_GAME + engine.world.GameState.POWER_BALANCE_MANAGER.offset, 0), "power balance manager unreadable or null")
+        (made.with_32(BALANCE_KINDS + DAILY * engine.world.ModifierDefinition.STRIDE + engine.world.ModifierDefinition.FEATURE_SELECTOR.offset, 1), "power balance modifier feature requires an engine callback")
+        (made.with_64(BALANCE + 0x8, 0), "power balance record validity byte is zero")
+    ] { assert balances_in(broken).0 == reason }
+    assert balances_in(made.with_32(0x5000, 0)).0 != ""
+    let none = made.clone()
+    none.put_list(0x2008, 0, 0)
+    let (why, tables) = balances_in(none)
+    assert why == "" && tables.records.len() == 0 && tables.overrides.len() == 0
+    assert balances_in(none.with_32(0x2014, 1)).0 != ""
+}
+
+test "a name of any length is whole, or the tables are refused" {
+    let made = balanced_world()
+    let at = BALANCE_NAMES + 0x800
+    for i in 0u64..200 { made.put_8(at + i, 0x71) }
+    made.put_64(BALANCE_NAMES + SIDE_NAME_AT, at)
+    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + 16, 200)
+    made.put_64(BALANCE_NAMES + SIDE_NAME_AT + 24, 255)
+    let (why, tables) = balances_in(made)
+    assert why == "" && tables.records[0].balance == engine.memory.Span { start: 0, length: 200 } && tables.text[199] == 0x71
+    assert balances_in(made.without(at + 50, 1)).0 != ""
+}

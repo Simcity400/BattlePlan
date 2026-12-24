@@ -175,7 +175,7 @@ priv struct InfrastructurePlan {
 priv fn locate_plan() -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let database = some(pointer_at_site(engine.parts.BuildingDatabase.SINGLETON_RVA), NO_OPERAND)?
     let definitions = operand_list(database, INFRASTRUCTURE_DEFINITIONS, 8)?
-    (database, some(engine.memory.read<u64>(definitions.element(0, 8) ?? 0), "infrastructure map definition unavailable")?)
+    (database, some(engine.memory.read<u64>(definitions.element(0, 8) ?? 0), NO_KIND)?)
 }
 priv fn read_plan(database: u64, definition: u64) -> InfrastructurePlan needs { engine.memory.Game } fails { engine.memory.Refused } {
     authenticate(definition, engine.parts.BuildingTemplate.VTABLE_RVA)?
@@ -271,16 +271,9 @@ pub fn StateInfrastructureMapCache.new() -> StateInfrastructureMapCache {
 }
 pub fn StateInfrastructureMapCache.forget(mut cache: StateInfrastructureMapCache) { cache.plan.clear() }
 
-/// Starts the hour of the game at `game`. With `reuse` the kind is not read again while it lies where it did.
+/// Starts the hour of the game at `game`. With `reuse` the kind is not read again while it lies where it did. When this fails,
+/// the hour knows nothing of infrastructure: no value is proved or carried over, and none can be read.
 pub fn StateInfrastructureMapCache.begin(mut cache: StateInfrastructureMapCache, game: u64, reuse: bool) needs { engine.memory.Game } fails { engine.memory.Refused } {
-    let located = try locate_plan()
-    let is_held = false
-    if reuse && located is .Ok(at) && cache.plan.len() > 0 { is_held = cache.plan[0].database == at.0 && cache.plan[0].definition == at.1 }
-    if !is_held {
-        cache.plan.clear()
-        if located is .Err(refusal) { return refused(refusal.why)? }
-        if located is .Ok(at) { cache.plan.push(read_plan(at.0, at.1)?) }
-    }
     cache.game = game
     cache.technologies.clear()
     cache.categories.clear()
@@ -288,10 +281,17 @@ pub fn StateInfrastructureMapCache.begin(mut cache: StateInfrastructureMapCache,
     cache.countries.clear()
     cache.fort = .None
     cache.states = .None
+    let located = try locate_plan()
+    if reuse && located is .Ok(at) && cache.plan.len() > 0 && cache.plan[0].database == at.0 && cache.plan[0].definition == at.1 { return }
+    cache.plan.clear()
+    if located is .Err(refusal) { return refused(refusal.why)? }
+    if located is .Ok(at) { cache.plan.push(read_plan(at.0, at.1)?) }
 }
+priv const NO_KIND: str = "infrastructure map definition unavailable"
 
 /// Whether what a value was worked out from says all: no other building and no other place has a part in it.
 pub fn StateInfrastructureMapCache.proves(cache: StateInfrastructureMapCache) -> bool needs { exe.sites.Sites } {
+    if cache.plan.is_empty() { return false }
     cache.plan[0].exclusive.is_empty() && !cache.plan[0].shares_slots && (cache.plan[0].state_maximum <= 0 || cache.plan[0].group == exe.sites.fixed(game.values.fixed_tokens.FixedToken.NullDefinition))
 }
 
@@ -338,6 +338,7 @@ pub fn StateInfrastructureMapCache.state_of(mut cache: StateInfrastructureMapCac
 
 /// Reads a state for the first time, or again after it was marked.
 pub fn StateInfrastructureMapCache.fresh(mut cache: StateInfrastructureMapCache, state: u64) -> (StateInfrastructureMapHeld, StateInfrastructureMapProof) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.plan.is_empty() { fail engine.memory.Refused { why: NO_KIND } }
     let status = state.wrapping_add(State.BUILDING_STATUS.offset)
     let building = building_of(status, cache.plan[0].definition)?
     let level = if building is .Some(own) { operand<i16>(own, Building.LEVEL.offset)? } else { 0i16 }
@@ -362,6 +363,7 @@ pub fn StateInfrastructureMapCache.quiet(mut cache: StateInfrastructureMapCache,
 
 /// Works out the value of a state that was not marked, from its queue and what the hour shares.
 pub fn StateInfrastructureMapCache.carried(mut cache: StateInfrastructureMapCache, state: u64, held: StateInfrastructureMapHeld) -> StateInfrastructureMapProof needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if cache.plan.is_empty() { fail engine.memory.Refused { why: NO_KIND } }
     let status = state.wrapping_add(State.BUILDING_STATUS.offset)
     let queue: Option<[u8; 34]> = .None
     let new_levels: i16 = 0
