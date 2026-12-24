@@ -1,0 +1,66 @@
+/// A loop whose end reads what its body worked out before it changed the variables. HLSL gets the end of a loop first.
+namespace parity_bgpu
+
+const LOOP: str = "struct Step { number: u32, twin: vec2<u32> }
+@group(0) @binding(0) var<storage, read_write> out: array<u32, 64>;
+fn mixed(x: u32) -> Step { return Step(x * 31u + 7u, vec2<u32>(x, x ^ 5u)); }
+@compute @workgroup_size(1) fn work() {
+    var n = 1u;
+    var i = 0u;
+    loop {
+        let before = n;
+        let made = mixed(before);
+        let square = before * before + made.twin.y;
+        let many = array<u32, 3>(square, before, made.number);
+        n = n * 3u + 1u;
+        if i % 3u == 1u { continue; }
+        n = n + many[1];
+        continuing {
+            out[i] = before + square * square + made.number + many[i % 3u];
+            i = i + 1u;
+            break if i == 64u || square == 0xFFFFFFFFu;
+        }
+    }
+}
+"
+
+@overflow(wrap)
+priv fn expected() -> Vec<u8> {
+    let out: Vec<u8> = []
+    let n: u32 = 1
+    for i in 0u32..64 {
+        let before = n
+        let number = before * 31 + 7
+        let square = before * before + (before ^ 5)
+        n = n * 3 + 1
+        if i % 3 != 1 { n += before }
+        out.push_u32_le(before + square * square + number + (if i % 3 == 0 { square } else if i % 3 == 1 { before } else { number }))
+    }
+    out
+}
+
+fn loops(mut card: wgpu.Card) -> bool needs { wgpu.Gpu, std.sys.Stdio } fails { wgpu.CardFault, std.sys.IoError } {
+    let layout = card.new_group_layout([wgpu.Slot { binding: 0, visibility: wgpu.ShaderStage.COMPUTE, reads: .Written { size: 256, moves: false } }])?
+    defer layout.release()
+    let shapes = card.new_layout([layout])?
+    defer shapes.release()
+    let module = card.new_wgsl("loop", LOOP)?
+    defer module.release()
+    let pipeline = card.new_compute_pipeline("loop", shapes, wgpu.Stage { module, entry: "work" })?
+    defer pipeline.release()
+    let held = card.new_buffer(wgpu.BufferAsk { size: 256, usage: wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC })?
+    defer held.release()
+    let group = card.new_group(layout, [wgpu.Entry { binding: 0, bound: .Buffer(wgpu.Span { buffer: held, at: 0, len: 256 }) }])?
+    defer group.release()
+    let encoder = card.encoder()
+    let pass = encoder.compute("")
+    pass.set_pipeline(pipeline)
+    pass.set_group(0, group, [])
+    pass.dispatch(1, 1, 1)
+    wgpu.ComputePass.end(move pass)
+    let sent = card.send_one(encoder.finish()?)?
+    card.wait(sent)?
+    let good = card.read_buffer(held, 256)? == expected()
+    std.sys.Stdio.write_out("${if good { "PASS" } else { "FAIL" }} loops: 64 numbers that the end of a loop makes of what its body had\n")?
+    good
+}

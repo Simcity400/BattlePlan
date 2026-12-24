@@ -58,11 +58,17 @@ priv fn put_named_constant(mut w: Writer, c: Ctx, k: bnaga.ConstId) fails { Erro
 
 /// The value of an expression, by name if it has a variable.
 priv fn put_expr(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
-    match w.held[e.ix.to_u64()] {
-        .No => {}
-        .Number => return put_held_number(mut w.out, e)
-        .Named(i) => return w.out.push(w.held_names[i.to_u64()])
+    let at = e.ix.to_u64()
+    if !(w.held[at] is .No) { return put_held(mut w, w.held[at], e) }
+    if w.ahead.is_open && w.ahead.takes(c.m, c.i, c.f.exprs.get(e), e, w.bakes[at] || w.source_names[at] != 0) {
+        w.held[at] = .Number
+        return put_held_number(mut w.out, e)
     }
+    put_value(mut w, c, e)?
+}
+
+/// Writes how `e` is worked out, whether or not it has a name.
+priv fn put_value(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
     match c.f.exprs.get(e) {
         .Literal(l) => put_literal(mut w.out, l)?
         .Constant(k) => put_named_constant(mut w, c, k)?

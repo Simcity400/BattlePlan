@@ -12,6 +12,7 @@ priv fn find_baked(mut w: Writer, c: Ctx) {
     w.value_names.clear()
     w.baked = Vec.filled(count, false)
     w.source_names = Vec.filled(count, 0)
+    w.ahead = bnaga.back.Ahead.new(count)
     for i in 0..c.f.named.len() { w.source_names[c.f.named[i].expr.ix.to_u64()] = (i + 1).to_u32() }
     for i in 0..count {
         let x = c.f.exprs.items[i]

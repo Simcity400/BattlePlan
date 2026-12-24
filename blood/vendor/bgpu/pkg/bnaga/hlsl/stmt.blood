@@ -76,7 +76,7 @@ priv fn put_stmt(mut w: Writer, c: Ctx, s: bnaga.Stmt, level: u32) fails { Error
         .Call { function, arguments, result } => put_call(mut w, c, function, arguments, result, level)?
         .RayQuery { query, fun } => put_ray_query(mut w, c, query, fun, level)?
         .SubgroupBallot { result, predicate } => {
-            put_at(mut w, level, "const uint4 ")
+            put_at(mut w, level, if w.ahead.declared[result.ix.to_u64()] { "" } else { "const uint4 " })
             put_name(mut w, result, BAKED)
             name_value(mut w, result, BAKED)
             put_with(mut w, c, " = WaveActiveBallot(@);\n", predicate)?
@@ -112,7 +112,7 @@ priv fn put_emitted(mut w: Writer, c: Ctx, e: bnaga.ExprId, level: u32) fails { 
     let i = e.ix.to_u64()
     if w.source_names[i] == 0 && !w.baked[i] || inner(c, e).space().is_some() { return }
     let code = BAKED
-    if w.source_names[i] != 0 {
+    if w.source_names[i] != 0 && !w.ahead.declared[i] {
         let name = w.namer.call(c.f.named[(w.source_names[i] - 1).to_u64()].name)
         code = value_name(mut w, name)
     }
@@ -124,34 +124,46 @@ priv fn put_emitted(mut w: Writer, c: Ctx, e: bnaga.ExprId, level: u32) fails { 
 priv fn put_named(mut w: Writer, c: Ctx, from: bnaga.ExprId, code: u32, e: bnaga.ExprId) fails { Error } {
     if c.f.exprs.get(e) is .Load { pointer } && is_atomic_pointer(c, inner(c, pointer)) {
         // There is no atomic load. This changes nothing and gives the old value.
-        put_inner(mut w, c, inner(c, from))?
-        put(mut w, " ")
-        put_name(mut w, e, code)
-        put(mut w, "; ")
+        if !w.ahead.declared[e.ix.to_u64()] {
+            put_inner(mut w, c, inner(c, from))?
+            put(mut w, " ")
+            put_name(mut w, e, code)
+            put(mut w, "; ")
+        }
         put_interlocked(mut w, c, pointer, "Or", "")?
         put(mut w, ", 0, ")
         put_name(mut w, e, code)
         put(mut w, ");\n")
         return name_value(mut w, e, code)
     }
+    put_target(mut w, c, e, code, "")?
+    if from.ix == e.ix { put_value(mut w, c, e)? } else { put_expr(mut w, c, from)? }
+    put(mut w, ";\n")
+    name_value(mut w, e, code)
+}
+
+/// Writes `T _e0 = ` with `kind` in front, or only `_e0 = ` if the variable was declared before the loop that `e` is in.
+priv fn put_target(mut w: Writer, c: Ctx, e: bnaga.ExprId, code: u32, kind: str) fails { Error } {
+    if w.ahead.declared[e.ix.to_u64()] { put_name(mut w, e, code) } else {
+        put(mut w, kind)
+        put_declaration(mut w, c, e, code)?
+    }
+    put(mut w, " = ")
+}
+
+/// Writes `T _e0` for the value of `e`.
+priv fn put_declaration(mut w: Writer, c: Ctx, e: bnaga.ExprId, code: u32) fails { Error } {
     let ty = c.info.types[e.ix.to_u64()]
     put_resolution(mut w, c, ty)?
     put(mut w, " ")
     put_name(mut w, e, code)
     if c.m.types.resolve(ty) is .Array { base, size, .. } { put_array_size(mut w, c, base, size)? }
-    put(mut w, " = ")
-    put_expr(mut w, c, from)?
-    put(mut w, ";\n")
-    name_value(mut w, e, code)
 }
 
 /// Writes `const T _e0 = ` for the result of a statement.
 priv fn put_result(mut w: Writer, c: Ctx, result: bnaga.ExprId, level: u32) fails { Error } {
-    put_at(mut w, level, "const ")
-    put_resolution(mut w, c, c.info.types[result.ix.to_u64()])?
-    put(mut w, " ")
-    put_name(mut w, result, BAKED)
-    put(mut w, " = ")
+    indent(mut w, level)
+    put_target(mut w, c, result, BAKED, "const ")?
     name_value(mut w, result, BAKED)
 }
 
@@ -200,17 +212,7 @@ priv fn put_return(mut w: Writer, c: Ctx, e: bnaga.ExprId, level: u32) fails { E
 priv fn put_call(
     mut w: Writer, c: Ctx, function: bnaga.FnId, arguments: bnaga.Run, result: Option<bnaga.ExprId>, level: u32,
 ) fails { Error } {
-    indent(mut w, level)
-    if result is .Some(e) {
-        put(mut w, "const ")
-        let ty = c.info.types[e.ix.to_u64()]
-        put_resolution(mut w, c, ty)?
-        put(mut w, " ")
-        put_name(mut w, e, BAKED)
-        if c.m.types.resolve(ty) is .Array { base, size, .. } { put_array_size(mut w, c, base, size)? }
-        put(mut w, " = ")
-        name_value(mut w, e, BAKED)
-    }
+    if result is .Some(e) { put_result(mut w, c, e, level)? } else { indent(mut w, level) }
     let id = function.ix.to_u64()
     put(mut w, c.names.functions[id].name)
     put(mut w, "(")
@@ -311,6 +313,8 @@ priv fn put_loop(
         fill(mut w, "bool @ = true;\n", [name])
     }
     w.forwarding.enter_loop()
+    let is_outer = gate.is_some() && !w.ahead.is_open
+    let before = if is_outer { std.mem.replace(mut w.out, "") } else { "" }
     put_at(mut w, level, "while(true) {\n")
     if bound is .Some(name) {
         indent(mut w, level + 1)
@@ -321,6 +325,7 @@ priv fn put_loop(
     if gate is .Some(name) {
         indent(mut w, level + 1)
         fill(mut w, "if (!@) {\n", [name])
+        w.ahead.is_open = true
         put_block(mut w, c, continuing, level + 2)?
         if break_if is .Some(e) {
             indent(mut w, level + 2)
@@ -331,6 +336,17 @@ priv fn put_loop(
         put_at(mut w, level + 1, "}\n")
         indent(mut w, level + 1)
         fill(mut w, "@ = false;\n", [name])
+        if is_outer {
+            w.ahead.is_open = false
+            let text = std.mem.replace(mut w.out, move before)
+            for k in 0..w.ahead.waiting.len() {
+                indent(mut w, level)
+                put_declaration(mut w, c, bnaga.ExprId { ix: w.ahead.waiting[k] }, BAKED)?
+                put(mut w, ";\n")
+            }
+            w.ahead.waiting.clear()
+            put(mut w, text)
+        }
     }
     put_block(mut w, c, body, level + 1)?
     put_at(mut w, level, "}\n")

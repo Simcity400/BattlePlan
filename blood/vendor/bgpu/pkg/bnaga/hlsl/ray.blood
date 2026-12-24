@@ -120,7 +120,7 @@ priv fn put_ray_query(mut w: Writer, c: Ctx, query: bnaga.ExprId, fun: bnaga.Ray
     match fun {
         .Initialize { acceleration_structure, descriptor } => put_initialize(mut w, c, query, acceleration_structure, descriptor, tracker, level)?
         .Proceed { result } => {
-            put_at(mut w, level, "bool ")
+            put_at(mut w, level, if w.ahead.declared[result.ix.to_u64()] { "" } else { "bool " })
             put_name(mut w, result, BAKED)
             put(mut w, " = false;\n")
             if track {

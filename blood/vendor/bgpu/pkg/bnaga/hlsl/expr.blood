@@ -68,8 +68,17 @@ priv fn put_expr(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
     if c.o.special_constants_binding.is_some() && bnaga.back.built_in_input(c.m, c.owner, c.info, e) is .Some(.NumWorkGroups) {
         return put(mut w, "uint3(_NagaConstants.first_vertex, _NagaConstants.first_instance, _NagaConstants.other)")
     }
-    let name = w.named[e.ix.to_u64()]
-    if name != 0 { return put_name(mut w, e, name) }
+    let i = e.ix.to_u64()
+    if w.named[i] != 0 { return put_name(mut w, e, w.named[i]) }
+    if w.ahead.is_open && w.ahead.takes(c.m, c.info, c.f.exprs.get(e), e, w.baked[i] || w.source_names[i] != 0) {
+        name_value(mut w, e, BAKED)
+        return put_name(mut w, e, BAKED)
+    }
+    put_value(mut w, c, e)?
+}
+
+/// Writes how `e` is worked out, whether or not it has a name.
+priv fn put_value(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
     match c.f.exprs.get(e) {
         .Literal(l) => put_literal(mut w, l)?
         .Constant(k) => put_constant_value(mut w, c, k)?

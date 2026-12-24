@@ -86,17 +86,45 @@ pub fn operand_depth(depth: [u32], e: bnaga.Exprs, x: bnaga.Expr) -> u32 {
 @inline priv fn deeper(depth: [u32], a: bnaga.ExprId, b: bnaga.ExprId) -> u32 { std.num.max(depth_at(depth, a), depth_at(depth, b)) }
 @inline priv fn depth_of(depth: [u32], e: Option<bnaga.ExprId>) -> u32 { if e is .Some(x) { depth_at(depth, x) } else { 0 } }
 
+/// Whether a variable can hold it, which no pointer, texture, sampler or array of them can be.
+priv fn is_value(kind: bnaga.TypeInner) -> bool { kind is .Scalar(_) | .Vector { .. } | .Matrix { .. } | .Array { .. } | .Struct { .. } }
+
+/// What a loop's `continuing` reads of the loop's body. HLSL and GLSL get `continuing` first, behind a gate that is shut the first time
+/// round, so such a value is declared before the loop, and the body only fills it in. naga works it out once more where it is read,
+/// with all it is made of: each use doubles the text of what lies below, and what is read from memory may have changed since.
+pub struct Ahead {
+    /// Whether a `continuing` is being written.
+    is_open: bool = false
+    /// By expression, whether it was declared before a loop.
+    declared: Vec<bool> = []
+    /// Those that the loop being written still has to declare.
+    waiting: Vec<u32> = []
+}
+
+pub fn Ahead.new(expressions: u64) -> Ahead { Ahead { declared: Vec.filled(expressions, false) } }
+
+/// Whether `e`, which has no name yet, comes from the body that is written after this. Those that get a variable where they are
+/// worked out are `baked`. Remembers it if so.
+pub fn Ahead.takes(mut a: Ahead, m: bnaga.Module, i: bnaga.FunctionInfo, x: bnaga.Expr, e: bnaga.ExprId, baked: bool) -> bool {
+    if !a.is_open || x.needs_no_emit() { return false }
+    let is_result = x is .CallResult(_) | .AtomicResult { .. } | .WorkGroupUniformLoadResult { .. } | .RayQueryProceedResult | .SubgroupBallotResult
+        | .SubgroupOperationResult { .. }
+    if !baked && !is_result || !is_value(inner_of(m, i, e)) { return false }
+    a.declared[e.ix.to_u64()] = true
+    a.waiting.push(e.ix)
+    true
+}
+
 /// Gives a variable to what would be nested deeper than [[NESTING]]. `baked` says which expressions have one already, or a name.
 pub fn bake_deep(m: bnaga.Module, i: bnaga.FunctionInfo, f: bnaga.Function, mut baked: [bool], source_names: [u32]) {
     let depth: Vec<u32> = Vec.with_capacity(f.exprs.items.len())
     for k in 0..f.exprs.items.len() {
         let x = f.exprs.items[k]
         let deep = 1 + operand_depth(depth, f.exprs, x)
-        let kind = inner_of(m, i, bnaga.ExprId { ix: k.to_u32() })
-        // Only a value can have one: no pointer, texture, sampler or array of them. None of those is made of a value this deep.
-        let is_value = kind is .Scalar(_) | .Vector { .. } | .Matrix { .. } | .Array { .. } | .Struct { .. }
-        if is_value && deep > NESTING && !x.needs_no_emit() { baked[k] = true }
-        depth.push(if is_value && (baked[k] || source_names[k] != 0) { 0 } else { deep })
+        // What is no value is not made of one this deep.
+        let holds = is_value(inner_of(m, i, bnaga.ExprId { ix: k.to_u32() }))
+        if holds && deep > NESTING && !x.needs_no_emit() { baked[k] = true }
+        depth.push(if holds && (baked[k] || source_names[k] != 0) { 0 } else { deep })
     }
 }
 

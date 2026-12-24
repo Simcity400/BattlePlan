@@ -24,22 +24,28 @@ priv fn put_held_number(mut out: str, e: bnaga.ExprId) {
 
 /// `type _eN = `, for a statement whose result is `e`, which has a variable from here on.
 priv fn put_result(mut w: Writer, c: Ctx, e: bnaga.ExprId) fails { Error } {
+    put_target(mut w, c, e, .Number)?
+    w.held[e.ix.to_u64()] = .Number
+}
+
+/// `type _eN = `, or only `_eN = ` if the variable was declared before the loop that `e` is in.
+priv fn put_target(mut w: Writer, c: Ctx, e: bnaga.ExprId, held: Held) fails { Error } {
+    if w.ahead.declared[e.ix.to_u64()] { put_held(mut w, held, e) } else { declare_held(mut w, c, e, held)? }
+    w.out.push(" = ")
+}
+
+/// `type _eN`, for the variable of `e`.
+priv fn declare_held(mut w: Writer, c: Ctx, e: bnaga.ExprId, held: Held) fails { Error } {
     put_resolution(mut w, c, c.i.types[e.ix.to_u64()])?
     w.out.push(" ")
-    put_held_number(mut w.out, e)
-    w.out.push(" = ")
-    w.held[e.ix.to_u64()] = .Number
+    put_held(mut w, held, e)
+    if type_at(c, e) is .Array { base, size, .. } { put_lengths(mut w.out, c, base, size)? }
 }
 
 /// Declares a variable for `e` with the value of `from`, which only differ for workgroup loads.
 priv fn put_variable(mut w: Writer, c: Ctx, from: bnaga.ExprId, e: bnaga.ExprId, held: Held) fails { Error } {
-    let i = type_at(c, e)
-    put_resolution(mut w, c, c.i.types[e.ix.to_u64()])?
-    w.out.push(" ")
-    put_held(mut w, held, e)
-    if i is .Array { base, size, .. } { put_lengths(mut w.out, c, base, size)? }
-    w.out.push(" = ")
-    put_expr(mut w, c, from)?
+    put_target(mut w, c, e, held)?
+    if from.ix == e.ix { put_value(mut w, c, e)? } else { put_expr(mut w, c, from)? }
     w.out.push(";\n")
     w.held[e.ix.to_u64()] = held
 }
@@ -58,12 +64,12 @@ priv fn put_emit(mut w: Writer, c: Ctx, e: bnaga.ExprId, level: u32) fails { Err
     // Pointers are not values in GLSL.
     if type_at(c, e).space().is_none() {
         let source = w.source_names[at]
-        if source != 0 {
+        if source != 0 && !w.ahead.declared[at] {
             // Asked for here, so that the name is only taken once the variable exists.
             let name = w.namer.call(c.f.named[source.to_u64() - 1].name)
             held = .Named(w.held_names.len().to_u32())
             w.held_names.push(name)
-        } else if w.bakes[at] { held = .Number }
+        } else if w.bakes[at] || source != 0 { held = .Number }
     }
     if c.b.image_load is .Restrict && c.f.exprs.items[at] is .ImageLoad { image, level: .Some(lod), .. } {
         if type_at(c, image) is .Image { class: .Sampled { .. }, .. } {
@@ -141,13 +147,8 @@ priv fn put_statement(mut w: Writer, c: Ctx, s: bnaga.Stmt, level: u32) fails { 
             indent(mut w.out, level)
             let callee = c.m.functions[function.ix.to_u64()]
             if result is .Some(e) {
-                let .Some(r) = callee.result else { fail unsupported("the result of a function without one") }
-                put_type(mut w, c, r.ty)?
-                w.out.push(" ")
-                put_held_number(mut w.out, e)
-                put_lengths_of(mut w.out, c, r.ty)?
-                w.out.push(" = ")
-                w.held[e.ix.to_u64()] = .Number
+                if callee.result.is_none() { fail unsupported("the result of a function without one") }
+                put_result(mut w, c, e)?
             }
             w.out.push(w.names.functions[function.ix.to_u64()].name)
             w.out.push("(")
@@ -268,6 +269,8 @@ priv fn put_loop(mut w: Writer, c: Ctx, body: bnaga.Run, continuing: bnaga.Run, 
     w.forwarding.enter_loop()
     if continuing.len > 0 || break_if.is_some() {
         let gate = w.namer.call("loop_init")
+        let is_outer = !w.ahead.is_open
+        let before = if is_outer { std.mem.replace(mut w.out, "") } else { "" }
         put_line(mut w.out, level, "bool ")
         w.out.push(gate)
         w.out.push(" = true;\n")
@@ -275,6 +278,7 @@ priv fn put_loop(mut w: Writer, c: Ctx, body: bnaga.Run, continuing: bnaga.Run, 
         put_line(mut w.out, level + 1, "if (!")
         w.out.push(gate)
         w.out.push(") {\n")
+        w.ahead.is_open = true
         put_statements(mut w, c, continuing, level + 2)?
         if break_if is .Some(e) {
             indent(mut w.out, level + 2)
@@ -285,6 +289,17 @@ priv fn put_loop(mut w: Writer, c: Ctx, body: bnaga.Run, continuing: bnaga.Run, 
         put_line(mut w.out, level + 1, "}\n")
         put_line(mut w.out, level + 1, gate)
         w.out.push(" = false;\n")
+        if is_outer {
+            w.ahead.is_open = false
+            let text = std.mem.replace(mut w.out, move before)
+            for k in 0..w.ahead.waiting.len() {
+                indent(mut w.out, level)
+                declare_held(mut w, c, bnaga.ExprId { ix: w.ahead.waiting[k] }, .Number)?
+                w.out.push(";\n")
+            }
+            w.ahead.waiting.clear()
+            w.out.push(text)
+        }
     } else { put_line(mut w.out, level, "while(true) {\n") }
     put_statements(mut w, c, body, level + 1)?
     put_line(mut w.out, level, "}\n")
@@ -375,10 +390,10 @@ priv fn put_atomic(mut w: Writer, c: Ctx, pointer: bnaga.ExprId, fun: bnaga.Atom
     indent(mut w.out, level)
     if fun is .Exchange { compare: .Some(compare) } {
         let .Some(e) = result else { fail unsupported("a comparison without a result") }
-        put_resolution(mut w, c, c.i.types[e.ix.to_u64()])?
-        w.out.push(" ")
-        put_held_number(mut w.out, e)
-        w.out.push("; ")
+        if !w.ahead.declared[e.ix.to_u64()] {
+            declare_held(mut w, c, e, .Number)?
+            w.out.push("; ")
+        }
         put_held_number(mut w.out, e)
         put_call(mut w, c, ".old_value = atomicCompSwap(", [pointer, compare, value], ");\n")?
         indent(mut w.out, level)

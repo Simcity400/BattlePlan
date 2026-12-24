@@ -59,6 +59,7 @@ priv struct Writer {
     /// By expression, whether it gets a variable, and its name in the source: an index plus one.
     baked: Vec<bool> = []
     source_names: Vec<u32> = []
+    ahead: bnaga.back.Ahead = bnaga.back.Ahead {}
     forwarding: bnaga.back.Forwarding = bnaga.back.Forwarding.new()
     chain: Vec<SubAccess> = []
     /// By function, the task payload it takes as an extra argument.

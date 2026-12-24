@@ -83,3 +83,27 @@ test "a long chain of sums is written in pieces" {
         assert glsl.count(" + ") == n && brackets(glsl) <= 110
     }
 }
+
+/// A compute shader whose `continuing` reads the last of `n` products in the loop's body, each the square of the one before.
+priv fn squares(n: u64) -> str {
+    let src = "var<workgroup> out: u32; @compute @workgroup_size(1) fn main() {\n var x = 3u;\n loop {\n  let r0 = x;\n"
+    for i in 1..n + 1 { src.push("  let r$i = r${i - 1} * r${i - 1};\n") }
+    src.push("  x = x + 1u;\n  continuing { out = out + r$n + r0; break if r0 > 9u; }\n }\n}\n")
+    src
+}
+
+test "what a loop's end reads of its body has a variable from before the loop" {
+    // Written out anew where it is read, the last of 60 squares would be 2 to the 60 factors long, and `r0` the next round's `x`.
+    let m = lower(bnaga.wgsl.parse(squares(60), bnaga.wgsl.Options {})?)?
+    let info = validate(m, ValidationOptions { capabilities: CAP_ALL })?
+    let hlsl = bnaga.hlsl.write(m, info, bnaga.hlsl.Options {}, bnaga.hlsl.PipelineOptions {}, .None)?.text
+    let glsl = bnaga.glsl_out.write(m, info, bnaga.glsl_out.Options {}, bnaga.glsl_out.PipelineOptions { shader_stage: .Compute, entry_point: "main" }, bnaga.back.BoundsChecks {})?.text
+    for text in [hlsl, glsl] {
+        assert text.len() < 8000
+        let start = text.find("while(true)") ?? 0
+        let before: view str = text[..start]
+        let end: view str = text[start..text.find("loop_init = false") ?? 0]
+        // Two are read at the end, `r60` and `r0`, and declared before the loop.
+        assert before.count("uint _e") == 2 && !end.contains("x")
+    }
+}

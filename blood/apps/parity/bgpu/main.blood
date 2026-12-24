@@ -7,6 +7,7 @@
 ///                             goes in the end or not.
 /// `parity_bgpu gone ROUNDS`   the card goes while long lists are finished and somebody asks how far it is.
 /// `parity_bgpu yank MIB`      the card goes while a piece of the ring is written to.
+/// `parity_bgpu loops`         the end of a loop reads what its body worked out.
 /// `parity_bgpu rest`          an open card with nothing on it, until its input ends, so that its memory can be read.
 namespace parity_bgpu
 
@@ -318,6 +319,7 @@ priv fn run(args: Vec<str>) -> bool needs { wgpu.Gpu, Windows, std.tasks.Tasks, 
         "side" => side(mut card, anchor.meter(), number(args[1])?, number(args[2])?, number(args[3])?)?
         "makers" => makers(mut card, anchor.meter())?
         "waits" => waits(mut card)?
+        "loops" => loops(mut card)?
         "yank" => yanked(mut card, number(args[1])? << 20)?
         "rest" => {
             std.sys.Stdio.write_out("holding\n")?

@@ -153,10 +153,10 @@ priv fn put_atomic(
 ) fails { Error } {
     indent(mut w, level)
     if result is .Some(e) {
-        put_resolution(mut w, c, c.info.types[e.ix.to_u64()])?
-        put(mut w, " ")
-        put_name(mut w, e, BAKED)
-        put(mut w, "; ")
+        if !w.ahead.declared[e.ix.to_u64()] {
+            put_declaration(mut w, c, e, BAKED)?
+            put(mut w, "; ")
+        }
         name_value(mut w, e, BAKED)
     }
     put_interlocked(mut w, c, pointer, atomic_suffix(fun), if inner(c, value) is .Scalar(s) && s.width == 8 { "64" } else { "" })?

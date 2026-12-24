@@ -11,6 +11,7 @@ priv fn choose_bakes(mut w: Writer, c: Ctx) {
     w.held_names.clear()
     w.bakes = Vec.filled(n, false)
     w.source_names = Vec.filled(n, 0)
+    w.ahead = bnaga.back.Ahead.new(n)
     for i in 0..c.f.named.len() { w.source_names[c.f.named[i].expr.ix.to_u64()] = i.to_u32() + 1 }
     let v = c.o.version
     for i in 0..n {
