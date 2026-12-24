@@ -228,7 +228,7 @@ priv fn change_given(mut d: Draws, mut out: str, mut s: Shown, mut hour: i32, st
         s.given.width = 60.0 + d.below(700).to_f32()
         s.given.height = 60.0 + d.below(500).to_f32()
     }
-    if d.one_in(3) {
+    if step > 0 && d.one_in(3) {
         s.given.frame = a_frame(mut d)
         if is_keyed { stop_pulse(mut s.given.frame, false) }
         s.given.counted = a_scope(mut d)

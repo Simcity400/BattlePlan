@@ -88,7 +88,7 @@ pub struct Widget {
     pub choice_tip: Option<Tooltip>
     pub view: DrawnView
     priv zoom: f32
-    /// The level of the body that was laid out last, while it still counts for the next one.
+    /// The level of the body that is shown; nothing where a state stands in its place.
     priv level: Option<u64>
     /// The design at its zoom, or nothing at a zoom of 1.
     priv look: Vec<ZoomedLook>
@@ -206,7 +206,7 @@ pub fn Widget.build<L>(mut w: Widget, given: WidgetGiven, fades: draw.marks.Fade
         w.is_resized = true
         w.level = .None
     }
-    if given.is_expanded && w.level is .Some(was) { if was != given.level { w.growth.forget() } }
+    if given.is_expanded && given.has_data() && w.level is .Some(was) { if was != given.level { w.growth.forget() } }
     // What is drawn can change how much room the body wants, and that how it is drawn.
     let tries = cx.styles.frame.relayout_count
     loop {
@@ -362,6 +362,7 @@ priv fn Widget.say_fault(mut w: Widget, given: WidgetGiven, cx: Cx) needs { draw
     w.kept.sheet.settle(draw.marks.Fades.NONE)
     w.kept.sheet.keep_faults(faults)
     w.layout = .Some(layout)
+    w.level = .None
     w.fault = .Some(failed)
 }
 
@@ -389,7 +390,7 @@ pub fn Widget.wanted_column(w: Widget, given: WidgetGiven, area: (f32, f32), cx:
     let .Some(whole) = w.whole else { return .None }
     if given.is_loading() { return .None }
     let width = if w.column is .Some(own) { own.width } else { given.width }
-    plate_width(w.growth.at_one(), (width - whole.width(), given.height - whole.height()), area, cx.styles.frame.tile_width, Grow.of(cx.styles.frame, area.0, area.1))
+    plate_width(if w.level is .Some(_) && given.has_data() { w.growth.at_one() } else { .None }, (width - whole.width(), given.height - whole.height()), area, cx.styles.frame.tile_width, Grow.of(cx.styles.frame, area.0, area.1))
 }
 
 /// The hover card of a part of the frame. `keys`: the shortcut that expands the widget.

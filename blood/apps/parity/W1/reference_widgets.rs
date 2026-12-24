@@ -256,7 +256,7 @@ fn one<const FADES: bool>(d: &mut Draws, out: &mut String, cx: &Ctx<'_>) {
             size = (60.0 + d.below(700) as f32, 60.0 + d.below(500) as f32);
             panel.resize(size);
         }
-        if d.one_in(3) {
+        if step > 0 && d.one_in(3) {
             let frame = a_frame(d);
             let frame = if is_keyed { without_pulse(frame, false) } else { frame };
             let counted = a_scope(d);
