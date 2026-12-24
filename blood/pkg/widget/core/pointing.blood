@@ -18,7 +18,7 @@ priv fn after_build(press: Option<ButtonDown>, held: Vec<draw.marks.Key>) -> Opt
 
 /// `under`: the key of what is under the pointer; `hover`, if that is a control, whether it is held down, and `button`, if it
 /// is one of a state. The next build shows them. `keyed`: what the keyboard has reached. `drag`: the rail that is dragged.
-/// `looked_at`: `Sheet.pick_revision` when it was last looked at what is under the pointer; nothing after a build.
+/// `looked_at`: `Sheet.pick_revision` when it was last looked at what is under the pointer. A build is another revision.
 pub struct Pointing {
     pub at: Option<draw.marks.Point> = .None
     pub under: Option<draw.marks.Key> = .None

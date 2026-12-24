@@ -462,6 +462,11 @@ test "a frame in which nothing has changed takes no memory and builds nothing" {
         build_lines(mut w, given, kit, 40)
         let _ = rest_lines(mut w, given, kit, 40)
         for _ in 0..3 { assert idle_frame(mut w, given, kit) }
+        // Nor does one in which the pointer rests on a row.
+        let _ = w.move_to(given, draw.marks.Point { x: 200.0, y: 100.0 })
+        let _ = rest_lines(mut w, given, kit, 40)
+        assert w.pointing.under is .Some(_)
+        for _ in 0..3 { assert idle_frame(mut w, given, kit) }
     }
 }
 test "a sheet that is kept speaks of the hour that is shown" {
@@ -549,6 +554,30 @@ test "the other button opens the icon's menu and presses no control" {
             let meant = w.release(given, place.centre(), .Secondary)
             // The family hears that a button was let go beside its body.
             assert if control is .Icon { meant is .IconMenu(_) } else { meant is .Body { input: .Release { over: .None, button: .Secondary, .. }, .. } }
+        }
+    }
+}
+test "beside a control whose words are gone no card of the body is shown" {
+    provide { sys.maths.C, sys.maths.C64, Halves, Two, value.missing.Met.Nowhere } {
+        let kit = Kit.new()
+        for control in [Control.Title, Control.Expand] {
+            let given = live_given()
+            given.frame.title = "Fuel Of All Countries That Were Ever Recorded, By The Hour Of The Day"
+            given.frame.expand = .Some(.Expand)
+            let w = Widget.new()
+            build_lines(mut w, given, kit, 40)
+            // The keyboard is on a row, which has a card.
+            let rows = Lines.of(40, (w.whole ?? draw.marks.Rect {}).height())
+            let _ = w.obey(.Key { nav: .Down, mods: Mods {}, time_ms: 0 }, rows, kit.styles.frame)
+            let _ = rest_lines(mut w, given, kit, 40)
+            assert w.card(given, .None) is .Pointed
+            let .Some(place) = w.kept.sheet.extent(control_key(control)) else { assert false; return }
+            let _ = w.move_to(given, place.centre())
+            assert w.card(given, .None) is .Own(_)
+            // Now the title is not cut any more, or Expand finds no place, and nobody has looked again yet.
+            if control is .Title { given.frame.title = "Fuel" } else { given.width = 60.0 }
+            build_lines(mut w, given, kit, 40)
+            assert w.pointing.hover == .Some(control) && w.card(given, .None) is .Nothing
         }
     }
 }
@@ -766,15 +795,15 @@ test "an expanded body begins anew when it grows and at another level" {
         let (w, laid) = (Widget.new(), Option<u64>.None)
         let handed: Vec<bool> = []
         for i in 0..4u64 {
-            if i == 2 { given.width = 2400.0; given.height = 1300.0 }
-            if i == 3 { given.level = 1 }
+            if i == 2 { given.level = 1 }
+            if i == 3 { given.width = 2400.0; given.height = 1300.0 }
             let grow = w.growth.grow
             let begins: u64 = 0
             w.build(given, mut laid, draw.marks.Fades.NONE, kit.cx(), draw.style.Design.built_in(), { _, move before, _ =>
                 if before is .None { begins += 1 }
-                (BodyLaid { natural: .Some(Natural { width: .Some(600.0), height: .Some(300.0) }) }, i)
+                (BodyLaid { natural: .Some(Natural { width: .Some(690.0), height: .Some(400.0) }) }, i)
             }, { _, _, _, _, _, _ => Due {} })
-            assert i != 2 || w.growth.grow > grow
+            assert (w.growth.grow > grow) == (i == 3)
             handed.push(begins == 0)
         }
         assert handed == [false, true, false, false]
