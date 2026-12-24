@@ -1,0 +1,139 @@
+/// Says which passes of the map are drawn with shaders other than the plain game's, and which of their files no recording vouches for.
+namespace map.base
+
+/// The passes with their shader files. `gfx/maparrows/maparrows.txt` names two more.
+priv const PASSES: [(str, str); 33] = [
+    ("terrain", "gfx/FX/pdxmap.shader")
+    ("terrain refraction", "gfx/FX/pdxmap.shader")
+    ("terrain shadow receiver", "gfx/FX/pdxmap.shader")
+    ("land borders", "gfx/FX/border.shader")
+    ("sea borders", "gfx/FX/border.shader")
+    ("demilitarized borders", "gfx/FX/border.shader")
+    ("straits", "gfx/FX/strait.shader")
+    ("rivers", "gfx/FX/river.shader")
+    ("railways", "gfx/models/supply/railroad.shader")
+    ("trees", "gfx/FX/tree.shader")
+    ("tree shadow caster", "gfx/FX/tree.shader")
+    ("tree shadow receiver", "gfx/FX/tree.shader")
+    ("water", "gfx/FX/pdxwater.shader")
+    ("sky", "gfx/FX/sky.shader")
+    ("map frame", "gfx/FX/pdxmesh.shader")
+    ("city sprawl", "gfx/FX/pdxmesh.shader")
+    ("map buildings", "gfx/FX/pdxmesh.shader")
+    ("unit models", "gfx/FX/pdxmesh.shader")
+    ("bridges", "gfx/FX/pdxmesh.shader")
+    ("aircraft", "gfx/FX/pdxmesh.shader")
+    ("trains", "gfx/FX/pdxmesh.shader")
+    ("mesh shadow casters", "gfx/FX/pdxmesh.shader")
+    ("country names", "gfx/FX/mapname.shader")
+    ("weather and entity particles", "gfx/FX/particle.shader")
+    ("shadow blur horizontal", "gfx/FX/shadowblur.shader")
+    ("shadow blur vertical", "gfx/FX/shadowblur.shader")
+    ("bloom seed", "gfx/FX/downsample.shader")
+    ("luminance reductions", "gfx/FX/downsample_luminance.shader")
+    ("luminance gather and adaptation", "gfx/FX/downsample_luminance.shader")
+    ("bloom horizontal", "gfx/FX/bloom.shader")
+    ("bloom vertical", "gfx/FX/bloom.shader")
+    ("scene restore", "gfx/FX/restorescene.shader")
+    ("colour LUT blending", "gfx/FX/lut_blender.shader")
+]
+priv const ARROWS: str = "gfx/maparrows/maparrows.txt"
+priv const HEADER: str = "gfx/FX/defines_hlsl_dx11.fxh"
+
+/// The shader file that a block of the arrows' file names last.
+priv fn effect_named(items: [content.parser.Item], kind: str) -> str fails { content.Failure } {
+    let found: Option<str> = .None
+    for item in items {
+        if !(item.key is .Some(key) && content.parser.lower(key) == b"effect") { continue }
+        let .Some(value) = item.value.scalar() else { found = .None; continue }
+        let path = content.gui.pdxshader.effect_path(value)
+        found = .Some(std.text.from_utf8_slice(path) catch { _ => fail content.Failure.invalid("$ARROWS: $kind's effect ${game.text.quoted(std.text.from_utf8_lossy(path))} is not UTF-8; shader source audit cannot key it") })
+    }
+    if move found is .Some(path) { return path }
+    fail content.Failure.invalid("$ARROWS: $kind has no scalar effect; shader source audit cannot establish its source")
+}
+
+/// The shader files of all passes, with those of the arrows of battle plans and of their writing.
+pub fn shader_passes(layers: content.layers.Layers) -> Vec<(str, str)> needs { content.Reading } fails { content.Failure } {
+    let passes = PASSES.to_vec()
+    let document = content.parser.parse(layers.read_uncovered(ARROWS)?)?
+    passes.push(("map arrows", effect_named(document.items, "arrows")?))
+    let text: Option<u64> = .None
+    for at in 0..document.items.len() { if document.items[at].key is .Some(key) && content.parser.lower(key) == b"arrowtext" { text = .Some(at) } }
+    let .Some(at) = text else { fail content.Failure.invalid("$ARROWS: no arrowText block; shader source audit cannot establish its source") }
+    let .Some(items) = document.items[at].value.items() else { fail content.Failure.invalid("$ARROWS: no arrowText block; shader source audit cannot establish its source") }
+    passes.push(("order labels", effect_named(items, "arrowText")?))
+    passes
+}
+
+/// The files that a shader is made of, each with the digest of its bytes or none where no layer has it, and what could not be read.
+priv struct Sources {
+    files: std.BTreeMap<str, Option<[u8; 32]>>
+    errors: std.BTreeSet<str>
+}
+
+priv fn sources_of(layers: content.layers.Layers, effect: str) -> Sources needs { content.Reading } {
+    let log = content.layers.ReadLog.new()
+    let asked = layers.logging(log)
+    let sources = Sources { files: std.BTreeMap.new(), errors: std.BTreeSet.new() }
+    if content.gui.pdxshader.load(asked, std.bytes.of_str(effect)) is .None { let _ = sources.errors.insert("missing shader $effect") }
+    if (try asked.read_uncovered(HEADER)) is .Err(_) { let _ = sources.errors.insert("missing shader header $HEADER") }
+    for read in log.close() {
+        let path = std.text.from_utf8_lossy(read.path)
+        match read.outcome {
+            .Bytes { digest, .. } => sources.files.insert(path, .Some(digest))
+            .Error(failure) => {
+                if !sources.files.contains(path) { sources.files.insert(path.clone(), .None) }
+                if failure.cause != .NotFound { let _ = sources.errors.insert("$path: ${failure.why}") }
+            }
+            .Probe(_) => ()
+        }
+    }
+    sources
+}
+
+/// The lines of the report: first a summary, then each pass whose files are others than the plain game's or cannot be read.
+pub fn audit_shaders(layers: content.layers.Layers) -> Vec<str> needs { content.Reading } fails { content.Failure } {
+    let plain = layers.base_only()
+    let base = shader_passes(plain)?
+    let shown = shader_passes(layers)?
+    // Several passes share a file; each pair of files is read once.
+    let pairs: Vec<(str, str)> = []
+    for at in 0..base.len() {
+        let pair = (base[at].1.clone(), shown[at].1.clone())
+        if !pairs.contains(pair) { pairs.push(pair) }
+    }
+    let read = std.tasks.par_map(pairs) { pair => (sources_of(plain, pair.0), sources_of(layers, pair.1)) }
+    let lines: Vec<str> = []
+    let differing: std.BTreeSet<str> = std.BTreeSet.new()
+    for at in 0..base.len() {
+        let place = pairs.find_index({ pair => pair.0 == base[at].1 && pair.1 == shown[at].1 }) ?? 0
+        let changed = changed_files(read[place].0, read[place].1)
+        let errors: std.BTreeSet<str> = read[place].0.errors.clone()
+        read[place].1.errors.for_each { error => let _ = errors.insert(error.clone()) }
+        if changed.is_empty() && errors.is_empty() { continue }
+        for path in changed { let _ = differing.insert(path.clone()) }
+        let all: Vec<str> = []
+        errors.for_each { error => all.push(error.clone()) }
+        let told = if all.is_empty() { "" } else { "; ${all.len()} source error(s): ${std.text.join(all, "; ")}" }
+        lines.push("Map shader pass ${game.text.quoted(base[at].0)} (${shown[at].1}): ${changed.len()} differing source(s) [${std.text.join(changed, ", ")}]$told; compiled content shader; binding and compilation failures are reported by the pass.")
+    }
+    let uncovered: std.BTreeSet<str> = std.BTreeSet.new()
+    for both in read { for one in [both.0.files, both.1.files] { one.for_each { path, digest => if digest is .Some(_) && !layers.covered(std.bytes.of_str(path)) { let _ = uncovered.insert(path.clone()) } } } }
+    let outside: Vec<str> = []
+    uncovered.for_each { path => outside.push(path.clone()) }
+    let named = if outside.is_empty() { "." } else { ": ${std.text.join(outside, ", ")}." }
+    let out = ["Map shader source audit: ${lines.len()}/${base.len()} affected passes, ${differing.len()} distinct differing source/include file(s); all map passes use compiled content shaders; comparison is with the installed base game. ${outside.len()} source/include file(s) are outside recorded content hash coverage and are not hash-verified$named"].to_vec()
+    for line in move lines { out.push(line) }
+    out
+}
+
+/// The files that are others in the two, in the order of their names.
+priv fn changed_files(base: Sources, shown: Sources) -> Vec<str> {
+    let changed: std.BTreeSet<str> = std.BTreeSet.new()
+    base.files.for_each { path, digest => if shown.files.get_cloned(path) != .Some(digest) { let _ = changed.insert(path.clone()) } }
+    shown.files.for_each { path, digest => if base.files.get_cloned(path) != .Some(digest) { let _ = changed.insert(path.clone()) } }
+    let out: Vec<str> = []
+    changed.for_each { path => out.push(path.clone()) }
+    out
+}

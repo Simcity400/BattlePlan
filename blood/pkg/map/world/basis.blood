@@ -11,8 +11,6 @@ pub struct LoadAsk {
     pub game_version: str
     /// 0 is the finest of three.
     pub texture_quality: u8
-    /// The keywords of the recorded game's program.
-    pub keywords: exe.keywords.KeywordTables
     pub opening: Opening
     /// The app's folder for what is made of the installation's files, or none. Nothing that a recording carries is ever put there.
     pub cache: Option<str>

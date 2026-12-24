@@ -43,6 +43,7 @@ pub enum Paint {
 
 /// How many of them are files.
 const PAINTS: u64 = 17
+pub const PAINTS_IN_ALL: u64 = 21
 
 /// The name on the card, the file below `map/terrain`, and whether it holds colours. Files come in three sizes where the name has `#`.
 priv fn Paint.source(paint: Paint) -> (str, str, map.base.ColorSpace) {
@@ -119,7 +120,7 @@ priv fn kinds_of(given: LoadGiven, mut uploads: map.base.Uploads) -> map.base.Ca
     ])?
     defer program.release()
     let extent = wgpu.Extent { width: size[0], height: size[1] }
-    let texture = given.card.new_texture(wgpu.TextureAsk { label: "TerrainIDMap", size: extent, format: .Rgba8Unorm, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING })?
+    let texture = given.card.new_texture(wgpu.TextureAsk { label: "TerrainIDMap", size: extent, format: .Rgba8Unorm, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING })?
     errdefer texture.release()
     let written = given.card.new_view(texture, wgpu.ViewAsk { format: .Rgba8Unorm })?
     defer written.release()

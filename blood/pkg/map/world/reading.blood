@@ -280,7 +280,11 @@ struct Contents {
 }
 
 fn read_contents(layers: content.layers.Layers, ask: LoadAsk, shaders: shade.Store) -> Contents needs { Loading } fails { content.Failure } {
-    let keys = content.settings.read_keys(ask.keywords, ask.user_dir)?
+    let keywords = match layers.words().keywords {
+        .Ok(tables) => tables.clone()
+        .Err(withheld) => fail content.Failure.invalid("The map is not drawn: its settings, counters and map icons are read from the game's files through the game's keyword table, which is unavailable: ${withheld.reason}")
+    }
+    let keys = content.settings.read_keys(keywords, ask.user_dir)?
     let decode = keys.texture_decode()
     let given = BasisGiven { layers, ask, decode }
     let found = Found {}

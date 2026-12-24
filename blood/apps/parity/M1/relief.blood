@@ -1,0 +1,81 @@
+/// Makes the ground's pictures on the card, reads them back, and counts what the load costs.
+namespace parity_m1
+
+/// The formats as the Rust side prints them.
+priv fn format_name(format: wgpu.TextureFormat) -> str {
+    match format {
+        .R8Unorm => "R8Unorm", .Rgba8Unorm => "Rgba8Unorm", .Rgba8UnormSrgb => "Rgba8UnormSrgb", .Rgba32Float => "Rgba32Float"
+        .Bc1RgbaUnorm => "Bc1RgbaUnorm", .Bc1RgbaUnormSrgb => "Bc1RgbaUnormSrgb", .Bc2RgbaUnorm => "Bc2RgbaUnorm", .Bc2RgbaUnormSrgb => "Bc2RgbaUnormSrgb"
+        .Bc3RgbaUnorm => "Bc3RgbaUnorm", .Bc3RgbaUnormSrgb => "Bc3RgbaUnormSrgb", .Bc7RgbaUnorm => "Bc7RgbaUnorm", .Bc7RgbaUnormSrgb => "Bc7RgbaUnormSrgb"
+        _ => "another"
+    }
+}
+
+/// Every layer and size of a picture, rows without padding, behind a line that says what it is.
+priv fn back(mut card: wgpu.Card, name: str, picture: map.base.CardPicture, mut out: Out) needs { wgpu.Gpu } fails { wgpu.CardFault } {
+    // An unpacked picture is stored as plain numbers, whatever its view says.
+    let held: wgpu.TextureFormat = if picture.format == .Rgba8UnormSrgb && !picture.stored_srgb { .Rgba8Unorm } else { picture.format }
+    let whole = std.bytes.Bytes.new()
+    whole.push_str("${format_name(held)} ${format_name(picture.format)} ${picture.size.width}x${picture.size.height}x${picture.size.layers} ${picture.mips}\n")
+    let (unit, block) = held.block() ?? (1, 1)
+    for layer in 0..picture.size.layers {
+        for mip in 0..picture.mips {
+            let width = (std.num.max(picture.size.width >> mip, 1) + block - 1) / block * block
+            let height = (std.num.max(picture.size.height >> mip, 1) + block - 1) / block * block
+            let row = (width / block * unit).to_u64()
+            let padded = (row + 255) / 256 * 256
+            let rows = height / block
+            let staging = card.new_buffer(wgpu.BufferAsk { label: "read back", size: padded * rows.to_u64(), usage: wgpu.BufferUsage.COPY_DST | wgpu.BufferUsage.COPY_SRC })?
+            defer staging.release()
+            let encoder = card.encoder()
+            encoder.copy_to_buffer(wgpu.Texels { texture: picture.texture, mip, z: layer }, staging, 0, padded.to_u32(), rows, wgpu.Extent { width, height })
+            let commands = encoder.finish()?
+            let _ = card.send_one(move commands)?
+            let bytes = card.read_buffer(staging, padded * rows.to_u64())?
+            for y in 0..rows.to_u64() { whole.push_bytes(bytes[y * padded..y * padded + row]) }
+        }
+    }
+    out.put(name, std.bytes.Bytes.into_vec(move whole))
+}
+
+priv fn opened() -> wgpu.Card needs { All } fails { Broken } {
+    wgpu.Card.open(wgpu.CardAsk.told(std.sys.Env.var("WGPU_ADAPTER_NAME"), std.sys.Env.var("WGPU_BACKEND"), .None)) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+}
+
+fn relief(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let card = opened()?
+    let done = try relief_on(mut card, basis, ask, shaders, mut out)
+    card.close()
+    if done is .Err(fault) { fail Broken { why: fault.why.clone() } }
+}
+
+priv fn relief_on(mut card: wgpu.Card, basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, mut out: Out) needs { All } fails { Broken } {
+    let uploads = map.base.Uploads.new(card)
+    uploads.extra_usage = wgpu.TextureUsage.COPY_SRC
+    let made = map.world.Relief.load(map.world.LoadGiven { basis, card, shaders, ask }, mut uploads) catch {
+        content.Failure { why, .. } => { uploads.discard(); fail Broken { why } }
+        shade.ShaderFault { why } => { uploads.discard(); fail Broken { why } }
+        wgpu.CardFault { why, .. } => { uploads.discard(); fail Broken { why } }
+    }
+    defer made.release()
+    uploads.send(mut card) catch { wgpu.CardFault { why, .. } => fail Broken { why } }
+    // By name, as the Rust side sorts them.
+    let names: std.BTreeMap<str, map.base.CardPicture> = std.BTreeMap.new()
+    for at in 0..map.world.PAINTS_IN_ALL {
+        let paint = std.arena.Ordinal.of<map.world.Paint>(at)
+        names.insert(paint.label(), made.picture(paint))
+    }
+    if made.map_heights() != made.picture(.Heights) { names.insert("unknown snow/mud hatch heights", made.map_heights()) }
+    let order: Vec<(str, map.base.CardPicture)> = []
+    names.for_each { name, picture => order.push((name.clone(), picture)) }
+    for (name, picture) in order { back(mut card, name, picture, mut out) catch { wgpu.CardFault { why, .. } => fail Broken { why: "$name: $why" } } }
+    let notes = basis.layers().notes.so_far()
+    let warnings: Vec<str> = []
+    notes.shaders.for_each { line => if line.contains("map/terrain/") { warnings.push(line.clone()) } }
+    out.lines("relief warnings", warnings)
+}
+
+/// What each part costs. The parts that no unit has written yet are left out.
+fn times(basis: map.world.Basis, ask: map.world.LoadAsk, shaders: shade.Store, spent: u64, mut out: Out) needs { All } fails { Broken } {
+    out.lines("times", ["basis ${spent / 1000} us of processor time"])
+}

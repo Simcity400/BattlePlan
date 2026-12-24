@@ -10,6 +10,8 @@ pub linear struct Uploads {
     unpackers: Vec<Unpacker>
     /// How many bytes go to the card.
     pub bytes: u64
+    /// Added to what every picture is made for, by a comparison that reads them back.
+    pub extra_usage: u64 = 0
 }
 
 /// Which of a picture's numbers are colours: sRGB, or plain numbers.
@@ -25,6 +27,8 @@ pub struct CardPicture {
     pub mips: u32
     /// What the view gives, which for an unpacked picture is not what the texture holds.
     pub format: wgpu.TextureFormat
+    /// Whether the texture itself holds colours. An unpacked one holds plain numbers that only its view takes for colours.
+    pub stored_srgb: bool = true
 }
 
 pub fn CardPicture.release(picture: CardPicture) needs { wgpu.Gpu } {
@@ -104,7 +108,7 @@ pub fn Uploads.picture(mut uploads: Uploads, card: wgpu.Card, label: str, pictur
     let mips = picture.mips[0].len().to_u32()
     let size = wgpu.Extent { width: picture.width, height: picture.height, layers: picture.faces }
     if picture.format.block_bytes() is .Some(_) && (picture.width % 4 != 0 || picture.height % 4 != 0) { return uploads.unpacked(card, label, picture, format, size, mips)? }
-    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format, mips, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
     errdefer texture.release()
     for face in 0..picture.mips.len() {
         for level in 0..picture.mips[face].len() {
@@ -131,7 +135,7 @@ pub struct LevelTexels {
 pub fn Uploads.levels(mut uploads: Uploads, card: wgpu.Card, label: str, size: [u32; 2], format: wgpu.TextureFormat, usage: u64, levels: Vec<LevelTexels>) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
     let mips = levels.len().to_u32()
     let extent = wgpu.Extent { width: size[0], height: size[1] }
-    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: extent, format, mips, usage: usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size: extent, format, mips, usage: uploads.extra_usage | usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST })?
     errdefer texture.release()
     for level in 0..levels.len() { uploads.level(card, wgpu.Texels { texture, mip: level.to_u32() }, levels[level].texels, format, levels[level].size[0], levels[level].size[1])? }
     let view_ = card.new_view(texture, wgpu.ViewAsk { format, mips })?
@@ -210,7 +214,7 @@ pub const STORED_TEXELS: wgpu.Reads = .StorageTexture { access: .WriteOnly, form
 priv fn Uploads.unpacked(mut uploads: Uploads, card: wgpu.Card, label: str, picture: content.image.Texture, format: wgpu.TextureFormat, size: wgpu.Extent, mips: u32) -> CardPicture needs { wgpu.Gpu } fails { wgpu.CardFault } {
     if uploads.unpackers.is_empty() { uploads.unpackers.push(Unpacker { program: Program.open(card, "BC logical extent unpack", UNPACK, "unpack", [compute_slot(0, PLAIN_TEXELS), compute_slot(1, STORED_TEXELS)])? }) }
     let program = uploads.unpackers[0].program
-    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: .Rgba8Unorm, mips, usage: wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING, view_formats: [wgpu.TextureFormat.Rgba8UnormSrgb] })?
+    let texture = card.new_texture(wgpu.TextureAsk { label: label.clone(), size, format: .Rgba8Unorm, mips, usage: uploads.extra_usage | wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.STORAGE_BINDING, view_formats: [wgpu.TextureFormat.Rgba8UnormSrgb] })?
     errdefer texture.release()
     let plain = without_srgb(format)
     for face in 0..picture.mips.len() {
@@ -229,7 +233,7 @@ priv fn Uploads.unpacked(mut uploads: Uploads, card: wgpu.Card, label: str, pict
     }
     let shown: wgpu.TextureFormat = if is_srgb(format) { .Rgba8UnormSrgb } else { .Rgba8Unorm }
     let view_ = card.new_view(texture, wgpu.ViewAsk { format: shown, dimension: view_dimension(picture.faces), mips, layers: picture.faces, usage: wgpu.TextureUsage.TEXTURE_BINDING })?
-    CardPicture { texture, view_, size, mips, format: shown }
+    CardPicture { texture, view_, size, mips, format: shown, stored_srgb: false }
 }
 
 /// Sends everything, on the task that owns the card. What was made may be drawn from then on.

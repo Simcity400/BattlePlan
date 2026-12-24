@@ -1,0 +1,239 @@
+/// Writes the basis as oracle.rs does.
+namespace parity_m1
+
+priv fn defines_bits(d: map.base.MapDefines) -> Bits {
+    let bits = Bits.new()
+    bits.f([d.tilt_lead])
+    bits.f(d.heights)
+    bits.f(d.outside)
+    bits.f(d.sun)
+    bits.f(d.moon)
+    bits.f(d.second_latitude)
+    bits.f(d.gradient_borders)
+    bits.f(d.shadows)
+    bits.f(d.fog)
+    bits.f(d.tree_fade)
+    for color in d.ambient { bits.f(color) }
+    bits.f(d.sun_diffuse)
+    bits.f(d.moon_diffuse)
+    bits.f(d.raid_icons)
+    bits.f([d.raid_icons_raid_mode, d.sun_specular, d.cubemap, d.country_names_cutoff])
+    let g = d.gradient_field
+    bits.f([g.center])
+    bits.f(g.country_thickness)
+    bits.f(g.country_area)
+    bits.f([g.strategic_thickness, g.optimization_range, g.mode_thickness_max])
+    bits.bytes.push_bytes(g.navy_neutral)
+    bits.f([d.border_width])
+    bits.f(d.border_fades[0])
+    bits.f(d.border_fades[1])
+    bits.f([d.sprawl_cutoff, d.map_objects_cutoff, d.railway_cutoff, d.railway_cutoff_speed])
+    bits
+}
+
+priv fn kind_name(kind: content.map.ProvinceKind) -> str { match kind { .Land => "Land", .Sea => "Sea", .Lake => "Lake" } }
+
+fn told(basis: map.world.Basis, cases: str, mut out: Out) needs { All } fails { Broken } {
+    let ids = Bits.new()
+    ids.u(basis.provinces.province_ids)
+    out.bits("province ids", move ids)
+    let lines: Vec<str> = []
+    basis.provinces.definitions.for_each { _, own => lines.push("${own.id} [${own.rgb[0]}, ${own.rgb[1]}, ${own.rgb[2]}] ${kind_name(own.kind)} ${own.continent}") }
+    out.lines("provinces", lines)
+    let colors: Vec<str> = []
+    basis.provinces.country_colors.use_overlord_color.for_each { name, own => colors.push("${std.text.from_utf8_lossy(name)} $own") }
+    out.lines("overlord colours", colors)
+    let regions: Vec<str> = []
+    basis.regions.for_each { _, own => regions.push("${own.id} ${own.name_key} [${std.text.join(["$id" for id in own.provinces], ", ")}]") }
+    out.lines("regions", regions)
+    // What the settings lack is told by the document in the Rust app, which the oracle does not make.
+    let warnings = [line.clone() for line in basis.warnings if !line.starts_with("settings.txt is not in") && !line.starts_with("Map options: ")]
+    warnings.sort()
+    out.lines("warnings", warnings)
+    out.put("heights", basis.bitmaps.heights.indices)
+    out.put("rivers", basis.bitmaps.rivers.indices)
+    out.put("trees", basis.bitmaps.trees.indices)
+    out.put("terrain", basis.bitmaps.terrain.indices)
+    out.put("terrain atlas", basis.bitmaps.atlas_of_palette)
+    out.put("towns may spread", basis.bitmaps.spawn_city.packed())
+    out.put("permanent snow", basis.bitmaps.permanent_snow.packed())
+    out.bits("camera defines", defines_bits(basis.camera))
+    geometry(basis, mut out)
+    out.lines("shader audit", map.base.audit_shaders(basis.layers()) catch { content.Failure { why, .. } => fail Broken { why } })
+    let bytes = std.sys.Fs.read(cases) catch { _ => fail Broken { why: "cannot read $cases" } }
+    let input = Input { bytes, at: 0 }
+    cameras(basis, mut input, mut out)?
+}
+
+priv fn geometry(basis: map.world.Basis, mut out: Out) {
+    let own: view map.base.ProvinceGeometry = basis.geometry
+    let bits = Bits.new()
+    for province in 0..own.end() + 1 {
+        bits.u([own.pixel_count(province) ?? std.u32.MAX])
+        bits.i(own.map_position(province) ?? [std.i32.MIN, std.i32.MIN])
+        bits.l(own.center(province) ?? [std.i64.MIN, std.i64.MIN])
+    }
+    bits.u([own.provinces().to_u32(), own.width])
+    out.bits("province middles", move bits)
+    let borders = Bits.new()
+    for at in 0..own.borders.len() {
+        let (one, other, _) = own.borders.nth(at)
+        let points = own.borders.get(one, other) ?? []
+        borders.u([one, other, points.len().to_u32()])
+        for point in points {
+            borders.bytes.push_u16_le(point[0])
+            borders.bytes.push_u16_le(point[1])
+        }
+    }
+    out.bits("province borders", move borders)
+    let boxes = Bits.new()
+    let held = map.base.province_boxes(map.base.ProvinceMap.of(basis.provinces))
+    for id in 0..held.len() {
+        if held[id] is .Some(own_box) {
+            boxes.u([id.to_u32()])
+            boxes.f(own_box)
+        }
+    }
+    out.bits("province boxes", move boxes)
+}
+
+priv fn cameras(basis: map.world.Basis, mut input: Input, mut out: Out) needs { sys.maths.C } fails { Broken } {
+    let size = basis.size()
+    let field = basis.heights()
+    let land = basis.picked_land()
+    let provinces = map.base.ProvinceMap.of(basis.provinces)
+    let count = input.u()
+    let (views, places, picks, admits, holds) = (Bits.new(), Bits.new(), Bits.new(), Bits.new(), Bits.new())
+    let hold = map.base.Hold.new()
+    let free_hold = map.base.Hold.new()
+    for turn in 0..count {
+        let center = input.two()
+        let height = input.f()
+        let free = input.u()
+        let first = input.three()
+        let second = input.three()
+        let (yaw, pitch, roll, fov, near, far) = (first[0], first[1], first[2], second[0], second[1], second[2])
+        let width = input.u()
+        let viewport: [u32; 2] = [width, input.u()]
+        let kind = input.u()
+        let by = input.f()
+        let tilt = input.f()
+        let points: Vec<[f32; 3]> = []
+        for _ in 0..4 { points.push(input.three()) }
+        let screens: Vec<[f32; 2]> = []
+        for _ in 0..4 { screens.push(input.two()) }
+        let third = input.three()
+        let fourth = input.three()
+        let (margin, pad, lean, range, low, high) = (third[0], third[1], third[2], fourth[0], fourth[1], fourth[2])
+        let own = basis.camera
+        own.tilt_lead = tilt
+        own.projection = match kind { 0 => .FitHeight, 1 => .ReferenceHeight(by), _ => .FixedScale(by) }
+        let pose: map.base.Pose = if free == 0 { .Map } else { .Free(map.base.Free { roll, ..map.base.Free.new(yaw, pitch, map.base.Lens { fov_y: fov, near, far }) }) }
+        let camera = map.base.Camera { center, height, map: size, defines: own, pose }
+        let slack = map.base.Slack { pad, turn: lean }
+        views.f(camera.eye())
+        views.f(camera.look_at())
+        views.f(camera.look_direction())
+        for axis in camera.axes() { views.f(axis) }
+        let (right, up) = camera.world_text_axes()
+        views.f(right)
+        views.f(up)
+        let lens = camera.lens_for(viewport)
+        views.f([lens.fov_y, lens.near, lens.far, camera.object_range()])
+        let matrix = camera.view_projection(viewport)
+        views.matrix(matrix)
+        views.matrix(camera.projection(viewport))
+        if camera.inverse(viewport) is .Some(value) {
+            views.u([1])
+            views.matrix(value)
+        } else {
+            views.u([0])
+        }
+        for plane in camera.frustum_planes(viewport) { views.f(plane) }
+        views.u([if (try camera.validate()) is .Ok(_) { 1u32 } else { 0 }])
+        let corners = map.base.corners(camera, viewport, near, far)
+        for corner in corners { views.f(corner) }
+        for point in map.base.in_band(corners, low, high) { views.f(point) }
+        for point in points {
+            places.pair(camera.project(point, viewport))
+            places.pair(camera.project_wrapped(point, viewport))
+            places.f([camera.wrap_offset_with(matrix, point, viewport), camera.icon_distance(point)])
+            places.triple(if camera.project_map_icon(point, viewport, [viewport[0].to_i32(), viewport[1].to_i32()]) is .Some(icon) { .Some([icon.position[0], icon.position[1], icon.depth]) } else { .None })
+            let (x, z) = ((point[0].to_f64() * 100000.0).to_i64(), (point[2].to_f64() * 100000.0).to_i64())
+            places.f([field.surface_height(point[0], point[2]), field.native_height(point[0], point[2]), field.border_height_at_world(point[0], point[2]), field.fixed_height(x, z, size.width.to_i64())])
+            places.u([provinces.at(point[0], point[2]) ?? std.u32.MAX])
+            places.u([provinces.id_at(point[0].to_i32(), point[2].to_i32()) ?? std.u32.MAX])
+        }
+        for screen in screens {
+            places.pair(camera.unproject_ground(screen, viewport))
+            places.f(camera.ray(screen, viewport))
+            places.f(camera.pick_ray(screen, viewport))
+            let picked = map.base.pick(camera, screen, viewport, land) catch { content.Refused { why } => fail Broken { why } }
+            picks.u([picked ?? std.u32.MAX])
+            let held = map.base.motion_ground_point(camera, screen, viewport, land) catch { content.Refused { why } => fail Broken { why } }
+            picks.triple(held)
+        }
+        places.rect(camera.visible_ground(viewport, margin))
+        places.rect(camera.held_ground(viewport, margin, slack))
+        places.rect(camera.reach(viewport, range, [low, high]))
+        let moved = camera
+        moved.clamp_center(viewport)
+        places.camera(moved)
+        moved.pan(screens[0], screens[1], viewport)
+        places.camera(moved)
+        let floored = camera
+        floored.hold_free({ x, z => field.surface_height(x, z) }, margin)
+        places.camera(floored)
+        places.camera(map.base.Camera.opening(size, own, viewport, if turn % 3 == 0 { .Some(center[0]) } else { .None }))
+        let admission = map.base.Admission.held(camera, viewport, slack)
+        let sides = map.base.side_planes(camera, viewport)
+        for at in 0..2u64 {
+            let (a, b) = (points[at * 2], points[at * 2 + 1])
+            let (least, most): ([f32; 3], [f32; 3]) = ([a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2])], [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])])
+            admits.u([yes(admission.admits_box(least, most)), yes(admission.admits([least[0], least[2], most[0], most[2]]))])
+            admits.u([yes(sides.admits_box(least, most, margin))])
+        }
+        for one in map.base.views(camera, viewport) { admits.f(one.center) }
+        for plane in sides.planes { admits.f(plane) }
+        for point in map.base.water_footprint(camera, viewport) { admits.f(point) }
+        admits.f([map.base.seam_shift(camera, viewport)])
+        let next = camera
+        for step in 0..4 {
+            let (chosen, allowed) = hold.at(next, viewport)
+            holds.camera(chosen)
+            holds.f([allowed.pad, allowed.turn])
+            let (free_chosen, free_allowed) = free_hold.at_free_slack(next, viewport, pad + 1.0f32, lean)
+            holds.camera(free_chosen)
+            holds.f([free_allowed.pad, free_allowed.turn])
+            next.center[0] = next.center[0] + margin * 0.1f32
+            if step == 1 { next.height = next.height * 0.99f32 }
+            if next.pose is .Free(turning) { next.pose = .Free(map.base.Free { yaw: turning.yaw + lean * 0.3f32, ..turning }) }
+        }
+        let aimed = map.base.Free.looking_at(points[0], points[1], map.base.Lens.MAP)
+        views.f([aimed.yaw, aimed.pitch])
+    }
+    out.bits("camera views", move views)
+    out.bits("camera places", move places)
+    out.bits("camera picks", move picks)
+    out.bits("camera admission", move admits)
+    out.bits("camera holds", move holds)
+    let pages = Bits.new()
+    for _ in 0..input.u() {
+        let across = input.u()
+        let cell: [u32; 2] = [across, input.u()]
+        let limit = input.u()
+        let index = input.u()
+        match (try map.base.CellPages.plan(cell, limit, "cells")) {
+            .Err(failure) => pages.bytes.push_str(failure.why)
+            .Ok(plan) => {
+                let (page, corner) = plan.locate(index)
+                let (_, uv) = plan.uv(index)
+                pages.u([plan.columns, plan.rows, page, corner[0], corner[1], plan.page_bytes().to_u32(), plan.cell_at(page, uv) ?? std.u32.MAX])
+                pages.f(uv)
+            }
+        }
+    }
+    out.bits("cell pages", move pages)
+}
+
+priv fn yes(value: bool) -> u32 { if value { 1 } else { 0 } }
