@@ -1,0 +1,489 @@
+/// A stretch of the census that one job reads, and what is kept of its divisions from hour to hour.
+///
+/// **What is kept says when it was last another one.** Beside each text and each block of numbers stands the look at which it changed. A row's note takes that number in place of the content: the same
+/// number is the same content, however often it was read again since.
+namespace collector.divisions.panels
+
+/// So many divisions are worth a job of their own, as in Rust.
+priv const SHARE: u64 = 384
+
+/// What a job has to know of the hour. What was kept stands as of the look `since`, or not at all when that is 0.
+@derive(Copy)
+struct Hour { at: collector.observe.events.market.At, since: u32, variants: Variants, has_status: bool }
+/// Once a day some values are read that move all the time, and which nobody watches from hour to hour.
+priv fn Hour.is_daily(hour: Hour) -> bool { hour.at.is_forced || game.number.rem_euclid_i32(hour.at.hour, 24).to_u32() == record.tables.DIVISION_STATUS_DAILY_HOUR }
+
+/// Whether nobody has touched something since the last look, if there was one.
+@inline
+fn is_same(watch: collector.timing.Watch, key: u64, since: u32) -> bool needs { collector.timing.Marking } { since != 0 && watch.is_same(key, since) }
+
+/// A division, and what is known of it. Another address is another division.
+struct Kept {
+    pointer: u64
+    division: u64
+    name: Name
+    /// The block of the game in which its battalions are summed up, 0 as long as its numbers aren't known, with what the state and the movement ask of it in every hour.
+    stat_block: u64
+    maxima: Option<engine.army.DivisionMaxima>
+    speed: Option<i64>
+    /// All its numbers, and its supply. Each is one or none, and in a list: whoever looks into an `Option` copies all of it.
+    numbers: Vec<engine.army.SubUnitDefinitionAttackStats>
+    numbers_at: u32
+    supply: Vec<Supply>
+    supply_at: u32
+    /// Its own experience and its officer's are those of the last daily hour. `.None`: unread, and tried again in the next hour.
+    experience: Option<i64>
+    officer: Option<i64>
+    /// The people it has lost since it was raised, and the template it is changing away from, 0 for none.
+    career: Option<i32>
+    pending: Option<u64>
+    /// These are of the hour at hand. `ordinal` is its place in the list of its country.
+    ordinal: Option<u32>
+    dig_in: Option<i64>
+    commander: Option<[Option<i64>; 6]>
+    transport_speed: Option<i64>
+    history: History
+    source: Source
+}
+/// `inputs` are missing when it couldn't be read; that stands until the next daily hour as well.
+struct Supply { inputs: Option<engine.army.UnitSupplyInputs>, origins: Option<Vec<engine.army.UnitSupplyInputsOrigin>> }
+
+fn Kept.new(pointer: u64, division: u64) -> Kept {
+    Kept {
+        pointer, division, name: Name.nobody(), stat_block: 0, maxima: .None, speed: .None, numbers: [], numbers_at: 0, supply: [], supply_at: 0, experience: .None, officer: .None, career: .None, pending: .None, ordinal: .None, dig_in: .None, commander: .None, transport_speed: .None
+        history: History.new(), source: Source.new()
+    }
+}
+
+struct Part {
+    /// The place of its first division in the census.
+    first: u64
+    kept: Vec<Kept>
+    /// Whether it has other divisions than in the hour before.
+    is_moved: bool
+    /// Reads the state of the divisions, and remembers which of them have orders. It is one, in a list because the plan is joined from a list.
+    states: Vec<engine.army.StatusPart>
+    /// The look at which each army's orders were last touched, the look at which any were, and the look that both are of.
+    orders: Map<u64, u32>
+    any_order: u32
+    ordered_at: u32
+    /// Cleared when a sample of the supply can't be trusted: then all are taken again in the next hour.
+    does_supply_stand: bool
+    geometry: engine.world.GeometryPacket
+    /// What the leaders forbid, by the leader's address, and what they add to digging in, by the list of modifiers, with the leader.
+    bans_of: Map<u64, engine.army.RetreatBans>
+    terms: Map<u64, (u64, i64)>
+    grounds: Grounds
+    wishes: Wishes
+    withheld: collector.memory.Withheld
+    found: Found
+}
+/// What the hour has found.
+struct Found {
+    /// Somebody in the census isn't the division that the census says.
+    has_stranger: bool
+    status: Result<engine.army.DivisionStatus, engine.memory.Refused>
+    movement: Result<engine.army.DivisionMovement, engine.memory.Refused>
+    bans: Result<Vec<engine.army.RetreatBanRow>, BansLost>
+    land: Result<Land, engine.memory.Refused>
+    /// Why nobody knows where the numbers come from.
+    sources: Option<str>
+}
+/// Why nobody knows which divisions may not retreat. `Owners`: the countries of so many divisions couldn't be read.
+enum BansLost { Refused(str), Owners(u64) }
+struct Land { rows: Vec<engine.land.DivisionLandInputsRow>, contributors: Vec<engine.land.DivisionLandInputsContributor> }
+const NOT_READ: str = "division presentation not captured"
+fn Found.nothing() -> Found {
+    Found { has_stranger: false, status: .Err(engine.memory.Refused { why: NOT_READ }), movement: .Err(engine.memory.Refused { why: NOT_READ }), bans: .Err(.Refused(NOT_READ)), land: .Err(engine.memory.Refused { why: NOT_READ }), sources: .Some(NOT_READ) }
+}
+fn Part.new() -> Part {
+    Part {
+        first: 0, kept: [], is_moved: true, states: [engine.army.StatusPart.new()], orders: Map.new(), any_order: 0, ordered_at: 0, does_supply_stand: true, geometry: engine.world.GeometryPacket.vacant(), bans_of: Map.new(), terms: Map.new()
+        grounds: Grounds.new(), wishes: Wishes.new(), withheld: collector.memory.Withheld.nothing(), found: Found.nothing()
+    }
+}
+
+/// Lays the census out among the parts, so that each division finds what was kept of it. Answers whether anybody has moved, came or went. `gone` hears of those that went.
+fn lay_out(mut parts: Vec<Part>, seeds: [engine.army.DivisionSeed], mut gone: Vec<u64>) -> bool {
+    let has_moved = parts.is_empty()
+    let first: u64 = 0
+    for i in 0..parts.len() {
+        parts[i].first = first
+        parts[i].is_moved = false
+        let count = parts[i].kept.len()
+        let is_last = i + 1 == parts.len()
+        if parts[i].stands(seeds, first) && (!is_last || first + count == seeds.len()) {
+            first += count
+            continue
+        }
+        let end = if is_last { seeds.len() } else { begin_of(parts[i + 1].kept, seeds, first, count) }
+        parts[i].move_to(seeds[first..end], mut gone)
+        first = end
+        has_moved = true
+    }
+    let count = parts.len()
+    if count == 0 || parts.any({ part => part.kept.len() > SHARE * 2 || (part.kept.is_empty() && count > 1) }) || (count > 1 && seeds.len() * 2 < SHARE * count) {
+        if count == 0 {
+            parts.push(Part.new())
+            parts[0].move_to(seeds, mut gone)
+        }
+        cut_anew(mut parts)
+        has_moved = true
+    }
+    has_moved
+}
+priv fn Part.stands(part: Part, seeds: [engine.army.DivisionSeed], first: u64) -> bool {
+    if first + part.kept.len() > seeds.len() { return false }
+    for i in 0..part.kept.len() { if seeds[first + i].division != part.kept[i].division || seeds[first + i].pointer != part.kept[i].pointer { return false } }
+    true
+}
+/// Where the next part begins: at the first of its divisions that is still there. Whoever is new before it goes to the part at hand.
+priv fn begin_of(next: [Kept], seeds: [engine.army.DivisionSeed], first: u64, count: u64) -> u64 {
+    let end = std.num.min(seeds.len(), first + count * 2 + 64)
+    for one in next[..std.num.min(next.len(), 8)] {
+        for at in first..end { if seeds[at].division == one.division && seeds[at].pointer == one.pointer { return at } }
+    }
+    std.num.min(seeds.len(), first + count)
+}
+/// Takes over these divisions. Those that it had already keep what is known of them.
+priv fn Part.move_to(mut part: Part, seeds: [engine.army.DivisionSeed], mut gone: Vec<u64>) {
+    let old = std.mem.take(mut part.kept)
+    let places: Map<u64, u64> = Map.with_capacity(old.len())
+    for i in 0..old.len() { places.insert(old[i].division, i) }
+    let stays: Vec<bool> = Vec.filled(old.len(), false)
+    part.kept.reserve(seeds.len())
+    for seed in seeds {
+        let one = Kept.new(seed.pointer, seed.division)
+        if places.lookup(seed.division) is .Some(at) && !stays[at] {
+            stays[at] = true
+            if old[at].pointer == seed.pointer { std.mem.swap(mut one, mut old[at]) }
+        }
+        part.kept.push(move one)
+    }
+    for i in 0..old.len() { if !stays[i] { gone.push(old[i].division) } }
+    part.is_moved = true
+}
+/// Cuts the divisions anew into parts of about as many each. What is known of a division goes along, what a part knew besides is read again.
+priv fn cut_anew(mut parts: Vec<Part>) {
+    let all: Vec<Kept> = []
+    let withheld = collector.memory.Withheld.nothing()
+    let old = std.mem.take(mut parts)
+    for part in move old {
+        let Part { kept, withheld: own, .. } = move part
+        all.append_move(move kept)
+        withheld.add(own)
+    }
+    let count = std.num.max((all.len() + SHARE - 1) / SHARE, 1)
+    let share = std.num.max((all.len() + count - 1) / count, 1)
+    let first: u64 = 0
+    parts.push(Part.new())
+    parts[0].withheld = move withheld
+    for one in move all {
+        let last = parts.len() - 1
+        if parts[last].kept.len() == share {
+            first += share
+            parts.push(Part.new())
+            parts[last + 1].first = first
+            parts[last + 1].kept.push(move one)
+        } else { parts[last].kept.push(move one) }
+    }
+}
+
+/// Reads everything that lies with these divisions. `edits` are the entries of histories that were written over.
+fn Part.read(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, edits: Option<[u64]>) needs { collector.core.Reading } {
+    // Out of the way, so that the rest can change while it is noted what this build withholds.
+    let withheld = std.mem.replace(mut part.withheld, collector.memory.Withheld.nothing())
+    part.found = Found.nothing()
+    if hour.has_status {
+        let blocks: Vec<Option<engine.army.CommanderBlock>> = withheld.reading(.DivisionStatus, { =>
+            read_names(mut part.kept, seeds, hour)
+            part.read_state(seeds, hour)
+            part.read_service(seeds, hour)
+            part.read_dig_in(seeds, hour)
+        })
+        withheld.reading(.DivisionRetreatBans, { => part.read_bans(seeds, hour, blocks) })
+        withheld.reading(.DivisionLandInputs, { => part.read_land(seeds) })
+        withheld.reading(.DivisionHistory, { => read_histories(mut part.kept, seeds, hour, edits) })
+        withheld.reading(.DivisionStatus, { => part.read_shared(seeds, hour) })
+    }
+    withheld.reading(.DivisionMovement, { => part.read_movement(seeds, hour) })
+    part.withheld = move withheld
+}
+
+/// The state of each division, its numbers and its supply.
+///
+/// **Vouched for by** `ARMY_STATS` at the division, for its numbers, and `ORDER_MEMBERS` for whether it has an order. Everything else in the state is read every hour. The supply is a sample of the last daily
+/// hour, or of the hour in which the division was new.
+priv fn Part.read_state(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) needs { collector.core.Reading } {
+    let held: Vec<Option<engine.army.DivisionMaxima>> = Vec.with_capacity(seeds.len())
+    let wants: Vec<bool> = Vec.with_capacity(seeds.len())
+    let torn: Vec<u64> = []
+    let takes_all = hour.is_daily() || !part.does_supply_stand
+    for i in 0..seeds.len() {
+        let maxima: Option<engine.army.DivisionMaxima> = .None
+        if part.kept[i].stat_block != 0 && seeds[i].stat_block == .Some(part.kept[i].stat_block) && is_same(collector.observe.changes.divisions.ARMY_STATS, seeds[i].pointer, hour.since) { maxima = part.kept[i].maxima } else { torn.push(i) }
+        held.push(maxima)
+        part.kept[i].ordinal = seeds[i].country_ordinal
+        wants.push(takes_all || part.kept[i].supply.is_empty())
+    }
+    let plan = try engine.army.StatusPlan.read(hour.at.game, seeds, .Rows(seeds.len()), held)
+    let status: Result<engine.army.DivisionStatus, engine.memory.Refused> = match plan {
+        .Ok(found) => part.capture_state(seeds, found, wants, hour)
+        .Err(refused) => .Err(refused.clone())
+    }
+    if status is .Ok(found) {
+        for i in 0..seeds.len() { if wants[i] { part.kept[i].keep_supply(supply_of(found, i), hour.at.look) } }
+        part.does_supply_stand = true
+    }
+    part.found.status = move status
+    for i in torn {
+        let numbers: Vec<engine.army.SubUnitDefinitionAttackStats> = []
+        let maxima: Option<engine.army.DivisionMaxima> = .None
+        let block: u64 = if seeds[i].division != 0 { seeds[i].stat_block ?? 0 } else { 0 }
+        if block != 0 {
+            if plan is .Ok(found) { maxima = found.maxima(i) }
+            let stats = try engine.army.SubUnitDefinition.capture_attack_stats(block, maxima)
+            if move stats is .Ok(read) { numbers.push(move read) }
+        }
+        part.kept[i].stat_block = if numbers.is_empty() { 0 } else { block }
+        part.kept[i].maxima = maxima
+        part.kept[i].keep_numbers(move numbers, hour.at.look)
+    }
+}
+priv fn Part.capture_state(mut part: Part, seeds: [engine.army.DivisionSeed], plan: engine.army.StatusPlan, wants: [bool], hour: Hour) -> Result<engine.army.DivisionStatus, engine.memory.Refused> needs { collector.core.Reading } {
+    let since = part.ordered_at
+    // A look that fails leaves nothing that the next one could go on from.
+    part.ordered_at = 0
+    let is_quiet = since != 0 && collector.observe.changes.orders.ORDER_MEMBERS.is_quiet(since)
+    if !is_quiet { part.any_order = hour.at.look }
+    let states = std.mem.take(mut part.states)
+    let asked: Mutex<Vec<(u64, u32)>> = Mutex.new([])
+    provide { Ordered(part.orders, since, hour.at.look, part.any_order, asked) } { states[0].capture(hour.at.game, seeds, 0, seeds.len(), plan, [], .Some(wants)) }
+    // Nobody was asked for an army that no division is in, unless nobody had to be asked at all.
+    if !is_quiet { part.orders = Map.new() }
+    for (group, at) in Mutex.into_inner(move asked) { part.orders.insert(group, at) }
+    part.ordered_at = hour.at.look
+    let status = try engine.army.DivisionStatus.join(plan, states)
+    part.states = move states
+    status
+}
+/// When the orders of an army were last touched. `asked` hears which armies there are.
+layer Ordered(known: view Map<u64, u32>, since: u32, look: u32, any: u32, asked: view Mutex<Vec<(u64, u32)>>): engine.army.MembershipSignals needs { collector.timing.Marking } {
+    fn quiet() -> Option<(u64, u64)> { .Some((1, any.to_u64())) }
+    fn group(group: u64) -> Option<(u64, u64)> {
+        let at = look
+        if known.lookup(group) is .Some(before) && is_same(collector.observe.changes.orders.ORDER_MEMBERS, group, since) { at = before }
+        Mutex.with(asked) { mut all => all.push((group, at)) }
+        .Some((1, at.to_u64()))
+    }
+}
+priv fn supply_of(status: engine.army.DivisionStatus, place: u64) -> Supply {
+    let origins: Option<Vec<engine.army.UnitSupplyInputsOrigin>> = .None
+    if status.supply_origins(status.rows[place]) is .Some(all) { origins = .Some(all.to_vec()) }
+    Supply { inputs: status.rows[place].supply, origins }
+}
+priv fn Kept.keep_supply(mut kept: Kept, move now: Supply, look: u32) {
+    if kept.supply.is_empty() || !kept.supply[0].shows_same(now) { kept.supply_at = look }
+    kept.supply.clear()
+    kept.supply.push(move now)
+}
+/// Whether the recording keeps the same of both. It rounds the amounts, and their last digits move all the time.
+fn Supply.shows_same(supply: Supply, other: Supply) -> bool {
+    let is_alike = if supply.inputs is .Some(mine) && other.inputs is .Some(theirs) { shown(mine) == shown(theirs) } else { supply.inputs.is_none() && other.inputs.is_none() }
+    if !is_alike { return false }
+    let .Some(mine) = supply.origins else { return other.origins.is_none() }
+    let .Some(theirs) = other.origins else { return false }
+    if mine.len() != theirs.len() { return false }
+    let step = record.tables.base.UnitSupplyInputs.STEP
+    for i in 0..mine.len() {
+        if mine[i].province != theirs[i].province || step.round(mine[i].requested) != step.round(theirs[i].requested) || step.round(mine[i].received) != step.round(theirs[i].received) { return false }
+    }
+    true
+}
+priv fn shown(inputs: engine.army.UnitSupplyInputs) -> [i64; 11] {
+    let step = record.tables.base.UnitSupplyInputs.STEP
+    let demands = [inputs.division_demand, inputs.airplane_demand, inputs.ship_demand]
+    let amounts: [i64; 11] = [step.round(inputs.asked), step.round(inputs.received), step.round(inputs.from_state), step.round(inputs.air_drops), step.round(inputs.disruption), 0, 0, 0, 0, 0, 0]
+    for i in 0u64..3 {
+        amounts[5 + i * 2] = demands[i].count.to_i64()
+        amounts[6 + i * 2] = step.round(demands[i].value)
+    }
+    amounts
+}
+priv fn Kept.keep_numbers(mut kept: Kept, move now: Vec<engine.army.SubUnitDefinitionAttackStats>, look: u32) {
+    if kept.numbers != now { kept.numbers_at = look }
+    kept.numbers = move now
+    kept.speed = kept.word(record.tables.domains.land.DivisionPanelStatsRow.MAXIMUM_SPEED)
+}
+
+/// Whether experience is told as soon as it changes (pull request 1949). Today's app tells it once a day, so this waits until both have been compared.
+priv const IS_EXPERIENCE_HOURLY: bool = false
+
+/// What a division and its officer have learnt, whom it has lost and what it is changing away from.
+///
+/// **Vouched for by** `UNIT_HISTORIES` and `ARMY_EXPERIENCE` for its losses, and `ARMY_PROGRESSION` for the template, each at the division. Both kinds of experience are of the last daily hour, touched or not,
+/// unless `IS_EXPERIENCE_HOURLY`: then they are read again after a touch, `ARMY_EXPERIENCE` at the division and `UNIT_HISTORIES` at its officer.
+priv fn Part.read_service(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) needs { collector.core.Reading } {
+    let vtables = engine.land.SeedVtables.resolve()
+    let is_daily = hour.is_daily()
+    let asked: Vec<u64> = []
+    for i in 0..seeds.len() {
+        if (try engine.land.UnitHistory.validate_seed_with(vtables, seeds[i])).is_err() {
+            part.found.has_stranger = true
+            part.kept[i].experience = .None
+            part.kept[i].officer = .None
+            part.kept[i].career = .None
+            part.kept[i].pending = .None
+            continue
+        }
+        let pointer = seeds[i].pointer
+        let has_learnt = IS_EXPERIENCE_HOURLY && !is_same(collector.observe.changes.divisions.ARMY_EXPERIENCE, pointer, hour.since)
+        let has_taught = IS_EXPERIENCE_HOURLY && !is_same(collector.observe.changes.divisions.UNIT_HISTORIES, pointer.wrapping_add(engine.parts.UnitHistory.OFFICER.offset), hour.since)
+        if is_daily || has_learnt || part.kept[i].experience.is_none() { part.kept[i].experience = seeds[i].experience }
+        if part.kept[i].pending.is_none() || !is_same(collector.observe.changes.divisions.ARMY_PROGRESSION, pointer, hour.since) { part.kept[i].pending = (try engine.army.Army.pending_template(pointer)).ok() }
+        if is_daily || has_taught { part.kept[i].officer = .None }
+        if !is_same(collector.observe.changes.divisions.UNIT_HISTORIES, pointer, hour.since) || !is_same(collector.observe.changes.divisions.ARMY_EXPERIENCE, pointer, hour.since) { part.kept[i].career = .None }
+        if part.kept[i].officer.is_none() || part.kept[i].career.is_none() { asked.push(i) }
+    }
+    if asked.is_empty() { return }
+    let pointers: Vec<u64> = [seeds[i].pointer for i in asked]
+    let read = engine.land.UnitHistory.batch_officer_and_career(pointers)
+    for n in 0..asked.len() {
+        let i = asked[n]
+        if part.kept[i].officer.is_none() && read[n].0 is .Ok(experience) { part.kept[i].officer = .Some(experience) }
+        if part.kept[i].career.is_none() && read[n].1 is .Ok(losses) { part.kept[i].career = .Some(losses) }
+    }
+}
+
+/// How fast each division digs in, and which of its commander's two sets it goes by. **Vouched for by** `RETREAT_BANS` at the leader, who adds to it.
+priv fn Part.read_dig_in(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) -> Vec<Option<engine.army.CommanderBlock>> needs { collector.core.Reading } {
+    let before = std.mem.replace(mut part.terms, Map.new())
+    let memo = engine.army.DigInMemo.new()
+    let met: Vec<(u64, u64, i64)> = []
+    let blocks: Vec<Option<engine.army.CommanderBlock>> = Vec.with_capacity(seeds.len())
+    for i in 0..seeds.len() {
+        let leader = leader_of(seeds[i])
+        // The memo asks once for each set, whoever goes by it.
+        let read = try memo.factor(seeds[i]) { set =>
+            let term = term_of(before, set, leader, hour.since)
+            if term is .Ok(found) { met.push((set, leader, found)) }
+            term
+        }
+        if read is .Ok(found) {
+            part.kept[i].dig_in = .Some(found.0)
+            blocks.push(.Some(found.1))
+        } else {
+            part.kept[i].dig_in = .None
+            blocks.push(.None)
+        }
+    }
+    for (set, leader, term) in met { part.terms.insert(set, (leader, term)) }
+    blocks
+}
+priv fn leader_of(seed: engine.army.DivisionSeed) -> u64 {
+    let .Some(selected) = seed.selected else { return 0 }
+    let .Some(.Ok(leader)) = selected.leader else { return 0 }
+    leader
+}
+priv fn term_of(before: Map<u64, (u64, i64)>, set: u64, leader: u64, since: u32) -> Result<i64, engine.memory.Refused> needs { collector.core.Reading } {
+    if leader != 0 && before.lookup(set) is .Some(known) && known.0 == leader && is_same(collector.observe.changes.leaders.RETREAT_BANS, leader, since) { return .Ok(known.1) }
+    try engine.army.ArmyLeader.entrenchment(set)
+}
+
+/// Which divisions may not retreat, and what else a commander does to the speed of his. **Vouched for by** `RETREAT_BANS` at the leader.
+priv fn Part.read_bans(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour, blocks: [Option<engine.army.CommanderBlock>]) needs { collector.core.Reading } {
+    for one in mut part.kept { one.commander = .None }
+    let before = std.mem.replace(mut part.bans_of, Map.new())
+    let rows: Vec<engine.army.RetreatBanRow> = []
+    let read = engine.country.CountryReader.new(hour.at.game) catch { engine.memory.Refused { why } => {
+        part.found.bans = .Err(.Refused(why.clone()))
+        return
+    } }
+    let commanders = engine.army.Commanders.capture(seeds, .Rows(seeds.len()), { raw => try read.link(raw) }, mut rows, { leader => ban_of(before, leader, hour.since) }) catch {
+        engine.memory.Refused { why } => {
+            part.found.bans = .Err(.Refused(why.clone()))
+            return
+        }
+        engine.army.OwnersUnknown { divisions } => {
+            part.found.bans = .Err(.Owners(divisions))
+            return
+        }
+    }
+    part.found.bans = .Ok(move rows)
+    for one in commanders.bans() { if one is .Ok(.Some(bans)) { part.bans_of.insert(bans.leader, bans) } }
+    for i in 0..seeds.len() { if blocks[i] is .Some(block) { part.kept[i].commander = commanders.movement(i, seeds[i].division, block) } }
+}
+priv fn ban_of(before: Map<u64, engine.army.RetreatBans>, leader: u64, since: u32) -> Option<engine.army.RetreatBans> needs { collector.timing.Marking } {
+    if !is_same(collector.observe.changes.leaders.RETREAT_BANS, leader, since) { return .None }
+    before.lookup(leader)
+}
+
+/// Where the men of each division come from. Nobody watches that, so it is read every hour.
+priv fn Part.read_land(mut part: Part, seeds: [engine.army.DivisionSeed]) needs { engine.memory.Game } {
+    let land = Land { rows: [], contributors: [] }
+    let read = try engine.land.DivisionLandInputs.capture(seeds, .Rows(seeds.len()), mut land.rows, mut land.contributors)
+    part.found.land = if read is .Err(refused) { .Err(refused.clone()) } else { .Ok(move land) }
+}
+
+priv fn Part.read_shared(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) needs { collector.core.Reading } {
+    let countries = engine.country.CountryReader.new(hour.at.game) catch { engine.memory.Refused { why } => {
+        part.found.sources = .Some(why.clone())
+        return
+    } }
+    part.found.sources = .None
+    read_sources(mut part.kept, seeds, hour, countries, mut part.grounds, mut part.wishes, part.is_moved)
+}
+
+/// The ways of the divisions, every hour. The numbers of provinces that were checked once are kept for the world.
+priv fn Part.read_movement(mut part: Part, seeds: [engine.army.DivisionSeed], hour: Hour) needs { engine.memory.Game } {
+    if (try part.geometry.begin(hour.at.game)).is_ok() { part.geometry.hold_identities(hour.at.world) }
+    let movement = try engine.army.DivisionMovement.capture(hour.at.game, seeds, .Rows(seeds.len()), mut part.geometry, true)
+    // Those that sail, whose country's ships carry them, and the region they are in.
+    let sailing: Vec<(u64, u32, engine.ship.TransportRegion)> = []
+    let regions: Map<u64, engine.ship.TransportRegion> = Map.new()
+    if movement is .Ok(found) {
+        for i in 0..seeds.len() {
+            part.kept[i].transport_speed = .None
+            if found.rows[i].naval_transfer != 0 && (try sails(seeds[i], mut regions)) is .Ok(leg) { sailing.push((i, leg.0, leg.1)) }
+        }
+    }
+    part.found.movement = move movement
+    if sailing.is_empty() { return }
+    let speeds = speeds_at_sea(hour.at.game, sailing)
+    for one in sailing { part.kept[one.0].transport_speed = speeds.lookup(pair_of(one.1, one.2.id)) }
+}
+priv fn sails(seed: engine.army.DivisionSeed, mut regions: Map<u64, engine.ship.TransportRegion>) -> (u32, engine.ship.TransportRegion) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let owner = collector.divisions.known(seed.logical_owner, "division transport owner unavailable")?
+    let place = collector.divisions.known(seed.location, "division transport location unavailable")?
+    let pointer = collector.divisions.known(engine.memory.Object<engine.world.Province> { address: place }.read(engine.world.Province.STRATEGIC_REGION), "division transport region pointer unavailable")?
+    if regions.lookup(pointer) is .Some(known) { return (owner, known) }
+    let id = collector.divisions.known(engine.world.StrategicRegion.id(pointer)?, "division transport source region absent")?
+    let sea = engine.ship.TransportRegion { id, pointer }
+    regions.insert(pointer, sea)
+    (owner, sea)
+}
+/// How fast each country's transports are in each region that somebody sails, by both numbers.
+priv fn speeds_at_sea(state: u64, sailing: [(u64, u32, engine.ship.TransportRegion)]) -> Map<u64, i64> needs { engine.memory.Game } {
+    let regions: Vec<engine.ship.TransportRegion> = [one.2 for one in sailing]
+    regions.sort_by { a, b => a.id.cmp(b.id) }
+    regions.dedup_by { a, b => a.id == b.id }
+    let wanted: Vec<u64> = [pair_of(one.1, one.2.id) for one in sailing]
+    wanted.sort()
+    wanted.dedup()
+    let speeds: Map<u64, i64> = Map.new()
+    let cache = engine.ship.SpeedCache.new()
+    cache.begin(regions.len())
+    let first: u64 = 0
+    while first < wanted.len() {
+        let owner = (wanted[first] >> 32).to_u32()
+        let picked: Vec<u64> = []
+        while first < wanted.len() && (wanted[first] >> 32).to_u32() == owner {
+            let id = wanted[first].to_u32()
+            picked.push(regions.view_of().partition_point({ one => one.id < id }))
+            first += 1
+        }
+        engine.ship.NavalUnitTransferSpeeds.movement_speeds_inputs(state, owner, regions, picked, mut cache) { sea, speed => if speed is .Ok(inputs) { speeds.insert(pair_of(owner, sea.id), inputs.evaluate()) } }
+    }
+    cache.finish()
+    speeds
+}
