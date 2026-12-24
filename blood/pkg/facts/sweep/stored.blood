@@ -1,0 +1,100 @@
+/// How findings stand in the recording: each run that ended has a table `finding.NAME` for each, with the version of the sweep that made
+/// it, and in it one row with the finding's bytes. A finding that is not there, that another version made or that cannot be read is made
+/// anew by whoever needs it (`facts.all.found_in`), so a recording answers the same with and without them.
+namespace facts.sweep
+
+/// What a sweep leaves behind for good. It has a name and a version, and it can be told whether bytes from a file make sense.
+pub trait Lasting {
+    /// Small letters and hyphens; it never changes.
+    fn name() -> str
+    /// Goes up whenever the sweep would tell something else, or its bytes another way. Recordings with an older one are swept again.
+    fn version() -> u32
+    /// Whether every place, number and hour in it names something that is there, for a run from hour `first` to hour `through`. What an
+    /// answer indexes with or stops the program for is looked at here and nowhere else.
+    fn is_sound(found: Self, first: i32, through: i32) -> bool
+}
+
+/// Whether hours never go back and all lie in a run. For `Lasting.is_sound`.
+pub fn in_hours(hours: [i32], first: i32, through: i32) -> bool {
+    let before = first
+    for hour in hours {
+        if hour < before || hour > through { return false }
+        before = hour
+    }
+    true
+}
+
+/// The bytes of a finding, before the recording packs them.
+pub fn bytes_of<T: Lasting + record.rows.Value>(found: T) -> Vec<u8> fails { record.Invalid } {
+    let out = std.bytes.Bytes.new()
+    record.rows.Value.put(found, mut out)?
+    out.view_of().to_vec()
+}
+/// A finding from its bytes, or nothing when they are not all of one and only one, or name something that is not there.
+pub fn from_bytes<T: Lasting + record.rows.Value>(bytes: [u8], first: i32, through: i32) -> Option<T> from {} {
+    let at: u64 = 0
+    let read: Result<T, record.Invalid> = try record.rows.Value.take(bytes, mut at)
+    match move read {
+        .Ok(found) => if at == bytes.len() && found.is_sound(first, through) { .Some(move found) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// The table for `record.write.Writer.add_found` and `treat`. `nanoseconds`: what an open saves that finds it (`work_of`).
+pub fn table_of<T: Lasting + record.rows.Value>(found: T, run: u32, nanoseconds: u64) -> record.write.FoundTable fails { record.Invalid } {
+    let bytes = bytes_of(found)?
+    let cell = record.file.Plane.with_capacity(.Bytes, 1)
+    let worth = nanoseconds / std.num.max(bytes.len(), 1)
+    cell.put_bytes(0, bytes) catch { _ => fail record.Invalid { why: "a finding of more than 4 GiB" } }
+    record.write.FoundTable { run, name: table_name(Lasting.name<T>()), version: Lasting.version<T>(), keys: [record.file.Key { high: 0, low: 0 }], columns: [move cell], born: .None, worth }
+}
+/// What the names of these tables begin with, so that nobody takes them for those that the Rust app works out hour by hour.
+priv const PREFIX: str = "finding."
+fn table_name(name: str) -> str { "$PREFIX$name" }
+
+/// About how long a sweep over some columns of a run takes on one thread, in nanoseconds: a change that is heard costs about as much on
+/// every computer as 100 bytes that are unpacked, and that rate decides only which findings go when there is no room for all of them.
+pub fn work_of(container: record.file.Container, run: record.file.Run, fields: [facts.kit.Field], mut unpacker: record.file.Unpacker) -> u64 needs { record.file.Reading } {
+    let changes: u64 = 0
+    for wanted in facts.kit.wanted(fields) {
+        let .Some(table) = run.directory.table(.Recorded(wanted.table)) else { continue }
+        for column in table.columns {
+            let is_read = match column.field { .Alive => true, .Value(number) => wanted.fields.any({ field => field.column == number }), _ => false }
+            if !is_read { continue }
+            for year in 0..=record.file.year_of(run.directory.first, run.directory.through) {
+                let epochs = container.epochs_of_year(column, run.directory.first, year, mut unpacker) catch { _ => continue }
+                for epoch in epochs.entries { changes = changes.saturating_add(epoch.changes.to_u64() + epoch.keys.to_u64()) }
+            }
+        }
+    }
+    changes.saturating_mul(NANOSECONDS_A_CHANGE)
+}
+priv const NANOSECONDS_A_CHANGE: u64 = 100
+
+/// The bytes of some findings of a run as the recording holds them, by their place in `wanted`, which gives their names and versions.
+/// Nothing where the run has none of that version, or where it cannot be read. A run that goes on being recorded has none that count.
+pub fn held_in(on: record.file.Recording, run: record.file.Run, wanted: [(str, u32)]) -> Vec<Option<Vec<u8>>> needs { record.file.Reading, std.tasks.Tasks } {
+    let held: Vec<Option<Vec<u8>>> = [Option<Vec<u8>>.None for _ in wanted]
+    if !run.directory.finished { return held }
+    let wishes: Vec<record.hour.Wish> = []
+    let places: Vec<u64> = []
+    for at in 0..wanted.len() {
+        let .Some(table) = form_of(on.container.root.forms, table_name(wanted[at].0), wanted[at].1) else { continue }
+        if run.directory.table(table) is .None { continue }
+        wishes.push(record.hour.Wish { table, fields: [.Value(0)], rows: .All })
+        places.push(at)
+    }
+    if wishes.is_empty() { return held }
+    let read = record.hour.read(on, record.hour.Kept.nothing(), wishes, [record.file.RunHour { run: run.directory.run, hour: run.directory.through }])
+    for at in 0..read.len() {
+        let planes: view record.hour.Planes = read[at]
+        if planes.standing != .Complete || planes.columns.len() != 1 || planes.len() != 1 { continue }
+        if planes.columns[0].kind != .Bytes || planes.columns[0].state(0) != .Value { continue }
+        held[places[at]] = .Some(planes.columns[0].bytes(0).to_vec())
+    }
+    held
+}
+priv fn form_of(forms: [record.file.Form], name: str, version: u32) -> Option<record.file.TableId> {
+    let at = forms.find_index({ form => form.derived && form.name == name })?
+    if forms[at].version == version { .Some(.Form(at.to_u16())) } else { .None }
+}

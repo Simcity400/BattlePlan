@@ -29,8 +29,8 @@ priv fn Walk.new(table: u64, rows: u64, plane: u32, field: record.file.Field, ki
 }
 
 /// Leads the sweeps through one run. One year of the run is unpacked at a time. In the hours that something damaged answers
-/// for, its table stands as not available. Fails when the recording was written anew, or cannot be read at the moment.
-pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, mut unpacker: record.file.Unpacker) needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
+/// for, its table stands as not available; the answer is whether there was nothing damaged. Fails when the recording was written anew, or cannot be read at the moment.
+pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, mut sweeps: Vec<S>, mut unpacker: record.file.Unpacker) -> bool needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let fields: Vec<facts.kit.Field> = []
     for sweep in sweeps { for field in sweep.reads() { fields.push(field) } }
     let tables = facts.kit.wanted(fields)
@@ -68,6 +68,12 @@ pub fn sweep<S: Sweep>(recording: record.file.Recording, run: record.file.Run, m
         }
     }
     for sweep in mut sweeps { sweep.end(through) }
+    walks.all({ walk => walk.readable.is_whole() }) && every_key_read(run, tables, keyed)
+}
+/// Whether the keys could be read of every table that the run has.
+priv fn every_key_read(run: record.file.Run, tables: [facts.kit.Wanted], keyed: [bool]) -> bool {
+    for at in 0..tables.len() { if !keyed[at] && run.directory.table(.Recorded(tables[at].table)) is .Some(_) { return false } }
+    true
 }
 
 priv fn Walk.go_to(mut walk: Walk, hour: i32, mut past: Past) {
@@ -172,7 +178,7 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
                 let told = try container.epochs_of_year(column, run.directory.first, year, mut unpacker)
                 match move told {
                     .Ok(epochs) => list = move epochs
-                    .Err(why) => if is_damage(why) { walk.readable.end_before(year_start(run.directory.first, year)) } else { fail why }
+                    .Err(why) => if is_damage(why) { walk.readable.lose_from(year_start(run.directory.first, year)) } else { fail why }
                 }
             }
         }
@@ -186,12 +192,13 @@ priv fn read_year(container: record.file.Container, run: record.file.Run, tables
     for result in move heard {
         match move result {
             .Ok(heard) => {
-                let Heard { changes, held, spans } = move heard
+                let Heard { changes, held, spans, is_whole } = move heard
                 walks[at].changes.go_on_with(move changes)
                 walks[at].held = move held
                 for span in spans { walks[at].readable.go_on(span.0, span.1) }
+                if !is_whole { walks[at].readable.has_lost = true }
             }
-            .Err(why) => if is_damage(why) { walks[at].readable.end_before(year_start(run.directory.first, year)) } else { fail why }
+            .Err(why) => if is_damage(why) { walks[at].readable.lose_from(year_start(run.directory.first, year)) } else { fail why }
         }
         at += 1
     }

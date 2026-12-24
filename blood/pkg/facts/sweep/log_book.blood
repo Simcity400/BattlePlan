@@ -1,0 +1,68 @@
+/// How a sweep writes down the rows of a log. What the rows say is the finding's own; here stands what every log needs so that a page of it
+/// can be asked for (`facts.kit.LogRows`): when each came, by what it is chosen, when it became another one, and in which hours nobody knows.
+namespace facts.sweep
+
+pub struct LogBook { rows: facts.kit.LogRows, dark: Option<u32> }
+pub fn LogBook.new() -> LogBook { LogBook { rows: facts.kit.LogRows.nothing(), dark: .None } }
+
+/// Says for each hour that the sweep is called for whether the log can be told in it. `dark`: why not.
+pub fn LogBook.tell(mut book: LogBook, hour: i32, dark: Option<str>) {
+    let why: Option<u32> = if dark is .Some(text) { .Some(place_of(mut book.rows.reasons, text)) } else { .None }
+    if why == book.dark { return }
+    close(mut book.rows.dark, hour)
+    if why is .Some(number) { book.rows.dark.push(facts.kit.DarkHours { first: hour, last: std.i32.MAX, why: number }) }
+    book.dark = why
+}
+/// A row came in this hour, which is no earlier than that of the row before. Returns its place.
+pub fn LogBook.born(mut book: LogBook, hour: i32, id: u64) -> u32 {
+    let count = book.rows.born.len()
+    assert count == 0 || book.rows.born[count - 1].hour <= hour
+    book.rows.born.push(facts.kit.Birth { hour, id })
+    count.to_u32()
+}
+/// From an hour on the row is found under a value of a column, such as a country that has a part in it. Said once for each value.
+pub fn LogBook.choose(mut book: LogBook, row: u32, column: u8, value: u64, since: i32) { book.rows.chosen.push(facts.kit.Chosen { column: column.to_u32(), value, row, since }) }
+/// The row says something else from this hour on.
+pub fn LogBook.amend(mut book: LogBook, row: u32, hour: i32) {
+    let count = book.rows.amended.len()
+    if count > 0 && book.rows.amended[count - 1] == (facts.kit.Amended { hour, row }) { return }
+    book.rows.amended.push(facts.kit.Amended { hour, row })
+}
+/// The rows of the run, which ended with hour `through`.
+pub fn LogBook.finish(mut book: LogBook, through: i32) -> facts.kit.LogRows {
+    close(mut book.rows.dark, through.saturating_add(1))
+    let rows = std.mem.replace(mut book.rows, facts.kit.LogRows.nothing())
+    rows.chosen.sort_by_key { chosen => order_of(chosen) }
+    rows.chosen.dedup()
+    rows
+}
+priv fn order_of(chosen: facts.kit.Chosen) -> (u32, u64, u32, i32) { (chosen.column, chosen.value, chosen.row, chosen.since) }
+
+/// Ends the last dark hours with the one before `hour`.
+fn close(mut dark: Vec<facts.kit.DarkHours>, hour: i32) {
+    let count = dark.len()
+    if count > 0 && dark[count - 1].last == std.i32.MAX { dark[count - 1].last = hour.saturating_sub(1) }
+}
+/// The place of a text among some, each once.
+fn place_of(mut texts: Vec<Vec<u8>>, text: str) -> u32 {
+    let bytes = std.bytes.of_str(text)
+    if texts.find_index({ held => held == bytes }) is .Some(at) { return at.to_u32() }
+    texts.push(bytes)
+    texts.len().to_u32() - 1
+}
+
+/// Whether the rows of a log out of a file make sense. `count`: how many rows the finding has.
+pub fn is_sound_log(rows: facts.kit.LogRows, count: u64, first: i32, through: i32) -> bool {
+    let born: Vec<i32> = [birth.hour for birth in rows.born]
+    let amended: Vec<i32> = [change.hour for change in rows.amended]
+    born.len() == count && in_hours(born, first, through) && in_hours(amended, first, through)
+        && rows.amended.all({ change => change.row.to_u64() < count }) && rows.chosen.all({ chosen => chosen.row.to_u64() < count }) && is_sound_dark(rows.dark, rows.reasons.len(), first, through)
+}
+fn is_sound_dark(dark: [facts.kit.DarkHours], reasons: u64, first: i32, through: i32) -> bool {
+    let next = first
+    for hours in dark {
+        if hours.first < next || hours.last < hours.first || hours.last > through || hours.why.to_u64() >= reasons { return false }
+        next = hours.last.saturating_add(1)
+    }
+    true
+}

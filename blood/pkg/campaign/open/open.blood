@@ -120,7 +120,7 @@ priv fn Campaign.find(mut campaign: Campaign, datasets: [facts.all.Dataset]) nee
 priv fn find_in(recording: record.file.Recording, run: record.file.Run, wanted: [facts.all.Finding]) -> facts.all.Found needs { record.file.Reading, std.tasks.Tasks } fails { record.file.Refused } {
     let unpacker = record.file.Unpacker.open()
     defer unpacker.close()
-    facts.all.find(recording, run, wanted, mut unpacker)?
+    facts.all.found_in(recording, run, wanted, mut unpacker)?
 }
 
 /// Makes the datasets of a page ready and keeps their unpacked sections, so that a question only decodes them. Those of the

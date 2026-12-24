@@ -3,7 +3,8 @@
 namespace facts.sweep
 
 /// Stretches without a break, each from its first hour to its last, in their order.
-struct Readable { stretches: Vec<(i32, i32)> }
+/// `has_lost`: something damaged hides some of its hours.
+struct Readable { stretches: Vec<(i32, i32)>, has_lost: bool = false }
 fn Readable.nothing() -> Readable { Readable { stretches: [] } }
 
 /// Another epoch answers from `first` on, and can be read up to `last`, which lies before `first` when it cannot be read at all.
@@ -19,6 +20,12 @@ fn Readable.end_before(mut readable: Readable, hour: i32) {
     let count = readable.stretches.len()
     if count == 0 || readable.stretches[count - 1].1 < hour { return }
     if readable.stretches[count - 1].0 >= hour { readable.stretches.truncate(count - 1) } else { readable.stretches[count - 1].1 = hour - 1 }
+}
+fn Readable.is_whole(readable: Readable) -> bool { !readable.has_lost }
+/// The same because something is damaged.
+fn Readable.lose_from(mut readable: Readable, hour: i32) {
+    readable.end_before(hour)
+    readable.has_lost = true
 }
 fn Readable.holds(readable: Readable, hour: i32) -> bool { readable.stretches.any({ stretch => stretch.0 <= hour && hour <= stretch.1 }) }
 

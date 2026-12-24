@@ -1,0 +1,143 @@
+/// Histories: what held from when until when, such as a pact, a ruling party or a place in a faction. A finding keeps the spans of a run;
+/// here they are put together over all runs of a line.
+namespace facts.kit
+
+/// Something that held without a change from one hour to another. `lane`: in which line of a timeline it stands. `id`: what it was.
+/// `began`: it began in its first hour; if not, it held already when it was seen first. `last`: `STILL` when it held at the run's end.
+@derive(Copy, Eq, record.rows.Value)
+pub struct FoundSpan { pub first: i32, pub last: i32, pub key: u64, pub lane: u64, pub id: i64, pub began: bool }
+pub const STILL: i32 = std.i32.MAX
+
+/// What a finding keeps of a history in one run (`facts.sweep.SpanBook` makes it).
+@derive(Eq, record.rows.Value)
+pub struct SpanRows {
+    /// By first hour, then key.
+    pub spans: Vec<FoundSpan>
+    /// The hours in which nobody knows. What held before them is not known to have ended.
+    pub dark: Vec<DarkHours>
+    pub reasons: Vec<Vec<u8>>
+}
+pub fn SpanRows.nothing() -> SpanRows { SpanRows { spans: [], dark: [], reasons: [] } }
+
+/// A span as a line shows it at an hour. `held_before`: it held already when the line began to see it. `end`: its last hour, or nothing
+/// while it holds. `unseen`: what came after its last hour is not known.
+@derive(Copy, Eq)
+pub struct Span { pub key: u64, pub lane: u64, pub id: i64, pub start: i32, pub end: Option<i32>, pub held_before: bool, pub unseen: bool }
+/// Hours that are not known, to the last of them or on and on.
+@derive(Eq)
+pub struct SpanGap { pub first: i32, pub last: Option<i32>, pub light: Light }
+
+/// A history up to an hour: spans by start and key, and what is not known.
+@derive(Eq)
+pub struct Spans { pub spans: Vec<Span>, pub gaps: Vec<SpanGap>, pub reasons: Vec<str> }
+
+/// The part of a line in one run: from its first hour there to its last, or to the asked hour.
+pub struct SpanStretch { pub first: i32, pub last: i32, pub rows: SpanRows }
+
+pub const NOT_READ: str = "No session of this recording read these hours"
+
+/// Puts the runs of a line together, in the order of the line.
+pub fn Spans.over(stretches: [SpanStretch]) -> Spans {
+    let out = Joining { spans: Spans { spans: [], gaps: [], reasons: [] }, open: std.BTreeMap.new() }
+    let next: Option<i32> = .None
+    for stretch in stretches {
+        if next is .Some(hour) && stretch.first > hour {
+            let why = out.spans.say(NOT_READ)
+            out.darken(hour, .Gap(why))
+        }
+        out.enter(stretch)
+        next = .Some(stretch.last.saturating_add(1))
+    }
+    out.spans.spans.sort_by_key { span => (span.start, span.key) }
+    out.spans
+}
+priv fn Spans.say(mut spans: Spans, text: str) -> u32 {
+    if spans.reasons.find_index({ held => held == text }) is .Some(at) { return at.to_u32() }
+    spans.reasons.push(text.clone())
+    spans.reasons.len().to_u32() - 1
+}
+
+/// `open`: by key, the place of the span that holds.
+priv struct Joining { spans: Spans, open: std.BTreeMap<u64, u64> }
+
+/// Goes through the hours of a run in which something happens.
+priv fn Joining.enter(mut joining: Joining, stretch: SpanStretch) {
+    let rows: view SpanRows = stretch.rows
+    let first = stretch.first
+    // What holds in the first hour goes on when it is the same as before; what does not hold any more has ended.
+    let dark = rows.dark.find_index({ hours => hours.first <= first && first <= hours.last })
+    if dark is .Some(at) { joining.blind(first, rows, at) } else {
+        joining.light(first)
+        let held: std.BTreeSet<u64> = std.BTreeSet.new()
+        for span in rows.spans { if span.first <= first && first <= span.last { let _ = held.insert(span.key) } }
+        for key in joining.open_keys() { if !held.contains(key) { joining.end(key, first, false) } }
+        for span in rows.spans { if span.first <= first && first <= span.last { joining.hold(span, first) } }
+    }
+    let events: Vec<Event> = []
+    for at in 0..rows.spans.len() {
+        let span = rows.spans[at]
+        if span.first > first && span.first <= stretch.last { events.push(Event { hour: span.first, kind: 2, at }) }
+        if span.last >= first && span.last < stretch.last && span.last != STILL { events.push(Event { hour: span.last + 1, kind: 0, at }) }
+    }
+    for at in 0..rows.dark.len() {
+        let hours = rows.dark[at]
+        if hours.first > first && hours.first <= stretch.last { events.push(Event { hour: hours.first, kind: 1, at: at + 1 }) }
+        if hours.last >= first && hours.last < stretch.last { events.push(Event { hour: hours.last + 1, kind: 1, at: LIT }) }
+    }
+    events.sort()
+    for event in events {
+        if event.kind == 1 {
+            if event.at == LIT { joining.light(event.hour) } else { joining.blind(event.hour, rows, event.at - 1) }
+        } else if event.kind == 2 { joining.hold(rows.spans[event.at], event.hour) } else {
+            let span = rows.spans[event.at]
+            let is_dark = rows.dark.any({ hours => hours.first == event.hour })
+            joining.end(span.key, event.hour, is_dark)
+        }
+    }
+}
+/// The run read these hours and could not tell.
+priv fn Joining.blind(mut joining: Joining, hour: i32, rows: SpanRows, at: u64) {
+    let why = joining.spans.say(std.text.from_utf8_lossy(rows.reasons[rows.dark[at].why.to_u64()]))
+    joining.darken(hour, .Blind(why))
+}
+/// Something happens at an hour: 0 a span has ended, 1 hours are known again (`LIT`) or are not from here on, by one more than their
+/// place, 2 a span begins.
+@derive(Copy, Eq, Ord)
+priv struct Event { hour: i32, kind: u8, at: u64 }
+priv const LIT: u64 = 0
+
+/// The span holds at an hour. It goes on when the same held before and it did not begin anew.
+priv fn Joining.hold(mut joining: Joining, span: FoundSpan, hour: i32) {
+    let begins = span.began && span.first == hour
+    if joining.open.get_cloned(span.key) is .Some(place) {
+        let held = joining.spans.spans[place]
+        if !begins && held.lane == span.lane && held.id == span.id { return }
+        joining.end(span.key, hour, false)
+    }
+    joining.open.insert(span.key, joining.spans.spans.len())
+    joining.spans.spans.push(Span { key: span.key, lane: span.lane, id: span.id, start: hour, end: .None, held_before: !begins, unseen: false })
+}
+priv fn Joining.open_keys(joining: Joining) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    joining.open.for_each { key, _ => keys.push(key) }
+    keys
+}
+/// It held up to the hour before this one.
+priv fn Joining.end(mut joining: Joining, key: u64, hour: i32, unseen: bool) {
+    let .Some(place) = joining.open.remove(key) else { return }
+    joining.spans.spans[place].end = .Some(std.num.max(hour.saturating_sub(1), joining.spans.spans[place].start))
+    joining.spans.spans[place].unseen = unseen
+}
+priv fn Joining.darken(mut joining: Joining, hour: i32, light: Light) {
+    for key in joining.open_keys() { joining.end(key, hour, true) }
+    let count = joining.spans.gaps.len()
+    if count > 0 && joining.spans.gaps[count - 1].last is .None {
+        if joining.spans.gaps[count - 1].light == light { return }
+        joining.light(hour)
+    }
+    joining.spans.gaps.push(SpanGap { first: hour, last: .None, light })
+}
+priv fn Joining.light(mut joining: Joining, hour: i32) {
+    let count = joining.spans.gaps.len()
+    if count > 0 && joining.spans.gaps[count - 1].last is .None { joining.spans.gaps[count - 1].last = .Some(hour.saturating_sub(1)) }
+}
