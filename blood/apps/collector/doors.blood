@@ -29,21 +29,22 @@
 /// bits. Blood's code for old processors has no wide instruction, yet the C runtime's block copies and Windows' handling of a
 /// fault do, and they clear the upper halves. The state of AVX-512 is not kept.
 ///
-/// **guard.c: what catches Blood when it can't catch itself.** A trap skips the rest of the Blood call, and with it the part
-/// that starts the stopped threads again; `hooks_guarded` does that, and names the trap. `blood_cdylib_die` is called instead of ending the
-/// process, when a trap comes while another is handled, or where no call of ours is there to go back to. What the thread
-/// held in Blood stays held, so nobody may go into Blood any more (`core_gone`): C ends the recording alone and the hooks
-/// pass every call on. The thread goes back to the C frame that called Blood, and one that has none stops for good. It
-/// throws nothing, allocates nothing, and takes only locks of C, which nobody holds while he is in Blood.
+/// **guard.c: what catches Blood when it can't catch itself.** A trap skips the rest of the Blood call, and with it the
+/// part that starts the stopped threads again; `hooks_guarded` does that, and names the trap. `blood_cdylib_die` is called
+/// instead of ending the process, when a trap comes while another is handled, or where no call of ours is there to go back
+/// to. What the thread held in Blood stays held, so nobody may go into Blood any more (`core_gone`): C ends the recording
+/// alone and the hooks pass every call on. The thread goes back to the C frame that called Blood, and one that has none
+/// stops for good. It throws nothing, allocates nothing, and takes only locks of C, which nobody holds while he is in
+/// Blood.
 ///
 /// **dll.c: coming and going.** On the collector's own thread Blood works in steps, one call each, and what a later step
-/// needs lies in C. So a trap costs one step and never the way out: hours go on being counted as lost, the recording gets its
-/// end, the replay folder is free again and the recorder hears that it is done. A step that trapped on the way out has a
-/// second try, for memory may have been refused for a moment. The hourly hook goes first, so that no hour begins that we
-/// would count. The one that is under way has a second to end and be read, for the hooks of the batch still stand; the others
-/// follow once nothing reads any more; those that see the game throw a world away go last. What was
-/// recorded is finished before anybody asks whether the DLL may go, so a call that never ends can cost the unloading, never
-/// the recording. `done` comes after the lock on the replay folder is gone, because the recorder takes the folder over then. A
+/// needs lies in C. So a trap costs one step and never the way out: hours go on being counted as lost, the recording gets
+/// its end, the replay folder is free again and the recorder hears that it is done. A step that trapped on the way out has
+/// a second try, for memory may have been refused for a moment. The hourly hook goes first, so that no hour begins that we
+/// would count. The one that is under way has a second to end and be read, for the hooks of the batch still stand; the
+/// others follow once nothing reads any more; those that see the game throw a world away go last. What was recorded is
+/// finished before anybody asks whether the DLL may go, so a call that never ends can cost the unloading, never the
+/// recording. `done` comes after the lock on the replay folder is gone, because the recorder takes the folder over then. A
 /// DLL that stays keeps its name, so that no second one comes in beside it, and the event that a late call may still set.
 ///
 /// **threads.c: one record for each thread that ever came through a hook.** Only that thread writes it. Records are never freed
