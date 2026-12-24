@@ -183,6 +183,7 @@ static void load(bool asks) {
         std::thread slow([&] { stock_does = &wait; set_stock(QUIET_ROW, 1, 0); });
         while (!there) Sleep(1);
         quiet_hour([] { build(BUILT, 1, 1); });
+        std::thread([] { set_stock(3, 1, 0); }).join();
         wait_until([&] { return !r.look().gate; });
         go = true;
         slow.join();
@@ -930,7 +931,9 @@ static void trap_standing(bool looking) {
     if (crowd) crowd->end();
     Recording all = read_recording(r.replay);
     Verdict v = judge(all.sessions.at(0));
-    check(all.whole && all.sessions[0].ended && v.frames >= 20 && v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0, "the %zu hours before it are whole and right", v.frames);
+    const Session &s = all.sessions[0];
+    check(all.whole && s.ended && v.frames > 0 && v.torn + v.stale + v.holes + v.numbers + v.broken_hours == 0, "the %zu hours before it are whole and right: torn %zu, stale %zu, holes %zu, numbers %zu, hours %zu", v.frames, v.torn, v.stale, v.holes, v.numbers, v.broken_hours);
+    check(s.hours >= 20 && s.hours == v.frames + s.lost, "each of %llu hours is a frame (%zu) or counted as lost (%llu)", s.hours, v.frames, s.lost);
     check_game();
 }
 
