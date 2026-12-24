@@ -4,7 +4,7 @@ commit       91dab1a91b on blood/G2, with t3/rewrite-repo-in-blood-1 at 002e9c52
              scripts and these files.
 reference    crates/app-agent and crates/app-update as they lie in that commit, with oracle/ around them
 compiler     v0.0.19 as in blood/toolchain/pin.toml; and once more with the patched one of tools/blood.py (PATCHED=1)
-program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,515,968 bytes, SHA-256 fa122711a883..., TWICE
+program      FRESH=1 python tools/blood.py build parity_g2.main, on Boat: 2,515,968 bytes, SHA-256 fa122711a883..., twice the same bytes
 reader       two independent reviews (24 December, eight and five findings); all were right, and all are repaired. The repairs of the
              second have not been read by anybody else yet.
 
@@ -25,7 +25,8 @@ The parts cases, whole, update and crypto gave the same with the program of the 
 TESTS
 python tools/blood.py test pkg/update pkg/agent pkg/game pkg/sys pkg/window/download
 ok listed=0 picked=118 executed=108 passed=118 failed=0 skipped=0 refused=0 cached=10
-The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. ONWINDOWS
+The same with BLOOD_RT_SCRUB=1, BLOOD_CPU=generic, --guard and the patched compiler, on Linux. On Windows itself: pkg/sys/threads 4 of 4,
+pkg/agent 14 of 14, pkg/update 18 of 18, pkg/window/download 5 of 5.
 What only Linux has (sockets, the exchange of an AppImage, the restart into it, the text for a Debian installation) is covered by these
 tests alone, which hold the words of crates/app-update/src/linux.rs. The old crates have no unit tests.
 check of the whole tree: ok, with both compilers. lint: no warning in this unit, only advice.
@@ -72,7 +73,18 @@ found  pkg/update/updates.blood: without trusted(setup, ready.release, ready.pac
 found  pkg/update/install/install.blood: { "/P /BATTLEPLANRECORDER" } else { "/P /R" } (tests)
 found  pkg/sys/blocks/blocks.blood: most (tests)
 found  pkg/update/saving/saving.blood: HEIGHT: i32 = 131 (ends)
-40 wrong values, 0 not found
+found  pkg/agent/channel/windows.blood: pipe.read(most, .None, .None) catch (talk)
+found  pkg/sys/pipes/pipes.blood: length.to_u32(), 0, end.room) != 0, .None, within)? (talk)
+found  pkg/agent/channel/stopper.blood: heard.next_within(.None, within) (talk)
+found  pkg/agent/channel/linux.blood: if open.writes { 2 } else { 1 } (tests)
+found  pkg/agent/mcp/mcp.blood: job.call.out.close() after a tool, which is the fault that the server had (talk)
+found  pkg/update/install/install.blood: a name that begins with a hyphen passes (tests)
+found  pkg/update/updates.blood: without if sys.threads.is_said(closing) { return } (tests)
+found  pkg/update/download/download.blood: const FEED_WITHIN: u32 = 31 (tests)
+found  pkg/window/download/request.blood: const STALLED: u32 = 61 (tests)
+found  pkg/update/control/control.blood: READ_BACK_LIMIT: u32 = 5_001 (tests)
+50 wrong values, 0 not found. The run itself said 1 not found, the hyphen: the test tried only `-o=x`, which is refused for its `=`. It
+tries `-o` and `--reinstall` now, and with that very value put in again it fails as it should ("-o" != "battleplan.deb").
 
 WHAT THE REVIEW FOUND, AND WHERE IT IS HELD NOW
 1 a signature with the random number 0 was trusted: refused by update.verify.is_signed (libsodium's seven points); crypto, a test
