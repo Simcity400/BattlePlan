@@ -64,6 +64,7 @@ test "a model is an aircraft's by a pool, by its name, by a design or as a clone
         assert there.len() == 1
         let _ = content.layers.visual.apply(mut mount, options, [content.layers.visual.Choice { id: there[0].id.clone(), name: "Gone" }], [], never)?
         let shown = lines(index.presented(PresentationInput.recorded(mount.layers(), .None, "english")))
-        assert shown == "bare_mesh mesh - game: drawn | GER_made_plane_1_entity entity GER game: drawn | gun_entity entity - game: drawn | made_plane_1_entity entity - Gone: drawn | gone_entity unknown - nowhere: no descriptor registers it | pooled_entity unknown - nowhere: no descriptor registers it"
+        // A pool or a design still leads to it; what was an aircraft by its name alone is gone with its file.
+        assert shown == "bare_mesh mesh - game: drawn | gun_entity entity - game: drawn | made_plane_1_entity entity - Gone: drawn | gone_entity unknown - nowhere: no descriptor registers it | pooled_entity unknown - nowhere: no descriptor registers it"
     }
 }
