@@ -284,6 +284,23 @@ priv fn face_text(face: wgpu.StencilFace) -> str {
     "StencilFaceState { compare: ${compare_name(face.compare)}, fail_op: ${stencil_name(face.fail_step)}, depth_fail_op: ${stencil_name(face.depth_fail)}, pass_op: ${stencil_name(face.pass)} }"
 }
 
+priv fn tell_ask(mut out: str, own: shade.SamplerFact, borders: bool) {
+    let made = try shade.sampler_ask(own.sampler, borders)
+    match made {
+        .Err(fault) => out.push("asks ${own.binding} !${fault.why}\n")
+        .Ok(ask) => {
+            let border = match ask.border {
+                .TransparentBlack => "TransparentBlack"
+                .OpaqueWhite => "OpaqueWhite"
+                _ => "another"
+            }
+            out.push("asks ${own.binding} ${mode_name(ask.address[0])}/${mode_name(ask.address[1])}/${mode_name(ask.address[2])} ${near_name(ask.mag)}/${near_name(ask.min)}/${near_name(ask.mip)} ${ask.lod_min}-${ask.lod_max} ${ask.anisotropy} $border\n")
+        }
+    }
+}
+priv fn mode_name(own: wgpu.AddressMode) -> str { match own { .ClampToEdge => "ClampToEdge", .Repeat => "Repeat", .MirrorRepeat => "MirrorRepeat", .ClampToBorder => "ClampToBorder", .Undefined => "Undefined" } }
+priv fn near_name(own: wgpu.FilterMode) -> str { match own { .Nearest => "Nearest", .Linear => "Linear", .Undefined => "Undefined" } }
+
 priv fn tell_state(mut out: str, program: content.gui.pdxshader.program.Program, technique: content.gui.pdxshader.program.Technique) {
     let made = try shade.State.of(program, technique)
     match made {
@@ -294,6 +311,7 @@ priv fn tell_state(mut out: str, program: content.gui.pdxshader.program.Program,
             out.push("state $blend ${mask_name(state.mask)} ${std.text.join(samplers, " ")}\n")
         }
     }
+    if made is .Ok(state) { for own in state.samplers { for borders in [false, true] { tell_ask(mut out, own, borders) } } }
     let raster = program.rasterizer(technique)
     let (depth, reference) = shade.depth_of(program.depth_stencil(technique), raster, .Depth24PlusStencil8)
     out.push("depth DepthStencilState { format: Depth24PlusStencil8, depth_write_enabled: Some(${depth.write}), depth_compare: Some(${compare_name(depth.compare)}), stencil: StencilState { front: ${face_text(depth.front)}, back: ${face_text(depth.back)}, read_mask: ${depth.read_mask}, write_mask: ${depth.write_mask} }, bias: DepthBiasState { constant: ${depth.bias}, slope_scale: ${debug_real(depth.bias_slope)}, clamp: ${debug_real(depth.bias_clamp)} } } $reference\n")

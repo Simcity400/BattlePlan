@@ -13,11 +13,30 @@ priv struct Order {
     handed: Map<u32, Vec<u32>>
 }
 
-/// The values an instruction reads, in the order the text has them: of a choice first what stands where the condition fails.
-priv fn Spirv.read_in_order(spirv: Spirv, i: u64) -> Vec<u32> {
+/// The values an instruction reads, as often and in the order as the text has them. Of a choice what stands where the condition
+/// fails comes first. One number for a whole vector is written once. A vector put together from two others names one of them for
+/// every component.
+fn Spirv.read_in_order(spirv: Spirv, i: u64) -> Vec<u32> {
     let words = spirv.at(i)
-    if words[0] & 0xffff == SELECT { return [words[5], words[4], words[3]] }
     let out: Vec<u32> = []
+    match words[0] & 0xffff {
+        SELECT => return [words[5], words[4], words[3]]
+        CONSTRUCT => if words.len() > 3 && spirv.made_by(words[1]) == TYPE_VECTOR && words.len() - 3 == spirv.parts(words[1]) && std.slice.all(words[3..], { id => id == words[3] }) { return [words[3]] }
+        SHUFFLE => {
+            let first = spirv.parts(spirv.type_of(words[3])).to_u32()
+            if std.slice.all(words[5..], { pick => pick < first || pick == NOWHERE }) { return [words[3]] }
+            for pick in words[5..] { out.push(if pick < first || pick == NOWHERE { words[3] } else { words[4] }) }
+            return out
+        }
+        INSERT => if spirv.made_by(words[1]) == TYPE_VECTOR {
+            for k in 0..spirv.parts(words[1]) {
+                out.push(words[4])
+                if k.to_u32() == words[5] { out.push(words[3]) }
+            }
+            return out
+        }
+        _ => ()
+    }
     spirv.each_read(i) { id => out.push(id) }
     out
 }

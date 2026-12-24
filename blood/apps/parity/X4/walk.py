@@ -1,6 +1,8 @@
 """Runs two forms of a compiled stage side by side on the same made-up inputs, in 32-bit floats, and compares every output: its
 bits, and the expression that made it. The operands keep their order, also those of sums and products, because a card may answer
 another number for another order. Constants are named by where they lie in memory, so layouts count and numbers of values don't.
+What both work out has to come in the same order too, because a driver joins a product with a sum by it. The translator counts its
+way through every loop, which ours leaves out.
 The side of a picture is the same number with a sign and without one, and a written number plus nothing is that number.
 A step of texels counts by its bits, written down or worked out. A buffer of plain words holds what a vertex brings, floats most of the time.
 
@@ -45,7 +47,7 @@ CALC = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b
         "pow": real(math.pow), "exp": real(math.exp), "log": real(math.log), "exp2": real(lambda x: 2.0 ** x), "log2": real(math.log2), "sqrt": np.sqrt, "isqrt": lambda a: F(1) / np.sqrt(a), "min": least, "max": most, "umin": lambda a, b: signed(min(bits(a), bits(b))), "smin": min, "umax": lambda a, b: signed(max(bits(a), bits(b))), "smax": max,
         "clamp": lambda x, a, b: least(most(x, a), b), "sclamp": lambda x, a, b: min(max(x, a), b), "uclamp": lambda x, a, b: signed(min(max(bits(x), bits(a)), bits(b))), "mix": lambda a, b, t: a * (F(1) - t) + b * t, "step": lambda e, x: F(1) if x >= e else F(0),
         "smoothstep": lambda a, b, x: (lambda t: t * t * (F(3) - F(2) * t))(least(most((x - a) / (b - a), F(0)), F(1)))}
-nodes, texts = {}, []
+nodes, texts, work = {}, [], []
 
 
 def node(*key):
@@ -61,11 +63,12 @@ def apply(name, *a):
     v = CALC[name](*(x[0] for x in a))
     if isinstance(v, (float, np.float64)): v = F(v)
     if isinstance(v, np.bool_): v = bool(v)
-    return (v, node(name, *(x[1] for x in a)))
+    n = node(name, *(x[1] for x in a)); work.append(n)
+    return (v, n)
 
 
 def whole(name, args, results):
-    n = node(name, *(tuple(x[1] for x in a) for a in args))
+    n = node(name, *(tuple(x[1] for x in a) for a in args)); work.append(n)
     return [(F(r), node("part", n, i)) for i, r in enumerate(results)] if isinstance(results, list) else (F(results), n)
 
 
@@ -329,9 +332,16 @@ def main():
             def rnd(path):
                 if path not in made: r = random.Random(f"{path}/{pixel}"); made[path] = r.choice([r.uniform(0, 1), r.uniform(0, 1), r.uniform(-1, 1), r.uniform(0, 60), 0.0 if r.random() < .3 else r.uniform(0, 2000)])
                 return made[path]
-            try: x, y = run(p, rnd), run(q, rnd)
+            try:
+                work.clear(); x = run(p, rnd); order = work[:]; work.clear(); y = run(q, rnd)
             except RuntimeError as why: tally["stopped: " + str(why)] += 1; continue
             if x.keys() != y.keys(): tally["DIFFERENT outputs"] += 1; print("outputs", name, sorted(set(x) ^ set(y))[:6]); break
+            both = set(order) & set(work)
+            order, theirs_order = ([n for n in one if n in both] for one in (order, work))
+            if order != theirs_order:
+                tally["DIFFERENT order of work"] += 1
+                at = next((i for i, (u, v) in enumerate(zip(order, theirs_order)) if u != v), 0)
+                if shown["order"] < 6: shown["order"] += 1; print("order", name, at, len(order), "ours", say(order[at], 2)[:200], "| theirs", say(theirs_order[at], 2)[:200])
             wrong = [k for k in x if x[k][1] != y[k][1] or not (x[k][0] == y[k][0] or x[k][0] != x[k][0] and y[k][0] != y[k][0])]
             tally["outputs"] += len(x)
             if wrong:

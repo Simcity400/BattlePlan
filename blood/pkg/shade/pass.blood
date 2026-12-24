@@ -200,23 +200,23 @@ pub fn Pass.release(pass: Pass) needs { wgpu.Gpu } {
 /// Samplers whose pictures begin white where the game's own have nothing: these two say how much light there is.
 priv fn is_light(name: str) -> bool { std.text.ascii_lower_str(name) is "shadowmap" | "lightindexmap" }
 
-priv fn address_of(mode: content.gui.pdxshader.Address, card: wgpu.Card) -> wgpu.AddressMode fails { ShaderFault } {
+priv fn address_of(mode: content.gui.pdxshader.Address, borders: bool) -> wgpu.AddressMode fails { ShaderFault } {
     match mode {
         .Wrap => .Repeat
         .Mirror => .MirrorRepeat
         .Clamp | .MirrorOnce => .ClampToEdge
-        .Border => if card.has(wgpu.Feature.CLAMP_TO_BORDER) { .ClampToBorder } else { fail ShaderFault { why: "adapter has no clamp-to-border sampler support" } }
+        .Border => if borders { .ClampToBorder } else { fail ShaderFault { why: "adapter has no clamp-to-border sampler support" } }
     }
 }
 
-/// The sampler of the card for one of the game's.
-pub fn sampler_ask(sampler: content.gui.pdxshader.program.Sampler, card: wgpu.Card) -> wgpu.SamplerAsk fails { ShaderFault } {
+/// The sampler of the card for one of the game's. `borders` says that the card has `Feature.CLAMP_TO_BORDER`.
+pub fn sampler_ask(sampler: content.gui.pdxshader.program.Sampler, borders: bool) -> wgpu.SamplerAsk fails { ShaderFault } {
     let anisotropic = sampler.mag == .Anisotropic || sampler.min == .Anisotropic || sampler.mip == .Anisotropic
     let mag: wgpu.FilterMode = if anisotropic || sampler.mag == .Linear { .Linear } else { .Nearest }
     let min: wgpu.FilterMode = if anisotropic || sampler.min == .Linear { .Linear } else { .Nearest }
     let mip: wgpu.FilterMode = if anisotropic || sampler.mip == .Linear { .Linear } else { .Nearest }
     wgpu.SamplerAsk {
-        address: [address_of(sampler.u, card)?, address_of(sampler.v, card)?, address_of(sampler.w, card)?], mag, min, mip
+        address: [address_of(sampler.u, borders)?, address_of(sampler.v, borders)?, address_of(sampler.w, borders)?], mag, min, mip
         lod_min: std.num.max(sampler.min_lod, 0).to_f32(), lod_max: std.num.max(sampler.max_lod, 0).to_f32()
         anisotropy: if anisotropic { 16 } else { 1 }, border: if is_light(sampler.name) { .OpaqueWhite } else { .TransparentBlack }
     }
@@ -261,7 +261,7 @@ pub fn new_pass(card: wgpu.Card, label: str, words: PassWords, state: State, ask
     let entries: Vec<wgpu.Entry> = []
     for binding in words.samplers {
         let .Some(at) = std.slice.find_index(state.samplers, { own => own.binding == binding }) else { fail ShaderFault { why: "sampler binding $binding has no native bound state" } }
-        let sampler = card.new_sampler(sampler_ask(state.samplers[at].sampler, card)?)?
+        let sampler = card.new_sampler(sampler_ask(state.samplers[at].sampler, card.has(wgpu.Feature.CLAMP_TO_BORDER))?)?
         held.push(sampler)
         entries.push(wgpu.Entry { binding: words.places.place_of(2, binding) ?? 0, bound: .Sampler(sampler) })
     }

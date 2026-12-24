@@ -70,7 +70,7 @@ fn Edit.work_out_constants(mut edit: Edit) {
     let first = edit.from.count()
     for i in 0..edit.from.count() {
         if edit.from.opcode(i) == FUNCTION && i < first { first = i }
-        if i >= first { edit.from.each_read(i) { id => uses[id.to_u64()] += 1 } }
+        if i >= first { for id in edit.from.read_in_order(i) { uses[id.to_u64()] += 1 } }
     }
     let known: Map<u32, Vec<f32>> = Map.new()
     let taken: Set<u32> = Set.new()
