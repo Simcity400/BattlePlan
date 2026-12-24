@@ -63,6 +63,8 @@ class Compare(unittest.TestCase):
         self.assertTrue(self.judged(unit, {"a.txt": b"1\n"}, {"a.txt": b"1\n"}).differ)
 
     def test_a_pattern_that_names_no_file_is_refused(self):
+        with self.assertRaisesRegex(Refused, r"called A\.\*"):
+            self.judged(self.unit(files=["*.txt", "A.*"]), {"a.txt": b"1\n"}, {"a.txt": b"1\n"})
         unit = self.unit(files=["*.txt", "ships/*.typo"])
         with self.assertRaisesRegex(Refused, r"called ships/\*.typo"):
             self.judged(unit, {"a.txt": b"1\n"}, {"a.txt": b"1\n"})

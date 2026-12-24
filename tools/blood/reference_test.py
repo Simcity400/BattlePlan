@@ -67,6 +67,18 @@ class Reference(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "does not hold the bytes"):
             reference.recording("day")
 
+    def test_a_program_is_known_by_its_bytes_too(self):
+        path = self.home / "programs" / "eeeeeeeeee" / f"reference{reference.EXE}"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"one")
+        with self.assertRaisesRegex(Refused, "does not name the bytes"):
+            reference.program("reference")
+        self.named["program"] = {"eeeeeeeeee": {path.name: hashlib.sha256(b"one").hexdigest()}}
+        self.assertEqual(reference.program("reference"), path)
+        path.write_bytes(b"two!")
+        with self.assertRaisesRegex(Refused, "is not the program"):
+            reference.program("reference")
+
     def test_an_option_nobody_compared_names_the_present_exporter(self):
         self.assertEqual(reference.since(["answers", "x", "--hours", "h", "--only", "a"]), "b" * 10)
         self.assertEqual(reference.since(["answers", "x", "--hours", "h", "--every-hour", "on"]), "e" * 10)

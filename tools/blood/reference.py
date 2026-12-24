@@ -199,7 +199,9 @@ def program(name, part=None):
     if not path.is_file():
         raise Refused(f"{path} is missing: python tools/blood.py reference build {part} CHECKOUT, with {commit(part)} checked out")
     wanted = named().get("program", {}).get(commit(part), {}).get(path.name)
-    if wanted and hashes(path.parent, [path.name])[path.name] != wanted:
+    if wanted is None:
+        raise Refused(f"blood/parity/inputs.toml does not name the bytes of {path.name} in [program.{commit(part)}], so nothing shows that it is the right one: `reference build` prints them")
+    if hashes(path.parent, [path.name])[path.name] != wanted:
         raise Refused(f"{path} is not the program that blood/parity/inputs.toml names for {commit(part)}")
     return path
 

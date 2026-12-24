@@ -328,7 +328,7 @@ def compare(unit, case, program, diffs):
         answer(program, [unit.put(word, folder / "cache") for word in case["blood"]], folder, f"{case['name']}: our side", case)
         found_here = folder / "answer"
         if "files" in case:
-            if idle := [pattern for pattern in case["files"] if not fnmatch.filter(agree.files(wanted), pattern)]:
+            if idle := [pattern for pattern in case["files"] if not any(fnmatch.fnmatchcase(name, pattern) for name in agree.files(wanted))]:
                 raise Refused(f"no file of the Rust side's answer is called {' or '.join(idle)}")
             wanted, found_here = chosen(wanted, case["files"], folder / "theirs"), chosen(found_here, case["files"], folder / "ours")
         if strange := agree.unexplained(wanted, case.get("chance")):
