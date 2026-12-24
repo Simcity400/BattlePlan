@@ -1,0 +1,65 @@
+/// What the navy of the country that looks does in each sea region (naval_missions.rs, naval_mission_inputs.rs, naval_regional.rs,
+/// naval_mine_badges.rs).
+namespace map.counters.naval
+
+/// One mission in one region. An `Err` says why the recording does not tell.
+@derive(Eq)
+pub struct MissionEntry {
+    /// The game's number of the mission.
+    pub kind: u32
+    /// The task forces that are given to it, and how many of them are at work, where that is told.
+    pub total: u32
+    pub active: Result<Option<u32>, str>
+    /// Whether the pride of the fleet is among them.
+    pub pride: Result<bool, str>
+    pub alert: Result<bool, str>
+    /// How well raiders and escorts do, in 100,000ths.
+    pub efficiency: Option<Result<i64, str>>
+}
+
+/// A sea region and its missions, places in `SeaMissions.entries`.
+@derive(Copy, Eq)
+pub struct AreaMissions { pub area: u32, pub entries: map.gui.files.Span }
+
+pub struct SeaMissions {
+    /// By number of the region.
+    pub areas: Vec<AreaMissions>
+    pub entries: Vec<MissionEntry>
+    /// Why no icon is drawn at all.
+    pub unavailable: Option<str>
+    /// What was missing, with its count, for the report.
+    pub gaps: Vec<(str, u64)>
+    /// Distances over the sea. They rest on the map alone and stay from hour to hour.
+    ways: Vec<content.units.naval_path.Distances>
+}
+pub fn SeaMissions.nothing() -> SeaMissions { SeaMissions { areas: [], entries: [], unavailable: .None, gaps: [], ways: [] } }
+pub fn SeaMissions.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layer `Vision`.
+pub fn SeaMissions.build(mut out: SeaMissions, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
+
+/// What the icon of a region shows besides its missions in the mode of strategic navy.
+pub struct AreaStatus {
+    pub area: u32
+    /// Our own mines and those of enemies as shares of the most there can be. Nothing where there are none.
+    pub mines: Result<Option<[f32; 2]>, str>
+    pub accidents: Result<i32, str>
+    /// Places in `SeaAreas.numbers`.
+    pub battles: Result<map.gui.files.Span, str>
+    pub results: Result<map.gui.files.Span, str>
+    /// Task forces of ours, of enemies, and raiders: places in `SeaAreas.forces`.
+    pub ours: Result<map.gui.files.Span, str>
+    pub enemies: Result<map.gui.files.Span, str>
+    pub raiders: Result<map.gui.files.Span, str>
+}
+
+/// The sea regions in view, for the mode of strategic navy alone. In every other mode it is empty.
+pub struct SeaAreas {
+    pub areas: Vec<AreaStatus>
+    pub forces: Vec<SeaForce>
+    /// The numbers of battles and results.
+    pub numbers: Vec<u64>
+}
+pub fn SeaAreas.nothing() -> SeaAreas { SeaAreas { areas: [], forces: [], numbers: [] } }
+pub fn SeaAreas.reads() -> Vec<record.file.Column> { sys.missing() }
+/// Needs the layers `Relations` and `Vision`. It asks for the mode and the ground in view.
+pub fn SeaAreas.build(mut out: SeaAreas, given: map.layers.run.LayerGiven) needs { map.layers.run.Building } fails { map.hour.Withheld } { sys.missing() }
