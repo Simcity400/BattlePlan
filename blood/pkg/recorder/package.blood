@@ -2,15 +2,18 @@
 /// Units: Q4 after; Q1 session, tools.
 Package {
     name: "recorder"
-    caps: [.Env, .Fs, .Scheduler]   // `Env` for the fonts that `facts` measures texts with
-    ffi: Ffi {}                    // its tests open a recording and provide codec.zstd.Library
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]   // `Env` also for the fonts that `facts` measures texts with
+    // Its tests open a recording and provide codec.zstd.Library.
+    ffi: Ffi { symbols: ["QueryPerformanceCounter", "QueryPerformanceFrequency"] }
     deps: [
         Dep { name: "sys", allow_ffi: true }
         Dep { name: "codec", allow_ffi: true }
         Dep { name: "lua", allow_ffi: true }
+        Dep { name: "engine", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "record", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "content", caps: [.Fs, .Scheduler] }
         Dep { name: "derived", caps: [.Fs, .Scheduler], allow_ffi: true }
         Dep { name: "facts", caps: [.Env, .Fs, .Scheduler], allow_ffi: true }
+        Dep { name: "publish", caps: [.Fs, .Clock, .Env, .Stdio, .Scheduler], allow_ffi: true }
     ]
 }

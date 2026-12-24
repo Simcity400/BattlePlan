@@ -1,0 +1,17 @@
+/// Which folder a campaign is recorded into.
+namespace recorder.session
+
+/// The first name of the form `CAMPAIGN (2)` that is free below `root`.
+pub fn new_folder_name(root: str, campaign: str) -> str needs { std.sys.Fs } { sys.missing() }
+
+@derive(Eq)
+pub struct GoesOn {
+    pub folder: str
+    /// A new folder was chosen and written into the settings.
+    pub new_file: bool
+}
+/// Where a campaign goes on whose recording in `refused_in` can't be continued: in a new folder, or in the one that the settings at `settings`
+/// name by now if that is another. Changes the settings under their lock.
+///
+///     let goes_on = recorder.session.goes_on_in(exit, settings_path, root, refused.folder, refused.campaign)?
+pub fn goes_on_in(exit: record.settings.Exit, settings: str, root: str, refused_in: str, campaign: str) -> GoesOn needs { Files, std.sys.Stdio } fails { publish.Failed } { sys.missing() }

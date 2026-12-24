@@ -1,0 +1,35 @@
+/// The recorder's helper: the same program, started a second time by `record`, `WaitingLock`, `WaitingNames`, `end_abandoned_sessions` and
+/// `Treating`. It does whatever reads content or recordings, so that a trap over a damaged file ends the helper and not the recorder. It has
+/// normal priority, takes its orders over its standard input, and ends when that is closed, so it never outlives the recorder for long.
+namespace recorder.session
+
+/// The first argument of a program that is started as the helper.
+pub const HELPER: str = "--recorder-helper"
+
+/// What `main` does then, before anything else: no window, no lock against a second recorder, no update. Answers the exit code.
+///
+///     if args.len() > 0 && args[0] == recorder.session.HELPER { return recorder.session.help(args[1..]) }
+pub fn help(args: [str]) -> u8 needs { Helping } { sys.missing() }
+
+/// The pass over finished recordings (`recorder.after.treat`), one after the other in the helper. It has to be ended, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct Treating { priv helper: Mutex<u64> }
+
+/// What became of one recording.
+pub struct TreatedFile { pub path: str, pub outcome: recorder.after.Outcome }
+
+/// Begins with the first of `files`.
+///
+///     let treating = recorder.session.Treating.start(files, folders)?
+///     while treating.next() is .Some(done) { if done.outcome is .Treated(_) { recordings_changed() } }
+///     treating.end()
+pub fn Treating.start(files: [str], folders: sys.process.Folders) -> Treating needs { System } fails { publish.Failed } { sys.missing() }
+/// Waits for the next one that is done. `.None` when there is none left, or after `stop`.
+pub fn Treating.next(treating: Treating) -> Option<TreatedFile> needs { System } { sys.missing() }
+/// From another thread: a game was started, or the recorder closes. The one at work is left as it was, within some hundredths of a second.
+pub fn Treating.stop(treating: Treating) needs { System } { sys.missing() }
+pub fn Treating.end(move treating: Treating) needs { System } {
+    let Treating { helper } = move treating
+    let _ = Mutex.into_inner(move helper)
+    sys.missing()
+}

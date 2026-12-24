@@ -1,0 +1,17 @@
+/// The recorder's commands for developers, `battleplan-cli dev ..`: recording without the window, finishing a session by hand, and
+/// questions about a recording or the running game.
+namespace recorder.tools
+
+/// Runs one command, prints what it has to say, and fails with the last line. Without a command it is `record`.
+///
+///     record  detach  refresh  finalize  inspect  commands  metrics  sizes  derived  clock  movement-oracle  ship-name-witness  features
+///
+/// `oracle` belongs to the package of that name, which stands above this one: whoever starts the program looks for it first and gives its
+/// lines of help here as `oracle_usage`. `version` as in `recorder.session.Recording`.
+///
+///     if args.len() > 0 && args[0] == "oracle" { oracle.command(args[1..])? } else { recorder.tools.command(args, oracle.USAGE, version, folders)? }
+pub fn command(args: [str], oracle_usage: str, version: str, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } { sys.missing() }
+
+/// The folder that `--out` names among the arguments of `record`, without the word `record`. `.None` when there is no `--out`, which the
+/// program refuses because a recording without it would go into the user's own folder.
+pub fn record_output(args: [str], folders: sys.process.Folders) -> Option<str> fails { publish.Failed } { sys.missing() }

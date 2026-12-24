@@ -1,0 +1,56 @@
+/// How other threads tell a recording that runs to stop, and what becomes of campaigns that were left behind in it.
+namespace recorder.session
+
+/// How a recording ends. The campaign is the one that was shown when somebody asked.
+@derive(Eq)
+pub enum Stop { Save(Option<str>), Discard(str) }
+
+priv struct Asked {
+    stop: Option<Stop> = .None
+    /// The end has been decided: a later wish comes too late.
+    is_sealed: bool = false
+    is_accepting: bool = false
+    set_aside: Vec<(str, bool)> = []
+}
+
+/// One for the recorder, lent to every thread and used for one recording after the other. It also remembers the games in which a
+/// collector may still turn up after somebody gave up waiting for it. It has to be closed, but isn't marked `linear`: the compiler lends
+/// no value with that mark to a task.
+pub struct Control { priv asked: Mutex<Asked>, priv loadings: publish.games.Loadings }
+
+pub fn Control.new() -> Control { sys.missing() }
+pub fn Control.close(move control: Control) needs { Looking } {
+    let Control { asked, loadings } = move control
+    let _ = Mutex.into_inner(move asked)
+    loadings.close()
+}
+
+/// Asks the recording to stop. False when somebody asked for another end before, or when it is already being saved; the same wish twice is
+/// true twice. The recording hears of it at once, not at its next look.
+///
+///     if !control.stop(.Discard(campaign)) { return SESSION_SAVING }
+pub fn Control.stop(control: Control, stop: Stop) -> bool needs { std.sys.Clock } { sys.missing() }
+/// Costs a lock that nobody holds for long, some tens of nanoseconds: it may be asked in a frame.
+pub fn Control.is_stopping(control: Control) -> bool { sys.missing() }
+/// Before the next recording: forgets every wish.
+pub fn Control.reset(control: Control) { sys.missing() }
+
+/// Asks the recording that runs to save, or to discard, the hours of a campaign that the game has left. False when none runs that could
+/// do it: then `lock_waiting` is the way. What became of it is told by `Owner.set_aside`.
+pub fn Control.set_aside(control: Control, campaign: str, discard: bool) -> bool { sys.missing() }
+
+/// How long to wait before the next try: five seconds, then twice as long each time, up to a longest. Times are those of
+/// `std.sys.Clock.now()`.
+pub struct Backoff { priv longest: u64, priv wait: u64, priv at: Option<u64> }
+
+pub fn Backoff.up_to(longest: u64) -> Backoff { sys.missing() }
+/// For connecting to the game: up to thirty seconds.
+pub fn Backoff.attaching() -> Backoff { sys.missing() }
+/// Whether a try is planned and its time has come.
+pub fn Backoff.is_due(backoff: Backoff, now: u64) -> bool { sys.missing() }
+/// Whether a try is planned.
+pub fn Backoff.is_waiting(backoff: Backoff) -> bool { sys.missing() }
+/// Plans the next try and says how long it is until then.
+pub fn Backoff.again(mut backoff: Backoff, now: u64) -> u64 { sys.missing() }
+/// Something went well: nothing is planned, and the next wait is the shortest again.
+pub fn Backoff.rest(mut backoff: Backoff) { sys.missing() }

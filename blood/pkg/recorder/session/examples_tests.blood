@@ -1,0 +1,92 @@
+/// How the recorder's window uses this folder. Nothing of it runs: it stands here so that the compiler refuses a signature that can't be
+/// used as it is meant.
+namespace recorder.session
+
+layer Owner.Example(control: view Control, told: view Mutex<Vec<str>>): Owner {
+    fn admit(campaign: str, recorded: bool) -> Option<publish.session.Refusal> { if recorded || campaign.is_empty() { .Some(.Elsewhere) } else { .None } }
+    fn saves_by_itself() -> bool { true }
+    fn wants_names() -> bool { !control.is_stopping() }
+    fn connecting() { told.with { mut told => told.push("connecting") } }
+    fn recording(now: Progress) { told.with { mut told => told.push(now.places.session.clone()) } }
+    fn set_aside(waiting: Option<Vec<Waiting>>, done: [SetAside]) {
+        let line = if waiting is .Some(rows) { "${rows.len()} wait" } else { "as before" }
+        for one in done { if one is .Failed { campaign, failed } { line = "$campaign: ${failed.why}" } }
+        told.with { mut told => told.push(line.clone()) }
+    }
+    fn saving() { told.with { mut told => told.push("saving") } }
+}
+
+priv fn recorded_whole(found: publish.games.GameProcess, folders: sys.process.Folders, control: Control) -> str needs { System, Owner } fails { publish.Failed } {
+    let probe = Probe.open(found) catch { unprobed => return unprobed.text() }
+    defer probe.close()
+    let opened = publish.games.Process.open_game(found, .Inject)?
+    let .Some(game) = move opened else { return "it has ended" }
+    let opening: Option<CampaignLoad> = if probe.loaded() is .Some(loaded) { .Some(loaded.at.clone()) } else { .None }
+    control.reset()
+    let made = Recording { root: "C:/r", target: "C:/r", user: "C:/u", loads: .Asked { opening, first_asked_for: false }, version: "0.2" }
+    let ended = record(move game, .Some(probe), made, folders, control)
+    if ended.leaving is .Some(leaving) { leaving.finish()? }
+    match ended.result {
+        .Ok(captured) => std.text.join(captured.recordings, " ")
+        .Err(failed) => if failed.tries_again() { "again" } else { failed.why.clone() }
+    }
+}
+
+priv fn next_try(mut backoff: Backoff) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let wait = backoff.again(now)
+    backoff.is_due(now + wait)
+}
+
+priv fn decided(session: str, campaign: str, discard: bool, folders: sys.process.Folders) -> str needs { System } fails { publish.Failed } {
+    let waiting = lock_waiting(session, campaign)?
+    defer waiting.release()
+    if discard {
+        waiting.discard(folders)?
+        return ""
+    }
+    waiting.save(folders)?.path
+}
+
+priv fn known_names(session: str, folders: sys.process.Folders) -> u64 needs { System } {
+    let names = WaitingNames.new(folders)
+    let asked: Vec<(str, str)> = []
+    for row in waiting_campaigns(session) { asked.push((session.clone(), row.campaign.clone())) }
+    let known: u64 = 0
+    for one in names.predict(asked) { if one.name.is_some() && !one.retry { known += 1 } }
+    names.close()
+    known
+}
+
+priv fn treated(files: [str], folders: sys.process.Folders) -> u64 needs { System } fails { publish.Failed } {
+    let treating = Treating.start(files, folders)?
+    let smaller: u64 = 0
+    while treating.next() is .Some(done) { if done.outcome is .Treated(_) { smaller += 1 } }
+    treating.end()
+    smaller
+}
+
+test "every call of the recorder's window compiles" {
+    let is_run = false
+    if is_run {
+        provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles } {
+            let folders = sys.process.Folders.from_env()
+            let control = Control.new()
+            defer control.close()
+            let games = publish.games.game_processes()?
+            let told: Mutex<Vec<str>> = Mutex.new<Vec<str>>([])
+            let line = provide { Owner.Example(control, told) } { try recorded_whole(games[0], folders, control) }
+            let _ = Mutex.into_inner(move told)
+            assert line.is_ok()
+            let backoff = Backoff.attaching()
+            let is_due = next_try(mut backoff)
+            assert is_due
+            for session in session_folders("C:/r") {
+                assert decided(session, "0123abcd-0123-4567-89ab-0123456789ab", false, folders)? != ""
+                assert known_names(session, folders) + treated([session.clone()], folders)? > 0
+            }
+            assert end_abandoned_sessions("C:/r", folders, control).errors.is_empty()
+            assert installation(folders)?.game_dir != ""
+        }
+    }
+}

@@ -1,0 +1,17 @@
+/// What the recorder uses of the system. Whoever calls names one of these bundles and nothing in them, so they can grow.
+namespace recorder.session
+
+pub shareable extern service Native {
+    /// The counter that the collector stamps its hours with, and its ticks in a second.
+    @target(os = "windows") fn counter(mut ticks: i64) -> i32 = "QueryPerformanceCounter"
+    @target(os = "windows") fn counter_frequency(mut ticks: i64) -> i32 = "QueryPerformanceFrequency"
+}
+
+/// For the files of a session.
+pub bundle Files = { std.sys.Fs, sys.files.Native, sys.places.Native, sys.opened.Native }
+/// For looking at the running game from outside.
+pub bundle Looking = { publish.games.Native, sys.files.Native, std.sys.Fs, std.sys.Clock, std.tasks.Tasks }
+/// For recording, and for everything that is handed to the helper program.
+pub bundle System = { Native, publish.games.Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.Tasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles }
+/// For the helper program itself, which reads the game's content and writes recordings: `System` and all of `publish.Outside`.
+pub bundle Helping = { Native, publish.games.Native, std.sys.SystemFs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process, std.tasks.PoolTasks, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C }

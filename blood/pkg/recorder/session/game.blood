@@ -1,0 +1,42 @@
+/// The running game, seen from outside. Which games run, and the handle that `record` takes, come from `publish.games`.
+namespace recorder.session
+
+/// Reads a few things of the running game. It only reads: two readings in a row must agree, or there is no answer.
+///
+/// Opening one reads the game's program from the disk and finds the places of its data in it, which takes some tenths of a second. So
+/// there is one for as long as a game runs, and `record` is lent it instead of looking a second time.
+pub linear struct Probe { priv started: u64 }
+
+pub enum Unprobed {
+    /// This build of the game has the data at places that are not proven. It stays so for as long as the game runs: don't try again.
+    Withheld { why: str }
+    /// Something else went wrong, such as the game ending. Trying again may help.
+    Unread { why: str }
+}
+pub fn Unprobed.text(unprobed: Unprobed) -> str { sys.missing() }
+
+///     let probe = recorder.session.Probe.open(found) catch { unprobed => { if last_told != unprobed.text() { log(unprobed.text()) }; return } }
+///     defer probe.close()
+pub fn Probe.open(found: publish.games.GameProcess) -> Probe needs { Looking } fails { Unprobed } { sys.missing() }
+pub fn Probe.close(move probe: Probe) needs { Looking } {
+    let Probe { .. } = move probe
+    sys.missing()
+}
+/// When the game's process started, as it was found.
+pub fn Probe.start_time(probe: Probe) -> u64 { sys.missing() }
+/// The folder of the game's program.
+pub fn Probe.game_dir(probe: Probe) -> Option<str> { sys.missing() }
+
+/// Which campaign, and which loading of it: the same campaign loaded again has another `load`.
+@derive(Eq)
+pub struct CampaignLoad { pub campaign: str, pub load: i64 }
+@derive(Eq)
+pub struct LoadedCampaign { pub at: CampaignLoad, pub hour: i32 }
+
+/// Nothing while no campaign is loaded, while one is being loaded, or when the game has ended. Some twenty small reads of another
+/// process; the recorder asks every two seconds while it records and every second while it doesn't.
+pub fn Probe.loaded(probe: Probe) -> Option<LoadedCampaign> needs { Looking } { sys.missing() }
+/// A campaign can be loaded and nobody plays it: the player went back to the main menu.
+pub fn Probe.is_at_the_main_menu(probe: Probe) -> bool needs { Looking } { sys.missing() }
+/// The country that is played here, with what its flag and name are found by. `.None` when nobody plays one.
+pub fn Probe.country(probe: Probe) -> Option<engine.country.LocalCountry> needs { Looking } fails { engine.memory.Refused } { sys.missing() }

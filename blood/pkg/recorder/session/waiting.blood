@@ -1,0 +1,87 @@
+/// Sessions that are over: hours that wait for somebody to save or discard them, and sessions whose recorder stopped before it was done.
+namespace recorder.session
+
+/// The folders of all sessions below a root, in the order of the file system. One listing.
+pub fn session_folders(root: str) -> Vec<str> needs { Files } { sys.missing() }
+
+/// What the recording of a session was made with, as its collector was told. Reads one small file.
+pub fn session_identity(session: str) -> record.identity.Identity needs { Files } fails { publish.Failed } { sys.missing() }
+
+/// Hours of a campaign that wait in `target`, as the session noted them.
+@derive(Eq)
+pub struct WaitingCampaign {
+    pub campaign: str
+    /// They come from a session whose recorder stopped.
+    pub recovered: bool
+    pub target: str
+    /// Nothing where nobody could count them.
+    pub hours: Option<u64>
+    pub first_hour: Option<i32>
+    pub last_hour: Option<i32>
+}
+/// Reads one small file, `completed.json` or, before that is there, `waiting.json`. Keep the answer until the file's date changes, as the
+/// recorder's list of recordings does: a user can have hundreds of sessions.
+pub fn waiting_campaigns(session: str) -> Vec<WaitingCampaign> needs { Files } { sys.missing() }
+/// The folder of recordings in which a campaign of this session waits.
+pub fn waiting_folder(session: str, campaign: str) -> str needs { Files } fails { publish.Failed } { sys.missing() }
+
+/// The right to decide about one campaign that waits. Nobody else saves into that folder of recordings meanwhile.
+pub linear struct WaitingLock { priv places: publish.session.Places, priv campaign: str }
+
+/// Waits up to a minute for another save in the same folder.
+///
+///     let waiting = recorder.session.lock_waiting(session, campaign)?
+///     defer waiting.release()
+///     let saved = waiting.save(folders)?          // or waiting.discard(folders)?
+pub fn lock_waiting(session: str, campaign: str) -> WaitingLock needs { System } fails { publish.Failed } { sys.missing() }
+pub fn WaitingLock.release(move waiting: WaitingLock) needs { System } {
+    let WaitingLock { .. } = move waiting
+    sys.missing()
+}
+
+/// Saves the hours and gives the recording its name. The helper does it: seconds, most of it for the game's texts.
+pub fn WaitingLock.save(waiting: WaitingLock, folders: sys.process.Folders) -> publish.session.SavedAs needs { System } fails { publish.Failed } { sys.missing() }
+/// Takes the recording back to what was saved before, or removes it when nothing was. For good.
+pub fn WaitingLock.discard(waiting: WaitingLock, folders: sys.process.Folders) needs { System } fails { publish.Failed } { sys.missing() }
+
+/// What came of looking after all sessions below a root.
+pub struct AbandonedPass {
+    pub errors: Vec<str>
+    /// The sessions that could not be ended yet. Look again later.
+    pub unsettled: Vec<str>
+}
+/// Ends the sessions whose recorder stopped: brings their hours into recordings, which then wait to be saved, and removes what is no longer
+/// needed. It never touches a session whose collector is still in a game, or may still turn up in one (`control` knows). The helper does
+/// it, and one that traps over a session counts as an error of that session, not of the others. Costs a listing and a small file for each
+/// session when there is nothing to do.
+pub fn end_abandoned_sessions(root: str, folders: sys.process.Folders, control: Control) -> AbandonedPass needs { System } { sys.missing() }
+
+/// Works out what recordings that wait would be called. That takes the texts of the game and the mods that each was made with, which the
+/// helper reads once and keeps, so there is one of these for as long as somebody looks at the list. It has to be closed, but isn't marked
+/// `linear`: the compiler lends no value with that mark to a task.
+pub struct WaitingNames { priv folders: sys.process.Folders, priv helper: Mutex<u64> }
+
+@derive(Eq)
+pub struct Named {
+    pub name: Option<str>
+    /// Something was missing, so asking again later may give another answer. The first time after half a minute, then after twice as long.
+    pub retry: bool
+}
+
+/// Costs nothing until the first question.
+pub fn WaitingNames.new(folders: sys.process.Folders) -> WaitingNames { sys.missing() }
+pub fn WaitingNames.close(move names: WaitingNames) needs { System } {
+    let WaitingNames { helper, .. } = move names
+    let _ = Mutex.into_inner(move helper)
+    sys.missing()
+}
+/// One answer for each session and campaign, in their order. The first question takes seconds, the next ones some milliseconds each; never
+/// ask on the thread that draws.
+///
+///     let named = names.predict([(session, campaign)])
+///     if named[0].name is .Some(name) { row.name = name.clone() }
+pub fn WaitingNames.predict(names: WaitingNames, waiting: [(str, str)]) -> Vec<Named> needs { System } { sys.missing() }
+
+/// Where the game, the user's folder of it and our cache are, by the shared folders and by what Steam told Windows. Names are worked out
+/// with these, so another answer means that they may be other ones. Some file reads: once for a listing and not for a row.
+pub fn installation(folders: sys.process.Folders) -> content.layers.ResolveOptions needs { System } fails { publish.Failed } { sys.missing() }
