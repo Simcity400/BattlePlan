@@ -1,0 +1,99 @@
+/// What `gfx/maparrows/maparrows.txt` and the game's rules say of arrows and bands over the map. It is read once, with the part `Arrows`
+/// of the still map: `given.world.arrows()?.types` and its neighbours.
+namespace map.view.ribbons
+
+pub const FILE: str = "gfx/maparrows/maparrows.txt"
+/// The band of a section of a front line that belongs to one army.
+pub const SECTION: str = "ag_child_defence_line"
+pub const TRADE_ROUTE: str = "traderoute"
+
+/// An `arrowType` of the file.
+@derive(Eq)
+pub struct ArrowType {
+    pub name: str
+    /// Its place among the declarations. The game draws type after type in this order.
+    pub declared: u32
+    pub technique: str
+    /// Drawn behind the models and not before them, and only then does it cast a shadow.
+    pub draw_last: bool
+    pub draw_shadows: bool
+    pub masks: Vec<str>
+    pub patterns: Vec<str>
+    /// How much wider the picture is than the band, for the first and for the second look.
+    pub reach: f32
+    pub second_reach: f32
+    pub mask_inner: [f32; 3]
+    pub mask_outer: [f32; 3]
+    /// Half of its width at both ends.
+    pub width: [f32; 2]
+    /// 0 for a band without a head.
+    pub head_length: f32
+    /// How much of the way one picture covers, or 0 for all of it.
+    pub texture_loop: f32
+    pub variants: u32
+    pub fade_in: f32
+    pub fade_out: f32
+    /// The size of a way with so many points: `least_size` at none, 1 from `most_points` on.
+    pub least_size: f32
+    pub most_points: f32
+    pub speed: f32
+    pub culling: i32
+    pub text_size: f32
+    pub text_offset: f32
+}
+
+/// The size at which the game draws a way with so many points.
+pub fn ArrowType.size_of(kind: ArrowType, points: u64) -> f32 { sys.missing() }
+
+@derive(Eq)
+pub struct ArrowTypes {
+    /// In the order of the file. Of two with one name the first counts.
+    pub rows: Vec<ArrowType>
+    pub leader_colors: Vec<[f32; 4]>
+    pub text_font: Option<str>
+    pub text_technique: str
+}
+
+/// Refuses a file without any arrow.
+pub fn ArrowTypes.parse(bytes: [u8]) -> ArrowTypes fails { content.Failure } { sys.missing() }
+
+/// The number of a type, by which a ribbon names it. A search by text: ask once when the still map arrives, not in an hour.
+pub fn ArrowTypes.find(types: ArrowTypes, name: str) -> Option<u32> { sys.missing() }
+
+/// The font of the letters along arrows, for whoever reads fonts before this part is there (M12). None where the file names none.
+pub fn arrow_text_font(layers: content.layers.Layers) -> Option<str> needs { content.Reading } fails { content.Failure } { sys.missing() }
+
+/// The rules for the arrows of battle plans (`NDefines.NGraphics`).
+@derive(Copy, Eq)
+pub struct OrderDefines {
+    pub order_move: Smoothing
+    pub order_front: Smoothing
+    pub root_front: Smoothing
+    pub snapped_off_front: Smoothing
+    pub root_front_offset: i64
+    /// How many crossings the game looks for before it gives up, for an order and for a front.
+    pub most_tests_order: i32
+    pub most_tests_front: i32
+    pub most_offsets: u8
+    pub text_points_limit: i32
+    pub virtual_color: [f32; 4]
+    pub allied_color: [f32; 4]
+    pub paradrop_height_to_length: f32
+    pub paradrop_height_most: f32
+}
+pub fn OrderDefines.read(defines: content.defines_values.Defines) -> OrderDefines fails { content.Failure } { sys.missing() }
+
+/// The rules that say whether a plan can be carried out. Each may lack by itself: then only the orders that ask for it are refused, in
+/// these words.
+@derive(Eq)
+pub struct ExecutionDefines {
+    pub naval_days: Result<i32, str>
+    pub air_days: Result<i32, str>
+    pub unit_weight: Result<i64, str>
+    pub minimum_planes: Result<i32, str>
+}
+pub fn ExecutionDefines.read(defines: content.defines_values.Defines) -> ExecutionDefines { sys.missing() }
+
+/// Whether an order is being carried out, and whether it could be.
+@derive(Copy, Eq)
+pub struct Execution { pub active: bool = false, pub prerequisites: bool = false }

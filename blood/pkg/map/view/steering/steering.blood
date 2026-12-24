@@ -1,0 +1,85 @@
+/// How the map's own camera moves: the wheel, keys and the edge of the window give it a place to go to, and it glides there
+/// (crates/viewer-gpu/src/camera/motion.rs). A camera that flies or walks is steered by M23.
+///
+/// One picture, in this order; all of it together stays under 5 us and takes no memory once `notches` is long enough:
+///
+/// ```blood
+/// for zoom_in in zoom_keys { motion.key(mut camera, law, zoom_in, land) }
+/// notches.clear()
+/// motion.add_notches(wheel_lines, mut notches)
+/// if !notches.is_empty() { let _ = motion.wheel(camera, law, 1.0f32 / 60.0f32, notches, ground_under_pointer, land) }
+/// let stepped = motion.step(camera, law, passed, size, Hand { pointer, keys }, land)
+/// let moved = motion.ease(mut camera, law, passed, size, land)
+/// let shift = map.base.seam_shift(camera, size)              // over the map's seam: camera and goal go together
+/// camera.center[0] += shift
+/// motion.shift([shift, 0.0f32])
+/// ```
+///
+/// `ViewTurn.target` takes `motion.target()`, so that what the camera glides to is read and built before it gets there.
+namespace map.view.steering
+
+/// The game's rules for the camera with the player's own settings.
+@derive(Copy, Eq)
+pub struct CameraLaw {
+    pub speed: f32
+    pub key_scale: f32
+    pub distance_mult: f32
+    pub interpolation: f32
+    pub zoom_speed: f32
+    /// Held between 5 and 95, as the game holds it.
+    pub camera_speed: f32
+    pub scroll_speed: f32
+    pub edge_scrolling: bool
+}
+
+/// Out of the rules and the settings of the still map. Once.
+pub fn CameraLaw.of(basis: map.world.Basis) -> CameraLaw fails { content.Failure } { sys.missing() }
+
+/// Which of the keys that move the map are held.
+@derive(Copy, Eq)
+pub struct PanKeys { pub up: bool = false, pub down: bool = false, pub left: bool = false, pub right: bool = false }
+
+/// What the hand does in a picture besides turning the wheel.
+@derive(Copy, Eq)
+pub struct Hand {
+    /// Where the pointer is in the picture, or none when it is elsewhere or over a window: only then the edges move the map.
+    pub pointer: Option<[f32; 2]> = .None
+    pub keys: PanKeys = PanKeys {}
+}
+
+/// Where the camera goes to, and what the wheel has turned that is no whole notch yet.
+@derive(Copy, Eq)
+pub struct CameraMotion {
+    target: Option<map.base.Placement> = .None
+    lines: f32 = 0.0f32
+}
+
+/// None while the camera is where it should be.
+pub fn CameraMotion.target(motion: CameraMotion) -> Option<map.base.Placement> { sys.missing() }
+
+/// Forgets where it was going: after a jump, or when somebody else places the camera.
+pub fn CameraMotion.reset(mut motion: CameraMotion) { sys.missing() }
+
+/// Moves the goal along with a camera that was dragged by hand or set over the map's seam.
+pub fn CameraMotion.shift(mut motion: CameraMotion, by: [f32; 2]) { sys.missing() }
+
+/// Adds what the wheel turned, event by event in lines, and puts the whole notches behind `out`: 1 to the map, -1 away from it.
+pub fn CameraMotion.add_notches(mut motion: CameraMotion, lines: [f32], mut out: Vec<i32>) { sys.missing() }
+
+/// A key that zooms was pressed, or repeats.
+pub fn CameraMotion.key(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, zoom_in: bool, land: map.base.PickedLand) { sys.missing() }
+
+/// Goes to a place: the small map, the search, a battle. Without a height it keeps the one it has.
+pub fn CameraMotion.place(mut motion: CameraMotion, mut camera: map.base.Camera, center: [f32; 2], height: Option<f32>, land: map.base.PickedLand) { sys.missing() }
+
+/// The step of the wheel over the small map: half as high, or three quarters higher.
+pub fn CameraMotion.zoom_step(mut motion: CameraMotion, mut camera: map.base.Camera, zoom_in: bool, land: map.base.PickedLand) { sys.missing() }
+
+/// The wheel over the map, towards the ground under the pointer (`map.base.motion_ground_point`). Whether there is another goal.
+pub fn CameraMotion.wheel(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, notches: [i32], ground: Option<[f32; 3]>, land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
+
+/// Keys and the window's edges, `passed` seconds behind the last picture. Whether there is another goal.
+pub fn CameraMotion.step(mut motion: CameraMotion, camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], hand: Hand, land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
+
+/// Brings the camera nearer to its goal. Whether it moved, so that another picture is due.
+pub fn CameraMotion.ease(mut motion: CameraMotion, mut camera: map.base.Camera, law: CameraLaw, passed: f32, size: [u32; 2], land: map.base.PickedLand) -> bool needs { sys.maths.C } { sys.missing() }
