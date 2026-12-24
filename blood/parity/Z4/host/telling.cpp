@@ -199,6 +199,8 @@ static void stop_meanwhile() {
 static void images() {
     Recorder r(dll, folder);
     check(begins(r), "ready");
+    quiet_hour();
+    r.settle();
     r.rehearse(AT_READ, WAIT, 1);
     r.rehearse(AT_WAITS, ALWAYS, 0);
     quiet_hour();
@@ -234,7 +236,9 @@ static void images() {
     Session s = read_recording(r.replay).sessions.at(0);
     std::vector<uint64_t> closings;
     for (auto &f : s.frames) if (f.hour >= first) for (auto &e : f.events) if (e.hook == FORECAST) closings.push_back(e.fields[2]);
-    check(closings.size() == 3 && closings[0] && !closings[1] && !closings[2], "it hears the number of the closing while somebody reads, and 0 while the hour is told or from inside a writer");
+    std::string heard;
+    for (uint64_t one : closings) heard += " " + std::to_string(one);
+    check(closings.size() == 3 && closings[0] && !closings[1] && !closings[2], "it hears the number of the closing while somebody reads, and 0 while the hour is told or from inside a writer:%s", heard.c_str());
     check_session(s, judge(s), 0);
     check_game();
 }
