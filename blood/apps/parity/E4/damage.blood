@@ -11,14 +11,16 @@ priv fn mixed(word: u64, seed: u64) -> u64 {
 }
 /// What becomes of a word: which bits stay and which are turned over then. `.None` for one that is gone.
 priv fn change_of(h: u64) -> Option<(u64, u64)> {
-    match (h >> 32) % 8 {
+    match (h >> 32) % 9 {
         0 | 1 => .None
         2 => .Some((0, 0))
         3 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 64)))
         4 => .Some((0, (h >> 40) & 0xff))
         5 => .Some((0xffff_ffff, 0))
         6 => .Some((std.u64.MAX, 1u64 << ((h >> 40) % 4 * 8)))
-        _ => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+        7 => .Some((0xffff_ffff_0000_0000, 0xffff_ffff))
+        // The capacity and the count of a list, torn: four million entries where there are few.
+        _ => .Some((0, 0x0040_0000_0040_0000))
     }
 }
 
@@ -58,10 +60,13 @@ priv fn read_damaged(address: u64, mut to: [u8], seed: u64, rate: u64) -> bool n
     true
 }
 
-/// Reads one table with damage, and says how many lines it has, a digest of them and the first refusal in them.
-fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed: u64, rate: u64, mut cache: engine.country.DiscoveryCache, full: str) needs { engine.memory.Memory, exe.sites.Sites, engine.memory.Known, std.sys.Stdio } {
+/// Reads one table with damage, and says how many lines it has, a digest of them and the first refusal in them. Answers how
+/// many bytes of memory its readers asked for, without what the lines themselves may take.
+fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed: u64, rate: u64, mut cache: engine.country.DiscoveryCache, full: str) -> u64 needs { engine.memory.Memory, exe.sites.Sites, engine.memory.Known, std.sys.Stdio } {
     let lines = Lines { hour, name: "", only: table.clone(), not_held: Map.new(), text: std.bytes.Bytes.new() }
+    let before = std.perf.heap_bytes()
     provide { Damaged(seed, rate) } { lines.read_all(state, mut cache) }
+    let bytes = std.perf.heap_bytes() - before
     if full == "$table $seed" { std.sys.Stdio.eprintln(std.text.from_utf8_lossy(lines.text.view_of())) }
     let count: u64 = 0
     let hash: u64 = 0xcbf2_9ce4_8422_2325
@@ -70,6 +75,7 @@ fn push_damaged(mut to: std.bytes.Bytes, hour: i32, table: str, state: u64, seed
         hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3)
     }
     to.push_str(" $count ${std.text.fmt_hex_u64(hash, 16)} ${first_refusal(lines.text.view_of())}")
+    bytes.saturating_sub(lines.text.len() * 8)
 }
 /// What stands between the quotes behind the first "refused".
 priv fn first_refusal(text: [u8]) -> str {
