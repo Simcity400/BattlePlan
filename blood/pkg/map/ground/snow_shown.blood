@@ -18,6 +18,8 @@ pub struct SnowShown {
     is_empty: bool = true
     /// Set when the card has to work the picture out anew: with what it fades from, or without.
     due: Option<bool> = .None
+    /// Whether the picture on the card was made with what it fades from.
+    holds_before: bool = false
     runs: bool = false
     unknown_due: bool = true
     fades: bool = false
@@ -176,6 +178,7 @@ pub fn SnowShown.prepare(mut shown: SnowShown, snow: Snow, mut writes: map.base.
         writes.put(shown.buffers[0], 0, [snow.grid[0], snow.grid[1], count.to_u32(), if snow.is_wide { 0u32 } else { 1u32 }, if from_before { 0u32 } else { 1u32 }, has_edges, had_edges, 0])
         writes.put(shown.buffers[5], 0, [(snow.grid[0] + 7) / 8, (snow.grid[1] + 7) / 8, 1, 0])
         shown.due = .None
+        shown.holds_before = from_before
         shown.runs = true
     } else if shown.runs {
         writes.put(shown.buffers[5], 0, [0u32, 0u32, 0u32, 0u32])
@@ -234,7 +237,7 @@ pub fn SnowShown.run(shown: SnowShown, snow: Snow, mut encoder: wgpu.Encoder) ne
 
 /// What was prepared last never reached the card.
 pub fn SnowShown.lost(mut shown: SnowShown) {
-    if !shown.is_empty { shown.due = .Some(shown.fades) }
+    if !shown.is_empty && shown.due is .None { shown.due = .Some(shown.holds_before) }
     shown.unknown_due = true
     shown.marks.push(0)
 }
