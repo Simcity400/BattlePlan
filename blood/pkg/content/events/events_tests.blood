@@ -1,0 +1,90 @@
+/// Events from a small made-up game: each test stands for one rule.
+namespace content.events
+
+priv fn key(id: str) -> str { match (try identifier_key(id)) { .Ok(key) => content.script.native.lossy(key), .Err(refused) => "!${refused.why}" } }
+test "an event is known by its namespace and its number" {
+    assert key("Made.007") == "made.7" && key("made.more.12") == "made.more.12" && key("made.") == "made.0"
+    assert key("made") == "!event made has no namespace; event lookup cannot resolve it" && key(".1") == "!event namespace is empty"
+    assert key("made.99999") == "made.99999" && key("made.100000").starts_with("!event made.100000 suffix 100000 crosses") && key("made.-1").starts_with("!")
+}
+
+priv fn titled(text: str) -> Event {
+    let event = Event.default()
+    event.source = "made.txt:1"
+    event.id = std.bytes.of_str("made.1")
+    event.titles = content.script.sample_items(text)
+    event
+}
+priv fn title(text: str, holds: str) -> str {
+    let told = try titled(text).deterministic_title_key({ conditions =>
+        let shown = content.script.shown(conditions)
+        if shown == "unknown=yes" { .Err("nobody knows") } else { .Ok(shown == holds) }
+    })
+    match told { .Ok(own) => "${content.script.native.lossy(own.key ?? [])} ${own.unsettled ?? "-"}", .Err(refused) => "!${refused.why}" }
+}
+test "the title is the one whose conditions hold, if chance has no part in it" {
+    let two = "title = { text = made.first trigger = { a = 1 } } title = { text = made.second trigger = { b = 1 } }"
+    assert title("title = made.only", "") == "made.only -" && title("", "") == " -"
+    assert title(two, "a=1") == "made.first -" && title(two, "b=1") == "made.second -" && title(two, "c=1") == "made.first -"
+    assert title("title = made.first title = made.second", "").starts_with("!made.txt:1 event made.1 has different eligible title keys")
+    assert title("title = { text = made.same trigger = { unknown = yes } } title = made.same", "") == "made.same nobody knows"
+    assert title("title = { text = made.first trigger = { unknown = yes } } title = made.second", "") == "!nobody knows"
+}
+
+const MADE: str = "add_namespace = made country_event = { id = made.1 title = made.1.t desc = made.1.d hidden = no immediate = { give_points = 1 } option = { name = made.1.a trigger = { always = yes } give_points = 2 } option = { name = made.1.b original_recipient_only = yes } } news_event = { id = made.2 hidden = yes option = { name = made.1.a } } country_event = { id = made.3 } country_event = { id = made.3 }"
+const INNER: str = "add_namespace = inner country_event = { @x = 4 id = inner.1 } country_event = { id = inner.2 option = { name = inner.a give_points = @x } }"
+priv fn told(folder: str, files: [(str, str)], asked: [str]) -> Vec<str> needs { content.Reading } fails { content.Failure, std.sys.IoError } {
+    let mount = content.script.sample_mount(folder, files)?
+    defer content.script.close_sample(move mount)
+    let (layers, names) = (mount.layers(), content.script.sample_names())
+    let events = LazyEvents.new()
+    defer events_closed(move events)
+    let lines: Vec<str> = []
+    for id in asked {
+        let hidden = match (try events.is_hidden(layers, names, id)) { .Ok(hidden) => if hidden { "hidden" } else { "seen" }, .Err(refused) => "!${refused.why}" }
+        let read = match (try events.get(layers, names, id)) {
+            .Ok(event) => {
+                let options: Vec<str> = []
+                for at in 0..event.options.len() { options.push("${content.script.native.lossy(event.option_names[at])}[${content.script.shown(event.option_triggers[at])}][${content.script.shown(event.options[at])}]") }
+                "${event.source} ${std.text.join(options, " ")} ${if event.refused is .Some(why) { why.clone() } else { "-" }}"
+            }
+            .Err(refused) => "!${refused.why}"
+        }
+        lines.push("$hidden $read")
+    }
+    match (try events.options(layers, names, "made.1.a")) {
+        .Ok(found) => { for one in found { lines.push("option of ${content.script.native.lossy(one.0.id)} ${one.1}") } }
+        .Err(refused) => lines.push("!${refused.why}")
+    }
+    lines
+}
+priv fn events_closed(move events: LazyEvents) { events.close() }
+test "events are found by name, with what a person must know about them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let lines = told(folder.join("two")?, [("events/a.txt", MADE), ("events/b.txt", INNER)], ["MADE.01", "made.2", "made.3", "made.4", "other.1", "inner.2"])?
+        assert lines[0] == "seen events/a.txt:1 made.1.a[always=yes][give_points=2] made.1.b[][] -"
+        assert lines[1] == "hidden events/a.txt:1 made.1.a[][] -"
+        assert lines[2] == "seen events/a.txt:1  events/a.txt:1: repeated event identifier made.3; native registration order is not reconstructed"
+        assert lines[3] == "!event made.4 indexed but not resolved by its native reader !event made.4 indexed but not resolved by its native reader"
+        assert lines[4].starts_with("!event other.1 namespace is not registered through add_namespace")
+        // The variable is defined inside the event before, so that file is read whole.
+        assert lines[5] == "seen events/b.txt:1 inner.a[][give_points=4] -"
+        assert lines.len() == 8 && lines[6] == "option of made.1 0" && lines[7] == "option of made.2 0"
+    }
+}
+test "one file that is not read cleanly makes the index refuse" {
+    provide { std.sys.Host, std.tasks.PoolTasks, codec.zstd.Library } {
+        let folder = std.r#test.TempDir.with_prefix("battleplan-events")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let lines = told(folder.path(), [("events/a.txt", MADE), ("events/b.txt", "country_event = { id = { odd } }")], ["made.1"])?
+        assert lines[0].starts_with("!event index is incomplete: events/b.txt: event index: line 1: ")
+    }
+}
+
+test "aces are met by the events that their hooks fire" {
+    let aces = content.events.on_actions.AceEvents.default()
+    aces.read(content.script.sample_words(), "made.txt", "on_actions = { on_ace_killed = { random_events = { 10 = Made.01 5 = 0 } effect = { GER = { give_points = 1 } } } on_startup = { random_events = { 1 = made.2 } } }", content.script.sample_names())
+    assert aces.holds("made.1") && aces.holds("MADE.001") && !aces.holds("made.2") && aces.ids.len() == 1 && aces.refusals.is_empty()
+}

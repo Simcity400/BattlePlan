@@ -32,9 +32,17 @@ compares = "every reader of single blocks: modifiers, bonuses, bound texts, scri
 [[case]]
 kind = "names"
 inputs = "a mounted stack (vanilla, or the modded stack), read through the mount of unit C1; 4,000 odd character files"
-compares = """every define under every type; all key names; ideologies, resources, modifiers, tags, aliases; scripted effects and triggers,
+compares = """every define under every type; all key names, and which buildings stand in provinces as trigger_key_names says; ideologies, resources, modifiers, tags, aliases; scripted effects and triggers,
 each also looked up alone; buildings; every piece of equipment with its lineage, modules, reworks, validity under four fittings and composed stats;
 modules, upgrades, groups; commanders' traits and levels; sub-unit needs; characters, advisors, templates; every event and option"""
+allowed = """the Rust app looks 130 of 956 scripted triggers up as empty, which is always true (bugs-found.md 18). compare.py wants the
+body there that the Rust app's own read() gives, and says how many lines it put right; any other body differs"""
+
+[[case]]
+kind = "odd"
+inputs = "vanilla with a made-up mod: 80 files of commanders put together from the game's, with blocks where modifiers take a number, and buildings defined twice, in other letters, and with more levels for a province than for a state"
+compares = """traits, levels and components as the content alone gives them, and read again with a recording that knows no name, every
+name, none, every third, and the real ones; the buildings, and which of them stand in provinces as count_trigger_names says"""
 
 [[case]]
 kind = "rest"
