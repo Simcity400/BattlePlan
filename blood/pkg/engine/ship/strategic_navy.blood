@@ -1,3 +1,4 @@
+/// A country's navy as a whole: its regional missions, its convoys and where it may go.
 namespace engine.ship
 
 @derive(Copy)
@@ -10,13 +11,99 @@ pub const StrategicNavy.REGISTERED_MISSIONS: engine.memory.Field<StrategicNavy, 
 pub const StrategicNavy.SECONDARY: engine.memory.Field<StrategicNavy, u64> = engine.memory.Field { offset: 0x8 }
 pub const StrategicNavy.SECONDARY_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef980 }
 pub const StrategicNavy.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29ef950 }
+priv const StrategicNavy.TABLE: engine.memory.Field<StrategicNavy, u64> = engine.memory.Field { offset: 0 }
+priv const StrategicNavy.REGIONAL_CONVOYS: engine.memory.Field<StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0x98 }
+priv const StrategicNavy.REGIONAL_CONVOYS_STRIDE: u64 = 0x30
+priv const StrategicNavy.ACCESS_MODES: engine.memory.Field<StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0xb0 }
+priv const StrategicNavy.REGIONAL_OPERANDS: engine.memory.Field<StrategicNavy, engine.memory.List> = engine.memory.Field { offset: 0xc8 }
 
+/// How well the convoys of a navy fare in one strategic region.
+@derive(Copy)
+priv struct RegionalConvoys {}
+priv const RegionalConvoys.EFFICIENCY: engine.memory.Field<RegionalConvoys, i64> = engine.memory.Field { offset: 0x10 }
+
+/// What a country may do in a strategic region, for the modes that are not 0.
 @derive(Copy, Eq)
 pub struct AccessRow { pub country: u32, pub area: u32, pub mode: u8 }
 
-pub fn StrategicNavy.access_modes_buffer(game_state: u64, mut output: Vec<AccessRow>) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavy.authenticate(navy: u64) needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavy.count_access_modes(game_state: u64) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavy.regional_convoy_efficiency(records: engine.memory.List, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavy.regional_convoys(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn StrategicNavy.registered_missions(navy: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
+pub fn StrategicNavy.authenticate(navy: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let primary = site(StrategicNavy.VTABLE_RVA, "navy vtable overflow")?
+    let secondary = site(StrategicNavy.SECONDARY_VTABLE_RVA, "navy vtable overflow")?
+    let object: engine.memory.Object<StrategicNavy> = engine.memory.Object { address: navy }
+    if navy == 0 || object.read(StrategicNavy.TABLE) != .Some(primary) || object.read(StrategicNavy.SECONDARY) != .Some(secondary) {
+        fail engine.memory.Refused { why: "navy identity mismatch" }
+    }
+}
+
+pub fn StrategicNavy.regional_convoys(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    StrategicNavy.authenticate(navy)?
+    let object: engine.memory.Object<StrategicNavy> = engine.memory.Object { address: navy }
+    let .Some(records) = object.list(StrategicNavy.REGIONAL_CONVOYS, StrategicNavy.REGIONAL_CONVOYS_STRIDE) else {
+        fail engine.memory.Refused { why: "navy regional convoys invalid" }
+    }
+    records
+}
+
+/// A region that the list does not reach has the full efficiency.
+pub fn StrategicNavy.regional_convoy_efficiency(records: engine.memory.List, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(address) = records.element(area, StrategicNavy.REGIONAL_CONVOYS_STRIDE) else { return StrategicNavy.FULL_REGIONAL_CONVOY_EFFICIENCY }
+    let record: engine.memory.Object<RegionalConvoys> = engine.memory.Object { address }
+    record.expect(RegionalConvoys.EFFICIENCY, "navy regional convoy efficiency unreadable")?
+}
+
+pub fn StrategicNavy.registered_missions(navy: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let object: engine.memory.Object<StrategicNavy> = engine.memory.Object { address: navy }
+    let .Some(missions) = object.list(StrategicNavy.REGISTERED_MISSIONS, 8) else {
+        fail engine.memory.Refused { why: "navy registered missions unreadable or invalid" }
+    }
+    missions.count
+}
+
+/// The numbers that the game keeps for a navy, one for each strategic region.
+priv fn regional_numbers(navy: u64) -> engine.memory.List needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(numbers) = the<StrategicNavy>(navy).list(StrategicNavy.REGIONAL_OPERANDS, 8) else { fail engine.memory.Refused { why: "navy regional array invalid" } }
+    numbers
+}
+pub fn StrategicNavy.regional_operand(navy: u64, area: u32) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    StrategicNavy.authenticate(navy)?
+    let at = element_or(regional_numbers(navy)?, area, 8, "navy regional operand outside array")?
+    let .Some(operand) = engine.memory.read<i64>(at) else { fail engine.memory.Refused { why: "navy regional operand unreadable" } }
+    operand
+}
+
+priv const NAVY: engine.memory.Shape<StrategicNavy> = engine.memory.Shape.new([
+    StrategicNavy.TABLE.part()
+    StrategicNavy.SECONDARY.part()
+    engine.memory.Part { from: StrategicNavy.ACCESS_MODES.offset, length: engine.memory.List.HEADER }
+])
+priv const MODES: u64 = 512
+
+/// The modes of every country's navy, by the country's place in the game's list.
+pub fn StrategicNavy.access_modes_buffer(game_state: u64, mut output: Vec<AccessRow>) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let countries = engine.country.CountryReader.new(game_state)?
+    let navies = navies_of(game_state, "navy manager absent or unreadable", "module address overflow", "navy manager array invalid")?
+    let primary = site(StrategicNavy.VTABLE_RVA, "module address overflow")?
+    let secondary = site(StrategicNavy.SECONDARY_VTABLE_RVA, "module address overflow")?
+    let modes: [u8; 512] = [0; 512]
+    let .Some(present) = (try navies.window(1, std.num.max(navies.count, 1) - 1, 8)).ok() else { return }
+    present.pages("navy pointers unreadable") { first, pointers =>
+        let slots = [first + 1 + i.to_u32() for i in 0..pointers.len() if pointers[i] != 0]
+        let rows = engine.memory.gather([pointer for pointer in pointers if pointer != 0], NAVY)
+        for row in 0..rows.len() { if !rows.is_whole(row) { fail engine.memory.Refused { why: "navy access fields unreadable" } } }
+        for row in 0..rows.len() {
+            if rows.get(row, StrategicNavy.TABLE) != .Some(primary) || rows.get(row, StrategicNavy.SECONDARY) != .Some(secondary) {
+                fail engine.memory.Refused { why: "navy identity mismatch" }
+            }
+            let .Some(country) = countries.at(slots[row])? else { continue }
+            let .Some(header) = rows.bytes(row, StrategicNavy.ACCESS_MODES.offset, engine.memory.List.HEADER) else { fail engine.memory.Refused { why: "navy access modes invalid" } }
+            let .Some(list) = engine.memory.List.from_header(header, 1) else { fail engine.memory.Refused { why: "navy access modes invalid" } }
+            let area: u32 = 0
+            while area < list.count {
+                let some = std.num.min((list.count - area).to_u64(), MODES)
+                if !engine.memory.read_bytes(list.data + area.to_u64(), mut modes[..some]) { fail engine.memory.Refused { why: "navy access modes unreadable" } }
+                for i in 0..some { if modes[i] != 0 { output.push(AccessRow { country: country.id, area: area + i.to_u32(), mode: modes[i] }) } }
+                area += some.to_u32()
+            }
+        }
+    }?
+}

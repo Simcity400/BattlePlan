@@ -1,10 +1,19 @@
+/// What a division has lived through and which medals it got, and its officer.
 namespace engine.land
 
 @derive(Copy)
 pub struct UnitHistory {}
 
-pub struct SeedVtables {}
+/// The method tables that a division's seed must show. Look them up once for many divisions.
+@derive(Copy)
+pub struct SeedVtables { priv primary: Option<u64>, priv secondary: Option<u64> }
 
+/// The two lists of a division's history. `amount` is the number of its medals.
+@derive(Copy)
+pub struct UnitHistoryRoots { pub history: u64, pub store: u64, pub amount: i32, priv career: engine.memory.List, priv awards: engine.memory.List }
+
+/// Something that happened to a division. `medal` is the number of a medal and its place among all. `sunk_ship` is where
+/// the game keeps the ship that was sunk.
 pub struct UnitHistoryEntry {
     pub name: Vec<u8>
     pub custom_name: Vec<u8>
@@ -21,14 +30,178 @@ pub struct UnitHistoryEntry {
     pub sunk_ship: Option<u64>
 }
 
-pub struct UnitHistoryRoots { pub history: u64, pub store: u64, pub amount: i32 }
+/// An entry, which is read in one piece.
+priv const ENTRY_NAME: u64 = 0x8
+priv const ENTRY_CUSTOM_NAME: u64 = 0x28
+priv const ENTRY_KIND: u64 = 0x48
+priv const ENTRY_TARGET_COUNTRY: u64 = 0x4c
+priv const ENTRY_DATE: u64 = 0x50
+priv const ENTRY_HOUR: u64 = 0x58
+priv const ENTRY_DATE_PERSISTENT: u64 = 0x60
+priv const ENTRY_MEDAL: u64 = 0x68
+priv const ENTRY_MEDAL_COUNT: u64 = 0x70
+priv const ENTRY_INHERIT: u64 = 0x71
+priv const ENTRY_HAS_SUNK_SHIP: u64 = 0x72
+priv const ENTRY_SUNK_SHIP: u64 = 0x78
+priv const ENTRY_PROVINCES: u64 = 0x120
+priv const ENTRY_MULTIPLIER: u64 = 0x138
+priv const ENTRY_ORDERS: u64 = 0x140
+/// A medal.
+@derive(Copy)
+priv struct Medal {}
+priv const Medal.ENABLED: engine.memory.Field<Medal, u8> = engine.memory.Field { offset: 0x10 }
+priv const Medal.ORDINAL: engine.memory.Field<Medal, i32> = engine.memory.Field { offset: 0x428 }
 
-pub fn UnitHistory.batch_officer_and_career(armies: [u64], mut out: [(Result<i64, engine.memory.Refused>, Result<i32, engine.memory.Refused>)]) needs { engine.memory.Game } { sys.missing() }
-pub fn UnitHistory.career_counter(army: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitHistory.entry(address: u64) -> UnitHistoryEntry needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitHistory.officer_experience(army: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitHistory.province_count(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitHistory.province_counts(addresses: [u64], mut out: [Result<u32, engine.memory.Refused>]) needs { engine.memory.Game } { sys.missing() }
-pub fn UnitHistory.roots(seed: engine.army.DivisionSeed) -> UnitHistoryRoots needs { engine.memory.Game } fails { engine.memory.Refused } { sys.missing() }
-pub fn UnitHistory.validate_seed_with(move vtables: SeedVtables, seed: engine.army.DivisionSeed) fails { engine.memory.Refused } { sys.missing() }
-pub fn SeedVtables.resolve() -> SeedVtables needs { exe.sites.Sites } { sys.missing() }
+priv const HISTORY_WITHHELD: str = "unit history site withheld"
+priv const HISTORY_FAR: str = "unit history address overflow"
+
+priv fn history_pointer(address: u64) -> u64 needs { engine.memory.Memory } fails { engine.memory.Refused } {
+    let pointer = first_word(address) ?? 0
+    if pointer == 0 { return refuse("unit history pointer unreadable or null")? }
+    pointer
+}
+priv fn history_class(address: u64, table: exe.Rva) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let expected = site(table, HISTORY_WITHHELD)?
+    if first_word(address) != .Some(expected) { return refuse("unit history object identity mismatch")? }
+}
+
+pub fn SeedVtables.resolve() -> SeedVtables needs { exe.sites.Sites } { SeedVtables { primary: exe.sites.at(engine.army.Army.VTABLE_RVA), secondary: exe.sites.at(engine.army.Army.SECONDARY_VTABLE_RVA) } }
+
+/// Refuses a seed that is not that of a living division.
+pub fn UnitHistory.validate_seed_with(vtables: SeedVtables, seed: engine.army.DivisionSeed) fails { engine.memory.Refused } {
+    let primary = need(vtables.primary, HISTORY_WITHHELD)?
+    let secondary = need(vtables.secondary, HISTORY_WITHHELD)?
+    if seed.division == 0 || seed.handle != .Some(seed.division) || seed.class != .Some(0) || seed.primary_vtable != .Some(primary) || seed.secondary_vtable != .Some(secondary) {
+        return refuse("unit history division identity unavailable")?
+    }
+}
+
+/// The history of a division.
+pub fn UnitHistory.roots(seed: engine.army.DivisionSeed) -> UnitHistoryRoots needs { engine.memory.Game } fails { engine.memory.Refused } {
+    UnitHistory.validate_seed_with(SeedVtables.resolve(), seed)?
+    let history: engine.memory.Object<engine.parts.UnitHistory> = object(need(plus(seed.pointer, engine.parts.UnitHistory.DIVISION_HISTORY.offset), HISTORY_FAR)?)
+    history_class(history.address, engine.parts.UnitHistory.HISTORY_VTABLE_RVA)?
+    if history_pointer(history.address_of(engine.parts.UnitHistory.UNIT_BACKLINK))? != seed.pointer { return refuse("unit history division backlink mismatch")? }
+    let store: engine.memory.Object<engine.parts.UnitHistory> = object(history_pointer(history.address_of(engine.parts.UnitHistory.MEDAL_STORE))?)
+    history_class(store.address, engine.parts.UnitHistory.STORE_VTABLE_RVA)?
+    let career = need(history.list(engine.parts.UnitHistory.HISTORY_ENTRIES, 8), "unit career entry vector invalid")?
+    let awards = need(store.list(engine.parts.UnitHistory.AWARD_ENTRIES, 8), "unit medal entry vector invalid")?
+    let amount = need(engine.memory.read<i32>(store.address_of(engine.parts.UnitHistory.AWARD_AMOUNT)), "unit medal amount unreadable")?
+    UnitHistoryRoots { history: history.address, store: store.address, amount, career, awards }
+}
+
+/// How many entries the career has, or with `awards` how many medals.
+pub fn UnitHistoryRoots.count(roots: UnitHistoryRoots, awards: bool) -> u64 { (if awards { roots.awards } else { roots.career }).count.to_u64() }
+
+/// Calls `visit` with the entries from `first` on: the place of each, its address and the entry.
+pub fn UnitHistoryRoots.visit_range(roots: UnitHistoryRoots, awards: bool, first: u32, visit: (u32, u64, UnitHistoryEntry) -> () fails E) needs { engine.memory.Game } fails { engine.memory.Refused, E } {
+    let list = if awards { roots.awards } else { roots.career }
+    if first > list.count { return refuse("unit history append prefix exceeds list")? }
+    for ordinal in first..list.count {
+        let address = history_pointer(need(list.element(ordinal, 8), "unit history entry slot overflow")?)?
+        let entry = UnitHistory.entry(address)?
+        visit(ordinal, address, entry)?
+    }
+}
+
+/// How many provinces an entry names.
+pub fn UnitHistory.province_count(address: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.List.read(need(plus(address, ENTRY_PROVINCES), HISTORY_FAR)?, 8), "unit history province vector invalid")?.count
+}
+priv const PROVINCE_HEADER: engine.memory.Shape<UnitHistory> = engine.memory.Shape.new([engine.memory.Part { from: ENTRY_PROVINCES, length: 16 }])
+/// The same for many entries, one answer for each.
+pub fn UnitHistory.province_counts(addresses: [u64]) -> Vec<Result<u32, engine.memory.Refused>> needs { engine.memory.Game } {
+    let rows = engine.memory.gather(addresses.to_vec(), PROVINCE_HEADER)
+    let counts: Vec<Result<u32, engine.memory.Refused>> = []
+    for i in 0..rows.len() { counts.push(try gathered_province_count(rows, i)) }
+    counts
+}
+priv fn gathered_province_count(rows: engine.memory.Gathered<UnitHistory>, i: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let .Some(header) = rows.bytes(i, ENTRY_PROVINCES, 16) else { return UnitHistory.province_count(rows.object(i).address)? }
+    need(engine.memory.List.from_header(header, 8), "unit history province vector invalid")?.count
+}
+
+pub fn UnitHistory.entry(address: u64) -> UnitHistoryEntry needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let raw: [u8; 328] = [0; 328]
+    fill(address, mut raw, "unit history entry unreadable")?
+    if std.bytes.load_u64_le(raw, 0) != site(engine.parts.UnitHistory.ENTRY_VTABLE_RVA, HISTORY_WITHHELD)? { return refuse("unit history entry identity mismatch")? }
+    let date = site(engine.parts.GameDate.VTABLE_RVA, HISTORY_WITHHELD)?
+    let persistent = site(engine.parts.GameDate.PERSISTENT_VTABLE_RVA, HISTORY_WITHHELD)?
+    if std.bytes.load_u64_le(raw, ENTRY_DATE) != date || std.bytes.load_u64_le(raw, ENTRY_DATE_PERSISTENT) != persistent { return refuse("unit history date identity mismatch")? }
+    let medal: Option<(i32, i32)> = .None
+    let medal_enabled: u8 = 0
+    let definition: engine.memory.Object<Medal> = object(std.bytes.load_u64_le(raw, ENTRY_MEDAL))
+    if definition.address != 0 {
+        let words: [u8; 12] = [0; 12]
+        fill(definition.address, mut words, "unit history medal identity unreadable")?
+        if exe.sites.which(std.bytes.load_u64_le(words, 0), [engine.parts.UnitHistory.MEDAL_VTABLE_RVA, engine.parts.UnitHistory.NULL_MEDAL_VTABLE_RVA]).is_none() { return refuse("unit history medal identity mismatch")? }
+        medal_enabled = definition.expect(Medal.ENABLED, "unit history medal enable flag unreadable")?
+        medal = .Some((std.bytes.load_i32_le(words, 8), definition.expect(Medal.ORDINAL, "unit history medal ordinal unreadable")?))
+    }
+    let list = need(engine.memory.List.from_header(raw[ENTRY_PROVINCES..], 8), "unit history province vector invalid")?
+    let provinces: Vec<u32> = []
+    for ordinal in 0..list.count {
+        let province = history_pointer(need(list.element(ordinal, 8), "unit history province slot overflow")?)?
+        provinces.push(object<engine.world.Province>(province).expect(engine.world.Province.ID, "unit history province id unreadable")?)
+    }
+    let name = entry_text(address, raw, ENTRY_NAME)?
+    let custom_name = entry_text(address, raw, ENTRY_CUSTOM_NAME)?
+    UnitHistoryEntry {
+        name
+        custom_name
+        kind: std.bytes.load_i32_le(raw, ENTRY_KIND)
+        target_country: std.bytes.load_u32_le(raw, ENTRY_TARGET_COUNTRY)
+        hour: std.bytes.load_i32_le(raw, ENTRY_HOUR)
+        medal
+        medal_enabled
+        medal_count: raw[ENTRY_MEDAL_COUNT]
+        inherit: raw[ENTRY_INHERIT]
+        multiplier: std.bytes.load_i64_le(raw, ENTRY_MULTIPLIER)
+        orders: std.bytes.load_i32_le(raw, ENTRY_ORDERS)
+        provinces
+        sunk_ship: if raw[ENTRY_HAS_SUNK_SHIP] != 0 { .Some(address + ENTRY_SUNK_SHIP) } else { .None }
+    }
+}
+priv fn entry_text(address: u64, raw: [u8], offset: u64) -> Vec<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let header: [u8; 32] = [0; 32]
+    sys.bytes.copy(mut header, raw[offset..offset + 32])
+    engine.memory.TextAt.from_header(address + offset, header)?.bytes()?
+}
+
+/// The officer lies in the division itself.
+priv const OFFICER_VTABLE_RVA: exe.Rva = exe.Rva { at: 0x29d4838 }
+priv const OFFICER_EXPERIENCE: u64 = 0x88
+priv const OFFICER_LOST: str = "division officer experience unreadable"
+priv const OFFICER_TABLE: engine.memory.Field<engine.army.Army, u64> = engine.memory.Field { offset: engine.parts.UnitHistory.OFFICER.offset }
+priv const EXPERIENCE: engine.memory.Field<engine.army.Army, i64> = engine.memory.Field { offset: engine.parts.UnitHistory.OFFICER.offset + OFFICER_EXPERIENCE }
+priv const CASUALTIES: engine.memory.Field<engine.army.Army, i32> = engine.memory.Field { offset: engine.parts.UnitHistory.CAREER_COUNTER.offset }
+priv const OFFICER_SHAPE: engine.memory.Shape<engine.army.Army> = engine.memory.Shape.new([OFFICER_TABLE.part(), EXPERIENCE.part(), CASUALTIES.part()])
+
+/// The experience of a division's officer.
+pub fn UnitHistory.officer_experience(army: u64) -> i64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    history_class(need(plus(army, OFFICER_TABLE.offset), HISTORY_FAR)?, OFFICER_VTABLE_RVA)?
+    object<engine.army.Army>(army).expect(EXPERIENCE, OFFICER_LOST)?
+}
+/// How many people a division has lost since it was raised.
+pub fn UnitHistory.career_counter(army: u64) -> i32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    need(engine.memory.read<i32>(need(plus(army, CASUALTIES.offset), HISTORY_FAR)?), "division career counter unreadable")?
+}
+/// Both for many divisions, one answer for each.
+pub fn UnitHistory.batch_officer_and_career(armies: [u64]) -> Vec<(Result<i64, engine.memory.Refused>, Result<i32, engine.memory.Refused>)> needs { engine.memory.Game } {
+    let expected = exe.sites.at(OFFICER_VTABLE_RVA)
+    let rows = engine.memory.gather(armies.to_vec(), OFFICER_SHAPE)
+    let answers: Vec<(Result<i64, engine.memory.Refused>, Result<i32, engine.memory.Refused>)> = []
+    for i in 0..rows.len() {
+        if !rows.is_whole(i) {
+            let army = armies[i]
+            answers.push((try UnitHistory.officer_experience(army), try UnitHistory.career_counter(army)))
+            continue
+        }
+        let table = rows.get(i, OFFICER_TABLE)
+        let officer: Result<i64, engine.memory.Refused> = .Ok(rows.get(i, EXPERIENCE) ?? 0)
+        if expected.is_none() { officer = .Err(engine.memory.Refused { why: "unit history object vtable overflow" }) }
+        else if table != expected { officer = .Err(engine.memory.Refused { why: "unit history object vtable mismatch" }) }
+        answers.push((move officer, .Ok(rows.get(i, CASUALTIES) ?? 0)))
+    }
+    answers
+}

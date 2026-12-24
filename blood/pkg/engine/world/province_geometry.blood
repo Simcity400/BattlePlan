@@ -1,0 +1,139 @@
+/// Which provinces border on each other, asked again and again within one hour. The numbers of provinces that were
+/// checked may be kept for as long as the world stands.
+namespace engine.world
+
+pub struct GeometryPacket {
+    priv list: Option<engine.memory.List>
+    priv why: str
+    /// What the list has at a number, this hour.
+    priv slots: Map<u32, u64>
+    /// The numbers of the provinces that were checked this hour, by address.
+    priv checked: Map<u64, u32>
+    /// The same since `world` began, while `is_holding`.
+    priv held: Map<u64, u32>
+    priv world: u64
+    priv is_holding: bool
+    priv neighbours: Vec<Neighbours>
+    /// The place of a province in `neighbours`.
+    priv places: Map<u32, u64>
+}
+/// The neighbours of a province, and the numbers of the first of them.
+priv struct Neighbours { list: engine.memory.List, numbers: Vec<u32> }
+
+pub fn GeometryPacket.vacant() -> GeometryPacket {
+    GeometryPacket { list: .None, why: "unit geometry is not initialized", slots: Map.new(), checked: Map.new(), held: Map.new(), world: 0, is_holding: false, neighbours: [], places: Map.new() }
+}
+pub fn GeometryPacket.clear(mut packet: GeometryPacket) {
+    packet.list = .None
+    packet.why = "unit geometry is not initialized"
+    packet.slots.clear()
+    packet.checked.clear()
+    packet.neighbours.clear()
+    packet.places.clear()
+    packet.is_holding = false
+}
+
+/// Starts the hour.
+pub fn GeometryPacket.begin(mut packet: GeometryPacket, state: u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+    packet.clear()
+    packet.list = engine.memory.Object<GameState> { address: state }.list(GameState.PROVINCES, 8)
+    if packet.list.is_none() { packet.why = "unit geometry province root invalid" }
+    packet.ready()?
+}
+/// Keeps the numbers of provinces for the hours of this world. Follows `begin`.
+pub fn GeometryPacket.hold_identities(mut packet: GeometryPacket, world: u64) {
+    if packet.world != world {
+        packet.held.clear()
+        packet.world = world
+    }
+    packet.is_holding = true
+}
+pub fn GeometryPacket.ready(packet: GeometryPacket) fails { engine.memory.Refused } { let _ = packet.root()? }
+pub fn GeometryPacket.province_count(packet: GeometryPacket) -> u64 fails { engine.memory.Refused } { packet.root()?.count.to_u64() }
+priv fn GeometryPacket.root(packet: GeometryPacket) -> engine.memory.List fails { engine.memory.Refused } { some(packet.list, packet.why)? }
+
+/// The number of the province at an address, 0 for the null pointer.
+pub fn GeometryPacket.acquire_province_id(mut packet: GeometryPacket, pointer: u64) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if pointer == 0 { return 0 }
+    let _ = packet.root()?
+    let id = packet.known(pointer) ?? packet.check(pointer, .None)?
+    if id == 0 { fail engine.memory.Refused { why: "unit geometry province identity mismatch" } }
+    id
+}
+priv fn GeometryPacket.known(mut packet: GeometryPacket, pointer: u64) -> Option<u32> {
+    if packet.checked.lookup(pointer) is .Some(id) { return .Some(id) }
+    if !packet.is_holding { return .None }
+    let id = packet.held.lookup(pointer)?
+    packet.checked.insert(pointer, id)
+    .Some(id)
+}
+/// Checks a province against the list, which it was reached through when `slot` names its place.
+priv fn GeometryPacket.check(mut packet: GeometryPacket, pointer: u64, slot: Option<u32>) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let own = some(engine.memory.read<u64>(pointer), UNREADABLE)?
+    if exe.sites.at(Province.VTABLE_RVA) != .Some(own) { fail engine.memory.Refused { why: "unit geometry province identity mismatch" } }
+    let id = engine.memory.Object<Province> { address: pointer }.expect(Province.ID, UNREADABLE)?
+    if id == 0 && slot.is_none() { fail engine.memory.Refused { why: "unit geometry province identity mismatch" } }
+    if slot != .Some(id) && packet.slot(id)? != pointer { fail engine.memory.Refused { why: "unit geometry province differs from census" } }
+    packet.keep(pointer, id)
+    id
+}
+priv fn GeometryPacket.keep(mut packet: GeometryPacket, pointer: u64, id: u32) {
+    packet.checked.insert(pointer, id)
+    if packet.is_holding && id != 0 { packet.held.insert(pointer, id) }
+}
+priv fn GeometryPacket.slot(mut packet: GeometryPacket, id: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    if packet.slots.lookup(id) is .Some(pointer) { return pointer }
+    let pointer = some(engine.memory.read<u64>(packet.root()?.element(id, 8) ?? 0), "unit geometry province outside census or unreadable")?
+    packet.slots.insert(id, pointer)
+    pointer
+}
+
+/// Checks up to 64 provinces at once. Those with a fault are left for `acquire_province_id` to name it.
+pub fn GeometryPacket.stage_province_ids(mut packet: GeometryPacket, pointers: [u64]) needs { engine.memory.Game } {
+    let .Some(list) = packet.list else { return }
+    let open: Vec<u64> = []
+    for pointer in pointers { if pointer != 0 && packet.known(pointer).is_none() { open.push(pointer) } }
+    if open.is_empty() { return }
+    let batch = IdentityBatch.new()
+    batch.capture(list, open) { id => !packet.slots.contains(id) }
+    for pointer in open {
+        let .Some(identity) = batch.identity(pointer) else { continue }
+        let id = identity.1
+        if batch.slot(id) is .Some(listed) { packet.slots.insert(id, listed) }
+        if id != 0 && exe.sites.at(Province.VTABLE_RVA) == .Some(identity.0) && packet.slots.lookup(id) == .Some(pointer) { packet.keep(pointer, id) }
+    }
+}
+
+/// How one crosses from a province to another, `.None` when they do not touch.
+pub fn GeometryPacket.acquire_crossing(mut packet: GeometryPacket, r#from: u32, to: u32) -> Option<u8> needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let place = packet.places.lookup(r#from) ?? packet.read_neighbours(r#from)?
+    let list = packet.neighbours[place].list
+    for i in 0..list.count {
+        let entry = engine.memory.Object<engine.parts.ProvinceNeighbour> { address: some(list.element(i, engine.parts.ProvinceNeighbour.STRIDE), "unit geometry adjacency overflow")? }
+        // Only as many entries are read as were asked for.
+        if i.to_u64() == packet.neighbours[place].numbers.len() {
+            let number = some(engine.memory.read<u32>(entry.address_of(engine.parts.ProvinceNeighbour.PROVINCE_ID)), UNREADABLE)?
+            packet.neighbours[place].numbers.push(number)
+        }
+        if packet.neighbours[place].numbers[i.to_u64()] == to { return .Some(some(engine.memory.read<u8>(entry.address_of(engine.parts.ProvinceNeighbour.CROSSING_KIND)), UNREADABLE)?) }
+    }
+    .None
+}
+priv const UNREADABLE: str = "unit geometry field unreadable"
+
+priv fn GeometryPacket.read_neighbours(mut packet: GeometryPacket, number: u32) -> u64 needs { engine.memory.Game } fails { engine.memory.Refused } {
+    let mismatch = "unit geometry province definition mismatch"
+    let pointer = packet.slot(number)?
+    if pointer == 0 { return refused(mismatch)? }
+    let id = packet.known(pointer) ?? packet.check(pointer, .Some(number))?
+    if id != number { fail engine.memory.Refused { why: "unit geometry province identity mismatch" } }
+    let definition = engine.memory.Object<ProvinceDefinition> { address: engine.memory.Object<Province> { address: pointer }.expect(Province.DEFINITION, UNREADABLE)? }
+    if definition.address == 0 || definition.expect(ProvinceDefinition.ID, UNREADABLE)? != number { return refused(mismatch)? }
+    let header: [u8; 16] = [0; 16]
+    if !engine.memory.read_bytes(definition.address_of(ProvinceDefinition.NEIGHBOURS), mut header) { return refused(UNREADABLE)? }
+    let list = some(engine.memory.List.from_header(header, engine.parts.ProvinceNeighbour.STRIDE), "unit geometry adjacency header invalid")?
+    let place = packet.neighbours.len()
+    packet.neighbours.push(Neighbours { list, numbers: [] })
+    packet.places.insert(number, place)
+    place
+}

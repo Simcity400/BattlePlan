@@ -1,0 +1,18 @@
+{
+ "about": "An air region in the air mode: ours and the enemy, and the history of one channel",
+ "recording": "long8",
+ "stack": "campaign",
+ "steps": [
+  ["app", "show", "analytics"],
+  ["app", "open", "{recording}", "--hour", "1936.10.1", "--timeout", "600"],
+  ["app", "show", "map", "--timeout", "600"],
+  ["app", "settings", "--set", "map.fog=on"],
+  ["app", "map", "--mode", "strategic_air", "--timeout", "120"],
+  ["app", "map", "--move", "2730,1330,400", "--timeout", "120"],
+  ["app", "wait", "--seconds", "1"],
+  {"keep": "mode"},
+  ["app", "click", "map:2715,1345"],
+  ["app", "wait", "--seconds", "2"],
+  {"keep": "window"}
+ ]
+}
