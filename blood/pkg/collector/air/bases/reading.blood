@@ -11,14 +11,20 @@ struct Base {
     registrations: Vec<record.tables.domains.air.AirBaseRegistrationRow>
     /// Where the planes of each registration are, whose fuel is read in every hour. 0 where the fuel isn't known.
     containers: Vec<u64>
+    /// The countries of the registrations, by their numbers in the game.
+    countries: Vec<u32>
+    /// Whether every pool of planes here names this base. The hooks tell of a change by the base that the pool names, so nobody would tell of another one's.
+    is_sound: bool
     no_row: Option<str>
     no_registrations: Option<str>
 }
 fn Base.id(base: Base) -> u64 { base.source.id }
+/// Whether hooks can vouch for it from now on. A base for which they can't is read in every hour.
+fn Base.can_stand(base: Base) -> bool { base.is_sound && base.no_row.is_none() && base.no_registrations.is_none() }
 /// Holds the place of a base that is still to be read.
 fn Base.blank(place: Place) -> Base {
     let source = engine.air.AirBaseRow { id: 0, state: .None, province: .None, host: 0, capacity: 0, kind: 0 }
-    Base { pointer: place.pointer, roster: place.roster, slot: place.slot, source, row: base_row(source, .None), registrations: [], containers: [], no_row: .Some(NOT_READ), no_registrations: .Some(NOT_READ) }
+    Base { pointer: place.pointer, roster: place.roster, slot: place.slot, source, row: base_row(source, .None), registrations: [], containers: [], countries: [], is_sound: false, no_row: .Some(NOT_READ), no_registrations: .Some(NOT_READ) }
 }
 priv const NOT_READ: str = "air bases not read"
 
@@ -81,17 +87,23 @@ priv fn read_one(place: Place, mut shared: Shared) -> Base needs { engine.memory
     base.row.carrier = .Value(.Some(record.tables.domains.air.AirBaseCarrierInputs { registered_countries: move countries, host_name: .None }))
     let read = try read_members(base.pointer, handle, shared.countries, mut shared.resolved, mut shared.database)
     let members: Vec<Member> = []
+    base.is_sound = read.is_ok()
     if move read is .Ok(found) { members = move found }
     for one in buffers.registrations {
         let inputs: Option<record.tables.domains.air.AirBaseRegistrationCarrierInputs> = .None
-        let container: u64 = 0
-        if members.find_index({ member => member.slot == one.slot }) is .Some(at) {
+        let (container, country): (u64, u32) = (0, 0)
+        let found = members.find_index({ member => member.slot == one.slot })
+        // Pools that were understood were found to name this base.
+        base.is_sound = base.is_sound && (if found is .Some(at) { members[at].wings.is_some() } else { false })
+        if found is .Some(at) {
             let pools: Option<Vec<record.tables.domains.air.CarrierAirPool>> = if members[at].wings == .Some(one.wings_len) { .Some(members[at].pools.clone()) } else { .None }
             inputs = .Some(record.tables.domains.air.AirBaseRegistrationCarrierInputs { country: members[at].country, fuel_demand_raw: .None, fuel_allocated_raw: .None, pools: move pools })
             container = members[at].pointer
+            country = members[at].country
         }
         base.registrations.push(registration_row(one, buffers.wings, move inputs))
         base.containers.push(container)
+        base.countries.push(country)
     }
     base
 }

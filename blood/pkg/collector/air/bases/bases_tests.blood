@@ -7,9 +7,10 @@ priv const TANKS: u64 = 0x320_0000
 priv const FIRST: u64 = 0x400_0000
 priv const SECOND: u64 = 0x410_0000
 
-/// A game with these bases in the list of those in states, and the fuel that was given to the planes of either.
+/// A game with these bases in the list of those in states, and the fuel that was given to the planes of either. Countries 1 and 2 have their own slots.
 priv fn field_of(listed: [u64], fuel: [i64; 2]) -> collector.sorties.Made {
     let made = collector.sorties.Made.new()
+    made.numbers(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, LISTS + 0x1000, [0, 1, 2])
     made.u64(collector.sorties.GAME + engine.world.GameState.STRATEGIC_AIR_MANAGER.offset, MANAGER)
     made.object(MANAGER, 0x100, engine.parts.StrategicAirManager.VTABLE_RVA)
     made.longs(MANAGER + engine.parts.StrategicAirManager.STATE_AIR_BASES.offset, LISTS, listed)
@@ -30,8 +31,13 @@ priv fn base_at(place: Place, capacity: i32, no_row: Option<str>) -> Base {
     own.no_registrations = .None
     own.registrations = [registration_row(engine.air.RegistrationRow { base: own.id(), slot: 1, capacity_raw: 5, wings_start: 0, wings_len: 2 }, [70, 71], .None)]
     own.containers = [tank_of(place.pointer)]
+    // Country 1 is at the first base and country 2 at the second.
+    own.countries = [if place.pointer == FIRST { 1 } else { 2 }]
+    own.is_sound = capacity != UNSOUND
     own
 }
+/// The capacity of a base whose pools name another one.
+priv const UNSOUND: i32 = 77
 priv struct Hour { wanted: Vec<u64>, told: Told }
 priv bundle Playing = { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock }
 /// An hour in which the threads find this capacity, or this fault, at every base that they are asked for.
@@ -96,6 +102,28 @@ test "a base that can't be read costs its table the hour, and is read again in t
         assert collector.sorties.why_of(seen.told.bases) == "air base pointer unreadable or address overflow" && collector.sorties.why_of(seen.told.registrations) == "air base pointer unreadable or address overflow"
         seen = hour(mut bases, 9, field_of([FIRST, SECOND], [10, 20]), 3, .None)
         assert seen.wanted.is_empty() && seen.told.bases is .Whole(_) && seen.told.registrations is .Whole(_)
+        collector.observe.changes.end([watch])
+    }
+}
+test "a base is read again when a country there has another slot, and always when its pools name another base" {
+    provide { collector.slots.Native, collector.timing.Marking, collector.memory.Keeping, std.sys.Clock.Live } {
+        let watch = collector.observe.changes.air_bases.AIR_BASES
+        let _ = collector.observe.changes.begin([watch])
+        let bases = Bases.new()
+        let quiet = field_of([FIRST, SECOND], [10, 20])
+        assert hour(mut bases, 5, quiet, 3, .None).wanted == [FIRST, SECOND] && hour(mut bases, 6, quiet, 3, .None).wanted.is_empty()
+        // Of two writes to the same place the later one counts.
+        let moved = field_of([FIRST, SECOND], [10, 20])
+        moved.u32(LISTS + 0x1008, 1)
+        assert hour(mut bases, 7, moved, 3, .None).wanted == [SECOND] && hour(mut bases, 8, moved, 3, .None).wanted.is_empty()
+        // Without the list nobody knows.
+        let unknown = field_of([FIRST, SECOND], [10, 20])
+        unknown.header(collector.sorties.GAME + engine.world.GameState.COUNTRY_LINKS.offset, 0, 3)
+        assert hour(mut bases, 9, unknown, 3, .None).wanted == [FIRST, SECOND]
+        watch.touch_also(FIRST / 16)
+        assert hour(mut bases, 10, moved, UNSOUND, .None).wanted == [FIRST]
+        for number in [11i32, 12] { assert hour(mut bases, number, moved, UNSOUND, .None).wanted == [FIRST] }
+        assert hour(mut bases, 13, moved, 3, .None).wanted == [FIRST] && hour(mut bases, 14, moved, 3, .None).wanted.is_empty()
         collector.observe.changes.end([watch])
     }
 }

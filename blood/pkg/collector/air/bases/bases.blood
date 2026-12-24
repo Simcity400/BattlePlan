@@ -7,7 +7,8 @@
 ///     bases.settled()
 ///
 /// **What vouches.** `AIR_BASES` for the lists of bases on land (`MEMBERSHIP`) and for each such base by its reference. What Rust keeps of a base in five places (its raw bytes, its decoded registrations, the order of its countries, its pools, and a copy of the whole answer) is here one value for each base: its
-/// rows. A base that nobody touched costs nothing.
+/// rows. A base that nobody touched costs nothing. Two things no hook sees, as in Rust: a pool of planes that names another base than the one where it stands, so such a base is read in every hour (`Base.is_sound`); and which slot a country's number leads to, so the game's list of that is
+/// compared with the one of the hour before.
 ///
 /// **What nobody vouches for** is read in every hour: how much fuel each country's planes at a base were given and asked for, 16 bytes each, and the bases on ships, whole.
 namespace collector.air.bases
@@ -22,8 +23,10 @@ struct Bases {
     /// Where the fuel of the planes on land is read, and whose it is: the base's place in `land` and the registration's place there.
     priv tanks: Vec<u64>
     priv owners: Vec<(u32, u32)>
-    /// Whether one of those on land couldn't be read whole.
+    /// Whether there is one on land for which nobody can vouch.
     priv is_broken: bool
+    /// The slot of each country by its number, as the game had it in the last hour.
+    priv links: Vec<u32>
     /// The look that `land` is as of; 0 when there is nothing.
     priv since: u32
     /// Why neither table can be told in this hour.
@@ -54,12 +57,12 @@ priv const LAND: [engine.memory.Field<engine.parts.StrategicAirManager, engine.m
 
 fn Bases.new() -> Bases {
     Bases {
-        rosters: [], land: [], ships: [], tanks: [], owners: [], is_broken: true, since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], changed_fuel: [], is_pending: false
+        rosters: [], land: [], ships: [], tanks: [], owners: [], is_broken: true, links: [], since: 0, failure: .Some(NOT_READ), changed_rows: [], changed_registrations: [], changed_fuel: [], is_pending: false
         keys: collector.projection.Keys.new(), registration_keys: collector.projection.Keys.new(), reuse: collector.air.Reuse { kept: 0, read: 0 }
     }
 }
 
-/// Finds out which bases on land have to be read. In a quiet hour it reads the heads of three lists and asks two questions of the watch.
+/// Finds out which bases on land have to be read. In a quiet hour it reads the heads of three lists and the slots of all countries, 4 bytes each, and asks two questions of the watch.
 fn Bases.begin(mut bases: Bases, at: collector.observe.events.market.At) -> Vec<Place> needs { collector.core.Reading } {
     if bases.is_pending {
         // What the last hour told went into no recording.
@@ -88,12 +91,14 @@ fn Bases.begin(mut bases: Bases, at: collector.observe.events.market.At) -> Vec<
         }
     }
     if !is_same_land || bases.land.is_empty() { bases.lay_out() }
+    let moved: Set<u32> = Set.new()
+    let has_links = bases.renew_links(at.game, mut moved)
     let wanted: Vec<Place> = []
     // A quiet hour looks at no base at all.
-    if !is_same_land || !is_vouched || !named.is_empty() || bases.is_broken {
+    if !is_same_land || !is_vouched || !has_links || !named.is_empty() || !moved.is_empty() || bases.is_broken {
         for i in 0..bases.land.len() {
             let base: view Base = bases.land[i]
-            let is_known = is_vouched && base.no_row.is_none() && base.no_registrations.is_none() && !named.contains(base.id())
+            let is_known = is_vouched && has_links && base.can_stand() && !named.contains(base.id()) && !base.countries.any({ country => moved.contains(country) })
             if !is_known { wanted.push(Place { roster: base.roster, slot: base.slot, pointer: base.pointer, at: i.to_u32() }) }
         }
     }
@@ -130,6 +135,18 @@ priv fn Bases.read_rosters(mut bases: Bases, game: u64, is_listed: bool) -> bool
         }
     }
     is_same
+}
+/// Reads which slot each country's number leads to, and names the countries that have moved since the last hour. False when the list can't be read: then no base is known.
+priv fn Bases.renew_links(mut bases: Bases, game: u64, mut moved: Set<u32>) -> bool needs { engine.memory.Game } {
+    let before = std.mem.take(mut bases.links)
+    let state: engine.memory.Object<engine.world.GameState> = engine.memory.Object { address: game }
+    let .Some(list) = state.list(engine.world.GameState.COUNTRY_LINKS, 4) else { return false }
+    let links: Vec<u32> = []
+    let read = try list.push_numbers(mut links, "country links unreadable or invalid")
+    if read is .Err(_) { return false }
+    for i in 1..std.num.max(before.len(), 1) { if i >= links.len() || links[i] != before[i] { let _ = moved.insert(i.to_u32()) } }
+    bases.links = move links
+    true
 }
 /// The bases on ships by their addresses.
 priv fn ship_bases(game: u64) -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
@@ -196,7 +213,7 @@ fn Bases.finish(mut bases: Bases, at: collector.observe.events.market.At, wanted
         return
     }
     bases.since = at.look
-    if !wanted.is_empty() { bases.is_broken = bases.land.any({ base => base.no_row.is_some() || base.no_registrations.is_some() }) }
+    if !wanted.is_empty() { bases.is_broken = bases.land.any({ base => !base.can_stand() }) }
     if !wanted.is_empty() || bases.tanks.is_empty() { bases.list_tanks() }
     let pointers = withheld.reading(.AirBases, { => try ship_bases(at.game) })
     match pointers {
