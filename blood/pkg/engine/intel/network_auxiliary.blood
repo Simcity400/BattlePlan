@@ -126,10 +126,18 @@ priv fn push_graph(local: engine.memory.Object<LocalNetwork>, graph: engine.memo
     let head = aux<u64>(graph.address, GRAPH_EDGES)?
     let count = aux<u64>(graph.address, GRAPH_EDGE_COUNT)?
     let node = aux<u64>(head, EDGE_NEXT)?
+    // A node that comes again before the head shows that the ring never gets there, so its edges are more than any count.
+    let earlier = node
+    let next_look: u64 = 1
     for ordinal in 0..count {
         if node == head || node == 0 { return refused("network auxiliary edge list shorter than count")? }
         out.push(NetworkAuxiliaryEntry { kind: NetworkAuxiliaryKind.EDGE, subnetwork: whole, ordinal, first: aux<i64>(node, EDGE_FROM)?, second: aux<i64>(node, EDGE_TO)? })
         node = aux<u64>(node, EDGE_NEXT)?
+        if node == earlier { break }
+        if ordinal + 1 == next_look {
+            earlier = node
+            next_look *= 2
+        }
     }
     if node != head { return refused("network auxiliary edge list exceeds count")? }
     push_list(mut out, aux_list(local.address, LOCAL_PREVIOUS_SOURCES, 4)?, 4, NetworkAuxiliaryKind.PREVIOUS_SOURCE, whole) { at, mut entry => entry.count_a = aux<i32>(at, 0)? }?

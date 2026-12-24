@@ -473,6 +473,17 @@ test "players keep the game's numbers and the exact bytes of their names" {
     assert found.names.slice(32, 47) == text_of("123456789012345")
 }
 
+test "a long name may point at its own header" {
+    let session = Session.new(1)
+    let name = session.place(0) + engine.equipment.Human.NAME.offset
+    session.made.put_64(name, name)
+    session.made.put_64(name + 16, 40)
+    session.made.put_64(name + 24, 100)
+    let found = all_players(session.made)?
+    assert found.names == session.made.bytes.slice(name - session.made.base, name - session.made.base + 40)
+    assert found.rows[0].name_len == 40
+}
+
 test "a key that stands there twice or is not one refuses the players" {
     let session = Session.new(3)
     session.player(0, 1, 1, 0, [], [])

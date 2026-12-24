@@ -5,10 +5,10 @@ namespace engine.intel
 pub struct CountryCollaborationDataRow { pub source: u32, pub target: u32, pub progress: i64 }
 
 @derive(Copy)
-struct CollaborationData {}
-priv const CollaborationData.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a376f8 }
-priv const CollaborationData.TARGET_COUNTRY: engine.memory.Field<CollaborationData, u32> = engine.memory.Field { offset: 0x08 }
-priv const CollaborationData.PROGRESS: engine.memory.Field<CollaborationData, i64> = engine.memory.Field { offset: 0x10 }
+pub struct CollaborationData {}
+pub const CollaborationData.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a376f8 }
+pub const CollaborationData.TARGET_COUNTRY: engine.memory.Field<CollaborationData, u32> = engine.memory.Field { offset: 0x08 }
+pub const CollaborationData.PROGRESS: engine.memory.Field<CollaborationData, i64> = engine.memory.Field { offset: 0x10 }
 
 /// What `source` has reached, from the object at `pointer`.
 priv fn collaboration_row(pointer: u64, source: u32) -> CountryCollaborationDataRow needs { engine.memory.Game } fails { engine.memory.Refused } {

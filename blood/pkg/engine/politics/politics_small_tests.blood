@@ -63,7 +63,14 @@ test "a subject has the game's scores and up to three names" {
 test "a country without a status is no subject, and a status that does not agree refuses the table" {
     let subject = autonomous()
     assert autonomies_in(subject.made.with_64(subject.diplomacy + engine.parts.DiplomacyStatus.CURRENT_AUTONOMY_STATUS.offset, 0))?.rows.is_empty()
-    for (address, value) in [(subject.status, 1u64), (subject.status + engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset, 0), (subject.status + 0x28, 0), (subject.status + 0x40, 0x1234_5678)] { assert (try autonomies_in(subject.made.with_64(address, value))) is .Err(_) }
+    for (address, value) in [(subject.status, 1u64), (subject.status + 0x28, 0), (subject.status + 0x40, 0x1234_5678)] { assert (try autonomies_in(subject.made.with_64(address, value))) is .Err(_) }
+    assert engine.country.why(try autonomies_in(subject.made.with_64(subject.status + engine.parts.CurrentAutonomyStatus.SUBJECT_COUNTRY.offset, 0))) == "current autonomy subject country mismatch"
+    let name = subject.made.get_64(subject.status + 0x28) + engine.parts.AutonomyStateDefinition.NAME.offset
+    put_name(mut subject.made, name, Vec.filled(20, 0x61u8))
+    assert engine.country.why(try autonomies_in(subject.made.without(subject.made.get_64(name), 1))) == "current autonomy name bytes unreadable"
+    let slots = subject.made.get_64(STATE + engine.world.GameState.COUNTRIES.offset)
+    subject.made.put(slots, Vec.zeroed_u8(24))
+    assert engine.country.why(try autonomies_in(subject.made)) == "country table has no readable countries"
 }
 
 test "a faction's programmes and rules stand in the game's order, also twice" {

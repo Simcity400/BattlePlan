@@ -60,7 +60,7 @@ priv const CLIENT_COUNTRIES: [engine.memory.Field<engine.world.GameState, u32>; 
 pub fn OperativeMissions.root_out_key() -> engine.world.NamedKey { engine.world.NamedKey.new(std.bytes.of_str("root_out_resistance_effectiveness_factor")) }
 priv fn root_out_number(mut key: engine.world.NamedKey) -> u32 needs { engine.memory.Game } fails { engine.memory.Refused } { need(key.get()?, "root out resistance factor modifier is not registered")? }
 
-/// The operatives that the map warns about, in rising order.
+/// The operatives that the map warns about.
 priv fn warning_handles() -> Vec<u64> needs { engine.memory.Game } fails { engine.memory.Refused } {
     let idler = object<engine.parts.InGameIdler>(value_at<u64>(need(exe.sites.at(engine.parts.InGameIdler.SINGLETON_A_RVA), OPERATIVE_SITE)?, OPERATIVE_FIELD)?)
     let table = exe.sites.at(engine.parts.InGameIdler.VTABLE_RVA)
@@ -72,7 +72,6 @@ priv fn warning_handles() -> Vec<u64> needs { engine.memory.Game } fails { engin
     let handles: Vec<u64> = []
     list.pointers("operative warning handle unreadable") { _, handle => handles.push(handle) }?
     if engine.memory.List.read(controller.wrapping_add(WARNING_HANDLES), 8) != .Some(list) || idler.expect(OPERATIVE_CONTROLLER, OPERATIVE_FIELD)? != controller { return refused("operative warning roster changed during capture")? }
-    handles.sort()
     handles
 }
 priv const OPERATIVE_SITE: str = "operative site withheld"

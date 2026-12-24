@@ -5,12 +5,12 @@ namespace engine.intel
 @derive(Copy)
 pub struct CountryCollaborationStatus {}
 
-const CountryCollaborationStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37748 }
+pub const CountryCollaborationStatus.VTABLE_RVA: exe.Rva = exe.Rva { at: 0x2a37748 }
 /// The same collaborations as `OUTGOING`, in a table by the slot of the other country.
 const CountryCollaborationStatus.BY_TARGET: engine.memory.Field<CountryCollaborationStatus, engine.memory.HashTable> = engine.memory.Field { offset: 0x10 }
-const CountryCollaborationStatus.OWNER: engine.memory.Field<CountryCollaborationStatus, u64> = engine.memory.Field { offset: 0x40 }
-priv const CountryCollaborationStatus.OUTGOING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x28 }
-priv const CountryCollaborationStatus.INCOMING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
+pub const CountryCollaborationStatus.OWNER: engine.memory.Field<CountryCollaborationStatus, u64> = engine.memory.Field { offset: 0x40 }
+pub const CountryCollaborationStatus.OUTGOING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x28 }
+pub const CountryCollaborationStatus.INCOMING: engine.memory.Field<CountryCollaborationStatus, engine.memory.List> = engine.memory.Field { offset: 0x48 }
 
 /// The two lists of a country.
 @derive(Copy)

@@ -1,3 +1,4 @@
+#![allow(warnings, clippy::all, clippy::pedantic, clippy::nursery, clippy::restriction)]
 mod fixed;
 mod grafts;
 mod intel;
@@ -8,8 +9,21 @@ mod trace;
 
 use engine_native_memory::{Memory, country_identity::Country, cpdx_array::Array, walk::Outcome};
 use engine_trace::format::Kind;
-use std::{error::Error, io::Write as _};
+use std::{alloc::{GlobalAlloc, Layout, System}, error::Error, io::Write as _, sync::atomic::{AtomicUsize, Ordering}};
 use trace::{MORE, Reader, Replayed};
+
+const MOST_MEMORY: usize = 3 << 30;
+pub static ASKED: AtomicUsize = AtomicUsize::new(0);
+struct Limited;
+impl Limited { fn refuses(size: usize) -> bool { ASKED.fetch_max(size, Ordering::Relaxed); size > MOST_MEMORY } }
+unsafe impl GlobalAlloc for Limited {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 { if Self::refuses(layout.size()) { std::ptr::null_mut() } else { unsafe { System.alloc(layout) } } }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 { if Self::refuses(layout.size()) { std::ptr::null_mut() } else { unsafe { System.alloc_zeroed(layout) } } }
+    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) { unsafe { System.dealloc(at, layout) } }
+    unsafe fn realloc(&self, at: *mut u8, layout: Layout, size: usize) -> *mut u8 { if Self::refuses(size) { std::ptr::null_mut() } else { unsafe { System.realloc(at, layout, size) } } }
+}
+#[global_allocator]
+static LIMITED: Limited = Limited;
 
 pub trait Put { fn put(&self, out: &mut String); }
 macro_rules! whole { ($($of:ty),*) => { $(impl Put for $of { fn put(&self, out: &mut String) { out.push_str(&format!(" {self}")) } })* } }

@@ -418,6 +418,9 @@ test "anything that cannot be read refuses the country" {
         stable.children + 8, second + engine.world.Modifier.DISPLAY_NAME.offset, stable.relation + engine.country.WarRelation.FIRST_WAS_INSTIGATOR.offset, ring_values + 8,
         stable.party + engine.equipment.PoliticalParty.POPULARITY.offset, stable.values, stable.advisor + engine.equipment.Advisor.IDEA_TOKEN.offset
     ] { assert (try lines_in(stable.made.without(hole, 1))) is .Err(_) }
+    let backwards = stable.made.with_32(stable.ring + 0x24, (-3i32).to_u32())
+    backwards.put_8(stable.ring + 0x28, 1)
+    assert engine.country.why(try lines_in(backwards)) == "interception ring slot negative"
     stable.put_children([([(7, 1), (5, 1)], "x")])
     assert (try lines_in(stable.made)) is .Err(_)
 }

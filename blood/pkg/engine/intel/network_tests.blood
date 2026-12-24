@@ -80,6 +80,36 @@ test "a country without a place for its networks has none, but the list must rea
     assert engine.country.why(try states_in(made.world.made.with_64(header, 0x4000_0000))) == why
 }
 
+/// The two countries of each network and how many core states it covers, with what `cache` has kept.
+priv fn covered_in(made: engine.country.Made, mut cache: SummaryCache) -> Vec<(u32, u32, i32)> {
+    let states: Vec<CountryIntelNetworkRow> = []
+    let summaries: Vec<CountryIntelNetworkSummary> = []
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } {
+        let _ = CountryIntelNetwork.walk_with_cached_summaries(STATE, mut states, mut summaries, mut cache, false)
+    }
+    [(row.owner_country, row.target_country, row.covered_core_states) for row in summaries]
+}
+
+test "what a network covers is kept only for the same two countries" {
+    let made = Networks.new(3, [2])
+    let network = made.networks[0]
+    let covered = network + 0xc0
+    let cache = SummaryCache.new()
+    made.world.made.put_i32(covered, 5)
+    assert covered_in(made.world.made, mut cache) == [(1, 2, 5)]
+    made.world.made.put_i32(covered, 6)
+    assert covered_in(made.world.made, mut cache) == [(1, 2, 5)]
+    // The game has put another network of the same country in the place of the first, and then one of another country.
+    made.world.made.put_32(network + CountryIntelNetwork.TARGET.offset, 3)
+    assert covered_in(made.world.made, mut cache) == [(1, 3, 6)]
+    made.world.made.put_i32(covered, 7)
+    let list = engine.parts.StrategicOperative.NETWORKS_DATA.offset
+    let pointers = made.world.made.get_64(made.operatives[0] + list)
+    made.world.made.put_list(made.operatives[0] + list, 0, 0)
+    made.world.made.put_list(made.operatives[1] + list, pointers, 1)
+    assert covered_in(made.world.made, mut cache) == [(2, 3, 7)]
+}
+
 /// A network of two states, each in a part of its own. The numbers go to the ends of what 64 bits hold.
 struct Spread { made: Networks, vertices: u64, rows: u64, parts: u64, quiet: u64 }
 priv fn spread() -> Spread {
@@ -204,9 +234,7 @@ test "the parts of a network stay apart, also without states" {
     made.put_list(parts + 0xc0, operatives, 2)
     made.put_64(operatives, std.u64.MAX)
     made.put_64(operatives + 8, std.u64.MAX)
-    let seed = CountryIntelNetworkSummary {
-        native_pointer: network, owner_country: 17, target_country: 23, ordinal: 0, covered_core_states: 0, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0
-    }
+    let seed = seed_of(network, 23)
     let entries = auxiliary_in(made, seed, [])?
     assert kinds(entries, NetworkAuxiliaryKind.SUBNETWORK) == [0, 1]
     assert kinds(entries, NetworkAuxiliaryKind.UNSELECTED_STRENGTH) == [0, 1]
@@ -225,6 +253,11 @@ test "the parts of a network stay apart, also without states" {
     assert kinds(auxiliary_in(made, seed, selected)?, NetworkAuxiliaryKind.UNSELECTED_STRENGTH) == [1]
     assert engine.country.why(try auxiliary_in(made.with_64(network, 0), seed, selected)) == "network auxiliary holder authentication failed"
 }
+priv fn seed_of(network: u64, target_country: u32) -> CountryIntelNetworkSummary {
+    CountryIntelNetworkSummary {
+        native_pointer: network, owner_country: 17, target_country, ordinal: 0, covered_core_states: 0, covered_controlled_states: 0, covered_worth: 0, controlled_strength_sum: 0, core_strength_sum: 0, max_state_strength: 0
+    }
+}
 priv fn auxiliary_in(made: engine.country.Made, seed: CountryIntelNetworkSummary, states: [NetworkAuxiliaryState]) -> Vec<NetworkAuxiliaryEntry> fails { engine.memory.Refused } {
     let entries: Vec<NetworkAuxiliaryEntry> = []
     provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(NETWORKS_HERE), engine.memory.Known.Nothing } { NetworkAuxiliary.acquire(seed, states, mut entries)? }
@@ -232,6 +265,65 @@ priv fn auxiliary_in(made: engine.country.Made, seed: CountryIntelNetworkSummary
 }
 /// The parts that have an entry of a kind.
 priv fn kinds(entries: [NetworkAuxiliaryEntry], kind: u8) -> Vec<u32> { [row.subnetwork for row in entries if row.kind == kind] }
+
+/// The edges of a network of two states whose nodes lead to each other in this order. The number of the head is 0.
+priv fn edges_in(order: [u64], count: u64) -> Vec<(u64, i64)> fails { engine.memory.Refused } {
+    let spread = spread()
+    let nodes = spread.made.world.made.alloc(order.len() * 0x20)
+    for i in 0..order.len() {
+        spread.made.world.made.put_64(nodes + i * 0x20, nodes + order[i] * 0x20)
+        spread.made.world.made.put_64(nodes + i * 0x20 + 0x10, 100 + i)
+    }
+    spread.made.world.made.put_64(spread.made.graph, nodes)
+    spread.made.world.made.put_64(spread.made.graph + 8, count)
+    let entries = auxiliary_in(spread.made.world.made, seed_of(spread.made.networks[0], 2), BOTH_STATES)?
+    [(entry.ordinal, entry.first) for entry in entries if entry.kind == NetworkAuxiliaryKind.EDGE]
+}
+priv const BOTH_STATES: [NetworkAuxiliaryState; 2] = [NetworkAuxiliaryState { ordinal: 0, state: 1, selector: 0 }, NetworkAuxiliaryState { ordinal: 1, state: std.i32.MAX, selector: 1 }]
+
+test "the edges of a network go round to their head" {
+    assert edges_in([1, 2, 3, 0], 3)? == [(0, 101), (1, 102), (2, 103)]
+    assert edges_in([0], 0)?.is_empty()
+    for count in [0u64, 1, 2] { assert engine.country.why(try edges_in([1, 2, 3, 0], count)) == "network auxiliary edge list exceeds count" }
+    for count in [4u64, 1 << 40, std.u64.MAX] { assert engine.country.why(try edges_in([1, 2, 3, 0], count)) == "network auxiliary edge list shorter than count" }
+}
+
+test "edges that never come back to their head end, however many there are said to be" {
+    for before in 0u64..5 {
+        for around in 1u64..6 {
+            // The last node leads back to one of the others.
+            let order: Vec<u64> = [i + 1 for i in 0..before + around]
+            order.push(before + 1)
+            for count in [1u64, before + around, 1 << 40, std.u64.MAX] {
+                let taken = std.perf.heap_bytes()
+                assert engine.country.why(try edges_in(order, count)) == "network auxiliary edge list exceeds count"
+                assert std.perf.heap_bytes() - taken < 1_000_000
+            }
+        }
+    }
+}
+
+test "what lies inside a network must be what it says" {
+    let spread = spread()
+    let network = spread.made.networks[0]
+    let local = network + CountryIntelNetwork.LOCAL_NETWORK.offset
+    let graph = spread.made.graph
+    let edges = spread.made.world.made.alloc(0x20)
+    spread.made.world.made.put_64(graph, edges)
+    spread.made.world.made.put_64(edges, edges)
+    let made = spread.made.world.made.clone()
+    let seed = seed_of(network, 2)
+    assert (try auxiliary_in(made, seed, BOTH_STATES)) is .Ok(_)
+    for (address, value, reason) in [
+        (local, 0u64, "network auxiliary local holder authentication failed"), (local + LocalNetwork.GRAPH.offset, 0, "network auxiliary graph absent"),
+        (graph + NetworkGraph.ROWS_END.offset, spread.rows + 1, "network auxiliary row range invalid"), (graph + NetworkGraph.ROWS_END.offset, 0, "network auxiliary row range invalid")
+    ] { assert engine.country.why(try auxiliary_in(made.with_64(address, value), seed, BOTH_STATES)) == reason }
+    let absent = made.with_64(graph + NetworkGraph.ROWS_BEGIN.offset, 0)
+    assert engine.country.why(try auxiliary_in(absent.with_64(graph + NetworkGraph.ROWS_END.offset, 2 * GraphRow.STRIDE), seed, BOTH_STATES)) == "network auxiliary rows absent"
+    assert engine.country.why(try auxiliary_in(absent.with_64(graph + NetworkGraph.ROWS_END.offset, (1u64 << 31) * GraphRow.STRIDE), seed, BOTH_STATES)) == "network auxiliary native row count invalid"
+    assert engine.country.why(try auxiliary_in(made, seed, [BOTH_STATES[0]])) == "network auxiliary vertices lack matching acquired state census"
+    assert engine.country.why(try auxiliary_in(made, seed, [BOTH_STATES[0], NetworkAuxiliaryState { ordinal: 2, state: 5, selector: 1 }])) == "network auxiliary cached vertex ordinal out of bounds"
+}
 
 // ---- influence ----
 
@@ -317,6 +409,9 @@ test "influence on trade counts for every number of the country that has it, but
     let elsewhere = made.world.made.with_32(made.objects[0] + engine.parts.StrategicOperative.OWNER.offset, 2)
     assert engine.country.why(try trade_of(elsewhere, 1, 2)) == "strategic operative target identity mismatch"
     assert trade_of(made.world.made.with_64(STATE + engine.world.GameState.STRATEGIC_OPERATIVE_MANAGER.offset, 0), 1, 2)? == 0
+    let members = made.manager + engine.parts.StrategicOperativeManager.OPERATIVES_DATA.offset
+    assert engine.country.why(try trade_of(made.world.made.with_32(members + 8, std.u32.MAX), 1, 2)) == "strategic operative membership invalid"
+    assert engine.country.why(try trade_of(made.world.made.with_32(members + 12, 1), 1, 2)) == "strategic operative target unreadable"
 }
 
 test "each fault of a table of influence has its own reason" {
@@ -407,6 +502,9 @@ test "each part of collaboration must be what it says" {
         (made.outgoing + 8, std.u64.MAX, "collaboration relation address overflow"), (made.world.object(3) + engine.country.Country.COLLABORATION_STATUS.offset, std.u64.MAX, "collaboration status address overflow")
     ] { assert engine.country.why(try collaborations_in(made.world.made.with_64(address, value))) == reason }
     assert engine.country.why(try collaborations_in(made.world.made.without(made.pairs[1] + 23, 1))) == "collaboration progress unreadable"
+    let slots = made.world.made.get_64(STATE + engine.world.GameState.COUNTRIES.offset)
+    made.world.made.put(slots, Vec.zeroed_u8(32))
+    assert engine.country.why(try collaborations_in(made.world.made)) == "collaboration country table has no readable countries"
 }
 
 test "no collaboration with the country that wins is 0, and what cannot be trusted is missing" {
@@ -438,6 +536,8 @@ test "no collaboration with the country that wins is 0, and what cannot be trust
     assert surrender_in(world.made.with_32(pair + 8, 3), true)?.collaboration == .None
     assert surrender_in(world.made.with_64(status + CountryCollaborationStatus.OWNER.offset, world.object(2)), true)?.collaboration == .None
     assert surrender_in(world.made.with_64(status, 0), true)?.collaboration == .None
+    // A number below 0 is no country.
+    assert surrender_in(world.made.with_32(owner + engine.country.Country.SURRENDER_TARGET.offset, (-5i32).to_u32()), true)?.collaboration == .Some(0)
     let unproven = surrender_in(world.made.with_32(owner + engine.country.Country.SURRENDER_TARGET.offset, 0), false)?
     assert (unproven.collaboration, unproven.held_core) == (.None, .None)
 }

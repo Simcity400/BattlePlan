@@ -1,6 +1,6 @@
 use crate::{intel, number, politics};
 use engine_native_memory::Memory;
-use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Write};
+use std::{cell::RefCell, collections::{BTreeMap, BTreeSet}, error::Error, io::Write, sync::atomic::Ordering};
 
 const NEAR: u64 = 0x2000;
 const WIDE: u64 = 0x10000;
@@ -8,6 +8,9 @@ const FAR: u64 = u64::MAX;
 const FAR_PICKS: usize = 40;
 const MOST: usize = 8000;
 const PROGRAM: usize = 0x500_0000;
+const TORN: u64 = 0x40_0000;
+const SMALL: u64 = 100_000;
+const TOLD: usize = 1 << 30;
 
 fn class<M: Memory>(memory: &M, base: usize, object: u64) -> u64 {
     let mut table = [0; 8];
@@ -68,6 +71,42 @@ pub fn changes(whole: &str, now: &str, out: &mut String) {
     for line in changed.split_inclusive('\n').take(12) { out.push_str(line) }
 }
 
+fn aimed<M: Memory>(memory: &M, which: usize, fields: &BTreeMap<(u64, u64, usize), Vec<usize>>, nth: u64, singles: &mut Vec<(usize, usize, usize, u64)>) {
+    let mut words: BTreeMap<(u64, u64), BTreeSet<usize>> = BTreeMap::new();
+    for ((class, offset, len), places) in fields {
+        for place in places {
+            for word in place / 8..=(place + len - 1) / 8 {
+                let key = if *offset == FAR { (0, FAR) } else { (*class, offset + (word * 8).saturating_sub(*place) as u64) };
+                words.entry(key).or_default().insert(word);
+            }
+        }
+    }
+    let value = |word: usize| { let mut bytes = [0; 8]; memory.copy(word * 8, &mut bytes).then(|| u64::from_le_bytes(bytes)) };
+    let all: BTreeSet<usize> = words.values().flatten().copied().collect();
+    let mut own: BTreeSet<(usize, usize, u64)> = BTreeSet::new();
+    for ((class, offset), places) in &words {
+        let places: Vec<usize> = places.iter().copied().collect();
+        for pick in 0..if *offset == FAR { 60 } else if *class == 0 { 4 } else { 2 } {
+            let h = mixed(class.wrapping_mul(17) ^ offset.wrapping_mul(31) ^ pick << 52 ^ nth);
+            own.insert((places[(h >> 8) as usize % places.len()], 0, 0));
+        }
+        let mut lists: Vec<usize> = places.iter().copied().filter(|&word| {
+            let Some(now) = value(word) else { return false };
+            let (capacity, count) = (now & 0xffff_ffff, now >> 32);
+            count <= capacity && capacity < SMALL && word > 0 && all.contains(&(word - 1)) || now < SMALL
+        }).collect();
+        for pick in 0..if *class == 0 { 3 } else { 2 } {
+            if lists.is_empty() { break }
+            let h = mixed(class.wrapping_mul(19) ^ offset.wrapping_mul(37) ^ pick << 50 ^ nth);
+            let word = lists.swap_remove(h as usize % lists.len());
+            let now = value(word).unwrap();
+            for claim in [TORN, (now >> 32) + 1, (now >> 32) + 70] { own.insert((word, 1, claim << 32 | claim.max(now & 0xffff_ffff))); }
+            if now < SMALL { own.insert((word, 1, TORN)); own.insert((word, 1, now + 1)); }
+        }
+    }
+    singles.extend(own.into_iter().map(|(word, kind, turn)| (which, word, kind, turn)));
+}
+
 pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[usize], nth: u64, picks: usize, told: &mut Vec<u8>, to: &mut impl Write) -> Result<(), Box<dyn Error>> {
     let mut singles: Vec<(usize, usize, usize, u64)> = Vec::new();
     let mut wholes = Vec::new();
@@ -84,6 +123,8 @@ pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[u
             let is_near = offset < if class == 0 { NEAR } else { WIDE };
             fields.entry(if is_near { (class, offset, len) } else { (0, FAR, len) }).or_default().push(address);
         }
+        wholes.push(whole);
+        if picks == 0 { aimed(memory, which, &fields, nth, &mut singles); continue }
         let mut own: BTreeSet<(bool, u64, usize, usize, u64)> = BTreeSet::new();
         for ((class, offset, len), places) in &fields {
             for pick in 0..if *offset == FAR { FAR_PICKS } else { picks } {
@@ -97,12 +138,14 @@ pub fn run<M: Memory>(memory: &M, base: usize, state: usize, at: i32, roots: &[u
             }
         }
         singles.extend(own.into_iter().take(MOST).map(|(_, _, word, kind, turn)| (which, word, kind, turn)));
-        wholes.push(whole);
     }
     number(told, singles.len());
     for (which, word, kind, turn) in singles {
         for value in [which, word, kind, turn as usize] { number(told, value) }
+        crate::ASKED.store(0, Ordering::Relaxed);
         let now = group(which, &Broken { inner: memory, word, kind, turn }, base, state, at, roots);
+        let asked = crate::ASKED.load(Ordering::Relaxed);
+        if asked > TOLD { eprintln!("asked for {asked} bytes: group {which} word {word} kind {kind} turn {turn:#x}") }
         let mut out = format!("single {nth} group {which} word {word} kind {kind}\n");
         changes(&wholes[which], &now, &mut out);
         to.write_all(out.as_bytes())?;

@@ -32,7 +32,7 @@ priv fn push_players(game_state: u64, decided: Option<[bool]>, mut output: Vec<H
         let header: [u8; 32] = [0; 32]
         fill(player.address_of(engine.equipment.Human.NAME), mut header, "player name unreadable")?
         if output[before..].any({ row => row.id == id }) { return refused("duplicate native player key")? }
-        let (source, length) = player_name(player, header)?
+        let (source, length) = player_name(header)?
         let is_unset = false
         if decided is .Some(unset) {
             if ordinal.to_u64() >= unset.len() { return refused("player account name unreadable")? }
@@ -40,26 +40,26 @@ priv fn push_players(game_state: u64, decided: Option<[bool]>, mut output: Vec<H
         } else { is_unset = engine.equipment.Human.name_is_account(player.address)? }
         let name_start = names.len()
         if !is_unset {
-            if source == player.address_of(engine.equipment.Human.NAME) { names.push_bytes(header[..length]) } else { engine.memory.push_bytes(source, length, mut names, "player string bytes unreadable")? }
+            if source is .Some(at) { engine.memory.push_bytes(at, length, mut names, "player string bytes unreadable")? } else { names.push_bytes(header[..length]) }
         }
         output.push(HumanRow { ordinal, id, country, flags, name_start, name_len: names.len() - name_start })
     }
 }
 
-/// Where the name lies, and its length.
-priv fn player_name(player: engine.memory.Object<engine.equipment.Human>, header: [u8; 32]) -> (u64, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
+/// Where the name lies, `.None` for a short one in the header itself, and its length.
+priv fn player_name(header: [u8; 32]) -> (Option<u64>, u64) needs { engine.memory.Game } fails { engine.memory.Refused } {
     let length = std.bytes.load_u64_le(header, engine.memory.Text.LENGTH.offset)
     let capacity = std.bytes.load_u64_le(header, engine.memory.Text.CAPACITY.offset)
     if length > capacity || capacity < engine.memory.Text.INLINE_CAPACITY { return refused("player string header invalid")? }
     if capacity == engine.memory.Text.INLINE_CAPACITY {
         if header[length] != 0 { return refused("player string terminator invalid")? }
-        return (player.address_of(engine.equipment.Human.NAME), length)
+        return (.None, length)
     }
     let source = std.bytes.load_u64_le(header, 0)
     if source == 0 { return refused("player string pointer invalid")? }
     if length > std.u64.MAX - source { return refused("player string address overflow")? }
     if engine.memory.read<u8>(source + length) != .Some(0) { return refused("player string terminator unreadable or invalid")? }
-    (source, length)
+    (.Some(source), length)
 }
 
 /// Pushes how many people play each country, as the game counts them.

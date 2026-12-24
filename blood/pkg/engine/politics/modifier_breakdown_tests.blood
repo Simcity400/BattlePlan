@@ -182,6 +182,7 @@ test "the trees of a country and of a commander keep their order, their names an
     trees.pointers(first + NODE_CHILDREN, [first - 0x10])
     assert engine.country.why(try tree_in(trees.made, first, REINFORCE)) == "modifier breakdown null node or ancestor cycle"
     assert engine.country.why(try printed_in(trees.made, first, REINFORCE)) == "modifier breakdown null node or ancestor cycle"
+    assert engine.country.why(try sources_in(trees.made, first)) == "division modifier source null node or ancestor cycle"
     trees.pointers(first + NODE_CHILDREN, [0])
     assert (try tree_in(trees.made, first, REINFORCE)) is .Err(_)
     trees.pointers(first + NODE_CHILDREN, [std.u64.MAX])
@@ -202,6 +203,7 @@ test "a balance names its cached values after its sources, in their order" {
     trees.name(empty + engine.parts.StaticModifier.NAME.offset, label("empty_key"))
     trees.node(tooltip + 0x10, [], [], [])
     trees.made.put_i32(tooltip + 0x88, 1)
+    trees.made.put_i32(empty + 0x88, -1)
     trees.name(tooltip + engine.parts.StaticModifier.NAME.offset, label("tooltip_key"))
     let children: Vec<u64> = []
     for i in 0i64..3 {

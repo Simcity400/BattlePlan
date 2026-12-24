@@ -170,6 +170,20 @@ test "a renamed party has its new names, of any length" {
     assert engine.country.why(try parties_in(politics.world.made, politics.country)) == "political party default name flag is not a boolean"
 }
 
+test "two parties of one number, a token that cannot be read and an object that is no country refuse the parties" {
+    let politics = Politics.new()
+    politics.party(bytes("x"))
+    politics.party(bytes("y"))
+    let made = politics.world.made.clone()
+    let twice = made.with_32(politics.parties[1] + 8, 0).with_32(politics.ideologies[1] + engine.parts.IdeologyGroup.ID.offset, 0)
+    assert engine.country.why(try parties_in(twice, politics.country)) == "duplicate native political party id"
+    let token = politics.ideologies[0] + engine.parts.IdeologyGroup.TOKEN.offset
+    put_name(mut made, token, bytes("a_token_of_some_length"))
+    assert (try parties_in(made, politics.country)) is .Ok(_)
+    assert engine.country.why(try parties_in(made.without(made.get_64(token), 1), politics.country)) == "political party token unreadable"
+    assert engine.country.why(try parties_in(made.with_64(politics.country, 0), politics.country)) == "politics country vtable mismatch"
+}
+
 test "nothing and nothing readable are two things, and one table does not touch the other" {
     let politics = Politics.new()
     assert parties_in(politics.world.made, politics.country)?.rows.is_empty()
@@ -286,6 +300,7 @@ test "a leader whose objects do not agree refuses all leaders" {
         (led.nodes[4] + 8, 0x900_0000), (led.politics.parties[1], 7), (led.politics.parties[0] + engine.equipment.PoliticalParty.COUNTRY_LEADERS.offset, 0x900_0000)
     ] { assert (try leaders_in(made.with_64(address, value), led.politics.country)) is .Err(_) }
     assert (try leaders_in(made.with_32(led.characters[0] + engine.equipment.Character.TYPE.offset, 74), led.politics.country)) is .Err(_)
+    assert engine.country.why(try leaders_in(made.with_64(led.nodes[4] + 0x28, led.leaders[0]), led.politics.country)) == "country leader occurs in multiple role nodes"
 }
 
 test "ideas for a time keep the game's days and order, however many there are" {

@@ -326,6 +326,26 @@ test "the ideology that a mission strengthens stands before that of the next one
     assert one_mission(spies.world.made.with_64(pending + engine.equipment.OperativeAction.PENDING_IDEOLOGY.offset, 0)).pending_ideology == name_at(0, 0)
 }
 
+priv fn effect_of(made: engine.country.Made, row: OperativeMissionsRow) -> str {
+    let key = OperativeMissions.root_out_key()
+    provide { engine.memory.Memory.Recorded(made.image()), exe.sites.Sites.Synthetic(OPERATIVES_HERE), engine.memory.Known.Nothing } {
+        let .Ok(countries) = try engine.country.CountryReader.new(engine.country.World.GAME_STATE) else { return "no countries" }
+        engine.country.why(try OperativeMissions.effect_roots(engine.country.World.GAME_STATE, countries, row, false, mut key))
+    }
+}
+
+test "the effect of a mission is that of the operative and the target that were read" {
+    let spies = Spies.new()
+    spies.send(engine.equipment.OperativeAction.COUNTER_INTELLIGENCE, TABLES[2])
+    spies.world.made.put_32(spies.mission + 0x10, 1)
+    let row = one_mission(spies.world.made)
+    assert effect_of(spies.world.made, row) == ""
+    for (changed, reason) in [
+        (OperativeMissionsRow { id: OTHER_HANDLE, ..row }, "operative effect identity changed"), (OperativeMissionsRow { owner_country: 2, ..row }, "operative effect identity changed"),
+        (OperativeMissionsRow { target_country: .None, ..row }, "operative effect target absent"), (OperativeMissionsRow { variant: .Some(9), ..row }, "operative effect variant unsupported")
+    ] { assert effect_of(spies.world.made, changed) == reason }
+}
+
 /// The operative roots out resistance in the state. The one country that there is has a second number, 2.
 struct RootingOut { spies: Spies, definition: u64, own_entry: u64, nationalities: u64 }
 priv fn rooting_out(target: u32, country_factor: i64, own_factor: i64, nationalities: [u32]) -> RootingOut {

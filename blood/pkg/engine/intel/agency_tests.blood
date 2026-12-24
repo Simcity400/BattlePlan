@@ -177,6 +177,9 @@ test "the upgrade in work has its next level, and none is none" {
     assert known == [current(.Some(7), .Some(11), -6, 0), current(.Some(8), .Some(11), 1, 0), current(.None, .None, 1, AgencyUpgradeLevels.DEFINITION_NOT_REGISTERED), AgencyUpgradeLevelsCurrent {}]
     let changed = [row.upgrade for row in upgraded(made.world.made, true).rows]
     assert changed == [current(.None, .None, -6, 13), current(.None, .None, 1, 13), current(.None, .None, 1, 13), AgencyUpgradeLevelsCurrent {}]
+    // Behind the largest number comes no other.
+    let highest = upgraded(made.world.made.with_64(made.agencies[3] + engine.parts.IntelligenceAgency.CURRENT_UPGRADE.offset, made.definitions[2]), false)
+    assert highest.rows[3].upgrade == current(.Some(7), .Some(12), std.i32.MAX, 0)
 }
 
 test "shared slots count only while another member of the faction is ahead" {
