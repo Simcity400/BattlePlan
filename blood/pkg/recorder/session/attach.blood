@@ -135,7 +135,7 @@ fn take_over(root: str, orphan: Orphan, recorder: ProcessOf) needs { System } fa
     let held = read_status(path_in(root, ACTIVE_FILE)) ?? .Null
     if !names_session(held, orphan.session) { held = .Null }
     let session = game.json.text_at(held, "session_dir") ?? orphan.session.clone()
-    let library = game.json.text_at(held, "dll") ?? path_in(session, COLLECTOR)
+    let library = game.json.text_at(held, "dll") ?? collector_path(session)
     let status = read_status(path_in(orphan.session, "status.json")) ?? .Null
     let after: std.json.Value = .Null
     if (game.json.u64_at(status, "hours") ?? 0) > 0 && i64_at(status, "last_hour") is .Some(hour) { after = game.json.of_i64(hour) }
@@ -159,15 +159,15 @@ fn set_event(name: str) needs { Looking } fails { publish.Failed } {
 fn cancel(cancel_file: str) needs { Files } fails { publish.Failed } { std.sys.Fs.write(cancel_file, std.bytes.of_str("cancelled\n")) catch { refused => fail refused_at(cancel_file, refused) } }
 
 /// Ends a session that can't be gone on with: its collector leaves, and its hours go into recordings, where they wait to be saved.
-fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason: str, folders: sys.process.Folders) needs { System } fails { publish.Failed } {
+/// `installation` is that of the running game, which may be another one than Steam knows.
+fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason: str, installation: Installation, settings: str) needs { System } fails { publish.Failed } {
     let cancelled = try cancel(orphan.cancel_file())
     let event = game.json.text_at(orphan.configured.value, "detach_event")
     let signalled = if event is .Some(name) { try set_event(name) } else { Result<(), publish.Failed>.Err(failed("the session's configuration has no detach event")) }
     if cancelled is .Err(one) && signalled is .Err(other) { fail failed("the collector left by a recorder that stopped could not be asked to detach: ${one.why}; ${other.why}") }
     let presence = orphan_unloaded(process, orphan)?
     if !presence.is_gone() { fail failed(ORPHAN_PINNED) }
-    let known = KnownInstallation.nothing()
-    let order = EndOrder { root: root.clone(), session: orphan.session.clone(), settings: settings_path(folders)?, installation: known.get(folders), process_exited: presence.process_exited, collector_loaded: presence.collector_loaded, restart: .Some(reason.clone()) }
+    let order = EndOrder { root: root.clone(), session: orphan.session.clone(), settings: settings.clone(), installation: installation.clone(), process_exited: presence.process_exited, collector_loaded: presence.collector_loaded, restart: .Some(reason.clone()) }
     match ask_once(.End(order))? {
         .Ended(.Settled) => ()
         .Ended(.Busy) => fail failed("the session left by a recorder that stopped waits for a save in ${orphan.recordings}; record again once it ends")
@@ -178,7 +178,7 @@ fn end_orphan(root: str, process: publish.games.Process, orphan: Orphan, reason:
 }
 priv const LEAVE_POLL: i64 = 50
 priv fn orphan_unloaded(process: publish.games.Process, orphan: Orphan) -> CollectorPresence needs { System } fails { publish.Failed } {
-    let library = path_in(orphan.session, COLLECTOR)
+    let library = collector_path(orphan.session)
     let opened = try publish.games.Event.open(game.json.text_at(orphan.configured.value, "done_event") ?? "")
     let done: Option<publish.games.Event> = match move opened { .Ok(event) => .Some(move event), .Err(_) => .None }
     let waited = try wait_for_leaving(process, orphan.session, library, done)
@@ -216,6 +216,7 @@ struct Session { folder: str, configured: Configured }
 
 /// Makes the folder of a new session with everything that its collector needs, and its events. Nothing stays when that fails.
 fn begin_session(root: str, recordings: str, target: ProcessOf, library: str, gathered: GatheredNews, demands: Demands) -> (Session, Events) needs { System } fails { publish.Failed } {
+    if gathered.refusal is .Some(why) { fail failed(why) }
     let nonce = std.sys.Clock.wall().ns
     let folder = path_in(path_in(root, "sessions"), "${target.start_time}-$nonce")
     let begun = try begin_in(folder, "Local\\BattlePlan.${target.start_time}.$nonce", recordings, target, library, gathered, demands)
@@ -232,7 +233,8 @@ priv fn begin_in(folder: str, prefix: str, recordings: str, target: ProcessOf, l
     std.sys.Fs.make_dir_all(bin) catch { refused => fail failed(words_for(bin, refused)) }
     // What is written is what is hashed, also when somebody replaces the collector meanwhile.
     let bytes = std.sys.Fs.read(library) catch { refused => fail failed("copy $library: ${words_for(library, refused)}") }
-    std.sys.Fs.write(path_in(folder, COLLECTOR), bytes) catch { refused => fail failed("copy $library: ${words_for(path_in(folder, COLLECTOR), refused)}") }
+    let copy = collector_path(folder)
+    std.sys.Fs.write(copy, bytes) catch { refused => fail failed("copy $library: ${words_for(copy, refused)}") }
     let at: u64 = 0
     let identity = record.records.take_identity(gathered.identity, mut at) catch { invalid => fail failed(invalid.why) }
     identity.collector_hash = std.crypto.sha256(bytes)
@@ -259,7 +261,7 @@ fn configuration(folder: str, prefix: str, recordings: str, id: u64, start: Vec<
     let members: Vec<(str, std.json.Value)> = [
         ("session_id", game.json.of_u64(id)), ("output_dir", game.json.of_text(folder)), ("replay_dir", game.json.of_text(recordings)), ("session_start", game.json.list(move bytes))
         ("ready_event", game.json.of_text("$prefix.ready")), ("detach_event", game.json.of_text("$prefix.detach")), ("done_event", game.json.of_text("$prefix.done")), ("idle_event", game.json.of_text("$prefix.idle"))
-        ("cancel_file", game.json.of_text(path_in(folder, "bin/collector.cancel"))), ("content_order_notes", gathered.order_notes.clone()), ("expected_mounts", game.json.of_texts(gathered.expected_mounts)), ("mount_layers", gathered.mount_layers.clone())
+        ("cancel_file", game.json.of_text(path_in(path_in(folder, "bin"), "collector.cancel"))), ("content_order_notes", gathered.order_notes.clone()), ("expected_mounts", game.json.of_texts(gathered.expected_mounts)), ("mount_layers", gathered.mount_layers.clone())
         ("mod_descriptors", game.json.of_texts(gathered.mod_descriptors)), ("game_score", game.json.of_bool(demands.game_score)), ("operation_outcomes", game.json.of_bool(demands.operation_outcomes)), ("politics_capture", game.json.of_bool(demands.politics_capture))
         ("scripted_maps", gathered.scripted_maps.clone()), ("without_history", game.json.list([]))
     ]

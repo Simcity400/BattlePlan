@@ -17,10 +17,10 @@ priv struct Quitting { control: recorder.session.Control, asked: std.sync.Atomic
 priv fn Quitting.is_asked(quitting: Quitting) -> bool { quitting.asked.load(.Acquire) }
 
 /// Hears of Ctrl+C by an event that the console's handler sets, because the handler runs on a thread of Windows' own and knows nothing
-/// of the program.
-priv fn Quitting.watch(quitting: Quitting, pressed: publish.games.Event) needs { recorder.session.Looking, sys.threads.Handles } {
+/// of the program. `pressed` is the event's handle, because the compiler lends no event to a task.
+priv fn Quitting.watch(quitting: Quitting, pressed: u64) needs { recorder.session.Looking, sys.threads.Handles } {
     while !quitting.over.load(.Acquire) {
-        if sys.threads.wait_for([pressed.handle()], .Some(250)) is .None { continue }
+        if sys.threads.wait_for([pressed], .Some(250)) is .None { continue }
         quitting.asked.store(true, .Release)
         let _ = quitting.control.stop(.Save(.None))
         return
@@ -38,7 +38,7 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
         .Err(refused) => .Err(failed(refused.why))
         .Ok(.Some(pressed)) => {
             say("Waiting for hoi4.exe. Recording is passive; Ctrl+C detaches and finalizes.")
-            let ended = watched(options, output, user, version, folders, quitting, pressed)
+            let ended = watched(options, output, user, version, folders, quitting, pressed.handle())
             pressed.close()
             ended
         }
@@ -51,7 +51,7 @@ fn record_games(options: Options, output: str, version: str, folders: sys.proces
     control.close()
     recorded?
 }
-priv fn watched(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting, pressed: publish.games.Event) -> Result<(), publish.Failed> needs { recorder.session.Helping } {
+priv fn watched(options: Options, output: str, user: str, version: str, folders: sys.process.Folders, quitting: Quitting, pressed: u64) -> Result<(), publish.Failed> needs { recorder.session.Helping } {
     scope {
         let watches = fork { quitting.watch(pressed) }
         let ended = try record_until_asked(options, output, user, version, folders, quitting)
@@ -152,24 +152,32 @@ priv fn record_one(own: publish.games.GameProcess, options: Options, output: str
                     ended
                 }
                 .Err(unprobed) => {
+                    // A game that has only just been started shows nothing yet. Without a probe the collector would be loaded at once,
+                    // so that is only for a build whose data is withheld.
+                    if unprobed is .Unread { why } {
+                        process.close()
+                        return after_failure(recorder.session.Failed { trouble: recorder.session.trouble(why, false), why: why.clone() })
+                    }
                     say(unprobed.text())
                     provide { Owner.Nobody } { recorder.session.record_with(move process, .None, made, options.demands, folders, control) }
                 }
             }
             if ended.leaving is .Some(leaving) && (try leaving.finish()) is .Err(refused) { std.sys.Stdio.eprintln("Collector warning: ${refused.why}") }
-            weigh(ended, output, folders)
+            weigh(ended, output, control)
         }
     }
 }
+priv fn after_failure(failure: recorder.session.Failed) -> OneGame { if failure.tries_again() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) } }
 /// What follows from an end.
-priv fn weigh(ended: recorder.session.Ended, output: str, folders: sys.process.Folders) -> OneGame needs { recorder.session.Helping } {
+priv fn weigh(ended: recorder.session.Ended, output: str, control: recorder.session.Control) -> OneGame needs { recorder.session.Helping } {
     match ended.result {
-        .Err(failure) => if failure.tries_again() { .TriesAgain(failure.why.clone()) } else { .Failed(failure.why.clone()) }
+        .Err(failure) => after_failure(failure)
         .Ok(captured) => {
             let .Some(refused) = captured.not_continued else { return .Ended { detach_requested: captured.detach_requested } }
             // Nothing was recorded, so the next try may go better.
             if !refused.new_file { return .TriesAgain(refused.reason.clone()) }
-            if captured.process_exited { return .Ended { detach_requested: captured.detach_requested } }
+            // No folder is chosen for hours that nobody will record now.
+            if captured.process_exited || control.is_stopping() { return .Ended { detach_requested: captured.detach_requested } }
             let exit = record.settings.Exit.new()
             let gone_on = try recorder.session.goes_on_in(exit, recorder.session.path_in(output, CHOICES_FILE), output, refused.folder, refused.campaign)
             exit.close()

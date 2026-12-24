@@ -111,7 +111,7 @@ priv fn collector_gone(session: str, start: record.records.Session, control: Con
     let opened = try publish.games.Process.open(own.pid, .Look)
     match move opened {
         .Ok(process) => {
-            let presence = CollectorPresence.observe(process, path_in(session, COLLECTOR))
+            let presence = CollectorPresence.observe(process, collector_path(session))
             process.close()
             if presence.is_gone() { .Some(presence) } else { .None }
         }

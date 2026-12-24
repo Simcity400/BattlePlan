@@ -3,12 +3,15 @@
 namespace recorder.session
 
 const CONFIGURATION: str = "bin/collector.json"
-const COLLECTOR: str = "bin/collector.dll"
 const COLLECTOR_ERROR: str = "bin/collector.error.txt"
 /// Where the collector says which step it is at.
 const COLLECTOR_PROGRESS: str = "progress"
 const WAITING_FILE: str = "waiting.json"
 const COMPLETED_FILE: str = "completed.json"
+
+/// The collector of a session. The game loads it by this path and `active.json` tells it to others, so it has the system's own marks
+/// between all its names.
+fn collector_path(session: str) -> str { path_in(path_in(session, "bin"), "collector.dll") }
 
 struct Configured { value: std.json.Value, start: record.records.Session }
 

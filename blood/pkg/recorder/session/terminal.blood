@@ -74,8 +74,13 @@ fn publish_failure_status(session: str, witness: Witnessed) needs { System } fai
     }
     publish.session.write_json(path, status)?
 }
-/// The witness, if the collector has failed by now. One that can't be read yet counts as none.
+/// The witness, if the collector has failed by now. One that can't be read yet counts as none. Asked ten times a second, so the bytes
+/// that lie there while nothing has failed are known at sight, and the session's configuration isn't read each time.
 fn live_failure(session: str, id: u64, process_start: u64) -> Option<Witnessed> needs { System } fails { publish.Failed } {
+    let prepared: [u8; 256] = [0; 256]
+    record.witness.prepare_into(id, process_start, mut prepared)
+    let held = try std.sys.Fs.read(path_in(session, record.witness.FILE_NAME))
+    if held is .Ok(bytes) && bytes.len() == prepared.len() && bytes.view_of().starts_with(prepared) { return .None }
     let read = try publish.session.read_failure_witness(session)
     let .Ok(.Some(witness)) = read else { return .None }
     if witness.session != id || witness.process_start_time != process_start { fail failed("collector failure witness belongs to a different process session; spool retained") }

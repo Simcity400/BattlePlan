@@ -144,6 +144,9 @@ fn Probe.is_transfer_done(probe: Probe) -> bool needs { Looking } fails { engine
     provide { GameMemory(probe.process), exe.sites.Sites.Installed(probe.located, probe.words), engine.memory.Known.Nothing } { engine.world.GameState.state_transfer_done()? }
 }
 
+/// Why nobody can see when the game saves.
+fn Probe.transfer_refusal(probe: Probe) -> Option<str> needs { Looking } { if (try probe.is_transfer_done()) is .Err(refused) { .Some(refused.why.clone()) } else { .None } }
+
 /// The game's clock, and with `presentation` whether it is paused and where its camera stands.
 struct ClockSample {
     clock: engine.world.GameStateClock<Vec<u8>>

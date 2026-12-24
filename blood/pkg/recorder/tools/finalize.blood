@@ -40,7 +40,7 @@ priv fn check_let_go(session: str, configured: recorder.session.Configured, proc
     let .Some(name) = game.json.text_at(configured.value, "done_event") else { fail failed("collector configuration has no done event") }
     let is_done = is_event_set(name)
     let loaded: Option<bool> = .None
-    match (try recorder.session.is_collector_present(process, recorder.session.path_in(session, recorder.session.COLLECTOR))) {
+    match (try recorder.session.is_collector_present(process, recorder.session.collector_path(session))) {
         .Ok(is_present) => loaded = .Some(is_present)
         .Err(refused) => if !is_done { fail refused }
     }
@@ -64,7 +64,7 @@ priv fn is_event_set(name: str) -> bool needs { recorder.session.Looking } {
 
 /// `process` is the game, when it still runs.
 priv fn finalize_beside(session: str, output: str, configured: recorder.session.Configured, process: Option<publish.games.Process>, folders: sys.process.Folders) needs { recorder.session.Helping } fails { publish.Failed } {
-    let library = recorder.session.path_in(session, recorder.session.COLLECTOR)
+    let library = recorder.session.collector_path(session)
     let has_exited = if process is .Some(open) { recorder.session.CollectorPresence.observe(open, library).process_exited } else { true }
     let lock = recorder.session.finalization_lock(output)?
     let done = try finalize_locked(session, output, configured, process, has_exited, folders)
@@ -139,7 +139,7 @@ priv fn complete(places: publish.session.Places, finalized: publish.session.Fina
     done?
 }
 priv fn complete_locked(places: publish.session.Places, finalized: publish.session.Finalized, terminal: recorder.session.Terminal, process: Option<publish.games.Process>) needs { recorder.session.Helping } fails { publish.Failed } {
-    let library = recorder.session.path_in(places.session, recorder.session.COLLECTOR)
+    let library = recorder.session.collector_path(places.session)
     let presence = if process is .Some(open) { recorder.session.wait_collector_absence({ => recorder.session.CollectorPresence.observe(open, library) }) } else { recorder.session.CollectorPresence.exited() }
     let path = recorder.session.waiting_record(places.session)
     let completed: std.json.Value = game.json.object([])

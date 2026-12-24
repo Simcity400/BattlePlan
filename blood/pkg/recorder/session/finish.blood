@@ -288,15 +288,17 @@ fn finish_session(order: FinishOrder, root: str, places: publish.session.Places,
     if terminal.recovery_allowed {
         live.rhythm = publish.live.AT_THE_END
         let own = std.mem.replace(mut live, publish.session.Live.new())
+        // Without its recorder nobody would write the session's record, so it is left for the next one to end.
         let done = try publish.session.finalize_session(places, move own, naming, lent, { campaign => decisions.destination(campaign) }, { =>
             progress.advance()
-            true
+            !inbox.is_over()
         })
         match move done {
             .Ok(made) => finalized = move made
             .Err(refused) => terminal.issues.push("replay finalization failed: ${refused.why}")
         }
     }
+    if inbox.is_over() { fail failed("the recorder ended before its session was finished") }
     for error in finalized.errors { terminal.issues.push("replay finalization failed: $error") }
     let saved: Vec<str> = finalized.recordings.clone()
     for path in recordings { saved.push(path.clone()) }

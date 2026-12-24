@@ -69,8 +69,9 @@ priv fn HistoryRequest.answer(request: HistoryRequest, returning: bool) -> Optio
     }
     let name = "${request.token}.${if returning { "returned" } else { "ack" }}"
     let completed = path_in(path_in(game.text.parent_path(request.folder) ?? "", "history-completed"), name)
-    let .Some(text) = text_in(path_in(request.folder, name)) ?? text_in(completed) else { return .None }
-    said(text, request.token)
+    let told = text_in(path_in(request.folder, name))
+    if told.is_none() { told = text_in(completed) }
+    if told is .Some(text) { said(text, request.token) } else { .None }
 }
 /// The words of an answer to this request.
 priv fn said(text: str, token: str) -> Option<Result<(), publish.Failed>> {

@@ -9,8 +9,8 @@ struct MovementContent {
     rules: record.derive.movement.MovementRules
     /// What each kind of terrain takes from the speed, the kind 1 first.
     terrain_movement: Vec<i64>
-    /// The strategic region of each province, 0 for none.
-    areas: Vec<u32>
+    /// The strategic region of each province that is in one. The numbers come out of the files, so they are no places in a list.
+    areas: Map<u32, u32>
     sub_units: Result<content.script.sub_units.SubUnits, str>
 }
 fn MovementContent.read(layers: content.layers.Layers, defines: content.defines_values.Defines) -> MovementContent needs { recorder.session.Helping } fails { content.Failure } {
@@ -18,14 +18,8 @@ fn MovementContent.read(layers: content.layers.Layers, defines: content.defines_
     let terrain = content.map.terrain.read_definitions(layers)?
     let regions = content.map.regions.read(layers)?
     let map = content.map.movement.MovementMap.read(layers, defines)?
-    let areas: Vec<u32> = []
-    regions.regions.for_each { id, strategic =>
-        for province in strategic.provinces {
-            let at = province.to_u64()
-            while areas.len() <= at { areas.push(0) }
-            areas[at] = id
-        }
-    }
+    let areas: Map<u32, u32> = Map.new()
+    regions.regions.for_each { id, strategic => for province in strategic.provinces { areas.insert(province, id) } }
     let organisation: Option<record.derive.movement.OrganisationDefines> = if own.organisation is .Ok(held) { .Some(record.derive.movement.OrganisationDefines { threshold: held.0, penalty: held.1 }) } else { .None }
     let rail: Option<record.derive.movement.RailDefines> = if own.rail is .Ok(held) {
         .Some(record.derive.movement.RailDefines { speed: game.values.railways.SupplySpeedDefines { road_base: held.speed[0], road_scale: held.speed[1], rail_base: held.speed[2], rail_scale: held.speed[3] }, maximum_level: held.maximum_level })
@@ -53,7 +47,7 @@ impl record.derive.movement.Geography for MovementContent {
     fn terrain_flags(map: MovementContent, province: u32) -> Option<u8> { if map.map.terrain(province) is .Some(terrain) { .Some(terrain.flags) } else { .None } }
     fn terrain_movement(map: MovementContent, index: i32) -> Option<i64> { if index < 1 || index.to_u64() > map.terrain_movement.len() { .None } else { .Some(map.terrain_movement[index.to_u64() - 1]) } }
     fn crossing_kind(map: MovementContent, from_: u32, to: u32) -> Option<u8> { map.map.crossing_kind(from_, to) }
-    fn area(map: MovementContent, province: u32) -> Option<u32> { if province.to_u64() < map.areas.len() && map.areas[province.to_u64()] != 0 { .Some(map.areas[province.to_u64()]) } else { .None } }
+    fn area(map: MovementContent, province: u32) -> Option<u32> { map.areas.get_cloned(province) }
 }
 /// How far the first edge of a division's way is. From land onto a ship it is always the same.
 priv fn MovementContent.distance(own: MovementContent, from_: u32, to: u32) -> Option<i64> {

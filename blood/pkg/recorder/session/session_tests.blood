@@ -123,6 +123,20 @@ test "a failed collector's status keeps what it had written" {
     assert game.json.u64_at(failure_status(.Some(json_of("{\"session\":8,\"hours\":4}")), witness), "hours") == .None
 }
 
+test "a witness that nobody has filled is known at sight" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Native, publish.games.Native, sys.process.Native, sys.files.Native, sys.places.Native, sys.opened.Native, sys.threads.Native, sys.threads.Handles, codec.zstd.Library, lua.Native, sys.maths.C } {
+        let folder = std.r#test.TempDir.with_prefix("witness")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let session = folder.path().clone()
+        create_failure_witness(session, 7, 9)?
+        assert live_failure(session, 7, 9)?.is_none()
+    }
+}
+
+test "a collector's path has the system's own marks" {
+    assert game.text.path_name(collector_path("C:/r/sessions/1")) == "collector.dll" && collector_path("C:/r/sessions/1") == path_in("C:/r/sessions/1", path_in("bin", "collector.dll"))
+}
+
 test "the record says whether the collector is gone" {
     provide { std.sys.Host } {
         let completed = game.json.object([("warnings", game.json.of_texts(["one", COLLECTOR_UNLOAD_WARNING, "collector stays loaded: why"]))])
