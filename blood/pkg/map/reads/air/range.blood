@@ -69,7 +69,7 @@ impl RangeSources for FrameSources {
             if first is .Some(before) && rows[before] != rows[at] { fail record.Invalid { why: "ace handle ${record.derive.hex(handle)} has conflicting recorded owners or operands" } }
             if first is .None { first = .Some(at) }
         }
-        if first is .Some(at) { .Some(rows[at].clone()) } else { .None }
+        if first is .Some(at) { .Some(rows[at]) } else { .None }
     }
 }
 

@@ -61,7 +61,7 @@ pub fn Countries.read(frame: record.derive.Frame) -> Countries from { frame } fa
     for row in countries {
         let slot = known(links.slot(row.country), "country Air modifier owner is unresolved")?
         if rows.any({ own => own.0 == slot }) { fail record.Invalid { why: "country Air modifier owner is duplicated" } }
-        rows.push((slot, row.air_modifiers.clone()))
+        rows.push((slot, row.air_modifiers))
     }
     Countries { frame, rows, features: record.derive.modifiers.features_of(frame) }
 }
